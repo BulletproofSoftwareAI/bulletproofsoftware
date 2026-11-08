@@ -48,8 +48,11 @@ def _env(extra: dict[str, str] | None) -> dict[str, str]:
     return env
 
 
-def run_config(*files: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+def run_config(*files: str, env: dict[str, str] | None = None,
+               project: str | None = None) -> subprocess.CompletedProcess:
     args = ["docker", "compose"]
+    if project is not None:
+        args += ["-p", project]
     for f in files:
         args += ["-f", f]
     return subprocess.run([*args, "config", "--format", "json"], cwd=REPO_ROOT, env=_env(env),
@@ -221,12 +224,28 @@ def health_cmd(spec: dict) -> str:
     return " ".join(test[1:])
 
 
+def healthcheck_violations(cfg: dict) -> list[str]:
+    """Every service except the one-shot init has an enabled, functional check."""
+    out = []
+    for name, spec in services(cfg).items():
+        hc = spec.get("healthcheck") or {}
+        if name in ONE_SHOT:
+            if hc.get("test"):
+                out.append(f"{name}: a one-shot service has a health check")
+            continue
+        if hc.get("disable"):
+            out.append(f"{name}: health check disabled")
+        test = hc.get("test") or []
+        if len(test) < 2 or test[0] not in ("CMD", "CMD-SHELL"):
+            out.append(f"{name}: no health check command ({test!r})")
+        elif PORT_ONLY.search(" ".join(test[1:])):
+            out.append(f"{name}: port-only health check")
+    return out
+
+
 def test_every_long_running_service_has_a_functional_healthcheck():
-    for name, spec in long_running(base()).items():
-        cmd = health_cmd(spec)
-        assert not PORT_ONLY.search(cmd), (name, cmd)
-    for name in ONE_SHOT:
-        assert not services(base())[name].get("healthcheck", {}).get("test"), name
+    assert healthcheck_violations(base()) == []
+    assert healthcheck_violations(merged()) == []
 
 
 def test_store_healthchecks_authenticate_with_their_own_secret():
@@ -414,3 +433,242 @@ def test_own_images_have_build_contexts_and_tags(tag):
         assert Path(spec["build"]["context"]) == REPO_ROOT / "images" / role
     for name, spec in services(cfg).items():
         assert "@sha256:" in spec["image"] or name in OWN_ROLES, name
+
+
+# --- secrets inside scripts ----------------------------------------------------------
+#
+# Where these rules stop. A secret is recognised by its NAME and the SHAPE of the
+# code around it, not by its content:
+# - an env key that looks secret-ish must be a *_FILE path (test above);
+# - a config key that looks secret-ish (api_key, requirepass, password, token,
+#   secret, auth) in a script must take a printf placeholder fed from the
+#   service's own secret file, or a direct read of that file;
+# - a secret file may be read only into a printf that writes a tmpfs file or a
+#   socket, or into a client's env variable (PGPASSWORD, REDISCLI_AUTH) inside
+#   the health check; never into an argv, stdout or a server's exec line.
+# Entropy checks of arbitrary values (FOO: hunter2...) are not used: they flag
+# digests, ids and paths, miss short secrets, and so would be noisy and still
+# not a guarantee. The generated secrets never appear in compose at all.
+
+SECRET_KEY = re.compile(r"(?i)(api[_-]?key|requirepass|password|passwd|token|secret|auth)"
+                        r"([\"']?)(\s*[:=]\s*|\s+)")
+CLIENT_SECRET_ENV = {"PGPASSWORD", "REDISCLI_AUTH"}
+COMMAND_SPLIT = re.compile(r"\s*(?:&&|\|\||;|\|)\s*")
+VALUE_END = r"(?=$|[\s\\'\";)&|>])"
+
+
+def entry_strings(spec: dict) -> list[str]:
+    out: list[str] = []
+    for key in ("entrypoint", "command"):
+        val = spec.get(key) or []
+        out += [val] if isinstance(val, str) else list(val)
+    return out
+
+
+def health_strings(spec: dict) -> list[str]:
+    return list((spec.get("healthcheck") or {}).get("test") or [])
+
+
+def own_read(own: str) -> str:
+    # docker compose config re-escapes "$" as "$$" in its output.
+    return rf"\$\$?\(cat /secrets/{re.escape(own)}/[a-z0-9][a-z0-9-]*\)"
+
+
+def literal_secret_violations(cfg: dict) -> list[str]:
+    """Secret-ish keys in scripts take only %s (fed from the own file) or an own-file read."""
+    out = []
+    for name, spec in services(cfg).items():
+        own = SECRET_DIRS.get(name)
+        values = r"%s" + (f"|{own_read(own)}" if own else "")
+        allowed = re.compile(rf"[\"']?(?:{values})[\"']?{VALUE_END}")
+        for text in entry_strings(spec) + health_strings(spec):
+            for m in SECRET_KEY.finditer(text):
+                rest = text[m.end():]
+                if not allowed.match(rest):
+                    out.append(f"{name}: {m.group(1)!r} takes a literal: {rest[:40]!r}")
+                elif rest.lstrip("\"'").startswith("%s") and not (
+                        own and re.search(own_read(own), text)):
+                    out.append(f"{name}: {m.group(1)!r} placeholder is not fed from its own file")
+    return out
+
+
+def secret_read_violations(cfg: dict) -> list[str]:
+    """A secret file is read only into a tmpfs file, a socket or a client env variable."""
+    out = []
+    for name, spec in services(cfg).items():
+        tmpfs = set(spec.get("tmpfs") or [])
+        for kind, texts in (("entrypoint", entry_strings(spec)), ("healthcheck", health_strings(spec))):
+            for text in texts:
+                if "`" in text:
+                    out.append(f"{name}: backtick command substitution in the {kind}")
+                for cmd in COMMAND_SPLIT.split(text):
+                    cmd = cmd.strip()
+                    if cmd.startswith(("bash -c ", "sh -c ")):
+                        cmd = cmd.split(" ", 2)[2].lstrip("'\"")
+                    if "/secrets/" not in cmd:
+                        continue
+                    env = re.match(r"([A-Za-z_][A-Za-z0-9_]*)=(\"\$\$?\(cat /secrets/[^)\s]*\)\""
+                                   r"|\$\$?\(cat /secrets/[^)\s]*\))\s+(\S.*)$", cmd)
+                    if env:
+                        if kind != "healthcheck" or env.group(1) not in CLIENT_SECRET_ENV:
+                            out.append(f"{name}: secret in env {env.group(1)} of the {kind}")
+                        if "/secrets/" in env.group(3) or "$(" in env.group(3):
+                            out.append(f"{name}: secret in the argv of {env.group(3).split()[0]}")
+                        continue
+                    if cmd.startswith("printf "):
+                        target = re.search(r">\s*(\S+)\s*['\"]?$", cmd)
+                        dest = target.group(1) if target else ""
+                        if kind == "entrypoint" and dest.rsplit("/", 1)[0] in tmpfs:
+                            continue
+                        if kind == "healthcheck" and dest == "&3":
+                            continue
+                        out.append(f"{name}: printf of a secret to {dest or 'stdout'} in the {kind}")
+                        continue
+                    out.append(f"{name}: secret reaches the argv of {cmd.split()[0]!r} in the {kind}")
+    return out
+
+
+def final_exec_violations(cfg: dict) -> list[str]:
+    """The exec line that becomes the long-running server carries no secret."""
+    out = []
+    for name, spec in services(cfg).items():
+        script = " ".join(entry_strings(spec))
+        execs = list(re.finditer(r"(?:^|[\s;&|])exec\s+([^;&|]*)", script))
+        if not execs:
+            continue
+        line = execs[-1].group(1)
+        if "$(" in line or "`" in line or "/secrets/" in line:
+            out.append(f"{name}: secret on the exec line: {line[:80]!r}")
+    return out
+
+
+def test_scripts_take_secrets_only_from_their_own_files():
+    for cfg in (base(), merged()):
+        assert literal_secret_violations(cfg) == []
+        assert secret_read_violations(cfg) == []
+        assert final_exec_violations(cfg) == []
+
+
+# --- top-level volumes ---------------------------------------------------------------
+
+VOLUMES = {"secrets", "postgres-data", "qdrant-data", "valkey-data", "event-router-data"}
+
+
+def volume_violations(cfg: dict, raw: dict) -> list[str]:
+    """Exactly the stack's volumes, local and project-named: no host binds, no sharing.
+
+    ``raw`` is the model from ``config --no-interpolate``, which keeps volumes that
+    no service uses (the normal model drops them); ``cfg`` has the resolved names.
+    """
+    out = []
+    declared = raw.get("volumes") or {}
+    if set(declared) != VOLUMES:
+        out.append(f"declared volumes are {sorted(declared)}, expected {sorted(VOLUMES)}")
+    for key, vol in (cfg.get("volumes") or {}).items():
+        for field in ("driver", "driver_opts", "external", "labels"):
+            if vol.get(field):
+                out.append(f"volume {key}: {field} is set")
+        if vol.get("name") != f"{cfg['name']}_{key}":
+            out.append(f"volume {key}: name {vol.get('name')!r} is not project-scoped")
+    for key, vol in declared.items():
+        for field in ("driver", "driver_opts", "external", "labels"):
+            if (vol or {}).get(field):
+                out.append(f"declared volume {key}: {field} is set")
+    return out
+
+
+def models(*files: str, project: str | None = None) -> tuple[dict, dict]:
+    """The resolved model and the --no-interpolate model of the same files."""
+    resolved = run_config(*files, project=project)
+    assert resolved.returncode == 0, resolved.stderr
+    args = ["docker", "compose"] + (["-p", project] if project else [])
+    for f in files:
+        args += ["-f", f]
+    raw = subprocess.run([*args, "config", "--format", "json", "--no-interpolate"],
+                         cwd=REPO_ROOT, env=_env(None), capture_output=True, text=True,
+                         timeout=120)
+    assert raw.returncode == 0, raw.stderr
+    return json.loads(resolved.stdout), json.loads(raw.stdout)
+
+
+@pytest.mark.parametrize("project", [None, "bp-test-0123456789ab"])
+def test_top_level_volumes_are_exactly_the_stack_volumes(project):
+    assert volume_violations(*models("compose.yaml", project=project)) == []
+
+
+# --- mutants that must stay killed ---------------------------------------------------
+
+RULES = {
+    "literal": lambda cfg, raw: literal_secret_violations(cfg),
+    "read": lambda cfg, raw: secret_read_violations(cfg),
+    "exec": lambda cfg, raw: final_exec_violations(cfg),
+    "health": lambda cfg, raw: healthcheck_violations(cfg),
+    "volumes": volume_violations,
+}
+MUTANTS = [
+    # finding 1: a literal secret in a script
+    ("qdrant-api-key-literal", 'api_key: "%s"', 'api_key: "hunter2hunter2"', "literal"),
+    ("valkey-requirepass-literal", 'requirepass "%s"', 'requirepass "hunter2hunter2"', "literal"),
+    ("postgres-health-literal", 'PGPASSWORD="$$(cat /secrets/postgres/superuser)"',
+     "PGPASSWORD=hunter2hunter2", "literal"),
+    ("qdrant-health-header-literal", "api-key: %s", "api-key: hunter2hunter2", "literal"),
+    ("qdrant-reads-valkey-secret", '"$$(cat /secrets/qdrant/api-key)" > /run/qdrant/config.yaml',
+     '"$$(cat /secrets/valkey/password)" > /run/qdrant/config.yaml', "literal"),
+    # finding 2: a secret in an argv, on stdout or on the exec line
+    ("valkey-exec-requirepass", "exec valkey-server /run/valkey/valkey.conf",
+     'exec valkey-server /run/valkey/valkey.conf --requirepass "$$(cat /secrets/valkey/password)"',
+     "exec"),
+    ("valkey-exec-requirepass-argv", "exec valkey-server /run/valkey/valkey.conf",
+     'exec valkey-server /run/valkey/valkey.conf --requirepass "$$(cat /secrets/valkey/password)"',
+     "read"),
+    ("qdrant-exec-api-key", "exec /qdrant/qdrant --config-path",
+     'exec /qdrant/qdrant --api-key "$$(cat /secrets/qdrant/api-key)" --config-path', "exec"),
+    ("valkey-exec-backtick", "exec valkey-server /run/valkey/valkey.conf",
+     "exec valkey-server /run/valkey/valkey.conf --requirepass `cat /secrets/valkey/password`",
+     "exec"),
+    ("valkey-health-cli-a", 'REDISCLI_AUTH="$$(cat /secrets/valkey/password)"\n'
+                            "          valkey-cli -h 127.0.0.1 ping",
+     'valkey-cli -a "$$(cat /secrets/valkey/password)" -h 127.0.0.1 ping', "read"),
+    ("postgres-health-argv-too", "psql -h 127.0.0.1 -U postgres",
+     'psql -h 127.0.0.1 -U postgres --password="$$(cat /secrets/postgres/superuser)"', "read"),
+    ("valkey-printf-to-stdout", '"$$(cat /secrets/valkey/password)" > /run/valkey/valkey.conf &&',
+     '"$$(cat /secrets/valkey/password)" &&', "read"),
+    ("valkey-printf-off-tmpfs", "> /run/valkey/valkey.conf &&\n        exec",
+     "> /data/valkey.conf &&\n        exec", "read"),
+    ("valkey-secret-in-server-env", "exec valkey-server",
+     'VALKEY_PASSWORD="$$(cat /secrets/valkey/password)" valkey-server', "read"),
+    # finding 3: a disabled or missing health check
+    ("postgres-health-disabled", "    healthcheck:\n      <<: *health\n      # An authenticated query",
+     "    healthcheck:\n      <<: *health\n      disable: true\n      # An authenticated query",
+     "health"),
+    ("front-health-missing", '      # The image\'s check asks /healthz, which passes only when every '
+                             'service does.\n      test: ["CMD", "/opt/bp/bin/healthcheck"]',
+     "      # no test", "health"),
+    # finding 4: host binds through a volume definition, extra, external or shared volumes
+    ("postgres-data-driver-bind", "  postgres-data: {}",
+     "  postgres-data: {driver: local, driver_opts: {type: none, o: bind, device: /etc}}",
+     "volumes"),
+    ("extra-volume", "  event-router-data: {}", "  event-router-data: {}\n  secrets2: {}", "volumes"),
+    ("external-volume", "  valkey-data: {}", "  valkey-data: {external: true}", "volumes"),
+    ("fixed-volume-name", "  qdrant-data: {}", "  qdrant-data: {name: bulletproofsoftware_qdrant-data}",
+     "volumes"),
+]
+
+
+def mutant_models(tmp_path: Path, old: str, new: str) -> tuple[dict, dict]:
+    """compose.yaml with one mutation, written to a scratch copy (the repo file is untouched)."""
+    text = (REPO_ROOT / "compose.yaml").read_text()
+    assert text.count(old) == 1, f"mutation anchor not unique in compose.yaml: {old!r}"
+    mutated = tmp_path / "compose.yaml"
+    mutated.write_text(text.replace(old, new))
+    return models(str(mutated), project="bp-test-0123456789ab")
+
+
+@pytest.mark.parametrize("rule", sorted(RULES))
+def test_rules_hold_on_compose_yaml(rule):
+    assert RULES[rule](*models("compose.yaml", project="bp-test-0123456789ab")) == []
+
+
+@pytest.mark.parametrize("old, new, rule", [m[1:] for m in MUTANTS], ids=[m[0] for m in MUTANTS])
+def test_rule_kills_mutant(tmp_path, old, new, rule):
+    assert RULES[rule](*mutant_models(tmp_path, old, new)) != []
