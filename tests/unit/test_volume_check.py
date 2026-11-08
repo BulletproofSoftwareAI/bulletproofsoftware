@@ -206,7 +206,7 @@ def test_empty_list_exits_2(shell, linux, tmp_path):
     assert f"volume list {lst} names no mount points" in proc.stderr
 
 
-@pytest.mark.parametrize("bad", ["relative/path", "", " /lead", "~/x"])
+@pytest.mark.parametrize("bad", ["relative/path", "", "~/x", " lead/x"])
 def test_relative_paths_exit_2(shell, linux, tmp_path, bad):
     proc = run(shell, bad, mountinfo=linux)
     assert proc.returncode == 2
@@ -214,6 +214,27 @@ def test_relative_paths_exit_2(shell, linux, tmp_path, bad):
     lst = tmp_path / "volume-mounts"
     lst.write_text(bad + "\n" if bad else "x\n")
     assert run(shell, mountinfo=linux, mounts_list=lst).returncode == 2
+
+
+def test_arguments_are_not_trimmed(shell, linux):
+    proc = run(shell, " /data", mountinfo=linux)
+    assert proc.returncode == 2
+    assert "must be an absolute path" in proc.stderr
+
+
+def test_list_lines_are_trimmed_of_whitespace_and_cr(shell, linux, tmp_path):
+    lst = tmp_path / "volume-mounts"
+    lst.write_bytes(b"# stack volumes\r\n   /var/lib/postgresql/data  \n/data\r\n"
+                    b"\t/qdrant/storage\t\r\n  # indented comment \r\n \r\n/mnt/with space\ttab\r\n")
+    proc = run(shell, mountinfo=linux, mounts_list=lst)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.splitlines() == [
+        volume_ok("/var/lib/postgresql/data"),
+        bind_warning("/data", "ext4"),
+        volume_ok("/qdrant/storage"),
+        volume_ok("/mnt/with space\ttab"),
+    ]
+    assert "\r" not in proc.stdout
 
 
 def test_multiline_argument_exits_2(shell, linux):

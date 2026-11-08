@@ -92,7 +92,11 @@ else
       *[![:space:]]*) ;;
       *) continue ;;
     esac
-    case ${line#"${line%%[![:space:]]*}"} in
+    # Trim surrounding whitespace, CR included ([:space:]), so indented and
+    # CRLF lines name the same path.
+    line=${line#"${line%%[![:space:]]*}"}
+    line=${line%"${line##*[![:space:]]}"}
+    case $line in
       '#'*) continue ;;
     esac
     add_path "$line"
