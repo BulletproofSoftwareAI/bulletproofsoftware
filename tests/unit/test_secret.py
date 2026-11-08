@@ -475,6 +475,41 @@ def test_symlinked_service_dir_outside_the_root_refused(sec, tmp_path):
     assert sorted(p.name for p in outside.iterdir()) == ["k"]
 
 
+@pytest.mark.parametrize("trailing", ["", "/", "//"])
+def test_symlinked_secrets_root_refused(sec, victim, tmp_path, trailing):
+    f, value, gid, mode = victim
+    link = tmp_path / "root-link"
+    link.symlink_to(sec.root)
+    sec.extra["BP_SECRETS_DIR"] = str(link) + trailing
+    for args in (("postgres", "superuser"), ("--generate", "postgres", "superuser"),
+                 ("--generate", "memory", "fresh")):
+        proc = sec.run(*args)
+        assert proc.returncode == 5, (args, proc.stderr)
+        assert proc.stdout == ""
+        assert proc.stderr == f"secret: secrets root {link} is a symbolic link; refused\n"
+        assert value not in proc.stderr
+    assert_untouched(f, value, gid, mode)
+    assert sorted(p.name for p in sec.root.iterdir()) == ["postgres"]
+
+
+def test_dangling_symlinked_secrets_root_refused(sec, tmp_path):
+    link = tmp_path / "root-link"
+    link.symlink_to(tmp_path / "planted-root")
+    sec.extra["BP_SECRETS_DIR"] = str(link)
+    for args in (("memory", "k"), ("--generate", "memory", "k")):
+        proc = sec.run(*args)
+        assert proc.returncode == 5, (args, proc.stderr)
+        assert "is a symbolic link; refused" in proc.stderr
+    assert not (tmp_path / "planted-root").exists()
+
+
+def test_secrets_root_with_trailing_slash_still_works(sec):
+    sec.extra["BP_SECRETS_DIR"] = str(sec.root) + "//"
+    assert sec.run("--generate", "memory", "k").returncode == 0
+    proc = sec.run("memory", "k")
+    assert (proc.returncode, proc.stdout) == (0, sec.path("memory", "k").read_text() + "\n")
+
+
 def test_read_needs_the_placeholder_list(sec, tmp_path):
     write_secret(sec, "memory", "k", "x" * 43)
     sec.placeholders = tmp_path / "absent.txt"
