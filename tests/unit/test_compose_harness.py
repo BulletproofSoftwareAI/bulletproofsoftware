@@ -180,10 +180,19 @@ def test_volume_targets():
 def test_compose_env_sets_tag_and_drops_overrides():
     base = {"PATH": "/bin", "COMPOSE_FILE": "x.yaml", "COMPOSE_PROJECT_NAME": "other",
             "COMPOSE_PROFILES": "all"}
-    env = ch.compose_env(base, None)
-    assert env == {"PATH": "/bin", "BP_TAG": "dev"}
-    assert ch.compose_env({"BP_TAG": "rc1"}, None)["BP_TAG"] == "rc1"
-    assert ch.compose_env({"BP_TAG": "rc1"}, "rc2")["BP_TAG"] == "rc2"
+    p = "bp-test-0123456789ab"
+    env = ch.compose_env(base, None, p)
+    assert env == {"PATH": "/bin", "BP_TAG": "dev", "BP_NAME_PREFIX": p}
+    assert ch.compose_env({"BP_TAG": "rc1"}, None, p)["BP_TAG"] == "rc1"
+    assert ch.compose_env({"BP_TAG": "rc1"}, "rc2", p)["BP_TAG"] == "rc2"
+    assert ch.compose_env({"BP_NAME_PREFIX": "bulletproofsoftware"}, None, p)["BP_NAME_PREFIX"] == p
+    with pytest.raises(ValueError):
+        ch.compose_env({}, None, "bulletproofsoftware")
+
+
+def test_stack_names_containers_after_the_project():
+    st = ch.Stack("bp-test-0123456789ab", env={"BP_NAME_PREFIX": "bulletproofsoftware"})
+    assert st.env["BP_NAME_PREFIX"] == "bp-test-0123456789ab"
 
 
 def test_base_cmd_uses_project_and_both_files_in_order(tmp_path):

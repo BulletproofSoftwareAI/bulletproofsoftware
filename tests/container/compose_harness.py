@@ -182,10 +182,18 @@ def volume_targets(config: dict, service: str) -> list[str]:
             if isinstance(v, dict) and v.get("type") == "volume"]
 
 
-def compose_env(base: dict[str, str], tag: str | None) -> dict[str, str]:
-    """Environment for every compose call: ``BP_TAG`` set, compose overrides removed."""
+def compose_env(base: dict[str, str], tag: str | None, project: str) -> dict[str, str]:
+    """Environment for every compose call.
+
+    ``BP_TAG`` is set, compose overrides are removed, and ``BP_NAME_PREFIX`` is the
+    project name, so compose.yaml's ``container_name`` values are unique per test
+    stack and never collide with a real install.
+    """
+    if not PROJECT_RE.match(project):
+        raise ValueError(f"project must match {PROJECT_RE.pattern}, got {project!r}")
     env = {k: v for k, v in base.items() if k not in COMPOSE_ENV_OVERRIDES}
     env["BP_TAG"] = tag or base.get("BP_TAG") or DEFAULT_TAG
+    env["BP_NAME_PREFIX"] = project
     return env
 
 
@@ -203,7 +211,7 @@ class Stack:
         self.project = project
         self.root = root
         self.files = [root / f for f in COMPOSE_FILES] + [Path(p) for p in extra_files]
-        self.env = compose_env(dict(os.environ if env is None else env), tag)
+        self.env = compose_env(dict(os.environ if env is None else env), tag, project)
         self._front: tuple[str, int] | None = None
 
     # command plumbing
@@ -231,7 +239,8 @@ class Stack:
     # lifecycle
 
     def up(self) -> None:
-        self.compose("up", "-d", check=True)
+        # --no-build: tests run the prebuilt ${BP_TAG} images; a missing image fails.
+        self.compose("up", "-d", "--no-build", check=True)
 
     def down(self) -> subprocess.CompletedProcess:
         self._front = None
