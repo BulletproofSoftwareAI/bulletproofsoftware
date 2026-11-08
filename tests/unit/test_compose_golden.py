@@ -1,15 +1,20 @@
 """Golden pinning of what every container runs (owner ruling 2026-11-08: "Pin exact commands").
 
-REVIEW RULE. tests/unit/golden/compose-commands*.json pin, per service, the exact
-entrypoint, command, health check (test and timings), user, groups, capabilities,
-security options, read-only flag, networks, ports, mounts, tmpfs, environment,
-image, dependencies and the set of keys, as `docker compose config --format json`
-resolves them. Any change to these is a change to what runs, so:
+REVIEW RULE. tests/unit/golden/compose-commands*.json pin the resolved model as
+`docker compose config --format json --profile '*'` emits it: every service
+(profiled ones included) with the full value of every key it sets (entrypoint,
+command, the whole health check, user, groups, capabilities, security options,
+mounts, networks, ports, environment, image, the whole build section, ...) and
+the set of its keys; and the stack's name, networks, volumes, secrets and configs
+in full. Only build.context is rewritten, to its path relative to the repo root.
+Any change to these is a change to what runs, so:
   1. a golden change is committed in the SAME commit as the compose change that
      causes it, never on its own;
   2. it is regenerated only with `python3 tests/unit/golden/regen.py
      --i-reviewed-the-diff`, after reading the diff that command prints;
-  3. the reviewer reads the golden diff, not only the compose diff.
+  3. the reviewer reads the golden diff, not only the compose diff;
+  4. no compose override file is committed: a bare `docker compose up` merges
+     compose.override.yaml unasked, and these tests (explicit -f) never read it.
 The pattern rules in test_compose_config.py stay as a second layer: they explain
 why a command is unsafe; this test makes any unreviewed change fail, including
 variants no pattern anticipates.
@@ -30,31 +35,52 @@ sys.path.insert(0, str(GOLDEN_DIR))
 import regen  # noqa: E402
 
 REGEN = "python3 tests/unit/golden/regen.py --i-reviewed-the-diff"
+SERVICES = {"init", "postgres", "qdrant", "valkey", "python-services", "front"}
+# The files `docker compose` reads on its own, next to compose.yaml, when no -f is given.
+OVERRIDE_FILES = ("compose.override.yaml", "compose.override.yml",
+                  "docker-compose.override.yaml", "docker-compose.override.yml")
+ABSENT = object()
 
 
 def golden(name: str) -> dict:
     return json.loads((GOLDEN_DIR / name).read_text())
 
 
+def _show(value: object) -> str:
+    return "<absent>\n" if value is ABSENT else regen.render(value)
+
+
 def mismatch_report(want: dict, got: dict) -> str:
-    """A unified diff per service (and for the stack-level fields) that differs."""
+    """A unified diff per service, and per stack-level key, that differs.
+
+    A missing service is shown as <absent>, never as an empty one; every top-level
+    key of either side is compared, not a fixed list.
+    """
     parts = []
-    names = sorted(set(want["services"]) | set(got["services"]))
-    for name in names:
-        a = regen.render(want["services"].get(name) or {}).splitlines(keepends=True)
-        b = regen.render(got["services"].get(name) or {}).splitlines(keepends=True)
+    want_services = want.get("services") or {}
+    got_services = got.get("services") or {}
+    for name in sorted(set(want_services) | set(got_services)):
+        a = _show(want_services.get(name, ABSENT)).splitlines(keepends=True)
+        b = _show(got_services.get(name, ABSENT)).splitlines(keepends=True)
         if a != b:
             parts.append("".join(difflib.unified_diff(a, b, f"golden/{name}", f"compose/{name}")))
-    for key in ("name", "volumes", "networks"):
-        if want.get(key) != got.get(key):
-            parts.append(f"--- golden {key}: {want.get(key)!r}\n+++ compose {key}: {got.get(key)!r}\n")
+    for key in sorted((set(want) | set(got)) - {"services"}):
+        a = _show(want.get(key, ABSENT)).splitlines(keepends=True)
+        b = _show(got.get(key, ABSENT)).splitlines(keepends=True)
+        if a != b:
+            parts.append("".join(difflib.unified_diff(a, b, f"golden/{key}", f"compose/{key}")))
     return "".join(parts)
 
 
 def check(golden_name: str, files: tuple[str, ...], root: Path = REPO_ROOT) -> str:
-    got = regen.project(regen.compose_model(files, root))
+    got = regen.project(regen.compose_model(files, root), root)
     want = golden(golden_name)
-    return "" if got == want else mismatch_report(want, got)
+    if got == want:
+        return ""
+    # Never let a difference pass with an empty report.
+    return mismatch_report(want, got) or "".join(difflib.unified_diff(
+        regen.render(want).splitlines(keepends=True), regen.render(got).splitlines(keepends=True),
+        "golden", "compose"))
 
 
 @pytest.mark.parametrize("golden_name, files", sorted(regen.GOLDENS.items()))
@@ -66,11 +92,52 @@ def test_service_runtime_matches_golden(golden_name, files):
 
 
 def test_goldens_cover_every_service_and_no_host_path():
+    paths = regen.host_paths(REPO_ROOT)
+    assert {str(Path.home()), str(Path.home().resolve()), str(REPO_ROOT.resolve())} <= set(paths)
     for name in regen.GOLDENS:
         text = (GOLDEN_DIR / name).read_text()
-        assert str(REPO_ROOT) not in text and str(Path.home()) not in text
-        assert set(json.loads(text)["services"]) == {
-            "init", "postgres", "qdrant", "valkey", "python-services", "front"}
+        assert not [p for p in paths if p in text], name
+        data = json.loads(text)
+        # Exactly the six services: a profiled extra one, once pinned, fails here.
+        assert set(data["services"]) == SERVICES, name
+        assert {k: v["build"]["context"] for k, v in data["services"].items() if "build" in v} == {
+            "init": "images/init", "python-services": "images/python-services",
+            "front": "images/front"}, name
+        assert set(data) == {"name", "services", "networks", "volumes", "secrets", "configs"}, name
+
+
+def override_files(root: Path) -> list[str]:
+    return [name for name in OVERRIDE_FILES if (root / name).exists()]
+
+
+def test_no_compose_override_file_is_committed(tmp_path):
+    found = override_files(REPO_ROOT)
+    assert not found, (
+        f"{', '.join(found)} at the repo root: a bare `docker compose up` merges it into "
+        "compose.yaml unasked, so whatever it sets (privileged, host mounts, other commands) "
+        "would run unreviewed. These tests pass explicit -f files and never read it. Put the "
+        "change in compose.yaml (with the golden) or in a file that is passed with -f.")
+    # The check sees every name compose looks for.
+    for name in OVERRIDE_FILES:
+        (tmp_path / name).write_text("services: {}\n")
+    assert override_files(tmp_path) == list(OVERRIDE_FILES)
+
+
+def test_build_context_outside_the_root_is_refused(tmp_path):
+    root = tmp_path / "repo"
+    (root / "images").mkdir(parents=True)
+    build = {"context": str(tmp_path / "elsewhere")}
+    model = {"services": {"front": {"build": build}}}
+    with pytest.raises(regen.ComposeError, match="outside the repo root"):
+        regen.project(model, root)
+    build["context"] = str(root / "images" / ".." / ".." / "elsewhere")
+    with pytest.raises(regen.ComposeError, match="outside the repo root"):
+        regen.project(model, root)
+    build["context"] = "https://example.invalid/evil.git"
+    with pytest.raises(regen.ComposeError, match="not a path inside the repo root"):
+        regen.project(model, root)
+    build["context"] = str(root / "images" / "front")
+    assert regen.project(model, root)["services"]["front"]["build"] == {"context": "images/front"}
 
 
 def test_regen_refuses_without_the_review_flag(tmp_path, monkeypatch, capsys):
@@ -84,6 +151,12 @@ def test_regen_refuses_without_the_review_flag(tmp_path, monkeypatch, capsys):
     assert "refusing to write" in out.err
     assert "+++ b/tests/unit/golden/compose-commands.json" in out.out
     assert all((golden_copy / n).read_text() == "{}\n" for n in regen.GOLDENS)
+    # No abbreviation: --i (or any prefix) is an argument error, never the review flag.
+    for abbrev in (["--i"], ["--i-reviewed"], ["--i-reviewed-the-dif"]):
+        with pytest.raises(SystemExit) as exc:
+            regen.main(abbrev)
+        assert exc.value.code == 2, abbrev
+        assert all((golden_copy / n).read_text() == "{}\n" for n in regen.GOLDENS), abbrev
     assert regen.main(["--i-reviewed-the-diff"]) == 0
     assert all((golden_copy / n).read_text() == (GOLDEN_DIR / n).read_text() for n in regen.GOLDENS)
 
@@ -98,6 +171,11 @@ PY_TEST = ("      # The image's check exercises each service it supervises.\n"
            '      test: ["CMD", "/opt/bp/bin/healthcheck"]')
 QDRANT_GROUPS = '    group_add: ["7002"]\n'
 VALKEY_USER = '    user: "999:1000"\n'
+FRONT_BUILD = "      context: images/front\n"
+EDGE = "  edge: {}\n"
+NETWORKS_BLOCK = "\nnetworks:\n  edge: {}\n"
+DEBUG_SERVICE = ("\n  debug:\n    image: alpine:3.22\n    profiles: [debug]\n    privileged: true\n"
+                 "    pid: host\n    network_mode: host\n")
 GOLDEN_MUTANTS = [
     ("or-subshell-true", VALKEY_HEALTH, VALKEY_HEALTH + " || (true)"),
     ("or-group-true", VALKEY_HEALTH, VALKEY_HEALTH + " || { true; }"),
@@ -115,6 +193,15 @@ GOLDEN_MUTANTS = [
     ("auth-header", QDRANT_GROUPS, QDRANT_GROUPS + '    command: ["--auth-header=hunter2"]\n'),
     ("split-flag-in-healthcheck", PY_TEST,
      '      test: ["CMD", "/opt/bp/bin/healthcheck", "--token", "hunter2hunter2"]'),
+    # Fields the first projection reduced to a key name, or left out of the model.
+    ("build-dockerfile", FRONT_BUILD, FRONT_BUILD + "      dockerfile: Dockerfile.evil\n"),
+    ("build-args", FRONT_BUILD, FRONT_BUILD + "      args: {BASE: evil/img}\n"),
+    ("build-privileged", FRONT_BUILD, FRONT_BUILD + "      privileged: true\n"),
+    ("network-driver-opts", EDGE,
+     '  edge: {driver_opts: {com.docker.network.bridge.host_binding_ipv4: "0.0.0.0"}}\n'),
+    ("network-external", EDGE, "  edge: {external: true}\n"),
+    ("profiled-privileged-service", NETWORKS_BLOCK, DEBUG_SERVICE + NETWORKS_BLOCK),
+    ("healthcheck-start-interval", FRONT_TEST, FRONT_TEST + "\n      start_interval: 1h"),
 ]
 
 

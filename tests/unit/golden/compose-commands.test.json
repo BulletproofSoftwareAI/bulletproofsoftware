@@ -1,15 +1,24 @@
 {
+  "configs": {},
   "name": "bulletproofsoftware",
   "networks": {
     "edge": {
-      "internal": false
+      "ipam": {},
+      "name": "bulletproofsoftware_edge"
     },
     "internal": {
-      "internal": true
+      "internal": true,
+      "ipam": {},
+      "name": "bulletproofsoftware_internal"
     }
   },
+  "secrets": {},
   "services": {
     "front": {
+      "build": {
+        "context": "images/front",
+        "dockerfile": "Dockerfile"
+      },
       "cap_drop": [
         "ALL"
       ],
@@ -26,10 +35,7 @@
         }
       },
       "entrypoint": null,
-      "environment": null,
-      "group_add": null,
       "healthcheck": {
-        "disable": null,
         "interval": "10s",
         "retries": 6,
         "start_period": "30s",
@@ -58,7 +64,6 @@
         "tmpfs",
         "user"
       ],
-      "network_mode": null,
       "networks": {
         "edge": null,
         "internal": null
@@ -81,25 +86,25 @@
         "/run",
         "/tmp"
       ],
-      "user": "7200:7200",
-      "volumes": null
+      "user": "7200:7200"
     },
     "init": {
+      "build": {
+        "context": "images/init",
+        "dockerfile": "Dockerfile"
+      },
       "cap_drop": [
         "ALL"
       ],
       "command": null,
       "container_name": "bulletproofsoftware-init",
-      "depends_on": null,
       "entrypoint": null,
-      "environment": null,
       "group_add": [
         "7001",
         "7002",
         "7003",
         "7004"
       ],
-      "healthcheck": null,
       "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
       "keys": [
         "build",
@@ -119,8 +124,6 @@
         "volumes"
       ],
       "network_mode": "none",
-      "networks": null,
-      "ports": null,
       "pull_policy": "never",
       "read_only": true,
       "restart": "no",
@@ -184,7 +187,6 @@
         "7001"
       ],
       "healthcheck": {
-        "disable": null,
         "interval": "10s",
         "retries": 6,
         "start_period": "30s",
@@ -213,12 +215,9 @@
         "user",
         "volumes"
       ],
-      "network_mode": null,
       "networks": {
         "internal": null
       },
-      "ports": null,
-      "pull_policy": null,
       "read_only": true,
       "restart": "unless-stopped",
       "security_opt": [
@@ -247,6 +246,10 @@
       ]
     },
     "python-services": {
+      "build": {
+        "context": "images/python-services",
+        "dockerfile": "Dockerfile"
+      },
       "cap_drop": [
         "ALL"
       ],
@@ -271,12 +274,10 @@
         }
       },
       "entrypoint": null,
-      "environment": null,
       "group_add": [
         "7004"
       ],
       "healthcheck": {
-        "disable": null,
         "interval": "10s",
         "retries": 6,
         "start_period": "30s",
@@ -306,11 +307,9 @@
         "user",
         "volumes"
       ],
-      "network_mode": null,
       "networks": {
         "internal": null
       },
-      "ports": null,
       "pull_policy": "never",
       "read_only": true,
       "restart": "unless-stopped",
@@ -356,12 +355,10 @@
         "-c",
         "umask 077 && printf 'service:\\n  api_key: \"%s\"\\nstorage:\\n  storage_path: /qdrant/storage\\n  snapshots_path: /qdrant/snapshots\\n' \"$$(cat /secrets/qdrant/api-key)\" > /run/qdrant/config.yaml && exec /qdrant/qdrant --config-path /run/qdrant/config.yaml"
       ],
-      "environment": null,
       "group_add": [
         "7002"
       ],
       "healthcheck": {
-        "disable": null,
         "interval": "10s",
         "retries": 6,
         "start_period": "30s",
@@ -389,12 +386,9 @@
         "user",
         "volumes"
       ],
-      "network_mode": null,
       "networks": {
         "internal": null
       },
-      "ports": null,
-      "pull_policy": null,
       "read_only": true,
       "restart": "unless-stopped",
       "security_opt": [
@@ -440,12 +434,10 @@
         "-c",
         "umask 077 && printf 'requirepass \"%s\"\\ndir /data\\nappendonly yes\\n' \"$$(cat /secrets/valkey/password)\" > /run/valkey/valkey.conf && exec valkey-server /run/valkey/valkey.conf"
       ],
-      "environment": null,
       "group_add": [
         "7003"
       ],
       "healthcheck": {
-        "disable": null,
         "interval": "10s",
         "retries": 6,
         "start_period": "30s",
@@ -473,12 +465,9 @@
         "user",
         "volumes"
       ],
-      "network_mode": null,
       "networks": {
         "internal": null
       },
-      "ports": null,
-      "pull_policy": null,
       "read_only": true,
       "restart": "unless-stopped",
       "security_opt": [
@@ -507,11 +496,21 @@
       ]
     }
   },
-  "volumes": [
-    "event-router-data",
-    "postgres-data",
-    "qdrant-data",
-    "secrets",
-    "valkey-data"
-  ]
+  "volumes": {
+    "event-router-data": {
+      "name": "bulletproofsoftware_event-router-data"
+    },
+    "postgres-data": {
+      "name": "bulletproofsoftware_postgres-data"
+    },
+    "qdrant-data": {
+      "name": "bulletproofsoftware_qdrant-data"
+    },
+    "secrets": {
+      "name": "bulletproofsoftware_secrets"
+    },
+    "valkey-data": {
+      "name": "bulletproofsoftware_valkey-data"
+    }
+  }
 }

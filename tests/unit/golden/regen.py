@@ -5,22 +5,31 @@ Usage:
   python3 tests/unit/golden/regen.py                       print the diff, write nothing
   python3 tests/unit/golden/regen.py --i-reviewed-the-diff print the diff and write it
 
-The goldens pin, per service, exactly what each container runs and how it is
-confined, as `docker compose config --format json` resolves it (sorted keys, "$"
-re-escaped as "$$" the way compose emits it):
+The goldens pin the whole resolved model, as `docker compose config --format json
+--profile '*'` emits it (every profile, so a profiled service is pinned too; sorted
+keys, "$" re-escaped as "$$" the way compose emits it):
   compose-commands.json       compose.yaml
   compose-commands.test.json  compose.yaml + compose.test.yaml
+Per service: the full value of every key (build, healthcheck, ... included), plus
+``keys``, the sorted key names. Stack level: name, networks, volumes, secrets and
+configs, in full (absent ones as {}). The one rewrite: each build.context, an
+absolute host path in the model, is pinned as its path relative to the repo root
+(for example "images/front"); a context outside the repo root is refused. Any
+other host path left in the projection (repo root or $HOME, as given or resolved)
+is refused too, so nothing machine-specific is ever pinned.
 
 A golden change belongs in the same commit as the compose change that causes it,
 and is reviewed with it (see tests/unit/test_compose_golden.py).
 
 Exit codes: 0 goldens up to date or written; 1 a diff exists and the flag was not
-given; 2 compose could not be read.
+given; 2 compose could not be read, the projection was refused, or the arguments
+were invalid (flags are never abbreviated: --i is an error, not the review flag).
 """
 
 from __future__ import annotations
 
 import argparse
+import copy
 import difflib
 import json
 import os
@@ -34,22 +43,24 @@ GOLDENS = {
     "compose-commands.json": ("compose.yaml",),
     "compose-commands.test.json": ("compose.yaml", "compose.test.yaml"),
 }
-PINNED = ("entrypoint", "command", "user", "group_add", "cap_drop", "security_opt",
-          "read_only", "networks", "ports", "volumes", "tmpfs", "environment", "image",
-          "depends_on", "restart", "network_mode", "pull_policy", "container_name")
-HEALTH_PINNED = ("test", "interval", "timeout", "retries", "start_period", "disable")
+STACK_PINNED = ("networks", "volumes", "secrets", "configs")
 
 
 class ComposeError(Exception):
-    """docker compose could not render the model (exit 2)."""
+    """docker compose could not render the model, or it cannot be pinned (exit 2)."""
 
 
 def compose_model(files: tuple[str, ...] | list[str], root: Path = REPO_ROOT) -> dict:
-    """The resolved model, with BP_* and COMPOSE_* removed so defaults apply."""
+    """The resolved model, with BP_* and COMPOSE_* removed so defaults apply.
+
+    ``--profile '*'`` enables every profile: without it compose config leaves out
+    any service that has ``profiles:``, and such a service would go unpinned.
+    """
     env = {k: v for k, v in os.environ.items() if not k.startswith(("BP_", "COMPOSE_"))}
     args = ["docker", "compose"]
     for f in files:
         args += ["-f", str(f)]
+    args += ["--profile", "*"]
     proc = subprocess.run([*args, "config", "--format", "json"], cwd=root, env=env,
                           capture_output=True, text=True, timeout=120)
     if proc.returncode != 0:
@@ -57,39 +68,69 @@ def compose_model(files: tuple[str, ...] | list[str], root: Path = REPO_ROOT) ->
     return json.loads(proc.stdout)
 
 
-def project(model: dict) -> dict:
-    """The pinned runtime of every service.
+def relative_context(name: str, context: str, root: Path) -> str:
+    """A build context as its posix path relative to the repo root.
 
-    Besides the pinned fields, ``keys`` lists every key the service sets, so a new
-    key (privileged, cap_add, pid, ...) changes the golden too. Build contexts are
-    left out: they are absolute host paths.
+    compose config emits the context as an absolute host path; pinning it as is
+    would tie the golden to one checkout. A context outside the root (a remote URL,
+    a sibling folder, a ".." escape) is refused, so it is never pinned.
     """
-    out = {}
-    for name, spec in sorted(model.get("services", {}).items()):
-        entry = {key: spec.get(key) for key in PINNED}
-        hc = spec.get("healthcheck")
-        entry["healthcheck"] = None if hc is None else {k: hc.get(k) for k in HEALTH_PINNED}
+    base = root.resolve()
+    path = Path(context)
+    if not path.is_absolute():
+        raise ComposeError(f"service {name!r}: build context {context!r} is not a path "
+                           f"inside the repo root; refusing to pin it")
+    try:
+        return path.resolve().relative_to(base).as_posix()
+    except ValueError:
+        raise ComposeError(f"service {name!r}: build context {context!r} is outside the "
+                           f"repo root {base}; refusing to pin it") from None
+
+
+def project(model: dict, root: Path = REPO_ROOT) -> dict:
+    """The pinned runtime of every service and the stack-level resources.
+
+    Every service key is pinned with its full value as compose config emits it
+    (build and healthcheck in full too: nothing is allow-listed, so a new key or a
+    new sub-key changes the golden). ``keys`` lists the key names as well. The only
+    rewrite is build.context, made relative to ``root``. At stack level the name
+    and the full networks, volumes, secrets and configs are pinned ({} if absent).
+    """
+    services = {}
+    for name, spec in sorted((model.get("services") or {}).items()):
+        entry = copy.deepcopy(spec)
+        build = entry.get("build")
+        if isinstance(build, dict) and "context" in build:
+            build["context"] = relative_context(name, build["context"], root)
         entry["keys"] = sorted(spec)
-        out[name] = entry
-    return {"name": model.get("name"), "services": out,
-            "volumes": sorted(model.get("volumes") or {}),
-            "networks": {k: {"internal": bool((v or {}).get("internal"))}
-                         for k, v in sorted((model.get("networks") or {}).items())}}
+        services[name] = entry
+    stack = {key: copy.deepcopy(model.get(key) or {}) for key in STACK_PINNED}
+    return {"name": model.get("name"), "services": services, **stack}
 
 
-def render(data: dict) -> str:
+def host_paths(root: Path = REPO_ROOT) -> list[str]:
+    """The machine-specific prefixes a golden must never contain."""
+    paths = {str(root), str(root.resolve()), str(Path.home()), str(Path.home().resolve())}
+    return sorted(p for p in paths if p not in ("", "/"))
+
+
+def render(data: object) -> str:
     return json.dumps(data, indent=2, sort_keys=True) + "\n"
 
 
 def expected(files: tuple[str, ...], root: Path = REPO_ROOT) -> str:
-    text = render(project(compose_model(files, root)))
-    if str(root) in text or str(Path.home()) in text:
-        raise ComposeError("the projection contains a host path; refusing to pin it")
+    text = render(project(compose_model(files, root), root))
+    found = [p for p in host_paths(root) if p in text]
+    if found:
+        raise ComposeError(f"the projection contains a host path ({', '.join(found)}); "
+                           f"refusing to pin it")
     return text
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    # allow_abbrev=False: argparse would otherwise accept --i (or any other prefix)
+    # as --i-reviewed-the-diff and write the goldens.
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], allow_abbrev=False)
     parser.add_argument("--i-reviewed-the-diff", action="store_true",
                         help="write the goldens after printing the diff")
     args = parser.parse_args(argv)
