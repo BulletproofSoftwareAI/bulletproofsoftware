@@ -1,0 +1,28 @@
+1673 1355 0:132 / / ro,relatime - overlay overlay rw,lowerdir=/var/lib/desktop-containerd/daemon/io.containerd.snapshotter.v1.overlayfs/snapshots/171825/fs:/var/lib/desktop-containerd/daemon/io.containerd.snapshotter.v1.overlayfs/snapshots/170144/fs:/var/lib/desktop-containerd/daemon/io.containerd.snapshotter.v1.overlayfs/snapshots/170143/fs:/var/lib/desktop-containerd/daemon/io.containerd.snapshotter.v1.overlayfs/snapshots/170142/fs:/var/lib/desktop-containerd/daemon/io.containerd.snapshotter.v1.overlayfs/snapshots/170141/fs:/var/lib/desktop-containerd/daemon/io.containerd.snapshotter.v1.overlayfs/snapshots/170140/fs:/var/lib/desktop-containerd/daemon/io.containerd.snapshotter.v1.overlayfs/snapshots/170139/fs:/var/lib/desktop-containerd/daemon/io.containerd.snapshotter.v1.overlayfs/snapshots/170138/fs,upperdir=/var/lib/desktop-containerd/daemon/io.containerd.snapshotter.v1.overlayfs/snapshots/171826/fs,workdir=/var/lib/desktop-containerd/daemon/io.containerd.snapshotter.v1.overlayfs/snapshots/171826/work,nouserxattr
+1675 1673 0:335 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw
+1676 1673 0:336 / /dev rw,nosuid - tmpfs tmpfs rw,size=65536k,mode=755
+1677 1676 0:337 / /dev/pts rw,nosuid,noexec,relatime - devpts devpts rw,gid=5,mode=620,ptmxmode=666
+1678 1673 0:338 / /sys ro,nosuid,nodev,noexec,relatime - sysfs sysfs ro
+1679 1678 0:41 / /sys/fs/cgroup ro,nosuid,nodev,noexec,relatime - cgroup2 cgroup rw
+1681 1676 0:333 / /dev/mqueue rw,nosuid,nodev,noexec,relatime - mqueue mqueue rw
+1682 1676 0:339 / /dev/shm rw,nosuid,nodev,noexec,relatime - tmpfs shm rw,size=65536k
+1683 1673 0:52 /HOST/bind-src /bind rw,nosuid,nodev,relatime - fakeowner /run/host_mark/private rw,fakeowner
+1684 1673 0:52 /HOST/bind-src /bind-ro ro,nosuid,nodev,relatime - fakeowner /run/host_mark/private rw,fakeowner
+1685 1673 0:340 / /scratch rw,nosuid,nodev,noexec,relatime - tmpfs tmpfs rw
+1686 1673 254:1 /docker/volumes/d6d8028ea935820dd2433d93db823b891e014d9298f029fac654adb1f143a140/_data /vol rw,relatime master:1 - ext4 /dev/vda1 rw,discard,noauto_da_alloc
+1687 1673 254:1 /docker/volumes/68c140000e2e3ab8227adb306b83743e1b88725b8d315e9a77e471de04f31dca/_data /vol-ro ro,relatime master:1 - ext4 /dev/vda1 rw,discard,noauto_da_alloc
+1688 1673 0:52 /HOST/bind\040src\040sp /with\040space rw,nosuid,nodev,relatime - fakeowner /run/host_mark/private rw,fakeowner
+1689 1673 254:1 /docker/containers/345b0f3e6a9513107f401276a6699bc90642f5c27dc7241a3778d0e5e382485a/hostname /etc/hostname ro,relatime - ext4 /dev/vda1 rw,discard,noauto_da_alloc
+1690 1673 254:1 /docker/containers/345b0f3e6a9513107f401276a6699bc90642f5c27dc7241a3778d0e5e382485a/hosts /etc/hosts ro,relatime - ext4 /dev/vda1 rw,discard,noauto_da_alloc
+1691 1673 254:1 /docker/containers/345b0f3e6a9513107f401276a6699bc90642f5c27dc7241a3778d0e5e382485a/resolv.conf /etc/resolv.conf ro,relatime - ext4 /dev/vda1 rw,discard,noauto_da_alloc
+1356 1675 0:335 /bus /proc/bus ro,nosuid,nodev,noexec,relatime - proc proc rw
+1357 1675 0:335 /fs /proc/fs ro,nosuid,nodev,noexec,relatime - proc proc rw
+1358 1675 0:335 /irq /proc/irq ro,nosuid,nodev,noexec,relatime - proc proc rw
+1359 1675 0:335 /sys /proc/sys ro,nosuid,nodev,noexec,relatime - proc proc rw
+1360 1675 0:335 /sysrq-trigger /proc/sysrq-trigger ro,nosuid,nodev,noexec,relatime - proc proc rw
+1362 1675 0:336 /null /proc/interrupts rw,nosuid - tmpfs tmpfs rw,size=65536k,mode=755
+1364 1675 0:336 /null /proc/kcore rw,nosuid - tmpfs tmpfs rw,size=65536k,mode=755
+1366 1675 0:336 /null /proc/keys rw,nosuid - tmpfs tmpfs rw,size=65536k,mode=755
+1368 1675 0:341 / /proc/scsi ro,relatime - tmpfs tmpfs ro,size=4k,nr_inodes=1
+1369 1675 0:336 /null /proc/timer_list rw,nosuid - tmpfs tmpfs rw,size=65536k,mode=755
+1392 1678 0:341 / /sys/firmware ro,relatime - tmpfs tmpfs ro,size=4k,nr_inodes=1
