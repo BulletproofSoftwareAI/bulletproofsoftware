@@ -1,0 +1,13 @@
+# Ownership of each volume's root: "<volume> <uid> <gid> <mode>".
+# The init image pre-creates its mount point for each volume (/secrets, and
+# /mnt/volumes/<volume>) with this owner and mode. init is the first container
+# to mount an empty volume, so Docker copies this ownership into the volume
+# and the store that writes it finds its own uid there. The uid:gid equals the
+# compose user: of the service that mounts the volume read-write (pinned by
+# tests/unit/test_compose_config.py; verified on a fresh volume by
+# tests/container/test_stores.py::test_postgres_initdb_on_fresh_volume).
+secrets 7000 7000 0700
+postgres-data 999 999 0700
+qdrant-data 1000 1000 0750
+valkey-data 999 1000 0750
+event-router-data 7100 7100 0750

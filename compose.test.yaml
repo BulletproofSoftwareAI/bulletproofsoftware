@@ -1,0 +1,17 @@
+# Test override for tests/container: docker compose -f compose.yaml -f compose.test.yaml.
+#
+# - The front door gets a random loopback port, so test stacks never collide
+#   with a real install or each other. "!override" replaces the ports list; a
+#   plain list would be appended to compose.yaml's 127.0.0.1:8080.
+# - Our own images are the locally built ${BP_TAG} images and are never pulled.
+# - The harness sets BP_NAME_PREFIX=bp-test-<id>, so container names are unique.
+
+services:
+  init:
+    pull_policy: never
+  python-services:
+    pull_policy: never
+  front:
+    pull_policy: never
+    ports: !override
+      - "127.0.0.1::8080"

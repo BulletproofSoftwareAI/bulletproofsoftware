@@ -1,0 +1,8 @@
+# Mount points 00-volume-check.sh checks in the init container: every stack
+# volume, as compose.yaml mounts it into init. Must equal init's volume targets
+# (pinned by tests/unit/test_compose_config.py).
+/secrets
+/mnt/volumes/postgres-data
+/mnt/volumes/qdrant-data
+/mnt/volumes/valkey-data
+/mnt/volumes/event-router-data
