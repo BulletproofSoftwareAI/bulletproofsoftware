@@ -243,8 +243,8 @@ def test_seed_list_is_exactly_the_plan_values():
     assert lines == SEED
 
 
-@pytest.mark.parametrize("value", ["changeme-governance-key-2", "xchangeme", " changeme",
-                                   "changeme ", "Changeme", "admin1", "# memory", "-n", "\\n"])
+@pytest.mark.parametrize("value", ["changeme-governance-key-2", "xchangeme", "change me",
+                                   "admin1", "# memory", "-n", "\\n"])
 def test_only_whole_line_matches_are_refused(sec, value):
     write_secret(sec, "memory", "k", value)
     proc = sec.run("memory", "k")
@@ -255,10 +255,65 @@ def test_only_whole_line_matches_are_refused(sec, value):
 def test_comments_and_blank_lines_in_the_list_are_ignored(sec, tmp_path):
     sec.placeholders = tmp_path / "placeholders.txt"
     sec.placeholders.write_text("# a comment\n  # indented comment\n\n   \nbad-one\n")
-    for value, code in [("# a comment", 0), ("  # indented comment", 0), ("   ", 0),
-                        ("bad-one", 3)]:
+    for value, code in [("# a comment", 0), ("# indented comment", 0), ("bad-one", 3)]:
         write_secret(sec, "memory", "k", value)
         assert sec.run("memory", "k").returncode == code, value
+
+
+@pytest.mark.parametrize("value, why", [
+    ("changeme\r", "contains a control character"),
+    ("changeme\r\n", "contains a control character"),
+    ("password\t", "contains a control character"),
+    ("pass\x1bword", "contains a control character"),
+    ("pass\x7fword", "contains a control character"),
+    (" changeme", "has a leading or trailing space"),
+    ("changeme ", "has a leading or trailing space"),
+    ("   ", "has a leading or trailing space"),
+])
+def test_disguised_values_refused_as_malformed(sec, value, why):
+    write_secret(sec, "memory", "k", value)
+    for args in (("memory", "k"), ("--generate", "memory", "k")):
+        proc = sec.run(*args)
+        assert proc.returncode == 3, (args, proc.stderr)
+        assert proc.stdout == ""
+        assert proc.stderr == f"secret: malformed secret refused: memory/k {why}\n"
+    assert sec.path("memory", "k").read_bytes() == value.encode()
+
+
+@pytest.mark.parametrize("value", ["ChangeMe", "CHANGEME-GOVERNANCE-KEY", "Password", "aDmIn",
+                                   "Codehardener_Dev"])
+def test_placeholders_match_case_insensitively(sec, value):
+    write_secret(sec, "memory", "k", value)
+    for args in (("memory", "k"), ("--generate", "memory", "k")):
+        proc = sec.run(*args)
+        assert proc.returncode == 3, (args, proc.stderr)
+        assert proc.stdout == ""
+        assert "placeholder secret refused: memory/k matches a known placeholder" in proc.stderr
+
+
+def test_placeholder_list_lines_are_trimmed_and_crlf_safe(sec, tmp_path):
+    sec.placeholders = tmp_path / "placeholders.txt"
+    sec.placeholders.write_bytes(b"# list\r\nfoo-bar\r\n  Baz-Key \t\r\n\r\n\tqux\n")
+    for value in ("foo-bar", "FOO-BAR", "baz-key", "BAZ-KEY", "qux"):
+        write_secret(sec, "memory", "k", value)
+        proc = sec.run("memory", "k")
+        assert proc.returncode == 3, value
+        assert "matches a known placeholder" in proc.stderr
+    for value in ("foo-bar2", "# list", "baz"):
+        write_secret(sec, "memory", "k", value)
+        assert sec.run("memory", "k").returncode == 0, value
+
+
+def test_real_base64url_values_still_pass(sec):
+    assert sec.run("--generate", "memory", "fresh").returncode == 0
+    generated = sec.path("memory", "fresh").read_text()
+    for value in (generated, "Zm9vYmFyLWJhei1xdXgtMDEyMzQ1Njc4OS1BQkNERUZH", "-" * 43,
+                  "AbC_dEf-" * 5 + "XyZ"):
+        sec.path("memory", "k").unlink(missing_ok=True)
+        write_secret(sec, "memory", "k", value)
+        proc = sec.run("memory", "k")
+        assert (proc.returncode, proc.stdout) == (0, value + "\n"), proc.stderr
+        assert sec.run("--generate", "memory", "k").returncode == 0
 
 
 def test_values_compare_as_strings_not_numbers(sec, tmp_path):
