@@ -323,6 +323,103 @@ def test_directory_in_place_of_a_secret_exits_5(sec):
     assert sec.run("memory", "k").returncode == 5
 
 
+# --- symbolic links ----------------------------------------------------------------
+
+
+@pytest.fixture
+def victim(sec) -> tuple[Path, str, int, int]:
+    """postgres/superuser, with a group and mode that a followed chgrp/chmod would change.
+
+    The group map sends memory to sec.gid; the victim's group is the user's other
+    group when there is one, and its mode is 0400 instead of 0440.
+    """
+    assert sec.run("--generate", "postgres", "superuser").returncode == 0
+    f = sec.path("postgres", "superuser")
+    groups = sorted({os.getgid(), *os.getgroups()} - {sec.gid})
+    gid = groups[0] if groups else sec.gid
+    os.chown(f, -1, gid)
+    os.chown(f.parent, -1, gid)
+    os.chmod(f, 0o400)
+    os.chmod(f.parent, 0o700)
+    return f, f.read_text(), gid, 0o400
+
+
+def assert_untouched(f: Path, value: str, gid: int, mode: int) -> None:
+    st = f.stat()
+    assert (stat.S_IMODE(st.st_mode), st.st_gid) == (mode, gid)
+    dst = f.parent.stat()
+    assert (stat.S_IMODE(dst.st_mode), dst.st_gid) == (0o700, gid)
+    os.chmod(f, 0o600)
+    assert f.read_text() == value
+    os.chmod(f, mode)
+
+
+def assert_refused(proc: subprocess.CompletedProcess, value: str, what: str) -> None:
+    assert proc.returncode == 5, proc.stderr
+    assert proc.stdout == ""
+    assert f"{what} is a symbolic link; refused" in proc.stderr
+    assert value not in proc.stderr
+
+
+def test_symlinked_secret_file_refused_on_read(sec, victim):
+    f, value, gid, mode = victim
+    (sec.root / "memory").mkdir()
+    sec.path("memory", "k").symlink_to(f)
+    proc = sec.run("memory", "k")
+    assert_refused(proc, value, "secret memory/k")
+    assert_untouched(f, value, gid, mode)
+
+
+def test_symlinked_secret_file_refused_on_generate(sec, victim):
+    f, value, gid, mode = victim
+    (sec.root / "memory").mkdir()
+    sec.path("memory", "k").symlink_to(Path("..") / "postgres" / "superuser")
+    proc = sec.run("--generate", "memory", "k")
+    assert_refused(proc, value, "secret memory/k")
+    assert_untouched(f, value, gid, mode)
+    assert sec.path("memory", "k").is_symlink()
+
+
+def test_dangling_symlinked_secret_file_refused_on_generate(sec, victim):
+    f, value, gid, mode = victim
+    (sec.root / "memory").mkdir()
+    sec.path("memory", "k").symlink_to(f.parent / "planted")
+    proc = sec.run("--generate", "memory", "k")
+    assert_refused(proc, value, "secret memory/k")
+    assert not (f.parent / "planted").exists()
+    assert_untouched(f, value, gid, mode)
+
+
+def test_symlinked_service_dir_refused_on_read(sec, victim):
+    f, value, gid, mode = victim
+    (sec.root / "memory").symlink_to(f.parent)
+    proc = sec.run("memory", "superuser")
+    assert_refused(proc, value, "secret directory memory")
+    assert_untouched(f, value, gid, mode)
+
+
+@pytest.mark.parametrize("name", ["superuser", "fresh"])
+def test_symlinked_service_dir_refused_on_generate(sec, victim, name):
+    f, value, gid, mode = victim
+    (sec.root / "memory").symlink_to(Path("postgres"))
+    proc = sec.run("--generate", "memory", name)
+    assert_refused(proc, value, "secret directory memory")
+    assert_untouched(f, value, gid, mode)
+    assert sorted(p.name for p in f.parent.iterdir()) == ["superuser"]
+
+
+def test_symlinked_service_dir_outside_the_root_refused(sec, tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "k").write_text("x" * 43)
+    (sec.root / "memory").symlink_to(outside)
+    proc = sec.run("memory", "k")
+    assert_refused(proc, "x" * 43, "secret directory memory")
+    proc = sec.run("--generate", "memory", "new")
+    assert_refused(proc, "x" * 43, "secret directory memory")
+    assert sorted(p.name for p in outside.iterdir()) == ["k"]
+
+
 def test_read_needs_the_placeholder_list(sec, tmp_path):
     write_secret(sec, "memory", "k", "x" * 43)
     sec.placeholders = tmp_path / "absent.txt"
