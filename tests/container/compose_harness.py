@@ -239,8 +239,10 @@ class Stack:
     # lifecycle
 
     def up(self) -> None:
-        # --no-build: tests run the prebuilt ${BP_TAG} images; a missing image fails.
-        self.compose("up", "-d", "--no-build", check=True)
+        # Tests never build or pull: they run the prebuilt ${BP_TAG} images and
+        # vendor images fetched beforehand (docker compose pull); a missing image
+        # fails at once instead of starting a download.
+        self.compose("up", "-d", "--no-build", "--pull", "never", check=True)
 
     def down(self) -> subprocess.CompletedProcess:
         self._front = None
