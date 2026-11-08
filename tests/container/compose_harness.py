@@ -1,0 +1,352 @@
+"""Compose test harness for the ``bulletproofsoftware`` stack.
+
+Each test stack is its own compose project, ``bp-test-<12 hex>``, started from
+the repo root with ``compose.yaml`` plus ``compose.test.yaml`` and the images
+tagged ``$BP_TAG`` (default ``dev``). The pure helpers at the top of this module
+have offline unit tests in ``tests/unit/test_compose_harness.py``; ``Stack``
+drives the real ``docker compose`` CLI.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import time
+import urllib.error
+import urllib.request
+import uuid
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+COMPOSE_FILES: tuple[str, ...] = ("compose.yaml", "compose.test.yaml")
+PROJECT_PREFIX = "bp-test-"
+PROJECT_RE = re.compile(r"^bp-test-[0-9a-f]{12}$")
+SERVICE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+FRONT_SERVICE = "front"
+FRONT_PORT = 8080
+DEFAULT_TAG = "dev"
+LOOPBACK_HOSTS = ("127.0.0.1", "::1")
+PROJECT_LABEL = "com.docker.compose.project"
+# Variables that would silently change which files or project compose uses.
+COMPOSE_ENV_OVERRIDES = ("COMPOSE_FILE", "COMPOSE_PROJECT_NAME", "COMPOSE_PROFILES",
+                         "COMPOSE_PATH_SEPARATOR")
+DOCKER_TIMEOUT_S = 900
+_PORT_LINE_RE = re.compile(r"^(\[[0-9A-Fa-f:]+\]|[0-9]{1,3}(?:\.[0-9]{1,3}){3}):([0-9]{1,5})$")
+
+
+class HarnessError(AssertionError):
+    """The stack did not behave as a test expects; the message carries the evidence."""
+
+
+# --- pure helpers ------------------------------------------------------------
+
+
+def new_project_name(hex_id: str | None = None) -> str:
+    """Return ``bp-test-<12 lowercase hex>``, random unless ``hex_id`` is given."""
+    value = uuid.uuid4().hex[:12] if hex_id is None else hex_id
+    name = f"{PROJECT_PREFIX}{value}"
+    if not PROJECT_RE.match(name):
+        raise ValueError(f"project id must be 12 lowercase hex characters, got {value!r}")
+    return name
+
+
+def parse_port_output(text: str) -> tuple[str, int]:
+    """Parse ``docker compose port`` output into ``(host, port)``.
+
+    Every published address must be loopback: a front door reachable on any other
+    interface fails the test instead of being silently used. IPv4 loopback wins
+    when both families are listed.
+    """
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines:
+        raise HarnessError("the front door port is not published (empty `docker compose port`)")
+    found: list[tuple[str, int]] = []
+    for line in lines:
+        match = _PORT_LINE_RE.match(line)
+        if not match:
+            raise HarnessError(f"cannot parse `docker compose port` output line {line!r}")
+        host = match.group(1).strip("[]")
+        port = int(match.group(2))
+        if not 1 <= port <= 65535:
+            raise HarnessError(f"published port out of range: {line!r}")
+        if host not in LOOPBACK_HOSTS:
+            raise HarnessError(f"front door is published on non-loopback address {host}")
+        found.append((host, port))
+    found.sort(key=lambda hp: LOOPBACK_HOSTS.index(hp[0]))
+    return found[0]
+
+
+def front_url(host: str, port: int, path: str) -> str:
+    """Build the front-door URL for an absolute request path."""
+    if not path.startswith("/") or path.startswith("//") or "\n" in path or "\r" in path:
+        raise ValueError(f"path must be absolute and on the front door, got {path!r}")
+    shown = f"[{host}]" if ":" in host else host
+    return f"http://{shown}:{port}{path}"
+
+
+def parse_ps_json(text: str) -> list[dict]:
+    """Parse ``docker compose ps --format json``: a JSON array or one object per line."""
+    stripped = text.strip()
+    if not stripped:
+        return []
+    if stripped.startswith("["):
+        rows = json.loads(stripped)
+    else:
+        rows = [json.loads(line) for line in stripped.splitlines() if line.strip()]
+    if not all(isinstance(row, dict) for row in rows):
+        raise HarnessError(f"unexpected `docker compose ps` JSON: {stripped[:200]!r}")
+    return rows
+
+
+def one_shot_services(config: dict) -> set[str]:
+    """Services some other service waits on with ``service_completed_successfully``."""
+    result: set[str] = set()
+    for spec in config.get("services", {}).values():
+        depends = spec.get("depends_on") or {}
+        if isinstance(depends, dict):
+            for dep, cond in depends.items():
+                if isinstance(cond, dict) and cond.get("condition") == "service_completed_successfully":
+                    result.add(dep)
+    return result
+
+
+def stack_problems(config: dict, ps_rows: list[dict]) -> list[str]:
+    """List every way the running stack differs from "all services up".
+
+    Long-running services must be ``running`` and, when they have a health check,
+    ``healthy``. One-shot services must have exited with code 0.
+    """
+    services = sorted(config.get("services", {}))
+    if not services:
+        return ["the compose config defines no services"]
+    one_shot = one_shot_services(config)
+    by_service: dict[str, list[dict]] = {}
+    for row in ps_rows:
+        by_service.setdefault(str(row.get("Service", "")), []).append(row)
+    problems: list[str] = []
+    for svc in services:
+        rows = by_service.get(svc, [])
+        if not rows:
+            problems.append(f"{svc}: no container")
+            continue
+        for row in rows:
+            state = str(row.get("State", ""))
+            health = str(row.get("Health", ""))
+            name = row.get("Name", svc)
+            if svc in one_shot:
+                if state != "exited" or int(row.get("ExitCode", -1)) != 0:
+                    problems.append(f"{name}: one-shot is {state} with exit code {row.get('ExitCode')}")
+            elif state != "running":
+                problems.append(f"{name}: state {state}, expected running")
+            elif health not in ("", "healthy"):
+                problems.append(f"{name}: health {health}, expected healthy")
+    for svc in sorted(set(by_service) - set(services)):
+        problems.append(f"{svc}: container not in the compose config")
+    return problems
+
+
+def bind_override(config: dict, host_root: Path) -> tuple[dict, dict[str, Path]]:
+    """Build a compose override that replaces every named-volume mount with a bind mount.
+
+    Returns the override document (JSON is valid YAML, so it can be written with
+    ``json.dumps``) and the host directory used for each ``service:target``. Compose
+    merges a service's ``volumes`` by target path, so each entry replaces the mount
+    at the same target.
+    """
+    services: dict[str, dict] = {}
+    sources: dict[str, Path] = {}
+    for svc, spec in sorted(config.get("services", {}).items()):
+        mounts = []
+        for vol in spec.get("volumes") or []:
+            if not isinstance(vol, dict) or vol.get("type") != "volume":
+                continue
+            target = str(vol["target"])
+            slug = re.sub(r"[^A-Za-z0-9]+", "-", target).strip("-") or "root"
+            source = host_root / f"{svc}--{slug}"
+            sources[f"{svc}:{target}"] = source
+            mounts.append({"type": "bind", "source": str(source), "target": target,
+                           "read_only": bool(vol.get("read_only", False))})
+        if mounts:
+            services[svc] = {"volumes": mounts}
+    return {"services": services}, sources
+
+
+def volume_targets(config: dict, service: str) -> list[str]:
+    """Targets of the named-volume mounts of one service."""
+    spec = config.get("services", {}).get(service)
+    if spec is None:
+        raise HarnessError(f"service {service!r} is not in the compose config")
+    return [str(v["target"]) for v in spec.get("volumes") or []
+            if isinstance(v, dict) and v.get("type") == "volume"]
+
+
+def compose_env(base: dict[str, str], tag: str | None) -> dict[str, str]:
+    """Environment for every compose call: ``BP_TAG`` set, compose overrides removed."""
+    env = {k: v for k, v in base.items() if k not in COMPOSE_ENV_OVERRIDES}
+    env["BP_TAG"] = tag or base.get("BP_TAG") or DEFAULT_TAG
+    return env
+
+
+# --- the stack ---------------------------------------------------------------
+
+
+class Stack:
+    """One compose project of the stack under test."""
+
+    def __init__(self, project: str, *, root: Path = REPO_ROOT,
+                 extra_files: tuple[Path, ...] | list[Path] = (),
+                 env: dict[str, str] | None = None, tag: str | None = None):
+        if not PROJECT_RE.match(project):
+            raise ValueError(f"project must match {PROJECT_RE.pattern}, got {project!r}")
+        self.project = project
+        self.root = root
+        self.files = [root / f for f in COMPOSE_FILES] + [Path(p) for p in extra_files]
+        self.env = compose_env(dict(os.environ if env is None else env), tag)
+        self._front: tuple[str, int] | None = None
+
+    # command plumbing
+
+    def base_cmd(self) -> list[str]:
+        cmd = ["docker", "compose", "-p", self.project]
+        for f in self.files:
+            cmd += ["-f", str(f)]
+        return cmd
+
+    def compose(self, *args: str, timeout_s: float = DOCKER_TIMEOUT_S,
+                check: bool = False) -> subprocess.CompletedProcess:
+        proc = subprocess.run([*self.base_cmd(), *args], cwd=self.root, env=self.env,
+                              capture_output=True, text=True, timeout=timeout_s)
+        if check and proc.returncode != 0:
+            raise HarnessError(f"`docker compose {' '.join(args[:3])}` exited "
+                               f"{proc.returncode}:\n{proc.stderr.strip()}")
+        return proc
+
+    @staticmethod
+    def _check_service(service: str) -> None:
+        if not SERVICE_RE.match(service):
+            raise ValueError(f"invalid service name {service!r}")
+
+    # lifecycle
+
+    def up(self) -> None:
+        self.compose("up", "-d", check=True)
+
+    def down(self) -> subprocess.CompletedProcess:
+        self._front = None
+        return self.compose("down", "-v", "--remove-orphans")
+
+    def leftovers(self) -> list[str]:
+        """Containers, volumes and networks still carrying this project's name or label."""
+        found: set[str] = set()
+        queries = [
+            ("container", ["docker", "ps", "-a", "--format", "{{.Names}}"]),
+            ("volume", ["docker", "volume", "ls", "--format", "{{.Name}}"]),
+            ("network", ["docker", "network", "ls", "--format", "{{.Name}}"]),
+        ]
+        for kind, cmd in queries:
+            for flt in (f"label={PROJECT_LABEL}={self.project}", f"name={self.project}"):
+                proc = subprocess.run([*cmd, "--filter", flt], capture_output=True, text=True,
+                                      timeout=120)
+                if proc.returncode != 0:
+                    raise HarnessError(f"`{' '.join(cmd[:3])}` failed: {proc.stderr.strip()}")
+                found.update(f"{kind} {n}" for n in proc.stdout.split() if n)
+        return sorted(found)
+
+    # introspection
+
+    def config(self) -> dict:
+        proc = self.compose("config", "--format", "json", check=True, timeout_s=120)
+        return json.loads(proc.stdout)
+
+    def ps(self) -> list[dict]:
+        proc = self.compose("ps", "-a", "--format", "json", check=True, timeout_s=120)
+        return parse_ps_json(proc.stdout)
+
+    def ps_text(self) -> str:
+        proc = self.compose("ps", "-a", timeout_s=120)
+        return (proc.stdout + proc.stderr).strip()
+
+    def logs(self, service: str | None = None) -> str:
+        args = ["logs", "--no-color", "--no-log-prefix"]
+        if service is not None:
+            self._check_service(service)
+            args.append(service)
+        proc = self.compose(*args, check=True, timeout_s=120)
+        return proc.stdout + proc.stderr
+
+    # running commands
+
+    def exec(self, container: str, cmd: list[str], user: str | None = None,
+             timeout_s: float = 300) -> subprocess.CompletedProcess:
+        """Run ``cmd`` in the running container of compose service ``container``."""
+        self._check_service(container)
+        args = ["exec", "-T"]
+        if user is not None:
+            args += ["-u", user]
+        return self.compose(*args, container, *cmd, timeout_s=timeout_s)
+
+    def run(self, service: str, cmd: list[str], user: str | None = None,
+            entrypoint: str | None = None, timeout_s: float = 300) -> subprocess.CompletedProcess:
+        """Run ``cmd`` in a new, removed-after container of ``service`` (no dependencies)."""
+        self._check_service(service)
+        args = ["run", "--rm", "--no-deps", "-T"]
+        if user is not None:
+            args += ["-u", user]
+        if entrypoint is not None:
+            args += ["--entrypoint", entrypoint]
+        return self.compose(*args, service, *cmd, timeout_s=timeout_s)
+
+    # the front door
+
+    def front(self) -> tuple[str, int]:
+        if self._front is None:
+            proc = self.compose("port", FRONT_SERVICE, str(FRONT_PORT), check=True, timeout_s=60)
+            self._front = parse_port_output(proc.stdout)
+        return self._front
+
+    def http(self, path: str, timeout_s: float = 10) -> tuple[int, str]:
+        """GET ``path`` on the front door; returns ``(status, body)`` for any HTTP status."""
+        host, port = self.front()
+        url = front_url(host, port, path)
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(urllib.request.Request(url, method="GET"), timeout=timeout_s) as resp:
+                return resp.status, resp.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read().decode("utf-8", "replace")
+        except (urllib.error.URLError, OSError) as exc:
+            reason = getattr(exc, "reason", exc)
+            raise HarnessError(f"GET {url} failed: {reason}") from exc
+
+    def wait_healthy(self, timeout_s: float = 300, interval_s: float = 2) -> None:
+        """Poll ``GET /healthz`` until it returns 200; raise with evidence on timeout."""
+        deadline = time.monotonic() + timeout_s
+        last = "no attempt"
+        while True:
+            try:
+                status, body = self.http("/healthz")
+                if status == 200:
+                    return
+                last = f"HTTP {status}: {body.strip()[:300]}"
+            except HarnessError as exc:
+                self._front = None
+                last = str(exc)
+            if time.monotonic() >= deadline:
+                raise HarnessError(f"/healthz did not return 200 within {timeout_s}s; "
+                                   f"last result: {last}\n--- docker compose ps -a\n{self.ps_text()}")
+            time.sleep(interval_s)
+
+    def wait_exited(self, service: str, timeout_s: float = 300, interval_s: float = 2) -> int:
+        """Wait until every container of ``service`` has exited; return the highest exit code."""
+        self._check_service(service)
+        deadline = time.monotonic() + timeout_s
+        while True:
+            rows = [r for r in self.ps() if r.get("Service") == service]
+            if rows and all(r.get("State") == "exited" for r in rows):
+                return max(int(r.get("ExitCode", -1)) for r in rows)
+            if time.monotonic() >= deadline:
+                raise HarnessError(f"{service} did not exit within {timeout_s}s\n"
+                                   f"--- docker compose ps -a\n{self.ps_text()}")
+            time.sleep(interval_s)

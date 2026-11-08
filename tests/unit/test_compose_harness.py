@@ -1,0 +1,238 @@
+"""Offline tests for the pure parts of tests/container/compose_harness.py."""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "tests" / "container"))
+import compose_harness as ch  # noqa: E402
+
+
+# --- project names -----------------------------------------------------------
+
+
+def test_project_name_shape_and_uniqueness():
+    names = {ch.new_project_name() for _ in range(200)}
+    assert len(names) == 200
+    assert all(re.fullmatch(r"bp-test-[0-9a-f]{12}", n) for n in names)
+
+
+def test_project_name_from_given_id():
+    assert ch.new_project_name("0123456789ab") == "bp-test-0123456789ab"
+
+
+@pytest.mark.parametrize("bad", ["", "0123456789AB", "0123456789a", "0123456789abc", "../x/../y12"])
+def test_project_name_rejects_bad_ids(bad):
+    with pytest.raises(ValueError):
+        ch.new_project_name(bad)
+
+
+def test_stack_rejects_foreign_project_names():
+    with pytest.raises(ValueError):
+        ch.Stack("bulletproofsoftware")
+
+
+# --- docker compose port -----------------------------------------------------
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("127.0.0.1:49153\n", ("127.0.0.1", 49153)),
+    ("[::1]:8080", ("::1", 8080)),
+    ("[::1]:5000\n127.0.0.1:5001\n", ("127.0.0.1", 5001)),
+])
+def test_parse_port_output(text, expected):
+    assert ch.parse_port_output(text) == expected
+
+
+@pytest.mark.parametrize("text, message", [
+    ("", "not published"),
+    ("\n  \n", "not published"),
+    ("0.0.0.0:49153", "non-loopback"),
+    ("[::]:49153", "non-loopback"),
+    ("127.0.0.1:49153\n0.0.0.0:49153", "non-loopback"),
+    ("192.168.1.4:8080", "non-loopback"),
+    ("127.0.0.1:0", "out of range"),
+    ("127.0.0.1:70000", "out of range"),
+    ("localhost:8080", "cannot parse"),
+    ("no such service", "cannot parse"),
+])
+def test_parse_port_output_refuses(text, message):
+    with pytest.raises(ch.HarnessError, match=message):
+        ch.parse_port_output(text)
+
+
+def test_front_url():
+    assert ch.front_url("127.0.0.1", 5000, "/healthz") == "http://127.0.0.1:5000/healthz"
+    assert ch.front_url("::1", 5000, "/a?b=1") == "http://[::1]:5000/a?b=1"
+
+
+@pytest.mark.parametrize("path", ["healthz", "//evil.example/x", "http://x/", "/a\r\nHost: x", ""])
+def test_front_url_rejects_paths_off_the_front_door(path):
+    with pytest.raises(ValueError):
+        ch.front_url("127.0.0.1", 5000, path)
+
+
+# --- docker compose ps -------------------------------------------------------
+
+
+def test_parse_ps_json_ndjson_and_array():
+    rows = [{"Service": "front", "State": "running"}, {"Service": "init", "State": "exited"}]
+    ndjson = "\n".join(json.dumps(r) for r in rows) + "\n"
+    assert ch.parse_ps_json(ndjson) == rows
+    assert ch.parse_ps_json(json.dumps(rows)) == rows
+    assert ch.parse_ps_json("  \n") == []
+
+
+def test_parse_ps_json_rejects_non_objects():
+    with pytest.raises(ch.HarnessError):
+        ch.parse_ps_json("[1, 2]")
+
+
+CONFIG = {
+    "services": {
+        "init": {"volumes": [{"type": "volume", "source": "secrets", "target": "/secrets"},
+                             {"type": "volume", "source": "pgdata", "target": "/mnt/pg",
+                              "read_only": True}]},
+        "postgres": {"depends_on": {"init": {"condition": "service_completed_successfully",
+                                             "required": True}},
+                     "volumes": [{"type": "volume", "source": "pgdata",
+                                  "target": "/var/lib/postgresql/data"},
+                                 {"type": "volume", "source": "secrets", "target": "/run/s",
+                                  "read_only": True, "volume": {"subpath": "postgres"}}]},
+        "front": {"depends_on": {"postgres": {"condition": "service_healthy"}},
+                  "volumes": [{"type": "bind", "source": "/etc/x", "target": "/etc/x"},
+                              {"type": "tmpfs", "target": "/tmp"}]},
+    },
+    "volumes": {"secrets": {}, "pgdata": {}},
+}
+
+
+def _row(service, state, health="", exit_code=0, name=None):
+    return {"Service": service, "State": state, "Health": health, "ExitCode": exit_code,
+            "Name": name or f"p-{service}-1"}
+
+
+def test_one_shot_services():
+    assert ch.one_shot_services(CONFIG) == {"init"}
+
+
+def test_stack_problems_clean():
+    rows = [_row("init", "exited"), _row("postgres", "running", "healthy"),
+            _row("front", "running")]
+    assert ch.stack_problems(CONFIG, rows) == []
+
+
+def test_stack_problems_reports_every_failure():
+    rows = [_row("init", "exited", exit_code=1), _row("postgres", "running", "unhealthy"),
+            _row("stray", "running")]
+    problems = ch.stack_problems(CONFIG, rows)
+    assert any("init-1: one-shot is exited with exit code 1" in p for p in problems)
+    assert any("postgres-1: health unhealthy" in p for p in problems)
+    assert "front: no container" in problems
+    assert "stray: container not in the compose config" in problems
+
+
+def test_stack_problems_running_one_shot_and_restarting_service():
+    rows = [_row("init", "running"), _row("postgres", "restarting"), _row("front", "running",
+                                                                          "starting")]
+    problems = ch.stack_problems(CONFIG, rows)
+    assert len(problems) == 3
+
+
+def test_stack_problems_empty_config():
+    assert ch.stack_problems({"services": {}}, []) == ["the compose config defines no services"]
+
+
+# --- bind-mount override -----------------------------------------------------
+
+
+def test_bind_override_replaces_every_named_volume_mount(tmp_path):
+    override, sources = ch.bind_override(CONFIG, tmp_path)
+    assert set(override["services"]) == {"init", "postgres"}
+    assert set(sources) == {"init:/secrets", "init:/mnt/pg", "postgres:/var/lib/postgresql/data",
+                            "postgres:/run/s"}
+    init = {m["target"]: m for m in override["services"]["init"]["volumes"]}
+    assert init["/mnt/pg"] == {"type": "bind", "source": str(sources["init:/mnt/pg"]),
+                               "target": "/mnt/pg", "read_only": True}
+    assert init["/secrets"]["read_only"] is False
+    assert all(p.parent == tmp_path for p in sources.values())
+    assert len(set(sources.values())) == len(sources)
+    json.dumps(override)
+
+
+def test_volume_targets():
+    assert ch.volume_targets(CONFIG, "init") == ["/secrets", "/mnt/pg"]
+    assert ch.volume_targets(CONFIG, "front") == []
+    with pytest.raises(ch.HarnessError):
+        ch.volume_targets(CONFIG, "nope")
+
+
+# --- command and environment -------------------------------------------------
+
+
+def test_compose_env_sets_tag_and_drops_overrides():
+    base = {"PATH": "/bin", "COMPOSE_FILE": "x.yaml", "COMPOSE_PROJECT_NAME": "other",
+            "COMPOSE_PROFILES": "all"}
+    env = ch.compose_env(base, None)
+    assert env == {"PATH": "/bin", "BP_TAG": "dev"}
+    assert ch.compose_env({"BP_TAG": "rc1"}, None)["BP_TAG"] == "rc1"
+    assert ch.compose_env({"BP_TAG": "rc1"}, "rc2")["BP_TAG"] == "rc2"
+
+
+def test_base_cmd_uses_project_and_both_files_in_order(tmp_path):
+    extra = tmp_path / "override.json"
+    st = ch.Stack("bp-test-0123456789ab", extra_files=[extra], env={"PATH": "/bin"})
+    assert st.base_cmd() == [
+        "docker", "compose", "-p", "bp-test-0123456789ab",
+        "-f", str(ch.REPO_ROOT / "compose.yaml"),
+        "-f", str(ch.REPO_ROOT / "compose.test.yaml"),
+        "-f", str(extra),
+    ]
+    assert st.env["BP_TAG"] == "dev"
+
+
+@pytest.mark.parametrize("service", ["", "-u", "a b", "x;y", "../front"])
+def test_exec_rejects_bad_service_names(service):
+    st = ch.Stack("bp-test-0123456789ab", env={})
+    with pytest.raises(ValueError):
+        st.exec(service, ["true"])
+
+
+# --- every container test carries the marker ---------------------------------
+
+
+def test_offline_selection_excludes_every_container_test():
+    def collect(*args: str) -> str:
+        proc = subprocess.run(
+            [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "--collect-only", "-q",
+             *args, "tests/container"],
+            cwd=REPO_ROOT, capture_output=True, text=True, timeout=120)
+        return proc.stdout + proc.stderr
+
+    everything = collect()
+    total = len([line for line in everything.splitlines() if "::" in line])
+    assert total > 0, everything
+    offline = collect("-m", "not container")
+    assert not [line for line in offline.splitlines() if "::" in line], offline
+    assert f"{total} deselected" in offline, offline
+    only = collect("-m", "container")
+    assert len([line for line in only.splitlines() if "::" in line]) == total, only
+
+
+def test_offline_suite_collects_every_offline_test_dir():
+    proc = subprocess.run(
+        [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "--collect-only", "-q",
+         "-m", "not container"],
+        cwd=REPO_ROOT, capture_output=True, text=True, timeout=120)
+    dirs = {line.split("/")[1] for line in proc.stdout.splitlines()
+            if line.startswith("tests/") and "::" in line}
+    expected = {p.name for p in (REPO_ROOT / "tests").iterdir()
+                if p.is_dir() and p.name != "container" and any(p.glob("test_*.py"))}
+    assert expected <= dirs, proc.stdout + proc.stderr
