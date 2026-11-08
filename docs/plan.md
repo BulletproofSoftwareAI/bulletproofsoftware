@@ -1,0 +1,743 @@
+---
+title: bulletproofsoftware, the all-in-one container (build plan)
+project: Bulletproof
+type: plan
+status: approved, executing (all 5 open questions answered by 2026-11-08: Q1 built-in scheduler, Q2 one person, Q3 default, Q4 ship without codehardener, Q5 local only)
+date: 2026-11-07
+tags: [bulletproof, docker, all-in-one, installer, plan]
+repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/plan.md (github.com/BulletproofSoftwareAI/bulletproofsoftware)
+---
+
+> [!info] Canonical copy
+> The canonical copy is this file, `docs/plan.md`. The spec is [docs/design.md](design.md).
+
+> [!important] Revision 2 (2026-11-07, later): two compose stacks; read this before the tasks
+> The design's "Revision 2" section supersedes the single-container parts. Executors apply these changes to the tasks below:
+> - **Global:**
+>   - "the container `bulletproofsoftware`" now means the compose project `bulletproofsoftware`, and the image becomes one image per container: `ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-<role>`.
+>   - Container names are `bulletproofsoftware-{front,workspace,python-services,node-services,browser,postgres,qdrant,valkey,init}`, plus the `codehardener-*` stack.
+>   - Only `bulletproofsoftware-front` publishes, on `127.0.0.1:8080`.
+>   - One Python version and one Node version across the stack.
+>   - Minimal bases, Wolfi/Chainguard-style preferred.
+> - **Milestone 1:**
+>   - **1.1:** the harness drives `docker compose -p bp-test-<uuid> up -d` against the repo's `compose.yaml` with test images. Fixtures: `stack()` with `.exec(container, cmd)`, `.http(path)` and `.wait_healthy()`.
+>   - **1.2:** becomes "base images". Build the Python and Node bases. Check the architecture guard. Test `test_single_python_and_node_versions`.
+>   - **1.3:** the databases are the vendors' official minimal images, pinned by digest, on the internal network. The tests stay, plus `test_stores_not_reachable_from_host`.
+>   - **1.4:** `secret` runs in `bulletproofsoftware-init` (one-shot). Each container mounts only its own secrets directory read-only. The tests stay, and `test_bind_mount_warns` applies to every volume.
+>   - **1.5:** event-router goes in `-python-services` (under s6), behind `-front`.
+>   - **1.6:** measure per-image size, total RAM, and build time per image.
+> - **Milestone 2:** each component task targets its runtime container (Python services into `-python-services`, Node into `-node-services`, markdown-for-agents into `-browser`). Add **2.0, align runtimes:** move memory's dashboard to the stack's Python and memory's MCP plus economics to the stack's Node, with changes and releases in those repos. **2.1 first start** becomes the `-init` one-shot plus compose `depends_on: service_completed_successfully`. **2.11** reports a container OOM through Docker's health and restart counts.
+> - **Milestone 3:** unchanged, in `-front`.
+> - **Milestone 4:** unchanged, in `-workspace`.
+> - **Milestone 5:** unchanged.
+> - **Milestone 6:** the scheduler runs in `-python-services`.
+> - **Milestone 7:** the `codehardener` stack (`codehardener-api`, `-worker`, `-dashboard`, `-postgres`, `-valkey`). It is standalone-capable and joins network `bulletproofsoftware`. The pairing and bridge tests stay.
+> - **Milestone 8:** `bp` becomes a small CLI in `-front` (`docker compose exec bulletproofsoftware-front bp status|backup|restore`). Backup covers every volume.
+> - **Milestone 9:**
+>   - CI builds and publishes each role image for amd64 and arm64.
+>   - `compose.yaml` and its checksum are attached to each release.
+>   - A weekly scheduled rebuild re-runs image-risk and republishes only the images whose contents changed.
+>   - Dependency bots run on the new repo.
+> - **Milestone 10:** acceptance runs against both stacks from the README.
+
+# bulletproofsoftware All-in-One Container Implementation Plan
+
+> **Execution (the owner, 2026-11-08): the conductor runs this plan** (`/conductor-dev:conduct` in this repo, enabled in `.claude/settings.json`). This replaces the earlier subagent-driven choice. Its intent block comes from design §3.6 Intent Engineering. Done so far: Task 0.1 Steps 1 and 2.
+>
+> **For agentic workers:** Implement this plan task by task. Dispatching a fresh subagent per task, with a reviewer after each, is recommended; executing inline yourself is the alternative. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** One private, multi-arch Docker image, run as one container named `bulletproofsoftware`, that starts every Bulletproof service and Claude Code with all six plugins. A user goes from `docker run` to using everything after a three-input setup page.
+
+**Architecture:**
+- An Ubuntu 24.04 image with s6-overlay supervising Postgres+pgvector, Qdrant, Valkey, every Bulletproof service and a small home/setup app.
+- Caddy is the only published listener (127.0.0.1:8080). It routes by path and asks the home app to authorise every browser request.
+- First start generates all secrets into `/data`, runs every init and migration, and serves only `/setup` until the user finishes.
+
+**Tech Stack:**
+- Docker buildx (linux/amd64, linux/arm64), Ubuntu 24.04, s6-overlay v3, Caddy 2.
+- PostgreSQL 16 with pgvector, Qdrant, Valkey.
+- Python 3.12 and 3.14 via uv, Node 22 and 26.
+- Home app: Python 3.12, FastAPI, server-rendered Jinja templates, `pyotp`, `argon2-cffi`.
+- Browser terminal: ttyd.
+- Tests: pytest, both unit tests and container tests that drive `docker` via subprocess.
+- CI: GitHub Actions publishing to ghcr.io.
+
+**Spec:** [docs/design.md](design.md). Read it with this plan. Its sections "Anti-goals", "Security requirements" and "Definition of done" bind every task.
+
+## How long it takes
+
+The duration is **unknown**. Nothing comparable has been built in this stack, so there is no rate to project from. The one measured reference is the 19-repo release, which took about 9 days from fix rounds to published (dogfood branch 2026-10-29 to 2026-11-07); this is different work.
+
+Milestone 1 ends with a measured rate (tasks done per day, plus the image build time). After Milestone 1, the progress report converts the remaining task count into a real estimate.
+
+## Decisions this plan assumes
+
+These are the design's five open questions, with the recommended answers this plan is written to. Each milestone notes what changes if the owner picks an alternative.
+
+> [!success] Chosen (the owner, 2026-11-07 and 2026-11-08): the recommended answer for all five. Every *Alternative* below is **dropped**, so Milestone 11 and Task 3.7 are not built.
+
+1. **n8n:** replaced by a built-in scheduler (Milestone 6).
+   - *Alternative "n8n embed licence":* Milestone 6 becomes "bundle n8n and import the workflows", which is smaller.
+   - *Alternative "user brings n8n":* Milestone 6 becomes "connect to an external n8n" plus an amber light.
+2. **One person per install** in version 1. *Alternative "team":* adds Milestone 11 (accounts, per-user terminal and sign-in, approval by someone else). It also changes Task 3.2 (users table) and Task 5.2 (approver identity).
+3. **Target machine:** a 16 GB Apple Silicon laptop with Docker given 8 GB. If Task 1.6's measurement exceeds that once everything is in, Task 2.12 makes codehardener's scanner and Chromium start on first use.
+4. **codehardener:** if it slips, version 1 ships without it. *Alternative "wait":* Milestone 7 moves onto the critical path before Milestone 10.
+5. **Remote access:** none built in for version 1; the README documents an SSH tunnel. *Alternative "in v1":* adds Task 3.7 (domain, TLS on 80/443, stricter login limits) and changes acceptance check 11.
+
+## Global Constraints
+
+- Image name `ghcr.io/bulletproofsoftware-ai/bulletproofsoftware`. The container name in every doc and test is `bulletproofsoftware`.
+- Platforms `linux/amd64` and `linux/arm64`. The build fails on any other `TARGETARCH`; it never silently falls back to amd64.
+- Only Caddy is published, as `127.0.0.1:8080:8080`. Every other listener binds to 127.0.0.1 inside the container.
+- No Docker socket, no `--privileged`, no host network, no added capabilities.
+- Nothing runs as root after start. Each service has its own user. The terminal user is `bp`, and the home app runs as user `bphome`.
+- All persistent state lives under `/data`, a named volume. Secrets live in `/data/secrets/<service>/`, mode 0600, owned by that service's user.
+- Generated secrets are random, at least 32 bytes, per install.
+- Each service refuses to start if a secret equals a known placeholder. The list is in `rootfs/opt/bp/etc/placeholders.txt`.
+- No metered Anthropic API key anywhere. `ANTHROPIC_API_KEY` stays empty. Claude Code uses the user's own subscription sign-in.
+- Claude Code is installed at first start from Anthropic's official installer, at the version pinned in `components.lock`. It is never copied into the image.
+- Ollama is external. Its URL is set on the setup page and never defaulted to a host IP.
+- Nothing from the owner's private setup appears in the image: no personal hostnames, home paths, chat ids, vault paths or notes. The exact patterns live in the scrub-gate configuration, outside this repo.
+- Every pinned version obeys the 14-day cooldown (published at least 14 days before it is pinned) and is pinned by version plus checksum or digest.
+- Commits in the new repo use identity `bulletproofsoftware-ai <opensource@bulletproofsoftware.ai>` and are pushed with the bulletproofsoftware-ai credential. Explicit pathspecs only.
+
+## Review Focus
+
+These failure modes are implied by the spec but no feature test exercises them. Each line names the owning task, which carries the pinning test.
+
+1. **The container is stopped or crashes in the middle of first start.** The next start must resume or redo the unfinished steps without losing or duplicating anything, and never open the front door half-initialised. *Owner: Task 2.1, test `test_first_start_resumes_after_kill`.*
+2. **Ollama becomes unreachable, or its model is removed, after setup.** Affected features degrade with an amber light and a one-line fix; nothing crash-loops. *Owner: Task 3.5, test `test_ollama_down_turns_amber_not_crash`.*
+3. **An older image is started on a newer `/data` (a downgrade).** It must refuse with a clear message and change nothing. *Owner: Task 8.1, test `test_downgrade_refused_and_data_untouched`.*
+4. **Docker has too little memory and a service is OOM-killed.** The supervisor must not hide a crash loop: the light turns red with "out of memory", and `bp status` says so. *Owner: Task 2.11, test `test_oom_killed_service_reported`.*
+5. **The user mounts a host folder (bind mount) instead of a named volume.** Start prints a warning on the setup page and in the logs, because SQLite WAL over Docker Desktop file sharing corrupts databases (event-router `docker-compose.yml:3-7`). *Owner: Task 1.4, test `test_bind_mount_warns`.*
+
+---
+
+## File structure (new repo `BulletproofSoftwareAI/bulletproofsoftware`)
+
+```
+Dockerfile                         # multi-stage; one stage per runtime + final
+components.lock                    # TOML: component -> repo, tag, commit, build script
+build/
+  fetch_components.py              # clones each component at its lock commit, verifies sha
+  check_arch.sh                    # fails unless TARGETARCH in {amd64, arm64}
+  components/<name>.sh             # installs one component into /opt/bp/<name>
+rootfs/                            # copied into / of the image
+  etc/s6-overlay/s6-rc.d/<svc>/    # one dir per service: type, run, dependencies.d/, data/check
+  etc/caddy/Caddyfile
+  opt/bp/bin/bp                    # CLI: status | backup | restore | doctor
+  opt/bp/etc/placeholders.txt      # known placeholder secrets, one per line
+  opt/bp/lib/firststart/           # first-start steps, one script per step, idempotent
+home/                              # home + setup app (package bphome)
+  bphome/{app,auth,setup,health,approvals,secrets_store,settings,trust}.py
+  bphome/templates/*.html
+  tests/
+scheduler/                         # built-in scheduler replacing n8n (package bpsched)
+  bpsched/{runner,registry}.py
+  bpsched/jobs/<job>.py
+  tests/
+tests/container/                   # pytest; starts real containers from the built image
+  conftest.py                      # fixtures: image tag, fresh volume, running container
+  test_*.py
+.github/workflows/release.yml
+README.md
+docs/design.md  docs/plan.md  docs/operating.md
+```
+
+Interfaces shared across tasks:
+- **Health contract.** Every service directory has `data/check`, an executable that exits 0 when the function works, 1 when it's broken and 2 for "degraded (amber)", printing one line of reason. The home app and `bp status` both run these checks.
+- **Secrets contract.** `/opt/bp/lib/secret <service> <name>` prints the secret, generating it if absent. It refuses if the value is in `placeholders.txt`. Only the service's user can read it, and so only that user can run this for it.
+- **First-start contract.** `/opt/bp/lib/firststart/NN-<step>.sh` scripts run in order. Each is idempotent and writes `/data/state/firststart/<step>.done` on success.
+- **State flags.** `/data/state/version` holds the image version that last ran migrations. `/data/state/setup-complete` is written by the home app when setup finishes.
+
+---
+
+## Milestone 0: decisions and repo
+
+### Task 0.1: The owner answers the five open questions; the repo is created
+
+**Files:**
+- Create: `README.md` (one paragraph plus "under construction"), `components.lock`, `docs/design.md`, `docs/plan.md` (the design and this plan)
+
+**Interfaces:**
+- Produces: `components.lock` format, a TOML table per component:
+  ```toml
+  [components.event-router]
+  repo = "BulletproofSoftwareAI/bulletproof-event-router"
+  tag = "<release tag>"
+  commit = "<40-hex>"
+  build = "build/components/event-router.sh"
+  ```
+
+- [x] **Step 1 (done 2026-11-08):** Record the owner's five answers in the design note and in memory. Mark the alternatives in this plan as chosen or dropped.
+- [x] **Step 2 (done 2026-11-08):** Create the private repo `BulletproofSoftwareAI/bulletproofsoftware`, push the first commit with the files above, and verify with `gh api repos/BulletproofSoftwareAI/bulletproofsoftware --jq .private`. Expected: `true`.
+- [ ] **Step 3:** Fill `components.lock` with the 18 components' current release tags and commits from the BulletproofSoftwareAI org mains (and codehardener's once published). Verify with `python3 build/fetch_components.py --verify-only`; expected: `all N commits resolve`.
+
+---
+
+## Milestone 1: image skeleton (detailed; ends with the measured rate)
+
+The deliverable is an image that builds for both architectures and starts the stores plus one real service (event-router) under s6 behind Caddy, with container tests and measured size and RAM.
+
+### Task 1.1: Container test harness
+
+**Files:**
+- Create: `tests/container/conftest.py`, `tests/container/test_harness.py`
+
+**Interfaces:**
+- Produces fixtures:
+  - `image() -> str`, read from the `BP_IMAGE` env var with default `bulletproofsoftware:dev`;
+  - `fresh_volume() -> str`, which creates a named volume and removes it after the test;
+  - `container(fresh_volume) -> Container`.
+- The `Container` object provides:
+  - `.exec(cmd: list[str], user: str = "root") -> CompletedProcess`;
+  - `.http(path: str) -> (status: int, body: str)` against `127.0.0.1:<published port>`;
+  - `.wait_ready(timeout_s: int = 300)`.
+- It runs `docker run -d --name bp-test-<uuid> -p 127.0.0.1::8080 -v <vol>:/data <image>`.
+
+- [ ] **Step 1: Write the failing test.** `test_harness.py::test_container_starts_and_stops`: start, `wait_ready`, then `docker inspect` shows `Running=true`. After the fixture tears down, the container and the volume are gone.
+- [ ] **Step 2:** Run `pytest tests/container/test_harness.py -v`. Expected: FAIL (there is no image yet).
+- [ ] **Step 3:** Implement the fixtures in `conftest.py`. `wait_ready` polls `GET /healthz` on the front door until 200 or the timeout.
+- [ ] **Step 4:** Commit: `git add tests/container/conftest.py tests/container/test_harness.py && git commit -m "test: container harness"`.
+
+### Task 1.2: Base image, architecture guard, runtimes
+
+**Files:**
+- Create: `Dockerfile` (stages `base`, `runtimes`, `final`), `build/check_arch.sh`
+- Test: `tests/container/test_runtimes.py`
+
+- [ ] **Step 1: Write the failing tests.**
+  - `test_runtimes_present`: inside the container, `python3.12 --version` starts with `Python 3.12.`, `python3.14 --version` starts with `Python 3.14.`, `/opt/node22/bin/node --version` starts with `v22.`, and `/opt/node26/bin/node --version` starts with `v26.`.
+  - `test_build_refuses_unknown_arch`: `docker buildx build --platform linux/riscv64 .` exits non-zero, with `unsupported TARGETARCH riscv64` in its output.
+- [ ] **Step 2:** Run them. Expected: FAIL.
+- [ ] **Step 3:** Write the Dockerfile:
+  - base `ubuntu:24.04` pinned by digest;
+  - `build/check_arch.sh` as the first `RUN` of every stage that downloads binaries;
+  - uv installing Python 3.12 and 3.14;
+  - Node 22 and 26 from nodejs.org tarballs, checked against their published SHA-256 per architecture.
+- [ ] **Step 4:** Run `docker buildx build --platform linux/amd64,linux/arm64 -t bulletproofsoftware:dev .`, then the tests. Expected: PASS.
+- [ ] **Step 5:** Commit.
+
+### Task 1.3: Supervisor and stores with readiness
+
+**Files:**
+- Create: `rootfs/etc/s6-overlay/s6-rc.d/{postgres,qdrant,valkey}/` (`type`=longrun, `run`, `data/check`), plus the `user` bundle listing them
+- Test: `tests/container/test_stores.py`
+
+**Interfaces:**
+- Produces:
+  - Postgres on `127.0.0.1:5432` with the pgvector extension available, data in `/data/postgres`, superuser password from `secret postgres superuser`;
+  - Qdrant on `127.0.0.1:6333` with an API key from `secret qdrant api-key`, data in `/data/qdrant`;
+  - Valkey on `127.0.0.1:6379` with `requirepass` from `secret valkey password`, AOF in `/data/valkey`.
+
+- [ ] **Step 1: Write the failing tests.**
+  - `test_stores_ready`: each `data/check` exits 0.
+  - `test_pgvector`: `psql -c "CREATE EXTENSION IF NOT EXISTS vector"` succeeds.
+  - `test_qdrant_requires_key`: an unauthenticated request to `/collections` returns 401.
+  - `test_valkey_requires_auth`: `PING` without auth returns `NOAUTH`.
+  - `test_stores_not_root`: the `ps -o user=` of each store is not `root`.
+  - `test_internal_ports_loopback_only`: `ss -ltn` lists 5432, 6333 and 6379 only on `127.0.0.1`.
+- [ ] **Step 2:** Run them. Expected: FAIL.
+- [ ] **Step 3:** Implement the s6 services. tini is PID 1, then `/init` from s6-overlay. Each `run` script drops to the store's own user with `s6-setuidgid`.
+- [ ] **Step 4:** Rebuild and run. Expected: PASS.
+- [ ] **Step 5:** Commit.
+
+### Task 1.4: Secrets helper, placeholder refusal, bind-mount warning
+
+**Files:**
+- Create: `rootfs/opt/bp/lib/secret`, `rootfs/opt/bp/etc/placeholders.txt`, `rootfs/opt/bp/lib/firststart/00-volume-check.sh`
+- Test: `tests/container/test_secrets.py`
+
+**Interfaces:**
+- Produces `secret <service> <name>` as described in the Secrets contract.
+- `placeholders.txt` seed values:
+  - from memory: `changeme-governance-key`, `changeme-webhook-key`, `changeme-encryption-key`, `bpm-dev-local-key-change-me`, `memory`;
+  - from codehardener: `dev-secret-change-in-production`, `dev-internal-key-change-in-production`, `codehardener_dev`;
+  - generic: `changeme`, `password`, `admin`.
+
+- [ ] **Step 1: Write the failing tests.**
+  - `test_secret_generated_once`: two calls return the same value, of length at least 43 (32 bytes in base64url), and the file is mode `0600`.
+  - `test_placeholder_refused`: write `changeme-governance-key` into a secret file; `secret memory governance-key` exits 3 with `placeholder secret refused`.
+  - `test_secret_unreadable_by_other_users`: run as `bp`, reading `/data/secrets/postgres/superuser` fails with permission denied.
+  - `test_bind_mount_warns`: start with `-v $(mktemp -d):/data`; the logs contain `WARNING: /data is a bind mount`.
+- [ ] **Step 2:** Run them. Expected: FAIL.
+- [ ] **Step 3:** Implement `secret` in POSIX sh, using `head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '='`. It creates the file with `umask 077` and runs as the owning user. The volume check compares `/proc/self/mountinfo`'s fstype and source for `/data` and warns on bind mounts.
+- [ ] **Step 4:** Rebuild and run. Expected: PASS.
+- [ ] **Step 5:** Commit.
+
+### Task 1.5: First real service (event-router) behind Caddy
+
+**Files:**
+- Create: `build/fetch_components.py`, `build/components/event-router.sh`, `rootfs/etc/s6-overlay/s6-rc.d/event-router/`, `rootfs/etc/caddy/Caddyfile`, `rootfs/etc/s6-overlay/s6-rc.d/caddy/`
+- Test: `tests/container/test_event_router.py`
+
+**Interfaces:**
+- Consumes the `components.lock` entry `event-router`.
+- Produces:
+  - event-router on `127.0.0.1:8085`, token from `secret event-router token`, DLQ at `/data/event-router/dlq.sqlite`;
+  - Caddy on `:8080` routing `/api/event-router/*` to it, plus `GET /healthz` returning 200 when every `data/check` passes.
+- `fetch_components.py <name>` clones the repo at the lock commit and fails unless `git rev-parse HEAD` equals the lock.
+
+- [ ] **Step 1: Write the failing tests.**
+  - `test_event_router_health`: `GET /api/event-router/health` gives 200.
+  - `test_event_router_requires_token`: posting an event without the token is rejected; with the token from `secret`, it is accepted.
+  - `test_only_8080_published`: `docker port` lists only 8080.
+  - `test_fetch_refuses_wrong_commit`: `fetch_components.py` with a tampered lock commit exits non-zero.
+- [ ] **Step 2:** Run them. Expected: FAIL.
+- [ ] **Step 3:** Implement. event-router gets its own venv on Python 3.12, built from the locked commit.
+- [ ] **Step 4:** Rebuild for both architectures, then run. Expected: PASS.
+- [ ] **Step 5:** Commit.
+
+### Task 1.6: Measure, and convert to an estimate
+
+**Files:**
+- Create: `docs/measurements.md`
+
+- [ ] **Step 1:** Record per architecture:
+  - image size (`docker image inspect --format '{{.Size}}'`);
+  - cold build time (from the CI log or a local `time`);
+  - idle RAM after `wait_ready` (`docker stats --no-stream`);
+  - start-to-ready time.
+- [ ] **Step 2:** Record tasks done and calendar days spent on Milestones 0 and 1. Compute the rate, apply it to the remaining task count (Milestones 2 to 10), and write the estimate with the measured inputs next to it.
+- [ ] **Step 3:** Send the owner the estimate, with the numbers. Commit `docs/measurements.md`.
+
+---
+
+## Milestone 2: every service inside, with first start
+
+The steps in each task follow Milestone 1's pattern: failing container test, implement, pass, commit. Each component task:
+- adds `build/components/<name>.sh`, the s6 service, `data/check` and a Caddy route;
+- adds its secrets through `secret`, its user, and its data directory under `/data/<name>`;
+- is tested by `tests/container/test_<name>.py` with at least: health check OK, auth enforced, the service runs as its own user, and its listener is loopback-only.
+
+Where a component repo needs a change, the task makes that change in the component repo first. It's released with its own tag, and `components.lock` is bumped.
+
+### Task 2.1: First-start runner
+
+- Create `rootfs/opt/bp/lib/firststart/runner.sh`. It runs the `NN-*.sh` scripts in order, skips those with a `.done` marker, and keeps the front door in setup-only mode until all are done.
+- Tests:
+  - `test_first_start_runs_each_step_once`;
+  - `test_first_start_resumes_after_kill` (Review Focus 1): `docker kill` during step 3, restart, and every step ends done exactly once, with no duplicate database or collection.
+
+### Task 2.2: memory (MCP server, governance HTTP, dashboard)
+
+- MCP server on Node 26 at `127.0.0.1:5681`. Dashboard on Python 3.14, routed at `/memory`.
+- Postgres database `memory` (pgvector) and the Qdrant collections via memory's `init/run-init.sh`, as first-start step `20-memory-init.sh`.
+- `OLLAMA_URL` comes from settings and is empty until setup. `QDRANT_URL` is `http://127.0.0.1:6333` with the key. The graph tier is off (no Memgraph).
+- **Change in the memory repo:** refuse to start on any `placeholders.txt` value (today the defaults are accepted).
+- Tests:
+  - `test_memory_store_recall_roundtrip`, run after setup with a stub Ollama in the test harness that returns fixed embeddings;
+  - `test_memory_refuses_placeholder`.
+
+### Task 2.3: compliance (bpcd)
+
+- `127.0.0.1:8740`, data in `/data/compliance`.
+- Non-interactive init: generate the admin password and the TOTP secret into `secret compliance ...`. The setup page shows the TOTP QR (Task 3.3).
+- **Change in the compliance repo (if not already supported):** `bpcd init --non-interactive --password-file F --totp-secret-file F`, and trusted-front-door login (Task 3.4 decides which).
+- Tests:
+  - `test_compliance_healthz`;
+  - `test_compliance_ingest_test_run`, which posts a JUnit test run with the generated ingest token and finds it in the ledger.
+
+### Task 2.4: event-router bridge wiring
+
+- Set `METRICS_ENGINE_BASE_URL`, `RUNTIME_SECURITY_URL` and `ECONOMICS_EVENTS_URL` to the loopback services.
+- Test: `test_event_reaches_metrics`, which posts an event and checks that metrics-engine counts it.
+
+### Task 2.5: metrics-engine
+
+- `127.0.0.1:8086`, `/data/metrics/metrics.sqlite`.
+- Test: `test_metrics_health`.
+
+### Task 2.6: agent-economics (API and dashboard)
+
+- API on Node 22 at `127.0.0.1:8097`, with migrations as first-start step `30-economics-migrate.sh`.
+- Postgres database `economics` on Valkey. The dashboard's static files are served by Caddy at `/economics`; its hard-coded nginx upstream `economics-api` is dropped.
+- Tests:
+  - `test_economics_health`;
+  - `test_economics_on_valkey`, which records a cost event and reads the budget back.
+
+### Task 2.7: a2a-gateway
+
+- `127.0.0.1:8100`, with `API_KEYS` generated.
+- Test: `test_a2a_authenticated_route`.
+
+### Task 2.8: runtime-security
+
+- `127.0.0.1:8093`, with the admin token and JWT secret generated.
+- Test: `test_runtime_security_not_503_after_setup`.
+
+### Task 2.9: markdown-for-agents
+
+- Its Playwright/Chromium runs on the image's noble base. It is moved off 8090 to `127.0.0.1:8091`. `OLLAMA_BASE_URL` comes from settings, and the injection classifier is off.
+- The front-door login guards it, since it has no auth of its own.
+- Test: `test_markdown_converts_fixture_page`, which converts a local HTML fixture served from inside the container.
+
+### Task 2.10: process-knowledge-mcp and docs-portal
+
+- process-knowledge-mcp is a stdio MCP server, registered in Claude Code in Milestone 4. Its Qdrant collection `process_knowledge` (384-dim) is created in first start.
+- docs-portal runs at `127.0.0.1:8094`, routed at `/docs`. `DOCS_ROOT=/work`, and `DOCS_PORTAL_TOKEN` is generated. It needs the Cairo, Pango and gdk-pixbuf packages.
+- Tests:
+  - `test_process_knowledge_collection_dims == 384`;
+  - `test_docs_portal_serves_markdown_from_work`.
+
+### Task 2.11: Crash and out-of-memory reporting
+
+- Each `data/check` distinguishes "not running". An s6 `finish` script records the exit reason, including OOM kills (exit 137 with the cgroup `oom_kill` counter incremented), to `/data/state/svc/<name>.last-exit`.
+- Test: `test_oom_killed_service_reported` (Review Focus 4): run the container with a tiny memory limit for one target service via a test hook. `bp status` shows `metrics-engine: red (out of memory)`.
+
+### Task 2.12: (Only if Task 1.6 or a re-measurement exceeds the 8 GB target) on-demand start
+
+- codehardener's scanner and Chromium-backed services start on first request, through an s6 oneshot triggered by Caddy's first proxy hit.
+- Test: `test_ondemand_service_starts_on_first_request`.
+
+---
+
+## Milestone 3: home, setup and one login
+
+Package `home/bphome`, run as user `bphome` on `127.0.0.1:8001`. Caddy sends `/`, `/setup`, `/settings`, `/login` and `/approvals` to it, and uses `forward_auth` to `bphome /auth/check` for every other browser path.
+
+### Task 3.1: Setup-only mode and the setup page
+
+- Until `/data/state/setup-complete` exists, Caddy routes everything to `/setup`. `/setup` shows first-start progress (reading `/data/state/firststart`), then the form.
+- Tests (home unit tests plus container tests):
+  - `test_all_paths_redirect_to_setup_before_complete`;
+  - `test_setup_shows_progress`.
+
+### Task 3.2: Admin account and login with TOTP
+
+- `bphome.auth`:
+  - `create_admin(password: str) -> totp_secret: str` (argon2id hash stored in `/data/home/users.json`);
+  - `verify(password: str, code: str) -> bool`;
+  - sessions are signed cookies, `Secure` when behind TLS, `HttpOnly`, `SameSite=Strict`, with a 12-hour expiry;
+  - failed logins are rate-limited to 5 per 15 minutes per IP and recorded in the audit log.
+- Tests:
+  - `test_login_requires_totp`;
+  - `test_rate_limit_after_5_failures`;
+  - `test_session_expires_after_12h` (with a frozen clock);
+  - `test_failed_login_logged`.
+
+### Task 3.3: Setup form
+
+The form has three inputs:
+- **Admin password:** at least 12 characters, rejected if in `placeholders.txt`.
+- **TOTP:** shows the QR for both the home login and bpcd if they are separate (Task 3.4 decides), and confirms one code.
+- **Ollama URL:** validated by `GET <url>/api/tags`. It lists the models found and shows the exact `ollama pull <model>` line for each required model missing: memory's embedding model and validation-gate's judge model, names taken from those repos' configs.
+
+Tests:
+- `test_setup_rejects_short_or_placeholder_password`;
+- `test_setup_ollama_unreachable_message`;
+- `test_setup_lists_missing_models_with_pull_command`;
+- `test_setup_complete_unlocks_routes`.
+
+### Task 3.4: Trust between the front door and each service's own login
+
+For each of the bpcd portal, the memory dashboard, the economics dashboard, docs-portal and the codehardener dashboard:
+1. use the service's existing trusted-proxy or header option if it has one, accepting only from 127.0.0.1;
+2. otherwise, add one in that repo (released and locked);
+3. otherwise, have setup set the service's own login to the admin credentials and let the home page sign the user in.
+
+`docs/trust.md` records which applies per service. Tests per service:
+- `test_<svc>_reachable_after_home_login_without_second_login`;
+- `test_<svc>_rejects_forged_header_from_outside`: a request carrying the trust header from outside Caddy is refused.
+
+### Task 3.5: Health lights
+
+- `bphome.health.collect() -> list[Light]`, where each `Light` has `name`, `state` (green, amber or red) and `reason`. It runs every `data/check` with a 5 s timeout. Ollama gets its own light.
+- Tests:
+  - `test_lights_all_green_after_setup`;
+  - `test_ollama_down_turns_amber_not_crash` (Review Focus 2): stop the stub Ollama; the memory and validation-gate lights turn amber with the fix line, and no service restarts more than once in 60 s.
+
+### Task 3.6: Settings page
+
+- Change the Ollama URL, and turn optional outside integrations on or off (Telegram, GitHub sync for compliance, SMTP alerts for economics). Each starts off with an amber "off: enter X to turn on" line.
+- Tests:
+  - `test_optional_integrations_default_off_amber`;
+  - `test_settings_change_restarts_only_affected_service`.
+
+### Task 3.7: (Only if the owner picks "remote access in v1") Domain and TLS
+
+- A domain setting in which Caddy listens on 80 and 443 with automatic certificates, stricter login limits and HSTS.
+- Tests: `test_domain_mode_redirects_http_to_https` (using a local ACME test CA).
+
+---
+
+## Milestone 4: Claude Code inside
+
+### Task 4.1: First-start Claude Code install
+
+- Step `40-claude-code.sh` fetches Anthropic's official installer and installs the version pinned in `components.lock` for user `bp`, with `CLAUDE_CONFIG_DIR=/data/claude`. Its checksum or signature is verified where Anthropic publishes one.
+- Tests:
+  - `test_claude_code_version_matches_lock`;
+  - `test_claude_code_not_in_image_layers`: `docker history` and the image filesystem contain no `claude` binary before first start.
+
+### Task 4.2: Bulletproof plugins baked in
+
+- At build time, copy the marketplace and the six plugins at their locked tags into `/opt/bp/claude-seed/`.
+- First start runs, offline, as `bp`: `claude plugin marketplace add /opt/bp/claude-seed/marketplace` and `claude plugin install <name>@bulletproof` for each of conductor-kernel, conductor-dev, context-guard, governance, bulletproof-orchestrator and validation-gate.
+- Tests:
+  - `test_six_plugins_installed` (`claude plugin list` shows all six at their locked versions);
+  - `test_plugin_install_offline`, run with networking disabled after the Claude Code install.
+
+### Task 4.3: Seed settings
+
+`/data/claude/settings.json` gets:
+- context-guard's `statusLine`;
+- the data directories for governance, context-guard and compliance;
+- validation-gate's `config.json`, with the judge on the user's Ollama and `claude -p` as fallback;
+- compliance's hooks;
+- memory's MCP server and hooks;
+- process-knowledge-mcp;
+- the event-router token file at `~/.claude/state/event-router-token`.
+
+Upgrades merge new keys and never overwrite the user's existing values.
+
+Tests:
+- `test_statusline_configured`;
+- `test_settings_merge_keeps_user_values`;
+- `test_mcp_servers_listed` (memory, process-knowledge, compliance).
+
+### Task 4.4: Browser terminal
+
+- ttyd on `127.0.0.1:7681`, routed at `/terminal` behind the login. It runs `tmux new -A -s main` as `bp`, in `/work`.
+- Tests:
+  - `test_terminal_requires_login`;
+  - `test_terminal_runs_as_bp_in_work`.
+
+### Task 4.5: `bp` least privilege
+
+`bp` holds only these scoped tokens:
+- event-router submit;
+- memory MCP;
+- compliance ingest for the local project.
+
+They live in `/home/bp/.config/bulletproof/tokens`, mode 0600.
+
+Tests:
+- `test_bp_cannot_read_other_service_secrets`;
+- `test_bp_cannot_write_approval_decisions` (pairs with Task 5.2).
+
+### Task 4.6: Smoke test with a real sign-in (manual, once per release)
+
+- On a clean machine: `/login` in the browser terminal, then `/conductor-dev:conduct` on a tiny task. Its gates fire, the status line shows, and validation-gate judges a completion claim through the external Ollama.
+- This is recorded in `docs/release-checklist.md`. It cannot run in CI because it needs a real subscription sign-in.
+
+---
+
+## Milestone 5: governance approvals in the web home (work in the governance plugin repo)
+
+### Task 5.1: Request and decision split in governance
+
+- **In `bulletproof-governance-plugin`:** a new approver backend, `web`. The approval hook writes the request to `<GOVERNANCE_DATA_DIR>/approvals/requests/<id>.json` (fields: id, created, tool, summary, requester, expires). It then polls `<...>/approvals/decisions/<id>.json` until the request expires; the default wait is 10 minutes.
+- Missing or expired means **deny**.
+- Telegram remains an optional second approver: the first decision wins, and both are recorded.
+- Tests (in the governance repo):
+  - `test_web_approver_timeout_denies`;
+  - `test_decision_file_from_requester_ignored`: a decision file owned by the requesting user is rejected;
+  - `test_both_approvers_first_wins_and_audited`.
+- Release governance with a new tag and bump `components.lock`.
+
+### Task 5.2: Approvals in the home app
+
+- `bphome.approvals`:
+  - `pending() -> list[Request]`;
+  - `decide(id: str, approve: bool, by: str) -> None`, which writes the decision file as `bphome`, mode 0640, group-readable by `bp`.
+- The home page lists pending requests live (server-sent events). The terminal shows a one-line notice from a governance hook.
+- Tests:
+  - `test_pending_request_listed`;
+  - `test_approve_unblocks_hook`;
+  - `test_deny_blocks_hook`;
+  - `test_decision_in_audit_trail_with_approver`.
+
+---
+
+## Milestone 6: built-in scheduler replacing n8n (Decision 1, recommended answer)
+
+*If the owner chooses the n8n embed licence:* replace this milestone with "6-alt: bundle n8n, import memory's 33 and codehardener's workflows with in-container URLs and generated credentials, n8n owner login through Task 3.4". *If he chooses user-supplied n8n:* "6-alt2: connect to an external n8n URL from settings, plus an amber light".
+
+### Task 6.1: Scheduler core
+
+- `scheduler/bpsched`:
+  - `registry.register(name: str, schedule: str (cron), fn: Callable[[Context], Result])`;
+  - `runner` is an s6 longrun that runs due jobs, never overlaps the same job, records each run to `/data/scheduler/runs.sqlite`, and exposes `data/check` (red if any job failed its last 3 runs).
+- Tests:
+  - `test_job_runs_on_schedule` (frozen clock);
+  - `test_no_overlap`;
+  - `test_three_failures_turn_red`.
+
+### Task 6.2: Inventory and port memory's workflows
+
+- List memory's 33 portable workflows (the July design's list, `bulletproof-memory` `workflows/`). For each, record its schedule, what it reads and writes, and its outside dependencies.
+- Port each workflow to a `bpsched/jobs/memory_<name>.py` job that calls memory's own APIs and stores. Workflows that need an outside account ship disabled with an amber settings line.
+- Each job has a unit test that reproduces the workflow's documented effect on a seeded test store, for example `test_memory_decay_lowers_score_of_unaccessed_item`.
+- Group them into reviewable batches of about 6 workflows per task: Task 6.2a to 6.2f.
+
+### Task 6.3: Port codehardener's workflows
+
+- Done the same way, after Milestone 7's code read confirms the list.
+
+---
+
+## Milestone 7: codehardener (gated on its 11-10 fixes and VERDICT-22)
+
+> [!important] Changed by the owner, 2026-11-07: "Separate container for it"
+> The owner: "CodeHardener is worthy of its own container". The container and image are named `codehardener`. It works standalone, with its own setup page and login, published on 127.0.0.1 only when run alone (test `test_codehardener_standalone_setup_and_scan`). It pairs into the stack when the main container is present. Below, `bulletproofsoftware-scanner` means this `codehardener` container.
+>
+> Tasks 7.1 to 7.4 below now build the companion container `bulletproofsoftware-scanner` from codehardener's existing Alpine images. There is no Ubuntu rebuild of the tools.
+> - **7.1** becomes: make one Alpine image with backend, worker, dashboard, Postgres and Redis under a supervisor, with tini as PID 1, its own volume and no published port. The test `test_scanner_publishes_no_port` replaces the tool-version test, which now runs inside the scanner image.
+> - **7.2** stays, inside the scanner container. It adds the pairing step: the main container's setup writes the API key once, and the test `test_pairing_refused_once_paired` checks that a second pairing attempt is refused.
+> - **7.3:** the Claude bridge stays in the main container. The scanner calls it over the private network `bulletproofsoftware`, and the test `test_bridge_rejects_request_from_outside_network` checks that a request from outside that network is refused.
+> - **7.4:** the pids limit applies to the scanner container only.
+> - **New:** the README shows both `docker run` lines and the `docker network create bulletproofsoftware` step. The main container's scanner light reads "not installed" when the scanner is absent (test `test_scanner_absent_light_amber`).
+> - Release: CI publishes `ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-scanner` alongside the main image (Milestone 9).
+
+### Task 7.0: Gate
+
+- codehardener's `chk_findings_dataflow` constraint fix and migration, and `golang.org/x/net` v0.62.0, are released, and an independent verifier pass (VERDICT-22) is PASSED on that release.
+- Re-read the release tree. The design's codehardener section came from FU17 `c905566`, not the release tip.
+
+### Task 7.1: Scanner tools on Ubuntu (glibc) for both architectures
+
+- Port the tool installs from `Dockerfile.scanner` (Alpine) to `build/components/codehardener-tools.sh` with the same versions and checksums (`floors.txt`), with an explicit branch for each `TARGETARCH` and a failure for anything else.
+- A tool with no arm64 build is listed in `docs/measurements.md` and reported by the scanner as "skipped on arm64".
+- Test: `test_codehardener_tools_versions_match_floors`, which runs each tool's `--version` against `floors.txt`.
+
+### Task 7.2: Backend, worker, dashboard
+
+- Backend on `127.0.0.1:4000` with `NODE_ENV=production`, the worker as its own s6 service, and the dashboard (Next.js, `NEXT_PUBLIC_API_URL=/api/codehardener` at build) routed at `/codehardener`.
+- Postgres database `codehardener` with migrations. Queue on Valkey.
+- First user created at first start through the API.
+- Tests:
+  - `test_codehardener_refuses_placeholder_jwt`;
+  - `test_codehardener_scan_fixture_repo_stores_findings` (definition of done 7).
+
+### Task 7.3: In-container Claude bridge
+
+- `scripts/claude-bridge.mjs` runs as an s6 service under user `bp` with the shared `CLAUDE_CONFIG_DIR`. `CLAUDE_BRIDGE_URL` is `http://127.0.0.1:7010`, and the HMAC and token files are generated through `secret`.
+- Before sign-in, the AI stages report "skipped: Claude not signed in".
+- Tests:
+  - `test_bridge_reports_not_signed_in`;
+  - `test_bridge_rejects_bad_hmac`.
+
+### Task 7.4: Process limit
+
+- Measure the peak process count during a scan plus all services, and set the README's `--pids-limit` to that peak plus 25%.
+- Test: `test_scan_under_pids_limit`.
+
+---
+
+## Milestone 8: upgrades, backup, restore, the `bp` CLI
+
+### Task 8.1: Versioned migrations and downgrade refusal
+
+- On start, compare `/data/state/version` with the image version.
+  - Same: start.
+  - Older data: back up to `/data/backups/<old>`, run every component's migrations in lock order, and on success write the new version.
+  - Newer data: refuse and change nothing.
+- Tests:
+  - `test_upgrade_from_previous_tag_keeps_data`;
+  - `test_failed_migration_stops_and_keeps_backup`;
+  - `test_downgrade_refused_and_data_untouched` (Review Focus 3).
+
+### Task 8.2: `bp backup`, `bp restore`, `bp status`, `bp doctor`
+
+- `bp backup` writes `/data/backups/bp-<version>-<utc>.tar.zst`, containing a `pg_dump` per database, Qdrant snapshots, the SQLite files, `/data/secrets`, `/data/home` and `/data/claude` (without session cookies).
+- `bp restore <file>` restores into a fresh volume.
+- `bp status` prints every light.
+- `bp doctor` prints the bind-mount, memory, pids-limit and Ollama checks.
+- Tests:
+  - `test_backup_restore_into_fresh_volume_roundtrip`;
+  - `test_status_matches_home_lights`.
+
+---
+
+### Task 8.3: Update banner and release flow (the owner, 2026-11-07: "Great")
+
+**Release flow:**
+- Users see only **releases**: a tag `vX.Y.Z` on `bulletproofsoftware`. A push to main runs the tests only.
+- Each component repo's release triggers a bot PR on `bulletproofsoftware` that bumps `components.lock`.
+- The weekly security rebuild cuts a patch release by itself when image-risk shows a fixed vulnerability.
+
+**Banner:**
+- `bulletproofsoftware-front` checks the registry for the newest release tag, using the same pull credential as `docker login`, at most once every 6 hours.
+- When a newer release exists, the home page shows "Version X available": the release notes link plus the command `docker compose pull && docker compose up -d`.
+- Security releases are marked as such.
+
+**No Watchtower:** it needs the Docker socket, and it would break the ordered backup and migration upgrade.
+
+**Tests:**
+- `test_banner_shows_newer_release`;
+- `test_no_banner_when_current`;
+- `test_security_release_flagged`;
+- `test_update_check_failure_is_silent_amber_not_red`.
+
+## Milestone 9: release pipeline
+
+### Task 9.1: Multi-arch build and private publish
+
+- `.github/workflows/release.yml` runs on a tag `v*`:
+  - buildx for amd64 and arm64;
+  - component fetch with a read-only org key held as an Actions secret;
+  - the full `tests/container` suite on amd64;
+  - an arm64 smoke test (start, setup, lights green);
+  - push to `ghcr.io/bulletproofsoftware-ai/bulletproofsoftware:<version>` and `:latest`, visibility private.
+- Verify: `docker pull` as an invited member with only `read:packages`. Confirm whether a fine-grained key works or a classic key is needed, and document the answer in the README.
+
+### Task 9.2: Supply-chain checks that block publishing
+
+- image-risk: no fixable HIGH or CRITICAL.
+- gitleaks over the exported image filesystem.
+- A placeholder scan that greps the filesystem for `placeholders.txt` values outside that file.
+- A personal-data scan using the scrub-gate patterns (the owner's home paths, hostnames and chat ids), which are kept outside this repo.
+- An SBOM (syft) attached to the release.
+- A licence inventory from the SBOM, with non-permissive items listed for the owner.
+- cosign signing.
+- Test: `test_pipeline_blocks_on_planted_placeholder`, run on a throwaway branch with a planted value.
+
+---
+
+## Milestone 10: acceptance and independent check
+
+### Task 10.1: README and docs
+
+- A one-page install: `docker login`, the `docker run` line (named volume, `127.0.0.1:8080`, `--pids-limit`), and opening the page.
+- Ollama prerequisites, with the model names.
+- Reaching the install over an SSH tunnel.
+- Upgrade, backup and restore.
+- Measured minimums from `docs/measurements.md`.
+
+### Task 10.2: Clean-machine acceptance
+
+- On a clean Apple Silicon Mac and a clean Linux amd64 machine, using only the README, run the design's definition of done, checks 1 to 12, and record the evidence in `docs/acceptance-<version>.md`.
+
+### Task 10.3: Independent verifier pass
+
+- Write a verifier brief in the style of the release VERDICTs.
+- An independent agent tries to break the anti-goals: reach an internal port, find a placeholder or owner-specific value, approve from the terminal user, get a green light on a broken function, start without setup.
+- The image goes to the first invited user only on PASS.
+
+---
+
+## Order and dependencies
+
+```
+M0 -> M1 -> M2 -> M3 -+-> M5 -> M6 -> M8 -> M9 -> M10
+                      +-> M4 --------^
+M7 (gated on codehardener 11-10 + VERDICT-22) joins before M9; if it slips, v1 ships without it (Decision 4).
+```
+
+## Self-review notes (Claude, 2026-11-07)
+
+- **Spec coverage:** every design section maps to a task.
+  - first start: 2.1 and 3.1-3.3;
+  - one login: 3.2 and 3.4;
+  - Claude Code inside: 4.x;
+  - approvals: 5.x;
+  - external Ollama: 3.3 and 3.5;
+  - licences: Milestone 6 and 9.2;
+  - codehardener: 7.x;
+  - upgrades and backup: 8.x;
+  - distribution: 9.x;
+  - security requirements: 1.3-1.5, 4.5, 9.2 and 10.3;
+  - definition of done: 10.2.
+- **Detail:** Milestone 1 is written at full step level. Milestones 2 to 10 name files, interfaces and tests. Each gets full step detail in its own plan file when it starts, because their exact commands depend on Milestone 1's measurements and the owner's five answers.
+- **Not covered, deliberately:** team mode (Decision 2 alternative), Kubernetes, and public distribution.

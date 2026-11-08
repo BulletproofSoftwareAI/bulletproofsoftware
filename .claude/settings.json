@@ -1,0 +1,6 @@
+{
+  "enabledPlugins": {
+    "conductor-dev@conductor-dev": true,
+    "conductor-kernel@conductor-kernel": true
+  }
+}
