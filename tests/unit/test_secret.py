@@ -280,6 +280,29 @@ def test_disguised_values_refused_as_malformed(sec, value, why):
     assert sec.path("memory", "k").read_bytes() == value.encode()
 
 
+@pytest.mark.parametrize("raw", [
+    b"\xc2\xa0changeme",          # NBSP before
+    b"changeme\xc2\xa0",          # NBSP after
+    b"\xef\xbb\xbfchangeme",      # UTF-8 byte order mark
+    b"chang\xc3\xa9me",           # e-acute look-alike
+    b"\x80",                      # lone continuation byte
+    b"\xff",                      # lone 0xff
+    b"Zm9vYmFyLWJhei1xdXgtMDEyMzQ1Njc4OS1BQkNERU\xc6\x92",  # base64url-looking tail
+])
+def test_non_ascii_bytes_refused_as_malformed(sec, raw):
+    d = sec.root / "memory"
+    d.mkdir()
+    (d / "k").write_bytes(raw)
+    for args in (("memory", "k"), ("--generate", "memory", "k")):
+        proc = subprocess.run([sec.shell, str(SCRIPT), *args], env=sec.environ(),
+                              capture_output=True, timeout=60)
+        assert proc.returncode == 3, (args, proc.stderr)
+        assert proc.stdout == b""
+        assert proc.stderr == b"secret: malformed secret refused: memory/k contains a non-ASCII byte\n"
+        assert raw not in proc.stderr
+    assert (d / "k").read_bytes() == raw
+
+
 @pytest.mark.parametrize("value", ["ChangeMe", "CHANGEME-GOVERNANCE-KEY", "Password", "aDmIn",
                                    "Codehardener_Dev"])
 def test_placeholders_match_case_insensitively(sec, value):
