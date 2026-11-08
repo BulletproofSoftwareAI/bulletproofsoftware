@@ -35,7 +35,7 @@ repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/design.md (github.com/Bul
 **Stack `codehardener`** is its own product and its own compose project. Its containers are `codehardener-api`, `codehardener-worker`, `codehardener-dashboard`, `codehardener-postgres` and `codehardener-valkey` (store images *my call*). It is built from codehardener's existing Alpine images, so the tools don't need rebuilding. It works standalone, with its own setup page and login on `127.0.0.1` when alone. When both stacks run, it joins the shared private network `bulletproofsoftware` and appears in the Bulletproof home page behind the one login.
 
 **Bases (the owner's maintenance and security concern)**
-- Minimal, continuously patched bases instead of a general distro. The preferred choice is Wolfi/Chainguard-style images for Python and Node, verified in Milestone 1. Exactly **one** Python version and **one** Node version across the stack: memory's dashboard (3.14) and MCP (Node 26) and economics (Node 22) are aligned first.
+- Minimal, continuously patched bases instead of a general distro. The preferred choice is Wolfi/Chainguard-style images for Python and Node, verified in Milestone 1. Exactly **one** Python version and **one** Node version across the stack: **Python 3.14 and Node 26** (the owner, 2026-11-08). The Python 3.12 services and economics (Node 22) move up first; `-browser` is exempt and carries what its pinned Playwright image ships. Plan Revision 3 records the rest of the 2026-11-08 resolutions.
 - Patching is automatic: dependency bots, a scheduled weekly rebuild of every image, and a release only when the image-risk check is clean. A CVE fix rebuilds only the containers that carry the affected component.
 
 **What carries over unchanged from below:**
@@ -110,6 +110,7 @@ Drafted by Claude on 2026-11-08 from this note's Goals, Anti-goals, Security req
 - *The conductor may do these without asking:* create branches, commits and pull requests in `BulletproofSoftwareAI/bulletproofsoftware`; merge to its `main` once every gate passes; open pull requests on component repos for the work the plan assigns them (Task 2.0 runtime alignment, Milestone 5 governance); and pin any dependency that meets the 14-day cooldown.
 - *It must ask the owner first:* before cutting a release or tag, publishing images to ghcr.io, merging or releasing in any component repo, inviting any user or changing repo visibility or access, changing anything on the owner's machines or servers or in his global Claude configuration, pinning a version younger than 14 days, spending money, or departing from this design or the plan.
 - *Report:* to the owner at each milestone, with measured numbers.
+- *Scope of "ask first":* it governs the conductor's own actions during the build. The shipped CI's weekly security rebuild may cut a patch release by itself when the image-risk check is clean (the owner, 2026-11-07, reconfirmed 2026-11-08).
 
 **Hard limits (never crossed, even if the owner's later wording seems to allow it)**
 - No placeholder, default or shared secret in any image or past first start. Each service refuses known placeholders.
@@ -119,7 +120,7 @@ Drafted by Claude on 2026-11-08 from this note's Goals, Anti-goals, Security req
 - Claude Code is never copied into an image; it installs at first start from Anthropic's official installer.
 - Nothing from the owner's private setup ships: personal hostnames, home paths, chat ids, vault paths, notes or personal agent configuration. The exact patterns live in the scrub-gate configuration, outside this repo.
 - No public distribution: the repos and images stay private and invitation-only.
-- Every pinned base image and tool is pinned by version plus digest or checksum and respects the 14-day cooldown.
+- Every pinned base image and tool is pinned by version plus digest or checksum and respects the 14-day cooldown. First-party components (the BulletproofSoftwareAI repos in `components.lock`) are exempt from the cooldown (the owner, 2026-11-08); third-party bases, packages and tools are not.
 
 **Prohibited behaviors**
 - Stubs, placeholders or "TODO later" code. Every task ships complete, working code with its tests.

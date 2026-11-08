@@ -40,6 +40,61 @@ repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/plan.md (github.com/Bulle
 >   - Dependency bots run on the new repo.
 > - **Milestone 10:** acceptance runs against both stacks from the README.
 
+> [!important] Revision 3 (2026-11-08): resolutions from the conductor's spec-alignment check; read after Revision 2
+> **Owner rulings (2026-11-08):**
+> - **Cooldown:** first-party components (the BulletproofSoftwareAI repos) are exempt, and `components.lock` pins their release-tag commits immediately. Third-party bases, packages and tools keep the strict 14-day cooldown.
+> - **Runtimes:** Python 3.14 and Node 26 in every image except `-browser`. `-browser` carries whatever the pinned Playwright image ships, and `test_single_python_and_node_versions` checks it separately. Task 2.0 moves the Python 3.12 services and agent-economics (Node 22) up.
+> - **Auto-release:** the shipped weekly security rebuild may cut a patch release by itself when image-risk is clean (Task 8.3 stands). The "ask first" list in design §3.6 covers the conductor's own actions during the build.
+>
+> **Conductor calls within the design's limits (the owner approved recording them):**
+> - **File tree.** It replaces the single-Dockerfile tree below:
+>   ```
+>   compose.yaml                 # project bulletproofsoftware; only -front publishes, on 127.0.0.1:${BP_FRONT_PORT:-8080}
+>   compose.test.yaml            # test override: images tagged ${BP_TAG}, front on a random loopback port
+>   components.lock
+>   build/fetch_components.py    # --verify-only | fetch <name> --dest DIR; runs on the host or in CI, into the build context
+>   build/check_arch.sh
+>   build/components/<name>.sh   # installs one component into its role image, under /opt/bp/<name>
+>   images/<role>/Dockerfile     # role in {front, workspace, python-services, node-services, browser, init}
+>   images/<role>/rootfs/        # per-role files: s6 services in python-/node-services, the Caddyfile in front
+>   home/  scheduler/  tests/container/  .github/workflows/
+>   ```
+> - **`components.lock`:**
+>   - It has 17 entries, marketplace included. `.github` is not a component, and codehardener ships separately (Q4).
+>   - The `build` key stays optional until a task creates the script, so the lock never points at a missing file.
+>   - A `containers` list names the role images the component goes into.
+>   - A repo with no release tag (today: marketplace) is locked with `branch` plus `commit`. `--verify-only` then checks that the commit is in that branch's history.
+>   - Task 4.1 adds Claude Code's pinned version as a `[tools.claude-code]` table.
+>   - `fetch_components.py --verify-only` checks that every lock commit equals the remote's peeled `refs/tags/<tag>^{}`. It takes the remote base from `BP_COMPONENT_BASE`, so tests use local bare repos, and it fails when a `build` path is set but the file is missing.
+> - **Task 1.1:** the harness runs `compose.yaml` plus `compose.test.yaml`. Its PASS step moves to after Task 1.5, which creates `/healthz`.
+> - **Bases:** Task 1.2 accepts Wolfi (`cgr.dev/chainguard/wolfi-base`) only if all four hold:
+>   - it is pinned by digest;
+>   - Python 3.14 and Node 26 install at exact package versions;
+>   - both architectures build;
+>   - the image-risk scan finds no fixable HIGH or CRITICAL.
+>
+>   Otherwise the base is the official Debian `python:3.14-slim` and `node:26-slim` images, pinned by version plus digest.
+> - **Non-root:**
+>   - s6-overlay runs non-root (`USER` set in the image) in `-python-services` and `-node-services`.
+>   - `-init` runs as a non-root UID with `group_add` of each service's group. It writes `/secrets/<service>/<name>` with mode 0440, group `<service>`.
+>   - Each container mounts only its own secrets directory, read-only.
+>   - Vendor stores read their credentials through `*_FILE` variables or mounted config. A vendor entrypoint's documented privilege drop is recorded per store in Task 1.3. Qdrant uses its unprivileged image variant.
+> - **Network:** "loopback only" becomes:
+>   - no container except `-front` has `ports:`;
+>   - the stores sit on an `internal: true` network.
+>
+>   Tests: `test_only_front_published` over `docker compose ps` for every service, and `test_stores_not_reachable_from_host`.
+> - **Health:**
+>   - Each container serves an internal, function-level health check. For a store, that is its own authenticated probe. Docker's healthcheck and `-front`'s lights call the same check, and `-front` never gets the Docker socket.
+>   - Task 2.11 reads OOM kills from the container's cgroup `memory.events` (`oom_kill`) and reports them in that health check.
+> - **Component repos:** "released with its own tag" (Milestone 2, Task 2.0) means the conductor opens the PR, and the owner merges and releases.
+> - **Task 1.6:** each architecture is measured on native hardware. Emulated numbers are labelled as emulated.
+> - **Task 8.3:** the update banner reads release metadata without storing a GitHub token in `-front`, unless the owner approves one.
+> - **Definition of done for v1:**
+>   - The checks run against the compose stack (`docker compose up -d`). Check 11 covers every container's published ports.
+>   - Check 7 becomes "the codehardener light shows amber: not installed" until the codehardener stack ships.
+>   - The n8n route, workflow import and home-page link are dropped.
+
 # bulletproofsoftware All-in-One Container Implementation Plan
 
 > **Execution (the owner, 2026-11-08): the conductor runs this plan** (`/conductor-dev:conduct` in this repo, enabled in `.claude/settings.json`). This replaces the earlier subagent-driven choice. Its intent block comes from design §3.6 Intent Engineering. Done so far: Task 0.1 Steps 1 and 2.
@@ -98,7 +153,7 @@ These are the design's five open questions, with the recommended answers this pl
 - Claude Code is installed at first start from Anthropic's official installer, at the version pinned in `components.lock`. It is never copied into the image.
 - Ollama is external. Its URL is set on the setup page and never defaulted to a host IP.
 - Nothing from the owner's private setup appears in the image: no personal hostnames, home paths, chat ids, vault paths or notes. The exact patterns live in the scrub-gate configuration, outside this repo.
-- Every pinned version obeys the 14-day cooldown (published at least 14 days before it is pinned) and is pinned by version plus checksum or digest.
+- Every pinned version obeys the 14-day cooldown (published at least 14 days before it is pinned) and is pinned by version plus checksum or digest. First-party components in `components.lock` are exempt from the cooldown (Revision 3).
 - Commits in the new repo use identity `bulletproofsoftware-ai <opensource@bulletproofsoftware.ai>` and are pushed with the bulletproofsoftware-ai credential. Explicit pathspecs only.
 
 ## Review Focus
@@ -171,7 +226,7 @@ Interfaces shared across tasks:
 
 - [x] **Step 1 (done 2026-11-08):** Record the owner's five answers in the design note and in memory. Mark the alternatives in this plan as chosen or dropped.
 - [x] **Step 2 (done 2026-11-08):** Create the private repo `BulletproofSoftwareAI/bulletproofsoftware`, push the first commit with the files above, and verify with `gh api repos/BulletproofSoftwareAI/bulletproofsoftware --jq .private`. Expected: `true`.
-- [ ] **Step 3:** Fill `components.lock` with the 18 components' current release tags and commits from the BulletproofSoftwareAI org mains (and codehardener's once published). Verify with `python3 build/fetch_components.py --verify-only`; expected: `all N commits resolve`.
+- [ ] **Step 3:** Fill `components.lock` with the 17 components' current release tags and their peeled commits (Revision 3: codehardener and `.github` are not in it). Verify with `python3 build/fetch_components.py --verify-only`; expected: `all N commits resolve`.
 
 ---
 

@@ -1,0 +1,13 @@
+# Conductor runtime records: they hold absolute host paths, and this repo ships to invited users.
+conductor-state.json
+conductor-last-status.txt
+.conductor/
+.conductor-cache/
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+
+.DS_Store
