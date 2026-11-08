@@ -1,0 +1,20 @@
+# Known placeholder secrets. `secret` refuses any secret whose whole value
+# equals one of these lines (exact match; blank and # lines are ignored).
+# Seed list: docs/plan.md Task 1.4.
+
+# memory
+changeme-governance-key
+changeme-webhook-key
+changeme-encryption-key
+bpm-dev-local-key-change-me
+memory
+
+# codehardener
+dev-secret-change-in-production
+dev-internal-key-change-in-production
+codehardener_dev
+
+# generic
+changeme
+password
+admin
