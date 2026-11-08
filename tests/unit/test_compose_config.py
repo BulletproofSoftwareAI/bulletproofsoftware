@@ -238,9 +238,24 @@ def healthcheck_violations(cfg: dict) -> list[str]:
         test = hc.get("test") or []
         if len(test) < 2 or test[0] not in ("CMD", "CMD-SHELL"):
             out.append(f"{name}: no health check command ({test!r})")
-        elif PORT_ONLY.search(" ".join(test[1:])):
+            continue
+        cmd = " ".join(test[1:])
+        if PORT_ONLY.search(cmd):
             out.append(f"{name}: port-only health check")
+        if ALWAYS_OK.match(cmd):
+            out.append(f"{name}: the health check is a no-op ({cmd!r})")
+        if CANNOT_FAIL.search(cmd):
+            out.append(f"{name}: the health check cannot fail: {CANNOT_FAIL.search(cmd).group(0)!r}")
     return out
+
+
+# A check that reports green without exercising the function (design 3.6,
+# prohibited): a fallback that succeeds, a trailing success, or errors switched off.
+CANNOT_FAIL = re.compile(
+    r"\|\|\s*(?:true\b|(?:/usr)?/bin/true\b|:(?=[\s'\";)]|$)|exit\s+0\b|echo\b|printf\b)"
+    r"|;\s*(?:true|(?:/usr)?/bin/true|:|exit\s+0)\s*['\"]?\s*$"
+    r"|\bset\s+\+e\b")
+ALWAYS_OK = re.compile(r"^\s*(?:true|(?:/usr)?/bin/true|:|exit\s+0)\s*$")
 
 
 def test_every_long_running_service_has_a_functional_healthcheck():
@@ -452,6 +467,8 @@ def test_own_images_have_build_contexts_and_tags(tag):
 
 SECRET_KEY = re.compile(r"(?i)(api[_-]?key|requirepass|password|passwd|token|secret|auth)"
                         r"([\"']?)(\s*[:=]\s*|\s+)")
+SECRET_FLAG = re.compile(r"(?i)^-{1,2}[a-z0-9_-]*(api[_-]?key|requirepass|password|passwd|token"
+                         r"|secret|auth)[a-z0-9_-]*$")
 CLIENT_SECRET_ENV = {"PGPASSWORD", "REDISCLI_AUTH"}
 COMMAND_SPLIT = re.compile(r"\s*(?:&&|\|\||;|\|)\s*")
 VALUE_END = r"(?=$|[\s\\'\";)&|>])"
@@ -481,7 +498,16 @@ def literal_secret_violations(cfg: dict) -> list[str]:
         own = SECRET_DIRS.get(name)
         values = r"%s" + (f"|{own_read(own)}" if own else "")
         allowed = re.compile(rf"[\"']?(?:{values})[\"']?{VALUE_END}")
-        for text in entry_strings(spec) + health_strings(spec):
+        argv = entry_strings(spec)
+        # A list argv like ["--api-key", "x"] splits flag and value across items:
+        # the flag item must be followed by a read of the own secret file.
+        for i, item in enumerate(argv):
+            if SECRET_FLAG.match(item):
+                nxt = argv[i + 1] if i + 1 < len(argv) else ""
+                if not (own and re.fullmatch(rf"[\"']?{own_read(own)}[\"']?", nxt)):
+                    out.append(f"{name}: argv flag {item!r} is followed by a literal {nxt[:20]!r}")
+        # The joined argv (entrypoint then command) is checked like one script.
+        for text in argv + [" ".join(argv)] + health_strings(spec):
             for m in SECRET_KEY.finditer(text):
                 rest = text[m.end():]
                 if not allowed.match(rest):
@@ -652,6 +678,34 @@ MUTANTS = [
     ("external-volume", "  valkey-data: {}", "  valkey-data: {external: true}", "volumes"),
     ("fixed-volume-name", "  qdrant-data: {}", "  qdrant-data: {name: bulletproofsoftware_qdrant-data}",
      "volumes"),
+    # loop 2, A: a secret flag and its literal value in separate argv items
+    ("qdrant-command-split-api-key", '    group_add: ["7002"]\n',
+     '    group_add: ["7002"]\n    command: ["--api-key", "hunter2hunter2"]\n', "literal"),
+    ("qdrant-command-split-service-token", '    group_add: ["7002"]\n',
+     '    group_add: ["7002"]\n    command: ["--service-token", "hunter2hunter2"]\n', "literal"),
+    ("qdrant-command-api-key-equals", '    group_add: ["7002"]\n',
+     '    group_add: ["7002"]\n    command: ["--api-key=hunter2hunter2"]\n', "literal"),
+    ("valkey-command-split-requirepass", '    user: "999:1000"\n',
+     '    user: "999:1000"\n    command: ["--requirepass", "hunter2hunter2"]\n', "literal"),
+    ("valkey-command-split-masterauth", '    user: "999:1000"\n',
+     '    user: "999:1000"\n    command: ["valkey-server", "--masterauth", "hunter2hunter2"]\n',
+     "literal"),
+    ("valkey-command-split-auth-token", '    user: "999:1000"\n',
+     '    user: "999:1000"\n    command: ["--auth-token", "hunter2hunter2"]\n', "literal"),
+    # loop 2, B: a health check that cannot fail
+    ("valkey-health-or-true", "ping | grep -qx PONG", "ping | grep -qx PONG || true", "health"),
+    ("valkey-health-semicolon-true", "ping | grep -qx PONG", "ping | grep -qx PONG; true", "health"),
+    ("valkey-health-set-plus-e", 'REDISCLI_AUTH="$$(cat /secrets/valkey/password)"\n          valkey-cli',
+     'set +e; REDISCLI_AUTH="$$(cat /secrets/valkey/password)"\n          valkey-cli', "health"),
+    ("postgres-health-or-exit-0", "grep -qx 1\n", "grep -qx 1 || exit 0\n", "health"),
+    ("postgres-health-or-echo", "grep -qx 1\n", "grep -qx 1 || echo unhealthy\n", "health"),
+    ("qdrant-health-or-colon", "| grep -q \" 200 \"'", "| grep -q \" 200 \" || :'", "health"),
+    ("front-health-cmd-true", '      # The image\'s check asks /healthz, which passes only when every '
+                              'service does.\n      test: ["CMD", "/opt/bp/bin/healthcheck"]',
+     '      test: ["CMD", "true"]', "health"),
+    ("python-services-health-exit-0", "      # The image's check exercises each service it supervises.\n"
+                                      '      test: ["CMD", "/opt/bp/bin/healthcheck"]',
+     '      test: ["CMD-SHELL", "exit 0"]', "health"),
 ]
 
 
