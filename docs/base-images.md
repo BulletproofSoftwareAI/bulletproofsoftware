@@ -2,7 +2,7 @@
 title: bulletproofsoftware, base images and vendor-image facts (Task 1.2 / 1.3 evidence)
 project: Bulletproof
 type: decision record
-status: decided 2026-11-08 (later) - Wolfi, re-accepted under the owner's ruling that same-vendor security rebuilds skip the cooldown; one owner item (libexpat1 2.10.0)
+status: decided 2026-11-08 (later) - Wolfi, re-accepted under the owner's ruling that same-vendor security rebuilds skip the cooldown; Task 1.5 third-party tools recorded; owner items libexpat1 2.10.0 and Caddy (7 HIGH)
 date: 2026-11-08
 tags: [bulletproof, docker, base-images, wolfi, cooldown, trivy]
 repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/base-images.md
@@ -10,8 +10,8 @@ repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/base-images.md
 
 > [!info] Canonical copy
 > This file, `docs/base-images.md`, is the canonical copy. It records the evidence behind the base
-> image of every role image (plan Revision 3, "Bases") and behind the "verified:" notes in
-> `compose.yaml`. Task 1.6 measurements go to `docs/measurements.md`, not here.
+> image of every role image (plan Revision 3, "Bases"), behind the third-party tools the role
+> images download (`build/third-party.lock`), and behind the "verified:" notes in `compose.yaml`. Task 1.6 measurements go to `docs/measurements.md`, not here.
 
 # Decision
 
@@ -95,6 +95,103 @@ the rule as same upstream version only, `libexpat1` goes back to 2.9.0-r0. Wolfi
 HIGH (CVE-2026-113351, CVE-2026-115506) until 2.10.0 cools on 2026-11-16, and Task 9.2 blocks
 publishing until then. libexpat is a hard dependency of `python-3.14-base`, so it cannot be left
 out.
+
+## Note: py3-pip-wheel 26.2.2-r2
+
+Wolfi's security database gives `py3-pip` 26.2.2-r2 the fixes `CVE-2026-111943` and `GO-2026-6809`.
+trivy's title for that CVE is a Go `crypto/x509` flaw, and it reports the same CVE against Go's
+stdlib in the Caddy binary. pip contains no Go, so the r2 entry looks like a mis-attribution by
+Wolfi. The narrow rule still admits r2: the database names that exact build as a fix, and it is
+the same upstream pip 26.2.2. Pinning r1 instead (which fixes CVE-2026-114613) would bring back
+one HIGH whose fix and finding both come from that one entry. Either way the wheel file is deleted
+from every runtime image; only the apk database entry stays.
+
+# Third-party tools (Task 1.5, 2026-11-08)
+
+Release archives downloaded outside apk follow the same rule as the base packages: published on
+or before the cutoff (**2026-10-25**, `cooled`), or a younger same-vendor security rebuild
+(`security`, with `fixes`). `build/third-party.lock` pins each one by version and by SHA-256 per
+architecture. `build/fetch_verified.py` runs in a builder stage: it downloads from
+`https://github.com/` only, refuses an archive whose SHA-256 differs from the lock, and only then
+extracts it, with tarfile's `tar` filter and only the listed members. Nothing is piped to a shell.
+Each SHA-256 was computed from the downloaded archive and checked against the checksums the project
+publishes (s6-overlay: the `.sha256` file next to each archive; Caddy:
+`caddy_<version>_checksums.txt`, SHA-512).
+
+| Tool | Version | Published | Rule | License | Archive (arch) | SHA-256 |
+|---|---|---|---|---|---|---|
+| s6-overlay | 3.2.3.2 | 2026-07-16 | cooled | ISC | `s6-overlay-noarch.tar.xz` | `5379750ed30a84bbd2e2dd74847ba6b5bd29cd0b2e3ea2ec58049b57eb2eda12` |
+| | | | | | `s6-overlay-x86_64.tar.xz` (amd64) | `e6befcc96a437a3831386ecfc51808c5d3e939dc5fe3c02ae9284599e8aa2408` |
+| | | | | | `s6-overlay-aarch64.tar.xz` (arm64) | `b17f17a82e7a515c682a91edaf2ffdabb73f891981b6c1fd712115693a2f8b4c` |
+| Caddy | 2.11.7 | 2026-10-03 | cooled | Apache-2.0 | `caddy_2.11.7_linux_amd64.tar.gz` | `727b91701a392de6ebc5027509f548bf39979e5216340d0faed8fa5e69c84f8b` |
+| | | | | | `caddy_2.11.7_linux_arm64.tar.gz` | `d8fc6d179a5d283028a472a5618564f6ad8a86fed513e64f032b3b0b7cc45e42` |
+
+`test_pinned_third_party_versions_are_what_ships` checks that the built images run s6-overlay
+3.2.3.2 and Caddy v2.11.7.
+
+**event-router's venv** (in `-python-services`) is built in a builder stage from the same Wolfi
+digest and locked Python. pip exists only there, from the venv's own `ensurepip`. The component
+source is fetched with `build/fetch_components.py` at its `components.lock` commit
+(`cde22489bbe70ec0f39c7068902a6b4434dae097`, tag v1.1.2). `build/stage_component.py` exports only
+the files in `build/components/event-router.files`. `build/components/event-router.requirements.txt`
+pins 24 packages by version and wheel SHA-256 for aarch64 and x86_64, all uploaded on or before
+the cutoff, and pip installs them with `--require-hashes --only-binary=:all: --no-deps`. pip is
+then uninstalled from the venv. Two of the component's own pins have no wheels for Python 3.14, so
+they are overridden, with a review note in `build/components/event-router.overrides`: pydantic
+2.10.4 -> 2.14.1 and pyyaml 6.0.2 -> 6.0.3. `build/check_component_pins.py` fails the build if a
+component pin moves or an override goes stale.
+
+**s6-overlay as non-root.** `-python-services` runs s6-overlay as uid 7100. s6 keeps all its
+runtime state in `/run`, so that tmpfs is `uid=7100,gid=7100,mode=0700,exec`. `exec` is needed
+because stage0 execs `/run/s6/basedir/bin/init`, and Docker mounts tmpfs `noexec` by default
+("Permission denied"). The user already runs Python from the image, so exec on its own 0700 `/run`
+adds no new ability. `/tmp` stays `noexec`, and `test_only_the_s6_run_tmpfs_is_exec` pins both.
+The services are in a user bundle (`/etc/s6-overlay/user-bundles.d/user/contents.d`). s6-overlay
+3.2.3 writes the legacy `user` bundle definition into `s6-rc.d` at boot, which fails on the
+read-only root.
+
+## Scan of the Task 1.5 images (2026-11-08)
+
+Images built at commit `1e0e5a7`, each role for linux/arm64 (native) and linux/amd64 (emulated),
+then `trivy image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed` (trivy 0.69.1):
+
+| Role | arm64 | amd64 | Notes |
+|---|---|---|---|
+| init | 0 | 0 | |
+| python-services | 0 | 0 | s6-overlay 3.2.3.2 and the event-router venv add no finding. In each arch's image, the venv imports pydantic 2.14.1, pyyaml 6.0.3 and uvloop 0.23.0, and lists no pip. |
+| front | **7 HIGH** | **7 HIGH** | All in `/usr/bin/caddy`; see "Owner item: Caddy". |
+
+`uname -m` gives `aarch64` and `x86_64`, and `python3 --version` gives `Python 3.14.8` in all six.
+The amd64 `s6-svscan` and `caddy` are x86-64 ELF binaries, and `caddy version` gives `v2.11.7`.
+
+## Owner item: Caddy has no cooled release without fixable HIGH
+
+trivy finds **7 fixable HIGH** in the Caddy 2.11.7 binary, the same on both architectures, all
+from Go modules compiled into it:
+
+| Module | In 2.11.7 | Fixed in | CVE |
+|---|---|---|---|
+| Go stdlib | 1.26.8 | 1.26.9 | CVE-2026-78667, CVE-2026-78669, CVE-2026-97031 |
+| Go stdlib | 1.26.8 | 1.26.10 | CVE-2026-111943 |
+| golang.org/x/net | 0.59.0 | 0.60.0 | CVE-2026-78669 |
+| golang.org/x/net | 0.59.0 | 0.62.0 | CVE-2026-78661 |
+| github.com/go-jose/go-jose/v4 | 4.1.5 | 4.1.6 | CVE-2026-116587 |
+
+Caddy's later releases, 2.11.8 (2026-11-04) and 2.11.9 (2026-11-05), are patch releases with
+bug and security fixes, small additions and breaking changes (per their release notes). They are
+not same-version security rebuilds. Neither is cooled, and 2.11.9 still has 1
+fixable HIGH (golang.org/x/net 0.60.0, CVE-2026-78661, fixed in 0.62.0). Wolfi's own `caddy`
+package stops at 2.11.4. So no Caddy build passes both the cooldown and Task 9.2's scan today.
+Nothing is published in Milestone 1, so local builds are not blocked. Options, recommended first:
+1. Build the cooled Caddy 2.11.7 from source in the builder stage (`xcaddy`, a pinned Go toolchain,
+   module hashes from `go.sum`) with fixed, cooled inputs. Publish times from
+   `proxy.golang.org`: Go 1.26.10 2026-10-19, golang.org/x/net 0.60.0 2026-10-08, go-jose 4.1.6
+   2026-10-14 (all cooled); x/net 0.62.0 2026-10-27 (cools on 2026-11-10). That clears 6 of the 7
+   now and the last one on 2026-11-10, before anything is published. It adds a Go toolchain pin
+   and a source build to maintain.
+2. Take Caddy 2.11.9 under a wider reading of the ruling. 1 HIGH (CVE-2026-78661) remains until a
+   Caddy release ships golang.org/x/net 0.62.0.
+3. Keep 2.11.7. Task 9.2 blocks publishing until a cooled Caddy scans clean.
 
 # History: the first accept test and the Debian fallback
 
