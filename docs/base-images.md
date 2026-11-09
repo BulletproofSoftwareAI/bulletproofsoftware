@@ -44,8 +44,16 @@ fix for a CVE, only that build is pinned (not a later rebuild of it), and (D1) i
 of the same upstream version as a cooled build. Each security line names that cooled build as
 `rebuild_of=<version>@<built>`; the installer refuses the line if the upstream versions (the
 version without `-r<N>`) differ, if its build number is not higher, or if it was not built later.
-`tests/build/test_wolfi_python_lock.py` also checks that the named build is cooled, and keeps the
-old `libexpat1=2.10.0-r0` line as a negative control.
+The cutoff is a line of the lock itself (`cutoff=2026-10-25`), so the installer also refuses a
+`cooled` pin built after it, a `security` pin built on or before it, and a `rebuild_of` dated
+after it. None of the dates is taken on trust: after `apk update` has fetched the APKINDEX and
+verified its signature, the installer requires every pin and every `rebuild_of` build to be in
+that index with a build time (`t:`) on the recorded UTC date, and stops the build if the index
+cannot be read. A real build logs `install_wolfi_python: signed APKINDEX: 36 pins and 1
+rebuild_of builds listed with the recorded build dates (cutoff 2026-10-25)`.
+`tests/build/test_wolfi_python_lock.py` drives the same checks with an index fixture, with
+negative controls for each rule (among them a fabricated `rebuild_of` that the index dates
+differently) and the old `libexpat1=2.10.0-r0` line.
 
 | # | Criterion | Result | Evidence |
 |---|---|---|---|

@@ -1,18 +1,22 @@
 """build/wolfi-python.lock and build/install_wolfi_python.sh (plan Revision 3 "Bases").
 
 The lock names every apk package of the role images' Python runtime with its
-cooldown rule; the installer installs exactly it and refuses any other result.
-These tests run offline: the installer is driven with a fake `apk` (BP_APK) and a
-fake `python3` on PATH, and the real install is covered by the image builds and
-tests/container/test_images.py.
+cooldown rule, under one cutoff line; the installer checks every recorded build
+date against the signed APKINDEX, installs exactly the lock and refuses any other
+result. These tests run offline: the installer is driven with a fake `apk`
+(BP_APK) whose `update` writes an APKINDEX fixture (BP_APK_INDEX_DIR) and a fake
+`python3` on PATH. The real index check runs in every image build
+(tests/container/test_images.py and the compose builds).
 """
 
 from __future__ import annotations
 
 import datetime as dt
+import io
 import os
 import re
 import subprocess
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -22,16 +26,25 @@ LOCK = REPO_ROOT / "build" / "wolfi-python.lock"
 SCRIPT = REPO_ROOT / "build" / "install_wolfi_python.sh"
 LINE = re.compile(r"^(?P<name>[a-z0-9.+_-]+)=(?P<ver>[A-Za-z0-9._+-]+-r[0-9]+) "
                   r"(?P<rule>cooled|security) built=(?P<built>\d{4}-\d{2}-\d{2})"
-                  r"(?: fixes=(?P<fixes>CVE-[0-9]+-[0-9]+(?:,CVE-[0-9]+-[0-9]+)*)"
-                  r" rebuild_of=(?P<rb_ver>[A-Za-z0-9._+-]+-r[0-9]+)@(?P<rb_built>\d{4}-\d{2}-\d{2}))?$")
-PINNED_ON = dt.date(2026, 11, 8)
-CUTOFF = PINNED_ON - dt.timedelta(days=14)
+                  r"(?: fixes=(?P<fixes>CVE-[0-9]+-[0-9]+(?:,CVE-[0-9]+-[0-9]+)*))?"
+                  r"(?: rebuild_of=(?P<rb_ver>[A-Za-z0-9._+-]+-r[0-9]+)@(?P<rb_built>\d{4}-\d{2}-\d{2}))?$")
+CUTOFF_LINE = re.compile(r"^cutoff=(\d{4}-\d{2}-\d{2})$")
+
+
+def lock_cutoff(text: str | None = None) -> dt.date:
+    """The one cutoff line, which must come before every pin."""
+    lines = [ln for ln in (LOCK.read_text() if text is None else text).splitlines()
+             if ln and not ln.startswith("#")]
+    found = [CUTOFF_LINE.match(ln) for ln in lines]
+    assert found and found[0], "the lock does not start with cutoff=YYYY-MM-DD"
+    assert sum(1 for m in found if m) == 1, "more than one cutoff line"
+    return dt.date.fromisoformat(found[0][1])
 
 
 def lock_rows(text: str | None = None) -> list[re.Match]:
     rows = []
     for line in (LOCK.read_text() if text is None else text).splitlines():
-        if not line or line.startswith("#"):
+        if not line or line.startswith("#") or CUTOFF_LINE.match(line):
             continue
         m = LINE.match(line)
         assert m, f"malformed lock line: {line!r}"
@@ -39,7 +52,16 @@ def lock_rows(text: str | None = None) -> list[re.Match]:
     return rows
 
 
-def rule_problems(rows: list[re.Match]) -> list[str]:
+def upstream(version: str) -> str:
+    """The upstream version: the apk version without its -r<N> build number."""
+    return re.sub(r"-r[0-9]+$", "", version)
+
+
+def build_no(version: str) -> int:
+    return int(version.rsplit("-r", 1)[1])
+
+
+def rule_problems(rows: list[re.Match], cutoff: dt.date) -> list[str]:
     """Every way the lock rows break the cooldown rules; [] when they follow them."""
     problems = []
     names = [m["name"] for m in rows]
@@ -48,14 +70,21 @@ def rule_problems(rows: list[re.Match]) -> list[str]:
     for m in rows:
         built = dt.date.fromisoformat(m["built"])
         if m["rule"] == "cooled":
-            if built > CUTOFF:
+            if built > cutoff:
                 problems.append(f"{m['name']} is marked cooled but was built {built}")
+            if m["fixes"] or m["rb_ver"]:
+                problems.append(f"{m['name']}: a cooled pin carries no fixes or rebuild_of")
             continue
-        if built <= CUTOFF:
+        if built <= cutoff:
             problems.append(f"{m['name']} is cooled; it needs no exception")
+        if not m["fixes"]:
+            problems.append(f"{m['name']}: a security pin must name the CVEs it fixes")
+        if not m["rb_ver"]:
+            problems.append(f"{m['name']}: a security pin must name the cooled build it rebuilds")
+            continue
         # The strict reading (D1): a rebuild of the same upstream version as a
         # cooled build, not a new upstream release.
-        if dt.date.fromisoformat(m["rb_built"]) > CUTOFF:
+        if dt.date.fromisoformat(m["rb_built"]) > cutoff:
             problems.append(f"{m['name']}: rebuild_of {m['rb_ver']} is not a cooled build")
         if upstream(m["ver"]) != upstream(m["rb_ver"]):
             problems.append(f"{m['name']}: {m['ver']} is a new upstream release, not a rebuild "
@@ -66,16 +95,25 @@ def rule_problems(rows: list[re.Match]) -> list[str]:
 
 
 def test_lock_rows_follow_the_cooldown_rules():
-    assert rule_problems(lock_rows()) == []
+    assert lock_cutoff() == dt.date(2026, 10, 25)
+    assert rule_problems(lock_rows(), lock_cutoff()) == []
 
 
-def upstream(version: str) -> str:
-    """The upstream version: the apk version without its -r<N> build number."""
-    return re.sub(r"-r[0-9]+$", "", version)
-
-
-def build_no(version: str) -> int:
-    return int(version.rsplit("-r", 1)[1])
+@pytest.mark.parametrize("line, problem", [
+    ("busybox=1.38.0-r3 cooled built=2026-10-09 fixes=CVE-1-2",
+     "busybox: a cooled pin carries no fixes or rebuild_of"),
+    ("busybox=1.38.0-r3 cooled built=2026-10-09 rebuild_of=1.38.0-r2@2026-10-01",
+     "busybox: a cooled pin carries no fixes or rebuild_of"),
+    ("busybox=1.38.0-r4 security built=2026-11-02 rebuild_of=1.38.0-r3@2026-10-09",
+     "busybox: a security pin must name the CVEs it fixes"),
+    ("busybox=1.38.0-r4 security built=2026-11-02 fixes=CVE-1-2",
+     "busybox: a security pin must name the cooled build it rebuilds"),
+    ("busybox=1.38.0-r4 security built=2026-11-02",
+     "busybox: a security pin must name the cooled build it rebuilds"),
+])
+def test_rule_check_reports_missing_or_extra_fields(line, problem):
+    """L1: a problem is reported for each rule a row breaks, never a TypeError."""
+    assert problem in rule_problems(lock_rows(line), dt.date(2026, 10, 25))
 
 
 def test_lock_pins_one_python_314_and_no_pip():
@@ -93,27 +131,73 @@ def test_exceptions_are_exactly_the_recorded_one():
     libexpat1 is back at its newest cooled build (decision D1): its fix is the
     new upstream release 2.10.0, which the strict reading does not admit.
     """
-    young = {m["name"]: (m["ver"], m["fixes"], m["rb_ver"]) for m in lock_rows()
+    young = {m["name"]: (m["ver"], m["fixes"], m["rb_ver"], m["rb_built"]) for m in lock_rows()
              if m["rule"] == "security"}
     assert young == {
-        "py3-pip-wheel": ("26.2.2-r2", "CVE-2026-114613,CVE-2026-111943", "26.2.2-r0"),
+        "py3-pip-wheel": ("26.2.2-r2", "CVE-2026-114613,CVE-2026-111943", "26.2.2-r0", "2026-10-21"),
     }
     pins = {m["name"]: (m["ver"], m["rule"]) for m in lock_rows()}
     assert pins["libexpat1"] == ("2.9.0-r0", "cooled")
 
 
+# --- the installer, with a fake apk and an APKINDEX fixture ----------------------
+
+
+def stamp(day: str, hms: str = "12:00:00") -> int:
+    """Unix seconds for <day>T<hms>Z, as APKINDEX's t: field records a build."""
+    return int(dt.datetime.fromisoformat(f"{day}T{hms}+00:00").timestamp())
+
+
+def apkindex(records: list[tuple[str, str, int]]) -> bytes:
+    """An APKINDEX.tar.gz like Wolfi's: signature members, DESCRIPTION, APKINDEX."""
+    text = "".join(f"C:Q1fake=\nP:{p}\nV:{v}\nA:aarch64\nS:1\nI:1\nT:{p}\nL:MIT\no:{p}\nt:{t}\n\n"
+                   for p, v, t in records)
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for name, data in ((".SIGN.RSA256.chainguard-test.rsa.pub", b"sig"),
+                           ("DESCRIPTION", b"test"), ("APKINDEX", text.encode())):
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+# The index the GOOD lock is checked against: the pins, the cooled build the
+# security pin rebuilds, and neighbours that are not pinned.
+INDEX = [
+    ("busybox", "1.38.0-r2", stamp("2026-09-01")),
+    ("busybox", "1.38.0-r3", stamp("2026-10-09", "04:58:57")),
+    ("python-3.14", "3.14.8_git20261021-r2", stamp("2026-10-23", "23:59:59")),
+    ("py3-pip-wheel", "26.2.2-r0", stamp("2026-10-21", "00:11:00")),
+    ("py3-pip-wheel", "26.2.2-r1", stamp("2026-10-29", "09:47:00")),
+    ("py3-pip-wheel", "26.2.2-r2", stamp("2026-10-29", "19:04:00")),
+    ("libexpat1", "2.9.0-r0", stamp("2026-10-06", "00:03:00")),
+    ("libexpat1", "2.10.0-r0", stamp("2026-11-02", "11:55:00")),
+    ("libexpat1", "2.10.0-r1", stamp("2026-11-04", "19:22:00")),
+]
+
+
 @pytest.fixture
 def fake(tmp_path: Path):
-    """A fake apk (BP_APK) and python3, recording what the installer asks for."""
+    """A fake apk (BP_APK) and python3, recording what the installer asks for.
+
+    `apk update` writes the APKINDEX fixture into BP_APK_INDEX_DIR, or fails, or
+    writes nothing or a corrupt file, as the test asks."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     state = tmp_path / "state"
     state.mkdir()
+    index_dir = tmp_path / "apk-cache"
+    index_dir.mkdir()
     apk = bin_dir / "apk"
     apk.write_text(
         "#!/bin/sh\n"
         f"S={state}\n"
+        f"I={index_dir}\n"
         'case $1 in\n'
+        '  update) rc=$(cat "$S/update-rc"); [ "$rc" = 0 ] || exit "$rc"\n'
+        '          [ -f "$S/index.tar.gz" ] && cp "$S/index.tar.gz" "$I/APKINDEX.0a1b2c3d.tar.gz"\n'
+        '          exit 0 ;;\n'
         '  add) shift; printf "%s\\n" "$@" > "$S/add-args"; exit "$(cat "$S/add-rc" 2>/dev/null || echo 0)" ;;\n'
         '  info) cat "$S/installed" ;;\n'
         '  *) exit 9 ;;\n'
@@ -126,45 +210,60 @@ def fake(tmp_path: Path):
     class Fake:
         def __init__(self) -> None:
             self.state = state
+            self.index_dir = index_dir
 
         def run(self, lock_text: str, installed: list[str], pyver: str = "Python 3.14.8",
-                add_rc: int = 0) -> subprocess.CompletedProcess:
+                add_rc: int = 0, index: list[tuple[str, str, int]] | bytes | None = INDEX,
+                update_rc: int = 0) -> subprocess.CompletedProcess:
             lock = tmp_path / "test.lock"
             lock.write_text(lock_text)
             (state / "installed").write_text("".join(f"{p}\n" for p in installed))
             (state / "pyver").write_text(pyver + "\n")
             (state / "add-rc").write_text(str(add_rc))
-            env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "BP_APK": str(apk)}
+            (state / "update-rc").write_text(str(update_rc))
+            blob = state / "index.tar.gz"
+            if blob.exists():
+                blob.unlink()
+            if index is not None:
+                blob.write_bytes(index if isinstance(index, bytes) else apkindex(index))
+            env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "BP_APK": str(apk),
+                   "BP_APK_INDEX_DIR": str(index_dir)}
             return subprocess.run(["sh", str(SCRIPT), str(lock)], capture_output=True, text=True,
                                   env=env, timeout=60)
 
         def add_args(self) -> list[str]:
             return (state / "add-args").read_text().split()
 
+        def apk_ran_add(self) -> bool:
+            return (state / "add-args").exists()
+
     return Fake()
 
 
-GOOD = ("# comment\n\n"
+GOOD = ("# comment\n\ncutoff=2026-10-25\n"
         "busybox=1.38.0-r3 cooled built=2026-10-09\n"
         "python-3.14=3.14.8_git20261021-r2 cooled built=2026-10-23\n"
-        "libexpat1=2.10.0-r1 security built=2026-11-04 fixes=CVE-2026-113351 "
-        "rebuild_of=2.10.0-r0@2026-11-02\n")
-GOOD_SET = ["busybox-1.38.0-r3", "python-3.14-3.14.8_git20261021-r2", "libexpat1-2.10.0-r1"]
+        "py3-pip-wheel=26.2.2-r2 security built=2026-10-29 fixes=CVE-2026-114613,CVE-2026-111943 "
+        "rebuild_of=26.2.2-r0@2026-10-21\n")
+GOOD_SET = ["busybox-1.38.0-r3", "python-3.14-3.14.8_git20261021-r2", "py3-pip-wheel-26.2.2-r2"]
+INDEX_OK = ("install_wolfi_python: signed APKINDEX: 3 pins and 1 rebuild_of builds listed with "
+            "the recorded build dates (cutoff 2026-10-25)\n")
 
 
 def test_installs_every_pin_and_accepts_the_exact_set(fake):
     proc = fake.run(GOOD, GOOD_SET)
     assert proc.returncode == 0, proc.stderr
     assert fake.add_args() == ["--no-cache", "busybox=1.38.0-r3",
-                               "python-3.14=3.14.8_git20261021-r2", "libexpat1=2.10.0-r1"]
-    assert proc.stdout == "install_wolfi_python: 3 packages installed as locked; Python 3.14.8\n"
+                               "python-3.14=3.14.8_git20261021-r2", "py3-pip-wheel=26.2.2-r2"]
+    assert proc.stdout == INDEX_OK + "install_wolfi_python: 3 packages installed as locked; Python 3.14.8\n"
+    assert list(fake.index_dir.iterdir()) == [], "the cached APKINDEX was left in the image"
 
 
 @pytest.mark.parametrize("installed, needle", [
     (GOOD_SET + ["libstdc++-16.2.0-r2"], "not in the lock: [libstdc++-16.2.0-r2]"),
-    (GOOD_SET[:2] + ["libexpat1-2.10.0-r2"], "not in the lock: [libexpat1-2.10.0-r2]; "
-                                             "locked but not installed: [libexpat1-2.10.0-r1]"),
-    (GOOD_SET[:2], "locked but not installed: [libexpat1-2.10.0-r1]"),
+    (GOOD_SET[:2] + ["py3-pip-wheel-26.2.2-r1"], "not in the lock: [py3-pip-wheel-26.2.2-r1]; "
+                                                 "locked but not installed: [py3-pip-wheel-26.2.2-r2]"),
+    (GOOD_SET[:2], "locked but not installed: [py3-pip-wheel-26.2.2-r2]"),
 ])
 def test_refuses_any_other_installed_set(fake, installed, needle):
     proc = fake.run(GOOD, installed)
@@ -178,6 +277,96 @@ def test_refuses_a_failed_apk_add_and_a_wrong_python(fake):
     proc = fake.run(GOOD, GOOD_SET, pyver="Python 3.14.7")
     assert proc.returncode == 1
     assert "python3 reports 'Python 3.14.7', lock pins 3.14.8" in proc.stderr
+
+
+# --- M1: the cutoff is the lock's, and every date is checked against the index ---
+
+
+@pytest.mark.parametrize("edit, needle", [
+    # (a) The cutoff binds: a cooled pin built after it, a security pin built on
+    # or before it, and a rebuild_of dated after it are refused.
+    (lambda t: t.replace("busybox=1.38.0-r3 cooled built=2026-10-09",
+                         "busybox=1.38.0-r3 cooled built=2026-10-26"),
+     "busybox 1.38.0-r3 is marked cooled but was built 2026-10-26, after the cutoff 2026-10-25"),
+    (lambda t: t.replace("security built=2026-10-29", "security built=2026-10-25"),
+     "py3-pip-wheel 26.2.2-r2 was built 2026-10-25, on or before the cutoff 2026-10-25: pin it as cooled"),
+    (lambda t: t.replace("rebuild_of=26.2.2-r0@2026-10-21", "rebuild_of=26.2.2-r1@2026-10-26"),
+     "py3-pip-wheel rebuild_of 26.2.2-r1 is dated 2026-10-26, after the cutoff 2026-10-25: "
+     "it is not a cooled build"),
+    # The fixture the first rule shipped with: an uncooled rebuild_of.
+    (lambda t: t.replace(
+        "py3-pip-wheel=26.2.2-r2 security built=2026-10-29 fixes=CVE-2026-114613,CVE-2026-111943 "
+        "rebuild_of=26.2.2-r0@2026-10-21",
+        "libexpat1=2.10.0-r1 security built=2026-11-04 fixes=CVE-2026-113351 "
+        "rebuild_of=2.10.0-r0@2026-11-02"),
+     "libexpat1 rebuild_of 2.10.0-r0 is dated 2026-11-02, after the cutoff 2026-10-25"),
+    (lambda t: t.replace("cutoff=2026-10-25\n", ""), "the lock must start with cutoff=YYYY-MM-DD"),
+    (lambda t: t.replace("cutoff=2026-10-25\n", "cutoff=2026-10-25\ncutoff=2026-11-08\n"),
+     "a second cutoff line"),
+    (lambda t: t.replace("cutoff=2026-10-25", "cutoff=25.10.2026"),
+     "the lock must start with cutoff=YYYY-MM-DD, got 'cutoff=25.10.2026'"),
+])
+def test_the_lock_cutoff_binds_every_date(fake, edit, needle):
+    proc = fake.run(edit(GOOD), GOOD_SET)
+    assert proc.returncode == 2, proc.stderr
+    assert needle in proc.stderr, proc.stderr
+    assert not fake.apk_ran_add(), "apk add ran on a refused lock"
+
+
+@pytest.mark.parametrize("edit, needle", [
+    # (b) A fabricated rebuild_of: a build of the new upstream release, dated
+    # before the cutoff to pass the date rules. The index dates it 2026-11-02.
+    (lambda t: t.replace(
+        "py3-pip-wheel=26.2.2-r2 security built=2026-10-29 fixes=CVE-2026-114613,CVE-2026-111943 "
+        "rebuild_of=26.2.2-r0@2026-10-21",
+        "libexpat1=2.10.0-r1 security built=2026-11-04 fixes=CVE-2026-113351 "
+        "rebuild_of=2.10.0-r0@2026-10-01"),
+     "rebuild_of libexpat1=2.10.0-r0: the signed APKINDEX dates it 2026-11-02, the lock says 2026-10-01"),
+    # A rebuild_of build that does not exist.
+    (lambda t: t.replace("security built=2026-10-29", "security built=2026-11-05").replace(
+        "py3-pip-wheel=26.2.2-r2", "py3-pip-wheel=26.2.2-r7").replace(
+        "rebuild_of=26.2.2-r0@2026-10-21", "rebuild_of=26.2.2-r6@2026-10-20"),
+     "rebuild_of py3-pip-wheel=26.2.2-r6 is not in the signed APKINDEX"),
+    # A pin's own built= that the index does not confirm, and a pin it does not list.
+    (lambda t: t.replace("busybox=1.38.0-r3 cooled built=2026-10-09",
+                         "busybox=1.38.0-r3 cooled built=2026-10-08"),
+     "pin busybox=1.38.0-r3: the signed APKINDEX dates it 2026-10-09, the lock says 2026-10-08"),
+    (lambda t: t.replace("busybox=1.38.0-r3 cooled", "busybox=1.38.0-r1 cooled"),
+     "pin busybox=1.38.0-r1 is not in the signed APKINDEX"),
+    # t: 2026-10-23T23:59:59Z is still 2026-10-23 in UTC; the next second is not.
+    (lambda t: t.replace("python-3.14=3.14.8_git20261021-r2 cooled built=2026-10-23",
+                         "python-3.14=3.14.8_git20261021-r2 cooled built=2026-10-24"),
+     "pin python-3.14=3.14.8_git20261021-r2: the signed APKINDEX dates it 2026-10-23, "
+     "the lock says 2026-10-24"),
+])
+def test_every_date_is_checked_against_the_signed_index(fake, edit, needle):
+    proc = fake.run(edit(GOOD), GOOD_SET)
+    assert proc.returncode == 1, proc.stderr
+    assert "the lock does not match the signed APKINDEX" in proc.stderr
+    assert needle in proc.stderr, proc.stderr
+    assert not fake.apk_ran_add(), "apk add ran although the index check failed"
+
+
+@pytest.mark.parametrize("kwargs, needle", [
+    ({"update_rc": 1}, "apk update failed: no verified APKINDEX to check the lock against"),
+    ({"index": None}, "no APKINDEX.*.tar.gz in"),
+    ({"index": b"not a tarball"}, "cannot read APKINDEX from"),
+    ({"index": []}, "the APKINDEX lists no package"),
+])
+def test_an_unreadable_index_stops_the_build(fake, kwargs, needle):
+    proc = fake.run(GOOD, GOOD_SET, **kwargs)
+    assert proc.returncode == 1, proc.stderr
+    assert needle in proc.stderr, proc.stderr
+    assert not fake.apk_ran_add(), "apk add ran without an index check"
+
+
+@pytest.mark.parametrize("day, hms", [("2028-02-29", "23:59:59"), ("2024-12-31", "00:00:00"),
+                                      ("2026-03-01", "00:00:01"), ("2000-01-01", "12:00:00")])
+def test_build_times_become_utc_dates(fake, day, hms):
+    lock = f"cutoff=2030-01-01\npython-3.14=3.14.8_git20261021-r2 cooled built={day}\n"
+    proc = fake.run(lock, ["python-3.14-3.14.8_git20261021-r2"],
+                    index=[("python-3.14", "3.14.8_git20261021-r2", stamp(day, hms))])
+    assert proc.returncode == 0, proc.stderr
 
 
 @pytest.mark.parametrize("line, needle", [
@@ -201,10 +390,11 @@ def test_refuses_a_failed_apk_add_and_a_wrong_python(fake):
      "busybox is pinned twice"),
 ])
 def test_refuses_a_malformed_lock(fake, line, needle):
-    proc = fake.run(line + "\npython-3.14=3.14.8_git20261021-r2 cooled built=2026-10-23\n", GOOD_SET)
+    proc = fake.run("cutoff=2026-10-25\n" + line +
+                    "\npython-3.14=3.14.8_git20261021-r2 cooled built=2026-10-23\n", GOOD_SET)
     assert proc.returncode == 2, proc.stderr
     assert needle in proc.stderr, proc.stderr
-    assert not (fake.state / "add-args").exists(), "apk ran on a malformed lock"
+    assert not fake.apk_ran_add(), "apk ran on a malformed lock"
 
 
 # The libexpat1 line the first Wolfi switch pinned (7056839): Wolfi's fix was the
@@ -221,40 +411,48 @@ OLD_LIBEXPAT = ("libexpat1=2.10.0-r0 security built=2026-11-02 "
     (OLD_LIBEXPAT, "a security pin needs rebuild_of=<cooled version>@<YYYY-MM-DD>, got 'nothing'"),
 ])
 def test_refuses_the_old_libexpat1_new_upstream_pin(fake, line, needle):
-    lock = "python-3.14=3.14.8_git20261021-r2 cooled built=2026-10-23\n" + line + "\n"
+    lock = "cutoff=2026-10-25\npython-3.14=3.14.8_git20261021-r2 cooled built=2026-10-23\n" + line + "\n"
     proc = fake.run(lock, ["python-3.14-3.14.8_git20261021-r2", "libexpat1-2.10.0-r0"])
     assert proc.returncode == 2, proc.stderr
     assert needle in proc.stderr, proc.stderr
-    assert not (fake.state / "add-args").exists(), "apk ran on a refused lock"
+    assert not fake.apk_ran_add(), "apk ran on a refused lock"
 
 
 def test_lock_rule_check_refuses_the_old_libexpat1_line():
     """Negative control for test_lock_rows_follow_the_cooldown_rules: the real lock
-    with libexpat1 swapped for the old line breaks the rules; without rebuild_of the
-    line does not even parse."""
-    text = re.sub(r"^libexpat1=.*$", OLD_LIBEXPAT + " rebuild_of=2.9.0-r0@2026-10-06",
-                  LOCK.read_text(), flags=re.M)
-    assert rule_problems(lock_rows(text)) == [
-        "libexpat1: 2.10.0-r0 is a new upstream release, not a rebuild of the cooled 2.9.0-r0",
-        "libexpat1: 2.10.0-r0 is not a later build than 2.9.0-r0"]
-    assert LINE.match(OLD_LIBEXPAT) is None
+    with libexpat1 swapped for the old line breaks the rules, with or without a
+    rebuild_of."""
+    for tail, want in (
+            (" rebuild_of=2.9.0-r0@2026-10-06",
+             ["libexpat1: 2.10.0-r0 is a new upstream release, not a rebuild of the cooled 2.9.0-r0",
+              "libexpat1: 2.10.0-r0 is not a later build than 2.9.0-r0"]),
+            ("", ["libexpat1: a security pin must name the cooled build it rebuilds"])):
+        text = re.sub(r"^libexpat1=.*$", OLD_LIBEXPAT + tail, LOCK.read_text(), flags=re.M)
+        assert rule_problems(lock_rows(text), lock_cutoff(text)) == want
 
 
-def test_refuses_a_lock_without_python_or_any_pin(fake):
-    proc = fake.run("busybox=1.38.0-r3 cooled built=2026-10-09\n", GOOD_SET)
+def test_refuses_a_lock_without_cutoff_python_or_any_pin(fake):
+    proc = fake.run("cutoff=2026-10-25\nbusybox=1.38.0-r3 cooled built=2026-10-09\n", GOOD_SET)
     assert (proc.returncode, proc.stderr.strip()) == (2, f"install_wolfi_python: lock {fake.state.parent}"
                                                          "/test.lock does not pin python-3.14")
     proc = fake.run("# nothing\n", GOOD_SET)
+    assert proc.returncode == 2 and "has no cutoff line" in proc.stderr
+    proc = fake.run("cutoff=2026-10-25\n", GOOD_SET)
     assert proc.returncode == 2 and "pins no package" in proc.stderr
 
 
-def test_real_lock_passes_the_installer_parser(fake):
+def test_real_lock_passes_the_installer(fake):
+    """The real lock against an index that lists its pins at their recorded dates
+    (the real signed index is checked in every image build)."""
     rows = lock_rows()
+    index = [(m["name"], m["ver"], stamp(m["built"])) for m in rows]
+    index += [(m["name"], m["rb_ver"], stamp(m["rb_built"])) for m in rows if m["rb_ver"]]
     installed = [f"{m['name']}-{m['ver']}" for m in rows]
     pyver = "Python " + next(m["ver"] for m in rows if m["name"] == "python-3.14").split("_")[0]
-    proc = fake.run(LOCK.read_text(), installed, pyver=pyver)
+    proc = fake.run(LOCK.read_text(), installed, pyver=pyver, index=index)
     assert proc.returncode == 0, proc.stderr
     assert len(fake.add_args()) == len(rows) + 1
+    assert f"signed APKINDEX: {len(rows)} pins and 1 rebuild_of builds listed" in proc.stdout
 
 
 def test_script_is_posix_sh_and_clean_under_shellcheck():

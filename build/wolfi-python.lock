@@ -6,8 +6,10 @@
 # nothing unpinned or unlisted can slip in. apk checks each package against the
 # signed index (wolfi-keys), so a pinned version is also a pinned checksum.
 #
-# Line format: <name>=<version> <rule> built=<YYYY-MM-DD>
-#              [fixes=<CVE,...> rebuild_of=<version>@<YYYY-MM-DD>]
+# Line format: first `cutoff=<YYYY-MM-DD>`, then per package
+#   <name>=<version> <rule> built=<YYYY-MM-DD> [fixes=<CVE,...> rebuild_of=<version>@<YYYY-MM-DD>]
+# built= and the rebuild_of date are the UTC dates of the APKINDEX build time
+# (t:); install_wolfi_python.sh checks both against the signed index at build time.
 # Rules (docs/base-images.md, plan Revision 3 "Cooldown"):
 #   cooled    built on or before the cutoff, 14 days before pinning
 #   security  younger than the cutoff, admitted by the owner's 2026-11-08 ruling,
@@ -19,6 +21,9 @@
 #             install_wolfi_python.sh refuses it. Nothing else may be younger.
 # Pinned 2026-11-08; cutoff 2026-10-25. The versions are the same on aarch64 and
 # x86_64 (checked against both architectures' APKINDEX).
+# The cooldown cutoff, read by install_wolfi_python.sh and the tests: 14 days
+# before pinning on 2026-11-08.
+cutoff=2026-10-25
 apk-tools=2.14.10-r17 cooled built=2026-10-01
 busybox=1.38.0-r3 cooled built=2026-10-09
 ca-certificates-bundle=20260909-r3 cooled built=2026-10-20
