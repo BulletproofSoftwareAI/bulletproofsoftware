@@ -1,0 +1,109 @@
+#!/usr/bin/python3 -I
+"""data/check (event-router): does the router do its job?
+
+The plan's health contract: exit 0 when the function works, 1 when it is
+broken, one line of reason on stdout. It exercises the service, not a port:
+  1. GET /health answers 200 with status "ok" and the taxonomy and routing
+     rules loaded;
+  2. GET /events without a token is refused with 401 (the token gate is on);
+  3. GET /events?limit=1 with the token from /opt/bp/lib/secret answers 200
+     with the routing log, which reads the database on the data volume.
+The token is read only into memory and sent in a header; it is never printed.
+
+Environment: BP_EVENT_ROUTER_URL (default http://127.0.0.1:8085, loopback
+only), BP_SECRET (default /opt/bp/lib/secret), BP_CHECK_REQUEST_TIMEOUT
+(seconds per request, default 1.5).
+"""
+
+from __future__ import annotations
+
+import http.client
+import json
+import os
+import subprocess
+import sys
+import urllib.parse
+
+LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+
+
+def fail(reason: str) -> int:
+    print(f"event-router: {reason}")
+    return 1
+
+
+def request(conn_args: tuple[str, int, float], path: str,
+            headers: dict[str, str] | None = None) -> tuple[int, bytes]:
+    host, port, timeout = conn_args
+    conn = http.client.HTTPConnection(host, port, timeout=timeout)
+    try:
+        conn.request("GET", path, headers={"User-Agent": "bp-check", **(headers or {})})
+        resp = conn.getresponse()
+        return resp.status, resp.read(65536)
+    finally:
+        conn.close()
+
+
+def main() -> int:
+    url = urllib.parse.urlsplit(os.environ.get("BP_EVENT_ROUTER_URL", "http://127.0.0.1:8085"))
+    if url.scheme != "http" or url.hostname not in LOOPBACK:
+        return fail(f"refusing a router URL that is not http on loopback: {url.geturl()!r}")
+    try:
+        timeout = float(os.environ.get("BP_CHECK_REQUEST_TIMEOUT", "1.5"))
+    except ValueError:
+        return fail("BP_CHECK_REQUEST_TIMEOUT must be a number of seconds")
+    target = (url.hostname, url.port or 80, timeout)
+    try:
+        status, body = request(target, "/health")
+    except (OSError, http.client.HTTPException) as exc:
+        return fail(f"GET /health failed: {exc.__class__.__name__}: {exc} (is it running?)")
+    if status != 200:
+        return fail(f"GET /health answered {status}")
+    try:
+        health = json.loads(body)
+    except ValueError:
+        return fail("GET /health did not answer JSON")
+    if health.get("status") != "ok":
+        return fail(f"GET /health reports status {health.get('status')!r}")
+    for key in ("taxonomy_loaded", "routes_loaded"):
+        if health.get(key) is not True:
+            return fail(f"GET /health reports {key} = {health.get(key)!r}")
+
+    try:
+        status, _ = request(target, "/events?limit=1")
+    except (OSError, http.client.HTTPException) as exc:
+        return fail(f"unauthenticated GET /events failed: {exc.__class__.__name__}")
+    if status != 401:
+        return fail(f"the token gate is off: GET /events without a token answered {status}")
+
+    helper = os.environ.get("BP_SECRET", "/opt/bp/lib/secret")
+    try:
+        proc = subprocess.run([helper, "event-router", "token"], capture_output=True, text=True,
+                              timeout=5, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return fail(f"cannot run the secret helper: {exc.__class__.__name__}")
+    if proc.returncode != 0:
+        reason = (proc.stderr.strip().splitlines() or [f"exit code {proc.returncode}"])[0]
+        return fail(f"the token is not usable: {reason}")
+    token = proc.stdout.strip()
+    try:
+        status, body = request(target, "/events?limit=1", {"Authorization": f"Bearer {token}"})
+    except (OSError, http.client.HTTPException) as exc:
+        return fail(f"GET /events with the token failed: {exc.__class__.__name__}")
+    finally:
+        token = ""
+    if status != 200:
+        return fail(f"GET /events with the token answered {status}")
+    try:
+        events = json.loads(body).get("events")
+    except (ValueError, AttributeError):
+        events = None
+    if not isinstance(events, list):
+        return fail("GET /events with the token did not return the routing log")
+    print(f"event-router: ok: version {health.get('version')}, token enforced, routing log "
+          f"readable, {health.get('dlq_pending')} DLQ entries pending")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -3,10 +3,13 @@
 # service work?
 #
 # compose.yaml runs this as the container's Docker health check, and the
-# front door's lights read the same result. The services are the s6-rc "user"
-# bundle: one file per service in <rc>/user/contents.d/. Each service has the
-# plan's health contract, <rc>/<service>/data/check: an executable that
-# exercises the function (not a port) and prints one line of reason.
+# front door's /healthz reads the same result (through the stack-gateway).
+# The services are s6-overlay's "user" bundle: one file per service in
+# /etc/s6-overlay/user-bundles.d/user/contents.d/ (s6-overlay 3.2.3's place for
+# it; the old <rc>/user makes s6-overlay write to the read-only root). Each
+# service has the plan's health contract, <rc>/<service>/data/check: an
+# executable that exercises the function (not a port) and prints one line of
+# reason.
 #
 # Fail closed:
 #   - no bundle, or an empty one: unhealthy, "no service is installed";
@@ -17,6 +20,8 @@
 #
 # Environment:
 #   BP_S6_RC_DIR       s6-rc source directory, default /etc/s6-overlay/s6-rc.d
+#   BP_S6_BUNDLE_DIR   the user bundle's contents.d, default
+#                      /etc/s6-overlay/user-bundles.d/user/contents.d
 #   BP_CHECK_TIMEOUT   seconds per check, default 4 (compose allows 5 in all)
 #
 # Output: one line on stdout. Exit codes: 0 healthy; 1 unhealthy.
@@ -27,7 +32,7 @@ export LC_ALL
 
 RC=${BP_S6_RC_DIR:-/etc/s6-overlay/s6-rc.d}
 TIMEOUT=${BP_CHECK_TIMEOUT:-4}
-BUNDLE=$RC/user/contents.d
+BUNDLE=${BP_S6_BUNDLE_DIR:-/etc/s6-overlay/user-bundles.d/user/contents.d}
 
 fail() {
   printf 'healthcheck: %s\n' "$*"

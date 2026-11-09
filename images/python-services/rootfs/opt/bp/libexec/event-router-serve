@@ -1,0 +1,65 @@
+#!/opt/bp/event-router/venv/bin/python3 -I
+"""event-router-serve: run event-router on 127.0.0.1:8085 with its token.
+
+Started by s6 (/etc/s6-overlay/s6-rc.d/event-router/run) as the container's
+non-root user. The token comes from the secret bulletproofsoftware-init wrote,
+read through /opt/bp/lib/secret, which refuses a missing, empty, malformed or
+known-placeholder value. The value is handed to the app in this process only:
+never in an argv, never in the environment the process was started with (so
+not in /proc/<pid>/environ), and it is removed from os.environ once the app
+module has read it, so no child process can inherit it.
+
+Environment (set by the s6 run script): EVENTS_DIR, DLQ_PATH and
+EVENT_ARCHIVE_DIR for the app; BP_SECRET (default /opt/bp/lib/secret);
+BP_EVENT_ROUTER_HOST and BP_EVENT_ROUTER_PORT (default 127.0.0.1, 8085).
+
+Exit codes: 1 the token is not usable (s6 restarts the service, and the health
+check reports red meanwhile); otherwise uvicorn's.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+
+APP_ROOT = "/opt/bp/event-router"
+
+
+def read_token() -> str | None:
+    helper = os.environ.get("BP_SECRET", "/opt/bp/lib/secret")
+    try:
+        proc = subprocess.run([helper, "event-router", "token"], capture_output=True, text=True,
+                              timeout=15, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print(f"event-router-serve: cannot run the secret helper: {exc.__class__.__name__}",
+              file=sys.stderr)
+        return None
+    if proc.returncode != 0:
+        reason = (proc.stderr.strip().splitlines() or [f"exit code {proc.returncode}"])[0]
+        print(f"event-router-serve: the token is not usable: {reason}", file=sys.stderr)
+        return None
+    token = proc.stdout.strip()
+    return token or None
+
+
+def main() -> int:
+    token = read_token()
+    if token is None:
+        return 1
+    os.environ["EVENT_ROUTER_TOKEN"] = token
+    sys.path.insert(0, APP_ROOT)
+    import uvicorn  # noqa: E402  (after the token, which app.main reads at import)
+    from app.main import app  # noqa: E402
+
+    del os.environ["EVENT_ROUTER_TOKEN"]
+    token = ""
+    host = os.environ.get("BP_EVENT_ROUTER_HOST", "127.0.0.1")
+    port = int(os.environ.get("BP_EVENT_ROUTER_PORT", "8085"))
+    uvicorn.run(app, host=host, port=port, workers=1, proxy_headers=False, server_header=False,
+                log_level="info")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

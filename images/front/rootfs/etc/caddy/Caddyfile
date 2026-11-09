@@ -1,0 +1,35 @@
+# Caddyfile (bulletproofsoftware-front): the stack's only published listener.
+#
+# compose publishes :8080 on 127.0.0.1 only. Caddy runs as uid 7200 on a
+# read-only root: no admin API, no automatic HTTPS (local-only v1, owner
+# decision Q5), and no saved config. Its config and data directories point at
+# the /tmp tmpfs (XDG_* in the Dockerfile).
+#
+# Routes (Milestone 1):
+#   GET /healthz           python-services' own function-level check, via its
+#                          stack-gateway (200 when it passes, 503 with the reason
+#                          when it fails, 502 when python-services is down). The
+#                          front door has no Docker socket; it asks the container.
+#   /api/event-router/*    event-router, through the stack-gateway's relay
+#                          (the prefix is stripped). event-router enforces its own
+#                          token; nothing here adds or relaxes authentication.
+#   anything else          404
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+
+:8080 {
+	handle /healthz {
+		reverse_proxy python-services:8099
+	}
+
+	handle_path /api/event-router/* {
+		reverse_proxy python-services:8180
+	}
+
+	handle {
+		respond "Not found" 404
+	}
+}

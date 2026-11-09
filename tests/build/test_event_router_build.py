@@ -1,0 +1,188 @@
+"""The event-router build inputs (Task 1.5), offline.
+
+- the Dockerfile's EVENT_ROUTER_COMMIT equals the components.lock commit, and
+  the lock names the build script;
+- the venv lock pins every package by version and SHA-256, and the overrides
+  stay consistent with it;
+- build/check_component_pins.py refuses a moved component pin, a stale
+  override and an unlisted difference;
+- build/stage_component.py stages only the listed files at the locked commit,
+  and stages nothing when the remote does not match the lock.
+"""
+
+from __future__ import annotations
+
+import re
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+BUILD = REPO_ROOT / "build"
+sys.path.insert(0, str(BUILD))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import check_component_pins as ccp  # noqa: E402
+import fetch_components as fc  # noqa: E402
+import stage_component as sc  # noqa: E402
+from test_fetch_components import Remote  # noqa: E402
+
+REQS = BUILD / "components" / "event-router.requirements.txt"
+OVERRIDES = BUILD / "components" / "event-router.overrides"
+DOCKERFILE = REPO_ROOT / "images" / "python-services" / "Dockerfile"
+
+
+def test_dockerfile_pins_the_lock_commit_and_the_lock_names_the_script():
+    comp = fc.load_lock(REPO_ROOT / "components.lock", REPO_ROOT)["event-router"]
+    pins = re.findall(r"^ARG EVENT_ROUTER_COMMIT=([0-9a-f]{40})$", DOCKERFILE.read_text(), re.M)
+    assert pins == [comp.commit]
+    assert comp.build == "build/components/event-router.sh"
+    assert "sh /tmp/bp-build/components/event-router.sh" in DOCKERFILE.read_text()
+
+
+def test_every_locked_package_is_pinned_by_version_and_sha256():
+    text = REQS.read_text()
+    blocks = re.findall(r"^([a-z0-9-]+)==(\S+) \\\n((?:    --hash=sha256:[0-9a-f]{64}(?: \\)?\n)+)",
+                        text, re.M)
+    pins = ccp.locked_pins(REQS)
+    assert len(blocks) == len(pins) == 24
+    assert {name: ver for name, ver, _ in blocks} == pins
+    # Each package names the wheel each architecture gets.
+    for name in pins:
+        assert re.search(rf"^# {name}: aarch64 \S+\.whl; x86_64 \S+\.whl$", text, re.M), name
+
+
+def test_overrides_match_the_lock():
+    over = ccp.overrides(OVERRIDES)
+    locked = ccp.locked_pins(REQS)
+    assert over == {"pydantic": ("2.10.4", "2.14.1"), "pyyaml": ("6.0.2", "6.0.3")}
+    for name, (_, stack) in over.items():
+        assert locked[name] == stack, name
+
+
+COMPONENT = "fastapi==0.140.7\nuvicorn[standard]==0.34.0\npydantic==2.10.4\n"
+LOCKED = ("fastapi==0.140.7 \\\n    --hash=sha256:" + "a" * 64 + "\n"
+          "uvicorn==0.34.0 \\\n    --hash=sha256:" + "b" * 64 + "\n"
+          "pydantic==2.14.1 \\\n    --hash=sha256:" + "c" * 64 + "\n")
+OVER = "pydantic 2.10.4 2.14.1 no 3.14 wheels\n"
+
+
+def run_check(tmp_path: Path, component: str, locked: str, over: str) -> subprocess.CompletedProcess:
+    files = []
+    for name, text in (("req.txt", component), ("lock.txt", locked), ("over.txt", over)):
+        (tmp_path / name).write_text(text)
+        files.append(str(tmp_path / name))
+    return subprocess.run([sys.executable, "-I", str(BUILD / "check_component_pins.py"), *files],
+                          capture_output=True, text=True, timeout=60)
+
+
+def test_pin_check_accepts_reviewed_overrides(tmp_path):
+    proc = run_check(tmp_path, COMPONENT, LOCKED, OVER)
+    assert proc.returncode == 0, proc.stderr
+    assert "3 component pins match the lock (1 reviewed overrides, 3 locked packages)" in proc.stdout
+
+
+@pytest.mark.parametrize("component, locked, over, needle", [
+    (COMPONENT.replace("fastapi==0.140.7", "fastapi==0.141.0"), LOCKED, OVER,
+     "fastapi: the component pins 0.141.0, the lock has 0.140.7"),
+    (COMPONENT.replace("pydantic==2.10.4", "pydantic==2.11.0"), LOCKED, OVER,
+     "pydantic: the component now pins 2.11.0, the override was written for 2.10.4"),
+    (COMPONENT, LOCKED.replace("pydantic==2.14.1", "pydantic==2.14.2"), OVER,
+     "pydantic: the override says 2.14.1, the lock has 2.14.2"),
+    (COMPONENT, LOCKED, OVER + "pyyaml 6.0.2 6.0.3 gone\n", "pyyaml: the override names no pin"),
+    (COMPONENT, LOCKED, "", "pydantic: the component pins 2.10.4, the lock has 2.14.1"),
+])
+def test_pin_check_refuses_differences(tmp_path, component, locked, over, needle):
+    proc = run_check(tmp_path, component, locked, over)
+    assert proc.returncode == 1, proc.stdout
+    assert needle in proc.stderr, proc.stderr
+
+
+@pytest.mark.parametrize("component, locked, over", [
+    ("fastapi>=0.140\n", LOCKED, OVER),
+    ("-r other.txt\n", LOCKED, OVER),
+    (COMPONENT, LOCKED + LOCKED, OVER),
+    (COMPONENT, LOCKED, "pydantic 2.10.4\n"),
+])
+def test_pin_check_refuses_malformed_files(tmp_path, component, locked, over):
+    assert run_check(tmp_path, component, locked, over).returncode == 2
+
+
+# --- staging --------------------------------------------------------------------
+
+
+@pytest.fixture
+def staged_remote(tmp_path):
+    base = tmp_path / "remotes"
+    remote = Remote(base, "bulletproof-event-router", tmp_path / "work")
+    w = remote.work
+    (w / "app").mkdir()
+    (w / "app" / "main.py").write_text("print('app')\n")
+    (w / "config.example").mkdir()
+    (w / "config.example" / "taxonomy.yaml").write_text("categories: {}\n")
+    (w / "config.example" / "routing-rules.yaml").write_text("routes: []\n")
+    (w / "media").mkdir()
+    (w / "media" / "big.mp4").write_bytes(b"\0" * 1024)
+    for name in ("requirements.txt", "LICENSE", "NOTICE"):
+        (w / name).write_text(name + "\n")
+    subprocess.run(["git", "add", "."], cwd=w, check=True, capture_output=True)
+    commit = remote.commit("release")
+    remote.tag("v1.1.2")
+    lock = tmp_path / "components.lock"
+    lock.write_text(textwrap.dedent(f"""\
+        [components.event-router]
+        repo = "BulletproofSoftwareAI/bulletproof-event-router"
+        tag = "v1.1.2"
+        commit = "{commit}"
+        containers = ["python-services"]
+        """))
+    return base, lock, commit
+
+
+def test_stage_exports_only_the_listed_files_at_the_commit(staged_remote, tmp_path):
+    base, lock, commit = staged_remote
+    env = fc.git_env({"PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin"}, None)
+    out = tmp_path / "out"
+    final = sc.stage("event-router", lock, out, str(base), env)
+    files = sorted(str(p.relative_to(final)) for p in final.rglob("*") if p.is_file())
+    assert files == ["COMMIT", "LICENSE", "NOTICE", "app/main.py", "config.example/taxonomy.yaml",
+                     "requirements.txt"]
+    assert (final / "COMMIT").read_text() == commit + "\n"
+    assert [p.name for p in out.iterdir()] == ["event-router"], "a temporary directory was left"
+    # Staging again replaces the tree in place.
+    assert sc.stage("event-router", lock, out, str(base), env) == final
+
+
+def test_stage_refuses_a_wrong_commit_and_keeps_the_old_tree(staged_remote, tmp_path):
+    base, lock, commit = staged_remote
+    env = fc.git_env({"PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin"}, None)
+    out = tmp_path / "out"
+    sc.stage("event-router", lock, out, str(base), env)
+    lock.write_text(lock.read_text().replace(commit, "0" * 40))
+    with pytest.raises(fc.ResolveError):
+        sc.stage("event-router", lock, out, str(base), env)
+    assert (out / "event-router" / "COMMIT").read_text() == commit + "\n"
+    assert [p.name for p in out.iterdir()] == ["event-router"]
+
+
+@pytest.mark.parametrize("line", ["/etc/passwd", "../x", "app/../../x", ".git", ".git/config", "."])
+def test_file_list_refuses_unsafe_paths(tmp_path, line):
+    path = tmp_path / "x.files"
+    path.write_text(f"app\n{line}\n")
+    with pytest.raises(fc.LockError, match="unsafe path"):
+        sc.read_file_list(path)
+
+
+def test_the_shipped_file_list():
+    assert sc.read_file_list(BUILD / "components" / "event-router.files") == [
+        "app", "requirements.txt", "config.example/taxonomy.yaml", "LICENSE", "NOTICE"]
+
+
+def test_install_script_is_posix_sh_and_clean_under_shellcheck():
+    script = BUILD / "components" / "event-router.sh"
+    assert script.read_text().startswith("#!/bin/sh\n")
+    proc = subprocess.run(["shellcheck", "-s", "sh", str(script)], capture_output=True, text=True,
+                          timeout=60)
+    assert proc.returncode == 0, proc.stdout + proc.stderr

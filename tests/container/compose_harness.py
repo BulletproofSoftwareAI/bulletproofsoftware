@@ -336,28 +336,51 @@ class Stack:
 
     def http(self, path: str, timeout_s: float = 10) -> tuple[int, str]:
         """GET ``path`` on the front door; returns ``(status, body)`` for any HTTP status."""
+        return self.request("GET", path, timeout_s=timeout_s)
+
+    def request(self, method: str, path: str, headers: dict[str, str] | None = None,
+                body: bytes | None = None, timeout_s: float = 10) -> tuple[int, str]:
+        """Send ``method path`` to the front door; returns ``(status, body)`` for any status.
+
+        Header values (tokens) never appear in an error message: only the method
+        and URL do.
+        """
+        if method not in ("GET", "HEAD", "POST", "PUT", "DELETE"):
+            raise ValueError(f"unsupported method {method!r}")
         host, port = self.front()
         url = front_url(host, port, path)
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        req = urllib.request.Request(url, data=body, method=method, headers=dict(headers or {}))
         try:
-            with opener.open(urllib.request.Request(url, method="GET"), timeout=timeout_s) as resp:
+            with opener.open(req, timeout=timeout_s) as resp:
                 return resp.status, resp.read().decode("utf-8", "replace")
         except urllib.error.HTTPError as exc:
             return exc.code, exc.read().decode("utf-8", "replace")
         except (urllib.error.URLError, OSError) as exc:
             reason = getattr(exc, "reason", exc)
-            raise HarnessError(f"GET {url} failed: {reason}") from exc
+            raise HarnessError(f"{method} {url} failed: {reason}") from exc
 
     def wait_healthy(self, timeout_s: float = 300, interval_s: float = 2) -> None:
-        """Poll ``GET /healthz`` until it returns 200; raise with evidence on timeout."""
+        """Poll until ``GET /healthz`` returns 200 and Docker reports the whole stack up.
+
+        /healthz answers as soon as Caddy listens, but Docker marks a container
+        healthy only after its own first health check, so both are waited for:
+        every long-running service running (and healthy when it has a check),
+        every one-shot exited 0. Raises with evidence on timeout.
+        """
         deadline = time.monotonic() + timeout_s
         last = "no attempt"
+        config = self.config()
         while True:
             try:
                 status, body = self.http("/healthz")
                 if status == 200:
-                    return
-                last = f"HTTP {status}: {body.strip()[:300]}"
+                    problems = stack_problems(config, self.ps())
+                    if not problems:
+                        return
+                    last = "/healthz 200, but: " + "; ".join(problems)
+                else:
+                    last = f"HTTP {status}: {body.strip()[:300]}"
             except HarnessError as exc:
                 self._front = None
                 last = str(exc)

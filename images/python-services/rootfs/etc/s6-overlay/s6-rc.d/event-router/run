@@ -1,0 +1,12 @@
+#!/bin/sh
+# event-router (s6-rc longrun): the event router on 127.0.0.1:8085.
+# Its token comes from /secrets/event-router/token through /opt/bp/lib/secret
+# (see /opt/bp/libexec/event-router-serve); its database, the DLQ and routing
+# log, lives on the event-router-data volume at /data/event-router.
+exec 2>&1
+EVENTS_DIR=/opt/bp/event-router/config
+DLQ_PATH=/data/event-router/dlq.sqlite
+EVENT_ARCHIVE_DIR=/data/event-router/archives
+PYTHONDONTWRITEBYTECODE=1
+export EVENTS_DIR DLQ_PATH EVENT_ARCHIVE_DIR PYTHONDONTWRITEBYTECODE
+exec /opt/bp/libexec/event-router-serve

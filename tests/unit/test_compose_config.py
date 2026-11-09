@@ -433,6 +433,21 @@ def test_tmpfs_owner_options_match_the_service_user():
                     (name, path, opts)
 
 
+def test_only_the_s6_run_tmpfs_is_exec():
+    """s6-overlay execs /run/s6/basedir/bin/init, which Docker's default noexec tmpfs
+    refuses (found 2026-11-08). That one mount, owned by -python-services' uid, is the
+    only exec tmpfs in the stack; every /tmp stays noexec."""
+    for files in (("compose.yaml",), ("compose.yaml", "compose.test.yaml")):
+        for name, spec in services(config(*files)).items():
+            for entry in spec.get("tmpfs") or []:
+                path, _, opts = entry.partition(":")
+                if "exec" in opts.split(","):
+                    assert (name, path) == ("python-services", "/run"), (name, entry)
+    py = services(base())["python-services"]
+    assert py["tmpfs"] == ["/run:uid=7100,gid=7100,mode=0700,exec", "/tmp"]
+    assert py["user"] == "7100:7100"
+
+
 def test_qdrant_writable_tmpfs_carry_its_user():
     """Verified 2026-11-08: a plain tmpfs takes the mount point's owner, so qdrant (1000)
     could not create /qdrant/snapshots/tmp (panic) nor, after a restart,

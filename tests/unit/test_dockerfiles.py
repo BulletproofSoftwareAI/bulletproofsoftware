@@ -143,8 +143,9 @@ def test_final_stage_removes_pip_and_checks_it(role):
     assert "py=/usr/lib/python3.14;" in step, role
     for needle in ('"$py/site-packages/pip"', '"$py/ensurepip"', "pip-*.dist-info",
                    "/usr/share/python-wheels", "/usr/bin/pip3", "import pip", "import ensurepip",
-                   "setuptools*", "*.whl", "exit 1"):
+                   "-name pip -o", "-name 'pip[0-9]*'", "-name 'pip-*'", "setuptools*", "*.whl",
+                   "exit 1"):
         assert needle in step, (role, needle)
-    # The only exclusion from the leftover search is BusyBox's pipe_progress applet.
-    assert re.findall(r"!\s+-name\s+(\S+)", step) == ["pipe_progress"], role
+    # The leftover search excludes nothing by name.
+    assert not re.findall(r"!\s+-name", step), role
     assert "check_arch.sh" in runs[0], f"{role}: the arch guard must stay the first RUN"

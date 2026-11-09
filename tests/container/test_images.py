@@ -59,6 +59,14 @@ def own_images() -> dict[str, tuple[str, str]]:
     return out
 
 
+def compose_build_contexts(role: str) -> dict[str, str]:
+    """The role's build.additional_contexts from the resolved compose config."""
+    contexts = Stack(new_project_name()).config()["services"][role]["build"].get(
+        "additional_contexts", {})
+    assert "bpbuild" in contexts, (role, contexts)
+    return contexts
+
+
 def run_image(image: str, user: str, args: list[str], entrypoint: str = "/bin/sh",
               mounts: list[str] = (), env: dict[str, str] | None = None,
               timeout_s: float = 300) -> subprocess.CompletedProcess:
@@ -128,16 +136,26 @@ def test_every_role_ships_its_healthcheck():
 def test_python_services_healthcheck_fails_closed(tmp_path):
     image, user = own_images()["python-services"]
     check = "/opt/bp/bin/healthcheck"
-    # As shipped: no supervised service.
+    # As shipped but not started (no s6, so no service runs): the first service's
+    # own check fails, with its reason.
     proc = run_image(image, user, [], entrypoint=check)
     assert proc.returncode == 1
-    assert proc.stdout.startswith("healthcheck: no service is installed in this image")
+    assert proc.stdout.startswith("healthcheck: event-router: event-router: GET /health failed: "
+                                  "ConnectionRefusedError"), proc.stdout
+    # The shipped bundle lists exactly the services with their checks.
+    proc = run_image(image, user, ["-c", "ls /etc/s6-overlay/user-bundles.d/user/contents.d; "
+                                         "test ! -e /etc/s6-overlay/s6-rc.d/user"])
+    assert (proc.returncode, proc.stdout.split()) == (0, ["event-router", "stack-gateway"]), proc
 
     rc = tmp_path / "rc"
     bundle = rc / "user" / "contents.d"
     bundle.mkdir(parents=True)
     mount = [f"type=bind,src={rc},dst=/rc,readonly"]
-    env = {"BP_S6_RC_DIR": "/rc", "BP_CHECK_TIMEOUT": "2"}
+    env = {"BP_S6_RC_DIR": "/rc", "BP_S6_BUNDLE_DIR": "/rc/user/contents.d", "BP_CHECK_TIMEOUT": "2"}
+    proc = run_image(image, user, [], entrypoint=check, mounts=mount,
+                     env={**env, "BP_S6_BUNDLE_DIR": "/rc/absent"})
+    assert (proc.returncode, proc.stdout) == (
+        1, "healthcheck: no service is installed in this image (no s6-rc user bundle at /rc/absent)\n")
 
     def service(name: str, body: str | None) -> None:
         (bundle / name).write_text("")
@@ -183,18 +201,38 @@ def test_front_healthcheck_fails_closed():
     assert "refusing a health URL that is not http on loopback" in proc.stdout
 
 
-def test_unfinished_roles_refuse_to_run():
-    """Until Task 1.5, -python-services and -front exit 1 with the reason, never 0."""
+def test_long_running_roles_start_their_supervisor_or_server():
+    """Task 1.5: -python-services runs s6-overlay's /init, -front runs Caddy on its
+    Caddyfile; the placeholder start scripts that refused to run are gone."""
     images = own_images()
-    for role, needle in (("python-services", "has no service installed yet"),
-                         ("front", "has no front door installed yet")):
+    want = {"python-services": '["/init"]',
+            "front": '["/usr/bin/caddy","run","--config","/etc/caddy/Caddyfile","--adapter","caddyfile"]'}
+    for role, entrypoint in want.items():
         image, user = images[role]
         proc = subprocess.run(["docker", "image", "inspect", "-f", "{{json .Config.Entrypoint}}",
                                image], capture_output=True, text=True, timeout=60)
-        assert proc.stdout.strip() == '["/opt/bp/bin/start"]', (role, proc.stdout)
-        proc = run_image(image, user, [], entrypoint="/opt/bp/bin/start")
-        assert proc.returncode == 1, role
-        assert needle in proc.stderr and "refusing to run" in proc.stderr, proc.stderr
+        assert proc.stdout.strip() == entrypoint, (role, proc.stdout)
+        proc = run_image(image, user, ["-c", "test ! -e /opt/bp/bin/start"])
+        assert proc.returncode == 0, f"{role} still ships /opt/bp/bin/start"
+    image, user = images["front"]
+    proc = run_image(image, user, ["validate", "--config", "/etc/caddy/Caddyfile", "--adapter",
+                                   "caddyfile"], entrypoint="/usr/bin/caddy",
+                     env={"HOME": "/tmp", "XDG_CONFIG_HOME": "/tmp/c", "XDG_DATA_HOME": "/tmp/d"})
+    assert proc.returncode == 0 and "Valid configuration" in proc.stdout + proc.stderr, proc
+
+
+def test_pinned_third_party_versions_are_what_ships():
+    """s6-overlay and Caddy in the images are the versions build/third-party.lock pins."""
+    import tomllib
+    lock = tomllib.loads((REPO_ROOT / "build" / "third-party.lock").read_text())
+    images = own_images()
+    image, user = images["python-services"]
+    # s6-overlay-[0-9]*: the overlay itself, not its s6-overlay-helpers package.
+    proc = run_image(image, user, ["-c", "ls -d /package/admin/s6-overlay-[0-9]*"])
+    assert proc.stdout.split() == [f"/package/admin/s6-overlay-{lock['s6-overlay']['version']}"], proc
+    image, user = images["front"]
+    proc = run_image(image, user, ["version"], entrypoint="/usr/bin/caddy")
+    assert proc.stdout.startswith(f"v{lock['caddy']['version']} "), proc.stdout
 
 
 def test_init_image_premakes_volume_mount_points():
@@ -210,10 +248,13 @@ def test_init_image_premakes_volume_mount_points():
 
 
 def build_for(role: str, platform: str, *extra: str) -> subprocess.CompletedProcess:
+    """Build one role with the same additional contexts compose.yaml gives it."""
+    contexts = []
+    for name, path in compose_build_contexts(role).items():
+        contexts += ["--build-context", f"{name}={path}"]
     return subprocess.run(
         ["docker", "buildx", "build", "--pull=false", "--platform", platform, *extra,
-         "--build-context", f"bpbuild={REPO_ROOT / 'build'}", "--progress", "plain",
-         str(REPO_ROOT / "images" / role)],
+         *contexts, "--progress", "plain", str(REPO_ROOT / "images" / role)],
         capture_output=True, text=True, timeout=900, env={**os.environ})
 
 
@@ -244,8 +285,10 @@ NO_PIP_PROBE = (
     "for m in pip ensurepip setuptools; do "
     "python3 -c \"import $m\" 2>/dev/null && echo \"importable: $m\"; done; "
     "for c in pip pip3 pip3.14; do command -v $c >/dev/null && echo \"on PATH: $c\"; done; "
-    "find / -xdev \\( -name 'pip*' -o -name 'setuptools*' -o -name '*.whl' \\) "
-    "! -name pipe_progress -not -path '/proc/*' -not -path '/sys/*' 2>/dev/null; "
+    # By name, not prefix: 'pip*' would also hit BusyBox's pipe_progress, execline's
+    # pipeline and uvloop's pipe.pxd, none of which is pip.
+    "find / -xdev \\( -name pip -o -name 'pip[0-9]*' -o -name 'pip-*' -o -name 'setuptools*' "
+    "-o -name '*.whl' \\) -not -path '/proc/*' -not -path '/sys/*' 2>/dev/null; "
     "python3 -c 'import venv, ssl, json, sqlite3; print(\"stdlib ok\")'")
 
 

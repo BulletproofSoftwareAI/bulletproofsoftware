@@ -1,0 +1,212 @@
+#!/usr/bin/python3 -I
+"""stack-gateway: the only listener of -python-services on the stack network.
+
+Every service in this container binds 127.0.0.1. The front door reaches them
+through this gateway, which accepts connections only from the addresses the
+names in BP_GATEWAY_ALLOW resolve to (default: "front", the compose service),
+plus loopback for the container's own checks. Peer addresses cannot be forged on
+the compose network: every container drops all capabilities, NET_RAW included.
+
+Two listeners:
+  - forward (default 0.0.0.0:8180 -> 127.0.0.1:8085, event-router): a plain TCP
+    relay, so HTTP, streaming and websockets pass unchanged;
+  - health (default 0.0.0.0:8099): GET /healthz runs /opt/bp/bin/healthcheck,
+    the same check Docker runs for this container, and answers 200 when it
+    passes and 503 when it fails, with its one line of reason. Concurrent
+    requests share one run. Any other path answers 404, any other method 405.
+A refused peer gets no answer: the connection is closed, and one line is logged.
+
+Environment:
+  BP_GATEWAY_FORWARD   LISTEN_PORT:TARGET_PORT, default 8180:8085
+  BP_GATEWAY_HEALTH    listen port, default 8099
+  BP_GATEWAY_LISTEN    listen address, default 0.0.0.0
+  BP_GATEWAY_ALLOW     comma-separated host names, default front
+  BP_GATEWAY_CHECK     health command, default /opt/bp/bin/healthcheck
+  BP_GATEWAY_CHECK_TIMEOUT  seconds, default 12
+"""
+
+from __future__ import annotations
+
+import asyncio
+import ipaddress
+import os
+import signal
+import socket
+import sys
+
+MAX_CONNECTIONS = 256
+HEADER_LIMIT = 8192
+IDLE_TIMEOUT_S = 300
+
+
+def log(msg: str) -> None:
+    print(f"stack-gateway: {msg}", file=sys.stderr, flush=True)
+
+
+class Gateway:
+    def __init__(self, allow: list[str], target_port: int, check: list[str], check_timeout: float):
+        self.allow = allow
+        self.target_port = target_port
+        self.check = check
+        self.check_timeout = check_timeout
+        self.slots = asyncio.Semaphore(MAX_CONNECTIONS)
+        self.check_task: asyncio.Task | None = None
+
+    async def allowed(self, peer: str) -> bool:
+        try:
+            ip = ipaddress.ip_address(peer.split("%", 1)[0])
+        except ValueError:
+            return False
+        if ip.is_loopback:
+            return True
+        loop = asyncio.get_running_loop()
+        for name in self.allow:
+            try:
+                infos = await loop.getaddrinfo(name, None, type=socket.SOCK_STREAM)
+            except OSError:
+                continue
+            if any(ipaddress.ip_address(info[4][0]) == ip for info in infos):
+                return True
+        return False
+
+    async def guard(self, writer: asyncio.StreamWriter) -> bool:
+        peer = (writer.get_extra_info("peername") or ("", 0))[0]
+        if await self.allowed(peer):
+            return True
+        log(f"refused a connection from {peer} (allowed: {', '.join(self.allow)} and loopback)")
+        writer.close()
+        return False
+
+    # forward ----------------------------------------------------------------
+
+    async def forward(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        async with self.slots:
+            if not await self.guard(writer):
+                return
+            try:
+                up_r, up_w = await asyncio.wait_for(
+                    asyncio.open_connection("127.0.0.1", self.target_port), timeout=5)
+            except (OSError, asyncio.TimeoutError) as exc:
+                log(f"upstream 127.0.0.1:{self.target_port} unreachable: {exc.__class__.__name__}")
+                writer.close()
+                return
+            await asyncio.gather(self.pipe(reader, up_w), self.pipe(up_r, writer))
+
+    @staticmethod
+    async def pipe(src: asyncio.StreamReader, dst: asyncio.StreamWriter) -> None:
+        try:
+            while True:
+                data = await asyncio.wait_for(src.read(65536), timeout=IDLE_TIMEOUT_S)
+                if not data:
+                    break
+                dst.write(data)
+                await dst.drain()
+        except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError):
+            pass
+        finally:
+            try:
+                if dst.can_write_eof():
+                    dst.write_eof()
+                else:
+                    dst.close()
+            except OSError:
+                dst.close()
+
+    # health -----------------------------------------------------------------
+
+    async def run_check(self) -> tuple[int, str]:
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *self.check, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT)
+        except OSError as exc:
+            return 1, f"healthcheck: cannot run {self.check[0]}: {exc.__class__.__name__}"
+        try:
+            out, _ = await asyncio.wait_for(proc.communicate(), timeout=self.check_timeout)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+            return 1, f"healthcheck: timed out after {self.check_timeout:g}s"
+        line = (out.decode("utf-8", "replace").strip().splitlines() or ["healthcheck: no output"])[0]
+        return proc.returncode, line[:300]
+
+    async def shared_check(self) -> tuple[int, str]:
+        if self.check_task is None or self.check_task.done():
+            self.check_task = asyncio.create_task(self.run_check())
+        return await asyncio.shield(self.check_task)
+
+    async def health(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        async with self.slots:
+            if not await self.guard(writer):
+                return
+            try:
+                head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=5)
+            except (asyncio.TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError,
+                    OSError):
+                writer.close()
+                return
+            parts = head.split(b"\r\n", 1)[0].decode("latin-1").split()
+            if len(parts) != 3 or not parts[2].startswith("HTTP/1."):
+                await self.respond(writer, 400, "bad request")
+            elif parts[1].split("?", 1)[0] != "/healthz":
+                await self.respond(writer, 404, "not found")
+            elif parts[0] not in ("GET", "HEAD"):
+                await self.respond(writer, 405, "method not allowed", head_only=False)
+            else:
+                rc, line = await self.shared_check()
+                await self.respond(writer, 200 if rc == 0 else 503, line,
+                                   head_only=parts[0] == "HEAD")
+
+    @staticmethod
+    async def respond(writer: asyncio.StreamWriter, status: int, text: str,
+                      head_only: bool = False) -> None:
+        reasons = {200: "OK", 400: "Bad Request", 404: "Not Found", 405: "Method Not Allowed",
+                   503: "Service Unavailable"}
+        body = (text + "\n").encode("utf-8", "replace")
+        head = (f"HTTP/1.1 {status} {reasons[status]}\r\nContent-Type: text/plain; charset=utf-8\r\n"
+                f"Content-Length: {len(body)}\r\nCache-Control: no-store\r\nConnection: close\r\n")
+        if status == 405:
+            head += "Allow: GET, HEAD\r\n"
+        writer.write(head.encode("ascii") + b"\r\n" + (b"" if head_only else body))
+        try:
+            await writer.drain()
+        except OSError:
+            pass
+        writer.close()
+
+
+def parse_port(value: str, name: str) -> int:
+    if not value.isdigit() or not 1 <= int(value) <= 65535:
+        raise SystemExit(f"stack-gateway: {name} must be a port number, got {value!r}")
+    return int(value)
+
+
+async def amain() -> int:
+    fwd = os.environ.get("BP_GATEWAY_FORWARD", "8180:8085")
+    if fwd.count(":") != 1:
+        raise SystemExit(f"stack-gateway: BP_GATEWAY_FORWARD must be LISTEN:TARGET, got {fwd!r}")
+    listen_port, target_port = (parse_port(p, "BP_GATEWAY_FORWARD") for p in fwd.split(":"))
+    health_port = parse_port(os.environ.get("BP_GATEWAY_HEALTH", "8099"), "BP_GATEWAY_HEALTH")
+    host = os.environ.get("BP_GATEWAY_LISTEN", "0.0.0.0")
+    allow = [n.strip() for n in os.environ.get("BP_GATEWAY_ALLOW", "front").split(",") if n.strip()]
+    check = [os.environ.get("BP_GATEWAY_CHECK", "/opt/bp/bin/healthcheck")]
+    try:
+        check_timeout = float(os.environ.get("BP_GATEWAY_CHECK_TIMEOUT", "12"))
+    except ValueError:
+        raise SystemExit("stack-gateway: BP_GATEWAY_CHECK_TIMEOUT must be a number") from None
+    gw = Gateway(allow, target_port, check, check_timeout)
+    fwd_srv = await asyncio.start_server(gw.forward, host, listen_port, limit=HEADER_LIMIT)
+    hc_srv = await asyncio.start_server(gw.health, host, health_port, limit=HEADER_LIMIT)
+    log(f"forwarding {host}:{listen_port} -> 127.0.0.1:{target_port}; /healthz on "
+        f"{host}:{health_port}; allowed: {', '.join(allow)} and loopback")
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(sig, stop.set)
+    async with fwd_srv, hc_srv:
+        await stop.wait()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(asyncio.run(amain()))

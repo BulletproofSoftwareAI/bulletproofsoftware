@@ -56,8 +56,7 @@ def test_secret_generated_once(stack):
 
 
 def test_placeholder_refused(stack_factory):
-    # Only -init: the refusal is the helper's, and the long-running roles fail
-    # closed until Task 1.5.
+    # Only -init: the refusal is the helper's own, so no other role is needed.
     stack = stack_factory(services=("init",))
     assert stack.wait_exited("init") == 0
     prep = init_sh(stack, "mkdir -p /secrets/memory && rm -f /secrets/memory/governance-key && "

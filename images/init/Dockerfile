@@ -29,15 +29,17 @@ RUN --mount=type=bind,from=bpbuild,source=install_wolfi_python.sh,target=/tmp/bp
 # build tools, so they are removed. A role that installs Python packages
 # (python-services: event-router's venv) does it in a separate builder stage
 # FROM this same base digest, then copies only the finished venv. The build
-# fails if pip survives. BusyBox's pipe_progress applet is not pip.
+# fails if pip survives (by name: pip, pip3*, pip-*.dist-info, setuptools, any
+# wheel; not a prefix match, which would hit BusyBox's pipe_progress, execline's
+# pipeline or uvloop's pipe.pxd).
 RUN set -eu; py=/usr/lib/python3.14; \
     rm -rf "$py/site-packages/pip" "$py"/site-packages/pip-*.dist-info "$py/ensurepip" \
       /usr/share/python-wheels /usr/bin/pip /usr/bin/pip3 /usr/bin/pip3.14; \
     if python3 -c 'import pip' 2>/dev/null || python3 -c 'import ensurepip' 2>/dev/null; then \
       echo "pip or ensurepip is still importable" >&2; exit 1; \
     fi; \
-    left=$(find / -xdev \( -name 'pip*' -o -name 'setuptools*' -o -name '*.whl' \) \
-      ! -name pipe_progress -not -path '/proc/*' -not -path '/sys/*' 2>/dev/null); \
+    left=$(find / -xdev \( -name pip -o -name 'pip[0-9]*' -o -name 'pip-*' -o -name 'setuptools*' \
+      -o -name '*.whl' \) -not -path '/proc/*' -not -path '/sys/*' 2>/dev/null); \
     if [ -n "$left" ]; then echo "left behind: $left" >&2; exit 1; fi
 
 # init's own user; the secret groups (7001-7004) come from compose group_add.

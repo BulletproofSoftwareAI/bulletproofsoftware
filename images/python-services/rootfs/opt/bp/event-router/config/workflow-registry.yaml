@@ -1,0 +1,9 @@
+# event-router workflow registry for the bulletproofsoftware stack (Milestone 1).
+#
+# The registry lists n8n workflows for health tracking; this stack ships no n8n
+# (owner decision Q1). The built-in scheduler's jobs are registered here when
+# Milestone 6 lands. Empty, GET /workflows reports no workflows instead of the
+# component's example entries with placeholder ids.
+version: "1.0"
+description: "No workflows registered (Milestone 1)"
+workflows: {}

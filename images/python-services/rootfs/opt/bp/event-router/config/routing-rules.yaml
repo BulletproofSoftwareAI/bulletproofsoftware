@@ -1,0 +1,36 @@
+# event-router routing rules for the bulletproofsoftware stack (Milestone 1).
+#
+# The component's example rules dispatch to n8n webhooks; this stack ships no n8n
+# (owner decision Q1: the built-in scheduler replaces it), so a webhook rule here
+# would only fill the dead-letter queue. Until Task 2.4 wires the real consumers,
+# every event valid under the component's taxonomy.yaml is validated, written to
+# the routing log (GET /events) and logged; governance, security and escalation
+# events are also pushed to the live websocket (/ws). Only handlers the router
+# implements are used (direct: log_event, broadcast_ws), so nothing is reported
+# as routed while it reached nobody.
+version: "1.0"
+description: "bulletproofsoftware M1: log every event; broadcast governance, security and escalations"
+
+global:
+  dead_letter_retention_days: 30
+
+routes:
+  - event: "*"
+    handlers:
+      - type: direct
+        action: log_event
+
+  - event: "governance.*"
+    handlers:
+      - type: direct
+        action: broadcast_ws
+
+  - event: "security.*"
+    handlers:
+      - type: direct
+        action: broadcast_ws
+
+  - event: "recovery.escalated"
+    handlers:
+      - type: direct
+        action: broadcast_ws

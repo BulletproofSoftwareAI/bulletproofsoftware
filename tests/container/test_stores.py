@@ -6,10 +6,9 @@ the plan's Revision 3 isolation tests. Each test gets a fresh stack, so every
 volume starts empty.
 
 The store tests start only the stores and their dependency, -init
-(``stores_stack``): what they assert concerns those containers alone, and
--python-services and -front fail closed until Task 1.5 installs a service, so a
-whole-stack start cannot succeed before then. test_only_front_published needs
-the front door and starts the whole stack.
+(``stores_stack``): what they assert concerns those containers alone, and a
+smaller stack starts faster. test_only_front_published needs the front door and
+starts the whole stack.
 """
 
 from __future__ import annotations
