@@ -53,6 +53,7 @@ def stages(role: str) -> list[list[tuple[str, str]]]:
 
 def compose_users() -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith(("BP_", "COMPOSE_"))}
+    env["BP_TAG"] = "dev"  # compose.yaml has no default tag; the image name is not read here
     proc = subprocess.run(["docker", "compose", "config", "--format", "json"], cwd=REPO_ROOT,
                           env=env, capture_output=True, text=True, timeout=120)
     assert proc.returncode == 0, proc.stderr

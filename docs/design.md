@@ -18,8 +18,9 @@ repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/design.md (github.com/Bul
 
 **Shape**
 - **Stack `bulletproofsoftware`:** one `compose.yaml`, project name `bulletproofsoftware`. Docker Desktop shows it as one row.
-- **Install:** download `compose.yaml`, run `docker compose up -d`, then open `http://localhost:8080`.
-- **Upgrade:** `docker compose pull && docker compose up -d`.
+- **Install:** download `compose.yaml` and the release's `images.lock`, run `docker compose --env-file images.lock up -d`, then open `http://localhost:8080`.
+- **Upgrade:** download the new release's `compose.yaml` and `images.lock`, then `docker compose --env-file images.lock pull && docker compose --env-file images.lock up -d`.
+- **Own images are named by digest.** `images.lock` sets `BP_INIT_IMAGE`, `BP_PYTHON_SERVICES_IMAGE` and `BP_FRONT_IMAGE` to `name@sha256:...` references, written by the release build from the digests the registry returned and checked by `build/check_images_lock.py`. `compose.yaml` has no default reference: without the file (or `BP_TAG` for a local build) compose stops with an error, so an install never follows a tag that can be re-pointed.
 
 **Containers in `bulletproofsoftware`, grouped by runtime so each patch cycle is shared**
 
@@ -306,7 +307,7 @@ While that runs, the front door serves only `/setup`, which shows progress. Afte
 - **Build:** on a release tag, CI builds linux/amd64 and linux/arm64 with buildx. It fetches the private component repos with a read-only key held as an Actions secret.
 - **Publish:** the image goes to `ghcr.io/bulletproofsoftware-ai/bulletproofsoftware` as a private package, readable by organization members. The registry lowercases names.
 - **Checks before publishing:** the image-risk check (no fixable HIGH or CRITICAL), gitleaks over the image filesystem, an SBOM attached to the release, and a full in-CI smoke test: start, run setup with a test password, all lights green.
-- **Signing:** the image is signed with cosign (*builder's choice; recommended*).
+- **Signing:** the image is signed with cosign (*builder's choice; recommended*). The digests in `images.lock` fix which images run; a signature is what proves who built them, so verifying it before `up` stays a release-time item until signing is in CI.
 - **User login:** users run `docker login ghcr.io` with a GitHub key that can read packages. The README gives the exact key settings. The builder confirms whether a fine-grained key works for ghcr or a classic key with `read:packages` is required.
 
 ## Resource needs

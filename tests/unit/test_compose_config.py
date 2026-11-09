@@ -24,6 +24,14 @@ ONE_SHOT = {"init"}
 STORES = {"postgres", "qdrant", "valkey"}
 OWN_ROLES = {"init", "python-services", "front"}
 OWN_IMAGE = "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-{role}:{tag}"
+OWN_IMAGE_VARS = {"init": "BP_INIT_IMAGE", "python-services": "BP_PYTHON_SERVICES_IMAGE",
+                  "front": "BP_FRONT_IMAGE"}
+# The one tag an own image may carry without a digest: the locally built image of
+# a development checkout (never pulled: tests/container runs with --pull never).
+# Every other configuration must name own images by digest (images.lock).
+DEV_TAG = "dev"
+DIGEST_REF = re.compile(r"[a-z0-9./-]+@sha256:[0-9a-f]{64}")
+FAKE_DIGEST = "sha256:" + "0123456789abcdef" * 4  # shape only; names no real image
 VENDOR_IMAGES = {
     "postgres": "pgvector/pgvector:0.8.6-pg16-trixie@sha256:"
                 "c8483555ce48101872f888c1df8a895ff689d6c7c7a5f7ac266475f9dfe89e0b",
@@ -42,9 +50,17 @@ SECRET_PATH = re.compile(r"/secrets/([a-z0-9][a-z0-9-]*)")
 
 
 def _env(extra: dict[str, str] | None) -> dict[str, str]:
+    """The environment of a compose call: no BP_* or COMPOSE_* from the caller's shell.
+
+    compose.yaml has no default tag for own images, so the development tag is set
+    here, explicitly; pass BP_TAG="" for a call that must run with no tag at all.
+    """
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("BP_", "COMPOSE_"))}
+    env["BP_TAG"] = DEV_TAG
     env.update(extra or {})
+    if env["BP_TAG"] == "":
+        del env["BP_TAG"]
     return env
 
 
@@ -518,15 +534,74 @@ def test_vendor_images_are_digest_pinned():
         assert "build" not in spec, store
 
 
-@pytest.mark.parametrize("tag", [None, "rc1"])
-def test_own_images_have_build_contexts_and_tags(tag):
-    cfg = config("compose.yaml", **({"BP_TAG": tag} if tag else {}))
+def own_repo(role: str) -> str:
+    return OWN_IMAGE.format(role=role, tag="").rstrip(":")
+
+
+def own_image_violations(cfg: dict) -> list[str]:
+    """Own images that are neither digest references nor the development tag."""
+    out = []
+    for role in sorted(OWN_ROLES):
+        image = services(cfg)[role]["image"]
+        if DIGEST_REF.fullmatch(image) and image.startswith(own_repo(role) + "@"):
+            continue
+        if image == OWN_IMAGE.format(role=role, tag=DEV_TAG):
+            continue
+        out.append(f"{role}: {image}")
+    return out
+
+
+def own_digest_env() -> dict[str, str]:
+    return {var: f"{own_repo(role)}@{FAKE_DIGEST}" for role, var in OWN_IMAGE_VARS.items()}
+
+
+def test_own_images_have_no_default_reference():
+    """No tag and no image reference set: compose must stop, not fall back to a tag.
+    One digest reference is not enough either; every own image needs one."""
+    one = {"BP_INIT_IMAGE": own_digest_env()["BP_INIT_IMAGE"]}
+    for env in ({"BP_TAG": ""}, {"BP_TAG": "", **one}):
+        proc = run_config("compose.yaml", env=env)
+        assert proc.returncode != 0, proc.stdout
+        assert "BP_TAG" in proc.stderr
+
+
+def test_dev_checkout_uses_the_local_dev_tag_and_build_contexts():
+    cfg = base()
     for role in OWN_ROLES:
         spec = services(cfg)[role]
-        assert spec["image"] == OWN_IMAGE.format(role=role, tag=tag or "dev")
+        assert spec["image"] == OWN_IMAGE.format(role=role, tag=DEV_TAG)
         assert Path(spec["build"]["context"]) == REPO_ROOT / "images" / role
+    assert own_image_violations(cfg) == []
+    # tests/container never pulls an own image, whatever its tag.
+    for role in OWN_ROLES:
+        assert services(merged())[role]["pull_policy"] == "never"
+
+
+def test_release_configuration_names_every_image_by_digest():
+    """The release path (--env-file images.lock): digests only, and no tag needed."""
+    cfg = config("compose.yaml", BP_TAG="", **own_digest_env())
+    assert own_image_violations(cfg) == []
     for name, spec in services(cfg).items():
-        assert "@sha256:" in spec["image"] or name in OWN_ROLES, name
+        assert re.search(r"@sha256:[0-9a-f]{64}$", spec["image"]), name
+
+
+@pytest.mark.parametrize("tag", ["rc1", "latest", "1.0.0"])
+def test_a_mutable_tag_other_than_dev_is_a_violation(tag):
+    """BP_TAG can still build and run any local tag, but only "dev" passes the rule:
+    a release that ships own images by tag fails here and in check_images_lock.py."""
+    cfg = config("compose.yaml", BP_TAG=tag)
+    assert own_image_violations(cfg) == sorted(
+        f"{role}: {OWN_IMAGE.format(role=role, tag=tag)}" for role in OWN_ROLES)
+
+
+def test_committed_images_lock_is_digest_only():
+    """If a release has committed images.lock, the checker must accept it."""
+    lock = REPO_ROOT / "images.lock"
+    if not lock.exists():
+        pytest.skip("no images.lock in this checkout (written at release time)")
+    proc = subprocess.run(["python3", str(REPO_ROOT / "build" / "check_images_lock.py"),
+                           str(lock)], capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
 
 
 # --- secrets inside scripts ----------------------------------------------------------

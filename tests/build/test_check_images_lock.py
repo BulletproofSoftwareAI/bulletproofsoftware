@@ -1,0 +1,88 @@
+"""build/check_images_lock.py: a release names every own image by digest, never by tag.
+
+Offline: the lock files are temporary; the digests have the right shape and name
+no real image.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+BUILD = REPO_ROOT / "build"
+sys.path.insert(0, str(BUILD))
+import check_images_lock as cil  # noqa: E402
+
+DIGEST = "sha256:" + "0123456789abcdef" * 4
+GOOD = {var: f"{cil.REGISTRY}{role}@{DIGEST}" for var, role in cil.ROLES.items()}
+
+
+def write(tmp_path: Path, entries: dict[str, str], extra: str = "") -> Path:
+    path = tmp_path / "images.lock"
+    path.write_text("# written by the release build\n\n"
+                    + "".join(f"{k}={v}\n" for k, v in entries.items()) + extra)
+    return path
+
+
+def test_a_digest_only_lock_passes(tmp_path):
+    assert cil.main([str(write(tmp_path, GOOD))]) == 0
+
+
+@pytest.mark.parametrize("value", [
+    cil.REGISTRY + "init:dev",
+    cil.REGISTRY + "init:1.0.0",
+    cil.REGISTRY + "init",
+    cil.REGISTRY + "init:1.0.0@" + DIGEST,          # tag plus digest: the tag is noise
+    cil.REGISTRY + "init@sha256:abc",
+    cil.REGISTRY + "init@sha256:" + "G" * 64,
+    cil.REGISTRY + "init@sha512:" + "0" * 64,
+    cil.REGISTRY + "front@" + DIGEST,                # another role's image
+    "ghcr.io/someone-else/bulletproofsoftware-init@" + DIGEST,
+    "docker.io/library/busybox@" + DIGEST,
+])
+def test_a_reference_that_is_not_the_roles_digest_fails(tmp_path, value, capsys):
+    assert cil.main([str(write(tmp_path, {**GOOD, "BP_INIT_IMAGE": value}))]) == 1
+    assert "BP_INIT_IMAGE" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("missing", sorted(cil.ROLES))
+def test_a_missing_image_fails(tmp_path, missing, capsys):
+    entries = {k: v for k, v in GOOD.items() if k != missing}
+    assert cil.main([str(write(tmp_path, entries))]) == 1
+    assert f"{missing}: missing" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("key", ["BP_TAG", "BP_FRONT_PORT", "COMPOSE_FILE"])
+def test_any_other_key_fails(tmp_path, key):
+    assert cil.main([str(write(tmp_path, {**GOOD, key: "dev"}))]) == 1
+
+
+@pytest.mark.parametrize("extra", [
+    "BP_INIT_IMAGE=" + cil.REGISTRY + "init:dev\n",   # a second value would win in compose
+    "export BP_TAG=dev\n",
+    "BP_INIT_IMAGE = x\n",
+    "junk line\n",
+])
+def test_a_malformed_or_duplicated_line_is_refused(tmp_path, extra):
+    assert cil.main([str(write(tmp_path, GOOD, extra))]) == 2
+
+
+def test_quoted_and_interpolated_values_fail(tmp_path):
+    for value in (f'"{GOOD["BP_INIT_IMAGE"]}"', cil.REGISTRY + "init:${BP_TAG}"):
+        assert cil.main([str(write(tmp_path, {**GOOD, "BP_INIT_IMAGE": value}))]) == 1
+
+
+def test_missing_file_and_bad_arguments(tmp_path):
+    assert cil.main([str(tmp_path / "absent.lock")]) == 2
+    assert cil.main([]) == 2
+    assert cil.main(["a", "b"]) == 2
+
+
+def test_the_variables_match_compose_yaml():
+    """The three variables are the ones compose.yaml reads, each on its own role."""
+    text = (REPO_ROOT / "compose.yaml").read_text()
+    for var, role in cil.ROLES.items():
+        assert f"image: ${{{var}:-{cil.REGISTRY}{role}:${{BP_TAG:?" in text, var
