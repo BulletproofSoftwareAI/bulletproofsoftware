@@ -5,8 +5,12 @@
 #   install_wolfi_python.sh LOCKFILE
 #
 # LOCKFILE is build/wolfi-python.lock: one "<name>=<version> <rule> built=<date>
-# [fixes=<CVE,...>]" per line, blank and # lines ignored. <rule> is "cooled", or
-# "security" with a fixes= list (docs/base-images.md). Any other line is refused.
+# [fixes=<CVE,...> rebuild_of=<version>@<date>]" per line, blank and # lines
+# ignored. <rule> is "cooled", or "security" with a fixes= list and the cooled
+# build it rebuilds (docs/base-images.md). A security pin must be the same
+# upstream version as that cooled build (only the -r<N> differs, and it is
+# higher, built later): a new upstream release is not a security rebuild. Any
+# other line is refused.
 #
 # It runs `apk add --no-cache` with every pin, then fails unless `apk info -v`
 # lists exactly the locked set: a package the lock does not name, or one at
@@ -32,6 +36,31 @@ die() {
   exit "$code"
 }
 
+# check_rebuild LINENO NAME VERSION BUILT FIELD: FIELD must be
+# rebuild_of=<version>@<YYYY-MM-DD>, naming an earlier build of the same upstream
+# version (VERSION without its -r<N>) with a lower build number, built before.
+check_rebuild() {
+  case $5 in
+    rebuild_of=?*-r[0-9]*@[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;;
+    *) die 2 "line $1: a security pin needs rebuild_of=<cooled version>@<YYYY-MM-DD>, got '${5:-nothing}'" ;;
+  esac
+  rb=${5#rebuild_of=}
+  rb_date=${rb##*@}
+  rb_ver=${rb%@*}
+  case $rb_ver in
+    *[!A-Za-z0-9._+-]* | *-r | *-r*[!0-9]) die 2 "line $1: invalid rebuild_of version '$rb_ver'" ;;
+  esac
+  if [ "${3%-r*}" != "${rb_ver%-r*}" ]; then
+    die 2 "line $1: $2 $3 is upstream ${3%-r*}, but the cooled build it names is upstream ${rb_ver%-r*}: a new upstream release is not a same-version security rebuild"
+  fi
+  [ "${3##*-r}" -gt "${rb_ver##*-r}" ] ||
+    die 2 "line $1: $2 $3 must be a later build than rebuild_of $rb_ver"
+  d_new=$(printf '%s' "$4" | tr -d -)
+  d_old=$(printf '%s' "$rb_date" | tr -d -)
+  [ "$d_new" -gt "$d_old" ] ||
+    die 2 "line $1: $2 rebuild_of $rb_ver must be built before $4, got $rb_date"
+}
+
 [ "$#" -eq 1 ] || die 2 "usage: install_wolfi_python.sh LOCKFILE"
 LOCK=$1
 [ -f "$LOCK" ] && [ -r "$LOCK" ] || die 2 "lock $LOCK is missing or unreadable"
@@ -54,7 +83,8 @@ while IFS= read -r line || [ -n "$line" ]; do
   rule=${2-}
   built=${3-}
   fixes=${4-}
-  [ "$#" -le 4 ] || die 2 "line $lineno: too many fields"
+  rebuild=${5-}
+  [ "$#" -le 5 ] || die 2 "line $lineno: too many fields"
   case $pin in
     *=*) ;;
     *) die 2 "line $lineno: want <name>=<version>, got '$pin'" ;;
@@ -84,6 +114,7 @@ while IFS= read -r line || [ -n "$line" ]; do
         fixes=CVE-*) ;;
         *) die 2 "line $lineno: a security pin needs fixes=CVE-..." ;;
       esac
+      check_rebuild "$lineno" "$name" "$version" "${built#built=}" "$rebuild"
       ;;
     *) die 2 "line $lineno: rule must be cooled or security, got '$rule'" ;;
   esac

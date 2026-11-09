@@ -22,7 +22,8 @@ LOCK = REPO_ROOT / "build" / "wolfi-python.lock"
 SCRIPT = REPO_ROOT / "build" / "install_wolfi_python.sh"
 LINE = re.compile(r"^(?P<name>[a-z0-9.+_-]+)=(?P<ver>[A-Za-z0-9._+-]+-r[0-9]+) "
                   r"(?P<rule>cooled|security) built=(?P<built>\d{4}-\d{2}-\d{2})"
-                  r"(?: fixes=(?P<fixes>CVE-[0-9]+-[0-9]+(?:,CVE-[0-9]+-[0-9]+)*))?$")
+                  r"(?: fixes=(?P<fixes>CVE-[0-9]+-[0-9]+(?:,CVE-[0-9]+-[0-9]+)*)"
+                  r" rebuild_of=(?P<rb_ver>[A-Za-z0-9._+-]+-r[0-9]+)@(?P<rb_built>\d{4}-\d{2}-\d{2}))?$")
 PINNED_ON = dt.date(2026, 11, 8)
 CUTOFF = PINNED_ON - dt.timedelta(days=14)
 
@@ -38,18 +39,43 @@ def lock_rows(text: str | None = None) -> list[re.Match]:
     return rows
 
 
-def test_lock_rows_follow_the_cooldown_rules():
-    rows = lock_rows()
+def rule_problems(rows: list[re.Match]) -> list[str]:
+    """Every way the lock rows break the cooldown rules; [] when they follow them."""
+    problems = []
     names = [m["name"] for m in rows]
-    assert len(names) == len(set(names)), "a package is pinned twice"
+    if len(names) != len(set(names)):
+        problems.append("a package is pinned twice")
     for m in rows:
         built = dt.date.fromisoformat(m["built"])
         if m["rule"] == "cooled":
-            assert built <= CUTOFF, f"{m['name']} is marked cooled but was built {built}"
-            assert m["fixes"] is None, m["name"]
-        else:
-            assert built > CUTOFF, f"{m['name']} is cooled; it needs no exception"
-            assert m["fixes"], f"{m['name']}: a security pin must name the CVEs it fixes"
+            if built > CUTOFF:
+                problems.append(f"{m['name']} is marked cooled but was built {built}")
+            continue
+        if built <= CUTOFF:
+            problems.append(f"{m['name']} is cooled; it needs no exception")
+        # The strict reading (D1): a rebuild of the same upstream version as a
+        # cooled build, not a new upstream release.
+        if dt.date.fromisoformat(m["rb_built"]) > CUTOFF:
+            problems.append(f"{m['name']}: rebuild_of {m['rb_ver']} is not a cooled build")
+        if upstream(m["ver"]) != upstream(m["rb_ver"]):
+            problems.append(f"{m['name']}: {m['ver']} is a new upstream release, not a rebuild "
+                            f"of the cooled {m['rb_ver']}")
+        if build_no(m["ver"]) <= build_no(m["rb_ver"]):
+            problems.append(f"{m['name']}: {m['ver']} is not a later build than {m['rb_ver']}")
+    return problems
+
+
+def test_lock_rows_follow_the_cooldown_rules():
+    assert rule_problems(lock_rows()) == []
+
+
+def upstream(version: str) -> str:
+    """The upstream version: the apk version without its -r<N> build number."""
+    return re.sub(r"-r[0-9]+$", "", version)
+
+
+def build_no(version: str) -> int:
+    return int(version.rsplit("-r", 1)[1])
 
 
 def test_lock_pins_one_python_314_and_no_pip():
@@ -61,13 +87,19 @@ def test_lock_pins_one_python_314_and_no_pip():
     assert not [n for n in pins if n.startswith("nodejs")], "Node is not part of these roles"
 
 
-def test_exceptions_are_exactly_the_recorded_two():
-    """Only the two vendor security builds docs/base-images.md records are younger."""
-    young = {m["name"]: (m["ver"], m["fixes"]) for m in lock_rows() if m["rule"] == "security"}
+def test_exceptions_are_exactly_the_recorded_one():
+    """Only the vendor security rebuild docs/base-images.md records is younger.
+
+    libexpat1 is back at its newest cooled build (decision D1): its fix is the
+    new upstream release 2.10.0, which the strict reading does not admit.
+    """
+    young = {m["name"]: (m["ver"], m["fixes"], m["rb_ver"]) for m in lock_rows()
+             if m["rule"] == "security"}
     assert young == {
-        "libexpat1": ("2.10.0-r0", "CVE-2026-113351,CVE-2026-115506"),
-        "py3-pip-wheel": ("26.2.2-r2", "CVE-2026-114613,CVE-2026-111943"),
+        "py3-pip-wheel": ("26.2.2-r2", "CVE-2026-114613,CVE-2026-111943", "26.2.2-r0"),
     }
+    pins = {m["name"]: (m["ver"], m["rule"]) for m in lock_rows()}
+    assert pins["libexpat1"] == ("2.9.0-r0", "cooled")
 
 
 @pytest.fixture
@@ -115,23 +147,24 @@ def fake(tmp_path: Path):
 GOOD = ("# comment\n\n"
         "busybox=1.38.0-r3 cooled built=2026-10-09\n"
         "python-3.14=3.14.8_git20261021-r2 cooled built=2026-10-23\n"
-        "libexpat1=2.10.0-r0 security built=2026-11-02 fixes=CVE-2026-113351\n")
-GOOD_SET = ["busybox-1.38.0-r3", "python-3.14-3.14.8_git20261021-r2", "libexpat1-2.10.0-r0"]
+        "libexpat1=2.10.0-r1 security built=2026-11-04 fixes=CVE-2026-113351 "
+        "rebuild_of=2.10.0-r0@2026-11-02\n")
+GOOD_SET = ["busybox-1.38.0-r3", "python-3.14-3.14.8_git20261021-r2", "libexpat1-2.10.0-r1"]
 
 
 def test_installs_every_pin_and_accepts_the_exact_set(fake):
     proc = fake.run(GOOD, GOOD_SET)
     assert proc.returncode == 0, proc.stderr
     assert fake.add_args() == ["--no-cache", "busybox=1.38.0-r3",
-                               "python-3.14=3.14.8_git20261021-r2", "libexpat1=2.10.0-r0"]
+                               "python-3.14=3.14.8_git20261021-r2", "libexpat1=2.10.0-r1"]
     assert proc.stdout == "install_wolfi_python: 3 packages installed as locked; Python 3.14.8\n"
 
 
 @pytest.mark.parametrize("installed, needle", [
     (GOOD_SET + ["libstdc++-16.2.0-r2"], "not in the lock: [libstdc++-16.2.0-r2]"),
-    (GOOD_SET[:2] + ["libexpat1-2.10.0-r1"], "not in the lock: [libexpat1-2.10.0-r1]; "
-                                             "locked but not installed: [libexpat1-2.10.0-r0]"),
-    (GOOD_SET[:2], "locked but not installed: [libexpat1-2.10.0-r0]"),
+    (GOOD_SET[:2] + ["libexpat1-2.10.0-r2"], "not in the lock: [libexpat1-2.10.0-r2]; "
+                                             "locked but not installed: [libexpat1-2.10.0-r1]"),
+    (GOOD_SET[:2], "locked but not installed: [libexpat1-2.10.0-r1]"),
 ])
 def test_refuses_any_other_installed_set(fake, installed, needle):
     proc = fake.run(GOOD, installed)
@@ -154,7 +187,15 @@ def test_refuses_a_failed_apk_add_and_a_wrong_python(fake):
     ("busybox=1.38.0-r3 cooled", "want built=YYYY-MM-DD"),
     ("busybox=1.38.0-r3 security built=2026-11-02", "a security pin needs fixes=CVE-"),
     ("busybox=1.38.0-r3 cooled built=2026-10-09 fixes=CVE-1-2", "a cooled pin lists no fixes"),
-    ("busybox=1.38.0-r3 cooled built=2026-10-09 x y", "too many fields"),
+    ("busybox=1.38.0-r3 cooled built=2026-10-09 x y z", "too many fields"),
+    ("busybox=1.38.0-r4 security built=2026-11-02 fixes=CVE-1-2",
+     "a security pin needs rebuild_of=<cooled version>@<YYYY-MM-DD>, got 'nothing'"),
+    ("busybox=1.38.0-r4 security built=2026-11-02 fixes=CVE-1-2 rebuild_of=1.38.0-r3",
+     "a security pin needs rebuild_of="),
+    ("busybox=1.38.0-r4 security built=2026-11-02 fixes=CVE-1-2 rebuild_of=1.38.0-r5@2026-10-01",
+     "must be a later build than rebuild_of 1.38.0-r5"),
+    ("busybox=1.38.0-r4 security built=2026-11-02 fixes=CVE-1-2 rebuild_of=1.38.0-r3@2026-11-03",
+     "rebuild_of 1.38.0-r3 must be built before 2026-11-02"),
     ("Busy$box=1.38.0-r3 cooled built=2026-10-09", "invalid package name"),
     ("busybox=1.38.0-r3 cooled built=2026-10-09\nbusybox=1.38.0-r4 cooled built=2026-10-09",
      "busybox is pinned twice"),
@@ -164,6 +205,39 @@ def test_refuses_a_malformed_lock(fake, line, needle):
     assert proc.returncode == 2, proc.stderr
     assert needle in proc.stderr, proc.stderr
     assert not (fake.state / "add-args").exists(), "apk ran on a malformed lock"
+
+
+# The libexpat1 line the first Wolfi switch pinned (7056839): Wolfi's fix was the
+# new upstream release 2.10.0. Under the strict reading it is refused, whether it
+# names the cooled 2.9.0 build or names nothing.
+OLD_LIBEXPAT = ("libexpat1=2.10.0-r0 security built=2026-11-02 "
+                "fixes=CVE-2026-113351,CVE-2026-115506")
+
+
+@pytest.mark.parametrize("line, needle", [
+    (OLD_LIBEXPAT + " rebuild_of=2.9.0-r0@2026-10-06",
+     "libexpat1 2.10.0-r0 is upstream 2.10.0, but the cooled build it names is upstream 2.9.0: "
+     "a new upstream release is not a same-version security rebuild"),
+    (OLD_LIBEXPAT, "a security pin needs rebuild_of=<cooled version>@<YYYY-MM-DD>, got 'nothing'"),
+])
+def test_refuses_the_old_libexpat1_new_upstream_pin(fake, line, needle):
+    lock = "python-3.14=3.14.8_git20261021-r2 cooled built=2026-10-23\n" + line + "\n"
+    proc = fake.run(lock, ["python-3.14-3.14.8_git20261021-r2", "libexpat1-2.10.0-r0"])
+    assert proc.returncode == 2, proc.stderr
+    assert needle in proc.stderr, proc.stderr
+    assert not (fake.state / "add-args").exists(), "apk ran on a refused lock"
+
+
+def test_lock_rule_check_refuses_the_old_libexpat1_line():
+    """Negative control for test_lock_rows_follow_the_cooldown_rules: the real lock
+    with libexpat1 swapped for the old line breaks the rules; without rebuild_of the
+    line does not even parse."""
+    text = re.sub(r"^libexpat1=.*$", OLD_LIBEXPAT + " rebuild_of=2.9.0-r0@2026-10-06",
+                  LOCK.read_text(), flags=re.M)
+    assert rule_problems(lock_rows(text)) == [
+        "libexpat1: 2.10.0-r0 is a new upstream release, not a rebuild of the cooled 2.9.0-r0",
+        "libexpat1: 2.10.0-r0 is not a later build than 2.9.0-r0"]
+    assert LINE.match(OLD_LIBEXPAT) is None
 
 
 def test_refuses_a_lock_without_python_or_any_pin(fake):

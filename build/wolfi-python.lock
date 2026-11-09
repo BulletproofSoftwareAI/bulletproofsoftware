@@ -6,13 +6,17 @@
 # nothing unpinned or unlisted can slip in. apk checks each package against the
 # signed index (wolfi-keys), so a pinned version is also a pinned checksum.
 #
-# Line format: <name>=<version> <rule> built=<YYYY-MM-DD> [fixes=<CVE,...>]
+# Line format: <name>=<version> <rule> built=<YYYY-MM-DD>
+#              [fixes=<CVE,...> rebuild_of=<version>@<YYYY-MM-DD>]
 # Rules (docs/base-images.md, plan Revision 3 "Cooldown"):
 #   cooled    built on or before the cutoff, 14 days before pinning
-#   security  younger than the cutoff, admitted by the owner's 2026-11-08 ruling:
-#             Wolfi's own build that Wolfi's security database
+#   security  younger than the cutoff, admitted by the owner's 2026-11-08 ruling,
+#             read strictly (decision D1): Wolfi's own rebuild of the SAME
+#             upstream version as a cooled build (rebuild_of names that build and
+#             its build date), which Wolfi's security database
 #             (packages.wolfi.dev/os/security.json) records as the fix for the
-#             listed CVEs. Nothing else may be younger.
+#             listed CVEs. A new upstream release is not a rebuild, and
+#             install_wolfi_python.sh refuses it. Nothing else may be younger.
 # Pinned 2026-11-08; cutoff 2026-10-25. The versions are the same on aarch64 and
 # x86_64 (checked against both architectures' APKINDEX).
 apk-tools=2.14.10-r17 cooled built=2026-10-01
@@ -27,10 +31,11 @@ libbrotlidec1=1.2.1-r1 cooled built=2026-10-23
 libbrotlienc1=1.2.1-r1 cooled built=2026-10-23
 libbz2-1=1.0.8-r27 cooled built=2026-10-24
 libcrypt1-2.44=2.44-r9 cooled built=2026-10-21
-# A new upstream minor (2.9.0 -> 2.10.0): Wolfi fixed the two CVEs by packaging expat
-# 2.10.0, not by rebuilding 2.9.0 (its 2.9.0-r1 records no fix). docs/base-images.md
-# lists this for the owner to confirm under the ruling.
-libexpat1=2.10.0-r0 security built=2026-11-02 fixes=CVE-2026-113351,CVE-2026-115506
+# Wolfi fixed CVE-2026-113351 and CVE-2026-115506 only in upstream 2.10.0 (built
+# 2026-11-02), a new release, so under the strict reading (D1) it waits for the
+# cooldown: 2.10.0-r0 cools on 2026-11-16. Until then the images carry these 2 HIGH
+# (docs/base-images.md, "libexpat1").
+libexpat1=2.9.0-r0 cooled built=2026-10-06
 libffi=3.8.0-r2 cooled built=2026-10-10
 libgcc=16.2.0-r1 cooled built=2026-08-26
 libstdc++=16.2.0-r1 cooled built=2026-08-26
@@ -45,7 +50,7 @@ openssl-4.0-libssl=4.0.3-r8 cooled built=2026-10-19
 openssl-provider-legacy-allowed=4.0.3-r1 cooled built=2026-10-09
 # Same upstream version 26.2.2, rebuilt by Wolfi: r1 fixed CVE-2026-114613, r2 also
 # CVE-2026-111943. The role images delete its wheel (the pip removal step).
-py3-pip-wheel=26.2.2-r2 security built=2026-10-29 fixes=CVE-2026-114613,CVE-2026-111943
+py3-pip-wheel=26.2.2-r2 security built=2026-10-29 fixes=CVE-2026-114613,CVE-2026-111943 rebuild_of=26.2.2-r0@2026-10-21
 python-3.14-base=3.14.8_git20261021-r2 cooled built=2026-10-23
 python-3.14-runtime=3.14.8_git20261021-r2 cooled built=2026-10-23
 python-3.14=3.14.8_git20261021-r2 cooled built=2026-10-23
