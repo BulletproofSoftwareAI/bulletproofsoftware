@@ -217,11 +217,15 @@ services:
     user: "7100:7100"
     group_add: ["7004"]
     # s6-overlay runs as 7100 and keeps its whole runtime state in /run, so the
-    # tmpfs carries that uid (a plain tmpfs is root 755: s6 cannot start), and
-    # exec: s6-overlay's stage0 execs /run/s6/basedir/bin/init, which Docker's
-    # default noexec refuses ("Permission denied", found 2026-11-08). The user
-    # already runs Python from the image, so exec on its own 0700 /run adds no
-    # new ability; /tmp stays noexec.
+    # tmpfs carries that uid (a plain tmpfs is root 755: s6 cannot start). It
+    # must also be exec: s6-overlay v3 builds its runtime tree under /run and
+    # its stage0 execs /run/s6/basedir/bin/init, which Docker's default noexec
+    # refuses ("Permission denied", found 2026-11-08). The trade-off: a /run
+    # that is both writable and exec gives uid 7100 a plain path for running a
+    # native binary it writes there (dropped by a compromised service, say).
+    # It could already do that without the path, through memfd_create, so
+    # this removes a hurdle rather than adding an ability. Kept to /run only,
+    # 0700 and owned by 7100; /tmp stays noexec.
     tmpfs:
       - /run:uid=7100,gid=7100,mode=0700,exec
       - /tmp

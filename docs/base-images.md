@@ -163,8 +163,11 @@ component pin moves or an override goes stale.
 **s6-overlay as non-root.** `-python-services` runs s6-overlay as uid 7100. s6 keeps all its
 runtime state in `/run`, so that tmpfs is `uid=7100,gid=7100,mode=0700,exec`. `exec` is needed
 because stage0 execs `/run/s6/basedir/bin/init`, and Docker mounts tmpfs `noexec` by default
-("Permission denied"). The user already runs Python from the image, so exec on its own 0700 `/run`
-adds no new ability. `/tmp` stays `noexec`, and `test_only_the_s6_run_tmpfs_is_exec` pins both.
+("Permission denied"); s6-overlay v3 needs it. The trade-off: a writable and exec `/run` gives
+uid 7100 a plain path for running a native binary it writes there. It could already run one
+through `memfd_create`, so this removes a hurdle rather than adding an ability. Only `/run` is
+exec (0700, owned by 7100); `/tmp` stays `noexec`, and `test_only_the_s6_run_tmpfs_is_exec` pins
+both.
 The services are in a user bundle (`/etc/s6-overlay/user-bundles.d/user/contents.d`). s6-overlay
 3.2.3 writes the legacy `user` bundle definition into `s6-rc.d` at boot, which fails on the
 read-only root.
