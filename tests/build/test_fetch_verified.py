@@ -1,0 +1,146 @@
+"""build/fetch_verified.py and build/third-party.lock, offline.
+
+Downloads are replaced by an in-memory getter: the checksum gate, extraction
+and the lock rules are what is tested; the real downloads run in every image
+build (tests/container/test_images.py checks the shipped versions).
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import io
+import sys
+import tarfile
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+LOCK = REPO_ROOT / "build" / "third-party.lock"
+sys.path.insert(0, str(REPO_ROOT / "build"))
+import fetch_verified as fv  # noqa: E402
+
+
+def tarball(files: dict[str, bytes], mode: str = "w:gz", symlinks: dict[str, str] | None = None) -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode=mode) as tar:
+        for name, data in files.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            info.mode = 0o755
+            tar.addfile(info, io.BytesIO(data))
+        for name, target in (symlinks or {}).items():
+            info = tarfile.TarInfo(name)
+            info.type = tarfile.SYMTYPE
+            info.linkname = target
+            tar.addfile(info)
+    return buf.getvalue()
+
+
+def write_lock(tmp_path: Path, blobs: dict[str, bytes], name: str = "tool") -> Path:
+    lines = [f"[{name}]", 'version = "1.2.3"', 'published = "2026-10-01"', 'pinned = "2026-11-08"',
+             'rule = "cooled"', 'license = "MIT"', 'source = "https://github.com/o/r/releases/tag/v1.2.3"']
+    for key, blob in blobs.items():
+        lines += [f"[{name}.files.{key}]",
+                  f'url = "https://github.com/o/r/releases/download/v1.2.3/tool-{key}.tar.gz"',
+                  f'sha256 = "{hashlib.sha256(blob).hexdigest()}"']
+    path = tmp_path / "third-party.lock"
+    path.write_text("\n".join(lines) + "\n")
+    return path
+
+
+def getter(blobs: dict[str, bytes]):
+    def get(url: str) -> bytes:
+        key = url.rsplit("tool-", 1)[1].split(".tar", 1)[0]
+        return blobs[key]
+    return get
+
+
+def test_fetch_verifies_then_extracts_noarch_and_the_arch(tmp_path):
+    blobs = {"noarch": tarball({"etc/a": b"n"}), "amd64": tarball({"bin/x": b"amd"}),
+             "arm64": tarball({"bin/x": b"arm"})}
+    lock = write_lock(tmp_path, blobs)
+    dest = tmp_path / "out"
+    names = fv.fetch(lock, "tool", "arm64", dest, None, get=getter(blobs))
+    assert names == ["etc/a", "bin/x"]
+    assert (dest / "bin" / "x").read_bytes() == b"arm" and (dest / "etc" / "a").read_bytes() == b"n"
+
+
+def test_a_wrong_checksum_extracts_nothing(tmp_path):
+    blobs = {"amd64": tarball({"bin/x": b"amd"}), "arm64": tarball({"bin/x": b"arm"})}
+    lock = write_lock(tmp_path, blobs)
+    tampered = {**blobs, "arm64": tarball({"bin/x": b"evil"})}
+    dest = tmp_path / "out"
+    with pytest.raises(fv.FetchError, match="does not match the lock"):
+        fv.fetch(lock, "tool", "arm64", dest, None, get=getter(tampered))
+    assert not dest.exists()
+
+
+def test_members_are_selected_and_must_exist(tmp_path):
+    blobs = {"amd64": tarball({"caddy": b"bin", "LICENSE": b"l", "README.md": b"r"}),
+             "arm64": tarball({"caddy": b"bin", "LICENSE": b"l"})}
+    lock = write_lock(tmp_path, blobs)
+    dest = tmp_path / "out"
+    assert fv.fetch(lock, "tool", "amd64", dest, ["caddy", "LICENSE"], get=getter(blobs)) == [
+        "caddy", "LICENSE"]
+    assert sorted(p.name for p in dest.iterdir()) == ["LICENSE", "caddy"]
+    with pytest.raises(fv.FetchError, match="no member nope"):
+        fv.fetch(lock, "tool", "arm64", tmp_path / "out2", ["nope"], get=getter(blobs))
+
+
+def test_members_outside_the_destination_are_refused(tmp_path):
+    blobs = {"amd64": tarball({"../escape": b"x"}), "arm64": tarball({"ok": b"x"})}
+    lock = write_lock(tmp_path, blobs)
+    with pytest.raises(tarfile.TarError):
+        fv.fetch(lock, "tool", "amd64", tmp_path / "out", None, get=getter(blobs))
+    assert not (tmp_path / "escape").exists()
+
+
+@pytest.mark.parametrize("arch", ["riscv64", "", "x86_64", "aarch64"])
+def test_unsupported_architectures_are_refused(tmp_path, arch):
+    blobs = {"amd64": tarball({"a": b""}), "arm64": tarball({"a": b""})}
+    with pytest.raises(fv.LockError, match="unsupported architecture"):
+        fv.fetch(write_lock(tmp_path, blobs), "tool", arch, tmp_path / "o", None, get=getter(blobs))
+
+
+@pytest.mark.parametrize("edit, message", [
+    (lambda t: t.replace("https://github.com/o/r/releases/download", "http://github.com/o/r/releases/download"),
+     "https GitHub release archive"),
+    (lambda t: t.replace("https://github.com/o/r/releases/download", "https://example.com/o/r/releases/download"),
+     "https GitHub release archive"),
+    (lambda t: t.replace('version = "1.2.3"', 'version = "1.2.4"'), "does not name version"),
+    (lambda t: t.replace('rule = "cooled"', 'rule = "latest"'), "rule must be cooled or security"),
+    (lambda t: t.replace('rule = "cooled"', 'rule = "security"'), "must list fixes"),
+    (lambda t: t.replace('license = "MIT"\n', ""), "missing license"),
+    (lambda t: t[:t.index("[tool.files.arm64]")], "needs files for amd64, arm64"),
+])
+def test_lock_rules(tmp_path, edit, message):
+    blobs = {"amd64": tarball({"a": b""}), "arm64": tarball({"a": b""})}
+    lock = write_lock(tmp_path, blobs)
+    lock.write_text(edit(lock.read_text()))
+    with pytest.raises(fv.LockError, match=message):
+        fv.load(lock)
+
+
+def test_short_or_uppercase_checksums_are_refused(tmp_path):
+    blobs = {"amd64": tarball({"a": b""}), "arm64": tarball({"a": b""})}
+    lock = write_lock(tmp_path, blobs)
+    digest = hashlib.sha256(blobs["amd64"]).hexdigest()
+    for bad in (digest[:63], digest.upper()):
+        lock.write_text(write_lock(tmp_path, blobs).read_text().replace(digest, bad))
+        with pytest.raises(fv.LockError, match="64 lowercase hex"):
+            fv.load(lock)
+
+
+def test_the_repo_lock_is_valid_and_cooled():
+    data = fv.load(LOCK)
+    assert set(data) == {"s6-overlay", "caddy"}
+    for name, entry in data.items():
+        published = dt.date.fromisoformat(entry["published"])
+        pinned = dt.date.fromisoformat(entry["pinned"])
+        if entry["rule"] == "cooled":
+            assert published <= pinned - dt.timedelta(days=14), name
+        assert entry["source"].endswith(f"/releases/tag/v{entry['version']}"), name
+    assert set(data["s6-overlay"]["files"]) == {"noarch", "amd64", "arm64"}
+    assert set(data["caddy"]["files"]) == {"amd64", "arm64"}

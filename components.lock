@@ -73,6 +73,7 @@ repo = "BulletproofSoftwareAI/bulletproof-event-router"
 tag = "v1.1.2"
 commit = "cde22489bbe70ec0f39c7068902a6b4434dae097"
 containers = ["python-services"]
+build = "build/components/event-router.sh"
 
 [components.governance]
 # main 59ba0a0d3c08 is ahead of the tag

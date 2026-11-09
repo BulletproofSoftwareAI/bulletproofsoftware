@@ -1,0 +1,94 @@
+# event-router's venv on the stack's Python 3.14: every package, pinned by version and by the
+# SHA-256 of each wheel pip may pick on linux/aarch64 and linux/x86_64 (one comment per package
+# names the wheel each architecture gets). build/components/event-router.sh installs it with
+# pip --require-hashes --only-binary=:all: --no-deps in the builder stage only.
+#
+# Generated 2026-11-08 from the component's requirements.txt at the components.lock commit, with
+# the two pins in build/components/event-router.overrides relaxed:
+#   uv pip compile --python-version 3.14 --python-platform {aarch64,x86_64}-manylinux_2_28 \
+#     --exclude-newer 2026-10-26T00:00:00Z --only-binary :all: requirements.in
+#   python3 build/lock_pypi.py resolved.txt --cutoff 2026-10-25
+# Both architectures resolve to the same versions. Every wheel was uploaded on or before
+# 2026-10-25 (the 14-day cooldown; lock_pypi.py refuses a younger one).
+# build/check_component_pins.py checks this file against the component's own pins at build time.
+
+# annotated-doc: aarch64 annotated_doc-0.0.5-py3-none-any.whl; x86_64 annotated_doc-0.0.5-py3-none-any.whl
+annotated-doc==0.0.5 \
+    --hash=sha256:117bac03a25ede5df5440e855b32d556049ca169ead221505badf432fed4b101
+# annotated-types: aarch64 annotated_types-0.8.0-py3-none-any.whl; x86_64 annotated_types-0.8.0-py3-none-any.whl
+annotated-types==0.8.0 \
+    --hash=sha256:f072f4d804ea359e4eaf198b1af7a8b0943881a87f31bb764f8bf219bb9419e0
+# anyio: aarch64 anyio-4.15.1-py3-none-any.whl; x86_64 anyio-4.15.1-py3-none-any.whl
+anyio==4.15.1 \
+    --hash=sha256:6152fdbbf9a77fdec97731721bebf7c4c44f7c29b424b0065826173efc7ed101
+# certifi: aarch64 certifi-2026.10.23-py3-none-any.whl; x86_64 certifi-2026.10.23-py3-none-any.whl
+certifi==2026.10.23 \
+    --hash=sha256:e9b54de76e530bb6cf0ccd036787103acb58fd42ba930ea8bf948ddbaa2f61d1
+# click: aarch64 click-8.5.0-py3-none-any.whl; x86_64 click-8.5.0-py3-none-any.whl
+click==8.5.0 \
+    --hash=sha256:255bc9599cf7748b4b1a446ccc735421bd08a2ae529a8b88597d3de5664ee360
+# fastapi: aarch64 fastapi-0.140.7-py3-none-any.whl; x86_64 fastapi-0.140.7-py3-none-any.whl
+fastapi==0.140.7 \
+    --hash=sha256:960bb9696d8fd19dff488aa4f67f276364542cfcce9f7e68a82fe49dce126626
+# h11: aarch64 h11-0.16.0-py3-none-any.whl; x86_64 h11-0.16.0-py3-none-any.whl
+h11==0.16.0 \
+    --hash=sha256:63cf8bbe7522de3bf65932fda1d9c2772064ffb3dae62d55932da54b31cb6c86
+# httpcore: aarch64 httpcore-1.0.9-py3-none-any.whl; x86_64 httpcore-1.0.9-py3-none-any.whl
+httpcore==1.0.9 \
+    --hash=sha256:2d400746a40668fc9dec9810239072b40b4484b640a8c38fd654a024c7a1bf55
+# httptools: aarch64 httptools-0.9.0-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl; x86_64 httptools-0.9.0-cp314-cp314-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl
+httptools==0.9.0 \
+    --hash=sha256:18d800aaa2d6bff7d889df810d1b19a5fde72b1f6c0ca96e8d9f28a692fe5460 \
+    --hash=sha256:c0e45def4d9ce7073e2226535572442d9d6efb4047c7a5fd8960807e877ce70a
+# httpx: aarch64 httpx-0.28.1-py3-none-any.whl; x86_64 httpx-0.28.1-py3-none-any.whl
+httpx==0.28.1 \
+    --hash=sha256:d909fcccc110f8c7faf814ca82a9a4d816bc5a6dbfea25d6591d6985b8ba59ad
+# idna: aarch64 idna-3.20-py3-none-any.whl; x86_64 idna-3.20-py3-none-any.whl
+idna==3.20 \
+    --hash=sha256:ab7ae7122974553370f0bdb919e1a960b2cd1bc1ef0276416d896db81c14582c
+# jinja2: aarch64 jinja2-3.1.6-py3-none-any.whl; x86_64 jinja2-3.1.6-py3-none-any.whl
+jinja2==3.1.6 \
+    --hash=sha256:85ece4451f492d0c13c5dd7c13a64681a86afae63a5f347908daf103ce6d2f67
+# markupsafe: aarch64 markupsafe-3.0.4-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl; x86_64 markupsafe-3.0.4-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl
+markupsafe==3.0.4 \
+    --hash=sha256:1caa2fa5a6184fb233153b35f654e6687bd555476f6170f29d8ee9be1a8b0af9 \
+    --hash=sha256:a8e9f292fcda89b324f2f5c91d13f1424a153e40fc2756f38ee23b15835ff300
+# pydantic: aarch64 pydantic-2.14.1-py3-none-any.whl; x86_64 pydantic-2.14.1-py3-none-any.whl
+pydantic==2.14.1 \
+    --hash=sha256:9195d967ec791692a04438115466764fb8b9a27b31f14a760437694f40d6b454
+# pydantic-core: aarch64 pydantic_core-2.50.1-cp314-cp314-manylinux_2_17_aarch64.manylinux2014_aarch64.whl; x86_64 pydantic_core-2.50.1-cp314-cp314-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
+pydantic-core==2.50.1 \
+    --hash=sha256:0036473f5583e6a60e50b8b21651511564277a3f05cc5dab8cf579f552cd5f6c \
+    --hash=sha256:42b54c2c90ad348b5e3a85e03e715d572c1fde357ef104cdfe3b03b697a404ea
+# python-dotenv: aarch64 python_dotenv-1.2.4-py3-none-any.whl; x86_64 python_dotenv-1.2.4-py3-none-any.whl
+python-dotenv==1.2.4 \
+    --hash=sha256:42269a8a5b3fd54ffa6f3d84b18abed50064717576b4ecf03dc4a55d8aa04fdc
+# pyyaml: aarch64 pyyaml-6.0.3-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl; x86_64 pyyaml-6.0.3-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl
+pyyaml==6.0.3 \
+    --hash=sha256:501a031947e3a9025ed4405a168e6ef5ae3126c59f90ce0cd6f2bfc477be31b7 \
+    --hash=sha256:c458b6d084f9b935061bc36216e8a69a7e293a2f1e68bf956dcd9e6cbcd143f5
+# starlette: aarch64 starlette-1.3.1-py3-none-any.whl; x86_64 starlette-1.3.1-py3-none-any.whl
+starlette==1.3.1 \
+    --hash=sha256:c7372aae11c3c3f26a42df7bd626cec2f47d03483d261d369516a615a53714c6
+# typing-extensions: aarch64 typing_extensions-4.16.0-py3-none-any.whl; x86_64 typing_extensions-4.16.0-py3-none-any.whl
+typing-extensions==4.16.0 \
+    --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8
+# typing-inspection: aarch64 typing_inspection-0.4.4-py3-none-any.whl; x86_64 typing_inspection-0.4.4-py3-none-any.whl
+typing-inspection==0.4.4 \
+    --hash=sha256:65b8397ba37ccbce054456aaccddfc91e6e3083c92824df348d96ca832f3f147
+# uvicorn: aarch64 uvicorn-0.34.0-py3-none-any.whl; x86_64 uvicorn-0.34.0-py3-none-any.whl
+uvicorn==0.34.0 \
+    --hash=sha256:023dc038422502fa28a09c7a30bf2b6991512da7dcdb8fd35fe57cfc154126f4
+# uvloop: aarch64 uvloop-0.23.0-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl; x86_64 uvloop-0.23.0-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl
+uvloop==0.23.0 \
+    --hash=sha256:31e0cf90bc8fd88784f6802cdba968a51fb1aec1cc3feec74d862b2d371d1330 \
+    --hash=sha256:6b3cbc4f96ddfa1fb88a78a69dd851369825b7816d9702eee8c4461505ba172e
+# watchfiles: aarch64 watchfiles-1.3.0-cp310-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl; x86_64 watchfiles-1.3.0-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
+watchfiles==1.3.0 \
+    --hash=sha256:4af9c464d410e8c44b58ddf1cbec7c3a02c1cb2c6c80df9c74659ba2fbda0ab5 \
+    --hash=sha256:b5768b49e426fd5b550b012c866db347cdf15c398ef98dc557b6e6b72fa74cd1
+# websockets: aarch64 websockets-17.3-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl; x86_64 websockets-17.3-cp314-cp314-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl
+websockets==17.3 \
+    --hash=sha256:8dbb3862aa649de95660b6337d97101977f160b5b354d07b82fe309874d2c8bc \
+    --hash=sha256:af37a1e6b6bd506b597d5fb4cf111fb527d1b2223608a5d441d4738827cfd166 \
+    --hash=sha256:dc2b495a92b3971966bf102e73589f950db3ec1ca6713265355ce7771d97b199

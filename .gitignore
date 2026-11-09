@@ -4,6 +4,9 @@ conductor-last-status.txt
 .conductor/
 .conductor-cache/
 
+# Component sources staged for image builds (build/stage_component.py); never committed.
+/.build/
+
 # Python
 __pycache__/
 *.pyc

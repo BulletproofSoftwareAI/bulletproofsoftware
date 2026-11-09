@@ -1,0 +1,48 @@
+# third-party.lock: the third-party release archives the role images download at build time.
+#
+# build/fetch_verified.py reads this file inside a Dockerfile builder stage: it downloads the
+# archives for "noarch" (when listed) and for the build's TARGETARCH, refuses any whose SHA-256
+# differs from the value here, and only then extracts them. Nothing is piped to a shell.
+#
+# Every entry obeys the 14-day cooldown (docs/base-images.md, "Third-party tools"): `published`
+# is the GitHub release date, and `rule` is "cooled" (published on or before 14 days before
+# `pinned`) or "security" (a younger security rebuild by the same vendor, with `fixes`).
+# The SHA-256 values were computed on 2026-11-08 from the downloaded archives, after checking
+# them against the checksums each project publishes (s6-overlay: the .sha256 file next to each
+# archive; Caddy: caddy_<version>_checksums.txt, SHA-512).
+
+[s6-overlay]
+version = "3.2.3.2"
+published = "2026-07-16"
+pinned = "2026-11-08"
+rule = "cooled"
+license = "ISC"
+source = "https://github.com/just-containers/s6-overlay/releases/tag/v3.2.3.2"
+
+[s6-overlay.files.noarch]
+url = "https://github.com/just-containers/s6-overlay/releases/download/v3.2.3.2/s6-overlay-noarch.tar.xz"
+sha256 = "5379750ed30a84bbd2e2dd74847ba6b5bd29cd0b2e3ea2ec58049b57eb2eda12"
+
+[s6-overlay.files.amd64]
+url = "https://github.com/just-containers/s6-overlay/releases/download/v3.2.3.2/s6-overlay-x86_64.tar.xz"
+sha256 = "e6befcc96a437a3831386ecfc51808c5d3e939dc5fe3c02ae9284599e8aa2408"
+
+[s6-overlay.files.arm64]
+url = "https://github.com/just-containers/s6-overlay/releases/download/v3.2.3.2/s6-overlay-aarch64.tar.xz"
+sha256 = "b17f17a82e7a515c682a91edaf2ffdabb73f891981b6c1fd712115693a2f8b4c"
+
+[caddy]
+version = "2.11.7"
+published = "2026-10-03"
+pinned = "2026-11-08"
+rule = "cooled"
+license = "Apache-2.0"
+source = "https://github.com/caddyserver/caddy/releases/tag/v2.11.7"
+
+[caddy.files.amd64]
+url = "https://github.com/caddyserver/caddy/releases/download/v2.11.7/caddy_2.11.7_linux_amd64.tar.gz"
+sha256 = "727b91701a392de6ebc5027509f548bf39979e5216340d0faed8fa5e69c84f8b"
+
+[caddy.files.arm64]
+url = "https://github.com/caddyserver/caddy/releases/download/v2.11.7/caddy_2.11.7_linux_arm64.tar.gz"
+sha256 = "d8fc6d179a5d283028a472a5618564f6ad8a86fed513e64f032b3b0b7cc45e42"
