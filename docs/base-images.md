@@ -290,6 +290,34 @@ front door is published on 127.0.0.1 only.
   pin's content is only as fixed as the index that serves it. Adding the index's `C:` checksum
   per package and architecture would pin the content itself.
 
+## Owner items: Gemini review of Task 1.5 round 2 (2026-11-09)
+
+The Gemini review of `68a1291..f2710ef` gave PASS_WITH_FINDINGS, with three LOW findings and no
+others. Each one was checked against the code. They are parked here for the owner to decide on;
+none blocks Task 1.5.
+
+1. **`names_version()` accepts a pre-release suffix** (`build/fetch_verified.py`). The lookahead
+   `(?![0-9]|\.[0-9])` rejects `1.2.30` and `1.2.3.1` but accepts `v1.2.3-rc1`, `_alpha` and
+   `+build4` for a pinned `1.2.3`. It also matches the version anywhere in the URL, such as a
+   release tag whose file names another version. Mitigated: every downloaded file must match the
+   `URL` allowlist and its pinned sha256, so a different artifact cannot be substituted; the gap
+   is in what the URL *claims*. `entry["source"]` is only checked with `startswith("https://")`
+   plus `names_version`, and is never fetched.
+2. **The APKINDEX is fetched twice** (`build/install_wolfi_python.sh`). `apk update` fetches
+   and verifies the index that the build dates are checked against. The script then deletes it,
+   and `apk add --no-cache` fetches the index again, so the install does not use the exact
+   index that was date-checked. Mitigated: the signature check on both fetches, plus the
+   `apk info -v` check that the installed set equals the pins.
+3. **Two cooldown dates are checked only by `tests/build`, not inside `docker build`.**
+   `install_wolfi_python.sh` does not check that the lock's `cutoff=` is at least 14 days old
+   (`tests/build/test_wolfi_python_lock.py` does). The front Dockerfile's module check reads
+   only the path and version columns of `build/caddy/modules.published`, not the publish date.
+   A build run without the offline suite would not catch an uncooled date.
+
+The review also noted that `test_real_lock_passes_the_installer` builds its fake APKINDEX from the
+lock's own dates. That test proves the installer's logic, not the dates; the dates are proved
+only by an image build against the live signed index.
+
 # History: the first accept test and the Debian fallback
 
 Kept as the evidence behind the owner's ruling. The role images no longer use Debian.
