@@ -368,6 +368,20 @@ def test_no_secret_value_in_env_argv_or_labels():
         assert not spec.get("secrets"), name
 
 
+def test_secrets_table_covers_every_secret_group():
+    """Every secret group gets at least one generated secret, so its directory exists
+    before a container mounts it as a volume subpath (a missing subpath fails the mount)."""
+    groups = {r[0] for r in read_table("secret-groups")}
+    rows = read_table("secrets")
+    assert all(len(r) == 2 for r in rows), rows
+    assert len({tuple(r) for r in rows}) == len(rows), "duplicate line in secrets"
+    for service, name in rows:
+        assert re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", service), service
+        assert re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", name), name
+    assert {r[0] for r in rows} == groups
+    assert set(SECRET_DIRS.values()) <= groups
+
+
 def test_secret_files_are_read_through_files_only():
     env = services(base())["postgres"]["environment"]
     assert env["POSTGRES_PASSWORD_FILE"] == "/secrets/postgres/superuser"

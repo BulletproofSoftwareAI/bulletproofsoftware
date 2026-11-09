@@ -1,0 +1,62 @@
+#!/usr/local/bin/python3 -I
+"""healthcheck (bulletproofsoftware-front): does the front door answer /healthz?
+
+compose.yaml runs this as the container's Docker health check. It sends
+GET /healthz to the front door inside the container (127.0.0.1:8080, the
+port compose publishes), and the front door answers 200 only when every
+service's own check passes (Task 1.5 adds Caddy and /healthz). Anything else
+is unhealthy: a refused or timed-out connection, or any status but 200.
+
+Environment:
+  BP_FRONT_HEALTH_URL  default http://127.0.0.1:8080/healthz (loopback only)
+  BP_CHECK_TIMEOUT     seconds, default 4 (compose allows 5)
+
+Output: one line on stdout. Exit codes: 0 healthy; 1 unhealthy.
+"""
+
+from __future__ import annotations
+
+import http.client
+import os
+import sys
+import urllib.parse
+
+DEFAULT_URL = "http://127.0.0.1:8080/healthz"
+LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+
+
+def fail(reason: str) -> int:
+    print(f"healthcheck: {reason}")
+    return 1
+
+
+def main() -> int:
+    url = os.environ.get("BP_FRONT_HEALTH_URL", DEFAULT_URL)
+    raw_timeout = os.environ.get("BP_CHECK_TIMEOUT", "4")
+    if not raw_timeout.isdigit() or int(raw_timeout) == 0:
+        return fail("BP_CHECK_TIMEOUT must be a positive whole number of seconds")
+    timeout = int(raw_timeout)
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme != "http" or parts.hostname not in LOOPBACK or not parts.path.startswith("/"):
+        return fail(f"refusing a health URL that is not http on loopback: {url!r}")
+    port = parts.port or 80
+    target = parts.path + (f"?{parts.query}" if parts.query else "")
+    conn = http.client.HTTPConnection(parts.hostname, port, timeout=timeout)
+    try:
+        conn.request("GET", target, headers={"User-Agent": "bp-healthcheck"})
+        resp = conn.getresponse()
+        body = resp.read(4096).decode("utf-8", "replace").strip()
+    except (OSError, http.client.HTTPException) as exc:
+        return fail(f"GET {url} failed: {exc.__class__.__name__}: {exc} "
+                    "(is the front door running?)")
+    finally:
+        conn.close()
+    first = body.splitlines()[0] if body else ""
+    if resp.status != 200:
+        return fail(f"GET {url} answered {resp.status}: {first[:200] or 'no body'}")
+    print(f"healthcheck: ok: {first[:200] or 'GET /healthz answered 200'}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

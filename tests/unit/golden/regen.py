@@ -12,9 +12,10 @@ keys, "$" re-escaped as "$$" the way compose emits it):
   compose-commands.test.json  compose.yaml + compose.test.yaml
 Per service: the full value of every key (build, healthcheck, ... included), plus
 ``keys``, the sorted key names. Stack level: name, networks, volumes, secrets and
-configs, in full (absent ones as {}). The one rewrite: each build.context, an
-absolute host path in the model, is pinned as its path relative to the repo root
-(for example "images/front"); a context outside the repo root is refused. Any
+configs, in full (absent ones as {}). The one rewrite: each build.context and
+each build.additional_contexts value, absolute host paths in the model, are
+pinned as their path relative to the repo root (for example "images/front",
+"build"); a context outside the repo root is refused. Any
 other host path left in the projection (repo root or $HOME, as given or resolved)
 is refused too, so nothing machine-specific is ever pinned.
 
@@ -93,7 +94,8 @@ def project(model: dict, root: Path = REPO_ROOT) -> dict:
     Every service key is pinned with its full value as compose config emits it
     (build and healthcheck in full too: nothing is allow-listed, so a new key or a
     new sub-key changes the golden). ``keys`` lists the key names as well. The only
-    rewrite is build.context, made relative to ``root``. At stack level the name
+    rewrites are build.context and each build.additional_contexts path, made
+    relative to ``root`` (a value outside it is refused). At stack level the name
     and the full networks, volumes, secrets and configs are pinned ({} if absent).
     """
     services = {}
@@ -102,6 +104,10 @@ def project(model: dict, root: Path = REPO_ROOT) -> dict:
         build = entry.get("build")
         if isinstance(build, dict) and "context" in build:
             build["context"] = relative_context(name, build["context"], root)
+        if isinstance(build, dict) and isinstance(build.get("additional_contexts"), dict):
+            build["additional_contexts"] = {
+                key: relative_context(f"{name} (additional context {key})", value, root)
+                for key, value in build["additional_contexts"].items()}
         entry["keys"] = sorted(spec)
         services[name] = entry
     stack = {key: copy.deepcopy(model.get(key) or {}) for key in STACK_PINNED}

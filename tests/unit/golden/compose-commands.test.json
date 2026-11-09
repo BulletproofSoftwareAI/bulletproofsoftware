@@ -16,6 +16,9 @@
   "services": {
     "front": {
       "build": {
+        "additional_contexts": {
+          "bpbuild": "build"
+        },
         "context": "images/front",
         "dockerfile": "Dockerfile"
       },
@@ -90,6 +93,9 @@
     },
     "init": {
       "build": {
+        "additional_contexts": {
+          "bpbuild": "build"
+        },
         "context": "images/init",
         "dockerfile": "Dockerfile"
       },
@@ -247,6 +253,9 @@
     },
     "python-services": {
       "build": {
+        "additional_contexts": {
+          "bpbuild": "build"
+        },
         "context": "images/python-services",
         "dockerfile": "Dockerfile"
       },

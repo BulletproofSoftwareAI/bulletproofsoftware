@@ -1,0 +1,15 @@
+#!/bin/sh
+# start (bulletproofsoftware-front): the container's entrypoint.
+#
+# This image does not run the front door yet: Task 1.5 installs Caddy with
+# GET /healthz, and Milestone 3 the home app. Until then the container must
+# not look alive while doing nothing, so this prints why and exits 1. Compose
+# then reports the container as exited (1) instead of a front door that never
+# answers.
+#
+# Exit code: always 1, after the reason on stderr.
+
+printf '%s\n' \
+  "start: bulletproofsoftware-front has no front door installed yet" \
+  "start: (Task 1.5 adds Caddy and /healthz); refusing to run" >&2
+exit 1

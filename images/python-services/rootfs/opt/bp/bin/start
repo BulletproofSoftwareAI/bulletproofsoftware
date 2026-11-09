@@ -1,0 +1,15 @@
+#!/bin/sh
+# start (bulletproofsoftware-python-services): the container's entrypoint.
+#
+# This image does not supervise any service yet: Task 1.5 installs s6-overlay
+# and event-router, and makes s6-overlay's /init the entrypoint. Until then
+# the container must not look alive while doing nothing, so this prints why
+# and exits 1. Compose then reports the container as exited (1), and every
+# container that waits for it to be healthy does not start.
+#
+# Exit code: always 1, after the reason on stderr.
+
+printf '%s\n' \
+  "start: bulletproofsoftware-python-services has no service installed yet" \
+  "start: (Task 1.5 adds event-router under s6-overlay); refusing to run" >&2
+exit 1

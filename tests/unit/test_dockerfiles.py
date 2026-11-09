@@ -1,0 +1,112 @@
+"""Offline rules for images/<role>/Dockerfile (plan Task 1.2, Revision 2/3).
+
+- every FROM is pinned by digest, and every role except -browser uses the one
+  Python base (one Python version across the stack);
+- no `# syntax=` line: it would fetch an unpinned BuildKit frontend image;
+- in every stage the first RUN is build/check_arch.sh, after `ARG TARGETARCH`;
+- no ADD (it fetches URLs and unpacks archives unchecked);
+- the final USER is the service's compose user, numeric and not root;
+- every role ships an executable rootfs/opt/bp/bin/healthcheck.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+IMAGES = REPO_ROOT / "images"
+ROLES = sorted(p.name for p in IMAGES.iterdir() if (p / "Dockerfile").is_file())
+EXEMPT_BASE = {"browser"}
+DIGEST_FROM = re.compile(r"^[a-z0-9.-]+(?:/[a-z0-9._-]+)+:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$")
+
+
+def instructions(role: str) -> list[tuple[str, str]]:
+    """(INSTRUCTION, arguments) with line continuations joined and comments dropped."""
+    text = (IMAGES / role / "Dockerfile").read_text()
+    joined = re.sub(r"\\\n", " ", text)
+    out = []
+    for line in joined.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        word, _, rest = line.partition(" ")
+        out.append((word.upper(), rest.strip()))
+    return out
+
+
+def stages(role: str) -> list[list[tuple[str, str]]]:
+    result: list[list[tuple[str, str]]] = []
+    for ins in instructions(role):
+        if ins[0] == "FROM":
+            result.append([])
+        assert result, f"{role}: an instruction comes before the first FROM"
+        result[-1].append(ins)
+    return result
+
+
+def compose_users() -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("BP_", "COMPOSE_"))}
+    proc = subprocess.run(["docker", "compose", "config", "--format", "json"], cwd=REPO_ROOT,
+                          env=env, capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 0, proc.stderr
+    return {n: s["user"] for n, s in json.loads(proc.stdout)["services"].items() if "build" in s}
+
+
+def test_every_own_role_has_a_dockerfile():
+    assert set(compose_users()) == set(ROLES)
+
+
+@pytest.mark.parametrize("role", ROLES)
+def test_no_syntax_directive(role):
+    first = (IMAGES / role / "Dockerfile").read_text().lstrip().splitlines()[0]
+    assert not re.match(r"#\s*syntax\s*=", first, re.I), role
+
+
+@pytest.mark.parametrize("role", ROLES)
+def test_from_is_digest_pinned(role):
+    for stage in stages(role):
+        ref = stage[0][1].split()[0]
+        assert DIGEST_FROM.match(ref), (role, ref)
+
+
+def test_one_python_base_across_the_roles():
+    bases = {role: stages(role)[-1][0][1].split()[0] for role in ROLES if role not in EXEMPT_BASE}
+    assert len(set(bases.values())) == 1, bases
+    assert "/python:3.14." in next(iter(bases.values())), bases
+
+
+@pytest.mark.parametrize("role", ROLES)
+def test_check_arch_is_the_first_run_of_every_stage(role):
+    for stage in stages(role):
+        runs = [i for i, (word, _) in enumerate(stage) if word == "RUN"]
+        assert runs, f"{role}: a stage without RUN"
+        first = stage[runs[0]][1]
+        assert "check_arch.sh" in first and "from=bpbuild" in first, (role, first)
+        args = [i for i, (word, rest) in enumerate(stage) if word == "ARG" and rest == "TARGETARCH"]
+        assert args and args[0] < runs[0], f"{role}: ARG TARGETARCH must come before check_arch"
+
+
+@pytest.mark.parametrize("role", ROLES)
+def test_no_add_instruction(role):
+    assert "ADD" not in [word for word, _ in instructions(role)], role
+
+
+@pytest.mark.parametrize("role", ROLES)
+def test_final_user_is_the_compose_user(role):
+    users = [rest for word, rest in stages(role)[-1] if word == "USER"]
+    assert users, f"{role}: the final stage sets no USER"
+    assert users[-1] == compose_users()[role], (role, users[-1])
+    assert re.fullmatch(r"[1-9][0-9]*:[1-9][0-9]*", users[-1]), (role, users[-1])
+
+
+@pytest.mark.parametrize("role", ROLES)
+def test_role_ships_an_executable_healthcheck(role):
+    check = IMAGES / role / "rootfs" / "opt" / "bp" / "bin" / "healthcheck"
+    assert check.is_file(), role
+    assert os.access(check, os.X_OK), role

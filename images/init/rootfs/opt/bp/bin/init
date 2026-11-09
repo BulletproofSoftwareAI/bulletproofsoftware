@@ -1,0 +1,63 @@
+#!/bin/sh
+# init: the entrypoint of the one-shot bulletproofsoftware-init container.
+#
+# Runs every first-start step /opt/bp/lib/firststart/NN-<step>.sh (two digits,
+# a dash, a name, .sh) in lexical order, each with /bin/sh. It stops at the
+# first step that fails and exits with that step's code, so compose's
+# `depends_on: service_completed_successfully` keeps every other container
+# from starting on a half-initialised stack. Every step is idempotent, so a
+# rerun after a failure or a kill redoes only what is missing.
+#
+# Usage:
+#   init
+#
+# Environment:
+#   BP_FIRSTSTART_DIR  directory of steps, default /opt/bp/lib/firststart
+#
+# Output: "init: running <step>" and "init: <step> done" on stderr, the steps'
+# own output, then "init: first start complete (N steps)".
+# Exit codes: 0 every step succeeded; 2 no step found or the directory is
+# missing; otherwise the exit code of the first step that failed.
+
+set -u
+LC_ALL=C
+export LC_ALL
+
+PROG=init
+DIR=${BP_FIRSTSTART_DIR:-/opt/bp/lib/firststart}
+
+die() {
+  code=$1
+  shift
+  printf '%s: %s\n' "$PROG" "$*" >&2
+  exit "$code"
+}
+
+if [ "$#" -ne 0 ]; then
+  die 2 "usage: init (takes no arguments)"
+fi
+if [ ! -d "$DIR" ]; then
+  die 2 "first-start directory $DIR is missing"
+fi
+
+count=0
+# The glob expands in lexical order under LC_ALL=C.
+for step in "$DIR"/[0-9][0-9]-*.sh; do
+  if [ ! -f "$step" ]; then
+    continue
+  fi
+  name=${step##*/}
+  printf '%s: running %s\n' "$PROG" "$name" >&2
+  /bin/sh "$step"
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    die "$rc" "$name failed with exit code $rc; first start stopped"
+  fi
+  printf '%s: %s done\n' "$PROG" "$name" >&2
+  count=$((count + 1))
+done
+
+if [ "$count" -eq 0 ]; then
+  die 2 "no first-start step in $DIR"
+fi
+printf '%s: first start complete (%s steps)\n' "$PROG" "$count" >&2

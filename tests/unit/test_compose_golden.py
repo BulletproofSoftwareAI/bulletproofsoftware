@@ -140,6 +140,25 @@ def test_build_context_outside_the_root_is_refused(tmp_path):
     assert regen.project(model, root)["services"]["front"]["build"] == {"context": "images/front"}
 
 
+def test_additional_context_outside_the_root_is_refused(tmp_path):
+    root = tmp_path / "repo"
+    (root / "build").mkdir(parents=True)
+    build = {"context": str(root / "images" / "front"),
+             "additional_contexts": {"bpbuild": str(tmp_path / "elsewhere")}}
+    model = {"services": {"front": {"build": build}}}
+    with pytest.raises(regen.ComposeError, match="additional context bpbuild.*outside the repo root"):
+        regen.project(model, root)
+    build["additional_contexts"]["bpbuild"] = str(root / ".." / "elsewhere")
+    with pytest.raises(regen.ComposeError, match="outside the repo root"):
+        regen.project(model, root)
+    build["additional_contexts"]["bpbuild"] = "docker-image://evil/img:latest"
+    with pytest.raises(regen.ComposeError, match="not a path inside the repo root"):
+        regen.project(model, root)
+    build["additional_contexts"]["bpbuild"] = str(root / "build")
+    assert regen.project(model, root)["services"]["front"]["build"] == {
+        "context": "images/front", "additional_contexts": {"bpbuild": "build"}}
+
+
 def test_regen_refuses_without_the_review_flag(tmp_path, monkeypatch, capsys):
     golden_copy = tmp_path / "golden"
     golden_copy.mkdir()
@@ -172,6 +191,9 @@ PY_TEST = ("      # The image's check exercises each service it supervises.\n"
 QDRANT_GROUPS = '    group_add: ["7002"]\n'
 VALKEY_USER = '    user: "999:1000"\n'
 FRONT_BUILD = "      context: images/front\n"
+FRONT_CONTEXTS = ("      context: images/front\n"
+                  "      # build/check_arch.sh, the architecture guard every Dockerfile runs first.\n"
+                  "      additional_contexts:\n        bpbuild: ./build\n")
 EDGE = "  edge: {}\n"
 NETWORKS_BLOCK = "\nnetworks:\n  edge: {}\n"
 DEBUG_SERVICE = ("\n  debug:\n    image: alpine:3.22\n    profiles: [debug]\n    privileged: true\n"
@@ -197,6 +219,8 @@ GOLDEN_MUTANTS = [
     ("build-dockerfile", FRONT_BUILD, FRONT_BUILD + "      dockerfile: Dockerfile.evil\n"),
     ("build-args", FRONT_BUILD, FRONT_BUILD + "      args: {BASE: evil/img}\n"),
     ("build-privileged", FRONT_BUILD, FRONT_BUILD + "      privileged: true\n"),
+    ("build-additional-context-repointed", FRONT_CONTEXTS,
+     FRONT_CONTEXTS.replace("bpbuild: ./build", "bpbuild: ./tests")),
     ("network-driver-opts", EDGE,
      '  edge: {driver_opts: {com.docker.network.bridge.host_binding_ipv4: "0.0.0.0"}}\n'),
     ("network-external", EDGE, "  edge: {external: true}\n"),

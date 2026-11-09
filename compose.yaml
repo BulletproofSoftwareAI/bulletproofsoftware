@@ -35,6 +35,9 @@ services:
     image: ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:${BP_TAG:-dev}
     build:
       context: images/init
+      # build/check_arch.sh, the architecture guard every Dockerfile runs first.
+      additional_contexts:
+        bpbuild: ./build
     container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-init
     restart: "no"
     # init's uid; group_add holds every secret group (secret-groups) so it can
@@ -177,6 +180,9 @@ services:
     image: ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-python-services:${BP_TAG:-dev}
     build:
       context: images/python-services
+      # build/check_arch.sh, the architecture guard every Dockerfile runs first.
+      additional_contexts:
+        bpbuild: ./build
     container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-python-services
     user: "7100:7100"
     group_add: ["7004"]
@@ -205,6 +211,9 @@ services:
     image: ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-front:${BP_TAG:-dev}
     build:
       context: images/front
+      # build/check_arch.sh, the architecture guard every Dockerfile runs first.
+      additional_contexts:
+        bpbuild: ./build
     container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-front
     user: "7200:7200"
     ports:
