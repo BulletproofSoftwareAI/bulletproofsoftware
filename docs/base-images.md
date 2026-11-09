@@ -249,6 +249,34 @@ cooled inputs, which D2 takes; (2) take 2.11.9 under a wider reading of the ruli
   standard library is compiled in). Its build fails if `go`, `/usr/local/go` or a module cache is
   present, and `caddy validate` runs there on the target architecture.
 
+# Known upstream items (event-router, Task 2.0)
+
+Found while wiring event-router v1.1.2 (commit `cde22489bbe70ec0f39c7068902a6b4434dae097`) behind
+the front door. They are the component's behaviour, so they go to its repository in Task 2.0
+together with the pydantic and pyyaml overrides.
+- **`/metrics` is public.** `app/main.py:849` lists it in `_PUBLIC_PATHS` with `/health`, so the
+  token check skips it. Through the front door it answers without a token at
+  `http://127.0.0.1:8080/api/event-router/metrics`. Publishing is loopback-only, so only this
+  machine reaches it, but any local process or browser page can read the counters.
+- **The websocket accepts the token in the query string.** `app/main.py:1177` falls back to
+  `?token=` on `/ws` when no header carries it. uvicorn's access log records the path with its
+  query string (`uvicorn/protocols/websockets/websockets_impl.py:273`, `'%s - "WebSocket %s"
+  [accepted]'` with `get_path_with_query_string`), so a client that uses `?token=` writes the
+  token into the `-python-services` log. Caddy has no `log` directive here, so the front door logs nothing.
+  Upstream fix: header only, or redact the query in the access log.
+
+By design, not an upstream item: **`/healthz` answers its one-line failure reason without a
+token** (for example `healthcheck: event-router: event-router: GET /health failed:
+ConnectionRefusedError`). It names the failing check and the error class, never a secret, and the
+front door is published on 127.0.0.1 only.
+
+# Backlog
+
+- `build/wolfi-python.lock` pins each package by name and version, and apk checks every package
+  against the signed `APKINDEX` (wolfi-keys). It does not record a per-`.apk` digest, so the
+  pin's content is only as fixed as the index that serves it. Adding the index's `C:` checksum
+  per package and architecture would pin the content itself.
+
 # History: the first accept test and the Debian fallback
 
 Kept as the evidence behind the owner's ruling. The role images no longer use Debian.
