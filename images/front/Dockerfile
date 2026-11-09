@@ -44,9 +44,12 @@ RUN --mount=type=bind,from=bpbuild,source=fetch_verified.py,target=/tmp/bp-build
 # go.work file anywhere above the module from changing what is built.
 # Reproducible flags: -trimpath, no VCS stamp, no build id, CGO_ENABLED=0. The
 # binary must then report exactly the pinned toolchain, Caddy and fixed modules,
-# and every module compiled into it must be one of the modules whose publish
-# time build/caddy/modules.published records (all cooled; tests/build).
+# and build/check_go_published.py must pass: every module compiled into it is in
+# build/caddy/modules.published, none is replaced, the record's cutoff is at least
+# 14 days before this build, and the module proxy's own .info (downloaded by this
+# build) dates each module exactly as recorded and at least 14 days ago.
 RUN --mount=type=bind,from=bpbuild,source=caddy,target=/tmp/bp-build/caddy \
+    --mount=type=bind,from=bpbuild,source=check_go_published.py,target=/tmp/bp-build/check_go_published.py \
     set -eu; \
     unset GONOSUMDB GOPRIVATE GONOPROXY GOINSECURE GOFLAGS GOSUMDB GOPROXY GOWORK; \
     export PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=local GOWORK=off GOFLAGS=-mod=readonly \
@@ -71,13 +74,8 @@ RUN --mount=type=bind,from=bpbuild,source=caddy,target=/tmp/bp-build/caddy \
       grep -q "$want" /caddy/buildinfo.txt || { echo "the built caddy lacks $want" >&2; \
         cat /caddy/buildinfo.txt >&2; exit 1; }; \
     done; \
-    awk 'FNR == NR { recorded[$1 " " $2] = 1; next } \
-         $1 == "=>" { print "a replaced module: " $0; bad = 1 } \
-         $1 == "dep" { n++; if (!(($2 " " $3) in recorded)) { print "not in modules.published: " $2 " " $3; bad = 1 } } \
-         END { if (n == 0) { print "no dep lines in go version -m"; bad = 1 } \
-               if (!bad) printf "caddy: %d compiled modules, all in modules.published\n", n; exit bad }' \
-      /tmp/bp-build/caddy/modules.published /caddy/buildinfo.txt \
-      || { echo "the built caddy has modules modules.published does not record" >&2; exit 1; }; \
+    python3 -I /tmp/bp-build/check_go_published.py \
+      /tmp/bp-build/caddy/modules.published /caddy/buildinfo.txt "$GOPATH/pkg/mod/cache/download"; \
     cp "$GOPATH/pkg/mod/github.com/caddyserver/caddy/v2@v2.11.7/LICENSE" /caddy/LICENSE; \
     cp /usr/local/go/LICENSE /caddy/LICENSE.go
 

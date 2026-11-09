@@ -7,8 +7,10 @@ Usage (by hand, when build/caddy/go.mod changes; it needs the network):
 GO_MOD is a tidy go.mod (go 1.17 or later lists every module that provides a
 package to the build, indirect ones included). For each `require` it asks
 https://proxy.golang.org/<module>/@v/<version>.info for the publish time and
-writes OUT, one "<module> <version> <YYYY-MM-DDTHH:MM:SSZ>" line per module,
-sorted. It exits 1, after writing OUT, if any module was published after CUTOFF
+writes OUT: a first line "cutoff=<CUTOFF>", then one "<module> <version>
+<YYYY-MM-DDTHH:MM:SSZ>" line per module, sorted. build/check_go_published.py
+reads OUT inside the image build and checks every compiled module's date
+against the .info the build itself downloaded. It exits 1, after writing OUT, if any module was published after CUTOFF
 (YYYY-MM-DD, end of day UTC). tests/build/test_caddy_build.py checks OUT against
 go.mod offline, so a changed go.mod without a new record fails the tests.
 
@@ -79,6 +81,8 @@ def main(argv: list[str]) -> int:
     go_mod, cutoff_s, out = Path(argv[0]), argv[1], Path(argv[2])
     try:
         mods = requires(go_mod.read_text(encoding="utf-8"))
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", cutoff_s):
+            raise ValueError(f"CUTOFF must be YYYY-MM-DD, got {cutoff_s!r}")
         cutoff = dt.datetime.combine(dt.date.fromisoformat(cutoff_s), dt.time.max, dt.timezone.utc)
     except (OSError, ValueError) as exc:
         print(f"check_go_cooldown: {exc}", file=sys.stderr)
@@ -94,7 +98,7 @@ def main(argv: list[str]) -> int:
         lines.append(f"{module} {version} {stamp}")
         if when > cutoff:
             young.append(f"{module} {version} published {stamp}")
-    out.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+    out.write_text(f"cutoff={cutoff_s}\n" + "".join(f"{line}\n" for line in lines), encoding="utf-8")
     for item in failed:
         print(f"check_go_cooldown: lookup failed: {item}", file=sys.stderr)
     for item in young:

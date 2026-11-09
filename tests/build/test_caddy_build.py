@@ -3,8 +3,9 @@
 - build/caddy/go.mod pins Caddy 2.11.7 with the fixed golang.org/x/net and
   go-jose, on the Go toolchain build/third-party.lock pins, with no replace;
 - go.sum holds the module and go.mod hash of every required module;
-- build/caddy/modules.published (written by build/check_go_cooldown.py) records
-  exactly the go.mod modules, each published on or before the cutoff;
+- build/caddy/modules.published (written by build/check_go_cooldown.py) starts
+  with the cutoff and records exactly the go.mod modules, each published on or
+  before it (the build re-checks the compiled ones: build/check_go_published.py);
 - the Dockerfile's builder keeps the checksum database on, builds read-only and
   reproducibly, and the runtime stage takes only the binary and licences.
 """
@@ -67,7 +68,9 @@ def test_go_sum_covers_every_required_module():
 
 def test_every_module_is_recorded_and_cooled():
     required = cgc.requires((CADDY / "go.mod").read_text())
-    rows = [line.split() for line in (CADDY / "modules.published").read_text().splitlines()]
+    header, *lines = (CADDY / "modules.published").read_text().splitlines()
+    assert header == f"cutoff={CUTOFF.date()}", header
+    rows = [line.split() for line in lines]
     assert [(m, v) for m, v, _ in rows] == required, \
         "modules.published is stale: re-run build/check_go_cooldown.py"
     for mod, ver, when in rows:
@@ -95,6 +98,24 @@ def test_requires_refuses_replace_exclude_and_malformed(text):
         cgc.requires(text)
 
 
+def test_check_go_cooldown_writes_the_cutoff_first(tmp_path, monkeypatch):
+    """The record starts with the cutoff the build re-checks; a young module still
+    fails the run (exit 1) after the record is written."""
+    go_mod = tmp_path / "go.mod"
+    go_mod.write_text("module m\n\ngo 1.26.10\n\nrequire (\n\tb.c/d v1.0.0\n\ta.b/c v1.2.3\n)\n")
+    times = {"a.b/c": "2026-10-01T00:00:00Z", "b.c/d": "2026-10-26T00:00:00Z"}
+    monkeypatch.setattr(cgc, "published", lambda mod, ver: dt.datetime.fromisoformat(
+        times[mod].replace("Z", "+00:00")))
+    out = tmp_path / "modules.published"
+    assert cgc.main([str(go_mod), "2026-10-25", str(out)]) == 1
+    assert out.read_text() == ("cutoff=2026-10-25\n"
+                               "a.b/c v1.2.3 2026-10-01T00:00:00Z\n"
+                               "b.c/d v1.0.0 2026-10-26T00:00:00Z\n")
+    times["b.c/d"] = "2026-10-25T23:59:59Z"
+    assert cgc.main([str(go_mod), "2026-10-25", str(out)]) == 0
+    assert cgc.main([str(go_mod), "25.10.2026", str(out)]) == 2
+
+
 def test_proxy_case_encoding():
     assert cgc.escape("github.com/BurntSushi/toml") == "github.com/!burnt!sushi/toml"
 
@@ -108,7 +129,9 @@ def stage_text() -> tuple[str, str]:
 def test_builder_keeps_the_checksum_database_on_and_builds_reproducibly():
     builder, _ = stage_text()
     for needle in ("GOTOOLCHAIN=local", "GOWORK=off", '[ "$(go env GOWORK)" = off ]',
-                   "/tmp/bp-build/caddy/modules.published /caddy/buildinfo.txt",
+                   "python3 -I /tmp/bp-build/check_go_published.py",
+                   "source=check_go_published.py,target=/tmp/bp-build/check_go_published.py",
+                   '/tmp/bp-build/caddy/modules.published /caddy/buildinfo.txt "$GOPATH/pkg/mod/cache/download"',
                    "GOFLAGS=-mod=readonly", "GOSUMDB=sum.golang.org",
                    "GOPROXY=https://proxy.golang.org", "CGO_ENABLED=0", "go mod verify",
                    "go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w -buildid='",

@@ -1,3 +1,4 @@
+cutoff=2026-10-25
 cel.dev/cel-go v0.32.0 2026-08-19T17:33:13Z
 cel.dev/expr v0.25.3 2026-07-29T19:55:59Z
 cloud.google.com/go/auth v0.23.3 2026-09-17T18:22:24Z
