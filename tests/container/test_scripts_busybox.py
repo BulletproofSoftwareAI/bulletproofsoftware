@@ -53,7 +53,8 @@ r arch_ok env TARGETARCH=arm64 sh /build/check_arch.sh
 r arch_bad env TARGETARCH=riscv64 sh /build/check_arch.sh
 r arch_unset env -u TARGETARCH sh /build/check_arch.sh
 r volumes sh $V /vol /bind /t /nothing
-r nolist sh $V
+r nolist env BP_VOLUME_MOUNTS=/t/no-such-list sh $V
+r deflist sh $V
 """
 
 
@@ -116,4 +117,15 @@ def test_scripts_under_busybox_sh(tmp_path):
     assert lines[1].startswith("WARNING: /bind is a bind mount of a host folder")
     assert lines[2].startswith("WARNING: /t is not a volume (it is on tmpfs")
     assert lines[3].startswith("WARNING: /nothing is not a volume (nothing is mounted there")
-    assert res["nolist"][0] == 2
+    rc, _, err = res["nolist"]
+    assert rc == 2 and "volume list /t/no-such-list is missing" in err
+    # With no arguments and no override, the shipped volume-mounts list is read:
+    # one line per listed mount point (none is mounted in this container).
+    listed = [ln.strip() for ln in (REPO_ROOT / "images" / "init" / "rootfs" / "opt" / "bp" / "etc"
+                                    / "volume-mounts").read_text().splitlines()
+              if ln.strip() and not ln.lstrip().startswith("#")]
+    rc, out, _ = res["deflist"]
+    assert rc == 0
+    assert out.rstrip("|").split("|") == [
+        f"WARNING: {p} is not a volume (nothing is mounted there, so its data is lost when the "
+        "container is removed)" for p in listed]

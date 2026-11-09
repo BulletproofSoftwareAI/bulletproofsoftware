@@ -207,6 +207,18 @@ def test_base_cmd_uses_project_and_both_files_in_order(tmp_path):
     assert st.env["BP_TAG"] == "dev"
 
 
+def test_up_args_never_build_or_pull():
+    assert ch.up_args() == ["up", "-d", "--no-build", "--pull", "never"]
+    assert ch.up_args(("postgres", "qdrant")) == ["up", "-d", "--no-build", "--pull", "never",
+                                                  "postgres", "qdrant"]
+
+
+@pytest.mark.parametrize("services", [("",), ("--build",), ("a b",), ("x;y",), ("init", "init")])
+def test_up_args_rejects_bad_or_duplicate_services(services):
+    with pytest.raises(ValueError):
+        ch.up_args(services)
+
+
 @pytest.mark.parametrize("service", ["", "-u", "a b", "x;y", "../front"])
 def test_exec_rejects_bad_service_names(service):
     st = ch.Stack("bp-test-0123456789ab", env={})

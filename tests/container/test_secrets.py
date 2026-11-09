@@ -55,7 +55,10 @@ def test_secret_generated_once(stack):
     assert value not in stack.logs(), "a secret value appears in the stack's logs"
 
 
-def test_placeholder_refused(stack):
+def test_placeholder_refused(stack_factory):
+    # Only -init: the refusal is the helper's, and the long-running roles fail
+    # closed until Task 1.5.
+    stack = stack_factory(services=("init",))
     assert stack.wait_exited("init") == 0
     prep = init_sh(stack, "mkdir -p /secrets/memory && rm -f /secrets/memory/governance-key && "
                           "printf 'changeme-governance-key\\n' > /secrets/memory/governance-key")
@@ -85,8 +88,9 @@ def test_secret_unreadable_by_other_users(stack):
         assert value not in proc.stdout + proc.stderr, f"{who} saw the postgres superuser secret"
 
 
-def test_service_secret_mounts_are_read_only_subpaths(stack):
-    config = stack.config()
+def test_service_secret_mounts_are_read_only_subpaths(stack_factory):
+    # Reads the resolved model only; nothing needs to run.
+    config = stack_factory(start=False).config()
     init_mounts = [v for v in config["services"]["init"].get("volumes") or []
                    if v.get("type") == "volume" and v.get("target") == "/secrets"]
     assert len(init_mounts) == 1, "-init must mount the secrets volume at /secrets"
@@ -120,8 +124,10 @@ def test_bind_mount_warns(stack_factory, tmp_path):
     override_file = tmp_path / "bind-override.json"
     override_file.write_text(json.dumps(override, indent=2))
 
-    stack = stack_factory(extra_files=[override_file])
-    stack.wait_exited("init")
+    # Only -init: it is the container that mounts every volume and warns. With
+    # bind mounts the stores may not start at all (the hazard being warned about).
+    stack = stack_factory(extra_files=[override_file], services=("init",))
+    assert stack.wait_exited("init") == 0, stack.logs("init")
     logs = stack.logs("init")
     missing = [t for t in targets if f"WARNING: {t} is a bind mount" not in logs]
     assert not missing, f"no bind-mount warning for {missing}\n--- init logs\n{logs}"

@@ -45,12 +45,14 @@ def stack_factory() -> Iterator[Callable[..., Stack]]:
     created: list[Stack] = []
 
     def make(extra_files: tuple[Path, ...] | list[Path] = (), env: dict[str, str] | None = None,
-             tag: str | None = None, start: bool = True) -> Stack:
+             tag: str | None = None, start: bool = True,
+             services: tuple[str, ...] | list[str] = ()) -> Stack:
+        """``services`` starts only those services and their dependencies (default: all)."""
         preflight()
         st = Stack(new_project_name(), extra_files=extra_files, env=env, tag=tag)
         created.append(st)
         if start:
-            st.up()
+            st.up(services)
         return st
 
     yield make

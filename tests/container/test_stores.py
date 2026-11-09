@@ -3,6 +3,12 @@
 These tests verify the vendor-image facts compose.yaml marks "assumed:" (they
 cannot be checked before the images are pulled) and the plan's Revision 3
 isolation tests. Each test gets a fresh stack, so every volume starts empty.
+
+The store tests start only the stores and their dependency, -init
+(``stores_stack``): what they assert concerns those containers alone, and
+-python-services and -front fail closed until Task 1.5 installs a service, so a
+whole-stack start cannot succeed before then. test_only_front_published needs
+the front door and starts the whole stack.
 """
 
 from __future__ import annotations
@@ -38,7 +44,14 @@ def sh(stack, service: str, script: str):
     return stack.exec(service, ["sh", "-c", script])
 
 
-def test_postgres_initdb_on_fresh_volume(stack):
+@pytest.fixture
+def stores_stack(stack_factory):
+    """A fresh stack running -init (a dependency) and the three stores only."""
+    return stack_factory(services=STORES)
+
+
+def test_postgres_initdb_on_fresh_volume(stores_stack):
+    stack = stores_stack
     wait_service_healthy(stack, "postgres")
     meta = sh(stack, "postgres", 'stat -c "%u %g %a" "$PGDATA" && cat "$PGDATA/PG_VERSION"')
     assert meta.returncode == 0, meta.stderr
@@ -53,7 +66,8 @@ def test_postgres_initdb_on_fresh_volume(stack):
     assert "password authentication failed" in bad.stderr
 
 
-def test_vendor_store_users(stack):
+def test_vendor_store_users(stores_stack):
+    stack = stores_stack
     for store in STORES:
         wait_service_healthy(stack, store)
     for store, (uid, gid, secret_gid) in STORE_IDS.items():
@@ -64,7 +78,8 @@ def test_vendor_store_users(stack):
         assert secret_gid in groups.split(), (store, groups)
 
 
-def test_qdrant_requires_key(stack):
+def test_qdrant_requires_key(stores_stack):
+    stack = stores_stack
     wait_service_healthy(stack, "qdrant")
     request = ('exec 3<>/dev/tcp/127.0.0.1/6333 && printf "GET /collections HTTP/1.0\\r\\n%s\\r\\n" '
                '"$1" >&3 && head -n 1 <&3')
@@ -81,7 +96,8 @@ def test_qdrant_requires_key(stack):
     assert conf.stdout.split() == ["600", "1000"]
 
 
-def test_valkey_requires_auth(stack):
+def test_valkey_requires_auth(stores_stack):
+    stack = stores_stack
     wait_service_healthy(stack, "valkey")
     anon = stack.exec("valkey", ["valkey-cli", "-h", "127.0.0.1", "ping"])
     assert "NOAUTH" in anon.stdout + anon.stderr
@@ -92,7 +108,8 @@ def test_valkey_requires_auth(stack):
     assert conf.stdout.split() == ["600", "999"]
 
 
-def test_stores_read_only_rootfs(stack):
+def test_stores_read_only_rootfs(stores_stack):
+    stack = stores_stack
     for store in STORES:
         wait_service_healthy(stack, store)
         proc = sh(stack, store, "touch /bp-read-only-probe")
@@ -117,7 +134,8 @@ def test_only_front_published(stack):
             assert pubs == [], (row["Service"], pubs)
 
 
-def test_stores_not_reachable_from_host(stack):
+def test_stores_not_reachable_from_host(stores_stack):
+    stack = stores_stack
     for store in STORES:
         wait_service_healthy(stack, store)
     rows = {r["Service"]: r for r in stack.ps()}

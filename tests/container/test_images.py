@@ -1,0 +1,221 @@
+"""Task 1.2 (Revision 2/3): the stack's own role images, run one at a time.
+
+Every own image (each compose service with a build section) is run directly
+with `docker run --rm --pull never --network none --read-only`, as its compose
+user. Nothing is pulled or published; each container is labelled and checked
+for leftovers. The images are the locally built ${BP_TAG} images (default dev).
+
+- test_single_python_and_node_versions: one exact Python 3.14 and one exact
+  Node 26 across every image except -browser, which carries what its pinned
+  Playwright image ships and is checked on its own (Revision 3).
+- the architecture guard refuses riscv64 before anything else is built.
+- every role ships /opt/bp/bin/healthcheck, and the checks fail closed.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import uuid
+
+import pytest
+
+from compose_harness import REPO_ROOT, Stack, new_project_name
+
+pytestmark = pytest.mark.container
+
+EXEMPT = {"browser"}
+# The runtimes each role must actually carry (a missing one is a failure, so the
+# single-version check can never pass vacuously).
+REQUIRED = {"python-services": {"python"}, "front": {"python"}, "node-services": {"node"},
+            "workspace": {"node", "python"}}
+PY_VERSION = re.compile(r"Python 3\.14\.\d+")
+NODE_VERSION = re.compile(r"v26\.\d+\.\d+")
+FIND_RUNTIMES = r"""
+find / -xdev \( -type f -o -type l \) \( -name 'python*' -o -name node -o -name nodejs \) \
+  2>/dev/null | sort | while IFS= read -r p; do
+  case ${p##*/} in
+    python | python[0-9] | python[0-9].[0-9] | python[0-9].[0-9][0-9]) kind=python ;;
+    node | nodejs) kind=node ;;
+    *) continue ;;
+  esac
+  [ -x "$p" ] || continue
+  v=$("$p" --version 2>&1 | sed -n 1p)
+  printf '%s\t%s\t%s\n' "$kind" "$p" "$v"
+done
+"""
+
+
+def own_images() -> dict[str, tuple[str, str]]:
+    """{role: (image, compose user)} for every compose service with a build section."""
+    cfg = Stack(new_project_name()).config()
+    out = {}
+    for name, spec in sorted(cfg["services"].items()):
+        if "build" in spec:
+            out[name] = (spec["image"], spec["user"])
+    assert {"init", "python-services", "front"} <= set(out), out
+    return out
+
+
+def run_image(image: str, user: str, args: list[str], entrypoint: str = "/bin/sh",
+              mounts: list[str] = (), env: dict[str, str] | None = None,
+              timeout_s: float = 300) -> subprocess.CompletedProcess:
+    label = f"bp-test-images={uuid.uuid4().hex[:12]}"
+    cmd = ["docker", "run", "--rm", "--pull", "never", "--network", "none", "--read-only",
+           "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true", "--user", user,
+           "--tmpfs", "/tmp", "--label", label, "--entrypoint", entrypoint]
+    for m in mounts:
+        cmd += ["--mount", m]
+    for k, v in (env or {}).items():
+        cmd += ["-e", f"{k}={v}"]
+    try:
+        return subprocess.run([*cmd, image, *args], capture_output=True, text=True,
+                              timeout=timeout_s)
+    finally:
+        left = subprocess.run(["docker", "ps", "-aq", "--filter", f"label={label}"],
+                              capture_output=True, text=True, timeout=60).stdout.split()
+        assert left == [], f"left behind containers {left}"
+
+
+def runtimes(image: str, user: str) -> list[tuple[str, str, str]]:
+    proc = run_image(image, user, ["-c", FIND_RUNTIMES])
+    assert proc.returncode == 0, proc.stderr
+    return [tuple(line.split("\t")) for line in proc.stdout.splitlines() if line]
+
+
+def test_single_python_and_node_versions():
+    found: dict[str, dict[str, set[str]]] = {}
+    for role, (image, user) in own_images().items():
+        found[role] = {"python": set(), "node": set()}
+        for kind, path, version in runtimes(image, user):
+            found[role][kind].add(version)
+        for kind in REQUIRED.get(role, set()):
+            assert found[role][kind], f"{role} carries no {kind} interpreter"
+    stack_wide = {"python": set(), "node": set()}
+    for role, kinds in found.items():
+        for kind, versions in kinds.items():
+            # Every image, -browser included, carries at most one version of each.
+            assert len(versions) <= 1, f"{role} carries several {kind} versions: {versions}"
+            if role not in EXEMPT:
+                stack_wide[kind] |= versions
+    assert len(stack_wide["python"]) == 1, f"Python versions across the stack: {found}"
+    assert all(PY_VERSION.fullmatch(v) for v in stack_wide["python"]), stack_wide
+    assert len(stack_wide["node"]) <= 1, f"Node versions across the stack: {found}"
+    assert all(NODE_VERSION.fullmatch(v) for v in stack_wide["node"]), stack_wide
+
+
+def test_role_images_run_as_their_compose_user():
+    for role, (image, user) in own_images().items():
+        inspect = subprocess.run(["docker", "image", "inspect", "-f", "{{.Config.User}}", image],
+                                 capture_output=True, text=True, timeout=60)
+        assert inspect.returncode == 0, inspect.stderr
+        assert inspect.stdout.strip() == user, (role, inspect.stdout)
+        uid = user.split(":")[0]
+        assert uid != "0", role
+        proc = run_image(image, user, ["-c", "id -u"])
+        assert (proc.returncode, proc.stdout.strip()) == (0, uid), (role, proc.stderr)
+
+
+def test_every_role_ships_its_healthcheck():
+    for role, (image, user) in own_images().items():
+        proc = run_image(image, user, ["-c", "test -f /opt/bp/bin/healthcheck && "
+                                             "test -x /opt/bp/bin/healthcheck"])
+        assert proc.returncode == 0, f"{role} has no executable /opt/bp/bin/healthcheck"
+
+
+def test_python_services_healthcheck_fails_closed(tmp_path):
+    image, user = own_images()["python-services"]
+    check = "/opt/bp/bin/healthcheck"
+    # As shipped: no supervised service.
+    proc = run_image(image, user, [], entrypoint=check)
+    assert proc.returncode == 1
+    assert proc.stdout.startswith("healthcheck: no service is installed in this image")
+
+    rc = tmp_path / "rc"
+    bundle = rc / "user" / "contents.d"
+    bundle.mkdir(parents=True)
+    mount = [f"type=bind,src={rc},dst=/rc,readonly"]
+    env = {"BP_S6_RC_DIR": "/rc", "BP_CHECK_TIMEOUT": "2"}
+
+    def service(name: str, body: str | None) -> None:
+        (bundle / name).write_text("")
+        if body is not None:
+            data = rc / name / "data"
+            data.mkdir(parents=True)
+            (data / "check").write_text(f"#!/bin/sh\n{body}\n")
+            (data / "check").chmod(0o755)
+
+    proc = run_image(image, user, [], entrypoint=check, mounts=mount, env=env)
+    assert (proc.returncode, proc.stdout) == (
+        1, "healthcheck: no service is installed in this image "
+           "(the s6-rc user bundle at /rc/user/contents.d is empty)\n")
+
+    service("alpha", "echo alpha answers; exit 0")
+    proc = run_image(image, user, [], entrypoint=check, mounts=mount, env=env)
+    assert (proc.returncode, proc.stdout) == (0, "healthcheck: ok: alpha\n"), proc.stderr
+
+    cases = [("beta", "echo beta: database refused the login; exit 1",
+              "healthcheck: beta: beta: database refused the login\n"),
+             ("beta", "echo ollama unreachable; exit 2",
+              "healthcheck: beta: degraded: ollama unreachable\n"),
+             ("beta", "sleep 30", "healthcheck: beta: check timed out after 2s\n"),
+             ("beta", None, "healthcheck: beta: no executable health check at "
+                            "/rc/beta/data/check\n")]
+    for name, body, want in cases:
+        shutil.rmtree(rc / name, ignore_errors=True)
+        service(name, body)
+        proc = run_image(image, user, [], entrypoint=check, mounts=mount, env=env)
+        assert (proc.returncode, proc.stdout) == (1, want), (body, proc.stdout, proc.stderr)
+
+
+def test_front_healthcheck_fails_closed():
+    image, user = own_images()["front"]
+    check = "/opt/bp/bin/healthcheck"
+    proc = run_image(image, user, [], entrypoint=check)
+    assert proc.returncode == 1
+    assert proc.stdout.startswith("healthcheck: GET http://127.0.0.1:8080/healthz failed: "
+                                  "ConnectionRefusedError"), proc.stdout
+    proc = run_image(image, user, [], entrypoint=check,
+                     env={"BP_FRONT_HEALTH_URL": "http://example.invalid/healthz"})
+    assert proc.returncode == 1
+    assert "refusing a health URL that is not http on loopback" in proc.stdout
+
+
+def test_unfinished_roles_refuse_to_run():
+    """Until Task 1.5, -python-services and -front exit 1 with the reason, never 0."""
+    images = own_images()
+    for role, needle in (("python-services", "has no service installed yet"),
+                         ("front", "has no front door installed yet")):
+        image, user = images[role]
+        proc = subprocess.run(["docker", "image", "inspect", "-f", "{{json .Config.Entrypoint}}",
+                               image], capture_output=True, text=True, timeout=60)
+        assert proc.stdout.strip() == '["/opt/bp/bin/start"]', (role, proc.stdout)
+        proc = run_image(image, user, [], entrypoint="/opt/bp/bin/start")
+        assert proc.returncode == 1, role
+        assert needle in proc.stderr and "refusing to run" in proc.stderr, proc.stderr
+
+
+def test_init_image_premakes_volume_mount_points():
+    image, user = own_images()["init"]
+    rows = [line.split() for line in (REPO_ROOT / "images" / "init" / "rootfs" / "opt" / "bp" / "etc"
+                                      / "volume-owners").read_text().splitlines()
+            if line.strip() and not line.lstrip().startswith("#")]
+    for vol, uid, gid, mode in rows:
+        path = "/secrets" if vol == "secrets" else f"/mnt/volumes/{vol}"
+        proc = run_image(image, user, ["-c", f"stat -c '%u %g %a' {path}"])
+        assert proc.returncode == 0, (vol, proc.stderr)
+        assert proc.stdout.split() == [uid, gid, format(int(mode, 8), "o")], vol
+
+
+def test_build_refuses_unknown_arch():
+    for role in ("init", "python-services", "front"):
+        proc = subprocess.run(
+            ["docker", "buildx", "build", "--pull=false", "--platform", "linux/riscv64",
+             "--build-context", f"bpbuild={REPO_ROOT / 'build'}", "--progress", "plain",
+             str(REPO_ROOT / "images" / role)],
+            capture_output=True, text=True, timeout=900, env={**os.environ})
+        assert proc.returncode != 0, f"{role} built for riscv64"
+        assert "unsupported TARGETARCH riscv64" in proc.stdout + proc.stderr, \
+            (role, (proc.stdout + proc.stderr)[-2000:])

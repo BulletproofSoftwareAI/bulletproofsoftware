@@ -182,6 +182,23 @@ def volume_targets(config: dict, service: str) -> list[str]:
             if isinstance(v, dict) and v.get("type") == "volume"]
 
 
+def up_args(services: tuple[str, ...] | list[str] = ()) -> list[str]:
+    """Arguments of ``docker compose up`` for the whole stack or the named services.
+
+    Never builds and never pulls. Naming services starts them plus their
+    dependencies only (compose's own rule), so a test of the stores does not
+    depend on roles that later tasks fill in. Each name must be a plain service
+    name; duplicates are refused.
+    """
+    names = list(services)
+    for name in names:
+        if not SERVICE_RE.match(name):
+            raise ValueError(f"invalid service name {name!r}")
+    if len(set(names)) != len(names):
+        raise ValueError(f"duplicate service in {names!r}")
+    return ["up", "-d", "--no-build", "--pull", "never", *names]
+
+
 def compose_env(base: dict[str, str], tag: str | None, project: str) -> dict[str, str]:
     """Environment for every compose call.
 
@@ -238,11 +255,11 @@ class Stack:
 
     # lifecycle
 
-    def up(self) -> None:
+    def up(self, services: tuple[str, ...] | list[str] = ()) -> None:
         # Tests never build or pull: they run the prebuilt ${BP_TAG} images and
         # vendor images fetched beforehand (docker compose pull); a missing image
         # fails at once instead of starting a download.
-        self.compose("up", "-d", "--no-build", "--pull", "never", check=True)
+        self.compose(*up_args(services), check=True)
 
     def down(self) -> subprocess.CompletedProcess:
         self._front = None
