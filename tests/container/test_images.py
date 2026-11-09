@@ -219,3 +219,30 @@ def test_build_refuses_unknown_arch():
         assert proc.returncode != 0, f"{role} built for riscv64"
         assert "unsupported TARGETARCH riscv64" in proc.stdout + proc.stderr, \
             (role, (proc.stdout + proc.stderr)[-2000:])
+
+
+NO_PIP_PROBE = (
+    "for m in pip ensurepip setuptools; do "
+    "python3 -c \"import $m\" 2>/dev/null && echo \"importable: $m\"; done; "
+    "for c in pip pip3 pip3.14; do command -v $c >/dev/null && echo \"on PATH: $c\"; done; "
+    "find / -xdev \\( -name 'pip*' -o -name 'setuptools*' -o -name '*.whl' \\) "
+    "-not -path '/proc/*' -not -path '/sys/*' 2>/dev/null; "
+    "python3 -c 'import venv, ssl, json, sqlite3; print(\"stdlib ok\")'")
+
+
+def test_role_images_carry_no_pip():
+    """No package installer, vendored pip libraries or bundled wheel at runtime,
+    while the standard library the services need still imports."""
+    for role, (image, user) in own_images().items():
+        proc = run_image(image, user, ["-c", NO_PIP_PROBE])
+        assert proc.returncode == 0, (role, proc.stderr)
+        assert proc.stdout == "stdlib ok\n", f"{role} still carries pip:\n{proc.stdout}"
+
+
+def test_no_pip_probe_sees_pip_in_the_base():
+    """Negative control: the same probe reports pip in the unmodified base image."""
+    base = next(line.split()[1] for line in (REPO_ROOT / "images" / "init" / "Dockerfile")
+                .read_text().splitlines() if line.startswith("FROM "))
+    proc = run_image(base, "65534:65534", ["-c", NO_PIP_PROBE])
+    assert "importable: pip" in proc.stdout and "on PATH: pip3" in proc.stdout, proc.stdout
+    assert "/usr/local/lib/python3.14/ensurepip/_bundled/" in proc.stdout, proc.stdout

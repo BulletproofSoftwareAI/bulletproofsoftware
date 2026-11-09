@@ -65,15 +65,21 @@ carry linux/amd64 and linux/arm64. `python3 --version` gives `Python 3.14.9`.
 
 **The fallback does not pass criterion 4 either.** `trivy image --severity HIGH,CRITICAL
 --ignore-unfixed` on the published python-slim index finds 9 fixable HIGH on each architecture.
-The role images built on it carry the same 9 and no others. That held for all six builds on
-2026-11-08: init, python-services and front, each for linux/arm64 (native) and linux/amd64
-(emulated). Our layers add none.
 
-| Package (where) | Installed | Fixed | Fixed version first published |
-|---|---|---|---|
-| `apt`, `libapt-pkg7.0` (CVE-2026-109518) | 3.0.3 | 3.0.4 | 2026-11-04 (snapshot.debian.org, debian-security) |
-| `zlib1g` (CVE-2026-76844, CVE-2026-85091) | 1:1.3.dfsg+really1.3.1-1+b1 | …-1+deb13u1 | 2026-11-07 (snapshot.debian.org, debian-security) |
-| `msgpack`, `urllib3`, `setuptools`, vendored in pip (5 findings) | pip 26.2.2 | newer pip | not needed at runtime; removable |
+| Package (where) | Installed | Fixed | Fixed version first published | In the role images |
+|---|---|---|---|---|
+| `apt`, `libapt-pkg7.0` (CVE-2026-109518) | 3.0.3 | 3.0.4 | 2026-11-04 (snapshot.debian.org, debian-security) | present |
+| `zlib1g` (CVE-2026-76844, CVE-2026-85091) | 1:1.3.dfsg+really1.3.1-1+b1 | …-1+deb13u1 | 2026-11-07 (snapshot.debian.org, debian-security) | present |
+| `msgpack`, `urllib3`, `setuptools`, vendored in pip (5 findings) | pip 26.2.2 | newer pip | n/a | **removed** |
+
+The role images remove pip: `site-packages/pip`, its dist-info, `ensurepip` with its bundled pip
+wheel, and the `pip*` entry points. That happens in the runtime stage, and the build fails if any
+of them survives. A role that installs Python packages (Task 1.5 on: event-router's venv) does it
+in a builder stage FROM the same base digest, which keeps pip, and copies only the finished venv.
+After the removal, **4 fixable HIGH** remain in each of the six builds on 2026-11-08 (init,
+python-services and front, each for linux/arm64 native and linux/amd64 emulated). They are the
+apt, libapt-pkg7.0 and two zlib1g findings, all inherited from the base; our layers add none.
+Before the removal, the six builds carried the base's 9.
 
 node-slim has 10 fixable HIGH (apt, zlib1g, undici, brace-expansion).
 

@@ -110,3 +110,19 @@ def test_role_ships_an_executable_healthcheck(role):
     check = IMAGES / role / "rootfs" / "opt" / "bp" / "bin" / "healthcheck"
     assert check.is_file(), role
     assert os.access(check, os.X_OK), role
+
+
+@pytest.mark.parametrize("role", ROLES)
+def test_final_stage_removes_pip_and_checks_it(role):
+    """pip, its vendored libraries and ensurepip's wheel are build tools (5 of the
+    base's fixable HIGH findings); the runtime stage removes them and fails the
+    build if any survives. A builder stage may keep pip (Task 1.5's venv build)."""
+    runs = [rest for word, rest in stages(role)[-1] if word == "RUN"]
+    removal = [r for r in runs if "site-packages/pip" in r and "ensurepip" in r]
+    assert len(removal) == 1, f"{role}: no single pip-removal RUN in the final stage"
+    step = removal[0]
+    for needle in ('"$py/site-packages/pip"', '"$py/ensurepip"', "pip-*.dist-info",
+                   "/usr/local/bin/pip3", "import pip", "import ensurepip",
+                   "setuptools*", "*.whl", "exit 1"):
+        assert needle in step, (role, needle)
+    assert "check_arch.sh" in runs[0], f"{role}: the arch guard must stay the first RUN"
