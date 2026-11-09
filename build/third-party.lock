@@ -9,7 +9,8 @@
 # `pinned`) or "security" (a younger security rebuild by the same vendor, with `fixes`).
 # The SHA-256 values were computed on 2026-11-08 from the downloaded archives, after checking
 # them against the checksums each project publishes (s6-overlay: the .sha256 file next to each
-# archive; Caddy: caddy_<version>_checksums.txt, SHA-512).
+# archive; Go: go.dev/dl). Caddy itself is not here: it is built from source, pinned by
+# build/caddy/go.mod and go.sum.
 
 [s6-overlay]
 version = "3.2.3.2"
@@ -31,18 +32,24 @@ sha256 = "e6befcc96a437a3831386ecfc51808c5d3e939dc5fe3c02ae9284599e8aa2408"
 url = "https://github.com/just-containers/s6-overlay/releases/download/v3.2.3.2/s6-overlay-aarch64.tar.xz"
 sha256 = "b17f17a82e7a515c682a91edaf2ffdabb73f891981b6c1fd712115693a2f8b4c"
 
-[caddy]
-version = "2.11.7"
-published = "2026-10-03"
+# The Go toolchain that builds Caddy from source in the front image's builder stage
+# (Caddy's release binaries carry Go modules with fixable HIGH findings; see
+# docs/base-images.md, "Caddy built from source"). It never reaches the runtime image.
+# published: the toolchain module's time on proxy.golang.org is 2026-10-19T22:20:36Z and
+# dl.google.com's Last-Modified is 2026-10-20; the later date is recorded. The SHA-256
+# values are the ones go.dev/dl publishes (?mode=json), checked against the downloads.
+[go]
+version = "1.26.10"
+published = "2026-10-20"
 pinned = "2026-11-08"
 rule = "cooled"
-license = "Apache-2.0"
-source = "https://github.com/caddyserver/caddy/releases/tag/v2.11.7"
+license = "BSD-3-Clause"
+source = "https://go.dev/doc/devel/release#go1.26.minor"
 
-[caddy.files.amd64]
-url = "https://github.com/caddyserver/caddy/releases/download/v2.11.7/caddy_2.11.7_linux_amd64.tar.gz"
-sha256 = "727b91701a392de6ebc5027509f548bf39979e5216340d0faed8fa5e69c84f8b"
+[go.files.amd64]
+url = "https://dl.google.com/go/go1.26.10.linux-amd64.tar.gz"
+sha256 = "ccfe7ae822d2c2f41f4fe7c956199967a4dac22d0ee0d2b2bfdb440aab3b20c5"
 
-[caddy.files.arm64]
-url = "https://github.com/caddyserver/caddy/releases/download/v2.11.7/caddy_2.11.7_linux_arm64.tar.gz"
-sha256 = "d8fc6d179a5d283028a472a5618564f6ad8a86fed513e64f032b3b0b7cc45e42"
+[go.files.arm64]
+url = "https://dl.google.com/go/go1.26.10.linux-arm64.tar.gz"
+sha256 = "3f4227ce7b206a513e794f1393adb473a07b46e94d18bd15d1c684bbb7319797"

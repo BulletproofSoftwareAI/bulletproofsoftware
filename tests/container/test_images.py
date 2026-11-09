@@ -222,9 +222,13 @@ def test_long_running_roles_start_their_supervisor_or_server():
 
 
 def test_pinned_third_party_versions_are_what_ships():
-    """s6-overlay and Caddy in the images are the versions build/third-party.lock pins."""
+    """s6-overlay is the version build/third-party.lock pins; Caddy is the version
+    build/caddy/go.mod pins, built from source with the locked Go and the fixed
+    modules, and the runtime image carries no Go toolchain."""
     import tomllib
     lock = tomllib.loads((REPO_ROOT / "build" / "third-party.lock").read_text())
+    caddy_ver = re.search(r"^require github\.com/caddyserver/caddy/v2 v(\S+)$",
+                          (REPO_ROOT / "build" / "caddy" / "go.mod").read_text(), re.M)[1]
     images = own_images()
     image, user = images["python-services"]
     # s6-overlay-[0-9]*: the overlay itself, not its s6-overlay-helpers package.
@@ -232,7 +236,18 @@ def test_pinned_third_party_versions_are_what_ships():
     assert proc.stdout.split() == [f"/package/admin/s6-overlay-{lock['s6-overlay']['version']}"], proc
     image, user = images["front"]
     proc = run_image(image, user, ["version"], entrypoint="/usr/bin/caddy")
-    assert proc.stdout.startswith(f"v{lock['caddy']['version']} "), proc.stdout
+    assert proc.stdout.startswith(f"v{caddy_ver} "), proc.stdout
+    proc = run_image(image, user, ["build-info"], entrypoint="/usr/bin/caddy")
+    info = proc.stdout
+    assert proc.returncode == 0, proc.stderr
+    assert f"go\tgo{lock['go']['version']}" in info, info[:400]
+    for dep in (f"dep\tgithub.com/caddyserver/caddy/v2\tv{caddy_ver}\t",
+                "dep\tgolang.org/x/net\tv0.60.0\t", "dep\tgithub.com/go-jose/go-jose/v4\tv4.1.6\t",
+                "build\t-trimpath=true", "build\tCGO_ENABLED=0"):
+        assert dep in info, dep
+    proc = run_image(image, user, ["-c", "command -v go; ls -d /usr/local/go /tmp/gopath 2>/dev/null; "
+                                         "test -f /usr/share/licenses/go/LICENSE && echo go-license"])
+    assert proc.stdout.split() == ["go-license"], proc.stdout
 
 
 def test_init_image_premakes_volume_mount_points():

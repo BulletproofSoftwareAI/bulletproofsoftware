@@ -1,0 +1,118 @@
+"""The front image's Caddy, built from source (Task 1.5 follow-up, decision D2), offline.
+
+- build/caddy/go.mod pins Caddy 2.11.7 with the fixed golang.org/x/net and
+  go-jose, on the Go toolchain build/third-party.lock pins, with no replace;
+- go.sum holds the module and go.mod hash of every required module;
+- build/caddy/modules.published (written by build/check_go_cooldown.py) records
+  exactly the go.mod modules, each published on or before the cutoff;
+- the Dockerfile's builder keeps the checksum database on, builds read-only and
+  reproducibly, and the runtime stage takes only the binary and licences.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import re
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+BUILD = REPO_ROOT / "build"
+CADDY = BUILD / "caddy"
+DOCKERFILE = REPO_ROOT / "images" / "front" / "Dockerfile"
+sys.path.insert(0, str(BUILD))
+import check_go_cooldown as cgc  # noqa: E402
+import fetch_verified as fv  # noqa: E402
+
+CUTOFF = dt.datetime(2026, 10, 25, 23, 59, 59, tzinfo=dt.timezone.utc)
+
+
+def semver(v: str) -> tuple[int, ...]:
+    return tuple(int(x) for x in re.match(r"v(\d+)\.(\d+)\.(\d+)", v).groups())
+
+
+def test_go_mod_pins_caddy_the_fixed_modules_and_the_locked_toolchain():
+    text = (CADDY / "go.mod").read_text()
+    mods = dict(cgc.requires(text))
+    assert mods["github.com/caddyserver/caddy/v2"] == "v2.11.7"
+    # The fixes trivy names for Caddy 2.11.7's release binary (docs/base-images.md).
+    assert semver(mods["golang.org/x/net"]) >= (0, 60, 0)
+    assert semver(mods["github.com/go-jose/go-jose/v4"]) >= (4, 1, 6)
+    go = re.search(r"^go (\S+)$", text, re.M)[1]
+    assert go == fv.load(BUILD / "third-party.lock")["go"]["version"] == "1.26.10"
+    assert not re.search(r"^\s*(replace|exclude|toolchain)\b", text, re.M)
+
+
+def test_go_sum_covers_every_required_module():
+    sums = set()
+    for line in (CADDY / "go.sum").read_text().splitlines():
+        mod, ver, h = line.split()
+        assert h.startswith("h1:"), line
+        sums.add((mod, ver))
+    for mod, ver in cgc.requires((CADDY / "go.mod").read_text()):
+        assert (mod, ver) in sums, f"go.sum has no module hash for {mod} {ver}"
+        assert (mod, f"{ver}/go.mod") in sums, f"go.sum has no go.mod hash for {mod} {ver}"
+
+
+def test_every_module_is_recorded_and_cooled():
+    required = cgc.requires((CADDY / "go.mod").read_text())
+    rows = [line.split() for line in (CADDY / "modules.published").read_text().splitlines()]
+    assert [(m, v) for m, v, _ in rows] == required, \
+        "modules.published is stale: re-run build/check_go_cooldown.py"
+    for mod, ver, when in rows:
+        t = dt.datetime.strptime(when, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
+        assert t <= CUTOFF, f"{mod} {ver} was published {when}, after the cutoff"
+
+
+@pytest.mark.parametrize("text, want", [
+    ("module m\n\ngo 1.26.10\n\nrequire a.b/c v1.2.3\n", [("a.b/c", "v1.2.3")]),
+    ("module m\nrequire (\n\ta.b/c v1.2.3 // indirect\n\n\tx.y/Z v0.0.0-2026-abc\n)\n",
+     [("a.b/c", "v1.2.3"), ("x.y/Z", "v0.0.0-2026-abc")]),
+])
+def test_requires_reads_both_forms(text, want):
+    assert cgc.requires(text) == want
+
+
+@pytest.mark.parametrize("text", [
+    "module m\nreplace a.b/c => ../c\n",
+    "module m\nexclude a.b/c v1.0.0\n",
+    "module m\nrequire (\n\ta.b/c\n)\n",
+    "module m\nrequire (\n\ta.b/c v1.0.0\n",
+])
+def test_requires_refuses_replace_exclude_and_malformed(text):
+    with pytest.raises(ValueError):
+        cgc.requires(text)
+
+
+def test_proxy_case_encoding():
+    assert cgc.escape("github.com/BurntSushi/toml") == "github.com/!burnt!sushi/toml"
+
+
+def stage_text() -> tuple[str, str]:
+    text = DOCKERFILE.read_text()
+    i = text.index("\nFROM cgr.dev/")  # the runtime stage (the builder has --platform)
+    return text[:i], text[i:]
+
+
+def test_builder_keeps_the_checksum_database_on_and_builds_reproducibly():
+    builder, _ = stage_text()
+    for needle in ("GOTOOLCHAIN=local", "GOFLAGS=-mod=readonly", "GOSUMDB=sum.golang.org",
+                   "GOPROXY=https://proxy.golang.org", "CGO_ENABLED=0", "go mod verify",
+                   "go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w -buildid='",
+                   "unset GONOSUMDB GOPRIVATE GONOPROXY GOINSECURE GOFLAGS GOSUMDB GOPROXY",
+                   'fetch_verified.py /tmp/bp-build/third-party.lock go "$BUILDARCH"'):
+        assert needle in builder, needle
+    for banned in ("-insecure", "GONOSUMDB=", "GOPRIVATE=", "GONOPROXY=", "GOINSECURE=",
+                   "GOSUMDB=off", "GOFLAGS=-mod=mod", "-mod=mod", "go get", "go mod tidy"):
+        assert banned not in builder, banned
+
+
+def test_runtime_stage_takes_only_the_binary_and_licences():
+    _, runtime = stage_text()
+    copies = re.findall(r"^COPY --from=builder (\S+) (\S+)$", runtime, re.M)
+    assert copies == [("/caddy/caddy", "/usr/bin/caddy"),
+                      ("/caddy/LICENSE", "/usr/share/licenses/caddy/LICENSE"),
+                      ("/caddy/LICENSE.go", "/usr/share/licenses/go/LICENSE")]
+    assert "the Go toolchain reached the runtime image" in runtime

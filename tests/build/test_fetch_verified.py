@@ -133,14 +133,33 @@ def test_short_or_uppercase_checksums_are_refused(tmp_path):
             fv.load(lock)
 
 
+@pytest.mark.parametrize("url, ok", [
+    ("https://dl.google.com/go/go1.26.10.linux-amd64.tar.gz", True),
+    ("https://dl.google.com/go/go1.26.10.linux-arm64.tar.gz", True),
+    ("https://dl.google.com/go/go1.26.10.darwin-arm64.tar.gz", False),
+    ("https://dl.google.com/go/go1.26.10.linux-amd64.zip", False),
+    ("https://dl.google.com/other/go1.26.10.linux-amd64.tar.gz", False),
+    ("http://dl.google.com/go/go1.26.10.linux-amd64.tar.gz", False),
+    ("https://dl.google.com.example.net/go/go1.26.10.linux-amd64.tar.gz", False),
+    ("https://go.dev/dl/go1.26.10.linux-amd64.tar.gz", False),
+])
+def test_go_toolchain_archives_are_the_only_other_origin(url, ok):
+    assert bool(fv.URL.match(url)) is ok
+
+
 def test_the_repo_lock_is_valid_and_cooled():
     data = fv.load(LOCK)
-    assert set(data) == {"s6-overlay", "caddy"}
+    assert set(data) == {"s6-overlay", "go"}
     for name, entry in data.items():
         published = dt.date.fromisoformat(entry["published"])
         pinned = dt.date.fromisoformat(entry["pinned"])
         if entry["rule"] == "cooled":
             assert published <= pinned - dt.timedelta(days=14), name
-        assert entry["source"].endswith(f"/releases/tag/v{entry['version']}"), name
+    assert data["s6-overlay"]["source"].endswith(f"/releases/tag/v{data['s6-overlay']['version']}")
     assert set(data["s6-overlay"]["files"]) == {"noarch", "amd64", "arm64"}
-    assert set(data["caddy"]["files"]) == {"amd64", "arm64"}
+    # The Go toolchain that builds Caddy from source (images/front/Dockerfile):
+    # 1.26.10 carries the standard-library fixes trivy names for Caddy 2.11.7.
+    assert data["go"]["version"] == "1.26.10"
+    assert set(data["go"]["files"]) == {"amd64", "arm64"}
+    for arch, f in data["go"]["files"].items():
+        assert f["url"] == f"https://dl.google.com/go/go1.26.10.linux-{arch}.tar.gz", arch

@@ -6,16 +6,23 @@
 # as the named context "bpbuild"). By hand:
 #   docker buildx build --build-context bpbuild=build images/front
 #
-# Caddy is downloaded in a builder stage, pinned by version and SHA-256 per
-# architecture in build/third-party.lock.
+# Caddy is built from source in a builder stage (docs/base-images.md, "Caddy built
+# from source"): Caddy's release binaries carry Go modules with fixable HIGH
+# findings, so the cooled Caddy 2.11.7 is compiled with a cooled Go toolchain
+# (build/third-party.lock, SHA-256 per arch) and cooled, fixed modules
+# (build/caddy/go.mod and go.sum). Only the binary and the licences reach the
+# runtime image; the Go toolchain does not.
 #
 # Base: the stack's one base, Wolfi (cgr.dev/chainguard/wolfi-base), pinned by
 # digest, with the one Python runtime installed from build/wolfi-python.lock
 # (docs/base-images.md).
-# --- builder: the Caddy download --------------------------------------------
-FROM cgr.dev/chainguard/wolfi-base:latest@sha256:d69a74aa929a006d05880a9287fbbf89aa278d55d7239955331f239122824ba6 AS builder
+# --- builder: Caddy from source ---------------------------------------------
+# It runs on the build machine's platform and cross-compiles for TARGETARCH
+# (CGO_ENABLED=0), so an amd64 image is not compiled under emulation.
+FROM --platform=$BUILDPLATFORM cgr.dev/chainguard/wolfi-base:latest@sha256:d69a74aa929a006d05880a9287fbbf89aa278d55d7239955331f239122824ba6 AS builder
 
 ARG TARGETARCH
+ARG BUILDARCH
 RUN --mount=type=bind,from=bpbuild,source=check_arch.sh,target=/tmp/bp-build/check_arch.sh \
     sh /tmp/bp-build/check_arch.sh
 
@@ -23,16 +30,45 @@ RUN --mount=type=bind,from=bpbuild,source=install_wolfi_python.sh,target=/tmp/bp
     --mount=type=bind,from=bpbuild,source=wolfi-python.lock,target=/tmp/bp-build/wolfi-python.lock \
     sh /tmp/bp-build/install_wolfi_python.sh /tmp/bp-build/wolfi-python.lock
 
-# Caddy's release binary for this architecture, checked against its SHA-256
-# (build/third-party.lock) before it is extracted; then the shipped Caddyfile
-# must parse and provision.
+# The Go toolchain for the build machine, checked against its SHA-256 before it
+# is extracted (into /usr/local/go).
 RUN --mount=type=bind,from=bpbuild,source=fetch_verified.py,target=/tmp/bp-build/fetch_verified.py \
     --mount=type=bind,from=bpbuild,source=third-party.lock,target=/tmp/bp-build/third-party.lock \
-    python3 -I /tmp/bp-build/fetch_verified.py /tmp/bp-build/third-party.lock caddy "$TARGETARCH" \
-      /caddy --member caddy --member LICENSE
-RUN --mount=type=bind,source=rootfs/etc/caddy/Caddyfile,target=/tmp/Caddyfile \
-    HOME=/tmp XDG_CONFIG_HOME=/tmp/c XDG_DATA_HOME=/tmp/d \
-    /caddy/caddy validate --config /tmp/Caddyfile --adapter caddyfile
+    python3 -I /tmp/bp-build/fetch_verified.py /tmp/bp-build/third-party.lock go "$BUILDARCH" /usr/local
+
+# Modules come from proxy.golang.org and are checked against go.sum (go mod
+# verify, -mod=readonly: nothing outside go.sum is accepted, and go.mod cannot
+# change); the checksum database stays on and no module is exempt from it
+# (GONOSUMDB, GOPRIVATE, GONOPROXY and GOINSECURE are cleared). GOTOOLCHAIN=local
+# keeps the pinned toolchain from switching to another. Reproducible flags:
+# -trimpath, no VCS stamp, no build id, CGO_ENABLED=0. The binary must then
+# report exactly the pinned toolchain, Caddy and fixed modules.
+RUN --mount=type=bind,from=bpbuild,source=caddy,target=/tmp/bp-build/caddy \
+    set -eu; \
+    unset GONOSUMDB GOPRIVATE GONOPROXY GOINSECURE GOFLAGS GOSUMDB GOPROXY; \
+    export PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=local GOFLAGS=-mod=readonly \
+      GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GOPATH=/tmp/gopath \
+      GOCACHE=/tmp/gocache CGO_ENABLED=0 GOOS=linux GOARCH="$TARGETARCH"; \
+    exempt=$(go env GONOSUMDB GOPRIVATE GONOPROXY GOINSECURE | tr -d '\n'); \
+    [ -z "$exempt" ] || { echo "modules exempt from the checksum database: $exempt" >&2; exit 1; }; \
+    [ "$(go env GOSUMDB)" = sum.golang.org ] || { echo "the checksum database is off" >&2; exit 1; }; \
+    cd /tmp/bp-build/caddy; \
+    go version | grep -q '^go version go1\.26\.10 ' || { echo "unexpected $(go version)" >&2; exit 1; }; \
+    go mod download; \
+    go mod verify; \
+    mkdir -p /caddy; \
+    go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o /caddy/caddy .; \
+    go version -m /caddy/caddy > /caddy/buildinfo.txt; \
+    for want in '^/caddy/caddy: go1\.26\.10$' \
+        '^	dep	github\.com/caddyserver/caddy/v2	v2\.11\.7	' \
+        '^	dep	golang\.org/x/net	v0\.60\.0	' \
+        '^	dep	github\.com/go-jose/go-jose/v4	v4\.1\.6	' \
+        '^	build	-trimpath=true$' '^	build	CGO_ENABLED=0$' "^	build	GOARCH=$TARGETARCH\$"; do \
+      grep -q "$want" /caddy/buildinfo.txt || { echo "the built caddy lacks $want" >&2; \
+        cat /caddy/buildinfo.txt >&2; exit 1; }; \
+    done; \
+    cp "$GOPATH/pkg/mod/github.com/caddyserver/caddy/v2@v2.11.7/LICENSE" /caddy/LICENSE; \
+    cp /usr/local/go/LICENSE /caddy/LICENSE.go
 
 # --- runtime -------------------------------------------------------------------
 FROM cgr.dev/chainguard/wolfi-base:latest@sha256:d69a74aa929a006d05880a9287fbbf89aa278d55d7239955331f239122824ba6
@@ -70,15 +106,25 @@ RUN set -eu; py=/usr/lib/python3.14; \
 RUN addgroup -S -g 7200 bpfront \
  && adduser -S -D -H -u 7200 -G bpfront -h /nonexistent -s /sbin/nologin bpfront
 
-# Caddy (with its licence) and the Caddyfile; /opt/bp/bin/healthcheck asks
-# GET /healthz on 127.0.0.1:8080, which passes only when python-services' own
-# check passes.
+# Caddy (with its licence and Go's, whose standard library it contains) and the
+# Caddyfile; /opt/bp/bin/healthcheck asks GET /healthz on 127.0.0.1:8080, which
+# passes only when python-services' own check passes.
 COPY --from=builder /caddy/caddy /usr/bin/caddy
 COPY --from=builder /caddy/LICENSE /usr/share/licenses/caddy/LICENSE
+COPY --from=builder /caddy/LICENSE.go /usr/share/licenses/go/LICENSE
 COPY rootfs/ /
 
-RUN set -eu; [ -x /usr/bin/caddy ] || { echo "caddy is missing" >&2; exit 1; }; \
-    caddy version | grep -q '^v2\.11\.7 ' || { echo "unexpected caddy: $(caddy version)" >&2; exit 1; }
+# The binary runs on this architecture and is the pinned Caddy, the shipped
+# Caddyfile parses and provisions (anything validate writes goes to a tmpfs that
+# is not part of the layer), and no Go toolchain came along.
+RUN --mount=type=tmpfs,target=/tmp/v \
+    set -eu; [ -x /usr/bin/caddy ] || { echo "caddy is missing" >&2; exit 1; }; \
+    caddy version | grep -q '^v2\.11\.7 ' || { echo "unexpected caddy: $(caddy version)" >&2; exit 1; }; \
+    HOME=/tmp/v XDG_CONFIG_HOME=/tmp/v/c XDG_DATA_HOME=/tmp/v/d \
+      caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile; \
+    if command -v go >/dev/null || [ -e /usr/local/go ] || [ -e /tmp/gopath ]; then \
+      echo "the Go toolchain reached the runtime image" >&2; exit 1; \
+    fi
 
 # Caddy keeps nothing on disk here: no admin API, no autosave, no certificates;
 # whatever it still creates goes to the /tmp tmpfs.

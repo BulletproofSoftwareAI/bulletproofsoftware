@@ -7,8 +7,9 @@ Usage (in a Dockerfile builder stage, after check_arch.sh):
 LOCK is build/third-party.lock. For entry NAME it fetches files.noarch (if
 listed) and files.<ARCH> (ARCH is amd64 or arm64, the build's TARGETARCH). Each
 archive is read fully into memory and its SHA-256 compared with the lock before
-anything is written; a mismatch, a non-https URL, an unknown entry or a missing
-architecture stops with no file extracted. Archives (.tar.xz or .tar.gz) are
+anything is written; a mismatch, a URL that is not an https GitHub release
+archive or a Go toolchain archive from dl.google.com/go, an unknown entry or a
+missing architecture stops with no file extracted. Archives (.tar.xz or .tar.gz) are
 extracted under DEST with tarfile's "tar" filter, which refuses members that
 would land outside DEST. With --member, only those members are extracted (and
 each must exist).
@@ -31,8 +32,11 @@ from pathlib import Path
 
 ARCHES = ("amd64", "arm64")
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
-URL = re.compile(r"^https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/releases/download/[A-Za-z0-9._+-]+/"
-                 r"[A-Za-z0-9._+-]+\.tar\.(?:xz|gz)$")
+# The two download origins: GitHub release archives, and the Go project's own
+# toolchain archives (go.dev/dl serves them from dl.google.com/go).
+URL = re.compile(r"^(?:https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/releases/download/"
+                 r"[A-Za-z0-9._+-]+/[A-Za-z0-9._+-]+\.tar\.(?:xz|gz)"
+                 r"|https://dl\.google\.com/go/go[0-9]+\.[0-9]+(?:\.[0-9]+)?\.linux-(?:amd64|arm64)\.tar\.gz)$")
 REQUIRED = ("version", "published", "pinned", "rule", "license", "source", "files")
 MAX_BYTES = 256 * 1024 * 1024
 
@@ -62,7 +66,8 @@ def load(lock: Path) -> dict:
             if key not in ("noarch", *ARCHES):
                 raise LockError(f"{name}: unknown file key {key!r}")
             if not URL.match(f.get("url", "")):
-                raise LockError(f"{name}.{key}: url must be an https GitHub release archive")
+                raise LockError(f"{name}.{key}: url must be an https GitHub release archive "
+                                "or a Go toolchain archive from https://dl.google.com/go/")
             if entry["version"] not in f["url"]:
                 raise LockError(f"{name}.{key}: url does not name version {entry['version']}")
             if not SHA256.match(f.get("sha256", "")):

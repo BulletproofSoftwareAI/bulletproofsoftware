@@ -69,11 +69,40 @@ def test_no_syntax_directive(role):
     assert not re.match(r"#\s*syntax\s*=", first, re.I), role
 
 
+# The one FROM flag allowed: a builder stage may run on the build machine's
+# platform to cross-compile (front's Caddy build). The final stage never does.
+BUILD_PLATFORM = "--platform=$BUILDPLATFORM"
+
+
+def from_image(arg: str, final: bool) -> str:
+    """The image reference of a FROM, refusing any flag but BUILD_PLATFORM on a
+    non-final stage."""
+    words = arg.split()
+    if words and words[0].startswith("--"):
+        assert words[0] == BUILD_PLATFORM and not final, f"FROM flag not allowed here: {arg}"
+        words = words[1:]
+    return words[0]
+
+
 @pytest.mark.parametrize("role", ROLES)
 def test_from_is_digest_pinned(role):
-    for stage in stages(role):
-        ref = stage[0][1].split()[0]
+    all_stages = stages(role)
+    for i, stage in enumerate(all_stages):
+        ref = from_image(stage[0][1], final=i == len(all_stages) - 1)
         assert DIGEST_FROM.match(ref), (role, ref)
+
+
+@pytest.mark.parametrize("arg, final, ok", [
+    (f"{BUILD_PLATFORM} cgr.dev/x/y:latest@sha256:{'0' * 64} AS builder", False, True),
+    (f"{BUILD_PLATFORM} cgr.dev/x/y:latest@sha256:{'0' * 64}", True, False),
+    (f"--platform=linux/amd64 cgr.dev/x/y:latest@sha256:{'0' * 64} AS builder", False, False),
+])
+def test_only_a_builder_stage_may_use_the_build_platform(arg, final, ok):
+    if ok:
+        assert from_image(arg, final).startswith("cgr.dev/")
+    else:
+        with pytest.raises(AssertionError):
+            from_image(arg, final)
 
 
 WOLFI = re.compile(r"^cgr\.dev/chainguard/wolfi-base:latest@sha256:[0-9a-f]{64}$")
@@ -84,7 +113,7 @@ PY_INSTALL = ("sh /tmp/bp-build/install_wolfi_python.sh /tmp/bp-build/wolfi-pyth
 def test_one_python_base_across_the_roles():
     """One base digest for every stage of every role, and every stage installs the
     one locked Python (docs/base-images.md, plan Revision 3 "Bases")."""
-    bases = {stage[0][1].split()[0] for role in ROLES if role not in EXEMPT_BASE
+    bases = {from_image(stage[0][1], final=False) for role in ROLES if role not in EXEMPT_BASE
              for stage in stages(role)}
     assert len(bases) == 1, bases
     assert WOLFI.match(next(iter(bases))), bases
