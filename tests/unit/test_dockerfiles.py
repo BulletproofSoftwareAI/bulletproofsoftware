@@ -1,7 +1,8 @@
 """Offline rules for images/<role>/Dockerfile (plan Task 1.2, Revision 2/3).
 
 - every FROM is pinned by digest, and every role except -browser uses the one
-  Python base (one Python version across the stack);
+  base, Wolfi, with the one Python runtime from build/wolfi-python.lock (one
+  Python version across the stack);
 - no `# syntax=` line: it would fetch an unpinned BuildKit frontend image;
 - in every stage the first RUN is build/check_arch.sh, after `ARG TARGETARCH`;
 - no ADD (it fetches URLs and unpacks archives unchecked);
@@ -75,10 +76,28 @@ def test_from_is_digest_pinned(role):
         assert DIGEST_FROM.match(ref), (role, ref)
 
 
+WOLFI = re.compile(r"^cgr\.dev/chainguard/wolfi-base:latest@sha256:[0-9a-f]{64}$")
+PY_INSTALL = ("sh /tmp/bp-build/install_wolfi_python.sh /tmp/bp-build/wolfi-python.lock",
+              "source=install_wolfi_python.sh", "source=wolfi-python.lock")
+
+
 def test_one_python_base_across_the_roles():
-    bases = {role: stages(role)[-1][0][1].split()[0] for role in ROLES if role not in EXEMPT_BASE}
-    assert len(set(bases.values())) == 1, bases
-    assert "/python:3.14." in next(iter(bases.values())), bases
+    """One base digest for every stage of every role, and every stage installs the
+    one locked Python (docs/base-images.md, plan Revision 3 "Bases")."""
+    bases = {stage[0][1].split()[0] for role in ROLES if role not in EXEMPT_BASE
+             for stage in stages(role)}
+    assert len(bases) == 1, bases
+    assert WOLFI.match(next(iter(bases))), bases
+    lock = (REPO_ROOT / "build" / "wolfi-python.lock").read_text()
+    assert re.search(r"^python-3\.14=3\.14\.", lock, re.M), "the lock pins no Python 3.14"
+    for role in ROLES:
+        if role in EXEMPT_BASE:
+            continue
+        for stage in stages(role):
+            runs = [rest for word, rest in stage if word == "RUN"]
+            assert len(runs) >= 2, f"{role}: a stage without the Python install"
+            assert all(n in runs[1] for n in PY_INSTALL), \
+                f"{role}: the second RUN of every stage must install the locked Python"
 
 
 @pytest.mark.parametrize("role", ROLES)
@@ -121,8 +140,11 @@ def test_final_stage_removes_pip_and_checks_it(role):
     removal = [r for r in runs if "site-packages/pip" in r and "ensurepip" in r]
     assert len(removal) == 1, f"{role}: no single pip-removal RUN in the final stage"
     step = removal[0]
+    assert "py=/usr/lib/python3.14;" in step, role
     for needle in ('"$py/site-packages/pip"', '"$py/ensurepip"', "pip-*.dist-info",
-                   "/usr/local/bin/pip3", "import pip", "import ensurepip",
+                   "/usr/share/python-wheels", "/usr/bin/pip3", "import pip", "import ensurepip",
                    "setuptools*", "*.whl", "exit 1"):
         assert needle in step, (role, needle)
+    # The only exclusion from the leftover search is BusyBox's pipe_progress applet.
+    assert re.findall(r"!\s+-name\s+(\S+)", step) == ["pipe_progress"], role
     assert "check_arch.sh" in runs[0], f"{role}: the arch guard must stay the first RUN"

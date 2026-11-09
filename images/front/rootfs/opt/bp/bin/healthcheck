@@ -1,4 +1,4 @@
-#!/usr/local/bin/python3 -I
+#!/usr/bin/python3 -I
 """healthcheck (bulletproofsoftware-front): does the front door answer /healthz?
 
 compose.yaml runs this as the container's Docker health check. It sends

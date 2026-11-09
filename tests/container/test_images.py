@@ -209,16 +209,35 @@ def test_init_image_premakes_volume_mount_points():
         assert proc.stdout.split() == [uid, gid, format(int(mode, 8), "o")], vol
 
 
+def build_for(role: str, platform: str, *extra: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["docker", "buildx", "build", "--pull=false", "--platform", platform, *extra,
+         "--build-context", f"bpbuild={REPO_ROOT / 'build'}", "--progress", "plain",
+         str(REPO_ROOT / "images" / role)],
+        capture_output=True, text=True, timeout=900, env={**os.environ})
+
+
 def test_build_refuses_unknown_arch():
+    """No role builds for riscv64, and the guard itself stops a riscv64 TARGETARCH.
+
+    The Wolfi base index carries only linux/amd64 and linux/arm64, so a riscv64
+    build stops at FROM before the guard runs. The second build proves the guard
+    is the first step and fails closed: the platform is arm64 (the base resolves)
+    and TARGETARCH is forced to riscv64, so only check_arch.sh can stop it.
+    """
     for role in ("init", "python-services", "front"):
-        proc = subprocess.run(
-            ["docker", "buildx", "build", "--pull=false", "--platform", "linux/riscv64",
-             "--build-context", f"bpbuild={REPO_ROOT / 'build'}", "--progress", "plain",
-             str(REPO_ROOT / "images" / role)],
-            capture_output=True, text=True, timeout=900, env={**os.environ})
+        proc = build_for(role, "linux/riscv64")
+        out = proc.stdout + proc.stderr
         assert proc.returncode != 0, f"{role} built for riscv64"
-        assert "unsupported TARGETARCH riscv64" in proc.stdout + proc.stderr, \
-            (role, (proc.stdout + proc.stderr)[-2000:])
+        assert ("unsupported TARGETARCH riscv64" in out
+                or "no match for platform in manifest" in out), (role, out[-2000:])
+
+        forced = build_for(role, "linux/arm64", "--build-arg", "TARGETARCH=riscv64")
+        out = forced.stdout + forced.stderr
+        assert forced.returncode != 0, f"{role} built with TARGETARCH=riscv64"
+        assert "unsupported TARGETARCH riscv64" in out, (role, out[-2000:])
+        # The guard is the stage's first RUN: nothing after it ran.
+        assert "install_wolfi_python:" not in out, (role, out[-2000:])
 
 
 NO_PIP_PROBE = (
@@ -226,7 +245,7 @@ NO_PIP_PROBE = (
     "python3 -c \"import $m\" 2>/dev/null && echo \"importable: $m\"; done; "
     "for c in pip pip3 pip3.14; do command -v $c >/dev/null && echo \"on PATH: $c\"; done; "
     "find / -xdev \\( -name 'pip*' -o -name 'setuptools*' -o -name '*.whl' \\) "
-    "-not -path '/proc/*' -not -path '/sys/*' 2>/dev/null; "
+    "! -name pipe_progress -not -path '/proc/*' -not -path '/sys/*' 2>/dev/null; "
     "python3 -c 'import venv, ssl, json, sqlite3; print(\"stdlib ok\")'")
 
 
@@ -239,10 +258,30 @@ def test_role_images_carry_no_pip():
         assert proc.stdout == "stdlib ok\n", f"{role} still carries pip:\n{proc.stdout}"
 
 
-def test_no_pip_probe_sees_pip_in_the_base():
-    """Negative control: the same probe reports pip in the unmodified base image."""
-    base = next(line.split()[1] for line in (REPO_ROOT / "images" / "init" / "Dockerfile")
-                .read_text().splitlines() if line.startswith("FROM "))
-    proc = run_image(base, "65534:65534", ["-c", NO_PIP_PROBE])
-    assert "importable: pip" in proc.stdout and "on PATH: pip3" in proc.stdout, proc.stdout
-    assert "/usr/local/lib/python3.14/ensurepip/_bundled/" in proc.stdout, proc.stdout
+def test_no_pip_probe_sees_pip_in_the_base(tmp_path):
+    """Negative control: the same probe reports pip in the base plus the locked
+    Python, built exactly as the role images build it but without the removal step."""
+    lines = (REPO_ROOT / "images" / "init" / "Dockerfile").read_text().splitlines()
+    base = next(line.split()[1] for line in lines if line.startswith("FROM "))
+    (tmp_path / "Dockerfile").write_text(
+        f"FROM {base}\n"
+        "ARG TARGETARCH\n"
+        "RUN --mount=type=bind,from=bpbuild,source=check_arch.sh,target=/tmp/bp-build/check_arch.sh \\\n"
+        "    sh /tmp/bp-build/check_arch.sh\n"
+        "RUN --mount=type=bind,from=bpbuild,source=install_wolfi_python.sh,"
+        "target=/tmp/bp-build/install_wolfi_python.sh \\\n"
+        "    --mount=type=bind,from=bpbuild,source=wolfi-python.lock,"
+        "target=/tmp/bp-build/wolfi-python.lock \\\n"
+        "    sh /tmp/bp-build/install_wolfi_python.sh /tmp/bp-build/wolfi-python.lock\n")
+    tag = f"bp-test-pip-control:{uuid.uuid4().hex[:12]}"
+    build = subprocess.run(["docker", "buildx", "build", "--pull=false", "--load", "-t", tag,
+                            "--build-context", f"bpbuild={REPO_ROOT / 'build'}", str(tmp_path)],
+                           capture_output=True, text=True, timeout=900)
+    assert build.returncode == 0, build.stderr[-2000:]
+    try:
+        proc = run_image(tag, "65534:65534", ["-c", NO_PIP_PROBE])
+    finally:
+        subprocess.run(["docker", "image", "rm", "-f", tag], capture_output=True, timeout=120)
+    assert "importable: ensurepip" in proc.stdout, proc.stdout
+    assert "/usr/share/python-wheels/pip-" in proc.stdout, proc.stdout
+    assert "stdlib ok" in proc.stdout, proc.stdout
