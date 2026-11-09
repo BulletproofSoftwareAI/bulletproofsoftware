@@ -1,8 +1,9 @@
 """Task 1.3 against the running stack: vendor stores, users, auth and isolation.
 
-These tests verify the vendor-image facts compose.yaml marks "assumed:" (they
-cannot be checked before the images are pulled) and the plan's Revision 3
-isolation tests. Each test gets a fresh stack, so every volume starts empty.
+These tests verify the vendor-image facts compose.yaml marks "verified:" (they
+were checked against the pulled images on 2026-11-08 and stay pinned here) and
+the plan's Revision 3 isolation tests. Each test gets a fresh stack, so every
+volume starts empty.
 
 The store tests start only the stores and their dependency, -init
 (``stores_stack``): what they assert concerns those containers alone, and
@@ -13,6 +14,7 @@ the front door and starts the whole stack.
 
 from __future__ import annotations
 
+import subprocess
 import time
 
 import pytest
@@ -145,4 +147,37 @@ def test_stores_not_reachable_from_host(stores_stack):
         assert rows[store].get("Networks", "").split(",") == [internal], rows[store].get("Networks")
         port = stack.compose("port", store, {"postgres": "5432", "qdrant": "6333",
                                              "valkey": "6379"}[store])
-        assert port.returncode != 0 or not port.stdout.strip(), (store, port.stdout)
+        # compose prints ":0" (exit 0) for a container port with no host binding.
+        assert port.returncode != 0 or port.stdout.strip() in ("", ":0"), (store, port.stdout)
+
+
+def test_stores_survive_restart(stores_stack):
+    """Each store comes back healthy after `docker restart`, with no crash loop.
+
+    Pins the 2026-11-08 finding: a plain tmpfs takes its owner from the mount
+    point, so qdrant could write /run/qdrant/config.yaml on the first start but
+    not after a restart, and restart-looped.
+    """
+    stack = stores_stack
+    for store in STORES:
+        wait_service_healthy(stack, store)
+    for store in STORES:
+        cid = stack.compose("ps", "-q", store, check=True).stdout.strip()
+        assert cid, store
+        proc = subprocess.run(["docker", "restart", cid], capture_output=True, text=True,
+                              timeout=180)
+        assert proc.returncode == 0, (store, proc.stderr)
+        deadline = time.monotonic() + 120
+        while True:
+            insp = subprocess.run(["docker", "inspect", "-f",
+                                   "{{.State.Health.Status}} {{.RestartCount}}", cid],
+                                  capture_output=True, text=True, timeout=60)
+            health, restarts = insp.stdout.split()
+            assert restarts == "0", f"{store} restart-looped after docker restart:\n" \
+                                    f"{stack.logs(store)[-2000:]}"
+            if health == "healthy":
+                break
+            if time.monotonic() >= deadline:
+                raise HarnessError(f"{store} not healthy after restart: {health}\n"
+                                   f"{stack.logs(store)[-2000:]}")
+            time.sleep(2)

@@ -7,8 +7,9 @@
 # one-shot "init" into the "secrets" volume; every other container mounts
 # only its own secrets directory, read-only, and reads values from files.
 #
-# Lines marked "assumed:" record a vendor-image fact that cannot be checked
-# without pulling the image; each names the container test that verifies it.
+# Lines marked "verified:" record a vendor-image fact checked against the pinned
+# image on 2026-11-08 (the command used is named), and the container test that
+# keeps it pinned. docs/base-images.md has the outputs.
 # tests/unit/test_compose_config.py pins every rule here offline.
 
 name: bulletproofsoftware
@@ -64,15 +65,27 @@ services:
     <<: *hardening
     image: pgvector/pgvector:0.8.6-pg16-trixie@sha256:c8483555ce48101872f888c1df8a895ff689d6c7c7a5f7ac266475f9dfe89e0b
     container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-postgres
-    # assumed: the image's postgres user is 999:999 and its entrypoint runs
-    # without root (no chown/gosu) - verified by test_vendor_store_users.
+    # verified: the image's postgres user is 999:999 (docker run --entrypoint sh
+    # IMAGE -c 'grep ^postgres: /etc/passwd /etc/group'), and its entrypoint
+    # chowns and execs gosu only when `id -u` is 0 (grep -n 'id -u|gosu|chown'
+    # /usr/local/bin/docker-entrypoint.sh: lines 37-58, 341-343) - pinned by
+    # test_vendor_store_users.
     user: "999:999"
     group_add: ["7001"]
     environment:
       # The entrypoint reads the password from the file; no value is in compose.
       POSTGRES_PASSWORD_FILE: /secrets/postgres/superuser
-      # assumed: PGDATA is the volume root, initdb works there as 999 on a fresh
-      # volume - verified by test_postgres_initdb_on_fresh_volume.
+      # SCRAM for local and loopback connections too. initdb's default is trust,
+      # and its pg_hba.conf lists "host all all 127.0.0.1/32 trust" before the
+      # entrypoint's SCRAM line, so the health check passed with any password
+      # (found by test_postgres_initdb_on_fresh_volume, 2026-11-08). The
+      # entrypoint exports PGPASSWORD for its own init-time psql
+      # (docker-entrypoint.sh line 359).
+      POSTGRES_INITDB_ARGS: --auth=scram-sha-256
+      # verified: the image sets PGDATA and VOLUME to this path (docker image
+      # inspect), and initdb runs there as 999 on a fresh volume (a compose up
+      # of init + postgres: "PostgreSQL init process complete") - pinned by
+      # test_postgres_initdb_on_fresh_volume.
       PGDATA: /var/lib/postgresql/data
     tmpfs:
       - /var/run/postgresql
@@ -97,14 +110,16 @@ services:
     <<: *hardening
     image: qdrant/qdrant:v1.20.0-unprivileged@sha256:8c215051dc7bc15221b5f89c100a84a4b04d0dd8497fb73e6fa86fc948d1a41d
     container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-qdrant
-    # assumed: the unprivileged image's user is 1000:1000 - verified by
-    # test_vendor_store_users.
+    # verified: the unprivileged image's user is 1000:1000 (docker image
+    # inspect: User "1000:1000"; docker run IMAGE id: uid=1000(qdrant)) -
+    # pinned by test_vendor_store_users.
     user: "1000:1000"
     group_add: ["7002"]
     # The API key goes from the secret file into a 0600 config on tmpfs; printf
     # is a shell builtin, so the key never reaches an argv or the environment.
-    # assumed: the image has /bin/sh, the binary at /qdrant/qdrant and
-    # --config-path - verified by test_qdrant_requires_key.
+    # verified: the image has /bin/sh (dash), the binary at /qdrant/qdrant and
+    # --config-path (docker run --entrypoint sh IMAGE -c 'ls -la /bin/sh
+    # /qdrant; /qdrant/qdrant --help') - pinned by test_qdrant_requires_key.
     entrypoint:
       - /bin/sh
       - -c
@@ -113,11 +128,18 @@ services:
         printf 'service:\n  api_key: "%s"\nstorage:\n  storage_path: /qdrant/storage\n  snapshots_path: /qdrant/snapshots\n'
         "$$(cat /secrets/qdrant/api-key)" > /run/qdrant/config.yaml &&
         exec /qdrant/qdrant --config-path /run/qdrant/config.yaml
-    # assumed: qdrant writes only these paths, so the root filesystem can be
-    # read-only - verified by test_stores_read_only_rootfs.
+    # verified (corrected 2026-11-08): with these tmpfs mounts qdrant starts and
+    # restarts healthy on a read-only root (compose up, then docker restart).
+    # Its one other write, .qdrant-initialized in /qdrant, fails with a WARN and
+    # is not needed - pinned by test_stores_read_only_rootfs and
+    # test_stores_survive_restart.
+    # Both tmpfs mounts carry qdrant's uid and gid. A plain tmpfs takes its
+    # owner and mode from the mount point: /qdrant/snapshots is root 755 (qdrant
+    # panicked creating snapshots/tmp), and /run/qdrant, absent from the image,
+    # is unwritable after the first restart (the config write failed in a loop).
     tmpfs:
-      - /run/qdrant
-      - /qdrant/snapshots
+      - /run/qdrant:uid=1000,gid=1000,mode=0700
+      - /qdrant/snapshots:uid=1000,gid=1000,mode=0700
       - /tmp
     volumes:
       - {type: volume, source: qdrant-data, target: /qdrant/storage}
@@ -128,8 +150,8 @@ services:
     healthcheck:
       <<: *health
       # An authenticated GET /collections that must answer 200.
-      # assumed: the image has bash (for /dev/tcp) - verified by
-      # test_qdrant_requires_key.
+      # verified: the image has bash at /usr/bin/bash (docker run --entrypoint
+      # sh IMAGE -c 'command -v bash') - pinned by test_qdrant_requires_key.
       test:
         - CMD-SHELL
         - >-
@@ -141,8 +163,8 @@ services:
     <<: *hardening
     image: valkey/valkey:8.1.10-alpine3.24@sha256:081c2f5cb575efc901aa80ff9cdbd1ec6a301682fd35e1ebb4b0990a4a4a8507
     container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-valkey
-    # assumed: the image's valkey user is 999:1000 - verified by
-    # test_vendor_store_users.
+    # verified: the image's valkey user is 999:1000 (docker run --entrypoint sh
+    # IMAGE -c 'grep ^valkey: /etc/passwd') - pinned by test_vendor_store_users.
     user: "999:1000"
     group_add: ["7003"]
     # Valkey has no *_FILE option: requirepass goes from the secret file into a
@@ -167,8 +189,11 @@ services:
     healthcheck:
       <<: *health
       # An authenticated PING that must answer PONG.
-      # assumed: valkey-cli reads the password from REDISCLI_AUTH - verified by
-      # test_valkey_requires_auth.
+      # verified: valkey-cli 8.1.10 is at /usr/local/bin (docker run --entrypoint
+      # sh IMAGE -c 'ls -la /usr/local/bin; valkey-cli --version') and
+      # authenticates from REDISCLI_AUTH (compose up of init + valkey: the health
+      # check answers PONG; without it, NOAUTH) -
+      # pinned by test_valkey_requires_auth.
       test:
         - CMD-SHELL
         - >-

@@ -184,6 +184,7 @@
       "entrypoint": null,
       "environment": {
         "PGDATA": "/var/lib/postgresql/data",
+        "POSTGRES_INITDB_ARGS": "--auth=scram-sha-256",
         "POSTGRES_PASSWORD_FILE": "/secrets/postgres/superuser"
       },
       "group_add": [
@@ -399,8 +400,8 @@
         "no-new-privileges:true"
       ],
       "tmpfs": [
-        "/run/qdrant",
-        "/qdrant/snapshots",
+        "/run/qdrant:uid=1000,gid=1000,mode=0700",
+        "/qdrant/snapshots:uid=1000,gid=1000,mode=0700",
         "/tmp"
       ],
       "user": "1000:1000",

@@ -32,7 +32,7 @@ VENDOR_IMAGES = {
     "valkey": "valkey/valkey:8.1.10-alpine3.24@sha256:"
               "081c2f5cb575efc901aa80ff9cdbd1ec6a301682fd35e1ebb4b0990a4a4a8507",
 }
-# Vendor users assumed until the images are pulled (compose.yaml "assumed:" lines).
+# Vendor users, verified against the pulled images (compose.yaml "verified:" lines).
 VENDOR_USERS = {"postgres": "999:999", "qdrant": "1000:1000", "valkey": "999:1000"}
 # Which secrets directory (secret-groups service) each container mounts.
 SECRET_DIRS = {"postgres": "postgres", "qdrant": "qdrant", "valkey": "valkey",
@@ -201,14 +201,23 @@ def test_vendor_users_are_pinned():
         assert services(base())[store]["user"] == user
 
 
-def test_assumed_vendor_facts_name_real_container_tests():
+def test_vendor_facts_are_verified_and_name_real_container_tests():
+    """Every vendor-image fact was checked against the pulled image (2026-11-08): no
+    "assumed:" line is left, and each "verified:" note names the command used and
+    at least one container test that keeps it pinned."""
     text = (REPO_ROOT / "compose.yaml").read_text()
-    blocks = re.findall(r"# assumed:(.*?)verified by\s*#?\s*(test_[a-z0-9_]+)", text, re.S)
+    assert "# assumed:" not in text
+    blocks = re.findall(r"# verified\b(.*?)pinned by\s*((?:#?\s*test_[a-z0-9_]+(?:\s+and)?\s*)+)\.",
+                        text, re.S)
     assert len(blocks) >= 8, blocks
     defined = set()
     for path in CONTAINER_TESTS.glob("test_*.py"):
         defined |= set(re.findall(r"^def (test_[a-z0-9_]+)", path.read_text(), re.M))
-    missing = sorted({name for _, name in blocks} - defined)
+    named = set()
+    for body, tests in blocks:
+        assert re.search(r"docker (run|image inspect|restart)|compose up", body), body
+        named |= set(re.findall(r"test_[a-z0-9_]+", tests))
+    missing = sorted(named - defined)
     assert not missing, f"compose.yaml names container tests that do not exist: {missing}"
 
 
@@ -382,6 +391,14 @@ def test_secrets_table_covers_every_secret_group():
     assert set(SECRET_DIRS.values()) <= groups
 
 
+def test_postgres_initdb_uses_scram_for_every_connection():
+    """initdb's default is trust, which put "127.0.0.1/32 trust" ahead of the SCRAM line
+    and let the health check pass with any password (found 2026-11-08)."""
+    env = services(base())["postgres"]["environment"]
+    assert env["POSTGRES_INITDB_ARGS"] == "--auth=scram-sha-256"
+    assert "POSTGRES_HOST_AUTH_METHOD" not in env
+
+
 def test_secret_files_are_read_through_files_only():
     env = services(base())["postgres"]["environment"]
     assert env["POSTGRES_PASSWORD_FILE"] == "/secrets/postgres/superuser"
@@ -389,7 +406,40 @@ def test_secret_files_are_read_through_files_only():
     for store, path in (("qdrant", "/run/qdrant/config.yaml"), ("valkey", "/run/valkey/valkey.conf")):
         script = " ".join(services(base())[store]["entrypoint"])
         assert "umask 077" in script and f"> {path}" in script, store
-        assert path.rsplit("/", 1)[0] in services(base())[store]["tmpfs"], store
+        assert path.rsplit("/", 1)[0] in tmpfs_paths(services(base())[store]), store
+
+
+def tmpfs_paths(spec: dict) -> set[str]:
+    """The mount paths of a service's tmpfs entries ("PATH" or "PATH:OPTIONS")."""
+    return {entry.split(":", 1)[0] for entry in spec.get("tmpfs") or []}
+
+
+def tmpfs_options(spec: dict) -> dict[str, dict[str, str]]:
+    """Per tmpfs path, its key=value mount options (empty for a plain entry)."""
+    out: dict[str, dict[str, str]] = {}
+    for entry in spec.get("tmpfs") or []:
+        path, _, opts = entry.partition(":")
+        out[path] = dict(o.split("=", 1) for o in opts.split(",") if "=" in o)
+    return out
+
+
+def test_tmpfs_owner_options_match_the_service_user():
+    """A tmpfs that names an owner names the service's own uid:gid, mode 0700."""
+    for name, spec in services(base()).items():
+        uid, gid = spec["user"].split(":")
+        for path, opts in tmpfs_options(spec).items():
+            if "uid" in opts or "gid" in opts:
+                assert (opts.get("uid"), opts.get("gid"), opts.get("mode")) == (uid, gid, "0700"), \
+                    (name, path, opts)
+
+
+def test_qdrant_writable_tmpfs_carry_its_user():
+    """Verified 2026-11-08: a plain tmpfs takes the mount point's owner, so qdrant (1000)
+    could not create /qdrant/snapshots/tmp (panic) nor, after a restart,
+    /run/qdrant/config.yaml. Both need the owner options."""
+    opts = tmpfs_options(services(base())["qdrant"])
+    for path in ("/run/qdrant", "/qdrant/snapshots"):
+        assert opts[path] == {"uid": "1000", "gid": "1000", "mode": "0700"}, (path, opts)
 
 
 # --- volumes and ownership -----------------------------------------------------------
@@ -536,7 +586,7 @@ def secret_read_violations(cfg: dict) -> list[str]:
     """A secret file is read only into a tmpfs file, a socket or a client env variable."""
     out = []
     for name, spec in services(cfg).items():
-        tmpfs = set(spec.get("tmpfs") or [])
+        tmpfs = tmpfs_paths(spec)
         for kind, texts in (("entrypoint", entry_strings(spec)), ("healthcheck", health_strings(spec))):
             for text in texts:
                 if "`" in text:
