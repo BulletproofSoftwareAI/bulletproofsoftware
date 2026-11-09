@@ -67,6 +67,22 @@ def test_postgres_initdb_on_fresh_volume(stores_stack):
     assert bad.returncode != 0
     assert "password authentication failed" in bad.stderr
 
+    # No pg_hba.conf rule trusts anyone: initdb's default is trust (2026-11-08 finding).
+    hba = sh(stack, "postgres", 'grep -v "^[[:space:]]*#" "$PGDATA/pg_hba.conf" | grep -v "^[[:space:]]*$"')
+    assert hba.returncode == 0 and hba.stdout.strip(), hba.stderr
+    rules = [line.split() for line in hba.stdout.splitlines()]
+    assert not [r for r in rules if "trust" in r], f"pg_hba.conf trusts: {hba.stdout}"
+    assert any(r[0] == "local" for r in rules) and any(r[0] == "host" for r in rules), rules
+
+    # The local Unix socket (no -h) asks for the password too, and refuses a wrong one.
+    sock_ok = sh(stack, "postgres", 'PGPASSWORD="$(cat /secrets/postgres/superuser)" '
+                                    "psql -U postgres -d postgres -tAc 'SELECT current_user'")
+    assert (sock_ok.returncode, sock_ok.stdout.strip()) == (0, "postgres"), sock_ok.stderr
+    sock_bad = sh(stack, "postgres", "PGPASSWORD=wrong-password "
+                                     "psql -U postgres -d postgres -tAc 'SELECT 1'")
+    assert sock_bad.returncode != 0
+    assert "password authentication failed" in sock_bad.stderr, sock_bad.stderr
+
 
 def test_vendor_store_users(stores_stack):
     stack = stores_stack
