@@ -2,7 +2,7 @@
 title: bulletproofsoftware, base images and vendor-image facts (Task 1.2 / 1.3 evidence)
 project: Bulletproof
 type: decision record
-status: decided 2026-11-08 (Debian fallback); one owner ruling open (cooldown vs fixable HIGH)
+status: decided 2026-11-08 (Debian fallback); owner ruled 2026-11-08 that same-vendor security rebuilds skip the cooldown, so the base moves to Wolfi in Task 1.5's batch
 date: 2026-11-08
 tags: [bulletproof, docker, base-images, wolfi, cooldown, trivy]
 repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/base-images.md
@@ -86,11 +86,16 @@ node-slim has 10 fixable HIGH (apt, zlib1g, undici, brace-expansion).
 So under a strict 14-day cooldown on security fixes, **neither base can be free of fixable HIGH
 today**. Wolfi's fixes are 6 to 10 days old; Debian's are 1 to 4 days old.
 
-# Open owner ruling
+# Owner ruling (2026-11-08): option 1
 
-The owner's hard limit (design 3.6) says every third-party package keeps the 14-day cooldown, and
-Task 9.2 blocks publishing on any fixable HIGH/CRITICAL. Those two rules cannot both hold for any
-base on 2026-11-08. Options, recommended first:
+The owner chose option 1: a same-vendor security rebuild skips the cooldown, pinned by exact
+version plus digest (recorded in plan Revision 3 and design 3.6). Under that rule Wolfi passes all
+four criteria, so per plan Revision 3 the base moves back to Wolfi; Task 1.5's batch re-runs the
+accept test and makes the switch.
+
+The question as put to the owner: the hard limit (design 3.6) said every third-party package keeps
+the 14-day cooldown, and Task 9.2 blocks publishing on any fixable HIGH/CRITICAL. Those two rules
+could not both hold for any base on 2026-11-08. Options, recommended first:
 1. **Security fixes skip the cooldown** when they are a same-version security rebuild from the same
    vendor, pinned by exact version plus digest. Wolfi then passes all four criteria (0 findings),
    and the base can switch back to Wolfi.

@@ -107,7 +107,7 @@ Drafted by Claude on 2026-11-08 from this note's Goals, Anti-goals, Security req
 - Real measurements over estimates: durations come from measured rates (Task 1.6), never guesses.
 
 **Delegation boundaries**
-- *The conductor may do these without asking:* create branches, commits and pull requests in `BulletproofSoftwareAI/bulletproofsoftware`; merge to its `main` once every gate passes; open pull requests on component repos for the work the plan assigns them (Task 2.0 runtime alignment, Milestone 5 governance); and pin any dependency that meets the 14-day cooldown.
+- *The conductor may do these without asking:* create branches, commits and pull requests in `BulletproofSoftwareAI/bulletproofsoftware`; merge to its `main` once every gate passes; open pull requests on component repos for the work the plan assigns them (Task 2.0 runtime alignment, Milestone 5 governance); and pin any dependency that meets the 14-day cooldown or its exceptions in 3.6.
 - *It must ask the owner first:* before cutting a release or tag, publishing images to ghcr.io, merging or releasing in any component repo, inviting any user or changing repo visibility or access, changing anything on the owner's machines or servers or in his global Claude configuration, pinning a version younger than 14 days, spending money, or departing from this design or the plan.
 - *Report:* to the owner at each milestone, with measured numbers.
 - *Scope of "ask first":* it governs the conductor's own actions during the build. The shipped CI's weekly security rebuild may cut a patch release by itself when the image-risk check is clean (the owner, 2026-11-07, reconfirmed 2026-11-08).
@@ -120,7 +120,7 @@ Drafted by Claude on 2026-11-08 from this note's Goals, Anti-goals, Security req
 - Claude Code is never copied into an image; it installs at first start from Anthropic's official installer.
 - Nothing from the owner's private setup ships: personal hostnames, home paths, chat ids, vault paths, notes or personal agent configuration. The exact patterns live in the scrub-gate configuration, outside this repo.
 - No public distribution: the repos and images stay private and invitation-only.
-- Every pinned base image and tool is pinned by version plus digest or checksum and respects the 14-day cooldown. First-party components (the BulletproofSoftwareAI repos in `components.lock`) are exempt from the cooldown (the owner, 2026-11-08); third-party bases, packages and tools are not.
+- Every pinned base image and tool is pinned by version plus digest or checksum and respects the 14-day cooldown. First-party components (the BulletproofSoftwareAI repos in `components.lock`) are exempt from the cooldown (the owner, 2026-11-08); third-party bases, packages and tools are not, except a same-vendor security rebuild (the vendor's own rebuild to fix a CVE), which skips the cooldown and is still pinned by exact version plus digest (the owner, 2026-11-08, later).
 
 **Prohibited behaviors**
 - Stubs, placeholders or "TODO later" code. Every task ships complete, working code with its tests.
@@ -394,7 +394,7 @@ This section was checked 2026-11-07 from each project's licence file. It is a re
 - **Network exposure:** only Caddy is published, by default on 127.0.0.1, and every internal port binds to loopback.
 - **Secrets:** generated per install, mode 0600, never in the image, never in environment variables visible to other services' users, and never on the home page.
 - **Logins:** one admin login with TOTP. Sessions expire. Failed logins are rate-limited and recorded.
-- **Image checks:** image-risk and gitleaks block publishing. The SBOM is published. Every base image and tool is pinned by digest or version and respects the 14-day cooldown.
+- **Image checks:** image-risk and gitleaks block publishing. The SBOM is published. Every base image and tool is pinned by digest or version and respects the 14-day cooldown (with the exceptions in 3.6).
 - **Audit trail:** the governance audit trail and compliance evidence stay on, and the home page shows their health.
 - **Independent check:** an independent verifier pass on the finished image, as for the release (VERDICT style), before the first invited user gets it.
 
