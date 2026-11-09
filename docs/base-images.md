@@ -178,19 +178,21 @@ read-only root.
 
 ## Scan of the Task 1.5 images (2026-11-08)
 
-Images built at commit `1e0e5a7` (before D1, with `libexpat1` 2.10.0-r0), each role for
-linux/arm64 (native) and linux/amd64 (emulated), then `trivy image --scanners vuln --severity
-HIGH,CRITICAL --ignore-unfixed` (trivy 0.69.1). Under D1 each role adds the 2 `libexpat1` HIGH:
-init scans 2 on both architectures with the D1 lock.
+Images built at commit `c80b59f` (D1 and D2 in), each role for linux/arm64 (native) and
+linux/amd64 (emulated; front's Caddy is cross-compiled), then `trivy image --scanners vuln
+--severity HIGH,CRITICAL --ignore-unfixed` (trivy 0.69.1):
 
-| Role | arm64 | amd64 | Notes |
+| Role | arm64 | amd64 | Findings |
 |---|---|---|---|
-| init | 0 | 0 | |
-| python-services | 0 | 0 | s6-overlay 3.2.3.2 and the event-router venv add no finding. In each arch's image, the venv imports pydantic 2.14.1, pyyaml 6.0.3 and uvloop 0.23.0, and lists no pip. |
-| front | **7 HIGH** | **7 HIGH** | All in `/usr/bin/caddy`, the 2.11.7 release binary. Built from source (D2), Caddy has 1 HIGH on both architectures: x/net 0.60.0, CVE-2026-78661 (plus the 2 `libexpat1` HIGH of D1). |
+| init | 2 HIGH | 2 HIGH | `libexpat1` 2.9.0-r0: CVE-2026-113351, CVE-2026-115506 (D1; the fix cools 2026-11-16) |
+| python-services | 2 HIGH | 2 HIGH | the same two `libexpat1`. s6-overlay 3.2.3.2 and the event-router venv add none |
+| front | 3 HIGH | 3 HIGH | the same two `libexpat1`, plus `/usr/bin/caddy`: golang.org/x/net 0.60.0, CVE-2026-78661 (D2; x/net 0.62.0 cools 2026-11-10) |
 
 `uname -m` gives `aarch64` and `x86_64`, and `python3 --version` gives `Python 3.14.8` in all six.
-The amd64 `s6-svscan` and `caddy` are x86-64 ELF binaries, and `caddy version` gives `v2.11.7`.
+In the amd64 front image `caddy build-info` reports `go1.26.10` and `GOARCH=amd64`. Before D1 and
+D2 (commit `1e0e5a7`) the counts were 0, 0 and 7 (all 7 in Caddy's release binary). So from
+2026-11-16, with `libexpat1` re-pinned and x/net 0.62.0 cooled, every role is expected to scan
+clean; that needs a re-scan to confirm.
 
 ## Decision D2: Caddy built from source
 
