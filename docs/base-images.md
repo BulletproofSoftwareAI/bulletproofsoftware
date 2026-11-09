@@ -334,10 +334,11 @@ only by an image build against the live signed index.
 **The fixes** (each with failing tests first, and each new check shown to be needed by removing it
 and watching its test fail):
 1. `names_version()` refuses a version followed by a pre-release or build tag at *any* place it
-   appears (`-rc1`, `.rc.1`, `_alpha`, `.beta2`, `~pre1`, `-dev`, `b1`, `-a1`, `+build4`, any
-   case), and every dotted number in the URL's last two path segments must be the version, so
-   `v1.2.3/t-1.2.4.tar.gz` is refused. Architecture words (`-amd64`, `_arm64`, `.darwin`) still
-   pass.
+   appears (`-rc1`, `.rc.1`, `_alpha`, `.beta2`, `~pre1`, `-dev`, `-canary.4`, `-next.1`,
+   `-unstable`, `b1`, `-a1`, `+build4`, any case), and every dotted number in the URL's last two
+   path segments must be the version, so `v1.2.3/t-1.2.4.tar.gz` is refused. Architecture words
+   (`-amd64`, `_arm64`, `.darwin`) still pass. This fails closed: a future archive whose name
+   carries an OS or libc version (`-ubuntu-22.04`) is refused until the rule is widened for it.
 2. `install_wolfi_python.sh` keeps a byte copy of the checked index, runs `apk add
    --cache-max-age 525600` (apk-tools 2.14.10 then uses its cache; `--no-cache` fetches a new
    index, which a probe showed as a `fetch …/APKINDEX.tar.gz` line), and fails if the index
@@ -345,8 +346,14 @@ and watching its test fail):
 3. The cooldown runs in the build: `install_wolfi_python.sh` (cutoff 14 days before the build,
    and every cooled and `rebuild_of` build 14 days old by its `t:`); `fetch_verified.py`, for
    `build/third-party.lock` (dates well formed, published not after pinned, pinned not in the
-   future, a `cooled` entry published 14 days before it was pinned), the same gap; and
-   `build/check_go_published.py` for Caddy's modules, against the proxy's own `.info`.
+   future, and a `cooled` entry published 14 full days before it was pinned, which with dates
+   only means 15 dates), the same gap; and `build/check_go_published.py` for Caddy's modules,
+   against the proxy's own `.info` (its `dep` and `=>` lines must be in `go version -m`'s exact
+   tab format, or the build fails).
+
+The Gemini review of the fixes (`72fa775..928a244`) gave PASS_WITH_FINDINGS (three LOW: the
+pre-release words above, the date-only cooldown of `third-party.lock`, space-separated build-info
+lines). Two targeted re-reviews of the remediation followed; the second gave PASS with no findings.
 
 # History: the first accept test and the Debian fallback
 

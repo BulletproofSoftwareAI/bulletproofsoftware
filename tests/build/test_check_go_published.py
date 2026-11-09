@@ -144,6 +144,16 @@ def test_a_module_younger_than_14_days_at_build_time_fails(tmp_path):
     assert cgp.check(record, buildinfo, cache, now + dt.timedelta(hours=11))[1] == []
 
 
+@pytest.mark.parametrize("line", ["\tdep golang.org/x/net v0.60.0 h1:c=", "dep golang.org/x/net v0.60.0",
+                                  "\t=> golang.org/x/net v0.0.0-evil h1:e=", "\tdep\tgolang.org/x/net",
+                                  "\tdep\tgolang.org/x/net\tv0.60.0 h1:c=",
+                                  "\t=>\tgolang.org/x/net\tv0.0.0-evil h1:e="])
+def test_a_dep_or_replacement_line_not_in_go_s_tab_format_is_refused(tmp_path, line):
+    """go version -m separates fields with tabs; anything else is malformed, not skipped."""
+    with pytest.raises(ValueError, match="cannot read build info line"):
+        cgp.check(RECORD, BUILDINFO + line + "\n", modcache(tmp_path), NOW)
+
+
 @pytest.mark.parametrize("record, needle", [
     (RECORD.replace("cutoff=2026-10-25\n", ""), "must start with cutoff=YYYY-MM-DD"),
     ("cutoff=25.10.2026\n" + RECORD.split("\n", 1)[1], "must start with cutoff=YYYY-MM-DD"),

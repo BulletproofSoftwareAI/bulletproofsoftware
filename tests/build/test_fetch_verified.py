@@ -124,8 +124,8 @@ def test_unsupported_architectures_are_refused(tmp_path, arch):
      "tool.amd64: url does not name version 1.2.3"),
     # The date rules are enforced by the build, not only by these tests (Gemini round-2 LOW 3).
     (lambda t: t.replace('published = "2026-10-01"', 'published = "2026-10-26"'),
-     "tool: a cooled pin must be published at least 14 days before it is pinned: "
-     "published 2026-10-26, pinned 2026-11-08"),
+     "tool: a cooled pin must be published at least 14 full days before it is pinned (15 dates, "
+     "as the lock records dates only): published 2026-10-26, pinned 2026-11-08"),
     (lambda t: t.replace('published = "2026-10-01"', 'published = "2026-11-09"')
                 .replace('rule = "cooled"', 'rule = "security"\nfixes = ["CVE-1-2"]'),
      "tool: published 2026-11-09 is after pinned 2026-11-08"),
@@ -156,16 +156,21 @@ def test_a_security_pin_skips_the_cooldown_but_not_the_dates(tmp_path):
     assert fv.load(lock, today=TODAY)["tool"]["rule"] == "security"
 
 
-def test_the_cooldown_is_counted_in_whole_days(tmp_path):
-    """Exactly 14 days before pinning is cooled; 13 is not."""
+@pytest.mark.parametrize("published, ok", [
+    ("2026-10-24", True),   # 15 dates before pinning: at least 14 full days
+    ("2026-10-25", False),  # 14 dates: as little as 13 days and 1 s (23:59:59 to 00:00:00)
+])
+def test_the_cooldown_is_14_full_days_in_dates(tmp_path, published, ok):
+    """The lock has dates only, so cooled means 15 dates between published and
+    pinned; pinned is not after today, so every build is at least that old."""
     blobs = {"amd64": tarball({"a": b""}), "arm64": tarball({"a": b""})}
     lock = write_lock(tmp_path, blobs)
-    text = lock.read_text()
-    lock.write_text(text.replace('published = "2026-10-01"', 'published = "2026-10-25"'))
-    fv.load(lock, today=TODAY)
-    lock.write_text(text.replace('published = "2026-10-01"', 'published = "2026-10-26"'))
-    with pytest.raises(fv.LockError, match="at least 14 days"):
-        fv.load(lock, today=TODAY)
+    lock.write_text(lock.read_text().replace('published = "2026-10-01"', f'published = "{published}"'))
+    if ok:
+        fv.load(lock, today=dt.date(2026, 11, 8))  # buildable on its pinning date
+    else:
+        with pytest.raises(fv.LockError, match="at least 14 full days before it is pinned"):
+            fv.load(lock, today=TODAY)
 
 
 def test_today_is_the_utc_date_by_default(tmp_path):
@@ -224,6 +229,9 @@ def test_go_toolchain_archives_are_the_only_other_origin(url, ok):
     ("https://github.com/o/r/releases/download/v1.2.3-a1/t.tar.gz", "1.2.3", False),
     ("https://dl.google.com/go/go1.26.10rc1.linux-amd64.tar.gz", "1.26.10", False),
     ("https://github.com/o/r/releases/download/v1.2.3-RC1/t.tar.gz", "1.2.3", False),
+    ("https://github.com/o/r/releases/download/v1.2.3-canary.4/t.tar.gz", "1.2.3", False),
+    ("https://github.com/o/r/releases/download/v1.2.3-next.1/t.tar.gz", "1.2.3", False),
+    ("https://github.com/o/r/releases/download/v1.2.3-unstable/t.tar.gz", "1.2.3", False),
     # The tag names the version but the file names another one.
     ("https://github.com/o/r/releases/download/v1.2.3/t-1.2.4.tar.gz", "1.2.3", False),
     ("https://github.com/o/r/releases/download/v1.2.3/t-1.2.3.1-linux.tar.gz", "1.2.3", False),

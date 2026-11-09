@@ -70,15 +70,20 @@ def read_record(text: str) -> tuple[dt.date, dict[tuple[str, str], dt.datetime]]
 
 
 def read_deps(text: str) -> tuple[list[tuple[str, str]], list[str]]:
-    """The (path, version) of every dep line, and every replacement line."""
+    """The (path, version) of every dep line, and every replacement line. go
+    version -m separates fields with tabs and none holds whitespace; a dep or =>
+    line in any other shape is malformed (ValueError), never skipped."""
     deps, replaced = [], []
     for line in text.splitlines():
+        words = line.split()
+        if not words or words[0] not in ("dep", "=>"):
+            continue
         fields = line.strip().split("\t")
+        if fields != words or len(fields) < 3:
+            raise ValueError(f"cannot read build info line {line!r}")
         if fields[0] == "dep":
-            if len(fields) < 3:
-                raise ValueError(f"cannot read build info line {line!r}")
             deps.append((fields[1], fields[2]))
-        elif fields[0] == "=>":
+        else:
             replaced.append(line.strip())
     return deps, replaced
 

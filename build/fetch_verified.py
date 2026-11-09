@@ -17,7 +17,9 @@ each must exist).
 Every entry's dates are checked too, so the cooldown holds in the build and not
 only in tests/build: published and pinned are YYYY-MM-DD, published is not after
 pinned, pinned is not after today (UTC), and a "cooled" entry was published at
-least 14 days before it was pinned ("security" entries skip the cooldown).
+least 14 full days before it was pinned (15 dates, since the lock records dates
+only), so it is at least that old at every build; "security" entries skip the
+cooldown.
 
 Exit codes: 0 fetched and extracted; 1 download or checksum failure; 2 usage or
 lock error.
@@ -47,9 +49,13 @@ REQUIRED = ("version", "published", "pinned", "rule", "license", "source", "file
 
 
 COOLDOWN = dt.timedelta(days=14)
+FULL_COOLDOWN_DATES = COOLDOWN + dt.timedelta(days=1)
 # A pre-release or build tag right after a version (-rc1, .rc.1, _alpha, .beta2,
-# ~pre1, -dev, b1, -a1, +build4), any case.
-PRERELEASE = re.compile(r"\+|[-_.~]?(?:rc|alpha|beta|pre|preview|dev|snapshot|nightly)"
+# ~pre1, -dev, -canary.4, -next.1, -unstable, b1, -a1, +build4), any case. A
+# version followed by another dotted number (an OS or libc version such as
+# -ubuntu-22.04) is refused too, by the tail check below: that fails closed.
+PRERELEASE = re.compile(r"\+|[-_.~]?(?:rc|alpha|beta|pre|preview|dev|snapshot|nightly"
+                        r"|canary|next|unstable)"
                         r"|[-_.~]?[ab][0-9]", re.I)
 DOTTED = re.compile(r"(?<![0-9.])[0-9]+(?:\.[0-9]+)+")
 
@@ -90,9 +96,12 @@ def check_dates(name: str, entry: dict, today: dt.date) -> None:
         raise LockError(f"{name}: pinned {pinned} is in the future (today is {today}, UTC)")
     if published > pinned:
         raise LockError(f"{name}: published {published} is after pinned {pinned}")
-    if entry["rule"] == "cooled" and published > pinned - COOLDOWN:
-        raise LockError(f"{name}: a cooled pin must be published at least 14 days before it is "
-                        f"pinned: published {published}, pinned {pinned}")
+    # Dates only: published at 23:59:59 on day P is 14 full days old from day P + 15.
+    # Pinned is not after today, so every build is then at least that old too.
+    if entry["rule"] == "cooled" and published + FULL_COOLDOWN_DATES > pinned:
+        raise LockError(f"{name}: a cooled pin must be published at least 14 full days before it "
+                        f"is pinned (15 dates, as the lock records dates only): published "
+                        f"{published}, pinned {pinned}")
 MAX_BYTES = 256 * 1024 * 1024
 
 
