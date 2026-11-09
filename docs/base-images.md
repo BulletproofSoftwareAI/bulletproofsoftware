@@ -2,7 +2,7 @@
 title: bulletproofsoftware, base images and vendor-image facts (Task 1.2 / 1.3 evidence)
 project: Bulletproof
 type: decision record
-status: decided 2026-11-08 (later) - Wolfi, under the owner's ruling read strictly (same upstream version only, D1, pending his review); libexpat1 at the cooled 2.9.0 with 2 HIGH until 2026-11-16; Task 1.5 third-party tools recorded
+status: decided 2026-11-08 (later) - Wolfi, under the owner's ruling read strictly (same upstream version only, D1, confirmed by the owner 2026-11-10); libexpat1 at the cooled 2.9.0 with 2 HIGH until 2026-11-16; Task 1.5 third-party tools recorded
 date: 2026-11-08
 tags: [bulletproof, docker, base-images, wolfi, cooldown, trivy]
 repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/base-images.md
@@ -49,8 +49,13 @@ The cutoff is a line of the lock itself (`cutoff=2026-10-25`), so the installer 
 after it. None of the dates is taken on trust: after `apk update` has fetched the APKINDEX and
 verified its signature, the installer requires every pin and every `rebuild_of` build to be in
 that index with a build time (`t:`) on the recorded UTC date, and stops the build if the index
-cannot be read. A real build logs `install_wolfi_python: signed APKINDEX: 36 pins and 1
-rebuild_of builds listed with the recorded build dates (cutoff 2026-10-25)`.
+cannot be read. The cooldown itself is also checked in the build: the cutoff must be at least
+14 days (UTC dates) before the build, and every `cooled` pin and `rebuild_of` build must be at
+least 14 days old at the build's time by its `t:` (security pins skip the cooldown). `apk add`
+then installs from that same cached index (`--cache-max-age 525600`; `--no-cache` would fetch a
+new one), and the build fails if the index files changed during the install. A real build logs
+`install_wolfi_python: signed APKINDEX: 36 pins and 1 rebuild_of builds listed with the
+recorded build dates (cutoff 2026-10-25)` and no `fetch` line from `apk add`.
 `tests/build/test_wolfi_python_lock.py` drives the same checks with an index fixture, with
 negative controls for each rule (among them a fabricated `rebuild_of` that the index dates
 differently) and the old `libexpat1=2.10.0-r0` line.
@@ -100,7 +105,8 @@ How Wolfi's Python differs from the Debian base, and what the images do about it
 
 ## Decision D1: libexpat1 stays at the cooled 2.9.0
 
-> [!note] Made autonomously during the owner's flight 2026-11-08, pending his review.
+> [!note] Made autonomously during the owner's flight 2026-11-08; **confirmed by the owner on 2026-11-10**
+> (strict reading kept; widening the exception to a new upstream minor was rejected).
 > The ruling is read strictly: a "same-vendor security rebuild" is the same upstream version
 > rebuilt to fix a CVE. A new upstream release (2.9.0 -> 2.10.0) does not qualify, so
 > `libexpat1` is pinned to its newest cooled build, **2.9.0-r0** (built 2026-10-06), and
@@ -204,7 +210,9 @@ clean; that needs a re-scan to confirm.
 
 ## Decision D2: Caddy built from source
 
-> [!note] Made autonomously during the owner's flight 2026-11-08, pending his review.
+> [!note] Made autonomously during the owner's flight 2026-11-08; **confirmed by the owner on 2026-11-10**
+> (keep the source build and move to x/net 0.62.0 once it cools; Caddy 2.11.9 and the 2.11.7
+> release binary were rejected).
 > Caddy's release binaries carry fixable HIGH findings in their Go modules, and no Caddy release
 > is both cooled and clean, so the front image builds the cooled Caddy 2.11.7 from source with
 > cooled, fixed inputs (the first of the three options below). Result: **1 fixable HIGH** left in
@@ -239,7 +247,7 @@ cooled inputs, which D2 takes; (2) take 2.11.9 under a wider reading of the ruli
   `go.mod` and `go.sum` were generated with that toolchain; `go mod verify` passed.
 - Every module the build compiles (164, every `require` of the tidy `go.mod`) was published on or
   before the cutoff, per `proxy.golang.org`. `build/check_go_cooldown.py` writes the record,
-  `build/caddy/modules.published`. The newest are go-jose v4.1.6 (2026-10-14T22:46:21Z),
+  `build/caddy/modules.published`, whose first line is the cutoff (`cutoff=2026-10-25`). The newest are go-jose v4.1.6 (2026-10-14T22:46:21Z),
   x/net v0.60.0 (2026-10-08T17:22:58Z) and Caddy v2.11.7 (2026-10-03T05:06:18Z).
   `tests/build/test_caddy_build.py` fails if the record and `go.mod` differ or a date is past
   the cutoff.
@@ -253,9 +261,14 @@ cooled inputs, which D2 takes; (2) take 2.11.9 under a wider reading of the ruli
   `CGO_ENABLED=0`. The builder runs on the build machine's platform and cross-compiles for the
   target, so an amd64 image is not compiled under emulation.
 - The build fails unless `go version -m` reports go1.26.10, Caddy v2.11.7, x/net v0.60.0,
-  go-jose v4.1.6, `-trimpath=true`, `CGO_ENABLED=0` and the target `GOARCH`, and unless every
-  `dep` line (path and version) is a module `modules.published` records, with no `=>`
-  replacement. The resulting
+  go-jose v4.1.6, `-trimpath=true`, `CGO_ENABLED=0` and the target `GOARCH`, and unless
+  `build/check_go_published.py` passes: every `dep` line (path and version) is a module
+  `modules.published` records, with no `=>` replacement; the record's cutoff is at least 14 days
+  before the build; and for every compiled module the `.info` that `proxy.golang.org` served this
+  build (in the module cache) names the version, dates it exactly as recorded, and dates it at
+  least 14 days before the build. A real build logs `check_go_published: caddy: 160 compiled
+  modules, all in modules.published, dated by the module proxy as recorded and at least 14 days
+  before this build`. The resulting
   `caddy version` is `v2.11.7 h1:yj0Y4fYZGPkSvibBJ1sTWE33xC0fxztVyXEW5iIdUT4=`, the same module
   hash as the release.
 - The runtime stage copies only the binary and two licences (Caddy's Apache-2.0, and Go's, whose
@@ -290,11 +303,11 @@ front door is published on 127.0.0.1 only.
   pin's content is only as fixed as the index that serves it. Adding the index's `C:` checksum
   per package and architecture would pin the content itself.
 
-## Owner items: Gemini review of Task 1.5 round 2 (2026-11-09)
+## Gemini review of Task 1.5 round 2 (2026-11-09): three LOW findings, fixed
 
 The Gemini review of `68a1291..f2710ef` gave PASS_WITH_FINDINGS, with three LOW findings and no
-others. Each one was checked against the code. They are parked here for the owner to decide on;
-none blocks Task 1.5.
+others. Each one was checked against the code and parked here; on 2026-11-10 the owner chose to
+fix all three. The findings as parked, then the fixes:
 
 1. **`names_version()` accepts a pre-release suffix** (`build/fetch_verified.py`). The lookahead
    `(?![0-9]|\.[0-9])` rejects `1.2.30` and `1.2.3.1` but accepts `v1.2.3-rc1`, `_alpha` and
@@ -317,6 +330,23 @@ none blocks Task 1.5.
 The review also noted that `test_real_lock_passes_the_installer` builds its fake APKINDEX from the
 lock's own dates. That test proves the installer's logic, not the dates; the dates are proved
 only by an image build against the live signed index.
+
+**The fixes** (each with failing tests first, and each new check shown to be needed by removing it
+and watching its test fail):
+1. `names_version()` refuses a version followed by a pre-release or build tag at *any* place it
+   appears (`-rc1`, `.rc.1`, `_alpha`, `.beta2`, `~pre1`, `-dev`, `b1`, `-a1`, `+build4`, any
+   case), and every dotted number in the URL's last two path segments must be the version, so
+   `v1.2.3/t-1.2.4.tar.gz` is refused. Architecture words (`-amd64`, `_arm64`, `.darwin`) still
+   pass.
+2. `install_wolfi_python.sh` keeps a byte copy of the checked index, runs `apk add
+   --cache-max-age 525600` (apk-tools 2.14.10 then uses its cache; `--no-cache` fetches a new
+   index, which a probe showed as a `fetch …/APKINDEX.tar.gz` line), and fails if the index
+   files changed during the install.
+3. The cooldown runs in the build: `install_wolfi_python.sh` (cutoff 14 days before the build,
+   and every cooled and `rebuild_of` build 14 days old by its `t:`); `fetch_verified.py`, for
+   `build/third-party.lock` (dates well formed, published not after pinned, pinned not in the
+   future, a `cooled` entry published 14 days before it was pinned), the same gap; and
+   `build/check_go_published.py` for Caddy's modules, against the proxy's own `.info`.
 
 # History: the first accept test and the Debian fallback
 
