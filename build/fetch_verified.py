@@ -14,6 +14,11 @@ extracted under DEST with tarfile's "tar" filter, which refuses members that
 would land outside DEST. With --member, only those members are extracted (and
 each must exist).
 
+Every entry's dates are checked too, so the cooldown holds in the build and not
+only in tests/build: published and pinned are YYYY-MM-DD, published is not after
+pinned, pinned is not after today (UTC), and a "cooled" entry was published at
+least 14 days before it was pinned ("security" entries skip the cooldown).
+
 Exit codes: 0 fetched and extracted; 1 download or checksum failure; 2 usage or
 lock error.
 """
@@ -21,6 +26,7 @@ lock error.
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import hashlib
 import io
 import re
@@ -40,12 +46,53 @@ URL = re.compile(r"^(?:https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/relea
 REQUIRED = ("version", "published", "pinned", "rule", "license", "source", "files")
 
 
+COOLDOWN = dt.timedelta(days=14)
+# A pre-release or build tag right after a version (-rc1, .rc.1, _alpha, .beta2,
+# ~pre1, -dev, b1, -a1, +build4), any case.
+PRERELEASE = re.compile(r"\+|[-_.~]?(?:rc|alpha|beta|pre|preview|dev|snapshot|nightly)"
+                        r"|[-_.~]?[ab][0-9]", re.I)
+DOTTED = re.compile(r"(?<![0-9.])[0-9]+(?:\.[0-9]+)+")
+
+
 def names_version(url: str, version: str) -> bool:
-    """True when URL names VERSION as a whole: not preceded by a digit or a dot,
-    and not followed by a digit or by a dot and a digit. So "v1.26.10/",
-    "go1.26.10.linux" and "#go1.26.10" name 1.26.10, but "go1.26.10" does not
-    name 1.26.1 or 26.10, and "1.26.10" does not name 1.26."""
-    return re.search(rf"(?<![0-9.]){re.escape(version)}(?![0-9]|\.[0-9])", url) is not None
+    """True when URL names VERSION as a whole and names no other version.
+
+    VERSION must appear not preceded by a digit or a dot, and not followed by a
+    digit or by a dot and a digit; no place it appears may be followed by a
+    pre-release or build tag. So "v1.26.10/", "go1.26.10.linux", "#go1.26.10"
+    and "t-1.2.3-amd64" name their version, but
+    "go1.26.10" does not name 1.26.1 or 26.10, "1.26.10" does not name 1.26, and
+    "v1.2.3-rc1", "1.2.3b1" and "1.2.3+build4" do not name 1.2.3. And every dotted
+    number in the URL's last two path segments (the release tag and the file, or
+    a source page and its anchor) must be VERSION, so "v1.2.3/t-1.2.4.tar.gz"
+    names no version. The sha256 in the lock fixes the bytes; this keeps what the
+    URL claims honest too."""
+    ends = [m.end() for m in re.finditer(rf"(?<![0-9.]){re.escape(version)}(?![0-9]|\.[0-9])", url)]
+    if not ends or any(PRERELEASE.match(url, end) for end in ends):
+        return False
+    tail = "/".join(url.split("/")[-2:])
+    return all(number == version for number in DOTTED.findall(tail))
+
+
+def check_dates(name: str, entry: dict, today: dt.date) -> None:
+    """The cooldown rules for one entry, in the build (see the module docstring)."""
+    days = {}
+    for key in ("published", "pinned"):
+        value = entry[key]
+        try:
+            if not (isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value)):
+                raise ValueError
+            days[key] = dt.date.fromisoformat(value)
+        except ValueError:
+            raise LockError(f"{name}: {key} must be a YYYY-MM-DD date, got {value!r}") from None
+    published, pinned = days["published"], days["pinned"]
+    if pinned > today:
+        raise LockError(f"{name}: pinned {pinned} is in the future (today is {today}, UTC)")
+    if published > pinned:
+        raise LockError(f"{name}: published {published} is after pinned {pinned}")
+    if entry["rule"] == "cooled" and published > pinned - COOLDOWN:
+        raise LockError(f"{name}: a cooled pin must be published at least 14 days before it is "
+                        f"pinned: published {published}, pinned {pinned}")
 MAX_BYTES = 256 * 1024 * 1024
 
 
@@ -57,7 +104,9 @@ class LockError(Exception):
     """The lock or the arguments are invalid (exit 2)."""
 
 
-def load(lock: Path) -> dict:
+def load(lock: Path, today: dt.date | None = None) -> dict:
+    if today is None:
+        today = dt.datetime.now(dt.timezone.utc).date()
     try:
         data = tomllib.loads(lock.read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError) as exc:
@@ -73,6 +122,7 @@ def load(lock: Path) -> dict:
             raise LockError(f"{name}: rule must be cooled or security")
         if entry["rule"] == "security" and not entry.get("fixes"):
             raise LockError(f"{name}: a security pin must list fixes")
+        check_dates(name, entry, today)
         for key, f in entry["files"].items():
             if key not in ("noarch", *ARCHES):
                 raise LockError(f"{name}: unknown file key {key!r}")

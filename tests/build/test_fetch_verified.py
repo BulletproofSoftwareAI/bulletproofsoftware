@@ -10,6 +10,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import io
+import re
 import sys
 import tarfile
 from pathlib import Path
@@ -18,6 +19,8 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LOCK = REPO_ROOT / "build" / "third-party.lock"
+# The build date the lock tests run as (load() takes the UTC date now by default).
+TODAY = dt.date(2026, 11, 20)
 sys.path.insert(0, str(REPO_ROOT / "build"))
 import fetch_verified as fv  # noqa: E402
 
@@ -116,6 +119,22 @@ def test_unsupported_architectures_are_refused(tmp_path, arch):
     # Only the URL disagrees: a substring of the version is not the version.
     (lambda t: t.replace("download/v1.2.3/tool-amd64", "download/v1.2.30/tool-amd64"),
      "tool.amd64: url does not name version 1.2.3"),
+    # A pre-release behind the pinned version, in a URL whose sha256 still matches.
+    (lambda t: t.replace("download/v1.2.3/tool-amd64", "download/v1.2.3-rc1/tool-amd64"),
+     "tool.amd64: url does not name version 1.2.3"),
+    # The date rules are enforced by the build, not only by these tests (Gemini round-2 LOW 3).
+    (lambda t: t.replace('published = "2026-10-01"', 'published = "2026-10-26"'),
+     "tool: a cooled pin must be published at least 14 days before it is pinned: "
+     "published 2026-10-26, pinned 2026-11-08"),
+    (lambda t: t.replace('published = "2026-10-01"', 'published = "2026-11-09"')
+                .replace('rule = "cooled"', 'rule = "security"\nfixes = ["CVE-1-2"]'),
+     "tool: published 2026-11-09 is after pinned 2026-11-08"),
+    (lambda t: t.replace('pinned = "2026-11-08"', 'pinned = "2026-11-21"'),
+     "tool: pinned 2026-11-21 is in the future"),
+    (lambda t: t.replace('published = "2026-10-01"', 'published = "1 Oct 2026"'),
+     "tool: published must be a YYYY-MM-DD date"),
+    (lambda t: t.replace('pinned = "2026-11-08"', 'pinned = 2026-11-08'),
+     "tool: pinned must be a YYYY-MM-DD date"),
     (lambda t: t.replace('rule = "cooled"', 'rule = "latest"'), "rule must be cooled or security"),
     (lambda t: t.replace('rule = "cooled"', 'rule = "security"'), "must list fixes"),
     (lambda t: t.replace('license = "MIT"\n', ""), "missing license"),
@@ -125,7 +144,37 @@ def test_lock_rules(tmp_path, edit, message):
     blobs = {"amd64": tarball({"a": b""}), "arm64": tarball({"a": b""})}
     lock = write_lock(tmp_path, blobs)
     lock.write_text(edit(lock.read_text()))
-    with pytest.raises(fv.LockError, match=message):
+    with pytest.raises(fv.LockError, match=re.escape(message)):
+        fv.load(lock, today=TODAY)
+
+
+def test_a_security_pin_skips_the_cooldown_but_not_the_dates(tmp_path):
+    blobs = {"amd64": tarball({"a": b""}), "arm64": tarball({"a": b""})}
+    lock = write_lock(tmp_path, blobs)
+    lock.write_text(lock.read_text().replace('published = "2026-10-01"', 'published = "2026-11-07"')
+                    .replace('rule = "cooled"', 'rule = "security"\nfixes = ["CVE-1-2"]'))
+    assert fv.load(lock, today=TODAY)["tool"]["rule"] == "security"
+
+
+def test_the_cooldown_is_counted_in_whole_days(tmp_path):
+    """Exactly 14 days before pinning is cooled; 13 is not."""
+    blobs = {"amd64": tarball({"a": b""}), "arm64": tarball({"a": b""})}
+    lock = write_lock(tmp_path, blobs)
+    text = lock.read_text()
+    lock.write_text(text.replace('published = "2026-10-01"', 'published = "2026-10-25"'))
+    fv.load(lock, today=TODAY)
+    lock.write_text(text.replace('published = "2026-10-01"', 'published = "2026-10-26"'))
+    with pytest.raises(fv.LockError, match="at least 14 days"):
+        fv.load(lock, today=TODAY)
+
+
+def test_today_is_the_utc_date_by_default(tmp_path):
+    """Without today=, load() takes the UTC date now: a pin dated tomorrow fails."""
+    blobs = {"amd64": tarball({"a": b""}), "arm64": tarball({"a": b""})}
+    lock = write_lock(tmp_path, blobs)
+    tomorrow = (dt.datetime.now(dt.timezone.utc).date() + dt.timedelta(days=1)).isoformat()
+    lock.write_text(lock.read_text().replace('pinned = "2026-11-08"', f'pinned = "{tomorrow}"'))
+    with pytest.raises(fv.LockError, match="is in the future"):
         fv.load(lock)
 
 
@@ -163,6 +212,29 @@ def test_go_toolchain_archives_are_the_only_other_origin(url, ok):
     ("https://github.com/o/r/releases/download/v13.2.3/t.tar.gz", "3.2.3", False),
     ("https://go.dev/dl/#go1.26.10", "1.26.10", True),
     ("https://go.dev/dl/#go1.26.100", "1.26.10", False),
+    # A pre-release or build of the version is not the version (Gemini round-2 LOW 1).
+    ("https://github.com/o/r/releases/download/v1.2.3-rc1/t.tar.gz", "1.2.3", False),
+    ("https://github.com/o/r/releases/download/v1.2.3/t-1.2.3-rc.1.tar.gz", "1.2.3", False),
+    ("https://github.com/o/r/releases/download/v1.2.3_alpha/t.tar.gz", "1.2.3", False),
+    ("https://github.com/o/r/releases/download/v1.2.3.beta2/t.tar.gz", "1.2.3", False),
+    ("https://github.com/o/r/releases/download/v1.2.3+build4/t.tar.gz", "1.2.3", False),
+    ("https://github.com/o/r/releases/download/v1.2.3~pre1/t.tar.gz", "1.2.3", False),
+    ("https://github.com/o/r/releases/download/v1.2.3-dev/t.tar.gz", "1.2.3", False),
+    ("https://github.com/o/r/releases/download/v1.2.3b1/t.tar.gz", "1.2.3", False),
+    ("https://github.com/o/r/releases/download/v1.2.3-a1/t.tar.gz", "1.2.3", False),
+    ("https://dl.google.com/go/go1.26.10rc1.linux-amd64.tar.gz", "1.26.10", False),
+    ("https://github.com/o/r/releases/download/v1.2.3-RC1/t.tar.gz", "1.2.3", False),
+    # The tag names the version but the file names another one.
+    ("https://github.com/o/r/releases/download/v1.2.3/t-1.2.4.tar.gz", "1.2.3", False),
+    ("https://github.com/o/r/releases/download/v1.2.3/t-1.2.3.1-linux.tar.gz", "1.2.3", False),
+    # Architecture and platform words after the version still name it.
+    ("https://github.com/o/r/releases/download/v1.2.3/t-1.2.3-amd64.tar.gz", "1.2.3", True),
+    ("https://github.com/o/r/releases/download/v1.2.3/t-1.2.3_arm64.tar.gz", "1.2.3", True),
+    ("https://github.com/o/r/releases/download/v1.2.3/t-1.2.3-aarch64.tar.xz", "1.2.3", True),
+    ("https://github.com/o/r/releases/download/v1.2.3/t-1.2.3.darwin-arm64.tar.gz", "1.2.3", True),
+    ("https://github.com/o/r/releases/download/v3.2.3.2/s6-overlay-x86_64.tar.xz", "3.2.3.2", True),
+    # Digits elsewhere in the owner or repository name are not a second version.
+    ("https://github.com/o2.0/r/releases/download/v1.2.3/t.tar.gz", "1.2.3", True),
 ])
 def test_names_version_is_exact(url, version, ok):
     assert fv.names_version(url, version) is ok
