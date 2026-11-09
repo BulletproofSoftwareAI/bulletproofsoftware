@@ -173,6 +173,69 @@ def test_allow_list_accepts_loopback_and_resolved_names_only(monkeypatch):
     assert asyncio.run(go()) == [True, True, True, False, False, False]
 
 
+def test_health_has_its_own_connection_limit():
+    gw_mod = load_gateway()
+    assert (gw_mod.FORWARD_CONNECTIONS, gw_mod.HEALTH_CONNECTIONS) == (256, 16)
+
+
+async def idle_relay_then_healthz(gw_mod, check: Path, forward_limit: int,
+                                  health_limit: int) -> tuple[int, int, bytes]:
+    """Fill every forward slot with an idle relayed connection, queue one more, then
+    ask /healthz. Returns (upstream connections, forward connections, /healthz reply)."""
+    upstream: list[asyncio.StreamWriter] = []
+
+    async def hold(_r, w):  # an upstream that accepts and never answers
+        upstream.append(w)
+
+    up = await asyncio.start_server(hold, "127.0.0.1", 0)
+    gw = gw_mod.Gateway([], up.sockets[0].getsockname()[1], [str(check)], 5,
+                        forward_limit=forward_limit, health_limit=health_limit)
+    fwd = await asyncio.start_server(gw.forward, "127.0.0.1", 0)
+    hc = await asyncio.start_server(gw.health, "127.0.0.1", 0)
+    clients = []
+    try:
+        for _ in range(forward_limit + 1):
+            clients.append(await asyncio.open_connection("127.0.0.1", fwd.sockets[0].getsockname()[1]))
+        for _ in range(100):  # until every slot holds its upstream connection
+            if len(upstream) >= forward_limit:
+                break
+            await asyncio.sleep(0.02)
+        await asyncio.sleep(0.2)  # the extra connection must stay queued, not relayed
+        held = len(upstream)
+        r, w = await asyncio.open_connection("127.0.0.1", hc.sockets[0].getsockname()[1])
+        w.write(b"GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n")
+        await w.drain()
+        try:
+            reply = await asyncio.wait_for(r.read(), timeout=5)
+        except asyncio.TimeoutError:
+            reply = b""
+        w.close()
+        return held, len(clients), reply
+    finally:
+        for _, cw in clients:
+            cw.close()
+        for uw in upstream:
+            uw.close()
+        for srv in (fwd, hc, up):
+            srv.close()
+
+
+def test_healthz_answers_while_every_forward_slot_is_held(tmp_path):
+    """Idle relayed connections (kept up to IDLE_TIMEOUT_S) cannot starve /healthz."""
+    gw_mod = load_gateway()
+    check = tmp_path / "check"
+    check.write_text("#!/bin/sh\necho 'healthcheck: ok: event-router stack-gateway'\n")
+    check.chmod(0o755)
+    held, opened, reply = asyncio.run(idle_relay_then_healthz(gw_mod, check, 4, 2))
+    assert (held, opened) == (4, 5), "the forward slots were not all held (the 5th must queue)"
+    assert reply.startswith(b"HTTP/1.1 200 OK\r\n"), reply
+    assert reply.endswith(b"\r\n\r\nhealthcheck: ok: event-router stack-gateway\n"), reply
+    # Control: with no health slot at all, the same request gets no answer, so the
+    # test would see a starved listener.
+    held, _, reply = asyncio.run(idle_relay_then_healthz(gw_mod, check, 4, 0))
+    assert held == 4 and reply == b"", reply
+
+
 @pytest.fixture
 def gateway(router, tmp_path):
     port, _ = router

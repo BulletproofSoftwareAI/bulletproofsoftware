@@ -14,6 +14,9 @@ Two listeners:
     the same check Docker runs for this container, and answers 200 when it
     passes and 503 when it fails, with its one line of reason. Concurrent
     requests share one run. Any other path answers 404, any other method 405.
+Each listener has its own connection limit (forward 256, health 16), so idle
+relayed connections, which may stay open for IDLE_TIMEOUT_S, cannot use up the
+slots /healthz needs.
 A refused peer gets no answer: the connection is closed, and one line is logged.
 
 Environment:
@@ -34,7 +37,8 @@ import signal
 import socket
 import sys
 
-MAX_CONNECTIONS = 256
+FORWARD_CONNECTIONS = 256
+HEALTH_CONNECTIONS = 16
 HEADER_LIMIT = 8192
 IDLE_TIMEOUT_S = 300
 
@@ -44,12 +48,16 @@ def log(msg: str) -> None:
 
 
 class Gateway:
-    def __init__(self, allow: list[str], target_port: int, check: list[str], check_timeout: float):
+    def __init__(self, allow: list[str], target_port: int, check: list[str], check_timeout: float,
+                 forward_limit: int = FORWARD_CONNECTIONS,
+                 health_limit: int = HEALTH_CONNECTIONS):
         self.allow = allow
         self.target_port = target_port
         self.check = check
         self.check_timeout = check_timeout
-        self.slots = asyncio.Semaphore(MAX_CONNECTIONS)
+        # Separate limits: a full relay must not stop /healthz from answering.
+        self.forward_slots = asyncio.Semaphore(forward_limit)
+        self.health_slots = asyncio.Semaphore(health_limit)
         self.check_task: asyncio.Task | None = None
 
     async def allowed(self, peer: str) -> bool:
@@ -80,7 +88,7 @@ class Gateway:
     # forward ----------------------------------------------------------------
 
     async def forward(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        async with self.slots:
+        async with self.forward_slots:
             if not await self.guard(writer):
                 return
             try:
@@ -136,7 +144,7 @@ class Gateway:
         return await asyncio.shield(self.check_task)
 
     async def health(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        async with self.slots:
+        async with self.health_slots:
             if not await self.guard(writer):
                 return
             try:
