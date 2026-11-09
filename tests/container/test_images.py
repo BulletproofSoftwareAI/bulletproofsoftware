@@ -241,6 +241,12 @@ def test_pinned_third_party_versions_are_what_ships():
     info = proc.stdout
     assert proc.returncode == 0, proc.stderr
     assert f"go\tgo{lock['go']['version']}" in info, info[:400]
+    # Every module compiled into the binary has its publish time recorded (cooled).
+    recorded = {tuple(line.split()[:2]) for line in
+                (REPO_ROOT / "build" / "caddy" / "modules.published").read_text().splitlines()}
+    deps = [tuple(line.split("\t")[1:3]) for line in info.splitlines() if line.startswith("dep\t")]
+    assert deps and not [d for d in deps if d not in recorded], [d for d in deps if d not in recorded]
+    assert "=>" not in info, "a replaced module in the shipped caddy"
     for dep in (f"dep\tgithub.com/caddyserver/caddy/v2\tv{caddy_ver}\t",
                 "dep\tgolang.org/x/net\tv0.60.0\t", "dep\tgithub.com/go-jose/go-jose/v4\tv4.1.6\t",
                 "build\t-trimpath=true", "build\tCGO_ENABLED=0"):

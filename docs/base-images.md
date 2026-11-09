@@ -247,12 +247,15 @@ cooled inputs, which D2 takes; (2) take 2.11.9 under a wider reading of the ruli
   Modules come from `proxy.golang.org` and must match `go.sum`: `go mod verify`, and
   `-mod=readonly` on the build. The checksum database stays on (`GOSUMDB=sum.golang.org`), and
   `GONOSUMDB`, `GOPRIVATE`, `GONOPROXY` and `GOINSECURE` are cleared, then checked to be empty.
-  `GOTOOLCHAIN=local` stops Go from switching toolchains.
+  `GOTOOLCHAIN=local` stops Go from switching toolchains, and `GOWORK=off` (checked in `go env`)
+  stops a `go.work` file from changing the build; none may be committed in `build/caddy`.
 - Reproducible flags: `-trimpath`, `-buildvcs=false`, `-ldflags='-s -w -buildid='`,
   `CGO_ENABLED=0`. The builder runs on the build machine's platform and cross-compiles for the
   target, so an amd64 image is not compiled under emulation.
 - The build fails unless `go version -m` reports go1.26.10, Caddy v2.11.7, x/net v0.60.0,
-  go-jose v4.1.6, `-trimpath=true`, `CGO_ENABLED=0` and the target `GOARCH`. The resulting
+  go-jose v4.1.6, `-trimpath=true`, `CGO_ENABLED=0` and the target `GOARCH`, and unless every
+  `dep` line (path and version) is a module `modules.published` records, with no `=>`
+  replacement. The resulting
   `caddy version` is `v2.11.7 h1:yj0Y4fYZGPkSvibBJ1sTWE33xC0fxztVyXEW5iIdUT4=`, the same module
   hash as the release.
 - The runtime stage copies only the binary and two licences (Caddy's Apache-2.0, and Go's, whose

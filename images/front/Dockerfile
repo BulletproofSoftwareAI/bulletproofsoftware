@@ -40,18 +40,22 @@ RUN --mount=type=bind,from=bpbuild,source=fetch_verified.py,target=/tmp/bp-build
 # verify, -mod=readonly: nothing outside go.sum is accepted, and go.mod cannot
 # change); the checksum database stays on and no module is exempt from it
 # (GONOSUMDB, GOPRIVATE, GONOPROXY and GOINSECURE are cleared). GOTOOLCHAIN=local
-# keeps the pinned toolchain from switching to another. Reproducible flags:
-# -trimpath, no VCS stamp, no build id, CGO_ENABLED=0. The binary must then
-# report exactly the pinned toolchain, Caddy and fixed modules.
+# keeps the pinned toolchain from switching to another, and GOWORK=off keeps a
+# go.work file anywhere above the module from changing what is built.
+# Reproducible flags: -trimpath, no VCS stamp, no build id, CGO_ENABLED=0. The
+# binary must then report exactly the pinned toolchain, Caddy and fixed modules,
+# and every module compiled into it must be one of the modules whose publish
+# time build/caddy/modules.published records (all cooled; tests/build).
 RUN --mount=type=bind,from=bpbuild,source=caddy,target=/tmp/bp-build/caddy \
     set -eu; \
-    unset GONOSUMDB GOPRIVATE GONOPROXY GOINSECURE GOFLAGS GOSUMDB GOPROXY; \
-    export PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=local GOFLAGS=-mod=readonly \
+    unset GONOSUMDB GOPRIVATE GONOPROXY GOINSECURE GOFLAGS GOSUMDB GOPROXY GOWORK; \
+    export PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=local GOWORK=off GOFLAGS=-mod=readonly \
       GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GOPATH=/tmp/gopath \
       GOCACHE=/tmp/gocache CGO_ENABLED=0 GOOS=linux GOARCH="$TARGETARCH"; \
     exempt=$(go env GONOSUMDB GOPRIVATE GONOPROXY GOINSECURE | tr -d '\n'); \
     [ -z "$exempt" ] || { echo "modules exempt from the checksum database: $exempt" >&2; exit 1; }; \
     [ "$(go env GOSUMDB)" = sum.golang.org ] || { echo "the checksum database is off" >&2; exit 1; }; \
+    [ "$(go env GOWORK)" = off ] || { echo "a go.work file is in use: $(go env GOWORK)" >&2; exit 1; }; \
     cd /tmp/bp-build/caddy; \
     go version | grep -q '^go version go1\.26\.10 ' || { echo "unexpected $(go version)" >&2; exit 1; }; \
     go mod download; \
@@ -67,6 +71,13 @@ RUN --mount=type=bind,from=bpbuild,source=caddy,target=/tmp/bp-build/caddy \
       grep -q "$want" /caddy/buildinfo.txt || { echo "the built caddy lacks $want" >&2; \
         cat /caddy/buildinfo.txt >&2; exit 1; }; \
     done; \
+    awk 'FNR == NR { recorded[$1 " " $2] = 1; next } \
+         $1 == "=>" { print "a replaced module: " $0; bad = 1 } \
+         $1 == "dep" { n++; if (!(($2 " " $3) in recorded)) { print "not in modules.published: " $2 " " $3; bad = 1 } } \
+         END { if (n == 0) { print "no dep lines in go version -m"; bad = 1 } \
+               if (!bad) printf "caddy: %d compiled modules, all in modules.published\n", n; exit bad }' \
+      /tmp/bp-build/caddy/modules.published /caddy/buildinfo.txt \
+      || { echo "the built caddy has modules modules.published does not record" >&2; exit 1; }; \
     cp "$GOPATH/pkg/mod/github.com/caddyserver/caddy/v2@v2.11.7/LICENSE" /caddy/LICENSE; \
     cp /usr/local/go/LICENSE /caddy/LICENSE.go
 

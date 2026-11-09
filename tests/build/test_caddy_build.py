@@ -45,6 +45,15 @@ def test_go_mod_pins_caddy_the_fixed_modules_and_the_locked_toolchain():
     assert not re.search(r"^\s*(replace|exclude|toolchain)\b", text, re.M)
 
 
+def test_no_workspace_file():
+    """A go.work (or its go.work.sum) would let other modules replace the pinned
+    ones; the build sets GOWORK=off, and none may be committed."""
+    assert not (CADDY / "go.work").exists()
+    assert not (CADDY / "go.work.sum").exists()
+    assert sorted(p.name for p in CADDY.iterdir()) == ["go.mod", "go.sum", "main.go",
+                                                       "modules.published"]
+
+
 def test_go_sum_covers_every_required_module():
     sums = set()
     for line in (CADDY / "go.sum").read_text().splitlines():
@@ -98,10 +107,12 @@ def stage_text() -> tuple[str, str]:
 
 def test_builder_keeps_the_checksum_database_on_and_builds_reproducibly():
     builder, _ = stage_text()
-    for needle in ("GOTOOLCHAIN=local", "GOFLAGS=-mod=readonly", "GOSUMDB=sum.golang.org",
+    for needle in ("GOTOOLCHAIN=local", "GOWORK=off", '[ "$(go env GOWORK)" = off ]',
+                   "/tmp/bp-build/caddy/modules.published /caddy/buildinfo.txt",
+                   "GOFLAGS=-mod=readonly", "GOSUMDB=sum.golang.org",
                    "GOPROXY=https://proxy.golang.org", "CGO_ENABLED=0", "go mod verify",
                    "go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w -buildid='",
-                   "unset GONOSUMDB GOPRIVATE GONOPROXY GOINSECURE GOFLAGS GOSUMDB GOPROXY",
+                   "unset GONOSUMDB GOPRIVATE GONOPROXY GOINSECURE GOFLAGS GOSUMDB GOPROXY GOWORK",
                    'fetch_verified.py /tmp/bp-build/third-party.lock go "$BUILDARCH"'):
         assert needle in builder, needle
     for banned in ("-insecure", "GONOSUMDB=", "GOPRIVATE=", "GONOPROXY=", "GOINSECURE=",
