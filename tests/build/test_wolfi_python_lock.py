@@ -177,6 +177,10 @@ INDEX = [
 ]
 
 
+# The build time the installer tests run at (its cooldown checks count from it).
+NOW = "2026-11-09T12:00:00"
+
+
 @pytest.fixture
 def fake(tmp_path: Path):
     """A fake apk (BP_APK) and python3, recording what the installer asks for.
@@ -198,7 +202,13 @@ def fake(tmp_path: Path):
         '  update) rc=$(cat "$S/update-rc"); [ "$rc" = 0 ] || exit "$rc"\n'
         '          [ -f "$S/index.tar.gz" ] && cp "$S/index.tar.gz" "$I/APKINDEX.0a1b2c3d.tar.gz"\n'
         '          exit 0 ;;\n'
-        '  add) shift; printf "%s\\n" "$@" > "$S/add-args"; exit "$(cat "$S/add-rc" 2>/dev/null || echo 0)" ;;\n'
+        '  add) shift; printf "%s\\n" "$@" > "$S/add-args"\n'
+        '       case $(cat "$S/add-index") in\n'
+        '         change) printf x >> "$I/APKINDEX.0a1b2c3d.tar.gz" ;;\n'
+        '         remove) rm -f "$I"/APKINDEX.*.tar.gz ;;\n'
+        '         another) cp "$S/index.tar.gz" "$I/APKINDEX.ffff0000.tar.gz" ;;\n'
+        '       esac\n'
+        '       exit "$(cat "$S/add-rc" 2>/dev/null || echo 0)" ;;\n'
         '  info) cat "$S/installed" ;;\n'
         '  *) exit 9 ;;\n'
         'esac\n')
@@ -206,6 +216,10 @@ def fake(tmp_path: Path):
     py = bin_dir / "python3"
     py.write_text(f'#!/bin/sh\ncat "{state}/pyver"\n')
     py.chmod(0o755)
+    # date(1): the installer asks only `date -u +%s`, the build time.
+    date = bin_dir / "date"
+    date.write_text(f'#!/bin/sh\n[ "$*" = "-u +%s" ] || exit 9\ncat "{state}/now"\n')
+    date.chmod(0o755)
 
     class Fake:
         def __init__(self) -> None:
@@ -214,13 +228,17 @@ def fake(tmp_path: Path):
 
         def run(self, lock_text: str, installed: list[str], pyver: str = "Python 3.14.8",
                 add_rc: int = 0, index: list[tuple[str, str, int]] | bytes | None = INDEX,
-                update_rc: int = 0) -> subprocess.CompletedProcess:
+                update_rc: int = 0, now: str = NOW,
+                add_index: str = "keep") -> subprocess.CompletedProcess:
             lock = tmp_path / "test.lock"
             lock.write_text(lock_text)
             (state / "installed").write_text("".join(f"{p}\n" for p in installed))
             (state / "pyver").write_text(pyver + "\n")
             (state / "add-rc").write_text(str(add_rc))
             (state / "update-rc").write_text(str(update_rc))
+            (state / "add-index").write_text(add_index)
+            (state / "now").write_text(now if not now[:4].isdigit() or "T" not in now
+                                       else str(stamp(*now.split("T"))) + "\n")
             blob = state / "index.tar.gz"
             if blob.exists():
                 blob.unlink()
@@ -253,7 +271,9 @@ INDEX_OK = ("install_wolfi_python: signed APKINDEX: 3 pins and 1 rebuild_of buil
 def test_installs_every_pin_and_accepts_the_exact_set(fake):
     proc = fake.run(GOOD, GOOD_SET)
     assert proc.returncode == 0, proc.stderr
-    assert fake.add_args() == ["--no-cache", "busybox=1.38.0-r3",
+    # The index apk installs from is the one whose dates were checked: apk add
+    # keeps the cached index (no --no-cache, which fetches a new one).
+    assert fake.add_args() == ["--cache-max-age", "525600", "busybox=1.38.0-r3",
                                "python-3.14=3.14.8_git20261021-r2", "py3-pip-wheel=26.2.2-r2"]
     assert proc.stdout == INDEX_OK + "install_wolfi_python: 3 packages installed as locked; Python 3.14.8\n"
     assert list(fake.index_dir.iterdir()) == [], "the cached APKINDEX was left in the image"
@@ -365,7 +385,8 @@ def test_an_unreadable_index_stops_the_build(fake, kwargs, needle):
 def test_build_times_become_utc_dates(fake, day, hms):
     lock = f"cutoff=2030-01-01\npython-3.14=3.14.8_git20261021-r2 cooled built={day}\n"
     proc = fake.run(lock, ["python-3.14-3.14.8_git20261021-r2"],
-                    index=[("python-3.14", "3.14.8_git20261021-r2", stamp(day, hms))])
+                    index=[("python-3.14", "3.14.8_git20261021-r2", stamp(day, hms))],
+                    now="2030-02-01T00:00:00")
     assert proc.returncode == 0, proc.stderr
 
 
@@ -451,8 +472,83 @@ def test_real_lock_passes_the_installer(fake):
     pyver = "Python " + next(m["ver"] for m in rows if m["name"] == "python-3.14").split("_")[0]
     proc = fake.run(LOCK.read_text(), installed, pyver=pyver, index=index)
     assert proc.returncode == 0, proc.stderr
-    assert len(fake.add_args()) == len(rows) + 1
+    assert len(fake.add_args()) == len(rows) + 2
     assert f"signed APKINDEX: {len(rows)} pins and 1 rebuild_of builds listed" in proc.stdout
+
+
+# --- Gemini round-2 LOW 2: apk installs from the index whose dates were checked ---
+
+
+@pytest.mark.parametrize("add_index", ["change", "remove", "another"])
+def test_an_index_that_changes_during_apk_add_stops_the_build(fake, add_index):
+    proc = fake.run(GOOD, GOOD_SET, add_index=add_index)
+    assert proc.returncode == 1, proc.stderr
+    assert ("install_wolfi_python: the APKINDEX changed during apk add: apk did not install "
+            "from the index whose dates were checked") in proc.stderr, proc.stderr
+
+
+# --- Gemini round-2 LOW 3: the cooldown is checked in the build ---------------------
+
+
+@pytest.mark.parametrize("now, ok", [
+    ("2026-11-08T00:00:00", True),   # 14 days after the cutoff 2026-10-25
+    ("2026-11-07T23:59:59", False),  # 13 days
+    ("2026-10-20T12:00:00", False),  # before the cutoff itself
+])
+def test_the_cutoff_must_be_14_days_before_the_build(fake, now, ok):
+    # Dates only: the pins' own build times are checked separately (below), so
+    # this lock's one pin is old enough at any of these build times.
+    lock = "cutoff=2026-10-25\npython-3.14=3.14.8_git20261021-r2 cooled built=2026-10-01\n"
+    proc = fake.run(lock, ["python-3.14-3.14.8_git20261021-r2"],
+                    index=[("python-3.14", "3.14.8_git20261021-r2", stamp("2026-10-01"))], now=now)
+    if ok:
+        assert proc.returncode == 0, proc.stderr
+    else:
+        assert proc.returncode == 2, proc.stderr
+        assert ("the cutoff 2026-10-25 is less than 14 days before this build: "
+                "the lock is not cooled yet") in proc.stderr, proc.stderr
+        assert not fake.apk_ran_add()
+
+
+def test_a_cooled_build_younger_than_14_days_is_refused(fake):
+    """The cutoff counts in dates; each cooled build is also checked to the second.
+    python built 2026-10-23T23:59:59Z, cutoff 2026-10-23, build 2026-11-06T12:00Z:
+    the dates pass, but the build is 13.5 days old."""
+    lock = "cutoff=2026-10-23\npython-3.14=3.14.8_git20261021-r2 cooled built=2026-10-23\n"
+    proc = fake.run(lock, ["python-3.14-3.14.8_git20261021-r2"], now="2026-11-06T12:00:00")
+    assert proc.returncode == 1, proc.stderr
+    assert ("pin python-3.14=3.14.8_git20261021-r2: built 2026-10-23, less than 14 days before "
+            "this build") in proc.stderr, proc.stderr
+    assert not fake.apk_ran_add()
+    proc = fake.run(lock, ["python-3.14-3.14.8_git20261021-r2"], now="2026-11-07T00:00:00")
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_a_rebuild_of_build_younger_than_14_days_is_refused(fake):
+    """A security pin skips the cooldown; the cooled build it rebuilds does not."""
+    lock = ("cutoff=2026-10-21\n"
+            "python-3.14=3.14.8_git20261021-r2 cooled built=2026-10-01\n"
+            "py3-pip-wheel=26.2.2-r2 security built=2026-10-29 fixes=CVE-2026-114613 "
+            "rebuild_of=26.2.2-r0@2026-10-21\n")
+    index = [("python-3.14", "3.14.8_git20261021-r2", stamp("2026-10-01"))] + \
+        [r for r in INDEX if r[0] == "py3-pip-wheel"]
+    installed = ["python-3.14-3.14.8_git20261021-r2", "py3-pip-wheel-26.2.2-r2"]
+    # r0 was built 2026-10-21T00:11Z; at 2026-11-04T00:00Z it is 13 days 23 h old.
+    proc = fake.run(lock, installed, index=index, now="2026-11-04T00:00:00")
+    assert proc.returncode == 1, proc.stderr
+    assert ("rebuild_of py3-pip-wheel=26.2.2-r0: built 2026-10-21, less than 14 days before "
+            "this build") in proc.stderr, proc.stderr
+    # The security pin itself, built 2026-10-29, is 6 days old here and still passes.
+    proc = fake.run(lock, installed, index=index, now="2026-11-04T00:11:00")
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.parametrize("now", ["", "yesterday\n", "-5\n"])
+def test_an_unreadable_build_time_stops_the_build(fake, now):
+    proc = fake.run(GOOD, GOOD_SET, now=now)
+    assert proc.returncode == 1, proc.stderr
+    assert "cannot read the build time from date -u +%s" in proc.stderr, proc.stderr
+    assert not fake.apk_ran_add()
 
 
 def test_script_is_posix_sh_and_clean_under_shellcheck():

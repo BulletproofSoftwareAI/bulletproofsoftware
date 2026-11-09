@@ -21,8 +21,15 @@
 # field) must equal the date the lock records. An index that cannot be fetched
 # or read stops the build.
 #
-# It then runs `apk add --no-cache` with every pin, and fails unless `apk info
-# -v` lists exactly the locked set: a package the lock does not name, or one at
+# The cooldown is checked here too, not only in tests/build: the cutoff must be
+# at least 14 days (in UTC dates) before this build, and every cooled pin and
+# every rebuild_of build must be at least 14 days (1209600 s) old at this
+# build's time (date -u +%s) by its t: field. Security pins skip the cooldown.
+#
+# It then runs `apk add` with every pin from that same cached index
+# (--cache-max-age 525600 keeps it; --no-cache would fetch a new one), and fails
+# if the index files changed during the install. It fails unless `apk info -v`
+# lists exactly the locked set: a package the lock does not name, or one at
 # another version, stops the build. Finally `python3 --version` must report the
 # locked Python 3.14. The index files `apk update` cached are removed.
 #
@@ -49,6 +56,17 @@ die() {
 
 ymd() {
   printf '%s' "$1" | tr -d -
+}
+
+# epoch_day YYYY-MM-DD: days since 1970-01-01 (days-from-civil; portable awk).
+epoch_day() {
+  printf '%s\n' "$1" | awk -F- '{
+    y = $1 + 0; m = $2 + 0; d = $3 + 0
+    if (m <= 2) y--
+    era = int(y / 400); yoe = y - era * 400
+    doy = int((153 * ((m + 9) % 12) + 2) / 5) + d - 1
+    print era * 146097 + yoe * 365 + int(yoe / 4) - int(yoe / 100) + doy - 719468
+  }'
 }
 
 # check_rebuild LINENO NAME VERSION BUILT FIELD: FIELD must be
@@ -152,7 +170,7 @@ while IFS= read -r line || [ -n "$line" ]; do
       [ "$(ymd "$built")" -gt "$cutoff_n" ] ||
         die 2 "line $lineno: $name $version was built $built, on or before the cutoff $cutoff: pin it as cooled"
       check_rebuild "$lineno" "$name" "$version" "$built" "$rebuild"
-      checks="$checks$name=$rb_ver $rb_date rebuild_of$NL"
+      checks="$checks$name=$rb_ver $rb_date rebuild_of cooled$NL"
       rebuilds=$((rebuilds + 1))
       ;;
     *) die 2 "line $lineno: rule must be cooled or security, got '$rule'" ;;
@@ -165,7 +183,7 @@ while IFS= read -r line || [ -n "$line" ]; do
   fi
   pins="$pins $pin"
   want="$want$name-$version$NL"
-  checks="$checks$name=$version $built pin$NL"
+  checks="$checks$name=$version $built pin $rule$NL"
   count=$((count + 1))
 done < "$LOCK"
 
@@ -173,10 +191,18 @@ done < "$LOCK"
 [ "$count" -gt 0 ] || die 2 "lock $LOCK pins no package"
 [ -n "$python_pin" ] || die 2 "lock $LOCK does not pin python-3.14"
 
+# The build's own time, for the cooldown.
+now=$(date -u +%s 2>/dev/null) || now=
+case $now in
+  '' | *[!0-9]*) die 1 "cannot read the build time from date -u +%s (got '$now')" ;;
+esac
+[ "$(epoch_day "$cutoff")" -le $((now / 86400 - 14)) ] ||
+  die 2 "the cutoff $cutoff is less than 14 days before this build: the lock is not cooled yet"
+
 # The signed index: fetched and verified by apk, then read for build times.
 "$APK" update >/dev/null || die 1 "apk update failed: no verified APKINDEX to check the lock against"
 tmp=$(mktemp -d) || die 1 "mktemp failed"
-trap 'rm -f "$tmp/index" "$tmp/checks"; rmdir "$tmp" 2>/dev/null' EXIT
+trap 'rm -f "$tmp/index" "$tmp/checks" "$tmp"/index-copy/APKINDEX.*.tar.gz; rmdir "$tmp/index-copy" "$tmp" 2>/dev/null' EXIT
 found=0
 for f in "$INDEX_DIR"/APKINDEX.*.tar.gz; do
   [ -f "$f" ] || continue
@@ -189,7 +215,7 @@ printf '%s' "$checks" > "$tmp/checks"
 # Records are blank-line separated; P: name, V: version, t: build time (Unix
 # seconds), turned into a UTC date with the civil-from-days algorithm (portable
 # awk, no date(1) dialects).
-problems=$(awk '
+problems=$(awk -v now="$now" '
   function utc_date(t,   z, era, doe, yoe, doy, mp, d, m, y) {
     z = int(t / 86400) + 719468
     era = int(z / 146097)
@@ -206,6 +232,7 @@ problems=$(awk '
   function flush() {
     if (p != "" && v != "") {
       when[p "=" v] = (t ~ /^[0-9]+$/) ? utc_date(t) : "no build time"
+      secs[p "=" v] = t
       n++
     }
     p = ""; v = ""; t = ""
@@ -220,20 +247,36 @@ problems=$(awk '
   }
   FNR == 1 { flush(); if (n == 0) { print "the APKINDEX lists no package"; exit } }
   {
-    key = $1; date = $2; kind = $3
+    key = $1; date = $2; kind = $3; rule = $4
     if (!(key in when)) print kind " " key " is not in the signed APKINDEX"
     else if (when[key] != date) print kind " " key ": the signed APKINDEX dates it " when[key] ", the lock says " date
+    else if (rule == "cooled" && secs[key] + 1209600 > now + 0)
+      print kind " " key ": built " date ", less than 14 days before this build"
   }
 ' "$tmp/index" "$tmp/checks") || die 1 "cannot read the APKINDEX"
 if [ -n "$problems" ]; then
   die 1 "the lock does not match the signed APKINDEX:$NL$problems"
 fi
-rm -f "$INDEX_DIR"/APKINDEX.*.tar.gz
 printf '%s: signed APKINDEX: %s pins and %s rebuild_of builds listed with the recorded build dates (cutoff %s)\n' \
   "$PROG" "$count" "$rebuilds" "$cutoff"
 
+# Install from the index just checked: keep a byte copy, let apk use its cache
+# (a year's --cache-max-age, so it never refreshes), then require the same files
+# with the same bytes afterwards.
+mkdir "$tmp/index-copy" || die 1 "mkdir failed"
+cp "$INDEX_DIR"/APKINDEX.*.tar.gz "$tmp/index-copy/" || die 1 "cannot copy the checked APKINDEX"
 # shellcheck disable=SC2086
-"$APK" add --no-cache $pins || die 1 "apk add failed"
+"$APK" add --cache-max-age 525600 $pins || die 1 "apk add failed"
+same=yes
+for f in "$INDEX_DIR"/APKINDEX.*.tar.gz; do
+  [ -f "$f" ] && [ -f "$tmp/index-copy/${f##*/}" ] && cmp -s "$f" "$tmp/index-copy/${f##*/}" || same=no
+done
+for f in "$tmp/index-copy"/APKINDEX.*.tar.gz; do
+  [ -f "$INDEX_DIR/${f##*/}" ] || same=no
+done
+[ "$same" = yes ] ||
+  die 1 "the APKINDEX changed during apk add: apk did not install from the index whose dates were checked"
+rm -f "$INDEX_DIR"/APKINDEX.*.tar.gz
 
 have=$("$APK" info -v 2>/dev/null | sort) || die 1 "apk info -v failed"
 want=$(printf '%s' "$want" | sort)
