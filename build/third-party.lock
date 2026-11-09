@@ -44,7 +44,7 @@ published = "2026-10-20"
 pinned = "2026-11-08"
 rule = "cooled"
 license = "BSD-3-Clause"
-source = "https://go.dev/doc/devel/release#go1.26.minor"
+source = "https://go.dev/dl/#go1.26.10"
 
 [go.files.amd64]
 url = "https://dl.google.com/go/go1.26.10.linux-amd64.tar.gz"

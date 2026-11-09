@@ -38,6 +38,14 @@ URL = re.compile(r"^(?:https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/relea
                  r"[A-Za-z0-9._+-]+/[A-Za-z0-9._+-]+\.tar\.(?:xz|gz)"
                  r"|https://dl\.google\.com/go/go[0-9]+\.[0-9]+(?:\.[0-9]+)?\.linux-(?:amd64|arm64)\.tar\.gz)$")
 REQUIRED = ("version", "published", "pinned", "rule", "license", "source", "files")
+
+
+def names_version(url: str, version: str) -> bool:
+    """True when URL names VERSION as a whole: not preceded by a digit or a dot,
+    and not followed by a digit or by a dot and a digit. So "v1.26.10/",
+    "go1.26.10.linux" and "#go1.26.10" name 1.26.10, but "go1.26.10" does not
+    name 1.26.1 or 26.10, and "1.26.10" does not name 1.26."""
+    return re.search(rf"(?<![0-9.]){re.escape(version)}(?![0-9]|\.[0-9])", url) is not None
 MAX_BYTES = 256 * 1024 * 1024
 
 
@@ -58,6 +66,9 @@ def load(lock: Path) -> dict:
         missing = [k for k in REQUIRED if k not in entry]
         if missing:
             raise LockError(f"{name}: missing {', '.join(missing)}")
+        if not (str(entry["source"]).startswith("https://")
+                and names_version(str(entry["source"]), str(entry["version"]))):
+            raise LockError(f"{name}: source must be an https URL naming version {entry['version']}")
         if entry["rule"] not in ("cooled", "security"):
             raise LockError(f"{name}: rule must be cooled or security")
         if entry["rule"] == "security" and not entry.get("fixes"):
@@ -68,7 +79,7 @@ def load(lock: Path) -> dict:
             if not URL.match(f.get("url", "")):
                 raise LockError(f"{name}.{key}: url must be an https GitHub release archive "
                                 "or a Go toolchain archive from https://dl.google.com/go/")
-            if entry["version"] not in f["url"]:
+            if not names_version(f["url"], entry["version"]):
                 raise LockError(f"{name}.{key}: url does not name version {entry['version']}")
             if not SHA256.match(f.get("sha256", "")):
                 raise LockError(f"{name}.{key}: sha256 must be 64 lowercase hex characters")

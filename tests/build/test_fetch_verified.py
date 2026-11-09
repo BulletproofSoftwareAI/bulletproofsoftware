@@ -109,7 +109,13 @@ def test_unsupported_architectures_are_refused(tmp_path, arch):
      "https GitHub release archive"),
     (lambda t: t.replace("https://github.com/o/r/releases/download", "https://example.com/o/r/releases/download"),
      "https GitHub release archive"),
-    (lambda t: t.replace('version = "1.2.3"', 'version = "1.2.4"'), "does not name version"),
+    (lambda t: t.replace('version = "1.2.3"', 'version = "1.2.4"'), "source must be an https URL naming"),
+    (lambda t: t.replace('source = "https://github.com/o/r/releases/tag/v1.2.3"',
+                         'source = "http://github.com/o/r/releases/tag/v1.2.3"'),
+     "source must be an https URL naming version 1.2.3"),
+    # Only the URL disagrees: a substring of the version is not the version.
+    (lambda t: t.replace("download/v1.2.3/tool-amd64", "download/v1.2.30/tool-amd64"),
+     "tool.amd64: url does not name version 1.2.3"),
     (lambda t: t.replace('rule = "cooled"', 'rule = "latest"'), "rule must be cooled or security"),
     (lambda t: t.replace('rule = "cooled"', 'rule = "security"'), "must list fixes"),
     (lambda t: t.replace('license = "MIT"\n', ""), "missing license"),
@@ -147,6 +153,21 @@ def test_go_toolchain_archives_are_the_only_other_origin(url, ok):
     assert bool(fv.URL.match(url)) is ok
 
 
+@pytest.mark.parametrize("url, version, ok", [
+    ("https://dl.google.com/go/go1.26.10.linux-amd64.tar.gz", "1.26.10", True),
+    ("https://dl.google.com/go/go1.26.10.linux-amd64.tar.gz", "1.26.1", False),
+    ("https://dl.google.com/go/go1.26.10.linux-amd64.tar.gz", "26.10", False),
+    ("https://dl.google.com/go/go1.26.10.linux-amd64.tar.gz", "1.26", False),
+    ("https://github.com/o/r/releases/download/v3.2.3.2/s6-overlay-noarch.tar.xz", "3.2.3.2", True),
+    ("https://github.com/o/r/releases/download/v3.2.3.2/s6-overlay-noarch.tar.xz", "3.2.3", False),
+    ("https://github.com/o/r/releases/download/v13.2.3/t.tar.gz", "3.2.3", False),
+    ("https://go.dev/dl/#go1.26.10", "1.26.10", True),
+    ("https://go.dev/dl/#go1.26.100", "1.26.10", False),
+])
+def test_names_version_is_exact(url, version, ok):
+    assert fv.names_version(url, version) is ok
+
+
 def test_the_repo_lock_is_valid_and_cooled():
     data = fv.load(LOCK)
     assert set(data) == {"s6-overlay", "go"}
@@ -155,7 +176,13 @@ def test_the_repo_lock_is_valid_and_cooled():
         pinned = dt.date.fromisoformat(entry["pinned"])
         if entry["rule"] == "cooled":
             assert published <= pinned - dt.timedelta(days=14), name
+        # Every entry, go included: the source names exactly this version.
+        assert entry["source"].startswith("https://"), name
+        assert fv.names_version(entry["source"], entry["version"]), (name, entry["source"])
+        for f in entry["files"].values():
+            assert fv.names_version(f["url"], entry["version"]), (name, f["url"])
     assert data["s6-overlay"]["source"].endswith(f"/releases/tag/v{data['s6-overlay']['version']}")
+    assert data["go"]["source"] == "https://go.dev/dl/#go1.26.10"
     assert set(data["s6-overlay"]["files"]) == {"noarch", "amd64", "arm64"}
     # The Go toolchain that builds Caddy from source (images/front/Dockerfile):
     # 1.26.10 carries the standard-library fixes trivy names for Caddy 2.11.7.
