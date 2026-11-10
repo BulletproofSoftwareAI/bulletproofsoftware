@@ -2,7 +2,7 @@
 # setup app (Python 3.14, Milestone 3). The only container with a published
 # port, 127.0.0.1:8080.
 #
-# Build: docker compose build front (compose passes the repo's build/ folder
+# Build: docker compose --env-file dev.env build front (compose passes the repo's build/ folder
 # as the named context "bpbuild"). By hand:
 #   docker buildx build --build-context bpbuild=build images/front
 #

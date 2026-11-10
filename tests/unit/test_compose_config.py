@@ -30,6 +30,10 @@ OWN_IMAGE_VARS = {"init": "BP_INIT_IMAGE", "python-services": "BP_PYTHON_SERVICE
 # a development checkout (never pulled: tests/container runs with --pull never).
 # Every other configuration must name own images by digest (images.lock).
 DEV_TAG = "dev"
+# The env file of a local build: the three own-image variables as the :dev names.
+DEV_ENV = "dev.env"
+NO_IMAGE_MESSAGE = ("use --env-file images.lock for a release or --env-file dev.env "
+                    "for a local build")
 DIGEST_REF = re.compile(r"[a-z0-9./-]+@sha256:[0-9a-f]{64}")
 FAKE_DIGEST = "sha256:" + "0123456789abcdef" * 4  # shape only; names no real image
 VENDOR_IMAGES = {
@@ -50,23 +54,24 @@ SECRET_PATH = re.compile(r"/secrets/([a-z0-9][a-z0-9-]*)")
 
 
 def _env(extra: dict[str, str] | None) -> dict[str, str]:
-    """The environment of a compose call: no BP_* or COMPOSE_* from the caller's shell.
-
-    compose.yaml has no default tag for own images, so the development tag is set
-    here, explicitly; pass BP_TAG="" for a call that must run with no tag at all.
-    """
+    """The environment of a compose call: no BP_* or COMPOSE_* from the caller's shell."""
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("BP_", "COMPOSE_"))}
-    env["BP_TAG"] = DEV_TAG
     env.update(extra or {})
-    if env["BP_TAG"] == "":
-        del env["BP_TAG"]
     return env
 
 
-def run_config(*files: str, env: dict[str, str] | None = None,
-               project: str | None = None) -> subprocess.CompletedProcess:
+def run_config(*files: str, env: dict[str, str] | None = None, project: str | None = None,
+               env_file: str | Path | None = DEV_ENV) -> subprocess.CompletedProcess:
+    """`docker compose config` on ``files``.
+
+    compose.yaml has no default reference for own images, so a call names an env
+    file, as a user does: dev.env unless told otherwise; ``env_file=None`` for a
+    call that must run with no file at all.
+    """
     args = ["docker", "compose"]
+    if env_file is not None:
+        args += ["--env-file", str(env_file)]
     if project is not None:
         args += ["-p", project]
     for f in files:
@@ -76,14 +81,16 @@ def run_config(*files: str, env: dict[str, str] | None = None,
 
 
 @functools.cache
-def _config(files: tuple[str, ...], env_items: tuple[tuple[str, str], ...]) -> dict:
-    proc = run_config(*files, env=dict(env_items))
+def _config(files: tuple[str, ...], env_items: tuple[tuple[str, str], ...],
+            env_file: str | None) -> dict:
+    proc = run_config(*files, env=dict(env_items), env_file=env_file)
     assert proc.returncode == 0, proc.stderr
     return json.loads(proc.stdout)
 
 
-def config(*files: str, **env: str) -> dict:
-    return _config(files or ("compose.yaml",), tuple(sorted(env.items())))
+def config(*files: str, env_file: str | Path | None = DEV_ENV, **env: str) -> dict:
+    return _config(files or ("compose.yaml",), tuple(sorted(env.items())),
+                   None if env_file is None else str(env_file))
 
 
 def base() -> dict:
@@ -555,18 +562,58 @@ def own_digest_env() -> dict[str, str]:
     return {var: f"{own_repo(role)}@{FAKE_DIGEST}" for role, var in OWN_IMAGE_VARS.items()}
 
 
+def parse_env_file(path: Path) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for line in path.read_text().splitlines():
+        if line.strip() and not line.startswith("#"):
+            key, sep, value = line.partition("=")
+            assert sep and key not in out, line
+            out[key] = value
+    return out
+
+
+def assert_stops_for_a_missing_image(proc: subprocess.CompletedProcess, missing: set[str]) -> None:
+    """Compose refused the model, named a variable that is missing, and said what to do."""
+    assert proc.returncode != 0, proc.stdout
+    assert "bulletproofsoftware-" not in proc.stdout, proc.stdout
+    named = set(re.findall(r"required variable (\w+) is missing a value", proc.stderr))
+    assert named and named <= missing, proc.stderr
+    assert NO_IMAGE_MESSAGE in proc.stderr, proc.stderr
+
+
 def test_own_images_have_no_default_reference():
-    """No tag and no image reference set: compose must stop, not fall back to a tag.
-    One digest reference is not enough either; every own image needs one."""
-    one = {"BP_INIT_IMAGE": own_digest_env()["BP_INIT_IMAGE"]}
-    for env in ({"BP_TAG": ""}, {"BP_TAG": "", **one}):
-        proc = run_config("compose.yaml", env=env)
-        assert proc.returncode != 0, proc.stdout
-        assert "BP_TAG" in proc.stderr
+    """No env file and no image reference set: compose must stop with the message that
+    names the two env files, not fall back to a tag. One or two references are not
+    enough either, and neither is an empty one; every own image needs its own."""
+    digests = own_digest_env()
+    every = set(OWN_IMAGE_VARS.values())
+    assert_stops_for_a_missing_image(run_config("compose.yaml", env_file=None), every)
+    for given in (["BP_INIT_IMAGE"], ["BP_INIT_IMAGE", "BP_FRONT_IMAGE"],
+                  ["BP_PYTHON_SERVICES_IMAGE", "BP_FRONT_IMAGE"]):
+        proc = run_config("compose.yaml", env={v: digests[v] for v in given}, env_file=None)
+        assert_stops_for_a_missing_image(proc, every - set(given))
+    for var in sorted(every):
+        proc = run_config("compose.yaml", env={**digests, var: ""}, env_file=None)
+        assert_stops_for_a_missing_image(proc, {var})
+
+
+def test_no_env_file_is_read_by_default():
+    """A bare `docker compose up` reads ./.env on its own. None is committed, so the
+    refusal above is what a user without --env-file gets."""
+    assert not (REPO_ROOT / ".env").exists()
+    tracked = subprocess.run(["git", "ls-files", "--", ".env"], cwd=REPO_ROOT,
+                             capture_output=True, text=True, timeout=60)
+    assert tracked.returncode == 0 and tracked.stdout.strip() == "", tracked.stdout
+
+
+def test_dev_env_names_exactly_the_three_local_dev_images():
+    assert parse_env_file(REPO_ROOT / DEV_ENV) == {
+        var: OWN_IMAGE.format(role=role, tag=DEV_TAG) for role, var in OWN_IMAGE_VARS.items()}
 
 
 def test_dev_checkout_uses_the_local_dev_tag_and_build_contexts():
-    cfg = base()
+    """The local build path, as a user runs it: --env-file dev.env."""
+    cfg = config("compose.yaml", env_file=DEV_ENV)
     for role in OWN_ROLES:
         spec = services(cfg)[role]
         assert spec["image"] == OWN_IMAGE.format(role=role, tag=DEV_TAG)
@@ -578,18 +625,39 @@ def test_dev_checkout_uses_the_local_dev_tag_and_build_contexts():
 
 
 def test_release_configuration_names_every_image_by_digest():
-    """The release path (--env-file images.lock): digests only, and no tag needed."""
-    cfg = config("compose.yaml", BP_TAG="", **own_digest_env())
+    """The release path with the references in the environment: digests only, and
+    nothing else needed."""
+    cfg = config("compose.yaml", env_file=None, **own_digest_env())
     assert own_image_violations(cfg) == []
+    for name, spec in services(cfg).items():
+        assert re.search(r"@sha256:[0-9a-f]{64}$", spec["image"]), name
+
+
+def test_release_env_file_names_every_image_by_digest(tmp_path):
+    """The release path as a user runs it: --env-file images.lock, a file the release
+    checker accepts, and no other variable."""
+    lock = tmp_path / "images.lock"
+    lock.write_text("# written by the release build\n"
+                    + "".join(f"{k}={v}\n" for k, v in sorted(own_digest_env().items())))
+    check = subprocess.run(["python3", str(REPO_ROOT / "build" / "check_images_lock.py"),
+                            str(lock)], capture_output=True, text=True, timeout=60)
+    assert check.returncode == 0, check.stderr
+    proc = run_config("compose.yaml", env_file=lock)
+    assert proc.returncode == 0, proc.stderr
+    cfg = json.loads(proc.stdout)
+    assert own_image_violations(cfg) == []
+    for role, var in OWN_IMAGE_VARS.items():
+        assert services(cfg)[role]["image"] == own_digest_env()[var], role
     for name, spec in services(cfg).items():
         assert re.search(r"@sha256:[0-9a-f]{64}$", spec["image"]), name
 
 
 @pytest.mark.parametrize("tag", ["rc1", "latest", "1.0.0"])
 def test_a_mutable_tag_other_than_dev_is_a_violation(tag):
-    """BP_TAG can still build and run any local tag, but only "dev" passes the rule:
+    """The variables can still name any local tag, but only "dev" passes the rule:
     a release that ships own images by tag fails here and in check_images_lock.py."""
-    cfg = config("compose.yaml", BP_TAG=tag)
+    tagged = {var: OWN_IMAGE.format(role=role, tag=tag) for role, var in OWN_IMAGE_VARS.items()}
+    cfg = config("compose.yaml", env_file=None, **tagged)
     assert own_image_violations(cfg) == sorted(
         f"{role}: {OWN_IMAGE.format(role=role, tag=tag)}" for role in OWN_ROLES)
 

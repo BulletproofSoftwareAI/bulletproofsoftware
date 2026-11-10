@@ -18,6 +18,8 @@ import check_images_lock as cil  # noqa: E402
 
 DIGEST = "sha256:" + "0123456789abcdef" * 4
 GOOD = {var: f"{cil.REGISTRY}{role}@{DIGEST}" for var, role in cil.ROLES.items()}
+COMPOSE_MESSAGE = ("use --env-file images.lock for a release or --env-file dev.env "
+                   "for a local build")
 
 
 def write(tmp_path: Path, entries: dict[str, str], extra: str = "") -> Path:
@@ -55,14 +57,14 @@ def test_a_missing_image_fails(tmp_path, missing, capsys):
     assert f"{missing}: missing" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("key", ["BP_TAG", "BP_FRONT_PORT", "COMPOSE_FILE"])
+@pytest.mark.parametrize("key", ["BP_NAME_PREFIX", "BP_FRONT_PORT", "COMPOSE_FILE"])
 def test_any_other_key_fails(tmp_path, key):
     assert cil.main([str(write(tmp_path, {**GOOD, key: "dev"}))]) == 1
 
 
 @pytest.mark.parametrize("extra", [
     "BP_INIT_IMAGE=" + cil.REGISTRY + "init:dev\n",   # a second value would win in compose
-    "export BP_TAG=dev\n",
+    "export BP_FRONT_PORT=8080\n",
     "BP_INIT_IMAGE = x\n",
     "junk line\n",
 ])
@@ -71,7 +73,7 @@ def test_a_malformed_or_duplicated_line_is_refused(tmp_path, extra):
 
 
 def test_quoted_and_interpolated_values_fail(tmp_path):
-    for value in (f'"{GOOD["BP_INIT_IMAGE"]}"', cil.REGISTRY + "init:${BP_TAG}"):
+    for value in (f'"{GOOD["BP_INIT_IMAGE"]}"', cil.REGISTRY + "init@${BP_DIGEST}"):
         assert cil.main([str(write(tmp_path, {**GOOD, "BP_INIT_IMAGE": value}))]) == 1
 
 
@@ -82,7 +84,22 @@ def test_missing_file_and_bad_arguments(tmp_path):
 
 
 def test_the_variables_match_compose_yaml():
-    """The three variables are the ones compose.yaml reads, each on its own role."""
+    """The three variables are the ones compose.yaml reads, each on its own role: one
+    required variable per image, with no default and nothing nested inside it."""
     text = (REPO_ROOT / "compose.yaml").read_text()
+    lines = [line.strip() for line in text.splitlines() if line.strip().startswith("image: ${")]
+    assert lines == [f"image: ${{{var}:?{COMPOSE_MESSAGE}}}"
+                     for var in ("BP_INIT_IMAGE", "BP_PYTHON_SERVICES_IMAGE", "BP_FRONT_IMAGE")]
+    assert set(cil.ROLES) == {"BP_INIT_IMAGE", "BP_PYTHON_SERVICES_IMAGE", "BP_FRONT_IMAGE"}
     for var, role in cil.ROLES.items():
-        assert f"image: ${{{var}:-{cil.REGISTRY}{role}:${{BP_TAG:?" in text, var
+        block = text.split(f"image: ${{{var}:?", 1)[1].split("image:", 1)[0]
+        assert f"context: images/{role}\n" in block, var
+
+
+def test_dev_env_is_not_a_release_lock(capsys):
+    """dev.env names the local :dev tags, so the release check must refuse it."""
+    assert cil.main([str(REPO_ROOT / "dev.env")]) == 1
+    err = capsys.readouterr().err
+    for var in cil.ROLES:
+        assert f"{var}: " in err, err
+    assert err.count("a tag is not accepted") == len(cil.ROLES), err

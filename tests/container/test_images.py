@@ -3,7 +3,7 @@
 Every own image (each compose service with a build section) is run directly
 with `docker run --rm --pull never --network none --read-only`, as its compose
 user. Nothing is pulled or published; each container is labelled and checked
-for leftovers. The images are the locally built ${BP_TAG} images (default dev).
+for leftovers. The images are the locally built images dev.env names.
 
 - test_single_python_and_node_versions: one exact Python 3.14 and one exact
   Node 26 across every image except -browser, which carries what its pinned

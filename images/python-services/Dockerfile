@@ -5,7 +5,7 @@
 # contexts "bpbuild" = build/, "bpinit" = images/init/rootfs for the shared
 # secret helper, "bpcomponents" = .build/components):
 #   python3 build/stage_component.py event-router
-#   docker compose build python-services
+#   docker compose --env-file dev.env build python-services
 # By hand:
 #   docker buildx build --build-context bpbuild=build \
 #     --build-context bpinit=images/init/rootfs \

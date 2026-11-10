@@ -45,7 +45,7 @@ GOLDENS = {
     "compose-commands.test.json": ("compose.yaml", "compose.test.yaml"),
 }
 STACK_PINNED = ("networks", "volumes", "secrets", "configs")
-DEV_TAG = "dev"
+DEV_ENV = REPO_ROOT / "dev.env"
 
 
 class ComposeError(Exception):
@@ -55,15 +55,14 @@ class ComposeError(Exception):
 def compose_model(files: tuple[str, ...] | list[str], root: Path = REPO_ROOT) -> dict:
     """The resolved model, with BP_* and COMPOSE_* removed so defaults apply.
 
-    compose.yaml has no default tag for own images; the goldens pin the development
-    checkout, so BP_TAG is set to DEV_TAG here, explicitly.
+    compose.yaml has no default reference for own images; the goldens pin the
+    development checkout, so the repo's dev.env is named here, explicitly.
 
     ``--profile '*'`` enables every profile: without it compose config leaves out
     any service that has ``profiles:``, and such a service would go unpinned.
     """
     env = {k: v for k, v in os.environ.items() if not k.startswith(("BP_", "COMPOSE_"))}
-    env["BP_TAG"] = DEV_TAG
-    args = ["docker", "compose"]
+    args = ["docker", "compose", "--env-file", str(DEV_ENV)]
     for f in files:
         args += ["-f", str(f)]
     args += ["--profile", "*"]

@@ -1,8 +1,8 @@
 """Compose test harness for the ``bulletproofsoftware`` stack.
 
 Each test stack is its own compose project, ``bp-test-<12 hex>``, started from
-the repo root with ``compose.yaml`` plus ``compose.test.yaml`` and the images
-tagged ``$BP_TAG`` (default ``dev``). The pure helpers at the top of this module
+the repo root with ``compose.yaml`` plus ``compose.test.yaml`` and the own images
+``dev.env`` names (the locally built ``:dev`` images). The pure helpers at the top of this module
 have offline unit tests in ``tests/unit/test_compose_harness.py``; ``Stack``
 drives the real ``docker compose`` CLI.
 """
@@ -26,7 +26,10 @@ PROJECT_RE = re.compile(r"^bp-test-[0-9a-f]{12}$")
 SERVICE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 FRONT_SERVICE = "front"
 FRONT_PORT = 8080
-DEFAULT_TAG = "dev"
+DEV_ENV_FILE = "dev.env"
+OWN_IMAGE_VARS = ("BP_INIT_IMAGE", "BP_PYTHON_SERVICES_IMAGE", "BP_FRONT_IMAGE")
+_ENV_LINE_RE = re.compile(r"^([A-Z][A-Z0-9_]*)=(\S+)$")
+_TAG_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
 LOOPBACK_HOSTS = ("127.0.0.1", "::1")
 PROJECT_LABEL = "com.docker.compose.project"
 # Variables that would silently change which files or project compose uses.
@@ -199,17 +202,57 @@ def up_args(services: tuple[str, ...] | list[str] = ()) -> list[str]:
     return ["up", "-d", "--no-build", "--pull", "never", *names]
 
 
+def parse_dev_env(text: str) -> dict[str, str]:
+    """Parse ``dev.env``: exactly the three own-image variables, each ``name:tag``.
+
+    A digest, or a missing, extra or repeated variable, is refused: the harness
+    starts the images a local build produced, and nothing else.
+    """
+    found: dict[str, str] = {}
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        match = _ENV_LINE_RE.match(line)
+        if not match:
+            raise HarnessError(f"dev.env: not a KEY=value line: {raw!r}")
+        key, value = match.groups()
+        if key in found:
+            raise HarnessError(f"dev.env: {key} is set twice")
+        _name, sep, tag = value.rpartition(":")
+        if not sep or "@" in value or not _TAG_RE.match(tag):
+            raise HarnessError(f"dev.env: {key}={value!r} is not a name:tag reference")
+        found[key] = value
+    if sorted(found) != sorted(OWN_IMAGE_VARS):
+        raise HarnessError(f"dev.env must set exactly {', '.join(OWN_IMAGE_VARS)}; "
+                           f"it sets {', '.join(sorted(found)) or 'nothing'}")
+    return found
+
+
+def dev_images(root: Path = REPO_ROOT) -> dict[str, str]:
+    """The own-image references the repo's ``dev.env`` names."""
+    return parse_dev_env((root / DEV_ENV_FILE).read_text(encoding="utf-8"))
+
+
 def compose_env(base: dict[str, str], tag: str | None, project: str) -> dict[str, str]:
     """Environment for every compose call.
 
-    ``BP_TAG`` is set, compose overrides are removed, and ``BP_NAME_PREFIX`` is the
-    project name, so compose.yaml's ``container_name`` values are unique per test
-    stack and never collide with a real install.
+    The three own-image variables are always set: to ``dev.env``'s reference with
+    its tag replaced by ``tag`` when one is given, else to the caller's own value,
+    else to ``dev.env``'s reference. Compose overrides are removed, and
+    ``BP_NAME_PREFIX`` is the project name, so compose.yaml's ``container_name``
+    values are unique per test stack and never collide with a real install.
     """
     if not PROJECT_RE.match(project):
         raise ValueError(f"project must match {PROJECT_RE.pattern}, got {project!r}")
+    if tag is not None and not _TAG_RE.match(tag):
+        raise ValueError(f"invalid image tag {tag!r}")
     env = {k: v for k, v in base.items() if k not in COMPOSE_ENV_OVERRIDES}
-    env["BP_TAG"] = tag or base.get("BP_TAG") or DEFAULT_TAG
+    for var, ref in dev_images().items():
+        if tag:
+            env[var] = f"{ref.rpartition(':')[0]}:{tag}"
+        else:
+            env[var] = base.get(var) or ref
     env["BP_NAME_PREFIX"] = project
     return env
 
@@ -256,7 +299,7 @@ class Stack:
     # lifecycle
 
     def up(self, services: tuple[str, ...] | list[str] = ()) -> None:
-        # Tests never build or pull: they run the prebuilt ${BP_TAG} images and
+        # Tests never build or pull: they run the prebuilt own images and
         # vendor images fetched beforehand (docker compose pull); a missing image
         # fails at once instead of starting a download.
         self.compose(*up_args(services), check=True)

@@ -176,15 +176,51 @@ def test_volume_targets():
 
 # --- command and environment -------------------------------------------------
 
+REGISTRY = "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-"
+DEV_IMAGES = {"BP_INIT_IMAGE": REGISTRY + "init:dev",
+              "BP_PYTHON_SERVICES_IMAGE": REGISTRY + "python-services:dev",
+              "BP_FRONT_IMAGE": REGISTRY + "front:dev"}
+DEV_ENV_TEXT = "# comment\n\n" + "".join(f"{k}={v}\n" for k, v in DEV_IMAGES.items())
+
+
+def test_dev_images_are_read_from_the_repo_dev_env():
+    assert ch.dev_images() == DEV_IMAGES
+    assert ch.parse_dev_env(DEV_ENV_TEXT) == DEV_IMAGES
+
+
+@pytest.mark.parametrize("text, problem", [
+    ("", "must set exactly"),
+    (DEV_ENV_TEXT.replace("BP_FRONT_IMAGE=", "BP_OTHER_IMAGE="), "must set exactly"),
+    (DEV_ENV_TEXT + "BP_EXTRA_IMAGE=" + REGISTRY + "front:dev\n", "must set exactly"),
+    (DEV_ENV_TEXT + "BP_FRONT_PORT=9000\n", "is not a name:tag reference"),
+    (DEV_ENV_TEXT + "BP_INIT_IMAGE=" + REGISTRY + "init:rc1\n", "is set twice"),
+    (DEV_ENV_TEXT.replace("init:dev", "init@sha256:" + "0" * 64), "is not a name:tag reference"),
+    (DEV_ENV_TEXT.replace("init:dev", "init"), "is not a name:tag reference"),
+    (DEV_ENV_TEXT + "export BP_X=1\n", "not a KEY=value line"),
+    (DEV_ENV_TEXT.replace("BP_INIT_IMAGE=", "BP_INIT_IMAGE = "), "not a KEY=value line"),
+])
+def test_a_dev_env_that_is_not_three_tagged_images_is_refused(text, problem):
+    with pytest.raises(ch.HarnessError, match=problem):
+        ch.parse_dev_env(text)
+
+
 
 def test_compose_env_sets_tag_and_drops_overrides():
     base = {"PATH": "/bin", "COMPOSE_FILE": "x.yaml", "COMPOSE_PROJECT_NAME": "other",
             "COMPOSE_PROFILES": "all"}
     p = "bp-test-0123456789ab"
     env = ch.compose_env(base, None, p)
-    assert env == {"PATH": "/bin", "BP_TAG": "dev", "BP_NAME_PREFIX": p}
-    assert ch.compose_env({"BP_TAG": "rc1"}, None, p)["BP_TAG"] == "rc1"
-    assert ch.compose_env({"BP_TAG": "rc1"}, "rc2", p)["BP_TAG"] == "rc2"
+    assert env == {"PATH": "/bin", **DEV_IMAGES, "BP_NAME_PREFIX": p}
+    # The caller's own reference is kept; an explicit tag replaces every reference's tag.
+    own = {"BP_INIT_IMAGE": DEV_IMAGES["BP_INIT_IMAGE"].replace(":dev", ":rc1")}
+    assert ch.compose_env(own, None, p) == {**DEV_IMAGES, **own, "BP_NAME_PREFIX": p}
+    assert ch.compose_env({"BP_INIT_IMAGE": ""}, None, p) == {**DEV_IMAGES, "BP_NAME_PREFIX": p}
+    assert ch.compose_env(own, "rc2", p) == {
+        **{var: ref.replace(":dev", ":rc2") for var, ref in DEV_IMAGES.items()},
+        "BP_NAME_PREFIX": p}
+    for bad in ("", "a/b", "x@sha256:" + "0" * 64, "-x", "a b"):
+        with pytest.raises(ValueError):
+            ch.compose_env({}, bad, p)
     assert ch.compose_env({"BP_NAME_PREFIX": "bulletproofsoftware"}, None, p)["BP_NAME_PREFIX"] == p
     with pytest.raises(ValueError):
         ch.compose_env({}, None, "bulletproofsoftware")
@@ -204,7 +240,7 @@ def test_base_cmd_uses_project_and_both_files_in_order(tmp_path):
         "-f", str(ch.REPO_ROOT / "compose.test.yaml"),
         "-f", str(extra),
     ]
-    assert st.env["BP_TAG"] == "dev"
+    assert {var: st.env[var] for var in ch.OWN_IMAGE_VARS} == DEV_IMAGES
 
 
 def test_up_args_never_build_or_pull():

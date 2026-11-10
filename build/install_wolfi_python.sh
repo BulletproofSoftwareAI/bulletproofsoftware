@@ -97,7 +97,7 @@ check_rebuild() {
 
 [ "$#" -eq 1 ] || die 2 "usage: install_wolfi_python.sh LOCKFILE"
 LOCK=$1
-[ -f "$LOCK" ] && [ -r "$LOCK" ] || die 2 "lock $LOCK is missing or unreadable"
+{ [ -f "$LOCK" ] && [ -r "$LOCK" ]; } || die 2 "lock $LOCK is missing or unreadable"
 
 cutoff=
 cutoff_n=

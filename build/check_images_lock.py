@@ -11,7 +11,7 @@ IMAGES_LOCK is the env file a release is installed with
 
 each to `ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-<role>@sha256:<64 hex>`,
 with the role that belongs to the variable. A tag (with or without a digest), an
-unknown key, a duplicate, a missing image, BP_TAG, quoting or interpolation is
+unknown key, a duplicate, a missing image, quoting or interpolation is
 refused: a tag can be re-pointed after release, a digest cannot. Blank lines and
 lines starting with "#" are allowed.
 
