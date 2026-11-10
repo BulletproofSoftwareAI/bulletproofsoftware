@@ -1,6 +1,6 @@
 # bulletproofsoftware-init: the one-shot first-start container.
 #
-# Build: docker compose build init (compose passes the repo's build/ folder as
+# Build: docker compose --env-file dev.env build init (compose passes the repo's build/ folder as
 # the named context "bpbuild"). By hand:
 #   docker buildx build --build-context bpbuild=build images/init
 #
