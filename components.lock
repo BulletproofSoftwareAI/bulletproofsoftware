@@ -11,64 +11,64 @@
 #
 # Verify: python3 build/fetch_components.py --verify-only   ->  "all 17 commits resolve"
 #
-# Each component is locked to its release tag's commit. Every repo's main is ahead of its tag
-# (post-release CI and link commits); main's SHA at lock time is recorded in a comment.
+# Each component is locked to its release tag's commit. Where a repo's main is ahead of its tag
+# (post-release CI, docs and dependency commits), main's SHA at lock time is recorded in a comment.
 # First-party components are exempt from the 14-day cooldown (owner, 2026-11-08); third-party
 # bases and tools are not. codehardener ships as its own stack (Q4) and .github is not a component.
-# Refs read from the remote with git ls-remote on 2026-11-08.
+# Refs read from the remote with git ls-remote on 2026-11-13.
 
 [components.a2a-gateway]
-# main a3c14c149cb5 is ahead of the tag
+# main is at the tag commit
 repo = "BulletproofSoftwareAI/bulletproof-a2a-gateway"
-tag = "v1.2.13"
-commit = "657e6d320c3c0b5e70deda473161cd77212e2cb5"
+tag = "v1.2.14"
+commit = "bede160da68c7f9e8353fbbb87b905818ac73a8f"
 containers = ["python-services"]
 
 [components.agent-economics]
-# main be8710ceacff is ahead of the tag
+# main 5eb065e706cc is ahead of the tag
 repo = "BulletproofSoftwareAI/bulletproof-agent-economics"
-tag = "v1.1.4"
-commit = "44092e7266615f3a8fb2323cd1dd79b728fd0fe4"
+tag = "v1.1.5"
+commit = "10a1192b9d625f01953c7831ec2d9bfb3fc31d4d"
 containers = ["node-services"]
 
 [components.compliance]
-# main e8d9d3226bcc is ahead of the tag. Its only tag is a .dev pre-release; it is the release that shipped.
+# main 13be5d25712c is ahead of the tag. Its only tags are .dev pre-releases; this is the latest one.
 # bpcd runs in python-services; bpc and its MCP server run in workspace for the plugin.
 repo = "BulletproofSoftwareAI/bulletproof-compliance"
-tag = "v0.1.0.dev8"
-commit = "e9e8700b08df70c6e8992fe6334d3cebb886633a"
+tag = "v0.1.0.dev9"
+commit = "743df64e49afa793d264523d359b0ed58422e10a"
 containers = ["python-services", "workspace"]
 
 [components.conductor-dev]
-# main ce3020d71029 is ahead of the tag
+# main is at the tag commit
 repo = "BulletproofSoftwareAI/bulletproof-conductor-dev"
-tag = "conductor-dev--v1.2.8"
-commit = "c6012c240c72b4a526502abb76153e6edcf64f64"
+tag = "conductor-dev--v1.2.9"
+commit = "132f7321d5d3e4e5044358dd26531f2df40202ef"
 containers = ["workspace"]
 
 [components.conductor-kernel]
-# main ada34877192e is ahead of the tag
+# main is at the tag commit
 repo = "BulletproofSoftwareAI/bulletproof-conductor-kernel"
-tag = "conductor-kernel--v0.2.8"
-commit = "672a8d1e1c488def3a95e1346214c1896fcfa61f"
+tag = "conductor-kernel--v0.2.9"
+commit = "fdd569fdcb4c8eb7ee180b602e17dde3d2932137"
 containers = ["workspace"]
 
 [components.context-guard]
-# main 281ca9cc1507 is ahead of the tag
+# main 2ce6c8041c96 is ahead of the tag
 repo = "BulletproofSoftwareAI/bulletproof-context-guard"
 tag = "context-guard--v3.8.2"
 commit = "dfb9d381dc9e9bbb04220edc31c8db7451f0bf36"
 containers = ["workspace"]
 
 [components.docs-portal]
-# main 8d1c71bc2804 is ahead of the tag
+# main is at the tag commit
 repo = "BulletproofSoftwareAI/bulletproof-docs-portal"
-tag = "v0.2.4"
-commit = "296953a5b23e4602d0e7631d6336ccd6736819c0"
+tag = "v0.2.5"
+commit = "08969cf2fde4d1ab3068f980e913ae10669ab73f"
 containers = ["python-services"]
 
 [components.event-router]
-# main b93d0d0ee515 is ahead of the tag
+# main f95b6a91abb6 is ahead of the tag
 repo = "BulletproofSoftwareAI/bulletproof-event-router"
 tag = "v1.1.2"
 commit = "cde22489bbe70ec0f39c7068902a6b4434dae097"
@@ -76,66 +76,66 @@ containers = ["python-services"]
 build = "build/components/event-router.sh"
 
 [components.governance]
-# main 59ba0a0d3c08 is ahead of the tag
+# main 7453f1434ad1 is ahead of the tag
 repo = "BulletproofSoftwareAI/bulletproof-governance-plugin"
-tag = "governance--v0.3.4"
-commit = "eb7d0d2f297418a0bea444027e564abe5128a839"
+tag = "governance--v0.3.5"
+commit = "b726afe58a160d13123a9e26f504193ab2fde2fd"
 containers = ["workspace"]
 
 [components.markdown-for-agents]
-# main d5b53dca5df7 is ahead of the tag
+# main is at the tag commit
 repo = "BulletproofSoftwareAI/bulletproof-markdown-for-agents"
-tag = "v1.1.3"
-commit = "3ec834b10aa7a8a848f879fe3b875c2644ed4b3c"
+tag = "v1.1.4"
+commit = "81d2cb69a036b0c848114aa19cee614856c1be50"
 containers = ["browser"]
 
 [components.marketplace]
-# No release tag exists on this repo (checked 2026-11-08), so it is locked to main's commit;
+# No release tag exists on this repo (checked 2026-11-13), so it is locked to main's commit;
 # --verify-only checks that the commit stays in main's history. Replace with a tag once one is cut.
 repo = "BulletproofSoftwareAI/bulletproof-marketplace"
 branch = "main"
-commit = "958a0fa5f179be07506f87df6361e5468c05a1cc"
+commit = "e160dad20400ca9902a0cefa3141936ebb346403"
 containers = ["workspace"]
 
 [components.memory]
-# main 10db5ed158dd is ahead of the tag
+# main da81efbf89f8 is ahead of the tag
 # MCP server in workspace, governance HTTP in node-services, dashboard in python-services.
 repo = "BulletproofSoftwareAI/bulletproof-memory"
-tag = "v1.1.17"
-commit = "6c4f84364fad4136f38d28261c2a1c2a80d596b5"
+tag = "v1.1.18"
+commit = "aa1f90144e2c72c6240639d42ffe22bcb0b81259"
 containers = ["workspace", "node-services", "python-services"]
 
 [components.metrics-engine]
-# main 3156948b5ec5 is ahead of the tag
+# main is at the tag commit
 repo = "BulletproofSoftwareAI/bulletproof-metrics-engine"
-tag = "v1.2.4"
-commit = "a9c1e92ed9bd6c9562a282a038a6d1fbc315b03a"
+tag = "v1.3.0"
+commit = "a29de4df08d8a060b84b420ddcfdba56b9165db1"
 containers = ["python-services"]
 
 [components.orchestrator]
-# main cf0dc321842c is ahead of the tag
+# main is at the tag commit
 repo = "BulletproofSoftwareAI/bulletproof-orchestrator"
-tag = "bulletproof-orchestrator--v0.2.11"
-commit = "67c03f7ea75a7ff7d7a9301f87c27b956536f79e"
+tag = "bulletproof-orchestrator--v0.2.12"
+commit = "d712c97f58e293193d527bca464794654290f75f"
 containers = ["workspace"]
 
 [components.process-knowledge-mcp]
-# main is at the tag commit
+# main 3e05531118e5 is ahead of the tag
 repo = "BulletproofSoftwareAI/bulletproof-process-knowledge-mcp"
 tag = "v1.0.3"
 commit = "e35b769a29e5b8c9d9cfb36f9389dde46944884b"
 containers = ["workspace"]
 
 [components.runtime-security]
-# main aa3a8225d4ca is ahead of the tag
+# main is at the tag commit
 repo = "BulletproofSoftwareAI/bulletproof-runtime-security"
-tag = "v2.0.7"
-commit = "3eb5edcfb3c3ede0a009f55be3325ed6a812354a"
+tag = "v2.0.8"
+commit = "f329339a17b8fae09954830a51509359ec4b3a4c"
 containers = ["python-services"]
 
 [components.validation-gate]
-# main 04c8fde4d3bd is ahead of the tag
+# main is at the tag commit
 repo = "BulletproofSoftwareAI/bulletproof-validation-gate"
-tag = "validation-gate--v0.3.10"
-commit = "fbd041653a88ad1f5a3c436d1294a89ba3cc2355"
+tag = "validation-gate--v0.3.11"
+commit = "5a68cbf04ab6954b368ad735f45c49f9bee26e39"
 containers = ["workspace"]
