@@ -167,6 +167,84 @@ def test_stage_refuses_a_wrong_commit_and_keeps_the_old_tree(staged_remote, tmp_
     assert [p.name for p in out.iterdir()] == ["event-router"]
 
 
+def _host_dir(tmp_path: Path) -> Path:
+    """A directory outside the checkout, standing in for the build host's own files."""
+    host = tmp_path / "host"
+    host.mkdir()
+    (host / "host-only.txt").write_text("HOST-ONLY-CONTENT\n")
+    return host
+
+
+def _link_to_a_file_in_a_directory(src: Path, host: Path) -> None:
+    (src / "app" / "pkg").mkdir()
+    (src / "app" / "pkg" / "data.py").symlink_to(host / "host-only.txt")
+
+
+def _link_to_a_directory_in_a_directory(src: Path, host: Path) -> None:
+    (src / "app" / "vendored").symlink_to(host, target_is_directory=True)
+
+
+def _dangling_link_in_a_directory(src: Path, host: Path) -> None:
+    (src / "app" / "gone").symlink_to(host / "absent")
+
+
+def _listed_file_below_a_linked_directory(src: Path, host: Path) -> None:
+    (host / "taxonomy.yaml").write_text("HOST-ONLY-CONTENT\n")
+    (src / "config.example").symlink_to(host, target_is_directory=True)
+
+
+@pytest.mark.parametrize("plant", [
+    _link_to_a_file_in_a_directory,
+    _link_to_a_directory_in_a_directory,
+    _dangling_link_in_a_directory,
+    _listed_file_below_a_linked_directory,
+])
+def test_export_refuses_a_symbolic_link_and_copies_no_host_file(tmp_path, plant):
+    host = _host_dir(tmp_path)
+    src = tmp_path / "checkout"
+    (src / "app").mkdir(parents=True)
+    (src / "app" / "main.py").write_text("print('app')\n")
+    plant(src, host)
+    dest = tmp_path / "staged"
+    dest.mkdir()
+    with pytest.raises(fc.ResolveError, match="symbolic link"):
+        sc.export(src, dest, ["app", "config.example/taxonomy.yaml"], "0" * 40)
+    leaked = [str(p.relative_to(dest)) for p in dest.rglob("*")
+              if p.is_file() and "HOST-ONLY-CONTENT" in p.read_text()]
+    assert leaked == [], "a file from outside the checkout was copied into the staged tree"
+    assert not (dest / "COMMIT").exists()
+
+
+def test_stage_refuses_a_committed_symbolic_link(tmp_path):
+    host = _host_dir(tmp_path)
+    base = tmp_path / "remotes"
+    remote = Remote(base, "bulletproof-event-router", tmp_path / "work")
+    w = remote.work
+    (w / "app").mkdir()
+    (w / "app" / "main.py").write_text("print('app')\n")
+    (w / "app" / "data.py").symlink_to(host / "host-only.txt")
+    (w / "config.example").mkdir()
+    (w / "config.example" / "taxonomy.yaml").write_text("categories: {}\n")
+    for name in ("requirements.txt", "LICENSE", "NOTICE"):
+        (w / name).write_text(name + "\n")
+    subprocess.run(["git", "add", "."], cwd=w, check=True, capture_output=True)
+    commit = remote.commit("release")
+    remote.tag("v1.1.2")
+    lock = tmp_path / "components.lock"
+    lock.write_text(textwrap.dedent(f"""\
+        [components.event-router]
+        repo = "BulletproofSoftwareAI/bulletproof-event-router"
+        tag = "v1.1.2"
+        commit = "{commit}"
+        containers = ["python-services"]
+        """))
+    env = fc.git_env({"PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin"}, None)
+    out = tmp_path / "out"
+    with pytest.raises(fc.ResolveError, match="app contains a symbolic link: app/data.py"):
+        sc.stage("event-router", lock, out, str(base), env)
+    assert list(out.iterdir()) == [], "a refused component was staged"
+
+
 @pytest.mark.parametrize("line", ["/etc/passwd", "../x", "app/../../x", ".git", ".git/config", "."])
 def test_file_list_refuses_unsafe_paths(tmp_path, line):
     path = tmp_path / "x.files"
