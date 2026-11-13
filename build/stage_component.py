@@ -54,15 +54,21 @@ def read_file_list(path: Path) -> list[str]:
 def export(src: Path, dest: Path, paths: list[str], commit: str) -> None:
     for rel in paths:
         s = src / rel
-        if s.is_symlink() or not s.exists():
+        # Every link is refused BEFORE anything is copied: copytree(symlinks=False)
+        # follows links, so a link in the checkout would otherwise put the file it
+        # points at (possibly one of the build host's own) into the staged tree.
+        parents = [src.joinpath(*Path(rel).parts[:i]) for i in range(1, len(Path(rel).parts))]
+        if any(p.is_symlink() for p in parents) or s.is_symlink() or not s.exists():
             raise fc.ResolveError(f"{rel} is missing from the checkout or is a symbolic link")
         d = dest / rel
         d.parent.mkdir(parents=True, exist_ok=True)
         if s.is_dir():
+            for root, dirs, files in os.walk(s, followlinks=False):
+                for name in dirs + files:
+                    p = Path(root) / name
+                    if p.is_symlink():
+                        raise fc.ResolveError(f"{rel} contains a symbolic link: {p.relative_to(src)}")
             shutil.copytree(s, d, symlinks=False)
-            for p in d.rglob("*"):
-                if p.is_symlink():
-                    raise fc.ResolveError(f"{rel} contains a symbolic link: {p.relative_to(dest)}")
         else:
             shutil.copy2(s, d)
     (dest / "COMMIT").write_text(commit + "\n", encoding="utf-8")
