@@ -17,7 +17,8 @@
     "front": {
       "build": {
         "additional_contexts": {
-          "bpbuild": "build"
+          "bpbuild": "build",
+          "bphome": "home"
         },
         "context": "images/front",
         "dockerfile": "Dockerfile"
@@ -90,7 +91,7 @@
         "no-new-privileges:true"
       ],
       "tmpfs": [
-        "/run",
+        "/run:uid=7200,gid=7200,mode=0700,exec",
         "/tmp"
       ],
       "user": "7200:7200",

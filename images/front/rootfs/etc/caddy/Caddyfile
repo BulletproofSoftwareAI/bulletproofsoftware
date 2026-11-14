@@ -5,11 +5,15 @@
 # decision Q5), and no saved config. Its config and data directories point at
 # the /tmp tmpfs (XDG_* in the Dockerfile).
 #
-# Routes (Milestone 1):
-#   GET /healthz           python-services' own function-level check, via its
-#                          stack-gateway (200 when it passes, 503 with the reason
-#                          when it fails, 502 when python-services is down). The
-#                          front door has no Docker socket; it asks the container.
+# Routes (Task 1.7, plan Revision 6, calls 9 and 11):
+#   /, /static/*, /system and the navigation paths, /healthz, /healthz/front
+#                          bphome, the home app, on 127.0.0.1:8001 in this
+#                          container (s6 runs both). GET and HEAD only: any other
+#                          method answers 405 here, and bphome refuses it too.
+#                          /healthz is the whole stack (200 only when every light
+#                          is green and fresh); /healthz/front is this container's
+#                          own Docker health check (bphome answers and its
+#                          collector is running).
 #   /api/event-router/*    event-router, through the stack-gateway's relay
 #                          (the prefix is stripped). event-router enforces its own
 #                          token; nothing here adds or relaxes authentication.
@@ -21,8 +25,12 @@
 }
 
 :8080 {
-	handle /healthz {
-		reverse_proxy python-services:8099
+	@home path / /static/* /system /healthz /healthz/front /project /memory /codehardener /compliance /docs /economics /approvals /terminal
+	handle @home {
+		@write not method GET HEAD
+		header @write Allow "GET, HEAD"
+		respond @write "method not allowed" 405
+		reverse_proxy 127.0.0.1:8001
 	}
 
 	handle_path /api/event-router/* {

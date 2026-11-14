@@ -4,8 +4,8 @@ event-router runs non-root under s6-overlay on 127.0.0.1:8085 inside
 -python-services, with its token from the secret -init wrote and its database
 on the event-router-data volume. -front (Caddy, :8080) routes
 /api/event-router/* to it through the container's stack-gateway, which accepts
-only the front container; /healthz answers from -python-services' own
-function-level check. The token is read only into this process's memory and is
+only the front container; since Task 1.7, /healthz is the whole stack's answer
+from the home app's lights, which read -python-services' per-service checks. The token is read only into this process's memory and is
 never printed: assertion messages carry statuses and bodies, never headers.
 """
 
@@ -51,7 +51,7 @@ def test_event_router_health(stack):
     assert health["version"] == "1.1.3", health  # components.lock tag v1.1.3
     assert health["taxonomy_loaded"] is True and health["routes_loaded"] is True, health
     status, body = stack.http("/healthz")
-    assert (status, body) == (200, "healthcheck: ok: event-router stack-gateway\n")
+    assert (status, body) == (200, "healthz: ok: 6 of 6 services healthy\n")
 
 
 def test_event_router_requires_token(stack):
@@ -102,19 +102,22 @@ def wait_for(stack, path: str, want: int, timeout_s: float = 60) -> str:
 
 def test_front_healthz_follows_python_services_check(stack):
     """/healthz is the function-level check, not "the front door is up": stopping
-    event-router inside -python-services turns it 503 with the reason, and
-    starting it again turns it back to 200."""
+    event-router inside -python-services turns it 503 with the reason (from the
+    home app's lights since Task 1.7), and starting it again turns it back to 200."""
     stack.wait_healthy()
     down = stack.exec("python-services", [S6_SVC, "-wD", "-T", "20000", "-d",
                                           "/run/service/event-router"])
     assert down.returncode == 0, down.stderr
     body = wait_for(stack, "/healthz", 503)
-    assert body.startswith("healthcheck: event-router: event-router: GET /health failed"), body
+    lines = body.splitlines()
+    assert lines[0].startswith("healthz: 4 of 6 services healthy; not healthy: "), body
+    assert any(line.startswith("event-router: down: event-router: GET /health failed")
+               for line in lines[1:]), body
     status, _ = stack.http("/api/event-router/health")
     assert status == 502, status
     up = stack.exec("python-services", [S6_SVC, "-u", "/run/service/event-router"])
     assert up.returncode == 0, up.stderr
-    assert wait_for(stack, "/healthz", 200) == "healthcheck: ok: event-router stack-gateway\n"
+    assert wait_for(stack, "/healthz", 200) == "healthz: ok: 6 of 6 services healthy\n"
 
 
 SERVICES_FROM_FRONT = ("import http.client as h; c = h.HTTPConnection('python-services', 8099, "

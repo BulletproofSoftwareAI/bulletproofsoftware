@@ -184,7 +184,7 @@ def test_regen_refuses_without_the_review_flag(tmp_path, monkeypatch, capsys):
 
 VALKEY_HEALTH = "ping | grep -qx PONG"
 POSTGRES_HEALTH = "grep -qx 1\n"
-FRONT_TEST = ('      # The image\'s check asks /healthz, which passes only when every service does.\n'
+FRONT_TEST = ("      # collector is running. /healthz stays the whole stack's answer.\n"
               '      test: ["CMD", "/opt/bp/bin/healthcheck"]')
 PY_TEST = ("      # The image's check exercises each service it supervises.\n"
            '      test: ["CMD", "/opt/bp/bin/healthcheck"]')
@@ -221,6 +221,7 @@ GOLDEN_MUTANTS = [
     ("build-privileged", FRONT_BUILD, FRONT_BUILD + "      privileged: true\n"),
     ("build-additional-context-repointed", FRONT_CONTEXTS,
      FRONT_CONTEXTS.replace("bpbuild: ./build", "bpbuild: ./tests")),
+    ("build-bphome-context-repointed", "        bphome: ./home\n", "        bphome: ./tests\n"),
     ("network-driver-opts", EDGE,
      '  edge: {driver_opts: {com.docker.network.bridge.host_binding_ipv4: "0.0.0.0"}}\n'),
     ("network-external", EDGE, "  edge: {external: true}\n"),

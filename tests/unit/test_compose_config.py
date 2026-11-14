@@ -507,17 +507,21 @@ def test_tmpfs_owner_options_match_the_service_user():
 
 def test_only_the_s6_run_tmpfs_is_exec():
     """s6-overlay execs /run/s6/basedir/bin/init, which Docker's default noexec tmpfs
-    refuses (found 2026-11-08). That one mount, owned by -python-services' uid, is the
-    only exec tmpfs in the stack; every /tmp stays noexec."""
+    refuses (found 2026-11-08). The /run of each container that s6 supervises, owned by
+    that container's uid, is the only exec tmpfs in the stack: -python-services, and
+    since Task 1.7 -front (plan Revision 6, call 3: s6 runs Caddy and bphome as 7200).
+    Every /tmp stays noexec."""
+    s6_runs = {"python-services": "7100", "front": "7200"}
     for files in (("compose.yaml",), ("compose.yaml", "compose.test.yaml")):
         for name, spec in services(config(*files)).items():
             for entry in spec.get("tmpfs") or []:
                 path, _, opts = entry.partition(":")
                 if "exec" in opts.split(","):
-                    assert (name, path) == ("python-services", "/run"), (name, entry)
-    py = services(base())["python-services"]
-    assert py["tmpfs"] == ["/run:uid=7100,gid=7100,mode=0700,exec", "/tmp"]
-    assert py["user"] == "7100:7100"
+                    assert name in s6_runs and path == "/run", (name, entry)
+    for name, uid in s6_runs.items():
+        spec = services(base())[name]
+        assert spec["tmpfs"] == [f"/run:uid={uid},gid={uid},mode=0700,exec", "/tmp"], name
+        assert spec["user"] == f"{uid}:{uid}", name
 
 
 def test_qdrant_writable_tmpfs_carry_its_user():
@@ -947,8 +951,8 @@ MUTANTS = [
     ("postgres-health-disabled", "    healthcheck:\n      <<: *health\n      # An authenticated query",
      "    healthcheck:\n      <<: *health\n      disable: true\n      # An authenticated query",
      "health"),
-    ("front-health-missing", '      # The image\'s check asks /healthz, which passes only when every '
-                             'service does.\n      test: ["CMD", "/opt/bp/bin/healthcheck"]',
+    ("front-health-missing", "      # collector is running. /healthz stays the whole stack's answer.\n"
+                             '      test: ["CMD", "/opt/bp/bin/healthcheck"]',
      "      # no test", "health"),
     # finding 4: host binds through a volume definition, extra, external or shared volumes
     ("postgres-data-driver-bind", "  postgres-data: {}",
@@ -980,8 +984,8 @@ MUTANTS = [
     ("postgres-health-or-exit-0", "grep -qx 1\n", "grep -qx 1 || exit 0\n", "health"),
     ("postgres-health-or-echo", "grep -qx 1\n", "grep -qx 1 || echo unhealthy\n", "health"),
     ("qdrant-health-or-colon", "| grep -q \" 200 \"'", "| grep -q \" 200 \" || :'", "health"),
-    ("front-health-cmd-true", '      # The image\'s check asks /healthz, which passes only when every '
-                              'service does.\n      test: ["CMD", "/opt/bp/bin/healthcheck"]',
+    ("front-health-cmd-true", "      # collector is running. /healthz stays the whole stack's answer.\n"
+                              '      test: ["CMD", "/opt/bp/bin/healthcheck"]',
      '      test: ["CMD", "true"]', "health"),
     ("python-services-health-exit-0", "      # The image's check exercises each service it supervises.\n"
                                       '      test: ["CMD", "/opt/bp/bin/healthcheck"]',
