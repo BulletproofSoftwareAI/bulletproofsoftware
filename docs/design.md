@@ -11,6 +11,9 @@ repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/design.md (github.com/Bul
 > [!info] Canonical copy
 > The canonical copy is this file, `docs/design.md`. The build plan is [docs/plan.md](plan.md).
 
+> [!important] Revision 3 (2026-11-14): the home page is the BPS.ai Dashboard, and code hardener is in release one
+> The owner, 2026-11-14: "I want a BulletproofSoftware.ai (BPS.ai) Dashboard... the single pane of glass for all BPS.ai." Everything below that describes the home page as lights and links is replaced by [docs/dashboard.md](dashboard.md). The owner also ruled "Code hardener in release one", which reverses Q4: every line below that says version 1 ships without codehardener no longer holds.
+
 # Revision 2 (2026-11-07, later): two compose stacks, not one container
 
 > [!important] This section supersedes everything below that says "one container" or "one image"

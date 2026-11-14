@@ -1,0 +1,166 @@
+---
+title: BPS.ai Dashboard, the single pane of glass (design)
+project: Bulletproof
+type: design
+status: approved by the owner 2026-11-14
+date: 2026-11-14
+tags: [bulletproof, dashboard, single-pane-of-glass, home-page, design]
+repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/dashboard.md (github.com/BulletproofSoftwareAI/bulletproofsoftware)
+---
+
+> [!info] Canonical copy
+> The canonical copy is `docs/dashboard.md` in the `bulletproofsoftware` repo. It revises [docs/design.md](design.md) and [docs/plan.md](plan.md) wherever they describe the home page. A clickable mockup with sample data is at `~/Code/bulletproof/_handoff/2026-11-14/bps-dashboard-mockup.html`.
+
+# Why this exists
+
+The owner, 2026-11-14: "I want a BulletproofSoftware.ai (BPS.ai) Dashboard that shows current project, memory dashboard, code hardener, documentation portal. It is meant to be the single pane of glass for all BPS.ai." And: "It needs to look awesome too!"
+
+Until today the design described a home page with one light per service and a list of links (`design.md:85-89`, `plan.md` Revision 4, Task 1.7). That is a launcher. The person still has to visit eight separate screens and learn which service does what. This document replaces it.
+
+# Owner rulings (2026-11-14)
+
+| Question | Ruling | Not chosen |
+|---|---|---|
+| Where it lives | It replaces the installer home page. The stack's page at `/` is the BPS.ai Dashboard. | A standalone app; standalone now and folded in later |
+| "Current project" | The live conductor run, read from `conductor-state.json` | A board of all repos; both |
+| Scope | Everything, in two levels: six main panels, and the service screens under System | Compliance only; all as equal panels; the original four |
+| The build session | Stopped. Task 1.7 as written is not built. | Continue and hold 1.7; build 1.7 |
+
+# What "single pane" means here
+
+1. **One page answers the daily questions.** Where is my project, what needs me, is my code safe, is my evidence current, what did it cost, is anything broken. No click is needed to get those answers.
+2. **BPS.ai is one product.** The page speaks in product terms: project, memory, code hardener, compliance, documentation, economics. Internal services (event router, metrics engine, agent gateway, databases) never appear as places to go. They appear as what they produce: the activity feed, the numbers, and a health light.
+3. **Nothing opens somewhere else.** A full view (memory's 12 pages, the compliance portal, code hardener's findings) opens inside the same frame, with the same navigation and the same login. There is no second address and no second sign-in.
+4. **Actions come to the person.** Governance approvals, compliance sign-offs and conductor decisions that wait on the owner are collected in one list, "Needs you".
+5. **It tells the truth.** A panel that cannot reach its source says so, with the time of its last good data and a one-line fix. It never shows old numbers as current.
+
+# Layout
+
+```
++-----------+--------------------------------------------------------------+
+| BPS.ai    |  Search everything                         13 of 14 healthy  |
+|           +--------------------------------------------------------------+
+| Overview  |  CURRENT PROJECT (dark band, the one bold element)           |
+| Project   |  name, tier, gate mode, what it is doing now                 |
+| Memory    |  milestone track o--O--o--o--o ...     | gates on this step   |
+| Code hard.|  steps in this milestone ====----      | passed / waiting     |
+| Compliance+------------------------------+-------------------------------+
+| Docs      |  Needs you                   |  Activity (whole suite)       |
+| Economics +---------------+--------------+----------------+--------------+
+| Approvals |  Memory       |  Code hardener               |  Compliance   |
+| Terminal  +---------------+------+-----------------------+--------------+
+| System    |  Documentation       |  Economics                           |
+|           +----------------------+--------------------------------------+
+|           |  System: one light per service, one fix line when amber/red  |
++-----------+--------------------------------------------------------------+
+```
+
+# The panels
+
+Every panel is rendered by the home app from data it fetched server-side. The browser never calls a service directly and never holds a service token. "Exists" means found by reading the release source on 2026-11-14; none of these calls has been run inside the stack yet.
+
+| Panel | Shows | Source that exists today | Gap to close |
+|---|---|---|---|
+| Current project | Project, tier, gate mode, phase, current step, steps done, gate results, open decisions, blocked and failed tasks, time of last update | `conductor-state.json` in the project root (`conductor-kernel/hooks/scripts/lib/state-utils.sh:5-9`, schema `schemas/workflow-state.schema.json`) | No HTTP feed exists. New: the project-state exporter (below). |
+| Needs you | Pending governance approvals, compliance gates awaiting a decision, conductor `open_decisions` | Compliance `GET /v1/projects/{project}/gates/{gate_id}` (`server/app.py:453`); conductor state | Governance web approver is plan Task 5.1 (not built). |
+| Activity | One feed of what every component did | event-router `GET /events` (`app/main.py:937`), token `X-Router-Token` | Confirm which components emit; add emitters where missing. |
+| Memory | Totals, tier split, today's additions, recent decisions, conflicts, search | `GET /api/stats`, `/api/decisions`, `/api/recent`, `POST /api/search` (`packages/dashboard/app/main.py:637,1326,925,965`) | Cookie login only. New: a read token or trusted header (plan Task 3.4). |
+| Code hardener | Quality score and trend, open findings by severity, last scan per project | `GET /api/v1/dashboard/summary` (`backend/src/routes/dashboard.routes.ts:16`), `Authorization: ApiKey` | A read-only key scope for the home app. The stack is in release one (owner, 2026-11-14). |
+| Compliance | Controls with current evidence, gates, generated documents, evidence-log checkpoint | `GET /v1/projects/{project}/status`, `/controls`, `/v1/checkpoints/latest` (`server/app.py:395,413,362`) | A cross-project summary route. |
+| Documentation | Recently changed documents, counts per project, search | HTML only (`docs-portal/app.py:472-531`), token `X-Docs-Token` | New: a JSON list route and a search route. |
+| Economics | Value this month against the watch line, daily trend, local-model share, anomalies | `GET /live`, `/trends`, `/anomalies` (`agent-economics/src/api/routes/`) | A read token for the home app. |
+| System | One light per service with a fix line; event flow, metrics and runtime security detail inside | Each service's health check; `GET /api/dashboard` (metrics-engine `main.py:334`), `GET /api/security/dashboard` (runtime-security `main.py:648`) | None beyond plan Task 3.5. |
+
+Economics shows a value figure ("notional API cost avoided"), never a bill.
+
+## The project-state exporter (new)
+
+The design treats the Claude agent as untrusted, and says services never read `/work` (`design.md:433-435`). The conductor writes its state there. So the home app does not mount `/work`.
+
+- A small read-only process, `bp-project-state`, runs in `-workspace` as its own user. It has `/work` read-only.
+- It finds each `conductor-state.json` one level under `/work`, validates it against the kernel schema, and serves a fixed, small summary on the internal network behind a generated token.
+- It accepts both shapes of `open_decisions` (strings per the schema, objects in practice) and both task shapes.
+- Limits: files over 2 MB are skipped; every string is cut to 300 characters; at most 20 projects and 200 tasks are returned.
+- The "current" project is the one updated most recently. A switcher lists the others.
+- The home app treats every field as text written by an untrusted agent: escaped on output, never rendered as markup, never turned into a link, never used to build a request.
+
+## Full views inside the frame
+
+Each product's own UI is served under its path (`/memory`, `/compliance`, `/codehardener`, `/docs`, `/economics`) and shown inside the dashboard frame, same origin, so the navigation rail stays. Each UI must work under a path prefix and send `frame-ancestors 'self'`. The three one-page service screens open the same way from System. `docs/trust.md` records, per service, how it accepts the dashboard's login.
+
+## Terminal
+
+The owner, 2026-11-14: "Can you embed the Ghostty library that was just OSS'd as the terminal?" Yes, as the screen half of the terminal.
+
+- `libghostty-vt` 1.0 (2026-11-06, MIT, no copyleft in its dependency tree) is Ghostty's terminal emulation engine as a C library. It builds to WebAssembly under 1 MB. It does not draw and does not run a shell.
+- In the browser it is used through `ghostty-web` (github.com/coder/ghostty-web, MIT per its forks' READMEs), a WebAssembly build with an xterm.js-compatible API. It is a third-party project, not Ghostty's own.
+- The stack still needs the other half: a small server in `-workspace` that runs the tmux session as `bp` and carries it over a WebSocket through the front door, behind the login. That part is unchanged from `design.md` ("Terminal").
+- Plan Task 4.4 starts with a short trial: Claude Code's full-screen interface, paste, resize, copy, Unicode and a long session in Chrome, Safari and Firefox. Because the API matches xterm.js, xterm.js is the fallback with no change to the server.
+- To check before pinning: which `ghostty-web` build to take (coder's carries a patch to Ghostty's source; a fork tracks the unpatched official library), its licence file, browser support, and the 14-day cooldown on the pinned version. The WebAssembly file is self-hosted and needs `wasm-unsafe-eval` in the page's content security policy for the terminal view only.
+
+# Look and feel
+
+The standard is that an invited customer opens it and wants it. The mockup is the reference.
+
+- **Brand:** BulletproofSoftware.ai in camelCase, the shield with code brackets, light ground `#f8fafc`, blue `#3b82f6`, ink `#0f1b2d`. Light is the default; dark follows the system setting and a switch.
+- **One bold element:** the current-project band, dark navy, with the milestone track. Everything around it stays quiet.
+- **Colour means state.** Green, amber and red are used only for health and results, always with a word beside them.
+- **Type:** one family for text and a condensed cut for figures, self-hosted in the image. Nothing loads from the internet (no CDN, no web fonts, no analytics).
+- **Words:** product names, plain verbs, sentence case. A button says what it does. An empty panel says what to do first.
+- **Motion:** one live pulse on the current step, and transitions that answer a click. Reduced-motion is respected.
+- **Works at phone width, by keyboard, and with a screen reader.**
+- **Speed:** the page shell renders before any service answers; each panel fills in by itself.
+
+The build uses the `design-stack` skill for the real page, and the mockup's tokens as the starting point.
+
+# 3.6 Intent Engineering (additions to `design.md` 3.6)
+
+**Objectives:** (1) one page answers the daily questions without a click; (2) every BPS.ai UI is reachable inside one frame behind one login; (3) it looks like a finished product; (4) it never shows a state that is not true.
+
+**Trade-offs:** truth over polish (a red panel with a fix line beats a pretty stale number); security over convenience (server-side reads, scoped read tokens, nothing in the browser); one frame over fastest delivery (services get path-prefix and trust changes rather than new tabs).
+
+**Hard limits:** the browser never receives a service token or secret; the home app never mounts `/work` or the Docker socket; text from the agent is never rendered as markup; the only state-changing actions on the page are approve, deny and sign, each behind the login, protected against cross-site requests, and recorded in the audit trail with who did it; no request leaves the stack to load the page.
+
+**Prohibited:** a panel that shows sample or cached data as live; a link that opens a service on a different address; a light that tests only a port.
+
+# Definition of done (checks that run)
+
+1. `test_overview_answers_without_click`: with every service seeded, the page at `/` contains the project step, pending approvals, memory total, finding counts, control coverage and the month's value.
+2. `test_panel_isolated_when_source_down`: stop each source in turn; its panel shows "not reachable", the last-good time and a fix line; the page still answers in under 2 s; the other panels are unchanged.
+3. `test_no_stale_as_live`: freeze a source; after its freshness limit the panel is marked stale.
+4. `test_project_state_is_untrusted`: a state file containing markup, a 5 MB string and a `javascript:` link renders as inert text; the oversized file is skipped.
+5. `test_home_cannot_read_work`: the `-front` container has no `/work` mount.
+6. `test_no_service_token_in_browser`: seed known tokens; none appears in any response body, header or cookie.
+7. `test_full_view_stays_in_frame`: opening each product keeps the rail and the address stays under `:8080`; no second login.
+8. `test_forged_trust_header_refused`: per service, from outside the front door.
+9. `test_approve_and_deny_recorded`: both decisions unblock or block the hook and appear in the audit trail with the approver; a request without the anti-forgery token is refused.
+10. `test_no_outside_requests`: load every page with the network recorded; zero requests leave the stack.
+11. `test_every_service_has_a_light`: a service in `compose.yaml` without a light fails.
+12. Accessibility: axe reports no serious or critical issue on every page, light and dark.
+13. Looks: screenshot comparison of the overview at 1440 px and 400 px, light and dark, against approved references; the owner approves the references once.
+14. Speed: shell under 300 ms and all panels under 2 s on the reference laptop, measured.
+
+# Changes to the plan
+
+- **Task 1.7 is replaced** by "dashboard shell": the frame, the navigation, the System panel over the services that exist, and every other panel in its truthful empty state. The four Task 1.7 tests stay.
+- **Milestone 2:** each component task adds its panel (not a row) and its panel tests, plus the gap from the table above, released in that component's repo and locked.
+- **Milestone 3:** login, setup and trust as planned; adds the in-frame full views and search.
+- **Dashboard shell task:** also builds the project-state exporter and the `/work` volume (moved forward from Milestone 4). With no conductor run present the band shows "No project yet. Open the terminal and run `/conductor-dev:conduct`."
+- **Milestone 5:** approvals land in "Needs you".
+- **Milestone 7 (code hardener) moves ahead of the release:** Milestones 9 and 10 do not start until its gate (Task 7.0) has passed and its panel is live.
+- Work in component repos (memory, docs-portal, compliance, agent-economics, codehardener, conductor) goes through each repo's own session and pull request.
+
+# Decided by the owner after the first draft (2026-11-14)
+
+1. **Code hardener is in the first release.** "Code hardener in release one". This reverses Q4 of 2026-11-08 ("Ship without it"). The code hardener stack ships with release one, so its panel is live from day one, and the release waits for code hardener's fixes and its independent check. Not chosen: the panel ships reading "Not connected yet" and connects in a later release.
+2. **The current-project band goes live early.** "Move it forward". The project-state exporter and the `/work` volume are built with the dashboard shell. Not chosen: leave them in Milestone 4.
+
+# Calls I made (Claude), for the owner to check
+
+- "Needs you" and "Activity" are added to the six panels, because a single pane has to carry actions and history, not only status.
+- Terminal and Approvals stay in the navigation as their own full views.
+- The terminal's screen is Ghostty's engine through `ghostty-web`, subject to the Task 4.4 trial, with xterm.js as the fallback.
+- The agent gateway, scheduler and databases appear only as System lights.
+- Full views are framed same-origin rather than rebuilt inside the home app.
+- Server-rendered pages with a small amount of script; no front-end framework and no build step.
+- Search covers memory, findings, documents and compliance records, and arrives with Milestone 3.

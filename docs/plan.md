@@ -114,6 +114,17 @@ repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/plan.md (github.com/Bulle
 > - **Release guard:** until Task 3.2 the home page has no login, so any process on the host can read it on `127.0.0.1:8080`. That holds for development builds only. Task 9.1 refuses to publish an image while `test_login_requires_totp` or `test_all_paths_redirect_to_setup_before_complete` is missing or failing.
 > - **Conductor:** the spec-alignment check reads this revision before Task 1.7 starts. The design's "the front door serves only `/setup`" (First start) still describes every published image.
 
+> [!important] Revision 5 (2026-11-14, later): the home page is the BPS.ai Dashboard; read after Revision 4
+> **Owner rulings (2026-11-14):** the home page becomes the BPS.ai Dashboard, a single pane of glass, specified in [docs/dashboard.md](dashboard.md). "Code hardener in release one" reverses Q4. "Move it forward" brings the project-state exporter ahead of Milestone 4. Where this revision and Revision 4 differ, this one wins.
+> - **Task 1.7 is now "dashboard shell".** Same package (`home/bphome` in `-front`, user `bphome`, `127.0.0.1:8001`), same four tests. It builds the frame and navigation, the System panel (Revision 4's lights) over the services that exist, and every other panel in its truthful empty state, to the look in `docs/dashboard.md` ("Look and feel"). Added tests: `test_panel_isolated_when_source_down`, `test_no_outside_requests`, `test_no_service_token_in_browser`, `test_every_service_has_a_light` (replaces `test_home_lists_every_service_in_compose`).
+> - **New Task 1.8, project-state exporter.** The `/work` named volume and `bp-project-state` as specified in `docs/dashboard.md`: its own user, `/work` read-only, schema-checked summary on the internal network behind a generated token. It runs in a minimal `-workspace` container that Milestone 4 later fills with Claude Code and the terminal. Tests: `test_project_state_is_untrusted`, `test_home_cannot_read_work`, `test_band_shows_latest_run`, `test_band_empty_state_without_run`.
+> - **Milestone 2:** each component task adds its **panel** (not a row), its panel tests, and the gap listed for it in `docs/dashboard.md` ("The panels"), released in that component's repo and locked.
+> - **Milestone 3:** as written, plus the in-frame full views (`test_full_view_stays_in_frame`) and search.
+> - **Milestone 4:** Task 4.4 begins with the Ghostty trial in `docs/dashboard.md` ("Terminal"); xterm.js is the fallback.
+> - **Milestone 5:** approvals land in the "Needs you" panel.
+> - **Milestone 7 (code hardener) is part of release one.** Revision 2's "ships separately" and every "v1 ships without codehardener" line no longer hold. Milestones 9 and 10 do not start until Task 7.0's gate has passed and the Code hardener panel is live. Definition of done check 7 applies to release one.
+> - **Milestone 10:** adds checks 12 to 14 of `docs/dashboard.md` (accessibility, approved screenshots, measured speed).
+
 # bulletproofsoftware All-in-One Container Implementation Plan
 
 > **Execution (the owner, 2026-11-08): the conductor runs this plan** (`/conductor-dev:conduct` in this repo, enabled in `.claude/settings.json`). This replaces the earlier subagent-driven choice. Its intent block comes from design §3.6 Intent Engineering. Done so far: Task 0.1 Steps 1 and 2.
