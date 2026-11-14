@@ -267,7 +267,8 @@ cooled inputs, which D2 takes; (2) take 2.11.9 under a wider reading of the ruli
   made with `go get` and `go mod tidy` under Go 1.27.0 with `GOTOOLCHAIN=local` (the `go` line
   stayed `1.26.10`, and no `toolchain` line was added); the 1.26.10 build accepts the result
   read-only, and `go mod verify` passed.
-- Every module the build compiles (164, every `require` of the tidy `go.mod`) was published on or
+- Every module the build can compile (164, every `require` of the tidy `go.mod`; the binary
+  compiles 160 of them) was published on or
   before the cutoff, per `proxy.golang.org`. `build/check_go_cooldown.py` writes the record,
   `build/caddy/modules.published`, whose first line is the cutoff (`cutoff=2026-10-31`, 14 days
   before re-pinning on 2026-11-14). The newest are x/net v0.62.0 (2026-10-27T19:00:16Z),
