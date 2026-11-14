@@ -657,6 +657,26 @@ def test_a_cold_build_is_refused_on_a_loaded_machine(fake, monkeypatch, capsys):
     assert len(downs(docker)) == 1
 
 
+def test_command_line_records_every_option_that_changes_a_number():
+    base = "python3 build/measure.py --samples 5 --interval 3 --ready-timeout 300"
+    # A default run reads as the arm64 record's command does.
+    assert mz.command_line(mz.parse_args([])) == base
+    assert mz.command_line(mz.parse_args(["--json", "x.json", "--markdown", "x.md"])) == base
+    assert mz.command_line(mz.parse_args(["--build-timeout", "600"])) == (
+        base + " --build-timeout 600")
+    assert mz.command_line(mz.parse_args(["--max-load", "80.5"])) == base + " --max-load 80.5"
+    assert mz.command_line(mz.parse_args([
+        "--samples", "9", "--interval", "1.5", "--ready-timeout", "60", "--build-timeout",
+        "7200", "--max-load", "8", "--allow-dirty"])) == (
+        "python3 build/measure.py --samples 9 --interval 1.5 --ready-timeout 60 "
+        "--build-timeout 7200 --max-load 8 --allow-dirty")
+
+
+def test_the_arm64_record_s_command_is_what_its_options_give_today():
+    record = json.loads((REPO_ROOT / "docs" / "measurements" / "2026-11-14-arm64.json").read_text())
+    assert record["command"] == mz.command_line(mz.parse_args([]))
+
+
 @pytest.mark.parametrize("argv", [["--samples", "0"], ["--interval", "0"],
                                   ["--ready-timeout", "-1"], ["--max-load", "0"], ["--bogus"]])
 def test_bad_options_are_usage_errors(argv):

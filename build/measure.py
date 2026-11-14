@@ -329,9 +329,21 @@ def render_markdown(result: dict) -> str:
 
 
 def command_line(opts: argparse.Namespace) -> str:
-    """The command, with the options that change a number (output paths left out)."""
+    """The command, with the options that change a number (output paths left out).
+
+    --samples, --interval and --ready-timeout are always written. --max-load and
+    --build-timeout are written only when they differ from their defaults: a
+    higher --max-load lets a cold build run on a busier machine, and
+    --build-timeout bounds how long a build that gets recorded can take, so a
+    non-default value changes which build times a run can report. Leaving the
+    defaults out keeps a default run's command as the arm64 record has it.
+    """
     parts = ["python3 build/measure.py", f"--samples {opts.samples}",
              f"--interval {opts.interval:g}", f"--ready-timeout {opts.ready_timeout:g}"]
+    if opts.build_timeout != DEFAULT_BUILD_TIMEOUT_S:
+        parts.append(f"--build-timeout {opts.build_timeout:g}")
+    if opts.max_load != DEFAULT_MAX_LOAD:
+        parts.append(f"--max-load {opts.max_load:g}")
     if opts.allow_dirty:
         parts.append("--allow-dirty")
     return " ".join(parts)
