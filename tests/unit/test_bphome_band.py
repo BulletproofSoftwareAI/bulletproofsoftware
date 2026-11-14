@@ -4,7 +4,7 @@ docs/dashboard.md checks 3, 4 and 6).
 The band renders the project-state exporter's summary from the collector's cache. Here
 the summary comes from the real exporter script (images/workspace) run over folders in
 tmp_path, through the fake workspace source of tests/unit/test_bphome.py's fixture, so
-the exporter and the page are checked together; tests/container/test_project_state.py
+the exporter and the page are checked together; tests/container/test_project_band.py
 runs the same rules against the stack.
 """
 
