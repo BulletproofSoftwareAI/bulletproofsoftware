@@ -94,9 +94,35 @@ def wait_lights_settled(stack, timeout_s: float = 90) -> None:
         time.sleep(1)
 
 
+LONG_NAME = "a-project-name-with-no-space-to-break-at-" * 7
+
+
+def seed_long_run(stack) -> None:
+    """A run whose name, milestones and gates are as long as the exporter lets them be
+    (300 characters, 24 milestones, 24 gates), for the 400 px check (Task 1.8)."""
+    doc = {"project_name": LONG_NAME, "current_phase": 12,
+           "phases_planned": [{"number": i, "name": LONG_NAME} for i in range(30)],
+           "current_step": {"number": 3, "name": LONG_NAME, "status": "in_progress"},
+           "completed_tasks": ["t"] * 250, "blocked_tasks": [], "failed_tasks": [],
+           "verification_status": {f"{i}-{LONG_NAME}": LONG_NAME for i in range(30)}}
+    code = ("import json, os, sys; os.makedirs('/work/long', exist_ok=True); "
+            "open('/work/long/conductor-state.json', 'w').write(sys.stdin.read())")
+    stack.seed_work(f"exec python3 -I -c \"{code}\"", json.dumps(doc).encode())
+
+
+def wait_band_run(stack, timeout_s: float = 60) -> None:
+    deadline = time.monotonic() + timeout_s
+    while 'data-panel="project" data-state="run"' not in stack.http("/")[1]:
+        if time.monotonic() >= deadline:
+            raise HarnessError(f"the band shows no run within {timeout_s}s")
+        time.sleep(2)
+
+
 def test_the_page_in_a_browser(stack):
     stack.wait_healthy()
+    seed_long_run(stack)
     wait_lights_settled(stack)
+    wait_band_run(stack)
     paths = page_paths()
     assert {"/", "/system", "/memory", "/terminal"} <= set(paths)
     out = run_browser(stack, "check", paths)
@@ -118,12 +144,19 @@ def test_the_page_in_a_browser(stack):
         if not (key.startswith("/system") or key.startswith("/ ") or key == "/"):
             assert lights == [], key
             continue
-        assert len(lights) == 6, (key, lights)
+        assert len(lights) == 7, (key, lights)
         for name, state, word, visible in lights:
             assert word == WORDS[state] and visible, (key, name, state, word, visible)
 
     for path, (doc_width, body_width, inner) in out["scroll"].items():
         assert inner == 400 and doc_width <= 400 and body_width <= 400, (path, doc_width, body_width)
+    # The band with a 300-character unbroken name, 24 milestones and 24 gates (Task 1.8).
+    band = out["band"]
+    assert band["state"] == "run", band
+    for part in ("band", "main", "title"):
+        scroll, client = band[part]
+        assert scroll <= client, (part, band)
+    assert band["right"] <= band["inner"] == 400, band
 
     assert {"IBM Plex Sans 400", "IBM Plex Sans 600", "IBM Plex Sans Condensed 600"} <= \
         set(out["fonts"]), out["fonts"]

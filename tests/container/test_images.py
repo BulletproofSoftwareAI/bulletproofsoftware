@@ -29,8 +29,10 @@ pytestmark = pytest.mark.container
 EXEMPT = {"browser"}
 # The runtimes each role must actually carry (a missing one is a failure, so the
 # single-version check can never pass vacuously).
+# -workspace carries Python only in this build (Task 1.8: the exporter); Node arrives
+# with Claude Code in Milestone 4, and this entry gains it then.
 REQUIRED = {"python-services": {"python"}, "front": {"python"}, "node-services": {"node"},
-            "workspace": {"node", "python"}}
+            "workspace": {"python"}}
 PY_VERSION = re.compile(r"Python 3\.14\.\d+")
 NODE_VERSION = re.compile(r"v26\.\d+\.\d+")
 FIND_RUNTIMES = r"""
@@ -55,7 +57,7 @@ def own_images() -> dict[str, tuple[str, str]]:
     for name, spec in sorted(cfg["services"].items()):
         if "build" in spec:
             out[name] = (spec["image"], spec["user"])
-    assert {"init", "python-services", "front"} <= set(out), out
+    assert {"init", "python-services", "workspace", "front"} <= set(out), out
     return out
 
 
@@ -188,6 +190,21 @@ def test_python_services_healthcheck_fails_closed(tmp_path):
         assert (proc.returncode, proc.stdout) == (1, want), (body, proc.stdout, proc.stderr)
 
 
+def test_workspace_healthcheck_fails_closed():
+    """-workspace's check needs the exporter to answer its token: with nothing listening,
+    or without the token, it fails."""
+    image, user = own_images()["workspace"]
+    check = "/opt/bp/bin/healthcheck"
+    proc = run_image(image, user, [], entrypoint=check)
+    assert proc.returncode == 1
+    assert proc.stdout.startswith("healthcheck: cannot read the token at "
+                                  "/secrets/project-state/token"), proc.stdout
+    proc = run_image(image, user, [], entrypoint=check, env={"BP_STATE_TOKEN": "/etc/hostname"})
+    assert proc.returncode == 1
+    assert proc.stdout.startswith("healthcheck: GET /v1/summary failed: ConnectionRefusedError"), \
+        proc.stdout
+
+
 def test_front_healthcheck_fails_closed():
     image, user = own_images()["front"]
     check = "/opt/bp/bin/healthcheck"
@@ -206,7 +223,8 @@ def test_long_running_roles_start_their_supervisor_or_server():
     Revision 6, call 3) -front does too, and s6 runs Caddy on its Caddyfile and
     bphome; the placeholder start scripts that refused to run are gone."""
     images = own_images()
-    want = {"python-services": '["/init"]', "front": '["/init"]'}
+    want = {"python-services": '["/init"]', "front": '["/init"]',
+            "workspace": '["/opt/bp/libexec/bp-project-state"]'}
     for role, entrypoint in want.items():
         image, user = images[role]
         proc = subprocess.run(["docker", "image", "inspect", "-f", "{{json .Config.Entrypoint}}",
@@ -307,7 +325,7 @@ def test_build_refuses_unknown_arch():
     is the first step and fails closed: the platform is arm64 (the base resolves)
     and TARGETARCH is forced to riscv64, so only check_arch.sh can stop it.
     """
-    for role in ("init", "python-services", "front"):
+    for role in ("init", "python-services", "workspace", "front"):
         proc = build_for(role, "linux/riscv64")
         out = proc.stdout + proc.stderr
         assert proc.returncode != 0, f"{role} built for riscv64"

@@ -51,7 +51,7 @@ def test_event_router_health(stack):
     assert health["version"] == "1.1.3", health  # components.lock tag v1.1.3
     assert health["taxonomy_loaded"] is True and health["routes_loaded"] is True, health
     status, body = stack.http("/healthz")
-    assert (status, body) == (200, "healthz: ok: 6 of 6 services healthy\n")
+    assert (status, body) == (200, "healthz: ok: 7 of 7 services healthy\n")
 
 
 def test_event_router_requires_token(stack):
@@ -110,14 +110,14 @@ def test_front_healthz_follows_python_services_check(stack):
     assert down.returncode == 0, down.stderr
     body = wait_for(stack, "/healthz", 503)
     lines = body.splitlines()
-    assert lines[0].startswith("healthz: 4 of 6 services healthy; not healthy: "), body
+    assert lines[0].startswith("healthz: 5 of 7 services healthy; not healthy: "), body
     assert any(line.startswith("event-router: down: event-router: GET /health failed")
                for line in lines[1:]), body
     status, _ = stack.http("/api/event-router/health")
     assert status == 502, status
     up = stack.exec("python-services", [S6_SVC, "-u", "/run/service/event-router"])
     assert up.returncode == 0, up.stderr
-    assert wait_for(stack, "/healthz", 200) == "healthz: ok: 6 of 6 services healthy\n"
+    assert wait_for(stack, "/healthz", 200) == "healthz: ok: 7 of 7 services healthy\n"
 
 
 SERVICES_FROM_FRONT = ("import http.client as h; c = h.HTTPConnection('python-services', 8099, "

@@ -294,3 +294,44 @@ def test_offline_suite_collects_every_offline_test_dir():
     expected = {p.name for p in (REPO_ROOT / "tests").iterdir()
                 if p.is_dir() and p.name != "container" and any(p.glob("test_*.py"))}
     assert expected <= dirs, proc.stdout + proc.stderr
+
+
+# --- seeding /work (Task 1.8; plan Revision 6, call 20) ---------------------------------
+
+
+def test_seed_command_writes_work_through_a_throwaway_init_container():
+    image = REGISTRY + "init:dev"
+    cmd = ch.seed_command("bp-test-0123456789ab", image, "echo hi", "abcd1234")
+    assert cmd[:3] == ["docker", "run", "--rm"]
+    assert cmd[cmd.index("--name") + 1] == "bp-test-0123456789ab-seed-abcd1234"
+    assert cmd[cmd.index("--network") + 1] == "none"
+    assert cmd[cmd.index("--user") + 1] == "7400:7300"
+    assert cmd[cmd.index("--mount") + 1] == \
+        "type=volume,source=bp-test-0123456789ab_work,target=/work"
+    for flag in ("--read-only", "-i"):
+        assert flag in cmd
+    assert cmd[cmd.index("--cap-drop") + 1] == "ALL"
+    assert cmd[cmd.index("--security-opt") + 1] == "no-new-privileges:true"
+    assert cmd[cmd.index("--pull") + 1] == "never"
+    assert cmd[-5:] == ["--entrypoint", "/bin/sh", image, "-c", "echo hi"]
+
+
+@pytest.mark.parametrize("project, image, suffix", [
+    ("other-0123456789ab", REGISTRY + "init:dev", "abcd1234"),
+    ("bp-test-0123456789ab", "", "abcd1234"),
+    ("bp-test-0123456789ab", "two words", "abcd1234"),
+    ("bp-test-0123456789ab", REGISTRY + "init:dev", "../x"),
+])
+def test_seed_command_refuses_bad_input(project, image, suffix):
+    with pytest.raises(ValueError):
+        ch.seed_command(project, image, "true", suffix)
+
+
+def test_the_seed_user_owns_work_in_the_init_image():
+    """The seeding user is /work's owner and group (volume-owners), so a seeded file
+    looks like one the terminal's user writes."""
+    rows = [line.split() for line in (REPO_ROOT / "images" / "init" / "rootfs" / "opt" / "bp"
+                                      / "etc" / "volume-owners").read_text().splitlines()
+            if line.strip() and not line.startswith("#")]
+    work = [r for r in rows if r[0] == "work"]
+    assert work and f"{work[0][1]}:{work[0][2]}" == ch.WORK_SEED_USER

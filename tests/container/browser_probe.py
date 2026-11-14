@@ -31,6 +31,13 @@ WORDS = ("els => els.map(e => { const w = e.querySelector('.word');"
          " r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none'"
          " && parseFloat(cs.opacity) > 0]; })")
 BACKGROUND = "getComputedStyle(document.body).backgroundColor"
+# The band's state and, for the band, its heading and its main column: [scrollWidth,
+# clientWidth] each, and the band's right edge against the viewport.
+BAND = ("(() => { const b = document.querySelector('[data-panel=project]');"
+        " const m = b.querySelector('.band-main'); const h = b.querySelector('h2');"
+        " return {state: b.dataset.state, band: [b.scrollWidth, b.clientWidth],"
+        " main: [m.scrollWidth, m.clientWidth], title: [h.scrollWidth, h.clientWidth],"
+        " right: b.getBoundingClientRect().right, inner: innerWidth}; })()")
 
 
 def watch(page, out: dict) -> None:
@@ -41,7 +48,8 @@ def watch(page, out: dict) -> None:
 
 def check(base: str, paths: list[str]) -> dict:
     out = {"requests": [], "console": [], "violations": [], "csp": {}, "status": {},
-           "words": {}, "fonts": [], "scroll": {}, "theme": {}, "focus": {}, "cookies": None}
+           "words": {}, "fonts": [], "scroll": {}, "theme": {}, "focus": {}, "cookies": None,
+           "band": None}
     with sync_playwright() as p:
         browser = p.chromium.launch()
         ctx = browser.new_context(viewport={"width": 1440, "height": 900}, color_scheme="light")
@@ -108,6 +116,10 @@ def check(base: str, paths: list[str]) -> dict:
                 "[document.documentElement.scrollWidth, document.body.scrollWidth, innerWidth]")
             words = page.eval_on_selector_all("li.light", WORDS)
             out["words"][f"{path} at 400"] = words
+            if path == "/":
+                # The band itself (Task 1.8): its box, its heading and its main column never
+                # overflow sideways; only the milestone track may scroll inside itself.
+                out["band"] = page.evaluate(BAND)
         narrow.close()
         browser.close()
     return out

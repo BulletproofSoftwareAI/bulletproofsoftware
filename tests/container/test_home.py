@@ -26,7 +26,8 @@ pytestmark = pytest.mark.container
 
 SECRET = "/opt/bp/lib/secret"
 S6_SVC = "/command/s6-svc"
-LIGHT_NAMES = ["postgres", "qdrant", "valkey", "python-services", "event-router", "front"]
+LIGHT_NAMES = ["postgres", "qdrant", "valkey", "python-services", "event-router", "workspace",
+               "front"]
 WRITE_METHODS = ("POST", "PUT", "PATCH", "DELETE", "OPTIONS")
 LIGHT = re.compile(r'<li class="light" data-light="([a-z0-9-]+)" data-state="([a-z]+)">(.*?)</li>',
                    re.S)
@@ -182,7 +183,7 @@ def test_light_red_when_service_stopped(stack):
         # stack-gateway's own check goes through the relay to event-router, so the
         # -python-services light is red too; the stores and the front door are not.
         assert lights["python-services"]["word"] == "Down", lights["python-services"]
-        for name in ("postgres", "qdrant", "valkey", "front"):
+        for name in ("postgres", "qdrant", "valkey", "workspace", "front"):
             assert lights[name]["word"] == "Healthy", (name, lights[name])
 
         status, body = stack.http("/healthz")
@@ -204,7 +205,7 @@ def test_light_red_when_service_stopped(stack):
         assert up.returncode == 0, up.stderr
     wait_light(stack, "event-router", "Healthy")
     wait_all_healthy(stack)
-    assert stack.http("/healthz") == (200, "healthz: ok: 6 of 6 services healthy\n")
+    assert stack.http("/healthz") == (200, "healthz: ok: 7 of 7 services healthy\n")
 
 
 def test_panel_isolated_when_source_down(stack):
@@ -214,7 +215,8 @@ def test_panel_isolated_when_source_down(stack):
     stack.wait_healthy()
     wait_all_healthy(stack)
     covers = {"postgres": ["postgres"], "qdrant": ["qdrant"], "valkey": ["valkey"],
-              "python-services": ["python-services", "event-router"]}
+              "python-services": ["python-services", "event-router"],
+              "workspace": ["workspace"]}
     for service, names in covers.items():
         stack.compose("stop", service, check=True, timeout_s=120)
         try:
@@ -306,12 +308,14 @@ def forms(value: str) -> list[str]:
 
 
 def test_no_service_token_in_browser(stack_factory):
-    """Seeded store credentials, their bphome copies and the derived Qdrant token:
-    none in any body or header of any route, through Caddy or directly, with every
-    light green and with one red, nor in the front container's log."""
+    """Seeded store credentials, their bphome copies, the derived Qdrant token and the
+    project-state exporter's token (Task 1.8): none in any body or header of any route,
+    through Caddy or directly, with every light green and with one red, nor in the front
+    container's log."""
     stack = stack_factory(start=False)
     seeded = {}
-    for service, name in (("postgres", "bp-health"), ("valkey", "health"), ("qdrant", "api-key")):
+    for service, name in (("postgres", "bp-health"), ("valkey", "health"), ("qdrant", "api-key"),
+                          ("project-state", "token")):
         value = secrets.token_urlsafe(32)
         proc = stack.run("init", ["--put", service, name], entrypoint=SECRET, stdin=value)
         assert proc.returncode == 0, f"secret --put {service} {name}: exit {proc.returncode}"
@@ -320,15 +324,16 @@ def test_no_service_token_in_browser(stack_factory):
     stack.wait_healthy()
     wait_all_healthy(stack)
     listing = stack.exec("front", ["ls", "/secrets/bphome"])
-    assert listing.stdout.split() == ["postgres-bp-health", "qdrant-token", "valkey-health"], \
-        listing.stdout
+    assert listing.stdout.split() == ["postgres-bp-health", "project-state-token", "qdrant-token",
+                                      "valkey-health"], listing.stdout
     values = dict(seeded)
-    for name in ("postgres-bp-health", "valkey-health", "qdrant-token"):
+    for name in ("postgres-bp-health", "valkey-health", "qdrant-token", "project-state-token"):
         proc = stack.run("init", ["bphome", name], entrypoint=SECRET)
         assert proc.returncode == 0, f"secret bphome {name}: exit {proc.returncode}"
         values[f"bphome/{name}"] = proc.stdout.strip()
     assert values["bphome/postgres-bp-health"] == seeded["postgres/bp-health"], "copy differs"
     assert values["bphome/valkey-health"] == seeded["valkey/health"], "copy differs"
+    assert values["bphome/project-state-token"] == seeded["project-state/token"], "copy differs"
     assert len(values["bphome/qdrant-token"].split(".")) == 3, "the token is not a JWT"
 
     paths = [*home_routes(), "/static/app.css", "/nowhere", "/api/event-router/health"]

@@ -245,16 +245,18 @@ def test_shared_secret_copies_match(stack):
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.splitlines() == [
         "postgres/bp-health bphome/postgres-bp-health same",
-        "valkey/health bphome/valkey-health same"]
+        "valkey/health bphome/valkey-health same",
+        "project-state/token bphome/project-state-token same"]
     health = stack.run("init", [], entrypoint="/opt/bp/bin/healthcheck")
-    assert (health.returncode, health.stdout) == (0, "healthcheck: ok: 9 secrets in place\n"), health
+    assert (health.returncode, health.stdout) == (0, "healthcheck: ok: 11 secrets in place\n"), health
 
     listing = stack.exec("front", ["sh", "-c", "ls /secrets; echo --; ls /secrets/bphome; "
                                                "echo --; id -G"])
     assert listing.returncode == 0, listing.stderr
     dirs, files, groups = (part.split() for part in listing.stdout.split("--\n"))
     assert dirs == ["bphome"], listing.stdout
-    assert files == ["postgres-bp-health", "qdrant-token", "valkey-health"], listing.stdout
+    assert files == ["postgres-bp-health", "project-state-token", "qdrant-token",
+                     "valkey-health"], listing.stdout
     assert groups == ["7200", "7005"], listing.stdout
 
     # Rotate a source; the next init run follows it and the copies match again.
@@ -270,5 +272,12 @@ def test_shared_secret_copies_match(stack):
     assert "secret: replaced bphome/valkey-health" in rerun.stderr
     assert "secret: kept bphome/postgres-bp-health" in rerun.stderr
     assert "secret: kept bphome/qdrant-token" in rerun.stderr
+    assert "secret: kept bphome/project-state-token" in rerun.stderr
+    # -workspace sees only its own directory, with its own group.
+    listing = stack.exec("workspace", ["sh", "-c", "ls /secrets; echo --; ls /secrets/project-state; "
+                                                   "echo --; id -G"])
+    assert listing.returncode == 0, listing.stderr
+    assert [part.split() for part in listing.stdout.split("--\n")] == [
+        ["project-state"], ["token"], ["7300", "7006"]], listing.stdout
     health = stack.run("init", [], entrypoint="/opt/bp/bin/healthcheck")
-    assert (health.returncode, health.stdout) == (0, "healthcheck: ok: 9 secrets in place\n"), health
+    assert (health.returncode, health.stdout) == (0, "healthcheck: ok: 11 secrets in place\n"), health
