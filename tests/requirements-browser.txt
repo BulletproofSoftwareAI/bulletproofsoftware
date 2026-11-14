@@ -1,0 +1,29 @@
+# The browser tests' Python packages (Task 1.7 S3, plan Revision 6, call 12): installed inside
+# the pinned Playwright image (Python 3.12) by tests/container/test_browser.py, with
+# pip --require-hashes --only-binary=:all: --no-deps, never into a stack image. Every package is
+# pinned by version and by the SHA-256 of each wheel pip may pick on linux/aarch64 and
+# linux/x86_64 (one comment per package names the wheel each architecture gets).
+#
+# Generated 2026-11-14:
+#   uv pip compile --python-version 3.12 --python-platform {aarch64,x86_64}-manylinux_2_28 \
+#     --exclude-newer 2026-11-01T00:00:00Z --only-binary :all: requirements.in
+#   python3 build/lock_pypi.py resolved.txt --cutoff 2026-10-31 --python 3.12
+# where requirements.in is playwright==1.64.1 (uploaded 2026-10-22, the release of the pinned
+# image; 1.65.x is inside the cooldown). Both architectures resolve to the same versions. Every
+# wheel was uploaded on or before 2026-10-31, 14 days before 2026-11-14.
+# cutoff=2026-10-31
+
+# greenlet: aarch64 greenlet-3.5.6-cp312-cp312-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl; x86_64 greenlet-3.5.6-cp312-cp312-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl
+greenlet==3.5.6 \
+    --hash=sha256:975736b002ed080d124cf81a79cb7e05cb26d6b3f5c7a7b651c0fcce70353aa1 \
+    --hash=sha256:e85880b538e59a59f55117b81f208a6660ad5ac328aad9305f812d9b8bc67a0f
+# playwright: aarch64 playwright-1.64.1-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.whl; x86_64 playwright-1.64.1-py3-none-manylinux1_x86_64.whl
+playwright==1.64.1 \
+    --hash=sha256:577b8d88778c245cfbd145ae17cf53044f084b1b46c55c69081d4069d56057e2 \
+    --hash=sha256:a29fda44725e11b0b625c4bff6458a1f6dbee97b88c9788d12e18a8344458c2d
+# pyee: aarch64 pyee-14.0.0-py3-none-any.whl; x86_64 pyee-14.0.0-py3-none-any.whl
+pyee==14.0.0 \
+    --hash=sha256:3ac2d3229a9677f7de2c33d7f52fe25b638a46b19c413fea2edc8c6d0a644e4d
+# typing-extensions: aarch64 typing_extensions-4.16.0-py3-none-any.whl; x86_64 typing_extensions-4.16.0-py3-none-any.whl
+typing-extensions==4.16.0 \
+    --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8
