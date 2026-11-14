@@ -94,7 +94,7 @@ containers = ["browser"]
 # --verify-only checks that the commit stays in main's history. Replace with a tag once one is cut.
 repo = "BulletproofSoftwareAI/bulletproof-marketplace"
 branch = "main"
-commit = "9897254719dad7c2a0a2246beb9c869c281d6d92"
+commit = "fc2212ce208fc790dd6c5b9deffddd3ba392b0aa"
 containers = ["workspace"]
 
 [components.memory]
