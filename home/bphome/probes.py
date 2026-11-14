@@ -1,0 +1,238 @@
+"""The sources behind the System lights (plan Revision 6, calls 1, 4 and 5).
+
+Every store light is an authenticated request with a probe-only credential from
+/secrets/bphome, never a port test:
+  - postgres: log in as bp_health (SCRAM, pg8000) and run SELECT 1;
+  - qdrant: GET /collections with the read-only token, which must answer the
+    collection list;
+  - valkey: AUTH as the ACL user health, then PING, which must answer PONG.
+The -python-services light and the light of each of its s6 services come from
+stack-gateway's GET /healthz/services, which runs every service's own check;
+stack-gateway's own entry is the -python-services light. The front light asks
+GET /healthz/front through Caddy, which only bphome answers.
+
+Each probe keeps its own time limits under the collector's 4 s cap, reads at most
+64 KiB, and returns Results; the collector turns an exception into a red light.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+
+import pg8000.exceptions
+import pg8000.native
+
+from .collector import ProbeError, Result, Source
+from .lights import LIGHTS
+
+__all__ = ["ProbeError", "default_sources", "front_source", "gateway_source", "postgres_source",
+           "qdrant_source", "valkey_source"]
+
+TIMEOUT_S = 3.5
+MAX_RESPONSE = 65536
+SERVICES_SCHEMA = "bp-service-health/1"
+POSTGRES_ROLE_FIX = (
+    "a postgres-data volume made before Task 1.7 has no bp_health role, and Task 2.1 adds the "
+    "step that creates it on such a volume; until then, recreate the postgres-data volume "
+    "(this deletes the data in it)")
+
+
+def _first_line(data: bytes, limit: int = 160) -> str:
+    text = data.decode("utf-8", "replace").strip()
+    return (text.splitlines() or [""])[0][:limit]
+
+
+def _header_safe(value: str) -> str:
+    if any(c in value for c in "\r\n\0"):
+        raise ProbeError("the credential holds a line break")
+    return value
+
+
+async def http_get(host: str, port: int, path: str,
+                   headers: tuple[tuple[str, str], ...] = ()) -> tuple[int, bytes]:
+    """One HTTP/1.0 GET; returns the status and the body (at most 64 KiB)."""
+    reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), TIMEOUT_S)
+    try:
+        lines = [f"GET {path} HTTP/1.0", f"Host: {host}:{port}", "User-Agent: bphome-light",
+                 "Accept: */*", *(f"{k}: {_header_safe(v)}" for k, v in headers)]
+        writer.write(("\r\n".join(lines) + "\r\n\r\n").encode("latin-1"))
+        await writer.drain()
+        data = b""
+        while True:
+            chunk = await asyncio.wait_for(reader.read(16384), TIMEOUT_S)
+            if not chunk:
+                break
+            data += chunk
+            if len(data) > MAX_RESPONSE:
+                raise ProbeError(f"GET {path} answered more than {MAX_RESPONSE // 1024} KiB")
+    finally:
+        writer.close()
+    head, sep, body = data.partition(b"\r\n\r\n")
+    status_line = head.split(b"\r\n", 1)[0].decode("latin-1").split(" ", 2)
+    if not sep or len(status_line) < 2 or not status_line[0].startswith("HTTP/1.") \
+            or not status_line[1].isdigit():
+        raise ProbeError(f"GET {path} did not answer HTTP")
+    return int(status_line[1]), body
+
+
+# --- postgres ---------------------------------------------------------------------------
+
+
+def postgres_source(store, host: str = "postgres", port: int = 5432) -> Source:
+    def select_one(password: str):
+        conn = pg8000.native.Connection(user="bp_health", password=password, host=host, port=port,
+                                        database="postgres", timeout=TIMEOUT_S,
+                                        application_name="bphome-light")
+        try:
+            return conn.run("SELECT 1")
+        finally:
+            conn.close()
+
+    async def probe() -> dict[str, Result]:
+        password = store.read("postgres-bp-health")
+        try:
+            rows = await asyncio.to_thread(select_one, password)
+        except pg8000.exceptions.DatabaseError as exc:
+            info = exc.args[0] if exc.args and isinstance(exc.args[0], dict) else {}
+            message = str(info.get("M") or exc)
+            if info.get("C") in ("28P01", "28000"):
+                return {"postgres": Result("red", f"postgres: bp_health was refused: {message}",
+                                           POSTGRES_ROLE_FIX)}
+            return {"postgres": Result("red", f"postgres: SELECT 1 failed: {message}")}
+        except pg8000.exceptions.InterfaceError as exc:
+            return {"postgres": Result("red", f"postgres: not reachable: {exc}")}
+        if rows != [[1]]:
+            return {"postgres": Result("red", "postgres: SELECT 1 did not answer 1")}
+        return {"postgres": Result("green", "postgres: ok: bp_health logged in and ran SELECT 1")}
+
+    return Source("postgres", ("postgres",), probe)
+
+
+# --- valkey -----------------------------------------------------------------------------
+
+
+def _resp(*parts: str) -> bytes:
+    out = b"*%d\r\n" % len(parts)
+    for part in parts:
+        data = part.encode("ascii")
+        out += b"$%d\r\n%s\r\n" % (len(data), data)
+    return out
+
+
+async def _reply(reader: asyncio.StreamReader) -> str:
+    line = await asyncio.wait_for(reader.readline(), TIMEOUT_S)
+    if not line:
+        raise ProbeError("the connection closed before an answer")
+    return line.decode("utf-8", "replace").rstrip("\r\n")[:160]
+
+
+def valkey_source(store, host: str = "valkey", port: int = 6379) -> Source:
+    async def probe() -> dict[str, Result]:
+        password = store.read("valkey-health")
+        reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), TIMEOUT_S)
+        try:
+            # Both commands in one write: AUTH then PING.
+            writer.write(_resp("AUTH", "health", password) + _resp("PING"))
+            await writer.drain()
+            auth = await _reply(reader)
+            if auth.startswith("-"):
+                return {"valkey": Result("red", f"valkey: the probe user health was refused: "
+                                                f"{auth[1:]}")}
+            if auth != "+OK":
+                return {"valkey": Result("red", "valkey: AUTH did not answer OK")}
+            ping = await _reply(reader)
+        finally:
+            writer.close()
+        if ping == "+PONG":
+            return {"valkey": Result("green", "valkey: ok: the probe user health got PONG")}
+        if ping.startswith("-"):
+            return {"valkey": Result("red", f"valkey: PING was refused: {ping[1:]}")}
+        return {"valkey": Result("red", "valkey: PING did not answer PONG")}
+
+    return Source("valkey", ("valkey",), probe)
+
+
+# --- qdrant -----------------------------------------------------------------------------
+
+
+def qdrant_source(store, host: str = "qdrant", port: int = 6333) -> Source:
+    async def probe() -> dict[str, Result]:
+        token = store.read("qdrant-token")
+        status, body = await http_get(host, port, "/collections", (("api-key", token),))
+        if status in (401, 403):
+            return {"qdrant": Result("red", f"qdrant: the read-only token was refused: "
+                                            f"HTTP {status} {_first_line(body)}".rstrip())}
+        if status != 200:
+            return {"qdrant": Result("red", f"qdrant: GET /collections answered {status}")}
+        try:
+            collections = json.loads(body)["result"]["collections"]
+            if not isinstance(collections, list):
+                raise TypeError
+        except (ValueError, KeyError, TypeError):
+            return {"qdrant": Result("red", "qdrant: GET /collections did not answer the "
+                                            "collection list")}
+        n = len(collections)
+        return {"qdrant": Result("green", f"qdrant: ok: the read-only token lists {n} "
+                                          f"collection{'' if n == 1 else 's'}")}
+
+    return Source("qdrant", ("qdrant",), probe)
+
+
+# --- python-services, through stack-gateway --------------------------------------------
+
+
+def gateway_source(store, host: str = "python-services", port: int = 8099) -> Source:
+    lights = tuple(spec.name for spec in LIGHTS if spec.source == "python-services")
+
+    def service_of(light: str) -> str:
+        return "stack-gateway" if light == "python-services" else light
+
+    async def probe() -> dict[str, Result]:
+        status, body = await http_get(host, port, "/healthz/services")
+        try:
+            report = json.loads(body)
+            services = report["services"]
+            if report.get("schema") != SERVICES_SCHEMA or not isinstance(services, list):
+                raise TypeError
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return {n: Result("red", f"{n}: GET /healthz/services did not answer the service "
+                                     f"list (HTTP {status})") for n in lights}
+        by_name = {}
+        for entry in services:
+            if isinstance(entry, dict) and all(isinstance(entry.get(k), str)
+                                               for k in ("name", "state", "reason")):
+                by_name[entry["name"]] = entry
+        out = {}
+        for light in lights:
+            entry = by_name.get(service_of(light))
+            if entry is not None:
+                out[light] = Result(entry["state"], entry["reason"])
+            elif light == "python-services":
+                error = report.get("error")
+                out[light] = Result("red", f"python-services: {error}" if isinstance(error, str)
+                                    else "python-services: stack-gateway reported no entry "
+                                         "for itself")
+            else:
+                out[light] = Result("red", f"{light}: python-services reported no entry for it")
+        return out
+
+    return Source("python-services", lights, probe)
+
+
+# --- front ------------------------------------------------------------------------------
+
+
+def front_source(store, host: str = "127.0.0.1", port: int = 8080) -> Source:
+    async def probe() -> dict[str, Result]:
+        status, body = await http_get(host, port, "/healthz/front")
+        if status != 200:
+            return {"front": Result("red", f"front: GET /healthz/front answered {status}")}
+        return {"front": Result("green", _first_line(body) or "front: ok")}
+
+    return Source("front", ("front",), probe)
+
+
+def default_sources(store) -> list[Source]:
+    return [postgres_source(store), qdrant_source(store), valkey_source(store),
+            gateway_source(store), front_source(store)]
