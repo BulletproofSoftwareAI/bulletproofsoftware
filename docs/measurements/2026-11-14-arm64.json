@@ -1,0 +1,217 @@
+{
+  "schema": 1,
+  "task": "docs/plan.md Task 1.6 (Milestone 1 without Tasks 1.7 and 1.8)",
+  "measured_at": "2026-11-14T07:48:42Z",
+  "command": "python3 build/measure.py --samples 5 --interval 3 --ready-timeout 300",
+  "repo": {
+    "commit": "8aa365b88a4224bc4e9403451eddba1084e7f2c4",
+    "dirty": false,
+    "changed_paths": 0
+  },
+  "staged_components": [
+    {
+      "name": "event-router",
+      "ref": "tag v1.1.3",
+      "commit": "e6a6e87f35a46d4a0592426b479f49194d8e709a"
+    }
+  ],
+  "machine": {
+    "host": {
+      "architecture": "arm64",
+      "system": "Darwin 27.2.0",
+      "cpu_model": "Apple M4 Max",
+      "cpus": 16,
+      "memory_bytes": 137438953472
+    },
+    "docker": {
+      "server_version": "29.9.3",
+      "server_arch": "arm64",
+      "server_os": "linux",
+      "client_version": "29.9.3",
+      "compose_version": "5.7.0",
+      "buildx_version": "v0.38.1",
+      "operating_system": "Docker Desktop",
+      "storage_driver": "overlayfs (io.containerd.snapshotter.v1)",
+      "cpus": 12,
+      "memory_bytes": 67303403520,
+      "default_platform": ""
+    }
+  },
+  "mode": "native",
+  "cold_build": {
+    "definition": "docker compose build --no-cache SERVICE, one image at a time: no earlier layer is reused; a base image already in the local image store is not downloaded again (recorded per image)",
+    "cache_mounts": 0
+  },
+  "images": [
+    {
+      "service": "init",
+      "kind": "own",
+      "reference": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:measure-36c59b653f08",
+      "size_bytes": 102635728,
+      "architecture": "arm64",
+      "os": "linux",
+      "id": "sha256:6019cbfc483e80b5fde50ffdb32c394bca42bc1f8e37da9b68aae6c2b5092609",
+      "mode": "native",
+      "mode_reason": "image, Docker server and host are all arm64",
+      "cold_build_seconds": 68.4,
+      "load_1m_at_build_start": 3.71,
+      "dockerfile": "images/init/Dockerfile",
+      "base_images_present_before_build": {
+        "cgr.dev/chainguard/wolfi-base:latest@sha256:d69a74aa929a006d05880a9287fbbf89aa278d55d7239955331f239122824ba6": true
+      },
+      "cache_mounts": 0
+    },
+    {
+      "service": "python-services",
+      "kind": "own",
+      "reference": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-python-services:measure-36c59b653f08",
+      "size_bytes": 179300890,
+      "architecture": "arm64",
+      "os": "linux",
+      "id": "sha256:f02964fb84500105fea98f73b6eea82dc62a956daaf2bdc6a56ece0361f9ad29",
+      "mode": "native",
+      "mode_reason": "image, Docker server and host are all arm64",
+      "cold_build_seconds": 80.5,
+      "load_1m_at_build_start": 5.36,
+      "dockerfile": "images/python-services/Dockerfile",
+      "base_images_present_before_build": {
+        "cgr.dev/chainguard/wolfi-base:latest@sha256:d69a74aa929a006d05880a9287fbbf89aa278d55d7239955331f239122824ba6": true
+      },
+      "cache_mounts": 0
+    },
+    {
+      "service": "front",
+      "kind": "own",
+      "reference": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-front:measure-36c59b653f08",
+      "size_bytes": 174751494,
+      "architecture": "arm64",
+      "os": "linux",
+      "id": "sha256:963627fcc1810a35943d941219c4d11ec7d2c3c356138d2123df688ae9d0d56c",
+      "mode": "native",
+      "mode_reason": "image, Docker server and host are all arm64",
+      "cold_build_seconds": 186.5,
+      "load_1m_at_build_start": 11.72,
+      "dockerfile": "images/front/Dockerfile",
+      "base_images_present_before_build": {
+        "cgr.dev/chainguard/wolfi-base:latest@sha256:d69a74aa929a006d05880a9287fbbf89aa278d55d7239955331f239122824ba6": true
+      },
+      "cache_mounts": 0
+    },
+    {
+      "service": "postgres",
+      "kind": "vendor",
+      "reference": "pgvector/pgvector:0.8.6-pg16-trixie@sha256:c8483555ce48101872f888c1df8a895ff689d6c7c7a5f7ac266475f9dfe89e0b",
+      "size_bytes": 662104858,
+      "architecture": "arm64",
+      "os": "linux",
+      "id": "sha256:c8483555ce48101872f888c1df8a895ff689d6c7c7a5f7ac266475f9dfe89e0b",
+      "mode": "native",
+      "mode_reason": "image, Docker server and host are all arm64",
+      "cold_build_seconds": null
+    },
+    {
+      "service": "qdrant",
+      "kind": "vendor",
+      "reference": "qdrant/qdrant:v1.20.0-unprivileged@sha256:8c215051dc7bc15221b5f89c100a84a4b04d0dd8497fb73e6fa86fc948d1a41d",
+      "size_bytes": 288196777,
+      "architecture": "arm64",
+      "os": "linux",
+      "id": "sha256:8c215051dc7bc15221b5f89c100a84a4b04d0dd8497fb73e6fa86fc948d1a41d",
+      "mode": "native",
+      "mode_reason": "image, Docker server and host are all arm64",
+      "cold_build_seconds": null
+    },
+    {
+      "service": "valkey",
+      "kind": "vendor",
+      "reference": "valkey/valkey:8.1.10-alpine3.24@sha256:081c2f5cb575efc901aa80ff9cdbd1ec6a301682fd35e1ebb4b0990a4a4a8507",
+      "size_bytes": 62138802,
+      "architecture": "arm64",
+      "os": "linux",
+      "id": "sha256:081c2f5cb575efc901aa80ff9cdbd1ec6a301682fd35e1ebb4b0990a4a4a8507",
+      "mode": "native",
+      "mode_reason": "image, Docker server and host are all arm64",
+      "cold_build_seconds": null
+    }
+  ],
+  "start_to_ready": {
+    "seconds": 18.0,
+    "mode": "native",
+    "from": "docker compose up -d (no build, no pull)",
+    "until": "compose_harness.Stack.wait_healthy: GET /healthz 200, every long-running service running and healthy when it has a check, every one-shot exited 0",
+    "poll_interval_seconds": 0.5,
+    "timeout_seconds": 300.0
+  },
+  "idle_ram": {
+    "mode": "native",
+    "source": "docker stats --no-stream, MemUsage",
+    "samples": 5,
+    "interval_seconds": 3.0,
+    "not_running": [
+      "init"
+    ],
+    "containers": {
+      "front": {
+        "median_bytes": 13683917,
+        "max_bytes": 13736346
+      },
+      "postgres": {
+        "median_bytes": 22177382,
+        "max_bytes": 23938990
+      },
+      "python-services": {
+        "median_bytes": 68964844,
+        "max_bytes": 69080187
+      },
+      "qdrant": {
+        "median_bytes": 84200653,
+        "max_bytes": 86014689
+      },
+      "valkey": {
+        "median_bytes": 3867148,
+        "max_bytes": 4383048
+      }
+    },
+    "total": {
+      "median_bytes": 194676524,
+      "max_bytes": 195035136
+    },
+    "samples_bytes": [
+      {
+        "front": 13526630,
+        "postgres": 22177382,
+        "python-services": 68912415,
+        "qdrant": 86014689,
+        "valkey": 4120904
+      },
+      {
+        "front": 13526630,
+        "postgres": 22177382,
+        "python-services": 69080187,
+        "qdrant": 84200653,
+        "valkey": 3862954
+      },
+      {
+        "front": 13683917,
+        "postgres": 22177382,
+        "python-services": 69038244,
+        "qdrant": 84221624,
+        "valkey": 3867148
+      },
+      {
+        "front": 13683917,
+        "postgres": 23928504,
+        "python-services": 68891443,
+        "qdrant": 84148224,
+        "valkey": 4383048
+      },
+      {
+        "front": 13736346,
+        "postgres": 23938990,
+        "python-services": 68964844,
+        "qdrant": 84169196,
+        "valkey": 3867148
+      }
+    ]
+  }
+}
