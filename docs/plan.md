@@ -96,6 +96,24 @@ repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/plan.md (github.com/Bulle
 >   - Check 7 becomes "the codehardener light shows amber: not installed" until the codehardener stack ships.
 >   - The n8n route, workflow import and home-page link are dropped.
 
+> [!important] Revision 4 (2026-11-14): the home page comes early, as a thin slice; read after Revision 3
+> **Owner ruling (2026-11-14): "Thin home page early".** The home page (lights and links) is built as soon as Milestone 1 is done and grows as each service lands. Not chosen: the order as written (home page after all of Milestone 2), or a separate page outside the stack.
+> - **New Task 1.7, thin home page.** It runs after Task 1.6 and before Milestone 2. It builds the first slice of Milestone 3's package `home/bphome` in `-front` (user `bphome`, `127.0.0.1:8001`; Caddy sends `/` to it):
+>   - `bphome.health.collect()` from Task 3.5, over the checks that exist at that point: event-router, Postgres, Qdrant, Valkey and the front door itself. It calls each container's internal health check (Revision 3, Health). `-front` still never gets the Docker socket.
+>   - A links list, rendered from the same table as the lights. A row carries the service's dashboard path, or none.
+>   - The page is read-only: GET only, no form, no action, no cookie. A light's `reason` never contains a secret value or a URL with credentials in it.
+>   - Tests:
+>     - `test_home_lists_every_service_in_compose`: a service in `compose.yaml` without a row fails the test;
+>     - `test_light_red_when_service_stopped`: stop event-router; its light turns red with a reason and the page still answers;
+>     - `test_home_is_read_only`: every method other than GET and HEAD is refused;
+>     - `test_reason_has_no_secret`: seed a known secret; it never appears in the page.
+> - **Task 1.6** measures Milestone 1 without Task 1.7. Task 1.7's time is recorded as its own line in `docs/measurements.md`, so the estimate is not skewed.
+> - **Milestone 2:** each component task (2.2 to 2.10) also adds its row (the light, and the link where the service has a dashboard) and `test_home_shows_<name>`. `test_home_lists_every_service_in_compose` keeps a task from skipping this.
+> - **Milestone 3:** same scope. Task 3.5 becomes "complete the lights": the Ollama light, the amber state with its fix lines, and Review Focus 2. Tasks 3.1 and 3.2 put the existing page behind setup-only mode and the login.
+> - **Not moved:** setup, login and TOTP (3.1 to 3.3), trust between the front door and each service (3.4), settings (3.6), the browser terminal (4.4), approvals (5.2) and the update banner (8.3). Until Task 3.4, a link leads to that service's own login.
+> - **Release guard:** until Task 3.2 the home page has no login, so any process on the host can read it on `127.0.0.1:8080`. That holds for development builds only. Task 9.1 refuses to publish an image while `test_login_requires_totp` or `test_all_paths_redirect_to_setup_before_complete` is missing or failing.
+> - **Conductor:** the spec-alignment check reads this revision before Task 1.7 starts. The design's "the front door serves only `/setup`" (First start) still describes every published image.
+
 # bulletproofsoftware All-in-One Container Implementation Plan
 
 > **Execution (the owner, 2026-11-08): the conductor runs this plan** (`/conductor-dev:conduct` in this repo, enabled in `.claude/settings.json`). This replaces the earlier subagent-driven choice. Its intent block comes from design §3.6 Intent Engineering. Done so far: Task 0.1 Steps 1 and 2.
