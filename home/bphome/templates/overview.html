@@ -1,15 +1,34 @@
 {% extends "base.html" %}
 {% block main %}
-<h1>Overview</h1>
-{% for key, heading, word, line in panels %}
-<section class="panel" data-panel="{{ key }}">
-<h2>{{ heading }}</h2>
-<p><span class="dot" data-state="none" aria-hidden="true"></span> <span class="word" data-state="none">{{ word }}</span></p>
-<p>{{ line }}</p>
+<section class="panel band" data-panel="project">
+<div>
+<div class="proj-top">
+<h2>Current project</h2>
+<span class="tag"><span class="word" data-state="none">{{ not_connected }}</span></span>
+</div>
+<p class="now">{{ band }}</p>
+<div class="rule" aria-hidden="true"></div>
+</div>
+<div class="gates">
+<h3>What this band will show</h3>
+<ul>
+{% for line in band_will_show %}
+<li>{{ line }}</li>
+{% endfor %}
+</ul>
+</div>
+</section>
+<div class="grid">
+{% for key, heading, word, line, span in panels %}
+<section class="panel {{ span }}" data-panel="{{ key }}">
+<header><span class="dot" data-state="none" aria-hidden="true"></span><h2>{{ heading }}</h2>{% if key in opens %}<a class="open" href="{{ opens[key] }}" aria-label="Open {{ heading }}">Open</a>{% endif %}</header>
+<div class="empty"><span class="word" data-state="none">{{ word }}</span><p>{{ line }}</p></div>
 </section>
 {% endfor %}
-<section class="panel" data-panel="system">
-<h2>System</h2>
+<section class="panel c12" data-panel="system">
+<header><span class="dot" data-state="{{ overall }}" aria-hidden="true"></span><h2>System</h2><span class="sub">{{ healthy }} of {{ total }} healthy</span><a class="open" href="{{ opens['system'] }}" aria-label="Open System">Open</a></header>
+{% set compact = true %}
 {% include "lights.html" %}
 </section>
+</div>
 {% endblock %}

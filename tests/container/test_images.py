@@ -263,6 +263,17 @@ def test_pinned_third_party_versions_are_what_ships():
     proc = run_image(image, user, ["-c", "command -v go; ls -d /usr/local/go /tmp/gopath 2>/dev/null; "
                                          "test -f /usr/share/licenses/go/LICENSE && echo go-license"])
     assert proc.stdout.split() == ["go-license"], proc.stdout
+    # The self-hosted fonts (plan Revision 6, call 14): the five WOFF2 files the stylesheet
+    # names, each a WOFF2 file, and the SIL OFL 1.1 of both packages.
+    proc = run_image(image, user, ["-c", "cd /opt/bp/home/app/bphome/static/fonts && "
+                                         "for f in *; do printf '%s %s\\n' \"$f\" \"$(head -c 4 \"$f\")\"; done; "
+                                         "head -n 9 /usr/share/licenses/ibm-plex-sans/LICENSE.txt "
+                                         "/usr/share/licenses/ibm-plex-sans-condensed/LICENSE.txt "
+                                         "| grep -c '^SIL OPEN FONT LICENSE Version 1.1 '"])
+    assert proc.stdout.split("\n") == [
+        "IBMPlexSans-Bold.woff2 wOF2", "IBMPlexSans-Medium.woff2 wOF2",
+        "IBMPlexSans-Regular.woff2 wOF2", "IBMPlexSans-SemiBold.woff2 wOF2",
+        "IBMPlexSansCondensed-SemiBold.woff2 wOF2", "2", ""], proc.stdout
 
 
 def test_init_image_premakes_volume_mount_points():

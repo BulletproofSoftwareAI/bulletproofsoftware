@@ -1,0 +1,146 @@
+"""The look of the home app, offline (Task 1.7 S3, plan Revision 6, calls 13, 14, 21, 22).
+
+- Both themes are complete: every colour token of the light theme is set again by the dark
+  theme, the same in the system-setting block and in the chosen-theme block.
+- Text contrast is at least 4.5:1 for every text and background pair the stylesheet uses,
+  in both themes.
+- The stylesheet loads nothing but the self-hosted fonts, and the fonts it names are the
+  files the front image fetches (build/third-party.lock, images/front/Dockerfile).
+- Focus is visible; reduced motion is respected; the font stacks fall back to system fonts.
+- The theme script keeps the choice in localStorage, never a cookie, and requests nothing.
+- Pages carry exactly one script element, the theme file, and one button, the theme switch.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+STATIC = REPO_ROOT / "home" / "bphome" / "static"
+CSS = (STATIC / "bphome.css").read_text()
+JS = (STATIC / "theme.js").read_text()
+TEMPLATES = REPO_ROOT / "home" / "bphome" / "templates"
+DOCKERFILE = (REPO_ROOT / "images" / "front" / "Dockerfile").read_text()
+
+# Text colour on background colour, per theme: every pair the stylesheet sets for text.
+TEXT_PAIRS = [
+    ("ink", "paper"), ("ink", "surface"), ("ink-2", "paper"), ("ink-2", "surface"),
+    ("ink-2", "line-2"), ("ink-2", "idle-wash"), ("ink-3", "paper"), ("ink-3", "surface"),
+    ("blue-deep", "surface"), ("blue-deep", "paper"), ("blue-deep", "blue-wash"),
+    ("pass", "pass-wash"), ("hold", "hold-wash"), ("fail", "fail-wash"),
+    ("band-ink", "band"), ("band-ink", "band-2"), ("band-ink-2", "band"), ("band-ink-2", "band-2"),
+]
+
+
+def block(selector_regex: str) -> str:
+    m = re.search(selector_regex + r"\s*\{(.*?)\}", CSS, re.S)
+    assert m, selector_regex
+    return m.group(1)
+
+
+def tokens(body: str) -> dict[str, str]:
+    return dict(re.findall(r"--([a-z0-9-]+)\s*:\s*(#[0-9a-fA-F]{6})\b", body))
+
+
+def themes() -> dict[str, dict[str, str]]:
+    light = tokens(block(r"(?m)^:root"))
+    system_dark = tokens(block(r":root:not\(\[data-theme=\"light\"\]\)"))
+    chosen_dark = tokens(block(r":root\[data-theme=\"dark\"\]"))
+    return {"light": light, "system-dark": system_dark, "dark": chosen_dark}
+
+
+def luminance(hex_colour: str) -> float:
+    r, g, b = (int(hex_colour[i:i + 2], 16) / 255 for i in (1, 3, 5))
+
+    def lin(c: float) -> float:
+        return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+    return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+
+
+def contrast(a: str, b: str) -> float:
+    hi, lo = sorted((luminance(a), luminance(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def test_both_themes_are_complete():
+    t = themes()
+    assert len(t["light"]) >= 20, t["light"]
+    assert set(t["dark"]) == set(t["light"]), set(t["light"]) ^ set(t["dark"])
+    assert t["system-dark"] == t["dark"], "the system dark theme and the chosen one differ"
+    assert re.search(r":root\[data-theme=\"dark\"\]\s*\{[^}]*color-scheme:dark", CSS)
+    assert "@media (prefers-color-scheme:dark)" in CSS
+
+
+def test_text_contrast_is_at_least_4_5_in_both_themes():
+    for name, palette in themes().items():
+        for text, ground in TEXT_PAIRS:
+            ratio = contrast(palette[text], palette[ground])
+            assert ratio >= 4.5, f"{name}: --{text} on --{ground} is {ratio:.2f}:1"
+    # Solid fills carry the page ground as text colour, never white on the light blue.
+    for name, palette in themes().items():
+        assert contrast(palette["paper"], palette["blue-deep"]) >= 4.5, name
+
+
+def test_contrast_helper_matches_known_values():
+    assert round(contrast("#000000", "#ffffff"), 2) == 21.0
+    assert round(contrast("#767676", "#ffffff"), 2) == 4.54
+    assert contrast("#777777", "#ffffff") < 4.5
+
+
+def test_the_stylesheet_loads_only_the_self_hosted_fonts():
+    urls = re.findall(r"url\(([^)]*)\)", CSS)
+    assert urls, "no @font-face"
+    for url in urls:
+        assert re.fullmatch(r'"/static/fonts/IBMPlexSans(?:Condensed)?-[A-Za-z]+\.woff2"', url), url
+    assert "@import" not in CSS
+    assert not re.search(r"https?:", CSS)
+    # Every font file the stylesheet names is fetched into the image, from its own package.
+    fetched = set(re.findall(r"--member \$W/(IBMPlexSans[A-Za-z-]*\.woff2)", DOCKERFILE))
+    named = {u.strip('"').rsplit("/", 1)[1] for u in urls}
+    assert named and named <= fetched, named - fetched
+    for name in named:
+        package = "plex-sans-condensed" if "Condensed" in name else "plex-sans"
+        assert re.search(rf"fetch_verified\.py [^\n]* {package} \"\$TARGETARCH\"", DOCKERFILE), name
+
+
+def test_font_stacks_fall_back_to_system_fonts():
+    ui = re.search(r"--ui:([^;]+);", CSS).group(1)
+    fig = re.search(r"--fig:([^;]+);", CSS).group(1)
+    assert ui.startswith('"IBM Plex Sans",') and ui.rstrip().endswith("sans-serif"), ui
+    assert fig.startswith('"IBM Plex Sans Condensed",') and fig.rstrip().endswith("sans-serif"), fig
+    assert "system-ui" in ui and "system-ui" in fig
+    assert CSS.count("font-display:swap") == CSS.count("@font-face")
+
+
+def test_focus_is_visible_and_reduced_motion_is_respected():
+    assert re.search(r":focus-visible\{outline:2px solid var\(--blue\)", CSS)
+    assert "outline:none" not in CSS.replace(" ", "") and "outline:0" not in CSS.replace(" ", "")
+    m = re.search(r"@media \(prefers-reduced-motion:reduce\)\{(.*?)\n\}", CSS, re.S)
+    assert m and "animation:none" in m.group(1) and "transition:none" in m.group(1)
+    # Any animation or transition is declared only outside that block, and is turned off by it.
+    assert not re.search(r"@keyframes", CSS) or "animation:none" in m.group(1)
+
+
+def test_the_theme_script_uses_local_storage_and_requests_nothing():
+    code = re.sub(r"/\*.*?\*/|//[^\n]*", "", JS, flags=re.S)
+    assert 'var KEY = "bp-theme";' in code
+    assert "localStorage.getItem(KEY)" in code and "localStorage.setItem(KEY, next)" in code
+    # A list of names the script must not use (no call is made here).
+    for banned in ("cookie", "fetch(", "XMLHttpRequest", "eval(", "new Function", "innerHTML",
+                   "document.write", "import(", "http:", "https:", "sendBeacon", "WebSocket"):
+        assert banned not in code, banned
+    assert 'root.setAttribute("data-theme", choice)' in JS
+    assert "button.hidden = false" in JS
+
+
+def test_templates_carry_one_script_file_and_one_button():
+    base = (TEMPLATES / "base.html").read_text()
+    allt = "".join(p.read_text() for p in TEMPLATES.glob("*.html"))
+    assert re.findall(r"<script\b[^>]*>", allt) == ['<script src="/static/theme.js">']
+    assert re.findall(r"<button\b[^>]*>", allt) == [
+        '<button type="button" id="theme" class="theme" hidden>']
+    assert '<link rel="stylesheet" href="/static/bphome.css">' in base
+    head = base[:base.index("</head>")]
+    assert '<script src="/static/theme.js"></script>' in head
+    assert not re.search(r"<style\b|\sstyle\s*=|\son[a-z]+\s*=", allt, re.I)

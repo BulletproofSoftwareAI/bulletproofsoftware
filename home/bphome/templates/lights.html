@@ -1,4 +1,4 @@
-<ul class="lights">
+<ul class="lights {{ 'compact' if compact else 'wide' }}">
 {% for light in lights %}
 <li class="light" data-light="{{ light.name }}" data-state="{{ light.state }}"><span class="dot" aria-hidden="true"></span> <span class="name">{{ light.label }}</span> <span class="word">{{ light.word }}</span> <span class="reason">{{ light.reason }}</span>{% if light.checked %} <span class="checked">Checked: {{ light.checked }}</span>{% endif %}{% if light.last_good %} <span class="last-good">Last good: {{ light.last_good }}</span>{% endif %}{% if light.fix %} <span class="fix">Fix: {{ light.fix }}</span>{% endif %}</li>
 {% endfor %}

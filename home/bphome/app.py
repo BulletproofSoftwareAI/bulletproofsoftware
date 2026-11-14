@@ -12,6 +12,10 @@ and no form, and every value from a source is escaped by Jinja2's autoescape.
 /healthz is the whole stack: 200 only when every light is green and fresh.
 /healthz/front is the front container's own Docker health check: the home app
 answers and its collector started a round within the last 30 s.
+
+The look (S3, calls 12, 13, 14, 21): one stylesheet and the theme script under
+/static (fonts there too, in the image), and the strict content security policy
+on every response, so nothing on the page loads from outside the stack.
 """
 
 from __future__ import annotations
@@ -27,16 +31,22 @@ import jinja2
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.staticfiles import StaticFiles
 
 from .collector import Collector
 from .lights import HEALTHZ_WORDS, LIGHTS, WORDS
 
 STALE_AFTER_S = 30
+STALE_FIX = ("This light has not been refreshed. Run docker compose logs front, then docker "
+             "compose restart front")
 HOST = "127.0.0.1"
 PORT = 8001
 ALLOWED = ("GET", "HEAD")
+CSP = "default-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'"
+STATIC_DIR = Path(__file__).with_name("static")
 COMMON_HEADERS = [(b"cache-control", b"no-store"), (b"x-content-type-options", b"nosniff"),
-                  (b"referrer-policy", b"no-referrer")]
+                  (b"referrer-policy", b"no-referrer"),
+                  (b"content-security-policy", CSP.encode())]
 
 NAV: tuple[tuple[str, str], ...] = (
     ("/", "Overview"), ("/project", "Project"), ("/memory", "Memory"),
@@ -45,47 +55,56 @@ NAV: tuple[tuple[str, str], ...] = (
     ("/system", "System"),
 )
 
-# The navigation views that have nothing to show yet: what each will hold, and the
-# part of the plan (docs/plan.md) that brings it.
+# The navigation views that have nothing to show yet: what each will hold.
 ABSENT = {
-    "/project": "The current project, its step and its gates, from the project-state exporter.",
-    "/memory": "Memory's pages: totals, recent decisions, conflicts and search.",
-    "/codehardener": "Code hardener's findings, quality score and scans.",
-    "/compliance": "The compliance portal: controls, evidence and gates.",
-    "/docs": "The documentation portal.",
-    "/economics": "Agent economics: the value figure, its trend and anomalies.",
-    "/approvals": "Governance approvals and decisions that wait on you.",
-    "/terminal": "A browser terminal into the workspace.",
+    "/project": "The current project, the step it is on, its gates and the decisions that "
+                "wait on you.",
+    "/memory": "Memory's own pages: totals, recent decisions, conflicts and search.",
+    "/codehardener": "Code hardener's findings, its quality score and every scan.",
+    "/compliance": "The compliance portal: controls, evidence, gates and documents.",
+    "/docs": "The documentation portal: every project's documents, and search.",
+    "/economics": "Agent economics: the value figure, its trend and any anomalies.",
+    "/approvals": "Governance approvals and sign-offs that wait on you.",
+    "/terminal": "A terminal into the workspace, in this browser tab.",
 }
-ARRIVES_WITH = {"/project": "Task 1.8", "/memory": "Task 2.2", "/codehardener": "Milestone 7",
-                "/compliance": "Task 2.3", "/docs": "Task 2.10", "/economics": "Task 2.6",
-                "/approvals": "Task 5.2", "/terminal": "Task 4.4"}
+ABSENT_NEXT = ("This build does not include it yet. When it does, it opens on this page, "
+               "inside this frame, with the same navigation.")
 
-# The overview's panels other than System: (key, heading, word, what appears here).
+# The overview's panels other than System: (key, heading, word, what appears here, grid
+# span). The spans are the mockup's 12-column layout.
 NOT_INSTALLED = "Not installed in this build"
 NOT_CONNECTED = "Not connected in this build"
 PANELS = (
-    ("project", "Current project", NOT_CONNECTED,
-     "The current project, its step and its gates appear here once the project-state "
-     "exporter is connected."),
     ("needs-you", "Needs you", NOT_INSTALLED,
      "Approvals and decisions that wait on you are collected here once governance approvals "
-     "are installed."),
+     "are part of this build.", "c5"),
     ("activity", "Activity", NOT_CONNECTED,
-     "One feed of what every component did appears here once the front door has a read token "
-     "for the event router."),
+     "One feed of what every part of BPS.ai did appears here once the front door can read "
+     "the event router.", "c7"),
     ("memory", "Memory", NOT_INSTALLED,
-     "Totals, today's additions and recent decisions appear here once memory is installed."),
+     "Totals, today's additions and recent decisions appear here once memory is part of this "
+     "build.", "c4"),
     ("codehardener", "Code hardener", NOT_INSTALLED,
-     "The quality score and open findings appear here once code hardener is installed."),
+     "The quality score and open findings appear here once code hardener is part of this "
+     "build.", "c4"),
     ("compliance", "Compliance", NOT_INSTALLED,
-     "Controls with current evidence and open gates appear here once compliance is "
-     "installed."),
+     "Controls with current evidence and open gates appear here once compliance is part of "
+     "this build.", "c4"),
     ("docs", "Documentation", NOT_INSTALLED,
-     "Recently changed documents appear here once the documentation portal is installed."),
+     "Recently changed documents appear here once the documentation portal is part of this "
+     "build.", "c6"),
     ("economics", "Economics", NOT_INSTALLED,
-     "The value figure for this month appears here once agent economics is installed."),
+     "The value figure for this month appears here once agent economics is part of this "
+     "build.", "c6"),
 )
+BAND = ("No project is connected to this build yet. When one is, this band shows it: the "
+        "step it is on, its milestones, and the gates that step has passed.")
+BAND_WILL_SHOW = ("The step the project is on", "Its milestones, done and to come",
+                  "The gates on the current step")
+# Where each overview panel's full view opens (a link, not an action).
+OPENS = {"needs-you": "/approvals", "memory": "/memory", "codehardener": "/codehardener",
+         "compliance": "/compliance", "docs": "/docs", "economics": "/economics",
+         "system": "/system"}
 
 ROUTES: tuple[str, ...] = ("/", "/system", "/healthz", "/healthz/front",
                            *(path for path, _ in NAV if path not in ("/", "/system")))
@@ -114,8 +133,7 @@ def view(collector: Collector, now: float) -> list[dict]:
             light.update(state="stale",
                          reason=f"{spec.name}: no result for {int(now - entry.checked_at)} s",
                          checked=when(entry.checked_at), last_good=when(entry.last_good_at),
-                         fix="the collector has not refreshed this light; run docker compose "
-                             "logs front")
+                         fix=STALE_FIX)
         else:
             light.update(state=entry.state, reason=entry.reason, checked=when(entry.checked_at))
             if entry.state != "green":
@@ -176,13 +194,20 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                   swagger_ui_oauth2_redirect_url=None, redirect_slashes=False, lifespan=lifespan)
     app.state.collector_task = None
     app.add_middleware(ReadOnly)
+    # The stylesheet, the theme script and (in the image) the fonts; no directory listing,
+    # no link followed out of the folder.
+    app.mount("/static", StaticFiles(directory=STATIC_DIR, follow_symlink=False), name="static")
 
     def page(template: str, current: str, title: str, **extra) -> HTMLResponse:
         lights = view(collector, clock())
+        healthy = sum(1 for light in lights if light["state"] == "green")
+        states = {light["state"] for light in lights}
+        # The bar's dot: green only when every light is; red when any is down or stale.
+        overall = ("green" if healthy == len(lights) else
+                   "red" if states & {"red", "stale"} else "amber")
         html = _TEMPLATES.get_template(template).render(
-            nav=NAV, current=current, title=title, lights=lights,
-            healthy=sum(1 for light in lights if light["state"] == "green"), total=len(lights),
-            **extra)
+            nav=NAV, current=current, title=title, lights=lights, healthy=healthy,
+            total=len(lights), overall=overall, **extra)
         return HTMLResponse(html)
 
     def route(path: str):
@@ -193,7 +218,8 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
 
     @route("/")
     async def overview() -> HTMLResponse:
-        return page("overview.html", "/", "Overview", panels=PANELS)
+        return page("overview.html", "/", "Overview", panels=PANELS, opens=OPENS, band=BAND,
+                    band_will_show=BAND_WILL_SHOW, not_connected=NOT_CONNECTED)
 
     @route("/system")
     async def system() -> HTMLResponse:
@@ -202,7 +228,7 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
     def absent_view(path: str, label: str):
         async def absent() -> HTMLResponse:
             return page("absent.html", path, label, word=NOT_INSTALLED, holds=ABSENT[path],
-                        arrives=ARRIVES_WITH[path])
+                        next_line=ABSENT_NEXT)
         absent.__name__ = f"absent_{label.lower().replace(' ', '_')}"
         return absent
 
