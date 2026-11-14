@@ -15,7 +15,7 @@ repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/base-images.md
 
 # Decision
 
-**The role images (init, python-services, front) use Wolfi, pinned by index digest:**
+**The role images (init, python-services, workspace, front) use Wolfi, pinned by index digest:**
 
 ```
 cgr.dev/chainguard/wolfi-base:latest@sha256:d69a74aa929a006d05880a9287fbbf89aa278d55d7239955331f239122824ba6
