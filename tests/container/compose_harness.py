@@ -361,15 +361,17 @@ class Stack:
         return self.compose(*args, container, *cmd, timeout_s=timeout_s, stdin=stdin)
 
     def run(self, service: str, cmd: list[str], user: str | None = None,
-            entrypoint: str | None = None, timeout_s: float = 300) -> subprocess.CompletedProcess:
-        """Run ``cmd`` in a new, removed-after container of ``service`` (no dependencies)."""
+            entrypoint: str | None = None, timeout_s: float = 300,
+            stdin: str | None = None) -> subprocess.CompletedProcess:
+        """Run ``cmd`` in a new, removed-after container of ``service`` (no dependencies).
+        ``stdin`` is fed to it, as for ``compose`` (seeding a value without an argv)."""
         self._check_service(service)
         args = ["run", "--rm", "--no-deps", "-T"]
         if user is not None:
             args += ["-u", user]
         if entrypoint is not None:
             args += ["--entrypoint", entrypoint]
-        return self.compose(*args, service, *cmd, timeout_s=timeout_s)
+        return self.compose(*args, service, *cmd, timeout_s=timeout_s, stdin=stdin)
 
     # the front door
 
@@ -390,7 +392,14 @@ class Stack:
         Header values (tokens) never appear in an error message: only the method
         and URL do.
         """
-        if method not in ("GET", "HEAD", "POST", "PUT", "DELETE"):
+        status, _, text = self.fetch(method, path, headers, body, timeout_s)
+        return status, text
+
+    def fetch(self, method: str, path: str, headers: dict[str, str] | None = None,
+              body: bytes | None = None,
+              timeout_s: float = 10) -> tuple[int, list[tuple[str, str]], str]:
+        """Like ``request``, and also returns the response headers, in order."""
+        if method not in ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"):
             raise ValueError(f"unsupported method {method!r}")
         host, port = self.front()
         url = front_url(host, port, path)
@@ -398,9 +407,11 @@ class Stack:
         req = urllib.request.Request(url, data=body, method=method, headers=dict(headers or {}))
         try:
             with opener.open(req, timeout=timeout_s) as resp:
-                return resp.status, resp.read().decode("utf-8", "replace")
+                return (resp.status, list(resp.headers.items()),
+                        resp.read().decode("utf-8", "replace"))
         except urllib.error.HTTPError as exc:
-            return exc.code, exc.read().decode("utf-8", "replace")
+            return (exc.code, list(exc.headers.items()),
+                    exc.read().decode("utf-8", "replace"))
         except (urllib.error.URLError, OSError) as exc:
             reason = getattr(exc, "reason", exc)
             raise HarnessError(f"{method} {url} failed: {reason}") from exc
@@ -408,8 +419,9 @@ class Stack:
     def wait_healthy(self, timeout_s: float = 300, interval_s: float = 2) -> None:
         """Poll until ``GET /healthz`` returns 200 and Docker reports the whole stack up.
 
-        /healthz answers as soon as Caddy listens, but Docker marks a container
-        healthy only after its own first health check, so both are waited for:
+        /healthz is the whole stack's answer from the home app's collector (plan
+        Revision 6, call 9), but Docker marks a container healthy only after its
+        own first health check, so both are waited for:
         every long-running service running (and healthy when it has a check),
         every one-shot exited 0. Raises with evidence on timeout.
         """
