@@ -88,6 +88,16 @@ The design treats the Claude agent as untrusted, and says services never read `/
 
 Each product's own UI is served under its path (`/memory`, `/compliance`, `/codehardener`, `/docs`, `/economics`) and shown inside the dashboard frame, same origin, so the navigation rail stays. Each UI must work under a path prefix and send `frame-ancestors 'self'`. The three one-page service screens open the same way from System. `docs/trust.md` records, per service, how it accepts the dashboard's login.
 
+## Terminal
+
+The owner, 2026-11-14: "Can you embed the Ghostty library that was just OSS'd as the terminal?" Yes, as the screen half of the terminal.
+
+- `libghostty-vt` 1.0 (2026-11-06, MIT, no copyleft in its dependency tree) is Ghostty's terminal emulation engine as a C library. It builds to WebAssembly under 1 MB. It does not draw and does not run a shell.
+- In the browser it is used through `ghostty-web` (github.com/coder/ghostty-web, MIT per its forks' READMEs), a WebAssembly build with an xterm.js-compatible API. It is a third-party project, not Ghostty's own.
+- The stack still needs the other half: a small server in `-workspace` that runs the tmux session as `bp` and carries it over a WebSocket through the front door, behind the login. That part is unchanged from `design.md` ("Terminal").
+- Plan Task 4.4 starts with a short trial: Claude Code's full-screen interface, paste, resize, copy, Unicode and a long session in Chrome, Safari and Firefox. Because the API matches xterm.js, xterm.js is the fallback with no change to the server.
+- To check before pinning: which `ghostty-web` build to take (coder's carries a patch to Ghostty's source; a fork tracks the unpatched official library), its licence file, browser support, and the 14-day cooldown on the pinned version. The WebAssembly file is self-hosted and needs `wasm-unsafe-eval` in the page's content security policy for the terminal view only.
+
 # Look and feel
 
 The standard is that an invited customer opens it and wants it. The mockup is the reference.
@@ -149,6 +159,7 @@ The build uses the `design-stack` skill for the real page, and the mockup's toke
 
 - "Needs you" and "Activity" are added to the six panels, because a single pane has to carry actions and history, not only status.
 - Terminal and Approvals stay in the navigation as their own full views.
+- The terminal's screen is Ghostty's engine through `ghostty-web`, subject to the Task 4.4 trial, with xterm.js as the fallback.
 - The agent gateway, scheduler and databases appear only as System lights.
 - Full views are framed same-origin rather than rebuilt inside the home app.
 - Server-rendered pages with a small amount of script; no front-end framework and no build step.
