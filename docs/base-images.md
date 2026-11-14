@@ -169,7 +169,7 @@ front image carries no Go toolchain.
 **event-router's venv** (in `-python-services`) is built in a builder stage from the same Wolfi
 digest and locked Python. pip exists only there, from the venv's own `ensurepip`. The component
 source is fetched with `build/fetch_components.py` at its `components.lock` commit
-(`cde22489bbe70ec0f39c7068902a6b4434dae097`, tag v1.1.2). `build/stage_component.py` exports only
+(`e6a6e87f35a46d4a0592426b479f49194d8e709a`, tag v1.1.3). `build/stage_component.py` exports only
 the files in `build/components/event-router.files`. `build/components/event-router.requirements.txt`
 pins 24 packages by version and wheel SHA-256 for aarch64 and x86_64, all uploaded on or before
 the cutoff, and pip installs them with `--require-hashes --only-binary=:all: --no-deps`. pip is

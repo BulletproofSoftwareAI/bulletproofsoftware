@@ -48,7 +48,7 @@ def test_event_router_health(stack):
     assert status == 200, body
     health = json.loads(body)
     assert health["status"] == "ok", health
-    assert health["version"] == "1.1.2", health  # components.lock tag v1.1.2
+    assert health["version"] == "1.1.3", health  # components.lock tag v1.1.3
     assert health["taxonomy_loaded"] is True and health["routes_loaded"] is True, health
     status, body = stack.http("/healthz")
     assert (status, body) == (200, "healthcheck: ok: event-router stack-gateway\n")
