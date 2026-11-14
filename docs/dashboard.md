@@ -2,7 +2,7 @@
 title: BPS.ai Dashboard, the single pane of glass (design)
 project: Bulletproof
 type: design
-status: draft, awaiting the owner's approval
+status: approved by the owner 2026-11-14
 date: 2026-11-14
 tags: [bulletproof, dashboard, single-pane-of-glass, home-page, design]
 repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/dashboard.md (github.com/BulletproofSoftwareAI/bulletproofsoftware)
@@ -65,7 +65,7 @@ Every panel is rendered by the home app from data it fetched server-side. The br
 | Needs you | Pending governance approvals, compliance gates awaiting a decision, conductor `open_decisions` | Compliance `GET /v1/projects/{project}/gates/{gate_id}` (`server/app.py:453`); conductor state | Governance web approver is plan Task 5.1 (not built). |
 | Activity | One feed of what every component did | event-router `GET /events` (`app/main.py:937`), token `X-Router-Token` | Confirm which components emit; add emitters where missing. |
 | Memory | Totals, tier split, today's additions, recent decisions, conflicts, search | `GET /api/stats`, `/api/decisions`, `/api/recent`, `POST /api/search` (`packages/dashboard/app/main.py:637,1326,925,965`) | Cookie login only. New: a read token or trusted header (plan Task 3.4). |
-| Code hardener | Quality score and trend, open findings by severity, last scan per project | `GET /api/v1/dashboard/summary` (`backend/src/routes/dashboard.routes.ts:16`), `Authorization: ApiKey` | A read-only key scope. Stack is not in v1 (Q4); see Open decisions. |
+| Code hardener | Quality score and trend, open findings by severity, last scan per project | `GET /api/v1/dashboard/summary` (`backend/src/routes/dashboard.routes.ts:16`), `Authorization: ApiKey` | A read-only key scope for the home app. The stack is in release one (owner, 2026-11-14). |
 | Compliance | Controls with current evidence, gates, generated documents, evidence-log checkpoint | `GET /v1/projects/{project}/status`, `/controls`, `/v1/checkpoints/latest` (`server/app.py:395,413,362`) | A cross-project summary route. |
 | Documentation | Recently changed documents, counts per project, search | HTML only (`docs-portal/app.py:472-531`), token `X-Docs-Token` | New: a JSON list route and a search route. |
 | Economics | Value this month against the watch line, daily trend, local-model share, anomalies | `GET /live`, `/trends`, `/anomalies` (`agent-economics/src/api/routes/`) | A read token for the home app. |
@@ -145,15 +145,15 @@ The build uses the `design-stack` skill for the real page, and the mockup's toke
 - **Task 1.7 is replaced** by "dashboard shell": the frame, the navigation, the System panel over the services that exist, and every other panel in its truthful empty state. The four Task 1.7 tests stay.
 - **Milestone 2:** each component task adds its panel (not a row) and its panel tests, plus the gap from the table above, released in that component's repo and locked.
 - **Milestone 3:** login, setup and trust as planned; adds the in-frame full views and search.
-- **Milestone 4:** adds the project-state exporter with `-workspace`. Until then the project band shows "No project yet. Open the terminal and run `/conductor-dev:conduct`."
+- **Dashboard shell task:** also builds the project-state exporter and the `/work` volume (moved forward from Milestone 4). With no conductor run present the band shows "No project yet. Open the terminal and run `/conductor-dev:conduct`."
 - **Milestone 5:** approvals land in "Needs you".
-- **Milestone 7:** the code hardener panel connects when its stack joins.
+- **Milestone 7 (code hardener) moves ahead of the release:** Milestones 9 and 10 do not start until its gate (Task 7.0) has passed and its panel is live.
 - Work in component repos (memory, docs-portal, compliance, agent-economics, codehardener, conductor) goes through each repo's own session and pull request.
 
-# Open decisions for the owner
+# Decided by the owner after the first draft (2026-11-14)
 
-1. **Code hardener in the first release.** You named it as one of the four views, and on 2026-11-08 you ruled that v1 ships without its stack. Recommended: keep that ruling; the panel ships in v1 and reads "Not connected yet" until the code hardener stack is paired. Alternative: make the stack part of v1, which moves Milestone 7 ahead of the release.
-2. **Current project before the terminal exists.** The band needs `-workspace` (Milestone 4). Recommended: move the exporter and the `/work` volume forward to sit with the dashboard shell, so the band is live as soon as there is a project. Alternative: leave it in Milestone 4.
+1. **Code hardener is in the first release.** "Code hardener in release one". This reverses Q4 of 2026-11-08 ("Ship without it"). The code hardener stack ships with release one, so its panel is live from day one, and the release waits for code hardener's fixes and its independent check. Not chosen: the panel ships reading "Not connected yet" and connects in a later release.
+2. **The current-project band goes live early.** "Move it forward". The project-state exporter and the `/work` volume are built with the dashboard shell. Not chosen: leave them in Milestone 4.
 
 # Calls I made (Claude), for the owner to check
 
