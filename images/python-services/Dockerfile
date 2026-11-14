@@ -36,7 +36,7 @@ RUN --mount=type=bind,from=bpbuild,source=fetch_verified.py,target=/tmp/bp-build
 
 # event-router at the components.lock commit (tests/build/test_event_router_build.py
 # ties this pin to the lock; event-router.sh refuses any other staged commit).
-ARG EVENT_ROUTER_COMMIT=cde22489bbe70ec0f39c7068902a6b4434dae097
+ARG EVENT_ROUTER_COMMIT=e6a6e87f35a46d4a0592426b479f49194d8e709a
 RUN --mount=type=bind,from=bpcomponents,source=event-router,target=/tmp/bp-src/event-router \
     --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
     sh /tmp/bp-build/components/event-router.sh /tmp/bp-src/event-router /opt/bp/event-router \
