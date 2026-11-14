@@ -200,13 +200,28 @@ linux/amd64 (emulated; front's Caddy is cross-compiled), then `trivy image --sca
 |---|---|---|---|
 | init | 2 HIGH | 2 HIGH | `libexpat1` 2.9.0-r0: CVE-2026-113351, CVE-2026-115506 (D1; the fix cools 2026-11-16) |
 | python-services | 2 HIGH | 2 HIGH | the same two `libexpat1`. s6-overlay 3.2.3.2 and the event-router venv add none |
-| front | 3 HIGH | 3 HIGH | the same two `libexpat1`, plus `/usr/bin/caddy`: golang.org/x/net 0.60.0, CVE-2026-78661 (D2; x/net 0.62.0 cools 2026-11-10) |
+| front | 3 HIGH | 3 HIGH | the same two `libexpat1`, plus `/usr/bin/caddy`: golang.org/x/net 0.60.0, CVE-2026-78661 (D2; x/net 0.62.0 cools 2026-11-10; closed 2026-11-14, below) |
 
 `uname -m` gives `aarch64` and `x86_64`, and `python3 --version` gives `Python 3.14.8` in all six.
 In the amd64 front image `caddy build-info` reports `go1.26.10` and `GOARCH=amd64`. Before D1 and
-D2 (commit `1e0e5a7`) the counts were 0, 0 and 7 (all 7 in Caddy's release binary). So from
-2026-11-16, with `libexpat1` re-pinned and x/net 0.62.0 cooled, every role is expected to scan
-clean; that needs a re-scan to confirm.
+D2 (commit `1e0e5a7`) the counts were 0, 0 and 7 (all 7 in Caddy's release binary).
+
+**Re-scan of front, 2026-11-14** (x/net 0.62.0 in `build/caddy/go.mod`). The front image was
+rebuilt for linux/arm64 (native, `docker compose --env-file dev.env build`) and linux/amd64
+(emulated; `docker buildx build --platform linux/amd64 --build-context bpbuild=build --load`, tag
+`:amd64-check`; Caddy cross-compiled) and scanned with the same command (trivy 0.69.1, DB of
+2026-11-13), run uncached (`--cache-backend memory`):
+
+| Role | arm64 | amd64 | Findings |
+|---|---|---|---|
+| front, before (x/net 0.60.0) | 3 HIGH | 3 HIGH | the two `libexpat1`, plus `/usr/bin/caddy`: golang.org/x/net 0.60.0, CVE-2026-78661 |
+| front, after (x/net 0.62.0) | 2 HIGH | 2 HIGH | the two `libexpat1` only (D1); `/usr/bin/caddy` (162 Go packages) has none |
+
+`caddy build-info` reports `go1.26.10`, Caddy v2.11.7, x/net v0.62.0 and go-jose v4.1.6 in both,
+with `GOARCH=amd64` in the amd64 image. A first run that used trivy's on-disk cache reported 0 for
+the amd64 image, without the `libexpat1` pair, although `libexpat1` 2.9.0-r0 is installed there;
+the uncached run gives 2, so the counts above are the uncached ones. So from 2026-11-16, with
+`libexpat1` re-pinned, every role is expected to scan clean; that needs a re-scan to confirm.
 
 ## Decision D2: Caddy built from source
 
@@ -217,8 +232,9 @@ clean; that needs a re-scan to confirm.
 > is both cooled and clean, so the front image builds the cooled Caddy 2.11.7 from source with
 > cooled, fixed inputs (the first of the three options below). Result: **1 fixable HIGH** left in
 > Caddy (golang.org/x/net 0.60.0, CVE-2026-78661, fixed in 0.62.0), until x/net 0.62.0
-> (published 2026-10-27T19:00:16Z) cools on **2026-11-10**. Then `build/caddy/go.mod` moves to
-> x/net 0.62.0 and `build/check_go_cooldown.py` is re-run.
+> (published 2026-10-27T19:00:16Z) cooled on **2026-11-10**. On 2026-11-14 `build/caddy/go.mod`
+> moved to x/net 0.62.0 and `build/check_go_cooldown.py` was re-run (cutoff 2026-10-31): Caddy
+> now has **0 fixable HIGH** on both architectures.
 
 The release binary of Caddy 2.11.7 has **7 fixable HIGH**, the same on both architectures, all
 from Go modules compiled into it:
@@ -227,8 +243,8 @@ from Go modules compiled into it:
 |---|---|---|---|---|
 | Go stdlib | 1.26.8 | 1.26.9 | CVE-2026-78667, CVE-2026-78669, CVE-2026-97031 | 1.26.10: fixed |
 | Go stdlib | 1.26.8 | 1.26.10 | CVE-2026-111943 | 1.26.10: fixed |
-| golang.org/x/net | 0.59.0 | 0.60.0 | CVE-2026-78669 | 0.60.0: fixed |
-| golang.org/x/net | 0.59.0 | 0.62.0 | CVE-2026-78661 | 0.60.0: **open until 2026-11-10** |
+| golang.org/x/net | 0.59.0 | 0.60.0 | CVE-2026-78669 | 0.62.0: fixed |
+| golang.org/x/net | 0.59.0 | 0.62.0 | CVE-2026-78661 | 0.62.0: fixed (0.60.0 until 2026-11-14) |
 | github.com/go-jose/go-jose/v4 | 4.1.5 | 4.1.6 | CVE-2026-116587 | 4.1.6: fixed |
 
 Caddy's later releases, 2.11.8 (2026-11-04) and 2.11.9 (2026-11-05), are patch releases with
@@ -242,13 +258,20 @@ cooled inputs, which D2 takes; (2) take 2.11.9 under a wider reading of the ruli
 **How the source build works** (`images/front/Dockerfile`, builder stage):
 - `build/caddy/main.go` is Caddy's own `cmd/caddy` program (the command plus the standard
   modules). `build/caddy/go.mod` requires `github.com/caddyserver/caddy/v2 v2.11.7`, raised
-  only where the fixes are: `golang.org/x/net v0.60.0` and `github.com/go-jose/go-jose/v4 v4.1.6`.
+  only where the fixes are: `golang.org/x/net v0.62.0` and `github.com/go-jose/go-jose/v4 v4.1.6`.
+  x/net 0.62.0's own `go.mod` requires x/crypto v0.58.0, x/sys v0.49.0, x/term v0.47.0 and
+  x/text v0.43.0, and x/text v0.43.0 requires x/sync v0.24.0, so those five moved with it
+  (published 2026-09-23 to 2026-10-09) and nothing else did.
   It has no `replace` or `toolchain` line, and its `go` line is the locked toolchain, `1.26.10`.
-  `go.mod` and `go.sum` were generated with that toolchain; `go mod verify` passed.
+  `go.mod` and `go.sum` were first generated with that toolchain. The 2026-11-14 x/net bump was
+  made with `go get` and `go mod tidy` under Go 1.27.0 with `GOTOOLCHAIN=local` (the `go` line
+  stayed `1.26.10`, and no `toolchain` line was added); the 1.26.10 build accepts the result
+  read-only, and `go mod verify` passed.
 - Every module the build compiles (164, every `require` of the tidy `go.mod`) was published on or
   before the cutoff, per `proxy.golang.org`. `build/check_go_cooldown.py` writes the record,
-  `build/caddy/modules.published`, whose first line is the cutoff (`cutoff=2026-10-25`). The newest are go-jose v4.1.6 (2026-10-14T22:46:21Z),
-  x/net v0.60.0 (2026-10-08T17:22:58Z) and Caddy v2.11.7 (2026-10-03T05:06:18Z).
+  `build/caddy/modules.published`, whose first line is the cutoff (`cutoff=2026-10-31`, 14 days
+  before re-pinning on 2026-11-14). The newest are x/net v0.62.0 (2026-10-27T19:00:16Z),
+  go-jose v4.1.6 (2026-10-14T22:46:21Z) and x/crypto v0.58.0 (2026-10-09T16:24:17Z).
   `tests/build/test_caddy_build.py` fails if the record and `go.mod` differ or a date is past
   the cutoff.
 - The Go toolchain comes through `fetch_verified.py` (`build/third-party.lock`, SHA-256 per arch).
@@ -260,7 +283,7 @@ cooled inputs, which D2 takes; (2) take 2.11.9 under a wider reading of the ruli
 - Reproducible flags: `-trimpath`, `-buildvcs=false`, `-ldflags='-s -w -buildid='`,
   `CGO_ENABLED=0`. The builder runs on the build machine's platform and cross-compiles for the
   target, so an amd64 image is not compiled under emulation.
-- The build fails unless `go version -m` reports go1.26.10, Caddy v2.11.7, x/net v0.60.0,
+- The build fails unless `go version -m` reports go1.26.10, Caddy v2.11.7, x/net v0.62.0,
   go-jose v4.1.6, `-trimpath=true`, `CGO_ENABLED=0` and the target `GOARCH`, and unless
   `build/check_go_published.py` passes: every `dep` line (path and version) is a module
   `modules.published` records, with no `=>` replacement; the record's cutoff is at least 14 days

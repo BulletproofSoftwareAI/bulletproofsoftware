@@ -27,7 +27,7 @@ sys.path.insert(0, str(BUILD))
 import check_go_cooldown as cgc  # noqa: E402
 import fetch_verified as fv  # noqa: E402
 
-CUTOFF = dt.datetime(2026, 10, 25, 23, 59, 59, tzinfo=dt.timezone.utc)
+CUTOFF = dt.datetime(2026, 10, 31, 23, 59, 59, tzinfo=dt.timezone.utc)
 
 
 def semver(v: str) -> tuple[int, ...]:
@@ -39,7 +39,7 @@ def test_go_mod_pins_caddy_the_fixed_modules_and_the_locked_toolchain():
     mods = dict(cgc.requires(text))
     assert mods["github.com/caddyserver/caddy/v2"] == "v2.11.7"
     # The fixes trivy names for Caddy 2.11.7's release binary (docs/base-images.md).
-    assert semver(mods["golang.org/x/net"]) >= (0, 60, 0)
+    assert semver(mods["golang.org/x/net"]) >= (0, 62, 0)
     assert semver(mods["github.com/go-jose/go-jose/v4"]) >= (4, 1, 6)
     go = re.search(r"^go (\S+)$", text, re.M)[1]
     assert go == fv.load(BUILD / "third-party.lock")["go"]["version"] == "1.26.10"

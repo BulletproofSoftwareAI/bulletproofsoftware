@@ -68,7 +68,7 @@ RUN --mount=type=bind,from=bpbuild,source=caddy,target=/tmp/bp-build/caddy \
     go version -m /caddy/caddy > /caddy/buildinfo.txt; \
     for want in '^/caddy/caddy: go1\.26\.10$' \
         '^	dep	github\.com/caddyserver/caddy/v2	v2\.11\.7	' \
-        '^	dep	golang\.org/x/net	v0\.60\.0	' \
+        '^	dep	golang\.org/x/net	v0\.62\.0	' \
         '^	dep	github\.com/go-jose/go-jose/v4	v4\.1\.6	' \
         '^	build	-trimpath=true$' '^	build	CGO_ENABLED=0$' "^	build	GOARCH=$TARGETARCH\$"; do \
       grep -q "$want" /caddy/buildinfo.txt || { echo "the built caddy lacks $want" >&2; \
