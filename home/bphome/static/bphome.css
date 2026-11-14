@@ -154,7 +154,8 @@ h1,h2,h3,p{margin:0}
 
 @media (max-width:1100px){
   .panel.band{grid-template-columns:1fr}
-  .band .gates{border-left:0;padding-left:0;border-top:1px solid var(--band-line);padding-top:18px}
+  .band .rule{display:none}
+  .band .gates{border-left:0;padding-left:0;border-top:1px solid var(--band-line);margin-top:22px;padding-top:18px}
   .c4,.c5,.c6,.c7{grid-column:span 12}
 }
 @media (max-width:820px){
