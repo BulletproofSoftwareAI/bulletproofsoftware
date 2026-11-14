@@ -41,6 +41,16 @@ def foreign_gid() -> int:
     return next(g for g in range(4242, 65000) if g not in mine)
 
 
+def home_gid() -> int:
+    """A second group of the test user, so a copy's group really differs from its source's.
+
+    0 when the user has only one group; the copy tests then fail instead of passing
+    with a group that a broken chgrp would leave unchanged.
+    """
+    others = sorted({os.getgid(), *os.getgroups()} - {service_gid()})
+    return others[0] if others else 0
+
+
 class Env:
     def __init__(self, tmp: Path, shell: str):
         self.shell = shell
@@ -48,8 +58,9 @@ class Env:
         self.root.mkdir()
         self.groups = tmp / "secret-groups"
         self.gid = service_gid()
+        self.home_gid = home_gid()
         self.groups.write_text(f"# service gid\n\nmemory {self.gid}\npostgres {self.gid}\n"
-                               f"foreign {foreign_gid()}\n")
+                               f"foreign {foreign_gid()}\nhome {self.home_gid}\n")
         self.placeholders = PLACEHOLDERS
         self.extra: dict[str, str] = {}
 
@@ -60,10 +71,13 @@ class Env:
         env.update(self.extra)
         return env
 
-    def run(self, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    def run(self, *args: str, env: dict[str, str] | None = None,
+            input: str | bytes | None = None) -> subprocess.CompletedProcess:
+        binary = isinstance(input, bytes)
         return subprocess.run([self.shell, str(SCRIPT), *args],
                               env=self.environ() if env is None else env,
-                              capture_output=True, text=True, timeout=60)
+                              input=input if input is not None else ("" if not binary else b""),
+                              capture_output=True, text=not binary, timeout=60)
 
     def path(self, service: str, name: str) -> Path:
         return self.root / service / name
@@ -540,6 +554,255 @@ def test_read_needs_the_placeholder_list(sec, tmp_path):
     assert proc.returncode == 2
     assert proc.stdout == ""
     assert "placeholder list" in proc.stderr and "is missing" in proc.stderr
+
+
+# --- copy (etc/shared-secrets) and put (derived secrets) ---------------------------
+#
+# secret --copy <service> <name> <to> writes <root>/<to>/<service>-<name>: the same
+# value, group <to>, mode 0440. secret --put <service> <name> stores the one line on
+# stdin. Both refuse what a read refuses, at the source and at the destination, and
+# both keep an equal value and replace a different one (the source was rotated).
+
+
+@pytest.fixture
+def two_groups(sec) -> Env:
+    if not sec.home_gid or sec.home_gid == sec.gid:
+        pytest.fail("the copy tests need a test user with at least two groups")
+    return sec
+
+
+def assert_secret_file(f: Path, value: str, gid: int) -> None:
+    st = f.stat()
+    assert (stat.S_IMODE(st.st_mode), st.st_gid) == (0o440, gid), f
+    dst = f.parent.stat()
+    assert (stat.S_IMODE(dst.st_mode), dst.st_gid) == (0o750, gid), f.parent
+    assert f.read_text() == value
+    assert leftovers(f.parent) == []
+
+
+def test_copy_writes_the_value_with_the_target_group(two_groups):
+    sec = two_groups
+    assert sec.run("--generate", "memory", "k").returncode == 0
+    value = sec.path("memory", "k").read_text()
+    proc = sec.run("--copy", "memory", "k", "home")
+    assert (proc.returncode, proc.stdout) == (0, ""), proc.stderr
+    assert proc.stderr == "secret: copied memory/k to home/memory-k\n"
+    assert value not in proc.stderr
+    assert_secret_file(sec.path("home", "memory-k"), value, sec.home_gid)
+    # The source is untouched, and the copy reads back through the helper.
+    assert_secret_file(sec.path("memory", "k"), value, sec.gid)
+    read = sec.run("home", "memory-k")
+    assert (read.returncode, read.stdout) == (0, value + "\n")
+
+
+def test_copy_keeps_an_equal_copy_and_replaces_a_stale_one(two_groups):
+    sec = two_groups
+    assert sec.run("--generate", "memory", "k").returncode == 0
+    assert sec.run("--copy", "memory", "k", "home").returncode == 0
+    copy = sec.path("home", "memory-k")
+    os.chmod(copy, 0o644)
+    again = sec.run("--copy", "memory", "k", "home")
+    assert (again.returncode, again.stderr) == (0, "secret: kept home/memory-k\n")
+    assert_secret_file(copy, sec.path("memory", "k").read_text(), sec.home_gid)
+    # The source is rotated: the next copy follows it.
+    rotated = "R" * 43
+    sec.path("memory", "k").chmod(0o640)
+    sec.path("memory", "k").write_text(rotated)
+    proc = sec.run("--copy", "memory", "k", "home")
+    assert (proc.returncode, proc.stderr) == (0, "secret: replaced home/memory-k\n")
+    assert rotated not in proc.stderr
+    assert_secret_file(copy, rotated, sec.home_gid)
+
+
+def test_concurrent_copies_agree(two_groups):
+    sec = two_groups
+    assert sec.run("--generate", "memory", "k").returncode == 0
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        procs = list(pool.map(lambda _: sec.run("--copy", "memory", "k", "home"), range(8)))
+    assert all(p.returncode == 0 for p in procs), [p.stderr for p in procs]
+    assert_secret_file(sec.path("home", "memory-k"), sec.path("memory", "k").read_text(),
+                       sec.home_gid)
+
+
+@pytest.mark.parametrize("value, code, why", [
+    ("changeme-governance-key", 3, "placeholder secret refused: memory/k matches a known placeholder"),
+    ("pass\tword", 3, "malformed secret refused: memory/k contains a control character"),
+    ("\xe9" + "x" * 42, 3, "malformed secret refused: memory/k contains a non-ASCII byte"),
+    ("", 3, "placeholder secret refused: memory/k is empty"),
+])
+def test_copy_refuses_a_bad_source(two_groups, value, code, why):
+    sec = two_groups
+    write_secret(sec, "memory", "k", value)
+    proc = sec.run("--copy", "memory", "k", "home")
+    assert (proc.returncode, proc.stdout) == (code, "")
+    assert proc.stderr == f"secret: {why}\n"
+    assert not (sec.root / "home").exists()
+
+
+def test_copy_refuses_an_absent_source(two_groups):
+    sec = two_groups
+    proc = sec.run("--copy", "memory", "nope", "home")
+    assert (proc.returncode, proc.stderr) == (4, "secret: secret memory/nope is absent\n")
+    assert not (sec.root / "home").exists()
+
+
+def test_copy_refuses_a_symlinked_source(two_groups, victim):
+    sec = two_groups
+    f, value, gid, mode = victim
+    (sec.root / "memory").mkdir()
+    sec.path("memory", "k").symlink_to(f)
+    proc = sec.run("--copy", "memory", "k", "home")
+    assert_refused(proc, value, "secret memory/k")
+    assert not (sec.root / "home").exists()
+    (sec.root / "memory2").symlink_to(f.parent)
+    sec.groups.write_text(sec.groups.read_text() + f"memory2 {sec.gid}\n")
+    proc = sec.run("--copy", "memory2", "superuser", "home")
+    assert_refused(proc, value, "secret directory memory2")
+    assert not (sec.root / "home").exists()
+    assert_untouched(f, value, gid, mode)
+
+
+def test_copy_refuses_a_symlinked_or_bad_destination(two_groups, victim):
+    sec = two_groups
+    f, value, gid, mode = victim
+    assert sec.run("--generate", "memory", "k").returncode == 0
+    source = sec.path("memory", "k").read_text()
+    home = sec.root / "home"
+    home.mkdir()
+    # A link at the copy's name, pointing at another service's secret.
+    (home / "memory-k").symlink_to(f)
+    proc = sec.run("--copy", "memory", "k", "home")
+    assert_refused(proc, source, "secret home/memory-k")
+    assert (home / "memory-k").is_symlink()
+    assert_untouched(f, value, gid, mode)
+    # A placeholder sitting at the copy's name is refused and left for a person.
+    (home / "memory-k").unlink()
+    (home / "memory-k").write_text("changeme\n")
+    proc = sec.run("--copy", "memory", "k", "home")
+    assert proc.returncode == 3 and "placeholder secret refused: home/memory-k" in proc.stderr
+    assert (home / "memory-k").read_text() == "changeme\n"
+    # A directory at the copy's name.
+    (home / "memory-k").unlink()
+    (home / "memory-k").mkdir()
+    proc = sec.run("--copy", "memory", "k", "home")
+    assert proc.returncode == 5 and "is not a regular file" in proc.stderr
+    assert source not in proc.stderr
+    # The target service directory itself is a link.
+    (home / "memory-k").rmdir()
+    home.rmdir()
+    home.symlink_to(f.parent)
+    proc = sec.run("--copy", "memory", "k", "home")
+    assert_refused(proc, source, "secret directory home")
+    assert sorted(p.name for p in f.parent.iterdir()) == ["superuser"]
+    assert_untouched(f, value, gid, mode)
+
+
+def test_copy_to_its_own_service_is_refused(two_groups):
+    sec = two_groups
+    assert sec.run("--generate", "memory", "k").returncode == 0
+    proc = sec.run("--copy", "memory", "k", "memory")
+    assert proc.returncode == 2
+    assert proc.stderr == "secret: a secret is copied to another service, not to memory itself\n"
+    assert sorted(p.name for p in (sec.root / "memory").iterdir()) == ["k"]
+
+
+def test_copy_to_an_unknown_service_is_refused_before_reading(two_groups):
+    sec = two_groups
+    proc = sec.run("--copy", "memory", "nope", "unknown")
+    assert proc.returncode == 2, proc.stderr
+    assert "has no group for service unknown" in proc.stderr
+    assert list(sec.root.iterdir()) == []
+
+
+def test_copy_name_must_fit_the_name_rules(two_groups):
+    sec = two_groups
+    # memory- (7) + 57 = 64 characters: the longest copy name.
+    assert sec.run("--generate", "memory", "a" * 57).returncode == 0
+    assert sec.run("--copy", "memory", "a" * 57, "home").returncode == 0
+    assert sec.run("--generate", "memory", "b" * 58).returncode == 0
+    proc = sec.run("--copy", "memory", "b" * 58, "home")
+    assert proc.returncode == 2
+    assert proc.stderr == "secret: invalid secret name (longer than 64 characters)\n"
+    assert not sec.path("home", "memory-" + "b" * 58).exists()
+
+
+def test_copy_fails_cleanly_when_chgrp_is_not_allowed(sec):
+    if os.geteuid() == 0:
+        pytest.fail("run the offline suite as a non-root user: root may chgrp to any group")
+    assert sec.run("--generate", "memory", "k").returncode == 0
+    proc = sec.run("--copy", "memory", "k", "foreign")
+    assert proc.returncode == 5
+    assert "cannot set group" in proc.stderr
+    d = sec.root / "foreign"
+    assert not (d / "memory-k").exists()
+    assert leftovers(d) == [] if d.exists() else True
+
+
+# A token-shaped fixture (dots, dashes, underscores), not a credential.
+TOKEN = "EXAMPLE-header.EXAMPLE_payload.EXAMPLE-signature"
+
+
+@pytest.mark.parametrize("stdin", [TOKEN, TOKEN + "\n"])
+def test_put_stores_the_line_on_stdin(two_groups, stdin):
+    sec = two_groups
+    proc = sec.run("--put", "home", "token", input=stdin)
+    assert (proc.returncode, proc.stdout) == (0, ""), proc.stderr
+    assert proc.stderr == "secret: stored home/token\n"
+    assert_secret_file(sec.path("home", "token"), TOKEN, sec.home_gid)
+    again = sec.run("--put", "home", "token", input=TOKEN)
+    assert (again.returncode, again.stderr) == (0, "secret: kept home/token\n")
+    changed = sec.run("--put", "home", "token", input=TOKEN + "x")
+    assert (changed.returncode, changed.stderr) == (0, "secret: replaced home/token\n")
+    assert_secret_file(sec.path("home", "token"), TOKEN + "x", sec.home_gid)
+
+
+@pytest.mark.parametrize("stdin, why", [
+    (b"", "placeholder secret refused: home/token is empty"),
+    (b"changeme\n", "placeholder secret refused: home/token matches a known placeholder"),
+    (b"line-one\nline-two\n", "malformed secret refused: home/token spans more than one line"),
+    (b"tok\ten", "malformed secret refused: home/token contains a control character"),
+    (b" token", "malformed secret refused: home/token has a leading or trailing space"),
+    (b"tok\xc3\xa9n", "malformed secret refused: home/token contains a non-ASCII byte"),
+])
+def test_put_refuses_a_bad_value(two_groups, stdin, why):
+    sec = two_groups
+    proc = sec.run("--put", "home", "token", input=stdin)
+    assert (proc.returncode, proc.stdout) == (3, b"")
+    assert proc.stderr == f"secret: {why}\n".encode()
+    assert not sec.path("home", "token").exists()
+    assert leftovers(sec.root / "home") == [] if (sec.root / "home").exists() else True
+
+
+def test_put_refuses_a_symlinked_destination(two_groups, victim):
+    sec = two_groups
+    f, value, gid, mode = victim
+    (sec.root / "home").mkdir()
+    sec.path("home", "token").symlink_to(f)
+    proc = sec.run("--put", "home", "token", input=TOKEN)
+    assert_refused(proc, value, "secret home/token")
+    assert TOKEN not in proc.stderr
+    assert_untouched(f, value, gid, mode)
+
+
+@pytest.mark.parametrize("args", [("--copy",), ("--copy", "memory", "k"),
+                                  ("--copy", "memory", "k", "home", "x"), ("--put",),
+                                  ("--put", "home"), ("--put", "home", "token", "x")])
+def test_copy_and_put_usage_errors_exit_2(sec, args):
+    proc = sec.run(*args)
+    assert (proc.returncode, proc.stdout) == (2, "")
+    assert proc.stderr.startswith("usage: secret --generate <service> <name>")
+    assert list(sec.root.iterdir()) == []
+
+
+@pytest.mark.parametrize("bad", ["", "..", "a/b", "Memory", "a b", "café"])
+def test_copy_and_put_refuse_bad_names(two_groups, bad):
+    sec = two_groups
+    for args in (("--copy", bad, "k", "home"), ("--copy", "memory", bad, "home"),
+                 ("--copy", "memory", "k", bad), ("--put", bad, "k"), ("--put", "home", bad)):
+        proc = sec.run(*args, input=TOKEN)
+        assert proc.returncode == 2, (args, proc.stderr)
+        assert "invalid" in proc.stderr
+    assert list(sec.root.iterdir()) == []
 
 
 # --- names and usage -------------------------------------------------------------

@@ -21,6 +21,7 @@ from compose_harness import REPO_ROOT
 pytestmark = pytest.mark.container
 
 SERVICE_GID = 2000
+HOME_GID = 2001
 FOREIGN_GID = 3000
 SCENARIO = f"""
 set -u
@@ -29,7 +30,7 @@ V=/opt/bp/lib/firststart/00-volume-check.sh
 export BP_SECRETS_DIR=/t/secrets BP_SECRET_GROUPS=/t/groups
 export BP_PLACEHOLDERS=/opt/bp/etc/placeholders.txt
 mkdir /t/secrets
-printf 'memory {SERVICE_GID}\\nforeign {FOREIGN_GID}\\n' > /t/groups
+printf 'memory {SERVICE_GID}\\nhome {HOME_GID}\\nforeign {FOREIGN_GID}\\n' > /t/groups
 r() {{
   label=$1
   shift
@@ -45,6 +46,21 @@ r filestat stat -c '%a %g' /t/secrets/memory/k
 r dirstat stat -c '%a %g' /t/secrets/memory
 printf 'changeme-governance-key\\n' > /t/secrets/memory/p
 r placeholder sh $S memory p
+r copy1 sh $S --copy memory k home
+r copy2 sh $S --copy memory k home
+r copystat stat -c '%a %g' /t/secrets/home/memory-k
+r copydirstat stat -c '%a %g' /t/secrets/home
+r copysame cmp /t/secrets/memory/k /t/secrets/home/memory-k
+r copyph sh $S --copy memory p home
+sh $S --generate memory x 2>/dev/null
+ln -s /t/secrets/memory/k /t/secrets/home/memory-x
+r copylink sh $S --copy memory x home
+r copyself sh $S --copy memory k memory
+r putok sh -c 'printf EXAMPLE.tok-en_1 | sh /opt/bp/lib/secret --put home tok'
+r putstat stat -c '%a %g' /t/secrets/home/tok
+r putread sh $S home tok
+r putbad sh -c 'printf "tok\\303\\251n" | sh /opt/bp/lib/secret --put home bad'
+r putph sh -c 'printf changeme | sh /opt/bp/lib/secret --put home ph'
 r absent sh $S memory nope
 r traversal sh $S ../etc passwd
 r foreign sh $S --generate foreign k
@@ -71,7 +87,7 @@ def test_scripts_under_busybox_sh(tmp_path):
     cmd = [
         "docker", "run", "--rm", "--pull", "never", "--network", "none", "--read-only",
         "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-        "--user", "1000:1000", "--group-add", str(SERVICE_GID),
+        "--user", "1000:1000", "--group-add", str(SERVICE_GID), "--group-add", str(HOME_GID),
         "--label", label, "--tmpfs", "/t:mode=1777",
         "--mount", f"type=volume,dst=/vol,volume-label={label}",
         "-v", f"{bind}:/bind",
@@ -103,6 +119,21 @@ def test_scripts_under_busybox_sh(tmp_path):
     assert res["filestat"][:2] == (0, f"440 {SERVICE_GID}|")
     assert res["dirstat"][:2] == (0, f"750 {SERVICE_GID}|")
     assert res["placeholder"][0] == 3 and "placeholder secret refused" in res["placeholder"][2]
+    # --copy and --put (etc/shared-secrets, derived secrets) under BusyBox: the copy gets
+    # the target group even though BusyBox, unlike BSD, gives a new file the creator's gid.
+    assert res["copy1"] == (0, "", "secret: copied memory/k to home/memory-k|")
+    assert res["copy2"] == (0, "", "secret: kept home/memory-k|")
+    assert res["copystat"][:2] == (0, f"440 {HOME_GID}|")
+    assert res["copydirstat"][:2] == (0, f"750 {HOME_GID}|")
+    assert res["copysame"] == (0, "", "")
+    assert res["copyph"][0] == 3 and "placeholder secret refused: memory/p" in res["copyph"][2]
+    assert res["copylink"][0] == 5 and "home/memory-x is a symbolic link; refused" in res["copylink"][2]
+    assert res["copyself"][0] == 2
+    assert res["putok"] == (0, "", "secret: stored home/tok|")
+    assert res["putstat"][:2] == (0, f"440 {HOME_GID}|")
+    assert res["putread"] == (0, "EXAMPLE.tok-en_1|", "")
+    assert res["putbad"][0] == 3 and "contains a non-ASCII byte" in res["putbad"][2]
+    assert res["putph"][0] == 3 and "matches a known placeholder" in res["putph"][2]
     assert res["absent"][0] == 4
     assert res["traversal"][0] == 2
     assert res["foreign"][0] == 5 and "cannot set group" in res["foreign"][2]
