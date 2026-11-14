@@ -14,7 +14,7 @@
 {% if run.milestones %}
 <ol class="track" aria-label="Milestones">
 {% for m in run.milestones %}
-<li data-state="{{ m.state }}"{% if m.state == "current" %} aria-current="step"{% endif %}><span class="node" aria-hidden="true">{% if m.state == "done" %}✓{% else %}{{ m.label }}{% endif %}</span><span class="ms">{{ m.name }}</span><span class="vh"> ({{ said[m.state] }})</span></li>
+<li data-state="{{ m.state }}"{% if m.state == "current" %} aria-current="step"{% endif %}><span class="node" aria-hidden="true">{% if m.state != "done" %}{{ m.label }}{% endif %}</span><span class="ms">{{ m.name }}</span><span class="vh"> ({{ said[m.state] }})</span></li>
 {% endfor %}
 </ol>
 {% if band.milestones_more %}<p class="cap">The state file plans {{ band.milestones_more }} more milestones than shown.</p>{% endif %}

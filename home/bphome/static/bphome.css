@@ -114,6 +114,8 @@ h1,h2,h3,p{margin:0}
 .track li{display:flex;flex-direction:column;align-items:center;gap:8px;text-align:center;position:relative;z-index:1;min-width:0;padding:0 2px}
 .track .node{width:28px;height:28px;border-radius:50%;border:2px solid var(--band-line);background:var(--band);display:grid;place-items:center;font:600 12px var(--fig);color:var(--band-ink-2);overflow:hidden}
 .track li[data-state="done"] .node{background:var(--band-fill);border-color:var(--band-fill);color:var(--band-ink)}
+/* the check of a done milestone, drawn, so it never depends on a font's glyphs */
+.track li[data-state="done"] .node::after{content:"";width:10px;height:5px;border-left:2px solid currentColor;border-bottom:2px solid currentColor;transform:translateY(-1px) rotate(-45deg)}
 .track li[data-state="current"] .node{background:var(--band-fill);border-color:var(--band-ink);color:var(--band-ink);box-shadow:0 0 0 5px rgba(37,99,235,.35)}
 @media (prefers-reduced-motion:no-preference){.track li[data-state="current"] .node{animation:beat 2.4s ease-in-out infinite}}
 @keyframes beat{50%{box-shadow:0 0 0 10px rgba(37,99,235,.08)}}

@@ -75,7 +75,8 @@ def test_band_shows_latest_run(home, tmp_path):
                        r'aria-hidden="true">([^<]*)</span><span class="ms">([^<]*)</span>', band)
     assert [t[0] for t in track] == ["done", "current"] + ["upcoming"] * 9
     assert [bool(t[1]) for t in track] == [False, True] + [False] * 9
-    assert track[0][2] == "✓" and track[1][2] == "1" and track[1][3] == "Milestone 1"
+    # A done milestone's check is drawn by the stylesheet; current and later show their label.
+    assert track[0][2] == "" and track[1][2] == "1" and track[1][3] == "Milestone 1"
     # Every milestone's position is said in words, not by colour alone.
     assert band.count('<span class="vh"> (done)</span>') == 1
     assert band.count('<span class="vh"> (current)</span>') == 1
