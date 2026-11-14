@@ -10,10 +10,22 @@ the compose network: every container drops all capabilities, NET_RAW included.
 Two listeners:
   - forward (default 0.0.0.0:8180 -> 127.0.0.1:8085, event-router): a plain TCP
     relay, so HTTP, streaming and websockets pass unchanged;
-  - health (default 0.0.0.0:8099): GET /healthz runs /opt/bp/bin/healthcheck,
-    the same check Docker runs for this container, and answers 200 when it
-    passes and 503 when it fails, with its one line of reason. Concurrent
-    requests share one run. Any other path answers 404, any other method 405.
+  - health (default 0.0.0.0:8099):
+    - GET /healthz runs /opt/bp/bin/healthcheck, the same check Docker runs for
+      this container, and answers 200 when it passes and 503 when it fails,
+      with its one line of reason;
+    - GET /healthz/services (plan Revision 6, call 5) runs every service's
+      data/check in the s6 user bundle, all at once, each capped at 4 s, with no
+      early exit, and answers JSON with one entry per service:
+        {"schema": "bp-service-health/1",
+         "services": [{"name": ..., "state": "green|amber|red", "reason": ...}]}
+      (exit 0 green, 2 amber, anything else, a timeout or a missing check red;
+      the reason is the check's first line, at most 300 characters). 200 when
+      every service is green, 503 otherwise; with no service installed, 503 and
+      an "error" instead. A check that runs out of time is killed with its
+      whole process group.
+    Concurrent requests to one path share one run. Any other path answers 404,
+    any other method 405.
 Each listener has its own connection limit (forward 256, health 16), so idle
 relayed connections, which may stay open for IDLE_TIMEOUT_S, cannot use up the
 slots /healthz needs.
@@ -26,21 +38,32 @@ Environment:
   BP_GATEWAY_ALLOW     comma-separated host names, default front
   BP_GATEWAY_CHECK     health command, default /opt/bp/bin/healthcheck
   BP_GATEWAY_CHECK_TIMEOUT  seconds, default 12
+  BP_S6_RC_DIR         s6-rc source directory, default /etc/s6-overlay/s6-rc.d
+  BP_S6_BUNDLE_DIR     the user bundle's contents.d, default
+                       /etc/s6-overlay/user-bundles.d/user/contents.d
 """
 
 from __future__ import annotations
 
 import asyncio
 import ipaddress
+import json
 import os
+import re
 import signal
 import socket
 import sys
+from pathlib import Path
 
 FORWARD_CONNECTIONS = 256
 HEALTH_CONNECTIONS = 16
 HEADER_LIMIT = 8192
 IDLE_TIMEOUT_S = 300
+SERVICE_CHECK_TIMEOUT_S = 4
+SERVICE_NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
+SCHEMA = "bp-service-health/1"
+DEFAULT_RC_DIR = "/etc/s6-overlay/s6-rc.d"
+DEFAULT_BUNDLE_DIR = "/etc/s6-overlay/user-bundles.d/user/contents.d"
 
 
 def log(msg: str) -> None:
@@ -50,15 +73,21 @@ def log(msg: str) -> None:
 class Gateway:
     def __init__(self, allow: list[str], target_port: int, check: list[str], check_timeout: float,
                  forward_limit: int = FORWARD_CONNECTIONS,
-                 health_limit: int = HEALTH_CONNECTIONS):
+                 health_limit: int = HEALTH_CONNECTIONS,
+                 rc_dir: str = DEFAULT_RC_DIR, bundle_dir: str = DEFAULT_BUNDLE_DIR,
+                 service_timeout: float = SERVICE_CHECK_TIMEOUT_S):
         self.allow = allow
         self.target_port = target_port
         self.check = check
         self.check_timeout = check_timeout
+        self.rc_dir = Path(rc_dir)
+        self.bundle_dir = Path(bundle_dir)
+        self.service_timeout = service_timeout
         # Separate limits: a full relay must not stop /healthz from answering.
         self.forward_slots = asyncio.Semaphore(forward_limit)
         self.health_slots = asyncio.Semaphore(health_limit)
         self.check_task: asyncio.Task | None = None
+        self.services_task: asyncio.Task | None = None
 
     async def allowed(self, peer: str) -> bool:
         try:
@@ -143,6 +172,65 @@ class Gateway:
             self.check_task = asyncio.create_task(self.run_check())
         return await asyncio.shield(self.check_task)
 
+    # per service --------------------------------------------------------------
+
+    def bundle(self) -> list[str]:
+        """The service names in the user bundle, sorted; ValueError says why there are none."""
+        if not self.bundle_dir.is_dir():
+            raise ValueError(f"no service is installed in this image (no s6-rc user bundle at "
+                             f"{self.bundle_dir})")
+        names = sorted(p.name for p in self.bundle_dir.iterdir())
+        for name in names:
+            if not SERVICE_NAME.fullmatch(name):
+                raise ValueError(f"invalid service name in the user bundle: {name[:64]}")
+        if not names:
+            raise ValueError(f"no service is installed in this image (the s6-rc user bundle at "
+                             f"{self.bundle_dir} is empty)")
+        return names
+
+    async def run_service_check(self, name: str) -> dict[str, str]:
+        check = self.rc_dir / name / "data" / "check"
+        if not (check.is_file() and os.access(check, os.X_OK)):
+            return {"name": name, "state": "red",
+                    "reason": f"{name}: no executable health check at {check}"}
+        try:
+            # Its own process group, so a timeout kills whatever the check started.
+            proc = await asyncio.create_subprocess_exec(
+                str(check), stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT, start_new_session=True)
+        except OSError as exc:
+            return {"name": name, "state": "red",
+                    "reason": f"{name}: cannot run {check}: {exc.__class__.__name__}"}
+        try:
+            out, _ = await asyncio.wait_for(proc.communicate(), timeout=self.service_timeout)
+        except asyncio.TimeoutError:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            await proc.wait()
+            return {"name": name, "state": "red",
+                    "reason": f"{name}: check timed out after {self.service_timeout:g}s"}
+        first = (out.decode("utf-8", "replace").strip().splitlines() or [""])[0][:300]
+        state = {0: "green", 2: "amber"}.get(proc.returncode, "red")
+        reason = first or (f"{name}: ok" if state == "green"
+                           else f"{name}: check failed with exit code {proc.returncode}")
+        return {"name": name, "state": state, "reason": reason}
+
+    async def run_services(self) -> tuple[int, dict]:
+        try:
+            names = self.bundle()
+        except (ValueError, OSError) as exc:
+            return 503, {"schema": SCHEMA, "services": [], "error": str(exc)}
+        results = await asyncio.gather(*(self.run_service_check(n) for n in names))
+        status = 200 if all(r["state"] == "green" for r in results) else 503
+        return status, {"schema": SCHEMA, "services": list(results)}
+
+    async def shared_services(self) -> tuple[int, dict]:
+        if self.services_task is None or self.services_task.done():
+            self.services_task = asyncio.create_task(self.run_services())
+        return await asyncio.shield(self.services_task)
+
     async def health(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         async with self.health_slots:
             if not await self.guard(writer):
@@ -154,24 +242,29 @@ class Gateway:
                 writer.close()
                 return
             parts = head.split(b"\r\n", 1)[0].decode("latin-1").split()
+            path = parts[1].split("?", 1)[0] if len(parts) == 3 else ""
             if len(parts) != 3 or not parts[2].startswith("HTTP/1."):
                 await self.respond(writer, 400, "bad request")
-            elif parts[1].split("?", 1)[0] != "/healthz":
+            elif path not in ("/healthz", "/healthz/services"):
                 await self.respond(writer, 404, "not found")
             elif parts[0] not in ("GET", "HEAD"):
                 await self.respond(writer, 405, "method not allowed", head_only=False)
-            else:
+            elif path == "/healthz":
                 rc, line = await self.shared_check()
                 await self.respond(writer, 200 if rc == 0 else 503, line,
                                    head_only=parts[0] == "HEAD")
+            else:
+                status, report = await self.shared_services()
+                await self.respond(writer, status, json.dumps(report),
+                                   head_only=parts[0] == "HEAD", content_type="application/json")
 
     @staticmethod
     async def respond(writer: asyncio.StreamWriter, status: int, text: str,
-                      head_only: bool = False) -> None:
+                      head_only: bool = False, content_type: str = "text/plain") -> None:
         reasons = {200: "OK", 400: "Bad Request", 404: "Not Found", 405: "Method Not Allowed",
                    503: "Service Unavailable"}
         body = (text + "\n").encode("utf-8", "replace")
-        head = (f"HTTP/1.1 {status} {reasons[status]}\r\nContent-Type: text/plain; charset=utf-8\r\n"
+        head = (f"HTTP/1.1 {status} {reasons[status]}\r\nContent-Type: {content_type}; charset=utf-8\r\n"
                 f"Content-Length: {len(body)}\r\nCache-Control: no-store\r\nConnection: close\r\n")
         if status == 405:
             head += "Allow: GET, HEAD\r\n"
@@ -202,11 +295,13 @@ async def amain() -> int:
         check_timeout = float(os.environ.get("BP_GATEWAY_CHECK_TIMEOUT", "12"))
     except ValueError:
         raise SystemExit("stack-gateway: BP_GATEWAY_CHECK_TIMEOUT must be a number") from None
-    gw = Gateway(allow, target_port, check, check_timeout)
+    gw = Gateway(allow, target_port, check, check_timeout,
+                 rc_dir=os.environ.get("BP_S6_RC_DIR", DEFAULT_RC_DIR),
+                 bundle_dir=os.environ.get("BP_S6_BUNDLE_DIR", DEFAULT_BUNDLE_DIR))
     fwd_srv = await asyncio.start_server(gw.forward, host, listen_port, limit=HEADER_LIMIT)
     hc_srv = await asyncio.start_server(gw.health, host, health_port, limit=HEADER_LIMIT)
-    log(f"forwarding {host}:{listen_port} -> 127.0.0.1:{target_port}; /healthz on "
-        f"{host}:{health_port}; allowed: {', '.join(allow)} and loopback")
+    log(f"forwarding {host}:{listen_port} -> 127.0.0.1:{target_port}; /healthz and "
+        f"/healthz/services on {host}:{health_port}; allowed: {', '.join(allow)} and loopback")
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):

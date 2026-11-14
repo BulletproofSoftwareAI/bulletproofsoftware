@@ -117,6 +117,51 @@ def test_front_healthz_follows_python_services_check(stack):
     assert wait_for(stack, "/healthz", 200) == "healthcheck: ok: event-router stack-gateway\n"
 
 
+SERVICES_FROM_FRONT = ("import http.client as h; c = h.HTTPConnection('python-services', 8099, "
+                       "timeout=10); c.request('GET', '/healthz/services'); r = c.getresponse(); "
+                       "print(r.status); print(r.read().decode())")
+
+
+def services_report(stack) -> tuple[int, dict]:
+    proc = stack.exec("front", ["python3", "-I", "-c", SERVICES_FROM_FRONT])
+    assert proc.returncode == 0, proc.stderr
+    status, body = proc.stdout.split("\n", 1)
+    return int(status), json.loads(body)
+
+
+def test_healthz_services_reports_each_service_from_front(stack):
+    """Plan Revision 6, call 5: -front reads one entry per s6 service from the gateway;
+    with event-router stopped, every service still has its own entry and reason."""
+    stack.wait_healthy()
+    status, report = services_report(stack)
+    assert status == 200, report
+    assert report["schema"] == "bp-service-health/1"
+    assert [(s["name"], s["state"]) for s in report["services"]] == [
+        ("event-router", "green"), ("stack-gateway", "green")], report
+    assert report["services"][0]["reason"].startswith("event-router: ok: version 1.1.3"), report
+
+    down = stack.exec("python-services", [S6_SVC, "-wD", "-T", "20000", "-d",
+                                          "/run/service/event-router"])
+    assert down.returncode == 0, down.stderr
+    status, report = services_report(stack)
+    assert status == 503, report
+    by_name = {s["name"]: s for s in report["services"]}
+    assert sorted(by_name) == ["event-router", "stack-gateway"], report
+    assert by_name["event-router"]["state"] == "red"
+    assert by_name["event-router"]["reason"].startswith("event-router: GET /health failed"), report
+    # The gateway's own check goes through the relay to event-router, so it is red
+    # too, with its own reason: the report did not stop at the first failure.
+    assert by_name["stack-gateway"]["state"] == "red"
+    assert by_name["stack-gateway"]["reason"].startswith("stack-gateway: the relay"), report
+
+    up = stack.exec("python-services", [S6_SVC, "-u", "/run/service/event-router"])
+    assert up.returncode == 0, up.stderr
+    deadline = time.monotonic() + 60
+    while (status := services_report(stack)[0]) != 200 and time.monotonic() < deadline:
+        time.sleep(2)
+    assert status == 200
+
+
 def test_python_services_runs_non_root_under_s6(stack):
     stack.wait_healthy()
     proc = stack.exec("python-services", ["sh", "-c",
