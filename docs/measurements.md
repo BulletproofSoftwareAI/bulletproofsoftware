@@ -2,7 +2,7 @@
 title: bulletproofsoftware, Milestone 1 measurements and the first estimate (Task 1.6)
 project: Bulletproof
 type: measurements
-status: arm64 measured natively 2026-11-14; amd64 not measured yet (needs the BP_COMPONENT_READ_TOKEN secret); Tasks 1.7 and 1.8 not measured yet
+status: arm64 measured natively 2026-11-14 (before Task 1.7); amd64 measured natively 2026-11-14 on a GitHub-hosted runner (with Task 1.7 slices 1 and 2); the two runs are at different commits; Task 1.8 not measured yet
 date: 2026-11-14
 tags: [bulletproof, docker, measurements, estimate, task-1.6]
 repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/measurements.md (github.com/BulletproofSoftwareAI/bulletproofsoftware)
@@ -86,11 +86,56 @@ Idle RAM, 5 samples of `docker stats --no-stream` 3 s apart, after ready:
 
 Not running after ready (one-shot, exited 0): init.
 
-# amd64
+# amd64 (GitHub-hosted runner), native
 
-**Not measured yet: runs on a GitHub-hosted runner once the BP_COMPONENT_READ_TOKEN secret exists.**
+Machine: a GitHub-hosted `ubuntu-latest` runner, 2 CPUs, 7.7 GiB memory, all of it given to Docker. It is close to Decision 3's target for memory (Docker given 8 GB) and far smaller than the arm64 machine above. The 1-minute load at each build's start was 4.0, 3.4 and 3.0.
 
-`.github/workflows/measure.yml` measures natively on `ubuntu-latest` (amd64). It runs by hand only (Actions, then Measure, then Run workflow). It needs a repository secret `BP_COMPONENT_READ_TOKEN`, a read-only token for the private component repos, and it stops with a one-line error while that secret is missing. It writes the same table to the job summary and prints the JSON record between `BEGIN measure.json` and `END measure.json` in the log. That table and record go here when it has run. There are no amd64 numbers in this file, measured or emulated.
+Run by hand as workflow `Measure` (`.github/workflows/measure.yml`), Actions run 43601555074, with the repository secret `BP_COMPONENT_READ_TOKEN` (a read-only key for the private component repo). The record is [docs/measurements/2026-11-14-amd64.json](measurements/2026-11-14-amd64.json), copied from the run's log between `BEGIN measure.json` and `END measure.json`.
+
+**Read these next to the arm64 numbers with care. Three things differ besides the architecture:**
+
+1. **The commit.** arm64 was measured at `8aa365b`, before Task 1.7. amd64 was measured at `1c05f62`, which holds Task 1.7 slices 1 and 2: `front` now runs s6, Caddy and the home app (a Python process), and `/healthz` passes only when every light is green. So `front`'s idle RAM (53.4 MiB here against 13.1 MiB) and the start-to-ready time are not like for like. arm64 has not been measured again at this commit.
+2. **The size figure.** The amd64 sizes are about a quarter of the arm64 ones for the same images (init 27.3 MB against 102.6 MB). They are close to the compressed sizes noted under "How it is measured" (25.7, 42.3 and 44 MB for the arm64 `:dev` images), so this Docker very likely reports the compressed size in `.Size` where Docker Desktop reports the unpacked size. That is an inference from the numbers, not something checked on the runner. Do not compare sizes across the two tables.
+3. **The base image.** On the runner the Wolfi base image was not in the local store before any build (`base_images_present_before_build: false`), so its download is inside the amd64 build times. On arm64 it was already present.
+
+### amd64, native
+
+Measured 2026-11-14T13:55:50Z at commit `1c05f6293cff76ca2282ce59944fccccdf27517f` (clean tree) with `python3 build/measure.py --samples 5 --interval 3 --ready-timeout 300`.
+
+| Machine | |
+|---|---|
+| Host architecture (`uname -m`) | x86_64 |
+| Docker server architecture | amd64 |
+| Host | Linux 7.0.0-1019-azure, AMD EPYC 7763 64-Core Processor, 2 CPUs, 7.7 GiB memory |
+| Given to Docker | 2 CPUs, 7.7 GiB memory |
+| Docker | Engine 29.4.2, Compose 5.1.3, buildx v0.38.2, Ubuntu 26.04.1 LTS, image store overlayfs (io.containerd.snapshotter.v1) |
+
+| Image | Kind | Architecture | Mode | Size (bytes) | Size (MB) | Cold build (s) |
+|---|---|---|---|---:|---:|---:|
+| init | own | amd64 | native | 27270253 | 27.3 | 14.8 |
+| python-services | own | amd64 | native | 43619299 | 43.6 | 25.9 |
+| front | own | amd64 | native | 57022139 | 57.0 | 183.4 |
+| postgres | vendor | amd64 | native | 161305421 | 161.3 | not built (vendor image) |
+| qdrant | vendor | amd64 | native | 72598739 | 72.6 | not built (vendor image) |
+| valkey | vendor | amd64 | native | 17496748 | 17.5 | not built (vendor image) |
+| own images, total | own | | native | 127911691 | 127.9 | 224.1 |
+
+| Stack | Mode | Value |
+|---|---|---:|
+| Start to ready (s) | native | 18.9 |
+
+Idle RAM, 5 samples of `docker stats --no-stream` 3 s apart, after ready:
+
+| Container | Mode | Median (MiB) | Max (MiB) |
+|---|---|---:|---:|
+| front | native | 53.4 | 53.5 |
+| postgres | native | 23.8 | 24.4 |
+| python-services | native | 59.2 | 59.5 |
+| qdrant | native | 17.9 | 19.4 |
+| valkey | native | 8.1 | 8.4 |
+| **total** | native | **163.0** | **163.3** |
+
+Not running after ready (one-shot, exited 0): init.
 
 # Against the 8 GB target (Decision 3)
 
@@ -99,6 +144,8 @@ Not running after ready (one-shot, exited 0): init.
 | Target: memory given to Docker (Decision 3) | 8 GB (8192 MiB read as GiB; 7629 MiB read as 10^9 bytes) |
 | Measured idle RAM, Milestone 1 stack, arm64, max of 5 readings | 186.0 MiB |
 | Share of the target | 2.3% (2.4% of 7629 MiB) |
+| Measured idle RAM, amd64, with Task 1.7 slices 1 and 2, max of 5 readings | 163.3 MiB |
+| Share of the target | 2.0% (2.1% of 7629 MiB) |
 
 Milestone 1 idles at about 2% of the target. That does not show the full stack fits, because most of its memory arrives later: Node services, Chromium for markdown-for-agents, Claude Code in the workspace, and the code hardener stack (now in release one, Revision 5). The numbers are idle numbers, taken with no first-start work, no requests and no data. Task 2.12 stays conditional: this measurement does not trigger it, and a re-measurement once everything is in decides.
 
@@ -116,7 +163,7 @@ Milestone 1 idles at about 2% of the target. That does not show the full stack f
 | Rate | **1.00 task per calendar day** (7 / 7); 0.875 from 2026-11-07 (7 / 8); 1.17 per day with commits (7 / 6) | |
 | Image build time, arm64, cold, own images in sequence | 335.4 s (init 68.4, python-services 80.5, front 186.5) | the table above |
 
-Task 1.6 counts as done here for its arm64 half. When this was written, its amd64 run and sending this estimate to the owner (plan Task 1.6 Step 3) were still open.
+Task 1.6 counts as done here for its arm64 half. Its amd64 run followed later the same day (the amd64 section above); the rate and the estimate below were not re-done from it.
 
 ## Remaining task count (Milestones 2 to 10, as revised through Revision 5)
 
@@ -157,7 +204,7 @@ Days are tasks divided by the rate, rounded up to whole days. Each date is 2026-
 3. **The days are calendar days, idle days included.** 2026-11-11 had no commit, and 2026-11-10, 11-12 and 11-13 had one or two each. Most of Tasks 1.1 to 1.5 landed within about 13.5 hours on the first day (13:18 UTC on 2026-11-08 to 02:47 UTC on 2026-11-09). From then until 2026-11-13 the commits are review and hardening rounds on those tasks (pinned sources, lock dates, Caddy built from source, the security review merged on 2026-11-10), not new tasks. A rate per working hour would give a much shorter estimate, and it would rest on even less.
 4. **Gates the rate does not model.** Milestone 7 waits on code hardener's own fixes and an independent verifier pass (Task 7.0), and Milestones 9 and 10 wait on Milestone 7 (Revision 5). Task 4.6 is a manual sign-in, and Task 10.2 needs two clean machines. Any of these can add calendar time that has nothing to do with task speed.
 5. **Tasks are counted, not weighed.** Task 2.5 (one health test) counts the same as Task 8.2 (backup and restore of every volume).
-6. **The machine is not the target.** Build and start times come from a 16-CPU workstation, not the 16 GB target laptop, and the amd64 numbers do not exist yet.
+6. **The machine is not the target.** Build and start times come from a 16-CPU workstation, not the 16 GB target laptop, and the amd64 numbers come from a 2-CPU hosted runner at a later commit.
 
 The estimate is re-done from measured inputs after Tasks 1.7 and 1.8 and again after the first Milestone 2 component task, which is the first task of the new kind.
 
