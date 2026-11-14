@@ -8,9 +8,11 @@ LOCK is build/third-party.lock. For entry NAME it fetches files.noarch (if
 listed) and files.<ARCH> (ARCH is amd64 or arm64, the build's TARGETARCH). Each
 archive is read fully into memory and its SHA-256 compared with the lock before
 anything is written; a mismatch, a URL that is not an https GitHub release
-archive or a Go toolchain archive from dl.google.com/go, an unknown entry or a
-missing architecture stops with no file extracted. Archives (.tar.xz or .tar.gz) are
-extracted under DEST with tarfile's "tar" filter, which refuses members that
+archive, a Go toolchain archive from dl.google.com/go or one of the two IBM Plex
+font packages from the npm registry, an unknown entry or a missing architecture
+stops with no file extracted. An entry lists files for both architectures (and
+optionally noarch), or a noarch file only (the fonts: one archive for every
+architecture). Archives (.tar.xz, .tar.gz or .tgz) are extracted under DEST with tarfile's "tar" filter, which refuses members that
 would land outside DEST. With --member, only those members are extracted (and
 each must exist).
 
@@ -40,11 +42,15 @@ from pathlib import Path
 
 ARCHES = ("amd64", "arm64")
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
-# The two download origins: GitHub release archives, and the Go project's own
-# toolchain archives (go.dev/dl serves them from dl.google.com/go).
+# The three download origins: GitHub release archives, the Go project's own
+# toolchain archives (go.dev/dl serves them from dl.google.com/go), and the npm
+# registry for exactly the two IBM Plex font packages (plan Revision 6, call 14),
+# each tarball named by its own package and a version.
 URL = re.compile(r"^(?:https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/releases/download/"
                  r"[A-Za-z0-9._+-]+/[A-Za-z0-9._+-]+\.tar\.(?:xz|gz)"
-                 r"|https://dl\.google\.com/go/go[0-9]+\.[0-9]+(?:\.[0-9]+)?\.linux-(?:amd64|arm64)\.tar\.gz)$")
+                 r"|https://dl\.google\.com/go/go[0-9]+\.[0-9]+(?:\.[0-9]+)?\.linux-(?:amd64|arm64)\.tar\.gz"
+                 r"|https://registry\.npmjs\.org/@ibm/(?P<pkg>plex-sans|plex-sans-condensed)/-/"
+                 r"(?P=pkg)-[0-9]+\.[0-9]+\.[0-9]+\.tgz)$")
 REQUIRED = ("version", "published", "pinned", "rule", "license", "source", "files")
 
 
@@ -136,13 +142,17 @@ def load(lock: Path, today: dt.date | None = None) -> dict:
             if key not in ("noarch", *ARCHES):
                 raise LockError(f"{name}: unknown file key {key!r}")
             if not URL.match(f.get("url", "")):
-                raise LockError(f"{name}.{key}: url must be an https GitHub release archive "
-                                "or a Go toolchain archive from https://dl.google.com/go/")
+                raise LockError(f"{name}.{key}: url must be an https GitHub release archive, "
+                                "a Go toolchain archive from https://dl.google.com/go/ or an "
+                                "IBM Plex font package from https://registry.npmjs.org/")
             if not names_version(f["url"], entry["version"]):
                 raise LockError(f"{name}.{key}: url does not name version {entry['version']}")
             if not SHA256.match(f.get("sha256", "")):
                 raise LockError(f"{name}.{key}: sha256 must be 64 lowercase hex characters")
-        if not all(a in entry["files"] for a in ARCHES):
+        arch_files = [a for a in ARCHES if a in entry["files"]]
+        if not arch_files and "noarch" not in entry["files"]:
+            raise LockError(f"{name}: needs a noarch file, or files for {', '.join(ARCHES)}")
+        if arch_files and len(arch_files) != len(ARCHES):
             raise LockError(f"{name}: needs files for {', '.join(ARCHES)}")
     return data
 
