@@ -76,6 +76,27 @@ def strings(value):
         yield value
 
 
+def bounded(fn, *args, seconds: float = 20):
+    """fn(*args) in a thread: a FIFO opened without O_NONBLOCK would block the exporter for
+    good, so a call that does not return in time fails the test instead of hanging it."""
+    box = {}
+
+    def run():
+        try:
+            box["value"] = fn(*args)
+        except BaseException as exc:  # noqa: BLE001 - handed back to the test
+            box["error"] = exc
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(seconds)
+    if worker.is_alive():
+        pytest.fail(f"{fn.__name__} did not return within {seconds:g} s (a blocking open?)")
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
+
+
 def fixture_doc() -> dict:
     return json.loads((FIXTURES / STATE).read_text(encoding="utf-8"))
 
@@ -299,7 +320,7 @@ def test_unsafe_files_are_skipped_with_a_reason(ps, tmp_path):
     put(tmp_path, "unreadable", {"project_name": "hidden"}, mtime=3_000_000).chmod(0o000)
     (tmp_path / "loose-file").write_text("not a folder")
 
-    out = ps.scan(tmp_path)
+    out = bounded(ps.scan, tmp_path)
     reasons = {s["folder"]: s["reason"] for s in out["skipped"]}
     expected = {
         "oversized": "larger than 2 MB",
@@ -320,7 +341,7 @@ def test_unsafe_files_are_skipped_with_a_reason(ps, tmp_path):
     direct = {}
     for folder in expected:
         try:
-            ps.read_run(str(tmp_path), folder)
+            bounded(ps.read_run, str(tmp_path), folder)
         except ps.Skip as exc:
             direct[folder] = str(exc)
     assert direct == expected
@@ -577,6 +598,34 @@ def test_the_healthcheck_asks_for_the_summary_with_the_token(served, tmp_path):
     assert down.returncode == 1 and "answered 503" in down.stdout, down
     for proc in (ok, bad, missing, down):
         assert TOKEN not in proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize("body", [b'{"schema": "bp-service-health/1"}', b"ok", b"[]"])
+def test_the_healthcheck_needs_a_summary_not_just_a_200(tmp_path, body):
+    import http.server
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    token = tmp_path / "token"
+    token.write_text(TOKEN)
+    try:
+        proc = run_check({"BP_STATE_PORT": str(server.server_address[1]),
+                          "BP_STATE_TOKEN": str(token)})
+    finally:
+        server.shutdown()
+    assert proc.returncode == 1
+    assert proc.stdout == "healthcheck: GET /v1/summary did not answer a bp-project-state/1 document\n"
 
 
 def test_the_healthcheck_fails_when_nothing_answers(tmp_path):

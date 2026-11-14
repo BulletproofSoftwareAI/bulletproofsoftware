@@ -150,6 +150,7 @@ def test_no_stale_as_live(home, tmp_path):
     state, band = band_of(client.get("/").text)
     assert state == "stale"
     assert '<span class="word" data-state="stale">Stale</span>' in band
+    assert "No answer from the project-state exporter for 31 s." in band
     assert "a week-old run" not in band and "Live" not in band
     assert f"Last good: {home_app.when(good_at)}" in band
     assert f"Fix: {STALE_FIX}" in band
@@ -318,7 +319,8 @@ def test_the_workspace_source_reads_the_summary_with_the_token(answers, secrets_
     calls, queue = answers
     (secrets_dir / "project-state-token").write_text("EXAMPLE-project-state-token-value")
     cache = ProjectCache()
-    source = workspace_source(SecretStore(secrets_dir), cache, clock=lambda: 123.0)
+    ticks = iter(range(123, 10_000))
+    source = workspace_source(SecretStore(secrets_dir), cache, clock=lambda: float(next(ticks)))
     put(tmp_path, "p", {"project_name": "from the exporter"})
     queue.append((200, json.dumps(scan(tmp_path)).encode()))
     got = asyncio.run(source.fn())
@@ -346,7 +348,7 @@ def test_the_workspace_source_reads_the_summary_with_the_token(answers, secrets_
     with pytest.raises(ProbeError, match="refused"):
         asyncio.run(source.fn())
     # A refused answer leaves the last good summary and its time as they were.
-    assert cache.fetched_at == 123.0
+    assert cache.fetched_at == 123.0 and cache.summary["current"]["name"] == "from the exporter"
 
 
 def test_the_workspace_source_needs_its_token_file(answers, secrets_dir):
