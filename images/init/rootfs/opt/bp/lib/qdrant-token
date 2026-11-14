@@ -1,0 +1,104 @@
+#!/usr/bin/python3 -I
+"""qdrant-token: derive the home app's read-only Qdrant token from Qdrant's API key.
+
+Run by /opt/bp/lib/firststart/30-qdrant-token.sh in bulletproofsoftware-init.
+Qdrant runs with `jwt_rbac: true` (compose.yaml), so it accepts a JWT signed
+with its API key (HS256) and grants exactly the access the token names. This
+token names read access ("r") to one collection, bp_health, and nothing else:
+Qdrant refuses it every write, every other collection and every global call
+(verified against the pinned image, tests/container/test_probe_credentials.py).
+The light's probe is an authenticated GET /collections, which Qdrant answers
+with the collections the token may read (plan Revision 6, call 1).
+
+No expiry, no issue time. The token is a pure function of the key, so:
+  - a rerun with the same key derives the same token, and `secret --put` keeps
+    it (init stays idempotent);
+  - a new key derives a new token, and `secret --put` replaces the old one on
+    the next start; the old token stops working the moment Qdrant runs with the
+    new key, because its signature no longer verifies. Revocation is rotating
+    the key.
+  - init runs only when the stack starts, so an "exp" claim would turn the
+    Qdrant light red in the middle of a run with nothing to renew the token.
+    What limits the token is its scope, not its age.
+
+The key is read through `secret qdrant api-key` (so a placeholder or malformed
+key is refused) and the token is written through `secret --put bphome
+qdrant-token`, which gives it group bphome and mode 0440. Both values travel
+only through pipes to and from the helper: never an argv, the environment, a
+log line or this script's output.
+
+Environment: BP_SECRET (default /opt/bp/lib/secret); the helper's own
+variables pass through.
+
+Exit codes: 0 the token is in place; otherwise the helper's exit code (2
+configuration, 3 refused, 4 the key is absent, 5 I/O or permission), or 5
+when the helper cannot be run.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import os
+import subprocess
+import sys
+
+SOURCE = ("qdrant", "api-key")
+DEST = ("bphome", "qdrant-token")
+CLAIMS = {"access": [{"collection": "bp_health", "access": "r"}]}
+
+
+def b64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def derive(key: str) -> str:
+    """The compact HS256 JWT for CLAIMS, signed with ``key``; deterministic."""
+    header = b64url(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode())
+    body = b64url(json.dumps(CLAIMS, separators=(",", ":"), sort_keys=True).encode())
+    signing_input = f"{header}.{body}".encode("ascii")
+    signature = hmac.new(key.encode("utf-8"), signing_input, hashlib.sha256).digest()
+    return f"{header}.{body}.{b64url(signature)}"
+
+
+def helper(args: list[str], given: str | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run([os.environ.get("BP_SECRET", "/opt/bp/lib/secret"), *args],
+                          input=given if given is not None else "", capture_output=True,
+                          text=True, timeout=60)
+
+
+def relay(stderr: str) -> None:
+    # The helper's stderr holds status or refusal lines only, never a value.
+    for line in stderr.splitlines():
+        print(line, file=sys.stderr)
+
+
+def main() -> int:
+    try:
+        read = helper(list(SOURCE))
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print(f"qdrant-token: cannot run the secret helper: {exc.__class__.__name__}",
+              file=sys.stderr)
+        return 5
+    if read.returncode != 0:
+        relay(read.stderr)
+        return read.returncode
+    key = read.stdout.rstrip("\n")
+    token = derive(key)
+    key = ""
+    try:
+        put = helper(["--put", *DEST], token)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print(f"qdrant-token: cannot run the secret helper: {exc.__class__.__name__}",
+              file=sys.stderr)
+        return 5
+    finally:
+        token = ""
+    relay(put.stderr)
+    return put.returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main())

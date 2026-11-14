@@ -38,6 +38,9 @@
         }
       },
       "entrypoint": null,
+      "group_add": [
+        "7005"
+      ],
       "healthcheck": {
         "interval": "10s",
         "retries": 6,
@@ -56,6 +59,7 @@
         "container_name",
         "depends_on",
         "entrypoint",
+        "group_add",
         "healthcheck",
         "image",
         "networks",
@@ -64,7 +68,8 @@
         "restart",
         "security_opt",
         "tmpfs",
-        "user"
+        "user",
+        "volumes"
       ],
       "networks": {
         "edge": null,
@@ -88,7 +93,18 @@
         "/run",
         "/tmp"
       ],
-      "user": "7200:7200"
+      "user": "7200:7200",
+      "volumes": [
+        {
+          "read_only": true,
+          "source": "secrets",
+          "target": "/secrets/bphome",
+          "type": "volume",
+          "volume": {
+            "subpath": "bphome"
+          }
+        }
+      ]
     },
     "init": {
       "build": {
@@ -108,7 +124,8 @@
         "7001",
         "7002",
         "7003",
-        "7004"
+        "7004",
+        "7005"
       ],
       "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
       "keys": [

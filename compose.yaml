@@ -57,7 +57,7 @@ services:
     # init's uid; group_add holds every secret group (secret-groups) so it can
     # chgrp each secret to its service.
     user: "7000:7000"
-    group_add: ["7001", "7002", "7003", "7004"]
+    group_add: ["7001", "7002", "7003", "7004", "7005"]
     # M1 init touches no service over the network; M2 joins "internal" for the
     # database and Qdrant inits.
     network_mode: none
@@ -269,11 +269,19 @@ services:
         bpbuild: ./build
     container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-front
     user: "7200:7200"
+    # bphome's secrets (Task 1.7, plan Revision 6, calls 1 and 8): copies of the
+    # probe-only store passwords and the derived read-only Qdrant token, nothing
+    # else. They are for the home app's store lights; until the home app lands,
+    # tests/container/test_probe_credentials.py probes the stores with them from
+    # this container.
+    group_add: ["7005"]
     ports:
       - "127.0.0.1:${BP_FRONT_PORT:-8080}:8080"
     tmpfs:
       - /run
       - /tmp
+    volumes:
+      - {type: volume, source: secrets, target: /secrets/bphome, read_only: true, volume: {subpath: bphome}}
     networks: [edge, internal]
     depends_on:
       <<: *after-init

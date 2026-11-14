@@ -48,7 +48,7 @@ VENDOR_IMAGES = {
 VENDOR_USERS = {"postgres": "999:999", "qdrant": "1000:1000", "valkey": "999:1000"}
 # Which secrets directory (secret-groups service) each container mounts.
 SECRET_DIRS = {"postgres": "postgres", "qdrant": "qdrant", "valkey": "valkey",
-               "python-services": "event-router"}
+               "python-services": "event-router", "front": "bphome"}
 SECRETISH = re.compile(r"(PASS|PASSWORD|SECRET|TOKEN|KEY|AUTH|CREDENTIAL)", re.I)
 SECRET_PATH = re.compile(r"/secrets/([a-z0-9][a-z0-9-]*)")
 
@@ -401,17 +401,44 @@ def test_no_secret_value_in_env_argv_or_labels():
 
 
 def test_secrets_table_covers_every_secret_group():
-    """Every secret group gets at least one generated secret, so its directory exists
-    before a container mounts it as a volume subpath (a missing subpath fails the mount)."""
+    """Every secret group gets at least one secret written by init (generated, copied or
+    derived), so its directory exists before a container mounts it as a volume subpath
+    (a missing subpath fails the mount)."""
+    name_re = r"[a-z0-9][a-z0-9-]{0,63}"
     groups = {r[0] for r in read_table("secret-groups")}
     rows = read_table("secrets")
     assert all(len(r) == 2 for r in rows), rows
     assert len({tuple(r) for r in rows}) == len(rows), "duplicate line in secrets"
     for service, name in rows:
-        assert re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", service), service
-        assert re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", name), name
-    assert {r[0] for r in rows} == groups
+        assert re.fullmatch(name_re, service), service
+        assert re.fullmatch(name_re, name), name
+    shared = read_table("shared-secrets")
+    assert all(len(r) == 3 for r in shared), shared
+    assert len({tuple(r) for r in shared}) == len(shared), "duplicate line in shared-secrets"
+    for service, name, to in shared:
+        # A copy's source is a generated secret, its target another secret group, and
+        # the copy's own name (<service>-<name>) fits the helper's name rules.
+        assert [service, name] in rows, (service, name)
+        assert to in groups and to != service, (service, name, to)
+        assert re.fullmatch(name_re, f"{service}-{name}"), (service, name)
+    derived = read_table("derived-secrets")
+    assert all(len(r) == 2 and r[0] in groups for r in derived), derived
+    assert not {tuple(r) for r in derived} & {tuple(r) for r in rows}, "derived and generated"
+    written = {r[0] for r in rows} | {r[2] for r in shared} | {r[0] for r in derived}
+    assert written == groups
     assert set(SECRET_DIRS.values()) <= groups
+
+
+def test_bphome_holds_only_probe_credentials():
+    """Plan Revision 6, calls 1 and 8: -front's directory holds the copies of the two
+    probe-only store passwords and the derived read-only Qdrant token, and no generated
+    secret of its own; each copy's source stays in its store's own directory."""
+    assert [r for r in read_table("secrets") if r[0] == "bphome"] == []
+    assert sorted(tuple(r) for r in read_table("shared-secrets") if r[2] == "bphome") == [
+        ("postgres", "bp-health", "bphome"), ("valkey", "health", "bphome")]
+    assert [tuple(r) for r in read_table("derived-secrets")] == [("bphome", "qdrant-token")]
+    assert dict(read_table("secret-groups"))["bphome"] == "7005"
+    assert services(base())["front"]["group_add"] == ["7005"]
 
 
 def test_postgres_initdb_uses_scram_for_every_connection():

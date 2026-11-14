@@ -3,15 +3,24 @@
 #
 # init is a one-shot, so compose gives it no Docker health check; this is the
 # function-level check of what init produces, run by the tests and by `bp`
-# (Milestone 8). For each "<service> <name>" in the secrets list it checks that
-# /secrets/<service>/<name> is a regular file (not a link), mode 0440, group
-# the gid secret-groups maps <service> to, and that `secret <service> <name>`
-# accepts it (present, readable, not empty, malformed or a placeholder). The
-# value is read only into /dev/null.
+# (Milestone 8). It checks three tables:
+#   - secrets: each generated "<service> <name>";
+#   - shared-secrets: each copy "<service> <name> <to-service>", at
+#     <to-service>/<service>-<name>, which must also equal its source (a copy
+#     that did not follow a rotated source is a failure);
+#   - derived-secrets: each "<service> <name>" a first-start step derives.
+# For every file: /secrets/<service>/<name> is a regular file (not a link),
+# mode 0440, group the gid secret-groups maps <service> to, and `secret
+# <service> <name>` accepts it (present, readable, not empty, malformed or a
+# placeholder). Values are read only into shell variables for the comparison
+# and are never printed.
 #
-# Environment: BP_SECRETS_LIST (default /opt/bp/etc/secrets), BP_SECRET
-# (default /opt/bp/lib/secret), and the helper's BP_SECRETS_DIR,
-# BP_SECRET_GROUPS and BP_PLACEHOLDERS.
+# Environment: BP_SECRETS_LIST (default /opt/bp/etc/secrets),
+# BP_SHARED_SECRETS (default /opt/bp/etc/shared-secrets), BP_DERIVED_SECRETS
+# (default /opt/bp/etc/derived-secrets), BP_SECRET (default
+# /opt/bp/lib/secret), and the helper's BP_SECRETS_DIR, BP_SECRET_GROUPS and
+# BP_PLACEHOLDERS. The secrets list must name at least one secret; the other two
+# tables must exist and may be empty.
 #
 # Output: one line on stdout. Exit codes: 0 every secret is in place; 1 the
 # first problem found (printed as "healthcheck: <reason>").
@@ -21,6 +30,8 @@ LC_ALL=C
 export LC_ALL
 
 LIST=${BP_SECRETS_LIST:-/opt/bp/etc/secrets}
+SHARED=${BP_SHARED_SECRETS:-/opt/bp/etc/shared-secrets}
+DERIVED=${BP_DERIVED_SECRETS:-/opt/bp/etc/derived-secrets}
 SECRET=${BP_SECRET:-/opt/bp/lib/secret}
 SECRETS_DIR=${BP_SECRETS_DIR:-/secrets}
 GROUPS_FILE=${BP_SECRET_GROUPS:-/opt/bp/etc/secret-groups}
@@ -31,10 +42,50 @@ fail() {
 }
 
 [ -r "$LIST" ] || fail "secrets list $LIST is missing or unreadable"
+[ -r "$SHARED" ] || fail "shared-secrets table $SHARED is missing or unreadable"
+[ -r "$DERIVED" ] || fail "derived-secrets table $DERIVED is missing or unreadable"
 [ -r "$GROUPS_FILE" ] || fail "secret group map $GROUPS_FILE is missing or unreadable"
 [ -x "$SECRET" ] || fail "secret helper $SECRET is missing or not executable"
 
+# check_file SERVICE NAME: usable, a regular file, mode 0440, the service's group.
+check_file() {
+  cf_service=$1
+  cf_name=$2
+  f=$SECRETS_DIR/$cf_service/$cf_name
+  gid=$(awk -v s="$cf_service" '$1 == s && NF == 2 { print $2; n++ } END { exit n == 1 ? 0 : 1 }' \
+    "$GROUPS_FILE") || fail "no single group for $cf_service in $GROUPS_FILE"
+  # stderr (the helper's reason) is captured; stdout (the value) goes to /dev/null.
+  if ! reason=$("$SECRET" "$cf_service" "$cf_name" 2>&1 >/dev/null </dev/null); then
+    fail "$cf_service/$cf_name is not usable: ${reason#secret: }"
+  fi
+  if [ ! -f "$f" ] || [ -L "$f" ]; then
+    fail "$cf_service/$cf_name is not a regular file"
+  fi
+  # ls -lnd prints "<mode> <links> <uid> <gid> ..." the same way in GNU
+  # coreutils, BusyBox and BSD (stat's flags differ between them). A trailing
+  # @, + or . on the mode marks extended attributes or an ACL.
+  meta=$(ls -lnd -- "$f") || fail "cannot list $cf_service/$cf_name"
+  set -f
+  # shellcheck disable=SC2086
+  set -- $meta
+  set +f
+  perms=${1%[@+.]}
+  [ "$perms $4" = "-r--r----- $gid" ] || \
+    fail "$cf_service/$cf_name has mode $perms and group $4, expected -r--r----- and $gid"
+  count=$((count + 1))
+}
+
+# fields LINE: the number of whitespace-separated fields.
+fields() {
+  set -f
+  # shellcheck disable=SC2086
+  set -- $1
+  set +f
+  printf '%s\n' "$#"
+}
+
 count=0
+generated=0
 while IFS= read -r line <&3 || [ -n "$line" ]; do
   case $line in
     *[![:space:]]*) ;;
@@ -44,36 +95,63 @@ while IFS= read -r line <&3 || [ -n "$line" ]; do
   case $line in
     '#'*) continue ;;
   esac
+  [ "$(fields "$line")" -eq 2 ] || fail "secrets list $LIST has a malformed line: $line"
   set -f
   # shellcheck disable=SC2086
   set -- $line
   set +f
-  [ "$#" -eq 2 ] || fail "secrets list $LIST has a malformed line: $line"
-  service=$1
-  name=$2
-  f=$SECRETS_DIR/$service/$name
-  gid=$(awk -v s="$service" '$1 == s && NF == 2 { print $2; n++ } END { exit n == 1 ? 0 : 1 }' \
-    "$GROUPS_FILE") || fail "no single group for $service in $GROUPS_FILE"
-  # stderr (the helper's reason) is captured; stdout (the value) goes to /dev/null.
-  if ! reason=$("$SECRET" "$service" "$name" 2>&1 >/dev/null </dev/null); then
-    fail "$service/$name is not usable: ${reason#secret: }"
-  fi
-  if [ ! -f "$f" ] || [ -L "$f" ]; then
-    fail "$service/$name is not a regular file"
-  fi
-  # ls -lnd prints "<mode> <links> <uid> <gid> ..." the same way in GNU
-  # coreutils, BusyBox and BSD (stat's flags differ between them). A trailing
-  # @, + or . on the mode marks extended attributes or an ACL.
-  meta=$(ls -lnd -- "$f") || fail "cannot list $service/$name"
+  check_file "$1" "$2"
+  generated=$((generated + 1))
+done 3< "$LIST"
+[ "$generated" -gt 0 ] || fail "secrets list $LIST names no secrets"
+
+while IFS= read -r line <&3 || [ -n "$line" ]; do
+  case $line in
+    *[![:space:]]*) ;;
+    *) continue ;;
+  esac
+  line=${line#"${line%%[![:space:]]*}"}
+  case $line in
+    '#'*) continue ;;
+  esac
+  [ "$(fields "$line")" -eq 3 ] || fail "shared-secrets table $SHARED has a malformed line: $line"
   set -f
   # shellcheck disable=SC2086
-  set -- $meta
+  set -- $line
   set +f
-  perms=${1%[@+.]}
-  [ "$perms $4" = "-r--r----- $gid" ] || \
-    fail "$service/$name has mode $perms and group $4, expected -r--r----- and $gid"
-  count=$((count + 1))
-done 3< "$LIST"
+  from=$1
+  name=$2
+  to=$3
+  check_file "$to" "$from-$name"
+  # Both values were accepted by check_file and by the secrets loop above.
+  source_value=$("$SECRET" "$from" "$name" 2>/dev/null </dev/null) || \
+    fail "$from/$name is not usable"
+  copy_value=$("$SECRET" "$to" "$from-$name" 2>/dev/null </dev/null) || \
+    fail "$to/$from-$name is not usable"
+  if [ "$source_value" != "$copy_value" ]; then
+    source_value=
+    copy_value=
+    fail "$to/$from-$name does not equal $from/$name"
+  fi
+  source_value=
+  copy_value=
+done 3< "$SHARED"
 
-[ "$count" -gt 0 ] || fail "secrets list $LIST names no secrets"
+while IFS= read -r line <&3 || [ -n "$line" ]; do
+  case $line in
+    *[![:space:]]*) ;;
+    *) continue ;;
+  esac
+  line=${line#"${line%%[![:space:]]*}"}
+  case $line in
+    '#'*) continue ;;
+  esac
+  [ "$(fields "$line")" -eq 2 ] || fail "derived-secrets table $DERIVED has a malformed line: $line"
+  set -f
+  # shellcheck disable=SC2086
+  set -- $line
+  set +f
+  check_file "$1" "$2"
+done 3< "$DERIVED"
+
 printf 'healthcheck: ok: %s secrets in place\n' "$count"
