@@ -84,13 +84,15 @@ def test_missing_file_and_bad_arguments(tmp_path):
 
 
 def test_the_variables_match_compose_yaml():
-    """The three variables are the ones compose.yaml reads, each on its own role: one
+    """The four variables are the ones compose.yaml reads, each on its own role: one
     required variable per image, with no default and nothing nested inside it."""
     text = (REPO_ROOT / "compose.yaml").read_text()
     lines = [line.strip() for line in text.splitlines() if line.strip().startswith("image: ${")]
     assert lines == [f"image: ${{{var}:?{COMPOSE_MESSAGE}}}"
-                     for var in ("BP_INIT_IMAGE", "BP_PYTHON_SERVICES_IMAGE", "BP_FRONT_IMAGE")]
-    assert set(cil.ROLES) == {"BP_INIT_IMAGE", "BP_PYTHON_SERVICES_IMAGE", "BP_FRONT_IMAGE"}
+                     for var in ("BP_INIT_IMAGE", "BP_PYTHON_SERVICES_IMAGE",
+                                 "BP_WORKSPACE_IMAGE", "BP_FRONT_IMAGE")]
+    assert set(cil.ROLES) == {"BP_INIT_IMAGE", "BP_PYTHON_SERVICES_IMAGE", "BP_WORKSPACE_IMAGE",
+                              "BP_FRONT_IMAGE"}
     for var, role in cil.ROLES.items():
         block = text.split(f"image: ${{{var}:?", 1)[1].split("image:", 1)[0]
         assert f"context: images/{role}\n" in block, var

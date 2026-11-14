@@ -35,7 +35,7 @@ sys.path.insert(0, str(GOLDEN_DIR))
 import regen  # noqa: E402
 
 REGEN = "python3 tests/unit/golden/regen.py --i-reviewed-the-diff"
-SERVICES = {"init", "postgres", "qdrant", "valkey", "python-services", "front"}
+SERVICES = {"init", "postgres", "qdrant", "valkey", "python-services", "workspace", "front"}
 # The files `docker compose` reads on its own, next to compose.yaml, when no -f is given.
 OVERRIDE_FILES = ("compose.override.yaml", "compose.override.yml",
                   "docker-compose.override.yaml", "docker-compose.override.yml")
@@ -98,11 +98,11 @@ def test_goldens_cover_every_service_and_no_host_path():
         text = (GOLDEN_DIR / name).read_text()
         assert not [p for p in paths if p in text], name
         data = json.loads(text)
-        # Exactly the six services: a profiled extra one, once pinned, fails here.
+        # Exactly the seven services: a profiled extra one, once pinned, fails here.
         assert set(data["services"]) == SERVICES, name
         assert {k: v["build"]["context"] for k, v in data["services"].items() if "build" in v} == {
             "init": "images/init", "python-services": "images/python-services",
-            "front": "images/front"}, name
+            "workspace": "images/workspace", "front": "images/front"}, name
         assert set(data) == {"name", "services", "networks", "volumes", "secrets", "configs"}, name
 
 

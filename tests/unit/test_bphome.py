@@ -33,6 +33,7 @@ from bphome import app as home_app  # noqa: E402
 from bphome import probes  # noqa: E402
 from bphome.collector import Collector, Result, Source  # noqa: E402
 from bphome.lights import COVERED_BY, LIGHTS, WORDS  # noqa: E402
+from bphome.project import SCHEMA as PROJECT_SCHEMA, ProjectCache, normalize  # noqa: E402
 from bphome.sanitize import sanitize  # noqa: E402
 from bphome.secrets import SecretStore  # noqa: E402
 
@@ -42,6 +43,9 @@ BUNDLE = (REPO_ROOT / "images" / "python-services" / "rootfs" / "etc" / "s6-over
 EXEMPT = {"init": "one-shot: it runs once at start and exits; it has no service to light"}
 WRITE_METHODS = ("POST", "PUT", "PATCH", "DELETE", "OPTIONS")
 NAMES = [spec.name for spec in LIGHTS]
+# The exporter's answer with no run in /work (Task 1.8).
+EMPTY_RUN = {"schema": PROJECT_SCHEMA, "current": None, "other_runs": 0, "more_runs": False,
+             "skipped": [], "skipped_total": 0}
 
 
 class Clock:
@@ -73,7 +77,7 @@ class Fake:
 def fake_sources() -> dict[str, Fake]:
     return {"postgres": Fake(("postgres",)), "qdrant": Fake(("qdrant",)),
             "valkey": Fake(("valkey",)), "python-services": Fake(("python-services", "event-router")),
-            "front": Fake(("front",))}
+            "workspace": Fake(("workspace",)), "front": Fake(("front",))}
 
 
 @pytest.fixture
@@ -93,12 +97,25 @@ def secret_values(d: Path) -> list[str]:
 
 @pytest.fixture
 def home(secrets_dir):
-    """(client, collector, clock, fakes): the app with fake sources and a fake clock."""
+    """(client, collector, clock, fakes): the app with fake sources and a fake clock. The
+    workspace source fills the band's cache (collector.project) as the real one does:
+    with the summary of a /work that holds no run, unless a test sets another."""
     clock = Clock()
     fakes = fake_sources()
+    project = ProjectCache()
+    project.next = dict(EMPTY_RUN)
+
+    async def workspace():
+        # As the real source: the answer is checked and its secrets redacted.
+        project.summary = normalize(project.next, SecretStore(secrets_dir).values())
+        project.fetched_at = clock()
+        return {"workspace": Result("green", "workspace: ok: fake")}
+
+    fakes["workspace"].answer = workspace
     sources = [Source(key, fake.lights, fake) for key, fake in fakes.items()]
     collector = Collector(sources, SecretStore(secrets_dir), clock=clock)
-    app = home_app.create_app(collector, clock=clock, start_collector=False)
+    collector.project = project
+    app = home_app.create_app(collector, clock=clock, start_collector=False, project=project)
     return TestClient(app), collector, clock, fakes
 
 
@@ -168,7 +185,7 @@ def test_checking_before_the_first_result(home):
     assert {v["state"] for v in lights.values()} == {"checking"}
     assert {v["word"] for v in lights.values()} == {"Checking"}
     page = client.get("/").text
-    assert "0 of 6 healthy" in page
+    assert "0 of 7 healthy" in page
 
 
 def test_no_stale_as_live(home):
@@ -188,7 +205,7 @@ def test_no_stale_as_live(home):
         assert "no result for 31 s" in light["reason"], light
         assert home_app.when(good_at) in light["body"], light
         assert "Healthy" not in light["body"]
-    assert "0 of 6 healthy" in page
+    assert "0 of 7 healthy" in page
     assert client.get("/healthz").status_code == 503
 
 
@@ -283,7 +300,7 @@ def test_amber_reads_degraded(home):
     run_round(collector)
     page = client.get("/").text
     assert lights_of(page)["valkey"]["word"] == "Degraded"
-    assert "5 of 6 healthy" in page
+    assert "6 of 7 healthy" in page
 
 
 # --- /healthz and /healthz/front (call 9) ------------------------------------------------
@@ -294,13 +311,13 @@ def test_healthz_is_the_whole_stack_and_healthz_front_is_the_front(home):
     # Before the first round: nothing is known, so the stack is not green.
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text.splitlines()[0] == "healthz: 0 of 6 services healthy; not healthy: " + \
+    assert r.text.splitlines()[0] == "healthz: 0 of 7 services healthy; not healthy: " + \
         ", ".join(NAMES)
     collector.round_started_at = clock.t
     assert client.get("/healthz/front").status_code == 200
     run_round(collector)
     r = client.get("/healthz")
-    assert (r.status_code, r.text) == (200, "healthz: ok: 6 of 6 services healthy\n")
+    assert (r.status_code, r.text) == (200, "healthz: ok: 7 of 7 services healthy\n")
     assert r.headers["content-type"].startswith("text/plain")
     fakes["python-services"].answer = {
         "python-services": Result("red", "stack-gateway: the relay failed"),
@@ -308,7 +325,7 @@ def test_healthz_is_the_whole_stack_and_healthz_front_is_the_front(home):
     run_round(collector)
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text == ("healthz: 4 of 6 services healthy; not healthy: python-services, event-router\n"
+    assert r.text == ("healthz: 5 of 7 services healthy; not healthy: python-services, event-router\n"
                       "python-services: down: stack-gateway: the relay failed\n"
                       "event-router: down: event-router: GET /health failed\n")
     # The front door's own check does not follow the other services...
@@ -436,18 +453,19 @@ def test_pages_have_no_inline_script_style_form_or_action(home):
 
 
 def test_every_other_panel_tells_the_truth(home):
-    """Revision 6, call 18: not-installed views say so with a grey word; the band and
-    Activity are not connected in this build; no sample data."""
+    """Revision 6, call 18: not-installed views say so with a grey word; Activity is not
+    connected in this build; the band (Task 1.8) says no run is in /work; no sample data."""
     client, collector, _, _ = home
     run_round(collector)
     page = client.get("/").text
-    panels = dict(re.findall(r'<section class="panel(?: [a-z0-9 -]+)?" data-panel="([a-z-]+)">'
-                             r'(.*?)</section>', page, re.S))
+    panels = dict(re.findall(r'<section class="panel(?: [a-z0-9 -]+)?" data-panel="([a-z-]+)"'
+                             r'[^>]*>(.*?)</section>', page, re.S))
     assert set(panels) == {"project", "needs-you", "activity", "memory", "codehardener",
                            "compliance", "docs", "economics", "system"}
-    for name in ("project", "activity"):
-        assert '<span class="word" data-state="none">Not connected in this build</span>' \
-            in panels[name], name
+    assert '<span class="word" data-state="none">Not connected in this build</span>' \
+        in panels["activity"]
+    assert '<span class="word" data-state="empty">No run yet</span>' in panels["project"]
+    assert home_app.BAND_EMPTY in panels["project"]
     for name in ("needs-you", "memory", "codehardener", "compliance", "docs", "economics"):
         assert '<span class="word" data-state="none">Not installed in this build</span>' \
             in panels[name], name
@@ -464,7 +482,7 @@ def test_every_other_panel_tells_the_truth(home):
     # No number on the page but the health count and the lights' own times.
     text = htmllib.unescape(re.sub(r"<[^>]+>", " ", page))
     numbers = set(re.findall(r"\b\d+\b", text))
-    allowed = {"6"} | set(re.findall(r"\d+", " ".join(
+    allowed = {"7"} | set(re.findall(r"\d+", " ".join(
         home_app.when(collector.entries[n].checked_at) for n in NAMES)))
     assert numbers <= allowed | {"0"}, numbers - allowed
 
@@ -890,9 +908,9 @@ def free_port() -> int:
 
 
 def test_default_sources_cover_every_light(secrets_dir):
-    sources = probes.default_sources(SecretStore(secrets_dir))
+    sources = probes.default_sources(SecretStore(secrets_dir), ProjectCache())
     covered = [n for s in sources for n in s.lights]
     assert sorted(covered) == sorted(NAMES)
     assert {s.key for s in sources} == {"postgres", "qdrant", "valkey", "python-services",
-                                        "front"}
+                                        "workspace", "front"}
     assert set(WORDS) == {"green", "amber", "red", "checking", "stale"}

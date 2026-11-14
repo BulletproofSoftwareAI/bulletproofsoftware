@@ -48,6 +48,7 @@ def test_ids_reject_bad_hex(bad):
 def test_the_own_image_variables_are_the_harness_s():
     assert sorted(mz.OWN_IMAGE_VAR.values()) == sorted(ch.OWN_IMAGE_VARS)
     assert tuple(mz.OWN_IMAGE_VAR) == mz.OWN_SERVICES
+    assert mz.OWN_SERVICES == ("init", "python-services", "workspace", "front")
 
 
 def test_measure_env_tags_every_own_image_with_the_run_tag_never_dev():
@@ -464,7 +465,7 @@ BASE = "cgr.dev/chainguard/wolfi-base:latest@sha256:" \
        "d69a74aa929a006d05880a9287fbbf89aa278d55d7239955331f239122824ba6"
 VENDOR = {"postgres": "pg/pg:16@sha256:" + "1" * 64, "qdrant": "q/q:1@sha256:" + "2" * 64,
           "valkey": "v/v:8@sha256:" + "3" * 64}
-SERVICES = ("front", "init", "postgres", "python-services", "qdrant", "valkey")
+SERVICES = ("front", "init", "postgres", "python-services", "qdrant", "valkey", "workspace")
 
 
 def config_for(env: dict) -> dict:
@@ -531,7 +532,7 @@ def assert_touched_only_its_own(docker: FakeDocker) -> None:
             assert call[call.index("-p") + 1] == PROJECT, call
 
 
-BUILD_SECONDS = {"init": 61.5, "python-services": 80.0, "front": 186.5}
+BUILD_SECONDS = {"init": 61.5, "python-services": 80.0, "workspace": 50.0, "front": 186.5}
 
 
 def test_a_full_run_records_every_number_and_removes_what_it_built(fake, tmp_path):
@@ -560,22 +561,23 @@ def test_a_full_run_records_every_number_and_removes_what_it_built(fake, tmp_pat
     assert result["start_to_ready"]["seconds"] == 18.0
     ram = result["idle_ram"]
     assert ram["not_running"] == ["init"]
-    assert sorted(ram["containers"]) == ["front", "postgres", "python-services", "qdrant", "valkey"]
+    assert sorted(ram["containers"]) == ["front", "postgres", "python-services", "qdrant", "valkey",
+                                         "workspace"]
     assert len(ram["samples_bytes"]) == 3
-    assert ram["total"]["median_bytes"] == sum((10 + i) * MiB for i in range(5))
+    assert ram["total"]["median_bytes"] == sum((10 + i) * MiB for i in range(6))
     assert result["machine"]["docker"]["cpus"] == 8
     assert result["machine"]["host"]["cpu_model"] == "Apple M-test"
     # Builds ran one at a time, in order, without cache.
     builds = [c[-1] for c in docker.calls if "--no-cache" in c]
     assert builds == list(mz.OWN_SERVICES)
-    # Cleanup: compose down for this project, then exactly the three images it built.
+    # Cleanup: compose down for this project, then exactly the four images it built.
     assert len(downs(docker)) == 1
     assert sorted(removed(docker)) == sorted(own_refs().values())
     assert_touched_only_its_own(docker)
     md = out_md.read_text()
     assert md == mz.render_markdown(result)
     assert "| Start to ready (s) | native | 18.0 |" in md
-    assert "| own images, total | own | | native |" in md and "| 328.0 |" in md
+    assert "| own images, total | own | | native |" in md and "| 378.0 |" in md
     # Neither output names the daemon's host, a home directory or a user.
     for text in (out_json.read_text(), md):
         assert "private-daemon-host" not in text
@@ -660,7 +662,8 @@ def test_a_build_that_times_out_fails_and_still_cleans_up(fake, tmp_path, capsys
     assert not [c for c in docker.calls if "up" in c]
     assert not out_json.exists()
     assert len(downs(docker)) == 1
-    assert removed(docker) == [own_refs()["init"], own_refs()["python-services"]]
+    assert removed(docker) == [own_refs()["init"], own_refs()["python-services"],
+                               own_refs()["workspace"]]
     assert not any(r.endswith(":" + TAG) for r in docker.images)
     assert_touched_only_its_own(docker)
 

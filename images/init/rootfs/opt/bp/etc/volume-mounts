@@ -6,3 +6,4 @@
 /mnt/volumes/qdrant-data
 /mnt/volumes/valkey-data
 /mnt/volumes/event-router-data
+/mnt/volumes/work

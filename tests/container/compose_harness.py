@@ -27,7 +27,8 @@ SERVICE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 FRONT_SERVICE = "front"
 FRONT_PORT = 8080
 DEV_ENV_FILE = "dev.env"
-OWN_IMAGE_VARS = ("BP_INIT_IMAGE", "BP_PYTHON_SERVICES_IMAGE", "BP_FRONT_IMAGE")
+OWN_IMAGE_VARS = ("BP_INIT_IMAGE", "BP_PYTHON_SERVICES_IMAGE", "BP_WORKSPACE_IMAGE",
+                  "BP_FRONT_IMAGE")
 _ENV_LINE_RE = re.compile(r"^([A-Z][A-Z0-9_]*)=(\S+)$")
 _TAG_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
 LOOPBACK_HOSTS = ("127.0.0.1", "::1")
@@ -203,7 +204,7 @@ def up_args(services: tuple[str, ...] | list[str] = ()) -> list[str]:
 
 
 def parse_dev_env(text: str) -> dict[str, str]:
-    """Parse ``dev.env``: exactly the three own-image variables, each ``name:tag``.
+    """Parse ``dev.env``: exactly the four own-image variables, each ``name:tag``.
 
     A digest, or a missing, extra or repeated variable, is refused: the harness
     starts the images a local build produced, and nothing else.
@@ -237,7 +238,7 @@ def dev_images(root: Path = REPO_ROOT) -> dict[str, str]:
 def compose_env(base: dict[str, str], tag: str | None, project: str) -> dict[str, str]:
     """Environment for every compose call.
 
-    The three own-image variables are always set: to ``dev.env``'s reference with
+    The four own-image variables are always set: to ``dev.env``'s reference with
     its tag replaced by ``tag`` when one is given, else to the caller's own value,
     else to ``dev.env``'s reference. Compose overrides are removed, and
     ``BP_NAME_PREFIX`` is the project name, so compose.yaml's ``container_name``

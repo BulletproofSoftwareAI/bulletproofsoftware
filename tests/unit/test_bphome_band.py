@@ -1,0 +1,379 @@
+"""The current-project band, offline (Task 1.8; plan Revision 6, calls 15, 17 and 19;
+docs/dashboard.md checks 3, 4 and 6).
+
+The band renders the project-state exporter's summary from the collector's cache. Here
+the summary comes from the real exporter script (images/workspace) run over folders in
+tmp_path, through the fake workspace source of tests/unit/test_bphome.py's fixture, so
+the exporter and the page are checked together; tests/container/test_project_state.py
+runs the same rules against the stack.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import html
+import json
+import os
+import re
+import sys
+import unicodedata
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from test_bphome import (EMPTY_RUN, home, home_app, lights_of, run_round,  # noqa: E402,F401
+                         secret_values, secrets_dir)
+from test_project_state import FIXTURES, load, put  # noqa: E402
+
+from bphome import probes  # noqa: E402
+from bphome.collector import Collector, ProbeError, Result  # noqa: E402
+from bphome.project import (STALE_FIX, TOKEN_FIX, ProjectCache, age, normalize,  # noqa: E402
+                            workspace_source)
+from bphome.secrets import SecretStore  # noqa: E402
+
+EXPORTER = load()
+STATE = "conductor-state.json"
+HOSTILE = "<script>alert(1)</script><img src=x onerror=alert(2)><a href=\"javascript:alert(3)\">x</a>"
+CONTROL = "\x00\x1b[31m‮ \x85"
+
+
+def band_of(page: str) -> str:
+    m = re.search(r'<section class="panel band" data-panel="project" data-state="([a-z]+)"'
+                  r'[^>]*>(.*?)</section>', page, re.S)
+    assert m, page[:2000]
+    return m.group(1), m.group(2)
+
+
+def seed(home, summary: dict) -> None:
+    _, collector, _, _ = home
+    collector.project.next = summary
+
+
+def scan(tmp_path: Path) -> dict:
+    return EXPORTER.scan(tmp_path)
+
+
+# --- the run -----------------------------------------------------------------------------
+
+
+def test_band_shows_latest_run(home, tmp_path):
+    client, collector, clock, _ = home
+    doc = json.loads((FIXTURES / STATE).read_text())
+    put(tmp_path, "older", {"project_name": "an older run"}, mtime=clock.t - 86400)
+    put(tmp_path, "sample", doc, mtime=clock.t - 3 * 3600)
+    seed(home, scan(tmp_path))
+    run_round(collector)
+    state, band = band_of(client.get("/").text)
+    assert state == "run"
+    assert '<h2 id="band-title">sample-project</h2>' in band
+    assert '<span class="word" data-state="run">Live</span>' in band
+    assert "an older run" not in band and "1 other run in the workspace." in band
+    assert "Now: step 10, Step name (in_progress). Last update 3 h ago." in band
+    track = re.findall(r'<li data-state="([a-z]+)"( aria-current="step")?><span class="node" '
+                       r'aria-hidden="true">([^<]*)</span><span class="ms">([^<]*)</span>', band)
+    assert [t[0] for t in track] == ["done", "current"] + ["upcoming"] * 9
+    assert [bool(t[1]) for t in track] == [False, True] + [False] * 9
+    assert track[0][2] == "✓" and track[1][2] == "1" and track[1][3] == "Milestone 1"
+    # Every milestone's position is said in words, not by colour alone.
+    assert band.count('<span class="vh"> (done)</span>') == 1
+    assert band.count('<span class="vh"> (current)</span>') == 1
+    assert band.count('<span class="vh"> (to come)</span>') == 9
+    assert f"Tasks: {len(doc['completed_tasks'])} done, 0 blocked, 0 failed" in band
+    gates = re.findall(r'<li><span class="gname">([^<]*)</span> <span class="stamp" '
+                       r'data-kind="([a-z]+)">([^<]*)</span></li>', band)
+    assert ("spec_alignment", "ok", "pass") in gates and ("post_qa", "wait", "pending") in gates
+    assert len(gates) == len(doc["verification_status"])
+    # Nothing outside call 15's fields: no decisions, no tier, no "steps in this milestone".
+    assert "decision" not in band.lower() and "tier" not in band.lower()
+    assert "in this milestone" not in band
+
+
+def test_band_counts_say_when_a_list_is_longer_than_200(home, tmp_path):
+    client, collector, clock, _ = home
+    put(tmp_path, "p", {"project_name": "p", "completed_tasks": ["t"] * 250,
+                        "failed_tasks": [{"x": 1}]}, mtime=clock.t)
+    seed(home, scan(tmp_path))
+    run_round(collector)
+    _, band = band_of(client.get("/").text)
+    assert "Tasks: 200+ done, 1 failed" in band
+    assert "blocked" not in band  # absent from the state file, so not shown
+
+
+def test_band_empty_state_without_run(home, tmp_path):
+    client, collector, _, _ = home
+    seed(home, scan(tmp_path))
+    run_round(collector)
+    state, band = band_of(client.get("/").text)
+    assert state == "empty"
+    assert '<span class="word" data-state="empty">No run yet</span>' in band
+    assert home_app.BAND_EMPTY in band
+    assert not re.search(r"\d", re.sub(r"<[^>]+>", " ", band)), band
+
+
+def test_band_lists_what_it_could_not_read(home, tmp_path):
+    client, collector, _, _ = home
+    put(tmp_path, "broken", b"{not json")
+    seed(home, scan(tmp_path))
+    run_round(collector)
+    state, band = band_of(client.get("/").text)
+    assert state == "empty"
+    assert "Not read (1):" in band and "<li>broken: not valid JSON</li>" in band
+
+
+def test_band_checking_before_the_first_answer(home):
+    client, _, _, _ = home
+    state, band = band_of(client.get("/").text)
+    assert state == "checking"
+    assert '<span class="word" data-state="checking">Checking</span>' in band
+
+
+# --- freshness (call 17) -------------------------------------------------------------------
+
+
+def test_no_stale_as_live(home, tmp_path):
+    """A summary older than 30 s is never shown as live; the run's own age is never
+    called stale."""
+    client, collector, clock, _ = home
+    put(tmp_path, "p", {"project_name": "a week-old run", "current_step": "s"},
+        mtime=clock.t - 7 * 86400)
+    seed(home, scan(tmp_path))
+    run_round(collector)
+    good_at = clock.t
+    state, band = band_of(client.get("/").text)
+    assert (state, "a week-old run" in band, "Last update 7 days ago." in band) == ("run", True, True)
+    assert "Stale" not in band
+    clock.t += 30
+    assert band_of(client.get("/").text)[0] == "run"
+    clock.t += 1
+    state, band = band_of(client.get("/").text)
+    assert state == "stale"
+    assert '<span class="word" data-state="stale">Stale</span>' in band
+    assert "a week-old run" not in band and "Live" not in band
+    assert f"Last good: {home_app.when(good_at)}" in band
+    assert f"Fix: {STALE_FIX}" in band
+    assert lights_of(client.get("/").text)["workspace"]["word"] == "Stale"
+
+
+def test_a_summary_older_than_30_s_is_stale_even_while_the_light_is_fresh(home, tmp_path):
+    client, collector, clock, _ = home
+    put(tmp_path, "p", {"project_name": "kept back"}, mtime=clock.t)
+    seed(home, scan(tmp_path))
+    run_round(collector)
+    collector.project.fetched_at -= 31
+    state, band = band_of(client.get("/").text)
+    assert state == "stale" and "kept back" not in band
+
+
+# --- the exporter down or refusing (docs/dashboard.md check 2) ----------------------------
+
+
+def test_band_says_when_the_exporter_is_down_and_the_page_is_unaffected(home, tmp_path):
+    client, collector, clock, fakes = home
+    put(tmp_path, "p", {"project_name": "visible before"}, mtime=clock.t)
+    seed(home, scan(tmp_path))
+    run_round(collector)
+    good_at = clock.t
+    before = client.get("/").text
+    clock.t += 10
+    saved = fakes["workspace"].answer
+    fakes["workspace"].answer = ConnectionRefusedError(111, "Connection refused")
+    run_round(collector)
+    page = client.get("/").text
+    state, band = band_of(page)
+    assert state == "down"
+    assert '<span class="word" data-state="down">Not reachable</span>' in band
+    assert "workspace: not reachable: connection refused" in band
+    assert f"Last good: {home_app.when(good_at)}" in band and "Fix: Run docker compose logs " \
+        "workspace" in band
+    assert "visible before" not in band
+    lights = lights_of(page)
+    assert lights["workspace"]["word"] == "Down"
+    assert all(lights[n]["word"] == "Healthy" for n in lights if n != "workspace")
+    # Every other panel is exactly as it was.
+    strip = re.compile(r'<section class="panel band".*?</section>|<ul class="lights.*?</ul>|'
+                       r'<p class="health".*?</p>|<span class="sub">.*?</span>|'
+                       r'<span class="dot" data-state="[a-z]+"', re.S)
+    assert strip.sub("", page) == strip.sub("", before)
+
+    fakes["workspace"].answer = {"workspace": Result(
+        "red", "workspace: the project-state exporter refused the home app's token", TOKEN_FIX)}
+    run_round(collector)
+    state, band = band_of(client.get("/").text)
+    assert state == "down" and '<span class="word" data-state="down">Refused</span>' in band
+    assert f"Fix: {TOKEN_FIX}" in band
+    fakes["workspace"].answer = saved
+    run_round(collector)
+    assert band_of(client.get("/").text)[0] == "run"
+
+
+# --- untrusted text (call 16; docs/dashboard.md check 4) -----------------------------------
+
+
+def hostile(text: str) -> dict:
+    return {"project_name": text, "phases_planned": [{"number": text, "name": text}, text],
+            "current_phase": text, "current_step": {"number": 3, "name": text, "status": text},
+            "completed_tasks": [text], "blocked_tasks": [text], "failed_tasks": [{"t": text}],
+            "verification_status": {text: text, "b": {"status": text}, "c": [text]},
+            "open_decisions": [{"detail": text}]}
+
+
+def test_project_state_is_untrusted(home, tmp_path, secrets_dir):
+    """Markup, a javascript: link, control characters, a secret value and long strings in
+    every field render as inert text; the oversized file is skipped."""
+    client, collector, clock, _ = home
+    secret = secret_values(secrets_dir)[0]
+    text = HOSTILE + CONTROL + secret + "y" * 400
+    put(tmp_path, HOSTILE[:40].replace("/", "_"), hostile(text), mtime=clock.t)
+    put(tmp_path, "huge", b'{"project_name": "' + b"z" * (5 * 1024 * 1024) + b'"}', mtime=clock.t)
+    summary = scan(tmp_path)
+    assert {"folder": "huge", "reason": "larger than 2 MB"} in summary["skipped"]
+    seed(home, summary)
+    run_round(collector)
+    page = client.get("/").text
+    state, band = band_of(page)
+    assert state == "run"
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in band
+    assert "<script" not in band and "<img" not in band and "<a " not in band
+    assert re.findall(r"<script\b", page) == ["<script"]
+    hrefs = re.findall(r'href="([^"]*)"', page)
+    # Only the page's own links: the stylesheet, the skip link and the navigation.
+    assert hrefs and not [h for h in hrefs if not h.startswith(("/", "#main"))], hrefs
+    assert secret not in page and "[redacted]" in band
+    visible = html.unescape(re.sub(r"<[^>]+>", "\n", band))
+    # Each field is cut at 300 characters: the 400 filler characters never all arrive.
+    assert "y" * 100 in visible and "y" * 300 not in visible
+    for chunk in visible.split("\n"):
+        assert not [c for c in chunk if unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp")], \
+            chunk[:80]
+    assert "zzzz" not in page
+
+
+def test_summary_text_from_a_misbehaving_exporter_is_checked_again(home):
+    """The page does not trust the exporter's own cleaning: lengths, control characters and
+    secrets are checked again."""
+    client, collector, clock, _ = home
+    secret = secret_values_store(collector)[0]
+    long = "<b>bold</b>" + "\x1b" + secret + "w" * 2000
+    seed(home, {"schema": "bp-project-state/1", "other_runs": 0, "more_runs": False,
+                "skipped": [{"folder": long, "reason": long}], "skipped_total": 1,
+                "current": {"folder": long, "updated_at": clock.t, "name": long,
+                            "milestones": [{"label": long, "name": long, "state": "current"}],
+                            "milestones_total": 1, "step": {"number": 1, "name": long,
+                                                            "status": long},
+                            "tasks": {"completed": {"count": 5, "more": False},
+                                      "blocked": None, "failed": None},
+                            "gates": [{"name": long, "value": long}], "gates_total": 1,
+                            "problems": [long]}})
+    run_round(collector)
+    page = client.get("/").text
+    _, band = band_of(page)
+    assert "<b>" not in band and "&lt;b&gt;bold&lt;/b&gt;" in band
+    assert secret not in page and "\x1b" not in page
+    assert "w" * 300 not in band
+
+
+def secret_values_store(collector: Collector) -> list[str]:
+    return collector.store.values()
+
+
+@pytest.mark.parametrize("doc, why", [
+    ({"schema": "other/1"}, "not a bp-project-state/1 document"),
+    ([], "not a bp-project-state/1 document"),
+    ({**EMPTY_RUN, "other_runs": -1}, "count"),
+    ({**EMPTY_RUN, "other_runs": True}, "count"),
+    ({**EMPTY_RUN, "skipped": "x"}, "list"),
+    ({**EMPTY_RUN, "current": []}, "current is not an object"),
+    ({**EMPTY_RUN, "current": {"updated_at": "yesterday", "tasks": {}}}, "updated_at"),
+    ({**EMPTY_RUN, "current": {"folder": "f", "updated_at": 1, "tasks": {},
+                               "milestones": [{"label": "1", "name": "n", "state": "red"}]}},
+     "milestone"),
+    ({**EMPTY_RUN, "current": {"folder": "f", "updated_at": 1, "tasks": []}}, "tasks"),
+    ({**EMPTY_RUN, "current": {"folder": 5, "updated_at": 1, "tasks": {}}}, "not a string"),
+])
+def test_a_malformed_summary_is_refused(doc, why):
+    with pytest.raises(ValueError, match=why):
+        normalize(doc, [])
+
+
+# --- the workspace light, the band's source ------------------------------------------------
+
+
+@pytest.fixture
+def answers(monkeypatch):
+    calls = []
+    queue = []
+
+    async def fake_get(host, port, path, headers=(), limit=65536):
+        calls.append((host, port, path, dict(headers), limit))
+        status, body = queue.pop(0)
+        return status, body
+
+    monkeypatch.setattr(probes, "http_get", fake_get)
+    return calls, queue
+
+
+def test_the_workspace_source_reads_the_summary_with_the_token(answers, secrets_dir, tmp_path):
+    calls, queue = answers
+    (secrets_dir / "project-state-token").write_text("EXAMPLE-project-state-token-value")
+    cache = ProjectCache()
+    source = workspace_source(SecretStore(secrets_dir), cache, clock=lambda: 123.0)
+    put(tmp_path, "p", {"project_name": "from the exporter"})
+    queue.append((200, json.dumps(scan(tmp_path)).encode()))
+    got = asyncio.run(source.fn())
+    assert got["workspace"].state == "green"
+    assert got["workspace"].reason == ("workspace: ok: the project-state exporter read /work "
+                                       "(a current run)")
+    assert cache.fetched_at == 123.0 and cache.summary["current"]["name"] == "from the exporter"
+    host, port, path, headers, limit = calls[0]
+    assert (host, port, path, limit) == ("workspace", 8300, "/v1/summary", 512 * 1024)
+    assert headers == {"Authorization": "Bearer EXAMPLE-project-state-token-value"}
+
+    queue.append((401, b"token refused\n"))
+    got = asyncio.run(source.fn())["workspace"]
+    assert (got.state, got.fix) == ("red", TOKEN_FIX) and "refused the home app's token" in \
+        got.reason
+    queue.append((503, json.dumps({"schema": "bp-project-state/1",
+                                   "error": "cannot open /work: No such file or directory"}).encode()))
+    got = asyncio.run(source.fn())["workspace"]
+    assert got.state == "red" and got.reason.endswith("cannot open /work: No such file or "
+                                                      "directory")
+    queue.append((500, b"oops"))
+    assert asyncio.run(source.fn())["workspace"].reason == ("workspace: GET /v1/summary "
+                                                            "answered 500")
+    queue.append((200, b'{"schema": "something-else/1"}'))
+    with pytest.raises(ProbeError, match="refused"):
+        asyncio.run(source.fn())
+    # A refused answer leaves the last good summary and its time as they were.
+    assert cache.fetched_at == 123.0
+
+
+def test_the_workspace_source_needs_its_token_file(answers, secrets_dir):
+    cache = ProjectCache()
+    source = workspace_source(SecretStore(secrets_dir), cache)
+    with pytest.raises(ProbeError, match="project-state-token"):
+        asyncio.run(source.fn())
+    assert answers[0] == []
+
+
+def test_ages_read_in_words():
+    assert [age(s) for s in (-5, 0, 4, 5, 59, 60, 3599, 3600, 86399, 86400, 172800)] == [
+        "just now", "just now", "just now", "5 s ago", "59 s ago", "1 min ago", "59 min ago",
+        "1 h ago", "23 h ago", "1 day ago", "2 days ago"]
+    assert all("stale" not in age(s) for s in range(0, 10 ** 7, 997))
+
+
+def test_the_band_carries_no_token(home, secrets_dir, tmp_path):
+    """docs/dashboard.md check 6 for the exporter's token: it is in bphome's directory and
+    in no response."""
+    client, collector, clock, _ = home
+    token = "EXAMPLE-exporter-token-" + os.urandom(8).hex()
+    (secrets_dir / "project-state-token").write_text(token)
+    put(tmp_path, "p", {"project_name": token, "verification_status": {token: token}},
+        mtime=clock.t)
+    seed(home, scan(tmp_path))
+    run_round(collector)
+    for path in ("/", "/system", "/healthz", "/healthz/front", "/project"):
+        r = client.get(path)
+        assert token not in r.text and token not in json.dumps(dict(r.headers)), path

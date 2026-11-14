@@ -444,12 +444,15 @@ def test_token_step_needs_its_python_and_script(env):
 
 
 def test_shipped_tables_name_the_bphome_credentials():
-    """The copies and the derived token Task 1.7's probes read (plan Revision 6, calls 1 and 8)."""
+    """The copies and the derived token Task 1.7's probes read (plan Revision 6, calls 1 and 8),
+    and the project-state exporter's token, which Task 1.8's band sends."""
     def rows(name: str) -> list[list[str]]:
         return [line.split() for line in (ROOTFS / "etc" / name).read_text().splitlines()
                 if line.strip() and not line.lstrip().startswith("#")]
     assert rows("shared-secrets") == [["postgres", "bp-health", "bphome"],
-                                      ["valkey", "health", "bphome"]]
+                                      ["valkey", "health", "bphome"],
+                                      ["project-state", "token", "bphome"]]
+    assert ["project-state", "token"] in rows("secrets")
     assert rows("derived-secrets") == [["bphome", "qdrant-token"]]
     assert ["postgres", "bp-health"] in rows("secrets") and ["valkey", "health"] in rows("secrets")
     script = QDRANT_TOKEN.read_text()

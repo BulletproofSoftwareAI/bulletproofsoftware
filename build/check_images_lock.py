@@ -7,7 +7,7 @@ Usage:
 IMAGES_LOCK is the env file a release is installed with
 (`docker compose --env-file images.lock up -d`). It must set exactly
 
-  BP_INIT_IMAGE, BP_PYTHON_SERVICES_IMAGE, BP_FRONT_IMAGE
+  BP_INIT_IMAGE, BP_PYTHON_SERVICES_IMAGE, BP_WORKSPACE_IMAGE, BP_FRONT_IMAGE
 
 each to `ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-<role>@sha256:<64 hex>`,
 with the role that belongs to the variable. A tag (with or without a digest), an
@@ -30,7 +30,7 @@ from pathlib import Path
 
 REGISTRY = "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-"
 ROLES = {"BP_INIT_IMAGE": "init", "BP_PYTHON_SERVICES_IMAGE": "python-services",
-         "BP_FRONT_IMAGE": "front"}
+         "BP_WORKSPACE_IMAGE": "workspace", "BP_FRONT_IMAGE": "front"}
 LINE = re.compile(r"^([A-Z][A-Z0-9_]*)=(\S+)$")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 

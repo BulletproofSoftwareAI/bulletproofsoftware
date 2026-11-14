@@ -10,6 +10,11 @@
       "internal": true,
       "ipam": {},
       "name": "bulletproofsoftware_internal"
+    },
+    "work": {
+      "internal": true,
+      "ipam": {},
+      "name": "bulletproofsoftware_work"
     }
   },
   "secrets": {},
@@ -74,7 +79,8 @@
       ],
       "networks": {
         "edge": null,
-        "internal": null
+        "internal": null,
+        "work": null
       },
       "ports": [
         {
@@ -126,7 +132,8 @@
         "7002",
         "7003",
         "7004",
-        "7005"
+        "7005",
+        "7006"
       ],
       "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
       "keys": [
@@ -183,6 +190,12 @@
           "read_only": true,
           "source": "event-router-data",
           "target": "/mnt/volumes/event-router-data",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "work",
+          "target": "/mnt/volumes/work",
           "type": "volume"
         }
       ]
@@ -524,6 +537,88 @@
           }
         }
       ]
+    },
+    "workspace": {
+      "build": {
+        "additional_contexts": {
+          "bpbuild": "build"
+        },
+        "context": "images/workspace",
+        "dockerfile": "Dockerfile"
+      },
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": null,
+      "container_name": "bulletproofsoftware-workspace",
+      "depends_on": {
+        "init": {
+          "condition": "service_completed_successfully",
+          "required": true
+        }
+      },
+      "entrypoint": null,
+      "group_add": [
+        "7006"
+      ],
+      "healthcheck": {
+        "interval": "10s",
+        "retries": 6,
+        "start_period": "30s",
+        "test": [
+          "CMD",
+          "/opt/bp/bin/healthcheck"
+        ],
+        "timeout": "5s"
+      },
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-workspace:dev",
+      "keys": [
+        "build",
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "group_add",
+        "healthcheck",
+        "image",
+        "networks",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "networks": {
+        "work": null
+      },
+      "read_only": true,
+      "restart": "unless-stopped",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7300:7300",
+      "volumes": [
+        {
+          "read_only": true,
+          "source": "work",
+          "target": "/work",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "secrets",
+          "target": "/secrets/project-state",
+          "type": "volume",
+          "volume": {
+            "subpath": "project-state"
+          }
+        }
+      ]
     }
   },
   "volumes": {
@@ -541,6 +636,9 @@
     },
     "valkey-data": {
       "name": "bulletproofsoftware_valkey-data"
+    },
+    "work": {
+      "name": "bulletproofsoftware_work"
     }
   }
 }

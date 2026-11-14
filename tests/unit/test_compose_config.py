@@ -19,13 +19,13 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 ETC = REPO_ROOT / "images" / "init" / "rootfs" / "opt" / "bp" / "etc"
 CONTAINER_TESTS = REPO_ROOT / "tests" / "container"
 
-SERVICES = {"init", "postgres", "qdrant", "valkey", "python-services", "front"}
+SERVICES = {"init", "postgres", "qdrant", "valkey", "python-services", "workspace", "front"}
 ONE_SHOT = {"init"}
 STORES = {"postgres", "qdrant", "valkey"}
-OWN_ROLES = {"init", "python-services", "front"}
+OWN_ROLES = {"init", "python-services", "workspace", "front"}
 OWN_IMAGE = "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-{role}:{tag}"
 OWN_IMAGE_VARS = {"init": "BP_INIT_IMAGE", "python-services": "BP_PYTHON_SERVICES_IMAGE",
-                  "front": "BP_FRONT_IMAGE"}
+                  "workspace": "BP_WORKSPACE_IMAGE", "front": "BP_FRONT_IMAGE"}
 # The one tag an own image may carry without a digest: the locally built image of
 # a development checkout (never pulled: tests/container runs with --pull never).
 # Every other configuration must name own images by digest (images.lock).
@@ -48,7 +48,11 @@ VENDOR_IMAGES = {
 VENDOR_USERS = {"postgres": "999:999", "qdrant": "1000:1000", "valkey": "999:1000"}
 # Which secrets directory (secret-groups service) each container mounts.
 SECRET_DIRS = {"postgres": "postgres", "qdrant": "qdrant", "valkey": "valkey",
-               "python-services": "event-router", "front": "bphome"}
+               "python-services": "event-router", "workspace": "project-state",
+               "front": "bphome"}
+# The work volume (Task 1.8): the conductor's runs, written by the terminal's user bp
+# from Milestone 4 on, read in this build only by the exporter in -workspace.
+WORK_OWNER = ("7400", "7300", "0750")
 SECRETISH = re.compile(r"(PASS|PASSWORD|SECRET|TOKEN|KEY|AUTH|CREDENTIAL)", re.I)
 SECRET_PATH = re.compile(r"/secrets/([a-z0-9][a-z0-9-]*)")
 
@@ -331,7 +335,7 @@ def test_stores_accept_only_scoped_probe_credentials():
 
 
 def test_own_images_use_the_in_image_check():
-    for role in ("python-services", "front"):
+    for role in ("python-services", "workspace", "front"):
         assert services(base())[role]["healthcheck"]["test"] == ["CMD", "/opt/bp/bin/healthcheck"]
 
 
@@ -346,11 +350,46 @@ def test_stores_only_on_internal_network():
     for name, spec in services(cfg).items():
         nets = set(spec.get("networks") or {})
         if name == "front":
-            assert nets == {"edge", "internal"}
+            assert nets == {"edge", "internal", "work"}
+        elif name == "workspace":
+            assert nets == {"work"}
         elif name in ONE_SHOT:
             assert spec.get("network_mode") == "none" and not nets
         else:
             assert nets == {"internal"}, (name, nets)
+
+
+def test_work_network_joins_only_front_and_workspace():
+    """Plan Revision 6, call 19: a dedicated internal network for the exporter, joined
+    by -front and -workspace only; -workspace is on no other network and publishes
+    nothing."""
+    for cfg in (base(), merged()):
+        assert cfg["networks"]["work"].get("internal") is True
+        members = {n for n, s in services(cfg).items() if "work" in (s.get("networks") or {})}
+        assert members == {"front", "workspace"}
+        spec = services(cfg)["workspace"]
+        assert set(spec["networks"]) == {"work"}
+        assert not spec.get("ports") and not spec.get("expose")
+        assert spec.get("network_mode") is None
+
+
+def test_work_is_read_only_and_never_reaches_front():
+    """docs/dashboard.md: the home app never mounts /work (nor the Docker socket). The
+    exporter mounts it read-only; init mounts it read-only for the volume check; no
+    other service mounts it in this build."""
+    for cfg in (base(), merged()):
+        users = {}
+        for name, spec in services(cfg).items():
+            for vol in spec.get("volumes") or []:
+                if vol.get("source") == "work":
+                    users[name] = (vol["target"], bool(vol.get("read_only")),
+                                   (vol.get("volume") or {}).get("subpath"))
+                assert vol.get("target") != "/work" or name == "workspace", name
+        assert users == {"workspace": ("/work", True, None),
+                         "init": ("/mnt/volumes/work", True, None)}
+        front = services(cfg)["front"]
+        assert all(v.get("source") != "work" and not str(v.get("target", "")).startswith("/work")
+                   for v in front.get("volumes") or [])
 
 
 def test_stores_not_reachable_from_host_config():
@@ -453,14 +492,28 @@ def test_secrets_table_covers_every_secret_group():
 
 def test_bphome_holds_only_probe_credentials():
     """Plan Revision 6, calls 1 and 8: -front's directory holds the copies of the two
-    probe-only store passwords and the derived read-only Qdrant token, and no generated
-    secret of its own; each copy's source stays in its store's own directory."""
+    probe-only store passwords, the derived read-only Qdrant token and (Task 1.8) the
+    copy of the project-state exporter's token, and no generated secret of its own;
+    each copy's source stays in its owner's own directory."""
     assert [r for r in read_table("secrets") if r[0] == "bphome"] == []
     assert sorted(tuple(r) for r in read_table("shared-secrets") if r[2] == "bphome") == [
-        ("postgres", "bp-health", "bphome"), ("valkey", "health", "bphome")]
+        ("postgres", "bp-health", "bphome"), ("project-state", "token", "bphome"),
+        ("valkey", "health", "bphome")]
     assert [tuple(r) for r in read_table("derived-secrets")] == [("bphome", "qdrant-token")]
     assert dict(read_table("secret-groups"))["bphome"] == "7005"
     assert services(base())["front"]["group_add"] == ["7005"]
+
+
+def test_the_exporter_token_is_generated_once_and_copied_to_bphome():
+    """Plan Revision 6, call 8 for Task 1.8: init generates the token in the exporter's
+    own directory; the shared-secrets table copies it to bphome's; -workspace mounts
+    only its own directory with its own group."""
+    assert ["project-state", "token"] in read_table("secrets")
+    assert ["project-state", "token", "bphome"] in read_table("shared-secrets")
+    assert dict(read_table("secret-groups"))["project-state"] == "7006"
+    spec = services(base())["workspace"]
+    assert spec["group_add"] == ["7006"] and spec["user"] == "7300:7300"
+    assert [v["target"] for v in secret_mounts(spec)] == ["/secrets/project-state"]
 
 
 def test_postgres_initdb_uses_scram_for_every_connection():
@@ -563,6 +616,15 @@ def test_volume_owners_match_each_writer():
         writers = [n for n, s in services(cfg).items()
                    if any(v.get("source") == vol and not v.get("read_only")
                           for v in s.get("volumes") or [])]
+        if vol == "work":
+            # No service writes /work in this build; its owner is the terminal's user bp
+            # (Milestone 4), and its group is the exporter's, the one reader (0750).
+            assert writers == [], (vol, writers)
+            assert (uid, gid, mode) == WORK_OWNER
+            readers = [n for n, s in services(cfg).items() if n != "init"
+                       and any(v.get("source") == vol for v in s.get("volumes") or [])]
+            assert [services(cfg)[r]["user"].split(":")[1] for r in readers] == [gid]
+            continue
         assert len(writers) == 1, (vol, writers)
         assert services(cfg)[writers[0]]["user"] == f"{uid}:{gid}", (vol, writers[0])
     assert owners["postgres-data"][2] == "0700", "initdb needs PGDATA at 0700"
@@ -582,6 +644,10 @@ def test_dependencies():
     py = services(cfg)["python-services"]["depends_on"]
     assert {s: py[s]["condition"] for s in STORES} == {s: "service_healthy" for s in STORES}
     assert services(cfg)["front"]["depends_on"]["python-services"]["condition"] == "service_healthy"
+    # The exporter needs nothing but its token; -front does not wait for it (the band
+    # says so while it is down).
+    assert set(services(cfg)["workspace"]["depends_on"]) == {"init"}
+    assert "workspace" not in services(cfg)["front"]["depends_on"]
     assert services(cfg)["init"]["restart"] == "no"
     for name in long_running(cfg):
         assert services(cfg)[name]["restart"] == "unless-stopped", name
@@ -861,7 +927,8 @@ def test_scripts_take_secrets_only_from_their_own_files():
 
 # --- top-level volumes ---------------------------------------------------------------
 
-VOLUMES = {"secrets", "postgres-data", "qdrant-data", "valkey-data", "event-router-data"}
+VOLUMES = {"secrets", "postgres-data", "qdrant-data", "valkey-data", "event-router-data",
+           "work"}
 
 
 def volume_violations(cfg: dict, raw: dict) -> list[str]:
@@ -990,6 +1057,12 @@ MUTANTS = [
     ("python-services-health-exit-0", "      # The image's check exercises each service it supervises.\n"
                                       '      test: ["CMD", "/opt/bp/bin/healthcheck"]',
      '      test: ["CMD-SHELL", "exit 0"]', "health"),
+    # Task 1.8: the exporter's health check and its read-only /work
+    ("workspace-health-cmd-true", "      # The exporter's own authenticated summary request.\n"
+                                  '      test: ["CMD", "/opt/bp/bin/healthcheck"]',
+     '      test: ["CMD", "true"]', "health"),
+    ("work-volume-host-bind", "  work: {}",
+     "  work: {driver: local, driver_opts: {type: none, o: bind, device: /home}}", "volumes"),
     # Task 1.7: the probe-only credentials the stores accept
     ("valkey-acl-password-literal", ">%s resetkeys", ">hunter2hunter2 resetkeys", "literal"),
     ("postgres-bp-health-literal", "PASSWORD '%s'", "PASSWORD 'hunter2hunter2'", "literal"),
