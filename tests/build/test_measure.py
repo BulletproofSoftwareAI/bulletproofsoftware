@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -339,10 +340,18 @@ def test_render_markdown_flags_a_dirty_tree():
 
 
 class FakeDocker:
-    """Answers the commands measure.py runs; records every argv."""
+    """Answers the commands measure.py runs; records every argv.
+
+    ``clock`` is the monotonic clock measure.py reads (the ``fake`` fixture wires
+    it in). A build of SERVICE advances it by ``build_seconds[SERVICE]``, ``up``
+    by ``up_seconds`` and the readiness wait by ``ready_seconds``, so the timed
+    numbers in the record have exact expected values.
+    """
 
     def __init__(self, *, own_arch="arm64", server_arch="arm64", vendor_present=True,
-                 existing=(), fail_build=None, up_error=None, leftovers=(), dirty=False):
+                 existing=(), fail_build=None, up_error=None, leftovers=(), dirty=False,
+                 build_seconds=None, up_seconds=0.0, ready_seconds=0.0, timeout_build=None,
+                 unready_after_stats=False):
         self.calls: list[list[str]] = []
         self.own_arch, self.server_arch = own_arch, server_arch
         self.fail_build, self.up_error = fail_build, up_error
@@ -352,6 +361,13 @@ class FakeDocker:
         if vendor_present:
             self.images.update({ref: server_arch for ref in VENDOR.values()})
         self.up = False
+        self.clock = 1000.0
+        self.build_seconds = dict(build_seconds or {})
+        self.up_seconds, self.ready_seconds = up_seconds, ready_seconds
+        self.timeout_build = timeout_build
+        self.build_timeouts: dict[str, float | None] = {}
+        self.unready_after_stats, self.unready = unready_after_stats, False
+        self.stats_calls = 0
 
     @staticmethod
     def done(cmd, out="", rc=0, err=""):
@@ -369,7 +385,8 @@ class FakeDocker:
             return self.done(cmd, " M build/measure.py\n" if self.dirty else "")
         assert cmd[0] == "docker", cmd
         if cmd[1] == "compose" and "-p" in cmd:
-            return self.compose(cmd, cmd[cmd.index("-p") + 1], kwargs.get("env") or {})
+            return self.compose(cmd, cmd[cmd.index("-p") + 1], kwargs.get("env") or {},
+                                kwargs.get("timeout"))
         if cmd[1:3] == ["version", "--format"]:
             return self.done(cmd, json.dumps({"Client": {"Version": "29.0.1"},
                                               "Server": {"Version": "29.0.1",
@@ -393,6 +410,9 @@ class FakeDocker:
             del self.images[cmd[3]]
             return self.done(cmd, f"Untagged: {cmd[3]}\n")
         if cmd[1] == "stats":
+            self.stats_calls += 1
+            if self.unready_after_stats:
+                self.unready = True  # qdrant turns unhealthy while RAM is being sampled
             names = cmd[cmd.index("{{json .}}") + 1:]
             return self.done(cmd, "".join(json.dumps({"Name": n, "MemUsage": f"{10 + i}MiB / 8GiB"})
                                           + "\n" for i, n in enumerate(names)))
@@ -400,7 +420,7 @@ class FakeDocker:
             return self.done(cmd, "".join(f"{n}\n" for n in self.leftover_names))
         raise AssertionError(f"unexpected command {cmd}")
 
-    def compose(self, cmd, project, env):
+    def compose(self, cmd, project, env, timeout=None):
         assert project.startswith("bp-measure-"), cmd
         sub = cmd[cmd.index("-f", cmd.index("-f") + 1) + 2:]
         if sub[:3] == ["config", "--format", "json"]:
@@ -408,20 +428,30 @@ class FakeDocker:
         if "build" in sub:
             svc = sub[-1]
             assert sub[sub.index("build"):] == ["build", "--no-cache", svc], sub
+            self.build_timeouts[svc] = timeout
+            if svc == self.timeout_build:
+                raise subprocess.TimeoutExpired(cmd, timeout)
             if svc == self.fail_build:
                 return self.done(cmd, "#5 ERROR: boom\n", rc=17)
+            self.clock += self.build_seconds.get(svc, 0.0)
             self.images[env[mz.OWN_IMAGE_VAR[svc]]] = self.own_arch
             return self.done(cmd, "built\n")
         if sub[:1] == ["up"]:
             assert sub == ["up", "-d", "--no-build", "--pull", "never"], sub
             if self.up_error:
                 return self.done(cmd, rc=1, err=self.up_error)
+            self.clock += self.up_seconds
             self.up = True
             return self.done(cmd)
         if sub[:4] == ["ps", "-a", "--format", "json"]:
+            def health(svc):
+                if svc == "init":
+                    return ""
+                return "unhealthy" if self.unready and svc == "qdrant" else "healthy"
+
             rows = [{"Service": svc, "Name": f"{project}-{svc}",
                      "State": "exited" if svc == "init" else "running",
-                     "Health": "" if svc == "init" else "healthy", "ExitCode": 0}
+                     "Health": health(svc), "ExitCode": 0}
                     for svc in SERVICES] if self.up else []
             return self.done(cmd, json.dumps(rows))
         if sub == ["down", "-v", "--remove-orphans"]:
@@ -462,9 +492,15 @@ def fake(monkeypatch):
     monkeypatch.setattr(mz.os, "getloadavg", lambda: (1.5, 1.0, 1.0))
     monkeypatch.setattr(mz, "check_staged", lambda: [{"name": "event-router", "ref": "tag v0",
                                                       "commit": "e" * 40}])
-    monkeypatch.setattr(mz.time, "sleep", lambda _s: None)
+    # measure.py's own clock is the fake docker's; the real time module is untouched.
+    monkeypatch.setattr(mz, "time", types.SimpleNamespace(
+        monotonic=lambda: holder["docker"].clock, sleep=lambda _s: None))
     monkeypatch.setattr(mz.uuid, "uuid4", lambda: type("U", (), {"hex": HEX + "0" * 20})())
-    monkeypatch.setattr(mz.MeasureStack, "wait_healthy", lambda self, **kw: None)
+
+    def ready(self, **kwargs):
+        holder["docker"].clock += holder["docker"].ready_seconds
+
+    monkeypatch.setattr(mz.MeasureStack, "wait_healthy", ready)
     for var in (*ch.COMPOSE_ENV_OVERRIDES, "DOCKER_DEFAULT_PLATFORM"):
         monkeypatch.delenv(var, raising=False)
     return install
@@ -495,8 +531,12 @@ def assert_touched_only_its_own(docker: FakeDocker) -> None:
             assert call[call.index("-p") + 1] == PROJECT, call
 
 
+BUILD_SECONDS = {"init": 61.5, "python-services": 80.0, "front": 186.5}
+
+
 def test_a_full_run_records_every_number_and_removes_what_it_built(fake, tmp_path):
-    docker = fake()
+    # Each build takes its BUILD_SECONDS; up takes 2.5 s and the readiness wait 15.5 s.
+    docker = fake(build_seconds=BUILD_SECONDS, up_seconds=2.5, ready_seconds=15.5)
     out_json, out_md = tmp_path / "m.json", tmp_path / "m.md"
     assert mz.main(["--json", str(out_json), "--markdown", str(out_md), "--samples", "3"]) == 0
     result = json.loads(out_json.read_text())
@@ -512,10 +552,12 @@ def test_a_full_run_records_every_number_and_removes_what_it_built(fake, tmp_pat
             assert img["base_images_present_before_build"] == {BASE: True}
             assert img["cache_mounts"] == 0
             assert img["dockerfile"] == f"images/{img['service']}/Dockerfile"
-            assert img["cold_build_seconds"] >= 0
+            assert img["cold_build_seconds"] == BUILD_SECONDS[img["service"]]
         else:
             assert img["cold_build_seconds"] is None
     assert result["start_to_ready"]["mode"] == "native"
+    # From `up -d` until ready: up (2.5 s) plus the readiness wait (15.5 s), no build time.
+    assert result["start_to_ready"]["seconds"] == 18.0
     ram = result["idle_ram"]
     assert ram["not_running"] == ["init"]
     assert sorted(ram["containers"]) == ["front", "postgres", "python-services", "qdrant", "valkey"]
@@ -532,6 +574,8 @@ def test_a_full_run_records_every_number_and_removes_what_it_built(fake, tmp_pat
     assert_touched_only_its_own(docker)
     md = out_md.read_text()
     assert md == mz.render_markdown(result)
+    assert "| Start to ready (s) | native | 18.0 |" in md
+    assert "| own images, total | own | | native |" in md and "| 328.0 |" in md
     # Neither output names the daemon's host, a home directory or a user.
     for text in (out_json.read_text(), md):
         assert "private-daemon-host" not in text
@@ -586,6 +630,38 @@ def test_a_stack_that_never_gets_ready_is_torn_down(fake, monkeypatch, capsys):
     assert "the stack did not become ready" in capsys.readouterr().err
     assert len(downs(docker)) == 1 and not docker.up
     assert sorted(removed(docker)) == sorted(own_refs().values())
+    assert_touched_only_its_own(docker)
+
+
+def test_a_stack_that_stops_being_ready_while_ram_is_sampled_fails_and_is_torn_down(
+        fake, tmp_path, capsys):
+    docker = fake(unready_after_stats=True)
+    out_json = tmp_path / "m.json"
+    assert mz.main(["--json", str(out_json), "--samples", "2"]) == 1
+    err = capsys.readouterr().err
+    assert ("measurement failed: the stack stopped being ready while RAM was sampled: "
+            f"{PROJECT}-qdrant: health unhealthy, expected healthy") in err
+    assert docker.stats_calls == 2  # the check came after the last reading, not before
+    assert not out_json.exists()
+    assert len(downs(docker)) == 1 and not docker.up
+    assert sorted(removed(docker)) == sorted(own_refs().values())
+    assert not any(r.endswith(":" + TAG) for r in docker.images)
+    assert_touched_only_its_own(docker)
+
+
+def test_a_build_that_times_out_fails_and_still_cleans_up(fake, tmp_path, capsys):
+    docker = fake(timeout_build="front")
+    out_json = tmp_path / "m.json"
+    assert mz.main(["--json", str(out_json), "--build-timeout", "5"]) == 1
+    err = capsys.readouterr().err
+    assert "measurement failed: front: the build did not finish within 5s" in err
+    # --build-timeout is the timeout every build was given.
+    assert docker.build_timeouts == {svc: 5.0 for svc in mz.OWN_SERVICES}
+    assert not [c for c in docker.calls if "up" in c]
+    assert not out_json.exists()
+    assert len(downs(docker)) == 1
+    assert removed(docker) == [own_refs()["init"], own_refs()["python-services"]]
+    assert not any(r.endswith(":" + TAG) for r in docker.images)
     assert_touched_only_its_own(docker)
 
 
