@@ -113,8 +113,10 @@ Milestone 1 idles at about 2% of the target. That does not show the full stack f
 | End | 2026-11-14 (this measurement, commit `8aa365b`) | `git log` |
 | Calendar days, inclusive | 7 (from 2026-11-08); 8 (from 2026-11-07) | |
 | Days with at least one commit (UTC) | 6 of 7: 2026-11-08 (21 commits), 11-09 (27), 11-10 (2), 11-11 (0), 11-12 (1), 11-13 (1), 11-14 (4 before Task 1.6) | `TZ=UTC git log --date=format-local:'%Y-%m-%d' --format='%ad' 621d352 \| sort \| uniq -c` |
-| Rate | **1.00 task per calendar day** (7 / 7); 0.88 from 2026-11-07 (7 / 8); 1.17 per day with commits (7 / 6) | |
+| Rate | **1.00 task per calendar day** (7 / 7); 0.875 from 2026-11-07 (7 / 8); 1.17 per day with commits (7 / 6) | |
 | Image build time, arm64, cold, own images in sequence | 335.4 s (init 68.4, python-services 80.5, front 186.5) | the table above |
+
+Task 1.6 counts as done here for its arm64 half. When this was written, its amd64 run and sending this estimate to the owner (plan Task 1.6 Step 3) were still open.
 
 ## Remaining task count (Milestones 2 to 10, as revised through Revision 5)
 
@@ -139,10 +141,12 @@ grep -cE '^### Task (2|3|4|5|6|7|8|9|10)\.[0-9]+:' docs/plan.md   # 43
 
 ## Estimate
 
-| | Tasks | At 1.00 per calendar day | At 0.88 per calendar day |
+| | Tasks | At 1.00 per calendar day | At 0.875 per calendar day |
 |---|---:|---|---|
-| Tasks 1.7, 1.8, then Milestones 2 to 10 | 44 | 44 days, about 2026-12-28 | 51 days, about 2027-01-04 |
-| The same plus Task 2.12 | 45 | 45 days, about 2026-12-29 | 52 days, about 2027-01-05 |
+| Tasks 1.7, 1.8, then Milestones 2 to 10 | 44 | 44 days, about 2026-12-28 | 50.3, rounded up to 51 days, about 2027-01-04 |
+| The same plus Task 2.12 | 45 | 45 days, about 2026-12-29 | 51.4, rounded up to 52 days, about 2027-01-05 |
+
+Days are tasks divided by the rate, rounded up to whole days. Each date is 2026-11-14 plus that many days.
 
 **Estimate: about 44 to 52 calendar days from 2026-11-14, so release one around the turn of the year (2026-12-28 to 2027-01-05), if Milestone 1's rate holds.** That "if" is the weak part. Read the next section before planning on the date.
 
