@@ -1,0 +1,73 @@
+# Measures the stack natively on amd64 (docs/plan.md Task 1.6, Revision 3: each architecture is
+# measured on its own hardware). Run by hand only: Actions > Measure > Run workflow.
+#
+# It needs the repository secret BP_COMPONENT_READ_TOKEN: a read-only token for the private
+# component repos (today bulletproof-event-router). The token reaches git only as the BP_GIT_TOKEN
+# environment variable of the two steps that need it; build/fetch_components.py hands it to git
+# through GIT_CONFIG_* variables, never on a command line, and nothing writes it to a file.
+#
+# Steps: stage event-router at its components.lock commit, build the stack once (this pulls the
+# base images, so the measured builds start, as on a developer machine, with the bases already
+# present), then build/measure.py does the measured cold builds (--no-cache, its own measure-<hex>
+# tag), starts the stack under its own project name, waits for the harness's readiness rule,
+# samples idle RAM and removes everything it created. The Markdown table goes to the job summary;
+# the JSON record is printed to the log between BEGIN and END markers. It is not uploaded as an
+# artifact, because that needs actions/upload-artifact, a third-party action ci.yml does not use.
+name: Measure
+on:
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          # The one Python the images ship (build/wolfi-python.lock); measure.py uses only its
+          # standard library.
+          python-version: '3.14'
+      - name: Require the component read token
+        env:
+          BP_GIT_TOKEN: ${{ secrets.BP_COMPONENT_READ_TOKEN }}
+        run: |
+          if [ -z "${BP_GIT_TOKEN}" ]; then
+            echo "::error::The repository secret BP_COMPONENT_READ_TOKEN is missing or empty; create a read-only token for the BulletproofSoftwareAI component repos and save it under that name."
+            exit 1
+          fi
+      - name: Stage event-router at its locked commit
+        env:
+          BP_GIT_TOKEN: ${{ secrets.BP_COMPONENT_READ_TOKEN }}
+        run: |
+          python -I build/stage_component.py event-router
+      - name: Tool versions
+        run: |
+          uname -m
+          nproc
+          docker version
+          docker compose version
+          docker buildx version
+      - name: Pull the vendor store images (pinned by digest in compose.yaml)
+        run: |
+          docker compose --env-file dev.env pull postgres qdrant valkey
+      - name: Build the stack once
+        run: |
+          docker compose --env-file dev.env build
+      - name: Measure (cold builds, start to ready, idle RAM)
+        run: |
+          python -I build/measure.py --json "$RUNNER_TEMP/measure.json" --markdown "$RUNNER_TEMP/measure.md"
+      - name: Report
+        if: ${{ !cancelled() }}
+        run: |
+          if [ ! -s "$RUNNER_TEMP/measure.json" ]; then
+            echo "::error::build/measure.py wrote no record; its own error is in the step above."
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/measure.md" >> "$GITHUB_STEP_SUMMARY"
+          echo "----- BEGIN measure.json -----"
+          cat "$RUNNER_TEMP/measure.json"
+          echo "----- END measure.json -----"
