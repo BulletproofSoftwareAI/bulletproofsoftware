@@ -307,18 +307,23 @@ services:
       # build/check_arch.sh, the architecture guard every Dockerfile runs first.
       additional_contexts:
         bpbuild: ./build
+        # bphome: the home app's package and its lock (home/requirements.txt).
+        bphome: ./home
     container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-front
     user: "7200:7200"
     # bphome's secrets (Task 1.7, plan Revision 6, calls 1 and 8): copies of the
     # probe-only store passwords and the derived read-only Qdrant token, nothing
-    # else. They are for the home app's store lights; until the home app lands,
-    # tests/container/test_probe_credentials.py probes the stores with them from
-    # this container.
+    # else. The home app's collector reads them for the store lights; the page
+    # never carries them (tests/container/test_home.py).
     group_add: ["7005"]
     ports:
       - "127.0.0.1:${BP_FRONT_PORT:-8080}:8080"
+    # s6-overlay runs Caddy and bphome as 7200 (plan Revision 6, call 3) and keeps
+    # its runtime state in /run, so the tmpfs carries that uid and is exec, for
+    # the same reason and with the same trade-off as python-services' /run above.
+    # /tmp stays noexec.
     tmpfs:
-      - /run
+      - /run:uid=7200,gid=7200,mode=0700,exec
       - /tmp
     volumes:
       - {type: volume, source: secrets, target: /secrets/bphome, read_only: true, volume: {subpath: bphome}}
@@ -329,7 +334,8 @@ services:
         condition: service_healthy
     healthcheck:
       <<: *health
-      # The image's check asks /healthz, which passes only when every service does.
+      # The image's check asks /healthz/front: Caddy answers and bphome's
+      # collector is running. /healthz stays the whole stack's answer.
       test: ["CMD", "/opt/bp/bin/healthcheck"]
 
 networks:

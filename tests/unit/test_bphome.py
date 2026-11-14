@@ -1,0 +1,830 @@
+"""Offline tests for home/bphome, the home app in -front (Task 1.7 S2, plan Revision 6).
+
+The app runs here with FastAPI's test client and fake sources, so the rules that do not
+need a stack are pinned in the required ``offline`` check: the read-only routes, one light
+per service, the render model (cache, "checking", "stale" after 30 s, never waiting on a
+source), the /healthz and /healthz/front split, reasons that never carry a secret, and
+pages with no script or style of their own. tests/container/test_home.py runs the same
+rules against the real stack.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import html as htmllib
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "home"))
+
+from bphome import app as home_app  # noqa: E402
+from bphome import probes  # noqa: E402
+from bphome.collector import Collector, Result, Source  # noqa: E402
+from bphome.lights import COVERED_BY, LIGHTS, WORDS  # noqa: E402
+from bphome.sanitize import sanitize  # noqa: E402
+from bphome.secrets import SecretStore  # noqa: E402
+
+BUNDLE = (REPO_ROOT / "images" / "python-services" / "rootfs" / "etc" / "s6-overlay"
+          / "user-bundles.d" / "user" / "contents.d")
+# The one compose service without a light, and why (plan Revision 6, call 4).
+EXEMPT = {"init": "one-shot: it runs once at start and exits; it has no service to light"}
+WRITE_METHODS = ("POST", "PUT", "PATCH", "DELETE", "OPTIONS")
+NAMES = [spec.name for spec in LIGHTS]
+
+
+class Clock:
+    def __init__(self, t: float = 1_800_000_000.0):
+        self.t = t
+
+    def __call__(self) -> float:
+        return self.t
+
+
+class Fake:
+    """A source whose next answer the test sets: a dict of results, or an exception."""
+
+    def __init__(self, lights: tuple[str, ...], answer=None):
+        self.lights = lights
+        self.answer = answer if answer is not None else {
+            n: Result("green", f"{n}: ok: fake") for n in lights}
+        self.calls = 0
+
+    async def __call__(self) -> dict[str, Result]:
+        self.calls += 1
+        if isinstance(self.answer, BaseException):
+            raise self.answer
+        if callable(self.answer):
+            return await self.answer()
+        return self.answer
+
+
+def fake_sources() -> dict[str, Fake]:
+    return {"postgres": Fake(("postgres",)), "qdrant": Fake(("qdrant",)),
+            "valkey": Fake(("valkey",)), "python-services": Fake(("python-services", "event-router")),
+            "front": Fake(("front",))}
+
+
+@pytest.fixture
+def secrets_dir(tmp_path) -> Path:
+    d = tmp_path / "bphome"
+    d.mkdir()
+    # Shaped like the real files: 43 base64url characters, and a dotted token.
+    (d / "postgres-bp-health").write_text("P" * 20 + "-pg-probe-value-EXAMPLE")
+    (d / "valkey-health").write_text("V" * 20 + "-vk-probe-value-EXAMPLE")
+    (d / "qdrant-token").write_text("EXAMPLEhead.EXAMPLEclaims.EXAMPLEsignature-qd")
+    return d
+
+
+def secret_values(d: Path) -> list[str]:
+    return [p.read_text().strip() for p in d.iterdir()]
+
+
+@pytest.fixture
+def home(secrets_dir):
+    """(client, collector, clock, fakes): the app with fake sources and a fake clock."""
+    clock = Clock()
+    fakes = fake_sources()
+    sources = [Source(key, fake.lights, fake) for key, fake in fakes.items()]
+    collector = Collector(sources, SecretStore(secrets_dir), clock=clock)
+    app = home_app.create_app(collector, clock=clock, start_collector=False)
+    return TestClient(app), collector, clock, fakes
+
+
+def run_round(collector: Collector) -> None:
+    asyncio.run(collector.run_round())
+
+
+def lights_of(html: str) -> dict[str, dict[str, str]]:
+    """Per light: its word and reason, read from the page's data attributes and text."""
+    out = {}
+    for m in re.finditer(r'<li class="light" data-light="([a-z0-9-]+)" data-state="([a-z]+)">'
+                         r'(.*?)</li>', html, re.S):
+        body = m.group(3)
+        word = re.search(r'<span class="word">(.*?)</span>', body).group(1)
+        reason = re.search(r'<span class="reason">(.*?)</span>', body).group(1)
+        out[m.group(1)] = {"state": m.group(2), "word": word, "reason": reason, "body": body}
+    return out
+
+
+# --- one light per service (call 4) ----------------------------------------------------
+
+
+def compose_services() -> dict[str, dict]:
+    proc = subprocess.run(["docker", "compose", "--env-file", "dev.env", "-f", "compose.yaml",
+                           "config", "--format", "json"], cwd=REPO_ROOT, capture_output=True,
+                          text=True, timeout=120,
+                          env={k: v for k, v in os.environ.items()
+                               if not k.startswith(("BP_", "COMPOSE_"))})
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout)["services"]
+
+
+def expected_lights() -> set[str]:
+    """Every long-running compose service, with -python-services expanded into its s6
+    services (stack-gateway is covered by the -python-services light), minus EXEMPT."""
+    services = compose_services()
+    want = set(services) - set(EXEMPT)
+    bundle = {p.name for p in BUNDLE.iterdir()}
+    want |= {s for s in bundle if s not in COVERED_BY}
+    assert set(COVERED_BY.values()) <= want
+    return want
+
+
+def test_every_service_has_a_light(home):
+    services = compose_services()
+    # The exemption is a rule about one-shots, not a free pass: init must be one.
+    for name in EXEMPT:
+        assert services[name].get("restart") == "no", name
+        assert any(d.get("condition") == "service_completed_successfully"
+                   for s in services.values() for k, d in (s.get("depends_on") or {}).items()
+                   if k == name), name
+    assert set(NAMES) == expected_lights()
+    assert len(NAMES) == len(set(NAMES))
+    client, collector, _, _ = home
+    run_round(collector)
+    page = client.get("/")
+    assert set(lights_of(page.text)) == set(NAMES)
+    assert set(lights_of(client.get("/system").text)) == set(NAMES)
+
+
+# --- render model (call 6) ---------------------------------------------------------------
+
+
+def test_checking_before_the_first_result(home):
+    client, _, _, _ = home
+    lights = lights_of(client.get("/").text)
+    assert {v["state"] for v in lights.values()} == {"checking"}
+    assert {v["word"] for v in lights.values()} == {"Checking"}
+    page = client.get("/").text
+    assert "0 of 6 healthy" in page
+
+
+def test_no_stale_as_live(home):
+    """A result older than 30 s reads "Stale" with its last-good time, never its old word."""
+    client, collector, clock, _ = home
+    run_round(collector)
+    good_at = clock.t
+    lights = lights_of(client.get("/").text)
+    assert {v["word"] for v in lights.values()} == {"Healthy"}
+    clock.t += 30
+    assert lights_of(client.get("/").text)["valkey"]["word"] == "Healthy"
+    clock.t += 1
+    page = client.get("/").text
+    lights = lights_of(page)
+    for name, light in lights.items():
+        assert (light["state"], light["word"]) == ("stale", "Stale"), name
+        assert "no result for 31 s" in light["reason"], light
+        assert home_app.when(good_at) in light["body"], light
+        assert "Healthy" not in light["body"]
+    assert "0 of 6 healthy" in page
+    assert client.get("/healthz").status_code == 503
+
+
+def test_last_good_time_survives_a_failure_then_goes_stale(home):
+    client, collector, clock, fakes = home
+    run_round(collector)
+    good_at = clock.t
+    clock.t += 10
+    fakes["valkey"].answer = ConnectionRefusedError(111, "Connection refused")
+    run_round(collector)
+    light = lights_of(client.get("/").text)["valkey"]
+    assert (light["state"], light["word"]) == ("red", "Down")
+    assert light["reason"] == "valkey: not reachable: connection refused"
+    assert f"Last good: {home_app.when(good_at)}" in light["body"]
+    assert "Fix: " in light["body"]
+    clock.t += 31
+    light = lights_of(client.get("/").text)["valkey"]
+    assert light["word"] == "Stale" and f"Last good: {home_app.when(good_at)}" in light["body"]
+
+
+def test_panel_isolated_when_source_down(home):
+    """One source down: its light reads not reachable with the last-good time and a fix
+    line; the others are unchanged; the page answers in under 2 s while a source hangs."""
+    client, collector, clock, fakes = home
+    run_round(collector)
+    before = lights_of(client.get("/").text)
+    good_at = clock.t
+    for key, fake in fakes.items():
+        clock.t += 10
+        saved = fake.answer
+        fake.answer = OSError(f"[Errno -2] Name does not resolve: {key}")
+        if key == "python-services":
+            fake.answer = socket.gaierror(-2, "Name does not resolve")
+        run_round(collector)
+        lights = lights_of(client.get("/").text)
+        for name in fake.lights:
+            assert lights[name]["word"] == "Down", (key, lights[name])
+            assert lights[name]["reason"].startswith(f"{name}: not reachable"), lights[name]
+            assert f"Last good: {home_app.when(good_at)}" in lights[name]["body"]
+            assert re.search(r"Fix: \S", lights[name]["body"])
+        for name in set(NAMES) - set(fake.lights):
+            assert lights[name]["word"] == before[name]["word"] == "Healthy", (key, name)
+            assert lights[name]["reason"] == before[name]["reason"]
+        fake.answer = saved
+        run_round(collector)
+        good_at = clock.t
+
+    # A source that never answers: the page does not wait for it.
+    hang = asyncio.Event()
+
+    async def never():
+        await hang.wait()
+        return {}
+
+    fakes["qdrant"].answer = never
+    clock.t += 10
+    worker = threading.Thread(target=run_round, args=(collector,), daemon=True)
+    worker.start()
+    try:
+        began = time.monotonic()
+        page = client.get("/")
+        assert page.status_code == 200
+        assert time.monotonic() - began < 2
+        assert lights_of(page.text)["valkey"]["word"] == "Healthy"
+    finally:
+        worker.join(timeout=10)
+    assert not worker.is_alive()
+    light = lights_of(client.get("/").text)["qdrant"]
+    assert (light["word"], light["reason"]) == ("Down", "qdrant: no answer within 4 s")
+
+
+def test_a_source_that_omits_a_light_marks_it_red(home):
+    client, collector, _, fakes = home
+    fakes["python-services"].answer = {"python-services": Result("green", "python-services: ok")}
+    run_round(collector)
+    light = lights_of(client.get("/").text)["event-router"]
+    assert light["word"] == "Down"
+    assert light["reason"] == "event-router: the source python-services reported nothing for it"
+    fakes["python-services"].answer = {
+        "python-services": Result("purple", "python-services: ok"),
+        "event-router": Result("green", "event-router: ok")}
+    run_round(collector)
+    lights = lights_of(client.get("/").text)
+    assert (lights["python-services"]["word"], lights["python-services"]["reason"]) == (
+        "Down", "python-services: the source python-services reported an unknown state")
+    assert lights["event-router"]["word"] == "Healthy"
+
+
+def test_amber_reads_degraded(home):
+    client, collector, _, fakes = home
+    fakes["valkey"].answer = {"valkey": Result("amber", "valkey: degraded: slow")}
+    run_round(collector)
+    page = client.get("/").text
+    assert lights_of(page)["valkey"]["word"] == "Degraded"
+    assert "5 of 6 healthy" in page
+
+
+# --- /healthz and /healthz/front (call 9) ------------------------------------------------
+
+
+def test_healthz_is_the_whole_stack_and_healthz_front_is_the_front(home):
+    client, collector, clock, fakes = home
+    # Before the first round: nothing is known, so the stack is not green.
+    r = client.get("/healthz")
+    assert r.status_code == 503
+    assert r.text.splitlines()[0] == "healthz: 0 of 6 services healthy; not healthy: " + \
+        ", ".join(NAMES)
+    collector.round_started_at = clock.t
+    assert client.get("/healthz/front").status_code == 200
+    run_round(collector)
+    r = client.get("/healthz")
+    assert (r.status_code, r.text) == (200, "healthz: ok: 6 of 6 services healthy\n")
+    assert r.headers["content-type"].startswith("text/plain")
+    fakes["python-services"].answer = {
+        "python-services": Result("red", "stack-gateway: the relay failed"),
+        "event-router": Result("red", "event-router: GET /health failed")}
+    run_round(collector)
+    r = client.get("/healthz")
+    assert r.status_code == 503
+    assert r.text == ("healthz: 4 of 6 services healthy; not healthy: python-services, event-router\n"
+                      "python-services: down: stack-gateway: the relay failed\n"
+                      "event-router: down: event-router: GET /health failed\n")
+    # The front door's own check does not follow the other services...
+    front = client.get("/healthz/front")
+    assert front.status_code == 200, front.text
+    assert front.text.startswith("healthz/front: ok: the home app answers; the collector "
+                                 "started a round 0 s ago")
+    assert client.head("/healthz/front").status_code == 200
+    # ...but it does follow the collector: a stalled collector fails it.
+    clock.t += 31
+    front = client.get("/healthz/front")
+    assert front.status_code == 503
+    assert front.text == "healthz/front: the collector has not started a round for 31 s\n"
+
+
+def test_healthz_front_fails_before_the_collector_runs(home):
+    client, _, _, _ = home
+    r = client.get("/healthz/front")
+    assert (r.status_code, r.text) == (503, "healthz/front: the collector has not started\n")
+
+
+class EndsAtOnce(Collector):
+    async def run_forever(self) -> None:
+        await self.run_round()
+
+
+def test_healthz_front_fails_when_the_collector_task_ends(secrets_dir):
+    clock = Clock()
+    fakes = fake_sources()
+    collector = EndsAtOnce([Source(k, f.lights, f) for k, f in fakes.items()],
+                           SecretStore(secrets_dir), clock=clock)
+    with TestClient(home_app.create_app(collector, clock=clock)) as client:
+        deadline = time.monotonic() + 10
+        while collector.round_started_at is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        time.sleep(0.2)
+        r = client.get("/healthz/front")
+        assert (r.status_code, r.text) == (503, "healthz/front: the collector stopped\n")
+        assert client.get("/healthz").status_code == 200
+
+
+def test_head_never_carries_a_body():
+    """ReadOnly drops the body of a HEAD response itself, whatever the app sends (the
+    test client and uvicorn would also drop it; this does not rely on them)."""
+    sent = []
+
+    async def app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200,
+                    "headers": [(b"content-length", b"5")]})
+        await send({"type": "http.response.body", "body": b"hello"})
+
+    async def send(message):
+        sent.append(message)
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    for method, body in (("HEAD", b""), ("GET", b"hello")):
+        sent.clear()
+        asyncio.run(home_app.ReadOnly(app)({"type": "http", "method": method, "path": "/"},
+                                          receive, send))
+        assert sent[1]["body"] == body, method
+        assert (b"cache-control", b"no-store") in sent[0]["headers"], method
+
+
+# --- read-only (call 11) --------------------------------------------------------------------
+
+
+def test_home_is_read_only(home):
+    client, collector, _, _ = home
+    run_round(collector)
+    collector.round_started_at = collector.clock()
+    assert set(home_app.ROUTES) == {"/", "/system", "/healthz", "/healthz/front",
+                                    *(path for path, _ in home_app.NAV)}
+    for path in (*home_app.ROUTES, "/no-such-page", "/static/x.css"):
+        for method in WRITE_METHODS:
+            r = client.request(method, path)
+            assert r.status_code == 405, (method, path, r.status_code)
+            assert r.headers["allow"] == "GET, HEAD", (method, path)
+            assert "set-cookie" not in r.headers
+    for path in home_app.ROUTES:
+        get = client.get(path)
+        head = client.head(path)
+        assert get.status_code in (200, 503) and head.status_code == get.status_code, path
+        assert get.content and head.content == b"", path
+        assert "set-cookie" not in get.headers and "set-cookie" not in head.headers, path
+        assert get.headers["cache-control"] == "no-store", path
+    # No API documentation, no schema.
+    for path in ("/docs/", "/redoc", "/openapi.json", "/docs/oauth2-redirect"):
+        assert client.get(path).status_code == 404, path
+    assert client.get("/docs").text.count("Not installed in this build") >= 1
+
+
+def test_pages_have_no_script_style_form_or_action(home):
+    """S3 switches on a strict content security policy; S2 pages must already pass it.
+    Revision 6, call 22: no action buttons, no search box, no version line."""
+    client, collector, _, _ = home
+    run_round(collector)
+    for path in home_app.ROUTES:
+        if path.startswith("/healthz"):
+            continue
+        html = client.get(path).text
+        lower = html.lower()
+        assert "<script" not in lower and "<style" not in lower, path
+        assert not re.search(r"\sstyle\s*=", lower), path
+        assert not re.search(r"\son[a-z]+\s*=", lower), path
+        for tag in ("<form", "<button", "<input", "<textarea", "<select", "<iframe"):
+            assert tag not in lower, (path, tag)
+        assert "version" not in lower, path
+        assert "<!doctype html>" in lower and '<html lang="en">' in lower
+        # Every navigation entry is a link to its own path on this origin.
+        for nav_path, label in home_app.NAV:
+            assert f'<a href="{nav_path}"' in html, (path, nav_path)
+            assert f">{label}</a>" in html
+
+
+def test_every_other_panel_tells_the_truth(home):
+    """Revision 6, call 18: not-installed views say so with a grey word; the band and
+    Activity are not connected in this build; no sample data."""
+    client, collector, _, _ = home
+    run_round(collector)
+    page = client.get("/").text
+    panels = dict(re.findall(r'<section class="panel" data-panel="([a-z-]+)">(.*?)</section>',
+                             page, re.S))
+    assert set(panels) == {"project", "needs-you", "activity", "memory", "codehardener",
+                           "compliance", "docs", "economics", "system"}
+    for name in ("project", "activity"):
+        assert '<span class="word" data-state="none">Not connected in this build</span>' \
+            in panels[name], name
+    for name in ("needs-you", "memory", "codehardener", "compliance", "docs", "economics"):
+        assert '<span class="word" data-state="none">Not installed in this build</span>' \
+            in panels[name], name
+    for path, label in home_app.NAV:
+        if path in ("/", "/system"):
+            continue
+        view = client.get(path)
+        assert view.status_code == 200, path
+        # Call 18: every navigation entry's view says "Not installed in this build".
+        assert '<span class="word" data-state="none">Not installed in this build</span>' \
+            in view.text, path
+        assert "<script" not in view.text.lower()
+        assert f"<h1>{label}</h1>" in view.text
+    # No number on the page but the health count and the lights' own times.
+    text = htmllib.unescape(re.sub(r"<[^>]+>", " ", page))
+    numbers = set(re.findall(r"\b\d+\b", text))
+    allowed = {"6"} | set(re.findall(r"\d+", " ".join(
+        home_app.when(collector.entries[n].checked_at) for n in NAMES)))
+    assert numbers <= allowed | {"0"}, numbers - allowed
+
+
+def test_reasons_are_escaped(home):
+    client, collector, _, fakes = home
+    fakes["valkey"].answer = {"valkey": Result("red", 'valkey: <script>alert("x")</script> & co')}
+    run_round(collector)
+    page = client.get("/").text
+    assert "<script>" not in page
+    assert "valkey: &lt;script&gt;alert(&#34;x&#34;)&lt;/script&gt; &amp; co" in page
+
+
+# --- secrets (Revision 4, Revision 6 call 1) ---------------------------------------------
+
+
+def test_reason_has_no_secret(home, secrets_dir):
+    """A source error that carries a secret, its URL-encoded form or a URL with
+    credentials never reaches the page or /healthz."""
+    client, collector, _, fakes = home
+    pg, vk, qd = (secrets_dir / n for n in ("postgres-bp-health", "valkey-health", "qdrant-token"))
+    pg_value, vk_value, qd_value = pg.read_text(), vk.read_text(), qd.read_text()
+    fakes["postgres"].answer = RuntimeError(f"login as bp_health with {pg_value} failed")
+    fakes["valkey"].answer = {"valkey": Result(
+        "red", f"valkey: redis://health:{urllib.parse.quote(vk_value + '/x')}@valkey:6379 refused")}
+    fakes["qdrant"].answer = OSError(f"api-key {qd_value[:30]}{qd_value[30:]} rejected; "
+                                     f"Bearer {urllib.parse.quote_plus(qd_value)}")
+    run_round(collector)
+    page = client.get("/").text
+    health = client.get("/healthz").text
+    for value in (pg_value, vk_value, qd_value):
+        for form in (value, urllib.parse.quote(value), urllib.parse.quote_plus(value),
+                     value[:16], value[-16:]):
+            assert form not in page and form not in health, "a credential form reached a response"
+    lights = lights_of(page)
+    assert lights["postgres"]["reason"] == "postgres: not reachable: login as bp_health with " \
+                                           "[redacted] failed"
+    assert "redis://[redacted]@valkey:6379" in lights["valkey"]["reason"]
+    assert lights["qdrant"]["reason"].count("[redacted]") == 2
+
+
+def test_sanitize_rules():
+    values = ["s3cr3t-value-EXAMPLE-0123456789"]
+    assert sanitize("x s3cr3t-value-EXAMPLE-0123456789 y", values) == "x [redacted] y"
+    assert sanitize("https://u:p@host/x", []) == "https://[redacted]@host/x"
+    assert sanitize("line one\nline two\x1b[0m", []) == "line one line two [0m"
+    assert len(sanitize("a" * 1000, [])) == 240
+    # A value the store cannot redact on its own: too short to be a credential is
+    # still redacted when it is a loaded value.
+    assert sanitize("pw=abc", ["abc"]) == "pw=[redacted]"
+    odd = "a/b+c=d e&f"
+    for form in (urllib.parse.quote(odd, safe=""), urllib.parse.quote(odd),
+                 urllib.parse.quote_plus(odd)):
+        assert sanitize(f"x {form} y", [odd]) == "x [redacted] y", form
+
+
+def test_no_service_token_in_browser(home, secrets_dir):
+    """Every value under /secrets/bphome: in no response body or header of any route,
+    in any light state."""
+    client, collector, clock, fakes = home
+    values = secret_values(secrets_dir)
+    for answer in (None, ConnectionRefusedError(111, "refused")):
+        for fake in fakes.values():
+            if answer is not None:
+                fake.answer = answer
+        run_round(collector)
+        collector.round_started_at = clock.t
+        for path in (*home_app.ROUTES, "/nope"):
+            for method in ("GET", "HEAD", "POST"):
+                r = client.request(method, path)
+                blob = r.text + json.dumps(dict(r.headers))
+                for value in values:
+                    assert value not in blob, (path, method)
+                    assert value[:16] not in blob, (path, method)
+
+
+def test_secret_store_reads_only_regular_files(secrets_dir, tmp_path):
+    store = SecretStore(secrets_dir)
+    assert store.read("valkey-health") == (secrets_dir / "valkey-health").read_text()
+    (tmp_path / "elsewhere").write_text("EXAMPLE-not-a-bphome-secret-value")
+    (secrets_dir / "linked").symlink_to(tmp_path / "elsewhere")
+    with pytest.raises(probes.ProbeError, match="cannot read the credential linked"):
+        store.read("linked")
+    (secrets_dir / "empty").write_text("\n")
+    with pytest.raises(probes.ProbeError, match="the credential empty is empty"):
+        store.read("empty")
+    with pytest.raises(probes.ProbeError, match="cannot read the credential absent"):
+        store.read("absent")
+    (secrets_dir / "folder").mkdir()
+    with pytest.raises(probes.ProbeError, match="credential folder: not a regular file"):
+        store.read("folder")
+    (secrets_dir / "huge").write_text("x" * 9000)
+    with pytest.raises(probes.ProbeError, match="credential huge: larger than 8192 bytes"):
+        store.read("huge")
+    (secrets_dir / "accented").write_bytes(b"caf\xc3\xa9-EXAMPLE")
+    with pytest.raises(probes.ProbeError, match="credential accented: not ASCII"):
+        store.read("accented")
+    for bad in ("../valkey-health", ".hidden", ""):
+        with pytest.raises(probes.ProbeError, match="not a plain file name"):
+            store.read(bad)
+    # Every readable value is one to redact; the link is not followed, and what
+    # cannot be read is skipped.
+    assert sorted(store.values()) == sorted(
+        [(secrets_dir / n).read_text() for n in ("postgres-bp-health", "valkey-health",
+                                                 "qdrant-token")])
+
+
+# --- probes against fake servers --------------------------------------------------------
+
+
+class FakeServer:
+    """A TCP server on loopback that answers each connection with ``reply(data)``."""
+
+    def __init__(self, reply):
+        self.reply = reply
+        self.sock = socket.create_server(("127.0.0.1", 0))
+        self.port = self.sock.getsockname()[1]
+        self.received: list[bytes] = []
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def serve(self):
+        while True:
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                return
+            with conn:
+                conn.settimeout(10)
+                data = b""
+                try:
+                    while b"\r\n\r\n" not in data and not data.endswith(b"PING\r\n"):
+                        chunk = conn.recv(4096)
+                        if not chunk:
+                            break
+                        data += chunk
+                    self.received.append(data)
+                    answer = self.reply(data)
+                    if answer is None:
+                        time.sleep(6)
+                    else:
+                        conn.sendall(answer)
+                except OSError:
+                    pass
+
+    def close(self):
+        self.sock.close()
+
+
+def http(status: int, body: str, reason: str = "OK") -> bytes:
+    data = body.encode()
+    return (f"HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\n"
+            f"Content-Length: {len(data)}\r\nConnection: close\r\n\r\n").encode() + data
+
+
+def collect(source: Source, store: SecretStore) -> dict[str, Result]:
+    collector = Collector([source], store, clock=Clock())
+    asyncio.run(collector.run_round())
+    return {n: collector.entries[n] for n in source.lights}
+
+
+def test_valkey_probe(secrets_dir):
+    store = SecretStore(secrets_dir)
+    ok = FakeServer(lambda data: b"+OK\r\n+PONG\r\n")
+    refused = FakeServer(lambda data: b"-WRONGPASS invalid username-password pair\r\n")
+    silent = FakeServer(lambda data: None)
+    noperm = FakeServer(lambda data: b"+OK\r\n-NOPERM this user has no permissions to run "
+                                     b"the 'ping' command\r\n")
+    odd = FakeServer(lambda data: b"+OK\r\n:1\r\n")
+    notok = FakeServer(lambda data: b"+QUEUED\r\n+PONG\r\n")
+    try:
+        r = collect(probes.valkey_source(store, "127.0.0.1", ok.port), store)["valkey"]
+        assert (r.state, r.reason) == ("green", "valkey: ok: the probe user health got PONG")
+        sent = ok.received[0]
+        assert sent.startswith(b"*3\r\n$4\r\nAUTH\r\n$6\r\nhealth\r\n")
+        assert sent.endswith(b"*1\r\n$4\r\nPING\r\n")
+        r = collect(probes.valkey_source(store, "127.0.0.1", refused.port), store)["valkey"]
+        assert (r.state, r.reason) == ("red", "valkey: the probe user health was refused: "
+                                              "WRONGPASS invalid username-password pair")
+        r = collect(probes.valkey_source(store, "127.0.0.1", silent.port), store)["valkey"]
+        assert (r.state, r.reason) == ("red", "valkey: no answer within 4 s")
+        r = collect(probes.valkey_source(store, "127.0.0.1", noperm.port), store)["valkey"]
+        assert (r.state, r.reason) == ("red", "valkey: PING was refused: NOPERM this user has no "
+                                              "permissions to run the 'ping' command")
+        r = collect(probes.valkey_source(store, "127.0.0.1", odd.port), store)["valkey"]
+        assert (r.state, r.reason) == ("red", "valkey: PING did not answer PONG")
+        r = collect(probes.valkey_source(store, "127.0.0.1", notok.port), store)["valkey"]
+        assert (r.state, r.reason) == ("red", "valkey: AUTH did not answer OK")
+    finally:
+        for s in (ok, refused, silent, noperm, odd, notok):
+            s.close()
+
+
+def test_qdrant_probe(secrets_dir):
+    store = SecretStore(secrets_dir)
+    token = (secrets_dir / "qdrant-token").read_text()
+    ok = FakeServer(lambda d: http(200, '{"result":{"collections":[{"name":"bp_health"}]},'
+                                        '"status":"ok"}'))
+    refused = FakeServer(lambda d: http(403, "InvalidSignature", "Forbidden"))
+    junk = FakeServer(lambda d: http(200, "not json"))
+    notlist = FakeServer(lambda d: http(200, '{"result":{"collections":"bp_health"}}'))
+    none = FakeServer(lambda d: http(200, '{"result":{"collections":[]},"status":"ok"}'))
+    broken = FakeServer(lambda d: http(500, "panic", "Internal Server Error"))
+    try:
+        r = collect(probes.qdrant_source(store, "127.0.0.1", ok.port), store)["qdrant"]
+        assert (r.state, r.reason) == ("green", "qdrant: ok: the read-only token lists "
+                                                "1 collection")
+        request = ok.received[0].decode()
+        assert request.startswith("GET /collections HTTP/1.0\r\n")
+        assert f"\r\napi-key: {token}\r\n" in request
+        r = collect(probes.qdrant_source(store, "127.0.0.1", refused.port), store)["qdrant"]
+        assert (r.state, r.reason) == ("red", "qdrant: the read-only token was refused: "
+                                              "HTTP 403 InvalidSignature")
+        r = collect(probes.qdrant_source(store, "127.0.0.1", junk.port), store)["qdrant"]
+        assert (r.state, r.reason) == ("red", "qdrant: GET /collections did not answer the "
+                                              "collection list")
+        r = collect(probes.qdrant_source(store, "127.0.0.1", notlist.port), store)["qdrant"]
+        assert (r.state, r.reason) == ("red", "qdrant: GET /collections did not answer the "
+                                              "collection list")
+        r = collect(probes.qdrant_source(store, "127.0.0.1", none.port), store)["qdrant"]
+        assert (r.state, r.reason) == ("green", "qdrant: ok: the read-only token lists "
+                                                "0 collections")
+        r = collect(probes.qdrant_source(store, "127.0.0.1", broken.port), store)["qdrant"]
+        assert (r.state, r.reason) == ("red", "qdrant: GET /collections answered 500")
+    finally:
+        for s in (ok, refused, junk, notlist, none, broken):
+            s.close()
+
+
+def gateway_report(*entries, error=None) -> str:
+    body = {"schema": "bp-service-health/1",
+            "services": [{"name": n, "state": s, "reason": r} for n, s, r in entries]}
+    if error:
+        body["error"] = error
+    return json.dumps(body)
+
+
+def test_gateway_probe_fills_python_services_and_its_services(secrets_dir):
+    store = SecretStore(secrets_dir)
+    green = FakeServer(lambda d: http(200, gateway_report(
+        ("event-router", "green", "event-router: ok: version 1.1.3"),
+        ("stack-gateway", "green", "stack-gateway: ok: relay"))))
+    down = FakeServer(lambda d: http(503, gateway_report(
+        ("event-router", "red", "event-router: GET /health failed"),
+        ("stack-gateway", "amber", "stack-gateway: slow")), "Service Unavailable"))
+    empty = FakeServer(lambda d: http(503, gateway_report(error="no service is installed"),
+                                      "Service Unavailable"))
+    other = FakeServer(lambda d: http(200, gateway_report(
+        ("event-router", "green", "event-router: ok")).replace("bp-service-health/1",
+                                                               "bp-service-health/2")))
+    nogw = FakeServer(lambda d: http(503, gateway_report(
+        ("event-router", "green", "event-router: ok: version 1.1.3")), "Service Unavailable"))
+    try:
+        r = collect(probes.gateway_source(store, "127.0.0.1", green.port), store)
+        assert {n: (x.state, x.reason) for n, x in r.items()} == {
+            "python-services": ("green", "stack-gateway: ok: relay"),
+            "event-router": ("green", "event-router: ok: version 1.1.3")}
+        assert green.received[0].startswith(b"GET /healthz/services HTTP/1.0\r\n")
+        r = collect(probes.gateway_source(store, "127.0.0.1", down.port), store)
+        assert {n: x.state for n, x in r.items()} == {"python-services": "amber",
+                                                      "event-router": "red"}
+        r = collect(probes.gateway_source(store, "127.0.0.1", empty.port), store)
+        assert {n: (x.state, x.reason) for n, x in r.items()} == {
+            "python-services": ("red", "python-services: no service is installed"),
+            "event-router": ("red", "event-router: python-services reported no entry for it")}
+        r = collect(probes.gateway_source(store, "127.0.0.1", other.port), store)
+        assert {n: (x.state, x.reason) for n, x in r.items()} == {
+            n: ("red", f"{n}: GET /healthz/services did not answer the service list (HTTP 200)")
+            for n in ("python-services", "event-router")}
+        r = collect(probes.gateway_source(store, "127.0.0.1", nogw.port), store)
+        assert {n: (x.state, x.reason) for n, x in r.items()} == {
+            "python-services": ("red", "python-services: stack-gateway reported no entry for "
+                                       "itself"),
+            "event-router": ("green", "event-router: ok: version 1.1.3")}
+        port = free_port()
+        r = collect(probes.gateway_source(store, "127.0.0.1", port), store)
+        assert {n: x.reason for n, x in r.items()} == {
+            "python-services": "python-services: not reachable: connection refused",
+            "event-router": "event-router: not reachable: connection refused"}
+    finally:
+        for s in (green, down, empty, other, nogw):
+            s.close()
+
+
+def test_front_probe(secrets_dir):
+    store = SecretStore(secrets_dir)
+    ok = FakeServer(lambda d: http(200, "healthz/front: ok: the home app answers"))
+    bad = FakeServer(lambda d: http(502, "", "Bad Gateway"))
+    garbled = FakeServer(lambda d: b"HTTP/1.1 OK fine\r\n\r\nbody")
+    banner = FakeServer(lambda d: b"SSH-2.0-OpenSSH_9.9\r\n")
+    try:
+        r = collect(probes.front_source(store, "127.0.0.1", ok.port), store)["front"]
+        assert (r.state, r.reason) == ("green", "healthz/front: ok: the home app answers")
+        assert ok.received[0].startswith(b"GET /healthz/front HTTP/1.0\r\n")
+        r = collect(probes.front_source(store, "127.0.0.1", bad.port), store)["front"]
+        assert (r.state, r.reason) == ("red", "front: GET /healthz/front answered 502")
+        for server in (garbled, banner):
+            r = collect(probes.front_source(store, "127.0.0.1", server.port), store)["front"]
+            assert (r.state, r.reason) == ("red", "front: GET /healthz/front did not answer HTTP")
+    finally:
+        for server in (ok, bad, garbled, banner):
+            server.close()
+
+
+class FakePg:
+    """Stands in for pg8000.native.Connection; records what the probe passed."""
+
+    calls: list[dict] = []
+    behaviour: object = None
+
+    def __init__(self, **kwargs):
+        FakePg.calls.append(kwargs)
+        if isinstance(FakePg.behaviour, BaseException):
+            raise FakePg.behaviour
+
+    rows: object = None
+
+    def run(self, sql):
+        if FakePg.rows is not None:
+            return FakePg.rows
+        return [[1]] if sql == "SELECT 1" else []
+
+    def close(self):
+        pass
+
+
+def test_postgres_probe(secrets_dir, monkeypatch):
+    import pg8000.exceptions
+    import pg8000.native
+    monkeypatch.setattr(pg8000.native, "Connection", FakePg)
+    store = SecretStore(secrets_dir)
+    password = (secrets_dir / "postgres-bp-health").read_text()
+    FakePg.calls, FakePg.behaviour, FakePg.rows = [], None, None
+    r = collect(probes.postgres_source(store, "db.invalid", 5432), store)["postgres"]
+    assert (r.state, r.reason) == ("green", "postgres: ok: bp_health logged in and ran SELECT 1")
+    assert FakePg.calls == [{"user": "bp_health", "password": password, "host": "db.invalid",
+                             "port": 5432, "database": "postgres", "timeout": 3.5,
+                             "application_name": "bphome-light"}]
+    FakePg.behaviour = pg8000.exceptions.DatabaseError(
+        {"S": "FATAL", "C": "28P01", "M": 'password authentication failed for user "bp_health"'})
+    r = collect(probes.postgres_source(store, "db.invalid", 5432), store)["postgres"]
+    assert r.state == "red"
+    assert r.reason == ('postgres: bp_health was refused: password authentication failed for '
+                        'user "bp_health"')
+    assert "recreate the postgres-data volume" in r.fix
+    FakePg.behaviour = pg8000.exceptions.InterfaceError(
+        "Can't create a connection to host db.invalid and port 5432")
+    r = collect(probes.postgres_source(store, "db.invalid", 5432), store)["postgres"]
+    assert (r.state, r.reason) == ("red", "postgres: not reachable: Can't create a connection to "
+                                          "host db.invalid and port 5432")
+    FakePg.behaviour = pg8000.exceptions.DatabaseError(
+        {"S": "FATAL", "C": "53300", "M": "too many connections for role \"bp_health\""})
+    r = collect(probes.postgres_source(store, "db.invalid", 5432), store)["postgres"]
+    assert (r.state, r.reason, r.fix) == (
+        "red", 'postgres: SELECT 1 failed: too many connections for role "bp_health"', None)
+    FakePg.behaviour, FakePg.rows = None, [[2]]
+    r = collect(probes.postgres_source(store, "db.invalid", 5432), store)["postgres"]
+    assert (r.state, r.reason) == ("red", "postgres: SELECT 1 did not answer 1")
+    FakePg.rows = None
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def test_default_sources_cover_every_light(secrets_dir):
+    sources = probes.default_sources(SecretStore(secrets_dir))
+    covered = [n for s in sources for n in s.lights]
+    assert sorted(covered) == sorted(NAMES)
+    assert {s.key for s in sources} == {"postgres", "qdrant", "valkey", "python-services",
+                                        "front"}
+    assert set(WORDS) == {"green", "amber", "red", "checking", "stale"}

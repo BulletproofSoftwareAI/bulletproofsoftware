@@ -315,10 +315,13 @@ together with the pydantic and pyyaml overrides.
   token into the `-python-services` log. Caddy has no `log` directive here, so the front door logs nothing.
   Upstream fix: header only, or redact the query in the access log.
 
-By design, not an upstream item: **`/healthz` answers its one-line failure reason without a
-token** (for example `healthcheck: event-router: event-router: GET /health failed:
-ConnectionRefusedError`). It names the failing check and the error class, never a secret, and the
-front door is published on 127.0.0.1 only.
+By design, not an upstream item: **`/healthz` answers its failure reasons without a token**
+(since Task 1.7 the home app serves it: a summary line, then one line per light that is not
+healthy, for example `event-router: down: event-router: GET /health failed:
+ConnectionRefusedError`). It names the failing check and the error, never a secret: every reason
+is cleaned of each value under `/secrets/bphome` (raw and URL-encoded), of URL credentials and of
+control characters before it is stored (`home/bphome/sanitize.py`), and the front door is
+published on 127.0.0.1 only.
 
 # Backlog
 

@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block main %}
+<h1>Overview</h1>
+{% for key, heading, word, line in panels %}
+<section class="panel" data-panel="{{ key }}">
+<h2>{{ heading }}</h2>
+<p><span class="dot" data-state="none" aria-hidden="true"></span> <span class="word" data-state="none">{{ word }}</span></p>
+<p>{{ line }}</p>
+</section>
+{% endfor %}
+<section class="panel" data-panel="system">
+<h2>System</h2>
+{% include "lights.html" %}
+</section>
+{% endblock %}

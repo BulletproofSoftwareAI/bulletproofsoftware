@@ -193,7 +193,7 @@ def test_front_healthcheck_fails_closed():
     check = "/opt/bp/bin/healthcheck"
     proc = run_image(image, user, [], entrypoint=check)
     assert proc.returncode == 1
-    assert proc.stdout.startswith("healthcheck: GET http://127.0.0.1:8080/healthz failed: "
+    assert proc.stdout.startswith("healthcheck: GET http://127.0.0.1:8080/healthz/front failed: "
                                   "ConnectionRefusedError"), proc.stdout
     proc = run_image(image, user, [], entrypoint=check,
                      env={"BP_FRONT_HEALTH_URL": "http://example.invalid/healthz"})
@@ -202,11 +202,11 @@ def test_front_healthcheck_fails_closed():
 
 
 def test_long_running_roles_start_their_supervisor_or_server():
-    """Task 1.5: -python-services runs s6-overlay's /init, -front runs Caddy on its
-    Caddyfile; the placeholder start scripts that refused to run are gone."""
+    """Task 1.5: -python-services runs s6-overlay's /init; since Task 1.7 (plan
+    Revision 6, call 3) -front does too, and s6 runs Caddy on its Caddyfile and
+    bphome; the placeholder start scripts that refused to run are gone."""
     images = own_images()
-    want = {"python-services": '["/init"]',
-            "front": '["/usr/bin/caddy","run","--config","/etc/caddy/Caddyfile","--adapter","caddyfile"]'}
+    want = {"python-services": '["/init"]', "front": '["/init"]'}
     for role, entrypoint in want.items():
         image, user = images[role]
         proc = subprocess.run(["docker", "image", "inspect", "-f", "{{json .Config.Entrypoint}}",
@@ -219,6 +219,13 @@ def test_long_running_roles_start_their_supervisor_or_server():
                                    "caddyfile"], entrypoint="/usr/bin/caddy",
                      env={"HOME": "/tmp", "XDG_CONFIG_HOME": "/tmp/c", "XDG_DATA_HOME": "/tmp/d"})
     assert proc.returncode == 0 and "Valid configuration" in proc.stdout + proc.stderr, proc
+    proc = run_image(image, user, ["-c", "ls /etc/s6-overlay/user-bundles.d/user/contents.d; "
+                                         "tail -n 1 /etc/s6-overlay/s6-rc.d/caddy/run; "
+                                         "tail -n 1 /etc/s6-overlay/s6-rc.d/bphome/run"])
+    assert proc.stdout.split("\n") == [
+        "bphome", "caddy",
+        "exec /usr/bin/caddy run --config /etc/caddy/Caddyfile --adapter caddyfile",
+        "exec /opt/bp/libexec/bphome-serve", ""], proc.stdout
 
 
 def test_pinned_third_party_versions_are_what_ships():
@@ -230,10 +237,12 @@ def test_pinned_third_party_versions_are_what_ships():
     caddy_ver = re.search(r"^require github\.com/caddyserver/caddy/v2 v(\S+)$",
                           (REPO_ROOT / "build" / "caddy" / "go.mod").read_text(), re.M)[1]
     images = own_images()
-    image, user = images["python-services"]
     # s6-overlay-[0-9]*: the overlay itself, not its s6-overlay-helpers package.
-    proc = run_image(image, user, ["-c", "ls -d /package/admin/s6-overlay-[0-9]*"])
-    assert proc.stdout.split() == [f"/package/admin/s6-overlay-{lock['s6-overlay']['version']}"], proc
+    for role in ("python-services", "front"):
+        image, user = images[role]
+        proc = run_image(image, user, ["-c", "ls -d /package/admin/s6-overlay-[0-9]*"])
+        assert proc.stdout.split() == [
+            f"/package/admin/s6-overlay-{lock['s6-overlay']['version']}"], (role, proc)
     image, user = images["front"]
     proc = run_image(image, user, ["version"], entrypoint="/usr/bin/caddy")
     assert proc.stdout.startswith(f"v{caddy_ver} "), proc.stdout

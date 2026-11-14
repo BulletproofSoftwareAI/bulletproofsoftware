@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ title }} - BulletproofSoftware.ai</title>
+</head>
+<body>
+<header>
+<p class="brand">BulletproofSoftware.ai</p>
+<p class="count">{{ healthy }} of {{ total }} healthy</p>
+</header>
+<nav aria-label="Main">
+<ul>
+{% for path, label in nav %}
+<li><a href="{{ path }}"{% if path == current %} aria-current="page"{% endif %}>{{ label }}</a></li>
+{% endfor %}
+</ul>
+</nav>
+<main>
+{% block main %}{% endblock %}
+</main>
+</body>
+</html>
