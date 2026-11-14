@@ -198,7 +198,11 @@
           "required": true
         }
       },
-      "entrypoint": null,
+      "entrypoint": [
+        "/bin/sh",
+        "-c",
+        "umask 077 && printf \"SET log_statement = 'none' \\\\\\\\g\\nSET log_min_error_statement = 'panic' \\\\\\\\g\\nCREATE ROLE bp_health LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 4 PASSWORD '%s' \\\\\\\\g\\n\" \"$$(cat /secrets/postgres/bp-health)\" > /docker-entrypoint-initdb.d/10-bp-health.sql && exec docker-entrypoint.sh postgres"
+      ],
       "environment": {
         "PGDATA": "/var/lib/postgresql/data",
         "POSTGRES_INITDB_ARGS": "--auth=scram-sha-256",
@@ -246,7 +250,8 @@
       ],
       "tmpfs": [
         "/var/run/postgresql",
-        "/tmp"
+        "/tmp",
+        "/docker-entrypoint-initdb.d:uid=999,gid=999,mode=0700"
       ],
       "user": "999:999",
       "volumes": [
@@ -377,7 +382,7 @@
       "entrypoint": [
         "/bin/sh",
         "-c",
-        "umask 077 && printf 'service:\\n  api_key: \"%s\"\\nstorage:\\n  storage_path: /qdrant/storage\\n  snapshots_path: /qdrant/snapshots\\n' \"$$(cat /secrets/qdrant/api-key)\" > /run/qdrant/config.yaml && exec /qdrant/qdrant --config-path /run/qdrant/config.yaml"
+        "umask 077 && printf 'service:\\n  api_key: \"%s\"\\n  jwt_rbac: true\\nstorage:\\n  storage_path: /qdrant/storage\\n  snapshots_path: /qdrant/snapshots\\n' \"$$(cat /secrets/qdrant/api-key)\" > /run/qdrant/config.yaml && exec /qdrant/qdrant --config-path /run/qdrant/config.yaml"
       ],
       "group_add": [
         "7002"
@@ -456,7 +461,7 @@
       "entrypoint": [
         "/bin/sh",
         "-c",
-        "umask 077 && printf 'requirepass \"%s\"\\ndir /data\\nappendonly yes\\n' \"$$(cat /secrets/valkey/password)\" > /run/valkey/valkey.conf && exec valkey-server /run/valkey/valkey.conf"
+        "umask 077 && printf 'user health on >%s resetkeys resetchannels -@all +ping\\nrequirepass \"%s\"\\ndir /data\\nappendonly yes\\n' \"$$(cat /secrets/valkey/health)\" \"$$(cat /secrets/valkey/password)\" > /run/valkey/valkey.conf && exec valkey-server /run/valkey/valkey.conf"
       ],
       "group_add": [
         "7003"

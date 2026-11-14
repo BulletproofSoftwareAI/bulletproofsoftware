@@ -308,6 +308,28 @@ def test_store_healthchecks_authenticate_with_their_own_secret():
     assert "ping" in vk and "PONG" in vk
 
 
+def test_stores_accept_only_scoped_probe_credentials():
+    """Plan Revision 6, call 1: each store accepts the home app's probe credential, which
+    can do one thing. tests/container/test_probe_credentials.py runs them for real."""
+    cfg = base()
+    pg = " ".join(services(cfg)["postgres"]["entrypoint"])
+    assert re.search(r"CREATE ROLE bp_health LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT "
+                     r"NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 4 PASSWORD '%s' ", pg), pg
+    assert "GRANT" not in pg.upper() and pg.count("CREATE ROLE") == 1
+    # Statement logging is off for the step's session, before the password is sent.
+    assert pg.index("log_min_error_statement = 'panic'") < pg.index("CREATE ROLE")
+    assert pg.index("log_statement = 'none'") < pg.index("CREATE ROLE")
+    assert '"$$(cat /secrets/postgres/bp-health)" > /docker-entrypoint-initdb.d/10-bp-health.sql' in pg
+    assert pg.startswith("/bin/sh -c umask 077 && ") and pg.endswith("&& exec docker-entrypoint.sh postgres")
+    assert tmpfs_options(services(cfg)["postgres"])["/docker-entrypoint-initdb.d"] == {
+        "uid": "999", "gid": "999", "mode": "0700"}
+    vk = " ".join(services(cfg)["valkey"]["entrypoint"])
+    assert "printf 'user health on >%s resetkeys resetchannels -@all +ping\\nrequirepass " in vk, vk
+    assert '"$$(cat /secrets/valkey/health)" "$$(cat /secrets/valkey/password)" > ' in vk
+    qd = " ".join(services(cfg)["qdrant"]["entrypoint"])
+    assert "printf 'service:\\n  api_key: \"%s\"\\n  jwt_rbac: true\\n" in qd, qd
+
+
 def test_own_images_use_the_in_image_check():
     for role in ("python-services", "front"):
         assert services(base())[role]["healthcheck"]["test"] == ["CMD", "/opt/bp/bin/healthcheck"]
@@ -718,6 +740,9 @@ SECRET_KEY = re.compile(r"(?i)(api[_-]?key|requirepass|password|passwd|token|sec
                         r"([\"']?)(\s*[:=]\s*|\s+)")
 SECRET_FLAG = re.compile(r"(?i)^-{1,2}[a-z0-9_-]*(api[_-]?key|requirepass|password|passwd|token"
                          r"|secret|auth)[a-z0-9_-]*$")
+# A Valkey ACL rule's password: "user <name> on|off ... >PASSWORD". It has no key
+# word, so SECRET_KEY cannot see it.
+ACL_PASSWORD = re.compile(r"(?i)\buser\s+[a-z0-9_-]+\s+(?:on|off)\b[^>\n]*?\s>")
 CLIENT_SECRET_ENV = {"PGPASSWORD", "REDISCLI_AUTH"}
 COMMAND_SPLIT = re.compile(r"\s*(?:&&|\|\||;|\|)\s*")
 VALUE_END = r"(?=$|[\s\\'\";)&|>])"
@@ -764,6 +789,12 @@ def literal_secret_violations(cfg: dict) -> list[str]:
                 elif rest.lstrip("\"'").startswith("%s") and not (
                         own and re.search(own_read(own), text)):
                     out.append(f"{name}: {m.group(1)!r} placeholder is not fed from its own file")
+            for m in ACL_PASSWORD.finditer(text):
+                rest = text[m.end():]
+                if not allowed.match(rest):
+                    out.append(f"{name}: an ACL user's password is a literal: {rest[:40]!r}")
+                elif not (own and re.search(own_read(own), text)):
+                    out.append(f"{name}: an ACL user's password is not fed from its own file")
     return out
 
 
@@ -955,6 +986,15 @@ MUTANTS = [
     ("python-services-health-exit-0", "      # The image's check exercises each service it supervises.\n"
                                       '      test: ["CMD", "/opt/bp/bin/healthcheck"]',
      '      test: ["CMD-SHELL", "exit 0"]', "health"),
+    # Task 1.7: the probe-only credentials the stores accept
+    ("valkey-acl-password-literal", ">%s resetkeys", ">hunter2hunter2 resetkeys", "literal"),
+    ("postgres-bp-health-literal", "PASSWORD '%s'", "PASSWORD 'hunter2hunter2'", "literal"),
+    ("postgres-initdb-step-off-tmpfs", "> /docker-entrypoint-initdb.d/10-bp-health.sql",
+     "> /var/lib/postgresql/data/10-bp-health.sql", "read"),
+    ("postgres-bp-health-on-exec-line", "exec docker-entrypoint.sh postgres",
+     'exec docker-entrypoint.sh postgres -c "$$(cat /secrets/postgres/bp-health)"', "exec"),
+    ("postgres-bp-health-in-server-env", "exec docker-entrypoint.sh postgres",
+     'BP_HEALTH="$$(cat /secrets/postgres/bp-health)" docker-entrypoint.sh postgres', "read"),
 ]
 
 

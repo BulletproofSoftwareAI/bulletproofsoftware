@@ -85,6 +85,30 @@ services:
     # test_vendor_store_users.
     user: "999:999"
     group_add: ["7001"]
+    # bp_health, the home app's probe-only role (Task 1.7, plan Revision 6, call
+    # 1): LOGIN, and no other attribute or grant. init has no network and ends
+    # before the stores start, so an initdb .sql step creates it, in this
+    # container and only on a fresh volume (a volume made before has no such
+    # role: the light is red with a fix line; Task 2.1 owns the reconcile).
+    # printf is a shell builtin and writes the step to a tmpfs owned by 999,
+    # umask 077, so the password never reaches an argv, the environment or an
+    # image layer. The step turns statement logging off for its own session, so
+    # a failing CREATE ROLE cannot copy the password into the server log. psql
+    # ends each statement at \g instead of a semicolon (a semicolon in this
+    # script would read as a command separator to tests/unit/test_compose_config.py).
+    # verified (2026-11-14, compose up of the stack): the entrypoint runs the
+    # step during initdb, and bp_health answers SELECT 1 over TCP with SCRAM and
+    # is refused CREATE TABLE and pg_authid; the same with a hand-run step
+    # (docker run --entrypoint /bin/sh IMAGE) - pinned by
+    # test_probe_credentials_are_least_privilege.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >-
+        umask 077 &&
+        printf "SET log_statement = 'none' \\\\g\nSET log_min_error_statement = 'panic' \\\\g\nCREATE ROLE bp_health LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 4 PASSWORD '%s' \\\\g\n"
+        "$$(cat /secrets/postgres/bp-health)" > /docker-entrypoint-initdb.d/10-bp-health.sql &&
+        exec docker-entrypoint.sh postgres
     environment:
       # The entrypoint reads the password from the file; no value is in compose.
       POSTGRES_PASSWORD_FILE: /secrets/postgres/superuser
@@ -103,6 +127,8 @@ services:
     tmpfs:
       - /var/run/postgresql
       - /tmp
+      # The initdb step above; the entrypoint reads it as 999.
+      - /docker-entrypoint-initdb.d:uid=999,gid=999,mode=0700
     volumes:
       - {type: volume, source: postgres-data, target: /var/lib/postgresql/data}
       - {type: volume, source: secrets, target: /secrets/postgres, read_only: true, volume: {subpath: postgres}}
@@ -133,12 +159,20 @@ services:
     # verified: the image has /bin/sh (dash), the binary at /qdrant/qdrant and
     # --config-path (docker run --entrypoint sh IMAGE -c 'ls -la /bin/sh
     # /qdrant; /qdrant/qdrant --help') - pinned by test_qdrant_requires_key.
+    # jwt_rbac (Task 1.7, plan Revision 6, call 1): Qdrant also accepts a JWT
+    # signed with its API key and grants only what the token names. init derives
+    # the home app's token (bphome/qdrant-token): read access to the collection
+    # bp_health only. The API key keeps full access.
+    # verified (2026-11-14, docker run of IMAGE with jwt_rbac: true): the scoped
+    # token lists collections (200) and reads bp_health, and is refused every
+    # write, every other collection, /cluster, a wrong signature and an expired
+    # token - pinned by test_probe_credentials_are_least_privilege.
     entrypoint:
       - /bin/sh
       - -c
       - >-
         umask 077 &&
-        printf 'service:\n  api_key: "%s"\nstorage:\n  storage_path: /qdrant/storage\n  snapshots_path: /qdrant/snapshots\n'
+        printf 'service:\n  api_key: "%s"\n  jwt_rbac: true\nstorage:\n  storage_path: /qdrant/storage\n  snapshots_path: /qdrant/snapshots\n'
         "$$(cat /secrets/qdrant/api-key)" > /run/qdrant/config.yaml &&
         exec /qdrant/qdrant --config-path /run/qdrant/config.yaml
     # verified (corrected 2026-11-08): with these tmpfs mounts qdrant starts and
@@ -181,14 +215,20 @@ services:
     user: "999:1000"
     group_add: ["7003"]
     # Valkey has no *_FILE option: requirepass goes from the secret file into a
-    # 0600 config on tmpfs (printf is a shell builtin).
+    # 0600 config on tmpfs (printf is a shell builtin). So does the password of
+    # the ACL user health, the home app's probe (Task 1.7, plan Revision 6, call
+    # 1): no keys, no channels, no command but PING (AUTH is always allowed).
+    # verified (2026-11-14, docker run of IMAGE with this user line): health
+    # gets PONG, and NOPERM for GET, CONFIG GET, ACL WHOAMI and INFO; the default
+    # user still answers with requirepass - pinned by
+    # test_probe_credentials_are_least_privilege.
     entrypoint:
       - /bin/sh
       - -c
       - >-
         umask 077 &&
-        printf 'requirepass "%s"\ndir /data\nappendonly yes\n'
-        "$$(cat /secrets/valkey/password)" > /run/valkey/valkey.conf &&
+        printf 'user health on >%s resetkeys resetchannels -@all +ping\nrequirepass "%s"\ndir /data\nappendonly yes\n'
+        "$$(cat /secrets/valkey/health)" "$$(cat /secrets/valkey/password)" > /run/valkey/valkey.conf &&
         exec valkey-server /run/valkey/valkey.conf
     tmpfs:
       - /run/valkey
