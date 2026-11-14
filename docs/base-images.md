@@ -490,3 +490,21 @@ Docker behaviour the init design relies on, checked the same day: an empty named
 image mount point's owner and mode on its first mount, through a **read-only** mount too (probe
 image with `/mnt/v` at `999:999 0700`: the volume root became `999 999 700`). That is why `-init`
 pre-creates each mount point per `volume-owners`.
+
+## Probe-only credentials (Task 1.7, 2026-11-14)
+
+Plan Revision 6, call 1. Each fact was checked against the same pinned images, first by hand
+(`docker run --rm` of a single store on the default bridge with dummy passwords), then on the stack
+(compose up) by `test_probe_credentials_are_least_privilege`, which keeps it pinned.
+
+| # | Fact | Command | Result |
+|---|---|---|---|
+| 9 | qdrant `jwt_rbac: true` honours a token signed with the API key and scoped to one collection, read only | `docker run --rm --entrypoint /bin/sh IMAGE -c` with `jwt_rbac: true` in the config, then requests over `/dev/tcp` | Scoped token: `GET /collections` 200 (only the collections it may read, `[]` while none exists); `GET /collections/bp_health` 404 absent, 200 present; another collection 403 "Access to collection … is required"; points write 403 "Write access … is required"; create, delete and `/cluster` 403 "Global access is required"; `/telemetry` 200 without the other collection. A wrong signature 403 `InvalidSignature`, an `exp` in the past `ExpiredSignature`. The API key keeps full access. **True.** |
+| 10 | valkey accepts an ACL user that may only PING, next to `requirepass` | `docker run --rm --entrypoint /bin/sh IMAGE -c` with `user health on >PW resetkeys resetchannels -@all +ping` in the config | `PING` PONG; `GET`, `CONFIG GET`, `ACL WHOAMI`, `INFO` NOPERM; a wrong password WRONGPASS; the default user still answers with `requirepass`. **True.** |
+| 11 | the postgres entrypoint runs an initdb step from a tmpfs as 999, and the role it creates can log in and do nothing else | `docker run --rm --entrypoint /bin/sh IMAGE -c` with tmpfs `/docker-entrypoint-initdb.d` (999, 0700), then `psql -h 127.0.0.1 -U bp_health` | "CREATE ROLE", "PostgreSQL init process complete"; `SELECT 1` 1; `CREATE TABLE` "permission denied for schema public"; `pg_authid` "permission denied"; a wrong password "password authentication failed". A `.sh` step is *sourced* by the entrypoint, so the stack uses a `.sql` step. **True.** |
+
+The pg8000 closure the home app will use to probe Postgres (Revision 6, call 1) passes the cooldown
+as of 2026-11-14 (cutoff 2026-10-31): `uv pip compile --python-version 3.14` resolves `pg8000==1.31.6`
+to asn1crypto 1.5.1, pg8000 1.31.6, python-dateutil 3.0.0, scramp 1.5.0, six 1.17.0 and tzdata
+2026.6 on both architectures, and `build/lock_pypi.py --cutoff 2026-10-31` locks all six (exit 0;
+newest upload tzdata 2026-10-28). It is locked in the task that adds the home app.

@@ -48,7 +48,7 @@ VENDOR_IMAGES = {
 VENDOR_USERS = {"postgres": "999:999", "qdrant": "1000:1000", "valkey": "999:1000"}
 # Which secrets directory (secret-groups service) each container mounts.
 SECRET_DIRS = {"postgres": "postgres", "qdrant": "qdrant", "valkey": "valkey",
-               "python-services": "event-router"}
+               "python-services": "event-router", "front": "bphome"}
 SECRETISH = re.compile(r"(PASS|PASSWORD|SECRET|TOKEN|KEY|AUTH|CREDENTIAL)", re.I)
 SECRET_PATH = re.compile(r"/secrets/([a-z0-9][a-z0-9-]*)")
 
@@ -308,6 +308,28 @@ def test_store_healthchecks_authenticate_with_their_own_secret():
     assert "ping" in vk and "PONG" in vk
 
 
+def test_stores_accept_only_scoped_probe_credentials():
+    """Plan Revision 6, call 1: each store accepts the home app's probe credential, which
+    can do one thing. tests/container/test_probe_credentials.py runs them for real."""
+    cfg = base()
+    pg = " ".join(services(cfg)["postgres"]["entrypoint"])
+    assert re.search(r"CREATE ROLE bp_health LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT "
+                     r"NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 4 PASSWORD '%s' ", pg), pg
+    assert "GRANT" not in pg.upper() and pg.count("CREATE ROLE") == 1
+    # Statement logging is off for the step's session, before the password is sent.
+    assert pg.index("log_min_error_statement = 'panic'") < pg.index("CREATE ROLE")
+    assert pg.index("log_statement = 'none'") < pg.index("CREATE ROLE")
+    assert '"$$(cat /secrets/postgres/bp-health)" > /docker-entrypoint-initdb.d/10-bp-health.sql' in pg
+    assert pg.startswith("/bin/sh -c umask 077 && ") and pg.endswith("&& exec docker-entrypoint.sh postgres")
+    assert tmpfs_options(services(cfg)["postgres"])["/docker-entrypoint-initdb.d"] == {
+        "uid": "999", "gid": "999", "mode": "0700"}
+    vk = " ".join(services(cfg)["valkey"]["entrypoint"])
+    assert "printf 'user health on >%s resetkeys resetchannels -@all +ping\\nrequirepass " in vk, vk
+    assert '"$$(cat /secrets/valkey/health)" "$$(cat /secrets/valkey/password)" > ' in vk
+    qd = " ".join(services(cfg)["qdrant"]["entrypoint"])
+    assert "printf 'service:\\n  api_key: \"%s\"\\n  jwt_rbac: true\\n" in qd, qd
+
+
 def test_own_images_use_the_in_image_check():
     for role in ("python-services", "front"):
         assert services(base())[role]["healthcheck"]["test"] == ["CMD", "/opt/bp/bin/healthcheck"]
@@ -401,17 +423,44 @@ def test_no_secret_value_in_env_argv_or_labels():
 
 
 def test_secrets_table_covers_every_secret_group():
-    """Every secret group gets at least one generated secret, so its directory exists
-    before a container mounts it as a volume subpath (a missing subpath fails the mount)."""
+    """Every secret group gets at least one secret written by init (generated, copied or
+    derived), so its directory exists before a container mounts it as a volume subpath
+    (a missing subpath fails the mount)."""
+    name_re = r"[a-z0-9][a-z0-9-]{0,63}"
     groups = {r[0] for r in read_table("secret-groups")}
     rows = read_table("secrets")
     assert all(len(r) == 2 for r in rows), rows
     assert len({tuple(r) for r in rows}) == len(rows), "duplicate line in secrets"
     for service, name in rows:
-        assert re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", service), service
-        assert re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", name), name
-    assert {r[0] for r in rows} == groups
+        assert re.fullmatch(name_re, service), service
+        assert re.fullmatch(name_re, name), name
+    shared = read_table("shared-secrets")
+    assert all(len(r) == 3 for r in shared), shared
+    assert len({tuple(r) for r in shared}) == len(shared), "duplicate line in shared-secrets"
+    for service, name, to in shared:
+        # A copy's source is a generated secret, its target another secret group, and
+        # the copy's own name (<service>-<name>) fits the helper's name rules.
+        assert [service, name] in rows, (service, name)
+        assert to in groups and to != service, (service, name, to)
+        assert re.fullmatch(name_re, f"{service}-{name}"), (service, name)
+    derived = read_table("derived-secrets")
+    assert all(len(r) == 2 and r[0] in groups for r in derived), derived
+    assert not {tuple(r) for r in derived} & {tuple(r) for r in rows}, "derived and generated"
+    written = {r[0] for r in rows} | {r[2] for r in shared} | {r[0] for r in derived}
+    assert written == groups
     assert set(SECRET_DIRS.values()) <= groups
+
+
+def test_bphome_holds_only_probe_credentials():
+    """Plan Revision 6, calls 1 and 8: -front's directory holds the copies of the two
+    probe-only store passwords and the derived read-only Qdrant token, and no generated
+    secret of its own; each copy's source stays in its store's own directory."""
+    assert [r for r in read_table("secrets") if r[0] == "bphome"] == []
+    assert sorted(tuple(r) for r in read_table("shared-secrets") if r[2] == "bphome") == [
+        ("postgres", "bp-health", "bphome"), ("valkey", "health", "bphome")]
+    assert [tuple(r) for r in read_table("derived-secrets")] == [("bphome", "qdrant-token")]
+    assert dict(read_table("secret-groups"))["bphome"] == "7005"
+    assert services(base())["front"]["group_add"] == ["7005"]
 
 
 def test_postgres_initdb_uses_scram_for_every_connection():
@@ -691,6 +740,9 @@ SECRET_KEY = re.compile(r"(?i)(api[_-]?key|requirepass|password|passwd|token|sec
                         r"([\"']?)(\s*[:=]\s*|\s+)")
 SECRET_FLAG = re.compile(r"(?i)^-{1,2}[a-z0-9_-]*(api[_-]?key|requirepass|password|passwd|token"
                          r"|secret|auth)[a-z0-9_-]*$")
+# A Valkey ACL rule's password: "user <name> on|off ... >PASSWORD". It has no key
+# word, so SECRET_KEY cannot see it.
+ACL_PASSWORD = re.compile(r"(?i)\buser\s+[a-z0-9_-]+\s+(?:on|off)\b[^>\n]*?\s>")
 CLIENT_SECRET_ENV = {"PGPASSWORD", "REDISCLI_AUTH"}
 COMMAND_SPLIT = re.compile(r"\s*(?:&&|\|\||;|\|)\s*")
 VALUE_END = r"(?=$|[\s\\'\";)&|>])"
@@ -737,6 +789,12 @@ def literal_secret_violations(cfg: dict) -> list[str]:
                 elif rest.lstrip("\"'").startswith("%s") and not (
                         own and re.search(own_read(own), text)):
                     out.append(f"{name}: {m.group(1)!r} placeholder is not fed from its own file")
+            for m in ACL_PASSWORD.finditer(text):
+                rest = text[m.end():]
+                if not allowed.match(rest):
+                    out.append(f"{name}: an ACL user's password is a literal: {rest[:40]!r}")
+                elif not (own and re.search(own_read(own), text)):
+                    out.append(f"{name}: an ACL user's password is not fed from its own file")
     return out
 
 
@@ -928,6 +986,15 @@ MUTANTS = [
     ("python-services-health-exit-0", "      # The image's check exercises each service it supervises.\n"
                                       '      test: ["CMD", "/opt/bp/bin/healthcheck"]',
      '      test: ["CMD-SHELL", "exit 0"]', "health"),
+    # Task 1.7: the probe-only credentials the stores accept
+    ("valkey-acl-password-literal", ">%s resetkeys", ">hunter2hunter2 resetkeys", "literal"),
+    ("postgres-bp-health-literal", "PASSWORD '%s'", "PASSWORD 'hunter2hunter2'", "literal"),
+    ("postgres-initdb-step-off-tmpfs", "> /docker-entrypoint-initdb.d/10-bp-health.sql",
+     "> /var/lib/postgresql/data/10-bp-health.sql", "read"),
+    ("postgres-bp-health-on-exec-line", "exec docker-entrypoint.sh postgres",
+     'exec docker-entrypoint.sh postgres -c "$$(cat /secrets/postgres/bp-health)"', "exec"),
+    ("postgres-bp-health-in-server-env", "exec docker-entrypoint.sh postgres",
+     'BP_HEALTH="$$(cat /secrets/postgres/bp-health)" docker-entrypoint.sh postgres', "read"),
 ]
 
 

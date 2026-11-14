@@ -1,0 +1,274 @@
+"""Task 1.7 S1 against the running stack: the home app's probe-only store credentials.
+
+Plan Revision 6, calls 1 and 8. -front mounts /secrets/bphome only: copies of the
+Postgres bp_health and Valkey health passwords, and the read-only Qdrant token
+init derives from Qdrant's key. Each credential must do exactly what a light's
+function-level probe needs and nothing more, and its value must never reach an
+argv, an environment, a log line or an image layer.
+
+The Valkey and Qdrant probes run from the -front container, with the files it
+mounts, over the internal network: the position the home app probes from. The
+Postgres probe runs from a throwaway container of the postgres service on the
+same network, because -front has no Postgres client yet (pg8000 arrives with the
+home app); it reads the password from postgres's own directory, and
+test_shared_secret_copies_match pins that -front's copy is the same value.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+
+import pytest
+
+pytestmark = pytest.mark.container
+
+SECRET = "/opt/bp/lib/secret"
+
+# Runs in -front with `python3 -I -c`: only code in the argv. It reads the probe
+# credentials from /secrets/bphome and the test-only inputs (Qdrant's API key for
+# the admin set-up calls, and a token the test signed with an expiry in the past)
+# from stdin as JSON. It prints one JSON object of results, never a credential.
+FRONT_PROBES = r'''
+import http.client, json, socket, sys
+
+inp = json.loads(sys.stdin.read())
+def secret(name):
+    with open("/secrets/bphome/" + name) as f:
+        return f.read().strip()
+
+out = {}
+
+def resp(*parts):
+    return b"*%d\r\n" % len(parts) + b"".join(
+        b"$%d\r\n%s\r\n" % (len(p), p) for p in (x.encode() for x in parts))
+
+def valkey(commands, user, password):
+    s = socket.create_connection(("valkey", 6379), timeout=5)
+    f = s.makefile("rb")
+    replies = []
+    try:
+        for cmd in [["AUTH", user, password]] + commands:
+            s.sendall(resp(*cmd))
+            replies.append(f.readline().decode().strip())
+    finally:
+        s.close()
+    return replies
+
+pw = secret("valkey-health")
+out["valkey"] = valkey([["PING"], ["GET", "x"], ["CONFIG", "GET", "requirepass"],
+                        ["ACL", "WHOAMI"], ["INFO", "server"]], "health", pw)
+out["valkey_wrong"] = valkey([], "health", "not-the-password")
+out["valkey_default_user"] = valkey([["PING"]], "default", pw)
+pw = None
+
+def qdrant(method, path, token=None, body=None):
+    c = http.client.HTTPConnection("qdrant", 6333, timeout=5)
+    headers = {"Content-Type": "application/json"}
+    if token is not None:
+        headers["api-key"] = token
+    c.request(method, path, body=json.dumps(body) if body is not None else None,
+              headers=headers)
+    r = c.getresponse()
+    text = r.read().decode("utf-8", "replace")
+    c.close()
+    return [r.status, text[:400]]
+
+tok = secret("qdrant-token")
+key = inp["api_key"]
+head, claims, sig = tok.split(".")
+wrong = ".".join([head, claims, ("A" if sig[0] != "A" else "B") + sig[1:]])
+q = out["qdrant"] = {}
+q["no_auth"] = qdrant("GET", "/collections")
+q["token_list_before"] = qdrant("GET", "/collections", tok)
+q["token_absent_collection"] = qdrant("GET", "/collections/bp_health", tok)
+vec = {"vectors": {"size": 4, "distance": "Cosine"}}
+q["token_create"] = qdrant("PUT", "/collections/bp_health", tok, vec)
+q["key_create_bp_health"] = qdrant("PUT", "/collections/bp_health", key, vec)
+q["key_create_other"] = qdrant("PUT", "/collections/secretdata", key, vec)
+q["token_list_after"] = qdrant("GET", "/collections", tok)
+q["token_read_bp_health"] = qdrant("GET", "/collections/bp_health", tok)
+q["token_read_other"] = qdrant("GET", "/collections/secretdata", tok)
+q["token_scroll"] = qdrant("POST", "/collections/bp_health/points/scroll", tok, {"limit": 1})
+q["token_write_points"] = qdrant("PUT", "/collections/bp_health/points", tok,
+                                 {"points": [{"id": 1, "vector": [1, 0, 0, 0]}]})
+q["token_delete"] = qdrant("DELETE", "/collections/bp_health", tok)
+q["token_cluster"] = qdrant("GET", "/cluster", tok)
+q["token_telemetry"] = qdrant("GET", "/telemetry", tok)
+q["wrong_signature"] = qdrant("GET", "/collections", wrong)
+q["expired"] = qdrant("GET", "/collections", inp["expired"])
+q["key_list"] = qdrant("GET", "/collections", key)
+q["key_cleanup"] = [qdrant("DELETE", "/collections/" + c, key)[0]
+                    for c in ("bp_health", "secretdata")]
+tok = key = None
+print(json.dumps(out))
+'''
+
+# Runs in a throwaway container of the postgres service (entrypoint /bin/sh), on
+# the internal network. PGPASSWORD is the psql client's variable, set from the
+# file inside this shell only, as compose.yaml's own health check does.
+POSTGRES_PROBES = r'''
+q() { PGPASSWORD="$(cat "$1")" psql -h postgres -U "$2" -d postgres -tAc "$3" 2>&1; echo "rc=$?"; }
+echo "--select1"; q /secrets/postgres/bp-health bp_health 'SELECT 1'
+echo "--create"; q /secrets/postgres/bp-health bp_health 'CREATE TABLE t (i int)'
+echo "--authid"; q /secrets/postgres/bp-health bp_health 'SELECT count(*) FROM pg_authid'
+echo "--wrong"; PGPASSWORD=not-the-password psql -h postgres -U bp_health -d postgres -tAc 'SELECT 1' 2>&1; echo "rc=$?"
+echo "--attrs"; q /secrets/postgres/superuser postgres "SELECT rolsuper, rolcreatedb, rolcreaterole, rolinherit, rolreplication, rolbypassrls, rolcanlogin FROM pg_roles WHERE rolname = 'bp_health'"
+echo "--members"; q /secrets/postgres/superuser postgres "SELECT count(*) FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.member WHERE r.rolname = 'bp_health'"
+'''
+
+
+def read_secret(stack, service: str, name: str) -> str:
+    proc = stack.run("init", [service, name], entrypoint=SECRET)
+    assert proc.returncode == 0, f"secret {service} {name}: {proc.stderr}"
+    value = proc.stdout.strip()
+    assert len(value) >= 43
+    return value
+
+
+def b64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def expired_token(key: str) -> str:
+    """The probe's claims plus an expiry in the past, signed with Qdrant's key."""
+    head = b64url(json.dumps({"alg": "HS256", "typ": "JWT"}).encode())
+    body = b64url(json.dumps({"exp": 1000000000,
+                              "access": [{"collection": "bp_health", "access": "r"}]}).encode())
+    sig = hmac.new(key.encode(), f"{head}.{body}".encode(), hashlib.sha256).digest()
+    return f"{head}.{body}.{b64url(sig)}"
+
+
+def sections(text: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    name = None
+    for line in text.splitlines():
+        if line.startswith("--"):
+            name = line[2:]
+            out[name] = ""
+        elif name is not None:
+            out[name] += line + "\n"
+    return out
+
+
+def proc_data(stack, service: str) -> str:
+    proc = stack.exec(service, ["sh", "-c", "for p in /proc/[0-9]*; do cat $p/cmdline $p/environ "
+                                            "2>/dev/null; echo; done"])
+    assert proc.returncode == 0 and proc.stdout.strip(), proc.stderr
+    return proc.stdout
+
+
+def test_probe_credentials_are_least_privilege(stack):
+    stack.wait_healthy()
+    values = {
+        "postgres bp-health": read_secret(stack, "postgres", "bp-health"),
+        "valkey health": read_secret(stack, "valkey", "health"),
+        "bphome qdrant-token": read_secret(stack, "bphome", "qdrant-token"),
+    }
+    api_key = read_secret(stack, "qdrant", "api-key")
+
+    # Postgres: bp_health logs in and answers SELECT 1, and can do nothing else.
+    pg = stack.run("postgres", ["-c", POSTGRES_PROBES], entrypoint="/bin/sh")
+    assert pg.returncode == 0, pg.stderr
+    res = sections(pg.stdout)
+    assert res["select1"] == "1\nrc=0\n", res
+    assert "permission denied for schema public" in res["create"] and "rc=1" in res["create"], res
+    assert "permission denied for table pg_authid" in res["authid"], res
+    assert 'password authentication failed for user "bp_health"' in res["wrong"], res
+    assert res["attrs"] == "f|f|f|f|f|f|t\nrc=0\n", res
+    assert res["members"] == "0\nrc=0\n", res
+    # The initdb step ran from a tmpfs, so the password is in no image layer.
+    mounts = stack.exec("postgres", ["sh", "-c", "awk '$2 == \"/docker-entrypoint-initdb.d\" "
+                                                 "{print $3}' /proc/mounts"])
+    assert mounts.stdout.strip() == "tmpfs", mounts
+
+    # Valkey and Qdrant, from -front with the files it mounts.
+    front = stack.exec("front", ["python3", "-I", "-c", FRONT_PROBES],
+                       stdin=json.dumps({"api_key": api_key, "expired": expired_token(api_key)}))
+    assert front.returncode == 0, front.stderr
+    out = json.loads(front.stdout)
+    for value in (*values.values(), api_key):
+        assert value not in front.stdout + front.stderr
+
+    assert out["valkey"][0] == "+OK"
+    assert out["valkey"][1] == "+PONG"
+    for reply, command in zip(out["valkey"][2:], ("get", "config|get", "acl|whoami", "info")):
+        assert reply == f"-NOPERM User health has no permissions to run the '{command}' command", reply
+    assert out["valkey_wrong"][0].startswith("-WRONGPASS"), out
+    # The health password is not the default user's (requirepass) password.
+    assert out["valkey_default_user"][0].startswith("-WRONGPASS"), out
+
+    q = out["qdrant"]
+    assert q["no_auth"][0] == 401, q
+    # The light's probe works before any collection exists (Revision 6, call 1).
+    assert q["token_list_before"][0] == 200, q
+    assert json.loads(q["token_list_before"][1])["result"]["collections"] == []
+    assert q["token_absent_collection"][0] == 404, q
+    assert q["token_create"][0] == 403 and "Global access is required" in q["token_create"][1], q
+    assert q["key_create_bp_health"][0] == 200 and q["key_create_other"][0] == 200, q
+    assert q["token_list_after"][0] == 200, q
+    assert json.loads(q["token_list_after"][1])["result"]["collections"] == [{"name": "bp_health"}]
+    assert q["token_read_bp_health"][0] == 200, q
+    assert q["token_read_other"][0] == 403 and "secretdata" in q["token_read_other"][1], q
+    assert q["token_scroll"][0] == 200, q
+    assert q["token_write_points"][0] == 403 and "Write access" in q["token_write_points"][1], q
+    assert q["token_delete"][0] == 403 and "Global access is required" in q["token_delete"][1], q
+    assert q["token_cluster"][0] == 403, q
+    assert q["token_telemetry"][0] == 200 and "secretdata" not in q["token_telemetry"][1], q
+    assert q["wrong_signature"][0] == 403 and "InvalidSignature" in q["wrong_signature"][1], q
+    assert q["expired"][0] == 403 and "ExpiredSignature" in q["expired"][1], q
+    # The store's own key still works (compose.yaml's health check uses it).
+    assert q["key_list"][0] == 200 and q["key_cleanup"] == [200, 200], q
+
+    # No credential value in any log, process argv or environment.
+    logs = stack.logs()
+    for label, value in values.items():
+        assert value not in logs, f"{label} appears in the stack's logs"
+    for service in ("postgres", "valkey", "qdrant", "front"):
+        data = proc_data(stack, service)
+        for label, value in values.items():
+            assert value not in data, f"{label} is in a process argv or environment of {service}"
+
+
+def test_shared_secret_copies_match(stack):
+    """Plan Revision 6, call 8: each copy equals its source, the init healthcheck says
+    so, -front sees only its own directory, and a rotated source is followed."""
+    stack.wait_healthy()
+    script = ('S=/opt/bp/lib/secret; while read -r from name to; do '
+              'case $from in ""|"#"*) continue ;; esac; '
+              'if [ "$($S "$from" "$name")" = "$($S "$to" "$from-$name")" ]; then r=same; '
+              'else r=differs; fi; echo "$from/$name $to/$from-$name $r"; '
+              'done < /opt/bp/etc/shared-secrets')
+    proc = stack.run("init", ["-c", script], entrypoint="/bin/sh")
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.splitlines() == [
+        "postgres/bp-health bphome/postgres-bp-health same",
+        "valkey/health bphome/valkey-health same"]
+    health = stack.run("init", [], entrypoint="/opt/bp/bin/healthcheck")
+    assert (health.returncode, health.stdout) == (0, "healthcheck: ok: 9 secrets in place\n"), health
+
+    listing = stack.exec("front", ["sh", "-c", "ls /secrets; echo --; ls /secrets/bphome; "
+                                               "echo --; id -G"])
+    assert listing.returncode == 0, listing.stderr
+    dirs, files, groups = (part.split() for part in listing.stdout.split("--\n"))
+    assert dirs == ["bphome"], listing.stdout
+    assert files == ["postgres-bp-health", "qdrant-token", "valkey-health"], listing.stdout
+    assert groups == ["7200", "7005"], listing.stdout
+
+    # Rotate a source; the next init run follows it and the copies match again.
+    rotate = stack.run("init", ["-c", "f=/secrets/valkey/health; chmod 0640 $f && "
+                                      "head -c 32 /dev/urandom | base64 | tr '+/' '-_' | "
+                                      "tr -d '=\\n' > $f && chmod 0440 $f"], entrypoint="/bin/sh")
+    assert rotate.returncode == 0, rotate.stderr
+    stale = stack.run("init", [], entrypoint="/opt/bp/bin/healthcheck")
+    assert (stale.returncode, stale.stdout) == (
+        1, "healthcheck: bphome/valkey-health does not equal valkey/health\n"), stale
+    rerun = stack.run("init", [])
+    assert rerun.returncode == 0, rerun.stderr
+    assert "secret: replaced bphome/valkey-health" in rerun.stderr
+    assert "secret: kept bphome/postgres-bp-health" in rerun.stderr
+    assert "secret: kept bphome/qdrant-token" in rerun.stderr
+    health = stack.run("init", [], entrypoint="/opt/bp/bin/healthcheck")
+    assert (health.returncode, health.stdout) == (0, "healthcheck: ok: 9 secrets in place\n"), health

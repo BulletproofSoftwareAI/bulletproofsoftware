@@ -283,9 +283,11 @@ class Stack:
         return cmd
 
     def compose(self, *args: str, timeout_s: float = DOCKER_TIMEOUT_S,
-                check: bool = False) -> subprocess.CompletedProcess:
+                check: bool = False, stdin: str | None = None) -> subprocess.CompletedProcess:
+        """Run ``docker compose`` for this project. ``stdin`` is fed to the command (None:
+        no input), so a test hands a value to a process without putting it in an argv."""
         proc = subprocess.run([*self.base_cmd(), *args], cwd=self.root, env=self.env,
-                              capture_output=True, text=True, timeout=timeout_s)
+                              input=stdin, capture_output=True, text=True, timeout=timeout_s)
         if check and proc.returncode != 0:
             raise HarnessError(f"`docker compose {' '.join(args[:3])}` exited "
                                f"{proc.returncode}:\n{proc.stderr.strip()}")
@@ -350,13 +352,13 @@ class Stack:
     # running commands
 
     def exec(self, container: str, cmd: list[str], user: str | None = None,
-             timeout_s: float = 300) -> subprocess.CompletedProcess:
+             timeout_s: float = 300, stdin: str | None = None) -> subprocess.CompletedProcess:
         """Run ``cmd`` in the running container of compose service ``container``."""
         self._check_service(container)
         args = ["exec", "-T"]
         if user is not None:
             args += ["-u", user]
-        return self.compose(*args, container, *cmd, timeout_s=timeout_s)
+        return self.compose(*args, container, *cmd, timeout_s=timeout_s, stdin=stdin)
 
     def run(self, service: str, cmd: list[str], user: str | None = None,
             entrypoint: str | None = None, timeout_s: float = 300) -> subprocess.CompletedProcess:

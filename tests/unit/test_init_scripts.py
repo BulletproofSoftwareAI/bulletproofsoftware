@@ -1,4 +1,4 @@
-"""Offline tests for the init image's first-start runner, 10-secrets.sh and healthcheck.
+"""Offline tests for the init image's first-start runner, its steps and healthcheck.
 
 The scripts run on the host under /bin/sh and /bin/dash with a temporary
 secrets root, like tests/unit/test_secret.py: the group map points each
@@ -8,9 +8,15 @@ They run for real inside the init image in tests/container.
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
+import json
 import os
+import re
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -19,6 +25,9 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 ROOTFS = REPO_ROOT / "images" / "init" / "rootfs" / "opt" / "bp"
 SECRET = ROOTFS / "lib" / "secret"
 STEP = ROOTFS / "lib" / "firststart" / "10-secrets.sh"
+SHARED_STEP = ROOTFS / "lib" / "firststart" / "20-shared-secrets.sh"
+TOKEN_STEP = ROOTFS / "lib" / "firststart" / "30-qdrant-token.sh"
+QDRANT_TOKEN = ROOTFS / "lib" / "qdrant-token"
 RUNNER = ROOTFS / "bin" / "init"
 HEALTH = ROOTFS / "bin" / "healthcheck"
 PLACEHOLDERS = ROOTFS / "etc" / "placeholders.txt"
@@ -38,16 +47,24 @@ class Env:
         self.root.mkdir()
         self.gid = service_gid()
         self.groups = tmp / "secret-groups"
-        self.groups.write_text(f"# service gid\npostgres {self.gid}\nqdrant {self.gid}\n")
+        self.groups.write_text(f"# service gid\npostgres {self.gid}\nqdrant {self.gid}\n"
+                               f"bphome {self.gid}\n")
         self.list = tmp / "secrets.list"
         self.list.write_text("# service name\n\npostgres superuser\n  qdrant api-key  \n")
+        # Empty tables by default; the copy and token tests fill them.
+        self.shared = tmp / "shared-secrets"
+        self.shared.write_text("# service name to-service\n")
+        self.derived = tmp / "derived-secrets"
+        self.derived.write_text("# service name\n")
         self.extra: dict[str, str] = {}
 
     def environ(self) -> dict[str, str]:
         env = {k: v for k, v in os.environ.items() if not k.startswith("BP_")}
         env.update(BP_SECRETS_DIR=str(self.root), BP_SECRET_GROUPS=str(self.groups),
                    BP_PLACEHOLDERS=str(PLACEHOLDERS), BP_SECRETS_LIST=str(self.list),
-                   BP_SECRET=str(SECRET))
+                   BP_SECRET=str(SECRET), BP_SHARED_SECRETS=str(self.shared),
+                   BP_DERIVED_SECRETS=str(self.derived), BP_PYTHON=sys.executable,
+                   BP_QDRANT_TOKEN=str(QDRANT_TOKEN))
         env.update(self.extra)
         return env
 
@@ -185,12 +202,19 @@ def test_runner_runs_the_real_steps(env, tmp_path):
         f"2 0 0:1 /Users/me/folder {vol} rw - fakeowner /run/host_mark rw\n")
     env.extra.update(BP_FIRSTSTART_DIR=str(ROOTFS / "lib" / "firststart"),
                      BP_VOLUME_MOUNTS=str(mounts), BP_MOUNTINFO=str(mountinfo))
+    env.shared.write_text("postgres superuser bphome\n")
+    env.derived.write_text("bphome qdrant-token\n")
     proc = env.run(RUNNER)
     assert proc.returncode == 0, proc.stderr
     assert f"volume-check: {env.root} is a named volume" in proc.stdout
     assert f"WARNING: {vol} is a bind mount of a host folder" in proc.stdout
     assert (env.root / "postgres" / "superuser").is_file()
-    assert proc.stderr.splitlines()[-1] == "init: first start complete (2 steps)"
+    assert (env.root / "bphome" / "postgres-superuser").read_text() == \
+        (env.root / "postgres" / "superuser").read_text()
+    assert (env.root / "bphome" / "qdrant-token").is_file()
+    assert proc.stderr.splitlines()[-1] == "init: first start complete (4 steps)"
+    health = env.run(HEALTH)
+    assert (health.returncode, health.stdout) == (0, "healthcheck: ok: 4 secrets in place\n")
 
 
 # --- healthcheck ---------------------------------------------------------------------
@@ -242,3 +266,202 @@ def test_healthcheck_fails_on_an_empty_list(env):
     env.list.write_text("# nothing\n")
     proc = env.run(HEALTH)
     assert (proc.returncode, proc.stdout) == (1, f"healthcheck: secrets list {env.list} names no secrets\n")
+
+
+def all_steps(env: Env) -> None:
+    for step in (STEP, SHARED_STEP, TOKEN_STEP):
+        proc = env.run(step)
+        assert proc.returncode == 0, (step.name, proc.stderr)
+
+
+def test_healthcheck_checks_every_copy_and_derived_secret(env):
+    env.shared.write_text("postgres superuser bphome\n")
+    env.derived.write_text("bphome qdrant-token\n")
+    all_steps(env)
+    ok = env.run(HEALTH)
+    assert (ok.returncode, ok.stdout) == (0, "healthcheck: ok: 4 secrets in place\n"), ok.stderr
+    copy = env.root / "bphome" / "postgres-superuser"
+    original = copy.read_text()
+    # A copy that no longer equals its source (a rotation the copy did not follow).
+    copy.chmod(0o640)
+    copy.write_text("S" * 43)
+    copy.chmod(0o440)
+    proc = env.run(HEALTH)
+    assert (proc.returncode, proc.stdout) == (
+        1, "healthcheck: bphome/postgres-superuser does not equal postgres/superuser\n")
+    assert original not in proc.stdout and "S" * 43 not in proc.stdout
+    copy.chmod(0o640)
+    copy.write_text(original)
+    copy.chmod(0o444)
+    proc = env.run(HEALTH)
+    assert proc.returncode == 1 and "bphome/postgres-superuser has mode -r--r--r--" in proc.stdout
+    copy.chmod(0o440)
+    (env.root / "bphome" / "qdrant-token").unlink()
+    proc = env.run(HEALTH)
+    assert (proc.returncode, proc.stdout) == (
+        1, "healthcheck: bphome/qdrant-token is not usable: secret bphome/qdrant-token is absent\n")
+
+
+@pytest.mark.parametrize("which", ["shared", "derived"])
+def test_healthcheck_fails_on_a_missing_or_malformed_table(env, which):
+    assert env.run(STEP).returncode == 0
+    table = getattr(env, which)
+    table.unlink()
+    proc = env.run(HEALTH)
+    assert proc.returncode == 1 and f"{table} is missing or unreadable" in proc.stdout
+    table.write_text("postgres\n" if which == "derived" else "postgres superuser\n")
+    proc = env.run(HEALTH)
+    assert proc.returncode == 1 and f"{table} has a malformed line" in proc.stdout
+
+
+# --- 20-shared-secrets.sh -----------------------------------------------------------
+
+
+def test_shared_step_copies_every_listed_secret_once(env):
+    assert env.run(STEP).returncode == 0
+    env.shared.write_text("# service name to-service\n\npostgres superuser bphome\n"
+                          "  qdrant api-key bphome  \n")
+    first = env.run(SHARED_STEP)
+    assert first.returncode == 0, first.stderr
+    assert first.stdout == ""
+    assert first.stderr.splitlines() == [
+        "secret: copied postgres/superuser to bphome/postgres-superuser",
+        "secret: copied qdrant/api-key to bphome/qdrant-api-key"]
+    for (svc, name) in (("postgres", "superuser"), ("qdrant", "api-key")):
+        source = env.root / svc / name
+        copy = env.root / "bphome" / f"{svc}-{name}"
+        assert copy.read_text() == source.read_text()
+        assert source.read_text() not in first.stdout + first.stderr
+        assert stat.S_IMODE(copy.stat().st_mode) == 0o440
+        assert copy.stat().st_gid == env.gid
+    again = env.run(SHARED_STEP)
+    assert again.returncode == 0, again.stderr
+    assert again.stderr.splitlines() == ["secret: kept bphome/postgres-superuser",
+                                         "secret: kept bphome/qdrant-api-key"]
+
+
+def test_shared_step_accepts_an_empty_table(env):
+    proc = env.run(SHARED_STEP)
+    assert (proc.returncode, proc.stdout, proc.stderr) == (0, "", "")
+
+
+@pytest.mark.parametrize("content, message", [
+    (None, "shared-secrets table {table} is missing"),
+    ("postgres superuser\n", "malformed line 1"),
+    ("# ok\npostgres superuser bphome extra\n", "malformed line 2"),
+])
+def test_shared_step_refuses_a_bad_table(env, content, message):
+    if content is None:
+        env.shared.unlink()
+    else:
+        env.shared.write_text(content)
+    proc = env.run(SHARED_STEP)
+    assert proc.returncode == 2
+    assert message.format(table=env.shared) in proc.stderr
+    assert not any(env.root.iterdir())
+
+
+def test_shared_step_stops_with_the_helper_code(env):
+    env.shared.write_text("postgres superuser bphome\nqdrant api-key bphome\n")
+    proc = env.run(SHARED_STEP)
+    assert proc.returncode == 4, proc.stderr
+    assert "could not copy postgres/superuser to bphome (secret exited 4)" in proc.stderr
+    assert not (env.root / "bphome").exists()
+
+
+# --- 30-qdrant-token.sh and lib/qdrant-token ----------------------------------------
+
+
+def b64decode(part: str) -> bytes:
+    return base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))
+
+
+def verify_token(token: str, key: str) -> dict:
+    """The token's claims, after checking its header and its HS256 signature with ``key``."""
+    head, body, sig = token.split(".")
+    assert json.loads(b64decode(head)) == {"alg": "HS256", "typ": "JWT"}
+    want = hmac.new(key.encode(), f"{head}.{body}".encode(), hashlib.sha256).digest()
+    assert hmac.compare_digest(b64decode(sig), want), "the signature does not verify with the key"
+    assert "=" not in token
+    return json.loads(b64decode(body))
+
+
+def test_token_step_derives_a_read_only_scoped_token(env):
+    assert env.run(STEP).returncode == 0
+    proc = env.run(TOKEN_STEP)
+    assert (proc.returncode, proc.stdout) == (0, ""), proc.stderr
+    assert proc.stderr == "secret: stored bphome/qdrant-token\n"
+    key = (env.root / "qdrant" / "api-key").read_text()
+    path = env.root / "bphome" / "qdrant-token"
+    token = path.read_text()
+    # Read access to one collection only; no expiry (see lib/qdrant-token).
+    assert verify_token(token, key) == {"access": [{"collection": "bp_health", "access": "r"}]}
+    assert key not in proc.stderr and token not in proc.stderr
+    assert (stat.S_IMODE(path.stat().st_mode), path.stat().st_gid) == (0o440, env.gid)
+
+
+def test_token_follows_the_key_and_a_rerun_keeps_it(env):
+    assert env.run(STEP).returncode == 0
+    assert env.run(TOKEN_STEP).returncode == 0
+    path = env.root / "bphome" / "qdrant-token"
+    first = path.read_text()
+    again = env.run(TOKEN_STEP)
+    assert (again.returncode, again.stderr) == (0, "secret: kept bphome/qdrant-token\n")
+    assert path.read_text() == first
+    key_file = env.root / "qdrant" / "api-key"
+    key_file.chmod(0o640)
+    key_file.write_text("K" * 43)
+    key_file.chmod(0o440)
+    rotated = env.run(TOKEN_STEP)
+    assert (rotated.returncode, rotated.stderr) == (0, "secret: replaced bphome/qdrant-token\n")
+    token = path.read_text()
+    assert token != first
+    assert verify_token(token, "K" * 43)["access"] == [{"collection": "bp_health", "access": "r"}]
+
+
+@pytest.mark.parametrize("key, code, message", [
+    (None, 4, "secret qdrant/api-key is absent"),
+    ("changeme", 3, "placeholder secret refused: qdrant/api-key"),
+])
+def test_token_step_refuses_an_absent_or_placeholder_key(env, key, code, message):
+    if key is not None:
+        (env.root / "qdrant").mkdir()
+        (env.root / "qdrant" / "api-key").write_text(key)
+    proc = env.run(TOKEN_STEP)
+    assert proc.returncode == code, proc.stderr
+    assert message in proc.stderr
+    assert not (env.root / "bphome").exists()
+
+
+def test_token_step_needs_its_python_and_script(env):
+    env.extra["BP_PYTHON"] = str(env.tmp / "no-python")
+    proc = env.run(TOKEN_STEP)
+    assert proc.returncode == 2 and "is missing or not executable" in proc.stderr
+    env.extra["BP_PYTHON"] = sys.executable
+    env.extra["BP_QDRANT_TOKEN"] = str(env.tmp / "no-script")
+    proc = env.run(TOKEN_STEP)
+    assert proc.returncode == 2 and "is missing" in proc.stderr
+
+
+def test_shipped_tables_name_the_bphome_credentials():
+    """The copies and the derived token Task 1.7's probes read (plan Revision 6, calls 1 and 8)."""
+    def rows(name: str) -> list[list[str]]:
+        return [line.split() for line in (ROOTFS / "etc" / name).read_text().splitlines()
+                if line.strip() and not line.lstrip().startswith("#")]
+    assert rows("shared-secrets") == [["postgres", "bp-health", "bphome"],
+                                      ["valkey", "health", "bphome"]]
+    assert rows("derived-secrets") == [["bphome", "qdrant-token"]]
+    assert ["postgres", "bp-health"] in rows("secrets") and ["valkey", "health"] in rows("secrets")
+    script = QDRANT_TOKEN.read_text()
+    assert script.startswith("#!/usr/bin/python3 -I\n") and os.access(QDRANT_TOKEN, os.X_OK)
+    assert re.search(r'^DEST = \("bphome", "qdrant-token"\)$', script, re.M)
+
+
+@pytest.mark.parametrize("script", [RUNNER, HEALTH, STEP, SHARED_STEP, TOKEN_STEP],
+                         ids=lambda p: p.name)
+def test_init_shell_scripts_are_posix_sh_and_clean_under_shellcheck(script):
+    assert script.read_text().startswith("#!/bin/sh\n")
+    assert os.access(script, os.X_OK)
+    proc = subprocess.run(["shellcheck", "-s", "sh", str(script)], capture_output=True,
+                          text=True, timeout=60)
+    assert proc.returncode == 0, proc.stdout + proc.stderr

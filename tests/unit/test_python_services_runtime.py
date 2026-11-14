@@ -306,6 +306,144 @@ def test_gateway_check_green_and_red(gateway, router):
     assert proc.returncode == 1 and "the relay on 127.0.0.1:" in proc.stdout
 
 
+# --- GET /healthz/services (plan Revision 6, call 5) ---------------------------------
+
+
+def write_service(rc: Path, bundle: Path, name: str, body: str | None) -> None:
+    """One s6 service in the user bundle; ``body`` None leaves it without data/check."""
+    (bundle / name).write_text("")
+    d = rc / name / "data"
+    d.mkdir(parents=True)
+    if body is not None:
+        (d / "check").write_text(f"#!/bin/sh\n{body}\n")
+        (d / "check").chmod(0o755)
+
+
+@pytest.fixture
+def services_gateway(tmp_path):
+    """Start the real gateway on a scratch s6 tree; returns (start, rc, bundle)."""
+    rc, bundle = tmp_path / "s6-rc.d", tmp_path / "contents.d"
+    rc.mkdir()
+    bundle.mkdir()
+    procs = []
+
+    def start(bundle_dir: Path = bundle) -> int:
+        health = free_port()
+        env = {"PATH": os.environ["PATH"], "BP_GATEWAY_FORWARD": f"{free_port()}:1",
+               "BP_GATEWAY_HEALTH": str(health), "BP_GATEWAY_LISTEN": "127.0.0.1",
+               "BP_GATEWAY_ALLOW": "front.invalid", "BP_GATEWAY_CHECK": "/bin/true",
+               "BP_S6_RC_DIR": str(rc), "BP_S6_BUNDLE_DIR": str(bundle_dir)}
+        proc = subprocess.Popen([sys.executable, "-I", str(GATEWAY)], env=env,
+                                stderr=subprocess.PIPE, text=True)
+        procs.append(proc)
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            try:
+                socket.create_connection(("127.0.0.1", health), timeout=1).close()
+                return health
+            except OSError:
+                time.sleep(0.1)
+        pytest.fail("the gateway did not start")
+
+    yield start, rc, bundle
+    for proc in procs:
+        proc.terminate()
+        assert proc.wait(timeout=10) == 0, "the gateway did not stop cleanly on SIGTERM"
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def test_healthz_services_runs_every_check(services_gateway, tmp_path):
+    """Every service's check runs, in parallel, each capped at 4 s; a failure, a hang or
+    a missing check never hides the services after it (no early exit)."""
+    start, rc, bundle = services_gateway
+    pids = tmp_path / "pids"
+    write_service(rc, bundle, "a-broken", "echo 'a-broken: down'; echo 'second line'; exit 1")
+    write_service(rc, bundle, "b-ok", "echo 'b-ok: ok: fine'")
+    write_service(rc, bundle, "c-amber", "echo 'c-amber: degraded'; exit 2")
+    write_service(rc, bundle, "d-slow", f"echo $$ >> {pids}; sleep 30 & echo $! >> {pids}; wait")
+    write_service(rc, bundle, "e-slow", "sleep 30")
+    write_service(rc, bundle, "f-missing", None)
+    write_service(rc, bundle, "g-silent", "exit 7")
+    health = start()
+    began = time.monotonic()
+    status, body = get(health, "/healthz/services")
+    elapsed = time.monotonic() - began
+    assert status == 503, body
+    report = json.loads(body)
+    assert report["schema"] == "bp-service-health/1"
+    assert report["services"] == [
+        {"name": "a-broken", "state": "red", "reason": "a-broken: down"},
+        {"name": "b-ok", "state": "green", "reason": "b-ok: ok: fine"},
+        {"name": "c-amber", "state": "amber", "reason": "c-amber: degraded"},
+        {"name": "d-slow", "state": "red", "reason": "d-slow: check timed out after 4s"},
+        {"name": "e-slow", "state": "red", "reason": "e-slow: check timed out after 4s"},
+        {"name": "f-missing", "state": "red",
+         "reason": f"f-missing: no executable health check at {rc / 'f-missing' / 'data' / 'check'}"},
+        {"name": "g-silent", "state": "red", "reason": "g-silent: check failed with exit code 7"},
+    ]
+    # Two 30 s checks capped at 4 s each, run side by side: one cap, not two, and
+    # nowhere near 30 s.
+    assert 4 <= elapsed < 7, elapsed
+    # The timed-out check and the child it started are both gone.
+    started = [int(p) for p in pids.read_text().split()]
+    assert len(started) == 2
+    deadline = time.monotonic() + 5
+    while any(alive(p) for p in started) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert not [p for p in started if alive(p)], "a timed-out check was left running"
+
+
+def test_healthz_services_green_head_methods_and_shared_runs(services_gateway, tmp_path):
+    start, rc, bundle = services_gateway
+    runs = tmp_path / "runs"
+    write_service(rc, bundle, "event-router", f"echo run >> {runs}; sleep 1; "
+                                              "echo 'event-router: ok: fine'")
+    write_service(rc, bundle, "stack-gateway", "echo 'stack-gateway: ok: fine'")
+    health = start()
+    results: list[tuple[int, str]] = []
+    threads = [threading.Thread(target=lambda: results.append(get(health, "/healthz/services")))
+               for _ in range(3)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=15)
+    assert [s for s, _ in results] == [200, 200, 200], results
+    # Concurrent requests share one run of the checks.
+    assert runs.read_text().split() == ["run"]
+    assert json.loads(results[0][1])["services"] == [
+        {"name": "event-router", "state": "green", "reason": "event-router: ok: fine"},
+        {"name": "stack-gateway", "state": "green", "reason": "stack-gateway: ok: fine"}]
+    assert get(health, "/healthz/services", "HEAD") == (200, "")
+    assert get(health, "/healthz/services", "POST")[0] == 405
+    assert get(health, "/healthz/services?x=1")[0] == 200
+    assert get(health, "/healthz/servicesx")[0] == 404
+
+
+@pytest.mark.parametrize("layout", ["no-bundle", "empty-bundle", "bad-name"])
+def test_healthz_services_fails_closed_without_services(services_gateway, tmp_path, layout):
+    start, rc, bundle = services_gateway
+    if layout == "no-bundle":
+        health = start(tmp_path / "absent")
+        want = f"no service is installed in this image (no s6-rc user bundle at {tmp_path / 'absent'})"
+    elif layout == "empty-bundle":
+        health = start()
+        want = f"no service is installed in this image (the s6-rc user bundle at {bundle} is empty)"
+    else:
+        (bundle / "Bad_Name").write_text("")
+        health = start()
+        want = "invalid service name in the user bundle: Bad_Name"
+    status, body = get(health, "/healthz/services")
+    assert status == 503
+    assert json.loads(body) == {"schema": "bp-service-health/1", "services": [], "error": want}
+
+
 def test_scripts_are_executable_with_the_image_interpreters():
     for script, shebang in ((GATEWAY, "#!/usr/bin/python3 -I\n"), (ROUTER_CHECK, "#!/usr/bin/python3 -I\n"),
                             (GATEWAY_CHECK, "#!/usr/bin/python3 -I\n"),
