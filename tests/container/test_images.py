@@ -248,7 +248,7 @@ def test_pinned_third_party_versions_are_what_ships():
     assert deps and not [d for d in deps if d not in recorded], [d for d in deps if d not in recorded]
     assert "=>" not in info, "a replaced module in the shipped caddy"
     for dep in (f"dep\tgithub.com/caddyserver/caddy/v2\tv{caddy_ver}\t",
-                "dep\tgolang.org/x/net\tv0.60.0\t", "dep\tgithub.com/go-jose/go-jose/v4\tv4.1.6\t",
+                "dep\tgolang.org/x/net\tv0.62.0\t", "dep\tgithub.com/go-jose/go-jose/v4\tv4.1.6\t",
                 "build\t-trimpath=true", "build\tCGO_ENABLED=0"):
         assert dep in info, dep
     proc = run_image(image, user, ["-c", "command -v go; ls -d /usr/local/go /tmp/gopath 2>/dev/null; "
