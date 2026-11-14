@@ -1,0 +1,164 @@
+{
+  "source": "BulletproofSoftwareAI/bulletproof-conductor-kernel",
+  "tag": "conductor-kernel--v0.2.10",
+  "commit": "17dcc0bf16285188593f3335bdeb4ec9091073e0",
+  "path": "schemas/workflow-state.schema.json",
+  "note": "The properties the project-state exporter reads, copied verbatim from the kernel schema at the components.lock commit (git show COMMIT:PATH). tests/unit/test_project_state.py checks the exporter against them.",
+  "properties": {
+    "project_name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Name of the project being orchestrated"
+    },
+    "phases_planned": {
+      "type": "object",
+      "description": "Map of phase number/name to summary."
+    },
+    "current_phase": {
+      "oneOf": [
+        {
+          "type": "object",
+          "description": "Canonical phase record. No required [number,name] and no additional-property restrictions: many in-flight files write partial records.",
+          "properties": {
+            "number": {
+              "type": [
+                "integer",
+                "string"
+              ],
+              "description": "Phase number (integer or string like '0.5', '2.5')."
+            },
+            "name": {
+              "type": "string"
+            },
+            "started_at": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "string",
+          "description": "Shorthand phase identifier (e.g., 'phase_4_verification', 'phase1_complete') used by some legacy state files."
+        },
+        {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Bare phase index used by some legacy state files."
+        }
+      ]
+    },
+    "current_step": {
+      "oneOf": [
+        {
+          "type": "string",
+          "description": "Free-text description of the current step. Legacy form used by conductor-plugin state files."
+        },
+        {
+          "type": "object",
+          "description": "No required [number,name,status]: many in-flight state files write partial step records (e.g., only {name, status}). Status enum extended to include workflow-specific terminal markers like 'closing-arc-complete'.",
+          "properties": {
+            "number": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "name": {
+              "type": "string"
+            },
+            "assigned_agent": {
+              "type": "string"
+            },
+            "started_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "status": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "completed_tasks": {
+      "type": "array",
+      "description": "Completed task history. Item shape is intentionally permissive \u2014 agents (including kernel agents like analyze-codebase) write varied records. Items may be plain string descriptions/IDs (e.g., 'README + user documentation', 'phase-4-prep-oi-26-zero-failure-baseline-restored'), v1 {step,name,agent,completed_at,outcome,deliverables,duration_minutes}, brownfield analysis {id,description,agent,deliverable,files_read,completed_at,surprises}, or other shapes. Validation is structural only; consumers must tolerate shape variation.",
+      "items": {
+        "oneOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "object"
+          }
+        ]
+      }
+    },
+    "blocked_tasks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "step": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "blocked_reason": {
+            "type": "string"
+          },
+          "blocked_since": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "blocked_by_step": {
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "failed_tasks": {
+      "type": "array",
+      "description": "Dead letter queue. Reference v2 conductor-state schema for full structure.",
+      "items": {
+        "type": "object"
+      }
+    },
+    "verification_status": {
+      "type": "object",
+      "description": "Verification gate states. Property names are gate identifiers (e.g., post_architect, post_ciso, post_qa, post_implementation, post_pentest, post_supply_chain, pre_release, completeness_validation). A free-form string, not an enum: a survey of 29 state files found long-tail values that did not fit the original enum (e.g., 'skip', 'not_applicable', 'pass-353-tests-mypy-clean', plus ISO-date values used by completeness_validation_date sibling keys). Canonical values remain pass/fail/pending/advisory_pass_with_findings/skipped/aligned/drift/ambiguous/in_progress/completed/approved/approved_with_conditions/needs_rework/block/pass_with_notes; consumers should treat unrecognized strings as advisory.",
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          {
+            "type": "object"
+          },
+          {
+            "type": "array"
+          },
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "integer"
+          },
+          {
+            "type": "number"
+          }
+        ]
+      }
+    },
+    "open_decisions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

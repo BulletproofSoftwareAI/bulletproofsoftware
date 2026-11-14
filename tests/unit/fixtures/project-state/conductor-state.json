@@ -1,0 +1,1279 @@
+{
+  "schema_version": "Text 1",
+  "domain": "dev",
+  "kernel_version": "Text 2",
+  "project_name": "sample-project",
+  "project_description": "Text 3",
+  "spec_path": "Text 4",
+  "prd_path": "Text 5",
+  "working_directory": "Text 6",
+  "initiated_at": "2026-11-08T13:40:00Z",
+  "last_updated": "2026-11-14T16:15:58Z",
+  "is_brownfield": false,
+  "tier": "MAJOR",
+  "tier_score": 3.5,
+  "tier_classification": {
+    "field_1": 3.5,
+    "field_2": {
+      "field_3": 4,
+      "field_4": 4,
+      "field_5": 3,
+      "field_6": 2,
+      "field_7": 4
+    },
+    "field_8": {
+      "field_9": 0.25,
+      "field_10": 0.2,
+      "field_11": 0.2,
+      "field_12": 0.15,
+      "field_13": 0.2
+    },
+    "field_14": "Text 7",
+    "field_15": "2026-11-08T13:40:00Z"
+  },
+  "gate_mode": "blocking",
+  "intent": {
+    "field_16": "Text 8",
+    "field_17": [
+      "Text 9",
+      "Text 10",
+      "Text 11",
+      "Text 12",
+      "Text 13",
+      "Text 14",
+      "Text 15",
+      "Text 16",
+      "Text 17"
+    ],
+    "field_18": [
+      "Text 18",
+      "Text 19",
+      "Text 20",
+      "Text 21",
+      "Text 22",
+      "Text 23",
+      "Text 24",
+      "Text 25",
+      "Text 26"
+    ],
+    "field_19": {
+      "field_20": [
+        "Text 27",
+        "Text 28",
+        "Text 29"
+      ],
+      "field_21": [
+        "Text 30",
+        "Text 31",
+        "Text 32",
+        "Text 33",
+        "Text 34",
+        "Text 35",
+        "Text 36",
+        "Text 37"
+      ],
+      "field_22": "Text 38"
+    },
+    "field_23": [
+      "Text 39",
+      "Text 40",
+      "Text 41",
+      "Text 42",
+      "Text 43",
+      "Text 44",
+      "Text 45",
+      "Text 46",
+      "Text 47",
+      "Text 48",
+      "Text 49",
+      "Text 50",
+      "Text 51"
+    ],
+    "field_24": [
+      "Text 52",
+      "Text 53",
+      "Text 54",
+      "Text 55",
+      "Text 56",
+      "Text 57",
+      "Text 58",
+      "Text 59",
+      "Text 60"
+    ]
+  },
+  "constraints": {
+    "field_25": "Text 61",
+    "field_26": "Text 62",
+    "field_27": "Text 63",
+    "field_28": "Text 64",
+    "field_29": "Text 65",
+    "field_30": "Text 66"
+  },
+  "phases_planned": [
+    {
+      "number": 0,
+      "name": "Milestone 0"
+    },
+    {
+      "number": 1,
+      "name": "Milestone 1"
+    },
+    {
+      "number": 2,
+      "name": "Milestone 2"
+    },
+    {
+      "number": 3,
+      "name": "Milestone 3"
+    },
+    {
+      "number": 4,
+      "name": "Milestone 4"
+    },
+    {
+      "number": 5,
+      "name": "Milestone 5"
+    },
+    {
+      "number": 6,
+      "name": "Milestone 6"
+    },
+    {
+      "number": 7,
+      "name": "Milestone 7"
+    },
+    {
+      "number": 8,
+      "name": "Milestone 8"
+    },
+    {
+      "number": 9,
+      "name": "Milestone 9"
+    },
+    {
+      "number": 10,
+      "name": "Milestone 10"
+    }
+  ],
+  "current_phase": {
+    "number": 1,
+    "name": "Text 78",
+    "started_at": "2026-11-08T14:35:00Z"
+  },
+  "current_step": {
+    "number": 10,
+    "name": "Step name",
+    "status": "in_progress",
+    "note": "Text 79"
+  },
+  "completed_tasks": [
+    {
+      "id": "Text 80",
+      "description": "Text 81",
+      "status": "completed",
+      "completed_at": "2026-11-08"
+    },
+    {
+      "id": "Text 82",
+      "description": "Text 83",
+      "status": "completed",
+      "completed_at": "2026-11-08"
+    },
+    {
+      "id": "Text 84",
+      "description": "Text 85",
+      "status": "completed",
+      "completed_at": "2026-11-08T14:35:00Z",
+      "evidence": {
+        "field_31": "Text 86",
+        "field_32": "Text 87",
+        "field_33": "Text 88",
+        "field_34": "Text 89"
+      }
+    },
+    {
+      "id": "Text 90",
+      "description": "Text 91",
+      "status": "completed",
+      "completed_at": "2026-11-08T15:40:00Z",
+      "evidence": {
+        "field_35": [
+          "Text 92",
+          "Text 93",
+          "Text 94",
+          "Text 95",
+          "Text 96",
+          "Text 97",
+          "Text 98",
+          "Text 99",
+          "Text 100"
+        ],
+        "field_36": "Text 101",
+        "field_37": "Text 102",
+        "field_38": "Text 103",
+        "field_39": "Text 104",
+        "field_40": "Text 105",
+        "field_41": "Text 106"
+      },
+      "remediation": [
+        "Text 107"
+      ]
+    },
+    {
+      "id": "Text 108",
+      "description": "Text 109",
+      "status": "completed",
+      "completed_at": "2026-11-08T17:45:00Z",
+      "evidence": {
+        "field_42": "Text 110",
+        "field_43": "Text 111",
+        "field_44": "Text 112",
+        "field_45": "Text 113"
+      }
+    },
+    {
+      "id": "Text 114",
+      "description": "Text 115",
+      "status": "completed",
+      "completed_at": "2026-11-08T18:30:00Z",
+      "evidence": {
+        "field_46": [
+          "Text 116",
+          "Text 117",
+          "Text 118",
+          "Text 119",
+          "Text 120",
+          "Text 121",
+          "Text 122",
+          "Text 123"
+        ],
+        "field_47": "Text 124",
+        "field_48": "Text 125",
+        "field_49": "Text 126",
+        "field_50": "Text 127",
+        "field_51": "Text 128",
+        "field_52": "Text 129",
+        "field_53": "Text 130"
+      }
+    },
+    {
+      "id": "Text 131",
+      "description": "Text 132",
+      "status": "completed_unvalidated",
+      "completed_at": "2026-11-08T21:15:00Z",
+      "evidence": {
+        "field_54": "Text 133",
+        "field_55": "Text 134",
+        "field_56": "Text 135",
+        "field_57": "Text 136",
+        "field_58": "Text 137",
+        "field_59": "Text 138",
+        "field_60": "Text 139"
+      }
+    },
+    {
+      "id": "Text 140",
+      "description": "Text 141",
+      "commits": [
+        "Text 142",
+        "Text 143"
+      ],
+      "pushed": "Text 144",
+      "tests": "Text 145",
+      "completed_at": "2026-11-08T22:26:07Z"
+    },
+    {
+      "id": "Text 146",
+      "description": "Text 147",
+      "commits": [
+        "Text 148",
+        "Text 149",
+        "Text 150",
+        "Text 151"
+      ],
+      "pushed": "Text 152",
+      "tests": "Text 153",
+      "completed_at": "2026-11-09T00:43:34Z"
+    },
+    {
+      "id": "Text 154",
+      "description": "Text 155",
+      "commits": [
+        "Text 156",
+        "Text 157",
+        "Text 158"
+      ],
+      "pushed": "Text 159",
+      "completed_at": "2026-11-09T01:02:51Z"
+    },
+    {
+      "id": "Text 160",
+      "description": "Text 161",
+      "commits": [
+        "Text 162",
+        "Text 163",
+        "Text 164",
+        "Text 165"
+      ],
+      "pushed": "Text 166",
+      "completed_at": "2026-11-09T03:09:22Z",
+      "evidence": {
+        "field_61": "Text 167",
+        "field_62": "Text 168",
+        "field_63": "Text 169",
+        "field_64": "Text 170",
+        "field_65": "Text 171"
+      }
+    },
+    {
+      "id": "Text 172",
+      "description": "Text 173",
+      "commits": [
+        "Text 174",
+        "Text 175",
+        "Text 176",
+        "Text 177",
+        "Text 178",
+        "Text 179"
+      ],
+      "pushed": "Text 180",
+      "completed_at": "2026-11-09T04:20:59Z",
+      "evidence": {
+        "field_66": "Text 181",
+        "field_67": "Text 182",
+        "field_68": "Text 183",
+        "field_69": "Text 184",
+        "field_70": "Text 185"
+      }
+    },
+    {
+      "id": "Text 186",
+      "description": "Text 187",
+      "commits": [
+        "Text 188",
+        "Text 189",
+        "Text 190",
+        "Text 191"
+      ],
+      "pushed": "Text 192",
+      "completed_at": "2026-11-09T13:02:56Z",
+      "evidence": {
+        "field_71": "Text 193",
+        "field_72": "Text 194",
+        "field_73": "Text 195",
+        "field_74": "Text 196",
+        "field_75": "Text 197",
+        "field_76": "Text 198",
+        "field_77": "Text 199"
+      }
+    },
+    {
+      "id": "Text 200",
+      "description": "Text 201",
+      "commits": [
+        "Text 202",
+        "Text 203",
+        "Text 204",
+        "Text 205",
+        "Text 206"
+      ],
+      "pushed": "Text 207",
+      "completed_at": "2026-11-09T20:34:13Z",
+      "evidence": {
+        "field_78": "Text 208",
+        "field_79": "Text 209",
+        "field_80": "Text 210",
+        "field_81": "Text 211",
+        "field_82": "Text 212",
+        "field_83": "Text 213",
+        "field_84": "Text 214",
+        "field_85": "Text 215"
+      }
+    },
+    {
+      "id": "Text 216",
+      "description": "Text 217",
+      "completed_at": "2026-11-14T05:18:54Z",
+      "evidence": {
+        "field_86": "Text 218",
+        "field_87": "Text 219",
+        "field_88": "Text 220",
+        "field_89": "Text 221"
+      }
+    },
+    {
+      "id": "Text 222",
+      "description": "Text 223",
+      "commits": [
+        "Text 224"
+      ],
+      "completed_at": "2026-11-14T05:55:10Z"
+    },
+    {
+      "id": "Text 225",
+      "description": "Text 226",
+      "completed_at": "2026-11-14T06:03:33Z",
+      "evidence": {
+        "field_90": "Text 227",
+        "field_91": "Text 228",
+        "field_92": "Text 229"
+      }
+    },
+    {
+      "id": "Text 230",
+      "description": "Text 231",
+      "commits": [
+        "Text 232"
+      ],
+      "pushed": "Text 233",
+      "completed_at": "2026-11-14T07:19:21Z",
+      "evidence": {
+        "field_93": "Text 234",
+        "field_94": "Text 235",
+        "field_95": "Text 236",
+        "field_96": "Text 237",
+        "field_97": "Text 238",
+        "field_98": "Text 239",
+        "field_99": "Text 240",
+        "field_100": "Text 241",
+        "field_101": "Text 242",
+        "field_102": "Text 243"
+      }
+    },
+    {
+      "id": "Text 244",
+      "description": "Text 245",
+      "commits": [
+        "Text 246"
+      ],
+      "pushed": "Text 247",
+      "completed_at": "2026-11-14T08:23:16Z",
+      "evidence": {
+        "field_103": "Text 248",
+        "field_104": "Text 249",
+        "field_105": "Text 250",
+        "field_106": "Text 251",
+        "field_107": "Text 252",
+        "field_108": "Text 253",
+        "field_109": "Text 254"
+      }
+    },
+    {
+      "id": "Text 255",
+      "description": "Text 256",
+      "commits": [
+        "Text 257"
+      ],
+      "pushed": "Text 258",
+      "completed_at": "2026-11-14T11:14:00Z"
+    },
+    {
+      "id": "Text 259",
+      "description": "Text 260",
+      "commits": [
+        "Text 261"
+      ],
+      "pushed": "Text 262",
+      "completed_at": "2026-11-14T13:12:04Z",
+      "evidence": {
+        "field_110": "Text 263",
+        "field_111": "Text 264",
+        "field_112": "Text 265",
+        "field_113": "Text 266",
+        "field_114": "Text 267"
+      }
+    },
+    {
+      "id": "Text 268",
+      "commits": [
+        "Text 269"
+      ],
+      "pushed": "Text 270",
+      "completed_at": "2026-11-14T14:03:03Z"
+    },
+    {
+      "id": "Text 271",
+      "description": "Text 272",
+      "commits": [
+        "Text 273"
+      ],
+      "pushed": "Text 274",
+      "completed_at": "2026-11-14T16:15:58Z",
+      "evidence": {
+        "field_115": "Text 275",
+        "field_116": "Text 276",
+        "field_117": "Text 277",
+        "field_118": "Text 278",
+        "field_119": "Text 279"
+      }
+    }
+  ],
+  "task_queue": [
+    {
+      "id": "Text 280",
+      "description": "Text 281",
+      "agent": "Text 282",
+      "status": "completed",
+      "note": "Text 283"
+    },
+    {
+      "id": "Text 284",
+      "description": "Text 285",
+      "agent": "Text 286",
+      "status": "completed",
+      "note": "Text 287"
+    },
+    {
+      "id": "Text 288",
+      "description": "Text 289",
+      "agent": "Text 290",
+      "status": "completed",
+      "note": "Text 291"
+    },
+    {
+      "id": "Text 292",
+      "description": "Text 293",
+      "agent": "Text 294",
+      "status": "completed",
+      "note": "Text 295"
+    },
+    {
+      "id": "Text 296",
+      "description": "Text 297",
+      "agent": "Text 298",
+      "status": "completed",
+      "note": "Text 299"
+    },
+    {
+      "id": "Text 300",
+      "description": "Text 301",
+      "agent": "Text 302",
+      "status": "pending",
+      "note": "Text 303"
+    },
+    {
+      "id": "Text 304",
+      "description": "Text 305",
+      "agent": "Text 306",
+      "status": "completed",
+      "note": "Text 307"
+    },
+    {
+      "id": "Text 308",
+      "description": "Text 309",
+      "agent": "Text 310",
+      "status": "completed",
+      "note": "Text 311"
+    },
+    {
+      "id": "Text 312",
+      "description": "Text 313",
+      "agent": "Text 314",
+      "status": "in_progress",
+      "note": "Text 315"
+    }
+  ],
+  "blocked_tasks": [],
+  "failed_tasks": [],
+  "agents_invoked": [
+    "Text 316",
+    "Text 317",
+    "Text 318",
+    "Text 319",
+    "Text 320",
+    "Text 321",
+    "Text 322",
+    "Text 323",
+    "Text 324"
+  ],
+  "verification_status": {
+    "workflow_initiator": "Text 325",
+    "post_architect": "pending",
+    "post_ciso": "pending",
+    "post_qa": "pending",
+    "post_implementation": "pending",
+    "post_pentest": "pending",
+    "post_supply_chain": "pending",
+    "pre_release": "pending",
+    "completeness_validation": "pending",
+    "spec_alignment": "pass"
+  },
+  "spec_alignment": {
+    "field_120": "Text 326",
+    "field_121": "2026-11-08T13:50:00Z",
+    "field_122": 0,
+    "field_123": [
+      "Text 327",
+      "Text 328",
+      "Text 329",
+      "Text 330",
+      "Text 331"
+    ],
+    "field_124": [
+      "Text 332",
+      "Text 333"
+    ],
+    "field_125": 24,
+    "field_126": "Text 334",
+    "field_127": "Text 335"
+  },
+  "builder_readback": {
+    "field_128": "Text 336",
+    "field_129": "Text 337",
+    "field_130": [
+      "Text 338",
+      "Text 339",
+      "Text 340",
+      "Text 341",
+      "Text 342",
+      "Text 343",
+      "Text 344",
+      "Text 345"
+    ],
+    "field_131": [
+      "Text 346",
+      "Text 347",
+      "Text 348"
+    ],
+    "field_132": {
+      "field_133": "Text 349",
+      "field_134": "Text 350",
+      "field_135": "Text 351",
+      "field_136": "Text 352"
+    },
+    "field_137": "Text 353",
+    "field_138": "2026-11-08T15:05:00Z"
+  },
+  "gemini_validations": [
+    {
+      "field_139": "Text 354",
+      "field_140": "Text 355",
+      "field_141": "Text 356",
+      "field_142": 96,
+      "field_143": [
+        "Text 357",
+        "Text 358",
+        "Text 359"
+      ],
+      "field_144": 1,
+      "field_145": "2026-11-08T14:35:00Z",
+      "field_146": "Text 360"
+    },
+    {
+      "field_147": "Text 361",
+      "field_148": "Text 362",
+      "field_149": "Text 363",
+      "field_150": 85,
+      "field_151": 1,
+      "field_152": [
+        "Text 364",
+        "Text 365",
+        "Text 366"
+      ],
+      "field_153": "Text 367",
+      "field_154": "2026-11-08T16:20:00Z",
+      "field_155": "Text 368"
+    },
+    {
+      "field_156": "Text 369",
+      "field_157": "Text 370",
+      "field_158": "Text 371",
+      "field_159": 3,
+      "field_160": 0,
+      "field_161": 0,
+      "field_162": 2,
+      "field_163": "Text 372",
+      "field_164": "2026-11-08T17:05:00Z",
+      "field_165": "Text 373"
+    },
+    {
+      "field_166": "Text 374",
+      "field_167": "Text 375",
+      "field_168": "Text 376",
+      "field_169": 85,
+      "field_170": 1,
+      "field_171": [
+        "Text 377",
+        "Text 378",
+        "Text 379",
+        "Text 380",
+        "Text 381"
+      ],
+      "field_172": "Text 382",
+      "field_173": "2026-11-08T18:50:00Z",
+      "field_174": "Text 383"
+    },
+    {
+      "field_175": "Text 384",
+      "field_176": "Text 385",
+      "field_177": "Text 386",
+      "field_178": 4,
+      "field_179": 0,
+      "field_180": 0,
+      "field_181": 2,
+      "field_182": [
+        "Text 387",
+        "Text 388",
+        "Text 389"
+      ],
+      "field_183": "2026-11-08T20:10:00Z",
+      "field_184": "Text 390"
+    },
+    {
+      "field_185": "Text 391",
+      "field_186": "Text 392",
+      "field_187": "Text 393",
+      "field_188": 3,
+      "field_189": [
+        "Text 394",
+        "Text 395",
+        "Text 396",
+        "Text 397",
+        "Text 398",
+        "Text 399",
+        "Text 400",
+        "Text 401"
+      ],
+      "field_190": "Text 402",
+      "field_191": "2026-11-08T20:40:00Z",
+      "field_192": "Text 403"
+    },
+    {
+      "field_193": "Text 404",
+      "field_194": "Text 405",
+      "field_195": "Text 406",
+      "field_196": 1,
+      "field_197": [
+        "Text 407",
+        "Text 408",
+        "Text 409",
+        "Text 410",
+        "Text 411",
+        "Text 412"
+      ],
+      "field_198": [
+        "Text 413",
+        "Text 414"
+      ],
+      "field_199": "2026-11-08T21:52:51Z",
+      "field_200": "Text 415"
+    },
+    {
+      "field_201": "Text 416",
+      "field_202": "Text 417",
+      "field_203": "Text 418",
+      "field_204": 2,
+      "field_205": 8,
+      "field_206": 0,
+      "field_207": 0,
+      "field_208": "Text 419",
+      "field_209": [
+        "Text 420"
+      ],
+      "field_210": "2026-11-08T22:26:07Z",
+      "field_211": "Text 421"
+    },
+    {
+      "field_212": "Text 422",
+      "field_213": "Text 423",
+      "field_214": "Text 424",
+      "field_215": 1,
+      "field_216": "Text 425",
+      "field_217": [
+        "Text 426",
+        "Text 427"
+      ],
+      "field_218": "2026-11-09T00:39:02Z",
+      "field_219": "Text 428"
+    },
+    {
+      "field_220": "Text 429",
+      "field_221": "Text 430",
+      "field_222": "Text 431",
+      "field_223": 1,
+      "field_224": "Text 432",
+      "field_225": "2026-11-09T01:02:51Z",
+      "field_226": "Text 433"
+    },
+    {
+      "field_227": "Text 434",
+      "field_228": 1,
+      "field_229": "Text 435",
+      "field_230": "Text 436",
+      "field_231": "2026-11-09T03:09:22Z",
+      "field_232": "Text 437",
+      "field_233": "Text 438"
+    },
+    {
+      "field_234": "Text 439",
+      "field_235": 2,
+      "field_236": "Text 440",
+      "field_237": "Text 441",
+      "field_238": "2026-11-09T04:20:59Z",
+      "field_239": "Text 442",
+      "field_240": "Text 443"
+    },
+    {
+      "field_241": "Text 444",
+      "field_242": 3,
+      "field_243": "Text 445",
+      "field_244": "Text 446",
+      "field_245": "2026-11-09T13:02:56Z",
+      "field_246": "Text 447",
+      "field_247": "Text 448",
+      "field_248": "Text 449"
+    },
+    {
+      "field_249": "Text 450",
+      "field_250": "Text 451",
+      "field_251": "Text 452",
+      "field_252": "Text 453",
+      "field_253": "2026-11-09T20:34:13Z",
+      "field_254": "Text 454",
+      "field_255": "Text 455"
+    },
+    {
+      "field_256": "Text 456",
+      "field_257": "Text 457",
+      "field_258": "Text 458",
+      "field_259": "Text 459",
+      "field_260": "2026-11-09T20:34:13Z",
+      "field_261": "Text 460",
+      "field_262": "Text 461"
+    },
+    {
+      "field_263": "Text 462",
+      "field_264": "Text 463",
+      "field_265": "Text 464",
+      "field_266": "Text 465",
+      "field_267": "2026-11-09T20:34:13Z",
+      "field_268": "Text 466",
+      "field_269": "Text 467"
+    },
+    {
+      "field_270": "Text 468",
+      "field_271": "Text 469",
+      "field_272": "Text 470",
+      "field_273": "Text 471",
+      "field_274": "Text 472",
+      "field_275": 100,
+      "field_276": 5,
+      "field_277": 5,
+      "field_278": [
+        "Text 473"
+      ],
+      "field_279": "Text 474",
+      "field_280": "2026-11-14T07:09:43Z",
+      "field_281": 1
+    },
+    {
+      "field_282": "Text 475",
+      "field_283": "Text 476",
+      "field_284": "Text 477",
+      "field_285": "Text 478",
+      "field_286": "Text 479",
+      "field_287": 100,
+      "field_288": 5,
+      "field_289": 5,
+      "field_290": [
+        "Text 480",
+        "Text 481",
+        "Text 482",
+        "Text 483"
+      ],
+      "field_291": "Text 484",
+      "field_292": "Text 485",
+      "field_293": "2026-11-14T08:07:24Z",
+      "field_294": 1
+    },
+    {
+      "field_295": "Text 486",
+      "field_296": "Text 487",
+      "field_297": "Text 488",
+      "field_298": "Text 489",
+      "field_299": "Text 490",
+      "field_300": 100,
+      "field_301": [],
+      "field_302": "Text 491",
+      "field_303": "2026-11-14T11:06:38Z",
+      "field_304": 1
+    },
+    {
+      "field_305": "Text 492",
+      "field_306": "Text 493",
+      "field_307": "Text 494",
+      "field_308": "Text 495",
+      "field_309": 100,
+      "field_310": [],
+      "field_311": "Text 496",
+      "field_312": "2026-11-14T13:12:04Z",
+      "field_313": 1
+    },
+    {
+      "field_314": "Text 497",
+      "field_315": "Text 498",
+      "field_316": "Text 499",
+      "field_317": "Text 500",
+      "field_318": 100,
+      "field_319": [],
+      "field_320": "Text 501",
+      "field_321": "2026-11-14T16:15:58Z",
+      "field_322": 2,
+      "field_323": "Text 502"
+    }
+  ],
+  "gemini_validation_stats": {
+    "field_324": 9,
+    "field_325": 7,
+    "field_326": 0,
+    "field_327": 2,
+    "field_328": 0
+  },
+  "remediation_loops": 4,
+  "total_critic_rejections": 0,
+  "critic_rejections": [],
+  "token_budget": {
+    "field_329": "Text 503",
+    "field_330": 2871000,
+    "field_331": 304000,
+    "field_332": 61.797,
+    "field_333": [
+      {
+        "field_334": "Text 504",
+        "field_335": "Text 505",
+        "field_336": "Text 506",
+        "field_337": 95000,
+        "field_338": 7000,
+        "field_339": 1.95,
+        "field_340": "2026-11-08T14:35:00Z",
+        "field_341": "Text 507"
+      },
+      {
+        "field_342": "Text 508",
+        "field_343": "Text 509",
+        "field_344": "Text 510",
+        "field_345": 41000,
+        "field_346": 3500,
+        "field_347": 0.175,
+        "field_348": "2026-11-08T14:35:00Z",
+        "field_349": "Text 511"
+      },
+      {
+        "field_350": "Text 512",
+        "field_351": "Text 513",
+        "field_352": "Text 514",
+        "field_353": 205000,
+        "field_354": 22000,
+        "field_355": "2026-11-08T15:40:00Z",
+        "field_356": "Text 515",
+        "field_357": 4.725
+      },
+      {
+        "field_358": "Text 516",
+        "field_359": "Text 517",
+        "field_360": "Text 518",
+        "field_361": 47000,
+        "field_362": 5000,
+        "field_363": 0.216,
+        "field_364": "2026-11-08T16:20:00Z"
+      },
+      {
+        "field_365": "Text 519",
+        "field_366": "Text 520",
+        "field_367": "Text 521",
+        "field_368": 160000,
+        "field_369": 14000,
+        "field_370": 3.45,
+        "field_371": "2026-11-08T16:20:00Z"
+      },
+      {
+        "field_372": "Text 522",
+        "field_373": "Text 523",
+        "field_374": "Text 524",
+        "field_375": 185000,
+        "field_376": 20000,
+        "field_377": 4.275,
+        "field_378": "2026-11-08T17:05:00Z"
+      },
+      {
+        "field_379": "Text 525",
+        "field_380": "Text 526",
+        "field_381": "Text 527",
+        "field_382": 38000,
+        "field_383": 4000,
+        "field_384": 0.174,
+        "field_385": "2026-11-08T17:05:00Z"
+      },
+      {
+        "field_386": "Text 528",
+        "field_387": "Text 529",
+        "field_388": "Text 530",
+        "field_389": 455000,
+        "field_390": 50000,
+        "field_391": "2026-11-08T18:30:00Z",
+        "field_392": 10.575
+      },
+      {
+        "field_393": "Text 531",
+        "field_394": "Text 532",
+        "field_395": "Text 533",
+        "field_396": 56000,
+        "field_397": 5000,
+        "field_398": "2026-11-08T18:50:00Z",
+        "field_399": 0.243
+      },
+      {
+        "field_400": "Text 534",
+        "field_401": "Text 535",
+        "field_402": "Text 536",
+        "field_403": 285000,
+        "field_404": 30000,
+        "field_405": 6.525,
+        "field_406": "2026-11-08T20:10:00Z"
+      },
+      {
+        "field_407": "Text 537",
+        "field_408": "Text 538",
+        "field_409": "Text 539",
+        "field_410": 47000,
+        "field_411": 4500,
+        "field_412": 0.209,
+        "field_413": "2026-11-08T20:10:00Z"
+      },
+      {
+        "field_414": "Text 540",
+        "field_415": "Text 541",
+        "field_416": "Text 542",
+        "field_417": 592000,
+        "field_418": 66000,
+        "field_419": 13.83,
+        "field_420": "2026-11-14T11:06:38Z",
+        "field_421": "Text 543"
+      },
+      {
+        "field_422": "Text 544",
+        "field_423": "Text 545",
+        "field_424": "Text 546",
+        "field_425": 245000,
+        "field_426": 27000,
+        "field_427": 5.7,
+        "field_428": "2026-11-14T13:12:04Z",
+        "field_429": "Text 547"
+      },
+      {
+        "field_430": "Text 548",
+        "field_431": "Text 549",
+        "field_432": "Text 550",
+        "field_433": 420000,
+        "field_434": 46000,
+        "field_435": 9.75,
+        "field_436": "2026-11-14T16:15:58Z",
+        "field_437": "Text 551"
+      }
+    ],
+    "field_438": {
+      "field_439": {
+        "field_440": 136000,
+        "field_441": 10500,
+        "field_442": 2.125,
+        "field_443": 2
+      },
+      "field_444": {
+        "field_445": 2070000,
+        "field_446": 220500,
+        "field_447": 44.222,
+        "field_448": 10
+      }
+    },
+    "field_449": {
+      "field_450": {
+        "field_451": 1977000,
+        "field_452": 209000,
+        "field_453": 45.33,
+        "field_454": 7
+      },
+      "field_455": {
+        "field_456": 229000,
+        "field_457": 22000,
+        "field_458": 1.017,
+        "field_459": 5
+      }
+    }
+  },
+  "hardening": {
+    "field_460": "pending",
+    "field_461": 0,
+    "field_462": 5,
+    "field_463": [],
+    "field_464": [],
+    "field_465": null
+  },
+  "adversarialReview": {
+    "field_466": "pending"
+  },
+  "domain_extensions": {
+    "field_467": "Text 552"
+  },
+  "open_decisions": [
+    {
+      "id": "Text 553",
+      "detail": "Text 554",
+      "status": "open"
+    },
+    {
+      "id": "Text 555",
+      "detail": "Text 556",
+      "status": "Text 557"
+    },
+    {
+      "id": "Text 558",
+      "detail": "Text 559",
+      "status": "Text 560"
+    },
+    {
+      "id": "Text 561",
+      "detail": "Text 562",
+      "status": "Text 563"
+    },
+    {
+      "id": "Text 564",
+      "raised_at": "2026-11-09T00:39:02Z",
+      "owner": "Text 565",
+      "blocking": "Text 566",
+      "question": "Text 567",
+      "options": [
+        "Text 568",
+        "Text 569",
+        "Text 570"
+      ],
+      "status": "Text 571"
+    },
+    {
+      "id": "Text 572",
+      "raised_at": "2026-11-09T03:09:22Z",
+      "owner": "Text 573",
+      "status": "Text 574",
+      "decision": "Text 575"
+    },
+    {
+      "id": "Text 576",
+      "raised_at": "2026-11-09T03:09:22Z",
+      "owner": "Text 577",
+      "status": "Text 578",
+      "decision": "Text 579"
+    },
+    {
+      "id": "Text 580",
+      "raised_at": "2026-11-14T05:57:07Z",
+      "owner": "Text 581",
+      "blocking": "Text 582",
+      "detail": "Text 583",
+      "status": "Text 584"
+    },
+    {
+      "id": "Text 585",
+      "raised_at": "2026-11-14T08:24:43Z",
+      "owner": "Text 586",
+      "blocking": "Text 587",
+      "detail": "Text 588",
+      "status": "Text 589"
+    }
+  ],
+  "phase_history": [
+    {
+      "field_468": 0,
+      "field_469": "Text 590",
+      "field_470": "2026-11-08T14:35:00Z",
+      "field_471": {
+        "field_472": "pass",
+        "field_473": "Text 591"
+      }
+    }
+  ],
+  "builder_readback_batch_b": {
+    "field_474": "Text 592",
+    "field_475": "2026-11-08T17:45:00Z",
+    "field_476": {
+      "field_477": "Text 593",
+      "field_478": "Text 594",
+      "field_479": "Text 595"
+    },
+    "field_480": [
+      "Text 596",
+      "Text 597",
+      "Text 598",
+      "Text 599"
+    ]
+  },
+  "handoff_history": [
+    {
+      "field_481": "2026-11-08T21:15:00Z",
+      "field_482": "Text 600",
+      "field_483": "Text 601"
+    }
+  ],
+  "constraints_2026_11_14": [
+    "Text 602",
+    "Text 603",
+    "Text 604",
+    "Text 605",
+    "Text 606",
+    "Text 607",
+    "Text 608",
+    "Text 609"
+  ],
+  "updated_at": "2026-11-14T16:15:58Z",
+  "builder_readback_xnet": {
+    "field_484": "Text 610",
+    "field_485": "2026-11-14T07:09:43Z",
+    "field_486": "Text 611"
+  },
+  "spec_alignment_1_7_1_8": {
+    "field_487": "Text 612",
+    "field_488": "2026-11-14T07:32:07Z",
+    "field_489": "Text 613",
+    "field_490": 25,
+    "field_491": 0,
+    "field_492": "Text 614",
+    "field_493": "Text 615",
+    "field_494": "Text 616",
+    "field_495": "Text 617"
+  },
+  "session_notes_2026_11_14": [
+    "Text 618",
+    "Text 619",
+    "Text 620",
+    "Text 621"
+  ],
+  "builder_readback_1_7": {
+    "field_496": "Text 622",
+    "field_497": "2026-11-14T11:06:38Z",
+    "field_498": [
+      "Text 623",
+      "Text 624",
+      "Text 625"
+    ],
+    "field_499": [
+      "Text 626",
+      "Text 627",
+      "Text 628",
+      "Text 629",
+      "Text 630",
+      "Text 631"
+    ],
+    "field_500": [
+      "Text 632",
+      "Text 633",
+      "Text 634"
+    ],
+    "field_501": {
+      "field_502": "Text 635",
+      "field_503": "Text 636",
+      "field_504": "Text 637",
+      "field_505": "Text 638",
+      "field_506": "Text 639",
+      "field_507": "Text 640",
+      "field_508": "Text 641"
+    }
+  }
+}

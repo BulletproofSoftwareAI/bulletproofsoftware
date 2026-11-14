@@ -1,5 +1,8 @@
 # Conductor runtime records: they hold absolute host paths, and this repo ships to invited users.
 conductor-state.json
+# The exporter's test fixture: a scrubbed copy, no host path or private value
+# (tests/unit/fixtures/project-state/scrub_state.py; the scrub gate checks it).
+!/tests/unit/fixtures/project-state/conductor-state.json
 conductor-last-status.txt
 .conductor/
 .conductor-cache/

@@ -1,0 +1,69 @@
+#!/usr/bin/python3 -I
+"""healthcheck: -workspace's Docker health check (Task 1.8).
+
+A function-level check, not a port test: it reads the exporter's token from this
+container's own secrets directory, asks GET /v1/summary on loopback with it, and
+passes only when the exporter answers 200 with a "bp-project-state/1" document, so
+/work was opened and read. One line on stdout; exit 0 healthy, 1 not.
+
+Environment:
+  BP_STATE_PORT   the exporter's port, default 8300
+  BP_STATE_TOKEN  the token file, default /secrets/project-state/token
+"""
+
+from __future__ import annotations
+
+import http.client
+import json
+import os
+import sys
+
+SCHEMA = "bp-project-state/1"
+
+
+def say(line: str, code: int) -> int:
+    print(f"healthcheck: {line}", flush=True)
+    return code
+
+
+def main() -> int:
+    port = os.environ.get("BP_STATE_PORT", "8300")
+    path = os.environ.get("BP_STATE_TOKEN", "/secrets/project-state/token")
+    if not port.isdigit():
+        return say("BP_STATE_PORT is not a port number", 1)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            token = os.read(fd, 8193).decode("ascii").strip()
+        finally:
+            os.close(fd)
+    except (OSError, UnicodeDecodeError) as exc:
+        return say(f"cannot read the token at {path}: "
+                   f"{getattr(exc, 'strerror', None) or exc.__class__.__name__}", 1)
+    if not token or any(c in token for c in "\r\n\0"):
+        return say(f"cannot read the token at {path}: empty or malformed", 1)
+    conn = http.client.HTTPConnection("127.0.0.1", int(port), timeout=4)
+    try:
+        conn.request("GET", "/v1/summary", headers={"Authorization": f"Bearer {token}"})
+        resp = conn.getresponse()
+        body = resp.read(512 * 1024 + 1)
+    except (OSError, http.client.HTTPException) as exc:
+        return say(f"GET /v1/summary failed: {exc.__class__.__name__}", 1)
+    finally:
+        conn.close()
+    if resp.status != 200:
+        return say(f"GET /v1/summary answered {resp.status}: "
+                   f"{body.decode('utf-8', 'replace').strip()[:200]}", 1)
+    try:
+        doc = json.loads(body)
+        if doc.get("schema") != SCHEMA:
+            raise ValueError
+    except (ValueError, AttributeError):
+        return say("GET /v1/summary did not answer a bp-project-state/1 document", 1)
+    current = "a current run" if doc.get("current") else "no run yet"
+    return say(f"ok: the exporter read /work ({current}, "
+               f"{doc.get('skipped_total', 0)} skipped)", 0)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
