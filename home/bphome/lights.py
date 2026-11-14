@@ -22,17 +22,20 @@ class LightSpec:
 
 LIGHTS: tuple[LightSpec, ...] = (
     LightSpec("postgres", "Postgres", "postgres",
-              "run docker compose ps postgres and docker compose logs postgres"),
+              "Run docker compose logs postgres to see why, then docker compose up -d postgres"),
     LightSpec("qdrant", "Qdrant", "qdrant",
-              "run docker compose ps qdrant and docker compose logs qdrant"),
+              "Run docker compose logs qdrant to see why, then docker compose up -d qdrant"),
     LightSpec("valkey", "Valkey", "valkey",
-              "run docker compose ps valkey and docker compose logs valkey"),
+              "Run docker compose logs valkey to see why, then docker compose up -d valkey"),
     LightSpec("python-services", "Python services", "python-services",
-              "run docker compose ps python-services and docker compose logs python-services"),
+              "Run docker compose logs python-services to see why, then docker compose up -d "
+              "python-services"),
     LightSpec("event-router", "Event router", "python-services",
-              "run docker compose logs python-services and look for event-router"),
+              "Run docker compose logs python-services and look for event-router; docker compose "
+              "restart python-services restarts it"),
     LightSpec("front", "Front door", "front",
-              "run docker compose logs front and look for caddy and bphome"),
+              "Run docker compose logs front and look for caddy or bphome; docker compose restart "
+              "front restarts them"),
 )
 
 BY_NAME = {spec.name: spec for spec in LIGHTS}

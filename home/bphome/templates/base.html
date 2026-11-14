@@ -3,22 +3,40 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>{{ title }} - BulletproofSoftware.ai</title>
+<link rel="stylesheet" href="/static/bphome.css">
+<script src="/static/theme.js"></script>
 </head>
 <body>
-<header>
-<p class="brand">BulletproofSoftware.ai</p>
-<p class="count">{{ healthy }} of {{ total }} healthy</p>
-</header>
-<nav aria-label="Main">
+<a class="skip" href="#main">Skip to the content</a>
+<div class="shell">
+<aside class="rail">
+<div class="brand">
+<svg width="30" height="34" viewBox="0 0 30 34" aria-hidden="true" focusable="false"><path d="M15 1.5 27.5 6v10.2c0 7.6-5 13.3-12.5 16.3C7.5 29.5 2.5 23.8 2.5 16.2V6L15 1.5Z" fill="#3b82f6"/><path d="m12 11.5-4.2 5 4.2 5M18 11.5l4.2 5-4.2 5" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+<div><b>BulletproofSoftware.ai</b><span>Dashboard</span></div>
+</div>
+<nav class="nav" aria-label="Main">
 <ul>
 {% for path, label in nav %}
 <li><a href="{{ path }}"{% if path == current %} aria-current="page"{% endif %}>{{ label }}</a></li>
 {% endfor %}
 </ul>
 </nav>
-<main>
+<div class="rail-foot">
+<button type="button" id="theme" class="theme" hidden>Dark theme</button>
+</div>
+</aside>
+<div class="main">
+<header class="bar">
+<h1>{{ title }}</h1>
+<span class="spacer"></span>
+<p class="health" data-state="{{ overall }}"><i aria-hidden="true"></i><span class="count">{{ healthy }} of {{ total }} healthy</span></p>
+</header>
+<main id="main" class="page">
 {% block main %}{% endblock %}
 </main>
+</div>
+</div>
 </body>
 </html>

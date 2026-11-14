@@ -158,9 +158,21 @@ the `.sha256` file next to each archive; Go: `go.dev/dl/?mode=json`).
 | | | | | | `s6-overlay-aarch64.tar.xz` (arm64) | `b17f17a82e7a515c682a91edaf2ffdabb73f891981b6c1fd712115693a2f8b4c` |
 | Go toolchain (builds Caddy; builder stage only) | 1.26.10 | 2026-10-20 | cooled | BSD-3-Clause | `go1.26.10.linux-amd64.tar.gz` | `ccfe7ae822d2c2f41f4fe7c956199967a4dac22d0ee0d2b2bfdb440aab3b20c5` |
 | | | | | | `go1.26.10.linux-arm64.tar.gz` | `3f4227ce7b206a513e794f1393adb473a07b46e94d18bd15d1c684bbb7319797` |
+| IBM Plex Sans (the home app's font) | 1.1.0 | 2024-11-11 | cooled | OFL-1.1 | `plex-sans-1.1.0.tgz` (noarch) | `c3818979c2a2c82927ea3e7c485e389a18de0b7462887dd4f7acc9a525568962` |
+| IBM Plex Sans Condensed (figures) | 1.1.0 | 2024-11-11 | cooled | OFL-1.1 | `plex-sans-condensed-1.1.0.tgz` (noarch) | `2ebf09d0b32873692b14d34b6d7665c20c1ab8193d2f7e2fa290b0272a4f8868` |
 
 Go 1.26.10's toolchain module is dated 2026-10-19T22:20:36Z on `proxy.golang.org`, and
 `dl.google.com` gives the archive a Last-Modified of 2026-10-20; the later date is recorded.
+
+**The home app's fonts** (Task 1.7, plan Revision 6, call 14) come from a third origin, kept
+as narrow as the other two: `https://registry.npmjs.org/@ibm/plex-sans/` and
+`.../@ibm/plex-sans-condensed/` only, each tarball named by its own package and a version
+(`fetch_verified.py`'s URL rule; any other package, scope or host is refused). One tarball
+serves every architecture, so these entries list a `noarch` file only; an entry with one
+architecture is still refused. Each SHA-256 was computed from the downloaded tarball after
+checking it against the sha512 `integrity` value the registry publishes. The front image takes
+five WOFF2 files unmodified (Sans 400, 500, 600 and 700; Condensed 600) and the SIL OFL 1.1 of
+each package, which it installs under `/usr/share/licenses/ibm-plex-sans*/`.
 Caddy is not a downloaded archive any more: it is built from source (D2, "Caddy built from
 source" below). `test_pinned_third_party_versions_are_what_ships` checks that the built images
 run s6-overlay 3.2.3.2 and Caddy v2.11.7 built with Go 1.26.10 and the fixed modules, and that the

@@ -15,8 +15,9 @@
 #
 # bphome's venv is built in its own builder stage from home/requirements.txt
 # (version and wheel SHA-256 per package, the same pins and hashes as
-# -python-services; plan Revision 6, call 10); only the venv, without pip, and
-# the app's source reach the runtime image.
+# -python-services; plan Revision 6, call 10); only the venv, without pip, the
+# app's source and its self-hosted fonts (IBM Plex, from build/third-party.lock,
+# call 14) reach the runtime image.
 #
 # Base: the stack's one base, Wolfi (cgr.dev/chainguard/wolfi-base), pinned by
 # digest, with the one Python runtime installed from build/wolfi-python.lock
@@ -119,6 +120,32 @@ RUN --mount=type=bind,from=bphome,source=requirements.txt,target=/tmp/bp-home/re
       -o -name 'setuptools*' \) -print); \
     [ -z "$left" ] || { echo "pip is still in the venv: $left" >&2; exit 1; }
 COPY --from=bphome bphome /opt/bp/home/app/bphome
+
+# The home app's fonts (plan Revision 6, call 14): IBM Plex Sans and IBM Plex Sans
+# Condensed 1.1.0, from their npm registry tarballs, each checked against its SHA-256
+# in build/third-party.lock before anything is extracted. Only the WOFF2 files the
+# stylesheet names, unmodified, go to the app's static folder, and the SIL OFL 1.1
+# licence of each package to /usr/share/licenses.
+RUN --mount=type=bind,from=bpbuild,source=fetch_verified.py,target=/tmp/bp-build/fetch_verified.py \
+    --mount=type=bind,from=bpbuild,source=third-party.lock,target=/tmp/bp-build/third-party.lock \
+    set -eu; W=package/fonts/complete/woff2; \
+    python3 -I /tmp/bp-build/fetch_verified.py /tmp/bp-build/third-party.lock plex-sans "$TARGETARCH" /tmp/fonts/plex-sans \
+      --member package/LICENSE.txt --member $W/IBMPlexSans-Regular.woff2 --member $W/IBMPlexSans-Medium.woff2 \
+      --member $W/IBMPlexSans-SemiBold.woff2 --member $W/IBMPlexSans-Bold.woff2; \
+    python3 -I /tmp/bp-build/fetch_verified.py /tmp/bp-build/third-party.lock plex-sans-condensed "$TARGETARCH" /tmp/fonts/plex-sans-condensed \
+      --member package/LICENSE.txt --member $W/IBMPlexSansCondensed-SemiBold.woff2; \
+    mkdir /opt/bp/home/app/bphome/static/fonts; \
+    for pkg in plex-sans plex-sans-condensed; do \
+      grep -q '^SIL OPEN FONT LICENSE Version 1.1 ' "/tmp/fonts/$pkg/package/LICENSE.txt" \
+        || { echo "$pkg: the licence is not the SIL OFL 1.1" >&2; exit 1; }; \
+      mkdir -p "/fonts/licenses/ibm-$pkg"; \
+      cp "/tmp/fonts/$pkg/package/LICENSE.txt" "/fonts/licenses/ibm-$pkg/LICENSE.txt"; \
+      cp "/tmp/fonts/$pkg/$W/"*.woff2 /opt/bp/home/app/bphome/static/fonts/; \
+    done; \
+    for f in /opt/bp/home/app/bphome/static/fonts/*.woff2; do \
+      [ "$(head -c 4 "$f")" = wOF2 ] || { echo "not a WOFF2 file: $f" >&2; exit 1; }; \
+    done; \
+    [ "$(ls /opt/bp/home/app/bphome/static/fonts | wc -l)" -eq 5 ] || { echo "expected 5 fonts" >&2; exit 1; }
 RUN set -eu; py=/opt/bp/home/venv/bin/python3; \
     "$py" -I -m compileall -q /opt/bp/home/app /opt/bp/home/venv/lib >/dev/null; \
     cd / && "$py" -I -c "import sys; sys.path.insert(0, '/opt/bp/home/app'); \
@@ -170,6 +197,7 @@ COPY --from=builder /caddy/caddy /usr/bin/caddy
 COPY --from=builder /caddy/LICENSE /usr/share/licenses/caddy/LICENSE
 COPY --from=builder /caddy/LICENSE.go /usr/share/licenses/go/LICENSE
 COPY --from=home-builder /opt/bp/home /opt/bp/home
+COPY --from=home-builder /fonts/licenses/ /usr/share/licenses/
 COPY rootfs/ /
 
 # The binary runs on this architecture and is the pinned Caddy, the shipped

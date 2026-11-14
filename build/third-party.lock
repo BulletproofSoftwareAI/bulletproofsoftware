@@ -53,3 +53,34 @@ sha256 = "ccfe7ae822d2c2f41f4fe7c956199967a4dac22d0ee0d2b2bfdb440aab3b20c5"
 [go.files.arm64]
 url = "https://dl.google.com/go/go1.26.10.linux-arm64.tar.gz"
 sha256 = "3f4227ce7b206a513e794f1393adb473a07b46e94d18bd15d1c684bbb7319797"
+
+# The home app's fonts (Task 1.7, plan Revision 6, call 14): IBM Plex Sans and IBM Plex Sans
+# Condensed, SIL OFL 1.1, the WOFF2 files used unmodified from the npm registry tarballs.
+# published: the registry's time for 1.1.0 (2024-11-11T14:44:52Z and 2024-11-11T14:43:28Z).
+# The SHA-256 values were computed on 2026-11-14 from the downloaded tarballs, after checking
+# each against the sha512 integrity value the registry publishes for it. One archive serves
+# every architecture, so each entry lists a noarch file only.
+
+[plex-sans]
+version = "1.1.0"
+published = "2024-11-11"
+pinned = "2026-11-14"
+rule = "cooled"
+license = "OFL-1.1"
+source = "https://www.npmjs.com/package/@ibm/plex-sans/v/1.1.0"
+
+[plex-sans.files.noarch]
+url = "https://registry.npmjs.org/@ibm/plex-sans/-/plex-sans-1.1.0.tgz"
+sha256 = "c3818979c2a2c82927ea3e7c485e389a18de0b7462887dd4f7acc9a525568962"
+
+[plex-sans-condensed]
+version = "1.1.0"
+published = "2024-11-11"
+pinned = "2026-11-14"
+rule = "cooled"
+license = "OFL-1.1"
+source = "https://www.npmjs.com/package/@ibm/plex-sans-condensed/v/1.1.0"
+
+[plex-sans-condensed.files.noarch]
+url = "https://registry.npmjs.org/@ibm/plex-sans-condensed/-/plex-sans-condensed-1.1.0.tgz"
+sha256 = "2ebf09d0b32873692b14d34b6d7665c20c1ab8193d2f7e2fa290b0272a4f8868"

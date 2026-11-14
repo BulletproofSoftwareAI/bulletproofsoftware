@@ -33,9 +33,10 @@ TIMEOUT_S = 3.5
 MAX_RESPONSE = 65536
 SERVICES_SCHEMA = "bp-service-health/1"
 POSTGRES_ROLE_FIX = (
-    "a postgres-data volume made before Task 1.7 has no bp_health role, and Task 2.1 adds the "
-    "step that creates it on such a volume; until then, recreate the postgres-data volume "
-    "(this deletes the data in it)")
+    "The database volume is older than the bp_health role this light logs in with. Back up "
+    "what you need, then run docker compose down, docker volume rm "
+    "bulletproofsoftware_postgres-data and docker compose up -d (this deletes the database's "
+    "data)")
 
 
 def _first_line(data: bytes, limit: int = 160) -> str:

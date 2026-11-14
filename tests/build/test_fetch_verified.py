@@ -92,6 +92,31 @@ def test_members_are_selected_and_must_exist(tmp_path):
         fv.fetch(lock, "tool", "arm64", tmp_path / "out2", ["nope"], get=getter(blobs))
 
 
+def test_an_entry_without_an_architecture_fetches_its_noarch_file_only(tmp_path):
+    """Plan Revision 6, call 14: the fonts are one archive for every architecture."""
+    blobs = {"noarch": tarball({"fonts/a.woff2": b"wOF2", "LICENSE.txt": b"OFL"})}
+    lock = write_lock(tmp_path, blobs)
+    for arch in fv.ARCHES:
+        dest = tmp_path / arch
+        assert fv.fetch(lock, "tool", arch, dest, ["fonts/a.woff2"], get=getter(blobs)) == [
+            "fonts/a.woff2"]
+        assert (dest / "fonts" / "a.woff2").read_bytes() == b"wOF2"
+
+
+def test_an_entry_with_one_architecture_is_still_refused(tmp_path):
+    blobs = {"noarch": tarball({"a": b""}), "amd64": tarball({"a": b""})}
+    with pytest.raises(fv.LockError, match=re.escape("tool: needs files for amd64, arm64")):
+        fv.load(write_lock(tmp_path, blobs), today=TODAY)
+
+
+def test_an_entry_with_no_file_is_refused(tmp_path):
+    lock = write_lock(tmp_path, {})
+    lock.write_text(lock.read_text() + "[tool.files]\n")
+    with pytest.raises(fv.LockError, match=re.escape("tool: needs a noarch file, or files for "
+                                                     "amd64, arm64")):
+        fv.load(lock, today=TODAY)
+
+
 def test_members_outside_the_destination_are_refused(tmp_path):
     blobs = {"amd64": tarball({"../escape": b"x"}), "arm64": tarball({"ok": b"x"})}
     lock = write_lock(tmp_path, blobs)
@@ -207,6 +232,28 @@ def test_go_toolchain_archives_are_the_only_other_origin(url, ok):
     assert bool(fv.URL.match(url)) is ok
 
 
+@pytest.mark.parametrize("url, ok", [
+    ("https://registry.npmjs.org/@ibm/plex-sans/-/plex-sans-1.1.0.tgz", True),
+    ("https://registry.npmjs.org/@ibm/plex-sans-condensed/-/plex-sans-condensed-1.1.0.tgz", True),
+    # Exactly these two packages, each with its own file name.
+    ("https://registry.npmjs.org/@ibm/plex-sans/-/plex-sans-condensed-1.1.0.tgz", False),
+    ("https://registry.npmjs.org/@ibm/plex-mono/-/plex-mono-1.1.0.tgz", False),
+    ("https://registry.npmjs.org/@ibm/plex-serif/-/plex-serif-1.1.0.tgz", False),
+    ("https://registry.npmjs.org/@evil/plex-sans/-/plex-sans-1.1.0.tgz", False),
+    ("https://registry.npmjs.org/plex-sans/-/plex-sans-1.1.0.tgz", False),
+    ("https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz", False),
+    ("http://registry.npmjs.org/@ibm/plex-sans/-/plex-sans-1.1.0.tgz", False),
+    ("https://registry.npmjs.org.example.net/@ibm/plex-sans/-/plex-sans-1.1.0.tgz", False),
+    ("https://registry.yarnpkg.com/@ibm/plex-sans/-/plex-sans-1.1.0.tgz", False),
+    ("https://registry.npmjs.org/@ibm/plex-sans/-/plex-sans-1.1.0.tar.gz", False),
+    ("https://registry.npmjs.org/@ibm/plex-sans/-/plex-sans-latest.tgz", False),
+])
+def test_the_npm_registry_is_an_origin_for_the_plex_fonts_only(url, ok):
+    """Plan Revision 6, call 14: one more origin, the npm registry, for exactly the two
+    IBM Plex packages, as .tgz files named by their own package and a version."""
+    assert bool(fv.URL.match(url)) is ok
+
+
 @pytest.mark.parametrize("url, version, ok", [
     ("https://dl.google.com/go/go1.26.10.linux-amd64.tar.gz", "1.26.10", True),
     ("https://dl.google.com/go/go1.26.10.linux-amd64.tar.gz", "1.26.1", False),
@@ -250,7 +297,7 @@ def test_names_version_is_exact(url, version, ok):
 
 def test_the_repo_lock_is_valid_and_cooled():
     data = fv.load(LOCK)
-    assert set(data) == {"s6-overlay", "go"}
+    assert set(data) == {"s6-overlay", "go", "plex-sans", "plex-sans-condensed"}
     for name, entry in data.items():
         published = dt.date.fromisoformat(entry["published"])
         pinned = dt.date.fromisoformat(entry["pinned"])
@@ -270,3 +317,11 @@ def test_the_repo_lock_is_valid_and_cooled():
     assert set(data["go"]["files"]) == {"amd64", "arm64"}
     for arch, f in data["go"]["files"].items():
         assert f["url"] == f"https://dl.google.com/go/go1.26.10.linux-{arch}.tar.gz", arch
+    # The fonts (call 14): IBM Plex 1.1.0, SIL OFL 1.1, one npm tarball each, no architecture.
+    for name in ("plex-sans", "plex-sans-condensed"):
+        entry = data[name]
+        assert (entry["version"], entry["license"], entry["rule"]) == ("1.1.0", "OFL-1.1", "cooled")
+        assert set(entry["files"]) == {"noarch"}, name
+        assert entry["files"]["noarch"]["url"] == (
+            f"https://registry.npmjs.org/@ibm/{name}/-/{name}-1.1.0.tgz")
+        assert entry["source"] == f"https://www.npmjs.com/package/@ibm/{name}/v/1.1.0"

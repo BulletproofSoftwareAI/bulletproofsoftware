@@ -402,9 +402,14 @@ def test_home_is_read_only(home):
     assert client.get("/docs").text.count("Not installed in this build") >= 1
 
 
-def test_pages_have_no_script_style_form_or_action(home):
-    """S3 switches on a strict content security policy; S2 pages must already pass it.
-    Revision 6, call 22: no action buttons, no search box, no version line."""
+THEME_SCRIPT = '<script src="/static/theme.js"></script>'
+THEME_BUTTON = '<button type="button" id="theme" class="theme" hidden>'
+
+
+def test_pages_have_no_inline_script_style_form_or_action(home):
+    """The strict content security policy (Revision 6, call 12) allows no inline script or
+    style. The one script is the theme file and the one button the theme switch (call 21);
+    call 22: no action buttons, no search box, no version line."""
     client, collector, _, _ = home
     run_round(collector)
     for path in home_app.ROUTES:
@@ -412,10 +417,15 @@ def test_pages_have_no_script_style_form_or_action(home):
             continue
         html = client.get(path).text
         lower = html.lower()
-        assert "<script" not in lower and "<style" not in lower, path
+        assert re.findall(r"<script\b[^>]*>.*?</script>", html, re.S) == [THEME_SCRIPT], path
+        assert html.index(THEME_SCRIPT) < html.index("</head>"), path
+        assert "<style" not in lower, path
         assert not re.search(r"\sstyle\s*=", lower), path
         assert not re.search(r"\son[a-z]+\s*=", lower), path
-        for tag in ("<form", "<button", "<input", "<textarea", "<select", "<iframe"):
+        assert re.findall(r"<button\b[^>]*>", html) == [THEME_BUTTON], path
+        assert '<link rel="stylesheet" href="/static/bphome.css">' in html, path
+        for tag in ("<form", "<input", "<textarea", "<select", "<iframe", "<object", "<embed",
+                    "<base"):
             assert tag not in lower, (path, tag)
         assert "version" not in lower, path
         assert "<!doctype html>" in lower and '<html lang="en">' in lower
@@ -431,8 +441,8 @@ def test_every_other_panel_tells_the_truth(home):
     client, collector, _, _ = home
     run_round(collector)
     page = client.get("/").text
-    panels = dict(re.findall(r'<section class="panel" data-panel="([a-z-]+)">(.*?)</section>',
-                             page, re.S))
+    panels = dict(re.findall(r'<section class="panel(?: [a-z0-9 -]+)?" data-panel="([a-z-]+)">'
+                             r'(.*?)</section>', page, re.S))
     assert set(panels) == {"project", "needs-you", "activity", "memory", "codehardener",
                            "compliance", "docs", "economics", "system"}
     for name in ("project", "activity"):
@@ -449,7 +459,7 @@ def test_every_other_panel_tells_the_truth(home):
         # Call 18: every navigation entry's view says "Not installed in this build".
         assert '<span class="word" data-state="none">Not installed in this build</span>' \
             in view.text, path
-        assert "<script" not in view.text.lower()
+        assert re.findall(r"<script\b", view.text) == ["<script"], path
         assert f"<h1>{label}</h1>" in view.text
     # No number on the page but the health count and the lights' own times.
     text = htmllib.unescape(re.sub(r"<[^>]+>", " ", page))
@@ -457,6 +467,63 @@ def test_every_other_panel_tells_the_truth(home):
     allowed = {"6"} | set(re.findall(r"\d+", " ".join(
         home_app.when(collector.entries[n].checked_at) for n in NAMES)))
     assert numbers <= allowed | {"0"}, numbers - allowed
+
+
+CSP = "default-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'"
+
+
+def test_every_response_carries_the_strict_csp(home):
+    """Revision 6, call 12: the policy on every bphome response, whatever the status."""
+    client, collector, _, _ = home
+    run_round(collector)
+    seen = 0
+    for path in (*home_app.ROUTES, "/static/bphome.css", "/static/theme.js", "/nowhere",
+                 "/static/nothing.css"):
+        for method in ("GET", "HEAD", "POST"):
+            r = client.request(method, path)
+            assert r.headers.get("content-security-policy") == CSP, (method, path, r.status_code)
+            assert r.headers["x-content-type-options"] == "nosniff", (method, path)
+            assert r.headers["referrer-policy"] == "no-referrer", (method, path)
+            seen += 1
+    assert seen == 3 * (len(home_app.ROUTES) + 4)
+
+
+def test_static_files_are_served_read_only(home):
+    client, _, _, _ = home
+    css = client.get("/static/bphome.css")
+    assert css.status_code == 200 and css.headers["content-type"].startswith("text/css")
+    assert css.text == (REPO_ROOT / "home" / "bphome" / "static" / "bphome.css").read_text()
+    js = client.get("/static/theme.js")
+    assert js.status_code == 200 and js.headers["content-type"].startswith("text/javascript")
+    head = client.head("/static/theme.js")
+    assert head.status_code == 200 and head.content == b""
+    for path in ("/static/", "/static", "/static/../app.py", "/static/%2e%2e/app.py",
+                 "/static/fonts/", "/static/nothing.woff2", "/static/templates/base.html"):
+        assert client.get(path).status_code == 404, path
+    assert client.post("/static/bphome.css").status_code == 405
+
+
+def test_the_page_speaks_to_an_owner_not_to_the_plan(home):
+    """No user-facing line cites the build plan (tasks, milestones, revisions)."""
+    client, collector, clock, fakes = home
+    plan = re.compile(r"\b(?:Task|Milestone|Revision|Slice)\s*\d|\bplan\b", re.I)
+    lines = [spec.fix for spec in LIGHTS] + [probes.POSTGRES_ROLE_FIX, home_app.STALE_FIX]
+    lines += [line for _, _, _, line, _ in home_app.PANELS] + list(home_app.ABSENT.values())
+    for line in lines:
+        assert not plan.search(line), line
+        assert line[0].isupper(), line
+    for answer in (None, ConnectionRefusedError(111, "refused"), "stale"):
+        if answer == "stale":
+            clock.t += 31
+        else:
+            for fake in fakes.values():
+                if answer is not None:
+                    fake.answer = answer
+            run_round(collector)
+        for path in home_app.ROUTES:
+            text = htmllib.unescape(re.sub(r"<[^>]+>", " ", client.get(path).text))
+            assert not plan.search(text), (path, plan.search(text).group(0))
+    assert home_app.STALE_FIX in htmllib.unescape(client.get("/system").text)
 
 
 def test_reasons_are_escaped(home):
@@ -798,7 +865,8 @@ def test_postgres_probe(secrets_dir, monkeypatch):
     assert r.state == "red"
     assert r.reason == ('postgres: bp_health was refused: password authentication failed for '
                         'user "bp_health"')
-    assert "recreate the postgres-data volume" in r.fix
+    assert "docker volume rm bulletproofsoftware_postgres-data" in r.fix
+    assert "deletes" in r.fix
     FakePg.behaviour = pg8000.exceptions.InterfaceError(
         "Can't create a connection to host db.invalid and port 5432")
     r = collect(probes.postgres_source(store, "db.invalid", 5432), store)["postgres"]
