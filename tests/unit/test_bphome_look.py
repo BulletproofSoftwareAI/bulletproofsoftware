@@ -30,6 +30,9 @@ TEXT_PAIRS = [
     ("blue-deep", "surface"), ("blue-deep", "paper"), ("blue-deep", "blue-wash"),
     ("pass", "pass-wash"), ("hold", "hold-wash"), ("fail", "fail-wash"),
     ("band-ink", "band"), ("band-ink", "band-2"), ("band-ink-2", "band"), ("band-ink-2", "band-2"),
+    # Task 1.8: the milestone track's numbers on its filled nodes, and the gate stamps.
+    ("band-ink", "band-fill"), ("band-pass", "band"), ("band-pass", "band-2"),
+    ("band-hold", "band"), ("band-hold", "band-2"), ("band-fail", "band"), ("band-fail", "band-2"),
 ]
 
 

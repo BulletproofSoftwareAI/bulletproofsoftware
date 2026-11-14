@@ -21,6 +21,7 @@
   --pass:#137a3a; --pass-wash:#e3f4e8; --hold:#a84d08; --hold-wash:#fbefd9; --fail:#b91c1c; --fail-wash:#fbe6e6;
   --idle:#627189; --idle-wash:#eaeff6;
   --band:#0f1b2d; --band-2:#16263d; --band-ink:#eef3fb; --band-ink-2:#9db0cc; --band-line:#2a3d5a;
+  --band-fill:#2563eb; --band-pass:#6ee7a0; --band-hold:#fcd34d; --band-fail:#fca5a5;
   --ui:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI","Helvetica Neue",Arial,sans-serif;
   --fig:"IBM Plex Sans Condensed","IBM Plex Sans","Arial Narrow",system-ui,sans-serif;
   color-scheme:light;
@@ -32,6 +33,7 @@
     --pass:#4ade80; --pass-wash:#12301f; --hold:#fbbf24; --hold-wash:#33270d; --fail:#f87171; --fail-wash:#3a1717;
     --idle:#7c8ca6; --idle-wash:#1a2840;
     --band:#14233a; --band-2:#1a2d49; --band-ink:#eef3fb; --band-ink-2:#9db0cc; --band-line:#2f4566;
+    --band-fill:#2563eb; --band-pass:#6ee7a0; --band-hold:#fcd34d; --band-fail:#fca5a5;
     color-scheme:dark;
   }
 }
@@ -41,6 +43,7 @@
   --pass:#4ade80; --pass-wash:#12301f; --hold:#fbbf24; --hold-wash:#33270d; --fail:#f87171; --fail-wash:#3a1717;
   --idle:#7c8ca6; --idle-wash:#1a2840;
   --band:#14233a; --band-2:#1a2d49; --band-ink:#eef3fb; --band-ink-2:#9db0cc; --band-line:#2f4566;
+  --band-fill:#2563eb; --band-pass:#6ee7a0; --band-hold:#fcd34d; --band-fail:#fca5a5;
   color-scheme:dark;
 }
 
@@ -101,6 +104,33 @@ h1,h2,h3,p{margin:0}
 .band .gates li{padding:9px 0;border-bottom:1px solid var(--band-line);font-size:14.5px;color:var(--band-ink)}
 .band .gates li:last-child{border-bottom:0}
 .band .gates ul{list-style:none;margin:0;padding:0}
+/* the band with a run (Task 1.8): the run's name, its step, the milestone track, the task
+   counts and the gates; every value is text from the state file */
+.band-main{min-width:0}
+.band .eyebrow{font-size:12.5px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--band-ink-2);margin:0 0 6px}
+.panel.band h2{overflow-wrap:anywhere;min-width:0}
+.track{list-style:none;margin:28px 0 0;padding:0;display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);position:relative}
+.track::before{content:"";position:absolute;left:0;right:0;top:13px;height:2px;background:var(--band-line)}
+.track li{display:flex;flex-direction:column;align-items:center;gap:8px;text-align:center;position:relative;z-index:1;min-width:0;padding:0 2px}
+.track .node{width:28px;height:28px;border-radius:50%;border:2px solid var(--band-line);background:var(--band);display:grid;place-items:center;font:600 12px var(--fig);color:var(--band-ink-2);overflow:hidden}
+.track li[data-state="done"] .node{background:var(--band-fill);border-color:var(--band-fill);color:var(--band-ink)}
+.track li[data-state="current"] .node{background:var(--band-fill);border-color:var(--band-ink);color:var(--band-ink);box-shadow:0 0 0 5px rgba(37,99,235,.35)}
+@media (prefers-reduced-motion:no-preference){.track li[data-state="current"] .node{animation:beat 2.4s ease-in-out infinite}}
+@keyframes beat{50%{box-shadow:0 0 0 10px rgba(37,99,235,.08)}}
+.track .ms{font-size:11.5px;line-height:1.25;color:var(--band-ink-2);overflow-wrap:anywhere;min-width:0}
+.track li[data-state="done"] .ms,.track li[data-state="current"] .ms{color:var(--band-ink)}
+.track li[data-state="current"] .ms{font-weight:600}
+.band .counts{margin:22px 0 0;font:600 15px var(--fig);color:var(--band-ink)}
+.band .cap{margin:8px 0 0;font-size:13px;color:var(--band-ink-2);overflow-wrap:anywhere}
+.band .problems,.band .skipped{margin:8px 0 0;padding-left:18px;font-size:13px;color:var(--band-ink-2);overflow-wrap:anywhere}
+.band .fix{margin:10px 0 0;font-size:14px;color:var(--band-ink);border-left:3px solid var(--band-hold);padding-left:10px;overflow-wrap:anywhere}
+.band .gates li{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.band .gname{min-width:0;overflow-wrap:anywhere}
+.stamp{flex:none;max-width:55%;font-size:12.5px;font-weight:700;border-radius:5px;padding:1px 8px;border:1.5px solid currentColor;overflow-wrap:anywhere;text-align:right;color:var(--band-ink-2);border-style:dashed}
+.stamp[data-kind="ok"]{color:var(--band-pass);border-style:solid;transform:rotate(-2deg)}
+.stamp[data-kind="wait"]{color:var(--band-hold);border-style:solid;transform:rotate(-2deg)}
+.stamp[data-kind="fail"]{color:var(--band-fail);border-style:solid;transform:rotate(-2deg)}
+.vh{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;border:0}
 
 /* panels */
 .grid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:18px;margin-top:18px}
@@ -171,6 +201,7 @@ h1,h2,h3,p{margin:0}
   .page{padding:16px}
   .panel.band{padding:22px 18px}
   .panel.band h2{font-size:24px}
+  .track{grid-auto-columns:64px;overflow-x:auto;padding-bottom:6px}
 }
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{animation:none !important;transition:none !important;scroll-behavior:auto !important}
