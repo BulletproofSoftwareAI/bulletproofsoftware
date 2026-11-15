@@ -359,6 +359,13 @@ def test_a_secret_with_white_space_in_it_is_redacted():
     for secret in ("ABCD\tEFGH", "line one\nline two", "two  spaces"):
         shown = project_text("before " + secret + " after", [secret])
         assert shown == "before [redacted] after", (secret, shown)
+        # The exporter has collapsed the text before the page sees it.
+        sent = EXPORTER.clean("before " + secret + " after")
+        assert project_text(sent, [secret]) == "before [redacted] after", (secret, sent)
+        cut = EXPORTER.clean("a" * 292 + secret)
+        shown = project_text(cut, [secret])
+        assert cut.endswith("…") and secret[:4] in cut and secret[:4] not in shown, (cut, shown)
+        assert shown.startswith("a" * 292 + "[redact")
 
 
 def test_a_status_word_is_a_gate_even_when_a_secret_begins_with_it():

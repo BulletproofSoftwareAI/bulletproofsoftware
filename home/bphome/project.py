@@ -80,20 +80,11 @@ class ProjectCache:
 # --- checking the summary ----------------------------------------------------------------
 
 
-def text(value, secrets: list[str], partial: bool = True) -> str:
-    """One untrusted string: control, format and line-separator characters become
-    spaces, secret values are redacted (and, unless partial is False, the beginning of
-    one, MIN_PART characters or more, at the end of the text, where a cut may have left
-    it), at most 300 characters."""
-    if not isinstance(value, str):
-        raise ValueError("a text field is not a string")
-    forms = sorted({f for v in secrets if v for f in _forms(v) if f}, key=len, reverse=True)
-    # Before the spaces are collapsed too: a secret value may hold a tab or a line break.
-    raw = value[:MAX_TEXT * 4]
-    for form in forms:
-        raw = raw.replace(form, REDACTED)
+def collapse(value: str) -> str:
+    """value with control, format and line-separator characters and runs of white space
+    as one space each, none at either end: what the exporter's clean() does too."""
     out, space = [], False
-    for ch in raw:
+    for ch in value:
         if ch.isspace() or unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp", "Cs"):
             space = True
             continue
@@ -101,7 +92,25 @@ def text(value, secrets: list[str], partial: bool = True) -> str:
             out.append(" ")
         space = False
         out.append(ch)
-    clean = "".join(out)
+    return "".join(out)
+
+
+def text(value, secrets: list[str], partial: bool = True) -> str:
+    """One untrusted string: control, format and line-separator characters become
+    spaces, secret values are redacted (and, unless partial is False, the beginning of
+    one, MIN_PART characters or more, at the end of the text, where a cut may have left
+    it), at most 300 characters."""
+    if not isinstance(value, str):
+        raise ValueError("a text field is not a string")
+    # A secret value may hold a tab or a line break: it is looked for as it is, before
+    # the spaces are collapsed, and as it reads once collapsed (the exporter has already
+    # collapsed the text it sends).
+    forms = {f for v in secrets if v for f in _forms(v) if f}
+    forms = sorted(forms | {c for f in forms if (c := collapse(f))}, key=len, reverse=True)
+    raw = value[:MAX_TEXT * 4]
+    for form in forms:
+        raw = raw.replace(form, REDACTED)
+    clean = collapse(raw)
     for form in forms:
         clean = clean.replace(form, REDACTED)
     # A length limit (the exporter's or the one above) or the exporter's cut of a gate
