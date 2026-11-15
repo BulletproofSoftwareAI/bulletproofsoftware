@@ -9,6 +9,7 @@
 # contexts "bpbuild" = build/, "bpinit" = images/init/rootfs for the shared
 # secret helper, "bpcomponents" = .build/components):
 #   python3 build/stage_component.py event-router
+#   python3 build/stage_component.py docs-portal
 #   docker compose --env-file dev.env build event-router
 # By hand:
 #   docker buildx build --build-context bpbuild=build \
@@ -17,8 +18,9 @@
 #
 # Base: the stack's one base, Wolfi (cgr.dev/chainguard/wolfi-base), pinned by
 # digest, with the one Python runtime installed from build/wolfi-python.lock
-# (docs/base-images.md). Python packages are pinned by version and wheel SHA-256
-# in build/components/*.requirements.txt.
+# (docs/base-images.md) and, in this role only, WeasyPrint's Pango and fonts from
+# build/wolfi-weasyprint.lock (docs-portal's PDF export, Task 2.10). Python packages
+# are pinned by version and wheel SHA-256 in build/components/*.requirements.txt.
 
 # --- builder: the venvs; pip lives only here -----------------------------------
 FROM cgr.dev/chainguard/wolfi-base:latest@sha256:d69a74aa929a006d05880a9287fbbf89aa278d55d7239955331f239122824ba6 AS builder
@@ -29,7 +31,8 @@ RUN --mount=type=bind,from=bpbuild,source=check_arch.sh,target=/tmp/bp-build/che
 
 RUN --mount=type=bind,from=bpbuild,source=install_wolfi_python.sh,target=/tmp/bp-build/install_wolfi_python.sh \
     --mount=type=bind,from=bpbuild,source=wolfi-python.lock,target=/tmp/bp-build/wolfi-python.lock \
-    sh /tmp/bp-build/install_wolfi_python.sh /tmp/bp-build/wolfi-python.lock
+    --mount=type=bind,from=bpbuild,source=wolfi-weasyprint.lock,target=/tmp/bp-build/wolfi-weasyprint.lock \
+    sh /tmp/bp-build/install_wolfi_python.sh /tmp/bp-build/wolfi-python.lock /tmp/bp-build/wolfi-weasyprint.lock
 
 # event-router at the components.lock commit (tests/build/test_event_router_build.py
 # ties this pin to the lock; event-router.sh refuses any other staged commit).
@@ -38,6 +41,15 @@ RUN --mount=type=bind,from=bpcomponents,source=event-router,target=/tmp/bp-src/e
     --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
     sh /tmp/bp-build/components/event-router.sh /tmp/bp-src/event-router /opt/bp/event-router \
       "$EVENT_ROUTER_COMMIT" /tmp/bp-build
+
+# docs-portal at the components.lock commit (tests/build/test_docs_portal_build.py ties
+# this pin to the lock; docs-portal.sh refuses any other staged commit, and renders a
+# PDF with the libraries installed above before the stage ends).
+ARG DOCS_PORTAL_COMMIT=07d36d1ac966402e884d22e7a34fb3916123dbf0
+RUN --mount=type=bind,from=bpcomponents,source=docs-portal,target=/tmp/bp-src/docs-portal \
+    --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
+    sh /tmp/bp-build/components/docs-portal.sh /tmp/bp-src/docs-portal /opt/bp/docs-portal \
+      "$DOCS_PORTAL_COMMIT" /tmp/bp-build
 
 # --- runtime -------------------------------------------------------------------
 FROM cgr.dev/chainguard/wolfi-base:latest@sha256:d69a74aa929a006d05880a9287fbbf89aa278d55d7239955331f239122824ba6
@@ -48,11 +60,12 @@ ARG TARGETARCH
 RUN --mount=type=bind,from=bpbuild,source=check_arch.sh,target=/tmp/bp-build/check_arch.sh \
     sh /tmp/bp-build/check_arch.sh
 
-# Python 3.14 at exactly the locked package versions; the build fails if the
-# installed package set differs from the lock in any way.
+# Python 3.14 and WeasyPrint's libraries at exactly the locked package versions;
+# the build fails if the installed package set differs from the two locks' union.
 RUN --mount=type=bind,from=bpbuild,source=install_wolfi_python.sh,target=/tmp/bp-build/install_wolfi_python.sh \
     --mount=type=bind,from=bpbuild,source=wolfi-python.lock,target=/tmp/bp-build/wolfi-python.lock \
-    sh /tmp/bp-build/install_wolfi_python.sh /tmp/bp-build/wolfi-python.lock
+    --mount=type=bind,from=bpbuild,source=wolfi-weasyprint.lock,target=/tmp/bp-build/wolfi-weasyprint.lock \
+    sh /tmp/bp-build/install_wolfi_python.sh /tmp/bp-build/wolfi-python.lock /tmp/bp-build/wolfi-weasyprint.lock
 
 # No package installer at runtime. Wolfi's Python carries ensurepip and its
 # bundled pip wheel (/usr/share/python-wheels, from py3-pip-wheel); they are
@@ -72,10 +85,17 @@ RUN set -eu; py=/usr/lib/python3.14; \
       -o -name '*.whl' \) -not -path '/proc/*' -not -path '/sys/*' 2>/dev/null); \
     if [ -n "$left" ]; then echo "left behind: $left" >&2; exit 1; fi
 
-# event-router (venv without pip), and the shared secret helper with its reader
-# (secretfile.py, which the helper runs for every read; step A review 4) and its
-# placeholder list (the one copy lives in the init image's rootfs).
+# fontconfig's cache, built here as root, so WeasyPrint finds the fonts on the
+# read-only root without writing one (no service user has a home); fc-list must
+# then list the Liberation fonts.
+RUN set -eu; fc-cache -s -f >/dev/null; \
+    fc-list | grep -q 'Liberation Sans' || { echo "fontconfig lists no Liberation Sans" >&2; exit 1; }
+
+# event-router and docs-portal (venvs without pip), and the shared secret helper with
+# its reader (secretfile.py, which the helper runs for every read; step A review 4) and
+# its placeholder list (the one copy lives in the init image's rootfs).
 COPY --from=builder /opt/bp/event-router /opt/bp/event-router
+COPY --from=builder /opt/bp/docs-portal /opt/bp/docs-portal
 COPY --from=bpinit opt/bp/lib/secret /opt/bp/lib/secret
 COPY --from=bpinit opt/bp/lib/secretfile.py /opt/bp/lib/secretfile.py
 COPY --from=bpinit opt/bp/etc/placeholders.txt /opt/bp/etc/placeholders.txt
@@ -117,7 +137,7 @@ RUN set -eu; \
     for f in /opt/bp/libexec/stack-gateway /opt/bp/libexec/stack-gateway-check \
              /opt/bp/libexec/run-bounded /opt/bp/bin/healthcheck \
              /opt/bp/lib/secret /opt/bp/lib/secretfile.py \
-             /opt/bp/event-router/venv/bin/python3; do \
+             /opt/bp/event-router/venv/bin/python3 /opt/bp/docs-portal/venv/bin/python3; do \
       [ -x "$f" ] || { echo "missing or not executable: $f" >&2; exit 1; }; \
     done; \
     left=$(find / -xdev \( -name pip -o -name 'pip[0-9]*' -o -name 'pip-*' -o -name 'setuptools*' \

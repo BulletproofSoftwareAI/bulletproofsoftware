@@ -274,27 +274,34 @@ def test_the_role_dockerfiles_parse():
 # --- staged components -------------------------------------------------------
 
 
-def _stage(tmp_path: Path, commit: str, skip: str | None = None) -> Path:
-    root = tmp_path / "event-router"
-    root.mkdir(parents=True)
-    (root / "COMMIT").write_text(commit + "\n")
-    listing = REPO_ROOT / "build" / "components" / "event-router.files"
-    for rel in mz.sc.read_file_list(listing):
-        if rel == skip:
-            continue
-        (root / rel).parent.mkdir(parents=True, exist_ok=True)
-        (root / rel).write_text("x")
+# Every component with a build/components/NAME.files (event-router, and docs-portal since
+# Task 2.10) is staged at its lock commit; the one under test gets ``commit`` and ``skip``.
+STAGED = ("docs-portal", "event-router")
+
+
+def _stage(tmp_path: Path, commit: str, skip: str | None = None,
+           name: str = "event-router") -> Path:
+    for comp in STAGED:
+        root = tmp_path / comp
+        root.mkdir(parents=True)
+        (root / "COMMIT").write_text((commit if comp == name else _locked_commit(comp)) + "\n")
+        listing = REPO_ROOT / "build" / "components" / f"{comp}.files"
+        for rel in mz.sc.read_file_list(listing):
+            if comp == name and rel == skip:
+                continue
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text("x")
     return tmp_path
 
 
-def _locked_commit() -> str:
-    return mz.fc.load_lock(mz.LOCK_FILE, REPO_ROOT)["event-router"].commit
+def _locked_commit(name: str = "event-router") -> str:
+    return mz.fc.load_lock(mz.LOCK_FILE, REPO_ROOT)[name].commit
 
 
 def test_check_staged_accepts_the_locked_commit(tmp_path):
     got = mz.check_staged(staged=_stage(tmp_path, _locked_commit()))
-    assert got == [{"name": "event-router", "ref": got[0]["ref"], "commit": _locked_commit()}]
-    assert got[0]["ref"].startswith("tag ")
+    assert [(g["name"], g["commit"]) for g in got] == [(n, _locked_commit(n)) for n in STAGED]
+    assert all(g["ref"].startswith("tag ") for g in got)
 
 
 def test_check_staged_refuses_another_commit(tmp_path):

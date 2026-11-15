@@ -328,7 +328,8 @@ services:
       # build/check_arch.sh, the architecture guard every Dockerfile runs first.
       # bpinit: the one copy of the secret helper and placeholder list.
       # bpcomponents: component sources staged at their components.lock commits
-      # (python3 build/stage_component.py event-router; git-ignored).
+      # (python3 build/stage_component.py event-router, then
+      # python3 build/stage_component.py docs-portal; git-ignored).
       additional_contexts:
         bpbuild: ./build
         bpinit: ./images/init/rootfs
