@@ -49,7 +49,8 @@
 # Exit codes: 0 every step succeeded (for `stores`, also: no store step to run);
 # 2 usage error, no step found or the directory is missing, or (`stores`) an
 # invalid or duplicate step name; 5 (`stores`) the state directory is missing,
-# a link or not writable, or a marker or log line cannot be written; otherwise
+# a link or not writable, log or log.1 is anything but a regular file, or a
+# marker or log line cannot be written; otherwise
 # the exit code of the first step that failed.
 
 set -u
@@ -90,19 +91,31 @@ cleanup() {
   fi
 }
 
+# check_log_files: log and log.1 are each absent or a regular file that is not a
+# link. A link could send a write or the rotation out of the state directory (mv
+# onto a link to a directory moves the log into it), and a FIFO would block the
+# append, so anything else is refused before it is touched.
+check_log_files() {
+  for f in "$LOG" "$LOG.1"; do
+    if [ -L "$f" ] || { [ -e "$f" ] && [ ! -f "$f" ]; }; then
+      die 5 "first-start log $f is not a regular file; refused"
+    fi
+  done
+}
+
 # log_event NAME EVENT...: append "<UTC time> NAME EVENT..." to the log, first
-# rotating a log that has passed LOG_CAP bytes to log.1.
+# rotating a log that has passed LOG_CAP bytes to log.1 (an older log.1, a regular
+# file, is removed first, so the rename never lands on anything but a free name).
 log_event() {
-  if [ -L "$LOG" ]; then
-    die 5 "cannot write the first-start log $LOG: it is a symbolic link"
-  fi
+  check_log_files
   if [ -f "$LOG" ]; then
     size=$(wc -c < "$LOG" | tr -d ' ')
     case $size in
       '' | *[!0-9]*) die 5 "cannot read the size of the first-start log $LOG" ;;
     esac
     if [ "$size" -gt "$LOG_CAP" ]; then
-      mv -f -- "$LOG" "$LOG.1" || die 5 "cannot rotate the first-start log $LOG"
+      rm -f -- "$LOG.1" || die 5 "cannot remove the old first-start log $LOG.1"
+      mv -- "$LOG" "$LOG.1" || die 5 "cannot rotate the first-start log $LOG"
     fi
   fi
   now=$(date -u +%Y-%m-%dT%H:%M:%SZ) || die 5 "cannot read the clock"
@@ -143,6 +156,7 @@ check_state() {
   probe=$MARKS/.probe.$$
   (set -C && : > "$probe") 2>/dev/null || die 5 "state directory $MARKS is not writable"
   rm -f -- "$probe"
+  check_log_files
 }
 
 # skip NAME FILE: report and log a marked step that is not run.
