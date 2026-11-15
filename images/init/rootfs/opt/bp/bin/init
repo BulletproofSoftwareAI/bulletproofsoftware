@@ -29,7 +29,7 @@
 #   markers whose names are not step names are only counted, never copied into
 #   the log. Every event is one line of <state>/firststart/log:
 #     <UTC time> <name> start|done|failed <code>|skipped|stale|unknown-marker
-#     <UTC time> <name> check-timeout <seconds>
+#     <UTC time> <name> check-timeout <seconds>|check-error
 #     <UTC time> - unrecognised-markers <count>
 #   When the log has passed 256 KiB it is rotated once, to log.1 (replacing an
 #   older log.1), before the next line is written.
@@ -45,10 +45,16 @@
 #   BP_STATE_DIR       `stores` only: the state volume, default /state; it must
 #                      exist (a missing one means the volume is not mounted)
 #   BP_CHECK_TIMEOUT   `stores` only: seconds a .check may run, default 60. A
-#                      check still running then is killed with its children,
-#                      logged "check-timeout <s>", and the run stops with exit 6;
-#                      the marker is kept and the step is not rerun (a check that
-#                      hangs says nothing about the store)
+#                      check still running then is killed with its whole process
+#                      group (lib/run-bounded), logged "check-timeout <s>", and the
+#                      run stops with exit 6; the marker is kept and the step is not
+#                      rerun (a check that hangs says nothing about the store). A
+#                      check that cannot be run under the limit is not run: logged
+#                      "check-error", exit 6, marker kept.
+#   BP_PYTHON          `stores` only: the interpreter for lib/run-bounded, default
+#                      /usr/bin/python3
+#   BP_RUN_BOUNDED     `stores` only: the supervisor, default lib/run-bounded beside
+#                      this script's bin/ (/opt/bp/lib/run-bounded)
 #
 # Output: "init: running <step>" and "init: <step> done" on stderr, the steps'
 # own output, then "init: first start complete (N steps)"; for `stores`, also
@@ -59,7 +65,7 @@
 # invalid or duplicate step name; 5 (`stores`) the state directory is missing,
 # a link or not writable, log or log.1 is anything but a regular file, or a
 # marker or log line cannot be written; 6 (`stores`) a check did not finish
-# within BP_CHECK_TIMEOUT; otherwise
+# within BP_CHECK_TIMEOUT, or could not be run under it; otherwise
 # the exit code of the first step that failed.
 
 set -u
@@ -93,59 +99,59 @@ esac
 # --- init stores ---------------------------------------------------------------------
 
 tmp=
-cpid=
+spid=
 
 cleanup() {
   if [ -n "$tmp" ]; then
     rm -f -- "$tmp"
   fi
-  if [ -n "$cpid" ]; then
-    kill_tree "$cpid"
+  # A check still running when the runner is told to stop: its supervisor ends the
+  # check's whole process group, then exits. spid is cleared once it is reaped, so a
+  # reaped pid is never signalled.
+  if [ -n "$spid" ]; then
+    kill -TERM "$spid" 2>/dev/null
+    wait "$spid" 2>/dev/null
+    spid=
   fi
 }
 
-# kill_tree PID: stop PID so it cannot start more processes, kill its descendants
-# (found with pgrep -P where the image has it; a check that execs its last command
-# has none), then kill PID itself.
-kill_tree() {
-  kill -STOP "$1" 2>/dev/null
-  if command -v pgrep >/dev/null 2>&1; then
-    for child in $(pgrep -P "$1" 2>/dev/null); do
-      kill_tree "$child"
-    done
-  fi
-  kill -KILL "$1" 2>/dev/null
-}
-
-# run_check FILE: run a step's check with /bin/sh under a watchdog that kills it,
-# with its children, after CHECK_TIMEOUT seconds. Sets crc to the check's exit code
-# and timed_out to yes or no. The watchdog ignores TERM once it has decided to kill,
-# so the runner's TERM after the check ends can never hide a timeout.
+# run_check FILE: run a step's check with /bin/sh under lib/run-bounded, which starts
+# it as the leader of a session and process group of its own and kills that whole
+# group (detached grandchildren included) when the check exits, after CHECK_TIMEOUT
+# seconds, or when the supervisor gets TERM, HUP or INT; no job control, pgrep or
+# setsid(1) is needed. Sets check_outcome to exited (crc holds the code), timeout, or
+# unbounded: the supervisor could not run or gave no result, so the check was not
+# run under its limit (the caller fails closed).
 run_check() {
-  /bin/sh "$1" </dev/null &
-  cpid=$!
-  (
-    n=0
-    while [ "$n" -lt "$CHECK_TIMEOUT" ]; do
-      sleep 1
-      kill -0 "$cpid" 2>/dev/null || exit 0
-      n=$((n + 1))
-    done
-    trap '' TERM
-    kill_tree "$cpid"
-    exit 3
-  ) </dev/null >/dev/null 2>&1 &
-  wpid=$!
-  wait "$cpid"
-  crc=$?
-  cpid=
-  kill "$wpid" 2>/dev/null
-  wait "$wpid"
-  if [ "$?" -eq 3 ]; then
-    timed_out=yes
-  else
-    timed_out=no
+  result=$MARKS/.check-result.$$
+  rm -f -- "$result" "$result.tmp"
+  check_outcome=unbounded
+  crc=
+  if [ ! -f "$PYTHON" ] || [ ! -x "$PYTHON" ] || [ ! -f "$BOUNDED" ]; then
+    return 0
   fi
+  "$PYTHON" -I "$BOUNDED" "$CHECK_TIMEOUT" "$result" /bin/sh "$1" </dev/null &
+  spid=$!
+  wait "$spid"
+  src=$?
+  spid=
+  if [ "$src" -eq 0 ] && [ -f "$result" ] && [ ! -L "$result" ]; then
+    line=
+    IFS= read -r line < "$result" || [ -n "$line" ]
+    case $line in
+      timeout) check_outcome=timeout ;;
+      'exit '[0-9]*)
+        case ${line#exit } in
+          *[!0-9]*) ;;
+          *)
+            check_outcome=exited
+            crc=${line#exit }
+            ;;
+        esac
+        ;;
+    esac
+  fi
+  rm -f -- "$result" "$result.tmp"
 }
 
 # check_log_files: log and log.1 are each absent or a regular file that is not a
@@ -238,6 +244,11 @@ run_stores() {
   if [ ! -d "$DIR" ] && [ -n "${BP_FIRSTSTART_DIR:-}" ]; then
     die 2 "first-start directory $DIR is missing"
   fi
+  PYTHON=${BP_PYTHON:-/usr/bin/python3}
+  case $0 in
+    */*) BOUNDED=${BP_RUN_BOUNDED:-${0%/*}/../lib/run-bounded} ;;
+    *) BOUNDED=${BP_RUN_BOUNDED:-/opt/bp/lib/run-bounded} ;;
+  esac
   CHECK_TIMEOUT=${BP_CHECK_TIMEOUT:-60}
   case $CHECK_TIMEOUT in
     '' | *[!0-9]*) die 2 "BP_CHECK_TIMEOUT must be a whole number of seconds from 1" ;;
@@ -273,8 +284,9 @@ run_stores() {
   done
 
   check_state
-  # A temporary marker left by a run that was killed at its flush.
-  rm -f -- "$MARKS"/.*.done.tmp.*
+  # A temporary marker left by a run that was killed at its flush, and a check
+  # result left by a run that was killed while a check ran.
+  rm -f -- "$MARKS"/.*.done.tmp.* "$MARKS"/.check-result.*
 
   # A marker whose name is not a store-step name is counted, never printed or logged:
   # its bytes (a newline, a forged log line, anything) stay out of the log.
@@ -323,11 +335,19 @@ run_stores() {
         continue
       fi
       run_check "$check"
-      if [ "$timed_out" = yes ]; then
-        log_event "$name" check-timeout "$CHECK_TIMEOUT"
-        die 6 "check of $file did not finish within $CHECK_TIMEOUT s; it was stopped," \
-          "the marker of $name is kept and first start stopped"
-      fi
+      case $check_outcome in
+        timeout)
+          log_event "$name" check-timeout "$CHECK_TIMEOUT"
+          die 6 "check of $file did not finish within $CHECK_TIMEOUT s; it was stopped" \
+            "with every process it started, the marker of $name is kept and first start" \
+            "stopped"
+          ;;
+        unbounded)
+          log_event "$name" check-error
+          die 6 "cannot run the check of $file under its time limit ($PYTHON -I $BOUNDED" \
+            "is missing or failed); the marker of $name is kept and first start stopped"
+          ;;
+      esac
       if [ "$crc" -eq 0 ]; then
         skip "$name" "$file"
         continue

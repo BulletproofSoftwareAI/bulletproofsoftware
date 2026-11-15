@@ -1,0 +1,111 @@
+#!/usr/bin/python3 -I
+"""run-bounded: run one command in a session of its own, and end its whole process
+group when it exits, at a time limit, or when this helper is told to stop.
+
+Usage:
+  run-bounded SECONDS RESULT COMMAND [ARG...]
+
+Run by bin/init (`init stores`) for each store step's .check (Task 2.1): a check that
+never returns must not hold first start, and nothing it started may outlive it.
+
+How the group is ended without job control, pgrep or setsid(1): COMMAND starts as
+the leader of a new session and process group (setsid in the child, through
+subprocess's start_new_session), so every process it starts, a detached grandchild
+included, is in that group unless it makes a session of its own. This helper is the
+leader's only reaper, and it watches the leader with waitid(WNOWAIT), which never
+reaps. So while the group is signalled the leader exists (alive, or a zombie) and its
+id cannot have been reused. The group gets SIGKILL in every case (exit, time limit,
+SIGTERM, SIGHUP or SIGINT to this helper), and only then is the leader reaped.
+
+RESULT receives one line, written atomically (a temporary file, then rename) after
+the group is ended and the leader reaped:
+  exit <code>   COMMAND exited with <code> (128+N when signal N ended it)
+  timeout       SECONDS passed first
+  terminated    this helper was told to stop first
+Exit codes: 0 RESULT written; 2 usage error, or this Python cannot wait without
+reaping (os.waitid with WNOWAIT): the caller must then treat the check as not run;
+5 COMMAND could not be started or RESULT could not be written.
+"""
+
+from __future__ import annotations
+
+import os
+import signal
+import subprocess
+import sys
+import time
+
+PROG = "run-bounded"
+POLL_S = 0.05
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
+
+
+class Stop(Exception):
+    pass
+
+
+def say(text: str) -> None:
+    print(f"{PROG}: {text}", file=sys.stderr)
+
+
+def stop(signum, frame):
+    raise Stop(signum)
+
+
+def write_result(path: str, line: str) -> bool:
+    tmp = f"{path}.tmp"
+    try:
+        with open(tmp, "w", encoding="ascii") as f:
+            f.write(line + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except OSError as exc:
+        say(f"cannot write the result: {exc.__class__.__name__}")
+        return False
+    return True
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) < 3 or not argv[0].isascii() or not argv[0].isdigit() or int(argv[0]) < 1:
+        say("usage: run-bounded SECONDS RESULT COMMAND [ARG...]")
+        return 2
+    if not (hasattr(os, "waitid") and hasattr(os, "WNOWAIT") and hasattr(os, "P_PID")):
+        say("this Python cannot wait for a process without reaping it")
+        return 2
+    seconds, result, command = int(argv[0]), argv[1], argv[2:]
+    for s in STOP_SIGNALS:
+        signal.signal(s, stop)
+    try:
+        proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, start_new_session=True)
+    except Stop:
+        return 5
+    except OSError as exc:
+        say(f"cannot start the command: {exc.__class__.__name__}")
+        return 5
+    group = proc.pid
+    deadline = time.monotonic() + seconds
+    outcome = None
+    try:
+        while os.waitid(os.P_PID, group, os.WEXITED | os.WNOHANG | os.WNOWAIT) is None:
+            if time.monotonic() >= deadline:
+                outcome = "timeout"
+                break
+            time.sleep(POLL_S)
+    except Stop:
+        outcome = "terminated"
+    for s in STOP_SIGNALS:
+        signal.signal(s, signal.SIG_IGN)
+    # The leader is not reaped yet, so the group id is still this group's.
+    try:
+        os.killpg(group, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    code = proc.wait()
+    if outcome is None:
+        outcome = f"exit {code if code >= 0 else 128 - code}"
+    return 0 if write_result(result, outcome) else 5
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
