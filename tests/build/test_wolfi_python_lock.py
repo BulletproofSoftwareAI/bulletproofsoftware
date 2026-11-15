@@ -229,9 +229,16 @@ def fake(tmp_path: Path):
         def run(self, lock_text: str, installed: list[str], pyver: str = "Python 3.14.8",
                 add_rc: int = 0, index: list[tuple[str, str, int]] | bytes | None = INDEX,
                 update_rc: int = 0, now: str = NOW,
-                add_index: str = "keep") -> subprocess.CompletedProcess:
+                add_index: str = "keep",
+                extra: tuple[str, ...] = ()) -> subprocess.CompletedProcess:
             lock = tmp_path / "test.lock"
             lock.write_text(lock_text)
+            # Further locks (a role's own packages, Task 2.10), installed with the first.
+            extra_paths = []
+            for i, text in enumerate(extra, 1):
+                path = tmp_path / f"extra-{i}.lock"
+                path.write_text(text)
+                extra_paths.append(str(path))
             (state / "installed").write_text("".join(f"{p}\n" for p in installed))
             (state / "pyver").write_text(pyver + "\n")
             (state / "add-rc").write_text(str(add_rc))
@@ -246,8 +253,8 @@ def fake(tmp_path: Path):
                 blob.write_bytes(index if isinstance(index, bytes) else apkindex(index))
             env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "BP_APK": str(apk),
                    "BP_APK_INDEX_DIR": str(index_dir)}
-            return subprocess.run(["sh", str(SCRIPT), str(lock)], capture_output=True, text=True,
-                                  env=env, timeout=60)
+            return subprocess.run(["sh", str(SCRIPT), str(lock), *extra_paths],
+                                  capture_output=True, text=True, env=env, timeout=60)
 
         def add_args(self) -> list[str]:
             return (state / "add-args").read_text().split()
@@ -557,3 +564,77 @@ def test_script_is_posix_sh_and_clean_under_shellcheck():
     proc = subprocess.run(["shellcheck", "-s", "sh", str(SCRIPT)], capture_output=True, text=True,
                           timeout=60)
     assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+# --- further locks: a role's own packages on top of the runtime (Task 2.10) ------------
+#
+# -python-services also needs WeasyPrint's Pango and fonts (docs-portal), which no other
+# role carries. They come from a second lock, build/wolfi-weasyprint.lock, given after the
+# runtime's: each lock keeps its own cutoff, and the installed set must be the union.
+
+EXTRA = ("cutoff=2026-11-01\n"
+         "pango=1.58.2-r1 cooled built=2026-08-29\n"
+         "harfbuzz=15.0.0-r3 cooled built=2026-10-30\n")
+EXTRA_SET = ["pango-1.58.2-r1", "harfbuzz-15.0.0-r3"]
+EXTRA_INDEX = INDEX + [("pango", "1.58.2-r1", stamp("2026-08-29")),
+                       ("harfbuzz", "15.0.0-r3", stamp("2026-10-30", "08:00:00")),
+                       ("harfbuzz", "15.0.0-r4", stamp("2026-11-03"))]
+EXTRA_NOW = "2026-11-15T12:00:00"
+
+
+def test_a_further_lock_adds_its_pins_and_the_set_is_the_union(fake):
+    proc = fake.run(GOOD, GOOD_SET + EXTRA_SET, index=EXTRA_INDEX, now=EXTRA_NOW, extra=(EXTRA,))
+    assert proc.returncode == 0, proc.stderr
+    assert fake.add_args() == ["--cache-max-age", "525600", "busybox=1.38.0-r3",
+                               "python-3.14=3.14.8_git20261021-r2", "py3-pip-wheel=26.2.2-r2",
+                               "pango=1.58.2-r1", "harfbuzz=15.0.0-r3"]
+    assert proc.stdout == ("install_wolfi_python: signed APKINDEX: 5 pins and 1 rebuild_of builds "
+                           "listed with the recorded build dates (cutoff 2026-10-25, 2026-11-01)\n"
+                           "install_wolfi_python: 5 packages installed as locked; Python 3.14.8\n")
+
+
+@pytest.mark.parametrize("installed, needle", [
+    (GOOD_SET, "locked but not installed: [harfbuzz-15.0.0-r3\npango-1.58.2-r1]"),
+    (GOOD_SET + EXTRA_SET + ["cairo-1.18.6-r1"], "not in the lock: [cairo-1.18.6-r1]"),
+])
+def test_a_further_lock_must_be_installed_exactly(fake, installed, needle):
+    proc = fake.run(GOOD, installed, index=EXTRA_INDEX, now=EXTRA_NOW, extra=(EXTRA,))
+    assert proc.returncode == 1, proc.stderr
+    assert needle in proc.stderr.replace("\n]", "]"), proc.stderr
+
+
+@pytest.mark.parametrize("text, code, needle", [
+    # Each lock has its own cutoff line, first.
+    ("pango=1.58.2-r1 cooled built=2026-08-29\n", 2,
+     "line 1: the lock must start with cutoff=YYYY-MM-DD"),
+    ("cutoff=2026-11-01\n", 2, "extra-1.lock pins no package"),
+    # Its cutoff binds its own pins, not the first lock's.
+    ("cutoff=2026-11-01\nharfbuzz=15.0.0-r4 cooled built=2026-11-03\n", 2,
+     "harfbuzz 15.0.0-r4 is marked cooled but was built 2026-11-03, after the cutoff 2026-11-01"),
+    # And it must itself be 14 days before the build.
+    ("cutoff=2026-11-02\npango=1.58.2-r1 cooled built=2026-08-29\n", 2,
+     "the cutoff 2026-11-02 is less than 14 days before this build"),
+    # A package pinned in two locks is refused, whichever version.
+    ("cutoff=2026-11-01\nbusybox=1.38.0-r2 cooled built=2026-09-01\n", 2, "busybox is pinned twice"),
+    # Python belongs to the runtime lock only.
+    ("cutoff=2026-11-01\npython-3.14=3.14.8_git20261021-r2 cooled built=2026-10-23\n", 2,
+     "python-3.14 is pinned twice"),
+    # Its dates are checked against the signed index like the first lock's.
+    ("cutoff=2026-11-01\npango=1.58.2-r1 cooled built=2026-08-30\n", 1,
+     "pin pango=1.58.2-r1: the signed APKINDEX dates it 2026-08-29, the lock says 2026-08-30"),
+])
+def test_a_further_lock_follows_every_rule_on_its_own(fake, text, code, needle):
+    proc = fake.run(GOOD, GOOD_SET + EXTRA_SET, index=EXTRA_INDEX, now=EXTRA_NOW, extra=(text,))
+    assert proc.returncode == code, proc.stderr
+    assert needle in proc.stderr, proc.stderr
+    assert not fake.apk_ran_add()
+
+
+def test_a_missing_further_lock_stops_the_build(fake, tmp_path):
+    lock = tmp_path / "only.lock"
+    lock.write_text(GOOD)
+    proc = subprocess.run(["sh", str(SCRIPT), str(lock), str(tmp_path / "absent.lock")],
+                          capture_output=True, text=True, timeout=60,
+                          env={"PATH": "/usr/bin:/bin", "BP_APK": "/bin/false"})
+    assert proc.returncode == 2
+    assert f"lock {tmp_path}/absent.lock is missing or unreadable" in proc.stderr
