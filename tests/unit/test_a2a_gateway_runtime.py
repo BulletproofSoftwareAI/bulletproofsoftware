@@ -55,6 +55,24 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
+def agent(agent_id: str, capabilities: list[str], trust_level: str = "standard") -> dict:
+    """One entry of GET /api/v1/agents, shaped as the component's list_agents()."""
+    return {"agent_id": agent_id, "description": f"{agent_id} agent", "capabilities": capabilities,
+            "allowed_tools": ["Read"], "max_tokens": 16384, "trust_level": trust_level,
+            "externally_callable": True}
+
+
+def card_of(entry: dict) -> dict:
+    """The public card of one agent, shaped as the component's agent_card()."""
+    return {"id": entry["agent_id"], "name": entry["agent_id"], "description": entry["description"],
+            "capabilities": entry["capabilities"],
+            "endpoint": f"/api/v1/agents/{entry['agent_id']}/invoke",
+            "trust_level": entry["trust_level"], "rate_limit": {"requests_per_minute": 60}}
+
+
+TWO = [agent("reviewer", ["code_review", "testing"]), agent("builder", ["refactoring"], "elevated")]
+
+
 class FakeGateway(http.server.BaseHTTPRequestHandler):
     """Answers like a2a-gateway 1.2.15; ``behaviour`` switches individual answers."""
 
@@ -94,11 +112,13 @@ class FakeGateway(http.server.BaseHTTPRequestHandler):
             else:
                 self.reply(200, {"agents": agents, "count": b.get("count", len(agents))})
         elif self.path == "/.well-known/agent.json":
-            card = b.get("card", len(agents))
+            # As the component builds it (src/main.py agent_card): one card per agent,
+            # unless the test replaces the list.
+            card = b.get("card_agents", [card_of(a) for a in agents])
             self.reply(b.get("card_status", 200),
                        {"name": "A2A Agent Interoperability Gateway", "version": "1.2.15",
                         "authentication": {"type": "api_key", "header": "X-API-Key"},
-                        "agents": [{"id": f"a{i}"} for i in range(card)]})
+                        "agents": card})
         else:
             self.reply(404, {"detail": "Not Found"})
 
@@ -158,10 +178,55 @@ def test_check_green_only_when_everything_works(gateway, secret_helper):
 
 def test_check_counts_agents_in_words(gateway, secret_helper):
     port, b = gateway
-    b["agents"] = [{"agent_id": "one"}]
+    b["agents"] = TWO[:1]
     proc = run_check(check_env(port, secret_helper()))
     assert (proc.returncode, proc.stdout) == (
         0, "a2a-gateway: ok: version 1.2.15, API key enforced, 1 agent registered\n")
+    b["agents"] = TWO
+    proc = run_check(check_env(port, secret_helper()))
+    assert (proc.returncode, proc.stdout) == (
+        0, "a2a-gateway: ok: version 1.2.15, API key enforced, 2 agents registered\n")
+
+
+def swapped(field: str, value) -> list[dict]:
+    """TWO's cards with ``field`` of the first card replaced: same length as discovery."""
+    cards = [card_of(a) for a in TWO]
+    cards[0] = {**cards[0], field: value}
+    return cards
+
+
+@pytest.mark.parametrize("cards, needle", [
+    # Same number of agents, different identities: a length check alone passed these.
+    ([card_of(TWO[0]), card_of(agent("intruder", ["refactoring"], "elevated"))],
+     "the agent card and discovery list different agents"),
+    (swapped("id", "reviewer2"), "the agent card and discovery list different agents"),
+    (swapped("id", "builder"), "GET /.well-known/agent.json did not answer the agent card"),
+    (swapped("capabilities", ["code_review"]),
+     "the agent card's 'reviewer' differs from discovery in capabilities"),
+    (swapped("trust_level", "elevated"),
+     "the agent card's 'reviewer' differs from discovery in trust_level"),
+    (swapped("endpoint", "/api/v1/agents/builder/invoke"),
+     "the agent card's 'reviewer' has endpoint '/api/v1/agents/builder/invoke', not "
+     "'/api/v1/agents/reviewer/invoke'"),
+    (swapped("capabilities", "code_review"), "GET /.well-known/agent.json did not answer the agent card"),
+    ([card_of(a) for a in TWO] + [card_of(agent("extra", ["x"]))],
+     "the agent card and discovery list different agents"),
+])
+def test_check_red_when_the_card_and_discovery_differ_at_the_same_length(gateway, secret_helper,
+                                                                          cards, needle):
+    port, b = gateway
+    b["agents"] = TWO
+    b["card_agents"] = cards
+    proc = run_check(check_env(port, secret_helper()))
+    assert (proc.returncode, proc.stdout) == (1, f"a2a-gateway: {needle}\n")
+
+
+def test_check_red_when_discovery_lists_an_agent_twice(gateway, secret_helper):
+    port, b = gateway
+    b["agents"] = [TWO[0], TWO[0]]
+    proc = run_check(check_env(port, secret_helper()))
+    assert (proc.returncode, proc.stdout) == (
+        1, "a2a-gateway: GET /api/v1/agents with the stack's key did not return the registry\n")
 
 
 @pytest.mark.parametrize("behaviour, needle", [
@@ -174,7 +239,7 @@ def test_check_counts_agents_in_words(gateway, secret_helper):
     ({"count": 3}, "discovery does not agree with itself: count 3, 0 agents listed"),
     ({"agent_count": 2}, "GET /health counts 2 agents, discovery lists 0"),
     ({"card_status": 503}, "GET /.well-known/agent.json answered 503"),
-    ({"card": 1}, "the agent card lists 1 agents, discovery lists 0"),
+    ({"card_agents": [card_of(TWO[0])]}, "the agent card and discovery list different agents"),
 ])
 def test_check_red_with_a_reason(gateway, secret_helper, behaviour, needle):
     port, b = gateway

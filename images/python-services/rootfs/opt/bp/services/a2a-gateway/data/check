@@ -10,7 +10,9 @@ broken, one line of reason on stdout. It exercises the service, not a port:
      configured (the gateway answers 500 when it has none);
   3. GET /api/v1/agents with the key from /opt/bp/lib/secret answers 200 with the
      registry, whose count agrees with the list and with /health;
-  4. GET /.well-known/agent.json, the public agent card, lists the same agents.
+  4. GET /.well-known/agent.json, the agent card, lists the same agents: the same
+     ids, each with the same capabilities and trust level as in discovery and its
+     own invoke endpoint (identities are compared, not only the counts).
 The key is read only into memory and sent in a header; it is never printed.
 
 Environment: BP_A2A_GATEWAY_URL (default http://127.0.0.1:8100, loopback only),
@@ -53,6 +55,26 @@ def as_json(body: bytes) -> object:
         return json.loads(body)
     except ValueError:
         return None
+
+
+def identities(entries: object, id_key: str) -> dict[str, dict] | None:
+    """Per agent id, its normalised identity: capabilities (as a sorted tuple), trust
+    level and, on the card, its endpoint. None when the list is not a list of such
+    entries or names an agent twice."""
+    if not isinstance(entries, list):
+        return None
+    out: dict[str, dict] = {}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            return None
+        agent_id, caps = entry.get(id_key), entry.get("capabilities")
+        if not isinstance(agent_id, str) or agent_id in out or not isinstance(caps, list) \
+                or not all(isinstance(c, str) for c in caps):
+            return None
+        out[agent_id] = {"capabilities": tuple(sorted(caps)),
+                         "trust_level": entry.get("trust_level"),
+                         "endpoint": entry.get("endpoint")}
+    return out
 
 
 def agents(n: int) -> str:
@@ -122,7 +144,8 @@ def main() -> int:
     found = as_json(body)
     listed = found.get("agents") if isinstance(found, dict) else None
     count = found.get("count") if isinstance(found, dict) else None
-    if not isinstance(listed, list) or type(count) is not int:
+    registry = identities(listed, "agent_id")
+    if registry is None or type(count) is not int:
         return fail("GET /api/v1/agents with the stack's key did not return the registry")
     if count != len(listed):
         return fail(f"discovery does not agree with itself: count {count}, "
@@ -137,11 +160,20 @@ def main() -> int:
     if status != 200:
         return fail(f"GET /.well-known/agent.json answered {status}")
     card = as_json(body)
-    carded = card.get("agents") if isinstance(card, dict) else None
-    if not isinstance(carded, list):
+    carded = identities(card.get("agents") if isinstance(card, dict) else None, "id")
+    if carded is None:
         return fail("GET /.well-known/agent.json did not answer the agent card")
-    if len(carded) != len(listed):
-        return fail(f"the agent card lists {len(carded)} agents, discovery lists {len(listed)}")
+    if set(carded) != set(registry):
+        return fail("the agent card and discovery list different agents")
+    for agent_id, entry in registry.items():
+        public = carded[agent_id]
+        for field in ("capabilities", "trust_level"):
+            if public[field] != entry[field]:
+                return fail(f"the agent card's {agent_id[:64]!r} differs from discovery in {field}")
+        want = f"/api/v1/agents/{agent_id}/invoke"
+        if public["endpoint"] != want:
+            return fail(f"the agent card's {agent_id[:64]!r} has endpoint "
+                        f"{str(public['endpoint'])[:80]!r}, not {want[:80]!r}")
 
     print(f"a2a-gateway: ok: version {health.get('version')}, API key enforced, "
           f"{agents(len(listed))} registered")
