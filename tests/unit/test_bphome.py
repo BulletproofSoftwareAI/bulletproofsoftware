@@ -528,7 +528,8 @@ def test_the_page_speaks_to_an_owner_not_to_the_plan(home):
     """No user-facing line cites the build plan (tasks, milestones, revisions)."""
     client, collector, clock, fakes = home
     plan = re.compile(r"\b(?:Task|Milestone|Revision|Slice)\s*\d|\bplan\b", re.I)
-    lines = [spec.fix for spec in LIGHTS] + [probes.POSTGRES_ROLE_FIX, home_app.STALE_FIX]
+    lines = [spec.fix for spec in LIGHTS] + [probes.POSTGRES_ROLE_FIX, probes.QDRANT_FIX,
+                                             home_app.STALE_FIX]
     lines += [line for _, _, _, line, _ in home_app.PANELS] + list(home_app.ABSENT.values())
     for line in lines:
         assert not plan.search(line), line
@@ -736,38 +737,40 @@ def test_valkey_probe(secrets_dir):
 
 
 def test_qdrant_probe(secrets_dir):
+    """Task 2.1, spec call 9: the light reads the collection first start creates,
+    GET /collections/bp_health with the read-only token (scoped to that collection)."""
     store = SecretStore(secrets_dir)
     token = (secrets_dir / "qdrant-token").read_text()
-    ok = FakeServer(lambda d: http(200, '{"result":{"collections":[{"name":"bp_health"}]},'
-                                        '"status":"ok"}'))
+    ok = FakeServer(lambda d: http(200, '{"result":{"status":"green","points_count":0,'
+                                        '"config":{}},"status":"ok"}'))
+    missing = FakeServer(lambda d: http(404, '{"status":{"error":"Not found: Collection '
+                                             '`bp_health` doesn\'t exist!"}}', "Not Found"))
     refused = FakeServer(lambda d: http(403, "InvalidSignature", "Forbidden"))
     junk = FakeServer(lambda d: http(200, "not json"))
-    notlist = FakeServer(lambda d: http(200, '{"result":{"collections":"bp_health"}}'))
-    none = FakeServer(lambda d: http(200, '{"result":{"collections":[]},"status":"ok"}'))
+    notdict = FakeServer(lambda d: http(200, '{"result":["bp_health"]}'))
     broken = FakeServer(lambda d: http(500, "panic", "Internal Server Error"))
     try:
         r = collect(probes.qdrant_source(store, "127.0.0.1", ok.port), store)["qdrant"]
-        assert (r.state, r.reason) == ("green", "qdrant: ok: the read-only token lists "
-                                                "1 collection")
+        assert (r.state, r.reason, r.fix) == (
+            "green", "qdrant: ok: the read-only token reads the bp_health collection", None)
         request = ok.received[0].decode()
-        assert request.startswith("GET /collections HTTP/1.0\r\n")
+        assert request.startswith("GET /collections/bp_health HTTP/1.0\r\n")
         assert f"\r\napi-key: {token}\r\n" in request
+        r = collect(probes.qdrant_source(store, "127.0.0.1", missing.port), store)["qdrant"]
+        assert (r.state, r.reason, r.fix) == (
+            "red", "qdrant: the bp_health collection does not exist yet", probes.QDRANT_FIX)
+        assert "docker compose --env-file images.lock up -d" in probes.QDRANT_FIX
         r = collect(probes.qdrant_source(store, "127.0.0.1", refused.port), store)["qdrant"]
         assert (r.state, r.reason) == ("red", "qdrant: the read-only token was refused: "
                                               "HTTP 403 InvalidSignature")
-        r = collect(probes.qdrant_source(store, "127.0.0.1", junk.port), store)["qdrant"]
-        assert (r.state, r.reason) == ("red", "qdrant: GET /collections did not answer the "
-                                              "collection list")
-        r = collect(probes.qdrant_source(store, "127.0.0.1", notlist.port), store)["qdrant"]
-        assert (r.state, r.reason) == ("red", "qdrant: GET /collections did not answer the "
-                                              "collection list")
-        r = collect(probes.qdrant_source(store, "127.0.0.1", none.port), store)["qdrant"]
-        assert (r.state, r.reason) == ("green", "qdrant: ok: the read-only token lists "
-                                                "0 collections")
+        for server in (junk, notdict):
+            r = collect(probes.qdrant_source(store, "127.0.0.1", server.port), store)["qdrant"]
+            assert (r.state, r.reason) == ("red", "qdrant: GET /collections/bp_health did not "
+                                                  "answer the collection")
         r = collect(probes.qdrant_source(store, "127.0.0.1", broken.port), store)["qdrant"]
-        assert (r.state, r.reason) == ("red", "qdrant: GET /collections answered 500")
+        assert (r.state, r.reason) == ("red", "qdrant: GET /collections/bp_health answered 500")
     finally:
-        for s in (ok, refused, junk, notlist, none, broken):
+        for s in (ok, missing, refused, junk, notdict, broken):
             s.close()
 
 

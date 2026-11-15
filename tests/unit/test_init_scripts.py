@@ -11,13 +11,16 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import http.server
 import json
 import os
 import re
-import stat
+import shutil
 import signal
+import stat
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -31,6 +34,10 @@ SHARED_STEP = ROOTFS / "lib" / "firststart" / "20-shared-secrets.sh"
 TOKEN_STEP = ROOTFS / "lib" / "firststart" / "30-qdrant-token.sh"
 QDRANT_TOKEN = ROOTFS / "lib" / "qdrant-token"
 RUNNER = ROOTFS / "bin" / "init"
+STORE_STEPS = ROOTFS / "lib" / "firststart-stores"
+QDRANT_STEP = STORE_STEPS / "20-qdrant-health-collection.sh"
+QDRANT_CHECK = STORE_STEPS / "20-qdrant-health-collection.check"
+QDRANT_COLLECTION = ROOTFS / "lib" / "qdrant-collection"
 HEALTH = ROOTFS / "bin" / "healthcheck"
 PLACEHOLDERS = ROOTFS / "etc" / "placeholders.txt"
 SHELLS = ("/bin/sh", "/bin/dash")
@@ -482,8 +489,8 @@ def test_shipped_tables_name_the_bphome_credentials():
     assert re.search(r'^DEST = \("bphome", "qdrant-token"\)$', script, re.M)
 
 
-@pytest.mark.parametrize("script", [RUNNER, HEALTH, STEP, SHARED_STEP, TOKEN_STEP],
-                         ids=lambda p: p.name)
+@pytest.mark.parametrize("script", [RUNNER, HEALTH, STEP, SHARED_STEP, TOKEN_STEP, QDRANT_STEP,
+                                    QDRANT_CHECK], ids=lambda p: p.name)
 def test_init_shell_scripts_are_posix_sh_and_clean_under_shellcheck(script):
     assert script.read_text().startswith("#!/bin/sh\n")
     assert os.access(script, os.X_OK)
@@ -991,3 +998,187 @@ def test_default_mode_ignores_markers_and_writes_no_state(env, steps):
         assert proc.returncode == 0, proc.stderr
     assert log.read_text().split() == ["a", "a"]
     assert sorted(p.name for p in (state / "firststart").iterdir()) == ["a.done"]
+
+
+# --- 20-qdrant-health-collection (Task 2.1, spec calls 9 and 16) ----------------------
+#
+# The step makes sure Qdrant has the collection bp_health, which the home app's read-only
+# token is scoped to: GET, and on 404 a PUT with the API key; 409 ("already exists", which
+# Qdrant also answers when the parameters differ: measured 2026-11-15) is success. Its
+# check is GET 200 only. A fake Qdrant on loopback answers from a script per request.
+
+COLLECTION_PATH = "/collections/bp_health"
+COLLECTION_BODY = {"vectors": {"size": 1, "distance": "Dot"}}
+
+
+class FakeQdrant:
+    """HTTP on 127.0.0.1: ``answers`` maps a method to the statuses it answers, in turn
+    (the last one repeats); every request is recorded with its headers and body."""
+
+    def __init__(self, answers: dict[str, list[int]]):
+        self.answers = {k: list(v) for k, v in answers.items()}
+        self.requests: list[dict] = []
+        fake = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def _answer(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(length) if length else b""
+                fake.requests.append({"method": self.command, "path": self.path,
+                                      "headers": dict(self.headers.items()), "body": body})
+                queue = fake.answers.get(self.command) or [405]
+                status = queue.pop(0) if len(queue) > 1 else queue[0]
+                data = json.dumps({"status": "ok" if status < 300 else {"error": "x"}}).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            do_GET = do_PUT = do_DELETE = do_POST = _answer
+
+            def log_message(self, *args):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def calls(self) -> list[tuple[str, str]]:
+        return [(r["method"], r["path"]) for r in self.requests]
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.fixture
+def qdrant_key(env) -> str:
+    """firststart's copy of Qdrant's key, in the test's secrets root."""
+    value = "EXAMPLEqdrantkey" + "x" * 27
+    (env.root / "firststart").mkdir()
+    (env.root / "firststart" / "qdrant-api-key").write_text(value)
+    return value
+
+
+@pytest.fixture
+def qdrant(env):
+    servers: list[FakeQdrant] = []
+
+    def start(answers: dict[str, list[int]]) -> FakeQdrant:
+        fake = FakeQdrant(answers)
+        servers.append(fake)
+        env.extra.update(BP_QDRANT_HOST="127.0.0.1", BP_QDRANT_PORT=str(fake.port),
+                         BP_QDRANT_COLLECTION=str(QDRANT_COLLECTION))
+        return fake
+
+    yield start
+    for fake in servers:
+        fake.close()
+
+
+def test_qdrant_step_creates_the_collection_when_absent(env, qdrant, qdrant_key):
+    fake = qdrant({"GET": [404], "PUT": [200]})
+    proc = env.run(QDRANT_STEP)
+    assert proc.returncode == 0, proc.stderr
+    assert fake.calls() == [("GET", COLLECTION_PATH), ("PUT", COLLECTION_PATH)]
+    for r in fake.requests:
+        assert r["headers"].get("api-key") == qdrant_key
+    put = fake.requests[1]
+    assert json.loads(put["body"]) == COLLECTION_BODY
+    assert put["headers"].get("Content-Type") == "application/json"
+    assert proc.stderr.splitlines() == ["qdrant-collection: created bp_health"]
+    assert qdrant_key not in proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize("answers, message", [
+    ({"GET": [200]}, "qdrant-collection: bp_health exists"),
+    ({"GET": [404], "PUT": [409]}, "qdrant-collection: bp_health already exists"),
+])
+def test_qdrant_step_accepts_an_existing_collection(env, qdrant, qdrant_key, answers, message):
+    fake = qdrant(answers)
+    proc = env.run(QDRANT_STEP)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stderr.splitlines() == [message]
+    assert ("DELETE", COLLECTION_PATH) not in fake.calls()
+    assert len(fake.calls()) == (1 if answers == {"GET": [200]} else 2)
+
+
+@pytest.mark.parametrize("answers, message", [
+    ({"GET": [401]}, "GET /collections/bp_health answered 401"),
+    ({"GET": [500]}, "GET /collections/bp_health answered 500"),
+    ({"GET": [404], "PUT": [403]}, "PUT /collections/bp_health answered 403"),
+    ({"GET": [404], "PUT": [500]}, "PUT /collections/bp_health answered 500"),
+])
+def test_qdrant_step_fails_on_any_other_answer(env, qdrant, qdrant_key, answers, message):
+    qdrant(answers)
+    proc = env.run(QDRANT_STEP)
+    assert proc.returncode == 1, proc.stderr
+    assert message in proc.stderr
+    assert qdrant_key not in proc.stdout + proc.stderr
+
+
+def test_qdrant_step_fails_when_qdrant_cannot_be_reached(env, qdrant, qdrant_key):
+    fake = qdrant({"GET": [200]})
+    port = fake.port
+    fake.close()
+    proc = env.run(QDRANT_STEP, timeout=30)
+    assert proc.returncode == 1, proc.stderr
+    assert f"qdrant-collection: cannot reach Qdrant at 127.0.0.1:{port}" in proc.stderr
+
+
+def test_qdrant_step_needs_the_key_and_sends_nothing_without_it(env, qdrant):
+    fake = qdrant({"GET": [404], "PUT": [200]})
+    proc = env.run(QDRANT_STEP)
+    assert proc.returncode == 4, proc.stderr
+    assert "secret firststart/qdrant-api-key is absent" in proc.stderr
+    assert fake.calls() == []
+
+
+@pytest.mark.parametrize("port", ["0", "65536", "abc", " 1"])
+def test_qdrant_step_refuses_a_bad_port(env, qdrant, qdrant_key, port):
+    qdrant({"GET": [200]})
+    env.extra["BP_QDRANT_PORT"] = port
+    proc = env.run(QDRANT_STEP)
+    assert proc.returncode == 2, proc.stderr
+    assert "BP_QDRANT_PORT" in proc.stderr
+
+
+@pytest.mark.parametrize("answers, code", [({"GET": [200]}, 0), ({"GET": [404]}, 1),
+                                           ({"GET": [403]}, 1)])
+def test_qdrant_check_is_get_200_only(env, qdrant, qdrant_key, answers, code):
+    fake = qdrant(answers)
+    proc = env.run(QDRANT_CHECK)
+    assert proc.returncode == code, proc.stderr
+    assert fake.calls() == [("GET", COLLECTION_PATH)], "the check changed something"
+    assert qdrant_key not in proc.stdout + proc.stderr
+
+
+def test_qdrant_step_through_the_runner_once_skipped_then_stale(env, qdrant, qdrant_key):
+    """The shipped step and check under `init stores`: created and marked; skipped while
+    the collection is there; stale and created again when it is gone (a replaced volume)."""
+    steps = env.tmp / "steps"
+    steps.mkdir()
+    for f in (QDRANT_STEP, QDRANT_CHECK):
+        shutil.copy2(f, steps / f.name)
+    state = env.tmp / "state"
+    state.mkdir()
+    env.extra.update(BP_FIRSTSTART_DIR=str(steps), BP_STATE_DIR=str(state))
+    fake = qdrant({"GET": [404], "PUT": [200]})
+    first = env.run(RUNNER, "stores")
+    assert first.returncode == 0, first.stderr
+    assert fake.calls() == [("GET", COLLECTION_PATH), ("PUT", COLLECTION_PATH)]
+    assert (state / "firststart" / "qdrant-health-collection.done").is_file()
+    fake.answers["GET"] = [200]
+    again = env.run(RUNNER, "stores")
+    assert again.returncode == 0, again.stderr
+    assert "20-qdrant-health-collection.sh skipped (marked done)" in again.stderr
+    assert fake.calls()[2:] == [("GET", COLLECTION_PATH)]
+    fake.answers["GET"] = [404]
+    fake.answers["PUT"] = [200]
+    stale = env.run(RUNNER, "stores")
+    assert stale.returncode == 0, stale.stderr
+    assert "is marked done but its check exited 1; running it again" in stale.stderr
+    assert fake.calls()[3:] == [("GET", COLLECTION_PATH), ("GET", COLLECTION_PATH),
+                                ("PUT", COLLECTION_PATH)]
+    assert qdrant_key not in first.stderr + again.stderr + stale.stderr
