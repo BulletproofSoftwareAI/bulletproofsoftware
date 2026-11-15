@@ -25,9 +25,12 @@
 #   start, so every store step must be safe to repeat from any point. The run stops
 #   at the first step that fails, with that step's code. Two steps with the same
 #   name, or a step whose name breaks the rule above, are refused before anything
-#   runs. A marker whose step no longer exists is reported once per run and kept.
-#   Every event is one line of <state>/firststart/log:
+#   runs. A marker whose step no longer exists is reported once per run and kept;
+#   markers whose names are not step names are only counted, never copied into
+#   the log. Every event is one line of <state>/firststart/log:
 #     <UTC time> <name> start|done|failed <code>|skipped|stale|unknown-marker
+#     <UTC time> <name> check-timeout <seconds>
+#     <UTC time> - unrecognised-markers <count>
 #   When the log has passed 256 KiB it is rotated once, to log.1 (replacing an
 #   older log.1), before the next line is written.
 #
@@ -273,18 +276,32 @@ run_stores() {
   # A temporary marker left by a run that was killed at its flush.
   rm -f -- "$MARKS"/.*.done.tmp.*
 
+  # A marker whose name is not a store-step name is counted, never printed or logged:
+  # its bytes (a newline, a forged log line, anything) stay out of the log.
+  unrecognised=0
   for m in "$MARKS"/*.done; do
     if [ ! -f "$m" ]; then
       continue
     fi
     mname=${m##*/}
     mname=${mname%.done}
+    case $mname in
+      '' | [!a-z0-9]* | *[!a-z0-9-]*)
+        unrecognised=$((unrecognised + 1))
+        continue
+        ;;
+    esac
     case $seen in
       *"$NL$mname="*) continue ;;
     esac
-    printf '%s: unknown marker %s (no such store step); kept\n' "$PROG" "${m##*/}" >&2
+    printf '%s: unknown marker %s.done (no such store step); kept\n' "$PROG" "$mname" >&2
     log_event "$mname" unknown-marker
   done
+  if [ "$unrecognised" -gt 0 ]; then
+    printf '%s: %s marker files whose names are not store-step names; kept\n' \
+      "$PROG" "$unrecognised" >&2
+    log_event - unrecognised-markers "$unrecognised"
+  fi
 
   ran=0
   skipped=0
