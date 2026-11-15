@@ -15,7 +15,9 @@
 #   1. SRC/COMMIT must equal COMMIT: a stale or foreign staging is refused.
 #   2. The component's own pins (uv's hash-pinned requirements.txt) must match
 #      build/components/a2a-gateway.requirements.txt, apart from the reviewed
-#      lines in a2a-gateway.overrides (none today).
+#      lines in a2a-gateway.overrides (none today); and that lock must match its
+#      wheel record, a2a-gateway.wheels.json (build/lock_pypi.py --verify: every
+#      hash a recorded wheel, uploaded on or before the cutoff).
 #   3. A venv on the stack's Python, filled with pip --require-hashes
 #      --only-binary=:all: --no-deps from that file (every wheel pinned by
 #      SHA-256), then `pip check`, then pip itself is uninstalled from the venv.
@@ -48,6 +50,9 @@ staged=$(cat "$SRC/COMMIT")
 
 python3 -I "$B/check_component_pins.py" "$SRC/requirements.txt" \
   "$B/components/a2a-gateway.requirements.txt" "$B/components/a2a-gateway.overrides"
+# The cooldown, from the committed wheel record: every allowed hash is a recorded
+# wheel uploaded on or before the cutoff, 14+ days before the lock date.
+python3 -I "$B/lock_pypi.py" --verify "$B/components/a2a-gateway.requirements.txt" "$B/components/a2a-gateway.wheels.json"
 
 [ ! -e "$DEST" ] || die "$DEST already exists"
 python3 -I -m venv "$DEST/venv"

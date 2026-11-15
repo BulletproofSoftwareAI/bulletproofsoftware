@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 import sys
@@ -27,6 +28,7 @@ sys.path.insert(0, str(BUILD))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_component_pins as ccp  # noqa: E402
 import fetch_components as fc  # noqa: E402
+import lock_pypi as lp  # noqa: E402
 import stage_component as sc  # noqa: E402
 from test_fetch_components import Remote  # noqa: E402
 
@@ -74,11 +76,143 @@ def test_every_locked_package_is_pinned_by_version_and_sha256():
 
 
 def test_the_lock_is_exactly_the_component_pins_and_overrides_change_nothing():
-    """Every pin of v1.2.15 has CPython 3.14 wheels for both architectures and was
-    uploaded on or before the cutoff, so the stack installs the component's own set."""
+    """Every pin of v1.2.15 has CPython 3.14 wheels for both architectures, so the stack
+    installs the component's own set (the cooldown is checked from the wheel record)."""
     assert ccp.locked_pins(REQS) == COMPONENT_PINS
     assert ccp.overrides(OVERRIDES) == {}
-    assert "--cutoff 2026-11-01" in REQS.read_text()
+
+
+# --- the wheel record: the cooldown, checked offline ------------------------------
+
+RECORD = BUILD / "components" / "a2a-gateway.wheels.json"
+
+
+def test_the_committed_wheel_record_proves_the_cooldown():
+    """build/lock_pypi.py --record wrote, from PyPI's JSON, every wheel the lock allows:
+    its file name, SHA-256 and upload time. Offline, every locked hash must be exactly
+    one recorded wheel of that package and version, installable on CPython 3.14 for the
+    recorded architectures, uploaded on or before the cutoff, and the cutoff at least 14
+    days before the lock date."""
+    record = json.loads(RECORD.read_text())
+    assert (record["schema"], record["python"], record["cutoff"], record["locked_on"]) == (
+        "bp-wheel-record/1", "3.14", "2026-11-01", "2026-11-15")
+    assert lp.verify_record(REQS, RECORD) == []
+    assert {w["name"] for w in record["wheels"]} == set(COMPONENT_PINS)
+    hashes = re.findall(r"--hash=sha256:([0-9a-f]{64})", REQS.read_text())
+    assert sorted(w["sha256"] for w in record["wheels"]) == sorted(hashes)
+
+
+def mutate(tmp_path: Path, change) -> tuple[Path, Path]:
+    record = json.loads(RECORD.read_text())
+    locked = REQS.read_text()
+    record, locked = change(record, locked)
+    r, q = tmp_path / "wheels.json", tmp_path / "locked.txt"
+    r.write_text(json.dumps(record))
+    q.write_text(locked)
+    return q, r
+
+
+def _first(record: dict, name: str) -> dict:
+    return next(w for w in record["wheels"] if w["name"] == name)
+
+
+def _young(record, locked):
+    _first(record, "pyyaml")["uploaded"] = "2026-11-02T00:00:01Z"
+    return record, locked
+
+
+def _late_cutoff(record, locked):
+    record["cutoff"] = "2026-11-02"
+    return record, locked
+
+
+def _swapped_lock_hash(record, locked):
+    old = _first(record, "fastapi")["sha256"]
+    return record, locked.replace(old, "0" * 64)
+
+
+def _swapped_record_hash(record, locked):
+    _first(record, "fastapi")["sha256"] = "0" * 64
+    return record, locked
+
+
+def _musl_wheel(record, locked):
+    w = _first(record, "pyyaml")
+    w["filename"] = w["filename"].split("-cp314-cp314-")[0] + "-cp314-cp314-musllinux_1_2_aarch64.whl"
+    return record, locked
+
+
+def _other_version(record, locked):
+    w = _first(record, "httpx")
+    w["filename"] = w["filename"].replace("httpx-0.28.1-", "httpx-0.28.0-")
+    return record, locked
+
+
+def _dropped_wheel(record, locked):
+    record["wheels"] = [w for w in record["wheels"] if w["name"] != "uvloop"]
+    return record, locked
+
+
+def _claimed_arch(record, locked):
+    w = next(w for w in record["wheels"] if w["arches"] == ["aarch64"])
+    w["arches"] = ["aarch64", "x86_64"]
+    return record, locked
+
+
+def _no_x86(record, locked):
+    xs = [w for w in record["wheels"] if w["name"] == "uvloop" and w["arches"] == ["x86_64"]]
+    record["wheels"] = [w for w in record["wheels"] if w not in xs]
+    return record, locked.replace(xs[0]["sha256"], "")
+
+
+@pytest.mark.parametrize("change, needle", [
+    (_young, "pyyaml==6.0.3: pyyaml-6.0.3-"),
+    (_late_cutoff, "the cutoff 2026-11-02 is less than 14 days before the lock date 2026-11-15"),
+    (_swapped_lock_hash, "fastapi==0.162.0: locked hash"),
+    (_swapped_record_hash, "fastapi==0.162.0: locked hash"),
+    (_musl_wheel, "is not installable on CPython 3.14"),
+    (_other_version, "httpx: httpx-0.28.0-"),
+    (_dropped_wheel, "uvloop==0.23.0: locked hash"),
+    (_claimed_arch, "records architectures"),
+    (_no_x86, "uvloop==0.23.0: no recorded wheel for x86_64"),
+])
+def test_the_record_check_refuses_every_mutant(tmp_path, change, needle):
+    locked, record = mutate(tmp_path, change)
+    problems = lp.verify_record(locked, record)
+    assert any(needle in p for p in problems), problems
+    proc = subprocess.run([sys.executable, "-I", str(BUILD / "lock_pypi.py"), "--verify",
+                           str(locked), str(record)], capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 1 and needle in proc.stderr, proc.stderr
+
+
+def test_the_record_check_passes_from_the_command_line():
+    proc = subprocess.run([sys.executable, "-I", str(BUILD / "lock_pypi.py"), "--verify",
+                           str(REQS), str(RECORD)], capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.startswith("lock_pypi: 23 packages, ")
+
+
+def test_the_record_writer_keeps_name_hash_upload_time_and_arches():
+    """--record writes exactly what select() kept, with the PyPI upload time of each file."""
+    files = [{"filename": "x-1-cp314-cp314-manylinux_2_17_aarch64.whl",
+              "digests": {"sha256": "1" * 64}, "upload_time_iso_8601": "2026-10-01T00:00:00Z",
+              "yanked": False},
+             {"filename": "x-1-py3-none-any.whl", "digests": {"sha256": "2" * 64},
+              "upload_time_iso_8601": "2026-10-02T00:00:00.5Z", "yanked": False},
+             {"filename": "x-1.tar.gz", "digests": {"sha256": "3" * 64},
+              "upload_time_iso_8601": "2026-10-02T00:00:00Z", "yanked": False}]
+    cutoff = lp.cutoff_end("2026-11-01")
+    assert lp.selected_wheels("x", "1", files, cutoff) == [
+        {"name": "x", "version": "1", "filename": files[0]["filename"], "sha256": "1" * 64,
+         "uploaded": "2026-10-01T00:00:00Z", "arches": ["aarch64"]},
+        {"name": "x", "version": "1", "filename": files[1]["filename"], "sha256": "2" * 64,
+         "uploaded": "2026-10-02T00:00:00.5Z", "arches": ["aarch64", "x86_64"]}]
+
+
+def test_the_build_checks_the_record():
+    text = (BUILD / "components" / "a2a-gateway.sh").read_text()
+    assert ('python3 -I "$B/lock_pypi.py" --verify "$B/components/a2a-gateway.requirements.txt" '
+            '"$B/components/a2a-gateway.wheels.json"') in text
 
 
 HASH_FORMAT = textwrap.dedent("""\
