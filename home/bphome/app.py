@@ -5,7 +5,9 @@ Every page renders from the collector's cache and never waits on a source. A
 light with no result yet reads "Checking"; a result older than 30 s reads "Stale"
 with its last-good time, never its old word. The current-project band (Task 1.8)
 renders the project-state exporter's summary from the same cache, under the same
-30 s rule (project.py). Every other panel and navigation view says truthfully that
+30 s rule (project.py). The Documentation panel (Task 2.10) shows docs-portal's light
+from the same cache, and the /docs view says the portal's pages cannot open in this
+frame yet. Every other panel and navigation view says truthfully that
 it is not installed (or, for Activity, not connected) in this build. Every route answers GET and HEAD
 only; any other method gets 405 before routing. Pages carry no script, no style
 and no form, and every value from a source is escaped by Jinja2's autoescape.
@@ -64,18 +66,32 @@ ABSENT = {
     "/memory": "Memory's own pages: totals, recent decisions, conflicts and search.",
     "/codehardener": "Code hardener's findings, its quality score and every scan.",
     "/compliance": "The compliance portal: controls, evidence, gates and documents.",
-    "/docs": "The documentation portal: every project's documents, and search.",
+    "/docs": "The documentation portal's pages: every project's documents, and search.",
     "/economics": "Agent economics: the value figure, its trend and any anomalies.",
     "/approvals": "Governance approvals and sign-offs that wait on you.",
     "/terminal": "A terminal into the workspace, in this browser tab.",
 }
 ABSENT_NEXT = ("This build does not include it yet. When it does, it opens on this page, "
                "inside this frame, with the same navigation.")
+# The documentation portal runs in this build (Task 2.10), but its pages refuse to be
+# framed and link from the site root, so /docs stays this app's page and says so.
+DOCS_VIEW_WORD = "Not in this frame yet"
+DOCS_VIEW_NEXT = ("The documentation portal runs in this build, and its light on the System "
+                  "page shows its health. Its pages cannot open inside this frame yet; when "
+                  "they can, they open on this page, with the same navigation.")
+VIEW_WORDS = {"/docs": (DOCS_VIEW_WORD, DOCS_VIEW_NEXT)}
 
 # The overview's panels other than System: (key, heading, word, what appears here, grid
 # span). The spans are the mockup's 12-column layout.
 NOT_INSTALLED = "Not installed in this build"
 NOT_CONNECTED = "Not connected in this build"
+# A live panel (Task 2.10) shows its service's light from the same cache, in full, with
+# no word of its own: the Documentation panel shows docs-portal's own check (its token
+# gate and its listing of /work). The portal offers no list of documents or search
+# to this page, so the panel says where those will appear and shows no sample data.
+LIVE_PANELS = {"docs": "docs-portal"}
+DOCS_GAP = ("Recently changed documents and search appear here once the documentation "
+            "portal can hand them to this page.")
 PANELS = (
     ("needs-you", "Needs you", NOT_INSTALLED,
      "Approvals and decisions that wait on you are collected here once governance approvals "
@@ -92,9 +108,7 @@ PANELS = (
     ("compliance", "Compliance", NOT_INSTALLED,
      "Controls with current evidence and open gates appear here once compliance is part of "
      "this build.", "c4"),
-    ("docs", "Documentation", NOT_INSTALLED,
-     "Recently changed documents appear here once the documentation portal is part of this "
-     "build.", "c6"),
+    ("docs", "Documentation", None, DOCS_GAP, "c6"),
     ("economics", "Economics", NOT_INSTALLED,
      "The value figure for this month appears here once agent economics is part of this "
      "build.", "c6"),
@@ -225,16 +239,18 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         band = band_view(collector.entries.get("workspace"), project, clock(), when,
                          BY_NAME["workspace"].fix)
         return page("overview.html", "/", "Overview", panels=PANELS, opens=OPENS, band=band,
-                    band_empty=BAND_EMPTY)
+                    band_empty=BAND_EMPTY, live=LIVE_PANELS)
 
     @route("/system")
     async def system() -> HTMLResponse:
         return page("system.html", "/system", "System")
 
     def absent_view(path: str, label: str):
+        word, next_line = VIEW_WORDS.get(path, (NOT_INSTALLED, ABSENT_NEXT))
+
         async def absent() -> HTMLResponse:
-            return page("absent.html", path, label, word=NOT_INSTALLED, holds=ABSENT[path],
-                        next_line=ABSENT_NEXT)
+            return page("absent.html", path, label, word=word, holds=ABSENT[path],
+                        next_line=next_line)
         absent.__name__ = f"absent_{label.lower().replace(' ', '_')}"
         return absent
 

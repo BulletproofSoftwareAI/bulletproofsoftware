@@ -18,6 +18,7 @@ this frame yet; the view says that, not "not installed".
 
 from __future__ import annotations
 
+import html as htmllib
 import re
 import sys
 from pathlib import Path
@@ -116,8 +117,8 @@ def test_docs_view_says_the_portal_runs_but_not_in_this_frame(home):
     assert "<h1>Documentation</h1>" in view
     assert home_app.DOCS_VIEW_WORD == "Not in this frame yet"
     assert '<span class="word" data-state="none">Not in this frame yet</span>' in view
-    assert home_app.ABSENT["/docs"] in view
-    assert home_app.DOCS_VIEW_NEXT in view
+    assert home_app.ABSENT["/docs"] in htmllib.unescape(view)
+    assert home_app.DOCS_VIEW_NEXT in htmllib.unescape(view)
     assert "Not installed in this build" not in view
 
 
