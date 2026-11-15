@@ -305,16 +305,23 @@ def test_postgres_role_step_logs_no_password(stack_factory, tmp_path):
     proc = subprocess.run(["docker", "logs", container(stack, "postgres")],
                           capture_output=True, text=True, timeout=120)
     assert proc.returncode == 0, proc.stderr
+    # docker logs mixes the server log with the entrypoint's own output, among it psql's
+    # command tags for the initdb script (a bare "CREATE ROLE" line after the guard's
+    # "(1 row)"), which are not logged statements. Every check below is a plain bool, so
+    # a failure never prints the log.
     log = proc.stdout + proc.stderr
-    assert "duration:" in log and "statement: SET log_statement = 'none'" in log, \
-        "the server did not log statements, so this test proves nothing"
+    logged = "duration:" in log and "statement: SET log_statement = 'none'" in log
+    assert logged, "the server did not log statements, so this test proves nothing"
     secrets = [read_secret(stack, "postgres", "bp-health"),
                read_secret(stack, "postgres", "superuser")]
     leaked = [i for i, s in enumerate(secrets) if len(s) >= 43 and s in log]
     assert not leaked, f"secret #{leaked} reached the server log"
-    assert "SCRAM-SHA-256$" not in log, "the verifier reached the server log"
-    assert "CREATE ROLE" not in log and "ALTER ROLE" not in log, \
-        "a role statement reached the server log"
+    verifier = "SCRAM-SHA-256$" in log
+    assert not verifier, "the verifier reached the server log"
+    role_statements = sum(1 for line in log.splitlines()
+                          if re.search(r"\b(CREATE|ALTER) ROLE\s+\S", line)
+                          or ("ROLE" in line and "PASSWORD" in line))
+    assert role_statements == 0, f"{role_statements} role statement lines reached the log"
     evs = events(stack)
     assert count(evs, "postgres-health-role", "done") == 1, evs
 
