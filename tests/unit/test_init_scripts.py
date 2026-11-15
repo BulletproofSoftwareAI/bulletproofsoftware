@@ -1156,6 +1156,30 @@ def test_qdrant_step_refuses_a_bad_port(env, qdrant, qdrant_key, port):
     assert "BP_QDRANT_PORT" in proc.stderr
 
 
+@pytest.mark.parametrize("host", ["evil.example", "qdrant.evil.example", "10.0.0.5", "localhost",
+                                  "qdrant ", "", "QDRANT"])
+@pytest.mark.parametrize("script", [QDRANT_STEP, QDRANT_CHECK], ids=lambda p: p.suffix)
+def test_qdrant_step_sends_the_key_only_to_qdrant(env, qdrant, script, host):
+    """Review S2 finding (MEDIUM): the API key goes only to the stack's own Qdrant (the
+    service name qdrant, or loopback for the offline fake). Any other BP_QDRANT_HOST is
+    refused before the key is read: the secret helper is never even called."""
+    fake = qdrant({"GET": [404], "PUT": [200]})
+    calls = env.tmp / "helper-calls"
+    stub = env.tmp / "secret-stub"
+    stub.write_text(f'#!/bin/sh\necho "$@" >> "{calls}"\nexit 4\n')
+    stub.chmod(0o755)
+    env.extra.update(BP_SECRET=str(stub), BP_QDRANT_HOST=host)
+    proc = env.run(script)
+    if host == "":
+        # Empty means the default, the service name qdrant: allowed, so the key is read.
+        assert calls.exists()
+        return
+    assert proc.returncode == 2, (proc.returncode, proc.stderr)
+    assert "BP_QDRANT_HOST must be qdrant (or 127.0.0.1 for a test)" in proc.stderr
+    assert not calls.exists(), "the key was read for a refused host"
+    assert fake.calls() == []
+
+
 @pytest.mark.parametrize("answers, code", [({"GET": [200]}, 0), ({"GET": [404]}, 1),
                                            ({"GET": [403]}, 1)])
 def test_qdrant_check_is_get_200_only(env, qdrant, qdrant_key, answers, code):
