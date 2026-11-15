@@ -261,6 +261,64 @@ def test_postgres_health_role_reconciled(stack_factory):
     assert_healthz_ok(stack)
 
 
+# Every server-side statement logger on (review of S3, finding 3): the initdb step and
+# firststart's role step must still leave no password text in the server log.
+LOUD_POSTGRES = ("-c log_statement=all -c log_min_duration_statement=0 "
+                 "-c log_min_duration_sample=0 -c log_statement_sample_rate=1 "
+                 "-c log_transaction_sample_rate=1 -c log_duration=on "
+                 "-c log_min_error_statement=debug5")
+
+
+def loud_postgres_override(stack_factory, tmp_path):
+    """A test-only override: compose.yaml's own postgres entrypoint with LOUD_POSTGRES
+    appended to its final `exec docker-entrypoint.sh postgres` (the entrypoint passes
+    these options to the server it starts for initdb too)."""
+    probe = stack_factory(start=False)
+    entrypoint = probe.config()["services"]["postgres"]["entrypoint"]
+    tail = "exec docker-entrypoint.sh postgres"
+    assert entrypoint[-1].endswith(tail), entrypoint[-1]
+    loud = [*entrypoint[:-1], f"{entrypoint[-1]} {LOUD_POSTGRES}"]
+    # `docker compose config` keeps compose.yaml's $$ escapes (checked on compose v5.7.0),
+    # so the entrypoint goes into the override file as it is.
+    assert "$$(cat /secrets/postgres/bp-health)" in loud[-1], "the $$ escape was resolved"
+    override = tmp_path / "loud-postgres.json"
+    override.write_text(json.dumps({"services": {"postgres": {"entrypoint": loud}}}))
+    return override
+
+
+def read_secret(stack, service: str, name: str) -> str:
+    proc = stack.run("init", [service, name], entrypoint="/opt/bp/lib/secret")
+    assert proc.returncode == 0, f"secret {service} {name}: {proc.stderr}"
+    return proc.stdout.strip()
+
+
+def test_postgres_role_step_logs_no_password(stack_factory, tmp_path):
+    """Review of S3, finding 3: with every statement logger turned on at the server, the
+    server log holds statements (positive control: the role step's own first SET was
+    logged before it took effect) but never a password, the SCRAM verifier or a role
+    statement. bp_health logs in with the real password (the light is green), so the
+    verifier the step sent is the right one."""
+    override = loud_postgres_override(stack_factory, tmp_path)
+    stack = stack_factory(extra_files=[override])
+    stack.wait_healthy()
+    assert_healthz_ok(stack)
+    proc = subprocess.run(["docker", "logs", container(stack, "postgres")],
+                          capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 0, proc.stderr
+    log = proc.stdout + proc.stderr
+    assert "duration:" in log and "statement: SET log_statement = 'none'" in log, \
+        "the server did not log statements, so this test proves nothing"
+    secrets = [read_secret(stack, "postgres", "bp-health"),
+               read_secret(stack, "postgres", "superuser")]
+    leaked = [i for i, s in enumerate(secrets) if len(s) >= 43 and s in log]
+    assert not leaked, f"secret #{leaked} reached the server log"
+    assert "SCRAM-SHA-256$" not in log, "the verifier reached the server log"
+    assert "CREATE ROLE" not in log and "ALTER ROLE" not in log, \
+        "a role statement reached the server log"
+    evs = events(stack)
+    assert count(evs, "postgres-health-role", "done") == 1, evs
+
+
 def test_postgres_health_role_drift_reconciled(stack):
     """Review of S3, finding 4: a bp_health that gained attributes, lost its connection
     limit and joined a role still logs in, but on the next `up` its check finds the drift:

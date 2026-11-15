@@ -1272,6 +1272,38 @@ CLAUSE_ATTRIBUTES = {"rolcanlogin": True, "rolsuper": False, "rolcreatedb": Fals
                      "rolcreaterole": False, "rolinherit": False, "rolreplication": False,
                      "rolbypassrls": False, "rolconnlimit": 4}
 CLAUSE_ROW = list(CLAUSE_ATTRIBUTES.values())
+# Every statement logger a superuser session can turn off (review of S3, finding 3),
+# written out here independently of the helper, in the order the step sets them.
+LOGGING_OFF = ["SET log_statement = 'none'", "SET log_min_error_statement = 'panic'",
+               "SET log_min_duration_statement = '-1'", "SET log_min_duration_sample = '-1'",
+               "SET log_statement_sample_rate = '0'", "SET log_transaction_sample_rate = '0'",
+               "SET log_duration = 'off'"]
+LOGGING_SHOW = ["SHOW " + s.split()[1] for s in LOGGING_OFF]
+ROLE_LOOKUP = "SELECT 1 FROM pg_roles WHERE rolname = 'bp_health'"
+VERIFIER = re.compile(r"SCRAM-SHA-256\$4096:[A-Za-z0-9+/=]+\$[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+")
+
+
+def scram_login(verifier: str, password: str) -> None:
+    """A full SCRAM-SHA-256 exchange (scramp, the library pg8000 logs in with) between a
+    client holding ``password`` and a server holding only ``verifier``; raises
+    scramp.ScramException when they do not match."""
+    import base64
+
+    import scramp
+    m = re.fullmatch(r"SCRAM-SHA-256\$(\d+):([^$]+)\$([^:]+):(.+)", verifier)
+    assert m, verifier
+    info = (base64.b64decode(m[2]), base64.b64decode(m[3]), base64.b64decode(m[4]), int(m[1]))
+    server = scramp.ScramMechanism("SCRAM-SHA-256").make_server(lambda _user: info)
+    client = scramp.ScramClient(["SCRAM-SHA-256"], "bp_health", password)
+    server.set_client_first(client.get_client_first())
+    client.set_server_first(server.get_server_first())
+    server.set_client_final(client.get_client_final())
+    client.set_server_final(server.get_server_final())
+
+
+def role_statement(conn, verb: str) -> str:
+    (sql,) = [s for s in conn.statements if s.startswith(f"{verb} ROLE")]
+    return sql
 
 
 def load_pg_role():
@@ -1296,12 +1328,18 @@ class FakePgConnection:
     # as [granted role, grantor] rows.
     role_row: list | None = None
     memberships: list[list[str]] = []
+    # Session settings: a SET is remembered and SHOW answers it, unless the name is in
+    # ``ignored`` (the server keeps its own value, "on-at-the-server"); ``optional`` are
+    # the module settings (auto_explain, pg_stat_statements) the server has loaded.
+    ignored: set[str] = set()
+    optional: list[str] = []
 
     def __init__(self, **kwargs):
         if FakePgConnection.connect_error is not None:
             raise FakePgConnection.connect_error
         self.kwargs = kwargs
         self.statements: list[str] = []
+        self.settings: dict[str, str] = {}
         self.closed = False
         FakePgConnection.instances.append(self)
 
@@ -1311,6 +1349,16 @@ class FakePgConnection:
         for prefix, exc in FakePgConnection.fail.items():
             if sql.startswith(prefix):
                 raise exc
+        set_ = re.fullmatch(r"SET ([a-z_.]+) = '([^']*)'", sql)
+        if set_:
+            if set_.group(1) not in FakePgConnection.ignored:
+                self.settings[set_.group(1)] = set_.group(2)
+            return None
+        show = re.fullmatch(r"SHOW ([a-z_.]+)", sql)
+        if show:
+            return [[self.settings.get(show.group(1), "on-at-the-server")]]
+        if sql.startswith("SELECT name FROM pg_settings"):
+            return [[n] for n in FakePgConnection.optional]
         if sql.startswith("SELECT 1 FROM pg_roles"):
             return [[1]] if FakePgConnection.exists else []
         if sql.startswith("SELECT rolcanlogin"):
@@ -1351,6 +1399,8 @@ def pg(tmp_path, monkeypatch):
     FakePgConnection.connect_error = None
     FakePgConnection.role_row = list(CLAUSE_ROW)
     FakePgConnection.memberships = []
+    FakePgConnection.ignored = set()
+    FakePgConnection.optional = []
     monkeypatch.setattr(module, "Connection", FakePgConnection)
     module.calls_file = calls
     module.root = root
@@ -1368,15 +1418,45 @@ def test_pg_role_clause_is_the_initdb_steps_clause(pg):
     found = COMPOSE_CLAUSE.findall((REPO_ROOT / "compose.yaml").read_text())
     assert len(found) == 1, found
     assert pg.CLAUSE == found[0]
-    assert pg.create_sql(PG_PROBE) == f"CREATE ROLE bp_health {found[0]} PASSWORD '{PG_PROBE}'"
-    assert pg.alter_sql(PG_PROBE) == f"ALTER ROLE bp_health {found[0]} PASSWORD '{PG_PROBE}'"
+    v = pg.scram_verifier(PG_PROBE)
+    assert pg.create_sql(v) == f"CREATE ROLE bp_health {found[0]} PASSWORD '{v}'"
+    assert pg.alter_sql(v) == f"ALTER ROLE bp_health {found[0]} PASSWORD '{v}'"
 
 
 @pytest.mark.parametrize("bad", ["it's", "a b", "semi;colon", "back\\slash", "x\"y", ""])
-def test_pg_role_statements_refuse_a_password_that_is_not_base64url(pg, bad):
+def test_pg_role_verifier_refuses_a_password_that_is_not_base64url(pg, bad):
+    with pytest.raises(ValueError):
+        pg.scram_verifier(bad)
+
+
+@pytest.mark.parametrize("value", [PG_PROBE, "SCRAM-SHA-256$4096:x'y$a:b", "md5abc", ""])
+def test_pg_role_statements_take_only_a_scram_verifier(pg, value):
+    """Review of S3, finding 3: a role statement can only carry a SCRAM-SHA-256 verifier,
+    never a plaintext password, so no server log, statistics view or error can hold it."""
     for build in (pg.create_sql, pg.alter_sql):
         with pytest.raises(ValueError):
-            build(bad)
+            build(value)
+
+
+def test_pg_role_verifier_is_postgres_scram_and_logs_in(pg):
+    """The verifier is Postgres's SCRAM-SHA-256 format (4096 iterations, a fresh 16-byte
+    salt each time), equal to scramp's for the same salt, and a client with the probe
+    password completes a SCRAM exchange against it; one with another password does not."""
+    import base64
+
+    import scramp
+    salt = bytes(range(16))
+    v = pg.scram_verifier(PG_PROBE, salt=salt)
+    _, stored, server, n = scramp.ScramMechanism("SCRAM-SHA-256").make_auth_info(
+        PG_PROBE, iteration_count=4096, salt=salt)
+    b64 = lambda b: base64.b64encode(b).decode()  # noqa: E731
+    assert v == f"SCRAM-SHA-256${n}:{b64(salt)}${b64(stored)}:{b64(server)}"
+    fresh = pg.scram_verifier(PG_PROBE)
+    assert VERIFIER.fullmatch(fresh) and fresh != pg.scram_verifier(PG_PROBE)
+    assert len(base64.b64decode(fresh.split("$")[1].split(":")[1])) == 16
+    scram_login(fresh, PG_PROBE)
+    with pytest.raises(scramp.ScramException):
+        scram_login(fresh, "EXAMPLEnot-the-probe-password")
 
 
 def test_pg_role_creates_a_missing_role_with_logging_off_first(pg, capsys):
@@ -1385,12 +1465,14 @@ def test_pg_role_creates_a_missing_role_with_logging_off_first(pg, capsys):
     assert conn.kwargs["user"] == "postgres" and conn.kwargs["password"] == PG_SUPERUSER
     assert conn.kwargs["host"] == "postgres" and conn.kwargs["port"] == 5432
     assert conn.kwargs["database"] == "postgres"
-    assert conn.statements[:2] == ["SET log_statement = 'none'",
-                                   "SET log_min_error_statement = 'panic'"]
-    assert conn.statements[2] == "SELECT 1 FROM pg_roles WHERE rolname = 'bp_health'"
-    assert conn.statements[3:] == [pg.create_sql(PG_PROBE), pg.MEMBERSHIPS_SQL]
-    first_secret = next(i for i, s in enumerate(conn.statements) if PG_PROBE in s)
-    assert first_secret == 3, "a statement carried the password before logging was off"
+    lookup = conn.statements.index(ROLE_LOOKUP)
+    assert conn.statements[:lookup] == LOGGING_OFF + [pg.OPTIONAL_SQL] + LOGGING_SHOW
+    create = role_statement(conn, "CREATE")
+    assert conn.statements[lookup + 1:] == [create, pg.MEMBERSHIPS_SQL]
+    assert re.fullmatch(rf"CREATE ROLE bp_health {re.escape(pg.CLAUSE)} PASSWORD "
+                        rf"'({VERIFIER.pattern})'", create)
+    scram_login(create.split("'")[1], PG_PROBE)
+    assert not [s for s in conn.statements if PG_PROBE in s], "a statement held the password"
     assert conn.closed
     err = capsys.readouterr().err
     assert err.splitlines() == ["pg-health-role: created bp_health"]
@@ -1403,7 +1485,10 @@ def test_pg_role_alters_an_existing_role(pg, capsys):
     FakePgConnection.exists = True
     assert pg.main([]) == 0
     (conn,) = FakePgConnection.instances
-    assert conn.statements[3:] == [pg.alter_sql(PG_PROBE), pg.MEMBERSHIPS_SQL]
+    alter = role_statement(conn, "ALTER")
+    assert conn.statements[conn.statements.index(ROLE_LOOKUP) + 1:] == [alter, pg.MEMBERSHIPS_SQL]
+    scram_login(alter.split("'")[1], PG_PROBE)
+    assert not [s for s in conn.statements if PG_PROBE in s]
     assert capsys.readouterr().err.splitlines() == ["pg-health-role: updated bp_health"]
 
 
@@ -1412,9 +1497,48 @@ def test_pg_role_falls_back_to_alter_when_create_races(pg, capsys):
         {"S": "ERROR", "C": "42710", "M": 'role "bp_health" already exists'})}
     assert pg.main([]) == 0
     (conn,) = FakePgConnection.instances
-    assert conn.statements[3:] == [pg.create_sql(PG_PROBE), pg.alter_sql(PG_PROBE),
-                                   pg.MEMBERSHIPS_SQL]
+    create, alter = role_statement(conn, "CREATE"), role_statement(conn, "ALTER")
+    assert conn.statements[conn.statements.index(ROLE_LOOKUP) + 1:] == [
+        create, alter, pg.MEMBERSHIPS_SQL]
     assert capsys.readouterr().err.splitlines() == ["pg-health-role: updated bp_health"]
+
+
+@pytest.mark.parametrize("setting", [s.split()[1] for s in LOGGING_OFF])
+def test_pg_role_sends_no_role_statement_unless_every_logger_is_off(pg, capsys, setting):
+    """Review of S3, finding 3 (MEDIUM): log_statement and log_min_error_statement are not
+    the only statement loggers. The step turns off every one a superuser session can,
+    checks each with SHOW, and sends no role statement when any did not take effect."""
+    FakePgConnection.exists = True
+    FakePgConnection.ignored = {setting}
+    assert pg.main([]) == 1
+    (conn,) = FakePgConnection.instances
+    assert not [s for s in conn.statements if " ROLE " in f" {s} "], conn.statements
+    assert ROLE_LOOKUP not in conn.statements
+    err = capsys.readouterr().err
+    assert f"statement logging is still on ({setting}); the password was not sent" in err
+    assert conn.closed
+
+
+def test_pg_role_turns_off_the_module_loggers_it_finds(pg, capsys):
+    """auto_explain and pg_stat_statements, when the server has loaded them, are turned off
+    and checked too; when it has not, they are not touched (their settings do not exist)."""
+    FakePgConnection.optional = ["auto_explain.log_min_duration",
+                                 "pg_stat_statements.track_utility"]
+    assert pg.main([]) == 0
+    (conn,) = FakePgConnection.instances
+    lookup = conn.statements.index(ROLE_LOOKUP)
+    assert conn.statements[:lookup] == LOGGING_OFF + [
+        pg.OPTIONAL_SQL, "SET auto_explain.log_min_duration = '-1'",
+        "SET pg_stat_statements.track_utility = 'off'"] + LOGGING_SHOW + [
+        "SHOW auto_explain.log_min_duration", "SHOW pg_stat_statements.track_utility"]
+    assert pg.OPTIONAL_SQL == ("SELECT name FROM pg_settings WHERE name IN "
+                               "('auto_explain.log_min_duration', "
+                               "'pg_stat_statements.track_utility') ORDER BY 1")
+    FakePgConnection.instances = []
+    FakePgConnection.ignored = {"auto_explain.log_min_duration"}
+    assert pg.main([]) == 1
+    assert "statement logging is still on (auto_explain.log_min_duration)" in \
+        capsys.readouterr().err
 
 
 def test_pg_role_refuses_a_probe_password_that_is_not_base64url(pg, capsys):

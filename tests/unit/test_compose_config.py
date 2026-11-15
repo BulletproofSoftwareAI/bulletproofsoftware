@@ -323,9 +323,22 @@ def test_stores_accept_only_scoped_probe_credentials():
     assert re.search(r"CREATE ROLE bp_health LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT "
                      r"NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 4 PASSWORD '%s' ", pg), pg
     assert "GRANT" not in pg.upper() and pg.count("CREATE ROLE") == 1
-    # Statement logging is off for the step's session, before the password is sent.
-    assert pg.index("log_min_error_statement = 'panic'") < pg.index("CREATE ROLE")
-    assert pg.index("log_statement = 'none'") < pg.index("CREATE ROLE")
+    # Every statement logger the session can turn off is off, and checked, before the
+    # password is sent (review of S3, finding 3; lib/pg-health-role does the same).
+    switches = [("log_statement", "none"), ("log_min_error_statement", "panic"),
+                ("log_min_duration_statement", "-1"), ("log_min_duration_sample", "-1"),
+                ("log_statement_sample_rate", "0"), ("log_transaction_sample_rate", "0"),
+                ("log_duration", "off")]
+    create = pg.index("CREATE ROLE")
+    for name, value in switches:
+        assert 0 <= pg.find(f"SET {name} = '{value}' ") < create, name
+    guard = pg.index("SELECT 1 / (")
+    assert max(pg.index(f"SET {n} = ") for n, _ in switches) < guard < create
+    assert 0 <= pg.find("set ON_ERROR_STOP on") < pg.index("SET log_statement")
+    for name, value in switches:
+        want = (f"current_setting('{name}')::float8 = {value}" if value.lstrip('-').isdigit()
+                else f"current_setting('{name}') = '{value}'")
+        assert want in pg[guard:create], name
     assert '"$$(cat /secrets/postgres/bp-health)" > /docker-entrypoint-initdb.d/10-bp-health.sql' in pg
     assert pg.startswith("/bin/sh -c umask 077 && ") and pg.endswith("&& exec docker-entrypoint.sh postgres")
     assert tmpfs_options(services(cfg)["postgres"])["/docker-entrypoint-initdb.d"] == {
