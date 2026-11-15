@@ -11,3 +11,7 @@ postgres-data 999 999 0700
 qdrant-data 1000 1000 0750
 valkey-data 999 1000 0750
 event-router-data 7100 7100 0750
+# /work (Task 1.8): the terminal's user bp (7400, Milestone 4) owns it; the
+# exporter in -workspace (7300) reads it through the group. No service writes it
+# in this build.
+work 7400 7300 0750

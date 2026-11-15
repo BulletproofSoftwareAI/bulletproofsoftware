@@ -1,23 +1,6 @@
 {% extends "base.html" %}
 {% block main %}
-<section class="panel band" data-panel="project">
-<div>
-<div class="proj-top">
-<h2>Current project</h2>
-<span class="tag"><span class="word" data-state="none">{{ not_connected }}</span></span>
-</div>
-<p class="now">{{ band }}</p>
-<div class="rule" aria-hidden="true"></div>
-</div>
-<div class="gates">
-<h3>What this band will show</h3>
-<ul>
-{% for line in band_will_show %}
-<li>{{ line }}</li>
-{% endfor %}
-</ul>
-</div>
-</section>
+{% include "band.html" %}
 <div class="grid">
 {% for key, heading, word, line, span in panels %}
 <section class="panel {{ span }}" data-panel="{{ key }}">

@@ -27,7 +27,8 @@ SERVICE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 FRONT_SERVICE = "front"
 FRONT_PORT = 8080
 DEV_ENV_FILE = "dev.env"
-OWN_IMAGE_VARS = ("BP_INIT_IMAGE", "BP_PYTHON_SERVICES_IMAGE", "BP_FRONT_IMAGE")
+OWN_IMAGE_VARS = ("BP_INIT_IMAGE", "BP_PYTHON_SERVICES_IMAGE", "BP_WORKSPACE_IMAGE",
+                  "BP_FRONT_IMAGE")
 _ENV_LINE_RE = re.compile(r"^([A-Z][A-Z0-9_]*)=(\S+)$")
 _TAG_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
 LOOPBACK_HOSTS = ("127.0.0.1", "::1")
@@ -36,6 +37,10 @@ PROJECT_LABEL = "com.docker.compose.project"
 COMPOSE_ENV_OVERRIDES = ("COMPOSE_FILE", "COMPOSE_PROJECT_NAME", "COMPOSE_PROFILES",
                          "COMPOSE_PATH_SEPARATOR")
 DOCKER_TIMEOUT_S = 900
+# /work's owner and group (images/init's volume-owners): the user a test seeds it as
+# (Task 1.8; plan Revision 6, call 20).
+WORK_SEED_USER = "7400:7300"
+_SUFFIX_RE = re.compile(r"^[0-9a-f]{8}$")
 _PORT_LINE_RE = re.compile(r"^(\[[0-9A-Fa-f:]+\]|[0-9]{1,3}(?:\.[0-9]{1,3}){3}):([0-9]{1,5})$")
 
 
@@ -185,6 +190,25 @@ def volume_targets(config: dict, service: str) -> list[str]:
             if isinstance(v, dict) and v.get("type") == "volume"]
 
 
+def seed_command(project: str, image: str, script: str, suffix: str | None = None) -> list[str]:
+    """argv of the throwaway container that writes the project's ``work`` volume for a
+    test: the locally built init image, as /work's owner, with no network, a read-only
+    root, no capabilities, and the volume at /work; ``script`` runs in ``sh -c`` with the
+    test's data on stdin. Its name carries the project's, so a leftover is found."""
+    if not PROJECT_RE.match(project):
+        raise ValueError(f"project must match {PROJECT_RE.pattern}, got {project!r}")
+    if not image or any(c.isspace() for c in image):
+        raise ValueError(f"invalid image reference {image!r}")
+    suffix = uuid.uuid4().hex[:8] if suffix is None else suffix
+    if not _SUFFIX_RE.match(suffix):
+        raise ValueError(f"invalid name suffix {suffix!r}")
+    return ["docker", "run", "--rm", "-i", "--pull", "never", "--name", f"{project}-seed-{suffix}",
+            "--network", "none", "--read-only", "--tmpfs", "/tmp", "--cap-drop", "ALL",
+            "--security-opt", "no-new-privileges:true", "--user", WORK_SEED_USER,
+            "--mount", f"type=volume,source={project}_work,target=/work",
+            "--entrypoint", "/bin/sh", image, "-c", script]
+
+
 def up_args(services: tuple[str, ...] | list[str] = ()) -> list[str]:
     """Arguments of ``docker compose up`` for the whole stack or the named services.
 
@@ -203,7 +227,7 @@ def up_args(services: tuple[str, ...] | list[str] = ()) -> list[str]:
 
 
 def parse_dev_env(text: str) -> dict[str, str]:
-    """Parse ``dev.env``: exactly the three own-image variables, each ``name:tag``.
+    """Parse ``dev.env``: exactly the four own-image variables, each ``name:tag``.
 
     A digest, or a missing, extra or repeated variable, is refused: the harness
     starts the images a local build produced, and nothing else.
@@ -237,7 +261,7 @@ def dev_images(root: Path = REPO_ROOT) -> dict[str, str]:
 def compose_env(base: dict[str, str], tag: str | None, project: str) -> dict[str, str]:
     """Environment for every compose call.
 
-    The three own-image variables are always set: to ``dev.env``'s reference with
+    The four own-image variables are always set: to ``dev.env``'s reference with
     its tag replaced by ``tag`` when one is given, else to the caller's own value,
     else to ``dev.env``'s reference. Compose overrides are removed, and
     ``BP_NAME_PREFIX`` is the project name, so compose.yaml's ``container_name``
@@ -372,6 +396,24 @@ class Stack:
         if entrypoint is not None:
             args += ["--entrypoint", entrypoint]
         return self.compose(*args, service, *cmd, timeout_s=timeout_s, stdin=stdin)
+
+    def seed_work(self, script: str, data: bytes | None = None,
+                  timeout_s: float = 300) -> subprocess.CompletedProcess:
+        """Write the stack's /work through a throwaway init container (``seed_command``).
+        The volume must already exist, made by ``up`` with the project's labels: a volume
+        ``docker run`` made on its own would escape ``down -v``."""
+        volume = f"{self.project}_work"
+        found = subprocess.run(["docker", "volume", "ls", "-q", "--filter",
+                                f"label={PROJECT_LABEL}={self.project}"],
+                               capture_output=True, text=True, timeout=60)
+        if volume not in found.stdout.split():
+            raise HarnessError(f"{volume} does not exist yet: start the stack before seeding it")
+        cmd = seed_command(self.project, self.env["BP_INIT_IMAGE"], script)
+        proc = subprocess.run(cmd, input=data, capture_output=True, timeout=timeout_s)
+        if proc.returncode != 0:
+            raise HarnessError(f"seeding /work exited {proc.returncode}: "
+                               f"{proc.stderr.decode('utf-8', 'replace')[-2000:]}")
+        return proc
 
     # the front door
 

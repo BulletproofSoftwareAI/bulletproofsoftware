@@ -31,6 +31,61 @@ WORDS = ("els => els.map(e => { const w = e.querySelector('.word');"
          " r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none'"
          " && parseFloat(cs.opacity) > 0]; })")
 BACKGROUND = "getComputedStyle(document.body).backgroundColor"
+# The band's state and, for the band, its heading and its main column: [scrollWidth,
+# clientWidth] each, and the band's right edge against the viewport.
+BAND = ("(() => { const b = document.querySelector('[data-panel=project]');"
+        " const m = b.querySelector('.band-main'); const h = b.querySelector('h2');"
+        " return {state: b.dataset.state, band: [b.scrollWidth, b.clientWidth],"
+        " main: [m.scrollWidth, m.clientWidth], title: [h.scrollWidth, h.clientWidth],"
+        " right: b.getBoundingClientRect().right, inner: innerWidth,"
+        " stamps: b.querySelectorAll('.stamp').length}; })()")
+# The navigation bar (owner's ruling 2026-11-15): which side is marked as hiding entries,
+# the computed mask, the fade's width, whether entries overflow, its box and its entries.
+NAV = ("(() => { const n = document.querySelector('nav.nav'); const cs = getComputedStyle(n);"
+       " const r = n.getBoundingClientRect();"
+       " return {more: n.dataset.more || '', mask: cs.maskImage || cs.webkitMaskImage || '',"
+       " fade: parseFloat(cs.getPropertyValue('--nav-fade')) || 0,"
+       " hidden: n.scrollWidth > n.clientWidth + 1, box: [r.left, r.right, r.top, r.bottom],"
+       " labels: [...n.querySelectorAll('a')].map(a => a.textContent.trim())}; })()")
+# The focused element, its box (the outline included) and its outline.
+FOCUSED = ("(() => { const e = document.activeElement; const cs = getComputedStyle(e);"
+           " const r = e.getBoundingClientRect();"
+           " const ring = parseFloat(cs.outlineWidth) + parseFloat(cs.outlineOffset);"
+           " return {text: e.textContent.trim(), in_nav: !!e.closest('nav.nav'),"
+           " box: [r.left - ring, r.right + ring, r.top - ring, r.bottom + ring],"
+           " outline: [cs.outlineStyle, cs.outlineWidth]}; })()")
+# The current page's entry in the navigation and its box.
+CURRENT = ("(() => { const e = document.querySelector('nav.nav [aria-current=page]');"
+           " const r = e.getBoundingClientRect();"
+           " return {text: e.textContent.trim(), box: [r.left, r.right, r.top, r.bottom]}; })()")
+SIDEWAYS = "[document.documentElement.scrollWidth, document.body.scrollWidth, innerWidth, scrollX]"
+
+
+def nav_walk(browser, base: str, scheme: str, out: dict) -> dict:
+    """At 400 px: the bar before any key, then Tab through every entry of the navigation,
+    recording each focused entry and the bar's state at that moment."""
+    ctx = browser.new_context(viewport={"width": 400, "height": 860}, color_scheme=scheme)
+    page = ctx.new_page()
+    watch(page, out)
+    page.goto(base + "/", wait_until="networkidle")
+    page.evaluate("document.fonts.ready.then(() => true)")
+    walk = {"before": page.evaluate(NAV), "steps": []}
+    page.keyboard.press("Tab")  # the skip link
+    for _ in range(len(walk["before"]["labels"])):
+        page.keyboard.press("Tab")
+        step = page.evaluate(FOCUSED)
+        if not step["in_nav"]:
+            break
+        step["nav"] = page.evaluate(NAV)
+        walk["steps"].append(step)
+    walk["sideways"] = page.evaluate(SIDEWAYS)
+    # A page whose own entry is the last one: on load it is in view, clear of the fade.
+    page.goto(base + "/system", wait_until="networkidle")
+    page.evaluate("document.fonts.ready.then(() => true)")
+    walk["current"] = page.evaluate(CURRENT)
+    walk["current"]["nav"] = page.evaluate(NAV)
+    ctx.close()
+    return walk
 
 
 def watch(page, out: dict) -> None:
@@ -41,7 +96,8 @@ def watch(page, out: dict) -> None:
 
 def check(base: str, paths: list[str]) -> dict:
     out = {"requests": [], "console": [], "violations": [], "csp": {}, "status": {},
-           "words": {}, "fonts": [], "scroll": {}, "theme": {}, "focus": {}, "cookies": None}
+           "words": {}, "fonts": [], "scroll": {}, "theme": {}, "focus": {}, "cookies": None,
+           "band": None, "nav": {}}
     with sync_playwright() as p:
         browser = p.chromium.launch()
         ctx = browser.new_context(viewport={"width": 1440, "height": 900}, color_scheme="light")
@@ -60,6 +116,8 @@ def check(base: str, paths: list[str]) -> dict:
         out["fonts"] = page.evaluate(
             "[...document.fonts].filter(f => f.status === 'loaded')"
             ".map(f => f.family.replace(/\"/g, '') + ' ' + f.weight).sort()")
+        # At 1440 px the navigation is a column with nothing hidden: no cue.
+        out["nav"]["desktop"] = page.evaluate(NAV)
 
         # Keyboard focus is visible: the first Tab lands on the skip link, the next ones on
         # the navigation, each with an outline.
@@ -108,7 +166,13 @@ def check(base: str, paths: list[str]) -> dict:
                 "[document.documentElement.scrollWidth, document.body.scrollWidth, innerWidth]")
             words = page.eval_on_selector_all("li.light", WORDS)
             out["words"][f"{path} at 400"] = words
+            if path == "/":
+                # The band itself (Task 1.8): its box, its heading and its main column never
+                # overflow sideways; only the milestone track may scroll inside itself.
+                out["band"] = page.evaluate(BAND)
         narrow.close()
+        for scheme in ("light", "dark"):
+            out["nav"][scheme] = nav_walk(browser, base, scheme, out)
         browser.close()
     return out
 

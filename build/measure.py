@@ -16,7 +16,7 @@ images dev.env names, run from the repo root. In order:
    build/components/NAME.files lists; the vendor store images are already
    present (this script never pulls: docker compose --env-file dev.env pull
    postgres qdrant valkey); no image already carries this run's tag.
-2. Cold build of each own image (init, python-services, front), one at a time:
+2. Cold build of each own image (init, python-services, workspace, front), one at a time:
    `docker compose build --no-cache SERVICE`, timed, tagged measure-<12 hex>,
    never :dev, so the developer's images are not replaced. --no-cache reuses no
    earlier layer. It does not re-download a base image that is already in the
@@ -81,9 +81,9 @@ PROJECT_RE = re.compile(r"^bp-measure-[0-9a-f]{12}$")
 TAG_PREFIX = "measure-"
 TAG_RE = re.compile(r"^measure-[0-9a-f]{12}$")
 # The own images in build order, and the compose variable that names each one.
-OWN_SERVICES = ("init", "python-services", "front")
+OWN_SERVICES = ("init", "python-services", "workspace", "front")
 OWN_IMAGE_VAR = {"init": "BP_INIT_IMAGE", "python-services": "BP_PYTHON_SERVICES_IMAGE",
-                 "front": "BP_FRONT_IMAGE"}
+                 "workspace": "BP_WORKSPACE_IMAGE", "front": "BP_FRONT_IMAGE"}
 ARCH_ALIASES = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}
 ADDRESS_POOL_ERROR = "all predefined address pools have been fully subnetted"
 NO_SUCH_IMAGE = "no such image"
@@ -247,7 +247,7 @@ def dockerfile_facts(text: str) -> dict:
 def measure_env(base: dict[str, str], tag: str, project: str) -> dict[str, str]:
     """Environment for every compose call of the measurement stack.
 
-    As the harness's ``compose_env``: compose overrides removed, the three own
+    As the harness's ``compose_env``: compose overrides removed, the four own
     images set from dev.env's names, ``BP_NAME_PREFIX`` set to the project. The
     tag is always this run's ``measure-<hex>``, never dev.env's own tag.
     """

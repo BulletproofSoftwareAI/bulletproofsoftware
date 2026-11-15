@@ -94,9 +94,38 @@ def wait_lights_settled(stack, timeout_s: float = 90) -> None:
         time.sleep(1)
 
 
+LONG_NAME = "a-project-name-with-no-space-to-break-at-" * 7
+
+
+def seed_long_run(stack) -> None:
+    """A run whose name, milestones and gates are as long as the exporter lets them be
+    (300 characters, 24 milestones, 24 gates with the longest status word, 64 characters),
+    for the 400 px check (Task 1.8). Free-text values are left out of the gates."""
+    status = "pass-" + "x" * 59
+    doc = {"project_name": LONG_NAME, "current_phase": 12,
+           "phases_planned": [{"number": i, "name": LONG_NAME} for i in range(30)],
+           "current_step": {"number": 3, "name": LONG_NAME, "status": "in_progress"},
+           "completed_tasks": ["t"] * 250, "blocked_tasks": [], "failed_tasks": [],
+           "verification_status": {**{f"t{i}": LONG_NAME for i in range(5)},
+                                   **{f"{i}-{LONG_NAME}": status for i in range(30)}}}
+    code = ("import json, os, sys; os.makedirs('/work/long', exist_ok=True); "
+            "open('/work/long/conductor-state.json', 'w').write(sys.stdin.read())")
+    stack.seed_work(f"exec python3 -I -c \"{code}\"", json.dumps(doc).encode())
+
+
+def wait_band_run(stack, timeout_s: float = 60) -> None:
+    deadline = time.monotonic() + timeout_s
+    while 'data-panel="project" data-state="run"' not in stack.http("/")[1]:
+        if time.monotonic() >= deadline:
+            raise HarnessError(f"the band shows no run within {timeout_s}s")
+        time.sleep(2)
+
+
 def test_the_page_in_a_browser(stack):
     stack.wait_healthy()
+    seed_long_run(stack)
     wait_lights_settled(stack)
+    wait_band_run(stack)
     paths = page_paths()
     assert {"/", "/system", "/memory", "/terminal"} <= set(paths)
     out = run_browser(stack, "check", paths)
@@ -118,12 +147,22 @@ def test_the_page_in_a_browser(stack):
         if not (key.startswith("/system") or key.startswith("/ ") or key == "/"):
             assert lights == [], key
             continue
-        assert len(lights) == 6, (key, lights)
+        assert len(lights) == 7, (key, lights)
         for name, state, word, visible in lights:
             assert word == WORDS[state] and visible, (key, name, state, word, visible)
 
     for path, (doc_width, body_width, inner) in out["scroll"].items():
         assert inner == 400 and doc_width <= 400 and body_width <= 400, (path, doc_width, body_width)
+    # The band with a 300-character unbroken name, 24 milestones and 24 gates (Task 1.8).
+    band = out["band"]
+    assert band["state"] == "run", band
+    for part in ("band", "main", "title"):
+        scroll, client = band[part]
+        assert scroll <= client, (part, band)
+    assert band["right"] <= band["inner"] == 400, band
+    assert band["stamps"] == 24, band
+
+    check_nav_cue(out["nav"])
 
     assert {"IBM Plex Sans 400", "IBM Plex Sans 600", "IBM Plex Sans Condensed 600"} <= \
         set(out["fonts"]), out["fonts"]
@@ -139,6 +178,49 @@ def test_the_page_in_a_browser(stack):
     assert theme["back_to_light"] == ["light", LIGHT_PAPER], theme
     assert theme["dark_system"] == [DARK_PAPER, "Light theme"], theme
     assert out["cookies"] == [], out["cookies"]
+
+
+def inside(box, bar, start: float, end: float) -> bool:
+    """box (left, right, top, bottom) lies in bar, clear of a fade of width start on the
+    left and end on the right."""
+    return (box[0] >= bar[0] + start - 0.5 and box[1] <= bar[1] - end + 0.5
+            and box[2] >= bar[2] - 0.5 and box[3] <= bar[3] + 0.5)
+
+
+def check_nav_cue(nav: dict) -> None:
+    """The navigation's cue (owner's ruling 2026-11-15, with Task 1.8). At 1440 px nothing
+    is hidden and nothing is marked. At 400 px, in both themes: the edge where entries are
+    hidden fades; Tab reaches every entry in order, each fully visible with its outline,
+    clear of any fade; the last one (System) ends the scroll, so only the start fades; the
+    page itself never scrolls sideways; and a page whose own entry is hidden at first
+    (/system) loads with it in view."""
+    desktop = nav["desktop"]
+    assert not desktop["hidden"] and desktop["more"] == "" and desktop["mask"] == "none", desktop
+    for scheme in ("light", "dark"):
+        walk = nav[scheme]
+        before = walk["before"]
+        assert before["hidden"] and before["more"] == "end", (scheme, before)
+        assert before["mask"].startswith("linear-gradient(to right") and before["fade"] >= 16, \
+            (scheme, before)
+        steps = walk["steps"]
+        assert [s["text"] for s in steps] == before["labels"], (scheme, steps)
+        assert before["labels"][-1] == "System", before["labels"]
+        for step in steps:
+            bar = step["nav"]
+            start = bar["fade"] if "start" in bar["more"].split() else 0
+            end = bar["fade"] if "end" in bar["more"].split() else 0
+            assert step["outline"] == ["solid", "2px"], (scheme, step)
+            assert inside(step["box"], bar["box"], start, end), (scheme, step)
+        last = steps[-1]["nav"]
+        assert last["more"] == "start" and last["mask"].startswith("linear-gradient(to left"), \
+            (scheme, last)
+        here = walk["current"]
+        bar = here["nav"]
+        assert here["text"] == "System" and bar["more"] == "start", (scheme, here)
+        assert inside(here["box"], bar["box"], bar["fade"], 0), (scheme, here)
+        doc_width, body_width, inner, scroll_x = walk["sideways"]
+        assert inner == 400 and doc_width <= 400 and body_width <= 400 and scroll_x == 0, \
+            (scheme, walk["sideways"])
 
 
 def test_no_outside_requests(stack):

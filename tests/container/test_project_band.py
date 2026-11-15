@@ -1,0 +1,314 @@
+"""Task 1.8 against the real stack: the project-state exporter in -workspace and the
+current-project band (plan Revision 6, calls 2, 8, 15, 16, 17, 19 and 20;
+docs/dashboard.md checks 2 to 6).
+
+/work is seeded through a throwaway container from the locally built init image
+(Stack.seed_work), as the terminal's user will write it from Milestone 4 on. The band
+is read from GET / through the front door; the exporter is asked directly from -front,
+from a throwaway container on the work network, and from -python-services.
+Assertion messages never carry a token: only names, statuses and reasons.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import re
+import shlex
+import subprocess
+import time
+import uuid
+
+import pytest
+
+from compose_harness import REPO_ROOT, HarnessError
+
+pytestmark = pytest.mark.container
+
+SECRET = "/opt/bp/lib/secret"
+FIXTURE = REPO_ROOT / "tests" / "unit" / "fixtures" / "project-state" / "conductor-state.json"
+STATE = "conductor-state.json"
+BAND = re.compile(r'<section class="panel band" data-panel="project" data-state="([a-z]+)"'
+                  r'[^>]*>(.*?)</section>', re.S)
+BAND_EMPTY = ("No project yet. A conductor run appears here as soon as a project folder in "
+              "the workspace holds its conductor-state.json.")
+HOSTILE = '<script>alert(1)</script><img src=x onerror=alert(2)><a href="javascript:alert(3)">x</a>'
+
+# Runs in the seeding container (python3 -I -c): writes the entries on stdin under /work.
+SEED = r'''
+import base64, json, os, sys
+entries = json.load(sys.stdin)
+for e in entries:
+    p = os.path.join("/work", e["path"])
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    kind = e["kind"]
+    if kind == "file":
+        with open(p, "wb") as f:
+            f.write(base64.b64decode(e["data"]))
+    elif kind == "big":
+        with open(p, "wb") as f:
+            f.write(b'{"project_name": "' + b"z" * e["size"] + b'"}')
+    elif kind == "symlink":
+        os.symlink(e["target"], p)
+    elif kind == "fifo":
+        os.mkfifo(p)
+    elif kind == "hardlink":
+        os.link(os.path.join("/work", e["target"]), p)
+    if "mtime" in e:
+        os.utime(p, (e["mtime"], e["mtime"]), follow_symlinks=False)
+print("seeded", len(entries))
+'''
+
+# Runs in a container (python3 -I -c): GET /v1/summary on workspace:8300 with the token on
+# stdin (or none), as raw HTTP, and prints JSON {label: first line or the error}.
+ASK = r'''
+import json, socket, sys
+token = sys.stdin.read().strip()
+out = {}
+for label, header in (("token", f"Authorization: Bearer {token}\r\n"), ("none", ""),
+                      ("wrong", "Authorization: Bearer not-the-token\r\n")):
+    try:
+        s = socket.create_connection(("workspace", 8300), timeout=8)
+        s.sendall(f"GET /v1/summary HTTP/1.1\r\nHost: workspace\r\n{header}\r\n".encode())
+        data = b""
+        try:
+            while chunk := s.recv(65536):
+                data += chunk
+        except ConnectionResetError:
+            pass
+        s.close()
+        head, _, body = data.partition(b"\r\n\r\n")
+        out[label] = [head.split(b"\r\n")[0].decode("latin-1"), body[:4000].decode("utf-8", "replace")]
+    except OSError as exc:
+        out[label] = ["error", exc.__class__.__name__]
+print(json.dumps(out))
+'''
+
+
+def file_entry(path: str, doc, mtime: float | None = None) -> dict:
+    data = doc if isinstance(doc, bytes) else json.dumps(doc).encode()
+    entry = {"kind": "file", "path": path, "data": base64.b64encode(data).decode()}
+    if mtime is not None:
+        entry["mtime"] = mtime
+    return entry
+
+
+def seed(stack, entries: list[dict]) -> None:
+    stack.seed_work(f"exec python3 -I -c {shlex.quote(SEED)}", json.dumps(entries).encode())
+
+
+def band(stack) -> tuple[str, str]:
+    status, html = stack.http("/")
+    assert status == 200, f"GET / answered {status}"
+    m = BAND.search(html)
+    assert m, "no band on the page"
+    return m.group(1), m.group(2)
+
+
+def wait_band(stack, state: str, contains: str = "", timeout_s: float = 60) -> str:
+    deadline = time.monotonic() + timeout_s
+    while True:
+        got, body = band(stack)
+        if got == state and contains in body:
+            return body
+        if time.monotonic() >= deadline:
+            raise HarnessError(f"the band did not read {state!r} with {contains[:60]!r} within "
+                               f"{timeout_s}s; last: {got}: {re.sub(r'<[^>]+>', ' ', body)[:600]}")
+        time.sleep(2)
+
+
+def light(stack, name: str) -> tuple[str, str]:
+    _, html = stack.http("/system")
+    m = re.search(rf'<li class="light" data-light="{name}" data-state="([a-z]+)">(.*?)</li>',
+                  html, re.S)
+    assert m, f"no {name} light"
+    return m.group(1), m.group(2)
+
+
+def read_secret(stack, service: str, name: str) -> str:
+    proc = stack.run("init", [service, name], entrypoint=SECRET)
+    assert proc.returncode == 0, f"secret {service} {name}: exit {proc.returncode}"
+    return proc.stdout.strip()
+
+
+# --- the band -----------------------------------------------------------------------------
+
+
+def test_band_shows_latest_run(stack):
+    stack.wait_healthy()
+    now = time.time()
+    doc = json.loads(FIXTURE.read_text())
+    seed(stack, [file_entry(f"older/{STATE}", {"project_name": "an older run"}, now - 86400),
+                 file_entry(f"sample/{STATE}", doc, now - 3 * 3600),
+                 {"kind": "file", "path": "notes/readme.txt",
+                  "data": base64.b64encode(b"not a run").decode()}])
+    body = wait_band(stack, "run", "sample-project")
+    assert '<h2 id="band-title">sample-project</h2>' in body
+    assert "an older run" not in body and "1 other run in the workspace." in body
+    assert "Now: step 10, Step name (in_progress). Last update 3 h ago." in body
+    states = re.findall(r'<li data-state="([a-z]+)"', body)
+    assert states == ["done", "current"] + ["upcoming"] * 9, states
+    assert f"Tasks: {len(doc['completed_tasks'])} done, 0 blocked, 0 failed" in body
+    assert ('<span class="gname">spec_alignment</span> <span class="stamp" data-kind="ok">'
+            'pass</span>') in body
+    # workflow_initiator holds free text, not a status: not a gate, and no chip for it.
+    assert "workflow_initiator" not in body and "Text 325" not in body
+    assert light(stack, "workspace")[0] == "green"
+
+    # The older run becomes the newest: the band follows within a collector round or two.
+    seed(stack, [file_entry(f"older/{STATE}", {"project_name": "an older run"}, time.time())])
+    body = wait_band(stack, "run", "an older run", timeout_s=40)
+    assert '<h2 id="band-title">an older run</h2>' in body and "sample-project" not in body
+
+
+def test_band_empty_state_without_run(stack):
+    stack.wait_healthy()
+    seed(stack, [{"kind": "file", "path": "a-project/README.md",
+                  "data": base64.b64encode(b"no state file here").decode()}])
+    body = wait_band(stack, "empty")
+    assert '<span class="word" data-state="empty">No run yet</span>' in body
+    assert BAND_EMPTY in body
+    state, reason = light(stack, "workspace")
+    assert state == "green" and "(no run yet)" in reason
+
+
+def test_project_state_is_untrusted(stack):
+    """docs/dashboard.md check 4 and call 16: markup, control characters and a
+    javascript: link in every field render as inert text; a 5 MB file, a symbolic link
+    to the exporter's own token, a linked folder, a FIFO and a hard link are skipped with
+    their reasons, and the exporter keeps answering."""
+    stack.wait_healthy()
+    token = read_secret(stack, "project-state", "token")
+    text = HOSTILE + "\x00\x1b[31m\u202e" + "y" * 400
+    hostile = {"project_name": text, "phases_planned": [{"number": 1, "name": text}, text],
+               "current_phase": 1, "current_step": {"number": 2, "name": text, "status": text},
+               "completed_tasks": [text], "blocked_tasks": [{"name": text}],
+               "failed_tasks": [text], "verification_status": {text: "pass", "free": text},
+               "open_decisions": [{"detail": text}, text]}
+    now = time.time()
+    seed(stack, [
+        file_entry(f"hostile/{STATE}", hostile, now),
+        {"kind": "big", "path": f"huge/{STATE}", "size": 5 * 1024 * 1024, "mtime": now + 60},
+        {"kind": "symlink", "path": f"tokenlink/{STATE}", "target": "/secrets/project-state/token"},
+        {"kind": "symlink", "path": "etclink", "target": "/etc"},
+        {"kind": "fifo", "path": f"fifo/{STATE}"},
+        file_entry(f"real/{STATE}", {"project_name": "linked twice"}, now - 60),
+        {"kind": "hardlink", "path": f"hard/{STATE}", "target": f"real/{STATE}"},
+    ])
+    body = wait_band(stack, "run", "alert(1)")
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in body
+    assert "<script" not in body and "<img" not in body and "<a " not in body
+    assert "\x00" not in body and "\x1b" not in body and "\u202e" not in body
+    assert "y" * 300 not in body
+    # The hostile gate name is shown as text beside its status; the hostile value is no gate.
+    assert re.findall(r'<span class="stamp" data-kind="([a-z]+)">([^<]*)</span>', body) == [
+        ("ok", "pass")]
+    assert '<span class="gname">free</span>' not in body
+    status, page = stack.http("/")
+    assert re.findall(r"<script\b", page) == ["<script"]
+    assert not [h for h in re.findall(r'href="([^"]*)"', page) if not h.startswith(("/", "#main"))]
+    skipped = dict(re.findall(r"<li>([a-z]+): ([^<]+)</li>", body))
+    assert skipped == {"huge": "larger than 2 MB", "tokenlink": "a symbolic link",
+                       "etclink": "a symbolic link", "fifo": "not a regular file",
+                       "hard": "more than one hard link", "real": "more than one hard link"}, skipped
+    assert "Not read (6):" in body
+    assert token not in page and token[:16] not in page
+    assert light(stack, "workspace")[0] == "green"
+
+
+def test_no_stale_as_live(stack):
+    """Call 17 for the band: the exporter frozen (paused), the band never shows the run as
+    live again; it says why at once, and from 30 s on it is never "run"."""
+    stack.wait_healthy()
+    seed(stack, [file_entry(f"p/{STATE}", {"project_name": "paused run"}, time.time())])
+    wait_band(stack, "run", "paused run")
+    stack.compose("pause", "workspace", check=True, timeout_s=60)
+    try:
+        paused_at = time.monotonic()
+        seen = []
+        while (elapsed := time.monotonic() - paused_at) < 45:
+            state, body = band(stack)
+            seen.append((round(elapsed), state))
+            if elapsed >= 30:
+                assert state in ("down", "stale") and "paused run" not in body, seen
+            time.sleep(2)
+        assert seen[-1][1] == "down", seen
+        assert "workspace: no answer within 4 s" in body, body[:400]
+        assert re.search(r"Last good: \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC", body)
+    finally:
+        stack.compose("unpause", "workspace", check=True, timeout_s=60)
+    wait_band(stack, "run", "paused run")
+
+
+def test_band_says_when_the_exporter_is_down(stack):
+    """docs/dashboard.md check 2 for the band: -workspace stopped, the band says so with
+    a fix line, the other lights stay green and the page answers in under 2 s."""
+    stack.wait_healthy()
+    seed(stack, [file_entry(f"p/{STATE}", {"project_name": "visible run"}, time.time())])
+    wait_band(stack, "run", "visible run")
+    stack.compose("stop", "workspace", check=True, timeout_s=120)
+    try:
+        body = wait_band(stack, "down", "not reachable")
+        assert "visible run" not in body and "Fix: Run docker compose logs workspace" in body
+        began = time.monotonic()
+        status, html = stack.http("/")
+        assert status == 200 and time.monotonic() - began < 2
+        for name in ("postgres", "qdrant", "valkey", "python-services", "event-router", "front"):
+            assert light(stack, name)[0] == "green", name
+    finally:
+        stack.compose("start", "workspace", check=True, timeout_s=300)
+    wait_band(stack, "run", "visible run", timeout_s=120)
+
+
+# --- who can read /work and the summary (calls 8 and 19; check 5) --------------------------
+
+
+def test_home_cannot_read_work(stack):
+    stack.wait_healthy()
+    for service in ("front", "python-services"):
+        cid = stack.compose("ps", "-q", service, check=True).stdout.strip()
+        mounts = json.loads(subprocess.run(["docker", "inspect", "-f", "{{json .Mounts}}", cid],
+                                           capture_output=True, text=True, timeout=60).stdout)
+        assert not [m for m in mounts if m["Destination"].startswith("/work")
+                    or m.get("Name", "").endswith("_work")], (service, mounts)
+        assert not [m for m in mounts if "docker.sock" in m.get("Source", "")], service
+        proc = stack.exec(service, ["sh", "-c", "ls /work; ls /var/run/docker.sock"])
+        assert proc.returncode != 0, service
+    # The exporter's own view is read-only.
+    proc = stack.exec("workspace", ["sh", "-c", "touch /work/x"])
+    assert proc.returncode != 0 and "Read-only file system" in proc.stderr, proc.stderr
+    proc = stack.exec("workspace", ["id", "-u"])
+    assert proc.stdout.strip() == "7300"
+
+
+def test_the_exporter_answers_front_only(stack):
+    """Call 19: from -front with the token, 200; without it or with a wrong one, 401. From
+    another container on the work network, with the right token, no answer at all; from
+    -python-services, which is not on that network, the name does not even resolve."""
+    stack.wait_healthy()
+    token = read_secret(stack, "project-state", "token")
+    proc = stack.exec("front", ["sh", "-c", f"python3 -I -c {shlex.quote(ASK)} "
+                                            "< /secrets/bphome/project-state-token"])
+    assert proc.returncode == 0, proc.stderr[-1000:]
+    out = json.loads(proc.stdout)
+    assert out["token"][0] == "HTTP/1.1 200 OK", out["token"][0]
+    assert json.loads(out["token"][1])["schema"] == "bp-project-state/1"
+    assert out["none"][0] == out["wrong"][0] == "HTTP/1.1 401 Unauthorized", out
+
+    peer = f"{stack.project}-peer-{uuid.uuid4().hex[:8]}"
+    cmd = ["docker", "run", "--rm", "-i", "--pull", "never", "--name", peer,
+           "--network", f"{stack.project}_work", "--read-only", "--cap-drop", "ALL",
+           "--security-opt", "no-new-privileges:true", "--user", "7000:7000",
+           "--entrypoint", "python3", stack.env["BP_INIT_IMAGE"], "-I", "-c", ASK]
+    other = subprocess.run(cmd, input=token, capture_output=True, text=True, timeout=120)
+    assert other.returncode == 0, other.stderr[-1000:]
+    refused = json.loads(other.stdout)
+    for label in ("token", "none", "wrong"):
+        assert refused[label] == ["", ""], (label, refused[label][0])
+    assert "refused a connection from" in stack.logs("workspace")
+
+    proc = stack.exec("python-services", ["python3", "-I", "-c", ASK], stdin="")
+    assert proc.returncode == 0, proc.stderr[-1000:]
+    assert set(map(tuple, json.loads(proc.stdout).values())) == {("error", "gaierror")}
+    logs = stack.logs("workspace")
+    assert token not in logs and token[:16] not in logs

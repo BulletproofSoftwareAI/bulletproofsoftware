@@ -12,6 +12,8 @@ services:
     pull_policy: never
   python-services:
     pull_policy: never
+  workspace:
+    pull_policy: never
   front:
     pull_policy: never
     ports: !override

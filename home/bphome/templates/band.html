@@ -1,0 +1,74 @@
+{# The current-project band (Task 1.8): the live conductor run, or truthfully why none is shown.
+   Every value from the run is untrusted text: autoescaped, never a link, class or request. #}
+{% set said = {"done": "done", "current": "current", "upcoming": "to come", "unknown": "position not recorded"} %}
+<section class="panel band" data-panel="project" data-state="{{ band.state }}" aria-labelledby="band-title">
+<div class="band-main">
+{% if band.state == "run" %}
+<p class="eyebrow">Current project</p>
+<div class="proj-top">
+<h2 id="band-title">{{ band.title }}</h2>
+<span class="tag"><span class="word" data-state="{{ band.state }}">{{ band.word }}</span></span>
+</div>
+{% set run = band.run %}
+<p class="now">{% if run.step %}Now: {% if run.step.number is not none %}step {{ run.step.number }}{% if run.step.name %}, {% endif %}{% endif %}{{ run.step.name or "" }}{% if run.step.status %} ({{ run.step.status }}){% endif %}.{% else %}The state file names no current step.{% endif %} Last update {{ band.age }}.</p>
+{% if run.milestones %}
+<ol class="track" aria-label="Milestones">
+{% for m in run.milestones %}
+<li data-state="{{ m.state }}"{% if m.state == "current" %} aria-current="step"{% endif %}><span class="node" aria-hidden="true">{% if m.state != "done" %}{{ m.label }}{% endif %}</span><span class="ms">{{ m.name }}</span><span class="vh"> ({{ said[m.state] }})</span></li>
+{% endfor %}
+</ol>
+{% if band.milestones_more %}<p class="cap">The state file plans {{ band.milestones_more }} more milestones than shown.</p>{% endif %}
+{% elif run.milestones is none %}
+<p class="cap">The state file plans no milestones.</p>
+{% endif %}
+{% if band.tasks %}<p class="counts">Tasks: {{ band.tasks|join(", ") }}</p>{% endif %}
+{% if run.problems %}
+<ul class="problems">
+{% for p in run.problems %}
+<li>{{ p }}</li>
+{% endfor %}
+</ul>
+{% endif %}
+{% else %}
+<div class="proj-top">
+<h2 id="band-title">Current project</h2>
+<span class="tag"><span class="word" data-state="{{ band.state }}">{{ band.word }}</span></span>
+</div>
+{% if band.state == "empty" %}
+<p class="now">{{ band_empty }}</p>
+{% elif band.state == "checking" %}
+<p class="now">Asking the project-state exporter for the current run.</p>
+{% else %}
+<p class="now">{{ band.line }}</p>
+<p class="cap">Last good: {{ band.last_good }}</p>
+<p class="fix">Fix: {{ band.fix }}</p>
+{% endif %}
+{% endif %}
+{% if band.other_runs %}<p class="cap">{{ band.other_runs }}{{ "+" if band.more_runs }} other run{{ "" if band.other_runs == 1 else "s" }} in the workspace.</p>{% endif %}
+{% if band.skipped %}
+<p class="cap">Not read ({{ band.skipped_total }}):</p>
+<ul class="skipped">
+{% for s in band.skipped %}
+<li>{{ s.folder }}: {{ s.reason }}</li>
+{% endfor %}
+</ul>
+{% endif %}
+</div>
+<div class="gates">
+<h3>Gates</h3>
+{% if band.state == "run" and band.gates %}
+<ul>
+{% for g in band.gates %}
+<li><span class="gname">{{ g.name }}</span> <span class="stamp" data-kind="{{ g.kind }}">{{ g.value }}</span></li>
+{% endfor %}
+</ul>
+{% if band.gates_more %}<p class="cap">The state file records {{ band.gates_more }} more gates than shown.</p>{% endif %}
+{% elif band.state == "run" %}
+<p class="cap">No gates recorded.</p>
+{% elif band.state == "empty" %}
+<p class="cap">The gates of the current step appear with the run.</p>
+{% else %}
+<p class="cap">Shown when the project-state exporter answers.</p>
+{% endif %}
+</div>
+</section>

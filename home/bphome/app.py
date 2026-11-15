@@ -3,9 +3,10 @@ and /healthz/front (plan Revision 6, calls 6, 9, 11, 18 and 22).
 
 Every page renders from the collector's cache and never waits on a source. A
 light with no result yet reads "Checking"; a result older than 30 s reads "Stale"
-with its last-good time, never its old word. Every other panel and navigation
-view says truthfully that it is not installed (or, for the current-project band
-and Activity, not connected) in this build. Every route answers GET and HEAD
+with its last-good time, never its old word. The current-project band (Task 1.8)
+renders the project-state exporter's summary from the same cache, under the same
+30 s rule (project.py). Every other panel and navigation view says truthfully that
+it is not installed (or, for Activity, not connected) in this build. Every route answers GET and HEAD
 only; any other method gets 405 before routing. Pages carry no script, no style
 and no form, and every value from a source is escaped by Jinja2's autoescape.
 
@@ -34,7 +35,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.staticfiles import StaticFiles
 
 from .collector import Collector
-from .lights import HEALTHZ_WORDS, LIGHTS, WORDS
+from .lights import BY_NAME, HEALTHZ_WORDS, LIGHTS, WORDS
+from .project import ProjectCache, band_view
 
 STALE_AFTER_S = 30
 STALE_FIX = ("This light has not been refreshed. Run docker compose logs front, then docker "
@@ -97,10 +99,10 @@ PANELS = (
      "The value figure for this month appears here once agent economics is part of this "
      "build.", "c6"),
 )
-BAND = ("No project is connected to this build yet. When one is, this band shows it: the "
-        "step it is on, its milestones, and the gates that step has passed.")
-BAND_WILL_SHOW = ("The step the project is on", "Its milestones, done and to come",
-                  "The gates on the current step")
+# The band without a run (Task 1.8): what makes one appear. The terminal that would start
+# one is not in this build yet, so the line names the file, not the terminal.
+BAND_EMPTY = ("No project yet. A conductor run appears here as soon as a project folder in "
+              "the workspace holds its conductor-state.json.")
 # Where each overview panel's full view opens (a link, not an action).
 OPENS = {"needs-you": "/approvals", "memory": "/memory", "codehardener": "/codehardener",
          "compliance": "/compliance", "docs": "/docs", "economics": "/economics",
@@ -177,7 +179,9 @@ class ReadOnly:
 
 
 def create_app(collector: Collector, clock: Callable[[], float] = time.time,
-               start_collector: bool = True) -> FastAPI:
+               start_collector: bool = True, project: ProjectCache | None = None) -> FastAPI:
+    project = project if project is not None else ProjectCache()
+
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
         task = asyncio.create_task(collector.run_forever()) if start_collector else None
@@ -218,8 +222,10 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
 
     @route("/")
     async def overview() -> HTMLResponse:
-        return page("overview.html", "/", "Overview", panels=PANELS, opens=OPENS, band=BAND,
-                    band_will_show=BAND_WILL_SHOW, not_connected=NOT_CONNECTED)
+        band = band_view(collector.entries.get("workspace"), project, clock(), when,
+                         BY_NAME["workspace"].fix)
+        return page("overview.html", "/", "Overview", panels=PANELS, opens=OPENS, band=band,
+                    band_empty=BAND_EMPTY)
 
     @route("/system")
     async def system() -> HTMLResponse:
@@ -281,7 +287,8 @@ def serve() -> int:
     from .secrets import SecretStore
 
     store = SecretStore(os.environ.get("BP_HOME_SECRETS", "/secrets/bphome"))
-    collector = Collector(default_sources(store), store)
-    uvicorn.run(create_app(collector), host=HOST, port=PORT, workers=1, proxy_headers=False,
+    project = ProjectCache()
+    collector = Collector(default_sources(store, project), store)
+    uvicorn.run(create_app(collector, project=project), host=HOST, port=PORT, workers=1, proxy_headers=False,
                 server_header=False, access_log=False, log_level="info", lifespan="on")
     return 0

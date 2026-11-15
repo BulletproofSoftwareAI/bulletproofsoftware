@@ -1,0 +1,768 @@
+#!/usr/bin/python3 -I
+"""bp-project-state: the project-state exporter in -workspace (Task 1.8; plan Revision 6,
+calls 2, 15, 16 and 19; docs/dashboard.md, "The project-state exporter").
+
+The conductor writes its state to /work/<project>/conductor-state.json. The home app
+must never read /work (docs/design.md, "Trust inside the container"), so this small
+read-only process does, as its own user with /work mounted read-only, and serves a
+fixed, small summary to the home app only:
+
+  GET /v1/summary   Authorization: Bearer <token>   ->  application/json
+    {"schema": "bp-project-state/1",
+     "current": null | {"folder", "updated_at", "name", "milestones",
+                        "milestones_total", "step", "tasks", "gates", "gates_total",
+                        "problems"},
+     "other_runs": n, "more_runs": bool, "skipped": [{"folder", "reason"}],
+     "skipped_total": n}
+  200 with the summary; 401 without the right token; 503 when /work or the token
+  cannot be read (JSON {"schema", "error"} for /work). HEAD answers like GET without a
+  body; any other method 405, any other path 404.
+
+What the summary holds (call 15): only fields that exist in the state file. The
+project name (project_name), the milestone track (phases_planned, placed on the
+track by current_phase), the current step (current_step), task counts
+(completed_tasks, blocked_tasks, failed_tasks) and the gates (verification_status).
+A gate is an entry of verification_status whose value is a status, or an object whose
+"status" is one: a single word of the status shape, known (GATE_STATUSES) or not, or a
+known status word followed by text. Every other entry, such as free text naming who
+started the run, is left out and not counted.
+"Current" is the run whose state file was modified last; ties go to the folder name
+that sorts first. Its "updated_at" is that modification time.
+
+Validation (call 2): only those fields, each against its definition in the kernel
+schema (bulletproof-conductor-kernel schemas/workflow-state.schema.json at the
+components.lock commit; the definitions are copied in
+tests/unit/fixtures/project-state/kernel-schema-fields.json). The whole document is
+never validated, so open_decisions (strings per the schema, objects in practice) and
+every other field may have any shape. Real state files also write phases_planned as a
+list and blocked or failed tasks as strings; ALSO_ACCEPTED names exactly those. A field
+out of form is left out of the summary, with one line in "problems" saying so.
+
+File safety (call 16): /work, each folder and each file is opened with
+O_NOFOLLOW|O_NONBLOCK, the folder and file relative to the one above (dir_fd); only a
+regular file with exactly one link and at most 2 MB (checked with fstat before any
+read) is read; anything else is skipped with its reason. Everything read is text an
+untrusted agent wrote: every string is cut to 300 characters and loses its control and
+format characters; the page escapes it again (Jinja2 autoescape). At most 1000
+entries are looked at; state files are read newest first until 20 runs are found, at
+most 100 files per request (with a cache keyed by the file's identity and
+modification time); at most 200 tasks per list are examined; and the body stays
+under 512 KiB.
+
+Peers (call 19): the exporter listens on the dedicated internal network "work", which
+only -front and -workspace join, and answers only peers whose address is one the
+names in BP_STATE_ALLOW resolve to (default: "front"), plus loopback for this
+container's own health check. Peer addresses cannot be forged on the compose
+network: every container drops all capabilities, NET_RAW included. A refused peer
+gets no answer: the connection is closed, and one line is logged.
+
+Token (call 8): /secrets/project-state/token, generated once by init and copied to
+the home app's own directory through the shared-secrets table. It is read at every
+request, so a rotated token is picked up without a restart; it never reaches a log.
+
+Environment:
+  BP_STATE_ROOT     the folder of runs, default /work
+  BP_STATE_TOKEN    the token file, default /secrets/project-state/token
+  BP_STATE_LISTEN   listen address, default 0.0.0.0
+  BP_STATE_PORT     listen port, default 8300
+  BP_STATE_ALLOW    comma-separated host names, default front
+"""
+
+from __future__ import annotations
+
+import asyncio
+import errno
+import hmac
+import ipaddress
+import json
+import os
+import re
+import signal
+import socket
+import stat
+import sys
+import time
+import unicodedata
+
+SCHEMA = "bp-project-state/1"
+STATE_FILE = "conductor-state.json"
+MAX_FILE_BYTES = 2 * 1024 * 1024
+MAX_TEXT = 300
+MAX_ENTRIES = 1000
+MAX_PROJECTS = 20
+MAX_READS = 100
+MAX_SKIPPED = 10
+MAX_TASKS = 200
+MAX_MILESTONES = 24
+MAX_GATES = 24
+MAX_PROBLEMS = 10
+MAX_BODY = 512 * 1024
+MAX_TOKEN_BYTES = 8192
+HEADER_LIMIT = 8192
+CONNECTIONS = 16
+OPEN_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
+DIR_FLAGS = OPEN_FLAGS | os.O_DIRECTORY
+
+# The kernel schema's types for each field the summary reads (call 2), and for the
+# items of the task lists. tests/unit/test_project_state.py compares them with the
+# schema's own definitions.
+KERNEL_TYPES = {
+    "project_name": {"string"},
+    "phases_planned": {"object"},
+    "current_phase": {"object", "string", "integer"},
+    "current_step": {"string", "object"},
+    "completed_tasks": {"array"},
+    "blocked_tasks": {"array"},
+    "failed_tasks": {"array"},
+    "verification_status": {"object"},
+}
+ITEM_TYPES = {
+    "completed_tasks": {"string", "object"},
+    "blocked_tasks": {"object"},
+    "failed_tasks": {"object"},
+}
+# Shapes real state files write that the schema does not list.
+ALSO_ACCEPTED = {"phases_planned": {"array"}, "blocked_tasks": {"string"},
+                 "failed_tasks": {"string"}}
+STEP_FIELDS = {"number": "integer", "name": "string", "status": "string"}
+PHASE_NUMBER_TYPES = {"integer", "string"}
+# The status words of a gate: the canonical values the kernel schema's description of
+# verification_status lists, and the long-tail words it names. A status word may also be
+# followed by "-" or "_" and more of the same shape (the schema's own example:
+# pass-353-tests-mypy-clean), up to MAX_STATUS characters. A word of that shape that
+# starts with none of these is still a status, an unrecognized one (see status_word).
+# home/bphome/project.py checks the summary with the same words.
+GATE_STATUSES = frozenset({
+    "pass", "fail", "pending", "advisory_pass_with_findings", "skipped", "aligned", "drift",
+    "ambiguous", "in_progress", "completed", "approved", "approved_with_conditions",
+    "needs_rework", "block", "pass_with_notes", "skip", "not_applicable"})
+# Written forms of pass, fail and block that real state files put in front of a note
+# ("BLOCKED on 3 design decisions"): known as the first word of such a value.
+STATUS_FORMS = frozenset({"passed", "failed", "blocked"})
+STATUS_SHAPE = re.compile(r"[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*")
+MAX_STATUS = 64
+UNNAMED = "unnamed"  # a gate whose key is empty once cleaned
+
+
+class WorkError(Exception):
+    """/work itself cannot be read; the message says why."""
+
+
+class Skip(Exception):
+    """One run's state file is not read; the message is the reason."""
+
+
+def log(msg: str) -> None:
+    print(f"bp-project-state: {msg}", file=sys.stderr, flush=True)
+
+
+# --- text ---------------------------------------------------------------------------
+
+
+def clean(value: str) -> str:
+    """Untrusted text, made safe to carry: control, format and line-separator
+    characters become spaces, runs of space collapse, at most 300 characters."""
+    out = []
+    space = False
+    for ch in value[:MAX_TEXT * 4]:
+        if ch.isspace() or unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp", "Cs"):
+            space = True
+            continue
+        if space and out:
+            out.append(" ")
+        space = False
+        out.append(ch)
+    text = "".join(out)
+    if len(text) > MAX_TEXT:
+        text = text[:MAX_TEXT - 1] + "…"
+    return text
+
+
+def json_type(value) -> str:
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, int):
+        return "integer"
+    if isinstance(value, float):
+        return "number"
+    if isinstance(value, str):
+        return "string"
+    if isinstance(value, list):
+        return "array"
+    if isinstance(value, dict):
+        return "object"
+    return "null"
+
+
+def out_of_form(field: str, expected: str) -> str:
+    return f"{field}: not in the kernel schema's form ({expected})"
+
+
+# --- the summary of one state file -------------------------------------------------------
+
+
+def accepts(field: str, value) -> bool:
+    return json_type(value) in KERNEL_TYPES[field] | ALSO_ACCEPTED.get(field, set())
+
+
+def project_name(doc: dict, problems: list[str]) -> str | None:
+    if "project_name" not in doc:
+        return None
+    value = doc["project_name"]
+    if not accepts("project_name", value) or not value:
+        problems.append(out_of_form("project_name", "a non-empty string"))
+        return None
+    name = clean(value)
+    if not name:
+        problems.append("project_name: empty once control characters are removed")
+        return None
+    return name
+
+
+def step(doc: dict, problems: list[str]) -> dict | None:
+    if "current_step" not in doc:
+        return None
+    value = doc["current_step"]
+    if isinstance(value, str):
+        return {"number": None, "name": clean(value), "status": None}
+    if not isinstance(value, dict):
+        problems.append(out_of_form("current_step", "a string or an object"))
+        return None
+    number = value.get("number")
+    if "number" in value and (json_type(number) != "integer" or number < 0):
+        problems.append(out_of_form("current_step", "number is an integer of 0 or more"))
+        return None
+    for key in ("name", "status"):
+        if key in value and not isinstance(value[key], str):
+            problems.append(out_of_form("current_step", f"{key} is a string"))
+            return None
+    return {"number": number,
+            "name": clean(value["name"]) if "name" in value else None,
+            "status": clean(value["status"]) if "status" in value else None}
+
+
+def phase_marker(doc: dict, problems: list[str]) -> tuple[bool, str | None]:
+    """(present, marker): the current phase as text to find on the track."""
+    if "current_phase" not in doc:
+        return False, None
+    value = doc["current_phase"]
+    kind = json_type(value)
+    if kind == "string":
+        return True, clean(value)
+    if kind == "integer" and value >= 0:
+        return True, str(value)
+    if kind == "object":
+        number, name = value.get("number"), value.get("name")
+        if "number" in value and json_type(number) not in PHASE_NUMBER_TYPES:
+            problems.append(out_of_form("current_phase", "number is an integer or a string"))
+            return False, None
+        if "name" in value and not isinstance(name, str):
+            problems.append(out_of_form("current_phase", "name is a string"))
+            return False, None
+        if "number" in value:
+            return True, clean(str(number))
+        return True, clean(name) if isinstance(name, str) else None
+    problems.append(out_of_form("current_phase", "an object, a string or an integer of 0 "
+                                                 "or more"))
+    return False, None
+
+
+def same_marker(marker: str, label: str, name: str) -> bool:
+    if marker in (label, name) and marker:
+        return True
+    try:
+        return label != "" and float(marker) == float(label)
+    except ValueError:
+        return False
+
+
+def milestones(doc: dict, problems: list[str]) -> tuple[list[dict] | None, int]:
+    _, marker = phase_marker(doc, problems)
+    if "phases_planned" not in doc:
+        return None, 0
+    value = doc["phases_planned"]
+    items: list[tuple[str, str]] = []
+    if isinstance(value, dict):
+        for key, summary in value.items():
+            label = clean(str(key))
+            if isinstance(summary, str):
+                name = clean(summary)
+            elif isinstance(summary, dict) and isinstance(summary.get("name"), str):
+                name = clean(summary["name"])
+            else:
+                name = label
+            items.append((label, name))
+    elif isinstance(value, list):
+        for item in value:
+            if isinstance(item, str):
+                items.append(("", clean(item)))
+            elif isinstance(item, dict):
+                number = item.get("number")
+                label = clean(str(number)) if json_type(number) in ("integer", "string") else ""
+                name = item.get("name")
+                items.append((label, clean(name) if isinstance(name, str) else label))
+            else:
+                items.append(("", ""))
+    else:
+        problems.append(out_of_form("phases_planned", "an object, or the list real files "
+                                                      "write"))
+        return None, 0
+    current = None
+    if marker is not None:
+        # An object with a number and a name is looked for by its number, then its name.
+        phase = doc.get("current_phase")
+        also = clean(phase["name"]) if (isinstance(phase, dict) and "number" in phase
+                                        and isinstance(phase.get("name"), str)) else ""
+        for wanted in (marker, also):
+            current = next((i for i, (label, name) in enumerate(items)
+                            if wanted and same_marker(wanted, label, name)), None)
+            if current is not None:
+                break
+        if current is None:
+            problems.append("current_phase names no milestone in phases_planned")
+    track = []
+    for i, (label, name) in enumerate(items):
+        if current is None:
+            state = "unknown"
+        else:
+            state = "done" if i < current else "current" if i == current else "upcoming"
+        track.append({"label": label, "name": name, "state": state})
+    total = len(track)
+    if total > MAX_MILESTONES:
+        # A window of the track that keeps the current milestone in view.
+        start = 0 if current is None else max(0, min(current - MAX_MILESTONES // 2,
+                                                     total - MAX_MILESTONES))
+        track = track[start:start + MAX_MILESTONES]
+    return track, total
+
+
+def task_count(doc: dict, field: str, problems: list[str]) -> dict | None:
+    if field not in doc:
+        return None
+    value = doc[field]
+    if not isinstance(value, list):
+        problems.append(out_of_form(field, "a list"))
+        return None
+    allowed = ITEM_TYPES[field] | ALSO_ACCEPTED.get(field, set())
+    examined = value[:MAX_TASKS]
+    if any(json_type(item) not in allowed for item in examined):
+        problems.append(out_of_form(field, "every item is " + " or ".join(
+            "a string" if t == "string" else "an object" for t in sorted(allowed, reverse=True))))
+        return None
+    return {"count": len(examined), "more": len(value) > MAX_TASKS}
+
+
+def known_status(word: str) -> bool:
+    """word (lower case) is a status word, one of STATUS_FORMS, or starts with one; "-"
+    and "_" are read alike, so needs-rework is needs_rework."""
+    canon = word.replace("-", "_")
+    known = GATE_STATUSES | STATUS_FORMS
+    return canon in known or any(canon.startswith(status + "_") for status in known)
+
+
+def status_word(value) -> str | None:
+    """The status a gate value names, as written (the page lowers it after it has
+    redacted secret values, which it could not find in a lowered copy), or None.
+
+    A value that is one word of the status shape is a status even when the word is not
+    in GATE_STATUSES (the kernel schema: "consumers should treat unrecognized strings as
+    advisory"), so a recorded verdict such as needs-changes-block is never hidden. A
+    value that starts with a known status word and goes on as a note ("pass (4 of 4)",
+    "FAIL: 2 regressions") is that word, and so is any first word followed by a note in
+    brackets; the note is not shown. Other free text, a date, a number or a word longer
+    than MAX_STATUS characters is not a status."""
+    if not isinstance(value, str):
+        return None
+    raw = clean(value)  # as the page reads it: control and format characters are no part
+    lead = STATUS_SHAPE.match(raw.lower())
+    if not lead or lead.end() > MAX_STATUS or lead.end() > len(raw):
+        return None
+    word, rest = raw[:lead.end()], raw[lead.end():]
+    if word.lower() != lead.group():
+        return None
+    if not rest:
+        return word
+    if known_status(word.lower()) and not rest[0].isalnum():
+        return word
+    if rest.lstrip().startswith("("):
+        return word
+    return None
+
+
+def gate_status(value) -> str | None:
+    """A status word, or an object whose "status" is one; nothing else is a gate."""
+    if isinstance(value, dict):
+        return status_word(value.get("status"))
+    return status_word(value)
+
+
+def gates(doc: dict, problems: list[str]) -> tuple[list[dict] | None, int]:
+    if "verification_status" not in doc:
+        return None, 0
+    value = doc["verification_status"]
+    if not isinstance(value, dict):
+        problems.append(out_of_form("verification_status", "an object"))
+        return None, 0
+    found = [(k, status) for k, v in value.items() if (status := gate_status(v)) is not None]
+    out = [{"name": clean(str(k)) or UNNAMED, "value": status}
+           for k, status in found[:MAX_GATES]]
+    return out, len(found)
+
+
+def summarize(doc: dict) -> dict:
+    """The summary fields of one state file (the run's folder and time are added by
+    the caller)."""
+    problems: list[str] = []
+    name = project_name(doc, problems)
+    track, track_total = milestones(doc, problems)
+    current_step = step(doc, problems)
+    tasks = {key: task_count(doc, f"{key}_tasks", problems)
+             for key in ("completed", "blocked", "failed")}
+    gate_list, gate_total = gates(doc, problems)
+    return {"name": name, "milestones": track, "milestones_total": track_total,
+            "step": current_step, "tasks": tasks, "gates": gate_list, "gates_total": gate_total,
+            "problems": problems[:MAX_PROBLEMS]}
+
+
+# --- reading /work -----------------------------------------------------------------------
+
+
+def open_work(root: str) -> int:
+    try:
+        return os.open(root, DIR_FLAGS)
+    except OSError as exc:
+        if os.path.islink(root):
+            raise WorkError(f"cannot open /work: {root} is a symbolic link") from None
+        raise WorkError(f"cannot open /work: {exc.strerror or exc.__class__.__name__}") from None
+
+
+def read_run(root: str, folder: str, cache: dict | None = None) -> tuple[float, dict]:
+    """(modification time, summary) of one folder's state file; Skip says why not."""
+    work = open_work(root)
+    try:
+        return read_in(work, folder, cache)
+    finally:
+        os.close(work)
+
+
+def lstat_reason(dir_fd: int, name: str, exc: OSError) -> str:
+    """Why ``name`` under ``dir_fd`` could not be opened. A link is named as one whatever
+    the error code (Linux and macOS differ for O_NOFOLLOW with O_DIRECTORY)."""
+    try:
+        if stat.S_ISLNK(os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode):
+            return "a symbolic link"
+    except OSError:
+        pass
+    if exc.errno == errno.ELOOP:
+        return "a symbolic link"
+    if exc.errno == errno.ENOENT:
+        return "no state file"
+    if exc.errno == errno.ENOTDIR:
+        return "not a folder"
+    if exc.errno in (errno.EACCES, errno.EPERM):
+        return "not readable"
+    return f"cannot be opened ({exc.strerror or exc.__class__.__name__})"
+
+
+def open_folder(work: int, folder: str) -> int:
+    try:
+        return os.open(folder, DIR_FLAGS, dir_fd=work)
+    except OSError as exc:
+        raise Skip(lstat_reason(work, folder, exc)) from None
+
+
+def open_file(work: int, folder: str) -> int:
+    folder_fd = open_folder(work, folder)
+    try:
+        return os.open(STATE_FILE, OPEN_FLAGS, dir_fd=folder_fd)
+    except OSError as exc:
+        raise Skip(lstat_reason(folder_fd, STATE_FILE, exc)) from None
+    finally:
+        os.close(folder_fd)
+
+
+def read_in(work: int, folder: str, cache: dict | None = None) -> tuple[float, dict]:
+    fd = open_file(work, folder)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise Skip("not a regular file")
+        if info.st_nlink != 1:
+            raise Skip("more than one hard link")
+        if info.st_size > MAX_FILE_BYTES:
+            raise Skip("larger than 2 MB")
+        key = (folder, info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size)
+        if cache is not None and key in cache:
+            return info.st_mtime, cache[key]
+        data = b""
+        while len(data) <= MAX_FILE_BYTES:
+            try:
+                chunk = os.read(fd, MAX_FILE_BYTES + 1 - len(data))
+            except BlockingIOError:
+                raise Skip("not a regular file") from None
+            if not chunk:
+                break
+            data += chunk
+        if len(data) > MAX_FILE_BYTES:
+            raise Skip("larger than 2 MB")
+    finally:
+        os.close(fd)
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise Skip("not UTF-8") from None
+    try:
+        doc = json.loads(text)
+    except RecursionError:
+        raise Skip("nested too deeply") from None
+    except ValueError:
+        raise Skip("not valid JSON") from None
+    if not isinstance(doc, dict):
+        raise Skip("not a JSON object")
+    summary = summarize(doc)
+    if cache is not None:
+        cache[key] = summary
+    return info.st_mtime, summary
+
+
+def candidates(work: int) -> tuple[list[tuple[str, float]], list[tuple[str, str]]]:
+    """Every folder of /work with a state file, newest first, ties by name, and the
+    entries refused on the way with their reasons. At most MAX_ENTRIES entries are
+    looked at. Each folder is opened without following a link, and its state file's
+    time is read without following one either."""
+    names = []
+    with os.scandir(work) as it:
+        for n, entry in enumerate(it):
+            if n >= MAX_ENTRIES:
+                break
+            names.append(entry.name)
+    timed, refused = [], []
+    for name in sorted(names):
+        try:
+            folder_fd = open_folder(work, name)
+        except Skip as exc:
+            if str(exc) != "not a folder":  # a loose file in /work is not a run
+                refused.append((name, str(exc)))
+            continue
+        try:
+            info = os.stat(STATE_FILE, dir_fd=folder_fd, follow_symlinks=False)
+        except (FileNotFoundError, NotADirectoryError):
+            continue  # a folder without a state file is not a run
+        except OSError:
+            refused.append((name, "not readable"))
+            continue
+        finally:
+            os.close(folder_fd)
+        timed.append((name, info.st_mtime))
+    timed.sort(key=lambda item: (-item[1], item[0]))
+    return timed, refused
+
+
+def scan(root, cache: dict | None = None) -> dict:
+    """The summary document of the runs under ``root`` (WorkError: root unusable)."""
+    root = str(root)
+    work = open_work(root)
+    runs: list[tuple[float, str, dict]] = []
+    more = False
+    try:
+        timed, skips = candidates(work)
+        reads = 0
+        for folder, _ in timed:
+            if len(runs) >= MAX_PROJECTS or reads >= MAX_READS:
+                more = True
+                break
+            reads += 1
+            try:
+                mtime, summary = read_in(work, folder, cache)
+            except Skip as exc:
+                skips.append((folder, str(exc)))
+                continue
+            runs.append((mtime, folder, summary))
+    finally:
+        os.close(work)
+    runs.sort(key=lambda r: (-r[0], r[1]))
+    current = None
+    if runs:
+        mtime, folder, summary = runs[0]
+        current = {"folder": clean(folder), "updated_at": mtime, **summary}
+    if cache is not None and len(cache) > 4 * MAX_READS:
+        cache.clear()
+    return {"schema": SCHEMA, "current": current, "other_runs": max(0, len(runs) - 1),
+            "more_runs": more,
+            "skipped": [{"folder": clean(f), "reason": r} for f, r in skips[:MAX_SKIPPED]],
+            "skipped_total": len(skips)}
+
+
+def encode(doc: dict) -> bytes:
+    body = json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    if len(body) > MAX_BODY:  # cannot happen within the limits above; never send more
+        body = json.dumps({"schema": SCHEMA, "error": "the summary is larger than 512 KiB"}
+                          ).encode("utf-8")
+    return body
+
+
+# --- the token -----------------------------------------------------------------------
+
+
+def read_token(path: str) -> bytes:
+    fd = os.open(path, OPEN_FLAGS)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_TOKEN_BYTES:
+            raise OSError("not a plain token file")
+        data = os.read(fd, MAX_TOKEN_BYTES + 1)
+    finally:
+        os.close(fd)
+    token = data.strip()
+    if not token or len(data) > MAX_TOKEN_BYTES:
+        raise OSError("empty or too long")
+    return token
+
+
+# --- the server ----------------------------------------------------------------------
+
+
+class Exporter:
+    def __init__(self, root: str, token_path: str, allow: list[str]):
+        self.root = root
+        self.token_path = token_path
+        self.allow = allow
+        self.cache: dict = {}
+        self.slots = asyncio.Semaphore(CONNECTIONS)
+        self.scan_task: asyncio.Task | None = None
+
+    async def allowed(self, peer: str) -> bool:
+        try:
+            ip = ipaddress.ip_address(peer.split("%", 1)[0])
+        except ValueError:
+            return False
+        if ip.is_loopback:
+            return True
+        loop = asyncio.get_running_loop()
+        for name in self.allow:
+            try:
+                infos = await loop.getaddrinfo(name, None, type=socket.SOCK_STREAM)
+            except OSError:
+                continue
+            if any(ipaddress.ip_address(info[4][0]) == ip for info in infos):
+                return True
+        return False
+
+    def run_scan(self) -> tuple[int, bytes]:
+        try:
+            return 200, encode(scan(self.root, self.cache))
+        except WorkError as exc:
+            return 503, encode({"schema": SCHEMA, "error": str(exc)})
+
+    async def shared_scan(self) -> tuple[int, bytes]:
+        """Concurrent requests share one scan."""
+        if self.scan_task is None or self.scan_task.done():
+            self.scan_task = asyncio.ensure_future(asyncio.to_thread(self.run_scan))
+        return await asyncio.shield(self.scan_task)
+
+    def authorized(self, headers: list[bytes]) -> bool | None:
+        """True or False for the request's token; None when the token cannot be read."""
+        try:
+            token = read_token(self.token_path)
+        except OSError:
+            return None
+        given = b""
+        for line in headers:
+            name, sep, value = line.partition(b":")
+            if sep and name.strip().lower() == b"authorization":
+                given = value.strip()
+        scheme, _, presented = given.partition(b" ")
+        if scheme.lower() != b"bearer":
+            return False
+        return hmac.compare_digest(presented.strip(), token)
+
+    async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        async with self.slots:
+            peer = (writer.get_extra_info("peername") or ("", 0))[0]
+            if not await self.allowed(peer):
+                log(f"refused a connection from {peer} (allowed: {', '.join(self.allow)} and "
+                    f"loopback)")
+                writer.close()
+                return
+            try:
+                head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=5)
+            except (asyncio.TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError,
+                    OSError):
+                writer.close()
+                return
+            if len(head) > HEADER_LIMIT:
+                await self.respond(writer, 400, b"bad request\n")
+                return
+            lines = head.split(b"\r\n")
+            parts = lines[0].decode("latin-1").split()
+            if len(parts) != 3 or not parts[2].startswith("HTTP/1."):
+                await self.respond(writer, 400, b"bad request\n")
+                return
+            method, path = parts[0], parts[1].split("?", 1)[0]
+            if path != "/v1/summary":
+                await self.respond(writer, 404, b"not found\n")
+                return
+            if method not in ("GET", "HEAD"):
+                await self.respond(writer, 405, b"method not allowed\n")
+                return
+            ok = self.authorized(lines[1:])
+            if ok is None:
+                log(f"cannot read the token at {self.token_path}; every request is refused")
+                await self.respond(writer, 503, b"the exporter cannot read its token\n")
+                return
+            if not ok:
+                log(f"refused a request from {peer}: wrong or missing token")
+                await self.respond(writer, 401, b"token refused\n")
+                return
+            status, body = await self.shared_scan()
+            await self.respond(writer, status, body, head_only=method == "HEAD",
+                               content_type="application/json")
+
+    @staticmethod
+    async def respond(writer: asyncio.StreamWriter, status: int, body: bytes,
+                      head_only: bool = False, content_type: str = "text/plain") -> None:
+        reasons = {200: "OK", 400: "Bad Request", 401: "Unauthorized", 404: "Not Found",
+                   405: "Method Not Allowed", 503: "Service Unavailable"}
+        head = (f"HTTP/1.1 {status} {reasons[status]}\r\n"
+                f"Content-Type: {content_type}; charset=utf-8\r\n"
+                f"Content-Length: {len(body)}\r\nCache-Control: no-store\r\n"
+                f"X-Content-Type-Options: nosniff\r\nConnection: close\r\n")
+        if status == 405:
+            head += "Allow: GET, HEAD\r\n"
+        if status == 401:
+            head += 'WWW-Authenticate: Bearer realm="bp-project-state"\r\n'
+        writer.write(head.encode("ascii") + b"\r\n" + (b"" if head_only else body))
+        try:
+            await writer.drain()
+        except OSError:
+            pass
+        writer.close()
+
+
+def parse_port(value: str) -> int:
+    if not value.isdigit() or not 1 <= int(value) <= 65535:
+        raise SystemExit(f"bp-project-state: BP_STATE_PORT must be a port number, got {value!r}")
+    return int(value)
+
+
+async def amain() -> int:
+    root = os.environ.get("BP_STATE_ROOT", "/work")
+    token = os.environ.get("BP_STATE_TOKEN", "/secrets/project-state/token")
+    host = os.environ.get("BP_STATE_LISTEN", "0.0.0.0")
+    port = parse_port(os.environ.get("BP_STATE_PORT", "8300"))
+    allow = [n.strip() for n in os.environ.get("BP_STATE_ALLOW", "front").split(",") if n.strip()]
+    exporter = Exporter(root, token, allow)
+    server = await asyncio.start_server(exporter.handle, host, port, limit=HEADER_LIMIT)
+    log(f"serving the summary of {root} on {host}:{port}; allowed: {', '.join(allow)} and "
+        f"loopback")
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(sig, stop.set)
+    async with server:
+        await stop.wait()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(asyncio.run(amain()))

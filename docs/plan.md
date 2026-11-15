@@ -51,7 +51,7 @@ repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/plan.md (github.com/Bulle
 >   ```
 >   compose.yaml                 # project bulletproofsoftware; only -front publishes, on 127.0.0.1:${BP_FRONT_PORT:-8080}
 >   compose.test.yaml            # test override: the local images dev.env names, front on a random loopback port
->   dev.env                      # the three own-image variables as the local :dev names (docker compose --env-file dev.env build)
+>   dev.env                      # the own-image variables (four since Task 1.8) as the local :dev names (docker compose --env-file dev.env build)
 >   components.lock
 >   build/fetch_components.py    # --verify-only | fetch <name> --dest DIR; runs on the host or in CI, into the build context
 >   build/check_arch.sh

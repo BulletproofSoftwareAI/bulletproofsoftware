@@ -9,7 +9,9 @@ Every store light is an authenticated request with a probe-only credential from
 The -python-services light and the light of each of its s6 services come from
 stack-gateway's GET /healthz/services, which runs every service's own check;
 stack-gateway's own entry is the -python-services light. The front light asks
-GET /healthz/front through Caddy, which only bphome answers.
+GET /healthz/front through Caddy, which only bphome answers. The workspace light is
+the project-state exporter's authenticated summary request (project.py), which also
+fills the current-project band.
 
 Each probe keeps its own time limits under the collector's 4 s cap, reads at most
 64 KiB, and returns Results; the collector turns an exception into a red light.
@@ -51,8 +53,10 @@ def _header_safe(value: str) -> str:
 
 
 async def http_get(host: str, port: int, path: str,
-                   headers: tuple[tuple[str, str], ...] = ()) -> tuple[int, bytes]:
-    """One HTTP/1.0 GET; returns the status and the body (at most 64 KiB)."""
+                   headers: tuple[tuple[str, str], ...] = (),
+                   limit: int = MAX_RESPONSE) -> tuple[int, bytes]:
+    """One HTTP/1.0 GET; returns the status and the body (at most ``limit`` bytes, 64 KiB
+    unless the caller allows more)."""
     reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), TIMEOUT_S)
     try:
         lines = [f"GET {path} HTTP/1.0", f"Host: {host}:{port}", "User-Agent: bphome-light",
@@ -65,8 +69,8 @@ async def http_get(host: str, port: int, path: str,
             if not chunk:
                 break
             data += chunk
-            if len(data) > MAX_RESPONSE:
-                raise ProbeError(f"GET {path} answered more than {MAX_RESPONSE // 1024} KiB")
+            if len(data) > limit:
+                raise ProbeError(f"GET {path} answered more than {limit // 1024} KiB")
     finally:
         writer.close()
     head, sep, body = data.partition(b"\r\n\r\n")
@@ -234,6 +238,7 @@ def front_source(store, host: str = "127.0.0.1", port: int = 8080) -> Source:
     return Source("front", ("front",), probe)
 
 
-def default_sources(store) -> list[Source]:
+def default_sources(store, project) -> list[Source]:
+    from .project import workspace_source
     return [postgres_source(store), qdrant_source(store), valkey_source(store),
-            gateway_source(store), front_source(store)]
+            gateway_source(store), workspace_source(store, project), front_source(store)]

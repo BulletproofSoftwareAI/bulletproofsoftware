@@ -23,7 +23,7 @@ repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/design.md (github.com/Bul
 - **Stack `bulletproofsoftware`:** one `compose.yaml`, project name `bulletproofsoftware`. Docker Desktop shows it as one row.
 - **Install:** download `compose.yaml` and the release's `images.lock`, run `docker compose --env-file images.lock up -d`, then open `http://localhost:8080`.
 - **Upgrade:** download the new release's `compose.yaml` and `images.lock`, then `docker compose --env-file images.lock pull && docker compose --env-file images.lock up -d`.
-- **Own images are named by digest.** `images.lock` sets `BP_INIT_IMAGE`, `BP_PYTHON_SERVICES_IMAGE` and `BP_FRONT_IMAGE` to `name@sha256:...` references, written by the release build from the digests the registry returned and checked by `build/check_images_lock.py`. `compose.yaml` has no default reference: without the file (or `--env-file dev.env`, which names the locally built `:dev` images for a local build) compose stops with an error, so an install never follows a tag that can be re-pointed.
+- **Own images are named by digest.** `images.lock` sets `BP_INIT_IMAGE`, `BP_PYTHON_SERVICES_IMAGE`, `BP_WORKSPACE_IMAGE` (Task 1.8) and `BP_FRONT_IMAGE` to `name@sha256:...` references, written by the release build from the digests the registry returned and checked by `build/check_images_lock.py`. `compose.yaml` has no default reference: without the file (or `--env-file dev.env`, which names the locally built `:dev` images for a local build) compose stops with an error, so an install never follows a tag that can be re-pointed.
 
 **Containers in `bulletproofsoftware`, grouped by runtime so each patch cycle is shared**
 

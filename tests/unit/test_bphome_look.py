@@ -30,6 +30,9 @@ TEXT_PAIRS = [
     ("blue-deep", "surface"), ("blue-deep", "paper"), ("blue-deep", "blue-wash"),
     ("pass", "pass-wash"), ("hold", "hold-wash"), ("fail", "fail-wash"),
     ("band-ink", "band"), ("band-ink", "band-2"), ("band-ink-2", "band"), ("band-ink-2", "band-2"),
+    # Task 1.8: the milestone track's numbers on its filled nodes, and the gate stamps.
+    ("band-ink", "band-fill"), ("band-pass", "band"), ("band-pass", "band-2"),
+    ("band-hold", "band"), ("band-hold", "band-2"), ("band-fail", "band"), ("band-fail", "band-2"),
 ]
 
 
@@ -120,6 +123,57 @@ def test_focus_is_visible_and_reduced_motion_is_respected():
     assert m and "animation:none" in m.group(1) and "transition:none" in m.group(1)
     # Any animation or transition is declared only outside that block, and is turned off by it.
     assert not re.search(r"@keyframes", CSS) or "animation:none" in m.group(1)
+
+
+def test_the_navigation_marks_hidden_entries_below_820_px():
+    """Below 820 px the navigation scrolls sideways inside its bar (owner's ruling,
+    2026-11-15). theme.js names the side or sides where entries are hidden in data-more;
+    the stylesheet fades that edge with a mask, which follows either theme. A focused
+    entry is scrolled clear of the fade with its outline (scroll-padding), instantly, and
+    the bar leaves room for the outline above and below. tests/container/test_browser.py
+    checks the same in Chromium at 400 px."""
+    narrow = re.search(r"@media \(max-width:820px\)\{(.*?)\n\}", CSS, re.S).group(1)
+    fade = int(re.search(r"--nav-fade:(\d+)px", narrow).group(1))
+    masks = {}
+    for side in ("end", "start", "both"):
+        selector = {"end": '.nav[data-more~="end"]', "start": '.nav[data-more~="start"]',
+                    "both": '.nav[data-more~="start"][data-more~="end"]'}[side]
+        rule = re.search(re.escape(selector) + r"\{([^}]*)\}", narrow)
+        assert rule, selector
+        masks[side] = rule.group(1)
+        assert "-webkit-mask-image:linear-gradient(" in rule.group(1), selector
+        assert ";mask-image:linear-gradient(" in rule.group(1), selector
+        assert "var(--nav-fade)" in rule.group(1), selector
+    assert "to right,#000 calc(100% - var(--nav-fade)),transparent" in masks["end"]
+    assert "to left,#000 calc(100% - var(--nav-fade)),transparent" in masks["start"]
+    # The rule for both sides comes last, so it wins over the two single-side rules.
+    assert narrow.index('[data-more~="start"][data-more~="end"]') > narrow.index(
+        '.nav[data-more~="start"]{')
+    nav = re.search(r"  \.nav\{([^}]*)\}", narrow).group(1)
+    pad = int(re.search(r"scroll-padding-inline:(\d+)px", nav).group(1))
+    # The outline is 2px wide and 2px off the entry (:focus-visible above).
+    assert pad >= fade + 4 and "overflow-x:auto" in nav
+    # The room for the outline is the list's own padding, and the list is as wide as its
+    # entries, so the scroll reaches past the last entry's outline.
+    row = re.search(r"  \.nav ul\{([^}]*)\}", narrow).group(1)
+    assert "width:max-content" in row and int(re.search(r"padding:(\d+)px", row).group(1)) >= 4
+    # With entries hidden on both sides, both edges fade.
+    assert ("to right,transparent,#000 var(--nav-fade),#000 calc(100% - var(--nav-fade)),"
+            "transparent") in masks["both"]
+    assert "aria-current" in JS
+    # At 360 px and less nothing fades while the keyboard is in the bar.
+    assert ("@media (max-width:360px){nav.nav[data-more]:focus-within{-webkit-mask-image:none;"
+            "mask-image:none}}") in CSS
+    code = re.sub(r"/\*.*?\*/|//[^\n]*", "", JS, flags=re.S)
+    assert 'nav.setAttribute("data-more", hidden.join(" "))' in code
+    assert 'nav.removeAttribute("data-more")' in code
+    assert 'addEventListener("scroll"' in code and 'addEventListener("focusin"' in code
+    assert 'scrollIntoView({block: "nearest", inline: "nearest"})' in code
+    # The current entry is placed by moving the bar only; scrollIntoView, which can move the
+    # page as well, is used for a focused entry alone.
+    assert code.count("scrollIntoView") == 2 and "nav.scrollLeft +=" in code
+    # No smooth scrolling: reduced motion needs nothing more than the stylesheet's block.
+    assert "smooth" not in code and "scroll-behavior:smooth" not in CSS.replace(" ", "")
 
 
 def test_the_theme_script_uses_local_storage_and_requests_nothing():
