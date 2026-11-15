@@ -776,6 +776,54 @@ def test_stores_check_that_never_returns_is_killed_and_keeps_the_marker(stores):
     assert stores.events() == [("alpha", "check-timeout 2")]
 
 
+def test_stores_check_timeout_kills_a_detached_grandchild(stores):
+    """Review S1 finding 2, loop 2: the time limit kills the check's whole process group,
+    including a grandchild the check detached (its parent exits, so it is no longer the
+    check's child and pgrep -P cannot find it). The grandchild writes a heartbeat; once
+    the runner has returned, the heartbeat must stop."""
+    beat = stores.env.tmp / "heartbeat"
+    pidfile = stores.env.tmp / "grandchild-pid"
+    stores.step("10-alpha.sh", check=(
+        f"( /bin/sh -c 'echo $$ > \"{pidfile}\"; while :; do echo beat >> \"{beat}\"; "
+        f"sleep 0.2; done' & )\n"
+        "while :; do :; done"))
+    stores.marks.mkdir()
+    stores.marker("alpha").write_text("2026-01-01T00:00:00Z\n")
+    stores.env.extra["BP_CHECK_TIMEOUT"] = "2"
+    try:
+        proc = stores.run_bounded(timeout=20)
+        size = beat.stat().st_size if beat.exists() else 0
+        time.sleep(1.2)
+        after = beat.stat().st_size if beat.exists() else 0
+    finally:
+        pid = int(pidfile.read_text()) if pidfile.exists() and pidfile.read_text().strip() else 0
+        survived = bool(pid) and alive(pid)
+        if survived:
+            os.kill(pid, signal.SIGKILL)
+    assert pid, "the detached grandchild never started"
+    assert size > 0, "the grandchild never wrote its heartbeat"
+    assert after == size and not survived, "the detached grandchild survived the time limit"
+    assert proc.returncode == 6, (proc.returncode, proc.stderr)
+    assert stores.marker("alpha").read_text() == "2026-01-01T00:00:00Z\n"
+    assert stores.runs("alpha") == 0
+    assert stores.events() == [("alpha", "check-timeout 2")]
+
+
+def test_stores_check_that_cannot_be_bounded_fails_closed(stores):
+    """Without the means to bound a check (here: no interpreter for the supervisor), the
+    runner stops at once with exit 6, keeps the marker and does not run the step: it
+    never runs a check it cannot stop."""
+    stores.step("10-alpha.sh", check="exit 0")
+    stores.marks.mkdir()
+    stores.marker("alpha").write_text("2026-01-01T00:00:00Z\n")
+    stores.env.extra["BP_PYTHON"] = str(stores.env.tmp / "no-python")
+    proc = stores.run_bounded()
+    assert proc.returncode == 6, (proc.returncode, proc.stderr)
+    assert "cannot run the check of 10-alpha.sh under its time limit" in proc.stderr
+    assert stores.marker("alpha").read_text() == "2026-01-01T00:00:00Z\n"
+    assert stores.runs("alpha") == 0
+
+
 def test_stores_check_that_returns_in_time_is_unaffected_by_the_limit(stores):
     stores.step("10-alpha.sh", check="sleep 1; exit 0")
     stores.marks.mkdir()
