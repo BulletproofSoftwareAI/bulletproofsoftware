@@ -16,8 +16,8 @@
 # Environment:
 #   BP_PYTHON             the interpreter, default /usr/bin/python3
 #   BP_QDRANT_COLLECTION  the script, default /opt/bp/lib/qdrant-collection
-#   BP_SECRET, BP_QDRANT_HOST, BP_QDRANT_PORT and the helper's own variables pass
-#   through to the script.
+#   BP_SECRET and the secret helper's own variables pass through to the script,
+#   which always talks to qdrant:6333 (no endpoint variable).
 #
 # Output: the script's one line on stderr; never the key.
 # Exit codes: 0 the collection exists; 2 the interpreter or the script is missing;

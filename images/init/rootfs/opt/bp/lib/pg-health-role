@@ -27,11 +27,11 @@ server logs neither the statement nor, when it fails, its text (measured on the 
 Postgres 16.15, 2026-11-15, simple and extended protocol, with a control without the
 SETs). A failure is reported by SQLSTATE only: a server message can quote a statement.
 
-Hosts. The passwords go only to the stack's own Postgres: BP_POSTGRES_HOST must be the
-service name postgres (the default) or 127.0.0.1, checked before any secret is read.
+Endpoint. The passwords go only to the stack's own Postgres, postgres:5432 (ENDPOINT,
+a constant): nothing in the environment can point them elsewhere.
 
 Environment: BP_SECRET (default /opt/bp/lib/secret; the helper's own variables pass
-through), BP_POSTGRES_HOST (default postgres), BP_POSTGRES_PORT (default 5432).
+through).
 
 Output: one line on stderr. Exit codes: 0 done (or, for --check, bp_health logs in);
 1 Postgres refused or could not be reached; 2 usage or configuration error; 3 the probe
@@ -53,7 +53,8 @@ PROG = "pg-health-role"
 ROLE = "bp_health"
 CLAUSE = ("LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS "
           "CONNECTION LIMIT 4")
-ALLOWED_HOSTS = ("postgres", "127.0.0.1")
+# The only place either password is ever sent: the compose service on the internal network.
+ENDPOINT = ("postgres", 5432)
 SESSION = ("SET log_statement = 'none'", "SET log_min_error_statement = 'panic'")
 TIMEOUT_S = 10
 BASE64URL = re.compile(r"[A-Za-z0-9_-]+")
@@ -105,7 +106,8 @@ def sqlstate(exc: Exception) -> str:
     return code if re.fullmatch(r"[0-9A-Z]{5}", code) else "unknown"
 
 
-def reconcile(host: str, port: int) -> int:
+def reconcile() -> int:
+    host, port = ENDPOINT
     rc, superuser = read_secret("postgres-superuser")
     if rc:
         return rc
@@ -159,7 +161,8 @@ def reconcile(host: str, port: int) -> int:
     return 0
 
 
-def check(host: str, port: int) -> int:
+def check() -> int:
+    host, port = ENDPOINT
     rc, probe = read_secret("postgres-bp-health")
     if rc:
         return rc
@@ -192,16 +195,7 @@ def main(argv: list[str]) -> int:
     if argv not in ([], ["--check"]):
         say("usage: pg-health-role [--check]")
         return 2
-    host = os.environ.get("BP_POSTGRES_HOST") or "postgres"
-    if host not in ALLOWED_HOSTS:
-        say("BP_POSTGRES_HOST must be postgres (or 127.0.0.1 for a test); no secret is read")
-        return 2
-    port_text = os.environ.get("BP_POSTGRES_PORT") or "5432"
-    if not port_text.isascii() or not port_text.isdigit() or not 1 <= int(port_text) <= 65535:
-        say("BP_POSTGRES_PORT must be a port number from 1 to 65535")
-        return 2
-    port = int(port_text)
-    return check(host, port) if argv == ["--check"] else reconcile(host, port)
+    return check() if argv == ["--check"] else reconcile()
 
 
 if __name__ == "__main__":

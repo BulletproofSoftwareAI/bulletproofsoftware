@@ -16,8 +16,8 @@
 # Environment:
 #   BP_PG_PYTHON   the venv's interpreter, default /opt/bp/venv/bin/python3
 #   BP_PG_ROLE     the script, default /opt/bp/lib/pg-health-role
-#   BP_SECRET, BP_POSTGRES_HOST, BP_POSTGRES_PORT and the helper's own variables
-#   pass through to the script.
+#   BP_SECRET and the secret helper's own variables pass through to the script,
+#   which always talks to postgres:5432 (no endpoint variable).
 #
 # Output: the script's one line on stderr; never a password.
 # Exit codes: 0 the role is in place; 2 the interpreter or the script is missing;
