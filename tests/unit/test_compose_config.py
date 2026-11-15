@@ -19,8 +19,11 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 ETC = REPO_ROOT / "images" / "init" / "rootfs" / "opt" / "bp" / "etc"
 CONTAINER_TESTS = REPO_ROOT / "tests" / "container"
 
-SERVICES = {"init", "postgres", "qdrant", "valkey", "python-services", "workspace", "front"}
-ONE_SHOT = {"init"}
+# firststart (Task 2.1, spec call 1): the second one-shot, on the init image, running the
+# store steps (init stores).
+SERVICES = {"init", "firststart", "postgres", "qdrant", "valkey", "python-services", "workspace",
+            "front"}
+ONE_SHOT = {"init", "firststart"}
 STORES = {"postgres", "qdrant", "valkey"}
 OWN_ROLES = {"init", "python-services", "workspace", "front"}
 OWN_IMAGE = "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-{role}:{tag}"
@@ -49,7 +52,7 @@ VENDOR_USERS = {"postgres": "999:999", "qdrant": "1000:1000", "valkey": "999:100
 # Which secrets directory (secret-groups service) each container mounts.
 SECRET_DIRS = {"postgres": "postgres", "qdrant": "qdrant", "valkey": "valkey",
                "python-services": "event-router", "workspace": "project-state",
-               "front": "bphome"}
+               "front": "bphome", "firststart": "firststart"}
 # The work volume (Task 1.8): the conductor's runs, written by the terminal's user bp
 # from Milestone 4 on, read in this build only by the exporter in -workspace.
 WORK_OWNER = ("7400", "7300", "0750")
@@ -353,8 +356,12 @@ def test_stores_only_on_internal_network():
             assert nets == {"edge", "internal", "work"}
         elif name == "workspace":
             assert nets == {"work"}
-        elif name in ONE_SHOT:
+        elif name == "init":
+            # init generates the secrets the stores read, so it runs before them, offline.
             assert spec.get("network_mode") == "none" and not nets
+        elif name == "firststart":
+            # The store steps talk to Postgres and Qdrant (Task 2.1, spec call 1, rule split).
+            assert nets == {"internal"} and spec.get("network_mode") is None
         else:
             assert nets == {"internal"}, (name, nets)
 
@@ -630,6 +637,51 @@ def test_volume_owners_match_each_writer():
     assert owners["postgres-data"][2] == "0700", "initdb needs PGDATA at 0700"
 
 
+def test_firststart_is_the_init_image_running_the_store_steps():
+    """Task 2.1, spec call 1: the second one-shot runs the init image (no build key of its
+    own, never pulled in tests) with the one argument `stores`, as init's user, with only its
+    own secret group, the state volume read-write and its own secrets directory read-only."""
+    for cfg in (base(), merged(), config("compose.yaml", env_file=None, **own_digest_env())):
+        init, fs = services(cfg)["init"], services(cfg)["firststart"]
+        assert fs["image"] == init["image"]
+        assert "build" not in fs
+        assert fs["command"] == ["stores"] and not fs.get("entrypoint")
+        assert fs["user"] == init["user"] == "7000:7000"
+        assert fs["group_add"] == ["7007"]
+        assert fs["tmpfs"] == ["/tmp"]
+        assert not fs.get("ports") and not fs.get("expose") and not fs.get("environment")
+        assert [(v["source"], v["target"], bool(v.get("read_only")),
+                 (v.get("volume") or {}).get("subpath")) for v in fs["volumes"]] == [
+            ("state", "/state", False, None), ("secrets", "/secrets/firststart", True, "firststart")]
+    assert services(merged())["firststart"]["pull_policy"] == "never"
+
+
+def test_state_volume_has_one_writer_and_the_init_image_owns_it():
+    """Task 2.1, spec call 5: firststart writes /state; init mounts it read-only for the
+    volume check; no other service mounts it. Its root is init's uid, 0700, made in the image
+    at both mount points so a fresh volume gets that owner whichever container mounts it
+    first (a mount point the image lacks is root 0755: measured 2026-11-15)."""
+    for cfg in (base(), merged()):
+        users = {n: (v["target"], bool(v.get("read_only")))
+                 for n, s in services(cfg).items() for v in s.get("volumes") or []
+                 if v.get("source") == "state"}
+        assert users == {"firststart": ("/state", False), "init": ("/mnt/volumes/state", True)}
+    assert ["state", "7000", "7000", "0700"] in read_table("volume-owners")
+    dockerfile = (REPO_ROOT / "images" / "init" / "Dockerfile").read_text()
+    assert re.search(r"mkdir -p /state && chown 7000:7000 /state && chmod 0700 /state",
+                     dockerfile), "the init image does not pre-create /state"
+
+
+def test_firststart_holds_exactly_the_three_copies():
+    """Task 2.1, spec call 3: its own directory (group 7007) holds copies of the Postgres
+    superuser password, the probe password and Qdrant's key, and no generated secret."""
+    assert dict(read_table("secret-groups"))["firststart"] == "7007"
+    assert [r for r in read_table("secrets") if r[0] == "firststart"] == []
+    assert sorted(tuple(r) for r in read_table("shared-secrets") if r[2] == "firststart") == [
+        ("postgres", "bp-health", "firststart"), ("postgres", "superuser", "firststart"),
+        ("qdrant", "api-key", "firststart")]
+
+
 # --- order and images ----------------------------------------------------------------
 
 
@@ -649,6 +701,16 @@ def test_dependencies():
     assert set(services(cfg)["workspace"]["depends_on"]) == {"init"}
     assert "workspace" not in services(cfg)["front"]["depends_on"]
     assert services(cfg)["init"]["restart"] == "no"
+    # Task 2.1, spec calls 1 and 2: firststart waits for init and the two stores its steps
+    # use (not Valkey); only python-services waits for firststart, and front waits through it.
+    fs = services(cfg)["firststart"]["depends_on"]
+    assert {s: fs[s]["condition"] for s in fs} == {
+        "init": "service_completed_successfully", "postgres": "service_healthy",
+        "qdrant": "service_healthy"}
+    assert services(cfg)["firststart"]["restart"] == "no"
+    assert py["firststart"]["condition"] == "service_completed_successfully"
+    waiters = {n for n, s in services(cfg).items() if "firststart" in (s.get("depends_on") or {})}
+    assert waiters == {"python-services"}
     for name in long_running(cfg):
         assert services(cfg)[name]["restart"] == "unless-stopped", name
 
@@ -927,8 +989,9 @@ def test_scripts_take_secrets_only_from_their_own_files():
 
 # --- top-level volumes ---------------------------------------------------------------
 
+# state (Task 2.1, spec call 5): the store steps' markers and log.
 VOLUMES = {"secrets", "postgres-data", "qdrant-data", "valkey-data", "event-router-data",
-           "work"}
+           "work", "state"}
 
 
 def volume_violations(cfg: dict, raw: dict) -> list[str]:

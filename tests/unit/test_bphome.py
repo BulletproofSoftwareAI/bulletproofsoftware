@@ -39,8 +39,11 @@ from bphome.secrets import SecretStore  # noqa: E402
 
 BUNDLE = (REPO_ROOT / "images" / "python-services" / "rootfs" / "etc" / "s6-overlay"
           / "user-bundles.d" / "user" / "contents.d")
-# The one compose service without a light, and why (plan Revision 6, call 4).
-EXEMPT = {"init": "one-shot: it runs once at start and exits; it has no service to light"}
+# The compose services without a light, and why (plan Revision 6, call 4): the one-shots.
+EXEMPT = {"init": "one-shot: it runs once at start and exits; it has no service to light",
+          # Task 2.1, spec call 8.
+          "firststart": "one-shot: it runs the store steps once at start and exits; it has no "
+                        "service to light"}
 WRITE_METHODS = ("POST", "PUT", "PATCH", "DELETE", "OPTIONS")
 NAMES = [spec.name for spec in LIGHTS]
 # The exporter's answer with no run in /work (Task 1.8).
