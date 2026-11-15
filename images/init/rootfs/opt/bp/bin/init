@@ -284,9 +284,10 @@ run_stores() {
   done
 
   check_state
-  # A temporary marker left by a run that was killed at its flush, and a check
-  # result left by a run that was killed while a check ran.
-  rm -f -- "$MARKS"/.*.done.tmp.* "$MARKS"/.check-result.*
+  # A temporary marker left by a run that was killed at its flush, a check result
+  # left by a run that was killed while a check ran, and a write probe left by a run
+  # killed inside check_state (this run's own probe is already removed).
+  rm -f -- "$MARKS"/.*.done.tmp.* "$MARKS"/.check-result.* "$MARKS"/.probe.*
 
   # A marker whose name is not a store-step name is counted, never printed or logged:
   # its bytes (a newline, a forged log line, anything) stay out of the log.
