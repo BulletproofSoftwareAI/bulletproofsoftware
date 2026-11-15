@@ -353,6 +353,32 @@ def test_a_secret_cut_short_by_a_length_limit_is_redacted_too():
     assert short == secret[:10] and project_text(short, [secret]) == "[redacted]"
 
 
+def test_a_secret_with_white_space_in_it_is_redacted():
+    """Spaces are collapsed for display; a secret value holding a tab or a line break is
+    redacted before that."""
+    for secret in ("ABCD\tEFGH", "line one\nline two", "two  spaces"):
+        shown = project_text("before " + secret + " after", [secret])
+        assert shown == "before [redacted] after", (secret, shown)
+
+
+def test_a_status_word_is_a_gate_even_when_a_secret_begins_with_it():
+    """The beginning of a secret at the end of a text is redacted, but a word of the fixed
+    status vocabulary stays a gate; any other beginning of the secret is no gate."""
+    secret = "passphrase123-" + "x" * 20
+    doc = {"schema": "bp-project-state/1", "other_runs": 0, "more_runs": False,
+           "skipped": [], "skipped_total": 0,
+           "current": {"folder": "p", "updated_at": 1.0, "name": "p", "milestones": None,
+                       "milestones_total": 0, "step": None,
+                       "tasks": {"completed": None, "blocked": None, "failed": None},
+                       "gates": [{"name": "qa", "value": "pass"},
+                                 {"name": "leak", "value": "passphrase1"},
+                                 {"name": "ciso", "value": "FAIL"}],
+                       "gates_total": 3, "problems": []}}
+    cur = normalize(doc, [secret])["current"]
+    assert cur["gates"] == [{"name": "qa", "value": "pass"}, {"name": "ciso", "value": "fail"}]
+    assert cur["gates_total"] == 2
+
+
 def test_a_gate_value_never_carries_the_beginning_of_a_secret(home, tmp_path, secrets_dir):
     """The exporter cuts a gate value to its status word, which can end inside a secret
     value (one with "--" or "(" in it): the page shows no such gate."""

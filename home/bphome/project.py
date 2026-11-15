@@ -80,14 +80,20 @@ class ProjectCache:
 # --- checking the summary ----------------------------------------------------------------
 
 
-def text(value, secrets: list[str]) -> str:
+def text(value, secrets: list[str], partial: bool = True) -> str:
     """One untrusted string: control, format and line-separator characters become
-    spaces, secret values are redacted (and the beginning of one, MIN_PART characters or
-    more, at the end of the text, where a cut may have left it), at most 300 characters."""
+    spaces, secret values are redacted (and, unless partial is False, the beginning of
+    one, MIN_PART characters or more, at the end of the text, where a cut may have left
+    it), at most 300 characters."""
     if not isinstance(value, str):
         raise ValueError("a text field is not a string")
+    forms = sorted({f for v in secrets if v for f in _forms(v) if f}, key=len, reverse=True)
+    # Before the spaces are collapsed too: a secret value may hold a tab or a line break.
+    raw = value[:MAX_TEXT * 4]
+    for form in forms:
+        raw = raw.replace(form, REDACTED)
     out, space = [], False
-    for ch in value[:MAX_TEXT * 4]:
+    for ch in raw:
         if ch.isspace() or unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp", "Cs"):
             space = True
             continue
@@ -96,7 +102,6 @@ def text(value, secrets: list[str]) -> str:
         space = False
         out.append(ch)
     clean = "".join(out)
-    forms = sorted({f for v in secrets if v for f in _forms(v) if f}, key=len, reverse=True)
     for form in forms:
         clean = clean.replace(form, REDACTED)
     # A length limit (the exporter's or the one above) or the exporter's cut of a gate
@@ -105,7 +110,7 @@ def text(value, secrets: list[str]) -> str:
     ended = clean.endswith("…")
     body = clean[:-1] if ended else clean
     part = max((k for form in forms for k in range(MIN_PART, len(form))
-                if body.endswith(form[:k])), default=0)
+                if body.endswith(form[:k])), default=0) if partial else 0
     if part:
         body = body[:-part] + REDACTED
     clean = body + ("…" if ended else "")
@@ -175,7 +180,12 @@ def gate_of(gate: dict, secrets: list[str]) -> dict | None:
         return None
     word = status_of(text(value, secrets))
     if word is None:
-        return None
+        # A word of the fixed status vocabulary tells nothing about a secret that happens
+        # to begin with it ("pass" and a secret "passphrase…"): it stays a gate.
+        plain = status_of(text(value, secrets, partial=False))
+        if plain is None or plain.replace("-", "_") not in GATE_STATUSES | set(STATUS_FORMS):
+            return None
+        word = plain
     return {"name": text(gate.get("name"), secrets) or UNNAMED, "value": word}
 
 
