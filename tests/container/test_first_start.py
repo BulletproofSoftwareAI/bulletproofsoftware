@@ -261,6 +261,29 @@ def test_postgres_health_role_reconciled(stack_factory):
     assert_healthz_ok(stack)
 
 
+def test_postgres_health_role_drift_reconciled(stack):
+    """Review of S3, finding 4: a bp_health that gained attributes, lost its connection
+    limit and joined a role still logs in, but on the next `up` its check finds the drift:
+    the marker goes stale, the step runs again and the role is back to its clause."""
+    stack.wait_healthy()
+    before = events(stack)
+    psql(stack, "ALTER ROLE bp_health CREATEDB INHERIT CONNECTION LIMIT -1")
+    psql(stack, "GRANT pg_read_all_data TO bp_health")
+
+    stack.up()
+    assert stack.wait_exited("firststart") == 0, stack.logs("firststart")
+    stack.wait_healthy()
+    new = events(stack)[len(before):]
+    stale = new.index(("postgres-health-role", "stale"))
+    assert new[stale + 1:stale + 3] == [("postgres-health-role", "start"),
+                                        ("postgres-health-role", "done")], new
+    assert psql(stack, "SELECT rolcreatedb, rolinherit, rolconnlimit FROM pg_roles "
+                       "WHERE rolname = 'bp_health'") == "f|f|4"
+    assert psql(stack, "SELECT count(*) FROM pg_auth_members m JOIN pg_roles u "
+                       "ON u.oid = m.member WHERE u.rolname = 'bp_health'") == "0"
+    assert_healthz_ok(stack)
+
+
 def test_qdrant_collection_restored_after_volume_replaced(stack):
     """Spec calls 6 and 12: replace the Qdrant volume while state keeps its marker. On
     the next `up` the check finds no collection: the log shows "stale", the step runs

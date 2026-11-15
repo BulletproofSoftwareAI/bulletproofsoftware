@@ -1267,6 +1267,11 @@ def test_qdrant_step_through_the_runner_once_skipped_then_stale(env, qdrant, qdr
 PG_SUPERUSER = "EXAMPLEsuperuser" + "s" * 27
 PG_PROBE = "EXAMPLEprobe-pw_" + "p" * 27
 COMPOSE_CLAUSE = re.compile(r"CREATE ROLE bp_health (.+?) PASSWORD '%s'")
+# What CLAUSE means in pg_roles, written out here independently of the helper.
+CLAUSE_ATTRIBUTES = {"rolcanlogin": True, "rolsuper": False, "rolcreatedb": False,
+                     "rolcreaterole": False, "rolinherit": False, "rolreplication": False,
+                     "rolbypassrls": False, "rolconnlimit": 4}
+CLAUSE_ROW = list(CLAUSE_ATTRIBUTES.values())
 
 
 def load_pg_role():
@@ -1287,6 +1292,10 @@ class FakePgConnection:
     exists = False
     fail: dict[str, Exception] = {}
     connect_error: Exception | None = None
+    # bp_health's pg_roles row as the check reads it (None: no row), and its memberships
+    # as [granted role, grantor] rows.
+    role_row: list | None = None
+    memberships: list[list[str]] = []
 
     def __init__(self, **kwargs):
         if FakePgConnection.connect_error is not None:
@@ -1304,6 +1313,11 @@ class FakePgConnection:
                 raise exc
         if sql.startswith("SELECT 1 FROM pg_roles"):
             return [[1]] if FakePgConnection.exists else []
+        if sql.startswith("SELECT rolcanlogin"):
+            row = FakePgConnection.role_row
+            return [list(row)] if row is not None else []
+        if sql.startswith("SELECT r.rolname"):
+            return [list(m) for m in FakePgConnection.memberships]
         if sql == "SELECT 1":
             return [[1]]
         return None
@@ -1335,6 +1349,8 @@ def pg(tmp_path, monkeypatch):
     FakePgConnection.exists = False
     FakePgConnection.fail = {}
     FakePgConnection.connect_error = None
+    FakePgConnection.role_row = list(CLAUSE_ROW)
+    FakePgConnection.memberships = []
     monkeypatch.setattr(module, "Connection", FakePgConnection)
     module.calls_file = calls
     module.root = root
@@ -1372,7 +1388,7 @@ def test_pg_role_creates_a_missing_role_with_logging_off_first(pg, capsys):
     assert conn.statements[:2] == ["SET log_statement = 'none'",
                                    "SET log_min_error_statement = 'panic'"]
     assert conn.statements[2] == "SELECT 1 FROM pg_roles WHERE rolname = 'bp_health'"
-    assert conn.statements[3:] == [pg.create_sql(PG_PROBE)]
+    assert conn.statements[3:] == [pg.create_sql(PG_PROBE), pg.MEMBERSHIPS_SQL]
     first_secret = next(i for i, s in enumerate(conn.statements) if PG_PROBE in s)
     assert first_secret == 3, "a statement carried the password before logging was off"
     assert conn.closed
@@ -1387,7 +1403,7 @@ def test_pg_role_alters_an_existing_role(pg, capsys):
     FakePgConnection.exists = True
     assert pg.main([]) == 0
     (conn,) = FakePgConnection.instances
-    assert conn.statements[3:] == [pg.alter_sql(PG_PROBE)]
+    assert conn.statements[3:] == [pg.alter_sql(PG_PROBE), pg.MEMBERSHIPS_SQL]
     assert capsys.readouterr().err.splitlines() == ["pg-health-role: updated bp_health"]
 
 
@@ -1396,7 +1412,8 @@ def test_pg_role_falls_back_to_alter_when_create_races(pg, capsys):
         {"S": "ERROR", "C": "42710", "M": 'role "bp_health" already exists'})}
     assert pg.main([]) == 0
     (conn,) = FakePgConnection.instances
-    assert conn.statements[3:] == [pg.create_sql(PG_PROBE), pg.alter_sql(PG_PROBE)]
+    assert conn.statements[3:] == [pg.create_sql(PG_PROBE), pg.alter_sql(PG_PROBE),
+                                   pg.MEMBERSHIPS_SQL]
     assert capsys.readouterr().err.splitlines() == ["pg-health-role: updated bp_health"]
 
 
@@ -1448,18 +1465,72 @@ def test_pg_role_without_its_secrets_exits_with_the_helpers_code(pg, capsys):
 
 
 def test_pg_role_check_logs_in_as_bp_health(pg, capsys):
-    """The check: the role exists and logs in with the probe password. It never reads the
-    superuser password and changes nothing."""
+    """The check: the role logs in with the probe password and its own pg_roles row and
+    memberships are exactly CLAUSE. It never reads the superuser password and changes
+    nothing."""
     assert pg.main(["--check"]) == 0
     (conn,) = FakePgConnection.instances
     assert conn.kwargs["user"] == "bp_health" and conn.kwargs["password"] == PG_PROBE
-    assert conn.statements == ["SELECT 1"]
+    assert conn.statements == [pg.ATTRIBUTES_SQL, pg.MEMBERSHIPS_SQL]
+    assert pg.ATTRIBUTES_SQL == ("SELECT " + ", ".join(CLAUSE_ATTRIBUTES)
+                                 + " FROM pg_roles WHERE rolname = current_user")
     assert helper_calls(pg) == ["firststart postgres-bp-health"]
     FakePgConnection.instances = []
     FakePgConnection.connect_error = pg.exceptions.DatabaseError(
         {"S": "FATAL", "C": "28P01", "M": 'password authentication failed for user "bp_health"'})
     assert pg.main(["--check"]) == 1
     assert "SQLSTATE 28P01" in capsys.readouterr().err
+
+
+def test_pg_role_clause_attributes_are_parsed_from_the_clause(pg):
+    """Review of S3, finding 4: the check's expected attributes come from CLAUSE itself, the
+    one source; a token it does not know, or an attribute CLAUSE leaves out, is an error."""
+    assert pg.expected_attributes() == CLAUSE_ATTRIBUTES
+    assert list(pg.expected_attributes()) == list(CLAUSE_ATTRIBUTES)
+    for bad in (pg.CLAUSE + " VALID UNTIL 'infinity'", pg.CLAUSE.replace("NOINHERIT ", ""),
+                pg.CLAUSE.replace("LIMIT 4", "LIMIT four")):
+        with pytest.raises(ValueError):
+            pg.expected_attributes(bad)
+
+
+@pytest.mark.parametrize("column, value", [
+    ("rolsuper", True), ("rolcreatedb", True), ("rolcreaterole", True), ("rolinherit", True),
+    ("rolreplication", True), ("rolbypassrls", True), ("rolconnlimit", -1),
+    ("rolconnlimit", 5)])
+def test_pg_role_check_fails_on_drift_from_the_clause(pg, capsys, column, value):
+    """Review of S3, finding 4 (MEDIUM): a bp_health that gained an attribute or lost its
+    connection limit still logs in, but the check exits 1 and names what drifted, so the
+    marker goes stale and the step reconciles the role."""
+    row = dict(CLAUSE_ATTRIBUTES, **{column: value})
+    FakePgConnection.role_row = list(row.values())
+    assert pg.main(["--check"]) == 1
+    err = capsys.readouterr().err
+    assert f"bp_health has drifted from its clause: {column}" in err
+    assert PG_PROBE not in err
+
+
+def test_pg_role_check_fails_without_its_row_or_with_a_membership(pg, capsys):
+    FakePgConnection.role_row = None
+    assert pg.main(["--check"]) == 1
+    assert "bp_health has no pg_roles row" in capsys.readouterr().err
+    FakePgConnection.role_row = list(CLAUSE_ROW)
+    FakePgConnection.memberships = [["pg_read_all_data", "postgres"]]
+    assert pg.main(["--check"]) == 1
+    assert "bp_health is a member of 1 other role" in capsys.readouterr().err
+
+
+def test_pg_role_step_revokes_every_membership(pg, capsys):
+    """CLAUSE grants no role, so the step removes any membership bp_health has gained
+    (each from its own grantor), quoting the names as identifiers."""
+    FakePgConnection.exists = True
+    FakePgConnection.memberships = [["pg_read_all_data", "postgres"], ['we"ird', "admin"]]
+    assert pg.main([]) == 0
+    (conn,) = FakePgConnection.instances
+    tail = conn.statements[conn.statements.index(pg.MEMBERSHIPS_SQL):]
+    assert tail == [pg.MEMBERSHIPS_SQL,
+                    'REVOKE "pg_read_all_data" FROM bp_health GRANTED BY "postgres"',
+                    'REVOKE "we""ird" FROM bp_health GRANTED BY "admin"']
+    assert capsys.readouterr().err.splitlines() == ["pg-health-role: updated bp_health"]
 
 
 def test_pg_role_refuses_unknown_arguments(pg):
