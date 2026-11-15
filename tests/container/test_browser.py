@@ -191,8 +191,9 @@ def check_nav_cue(nav: dict) -> None:
     """The navigation's cue (owner's ruling 2026-11-15, with Task 1.8). At 1440 px nothing
     is hidden and nothing is marked. At 400 px, in both themes: the edge where entries are
     hidden fades; Tab reaches every entry in order, each fully visible with its outline,
-    clear of any fade; the last one (System) ends the scroll, so only the start fades; and
-    the page itself never scrolls sideways."""
+    clear of any fade; the last one (System) ends the scroll, so only the start fades; the
+    page itself never scrolls sideways; and a page whose own entry is hidden at first
+    (/system) loads with it in view."""
     desktop = nav["desktop"]
     assert not desktop["hidden"] and desktop["more"] == "" and desktop["mask"] == "none", desktop
     for scheme in ("light", "dark"):
@@ -213,6 +214,10 @@ def check_nav_cue(nav: dict) -> None:
         last = steps[-1]["nav"]
         assert last["more"] == "start" and last["mask"].startswith("linear-gradient(to left"), \
             (scheme, last)
+        here = walk["current"]
+        bar = here["nav"]
+        assert here["text"] == "System" and bar["more"] == "start", (scheme, here)
+        assert inside(here["box"], bar["box"], bar["fade"], 0), (scheme, here)
         doc_width, body_width, inner, scroll_x = walk["sideways"]
         assert inner == 400 and doc_width <= 400 and body_width <= 400 and scroll_x == 0, \
             (scheme, walk["sideways"])

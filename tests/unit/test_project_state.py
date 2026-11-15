@@ -296,6 +296,15 @@ def test_only_statuses_are_gates(ps):
     assert none["gates"] == [] and none["gates_total"] == 0
 
 
+def test_control_and_format_characters_are_no_part_of_a_status(ps):
+    """The page drops control and format characters before it reads a status; the exporter
+    reads the same text, so a byte-order mark or a zero-width space hides no verdict."""
+    out = ps.summarize({"verification_status": {
+        "a": "\ufeffpass", "b": "\x00fail", "c": "needs-changes-block\u200b"}})
+    assert [(g["name"], g["value"]) for g in out["gates"]] == [
+        ("a", "pass"), ("b", "fail"), ("c", "needs-changes-block")]
+
+
 def test_a_gate_without_a_name_is_still_shown(ps):
     out = ps.summarize({"verification_status": {"": "fail", "\x00\t ": "pass"}})
     assert out["gates"] == [{"name": "unnamed", "value": "fail"},

@@ -348,6 +348,27 @@ def test_a_secret_cut_short_by_a_length_limit_is_redacted_too():
     assert project_text("ends with EXA…", [secret]) == "ends with EXA…"  # under 4 characters
     assert project_text("ends with EXAM…", [secret]) == "ends with [redacted]…"
     assert project_text("EXAM in the middle", [secret]) == "EXAM in the middle"
+    # A cut that leaves no "…": 1190 spaces before the secret collapse away in the exporter.
+    short = EXPORTER.clean(" " * 1190 + secret)
+    assert short == secret[:10] and project_text(short, [secret]) == "[redacted]"
+
+
+def test_a_gate_value_never_carries_the_beginning_of_a_secret(home, tmp_path, secrets_dir):
+    """The exporter cuts a gate value to its status word, which can end inside a secret
+    value (one with "--" or "(" in it): the page shows no such gate."""
+    client, collector, clock, _ = home
+    secret = "EXAMPLE-token--" + os.urandom(6).hex()
+    (secrets_dir / "project-state-token").write_text(secret)
+    put(tmp_path, "p", {"project_name": "p", "verification_status": {
+        "g": "pass-" + secret, "h": secret, "ok": "pass"}}, mtime=clock.t)
+    summary = scan(tmp_path)
+    assert {g["name"]: g["value"] for g in summary["current"]["gates"]}["g"] == "pass-EXAMPLE-token"
+    seed(home, summary)
+    run_round(collector)
+    page = client.get("/").text
+    assert "example-token" not in page.lower()
+    assert re.findall(r'<span class="stamp" data-kind="([a-z]+)">([^<]*)</span>',
+                      band_of(page)[1]) == [("ok", "pass")]
 
 
 def secret_values_store(collector: Collector) -> list[str]:

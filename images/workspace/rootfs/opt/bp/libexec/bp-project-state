@@ -373,7 +373,7 @@ def status_word(value) -> str | None:
     than MAX_STATUS characters is not a status."""
     if not isinstance(value, str):
         return None
-    raw = value.strip()
+    raw = clean(value)  # as the page reads it: control and format characters are no part
     lead = STATUS_SHAPE.match(raw.lower())
     if not lead or lead.end() > MAX_STATUS or lead.end() > len(raw):
         return None

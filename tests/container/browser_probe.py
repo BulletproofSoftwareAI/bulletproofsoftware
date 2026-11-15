@@ -54,6 +54,10 @@ FOCUSED = ("(() => { const e = document.activeElement; const cs = getComputedSty
            " return {text: e.textContent.trim(), in_nav: !!e.closest('nav.nav'),"
            " box: [r.left - ring, r.right + ring, r.top - ring, r.bottom + ring],"
            " outline: [cs.outlineStyle, cs.outlineWidth]}; })()")
+# The current page's entry in the navigation and its box.
+CURRENT = ("(() => { const e = document.querySelector('nav.nav [aria-current=page]');"
+           " const r = e.getBoundingClientRect();"
+           " return {text: e.textContent.trim(), box: [r.left, r.right, r.top, r.bottom]}; })()")
 SIDEWAYS = "[document.documentElement.scrollWidth, document.body.scrollWidth, innerWidth, scrollX]"
 
 
@@ -75,6 +79,11 @@ def nav_walk(browser, base: str, scheme: str, out: dict) -> dict:
         step["nav"] = page.evaluate(NAV)
         walk["steps"].append(step)
     walk["sideways"] = page.evaluate(SIDEWAYS)
+    # A page whose own entry is the last one: on load it is in view, clear of the fade.
+    page.goto(base + "/system", wait_until="networkidle")
+    page.evaluate("document.fonts.ready.then(() => true)")
+    walk["current"] = page.evaluate(CURRENT)
+    walk["current"]["nav"] = page.evaluate(NAV)
     ctx.close()
     return walk
 
