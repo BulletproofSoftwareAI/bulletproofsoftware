@@ -64,7 +64,7 @@ out["valkey_wrong"] = valkey([], "health", "not-the-password")
 out["valkey_default_user"] = valkey([["PING"]], "default", pw)
 pw = None
 
-def qdrant(method, path, token=None, body=None):
+def qdrant(method, path, token=None, body=None, limit=400):
     c = http.client.HTTPConnection("qdrant", 6333, timeout=5)
     headers = {"Content-Type": "application/json"}
     if token is not None:
@@ -74,7 +74,7 @@ def qdrant(method, path, token=None, body=None):
     r = c.getresponse()
     text = r.read().decode("utf-8", "replace")
     c.close()
-    return [r.status, text[:400]]
+    return [r.status, text[:limit]]
 
 tok = secret("qdrant-token")
 key = inp["api_key"]
@@ -84,7 +84,8 @@ q = out["qdrant"] = {}
 q["no_auth"] = qdrant("GET", "/collections")
 # First start has created bp_health (Task 2.1); it is never deleted or recreated here.
 q["token_list_before"] = qdrant("GET", "/collections", tok)
-q["token_read_bp_health"] = qdrant("GET", "/collections/bp_health", tok)
+# The whole collection info: the test parses it (it is longer than 400 characters).
+q["token_read_bp_health"] = qdrant("GET", "/collections/bp_health", tok, limit=65536)
 own = {"vectors": {"size": 1, "distance": "Dot"}}
 q["token_create"] = qdrant("PUT", "/collections/bp_health", tok, own)
 q["key_create_bp_health"] = qdrant("PUT", "/collections/bp_health", key, own)
@@ -102,7 +103,7 @@ q["wrong_signature"] = qdrant("GET", "/collections", wrong)
 q["expired"] = qdrant("GET", "/collections", inp["expired"])
 q["key_list"] = qdrant("GET", "/collections", key)
 q["key_cleanup"] = [qdrant("DELETE", "/collections/secretdata", key)[0]]
-q["token_read_bp_health_after"] = qdrant("GET", "/collections/bp_health", tok)
+q["token_read_bp_health_after"] = qdrant("GET", "/collections/bp_health", tok, limit=65536)
 tok = key = None
 print(json.dumps(out))
 '''
