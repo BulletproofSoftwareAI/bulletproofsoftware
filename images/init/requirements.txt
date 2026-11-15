@@ -1,0 +1,26 @@
+# The store steps' venv in the init image (Task 2.1, spec call 9): pg8000 for
+# lib/pg-health-role and exactly its dependency closure, nothing else. Each entry is
+# copied from home/requirements.txt (version, the wheel each architecture gets, and its
+# SHA-256), so the same cooldown review and cutoff apply; tests/unit/
+# test_init_requirements.py pins that the closure, the pins and the hashes agree.
+# images/init/Dockerfile installs it with pip --require-hashes --only-binary=:all:
+# --no-deps in its stores-builder stage only; the runtime gets the venv without pip.
+# cutoff=2026-10-31
+# asn1crypto: aarch64 asn1crypto-1.5.1-py2.py3-none-any.whl; x86_64 asn1crypto-1.5.1-py2.py3-none-any.whl
+asn1crypto==1.5.1 \
+    --hash=sha256:db4e40728b728508912cbb3d44f19ce188f218e9eba635821bb4b68564f8fd67
+# pg8000: aarch64 pg8000-1.31.6-py3-none-any.whl; x86_64 pg8000-1.31.6-py3-none-any.whl
+pg8000==1.31.6 \
+    --hash=sha256:1ffe27af94fa5b37ce6885b98d591dc75562ff076859bf50ca7729af59345a80
+# python-dateutil: aarch64 python_dateutil-3.0.0-py2.py3-none-any.whl; x86_64 python_dateutil-3.0.0-py2.py3-none-any.whl
+python-dateutil==3.0.0 \
+    --hash=sha256:3c79630202e4152c6add678446984236efe4f57e84d8e892aab0637bab82e9fd
+# scramp: aarch64 scramp-1.5.0-py3-none-any.whl; x86_64 scramp-1.5.0-py3-none-any.whl
+scramp==1.5.0 \
+    --hash=sha256:8280608f568e81da9e9c9d69cac1331b836622d9b48bf5c5e400e16129c6d1fa
+# six: aarch64 six-1.17.0-py2.py3-none-any.whl; x86_64 six-1.17.0-py2.py3-none-any.whl
+six==1.17.0 \
+    --hash=sha256:4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274
+# tzdata: aarch64 tzdata-2026.6-py2.py3-none-any.whl; x86_64 tzdata-2026.6-py2.py3-none-any.whl
+tzdata==2026.6 \
+    --hash=sha256:0a10eec6e13ef16b627fabed9a5f2ba61a62b1c67f327305f4e7e412a70b4aec

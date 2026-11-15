@@ -122,8 +122,11 @@ services:
     # bp_health, the home app's probe-only role (Task 1.7, plan Revision 6, call
     # 1): LOGIN, and no other attribute or grant. init has no network and ends
     # before the stores start, so an initdb .sql step creates it, in this
-    # container and only on a fresh volume (a volume made before has no such
-    # role: the light is red with a fix line; Task 2.1 owns the reconcile).
+    # container and only on a fresh volume. On every volume, fresh or older,
+    # firststart's 10-postgres-health-role step reconciles it (Task 2.1): the
+    # role is created if missing and its attributes and password are set, with
+    # the same attribute clause (lib/pg-health-role CLAUSE; the two are pinned
+    # equal by tests/unit/test_init_scripts.py).
     # printf is a shell builtin and writes the step to a tmpfs owned by 999,
     # umask 077, so the password never reaches an argv, the environment or an
     # image layer. The step turns statement logging off for its own session, so

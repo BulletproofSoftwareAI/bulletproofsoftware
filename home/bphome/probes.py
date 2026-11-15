@@ -34,11 +34,12 @@ __all__ = ["ProbeError", "default_sources", "front_source", "gateway_source", "p
 TIMEOUT_S = 3.5
 MAX_RESPONSE = 65536
 SERVICES_SCHEMA = "bp-service-health/1"
+# First start reconciles the bp_health role (the init image's lib/pg-health-role): it
+# creates or repairs it on any database volume, so the fix reruns first start.
 POSTGRES_ROLE_FIX = (
-    "The database volume is older than the bp_health role this light logs in with. Back up "
-    "what you need, then run docker compose down, docker volume rm "
-    "bulletproofsoftware_postgres-data and docker compose up -d (this deletes the database's "
-    "data)")
+    "First start sets up the bp_health role this light logs in with and has not finished. "
+    "Run docker compose --env-file images.lock up -d, which runs first start again, and "
+    "read the firststart container's log if it fails")
 # The collection the read-only token is scoped to; first start creates it (the init
 # image's lib/qdrant-collection).
 QDRANT_COLLECTION = "bp_health"

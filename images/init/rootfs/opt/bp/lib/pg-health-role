@@ -1,0 +1,208 @@
+#!/opt/bp/venv/bin/python3 -I
+"""pg-health-role: reconcile the home app's probe-only Postgres role, bp_health.
+
+Run by the store step /opt/bp/lib/firststart-stores/10-postgres-health-role.sh (and,
+with --check, by its .check) in bulletproofsoftware-firststart, on the internal network,
+with the init image's pg8000 venv (Task 2.1, spec calls 9 and 18).
+
+  pg-health-role          As the superuser: create bp_health if it is missing, or alter
+                          it, with CLAUSE and the stored probe password. A database made
+                          before Task 1.7 has no such role, and one whose role was
+                          dropped or whose probe password was rotated gets it back.
+                          Never drops anything, so it is safe to repeat from any point.
+  pg-health-role --check  As bp_health, with the probe password: log in and run SELECT 1.
+                          It never reads the superuser password and changes nothing.
+
+CLAUSE is the one attribute clause; compose.yaml's initdb step uses the same text for a
+fresh volume (tests/unit/test_init_scripts.py pins that the three are equal).
+
+Secrets. Both passwords are read through `secret firststart <name>` (firststart's
+copies; etc/shared-secrets), so a placeholder or malformed value is refused, and they
+travel only through a pipe from the helper and in-process to pg8000: never an argv,
+the environment, a log line or this script's output. CREATE and ALTER ROLE take no
+bound parameters, so the probe password is part of the statement text. It must be
+base64url (as every generated secret is), so it cannot break out of the literal. The
+session first sets log_statement = 'none' and log_min_error_statement = 'panic', so the
+server logs neither the statement nor, when it fails, its text (measured on the pinned
+Postgres 16.15, 2026-11-15, simple and extended protocol, with a control without the
+SETs). A failure is reported by SQLSTATE only: a server message can quote a statement.
+
+Hosts. The passwords go only to the stack's own Postgres: BP_POSTGRES_HOST must be the
+service name postgres (the default) or 127.0.0.1, checked before any secret is read.
+
+Environment: BP_SECRET (default /opt/bp/lib/secret; the helper's own variables pass
+through), BP_POSTGRES_HOST (default postgres), BP_POSTGRES_PORT (default 5432).
+
+Output: one line on stderr. Exit codes: 0 done (or, for --check, bp_health logs in);
+1 Postgres refused or could not be reached; 2 usage or configuration error; 3 the probe
+password is not base64url; otherwise the helper's exit code (3 refused, 4 absent, 5 I/O
+or permission), or 5 when the helper cannot be run.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import sys
+
+import pg8000.exceptions
+from pg8000.native import Connection
+
+PROG = "pg-health-role"
+ROLE = "bp_health"
+CLAUSE = ("LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS "
+          "CONNECTION LIMIT 4")
+ALLOWED_HOSTS = ("postgres", "127.0.0.1")
+SESSION = ("SET log_statement = 'none'", "SET log_min_error_statement = 'panic'")
+TIMEOUT_S = 10
+BASE64URL = re.compile(r"[A-Za-z0-9_-]+")
+
+
+def say(text: str) -> None:
+    print(f"{PROG}: {text}", file=sys.stderr)
+
+
+def literal(password: str) -> str:
+    if not BASE64URL.fullmatch(password):
+        raise ValueError("the probe password is not base64url")
+    return f"'{password}'"
+
+
+def create_sql(password: str) -> str:
+    return f"CREATE ROLE {ROLE} {CLAUSE} PASSWORD {literal(password)}"
+
+
+def alter_sql(password: str) -> str:
+    return f"ALTER ROLE {ROLE} {CLAUSE} PASSWORD {literal(password)}"
+
+
+def read_secret(name: str) -> tuple[int, str]:
+    try:
+        proc = subprocess.run([os.environ.get("BP_SECRET", "/opt/bp/lib/secret"), "firststart",
+                               name], input="", capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        say(f"cannot run the secret helper: {exc.__class__.__name__}")
+        return 5, ""
+    if proc.returncode != 0:
+        # The helper's stderr holds status or refusal lines only, never a value.
+        for line in proc.stderr.splitlines():
+            print(line, file=sys.stderr)
+        return proc.returncode, ""
+    return 0, proc.stdout.rstrip("\n")
+
+
+def close(conn) -> None:
+    try:
+        conn.close()
+    except (pg8000.exceptions.InterfaceError, OSError):
+        pass
+
+
+def sqlstate(exc: Exception) -> str:
+    info = exc.args[0] if exc.args and isinstance(exc.args[0], dict) else {}
+    code = str(info.get("C") or "")
+    return code if re.fullmatch(r"[0-9A-Z]{5}", code) else "unknown"
+
+
+def reconcile(host: str, port: int) -> int:
+    rc, superuser = read_secret("postgres-superuser")
+    if rc:
+        return rc
+    rc, probe = read_secret("postgres-bp-health")
+    if rc:
+        return rc
+    try:
+        create, alter = create_sql(probe), alter_sql(probe)
+    except ValueError as exc:
+        say(str(exc))
+        return 3
+    finally:
+        probe = ""
+    try:
+        conn = Connection(user="postgres", password=superuser, host=host, port=port,
+                          database="postgres", timeout=TIMEOUT_S,
+                          application_name="bp-firststart")
+    except pg8000.exceptions.DatabaseError as exc:
+        say(f"Postgres refused the superuser: SQLSTATE {sqlstate(exc)}")
+        return 1
+    except (pg8000.exceptions.InterfaceError, OSError) as exc:
+        say(f"cannot reach Postgres at {host}:{port}: {exc.__class__.__name__}")
+        return 1
+    finally:
+        superuser = ""
+    try:
+        for statement in SESSION:
+            conn.run(statement)
+        if conn.run(f"SELECT 1 FROM pg_roles WHERE rolname = '{ROLE}'"):
+            conn.run(alter)
+            done = "updated"
+        else:
+            try:
+                conn.run(create)
+                done = "created"
+            except pg8000.exceptions.DatabaseError as exc:
+                if sqlstate(exc) != "42710":  # duplicate_object: made meanwhile
+                    raise
+                conn.run(alter)
+                done = "updated"
+    except pg8000.exceptions.DatabaseError as exc:
+        say(f"Postgres refused the role step: SQLSTATE {sqlstate(exc)}")
+        return 1
+    except (pg8000.exceptions.InterfaceError, OSError) as exc:
+        say(f"lost Postgres at {host}:{port}: {exc.__class__.__name__}")
+        return 1
+    finally:
+        create = alter = ""
+        close(conn)
+    say(f"{done} {ROLE}")
+    return 0
+
+
+def check(host: str, port: int) -> int:
+    rc, probe = read_secret("postgres-bp-health")
+    if rc:
+        return rc
+    try:
+        conn = Connection(user=ROLE, password=probe, host=host, port=port, database="postgres",
+                          timeout=TIMEOUT_S, application_name="bp-firststart-check")
+    except pg8000.exceptions.DatabaseError as exc:
+        say(f"{ROLE} cannot log in: SQLSTATE {sqlstate(exc)}")
+        return 1
+    except (pg8000.exceptions.InterfaceError, OSError) as exc:
+        say(f"cannot reach Postgres at {host}:{port}: {exc.__class__.__name__}")
+        return 1
+    finally:
+        probe = ""
+    try:
+        rows = conn.run("SELECT 1")
+    except (pg8000.exceptions.DatabaseError, pg8000.exceptions.InterfaceError, OSError) as exc:
+        say(f"{ROLE} logged in but SELECT 1 failed: {exc.__class__.__name__}")
+        return 1
+    finally:
+        close(conn)
+    if rows != [[1]]:
+        say(f"{ROLE} logged in but SELECT 1 did not answer 1")
+        return 1
+    say(f"{ROLE} logs in")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    if argv not in ([], ["--check"]):
+        say("usage: pg-health-role [--check]")
+        return 2
+    host = os.environ.get("BP_POSTGRES_HOST") or "postgres"
+    if host not in ALLOWED_HOSTS:
+        say("BP_POSTGRES_HOST must be postgres (or 127.0.0.1 for a test); no secret is read")
+        return 2
+    port_text = os.environ.get("BP_POSTGRES_PORT") or "5432"
+    if not port_text.isascii() or not port_text.isdigit() or not 1 <= int(port_text) <= 65535:
+        say("BP_POSTGRES_PORT must be a port number from 1 to 65535")
+        return 2
+    port = int(port_text)
+    return check(host, port) if argv == ["--check"] else reconcile(host, port)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
