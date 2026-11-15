@@ -201,8 +201,10 @@ repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/plan.md (github.com/Bulle
 >    - **`10-postgres-health-role`.** It creates role `bp_health` if it is missing; otherwise it ALTERs the role to the full attribute clause plus the stored probe password. A 42710 race falls back to ALTER.
 >      - The clause is one constant, equal to the initdb step's clause in `compose.yaml` (call 18).
 >      - Client: `pg8000`, installed in a builder stage of the init image from a new `images/init/requirements.txt`. That file holds exactly pg8000's closure, at the versions and hashes already locked in `home/requirements.txt`; a test asserts the two files agree. There is no pip in the runtime image.
->      - CREATE and ALTER ROLE take no bound parameters, so the step first sets `log_statement='none'` and `log_min_error_statement='panic'` for its session. It refuses a password that is not base64url and never puts one in an argv, the environment or a log; errors are reported by SQLSTATE only.
->      - Its check: `bp_health` logs in with the probe password and runs `SELECT 1`.
+>      - CREATE and ALTER ROLE take no bound parameters, so the statement carries only the role's SCRAM-SHA-256 verifier, computed by the step (4096 iterations, a fresh salt), never the probe password. The step refuses a password that is not base64url and never puts one in an argv, the environment or a log; errors are reported by SQLSTATE only.
+>      - As defence in depth, before any role statement the session turns off every statement logger it can (`log_statement`, `log_min_error_statement`, `log_min_duration_statement`, `log_min_duration_sample`, `log_statement_sample_rate`, `log_transaction_sample_rate`, `log_duration`, and `auto_explain` and `pg_stat_statements` when loaded). It reads each back with SHOW and sends nothing unless all took effect. The initdb step in `compose.yaml`, which still sends the plaintext on a fresh volume, sets the same seven switches and checks them before CREATE ROLE.
+>      - The step also revokes any role membership `bp_health` has gained, since the clause grants none.
+>      - Its check: `bp_health` logs in with the probe password, and its own `pg_roles` row and memberships match the clause exactly. Any drift (an added attribute, a lost connection limit, a membership) makes the marker stale.
 >    - **`20-qdrant-health-collection`.** It runs GET `/collections/bp_health` and, on 404, PUT `{"vectors":{"size":1,"distance":"Dot"}}` with the API key. "Already exists" (409) is success (call 16). Its check: the GET answers 200.
 >    - The home app's Qdrant probe then reads `GET /collections/bp_health` with the read-only token.
 >    - `POSTGRES_ROLE_FIX` and `QDRANT_FIX` in `home/bphome/probes.py` tell the user to rerun first start with `docker compose --env-file images.lock up -d`. The comment on the postgres service in `compose.yaml` describes the reconcile.
@@ -242,12 +244,12 @@ repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/plan.md (github.com/Bulle
 >
 > **Added in review (slices S1 to S3), binding as built:**
 > - **Check time limit.** A `.check` runs under `BP_CHECK_TIMEOUT` (whole seconds, default 60) through `lib/run-bounded`, a small Python supervisor (no job control, `pgrep` or `setsid(1)`, so it behaves the same under dash, BusyBox ash and macOS sh).
->   - The check is the leader of its own session and process group. At the limit the whole group is killed, detached grandchildren included; the log says `check-timeout <s>`, the marker is kept and the run stops with exit 6. A TERM to the runner ends the group the same way.
+>   - The check is the leader of its own session and process group. At the limit the whole group is killed, including grandchildren that left the check's process tree but not its group (see the known limit below); the log says `check-timeout <s>`, the marker is kept and the run stops with exit 6. A TERM to the runner ends the group the same way.
 >   - It fails closed: a check that cannot be run under the limit (no interpreter, no supervisor, no valid result) is not run. The log says `check-error` and the run exits 6.
 > - **Hostile log files.** `log` and `log.1` must each be absent or a regular file that is not a link. Anything else exits 5 before any step, so nothing is written through a link and a FIFO never blocks.
 > - **Hostile marker names.** A marker whose name is not a store-step name is counted on one fixed line, `- unrecognised-markers <n>`, and never copied into the log or stderr.
 > - **Leftovers.** What a killed run leaves (temporary markers, check results, write probes) is removed at the start of the next run.
-> - **Credentials go only to their own store.** `BP_POSTGRES_HOST` must be `postgres` and `BP_QDRANT_HOST` must be `qdrant` (or `127.0.0.1` for a test). Each is checked, with its port, before any secret is read.
+> - **Credentials go only to their own store.** The endpoints are constants, `postgres:5432` and `qdrant:6333`; no environment variable can point a credential elsewhere. The offline tests reach their fakes by replacing the transport in-process, or through a test copy of the Qdrant helper that the image does not ship.
 > - **The fix line names the env file.** Fix lines say `docker compose --env-file images.lock up -d`, the documented install command. `compose.yaml` names no own image by default (Task 1.8, `build/check_images_lock.py`), so a bare `docker compose up -d` stops with an error. Call 13's rerun behaviour belongs to compose's `up` itself, so it holds for this command too; this refines the measurement's "plain `docker compose up -d`".
 >
 > **For the owner to check:**
@@ -255,6 +257,8 @@ repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/plan.md (github.com/Bulle
 > - **Call 4.** Markers apply only to the store steps; the four existing steps keep running on every start.
 > - **Call 5.** State lives on a new `state` volume at `/state/...`, not `/data/state/...`.
 > - **A third copy of the master keys.** A third place on disk, `/secrets/firststart`, holds the Postgres superuser password and the Qdrant master key (ruled 2026-11-15).
+>
+> **Known limit (accepted by the owner, 2026-11-15).** A store step's check that detaches a child into a new session, or kills its own supervisor, can leave a process running after the time limit. This was accepted because checks are trusted code shipped in the image, and the one-shot container's exit ends every process in it. A kernel-level reaper (a cgroup or PID namespace owned by the runner) was considered and not built.
 
 # bulletproofsoftware All-in-One Container Implementation Plan
 
