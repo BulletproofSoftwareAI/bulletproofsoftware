@@ -5,15 +5,18 @@ Usage:
   check_component_pins.py COMPONENT_REQUIREMENTS LOCKED OVERRIDES
 
 COMPONENT_REQUIREMENTS is the component's requirements.txt at its locked
-commit ("name[extras]==version" lines). LOCKED is the stack's hash-pinned file
-(build/components/<name>.requirements.txt). OVERRIDES lists the pins the stack
-changes, one "name component-version stack-version reason..." per line.
+commit ("name[extras]==version" lines, or "name>=version" for a floor). LOCKED is
+the stack's hash-pinned file (build/components/<name>.requirements.txt).
+OVERRIDES lists the pins the stack changes, one "name component-version
+stack-version reason..." per line; a stack version "-" means the stack leaves the
+package out of the venv on purpose.
 
 Every component pin must appear in LOCKED at the component's version, unless
 OVERRIDES names it with exactly that component version and LOCKED has the
-override's stack version. An override whose component pin no longer matches
-(the component moved its pin) or that names no component pin fails, so a lock
-bump forces a review of every override.
+override's stack version (for "-": LOCKED has no such package). A floor holds
+when LOCKED pins a plain release at or above it. An override whose component pin
+no longer matches (the component moved its pin) or that names no component pin
+fails, so a lock bump forces a review of every override.
 
 Exit codes: 0 consistent; 1 a pin differs; 2 a file is malformed.
 """
@@ -25,6 +28,10 @@ import sys
 from pathlib import Path
 
 REQ = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)(\[[A-Za-z0-9,._-]+\])?==([A-Za-z0-9._+!-]+)$")
+# A floor ("name>=1.2.3", runtime-security's anyio): plain release numbers only.
+FLOOR = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)(\[[A-Za-z0-9,._-]+\])?>=([0-9]+(?:\.[0-9]+)*)$")
+RELEASE = re.compile(r"^[0-9]+(?:\.[0-9]+)*$")
+LEFT_OUT = "-"
 
 
 class PinError(Exception):
@@ -52,7 +59,11 @@ def component_pins(path: Path) -> dict[str, str]:
             continue
         m = REQ.match(line)
         if not m:
-            raise PinError(f"{path}: not an exact pin: {line!r}")
+            floor = FLOOR.match(line)
+            if not floor:
+                raise PinError(f"{path}: not an exact pin: {line!r}")
+            out[norm(floor.group(1))] = ">=" + floor.group(3)
+            continue
         out[norm(m.group(1))] = m.group(3)
     return out
 
@@ -85,6 +96,25 @@ def overrides(path: Path) -> dict[str, tuple[str, str]]:
     return out
 
 
+def _release(version: str) -> tuple[int, ...]:
+    parts = [int(p) for p in version.split(".")]
+    while len(parts) > 1 and parts[-1] == 0:
+        parts.pop()
+    return tuple(parts)
+
+
+def floor_problem(name: str, floor: str, have: str | None) -> str | None:
+    """Why the locked version ``have`` does not prove the floor ``>=floor``, or None."""
+    if have is None:
+        return f"{name}: the component needs >={floor}, the lock has None"
+    if not RELEASE.match(have):
+        return (f"{name}: the lock's {have} is not a plain release; compare it with "
+                f">={floor} by hand")
+    if _release(have) < _release(floor):
+        return f"{name}: the component needs >={floor}, the lock has {have}"
+    return None
+
+
 def problems(component: dict[str, str], locked: dict[str, str],
              over: dict[str, tuple[str, str]]) -> list[str]:
     out = []
@@ -94,8 +124,15 @@ def problems(component: dict[str, str], locked: dict[str, str],
             if was != ver:
                 out.append(f"{name}: the component now pins {ver}, the override was written for "
                            f"{was}; review the override")
+            elif now == LEFT_OUT:
+                if name in locked:
+                    out.append(f"{name}: the override leaves it out, the lock has {locked[name]}")
             elif locked.get(name) != now:
                 out.append(f"{name}: the override says {now}, the lock has {locked.get(name)}")
+        elif ver.startswith(">="):
+            problem = floor_problem(name, ver[2:], locked.get(name))
+            if problem:
+                out.append(problem)
         elif locked.get(name) != ver:
             out.append(f"{name}: the component pins {ver}, the lock has {locked.get(name)}")
     for name in sorted(set(over) - set(component)):

@@ -274,27 +274,40 @@ def test_the_role_dockerfiles_parse():
 # --- staged components -------------------------------------------------------
 
 
+def _built() -> list[str]:
+    """The components with a file list (build/components/NAME.files), which measure.py
+    requires staged: event-router, and runtime-security since Task 2.8."""
+    return sorted(p.name[:-len(".files")]
+                  for p in (REPO_ROOT / "build" / "components").glob("*.files"))
+
+
 def _stage(tmp_path: Path, commit: str, skip: str | None = None) -> Path:
-    root = tmp_path / "event-router"
-    root.mkdir(parents=True)
-    (root / "COMMIT").write_text(commit + "\n")
-    listing = REPO_ROOT / "build" / "components" / "event-router.files"
-    for rel in mz.sc.read_file_list(listing):
-        if rel == skip:
-            continue
-        (root / rel).parent.mkdir(parents=True, exist_ok=True)
-        (root / rel).write_text("x")
+    """Stage every built component at its lock commit, except event-router at ``commit``
+    and without its path ``skip``."""
+    for name in _built():
+        root = tmp_path / name
+        root.mkdir(parents=True)
+        (root / "COMMIT").write_text((commit if name == "event-router" else _locked_commit(name))
+                                     + "\n")
+        listing = REPO_ROOT / "build" / "components" / f"{name}.files"
+        for rel in mz.sc.read_file_list(listing):
+            if rel == skip and name == "event-router":
+                continue
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text("x")
     return tmp_path
 
 
-def _locked_commit() -> str:
-    return mz.fc.load_lock(mz.LOCK_FILE, REPO_ROOT)["event-router"].commit
+def _locked_commit(name: str = "event-router") -> str:
+    return mz.fc.load_lock(mz.LOCK_FILE, REPO_ROOT)[name].commit
 
 
 def test_check_staged_accepts_the_locked_commit(tmp_path):
+    assert {"event-router", "runtime-security"} <= set(_built())
     got = mz.check_staged(staged=_stage(tmp_path, _locked_commit()))
-    assert got == [{"name": "event-router", "ref": got[0]["ref"], "commit": _locked_commit()}]
-    assert got[0]["ref"].startswith("tag ")
+    assert got == [{"name": n, "ref": g["ref"], "commit": _locked_commit(n)}
+                   for n, g in zip(_built(), got)]
+    assert all(g["ref"].startswith("tag ") for g in got)
 
 
 def test_check_staged_refuses_another_commit(tmp_path):

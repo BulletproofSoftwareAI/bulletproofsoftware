@@ -187,3 +187,45 @@ def test_script_refuses_a_stale_staging(tmp_path):
     proc = run_script(tmp_path, src)
     assert proc.returncode == 1
     assert f"staged commit {'0' * 40} is not the pinned {LOCK_COMMIT}" in proc.stderr
+
+
+# --- no package installer in the venvs ----------------------------------------------
+
+# setuptools by its own names (the package, its dist-info, pkg_resources and the
+# distutils hack it installs), not by prefix: cffi, which cryptography needs, ships its
+# own module cffi/setuptools_ext.py, a helper for building extensions that imports
+# setuptools only when called. 'setuptools*' refused it (found building this image,
+# 2026-11-15).
+NO_PIP_NAMES = ("-name pip -o -name 'pip[0-9]*' -o -name 'pip-*' -o -name setuptools "
+                "-o -name 'setuptools-*' -o -name pkg_resources -o -name _distutils_hack "
+                "-o -name '*.whl'")
+
+
+def test_the_venv_checks_name_setuptools_exactly():
+    final = DOCKERFILE.read_text()
+    final = final[final.index("# Nothing the services run is writable"):]
+    assert f"find / -xdev \\( {NO_PIP_NAMES} \\)" in final.replace("\\\n      ", "")
+    assert f'find "$DEST/venv" \\( {NO_PIP_NAMES} \\) -print' in SCRIPT.read_text()
+
+
+def test_the_name_pattern_finds_installers_and_spares_cffi(tmp_path):
+    site = tmp_path / "venv" / "lib" / "python3.14" / "site-packages"
+    found = ["pip", "pip-26.2.2.dist-info", "setuptools", "setuptools-84.2.1.dist-info",
+             "pkg_resources", "_distutils_hack", "pip3.14", "wheel-0.46.0-py3-none-any.whl"]
+    spared = ["cffi", "cffi/setuptools_ext.py", "uvloop", "uvloop/pipe.pxd", "pipeline"]
+    for rel in found + spared:
+        p = site / rel
+        if rel.endswith((".py", ".pxd", ".whl")):
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("")
+        else:
+            p.mkdir(parents=True, exist_ok=True)
+    proc = subprocess.run(["sh", "-c", f"find {site} \\( {NO_PIP_NAMES} \\) -prune -print"],
+                          capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    assert sorted(Path(line).relative_to(site).as_posix() for line in proc.stdout.split()) == \
+        sorted(found)
+    # Negative control: the old prefix pattern refuses cffi's module.
+    old = proc.args[2].replace("-name setuptools -o -name 'setuptools-*'", "-name 'setuptools*'")
+    again = subprocess.run(["sh", "-c", old], capture_output=True, text=True, timeout=30)
+    assert str(site / "cffi" / "setuptools_ext.py") in again.stdout.split()

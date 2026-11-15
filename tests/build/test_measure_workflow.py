@@ -111,7 +111,8 @@ def test_the_secret_reaches_only_the_two_steps_that_need_it_as_bp_git_token():
     assert set(re.findall(r"secrets\.([A-Za-z0-9_]+)", text())) == {"BP_COMPONENT_READ_TOKEN"}
     holders = [s for s in steps(text()) if "secrets." in s or "BP_GIT_TOKEN" in s]
     names = [re.search(r"name: (.+)", s).group(1) for s in holders]
-    assert names == ["Require the component read token", "Stage event-router at its locked commit"]
+    assert names == ["Require the component read token",
+                     "Stage the built components at their locked commits"]
     for step in holders:
         env = re.findall(r"^\s+(\S+): \$\{\{ secrets\.BP_COMPONENT_READ_TOKEN \}\}$", step, re.M)
         assert env == ["BP_GIT_TOKEN"], step
@@ -138,6 +139,17 @@ def test_an_empty_secret_fails_with_one_clear_line_before_any_fetch():
     errors = [line for line in script.splitlines() if "::error::" in line]
     assert len(errors) == 1 and "BP_COMPONENT_READ_TOKEN" in errors[0]
     assert "exit 1" in script
+
+
+def test_every_built_component_is_staged():
+    """Each component with a build/components/NAME.files is staged before the build
+    (build/measure.py refuses to run otherwise): event-router, and runtime-security
+    since Task 2.8."""
+    built = sorted(p.name[:-len(".files")]
+                   for p in (REPO_ROOT / "build" / "components").glob("*.files"))
+    assert {"event-router", "runtime-security"} <= set(built)
+    stage = next(s for s in steps(text()) if "stage_component.py" in s)
+    assert re.findall(r"python -I build/stage_component.py (\S+)", run_scripts(stage)) == built
 
 
 def test_stages_builds_measures_and_reports_in_order():

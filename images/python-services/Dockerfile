@@ -1,14 +1,16 @@
 # bulletproofsoftware-python-services: the role image of every Python 3.14 service
-# container (event-router first, Task 1.5; the rest in Milestone 2). Since plan
-# Revision 8 each service runs in its own container, all started from this one image:
-# compose names the service (BP_SERVICE) and its uid, and stack-gateway, the
-# entrypoint, runs that one service as its child. There is no supervisor in the image;
-# compose gives every container `init: true`, Docker's own init, as PID 1.
+# container (event-router first, Task 1.5; runtime-security, Task 2.8; the rest in
+# Milestone 2). Since plan Revision 8 each service runs in its own container, all
+# started from this one image: compose names the service (BP_SERVICE) and its uid, and
+# stack-gateway, the entrypoint, runs that one service as its child. There is no
+# supervisor in the image; compose gives every container `init: true`, Docker's own
+# init, as PID 1.
 #
 # Build: stage the component sources, then build (compose passes the named
 # contexts "bpbuild" = build/, "bpinit" = images/init/rootfs for the shared
 # secret helper, "bpcomponents" = .build/components):
 #   python3 build/stage_component.py event-router
+#   python3 build/stage_component.py runtime-security
 #   docker compose --env-file dev.env build event-router
 # By hand:
 #   docker buildx build --build-context bpbuild=build \
@@ -38,6 +40,14 @@ RUN --mount=type=bind,from=bpcomponents,source=event-router,target=/tmp/bp-src/e
     --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
     sh /tmp/bp-build/components/event-router.sh /tmp/bp-src/event-router /opt/bp/event-router \
       "$EVENT_ROUTER_COMMIT" /tmp/bp-build
+
+# runtime-security at the components.lock commit (tests/build/test_runtime_security_build.py
+# ties this pin to the lock; runtime-security.sh refuses any other staged commit).
+ARG RUNTIME_SECURITY_COMMIT=afe807854d8e34e25d43c0369c89c2ca960ef9c8
+RUN --mount=type=bind,from=bpcomponents,source=runtime-security,target=/tmp/bp-src/runtime-security \
+    --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
+    sh /tmp/bp-build/components/runtime-security.sh /tmp/bp-src/runtime-security /opt/bp/runtime-security \
+      "$RUNTIME_SECURITY_COMMIT" /tmp/bp-build
 
 # --- runtime -------------------------------------------------------------------
 FROM cgr.dev/chainguard/wolfi-base:latest@sha256:d69a74aa929a006d05880a9287fbbf89aa278d55d7239955331f239122824ba6
@@ -72,10 +82,11 @@ RUN set -eu; py=/usr/lib/python3.14; \
       -o -name '*.whl' \) -not -path '/proc/*' -not -path '/sys/*' 2>/dev/null); \
     if [ -n "$left" ]; then echo "left behind: $left" >&2; exit 1; fi
 
-# event-router (venv without pip), and the shared secret helper with its reader
-# (secretfile.py, which the helper runs for every read; step A review 4) and its
-# placeholder list (the one copy lives in the init image's rootfs).
+# event-router and runtime-security (venvs without pip), and the shared secret helper
+# with its reader (secretfile.py, which the helper runs for every read; step A review 4)
+# and its placeholder list (the one copy lives in the init image's rootfs).
 COPY --from=builder /opt/bp/event-router /opt/bp/event-router
+COPY --from=builder /opt/bp/runtime-security /opt/bp/runtime-security
 COPY --from=bpinit opt/bp/lib/secret /opt/bp/lib/secret
 COPY --from=bpinit opt/bp/lib/secretfile.py /opt/bp/lib/secretfile.py
 COPY --from=bpinit opt/bp/etc/placeholders.txt /opt/bp/etc/placeholders.txt
@@ -111,16 +122,21 @@ RUN set -eu; table=/opt/bp/etc/services; n=0; \
     done
 
 # Nothing any service runs is writable by any service's user, and still no pip
-# anywhere (the venv is checked by the same name pattern). tests/container/test_images.py
-# checks that no s6 path is left in the image.
+# anywhere (the venvs are checked by the same names). tests/container/test_images.py
+# checks that no s6 path is left in the image. setuptools is matched by its own names
+# (the package, its dist-info, pkg_resources, _distutils_hack), not by prefix: cffi,
+# which cryptography needs in runtime-security's venv, ships its own module
+# cffi/setuptools_ext.py, which is not setuptools.
 RUN set -eu; \
     for f in /opt/bp/libexec/stack-gateway /opt/bp/libexec/stack-gateway-check \
              /opt/bp/libexec/run-bounded /opt/bp/bin/healthcheck \
              /opt/bp/lib/secret /opt/bp/lib/secretfile.py \
-             /opt/bp/event-router/venv/bin/python3; do \
+             /opt/bp/event-router/venv/bin/python3 \
+             /opt/bp/runtime-security/venv/bin/python3; do \
       [ -x "$f" ] || { echo "missing or not executable: $f" >&2; exit 1; }; \
     done; \
-    left=$(find / -xdev \( -name pip -o -name 'pip[0-9]*' -o -name 'pip-*' -o -name 'setuptools*' \
+    left=$(find / -xdev \( -name pip -o -name 'pip[0-9]*' -o -name 'pip-*' -o -name setuptools \
+      -o -name 'setuptools-*' -o -name pkg_resources -o -name _distutils_hack \
       -o -name '*.whl' \) -not -path '/proc/*' -not -path '/sys/*') \
       || { echo "the pip search failed" >&2; exit 1; }; \
     if [ -n "$left" ]; then echo "left behind: $left" >&2; exit 1; fi; \

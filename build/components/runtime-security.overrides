@@ -1,0 +1,11 @@
+# Pins of bulletproof-runtime-security (requirements.txt at the components.lock commit)
+# that the stack changes, and why: "name component-version stack-version reason".
+# A stack version "-" leaves the package out of the venv; build/components/runtime-security.sh
+# then refuses an app that mentions its module. build/check_component_pins.py fails the build
+# when the component's pin moves or an override goes stale. These belong upstream (plan Task
+# 2.0, runtime alignment: the conductor opens the PR, the owner merges and releases); each
+# line goes when the component's own pin matches the stack.
+pydantic 2.10.4 2.14.1 pydantic 2.10.4 needs pydantic-core 2.27.2, which has no CPython 3.14 wheel, and pydantic before 2.12 does not support Python 3.14; 2.14.1 is the newest cooled release and the one event-router's venv carries
+pyyaml 6.0.2 6.0.3 6.0.2 has no CPython 3.14 wheel; 6.0.3 is the same API with 3.14 wheels, as in event-router's venv
+numpy 2.2.1 2.5.4 2.2.1 has no CPython 3.14 wheel; 2.5.4 is the newest release with cp314 manylinux wheels for aarch64 and x86_64, every wheel uploaded 2026-10-10, within the 14-day cooldown (cutoff 2026-11-01); the app uses only numpy.array and its mean and std (app/components/behavioral_monitor.py)
+qdrant-client 1.12.1 - the app never imports it (README "No Qdrant integration", docs/INSTALL.md); its closure brings grpcio-tools and through it setuptools, which the python-services image refuses

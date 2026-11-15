@@ -498,8 +498,12 @@ NO_PIP_PROBE = (
     "python3 -c \"import $m\" 2>/dev/null && echo \"importable: $m\"; done; "
     "for c in pip pip3 pip3.14; do command -v $c >/dev/null && echo \"on PATH: $c\"; done; "
     # By name, not prefix: 'pip*' would also hit BusyBox's pipe_progress, execline's
-    # pipeline and uvloop's pipe.pxd, none of which is pip.
-    "find / -xdev \\( -name pip -o -name 'pip[0-9]*' -o -name 'pip-*' -o -name 'setuptools*' "
+    # pipeline and uvloop's pipe.pxd, none of which is pip; 'setuptools*' would hit cffi's
+    # own cffi/setuptools_ext.py in runtime-security's venv (Task 2.8), which is not
+    # setuptools. setuptools is named by its package, dist-info, pkg_resources and
+    # _distutils_hack instead.
+    "find / -xdev \\( -name pip -o -name 'pip[0-9]*' -o -name 'pip-*' -o -name setuptools "
+    "-o -name 'setuptools-*' -o -name pkg_resources -o -name _distutils_hack "
     "-o -name '*.whl' \\) -not -path '/proc/*' -not -path '/sys/*' 2>/dev/null; "
     "python3 -c 'import venv, ssl, json, sqlite3; print(\"stdlib ok\")'")
 
