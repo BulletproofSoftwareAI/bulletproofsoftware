@@ -29,8 +29,8 @@ from test_project_state import FIXTURES, load, put  # noqa: E402
 
 from bphome import probes  # noqa: E402
 from bphome.collector import Collector, ProbeError, Result  # noqa: E402
-from bphome.project import (STALE_FIX, TOKEN_FIX, ProjectCache, age, normalize,  # noqa: E402
-                            workspace_source)
+from bphome.project import (GATE_KINDS, GATE_STATUSES, STALE_FIX, TOKEN_FIX,  # noqa: E402
+                            ProjectCache, age, gate_kind, normalize, workspace_source)
 from bphome.secrets import SecretStore  # noqa: E402
 
 EXPORTER = load()
@@ -85,7 +85,10 @@ def test_band_shows_latest_run(home, tmp_path):
     gates = re.findall(r'<li><span class="gname">([^<]*)</span> <span class="stamp" '
                        r'data-kind="([a-z]+)">([^<]*)</span></li>', band)
     assert ("spec_alignment", "ok", "pass") in gates and ("post_qa", "wait", "pending") in gates
-    assert len(gates) == len(doc["verification_status"])
+    # workflow_initiator holds free text, not a status: it is not a gate, and no chip stands
+    # in for its text.
+    assert "workflow_initiator" not in band and "Text 325" not in band
+    assert len(gates) == len(doc["verification_status"]) - 1
     # Nothing outside call 15's fields: no decisions, no tier, no "steps in this milestone".
     assert "decision" not in band.lower() and "tier" not in band.lower()
     assert "in this milestone" not in band
@@ -100,6 +103,39 @@ def test_band_counts_say_when_a_list_is_longer_than_200(home, tmp_path):
     _, band = band_of(client.get("/").text)
     assert "Tasks: 200+ done, 1 failed" in band
     assert "blocked" not in band  # absent from the state file, so not shown
+
+
+@pytest.mark.parametrize("gates", [
+    {"workflow_initiator": "Started by the owner from the terminal", "when": "2026-11-01"},
+    {}, None])
+def test_band_says_when_no_gates_are_recorded(home, tmp_path, gates):
+    """Free text only, an empty object or no verification_status at all: the Gates column
+    says so plainly and shows no chip."""
+    client, collector, clock, _ = home
+    doc = {"project_name": "p"} if gates is None else {"project_name": "p",
+                                                         "verification_status": gates}
+    put(tmp_path, "p", doc, mtime=clock.t)
+    seed(home, scan(tmp_path))
+    run_round(collector)
+    state, band = band_of(client.get("/").text)
+    assert state == "run"
+    gates_column = band[band.index('<div class="gates">'):]
+    assert '<p class="cap">No gates recorded.</p>' in gates_column
+    assert 'class="stamp"' not in band and "<li>" not in gates_column
+    assert "Started by the owner" not in band and "2026-11-01" not in band
+
+
+def test_the_page_and_the_exporter_know_the_same_gate_statuses():
+    """The page checks the exporter's gates again with the same words, and gives each one
+    exactly one colour; a longer form takes the colour of the word it starts with."""
+    assert GATE_STATUSES == EXPORTER.GATE_STATUSES
+    kinds = list(GATE_KINDS.values())
+    assert set().union(*kinds) == GATE_STATUSES and sum(map(len, kinds)) == len(GATE_STATUSES)
+    assert [gate_kind(w) for w in ("pass", "pass-353-tests-mypy-clean", "approved_with_conditions",
+                                   "needs_rework", "block_on_review", "pending", "in_progress",
+                                   "skip", "not_applicable", "needs-changes-block",
+                                   "passed")] == [
+        "ok", "ok", "ok", "fail", "fail", "wait", "wait", "idle", "idle", "idle", "idle"]
 
 
 def test_band_empty_state_without_run(home, tmp_path):
@@ -217,7 +253,8 @@ def hostile(text: str) -> dict:
     return {"project_name": text, "phases_planned": [{"number": text, "name": text}, text],
             "current_phase": text, "current_step": {"number": 3, "name": text, "status": text},
             "completed_tasks": [text], "blocked_tasks": [text], "failed_tasks": [{"t": text}],
-            "verification_status": {text: text, "b": {"status": text}, "c": [text]},
+            "verification_status": {text: "pass", "free": text, "b": {"status": text},
+                                    "c": [text]},
             "open_decisions": [{"detail": text}]}
 
 
@@ -266,7 +303,11 @@ def test_summary_text_from_a_misbehaving_exporter_is_checked_again(home):
                                                             "status": long},
                             "tasks": {"completed": {"count": 5, "more": False},
                                       "blocked": None, "failed": None},
-                            "gates": [{"name": long, "value": long}], "gates_total": 1,
+                            "gates": [{"name": long, "value": "pass"},
+                                      {"name": "free", "value": long},
+                                      {"name": "too-long", "value": "pass-" + "x" * 60},
+                                      {"name": "ciso", "value": "Needs-Changes-Block"}],
+                            "gates_total": 4,
                             "problems": [long]}})
     run_round(collector)
     page = client.get("/").text
@@ -274,6 +315,12 @@ def test_summary_text_from_a_misbehaving_exporter_is_checked_again(home):
     assert "<b>" not in band and "&lt;b&gt;bold&lt;/b&gt;" in band
     assert secret not in page and "\x1b" not in page
     assert "w" * 300 not in band
+    # A gate whose value is not a status is left out here too, and not counted as hidden.
+    # A status word the page does not know is shown, in the neutral colour, never hidden.
+    assert re.findall(r'<span class="stamp" data-kind="([a-z]+)">([^<]*)</span>', band) == [
+        ("ok", "pass"), ("idle", "needs-changes-block")]
+    assert '<span class="gname">free</span>' not in band and "more gates" not in band
+    assert "too-long" not in band
 
 
 def secret_values_store(collector: Collector) -> list[str]:

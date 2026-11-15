@@ -22,6 +22,10 @@ What the summary holds (call 15): only fields that exist in the state file. The
 project name (project_name), the milestone track (phases_planned, placed on the
 track by current_phase), the current step (current_step), task counts
 (completed_tasks, blocked_tasks, failed_tasks) and the gates (verification_status).
+A gate is an entry of verification_status whose value is a status, or an object whose
+"status" is one: a single word of the status shape, known (GATE_STATUSES) or not, or a
+known status word followed by text. Every other entry, such as free text naming who
+started the run, is left out and not counted.
 "Current" is the run whose state file was modified last; ties go to the folder name
 that sorts first. Its "updated_at" is that modification time.
 
@@ -72,6 +76,7 @@ import hmac
 import ipaddress
 import json
 import os
+import re
 import signal
 import socket
 import stat
@@ -121,7 +126,21 @@ ALSO_ACCEPTED = {"phases_planned": {"array"}, "blocked_tasks": {"string"},
                  "failed_tasks": {"string"}}
 STEP_FIELDS = {"number": "integer", "name": "string", "status": "string"}
 PHASE_NUMBER_TYPES = {"integer", "string"}
-GATE_DETAILS = "details in the state file"
+# The status words of a gate: the canonical values the kernel schema's description of
+# verification_status lists, and the long-tail words it names. A status word may also be
+# followed by "-" or "_" and more of the same shape (the schema's own example:
+# pass-353-tests-mypy-clean), up to MAX_STATUS characters. A word of that shape that
+# starts with none of these is still a status, an unrecognized one (see status_word).
+# home/bphome/project.py checks the summary with the same words.
+GATE_STATUSES = frozenset({
+    "pass", "fail", "pending", "advisory_pass_with_findings", "skipped", "aligned", "drift",
+    "ambiguous", "in_progress", "completed", "approved", "approved_with_conditions",
+    "needs_rework", "block", "pass_with_notes", "skip", "not_applicable"})
+# Written forms of pass, fail and block that real state files put in front of a note
+# ("BLOCKED on 3 design decisions"): known as the first word of such a value.
+STATUS_FORMS = frozenset({"passed", "failed", "blocked"})
+STATUS_SHAPE = re.compile(r"[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*")
+MAX_STATUS = 64
 
 
 class WorkError(Exception):
@@ -325,19 +344,39 @@ def task_count(doc: dict, field: str, problems: list[str]) -> dict | None:
     return {"count": len(examined), "more": len(value) > MAX_TASKS}
 
 
-def gate_value(value) -> str:
-    kind = json_type(value)
-    if kind == "string":
-        return clean(value)
-    if kind == "null":
-        return "not set"
-    if kind == "boolean":
-        return "true" if value else "false"
-    if kind in ("integer", "number"):
-        return clean(repr(value))
-    if kind == "object" and isinstance(value.get("status"), str):
-        return clean(value["status"])
-    return GATE_DETAILS
+def known_status(word: str) -> bool:
+    return word in GATE_STATUSES or word in STATUS_FORMS or any(
+        word.startswith(status + sep) for status in GATE_STATUSES for sep in "-_")
+
+
+def status_word(value) -> str | None:
+    """The status a gate value names, in lower case, or None when it names none.
+
+    A value that is one word of the status shape is a status even when the word is not
+    in GATE_STATUSES (the kernel schema: "consumers should treat unrecognized strings as
+    advisory"), so a recorded verdict such as needs-changes-block is never hidden. A
+    value that starts with a known status word (or one of STATUS_FORMS) and goes on as
+    text ("pass (4 of 4)") is that word; the text after it is not shown. Other free text, a date, a number or a
+    word longer than MAX_STATUS characters is not a status."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip().lower()
+    lead = STATUS_SHAPE.match(text)
+    if not lead or len(lead.group()) > MAX_STATUS:
+        return None
+    word = lead.group()
+    if lead.end() == len(text):
+        return word
+    if (text[lead.end()].isspace() or text[lead.end()] == "(") and known_status(word):
+        return word
+    return None
+
+
+def gate_status(value) -> str | None:
+    """A status word, or an object whose "status" is one; nothing else is a gate."""
+    if isinstance(value, dict):
+        return status_word(value.get("status"))
+    return status_word(value)
 
 
 def gates(doc: dict, problems: list[str]) -> tuple[list[dict] | None, int]:
@@ -347,9 +386,9 @@ def gates(doc: dict, problems: list[str]) -> tuple[list[dict] | None, int]:
     if not isinstance(value, dict):
         problems.append(out_of_form("verification_status", "an object"))
         return None, 0
-    out = [{"name": clean(str(k)), "value": gate_value(v)}
-           for k, v in list(value.items())[:MAX_GATES]]
-    return out, len(value)
+    found = [(k, status) for k, v in value.items() if (status := gate_status(v)) is not None]
+    out = [{"name": clean(str(k)), "value": status} for k, status in found[:MAX_GATES]]
+    return out, len(found)
 
 
 def summarize(doc: dict) -> dict:

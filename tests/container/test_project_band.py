@@ -151,6 +151,8 @@ def test_band_shows_latest_run(stack):
     assert f"Tasks: {len(doc['completed_tasks'])} done, 0 blocked, 0 failed" in body
     assert ('<span class="gname">spec_alignment</span> <span class="stamp" data-kind="ok">'
             'pass</span>') in body
+    # workflow_initiator holds free text, not a status: not a gate, and no chip for it.
+    assert "workflow_initiator" not in body and "Text 325" not in body
     assert light(stack, "workspace")[0] == "green"
 
     # The older run becomes the newest: the band follows within a collector round or two.

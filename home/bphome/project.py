@@ -16,12 +16,15 @@ so with the light's reason and fix line; the rest of the page is unaffected.
 Untrusted text: everything in the summary was written by an agent. It is checked here
 again (types, lengths, control characters, at most 300 characters per string), every
 current secret value is redacted from it, and Jinja2's autoescape renders it as text.
-Nothing from it becomes a link, a class name or a request.
+Nothing from it becomes a link, a class name or a request. A gate whose value is not
+one word of the status shape is left out here too, never shown as a placeholder; a word
+the page does not know (not rooted in GATE_STATUSES) is shown, in the neutral colour.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import time
 import unicodedata
 from dataclasses import dataclass, field
@@ -43,12 +46,23 @@ TOKEN_FIX = ("The home app and the exporter hold different tokens. Run docker co
              "--force-recreate init, then docker compose restart workspace front")
 TOKEN_REFUSED = "refused the home app's token"
 STATES = ("done", "current", "upcoming", "unknown")
-# How a gate's value is drawn: a canonical value of the kernel schema's list gets its
-# colour; the value itself is always the word, so colour is never the only signal.
-GATE_OK = {"pass", "passed", "approved", "aligned", "completed", "advisory_pass_with_findings",
-           "approved_with_conditions", "pass_with_notes", "true"}
-GATE_FAIL = {"fail", "failed", "block", "blocked", "needs_rework", "drift", "false"}
-GATE_WAIT = {"pending", "in_progress", "ambiguous", "waiting"}
+# The status words of a gate, by colour: the exporter's GATE_STATUSES (the kernel
+# schema's canonical values and the long-tail words it names; a test compares the two
+# lists). A status word may be followed by "-" or "_" and more of the same shape, up to
+# MAX_STATUS characters, and then takes the colour of the word it starts with. A word of
+# that shape rooted in none of them is an unrecognized status: shown, in the neutral
+# colour ("idle"). The value itself is always shown as the word, so colour is never the
+# only signal.
+GATE_KINDS = {
+    "ok": frozenset({"pass", "approved", "aligned", "completed", "advisory_pass_with_findings",
+                     "approved_with_conditions", "pass_with_notes"}),
+    "fail": frozenset({"fail", "block", "needs_rework", "drift"}),
+    "wait": frozenset({"pending", "in_progress", "ambiguous"}),
+    "idle": frozenset({"skipped", "skip", "not_applicable"}),
+}
+GATE_STATUSES = frozenset().union(*GATE_KINDS.values())
+STATUS_SHAPE = re.compile(r"[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*")
+MAX_STATUS = 64
 
 
 @dataclass
@@ -108,6 +122,30 @@ def tasks_of(value) -> dict | None:
     return {"count": min(count(value.get("count")), 200), "more": value["more"]}
 
 
+def status_of(value) -> str | None:
+    """The gate value as one lower-case word of the status shape, or None when it is not
+    one: free text, a date, a number, anything too long. The exporter has already cut a
+    status followed by text down to its word."""
+    if not isinstance(value, str):
+        return None
+    word = value.strip().lower()
+    if len(word) > MAX_STATUS or not STATUS_SHAPE.fullmatch(word):
+        return None
+    return word
+
+
+def status_root(value) -> str | None:
+    """The known status word a gate value is or starts with (before "-" or "_"), or None:
+    not a status at all, or a status the kernel schema does not list (advisory)."""
+    word = status_of(value)
+    if word is None:
+        return None
+    if word in GATE_STATUSES:
+        return word
+    roots = [w for w in GATE_STATUSES if word.startswith(w + "-") or word.startswith(w + "_")]
+    return max(roots, key=len) if roots else None
+
+
 def normalize(doc, secrets: list[str]) -> dict:
     """The exporter's answer, checked field by field; ValueError says what is wrong."""
     if not isinstance(doc, dict) or doc.get("schema") != SCHEMA:
@@ -144,10 +182,14 @@ def normalize(doc, secrets: list[str]) -> dict:
             count(number)
         step = {"number": number, "name": optional_text(s.get("name"), secrets),
                 "status": optional_text(s.get("status"), secrets)}
-    gates = None
+    gates, dropped = None, 0
+    gates_total = count(cur.get("gates_total", 0))
     if cur.get("gates") is not None:
-        gates = [{"name": text(g.get("name"), secrets), "value": text(g.get("value"), secrets)}
-                 for g in items(cur["gates"])[:MAX_ITEMS] if isinstance(g, dict)]
+        listed = [g for g in items(cur["gates"])[:MAX_ITEMS] if isinstance(g, dict)]
+        gates = [{"name": text(g.get("name"), secrets),
+                  "value": text(status_of(g["value"]), secrets)}
+                 for g in listed if status_of(g.get("value")) is not None]
+        dropped = len(listed) - len(gates)
     tasks = cur.get("tasks")
     if not isinstance(tasks, dict):
         raise ValueError("tasks is not an object")
@@ -160,7 +202,8 @@ def normalize(doc, secrets: list[str]) -> dict:
         "step": step,
         "tasks": {k: tasks_of(tasks.get(k)) for k in ("completed", "blocked", "failed")},
         "gates": gates,
-        "gates_total": count(cur.get("gates_total", 0)),
+        # What the page left out is not counted as more gates than shown.
+        "gates_total": max(len(gates or []), gates_total - dropped),
         "problems": [text(p, secrets) for p in items(cur.get("problems", []))[:MAX_PROBLEMS]],
     }
     return out
@@ -222,14 +265,8 @@ def age(seconds: float) -> str:
 
 
 def gate_kind(value: str) -> str:
-    v = value.strip().lower()
-    if v in GATE_OK:
-        return "ok"
-    if v in GATE_FAIL:
-        return "fail"
-    if v in GATE_WAIT:
-        return "wait"
-    return "idle"
+    root = status_root(value)
+    return next((kind for kind, words in GATE_KINDS.items() if root in words), "idle")
 
 
 def tasks_line(tasks: dict) -> list[str]:

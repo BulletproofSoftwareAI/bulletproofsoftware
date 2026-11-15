@@ -162,7 +162,9 @@ def test_the_scrubbed_real_state_file_is_summarized(ps, tmp_path):
     assert cur["tasks"]["failed"] == {"count": 0, "more": False}
     gates = {g["name"]: g["value"] for g in cur["gates"]}
     assert gates["spec_alignment"] == "pass" and gates["post_qa"] == "pending"
-    assert len(gates) == len(doc["verification_status"])
+    # workflow_initiator holds free text (who started the run), not a status: not a gate.
+    assert "workflow_initiator" in doc["verification_status"] and "workflow_initiator" not in gates
+    assert len(gates) == cur["gates_total"] == len(doc["verification_status"]) - 1
     # The real file's decisions are objects, not the schema's strings: still accepted.
     assert all(isinstance(d, dict) for d in doc["open_decisions"])
     # Nothing outside call 15's fields reaches the summary.
@@ -251,15 +253,61 @@ def test_task_counts_stop_at_200(ps):
     assert ps.summarize({"completed_tasks": ["t"] * 200 + [5]})["problems"] == []
 
 
-def test_gate_values_of_every_schema_type_read_as_text(ps):
+def test_only_statuses_are_gates(ps):
+    """verification_status may hold any JSON value (kernel schema). Only a status, or an
+    object whose status field is one, is a gate: one word of the status shape, known or
+    not (a recorded verdict is never hidden), or a known status word followed by text
+    (shown as the word). Free text, dates, numbers, booleans, null, lists and other
+    objects are left out, never shown as a placeholder."""
     out = ps.summarize({"verification_status": {
-        "a": "pass", "b": None, "c": True, "d": 3, "e": 2.5, "f": {"status": "fail"},
-        "g": {"x": 1}, "h": [1, 2]}})
+        "a": "pass", "b": "PENDING", "c": {"status": "fail", "by": "someone"},
+        "d": "pass-353-tests-mypy-clean", "e": "not_applicable", "f": " skip ",
+        "edge": "pass-" + "x" * 59, "long": "pass-" + "x" * 60,
+        "free": "Started by the owner from the terminal", "date": "2026-11-01",
+        "initiator": "conductor", "passed": "passed", "glued": "pass-", "spaced": "pass now",
+        "null": None, "yes": True, "n": 3, "x": 2.5, "obj": {"x": 1}, "list": ["pass"],
+        "free_status": {"status": "looks fine to me"}, "number_status": {"status": 1},
+        "ciso": "needs-changes-block", "qa": "PASS \u2014 294 pytest green",
+        "delta": {"status": "APPROVED-WITH-CONDITIONS (0C/3H)"}, "paren": "pass(4/4)",
+        "who": "conductor-dev:conduct", "path": "docs/report-2026-04-27.md",
+        "dashed": "pass\u2014all green", "rel": "BLOCKED on 3 design decisions",
+        "hard": "PASSED (score 1000/1000)", "note": "Critic blocking: round 1 FAIL",
+        "run": "NOT RUN \u2014 the scan was skipped"}})
     assert [(g["name"], g["value"]) for g in out["gates"]] == [
-        ("a", "pass"), ("b", "not set"), ("c", "true"), ("d", "3"), ("e", "2.5"), ("f", "fail"),
-        ("g", "details in the state file"), ("h", "details in the state file")]
-    many = ps.summarize({"verification_status": {f"g{i}": "pass" for i in range(40)}})
-    assert len(many["gates"]) == ps.MAX_GATES == 24 and many["gates_total"] == 40
+        ("a", "pass"), ("b", "pending"), ("c", "fail"), ("d", "pass-353-tests-mypy-clean"),
+        ("e", "not_applicable"), ("f", "skip"), ("edge", "pass-" + "x" * 59),
+        ("initiator", "conductor"), ("passed", "passed"), ("spaced", "pass"),
+        ("ciso", "needs-changes-block"), ("qa", "pass"),
+        ("delta", "approved-with-conditions"), ("paren", "pass"), ("rel", "blocked"),
+        ("hard", "passed")]
+    assert out["gates_total"] == 16 and out["problems"] == []
+    assert "details in the state file" not in json.dumps(out)
+    # The limit counts gates, not keys: free text before them takes no place in the list.
+    many = ps.summarize({"verification_status": {
+        **{f"t{i}": "free text" for i in range(30)}, **{f"g{i}": "pass" for i in range(40)}}})
+    assert [g["name"] for g in many["gates"]] == [f"g{i}" for i in range(ps.MAX_GATES)]
+    assert ps.MAX_GATES == 24 and many["gates_total"] == 40
+    # Nothing but free text: an empty list, not an absent one (the band says "No gates
+    # recorded").
+    none = ps.summarize({"verification_status": {"workflow_initiator": "Text 325"}})
+    assert none["gates"] == [] and none["gates_total"] == 0
+
+
+def test_gate_statuses_are_the_kernel_schema_words(ps):
+    """The status words are the canonical values the kernel schema's description lists and
+    the long-tail words it names; its third long-tail example is a status word followed by
+    more of it."""
+    desc = json.loads((FIXTURES / "kernel-schema-fields.json").read_text(encoding="utf-8"))[
+        "properties"]["verification_status"]["description"]
+    canonical = set(re.search(r"Canonical values remain ([a-z_/]+);", desc).group(1).split("/"))
+    named = set(re.findall(r"'([a-z_]+)'", desc))
+    assert len(canonical) == 15 and named == {"skip", "not_applicable"}
+    assert ps.GATE_STATUSES == canonical | named
+    assert "'pass-353-tests-mypy-clean'" in desc
+    assert ps.status_word("pass-353-tests-mypy-clean") == "pass-353-tests-mypy-clean"
+    # A word outside the list is still a status, an advisory one, as the schema asks.
+    assert "consumers should treat unrecognized strings as advisory" in desc
+    assert ps.status_word("needs-changes-block") == "needs-changes-block"
 
 
 # --- untrusted text (call 16; docs/dashboard.md check 4) ---------------------------------
@@ -269,7 +317,8 @@ def hostile_doc(text: str) -> dict:
     return {"project_name": text, "phases_planned": [{"number": text, "name": text}, text],
             "current_phase": text, "current_step": {"number": 1, "name": text, "status": text},
             "completed_tasks": [text], "blocked_tasks": [{"name": text}],
-            "failed_tasks": [text], "verification_status": {text: text, "b": {"status": text}},
+            "failed_tasks": [text],
+            "verification_status": {text: "pass", "free": text, "b": {"status": text}},
             "open_decisions": [text, {"detail": text}]}
 
 
@@ -289,6 +338,9 @@ def test_project_state_is_untrusted_text_is_cleaned(ps, tmp_path):
     assert cur["name"].startswith("<script>alert(1)</script><img src=x onerror=alert(2)>")
     assert "[31m" in cur["name"] and "\x1b" not in cur["name"]
     assert cur["milestones"][0]["state"] == "current"
+    # A hostile gate name is cleaned like any text; hostile values are not statuses.
+    assert [g["value"] for g in cur["gates"]] == ["pass"] and cur["gates_total"] == 1
+    assert cur["gates"][0]["name"].startswith("<script>alert(1)</script>")
 
 
 def test_long_strings_are_cut_to_300_characters(ps, tmp_path):
