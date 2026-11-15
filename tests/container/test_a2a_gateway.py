@@ -140,7 +140,13 @@ def test_a2a_gateway_runs_as_the_service_user(stack):
     assert ids and set(ids) == {"7100"}, proc.stdout
 
 
-def test_a2a_key_is_in_its_own_directory_and_no_other_container(stack):
+def test_a2a_key_file_is_read_only_group_7008_and_absent_from_front_and_workspace(stack):
+    """What this proves: the key file is 440, group 7008, read-only for the service,
+    and not mounted in -front or -workspace. What it does not prove: isolation from
+    event-router. In this build both run as uid 7100 in -python-services (plan
+    Revision 6, call 3), which has groups 7004 and 7008 and both secrets directories,
+    so each can read the other's key. The owner's ruling (plan Revision 8: one
+    container per service) removes that; it is not a property tested here."""
     stack.wait_healthy()
     meta = stack.exec("python-services", ["stat", "-c", "%a %g", "/secrets/a2a-gateway/api-key"])
     assert (meta.returncode, meta.stdout.split()) == (0, ["440", "7008"]), meta
