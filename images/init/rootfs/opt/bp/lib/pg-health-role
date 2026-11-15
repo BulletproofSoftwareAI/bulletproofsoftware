@@ -6,12 +6,17 @@ with --check, by its .check) in bulletproofsoftware-firststart, on the internal 
 with the init image's pg8000 venv (Task 2.1, spec calls 9 and 18).
 
   pg-health-role          As the superuser: create bp_health if it is missing, or alter
-                          it, with CLAUSE and the stored probe password. A database made
-                          before Task 1.7 has no such role, and one whose role was
-                          dropped or whose probe password was rotated gets it back.
-                          Never drops anything, so it is safe to repeat from any point.
-  pg-health-role --check  As bp_health, with the probe password: log in and run SELECT 1.
-                          It never reads the superuser password and changes nothing.
+                          it, with CLAUSE and the stored probe password, then revoke any
+                          role membership it has gained (CLAUSE grants none). A database
+                          made before Task 1.7 has no such role, and one whose role was
+                          dropped, changed or whose probe password was rotated gets it
+                          back. Never drops anything, so it is safe to repeat from any
+                          point.
+  pg-health-role --check  As bp_health, with the probe password: log in, then read its own
+                          pg_roles row and memberships (any role may read both) and exit 1
+                          on any difference from CLAUSE, so the marker goes stale and the
+                          step reconciles the role. It never reads the superuser password
+                          and changes nothing.
 
 CLAUSE is the one attribute clause; compose.yaml's initdb step uses the same text for a
 fresh volume (tests/unit/test_init_scripts.py pins that the three are equal).
@@ -33,10 +38,11 @@ a constant): nothing in the environment can point them elsewhere.
 Environment: BP_SECRET (default /opt/bp/lib/secret; the helper's own variables pass
 through).
 
-Output: one line on stderr. Exit codes: 0 done (or, for --check, bp_health logs in);
-1 Postgres refused or could not be reached; 2 usage or configuration error; 3 the probe
-password is not base64url; otherwise the helper's exit code (3 refused, 4 absent, 5 I/O
-or permission), or 5 when the helper cannot be run.
+Output: one line on stderr. Exit codes: 0 done (or, for --check, bp_health logs in and
+matches CLAUSE); 1 Postgres refused or could not be reached, or (--check) the role
+drifted from CLAUSE; 2 usage or configuration error; 3 the probe password is not
+base64url; otherwise the helper's exit code (3 refused, 4 absent, 5 I/O or
+permission), or 5 when the helper cannot be run.
 """
 
 from __future__ import annotations
@@ -55,6 +61,26 @@ CLAUSE = ("LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOB
           "CONNECTION LIMIT 4")
 # The only place either password is ever sent: the compose service on the internal network.
 ENDPOINT = ("postgres", 5432)
+# CLAUSE's keywords and the pg_roles column each one sets; CONNECTION LIMIT <n> sets
+# rolconnlimit. expected_attributes() reads CLAUSE through this table, so the check and
+# the statements share one source.
+KEYWORDS = {
+    "LOGIN": ("rolcanlogin", True), "NOLOGIN": ("rolcanlogin", False),
+    "SUPERUSER": ("rolsuper", True), "NOSUPERUSER": ("rolsuper", False),
+    "CREATEDB": ("rolcreatedb", True), "NOCREATEDB": ("rolcreatedb", False),
+    "CREATEROLE": ("rolcreaterole", True), "NOCREATEROLE": ("rolcreaterole", False),
+    "INHERIT": ("rolinherit", True), "NOINHERIT": ("rolinherit", False),
+    "REPLICATION": ("rolreplication", True), "NOREPLICATION": ("rolreplication", False),
+    "BYPASSRLS": ("rolbypassrls", True), "NOBYPASSRLS": ("rolbypassrls", False),
+}
+COLUMNS = ("rolcanlogin", "rolsuper", "rolcreatedb", "rolcreaterole", "rolinherit",
+           "rolreplication", "rolbypassrls", "rolconnlimit")
+ATTRIBUTES_SQL = f"SELECT {', '.join(COLUMNS)} FROM pg_roles WHERE rolname = current_user"
+# bp_health's memberships: [granted role, grantor] per row.
+MEMBERSHIPS_SQL = ("SELECT r.rolname, g.rolname FROM pg_auth_members m "
+                   "JOIN pg_roles r ON r.oid = m.roleid JOIN pg_roles u ON u.oid = m.member "
+                   f"JOIN pg_roles g ON g.oid = m.grantor WHERE u.rolname = '{ROLE}' "
+                   "ORDER BY 1, 2")
 SESSION = ("SET log_statement = 'none'", "SET log_min_error_statement = 'panic'")
 TIMEOUT_S = 10
 BASE64URL = re.compile(r"[A-Za-z0-9_-]+")
@@ -62,6 +88,33 @@ BASE64URL = re.compile(r"[A-Za-z0-9_-]+")
 
 def say(text: str) -> None:
     print(f"{PROG}: {text}", file=sys.stderr)
+
+
+def expected_attributes(clause: str = CLAUSE) -> dict[str, object]:
+    """The pg_roles values CLAUSE sets, in COLUMNS order; ValueError for a token this
+    table does not know or a column CLAUSE leaves unset."""
+    words = clause.split()
+    found: dict[str, object] = {}
+    i = 0
+    while i < len(words):
+        if words[i:i + 2] == ["CONNECTION", "LIMIT"] and i + 2 < len(words) \
+                and re.fullmatch(r"-?[0-9]+", words[i + 2]):
+            found["rolconnlimit"] = int(words[i + 2])
+            i += 3
+            continue
+        if words[i] not in KEYWORDS:
+            raise ValueError(f"CLAUSE has a token the check does not know: {words[i]}")
+        column, value = KEYWORDS[words[i]]
+        found[column] = value
+        i += 1
+    missing = [c for c in COLUMNS if c not in found]
+    if missing:
+        raise ValueError(f"CLAUSE leaves {', '.join(missing)} unset")
+    return {c: found[c] for c in COLUMNS}
+
+
+def quote_ident(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
 
 
 def literal(password: str) -> str:
@@ -148,6 +201,11 @@ def reconcile() -> int:
                     raise
                 conn.run(alter)
                 done = "updated"
+        # CLAUSE grants no role: take back any membership bp_health has gained, each
+        # from the role that granted it.
+        for granted, grantor in conn.run(MEMBERSHIPS_SQL) or []:
+            conn.run(f"REVOKE {quote_ident(granted)} FROM {ROLE} "
+                     f"GRANTED BY {quote_ident(grantor)}")
     except pg8000.exceptions.DatabaseError as exc:
         say(f"Postgres refused the role step: SQLSTATE {sqlstate(exc)}")
         return 1
@@ -178,16 +236,26 @@ def check() -> int:
     finally:
         probe = ""
     try:
-        rows = conn.run("SELECT 1")
+        rows = conn.run(ATTRIBUTES_SQL)
+        memberships = conn.run(MEMBERSHIPS_SQL) or []
     except (pg8000.exceptions.DatabaseError, pg8000.exceptions.InterfaceError, OSError) as exc:
-        say(f"{ROLE} logged in but SELECT 1 failed: {exc.__class__.__name__}")
+        say(f"{ROLE} logged in but cannot read its own role: {exc.__class__.__name__}")
         return 1
     finally:
         close(conn)
-    if rows != [[1]]:
-        say(f"{ROLE} logged in but SELECT 1 did not answer 1")
+    if not rows:
+        say(f"{ROLE} has no pg_roles row")
         return 1
-    say(f"{ROLE} logs in")
+    got = dict(zip(COLUMNS, rows[0]))
+    drifted = [c for c, want in expected_attributes().items() if got.get(c) != want]
+    if drifted:
+        say(f"{ROLE} has drifted from its clause: {', '.join(drifted)}")
+        return 1
+    if memberships:
+        n = len(memberships)
+        say(f"{ROLE} is a member of {n} other role{'s' if n != 1 else ''}")
+        return 1
+    say(f"{ROLE} logs in and matches its clause")
     return 0
 
 
