@@ -73,6 +73,8 @@ Every panel is rendered by the home app from data it fetched server-side. The br
 
 Economics shows a value figure ("notional API cost avoided"), never a bill.
 
+The agent gateway (a2a-gateway, plan Task 2.7) has no panel: it is the System light "Agent gateway", filled from its own check (health, the API key enforced, discovery and the agent card agreeing). Gap: it lists no agent in this build. Every agent it can expose runs on an agent runtime, Claude Code, which lives in `-workspace` from Milestone 4 and is not reachable from `-python-services`; how the gateway reaches it is a Milestone 4 design call. Its audit events (`external.agent_invoked`, `agent_completed`, `agent_failed`) go to event-router in the same container, so the Activity panel will show them once it reads event-router.
+
 ## The project-state exporter (new)
 
 The design treats the Claude agent as untrusted, and says services never read `/work` (`design.md:433-435`). The conductor writes its state there. So the home app does not mount `/work`.
