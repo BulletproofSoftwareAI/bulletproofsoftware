@@ -42,7 +42,7 @@ RUN set -eu; py=/usr/lib/python3.14; \
       -o -name '*.whl' \) -not -path '/proc/*' -not -path '/sys/*' 2>/dev/null); \
     if [ -n "$left" ]; then echo "left behind: $left" >&2; exit 1; fi
 
-# init's own user; the secret groups (7001-7004) come from compose group_add.
+# init's own user; the secret groups (7001-7007, secret-groups) come from compose group_add.
 RUN addgroup -S -g 7000 bpinit \
  && adduser -S -D -H -u 7000 -G bpinit -h /nonexistent -s /sbin/nologin bpinit
 
@@ -69,6 +69,12 @@ RUN set -eu; \
     if [ "$want" != "$have" ]; then \
       echo "volume-owners creates [$have] but volume-mounts lists [$want]" >&2; exit 1; \
     fi
+
+# firststart mounts the state volume at /state (Task 2.1). A mount point the image
+# lacks is root 0755, and an empty volume takes its owner from the mount point of
+# the first container that mounts it, so /state gets volume-owners' row too
+# (measured 2026-11-15).
+RUN mkdir -p /state && chown 7000:7000 /state && chmod 0700 /state
 
 USER 7000:7000
 ENTRYPOINT ["/opt/bp/bin/init"]

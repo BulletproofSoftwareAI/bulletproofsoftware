@@ -10,6 +10,8 @@
 services:
   init:
     pull_policy: never
+  firststart:
+    pull_policy: never
   python-services:
     pull_policy: never
   workspace:

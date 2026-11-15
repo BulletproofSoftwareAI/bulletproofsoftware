@@ -469,7 +469,11 @@ def test_shipped_tables_name_the_bphome_credentials():
                 if line.strip() and not line.lstrip().startswith("#")]
     assert rows("shared-secrets") == [["postgres", "bp-health", "bphome"],
                                       ["valkey", "health", "bphome"],
-                                      ["project-state", "token", "bphome"]]
+                                      ["project-state", "token", "bphome"],
+                                      # Task 2.1, spec call 3: the store steps' copies.
+                                      ["postgres", "superuser", "firststart"],
+                                      ["postgres", "bp-health", "firststart"],
+                                      ["qdrant", "api-key", "firststart"]]
     assert ["project-state", "token"] in rows("secrets")
     assert rows("derived-secrets") == [["bphome", "qdrant-token"]]
     assert ["postgres", "bp-health"] in rows("secrets") and ["valkey", "health"] in rows("secrets")

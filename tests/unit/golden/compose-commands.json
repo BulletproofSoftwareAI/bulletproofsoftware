@@ -19,6 +19,78 @@
   },
   "secrets": {},
   "services": {
+    "firststart": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": [
+        "stores"
+      ],
+      "container_name": "bulletproofsoftware-firststart",
+      "depends_on": {
+        "init": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
+        "postgres": {
+          "condition": "service_healthy",
+          "required": true
+        },
+        "qdrant": {
+          "condition": "service_healthy",
+          "required": true
+        }
+      },
+      "entrypoint": null,
+      "group_add": [
+        "7007"
+      ],
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "group_add",
+        "image",
+        "networks",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "networks": {
+        "internal": null
+      },
+      "read_only": true,
+      "restart": "no",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7000:7000",
+      "volumes": [
+        {
+          "source": "state",
+          "target": "/state",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "secrets",
+          "target": "/secrets/firststart",
+          "type": "volume",
+          "volume": {
+            "subpath": "firststart"
+          }
+        }
+      ]
+    },
     "front": {
       "build": {
         "additional_contexts": {
@@ -133,7 +205,8 @@
         "7003",
         "7004",
         "7005",
-        "7006"
+        "7006",
+        "7007"
       ],
       "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
       "keys": [
@@ -196,6 +269,12 @@
           "read_only": true,
           "source": "work",
           "target": "/mnt/volumes/work",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "state",
+          "target": "/mnt/volumes/state",
           "type": "volume"
         }
       ]
@@ -301,6 +380,10 @@
       "command": null,
       "container_name": "bulletproofsoftware-python-services",
       "depends_on": {
+        "firststart": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
         "init": {
           "condition": "service_completed_successfully",
           "required": true
@@ -633,6 +716,9 @@
     },
     "secrets": {
       "name": "bulletproofsoftware_secrets"
+    },
+    "state": {
+      "name": "bulletproofsoftware_state"
     },
     "valkey-data": {
       "name": "bulletproofsoftware_valkey-data"

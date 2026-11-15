@@ -246,9 +246,21 @@ def test_shared_secret_copies_match(stack):
     assert proc.stdout.splitlines() == [
         "postgres/bp-health bphome/postgres-bp-health same",
         "valkey/health bphome/valkey-health same",
-        "project-state/token bphome/project-state-token same"]
+        "project-state/token bphome/project-state-token same",
+        # Task 2.1, spec call 3: the store steps' copies.
+        "postgres/superuser firststart/postgres-superuser same",
+        "postgres/bp-health firststart/postgres-bp-health same",
+        "qdrant/api-key firststart/qdrant-api-key same"]
     health = stack.run("init", [], entrypoint="/opt/bp/bin/healthcheck")
-    assert (health.returncode, health.stdout) == (0, "healthcheck: ok: 11 secrets in place\n"), health
+    assert (health.returncode, health.stdout) == (0, "healthcheck: ok: 14 secrets in place\n"), health
+    # firststart sees only its own directory, with its own group (it is a one-shot, so a
+    # throwaway container of the service is listed).
+    listing = stack.run("firststart", ["-c", "ls /secrets; echo --; ls /secrets/firststart; "
+                                             "echo --; id -G"], entrypoint="/bin/sh")
+    assert listing.returncode == 0, listing.stderr
+    assert [part.split() for part in listing.stdout.split("--\n")] == [
+        ["firststart"], ["postgres-bp-health", "postgres-superuser", "qdrant-api-key"],
+        ["7000", "7007"]], listing.stdout
 
     listing = stack.exec("front", ["sh", "-c", "ls /secrets; echo --; ls /secrets/bphome; "
                                                "echo --; id -G"])
@@ -280,4 +292,4 @@ def test_shared_secret_copies_match(stack):
     assert [part.split() for part in listing.stdout.split("--\n")] == [
         ["project-state"], ["token"], ["7300", "7006"]], listing.stdout
     health = stack.run("init", [], entrypoint="/opt/bp/bin/healthcheck")
-    assert (health.returncode, health.stdout) == (0, "healthcheck: ok: 11 secrets in place\n"), health
+    assert (health.returncode, health.stdout) == (0, "healthcheck: ok: 14 secrets in place\n"), health

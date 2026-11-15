@@ -7,3 +7,4 @@
 /mnt/volumes/valkey-data
 /mnt/volumes/event-router-data
 /mnt/volumes/work
+/mnt/volumes/state
