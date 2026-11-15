@@ -70,10 +70,13 @@
       markNav(nav);
     };
     var here = nav.querySelector('[aria-current="page"]');
-    if (here && here.scrollIntoView && nav.scrollWidth > nav.clientWidth + 1) {
-      here.scrollIntoView({block: "nearest", inline: "nearest"});
-    }
-    update();
+    var showHere = function () {
+      if (here && here.scrollIntoView && nav.scrollWidth > nav.clientWidth + 1) {
+        here.scrollIntoView({block: "nearest", inline: "nearest"});
+      }
+      update();
+    };
+    showHere();
     nav.addEventListener("scroll", update, {passive: true});
     window.addEventListener("resize", update);
     if (window.ResizeObserver) {
@@ -84,7 +87,8 @@
       }
     }
     if (document.fonts && document.fonts.ready) {
-      document.fonts.ready.then(update);
+      // the entries change width when the fonts arrive: place the current one again
+      document.fonts.ready.then(showHere);
     }
     nav.addEventListener("focusin", function (event) {
       if (event.target && event.target.scrollIntoView) {
