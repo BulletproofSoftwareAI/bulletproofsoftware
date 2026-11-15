@@ -889,8 +889,11 @@ def test_postgres_probe(secrets_dir, monkeypatch):
     assert r.state == "red"
     assert r.reason == ('postgres: bp_health was refused: password authentication failed for '
                         'user "bp_health"')
-    assert "docker volume rm bulletproofsoftware_postgres-data" in r.fix
-    assert "deletes" in r.fix
+    # Task 2.1, spec call 9: first start reconciles the role, so the fix reruns it (the
+    # install command, as for Qdrant) and never deletes the database.
+    assert r.fix == probes.POSTGRES_ROLE_FIX
+    assert "docker compose --env-file images.lock up -d" in r.fix
+    assert "volume rm" not in r.fix and "delete" not in r.fix
     FakePg.behaviour = pg8000.exceptions.InterfaceError(
         "Can't create a connection to host db.invalid and port 5432")
     r = collect(probes.postgres_source(store, "db.invalid", 5432), store)["postgres"]

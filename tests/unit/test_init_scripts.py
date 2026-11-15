@@ -38,6 +38,9 @@ STORE_STEPS = ROOTFS / "lib" / "firststart-stores"
 QDRANT_STEP = STORE_STEPS / "20-qdrant-health-collection.sh"
 QDRANT_CHECK = STORE_STEPS / "20-qdrant-health-collection.check"
 QDRANT_COLLECTION = ROOTFS / "lib" / "qdrant-collection"
+PG_STEP = STORE_STEPS / "10-postgres-health-role.sh"
+PG_CHECK = STORE_STEPS / "10-postgres-health-role.check"
+PG_ROLE = ROOTFS / "lib" / "pg-health-role"
 HEALTH = ROOTFS / "bin" / "healthcheck"
 PLACEHOLDERS = ROOTFS / "etc" / "placeholders.txt"
 SHELLS = ("/bin/sh", "/bin/dash")
@@ -490,7 +493,7 @@ def test_shipped_tables_name_the_bphome_credentials():
 
 
 @pytest.mark.parametrize("script", [RUNNER, HEALTH, STEP, SHARED_STEP, TOKEN_STEP, QDRANT_STEP,
-                                    QDRANT_CHECK], ids=lambda p: p.name)
+                                    QDRANT_CHECK, PG_STEP, PG_CHECK], ids=lambda p: p.name)
 def test_init_shell_scripts_are_posix_sh_and_clean_under_shellcheck(script):
     assert script.read_text().startswith("#!/bin/sh\n")
     assert os.access(script, os.X_OK)
@@ -1218,3 +1221,240 @@ def test_qdrant_step_through_the_runner_once_skipped_then_stale(env, qdrant, qdr
     assert fake.calls()[3:] == [("GET", COLLECTION_PATH), ("GET", COLLECTION_PATH),
                                 ("PUT", COLLECTION_PATH)]
     assert qdrant_key not in first.stderr + again.stderr + stale.stderr
+
+
+# --- 10-postgres-health-role (Task 2.1, spec calls 9 and 18) ---------------------------
+#
+# The step reconciles the home app's probe-only role bp_health: created if missing, its
+# attributes and password set to the stored probe password if present, with the one
+# attribute clause the initdb step in compose.yaml also uses. The helper runs in the
+# image's pg8000 venv; here it is loaded in-process and pg8000's Connection is replaced
+# by a recording fake (the real server is the container tests' job).
+
+PG_SUPERUSER = "EXAMPLEsuperuser" + "s" * 27
+PG_PROBE = "EXAMPLEprobe-pw_" + "p" * 27
+COMPOSE_CLAUSE = re.compile(r"CREATE ROLE bp_health (.+?) PASSWORD '%s'")
+
+
+def load_pg_role():
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader("pg_health_role_under_test", str(PG_ROLE))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+class FakePgConnection:
+    """Stands in for pg8000.native.Connection: records the connection and every statement;
+    ``exists`` is the answer to the role lookup; ``fail`` maps a statement prefix to the
+    exception it raises."""
+    instances: list["FakePgConnection"] = []
+    exists = False
+    fail: dict[str, Exception] = {}
+    connect_error: Exception | None = None
+
+    def __init__(self, **kwargs):
+        if FakePgConnection.connect_error is not None:
+            raise FakePgConnection.connect_error
+        self.kwargs = kwargs
+        self.statements: list[str] = []
+        self.closed = False
+        FakePgConnection.instances.append(self)
+
+    def run(self, sql, **params):
+        assert not params, "a statement took bound parameters"
+        self.statements.append(sql)
+        for prefix, exc in FakePgConnection.fail.items():
+            if sql.startswith(prefix):
+                raise exc
+        if sql.startswith("SELECT 1 FROM pg_roles"):
+            return [[1]] if FakePgConnection.exists else []
+        if sql == "SELECT 1":
+            return [[1]]
+        return None
+
+    def close(self):
+        self.closed = True
+
+
+@pytest.fixture
+def pg(tmp_path, monkeypatch):
+    """The helper module with a fake pg8000 Connection, the real secret helper over a test
+    secrets root holding firststart's two copies, and a record of the helper's calls."""
+    import pg8000.exceptions
+    root = tmp_path / "secrets"
+    (root / "firststart").mkdir(parents=True)
+    (root / "firststart" / "postgres-superuser").write_text(PG_SUPERUSER)
+    (root / "firststart" / "postgres-bp-health").write_text(PG_PROBE)
+    calls = tmp_path / "helper-calls"
+    wrapper = tmp_path / "secret-wrapper"
+    wrapper.write_text(f'#!/bin/sh\necho "$*" >> "{calls}"\nexec /bin/sh "{SECRET}" "$@"\n')
+    wrapper.chmod(0o755)
+    for k in [k for k in os.environ if k.startswith("BP_")]:
+        monkeypatch.delenv(k)
+    monkeypatch.setenv("BP_SECRET", str(wrapper))
+    monkeypatch.setenv("BP_SECRETS_DIR", str(root))
+    monkeypatch.setenv("BP_PLACEHOLDERS", str(PLACEHOLDERS))
+    module = load_pg_role()
+    FakePgConnection.instances = []
+    FakePgConnection.exists = False
+    FakePgConnection.fail = {}
+    FakePgConnection.connect_error = None
+    monkeypatch.setattr(module, "Connection", FakePgConnection)
+    module.calls_file = calls
+    module.root = root
+    module.exceptions = pg8000.exceptions
+    return module
+
+
+def helper_calls(pg) -> list[str]:
+    return pg.calls_file.read_text().splitlines() if pg.calls_file.exists() else []
+
+
+def test_pg_role_clause_is_the_initdb_steps_clause(pg):
+    """Spec call 18: the initdb step in compose.yaml stays; its attribute clause, the CREATE
+    path and the ALTER path are one and the same."""
+    found = COMPOSE_CLAUSE.findall((REPO_ROOT / "compose.yaml").read_text())
+    assert len(found) == 1, found
+    assert pg.CLAUSE == found[0]
+    assert pg.create_sql(PG_PROBE) == f"CREATE ROLE bp_health {found[0]} PASSWORD '{PG_PROBE}'"
+    assert pg.alter_sql(PG_PROBE) == f"ALTER ROLE bp_health {found[0]} PASSWORD '{PG_PROBE}'"
+
+
+@pytest.mark.parametrize("bad", ["it's", "a b", "semi;colon", "back\\slash", "x\"y", ""])
+def test_pg_role_statements_refuse_a_password_that_is_not_base64url(pg, bad):
+    for build in (pg.create_sql, pg.alter_sql):
+        with pytest.raises(ValueError):
+            build(bad)
+
+
+def test_pg_role_creates_a_missing_role_with_logging_off_first(pg, capsys):
+    assert pg.main([]) == 0
+    (conn,) = FakePgConnection.instances
+    assert conn.kwargs["user"] == "postgres" and conn.kwargs["password"] == PG_SUPERUSER
+    assert conn.kwargs["host"] == "postgres" and conn.kwargs["port"] == 5432
+    assert conn.kwargs["database"] == "postgres"
+    assert conn.statements[:2] == ["SET log_statement = 'none'",
+                                   "SET log_min_error_statement = 'panic'"]
+    assert conn.statements[2] == "SELECT 1 FROM pg_roles WHERE rolname = 'bp_health'"
+    assert conn.statements[3:] == [pg.create_sql(PG_PROBE)]
+    first_secret = next(i for i, s in enumerate(conn.statements) if PG_PROBE in s)
+    assert first_secret == 3, "a statement carried the password before logging was off"
+    assert conn.closed
+    err = capsys.readouterr().err
+    assert err.splitlines() == ["pg-health-role: created bp_health"]
+    assert PG_PROBE not in err and PG_SUPERUSER not in err
+    assert PG_PROBE not in os.environ.values() and PG_SUPERUSER not in os.environ.values()
+    assert helper_calls(pg) == ["firststart postgres-superuser", "firststart postgres-bp-health"]
+
+
+def test_pg_role_alters_an_existing_role(pg, capsys):
+    FakePgConnection.exists = True
+    assert pg.main([]) == 0
+    (conn,) = FakePgConnection.instances
+    assert conn.statements[3:] == [pg.alter_sql(PG_PROBE)]
+    assert capsys.readouterr().err.splitlines() == ["pg-health-role: updated bp_health"]
+
+
+def test_pg_role_falls_back_to_alter_when_create_races(pg, capsys):
+    FakePgConnection.fail = {"CREATE ROLE": pg.exceptions.DatabaseError(
+        {"S": "ERROR", "C": "42710", "M": 'role "bp_health" already exists'})}
+    assert pg.main([]) == 0
+    (conn,) = FakePgConnection.instances
+    assert conn.statements[3:] == [pg.create_sql(PG_PROBE), pg.alter_sql(PG_PROBE)]
+    assert capsys.readouterr().err.splitlines() == ["pg-health-role: updated bp_health"]
+
+
+def test_pg_role_refuses_a_probe_password_that_is_not_base64url(pg, capsys):
+    (pg.root / "firststart" / "postgres-bp-health").write_text("EXAMPLE'quote" + "q" * 30)
+    assert pg.main([]) == 3
+    assert FakePgConnection.instances == [], "it connected with a password it must refuse"
+    err = capsys.readouterr().err
+    assert "the probe password is not base64url" in err and "EXAMPLE'quote" not in err
+
+
+@pytest.mark.parametrize("host", ["evil.example", "postgres.evil.example", "10.0.0.5",
+                                  "localhost", "POSTGRES"])
+@pytest.mark.parametrize("argv", [[], ["--check"]])
+def test_pg_role_sends_passwords_only_to_postgres(pg, monkeypatch, capsys, host, argv):
+    """The S2 review's rule, for Postgres: the superuser and probe passwords go only to
+    the stack's own Postgres (the service name, or loopback); any other host is refused
+    before any secret is read."""
+    monkeypatch.setenv("BP_POSTGRES_HOST", host)
+    assert pg.main(argv) == 2
+    assert "BP_POSTGRES_HOST must be postgres (or 127.0.0.1 for a test)" in \
+        capsys.readouterr().err
+    assert helper_calls(pg) == [], "a secret was read for a refused host"
+    assert FakePgConnection.instances == []
+
+
+@pytest.mark.parametrize("port", ["0", "65536", "abc", " 1"])
+def test_pg_role_refuses_a_bad_port(pg, monkeypatch, port):
+    monkeypatch.setenv("BP_POSTGRES_PORT", port)
+    assert pg.main([]) == 2
+    assert helper_calls(pg) == []
+
+
+def test_pg_role_reports_failures_without_any_secret(pg, capsys):
+    FakePgConnection.fail = {"ALTER ROLE": pg.exceptions.DatabaseError(
+        {"S": "ERROR", "C": "42501", "M": f"permission denied near '{PG_PROBE}'"})}
+    FakePgConnection.exists = True
+    assert pg.main([]) == 1
+    err = capsys.readouterr().err
+    assert "pg-health-role: Postgres refused the role step: SQLSTATE 42501" in err
+    assert PG_PROBE not in err and "permission denied" not in err, \
+        "the server's message (which can quote the statement) reached the output"
+    assert FakePgConnection.instances[0].closed
+    FakePgConnection.instances = []
+    FakePgConnection.fail = {}
+    FakePgConnection.connect_error = pg.exceptions.InterfaceError(
+        f"Can't create a connection to host postgres {PG_SUPERUSER}")
+    assert pg.main([]) == 1
+    err = capsys.readouterr().err
+    assert "pg-health-role: cannot reach Postgres at postgres:5432: InterfaceError" in err
+    assert PG_SUPERUSER not in err
+
+
+def test_pg_role_without_its_secrets_exits_with_the_helpers_code(pg, capsys):
+    (pg.root / "firststart" / "postgres-superuser").unlink()
+    assert pg.main([]) == 4
+    assert FakePgConnection.instances == []
+    assert "secret firststart/postgres-superuser is absent" in capsys.readouterr().err
+
+
+def test_pg_role_check_logs_in_as_bp_health(pg, capsys):
+    """The check: the role exists and logs in with the probe password. It never reads the
+    superuser password and changes nothing."""
+    assert pg.main(["--check"]) == 0
+    (conn,) = FakePgConnection.instances
+    assert conn.kwargs["user"] == "bp_health" and conn.kwargs["password"] == PG_PROBE
+    assert conn.statements == ["SELECT 1"]
+    assert helper_calls(pg) == ["firststart postgres-bp-health"]
+    FakePgConnection.instances = []
+    FakePgConnection.connect_error = pg.exceptions.DatabaseError(
+        {"S": "FATAL", "C": "28P01", "M": 'password authentication failed for user "bp_health"'})
+    assert pg.main(["--check"]) == 1
+    assert "SQLSTATE 28P01" in capsys.readouterr().err
+
+
+def test_pg_role_refuses_unknown_arguments(pg):
+    assert pg.main(["--drop"]) == 2
+    assert FakePgConnection.instances == []
+
+
+@pytest.mark.parametrize("script", [PG_STEP, PG_CHECK], ids=lambda p: p.suffix)
+def test_pg_step_wrappers_need_the_venv_interpreter(env, script):
+    env.extra["BP_PG_PYTHON"] = str(env.tmp / "no-venv-python")
+    proc = env.run(script)
+    assert proc.returncode == 2
+    assert "is missing or not executable" in proc.stderr
+
+
+@pytest.mark.parametrize("script, args", [(PG_STEP, ""), (PG_CHECK, " --check")],
+                         ids=["sh", "check"])
+def test_pg_step_wrappers_exec_the_helper_in_the_venv(script, args):
+    text = script.read_text()
+    assert 'PYTHON=${BP_PG_PYTHON:-/opt/bp/venv/bin/python3}' in text
+    assert f'exec "$PYTHON" -I "$SCRIPT"{args} </dev/null' in text
