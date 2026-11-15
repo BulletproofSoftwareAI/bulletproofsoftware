@@ -1036,6 +1036,10 @@ def test_default_mode_ignores_markers_and_writes_no_state(env, steps):
 # token is scoped to: GET, and on 404 a PUT with the API key; 409 ("already exists", which
 # Qdrant also answers when the parameters differ: measured 2026-11-15) is success. Its
 # check is GET 200 only. A fake Qdrant on loopback answers from a script per request.
+# The shipped helper has no endpoint override (review of S3, finding 2): it always talks
+# to qdrant:6333. The tests reach the fake through a copy of the helper, written here,
+# whose one ENDPOINT line names the fake; the wrapper runs it through
+# BP_QDRANT_COLLECTION. The image never ships such a copy.
 
 COLLECTION_PATH = "/collections/bp_health"
 COLLECTION_BODY = {"vectors": {"size": 1, "distance": "Dot"}}
@@ -1091,6 +1095,19 @@ def qdrant_key(env) -> str:
     return value
 
 
+SHIPPED_QDRANT_ENDPOINT = 'ENDPOINT = ("qdrant", 6333)\n'
+SHIPPED_PG_ENDPOINT = 'ENDPOINT = ("postgres", 5432)\n'
+
+
+def helper_pointed_at(dest: Path, port: int) -> Path:
+    """A test copy of the shipped Qdrant helper whose ENDPOINT is the fake on loopback."""
+    text = QDRANT_COLLECTION.read_text()
+    assert text.count(SHIPPED_QDRANT_ENDPOINT) == 1, "the helper's fixed endpoint line moved"
+    dest.write_text(text.replace(SHIPPED_QDRANT_ENDPOINT, f'ENDPOINT = ("127.0.0.1", {port})\n'))
+    dest.chmod(0o755)
+    return dest
+
+
 @pytest.fixture
 def qdrant(env):
     servers: list[FakeQdrant] = []
@@ -1098,8 +1115,8 @@ def qdrant(env):
     def start(answers: dict[str, list[int]]) -> FakeQdrant:
         fake = FakeQdrant(answers)
         servers.append(fake)
-        env.extra.update(BP_QDRANT_HOST="127.0.0.1", BP_QDRANT_PORT=str(fake.port),
-                         BP_QDRANT_COLLECTION=str(QDRANT_COLLECTION))
+        copy = helper_pointed_at(env.tmp / f"qdrant-collection-{fake.port}", fake.port)
+        env.extra.update(BP_QDRANT_COLLECTION=str(copy))
         return fake
 
     yield start
@@ -1165,37 +1182,38 @@ def test_qdrant_step_needs_the_key_and_sends_nothing_without_it(env, qdrant):
     assert fake.calls() == []
 
 
-@pytest.mark.parametrize("port", ["0", "65536", "abc", " 1"])
-def test_qdrant_step_refuses_a_bad_port(env, qdrant, qdrant_key, port):
-    qdrant({"GET": [200]})
-    env.extra["BP_QDRANT_PORT"] = port
-    proc = env.run(QDRANT_STEP)
-    assert proc.returncode == 2, proc.stderr
-    assert "BP_QDRANT_PORT" in proc.stderr
-
-
-@pytest.mark.parametrize("host", ["evil.example", "qdrant.evil.example", "10.0.0.5", "localhost",
-                                  "qdrant ", "", "QDRANT"])
 @pytest.mark.parametrize("script", [QDRANT_STEP, QDRANT_CHECK], ids=lambda p: p.suffix)
-def test_qdrant_step_sends_the_key_only_to_qdrant(env, qdrant, script, host):
-    """Review S2 finding (MEDIUM): the API key goes only to the stack's own Qdrant (the
-    service name qdrant, or loopback for the offline fake). Any other BP_QDRANT_HOST is
-    refused before the key is read: the secret helper is never even called."""
-    fake = qdrant({"GET": [404], "PUT": [200]})
-    calls = env.tmp / "helper-calls"
-    stub = env.tmp / "secret-stub"
-    stub.write_text(f'#!/bin/sh\necho "$@" >> "{calls}"\nexit 4\n')
-    stub.chmod(0o755)
-    env.extra.update(BP_SECRET=str(stub), BP_QDRANT_HOST=host)
-    proc = env.run(script)
-    if host == "":
-        # Empty means the default, the service name qdrant: allowed, so the key is read.
-        assert calls.exists()
-        return
-    assert proc.returncode == 2, (proc.returncode, proc.stderr)
-    assert "BP_QDRANT_HOST must be qdrant (or 127.0.0.1 for a test)" in proc.stderr
-    assert not calls.exists(), "the key was read for a refused host"
-    assert fake.calls() == []
+def test_qdrant_shipped_helper_ignores_endpoint_variables(env, qdrant_key, script):
+    """Review of S3, finding 2 (MEDIUM): the shipped helper sends the API key only to
+    qdrant:6333. BP_QDRANT_HOST and BP_QDRANT_PORT pointing at a listener on loopback
+    (here the fake, ready to record the key) change nothing: the fake gets no request and
+    the helper reports qdrant:6333 (unreachable on this host)."""
+    fake = FakeQdrant({"GET": [404], "PUT": [200]})
+    env.extra.update(BP_QDRANT_COLLECTION=str(QDRANT_COLLECTION), BP_QDRANT_HOST="127.0.0.1",
+                     BP_QDRANT_PORT=str(fake.port))
+    try:
+        proc = env.run(script, timeout=60)
+    finally:
+        fake.close()
+    assert fake.calls() == [], "the key went to an endpoint the environment chose"
+    assert proc.returncode == 1, (proc.returncode, proc.stderr)
+    assert "cannot reach Qdrant at qdrant:6333" in proc.stderr
+    assert qdrant_key not in proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize("helper, endpoint", [(QDRANT_COLLECTION, SHIPPED_QDRANT_ENDPOINT),
+                                              (PG_ROLE, SHIPPED_PG_ENDPOINT)],
+                         ids=["qdrant", "postgres"])
+def test_store_helpers_have_a_fixed_endpoint_and_read_only_bp_secret(helper, endpoint):
+    """Finding 2: the endpoint is one constant line, and the only variable either shipped
+    helper reads is BP_SECRET (the secret helper's path): nothing in the environment
+    selects where a credential goes."""
+    text = helper.read_text()
+    assert text.count(endpoint) == 1
+    assert re.findall(r"os\.environ(?:\.get)?[\[(]\s*[\"']([A-Z0-9_]+)", text) == ["BP_SECRET"]
+    assert "getenv" not in text and "os.environ[" not in text
+    for name in ("BP_QDRANT_HOST", "BP_QDRANT_PORT", "BP_POSTGRES_HOST", "BP_POSTGRES_PORT"):
+        assert name not in text
 
 
 @pytest.mark.parametrize("answers, code", [({"GET": [200]}, 0), ({"GET": [404]}, 1),
@@ -1390,26 +1408,16 @@ def test_pg_role_refuses_a_probe_password_that_is_not_base64url(pg, capsys):
     assert "the probe password is not base64url" in err and "EXAMPLE'quote" not in err
 
 
-@pytest.mark.parametrize("host", ["evil.example", "postgres.evil.example", "10.0.0.5",
-                                  "localhost", "POSTGRES"])
 @pytest.mark.parametrize("argv", [[], ["--check"]])
-def test_pg_role_sends_passwords_only_to_postgres(pg, monkeypatch, capsys, host, argv):
-    """The S2 review's rule, for Postgres: the superuser and probe passwords go only to
-    the stack's own Postgres (the service name, or loopback); any other host is refused
-    before any secret is read."""
-    monkeypatch.setenv("BP_POSTGRES_HOST", host)
-    assert pg.main(argv) == 2
-    assert "BP_POSTGRES_HOST must be postgres (or 127.0.0.1 for a test)" in \
-        capsys.readouterr().err
-    assert helper_calls(pg) == [], "a secret was read for a refused host"
-    assert FakePgConnection.instances == []
-
-
-@pytest.mark.parametrize("port", ["0", "65536", "abc", " 1"])
-def test_pg_role_refuses_a_bad_port(pg, monkeypatch, port):
-    monkeypatch.setenv("BP_POSTGRES_PORT", port)
-    assert pg.main([]) == 2
-    assert helper_calls(pg) == []
+def test_pg_role_ignores_endpoint_variables(pg, monkeypatch, argv):
+    """Review of S3, finding 2 (MEDIUM): the superuser and probe passwords go only to
+    postgres:5432; BP_POSTGRES_HOST and BP_POSTGRES_PORT change nothing."""
+    monkeypatch.setenv("BP_POSTGRES_HOST", "127.0.0.1")
+    monkeypatch.setenv("BP_POSTGRES_PORT", "6543")
+    pg.main(argv)
+    assert FakePgConnection.instances, "it never connected"
+    for conn in FakePgConnection.instances:
+        assert (conn.kwargs["host"], conn.kwargs["port"]) == ("postgres", 5432)
 
 
 def test_pg_role_reports_failures_without_any_secret(pg, capsys):
