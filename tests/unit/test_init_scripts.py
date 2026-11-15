@@ -188,6 +188,22 @@ def test_runner_refuses_no_steps_a_missing_dir_and_arguments(env, steps):
     assert proc.returncode == 2 and "is missing" in proc.stderr
     proc = env.run(RUNNER, "extra")
     assert proc.returncode == 2 and "takes no arguments" in proc.stderr
+    # Task 2.1, call 1: the one argument `stores` is accepted (the store steps, below);
+    # anything else, and `stores` with anything after it, is still refused before any step.
+    log = env.tmp / "log"
+    write_step(steps, "00-a.sh", f"echo a >> {log}")
+    env.extra["BP_FIRSTSTART_DIR"] = str(steps)
+    for args in (["extra"], ["stores", "extra"], ["--stores"], ["STORES"], ["stores", "stores"],
+                 [""]):
+        proc = env.run(RUNNER, *args)
+        assert proc.returncode == 2 and "takes no arguments other than stores" in proc.stderr, args
+    assert not log.exists(), "a refused call ran a step"
+    state = env.tmp / "state"
+    state.mkdir()
+    env.extra["BP_STATE_DIR"] = str(state)
+    proc = env.run(RUNNER, "stores")
+    assert proc.returncode == 0, proc.stderr
+    assert log.read_text().split() == ["a"]
 
 
 def test_runner_runs_the_real_steps(env, tmp_path):
@@ -468,3 +484,335 @@ def test_init_shell_scripts_are_posix_sh_and_clean_under_shellcheck(script):
     proc = subprocess.run(["shellcheck", "-s", "sh", str(script)], capture_output=True,
                           text=True, timeout=60)
     assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+# --- the runner's stores mode (Task 2.1) ---------------------------------------------
+#
+# `init stores` runs /opt/bp/lib/firststart-stores/NN-<name>.sh once each: a step that
+# exits 0 gets the marker <state>/firststart/<name>.done (temporary file in the same
+# directory, flush, rename), and a marked step is skipped unless its NN-<name>.check
+# exits non-zero. Every event is one line of <state>/firststart/log. Each test step
+# appends a line to effects/<name> as its first action, so the effects directory records
+# which steps really ran, independently of the runner's own log.
+
+LOG_CAP = 256 * 1024
+TIME = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"
+LOG_LINE = re.compile(rf"^{TIME} ([a-z0-9][a-z0-9-]*) "
+                      r"(start|done|failed [0-9]+|skipped|stale|unknown-marker)$")
+MARK = re.compile(rf"^{TIME}\n$")
+
+
+class Stores:
+    """A store-step directory, a state directory and the effects record, for one test."""
+
+    def __init__(self, env: Env):
+        self.env = env
+        self.dir = env.tmp / "firststart-stores"
+        self.dir.mkdir()
+        self.state = env.tmp / "state"
+        self.state.mkdir()
+        self.marks = self.state / "firststart"
+        self.log = self.marks / "log"
+        self.effects = env.tmp / "effects"
+        self.effects.mkdir()
+        env.extra.update(BP_FIRSTSTART_DIR=str(self.dir), BP_STATE_DIR=str(self.state))
+
+    def step(self, file: str, body: str = "", check: str | None = None) -> None:
+        name = file[3:-3]
+        write_step(self.dir, file, f'echo run >> "{self.effects}/{name}"\n{body}')
+        if check is not None:
+            write_step(self.dir, file[:-3] + ".check", check)
+
+    def runs(self, name: str) -> int:
+        f = self.effects / name
+        return len(f.read_text().splitlines()) if f.exists() else 0
+
+    def marker(self, name: str) -> Path:
+        return self.marks / f"{name}.done"
+
+    def run(self) -> subprocess.CompletedProcess:
+        return self.env.run(RUNNER, "stores")
+
+    def events(self) -> list[tuple[str, str]]:
+        """The log as (name, event) pairs; every line must have the logged shape."""
+        if not self.log.exists():
+            return []
+        out = []
+        for line in self.log.read_text().splitlines():
+            m = LOG_LINE.match(line)
+            assert m, f"malformed first-start log line {line!r}"
+            out.append((m.group(1), m.group(2)))
+        return out
+
+    def hidden(self) -> list[str]:
+        """Dot files in the marker directory (a temporary marker left behind)."""
+        return sorted(p.name for p in self.marks.iterdir() if p.name.startswith("."))
+
+    def fake_sync(self, body: str) -> None:
+        """Put a `sync` first on PATH, so the runner's flush of a marker runs ``body``."""
+        fakebin = self.env.tmp / "fakebin"
+        fakebin.mkdir(exist_ok=True)
+        sync = fakebin / "sync"
+        sync.write_text(f"#!/bin/sh\n{body}\n")
+        sync.chmod(0o755)
+        self.env.extra["PATH"] = f"{fakebin}{os.pathsep}{os.environ['PATH']}"
+
+
+@pytest.fixture
+def stores(env) -> Stores:
+    return Stores(env)
+
+
+def test_stores_runs_each_step_once_and_skips_marked_steps(stores):
+    stores.step("10-alpha.sh")
+    stores.step("20-beta.sh")
+    write_step(stores.dir, "README", f'echo never >> "{stores.effects}/readme"')
+    first = stores.run()
+    assert first.returncode == 0, first.stderr
+    assert (stores.runs("alpha"), stores.runs("beta"), stores.runs("readme")) == (1, 1, 0)
+    for name in ("alpha", "beta"):
+        assert MARK.match(stores.marker(name).read_text()), name
+    assert stores.events() == [("alpha", "start"), ("alpha", "done"),
+                               ("beta", "start"), ("beta", "done")]
+    assert first.stderr.splitlines()[-1] == \
+        "init: first start of the stores complete (2 steps: 2 run, 0 skipped)"
+    again = stores.run()
+    assert again.returncode == 0, again.stderr
+    assert (stores.runs("alpha"), stores.runs("beta")) == (1, 1)
+    assert stores.events()[4:] == [("alpha", "skipped"), ("beta", "skipped")]
+    assert again.stderr.splitlines()[-1] == \
+        "init: first start of the stores complete (2 steps: 0 run, 2 skipped)"
+    assert not (stores.marks / "log.1").exists()
+    assert stores.hidden() == []
+
+
+def test_stores_kill_between_step_exit_and_marker_reruns_the_step(stores):
+    """The runner is SIGKILLed at the marker's flush: the step has finished and left its
+    effect, and the marker is not in place yet. The next run must run the step again in
+    full, then mark it; the later step must not have run in the killed attempt."""
+    stores.step("10-alpha.sh")
+    stores.step("20-beta.sh")
+    seen = stores.env.tmp / "seen-at-flush"
+    stores.fake_sync(f'ls -a "{stores.marks}" > "{seen}"\nkill -KILL "$PPID"\nexit 0')
+    killed = stores.run()
+    assert killed.returncode == -9, (killed.returncode, killed.stderr)
+    assert stores.runs("alpha") == 1, "the step's effect is in place"
+    assert not stores.marker("alpha").exists(), "the marker exists although the runner died first"
+    assert stores.runs("beta") == 0
+    assert stores.events() == [("alpha", "start")]
+    assert "alpha.done" not in seen.read_text().split()
+
+    del stores.env.extra["PATH"]
+    rerun = stores.run()
+    assert rerun.returncode == 0, rerun.stderr
+    assert (stores.runs("alpha"), stores.runs("beta")) == (2, 1)
+    assert MARK.match(stores.marker("alpha").read_text())
+    assert stores.events() == [("alpha", "start"), ("alpha", "start"), ("alpha", "done"),
+                               ("beta", "start"), ("beta", "done")]
+    assert stores.hidden() == [], "the killed attempt's temporary marker was left behind"
+
+
+def test_stores_marker_is_written_after_the_step_and_atomically(stores):
+    """At the step's own end its marker does not exist; at the flush the marker's full
+    content is in one temporary file in the marker directory and the final name does not
+    exist yet; afterwards the final name holds exactly what was flushed."""
+    at_end = stores.env.tmp / "at-step-end"
+    stores.step("10-alpha.sh", f'if [ -e "{stores.marks}/alpha.done" ]; then echo present; '
+                               f'else echo absent; fi > "{at_end}"')
+    seen = stores.env.tmp / "seen-at-flush"
+    stores.fake_sync(
+        f'for f in "{stores.marks}"/.* ; do case ${{f##*/}} in .|..) continue ;; esac; '
+        f'printf "%s\\n" "${{f##*/}}"; cat "$f"; done > "{seen}"\n'
+        f'if [ -e "{stores.marks}/alpha.done" ]; then echo final-present; '
+        f'else echo final-absent; fi >> "{seen}"')
+    proc = stores.run()
+    assert proc.returncode == 0, proc.stderr
+    assert at_end.read_text() == "absent\n", "the marker was written before the step ended"
+    lines = seen.read_text().splitlines()
+    assert len(lines) == 3, f"expected one temporary marker at the flush, saw {lines!r}"
+    tmp_name, content, final = lines
+    assert tmp_name.startswith(".alpha.done"), tmp_name
+    assert MARK.match(content + "\n"), content
+    assert final == "final-absent", "the final marker existed before its flush and rename"
+    assert stores.marker("alpha").read_text() == content + "\n"
+    assert stores.hidden() == []
+
+
+def test_stores_failing_step_stops_the_run_and_is_not_marked(stores):
+    gate = stores.env.tmp / "beta-fails"
+    gate.touch()
+    stores.step("10-alpha.sh")
+    stores.step("20-beta.sh", f'if [ -e "{gate}" ]; then exit 7; fi')
+    stores.step("30-gamma.sh")
+    proc = stores.run()
+    assert proc.returncode == 7
+    assert "20-beta.sh failed with exit code 7; first start stopped" in proc.stderr
+    assert (stores.runs("alpha"), stores.runs("beta"), stores.runs("gamma")) == (1, 1, 0)
+    assert stores.marker("alpha").exists() and not stores.marker("beta").exists()
+    assert stores.events() == [("alpha", "start"), ("alpha", "done"), ("beta", "start"),
+                               ("beta", "failed 7")]
+    gate.unlink()
+    proc = stores.run()
+    assert proc.returncode == 0, proc.stderr
+    assert (stores.runs("alpha"), stores.runs("beta"), stores.runs("gamma")) == (1, 2, 1)
+    assert stores.events()[4:] == [("alpha", "skipped"), ("beta", "start"), ("beta", "done"),
+                                   ("gamma", "start"), ("gamma", "done")]
+
+
+def test_stores_stale_marker_with_a_failing_check_reruns_the_step(stores):
+    ok = stores.env.tmp / "store-ok"
+    fail = stores.env.tmp / "alpha-fails"
+    stores.step("10-alpha.sh", f'if [ -e "{fail}" ]; then exit 4; fi',
+                check=f'echo checked >> "{stores.effects}/alpha-check"\n[ -e "{ok}" ]')
+    stores.step("20-beta.sh")
+    # No marker yet: the step runs and the check is not consulted.
+    assert stores.run().returncode == 0
+    assert (stores.runs("alpha"), stores.runs("alpha-check")) == (1, 0)
+    # A marker and a passing check: skipped.
+    ok.touch()
+    assert stores.run().returncode == 0
+    assert (stores.runs("alpha"), stores.runs("alpha-check")) == (1, 1)
+    # A marker and a failing check (the store lost what the step made): stale, rerun, marked.
+    ok.unlink()
+    stores.marker("alpha").write_text("old\n")
+    proc = stores.run()
+    assert proc.returncode == 0, proc.stderr
+    assert (stores.runs("alpha"), stores.runs("alpha-check"), stores.runs("beta")) == (2, 2, 1)
+    assert MARK.match(stores.marker("alpha").read_text()), "the stale marker was not replaced"
+    assert stores.events()[-4:] == [("alpha", "stale"), ("alpha", "start"), ("alpha", "done"),
+                                    ("beta", "skipped")]
+    # A stale step whose rerun fails is left unmarked, so the next start tries again.
+    fail.touch()
+    proc = stores.run()
+    assert proc.returncode == 4
+    assert not stores.marker("alpha").exists(), "a failed rerun left the step marked done"
+    assert stores.events()[-3:] == [("alpha", "stale"), ("alpha", "start"), ("alpha", "failed 4")]
+
+
+def test_stores_unknown_marker_is_logged_once_per_run_and_kept(stores):
+    stores.step("10-alpha.sh")
+    stores.marks.mkdir()
+    stores.marker("retired").write_text("2026-01-01T00:00:00Z\n")
+    for n in (1, 2):
+        proc = stores.run()
+        assert proc.returncode == 0, proc.stderr
+        assert "unknown marker retired.done (no such store step); kept" in proc.stderr
+        assert stores.events().count(("retired", "unknown-marker")) == n
+    assert stores.marker("retired").read_text() == "2026-01-01T00:00:00Z\n"
+    assert stores.runs("alpha") == 1
+
+
+def test_stores_renumbered_step_keeps_its_marker(stores):
+    """The marker is keyed by the name without NN-, so renumbering does not rerun a step."""
+    stores.step("10-alpha.sh")
+    assert stores.run().returncode == 0
+    (stores.dir / "10-alpha.sh").rename(stores.dir / "40-alpha.sh")
+    proc = stores.run()
+    assert proc.returncode == 0, proc.stderr
+    assert stores.runs("alpha") == 1
+    assert stores.events()[-1] == ("alpha", "skipped")
+
+
+@pytest.mark.parametrize("files, message", [
+    (("10-alpha.sh", "05-beta.sh", "20-alpha.sh"),
+     "duplicate store step name alpha (10-alpha.sh and 20-alpha.sh)"),
+    (("10-alpha.sh", "20-Bad.sh"), "invalid store step name in 20-Bad.sh"),
+    (("10-alpha.sh", "20-.sh"), "invalid store step name in 20-.sh"),
+])
+def test_stores_refuses_bad_step_names_before_anything_runs(stores, files, message):
+    for f in files:
+        write_step(stores.dir, f, f'echo run >> "{stores.effects}/{f}"')
+    proc = stores.run()
+    assert proc.returncode == 2, proc.stderr
+    assert message in proc.stderr
+    assert list(stores.effects.iterdir()) == [], "a step ran before the refusal"
+    assert list(stores.state.iterdir()) == [], "the state directory was written"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes a read-only directory")
+@pytest.mark.parametrize("how", ["state-read-only", "marks-read-only", "log-read-only",
+                                 "state-missing", "state-is-a-link", "marks-is-a-file"])
+def test_stores_unwritable_state_exits_5_before_any_step(stores, how):
+    stores.step("10-alpha.sh")
+    if how == "state-read-only":
+        stores.state.chmod(0o500)
+    elif how == "marks-read-only":
+        stores.marks.mkdir()
+        stores.marks.chmod(0o500)
+    elif how == "log-read-only":
+        stores.marks.mkdir()
+        stores.log.write_text("")
+        stores.log.chmod(0o400)
+    elif how == "state-missing":
+        stores.state.rmdir()
+    elif how == "state-is-a-link":
+        real = stores.env.tmp / "elsewhere"
+        stores.state.rename(real)
+        stores.state.symlink_to(real)
+    elif how == "marks-is-a-file":
+        stores.marks.write_text("")
+    try:
+        proc = stores.run()
+    finally:
+        for p in (stores.state, stores.marks):
+            if p.is_dir() and not p.is_symlink():
+                p.chmod(0o700)
+    assert proc.returncode == 5, (proc.returncode, proc.stderr)
+    assert "init: state directory" in proc.stderr or "init: cannot write" in proc.stderr, \
+        proc.stderr
+    assert stores.runs("alpha") == 0, "a step ran without a writable state directory"
+
+
+def test_stores_log_is_rotated_once_past_256_kib(stores):
+    stores.step("10-alpha.sh")
+    stores.marks.mkdir()
+    full = "x" * (LOG_CAP - 1) + "\n"
+    stores.log.write_text(full)
+    (stores.marks / "log.1").write_text("older\n")
+    proc = stores.run()
+    assert proc.returncode == 0, proc.stderr
+    # Exactly 256 KiB is not past the cap, so "start" is appended to it. That append takes
+    # it past the cap, so "done" goes to a new log and the old one replaces the older log.1.
+    rotated = (stores.marks / "log.1").read_text()
+    assert rotated.startswith(full) and "older" not in rotated
+    assert re.fullmatch(rf"{TIME} alpha start\n", rotated[len(full):])
+    assert stores.events() == [("alpha", "done")]
+    assert sorted(p.name for p in stores.marks.iterdir()) == ["alpha.done", "log", "log.1"]
+
+
+def test_stores_empty_or_absent_step_directory(stores):
+    """No store step means nothing to do (exit 0); an unknown marker is still reported. A
+    directory named by BP_FIRSTSTART_DIR that does not exist is an error, as in the default
+    mode; the image's own default directory may be absent (no store step shipped)."""
+    stores.marks.mkdir()
+    stores.marker("retired").write_text("2026-01-01T00:00:00Z\n")
+    proc = stores.run()
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stderr.splitlines()[-1] == \
+        "init: first start of the stores complete (0 steps: 0 run, 0 skipped)"
+    assert stores.events() == [("retired", "unknown-marker")]
+    stores.env.extra["BP_FIRSTSTART_DIR"] = str(stores.env.tmp / "absent")
+    proc = stores.run()
+    assert proc.returncode == 2 and "is missing" in proc.stderr
+    if not Path("/opt/bp/lib/firststart-stores").exists():
+        del stores.env.extra["BP_FIRSTSTART_DIR"]
+        proc = stores.run()
+        assert proc.returncode == 0, proc.stderr
+        assert "(0 steps: 0 run, 0 skipped)" in proc.stderr
+
+
+def test_default_mode_ignores_markers_and_writes_no_state(env, steps):
+    """The four shipped steps run on every start (call 4): the default mode never skips a
+    step, never consults a marker and never writes the state directory, even when one is
+    named."""
+    state = env.tmp / "state"
+    (state / "firststart").mkdir(parents=True)
+    (state / "firststart" / "a.done").write_text("2026-01-01T00:00:00Z\n")
+    env.extra["BP_STATE_DIR"] = str(state)
+    log = env.tmp / "log"
+    write_step(steps, "10-a.sh", f"echo a >> {log}")
+    for _ in range(2):
+        proc = env.run(RUNNER)
+        assert proc.returncode == 0, proc.stderr
+    assert log.read_text().split() == ["a", "a"]
+    assert sorted(p.name for p in (state / "firststart").iterdir()) == ["a.done"]
