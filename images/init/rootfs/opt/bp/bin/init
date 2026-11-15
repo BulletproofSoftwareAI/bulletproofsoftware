@@ -41,6 +41,11 @@
 #                      for `stores`
 #   BP_STATE_DIR       `stores` only: the state volume, default /state; it must
 #                      exist (a missing one means the volume is not mounted)
+#   BP_CHECK_TIMEOUT   `stores` only: seconds a .check may run, default 60. A
+#                      check still running then is killed with its children,
+#                      logged "check-timeout <s>", and the run stops with exit 6;
+#                      the marker is kept and the step is not rerun (a check that
+#                      hangs says nothing about the store)
 #
 # Output: "init: running <step>" and "init: <step> done" on stderr, the steps'
 # own output, then "init: first start complete (N steps)"; for `stores`, also
@@ -50,7 +55,8 @@
 # 2 usage error, no step found or the directory is missing, or (`stores`) an
 # invalid or duplicate step name; 5 (`stores`) the state directory is missing,
 # a link or not writable, log or log.1 is anything but a regular file, or a
-# marker or log line cannot be written; otherwise
+# marker or log line cannot be written; 6 (`stores`) a check did not finish
+# within BP_CHECK_TIMEOUT; otherwise
 # the exit code of the first step that failed.
 
 set -u
@@ -84,10 +90,58 @@ esac
 # --- init stores ---------------------------------------------------------------------
 
 tmp=
+cpid=
 
 cleanup() {
   if [ -n "$tmp" ]; then
     rm -f -- "$tmp"
+  fi
+  if [ -n "$cpid" ]; then
+    kill_tree "$cpid"
+  fi
+}
+
+# kill_tree PID: stop PID so it cannot start more processes, kill its descendants
+# (found with pgrep -P where the image has it; a check that execs its last command
+# has none), then kill PID itself.
+kill_tree() {
+  kill -STOP "$1" 2>/dev/null
+  if command -v pgrep >/dev/null 2>&1; then
+    for child in $(pgrep -P "$1" 2>/dev/null); do
+      kill_tree "$child"
+    done
+  fi
+  kill -KILL "$1" 2>/dev/null
+}
+
+# run_check FILE: run a step's check with /bin/sh under a watchdog that kills it,
+# with its children, after CHECK_TIMEOUT seconds. Sets crc to the check's exit code
+# and timed_out to yes or no. The watchdog ignores TERM once it has decided to kill,
+# so the runner's TERM after the check ends can never hide a timeout.
+run_check() {
+  /bin/sh "$1" </dev/null &
+  cpid=$!
+  (
+    n=0
+    while [ "$n" -lt "$CHECK_TIMEOUT" ]; do
+      sleep 1
+      kill -0 "$cpid" 2>/dev/null || exit 0
+      n=$((n + 1))
+    done
+    trap '' TERM
+    kill_tree "$cpid"
+    exit 3
+  ) </dev/null >/dev/null 2>&1 &
+  wpid=$!
+  wait "$cpid"
+  crc=$?
+  cpid=
+  kill "$wpid" 2>/dev/null
+  wait "$wpid"
+  if [ "$?" -eq 3 ]; then
+    timed_out=yes
+  else
+    timed_out=no
   fi
 }
 
@@ -181,6 +235,13 @@ run_stores() {
   if [ ! -d "$DIR" ] && [ -n "${BP_FIRSTSTART_DIR:-}" ]; then
     die 2 "first-start directory $DIR is missing"
   fi
+  CHECK_TIMEOUT=${BP_CHECK_TIMEOUT:-60}
+  case $CHECK_TIMEOUT in
+    '' | *[!0-9]*) die 2 "BP_CHECK_TIMEOUT must be a whole number of seconds from 1" ;;
+  esac
+  if [ "$CHECK_TIMEOUT" -lt 1 ]; then
+    die 2 "BP_CHECK_TIMEOUT must be a whole number of seconds from 1"
+  fi
 
   # Every step name is checked before anything runs or the state is touched.
   # seen holds "<name>=<file>" lines.
@@ -244,8 +305,12 @@ run_stores() {
         skip "$name" "$file"
         continue
       fi
-      /bin/sh "$check" </dev/null
-      crc=$?
+      run_check "$check"
+      if [ "$timed_out" = yes ]; then
+        log_event "$name" check-timeout "$CHECK_TIMEOUT"
+        die 6 "check of $file did not finish within $CHECK_TIMEOUT s; it was stopped," \
+          "the marker of $name is kept and first start stopped"
+      fi
       if [ "$crc" -eq 0 ]; then
         skip "$name" "$file"
         continue
