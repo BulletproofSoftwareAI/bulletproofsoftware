@@ -9,8 +9,9 @@
  *
  * Below 820 px the navigation scrolls sideways inside its bar. data-more on the bar names
  * the side or sides where entries are hidden ("start", "end") and bphome.css fades that
- * edge; with nothing hidden (at desktop width the bar is a column) it is removed. A focused
- * entry is scrolled into view clear of the fade (the bar's scroll-padding), instantly.
+ * edge; with nothing hidden (at desktop width the bar is a column) it is removed. The
+ * current page's entry on load, and a focused entry, are scrolled into view clear of the
+ * fade (the bar's scroll-padding), instantly.
  * Without this script nothing is marked and the bar still scrolls.
  */
 (function () {
@@ -68,6 +69,10 @@
     var update = function () {
       markNav(nav);
     };
+    var here = nav.querySelector('[aria-current="page"]');
+    if (here && here.scrollIntoView && nav.scrollWidth > nav.clientWidth + 1) {
+      here.scrollIntoView({block: "nearest", inline: "nearest"});
+    }
     update();
     nav.addEventListener("scroll", update, {passive: true});
     window.addEventListener("resize", update);

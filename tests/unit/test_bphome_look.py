@@ -153,7 +153,14 @@ def test_the_navigation_marks_hidden_entries_below_820_px():
     pad = int(re.search(r"scroll-padding-inline:(\d+)px", nav).group(1))
     # The outline is 2px wide and 2px off the entry (:focus-visible above).
     assert pad >= fade + 4 and "overflow-x:auto" in nav
-    assert re.search(r"padding:(\d+)px", nav) and int(re.search(r"padding:(\d+)px", nav).group(1)) >= 4
+    # The room for the outline is the list's own padding, and the list is as wide as its
+    # entries, so the scroll reaches past the last entry's outline.
+    row = re.search(r"  \.nav ul\{([^}]*)\}", narrow).group(1)
+    assert "width:max-content" in row and int(re.search(r"padding:(\d+)px", row).group(1)) >= 4
+    # With entries hidden on both sides, both edges fade.
+    assert ("to right,transparent,#000 var(--nav-fade),#000 calc(100% - var(--nav-fade)),"
+            "transparent") in masks["both"]
+    assert "aria-current" in JS
     code = re.sub(r"/\*.*?\*/|//[^\n]*", "", JS, flags=re.S)
     assert 'nav.setAttribute("data-more", hidden.join(" "))' in code
     assert 'nav.removeAttribute("data-more")' in code
