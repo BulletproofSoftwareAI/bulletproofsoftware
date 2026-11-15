@@ -18,9 +18,17 @@
 #                          stack-gateway relay on :8180 (plan Revision 8)
 #                          (the prefix is stripped). event-router enforces its own
 #                          token; nothing here adds or relaxes authentication.
-#   /api/a2a-gateway/*     a2a-gateway (Task 2.7), through its own container's
-#                          stack-gateway relay on :8180 (plan Revision 8), the
-#                          same way: it enforces its own X-API-Key.
+#   /api/a2a-gateway/...   a2a-gateway (Task 2.7), through its own container's
+#                          stack-gateway relay on :8180 (plan Revision 8), with
+#                          the prefix stripped: only its routes that check
+#                          X-API-Key themselves (agents, invoke, jobs, mcp), and
+#                          only when the request has an X-API-Key header at all
+#                          (401 here otherwise). Caddy checks presence only; the
+#                          gateway compares the value. Its key-free /health and
+#                          agent card, and every other path under the prefix, are
+#                          404: until the Milestone 3 login nothing of the gateway
+#                          answers on the published port without the key. The
+#                          home app's light reads its health inside the stack.
 #   anything else          404
 {
 	admin off
@@ -41,8 +49,16 @@
 		reverse_proxy event-router:8180
 	}
 
-	handle_path /api/a2a-gateway/* {
+	@a2a_keyed path /api/a2a-gateway/api/v1/agents /api/a2a-gateway/api/v1/agents/*/invoke /api/a2a-gateway/api/v1/jobs/* /api/a2a-gateway/mcp
+	handle @a2a_keyed {
+		@a2a_no_key not header X-API-Key *
+		respond @a2a_no_key "missing X-API-Key" 401
+		uri strip_prefix /api/a2a-gateway
 		reverse_proxy a2a-gateway:8180
+	}
+
+	handle /api/a2a-gateway/* {
+		respond "Not found" 404
 	}
 
 	handle {

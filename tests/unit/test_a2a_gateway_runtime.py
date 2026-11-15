@@ -11,7 +11,8 @@
 - the s6 service files and the user bundle;
 - the way in from the front door: stack-gateway relays 8200 to 127.0.0.1:8100 beside
   event-router's 8180 (BP_GATEWAY_FORWARD is a list), its own check exercises every
-  relay, and Caddy sends /api/a2a-gateway/* there with the prefix stripped.
+  relay, and Caddy sends only the gateway's key-checked routes there, with the
+  prefix stripped and only when the request carries a key.
 tests/container/test_a2a_gateway.py runs the same pieces in the image.
 """
 
@@ -558,15 +559,54 @@ def test_forward_handler_uses_its_own_target():
     assert asyncio.run(go()) == [1, 0]
 
 
-def test_caddy_routes_the_a2a_gateway_api_through_its_relay():
-    """/api/a2a-gateway/* reaches the gateway with the prefix stripped, through the
-    stack-gateway's relay (the only listener of -python-services on the network). Caddy
-    adds and relaxes nothing: the gateway enforces its own X-API-Key."""
+# The gateway's routes that check X-API-Key themselves (src/main.py, src/adapters/
+# mcp_bridge.py at v1.2.15). Its key-free routes, /health and /.well-known/agent.json,
+# are not among them: until Milestone 3's login, nothing of the gateway may answer on the
+# published port without the key (review finding 2).
+KEYED_PATHS = ["/api/a2a-gateway/api/v1/agents", "/api/a2a-gateway/api/v1/agents/*/invoke",
+               "/api/a2a-gateway/api/v1/jobs/*", "/api/a2a-gateway/mcp"]
+
+
+def a2a_blocks(text: str) -> tuple[str, str]:
+    """The Caddyfile's a2a-gateway route and its catch-all, as text."""
+    start = text.index("\t@a2a_keyed path ")
+    route = text[start:text.index("\n\t}\n", start)]
+    start = text.index("\thandle /api/a2a-gateway/* {")
+    rest = text[start:text.index("\n\t}\n", start)]
+    return route, rest
+
+
+def test_caddy_routes_only_the_key_checked_gateway_api_and_only_with_a_key():
+    """/api/a2a-gateway/ reaches the gateway, through the stack-gateway's relay on 8200
+    with the prefix stripped, only for the routes that check the key themselves, and only
+    when the request carries an X-API-Key header at all: without one Caddy answers 401
+    itself. Caddy never compares, rewrites or logs the value (the gateway checks it);
+    every other path under the prefix, /health and the agent card included, is 404 at
+    Caddy. The home app's light reads the gateway's health server-side through
+    python-services:8099 (/healthz/services), never through this route."""
     text = CADDYFILE.read_text()
-    m = re.search(r"^\thandle_path /api/a2a-gateway/\* \{\n\t\treverse_proxy python-services:(\d+)\n"
-                  r"\t\}$", text, re.M)
-    assert m, "no /api/a2a-gateway/* route in the Caddyfile"
-    assert (int(m.group(1)), 8100) in load_gateway().parse_forwards(FORWARDS)
-    route = text[text.index("handle_path /api/a2a-gateway/*"):]
-    route = route[:route.index("\n\t}\n")]
-    assert "header" not in route and "X-API-Key" not in route
+    assert "handle_path /api/a2a-gateway/*" not in text, "the whole gateway is published"
+    route, rest = a2a_blocks(text)
+    lines = [ln.strip() for ln in route.splitlines()]
+    assert lines[0].split()[2:] == KEYED_PATHS
+    assert lines[1:] == [
+        "handle @a2a_keyed {",
+        "@a2a_no_key not header X-API-Key *",
+        'respond @a2a_no_key "missing X-API-Key" 401',
+        "uri strip_prefix /api/a2a-gateway",
+        "reverse_proxy python-services:8200",
+    ], lines
+    assert (8200, 8100) in load_gateway().parse_forwards(FORWARDS)
+    assert [ln.strip() for ln in rest.splitlines()] == [
+        "handle /api/a2a-gateway/* {", 'respond "Not found" 404']
+    # The route comes before the catch-all, and both before the stack's own catch-all.
+    assert text.index("@a2a_keyed path") < text.index("handle /api/a2a-gateway/*") \
+        < text.index("\thandle {\n")
+    assert not re.search(r"^\s*log\b", text, re.M), "an access log would hold request headers"
+    assert "/health" not in route and "agent.json" not in route
+
+
+def test_the_home_app_never_reads_the_gateway_through_the_front_door():
+    probes = (Path(__file__).resolve().parents[2] / "home" / "bphome" / "probes.py").read_text()
+    assert "/api/a2a-gateway" not in probes
+    assert 'def gateway_source(store, host: str = "python-services", port: int = 8099)' in probes

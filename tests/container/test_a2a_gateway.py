@@ -4,9 +4,13 @@ a2a-gateway v1.2.15 runs non-root under s6-overlay on 127.0.0.1:8100 inside
 -python-services, with the API key bulletproofsoftware-init generated in its own
 secrets directory (/secrets/a2a-gateway, group 7008) and the stack's registry,
 which lists no agent (build/components/a2a-gateway.registry.yaml says why). -front
-routes /api/a2a-gateway/* to it through the stack-gateway's relay on 8200, which
-accepts only the front container. Its System light ("Agent gateway") comes from its
-own data/check through the gateway's /healthz/services.
+routes only the gateway's key-checked routes (/api/a2a-gateway/api/v1/agents,
+.../api/v1/agents/<id>/invoke, .../api/v1/jobs/<id>, .../mcp), and only requests
+that carry X-API-Key, to it through the stack-gateway's relay on 8200, which
+accepts only the front container. Every other path under the prefix, the gateway's
+key-free /health and agent card included, is Caddy's own 404. Its System light
+("Agent gateway") comes from its own data/check through the gateway's
+/healthz/services, inside the stack.
 
 The key is read only into this process's memory and is never printed: assertion
 messages carry statuses and bodies, never headers.
@@ -31,6 +35,9 @@ API = "/api/a2a-gateway"
 JSON = {"Content-Type": "application/json"}
 LIGHT = re.compile(r'<li class="light" data-light="a2a-gateway" data-state="([a-z]+)">(.*?)</li>',
                    re.S)
+# Caddy's own answers (images/front/rootfs/etc/caddy/Caddyfile): no gateway data in them.
+CADDY_404 = (404, "Not found")
+CADDY_401 = (401, "missing X-API-Key")
 
 
 def gateway_key(stack) -> str:
@@ -43,27 +50,19 @@ def gateway_key(stack) -> str:
 
 def test_a2a_authenticated_route(stack):
     """The plan's test: through the front door, discovery and invocation need the key
-    init generated; no key is 401, a wrong key 403; the public health and agent card
-    answer without one."""
+    init generated; no key is Caddy's 401, a wrong key the gateway's 403."""
     stack.wait_healthy()
     key = gateway_key(stack)
 
-    status, body = stack.http(f"{API}/health")
-    assert status == 200, body
-    health = json.loads(body)
-    assert (health["status"], health["service"], health["version"]) == (
-        "healthy", "a2a-gateway", "1.2.15"), health  # components.lock tag v1.2.15
-    assert health["agent_count"] == 0, health
-
     status, body = stack.request("GET", f"{API}/api/v1/agents")
-    assert status == 401, f"no key: {status} {body[:200]}"
+    assert (status, body) == CADDY_401, f"no key: {status} {body[:200]}"
     status, body = stack.request("GET", f"{API}/api/v1/agents",
                                  {"X-API-Key": secrets.token_urlsafe(32)})
     assert status == 403, f"wrong key: {status} {body[:200]}"
     invoke = json.dumps({"prompt": "hello", "caller_id": "bp-test"}).encode()
     status, body = stack.request("POST", f"{API}/api/v1/agents/example-reviewer/invoke", JSON,
                                  invoke)
-    assert status == 401, f"invoke without a key: {status} {body[:200]}"
+    assert (status, body) == CADDY_401, f"invoke without a key: {status} {body[:200]}"
 
     good = {"X-API-Key": key}
     status, body = stack.request("GET", f"{API}/api/v1/agents", good)
@@ -73,21 +72,36 @@ def test_a2a_authenticated_route(stack):
     status, body = stack.request("POST", f"{API}/api/v1/agents/example-reviewer/invoke",
                                  {**JSON, **good}, invoke)
     assert status == 404, f"invoke of an example agent: {status} {body[:300]}"
+    assert (status, body) != CADDY_404, "the invocation did not reach the gateway"
     # The MCP bridge answers behind the same key, with no tool.
     rpc = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).encode()
     status, body = stack.request("POST", f"{API}/mcp", JSON, rpc)
-    assert status == 401, f"MCP without a key: {status}"
+    assert (status, body) == CADDY_401, f"MCP without a key: {status}"
     status, body = stack.request("POST", f"{API}/mcp", {**JSON, **good}, rpc)
     assert status == 200, f"MCP with the key: {status} {body[:300]}"
     assert json.loads(body)["result"]["tools"] == []
 
-    status, body = stack.http(f"{API}/.well-known/agent.json")
-    assert status == 200 and json.loads(body)["agents"] == [], body[:300]
-    # FastAPI's schema pages are off in the component.
-    for path in ("/docs", "/redoc", "/openapi.json"):
-        assert stack.http(f"{API}{path}")[0] == 404, path
-
     assert key not in stack.logs(), "the a2a-gateway key appears in the stack's logs"
+
+
+def test_a2a_gateway_answers_nothing_on_the_front_door_without_its_key(stack):
+    """Review finding 2: an unauthenticated caller of the published port gets no
+    gateway data on any path under the prefix, only Caddy's 404 or 401. A key, even
+    the right one, does not open the key-free routes."""
+    stack.wait_healthy()
+    key = gateway_key(stack)
+    unrouted = ("/health", "/.well-known/agent.json", "/anything", "/", "/docs", "/redoc",
+                "/openapi.json", "/api/v1/agents/", "/api/v1/agents/a/b/invoke", "/mcp/",
+                "/api/v1/jobs/..%2f..%2fhealth")
+    for path in unrouted:
+        for headers in ({}, {"X-API-Key": secrets.token_urlsafe(32)}, {"X-API-Key": key}):
+            for method in ("GET", "POST"):
+                got = stack.request(method, f"{API}{path}", headers)
+                assert got == CADDY_404, f"{method} {path}: {got[0]} {got[1][:200]}"
+    for method, path in (("GET", "/api/v1/agents"), ("POST", "/api/v1/agents/x/invoke"),
+                         ("GET", "/api/v1/jobs/x"), ("POST", "/mcp")):
+        got = stack.request(method, f"{API}{path}", JSON, b"{}")
+        assert got == CADDY_401, f"{method} {path} without a key: {got[0]} {got[1][:200]}"
 
 
 def test_a2a_gateway_listens_on_loopback_and_only_front_reaches_it(stack):
@@ -105,6 +119,8 @@ def test_a2a_gateway_listens_on_loopback_and_only_front_reaches_it(stack):
     assert direct.returncode == 7 and "Connection refused" in direct.stderr, direct
     relayed = stack.exec("qdrant", ["bash", "-c", probe.format(port=8200)])
     assert relayed.stdout == "", relayed.stdout
+    # Inside the stack the front container reaches the key-free /health (bphome's
+    # light reads the gateway's /healthz/services, not this).
     front = stack.exec("front", ["python3", "-I", "-c",
                                  "import http.client as h; c = h.HTTPConnection('python-services', "
                                  "8200, timeout=5); c.request('GET', '/health'); "
@@ -173,6 +189,7 @@ def test_home_shows_a2a_gateway(stack):
     green from the gateway's own check. Stopped inside -python-services, it turns red
     with that check's reason and a fix line, and event-router stays green."""
     stack.wait_healthy()
+    key = gateway_key(stack)
     body = wait_light_state(stack, "green")
     assert '<span class="name">Agent gateway</span>' in body, body
     assert ('<span class="reason">a2a-gateway: ok: version 1.2.15, API key enforced, '
@@ -189,8 +206,9 @@ def test_home_shows_a2a_gateway(stack):
         assert re.search(r'data-light="event-router" data-state="green"', html), "event-router"
         status, text = stack.http("/healthz")
         assert status == 503 and "a2a-gateway: down: a2a-gateway: GET /health failed" in text, text
-        # The front door's route has nothing to reach (the relay closes on a refused upstream).
-        assert stack.http(f"{API}/health")[0] == 502
+        # The front door's keyed route has nothing to reach (the relay closes on a
+        # refused upstream).
+        assert stack.request("GET", f"{API}/api/v1/agents", {"X-API-Key": key})[0] == 502
     finally:
         up = stack.exec("python-services", [S6_SVC, "-u", "/run/service/a2a-gateway"])
         assert up.returncode == 0, up.stderr
