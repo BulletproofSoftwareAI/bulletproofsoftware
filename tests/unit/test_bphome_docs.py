@@ -1,0 +1,133 @@
+"""The Documentation panel and view (Task 2.10; docs/dashboard.md, "The panels").
+
+docs-portal v0.2.6 serves HTML only: its one JSON route is /healthz. The panel's
+source today is the portal's own function check (data/check: the token gate and the
+/work listing), which reaches the home app through docs-portal's own container's
+gateway (/healthz/services, plan Revision 8), the same cache the System light reads. So the panel shows what is true now:
+the portal's state in a word, its reason line, when it was checked, the last good
+time and a fix line when it is not green, and "stale" after 30 s. Recently changed
+documents, counts per project and search need the JSON list and search routes in
+bulletproof-docs-portal (the gap; a change for that repository), so the panel says
+where they will appear and shows no sample data. The home app holds no docs-portal
+token, so none can reach a browser.
+
+The view at /docs stays the home app's page: the portal's pages use root-absolute
+links and refuse to be framed (frame-ancestors 'none'), so they cannot open inside
+this frame yet; the view says that, not "not installed".
+"""
+
+from __future__ import annotations
+
+import re
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_bphome import (Result, home, home_app, run_round, secrets_dir,  # noqa: E402,F401
+                         secret_values)
+
+OK = "docs-portal: ok: token enforced; 2 projects with documentation in /work"
+DOWN = "docs-portal: GET / answered 500: the portal cannot list /work"
+
+
+def panels(html: str) -> dict[str, str]:
+    return dict(re.findall(r'<section class="panel(?: [a-z0-9 -]+)?" data-panel="([a-z-]+)"'
+                           r'[^>]*>(.*?)</section>', html, re.S))
+
+
+def answer(docs: Result) -> dict:
+    """docs-portal's own source (one light per container) answers for its one light."""
+    return {"docs-portal": docs}
+
+
+def test_docs_panel_shows_the_portal_live(home):
+    client, collector, clock, fakes = home
+    fakes["docs-portal"].answer = answer(Result("green", OK))
+    run_round(collector)
+    panel = panels(client.get("/").text)["docs"]
+    assert '<span class="dot" data-state="green" aria-hidden="true"></span>' in panel
+    assert '<span class="word" data-state="green">Healthy</span>' in panel
+    assert f'<span class="reason">{OK}</span>' in panel
+    assert f"Checked: {home_app.when(clock.t)}" in panel
+    assert home_app.DOCS_GAP in panel
+    assert 'href="/docs"' in panel
+    assert "Not installed in this build" not in panel
+    assert "Last good" not in panel and "Fix:" not in panel
+
+
+def test_docs_panel_isolated_when_source_down(home):
+    """test_panel_isolated_when_source_down for this panel: the portal down turns the
+    panel red with its reason, the last good time and a fix line; the other panels and
+    lights stay as they were."""
+    client, collector, clock, fakes = home
+    fakes["docs-portal"].answer = answer(Result("green", OK))
+    run_round(collector)
+    good_at = clock.t
+    before = panels(client.get("/").text)
+    clock.t += 10
+    fakes["docs-portal"].answer = answer(Result("red", DOWN))
+    run_round(collector)
+    after = panels(client.get("/").text)
+    panel = after["docs"]
+    assert '<span class="word" data-state="red">Down</span>' in panel
+    assert f'<span class="reason">{DOWN}</span>' in panel
+    assert f"Last good: {home_app.when(good_at)}" in panel
+    assert re.search(r'<p class="fix">Fix: \S', panel)
+    assert home_app.DOCS_GAP in panel
+    for key in set(before) - {"docs", "system"}:
+        assert after[key] == before[key], key
+
+
+def test_docs_panel_never_shows_stale_as_live(home):
+    client, collector, clock, fakes = home
+    fakes["docs-portal"].answer = answer(Result("green", OK))
+    run_round(collector)
+    good_at = clock.t
+    clock.t += 31
+    panel = panels(client.get("/").text)["docs"]
+    assert '<span class="word" data-state="stale">Stale</span>' in panel
+    assert "Healthy" not in panel and OK not in panel
+    assert f"Last good: {home_app.when(good_at)}" in panel
+
+
+def test_docs_panel_reads_checking_before_the_first_result(home):
+    client, _, _, _ = home
+    panel = panels(client.get("/").text)["docs"]
+    assert '<span class="word" data-state="checking">Checking</span>' in panel
+    assert home_app.DOCS_GAP in panel
+
+
+def test_docs_panel_escapes_the_reason(home):
+    client, collector, _, fakes = home
+    fakes["docs-portal"].answer = answer(
+        Result("red", 'docs-portal: <img src=x onerror="y"> & co'))
+    run_round(collector)
+    panel = panels(client.get("/").text)["docs"]
+    assert "<img" not in panel
+    assert "docs-portal: &lt;img src=x onerror=&#34;y&#34;&gt; &amp; co" in panel
+
+
+def test_docs_view_says_the_portal_runs_but_not_in_this_frame(home):
+    client, collector, _, _ = home
+    run_round(collector)
+    response = client.get("/docs")
+    assert response.status_code == 200
+    view = response.text
+    assert "<h1>Documentation</h1>" in view
+    assert home_app.DOCS_VIEW_WORD == "Not in this frame yet"
+    assert '<span class="word" data-state="none">Not in this frame yet</span>' in view
+    assert home_app.ABSENT["/docs"] in view
+    assert home_app.DOCS_VIEW_NEXT in view
+    assert "Not installed in this build" not in view
+
+
+def test_no_docs_portal_token_reaches_the_home_app_or_a_page(home, secrets_dir):
+    """The home app's directory holds no docs-portal value (compose rules pin that), and
+    with the portal live, no value under /secrets/bphome appears on the panel."""
+    assert not [p for p in secrets_dir.iterdir() if "docs" in p.name]
+    client, collector, _, fakes = home
+    fakes["docs-portal"].answer = answer(Result("green", OK))
+    run_round(collector)
+    page = client.get("/").text + client.get("/docs").text
+    for value in secret_values(secrets_dir):
+        assert value not in page

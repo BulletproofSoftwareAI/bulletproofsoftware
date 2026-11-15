@@ -445,7 +445,7 @@ def test_home_is_read_only(home):
     # No API documentation, no schema.
     for path in ("/docs/", "/redoc", "/openapi.json", "/docs/oauth2-redirect"):
         assert client.get(path).status_code == 404, path
-    assert client.get("/docs").text.count("Not installed in this build") >= 1
+    assert client.get("/docs").text.count(home_app.DOCS_VIEW_WORD) >= 1
 
 
 THEME_SCRIPT = '<script src="/static/theme.js"></script>'
@@ -495,11 +495,12 @@ def test_every_other_panel_tells_the_truth(home):
         in panels["activity"]
     assert '<span class="word" data-state="empty">No run yet</span>' in panels["project"]
     assert home_app.BAND_EMPTY in panels["project"]
-    for name in ("needs-you", "memory", "codehardener", "compliance", "docs", "economics"):
+    # The Documentation panel and view are live (test_bphome_docs.py).
+    for name in ("needs-you", "memory", "codehardener", "compliance", "economics"):
         assert '<span class="word" data-state="none">Not installed in this build</span>' \
             in panels[name], name
     for path, label in home_app.NAV:
-        if path in ("/", "/system"):
+        if path in ("/", "/system", "/docs"):
             continue
         view = client.get(path)
         assert view.status_code == 200, path
