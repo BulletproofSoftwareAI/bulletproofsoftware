@@ -148,10 +148,12 @@ def test_fresh_qdrant_gets_the_collection_and_both_indexes(qdrant, helper):
     proc = run(STEP, url, helper())
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert st["collection"] == {"vectors": GOOD, "indexes": {"id": "keyword", "domain": "keyword"}}
-    assert calls(st) == [("GET", PATH), ("PUT", PATH), ("PUT", PATH + "/index?wait=true"),
-                         ("PUT", PATH + "/index?wait=true"), ("GET", PATH)]
+    # Read, create, read back what was created, add the indexes, then the final check.
+    assert calls(st) == [("GET", PATH), ("PUT", PATH), ("GET", PATH),
+                         ("PUT", PATH + "/index?wait=true"), ("PUT", PATH + "/index?wait=true"),
+                         ("GET", PATH)]
     assert st["requests"][1][2] == {"vectors": GOOD}
-    assert [r[2] for r in st["requests"][2:4]] == [
+    assert [r[2] for r in st["requests"][3:5]] == [
         {"field_name": "id", "field_schema": "keyword"},
         {"field_name": "domain", "field_schema": "keyword"}]
     # The key travels in the api-key header of every request and nowhere else.
