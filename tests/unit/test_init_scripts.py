@@ -604,6 +604,8 @@ def test_stores_kill_between_step_exit_and_marker_reruns_the_step(stores):
     stores.step("10-alpha.sh")
     stores.step("20-beta.sh")
     seen = stores.env.tmp / "seen-at-flush"
+    # Mechanism hook kept on purpose: call 5 fixes "temp file, flush, rename", and the flush
+    # is the only point between the step's exit and the rename where a test can stop it.
     stores.fake_sync(f'ls -a "{stores.marks}" > "{seen}"\nkill -KILL "$PPID"\nexit 0')
     killed = stores.run()
     assert killed.returncode == -9, (killed.returncode, killed.stderr)
@@ -612,6 +614,8 @@ def test_stores_kill_between_step_exit_and_marker_reruns_the_step(stores):
     assert stores.runs("beta") == 0
     assert stores.events() == [("alpha", "start")]
     assert "alpha.done" not in seen.read_text().split()
+    assert [n for n in seen.read_text().split() if n.startswith(".alpha.done")], \
+        "at the flush the marker's temporary file is not in the marker directory (call 5)"
 
     del stores.env.extra["PATH"]
     rerun = stores.run()
@@ -623,30 +627,45 @@ def test_stores_kill_between_step_exit_and_marker_reruns_the_step(stores):
     assert stores.hidden() == [], "the killed attempt's temporary marker was left behind"
 
 
-def test_stores_marker_is_written_after_the_step_and_atomically(stores):
-    """At the step's own end its marker does not exist; at the flush the marker's full
-    content is in one temporary file in the marker directory and the final name does not
-    exist yet; afterwards the final name holds exactly what was flushed."""
+def test_stores_runner_killed_inside_a_step_leaves_no_marker(stores):
+    """The runner is SIGKILLed from the step's last line, with the step's work done: no
+    marker (nor any final name) exists, at the step's end or after the kill. The next run
+    redoes the step in full and its marker is complete."""
+    gate = stores.env.tmp / "kill-the-runner"
+    gate.touch()
     at_end = stores.env.tmp / "at-step-end"
-    stores.step("10-alpha.sh", f'if [ -e "{stores.marks}/alpha.done" ]; then echo present; '
-                               f'else echo absent; fi > "{at_end}"')
-    seen = stores.env.tmp / "seen-at-flush"
-    stores.fake_sync(
-        f'for f in "{stores.marks}"/.* ; do case ${{f##*/}} in .|..) continue ;; esac; '
-        f'printf "%s\\n" "${{f##*/}}"; cat "$f"; done > "{seen}"\n'
-        f'if [ -e "{stores.marks}/alpha.done" ]; then echo final-present; '
-        f'else echo final-absent; fi >> "{seen}"')
+    stores.step("10-alpha.sh",
+                f'ls -a "{stores.marks}" > "{at_end}"\n'
+                f'if [ -e "{gate}" ]; then kill -KILL "$PPID"; sleep 5; fi')
+    stores.step("20-beta.sh")
+    killed = stores.run()
+    assert killed.returncode == -9, (killed.returncode, killed.stderr)
+    assert "alpha.done" not in at_end.read_text().split(), "marked before the step ended"
+    assert stores.runs("alpha") == 1 and stores.runs("beta") == 0
+    assert not stores.marker("alpha").exists()
+    assert stores.events() == [("alpha", "start")]
+    gate.unlink()
+    rerun = stores.run()
+    assert rerun.returncode == 0, rerun.stderr
+    assert (stores.runs("alpha"), stores.runs("beta")) == (2, 1)
+    assert MARK.match(stores.marker("alpha").read_text()), "the marker is not complete"
+    assert stores.hidden() == []
+
+
+def test_stores_leftover_temporary_markers_never_count_and_are_cleaned(stores):
+    """What a run killed while writing a marker can leave: temporary files, empty or with
+    partial content, and no final name. They are never taken for a marker (the step still
+    runs), the next run removes them, and the final marker it writes is complete."""
+    stores.step("10-alpha.sh")
+    stores.marks.mkdir()
+    (stores.marks / ".alpha.done.tmp.12345").write_text("2026-")
+    (stores.marks / ".alpha.done.tmp.999").write_text("")
     proc = stores.run()
     assert proc.returncode == 0, proc.stderr
-    assert at_end.read_text() == "absent\n", "the marker was written before the step ended"
-    lines = seen.read_text().splitlines()
-    assert len(lines) == 3, f"expected one temporary marker at the flush, saw {lines!r}"
-    tmp_name, content, final = lines
-    assert tmp_name.startswith(".alpha.done"), tmp_name
-    assert MARK.match(content + "\n"), content
-    assert final == "final-absent", "the final marker existed before its flush and rename"
-    assert stores.marker("alpha").read_text() == content + "\n"
-    assert stores.hidden() == []
+    assert stores.runs("alpha") == 1, "a temporary file was taken for the marker"
+    assert MARK.match(stores.marker("alpha").read_text())
+    assert stores.hidden() == [], "a leftover temporary marker was not cleaned"
+    assert stores.events() == [("alpha", "start"), ("alpha", "done")]
 
 
 def test_stores_failing_step_stops_the_run_and_is_not_marked(stores):
