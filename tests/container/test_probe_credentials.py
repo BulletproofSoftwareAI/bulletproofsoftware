@@ -82,26 +82,27 @@ head, claims, sig = tok.split(".")
 wrong = ".".join([head, claims, ("A" if sig[0] != "A" else "B") + sig[1:]])
 q = out["qdrant"] = {}
 q["no_auth"] = qdrant("GET", "/collections")
+# First start has created bp_health (Task 2.1); it is never deleted or recreated here.
 q["token_list_before"] = qdrant("GET", "/collections", tok)
-q["token_absent_collection"] = qdrant("GET", "/collections/bp_health", tok)
-vec = {"vectors": {"size": 4, "distance": "Cosine"}}
-q["token_create"] = qdrant("PUT", "/collections/bp_health", tok, vec)
-q["key_create_bp_health"] = qdrant("PUT", "/collections/bp_health", key, vec)
-q["key_create_other"] = qdrant("PUT", "/collections/secretdata", key, vec)
-q["token_list_after"] = qdrant("GET", "/collections", tok)
 q["token_read_bp_health"] = qdrant("GET", "/collections/bp_health", tok)
+own = {"vectors": {"size": 1, "distance": "Dot"}}
+q["token_create"] = qdrant("PUT", "/collections/bp_health", tok, own)
+q["key_create_bp_health"] = qdrant("PUT", "/collections/bp_health", key, own)
+q["key_create_other"] = qdrant("PUT", "/collections/secretdata", key,
+                               {"vectors": {"size": 4, "distance": "Cosine"}})
+q["token_list_after"] = qdrant("GET", "/collections", tok)
 q["token_read_other"] = qdrant("GET", "/collections/secretdata", tok)
 q["token_scroll"] = qdrant("POST", "/collections/bp_health/points/scroll", tok, {"limit": 1})
 q["token_write_points"] = qdrant("PUT", "/collections/bp_health/points", tok,
-                                 {"points": [{"id": 1, "vector": [1, 0, 0, 0]}]})
+                                 {"points": [{"id": 1, "vector": [1.0]}]})
 q["token_delete"] = qdrant("DELETE", "/collections/bp_health", tok)
 q["token_cluster"] = qdrant("GET", "/cluster", tok)
 q["token_telemetry"] = qdrant("GET", "/telemetry", tok)
 q["wrong_signature"] = qdrant("GET", "/collections", wrong)
 q["expired"] = qdrant("GET", "/collections", inp["expired"])
 q["key_list"] = qdrant("GET", "/collections", key)
-q["key_cleanup"] = [qdrant("DELETE", "/collections/" + c, key)[0]
-                    for c in ("bp_health", "secretdata")]
+q["key_cleanup"] = [qdrant("DELETE", "/collections/secretdata", key)[0]]
+q["token_read_bp_health_after"] = qdrant("GET", "/collections/bp_health", tok)
 tok = key = None
 print(json.dumps(out))
 '''
@@ -202,15 +203,20 @@ def test_probe_credentials_are_least_privilege(stack):
 
     q = out["qdrant"]
     assert q["no_auth"][0] == 401, q
-    # The light's probe works before any collection exists (Revision 6, call 1).
+    # First start created bp_health (Task 2.1, spec call 9), with the shape the step
+    # gives it; the light's probe reads it with the read-only token.
     assert q["token_list_before"][0] == 200, q
-    assert json.loads(q["token_list_before"][1])["result"]["collections"] == []
-    assert q["token_absent_collection"][0] == 404, q
+    assert json.loads(q["token_list_before"][1])["result"]["collections"] == [{"name": "bp_health"}]
+    assert q["token_read_bp_health"][0] == 200, q
+    params = json.loads(q["token_read_bp_health"][1])["result"]["config"]["params"]
+    assert params["vectors"] == {"size": 1, "distance": "Dot"}, params
+    # The token cannot create it; the key is answered 409 (spec call 16: it already exists).
     assert q["token_create"][0] == 403 and "Global access is required" in q["token_create"][1], q
-    assert q["key_create_bp_health"][0] == 200 and q["key_create_other"][0] == 200, q
+    assert q["key_create_bp_health"][0] == 409 and "already exists" in q["key_create_bp_health"][1], q
+    assert q["key_create_other"][0] == 200, q
+    # The token still sees only its own collection.
     assert q["token_list_after"][0] == 200, q
     assert json.loads(q["token_list_after"][1])["result"]["collections"] == [{"name": "bp_health"}]
-    assert q["token_read_bp_health"][0] == 200, q
     assert q["token_read_other"][0] == 403 and "secretdata" in q["token_read_other"][1], q
     assert q["token_scroll"][0] == 200, q
     assert q["token_write_points"][0] == 403 and "Write access" in q["token_write_points"][1], q
@@ -220,7 +226,9 @@ def test_probe_credentials_are_least_privilege(stack):
     assert q["wrong_signature"][0] == 403 and "InvalidSignature" in q["wrong_signature"][1], q
     assert q["expired"][0] == 403 and "ExpiredSignature" in q["expired"][1], q
     # The store's own key still works (compose.yaml's health check uses it).
-    assert q["key_list"][0] == 200 and q["key_cleanup"] == [200, 200], q
+    # Only the test's own collection is deleted; bp_health stays (the stack's light uses it).
+    assert q["key_list"][0] == 200 and q["key_cleanup"] == [200], q
+    assert q["token_read_bp_health_after"][0] == 200, q
 
     # No credential value in any log, process argv or environment.
     logs = stack.logs()
