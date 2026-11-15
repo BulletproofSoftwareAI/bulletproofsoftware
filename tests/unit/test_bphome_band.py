@@ -29,7 +29,8 @@ from test_project_state import FIXTURES, load, put  # noqa: E402
 
 from bphome import probes  # noqa: E402
 from bphome.collector import Collector, ProbeError, Result  # noqa: E402
-from bphome.project import (GATE_KINDS, GATE_STATUSES, STALE_FIX, TOKEN_FIX,  # noqa: E402
+from bphome.project import (GATE_KINDS, GATE_STATUSES, STALE_FIX, STATUS_FORMS,  # noqa: E402
+                            TOKEN_FIX,
                             ProjectCache, age, gate_kind, normalize, workspace_source)
 from bphome.secrets import SecretStore  # noqa: E402
 
@@ -134,8 +135,12 @@ def test_the_page_and_the_exporter_know_the_same_gate_statuses():
     assert [gate_kind(w) for w in ("pass", "pass-353-tests-mypy-clean", "approved_with_conditions",
                                    "needs_rework", "block_on_review", "pending", "in_progress",
                                    "skip", "not_applicable", "needs-changes-block",
-                                   "passed")] == [
-        "ok", "ok", "ok", "fail", "fail", "wait", "wait", "idle", "idle", "idle", "idle"]
+                                   "passed", "FAILED", "blocked", "needs-rework",
+                                   "in-progress")] == [
+        "ok", "ok", "ok", "fail", "fail", "wait", "wait", "idle", "idle", "idle", "ok",
+        "fail", "fail", "fail", "wait"]
+    assert set(STATUS_FORMS) == EXPORTER.STATUS_FORMS
+    assert set(STATUS_FORMS.values()) <= GATE_STATUSES
 
 
 def test_band_empty_state_without_run(home, tmp_path):
@@ -427,3 +432,5 @@ def test_the_band_carries_no_token(home, secrets_dir, tmp_path):
     for path in ("/", "/system", "/healthz", "/healthz/front", "/project"):
         r = client.get(path)
         assert token not in r.text and token not in json.dumps(dict(r.headers)), path
+        # The token has the shape of a status word: no lowered copy of it is shown either.
+        assert token.lower() not in r.text.lower(), path

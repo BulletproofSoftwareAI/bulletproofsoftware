@@ -345,29 +345,38 @@ def task_count(doc: dict, field: str, problems: list[str]) -> dict | None:
 
 
 def known_status(word: str) -> bool:
-    return word in GATE_STATUSES or word in STATUS_FORMS or any(
-        word.startswith(status + sep) for status in GATE_STATUSES for sep in "-_")
+    """word (lower case) is a status word, one of STATUS_FORMS, or starts with one; "-"
+    and "_" are read alike, so needs-rework is needs_rework."""
+    canon = word.replace("-", "_")
+    known = GATE_STATUSES | STATUS_FORMS
+    return canon in known or any(canon.startswith(status + "_") for status in known)
 
 
 def status_word(value) -> str | None:
-    """The status a gate value names, in lower case, or None when it names none.
+    """The status a gate value names, as written (the page lowers it after it has
+    redacted secret values, which it could not find in a lowered copy), or None.
 
     A value that is one word of the status shape is a status even when the word is not
     in GATE_STATUSES (the kernel schema: "consumers should treat unrecognized strings as
     advisory"), so a recorded verdict such as needs-changes-block is never hidden. A
-    value that starts with a known status word (or one of STATUS_FORMS) and goes on as
-    text ("pass (4 of 4)") is that word; the text after it is not shown. Other free text, a date, a number or a
-    word longer than MAX_STATUS characters is not a status."""
+    value that starts with a known status word and goes on as a note ("pass (4 of 4)",
+    "FAIL: 2 regressions") is that word, and so is any first word followed by a note in
+    brackets; the note is not shown. Other free text, a date, a number or a word longer
+    than MAX_STATUS characters is not a status."""
     if not isinstance(value, str):
         return None
-    text = value.strip().lower()
-    lead = STATUS_SHAPE.match(text)
-    if not lead or len(lead.group()) > MAX_STATUS:
+    raw = value.strip()
+    lead = STATUS_SHAPE.match(raw.lower())
+    if not lead or lead.end() > MAX_STATUS or lead.end() > len(raw):
         return None
-    word = lead.group()
-    if lead.end() == len(text):
+    word, rest = raw[:lead.end()], raw[lead.end():]
+    if word.lower() != lead.group():
+        return None
+    if not rest:
         return word
-    if (text[lead.end()].isspace() or text[lead.end()] == "(") and known_status(word):
+    if known_status(word.lower()) and not rest[0].isalnum():
+        return word
+    if rest.lstrip().startswith("("):
         return word
     return None
 

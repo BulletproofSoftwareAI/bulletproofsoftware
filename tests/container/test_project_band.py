@@ -183,7 +183,7 @@ def test_project_state_is_untrusted(stack):
     hostile = {"project_name": text, "phases_planned": [{"number": 1, "name": text}, text],
                "current_phase": 1, "current_step": {"number": 2, "name": text, "status": text},
                "completed_tasks": [text], "blocked_tasks": [{"name": text}],
-               "failed_tasks": [text], "verification_status": {text: text},
+               "failed_tasks": [text], "verification_status": {text: "pass", "free": text},
                "open_decisions": [{"detail": text}, text]}
     now = time.time()
     seed(stack, [
@@ -200,6 +200,10 @@ def test_project_state_is_untrusted(stack):
     assert "<script" not in body and "<img" not in body and "<a " not in body
     assert "\x00" not in body and "\x1b" not in body and "\u202e" not in body
     assert "y" * 300 not in body
+    # The hostile gate name is shown as text beside its status; the hostile value is no gate.
+    assert re.findall(r'<span class="stamp" data-kind="([a-z]+)">([^<]*)</span>', body) == [
+        ("ok", "pass")]
+    assert '<span class="gname">free</span>' not in body
     status, page = stack.http("/")
     assert re.findall(r"<script\b", page) == ["<script"]
     assert not [h for h in re.findall(r'href="([^"]*)"', page) if not h.startswith(("/", "#main"))]

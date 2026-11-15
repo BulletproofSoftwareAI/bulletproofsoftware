@@ -61,6 +61,8 @@ GATE_KINDS = {
     "idle": frozenset({"skipped", "skip", "not_applicable"}),
 }
 GATE_STATUSES = frozenset().union(*GATE_KINDS.values())
+# The exporter's STATUS_FORMS, each with the status word whose colour it takes.
+STATUS_FORMS = {"passed": "pass", "failed": "fail", "blocked": "block"}
 STATUS_SHAPE = re.compile(r"[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*")
 MAX_STATUS = 64
 
@@ -135,15 +137,32 @@ def status_of(value) -> str | None:
 
 
 def status_root(value) -> str | None:
-    """The known status word a gate value is or starts with (before "-" or "_"), or None:
-    not a status at all, or a status the kernel schema does not list (advisory)."""
+    """The known status word a gate value is or starts with, or None: not a status at
+    all, or a status the kernel schema does not list (advisory). "-" and "_" are read
+    alike (needs-rework is needs_rework); a form in STATUS_FORMS is its status word."""
     word = status_of(value)
     if word is None:
         return None
-    if word in GATE_STATUSES:
-        return word
-    roots = [w for w in GATE_STATUSES if word.startswith(w + "-") or word.startswith(w + "_")]
-    return max(roots, key=len) if roots else None
+    canon = word.replace("-", "_")
+    known = GATE_STATUSES | set(STATUS_FORMS)
+    roots = [w for w in known if canon == w or canon.startswith(w + "_")]
+    if not roots:
+        return None
+    root = max(roots, key=len)
+    return STATUS_FORMS.get(root, root)
+
+
+def gate_of(gate: dict, secrets: list[str]) -> dict | None:
+    """One gate of the summary, or None when its value is not a status. Secret values
+    are redacted before the value is lowered and checked, so a redacted value is never
+    a status and no lowered copy of a secret passes."""
+    value = gate.get("value")
+    if not isinstance(value, str):
+        return None
+    word = status_of(text(value, secrets))
+    if word is None:
+        return None
+    return {"name": text(gate.get("name"), secrets), "value": word}
 
 
 def normalize(doc, secrets: list[str]) -> dict:
@@ -186,9 +205,7 @@ def normalize(doc, secrets: list[str]) -> dict:
     gates_total = count(cur.get("gates_total", 0))
     if cur.get("gates") is not None:
         listed = [g for g in items(cur["gates"])[:MAX_ITEMS] if isinstance(g, dict)]
-        gates = [{"name": text(g.get("name"), secrets),
-                  "value": text(status_of(g["value"]), secrets)}
-                 for g in listed if status_of(g.get("value")) is not None]
+        gates = [gate for g in listed if (gate := gate_of(g, secrets)) is not None]
         dropped = len(listed) - len(gates)
     tasks = cur.get("tasks")
     if not isinstance(tasks, dict):

@@ -272,15 +272,18 @@ def test_only_statuses_are_gates(ps):
         "who": "conductor-dev:conduct", "path": "docs/report-2026-04-27.md",
         "dashed": "pass\u2014all green", "rel": "BLOCKED on 3 design decisions",
         "hard": "PASSED (score 1000/1000)", "note": "Critic blocking: round 1 FAIL",
-        "run": "NOT RUN \u2014 the scan was skipped"}})
+        "run": "NOT RUN \u2014 the scan was skipped", "colon": "FAIL: 2 regressions",
+        "hyphen": "NEEDS-REWORK (0C/3H)", "noted": "needs-changes-block (2 high)",
+        "accent": "pass\u00e9 composer"}})
     assert [(g["name"], g["value"]) for g in out["gates"]] == [
-        ("a", "pass"), ("b", "pending"), ("c", "fail"), ("d", "pass-353-tests-mypy-clean"),
+        ("a", "pass"), ("b", "PENDING"), ("c", "fail"), ("d", "pass-353-tests-mypy-clean"),
         ("e", "not_applicable"), ("f", "skip"), ("edge", "pass-" + "x" * 59),
-        ("initiator", "conductor"), ("passed", "passed"), ("spaced", "pass"),
-        ("ciso", "needs-changes-block"), ("qa", "pass"),
-        ("delta", "approved-with-conditions"), ("paren", "pass"), ("rel", "blocked"),
-        ("hard", "passed")]
-    assert out["gates_total"] == 16 and out["problems"] == []
+        ("initiator", "conductor"), ("passed", "passed"), ("glued", "pass"), ("spaced", "pass"),
+        ("ciso", "needs-changes-block"), ("qa", "PASS"),
+        ("delta", "APPROVED-WITH-CONDITIONS"), ("paren", "pass"), ("dashed", "pass"),
+        ("rel", "BLOCKED"), ("hard", "PASSED"), ("colon", "FAIL"), ("hyphen", "NEEDS-REWORK"),
+        ("noted", "needs-changes-block")]
+    assert out["gates_total"] == 21 and out["problems"] == []
     assert "details in the state file" not in json.dumps(out)
     # The limit counts gates, not keys: free text before them takes no place in the list.
     many = ps.summarize({"verification_status": {
