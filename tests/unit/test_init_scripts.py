@@ -68,9 +68,9 @@ class Env:
         env.update(self.extra)
         return env
 
-    def run(self, script: Path, *args: str) -> subprocess.CompletedProcess:
+    def run(self, script: Path, *args: str, timeout: float = 60) -> subprocess.CompletedProcess:
         return subprocess.run([self.shell, str(script), *args], env=self.environ(),
-                              capture_output=True, text=True, timeout=60)
+                              capture_output=True, text=True, timeout=timeout)
 
 
 @pytest.fixture(params=SHELLS)
@@ -533,6 +533,14 @@ class Stores:
     def run(self) -> subprocess.CompletedProcess:
         return self.env.run(RUNNER, "stores")
 
+    def run_bounded(self, timeout: float = 15) -> subprocess.CompletedProcess:
+        """``run`` with a short limit: a runner that blocks fails the test instead of
+        hanging it."""
+        try:
+            return self.env.run(RUNNER, "stores", timeout=timeout)
+        except subprocess.TimeoutExpired:
+            pytest.fail(f"init stores did not finish within {timeout} s")
+
     def events(self) -> list[tuple[str, str]]:
         """The log as (name, event) pairs; every line must have the logged shape."""
         if not self.log.exists():
@@ -778,6 +786,57 @@ def test_stores_log_is_rotated_once_past_256_kib(stores):
     assert re.fullmatch(rf"{TIME} alpha start\n", rotated[len(full):])
     assert stores.events() == [("alpha", "done")]
     assert sorted(p.name for p in stores.marks.iterdir()) == ["alpha.done", "log", "log.1"]
+
+
+@pytest.mark.parametrize("how", ["log1-link-to-outside-dir", "log1-directory", "log-fifo",
+                                 "log-directory", "log1-link-to-file"])
+def test_stores_refuses_a_log_that_is_not_a_regular_file(stores, how):
+    """Review S1 finding 1: log and log.1 must each be absent or a regular file that is not a
+    link. Anything else exits 5 before any step, writes nothing outside the state directory,
+    and never blocks (a FIFO at log would block the append)."""
+    stores.step("10-alpha.sh")
+    stores.marks.mkdir()
+    outside = stores.env.tmp / "outside"
+    outside.mkdir()
+    full = "x" * LOG_CAP + "x\n"  # past the cap, so a rotation is due
+    if how == "log1-link-to-outside-dir":
+        stores.log.write_text(full)
+        (stores.marks / "log.1").symlink_to(outside)
+    elif how == "log1-directory":
+        stores.log.write_text(full)
+        (stores.marks / "log.1").mkdir()
+    elif how == "log-fifo":
+        os.mkfifo(stores.log)
+    elif how == "log-directory":
+        stores.log.mkdir()
+    elif how == "log1-link-to-file":
+        stores.log.write_text(full)
+        (outside / "file").write_text("outside\n")
+        (stores.marks / "log.1").symlink_to(outside / "file")
+    proc = stores.run_bounded()
+    assert proc.returncode == 5, (proc.returncode, proc.stderr)
+    assert re.search(r"init: first-start log \S+/log(\.1)? is not a regular file", proc.stderr), \
+        proc.stderr
+    assert stores.runs("alpha") == 0, "a step ran with a hostile log in place"
+    assert sorted(p.name for p in outside.iterdir()) == ([] if how != "log1-link-to-file"
+                                                         else ["file"])
+    if how == "log1-link-to-file":
+        assert (outside / "file").read_text() == "outside\n"
+    if how in ("log1-link-to-outside-dir", "log1-directory", "log1-link-to-file"):
+        assert stores.log.read_text() == full, "the log was moved or written"
+
+
+def test_stores_rotation_removes_an_accepted_old_log1_first(stores):
+    """A regular old log.1 is removed and the log renamed onto the free name."""
+    stores.step("10-alpha.sh")
+    stores.marks.mkdir()
+    full = "x" * LOG_CAP + "x\n"
+    stores.log.write_text(full)
+    (stores.marks / "log.1").write_text("older\n")
+    proc = stores.run()
+    assert proc.returncode == 0, proc.stderr
+    assert (stores.marks / "log.1").read_text() == full
+    assert stores.events() == [("alpha", "start"), ("alpha", "done")]
 
 
 def test_stores_empty_or_absent_step_directory(stores):
