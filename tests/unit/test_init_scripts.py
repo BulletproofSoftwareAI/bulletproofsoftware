@@ -512,7 +512,7 @@ LOG_CAP = 256 * 1024
 TIME = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"
 LOG_LINE = re.compile(rf"^{TIME} ([a-z0-9][a-z0-9-]*|-) "
                       r"(start|done|failed [0-9]+|skipped|stale|unknown-marker"
-                      r"|check-timeout [0-9]+|unrecognised-markers [0-9]+)$")
+                      r"|check-timeout [0-9]+|check-error|unrecognised-markers [0-9]+)$")
 MARK = re.compile(rf"^{TIME}\n$")
 
 
@@ -570,15 +570,6 @@ class Stores:
         """Dot files in the marker directory (a temporary marker left behind)."""
         return sorted(p.name for p in self.marks.iterdir() if p.name.startswith("."))
 
-    def fake_sync(self, body: str) -> None:
-        """Put a `sync` first on PATH, so the runner's flush of a marker runs ``body``."""
-        fakebin = self.env.tmp / "fakebin"
-        fakebin.mkdir(exist_ok=True)
-        sync = fakebin / "sync"
-        sync.write_text(f"#!/bin/sh\n{body}\n")
-        sync.chmod(0o755)
-        self.env.extra["PATH"] = f"{fakebin}{os.pathsep}{os.environ['PATH']}"
-
 
 @pytest.fixture
 def stores(env) -> Stores:
@@ -608,40 +599,13 @@ def test_stores_runs_each_step_once_and_skips_marked_steps(stores):
     assert stores.hidden() == []
 
 
-def test_stores_kill_between_step_exit_and_marker_reruns_the_step(stores):
-    """The runner is SIGKILLed at the marker's flush: the step has finished and left its
-    effect, and the marker is not in place yet. The next run must run the step again in
-    full, then mark it; the later step must not have run in the killed attempt."""
-    stores.step("10-alpha.sh")
-    stores.step("20-beta.sh")
-    seen = stores.env.tmp / "seen-at-flush"
-    # Mechanism hook kept on purpose: call 5 fixes "temp file, flush, rename", and the flush
-    # is the only point between the step's exit and the rename where a test can stop it.
-    stores.fake_sync(f'ls -a "{stores.marks}" > "{seen}"\nkill -KILL "$PPID"\nexit 0')
-    killed = stores.run()
-    assert killed.returncode == -9, (killed.returncode, killed.stderr)
-    assert stores.runs("alpha") == 1, "the step's effect is in place"
-    assert not stores.marker("alpha").exists(), "the marker exists although the runner died first"
-    assert stores.runs("beta") == 0
-    assert stores.events() == [("alpha", "start")]
-    assert "alpha.done" not in seen.read_text().split()
-    assert [n for n in seen.read_text().split() if n.startswith(".alpha.done")], \
-        "at the flush the marker's temporary file is not in the marker directory (call 5)"
-
-    del stores.env.extra["PATH"]
-    rerun = stores.run()
-    assert rerun.returncode == 0, rerun.stderr
-    assert (stores.runs("alpha"), stores.runs("beta")) == (2, 1)
-    assert MARK.match(stores.marker("alpha").read_text())
-    assert stores.events() == [("alpha", "start"), ("alpha", "start"), ("alpha", "done"),
-                               ("beta", "start"), ("beta", "done")]
-    assert stores.hidden() == [], "the killed attempt's temporary marker was left behind"
-
-
 def test_stores_runner_killed_inside_a_step_leaves_no_marker(stores):
-    """The runner is SIGKILLed from the step's last line, with the step's work done: no
-    marker (nor any final name) exists, at the step's end or after the kill. The next run
-    redoes the step in full and its marker is complete."""
+    """The kill nearest the marker that a test can place without hooking the runner: the
+    runner is SIGKILLed from the step's last line, with the step's work done. No marker
+    (nor any final name) exists, at the step's end or after the kill; the later step has
+    not run. The next run redoes the step in full and its marker is complete. What a kill
+    during the marker's own write leaves (temporary files, no final name) is covered by
+    test_stores_leftover_temporary_markers_never_count_and_are_cleaned."""
     gate = stores.env.tmp / "kill-the-runner"
     gate.touch()
     at_end = stores.env.tmp / "at-step-end"
