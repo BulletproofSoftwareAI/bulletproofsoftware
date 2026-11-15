@@ -161,6 +161,7 @@ h1,h2,h3,p{margin:0}
 .live .word[data-state="red"]{background:var(--fail-wash);color:var(--fail)}
 .live .reason,.live .checked,.live .last-good{color:var(--ink-3);font-size:12.5px}
 .live .fix{border-left:3px solid var(--hold);padding-left:10px}
+.live[data-state="red"] .fix{border-left-color:var(--fail)}
 .live .gap{margin-top:6px;border-top:1px dashed var(--line);padding-top:10px}
 
 /* the System lights */
