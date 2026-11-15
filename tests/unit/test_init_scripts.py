@@ -646,6 +646,21 @@ def test_stores_leftover_temporary_markers_never_count_and_are_cleaned(stores):
     assert stores.events() == [("alpha", "start"), ("alpha", "done")]
 
 
+def test_stores_leftover_write_probes_and_check_results_are_cleaned(stores):
+    """What a run killed between creating its write probe (or a check's result file) and
+    removing it leaves: the next run removes those too, so kills never accumulate files in
+    the state volume."""
+    stores.step("10-alpha.sh")
+    stores.marks.mkdir()
+    (stores.marks / ".probe.4242").write_text("")
+    (stores.marks / ".check-result.4242").write_text("exit 0\n")
+    (stores.marks / ".check-result.4242.tmp").write_text("exit")
+    proc = stores.run()
+    assert proc.returncode == 0, proc.stderr
+    assert stores.hidden() == [], "a leftover probe or check result was not cleaned"
+    assert stores.events() == [("alpha", "start"), ("alpha", "done")]
+
+
 def test_stores_failing_step_stops_the_run_and_is_not_marked(stores):
     gate = stores.env.tmp / "beta-fails"
     gate.touch()
