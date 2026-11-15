@@ -1,0 +1,22 @@
+# The bulletproofsoftware stack's agent registry for a2a-gateway (Task 2.7).
+#
+# build/components/a2a-gateway.sh installs this file as
+# /opt/bp/a2a-gateway/registry/capabilities.yaml, the path the s6 run script gives the
+# gateway in A2A_REGISTRY_PATH. The component's own registry/capabilities.yaml (three
+# example agents) is not staged.
+#
+# It lists no agent. Every agent the gateway can expose runs on an agent runtime: the
+# subprocess executor starts its CLI (Claude Code for the conductor suite's agents in the
+# component's capabilities.conductor.yaml). Claude Code lives in -workspace and is
+# installed there at first start (Milestone 4); -python-services has no agent runtime and
+# cannot reach that one. A listed agent would therefore accept invocations that can only
+# fail, so none is listed: discovery, the agent card and the MCP bridge answer with an
+# empty list, the API key is still enforced, and the health light says "0 agents
+# registered". Connecting the gateway to the workspace's runtime is a design call for
+# Milestone 4 (docs/plan.md), not made here.
+#
+# Format: the component's docs/ADMINISTRATOR.md. An entry needs agent_id, description and a
+# non-empty capabilities list; trust_level elevated also needs a key in ELEVATED_API_KEYS,
+# which the stack does not generate.
+version: "1.0.0"
+agents: []

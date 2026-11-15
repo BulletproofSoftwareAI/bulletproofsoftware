@@ -1,0 +1,96 @@
+#!/opt/bp/a2a-gateway/venv/bin/python3 -I
+"""a2a-gateway-serve: run a2a-gateway on 127.0.0.1:8100 with its API key.
+
+Started by s6 (/etc/s6-overlay/s6-rc.d/a2a-gateway/run) as the container's
+non-root user. Two secrets, each read through /opt/bp/lib/secret, which refuses a
+missing, empty, malformed or known-placeholder value:
+  - a2a-gateway api-key: the one key callers present in X-API-Key (API_KEYS);
+  - event-router token: the bearer token of the audit sink, event-router in this
+    container (A2A_AUDIT_EVENT_ROUTER_TOKEN).
+The values are handed to the app in this process only: never in an argv, never in
+the environment the process was started with (so not in /proc/<pid>/environ). They
+stay in os.environ for the life of the process, because the component reads
+API_KEYS on every request and the token on every audit event (src/auth.py,
+src/audit.py at v1.2.15). Child processes cannot inherit them: the gateway's only
+children are agent processes, and its invoker removes both names, and
+ELEVATED_API_KEYS, from their environment (src/invoker.py GATEWAY_SECRET_ENV).
+
+The launcher also pins what the stack does not offer: no elevated key
+(ELEVATED_API_KEYS is cleared, so no key may invoke an elevated agent), the
+subprocess executor (never "echo", which reports success without running
+anything), no invoker template and no env file. The app is imported directly, not
+through `python -m src`, so no .env file is read.
+
+Environment (set by the s6 run script): A2A_REGISTRY_PATH, A2A_AUDIT_EVENT_ROUTER_URL
+(read at import) and RATE_LIMIT_RPM for the app; BP_SECRET (default
+/opt/bp/lib/secret); BP_A2A_GATEWAY_ROOT (default /opt/bp/a2a-gateway);
+BP_A2A_GATEWAY_HOST and BP_A2A_GATEWAY_PORT (default 127.0.0.1, 8100).
+
+Exit codes: 1 a secret is not usable (s6 restarts the service, and the health check
+reports red meanwhile); otherwise uvicorn's.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import sys
+
+KEY_SHAPE = re.compile(r"[A-Za-z0-9_-]{43,}")
+# Gateway variables the stack never sets; whatever the start environment holds is dropped.
+CLEARED = ("API_KEYS", "ELEVATED_API_KEYS", "A2A_AUDIT_EVENT_ROUTER_TOKEN", "A2A_INVOKER_TEMPLATE",
+           "A2A_INVOKER_CWD", "A2A_GATEWAY_ENV_FILE")
+
+
+def fail(msg: str) -> None:
+    print(f"a2a-gateway-serve: {msg}", file=sys.stderr, flush=True)
+
+
+def read_secret(service: str, name: str) -> str | None:
+    helper = os.environ.get("BP_SECRET", "/opt/bp/lib/secret")
+    try:
+        proc = subprocess.run([helper, service, name], capture_output=True, text=True,
+                              timeout=15, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        fail(f"cannot run the secret helper: {exc.__class__.__name__}")
+        return None
+    if proc.returncode != 0:
+        reason = (proc.stderr.strip().splitlines() or [f"exit code {proc.returncode}"])[0]
+        fail(f"the {service} {name} secret is not usable: {reason}")
+        return None
+    value = proc.stdout.strip()
+    if not KEY_SHAPE.fullmatch(value):
+        # API_KEYS is a comma-separated list: a value that is not one base64url key
+        # (a comma, a space, a line break) would silently become several keys.
+        fail(f"the {service} {name} secret is not one base64url key")
+        return None
+    return value
+
+
+def main() -> int:
+    key = read_secret("a2a-gateway", "api-key")
+    if key is None:
+        return 1
+    token = read_secret("event-router", "token")
+    if token is None:
+        return 1
+    for name in CLEARED:
+        os.environ.pop(name, None)
+    os.environ["A2A_INVOKER_EXECUTOR"] = "subprocess"
+    os.environ["API_KEYS"] = key
+    os.environ["A2A_AUDIT_EVENT_ROUTER_TOKEN"] = token
+    key = token = ""
+    sys.path.insert(0, os.environ.get("BP_A2A_GATEWAY_ROOT", "/opt/bp/a2a-gateway"))
+    import uvicorn  # noqa: E402  (after the environment, which src reads at import)
+    from src.main import app  # noqa: E402
+
+    host = os.environ.get("BP_A2A_GATEWAY_HOST", "127.0.0.1")
+    port = int(os.environ.get("BP_A2A_GATEWAY_PORT", "8100"))
+    uvicorn.run(app, host=host, port=port, workers=1, proxy_headers=False, server_header=False,
+                log_level="info")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

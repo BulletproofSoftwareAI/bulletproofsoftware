@@ -5,7 +5,9 @@ Usage:
   check_component_pins.py COMPONENT_REQUIREMENTS LOCKED OVERRIDES
 
 COMPONENT_REQUIREMENTS is the component's requirements.txt at its locked
-commit ("name[extras]==version" lines). LOCKED is the stack's hash-pinned file
+commit: "name[extras]==version" lines, or uv's hash-pinned output (each pin
+followed by --hash=sha256 continuation lines, optionally with an environment
+marker). LOCKED is the stack's hash-pinned file
 (build/components/<name>.requirements.txt). OVERRIDES lists the pins the stack
 changes, one "name component-version stack-version reason..." per line.
 
@@ -25,6 +27,7 @@ import sys
 from pathlib import Path
 
 REQ = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)(\[[A-Za-z0-9,._-]+\])?==([A-Za-z0-9._+!-]+)$")
+HASH_OPTION = re.compile(r"--hash=sha256:[0-9a-f]{64}")
 
 
 class PinError(Exception):
@@ -43,17 +46,56 @@ def _lines(path: Path) -> list[str]:
     return [ln.split("#", 1)[0].strip() for ln in text.splitlines()]
 
 
-def component_pins(path: Path) -> dict[str, str]:
-    out = {}
+def _logical_lines(path: Path) -> list[str]:
+    """Comment-free lines with backslash continuations joined (uv's hash-pinned format)."""
+    out: list[str] = []
+    pending = ""
     for line in _lines(path):
-        if not line or line.startswith("-"):
-            if line.startswith("-"):
-                raise PinError(f"{path}: options are not supported: {line!r}")
+        if pending and (not line or not line.startswith("--hash=")):
+            raise PinError(f"{path}: a continuation is not followed by a --hash option: "
+                           f"{pending.strip()!r}")
+        if line.endswith("\\"):
+            pending += line[:-1].strip() + " "
             continue
-        m = REQ.match(line)
+        joined = (pending + line).strip()
+        pending = ""
+        if joined:
+            out.append(joined)
+    if pending:
+        raise PinError(f"{path}: the file ends in a continuation: {pending.strip()!r}")
+    return out
+
+
+def component_pins(path: Path) -> dict[str, str]:
+    """``name: version`` of every pin in a component's requirements.txt.
+
+    Two formats: plain ``name[extras]==version`` lines (event-router), and uv's
+    hash-pinned output (a2a-gateway), where a pin may carry an environment marker
+    (``; ...``, read as applying: the images are CPython on Linux) and is followed by
+    ``--hash=sha256:...`` options on continuation lines. Any other option, a range,
+    or a hash that is not SHA-256 makes the file malformed.
+    """
+    out = {}
+    for line in _logical_lines(path):
+        if line.startswith("-"):
+            raise PinError(f"{path}: options are not supported: {line!r}")
+        words = line.split()
+        req_words, options = [], []
+        for word in words:
+            (options if word.startswith("-") else req_words).append(word)
+            if options and not word.startswith("-"):
+                raise PinError(f"{path}: text after an option: {line!r}")
+        for opt in options:
+            if not HASH_OPTION.fullmatch(opt):
+                raise PinError(f"{path}: only --hash=sha256 options are supported: {line!r}")
+        requirement = " ".join(req_words).split(";", 1)[0].strip()
+        m = REQ.match(requirement)
         if not m:
             raise PinError(f"{path}: not an exact pin: {line!r}")
-        out[norm(m.group(1))] = m.group(3)
+        name = norm(m.group(1))
+        if name in out:
+            raise PinError(f"{path}: {name} is pinned twice")
+        out[name] = m.group(3)
     return out
 
 
