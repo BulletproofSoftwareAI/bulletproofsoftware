@@ -499,9 +499,9 @@ def test_init_shell_scripts_are_posix_sh_and_clean_under_shellcheck(script):
 
 LOG_CAP = 256 * 1024
 TIME = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"
-LOG_LINE = re.compile(rf"^{TIME} ([a-z0-9][a-z0-9-]*) "
+LOG_LINE = re.compile(rf"^{TIME} ([a-z0-9][a-z0-9-]*|-) "
                       r"(start|done|failed [0-9]+|skipped|stale|unknown-marker"
-                      r"|check-timeout [0-9]+)$")
+                      r"|check-timeout [0-9]+|unrecognised-markers [0-9]+)$")
 MARK = re.compile(rf"^{TIME}\n$")
 
 
@@ -777,6 +777,30 @@ def test_stores_unknown_marker_is_logged_once_per_run_and_kept(stores):
         assert stores.events().count(("retired", "unknown-marker")) == n
     assert stores.marker("retired").read_text() == "2026-01-01T00:00:00Z\n"
     assert stores.runs("alpha") == 1
+
+
+def test_stores_unknown_marker_with_a_hostile_name_is_counted_not_copied(stores):
+    """Review S1 finding 3: a marker whose name is not a store-step name (here one that
+    carries a newline and a forged log line, and one with a space and a capital) is never
+    written to the log or stderr verbatim: one fixed line counts them. A well-formed
+    unknown name is still logged by name. Every file is kept."""
+    stores.step("10-alpha.sh")
+    stores.marks.mkdir()
+    forged = "x\n2026-01-01T00:00:00Z forged unknown-marker"
+    hostile = [f"{forged}.done", "Bad Name.done"]
+    for n in hostile:
+        (stores.marks / n).write_text("2026-01-01T00:00:00Z\n")
+    stores.marker("retired").write_text("2026-01-01T00:00:00Z\n")
+    proc = stores.run()
+    assert proc.returncode == 0, proc.stderr
+    text = stores.log.read_text()
+    assert "forged" not in text and "Bad" not in text, text
+    assert "forged" not in proc.stderr and "Bad" not in proc.stderr, proc.stderr
+    assert stores.events() == [("retired", "unknown-marker"), ("-", "unrecognised-markers 2"),
+                               ("alpha", "start"), ("alpha", "done")]
+    assert "2 marker files whose names are not store-step names; kept" in proc.stderr
+    for n in hostile + ["retired.done"]:
+        assert (stores.marks / n).exists(), n
 
 
 def test_stores_renumbered_step_keeps_its_marker(stores):
