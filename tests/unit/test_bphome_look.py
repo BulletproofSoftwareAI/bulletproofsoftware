@@ -161,6 +161,9 @@ def test_the_navigation_marks_hidden_entries_below_820_px():
     assert ("to right,transparent,#000 var(--nav-fade),#000 calc(100% - var(--nav-fade)),"
             "transparent") in masks["both"]
     assert "aria-current" in JS
+    # At 360 px and less nothing fades while the keyboard is in the bar.
+    assert ("@media (max-width:360px){nav.nav[data-more]:focus-within{-webkit-mask-image:none;"
+            "mask-image:none}}") in CSS
     code = re.sub(r"/\*.*?\*/|//[^\n]*", "", JS, flags=re.S)
     assert 'nav.setAttribute("data-more", hidden.join(" "))' in code
     assert 'nav.removeAttribute("data-more")' in code

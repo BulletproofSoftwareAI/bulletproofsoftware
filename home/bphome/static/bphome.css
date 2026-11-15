@@ -211,6 +211,9 @@ h1,h2,h3,p{margin:0}
   .panel.band h2{font-size:24px}
   .track{grid-auto-columns:64px;overflow-x:auto;padding-bottom:6px}
 }
+/* at 360 px and less an entry can be wider than the bar between its fades: while the
+   keyboard is in the bar nothing fades, so the focused entry is never dimmed */
+@media (max-width:360px){nav.nav[data-more]:focus-within{-webkit-mask-image:none;mask-image:none}}
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{animation:none !important;transition:none !important;scroll-behavior:auto !important}
 }

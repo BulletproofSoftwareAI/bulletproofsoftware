@@ -29,6 +29,7 @@ from test_project_state import FIXTURES, load, put  # noqa: E402
 
 from bphome import probes  # noqa: E402
 from bphome.collector import Collector, ProbeError, Result  # noqa: E402
+from bphome.project import text as project_text  # noqa: E402
 from bphome.project import (GATE_KINDS, GATE_STATUSES, STALE_FIX, STATUS_FORMS,  # noqa: E402
                             TOKEN_FIX,
                             ProjectCache, age, gate_kind, normalize, workspace_source)
@@ -311,8 +312,9 @@ def test_summary_text_from_a_misbehaving_exporter_is_checked_again(home):
                             "gates": [{"name": long, "value": "pass"},
                                       {"name": "free", "value": long},
                                       {"name": "too-long", "value": "pass-" + "x" * 60},
-                                      {"name": "ciso", "value": "Needs-Changes-Block"}],
-                            "gates_total": 4,
+                                      {"name": "ciso", "value": "Needs-Changes-Block"},
+                                      {"name": "", "value": "fail"}],
+                            "gates_total": 5,
                             "problems": [long]}})
     run_round(collector)
     page = client.get("/").text
@@ -323,9 +325,29 @@ def test_summary_text_from_a_misbehaving_exporter_is_checked_again(home):
     # A gate whose value is not a status is left out here too, and not counted as hidden.
     # A status word the page does not know is shown, in the neutral colour, never hidden.
     assert re.findall(r'<span class="stamp" data-kind="([a-z]+)">([^<]*)</span>', band) == [
-        ("ok", "pass"), ("idle", "needs-changes-block")]
+        ("ok", "pass"), ("idle", "needs-changes-block"), ("fail", "fail")]
+    assert '<span class="gname">unnamed</span>' in band
     assert '<span class="gname">free</span>' not in band and "more gates" not in band
     assert "too-long" not in band
+
+
+def test_a_secret_cut_short_by_a_length_limit_is_redacted_too():
+    """The exporter holds no secret and cuts every string at 300 characters; the page cuts
+    at 1200 before it redacts. The beginning of a secret value left at such a cut is
+    redacted as well; text that only ends with "…" is left alone."""
+    secret = "EXAMPLE-" + "Ab3x" * 9
+    from_exporter = EXPORTER.clean("a" * 280 + secret)
+    assert from_exporter.endswith("…") and secret[:19] in from_exporter
+    shown = project_text(from_exporter, [secret])
+    assert shown == "a" * 280 + "[redacted]…"
+    long = (secret + " ") * 40
+    assert len(long) > 1200 and not long[:1200].endswith((" ", secret))  # cut inside one
+    shown = project_text(long, [secret])
+    assert "EXAMPLE" not in shown and "Ab3x" not in shown
+    assert project_text("plain words…", [secret]) == "plain words…"
+    assert project_text("ends with EXA…", [secret]) == "ends with EXA…"  # under 4 characters
+    assert project_text("ends with EXAM…", [secret]) == "ends with [redacted]…"
+    assert project_text("EXAM in the middle", [secret]) == "EXAM in the middle"
 
 
 def secret_values_store(collector: Collector) -> list[str]:

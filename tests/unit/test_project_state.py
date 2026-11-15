@@ -296,6 +296,45 @@ def test_only_statuses_are_gates(ps):
     assert none["gates"] == [] and none["gates_total"] == 0
 
 
+def test_a_gate_without_a_name_is_still_shown(ps):
+    out = ps.summarize({"verification_status": {"": "fail", "\x00\t ": "pass"}})
+    assert out["gates"] == [{"name": "unnamed", "value": "fail"},
+                            {"name": "unnamed", "value": "pass"}]
+
+
+def test_a_current_phase_with_number_and_name_is_found_by_either(ps):
+    """Real files write current_phase as an object with a number and a name, and may list
+    phases_planned by name only: the track still shows where the run is."""
+    out = ps.summarize({"current_phase": {"number": 2, "name": "Phase Two"},
+                        "phases_planned": ["Phase One", "Phase Two", "Phase Three"]})
+    assert [m["state"] for m in out["milestones"]] == ["done", "current", "upcoming"]
+    assert out["problems"] == []
+    by_number = ps.summarize({"current_phase": {"number": 2, "name": "Another name"},
+                              "phases_planned": [{"number": 1, "name": "A"},
+                                                 {"number": 2, "name": "B"}]})
+    assert [m["state"] for m in by_number["milestones"]] == ["done", "current"]
+    neither = ps.summarize({"current_phase": {"number": 9, "name": "Nowhere"},
+                            "phases_planned": ["Phase One"]})
+    assert neither["milestones"][0]["state"] == "unknown"
+    assert neither["problems"] == ["current_phase names no milestone in phases_planned"]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any folder")
+def test_a_folder_whose_state_file_cannot_be_looked_at_is_listed(ps, tmp_path):
+    """A run folder that can be opened but not searched (no execute bit) is listed under
+    "Not read", never passed over as if it held no run."""
+    put(tmp_path, "open", {"project_name": "open"})
+    put(tmp_path, "shut", {"project_name": "shut"})
+    (tmp_path / "empty").mkdir()
+    os.chmod(tmp_path / "shut", 0o600)
+    try:
+        doc = ps.scan(tmp_path)
+    finally:
+        os.chmod(tmp_path / "shut", 0o700)
+    assert doc["current"]["name"] == "open"
+    assert doc["skipped"] == [{"folder": "shut", "reason": "not readable"}]
+
+
 def test_gate_statuses_are_the_kernel_schema_words(ps):
     """The status words are the canonical values the kernel schema's description lists and
     the long-tail words it names; its third long-tail example is a status word followed by

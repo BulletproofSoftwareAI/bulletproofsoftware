@@ -63,6 +63,8 @@ GATE_KINDS = {
 GATE_STATUSES = frozenset().union(*GATE_KINDS.values())
 # The exporter's STATUS_FORMS, each with the status word whose colour it takes.
 STATUS_FORMS = {"passed": "pass", "failed": "fail", "blocked": "block"}
+MIN_PART = 4  # the shortest beginning of a secret value that is redacted at a cut
+UNNAMED = "unnamed"  # a gate whose name is empty
 STATUS_SHAPE = re.compile(r"[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*")
 MAX_STATUS = 64
 
@@ -80,10 +82,12 @@ class ProjectCache:
 
 def text(value, secrets: list[str]) -> str:
     """One untrusted string: control, format and line-separator characters become
-    spaces, secret values are redacted, at most 300 characters."""
+    spaces, secret values are redacted (and the beginning of one where a length limit
+    cut the text), at most 300 characters."""
     if not isinstance(value, str):
         raise ValueError("a text field is not a string")
     out, space = [], False
+    cut = len(value) > MAX_TEXT * 4
     for ch in value[:MAX_TEXT * 4]:
         if ch.isspace() or unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp", "Cs"):
             space = True
@@ -93,8 +97,19 @@ def text(value, secrets: list[str]) -> str:
         space = False
         out.append(ch)
     clean = "".join(out)
-    for form in sorted({f for v in secrets if v for f in _forms(v) if f}, key=len, reverse=True):
+    forms = sorted({f for v in secrets if v for f in _forms(v) if f}, key=len, reverse=True)
+    for form in forms:
         clean = clean.replace(form, REDACTED)
+    # A length limit (the exporter's, which ends the text with "…", or the one above) may
+    # have cut a secret value short: its beginning at the end of the text goes as well.
+    ended = clean.endswith("…")
+    if cut or ended:
+        body = clean[:-1] if ended else clean
+        part = max((k for form in forms for k in range(MIN_PART, len(form))
+                    if body.endswith(form[:k])), default=0)
+        if part:
+            body = body[:-part] + REDACTED
+        clean = body + ("…" if ended else "")
     if len(clean) > MAX_TEXT:
         clean = clean[:MAX_TEXT - 1] + "…"
     return clean
@@ -162,7 +177,7 @@ def gate_of(gate: dict, secrets: list[str]) -> dict | None:
     word = status_of(text(value, secrets))
     if word is None:
         return None
-    return {"name": text(gate.get("name"), secrets), "value": word}
+    return {"name": text(gate.get("name"), secrets) or UNNAMED, "value": word}
 
 
 def normalize(doc, secrets: list[str]) -> dict:

@@ -141,6 +141,7 @@ GATE_STATUSES = frozenset({
 STATUS_FORMS = frozenset({"passed", "failed", "blocked"})
 STATUS_SHAPE = re.compile(r"[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*")
 MAX_STATUS = 64
+UNNAMED = "unnamed"  # a gate whose key is empty once cleaned
 
 
 class WorkError(Exception):
@@ -308,8 +309,15 @@ def milestones(doc: dict, problems: list[str]) -> tuple[list[dict] | None, int]:
         return None, 0
     current = None
     if marker is not None:
-        current = next((i for i, (label, name) in enumerate(items)
-                        if same_marker(marker, label, name)), None)
+        # An object with a number and a name is looked for by its number, then its name.
+        phase = doc.get("current_phase")
+        also = clean(phase["name"]) if (isinstance(phase, dict) and "number" in phase
+                                        and isinstance(phase.get("name"), str)) else ""
+        for wanted in (marker, also):
+            current = next((i for i, (label, name) in enumerate(items)
+                            if wanted and same_marker(wanted, label, name)), None)
+            if current is not None:
+                break
         if current is None:
             problems.append("current_phase names no milestone in phases_planned")
     track = []
@@ -396,7 +404,8 @@ def gates(doc: dict, problems: list[str]) -> tuple[list[dict] | None, int]:
         problems.append(out_of_form("verification_status", "an object"))
         return None, 0
     found = [(k, status) for k, v in value.items() if (status := gate_status(v)) is not None]
-    out = [{"name": clean(str(k)), "value": status} for k, status in found[:MAX_GATES]]
+    out = [{"name": clean(str(k)) or UNNAMED, "value": status}
+           for k, status in found[:MAX_GATES]]
     return out, len(found)
 
 
@@ -537,8 +546,11 @@ def candidates(work: int) -> tuple[list[tuple[str, float]], list[tuple[str, str]
             continue
         try:
             info = os.stat(STATE_FILE, dir_fd=folder_fd, follow_symlinks=False)
-        except OSError:
+        except (FileNotFoundError, NotADirectoryError):
             continue  # a folder without a state file is not a run
+        except OSError:
+            refused.append((name, "not readable"))
+            continue
         finally:
             os.close(folder_fd)
         timed.append((name, info.st_mtime))
