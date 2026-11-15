@@ -70,9 +70,18 @@
       markNav(nav);
     };
     var here = nav.querySelector('[aria-current="page"]');
+    // Only the bar is moved, sideways: the page itself is never scrolled from here, so a
+    // reader who has already scrolled down keeps their place.
     var showHere = function () {
-      if (here && here.scrollIntoView && nav.scrollWidth > nav.clientWidth + 1) {
-        here.scrollIntoView({block: "nearest", inline: "nearest"});
+      if (here && nav.scrollWidth > nav.clientWidth + 1) {
+        var pad = parseFloat(window.getComputedStyle(nav).scrollPaddingRight) || 0;
+        var bar = nav.getBoundingClientRect();
+        var box = here.getBoundingClientRect();
+        if (box.right > bar.right - pad) {
+          nav.scrollLeft += box.right - (bar.right - pad);
+        } else if (box.left < bar.left + pad) {
+          nav.scrollLeft -= bar.left + pad - box.left;
+        }
       }
       update();
     };

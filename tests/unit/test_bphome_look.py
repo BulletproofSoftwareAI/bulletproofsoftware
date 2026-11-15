@@ -169,6 +169,9 @@ def test_the_navigation_marks_hidden_entries_below_820_px():
     assert 'nav.removeAttribute("data-more")' in code
     assert 'addEventListener("scroll"' in code and 'addEventListener("focusin"' in code
     assert 'scrollIntoView({block: "nearest", inline: "nearest"})' in code
+    # The current entry is placed by moving the bar only; scrollIntoView, which can move the
+    # page as well, is used for a focused entry alone.
+    assert code.count("scrollIntoView") == 2 and "nav.scrollLeft +=" in code
     # No smooth scrolling: reduced motion needs nothing more than the stylesheet's block.
     assert "smooth" not in code and "scroll-behavior:smooth" not in CSS.replace(" ", "")
 
