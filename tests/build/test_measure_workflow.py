@@ -111,7 +111,8 @@ def test_the_secret_reaches_only_the_two_steps_that_need_it_as_bp_git_token():
     assert set(re.findall(r"secrets\.([A-Za-z0-9_]+)", text())) == {"BP_COMPONENT_READ_TOKEN"}
     holders = [s for s in steps(text()) if "secrets." in s or "BP_GIT_TOKEN" in s]
     names = [re.search(r"name: (.+)", s).group(1) for s in holders]
-    assert names == ["Require the component read token", "Stage event-router at its locked commit"]
+    assert names == ["Require the component read token",
+                     "Stage the components at their locked commits"]
     for step in holders:
         env = re.findall(r"^\s+(\S+): \$\{\{ secrets\.BP_COMPONENT_READ_TOKEN \}\}$", step, re.M)
         assert env == ["BP_GIT_TOKEN"], step

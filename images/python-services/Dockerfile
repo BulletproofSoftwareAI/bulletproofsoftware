@@ -9,6 +9,7 @@
 # contexts "bpbuild" = build/, "bpinit" = images/init/rootfs for the shared
 # secret helper, "bpcomponents" = .build/components):
 #   python3 build/stage_component.py event-router
+#   python3 build/stage_component.py metrics-engine
 #   docker compose --env-file dev.env build event-router
 # By hand:
 #   docker buildx build --build-context bpbuild=build \
@@ -38,6 +39,14 @@ RUN --mount=type=bind,from=bpcomponents,source=event-router,target=/tmp/bp-src/e
     --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
     sh /tmp/bp-build/components/event-router.sh /tmp/bp-src/event-router /opt/bp/event-router \
       "$EVENT_ROUTER_COMMIT" /tmp/bp-build
+
+# metrics-engine at the components.lock commit (tests/build/test_metrics_engine_build.py
+# ties this pin to the lock; metrics-engine.sh refuses any other staged commit).
+ARG METRICS_ENGINE_COMMIT=a29de4df08d8a060b84b420ddcfdba56b9165db1
+RUN --mount=type=bind,from=bpcomponents,source=metrics-engine,target=/tmp/bp-src/metrics-engine \
+    --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
+    sh /tmp/bp-build/components/metrics-engine.sh /tmp/bp-src/metrics-engine /opt/bp/metrics-engine \
+      "$METRICS_ENGINE_COMMIT" /tmp/bp-build
 
 # --- runtime -------------------------------------------------------------------
 FROM cgr.dev/chainguard/wolfi-base:latest@sha256:d69a74aa929a006d05880a9287fbbf89aa278d55d7239955331f239122824ba6
@@ -72,10 +81,11 @@ RUN set -eu; py=/usr/lib/python3.14; \
       -o -name '*.whl' \) -not -path '/proc/*' -not -path '/sys/*' 2>/dev/null); \
     if [ -n "$left" ]; then echo "left behind: $left" >&2; exit 1; fi
 
-# event-router (venv without pip), and the shared secret helper with its reader
-# (secretfile.py, which the helper runs for every read; step A review 4) and its
-# placeholder list (the one copy lives in the init image's rootfs).
+# event-router and metrics-engine (each its own venv, without pip), and the shared
+# secret helper with its reader (secretfile.py, which the helper runs for every read;
+# step A review 4) and its placeholder list (the one copy lives in the init image's rootfs).
 COPY --from=builder /opt/bp/event-router /opt/bp/event-router
+COPY --from=builder /opt/bp/metrics-engine /opt/bp/metrics-engine
 COPY --from=bpinit opt/bp/lib/secret /opt/bp/lib/secret
 COPY --from=bpinit opt/bp/lib/secretfile.py /opt/bp/lib/secretfile.py
 COPY --from=bpinit opt/bp/etc/placeholders.txt /opt/bp/etc/placeholders.txt
@@ -117,7 +127,8 @@ RUN set -eu; \
     for f in /opt/bp/libexec/stack-gateway /opt/bp/libexec/stack-gateway-check \
              /opt/bp/libexec/run-bounded /opt/bp/bin/healthcheck \
              /opt/bp/lib/secret /opt/bp/lib/secretfile.py \
-             /opt/bp/event-router/venv/bin/python3; do \
+             /opt/bp/event-router/venv/bin/python3 \
+             /opt/bp/metrics-engine/venv/bin/python3; do \
       [ -x "$f" ] || { echo "missing or not executable: $f" >&2; exit 1; }; \
     done; \
     left=$(find / -xdev \( -name pip -o -name 'pip[0-9]*' -o -name 'pip-*' -o -name 'setuptools*' \

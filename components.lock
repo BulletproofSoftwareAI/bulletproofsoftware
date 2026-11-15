@@ -111,6 +111,7 @@ repo = "BulletproofSoftwareAI/bulletproof-metrics-engine"
 tag = "v1.3.0"
 commit = "a29de4df08d8a060b84b420ddcfdba56b9165db1"
 containers = ["python-services"]
+build = "build/components/metrics-engine.sh"
 
 [components.orchestrator]
 # main is at the tag commit
