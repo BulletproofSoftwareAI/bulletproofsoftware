@@ -2,7 +2,7 @@
 title: bulletproofsoftware, Milestone 1 measurements and the first estimate (Task 1.6)
 project: Bulletproof
 type: measurements
-status: arm64 measured natively 2026-11-14 (before Task 1.7); amd64 measured natively 2026-11-14 on a GitHub-hosted runner (with Task 1.7 slices 1 and 2); the two runs are at different commits; Task 1.8 not measured yet
+status: arm64 measured natively 2026-11-14 (before Task 1.7); amd64 measured natively 2026-11-14 on a GitHub-hosted runner (with Task 1.7 slices 1 and 2); the two runs are at different commits; estimate re-done 2026-11-15 after Tasks 1.7 and 1.8 (no new image measurement since Task 1.8)
 date: 2026-11-14
 tags: [bulletproof, docker, measurements, estimate, task-1.6]
 repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/measurements.md (github.com/BulletproofSoftwareAI/bulletproofsoftware)
@@ -214,5 +214,21 @@ Recorded separately, so they do not skew the rate above (Revision 4).
 
 | Task | Time | Status |
 |---|---|---|
-| Task 1.7, dashboard shell (Revision 5) | not measured yet | not started |
-| Task 1.8, project-state exporter (Revision 5) | not measured yet | not started |
+| Task 1.7, dashboard shell (Revision 5) | within 2026-11-14 (UTC): three slices, pull requests #13 (merged 11:10), #14 and #16 (merged 16:14) | done, `70ae0b2` |
+| Task 1.8, project-state exporter (Revision 5) | 2026-11-14 to 2026-11-15 (UTC): pull request #17, merged 04:55 | done, `8ce149a` |
+
+Task 1.8 took longer than its build: two independent reviewers failed it five times in all before it passed, and each round was fixed and re-run (the record is in pull request #17).
+
+# The estimate, re-done after Tasks 1.7 and 1.8 (2026-11-15)
+
+Inputs: the two tasks above are done, so the remaining count is the Milestones 2 to 10 count alone, 42 tasks (43 with Task 2.12). The start date is 2026-11-15. No image was measured again; this re-does the date only.
+
+| Rate | Where it comes from | 42 tasks | 43 tasks (with Task 2.12) |
+|---|---|---|---|
+| 1.00 per day | Milestone 1's Tasks 1.1 to 1.6 from 2026-11-08 (the rate above) | 42 days, about 2026-12-27 | 43 days, about 2026-12-28 |
+| 0.875 per day | the same from 2026-11-07 | 48 days, about 2027-01-02 | 49.1, rounded up to 50 days, about 2027-01-04 |
+| 1.125 per day | with Tasks 1.7 and 1.8 counted: 9 tasks in the 8 days 2026-11-08 to 2026-11-15 | 37.3, rounded up to 38 days, about 2026-12-23 | 38.2, rounded up to 39 days, about 2026-12-24 |
+
+**Estimate: release one about 2026-12-27 to 2027-01-04 at Milestone 1's rate, a day earlier than the first estimate at each end.** The third row is shown for completeness and is not used: Revision 4 keeps Tasks 1.7 and 1.8 out of the rate, and both were dashboard tasks built on one long day and night, not the component tasks that make up most of what remains.
+
+Every weakness listed under "How weak this estimate is" still holds. Nothing here is a second milestone of data. The next re-do is after the first Milestone 2 component task.
