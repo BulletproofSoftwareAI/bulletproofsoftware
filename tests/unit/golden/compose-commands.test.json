@@ -299,7 +299,7 @@
       "entrypoint": [
         "/bin/sh",
         "-c",
-        "umask 077 && printf \"SET log_statement = 'none' \\\\\\\\g\\nSET log_min_error_statement = 'panic' \\\\\\\\g\\nCREATE ROLE bp_health LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 4 PASSWORD '%s' \\\\\\\\g\\n\" \"$$(cat /secrets/postgres/bp-health)\" > /docker-entrypoint-initdb.d/10-bp-health.sql && exec docker-entrypoint.sh postgres"
+        "umask 077 && printf \"\\\\\\\\set ON_ERROR_STOP on\\nSET log_statement = 'none' \\\\\\\\g\\nSET log_min_error_statement = 'panic' \\\\\\\\g\\nSET log_min_duration_statement = '-1' \\\\\\\\g\\nSET log_min_duration_sample = '-1' \\\\\\\\g\\nSET log_statement_sample_rate = '0' \\\\\\\\g\\nSET log_transaction_sample_rate = '0' \\\\\\\\g\\nSET log_duration = 'off' \\\\\\\\g\\nSELECT 1 / (current_setting('log_statement') = 'none' AND current_setting('log_min_error_statement') = 'panic' AND current_setting('log_min_duration_statement')::float8 = -1 AND current_setting('log_min_duration_sample')::float8 = -1 AND current_setting('log_statement_sample_rate')::float8 = 0 AND current_setting('log_transaction_sample_rate')::float8 = 0 AND current_setting('log_duration') = 'off')::int \\\\\\\\g\\nCREATE ROLE bp_health LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 4 PASSWORD '%s' \\\\\\\\g\\n\" \"$$(cat /secrets/postgres/bp-health)\" > /docker-entrypoint-initdb.d/10-bp-health.sql && exec docker-entrypoint.sh postgres"
       ],
       "environment": {
         "PGDATA": "/var/lib/postgresql/data",

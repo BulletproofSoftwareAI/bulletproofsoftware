@@ -129,8 +129,11 @@ services:
     # equal by tests/unit/test_init_scripts.py).
     # printf is a shell builtin and writes the step to a tmpfs owned by 999,
     # umask 077, so the password never reaches an argv, the environment or an
-    # image layer. The step turns statement logging off for its own session, so
-    # a failing CREATE ROLE cannot copy the password into the server log. psql
+    # image layer. The step turns off every statement logger its session can
+    # (the same list as lib/pg-health-role's LOGGING_OFF: statement, error,
+    # duration and sampling logging) and checks each with current_setting; a
+    # setting that did not take effect divides by zero, so with ON_ERROR_STOP the
+    # step stops before CREATE ROLE and the server never logs the password. psql
     # ends each statement at \g instead of a semicolon (a semicolon in this
     # script would read as a command separator to tests/unit/test_compose_config.py).
     # verified (2026-11-14, compose up of the stack): the entrypoint runs the
@@ -143,7 +146,7 @@ services:
       - -c
       - >-
         umask 077 &&
-        printf "SET log_statement = 'none' \\\\g\nSET log_min_error_statement = 'panic' \\\\g\nCREATE ROLE bp_health LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 4 PASSWORD '%s' \\\\g\n"
+        printf "\\\\set ON_ERROR_STOP on\nSET log_statement = 'none' \\\\g\nSET log_min_error_statement = 'panic' \\\\g\nSET log_min_duration_statement = '-1' \\\\g\nSET log_min_duration_sample = '-1' \\\\g\nSET log_statement_sample_rate = '0' \\\\g\nSET log_transaction_sample_rate = '0' \\\\g\nSET log_duration = 'off' \\\\g\nSELECT 1 / (current_setting('log_statement') = 'none' AND current_setting('log_min_error_statement') = 'panic' AND current_setting('log_min_duration_statement')::float8 = -1 AND current_setting('log_min_duration_sample')::float8 = -1 AND current_setting('log_statement_sample_rate')::float8 = 0 AND current_setting('log_transaction_sample_rate')::float8 = 0 AND current_setting('log_duration') = 'off')::int \\\\g\nCREATE ROLE bp_health LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 4 PASSWORD '%s' \\\\g\n"
         "$$(cat /secrets/postgres/bp-health)" > /docker-entrypoint-initdb.d/10-bp-health.sql &&
         exec docker-entrypoint.sh postgres
     environment:
