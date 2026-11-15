@@ -1,30 +1,65 @@
 #!/bin/sh
-# init: the entrypoint of the one-shot bulletproofsoftware-init container.
+# init: the entrypoint of the one-shot containers bulletproofsoftware-init and, with
+# the argument `stores`, bulletproofsoftware-firststart (Task 2.1). One image, two
+# modes.
 #
-# Runs every first-start step /opt/bp/lib/firststart/NN-<step>.sh (two digits,
-# a dash, a name, .sh) in lexical order, each with /bin/sh. It stops at the
-# first step that fails and exits with that step's code, so compose's
-# `depends_on: service_completed_successfully` keeps every other container
-# from starting on a half-initialised stack. Every step is idempotent, so a
-# rerun after a failure or a kill redoes only what is missing.
+# init (every-start steps)
+#   Runs every first-start step /opt/bp/lib/firststart/NN-<step>.sh (two digits,
+#   a dash, a name, .sh) in lexical order, each with /bin/sh. It stops at the
+#   first step that fails and exits with that step's code, so compose's
+#   `depends_on: service_completed_successfully` keeps every other container
+#   from starting on a half-initialised stack. Every step is idempotent, so a
+#   rerun after a failure or a kill redoes only what is missing. These steps are
+#   never marked done: they run on every start, because a later image may add a
+#   secret that a skipped step would never generate.
+#
+# init stores (store steps, run once)
+#   Runs every store step /opt/bp/lib/firststart-stores/NN-<name>.sh (<name>:
+#   ^[a-z0-9][a-z0-9-]*$) in lexical order, each with /bin/sh, and marks each one
+#   done: <state>/firststart/<name>.done is written only after the step exits 0,
+#   as a temporary file in the same directory, flushed, then renamed. The marker is
+#   keyed by <name>, so renumbering a step does not rerun it. A marked step is
+#   skipped, unless NN-<name>.check exists beside it and exits non-zero: the marker
+#   is then stale (the store lost what the step made), so it is removed and the
+#   step runs again. A step killed before its marker runs again in full on the next
+#   start, so every store step must be safe to repeat from any point. The run stops
+#   at the first step that fails, with that step's code. Two steps with the same
+#   name, or a step whose name breaks the rule above, are refused before anything
+#   runs. A marker whose step no longer exists is reported once per run and kept.
+#   Every event is one line of <state>/firststart/log:
+#     <UTC time> <name> start|done|failed <code>|skipped|stale|unknown-marker
+#   When the log has passed 256 KiB it is rotated once, to log.1 (replacing an
+#   older log.1), before the next line is written.
 #
 # Usage:
 #   init
+#   init stores
 #
 # Environment:
-#   BP_FIRSTSTART_DIR  directory of steps, default /opt/bp/lib/firststart
+#   BP_FIRSTSTART_DIR  directory of steps for the mode that runs, default
+#                      /opt/bp/lib/firststart, or /opt/bp/lib/firststart-stores
+#                      for `stores`
+#   BP_STATE_DIR       `stores` only: the state volume, default /state; it must
+#                      exist (a missing one means the volume is not mounted)
 #
 # Output: "init: running <step>" and "init: <step> done" on stderr, the steps'
-# own output, then "init: first start complete (N steps)".
-# Exit codes: 0 every step succeeded; 2 no step found or the directory is
-# missing; otherwise the exit code of the first step that failed.
+# own output, then "init: first start complete (N steps)"; for `stores`, also
+# "init: <step> skipped (marked done)" and the stale and unknown-marker lines,
+# then "init: first start of the stores complete (N steps: R run, S skipped)".
+# Exit codes: 0 every step succeeded (for `stores`, also: no store step to run);
+# 2 usage error, no step found or the directory is missing, or (`stores`) an
+# invalid or duplicate step name; 5 (`stores`) the state directory is missing,
+# a link or not writable, or a marker or log line cannot be written; otherwise
+# the exit code of the first step that failed.
 
 set -u
 LC_ALL=C
 export LC_ALL
 
 PROG=init
-DIR=${BP_FIRSTSTART_DIR:-/opt/bp/lib/firststart}
+NL='
+'
+LOG_CAP=262144
 
 die() {
   code=$1
@@ -33,9 +68,207 @@ die() {
   exit "$code"
 }
 
-if [ "$#" -ne 0 ]; then
-  die 2 "usage: init (takes no arguments)"
+case $# in
+  0) MODE=every-start ;;
+  1)
+    if [ "$1" = stores ]; then
+      MODE=stores
+    else
+      die 2 "usage: init [stores] (takes no arguments other than stores)"
+    fi
+    ;;
+  *) die 2 "usage: init [stores] (takes no arguments other than stores)" ;;
+esac
+
+# --- init stores ---------------------------------------------------------------------
+
+tmp=
+
+cleanup() {
+  if [ -n "$tmp" ]; then
+    rm -f -- "$tmp"
+  fi
+}
+
+# log_event NAME EVENT...: append "<UTC time> NAME EVENT..." to the log, first
+# rotating a log that has passed LOG_CAP bytes to log.1.
+log_event() {
+  if [ -L "$LOG" ]; then
+    die 5 "cannot write the first-start log $LOG: it is a symbolic link"
+  fi
+  if [ -f "$LOG" ]; then
+    size=$(wc -c < "$LOG" | tr -d ' ')
+    case $size in
+      '' | *[!0-9]*) die 5 "cannot read the size of the first-start log $LOG" ;;
+    esac
+    if [ "$size" -gt "$LOG_CAP" ]; then
+      mv -f -- "$LOG" "$LOG.1" || die 5 "cannot rotate the first-start log $LOG"
+    fi
+  fi
+  now=$(date -u +%Y-%m-%dT%H:%M:%SZ) || die 5 "cannot read the clock"
+  printf '%s %s\n' "$now" "$*" >> "$LOG" || die 5 "cannot write the first-start log $LOG"
+}
+
+# mark_done NAME: publish NAME's marker atomically (temporary file in the marker
+# directory, flush, rename), so the final name never exists half-written.
+mark_done() {
+  now=$(date -u +%Y-%m-%dT%H:%M:%SZ) || die 5 "cannot read the clock"
+  tmp=$MARKS/.$1.done.tmp.$$
+  rm -f -- "$tmp"
+  (set -C && printf '%s\n' "$now" > "$tmp") 2>/dev/null || \
+    die 5 "cannot write the marker of $1 in $MARKS"
+  sync || die 5 "cannot flush the marker of $1"
+  mv -f -- "$tmp" "$MARKS/$1.done" || die 5 "cannot publish the marker of $1"
+  tmp=
+}
+
+# check_state: the state volume and its marker directory exist, are not links, and
+# take a new file.
+check_state() {
+  if [ -L "$STATE" ]; then
+    die 5 "state directory $STATE is a symbolic link; refused"
+  fi
+  if [ ! -d "$STATE" ]; then
+    die 5 "state directory $STATE is missing (is the state volume mounted?)"
+  fi
+  if [ -L "$MARKS" ]; then
+    die 5 "state directory $MARKS is a symbolic link; refused"
+  fi
+  if [ ! -d "$MARKS" ]; then
+    if [ -e "$MARKS" ]; then
+      die 5 "state directory $MARKS is not a directory"
+    fi
+    mkdir -- "$MARKS" 2>/dev/null || die 5 "state directory $STATE is not writable"
+  fi
+  probe=$MARKS/.probe.$$
+  (set -C && : > "$probe") 2>/dev/null || die 5 "state directory $MARKS is not writable"
+  rm -f -- "$probe"
+}
+
+# skip NAME FILE: report and log a marked step that is not run.
+skip() {
+  printf '%s: %s skipped (marked done)\n' "$PROG" "$2" >&2
+  log_event "$1" skipped
+  skipped=$((skipped + 1))
+}
+
+run_stores() {
+  umask 077
+  trap cleanup EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
+  STATE=${BP_STATE_DIR:-/state}
+  while [ "$STATE" != / ] && [ "${STATE%/}" != "$STATE" ]; do
+    STATE=${STATE%/}
+  done
+  MARKS=$STATE/firststart
+  LOG=$MARKS/log
+  if [ ! -d "$DIR" ] && [ -n "${BP_FIRSTSTART_DIR:-}" ]; then
+    die 2 "first-start directory $DIR is missing"
+  fi
+
+  # Every step name is checked before anything runs or the state is touched.
+  # seen holds "<name>=<file>" lines.
+  seen=$NL
+  count=0
+  for step in "$DIR"/[0-9][0-9]-*.sh; do
+    if [ ! -f "$step" ]; then
+      continue
+    fi
+    file=${step##*/}
+    name=${file#[0-9][0-9]-}
+    name=${name%.sh}
+    case $name in
+      '' | [!a-z0-9]* | *[!a-z0-9-]*)
+        die 2 "invalid store step name in $file (allowed: ^[a-z0-9][a-z0-9-]*\$)"
+        ;;
+    esac
+    case $seen in
+      *"$NL$name="*)
+        prev=${seen#*"$NL$name="}
+        die 2 "duplicate store step name $name (${prev%%"$NL"*} and $file)"
+        ;;
+    esac
+    seen=$seen$name=$file$NL
+    count=$((count + 1))
+  done
+
+  check_state
+  # A temporary marker left by a run that was killed at its flush.
+  rm -f -- "$MARKS"/.*.done.tmp.*
+
+  for m in "$MARKS"/*.done; do
+    if [ ! -f "$m" ]; then
+      continue
+    fi
+    mname=${m##*/}
+    mname=${mname%.done}
+    case $seen in
+      *"$NL$mname="*) continue ;;
+    esac
+    printf '%s: unknown marker %s (no such store step); kept\n' "$PROG" "${m##*/}" >&2
+    log_event "$mname" unknown-marker
+  done
+
+  ran=0
+  skipped=0
+  for step in "$DIR"/[0-9][0-9]-*.sh; do
+    if [ ! -f "$step" ]; then
+      continue
+    fi
+    file=${step##*/}
+    name=${file#[0-9][0-9]-}
+    name=${name%.sh}
+    marker=$MARKS/$name.done
+    check=${step%.sh}.check
+    if [ -L "$marker" ] || { [ -e "$marker" ] && [ ! -f "$marker" ]; }; then
+      die 5 "marker $marker is not a regular file"
+    fi
+    if [ -f "$marker" ]; then
+      if [ ! -f "$check" ]; then
+        skip "$name" "$file"
+        continue
+      fi
+      /bin/sh "$check" </dev/null
+      crc=$?
+      if [ "$crc" -eq 0 ]; then
+        skip "$name" "$file"
+        continue
+      fi
+      printf '%s: %s is marked done but its check exited %s; running it again\n' \
+        "$PROG" "$file" "$crc" >&2
+      log_event "$name" stale
+      rm -f -- "$marker" || die 5 "cannot remove the stale marker $marker"
+    fi
+    printf '%s: running %s\n' "$PROG" "$file" >&2
+    log_event "$name" start
+    /bin/sh "$step" </dev/null
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+      log_event "$name" failed "$rc"
+      die "$rc" "$file failed with exit code $rc; first start stopped"
+    fi
+    mark_done "$name"
+    log_event "$name" "done"
+    printf '%s: %s done\n' "$PROG" "$file" >&2
+    ran=$((ran + 1))
+  done
+
+  printf '%s: first start of the stores complete (%s steps: %s run, %s skipped)\n' \
+    "$PROG" "$count" "$ran" "$skipped" >&2
+  exit 0
+}
+
+if [ "$MODE" = stores ]; then
+  DIR=${BP_FIRSTSTART_DIR:-/opt/bp/lib/firststart-stores}
+  run_stores
 fi
+
+# --- init (every-start steps) --------------------------------------------------------
+
+DIR=${BP_FIRSTSTART_DIR:-/opt/bp/lib/firststart}
+
 if [ ! -d "$DIR" ]; then
   die 2 "first-start directory $DIR is missing"
 fi
