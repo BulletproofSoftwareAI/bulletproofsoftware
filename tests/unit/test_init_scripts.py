@@ -15,8 +15,10 @@ import json
 import os
 import re
 import stat
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -498,7 +500,8 @@ def test_init_shell_scripts_are_posix_sh_and_clean_under_shellcheck(script):
 LOG_CAP = 256 * 1024
 TIME = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"
 LOG_LINE = re.compile(rf"^{TIME} ([a-z0-9][a-z0-9-]*) "
-                      r"(start|done|failed [0-9]+|skipped|stale|unknown-marker)$")
+                      r"(start|done|failed [0-9]+|skipped|stale|unknown-marker"
+                      r"|check-timeout [0-9]+)$")
 MARK = re.compile(rf"^{TIME}\n$")
 
 
@@ -695,6 +698,72 @@ def test_stores_stale_marker_with_a_failing_check_reruns_the_step(stores):
     assert proc.returncode == 4
     assert not stores.marker("alpha").exists(), "a failed rerun left the step marked done"
     assert stores.events()[-3:] == [("alpha", "stale"), ("alpha", "start"), ("alpha", "failed 4")]
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def test_stores_check_that_never_returns_is_killed_and_keeps_the_marker(stores):
+    """Review S1 finding 2: a .check that never returns is killed, with its children, after
+    BP_CHECK_TIMEOUT seconds; that is a runner error (exit 6, logged "check-timeout"), the
+    marker is kept and the step is not rerun, and no later step runs."""
+    pids = stores.env.tmp / "check-pids"
+    stores.step("10-alpha.sh", check=(
+        f'echo $$ >> "{pids}"\n'
+        f"/bin/sh -c 'echo $$ >> \"{pids}\"; while :; do :; done' &\n"
+        "while :; do :; done"))
+    stores.step("20-beta.sh")
+    stores.marks.mkdir()
+    stores.marker("alpha").write_text("2026-01-01T00:00:00Z\n")
+    stores.env.extra["BP_CHECK_TIMEOUT"] = "2"
+    started = time.monotonic()
+    left: list[int] = []
+    try:
+        proc = stores.run_bounded(timeout=20)
+        elapsed = time.monotonic() - started
+    finally:
+        found = [int(p) for p in pids.read_text().split()] if pids.exists() else []
+        deadline = time.monotonic() + 3
+        while any(alive(p) for p in found) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        left = [p for p in found if alive(p)]
+        for p in left:
+            os.kill(p, signal.SIGKILL)
+    assert len(found) == 2, f"the check and its child did not both start: {found}"
+    assert left == [], f"the check or its child was left running: {left}"
+    assert proc.returncode == 6, (proc.returncode, proc.stderr)
+    assert "check of 10-alpha.sh did not finish within 2 s" in proc.stderr
+    assert elapsed < 15, elapsed
+    assert stores.marker("alpha").read_text() == "2026-01-01T00:00:00Z\n", "the marker changed"
+    assert (stores.runs("alpha"), stores.runs("beta")) == (0, 0)
+    assert stores.events() == [("alpha", "check-timeout 2")]
+
+
+def test_stores_check_that_returns_in_time_is_unaffected_by_the_limit(stores):
+    stores.step("10-alpha.sh", check="sleep 1; exit 0")
+    stores.marks.mkdir()
+    stores.marker("alpha").write_text("2026-01-01T00:00:00Z\n")
+    stores.env.extra["BP_CHECK_TIMEOUT"] = "5"
+    proc = stores.run_bounded()
+    assert proc.returncode == 0, proc.stderr
+    assert stores.events() == [("alpha", "skipped")]
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "abc", "1.5", " 3"])
+def test_stores_refuses_a_bad_check_timeout(stores, value):
+    stores.step("10-alpha.sh")
+    stores.env.extra["BP_CHECK_TIMEOUT"] = value
+    proc = stores.run_bounded()
+    assert proc.returncode == 2, (proc.returncode, proc.stderr)
+    assert "BP_CHECK_TIMEOUT must be a whole number of seconds from 1" in proc.stderr
+    assert stores.runs("alpha") == 0
 
 
 def test_stores_unknown_marker_is_logged_once_per_run_and_kept(stores):
