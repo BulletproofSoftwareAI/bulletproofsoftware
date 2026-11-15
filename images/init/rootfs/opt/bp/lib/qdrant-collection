@@ -23,7 +23,9 @@ only through a pipe from the helper and in the request header: never an argv, th
 environment, a log line or this script's output.
 
 Environment: BP_SECRET (default /opt/bp/lib/secret; the helper's own variables pass
-through), BP_QDRANT_HOST (default qdrant), BP_QDRANT_PORT (default 6333).
+through), BP_QDRANT_HOST (default qdrant; only qdrant or 127.0.0.1 is accepted, checked
+before the key is read, so the key can never be sent elsewhere), BP_QDRANT_PORT
+(default 6333).
 
 Output: one line on stderr. Exit codes: 0 the collection exists (or, for --check,
 answers 200); 1 Qdrant answered anything else or could not be reached; 2 usage or
@@ -44,6 +46,9 @@ COLLECTION = "bp_health"
 PATH = f"/collections/{COLLECTION}"
 BODY = json.dumps({"vectors": {"size": 1, "distance": "Dot"}}, separators=(",", ":"))
 SOURCE = ("firststart", "qdrant-api-key")
+# Where the key may be sent: the compose service name, or this container's own
+# loopback (nothing else can listen there; the offline tests' fake Qdrant does).
+ALLOWED_HOSTS = ("qdrant", "127.0.0.1")
 TIMEOUT_S = 10
 MAX_RESPONSE = 65536
 
@@ -88,6 +93,10 @@ def main(argv: list[str]) -> int:
         return 2
     check = argv == ["--check"]
     host = os.environ.get("BP_QDRANT_HOST") or "qdrant"
+    # The API key goes only to the stack's own Qdrant: refused before the key is read.
+    if host not in ALLOWED_HOSTS:
+        say("BP_QDRANT_HOST must be qdrant (or 127.0.0.1 for a test); the key is not read")
+        return 2
     port_text = os.environ.get("BP_QDRANT_PORT") or "6333"
     if not port_text.isascii() or not port_text.isdigit() or not 1 <= int(port_text) <= 65535:
         say("BP_QDRANT_PORT must be a port number from 1 to 65535")
