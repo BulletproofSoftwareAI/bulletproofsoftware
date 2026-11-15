@@ -8,15 +8,23 @@
   token come from the secret helper into the process only (never an argv, never the
   start environment), every other gateway secret variable is cleared, the executor
   is pinned, and a refused secret stops the start;
-- the s6 service files and the user bundle.
+- the s6 service files and the user bundle;
+- the way in from the front door: stack-gateway relays 8200 to 127.0.0.1:8100 beside
+  event-router's 8180 (BP_GATEWAY_FORWARD is a list), its own check exercises every
+  relay, and Caddy sends /api/a2a-gateway/* there with the prefix stripped.
 tests/container/test_a2a_gateway.py runs the same pieces in the image.
 """
 
 from __future__ import annotations
 
+import asyncio
+import http.client
 import http.server
+import importlib.machinery
+import importlib.util
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -32,6 +40,11 @@ BUNDLE = ROOTFS / "etc" / "s6-overlay" / "user-bundles.d" / "user" / "contents.d
 CHECK = RC / "a2a-gateway" / "data" / "check"
 RUN = RC / "a2a-gateway" / "run"
 SERVE = ROOTFS / "opt" / "bp" / "libexec" / "a2a-gateway-serve"
+GATEWAY = ROOTFS / "opt" / "bp" / "libexec" / "stack-gateway"
+GATEWAY_CHECK = RC / "stack-gateway" / "data" / "check"
+CADDYFILE = (Path(__file__).resolve().parents[2] / "images" / "front" / "rootfs" / "etc" / "caddy"
+             / "Caddyfile")
+FORWARDS = "8180:8085,8200:8100"
 KEY = "k" * 43
 ROUTER_TOKEN = "r" * 43
 
@@ -322,3 +335,173 @@ def test_scripts_are_executable_with_the_image_interpreters():
                             (RUN, "#!/bin/sh\n")):
         assert script.read_text().startswith(shebang), script
         assert os.access(script, os.X_OK), script
+
+
+# --- the way in: stack-gateway's relays and the front door's route --------------------
+
+
+def load_gateway():
+    loader = importlib.machinery.SourceFileLoader("stack_gateway_a2a", str(GATEWAY))
+    spec = importlib.util.spec_from_loader("stack_gateway_a2a", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def test_gateway_and_its_check_default_to_both_relays():
+    """One default, in both scripts: the check runs under Docker's healthcheck, which
+    does not see the s6 run script's environment."""
+    gw = load_gateway()
+    assert gw.DEFAULT_FORWARD == FORWARDS
+    assert gw.parse_forwards(FORWARDS) == [(8180, 8085), (8200, 8100)]
+    assert re.search(rf'^DEFAULT_FORWARD = "{FORWARDS}"$', GATEWAY_CHECK.read_text(), re.M)
+
+
+@pytest.mark.parametrize("value", ["", "8180", "8180:8085,", "8180:8085,8180:8100", "a:b",
+                                   "0:8085", "8180:8085;8200:8100", "8180:8085:1", " 8180:8085"])
+def test_forward_list_refuses_malformed_values(value):
+    with pytest.raises(ValueError):
+        load_gateway().parse_forwards(value)
+
+
+class Upstream(http.server.BaseHTTPRequestHandler):
+    """A loopback service answering GET /health with ``self.server.health``."""
+
+    def log_message(self, *args) -> None:  # quiet
+        pass
+
+    def do_GET(self) -> None:  # noqa: N802
+        data = json.dumps(self.server.health).encode()
+        self.send_response(200 if self.path == "/health" else 404)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+@pytest.fixture
+def upstreams():
+    servers = []
+    for health in ({"status": "ok", "service": "router"},
+                   {"status": "healthy", "service": "a2a-gateway"}):
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
+        srv.health = health
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        servers.append(srv)
+    yield servers
+    for srv in servers:
+        srv.shutdown()
+        srv.server_close()
+
+
+def get_json(port: int, path: str) -> tuple[int, dict]:
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    try:
+        conn.request("GET", path)
+        resp = conn.getresponse()
+        return resp.status, json.loads(resp.read())
+    finally:
+        conn.close()
+
+
+def test_gateway_relays_each_forward_to_its_own_target_and_its_check_tries_each(upstreams,
+                                                                                tmp_path):
+    router, a2a = upstreams
+    r_relay, a_relay, health = free_port(), free_port(), free_port()
+    forward = f"{r_relay}:{router.server_address[1]},{a_relay}:{a2a.server_address[1]}"
+    env = {"PATH": os.environ["PATH"], "BP_GATEWAY_FORWARD": forward,
+           "BP_GATEWAY_HEALTH": str(health), "BP_GATEWAY_LISTEN": "127.0.0.1",
+           "BP_GATEWAY_ALLOW": "front.invalid", "BP_GATEWAY_CHECK": "/bin/true"}
+    proc = subprocess.Popen([sys.executable, "-I", str(GATEWAY)], env=env, stderr=subprocess.PIPE,
+                            text=True)
+    try:
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            try:
+                socket.create_connection(("127.0.0.1", a_relay), timeout=1).close()
+                break
+            except OSError:
+                time.sleep(0.1)
+        assert get_json(r_relay, "/health") == (200, router.health)
+        assert get_json(a_relay, "/health") == (200, a2a.health)
+        check_env = {"BP_GATEWAY_FORWARD": forward, "BP_GATEWAY_HEALTH": str(health)}
+        done = subprocess.run([sys.executable, "-I", str(GATEWAY_CHECK)], capture_output=True,
+                              text=True, timeout=30, env={"PATH": os.environ["PATH"], **check_env})
+        assert (done.returncode, done.stdout) == (
+            0, f"stack-gateway: ok: relays :{r_relay}->{router.server_address[1]}, "
+               f":{a_relay}->{a2a.server_address[1]} answer /health; health listener :{health} "
+               "answers\n")
+        # The second relay's service is not healthy: the check names that relay.
+        a2a.health = {"status": "starting"}
+        done = subprocess.run([sys.executable, "-I", str(GATEWAY_CHECK)], capture_output=True,
+                              text=True, timeout=30, env={"PATH": os.environ["PATH"], **check_env})
+        assert (done.returncode, done.stdout) == (
+            1, f"stack-gateway: GET /health through the relay :{a_relay} did not reach a healthy "
+               "service\n")
+    finally:
+        proc.terminate()
+        assert proc.wait(timeout=10) == 0, "the gateway did not stop cleanly on SIGTERM"
+    log = proc.stderr.read()
+    assert (f"forwarding 127.0.0.1:{r_relay} -> 127.0.0.1:{router.server_address[1]}, "
+            f"127.0.0.1:{a_relay} -> 127.0.0.1:{a2a.server_address[1]}") in log, log
+
+
+def test_gateway_refuses_a_malformed_forward_list_at_start():
+    env = {"PATH": os.environ["PATH"], "BP_GATEWAY_FORWARD": "8180:8085,8180:8100",
+           "BP_GATEWAY_HEALTH": str(free_port()), "BP_GATEWAY_LISTEN": "127.0.0.1"}
+    proc = subprocess.run([sys.executable, "-I", str(GATEWAY)], env=env, capture_output=True,
+                          text=True, timeout=30)
+    assert proc.returncode != 0
+    assert "stack-gateway: BP_GATEWAY_FORWARD: listen port 8180 is given twice" in proc.stderr
+
+
+def test_gateway_refuses_a_relay_on_the_health_port():
+    env = {"PATH": os.environ["PATH"], "BP_GATEWAY_FORWARD": "8099:8085",
+           "BP_GATEWAY_HEALTH": "8099", "BP_GATEWAY_LISTEN": "127.0.0.1"}
+    proc = subprocess.run([sys.executable, "-I", str(GATEWAY)], env=env, capture_output=True,
+                          text=True, timeout=30)
+    assert proc.returncode != 0
+    assert "stack-gateway: BP_GATEWAY_FORWARD: listen port 8099 is the health port" in proc.stderr
+
+
+def test_forward_handler_uses_its_own_target():
+    """Each relay's handler connects to its own target; the plain ``forward`` keeps the
+    first target (the gateway's tests and the single-relay start)."""
+    gw_mod = load_gateway()
+
+    async def go() -> list[int]:
+        seen: list[int] = []
+        servers = []
+        for _ in range(2):
+            async def accept(r, w, bucket=seen, srv_index=len(servers)):
+                bucket.append(srv_index)
+                w.close()
+            servers.append(await asyncio.start_server(accept, "127.0.0.1", 0))
+        ports = [s.sockets[0].getsockname()[1] for s in servers]
+        gw = gw_mod.Gateway([], ports[0], ["true"], 5)
+        relays = [await asyncio.start_server(gw.forwarder(p), "127.0.0.1", 0) for p in ports]
+        for relay in reversed(relays):
+            _, w = await asyncio.open_connection("127.0.0.1", relay.sockets[0].getsockname()[1])
+            w.write(b"x")
+            await w.drain()
+            await asyncio.sleep(0.3)
+            w.close()
+        for s in servers + relays:
+            s.close()
+        return seen
+
+    assert asyncio.run(go()) == [1, 0]
+
+
+def test_caddy_routes_the_a2a_gateway_api_through_its_relay():
+    """/api/a2a-gateway/* reaches the gateway with the prefix stripped, through the
+    stack-gateway's relay (the only listener of -python-services on the network). Caddy
+    adds and relaxes nothing: the gateway enforces its own X-API-Key."""
+    text = CADDYFILE.read_text()
+    m = re.search(r"^\thandle_path /api/a2a-gateway/\* \{\n\t\treverse_proxy python-services:(\d+)\n"
+                  r"\t\}$", text, re.M)
+    assert m, "no /api/a2a-gateway/* route in the Caddyfile"
+    assert (int(m.group(1)), 8100) in load_gateway().parse_forwards(FORWARDS)
+    route = text[text.index("handle_path /api/a2a-gateway/*"):]
+    route = route[:route.index("\n\t}\n")]
+    assert "header" not in route and "X-API-Key" not in route

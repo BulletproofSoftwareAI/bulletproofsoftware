@@ -18,6 +18,9 @@
 #                          stack-gateway relay on :8180 (plan Revision 8)
 #                          (the prefix is stripped). event-router enforces its own
 #                          token; nothing here adds or relaxes authentication.
+#   /api/a2a-gateway/*     a2a-gateway (Task 2.7), through its own container's
+#                          stack-gateway relay on :8180 (plan Revision 8), the
+#                          same way: it enforces its own X-API-Key.
 #   anything else          404
 {
 	admin off
@@ -36,6 +39,10 @@
 
 	handle_path /api/event-router/* {
 		reverse_proxy event-router:8180
+	}
+
+	handle_path /api/a2a-gateway/* {
+		reverse_proxy a2a-gateway:8180
 	}
 
 	handle {

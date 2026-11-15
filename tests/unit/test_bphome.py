@@ -1059,5 +1059,5 @@ def test_default_sources_cover_every_light(secrets_dir):
     covered = [n for s in sources for n in s.lights]
     assert sorted(covered) == sorted(NAMES)
     assert {s.key for s in sources} == {"first-start", "postgres", "qdrant", "valkey",
-                                        "event-router", "workspace", "front"}
+                                        "event-router", "a2a-gateway", "workspace", "front"}
     assert set(WORDS) == {"green", "amber", "red", "checking", "stale"}
