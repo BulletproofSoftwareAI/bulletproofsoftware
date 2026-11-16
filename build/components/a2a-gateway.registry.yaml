@@ -1,7 +1,7 @@
 # The bulletproofsoftware stack's agent registry for a2a-gateway (Task 2.7).
 #
 # build/components/a2a-gateway.sh installs this file as
-# /opt/bp/a2a-gateway/registry/capabilities.yaml, the path the s6 run script gives the
+# /opt/bp/a2a-gateway/registry/capabilities.yaml, the path the run script gives the
 # gateway in A2A_REGISTRY_PATH. The component's own registry/capabilities.yaml (three
 # example agents) is not staged.
 #

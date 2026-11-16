@@ -1,12 +1,15 @@
 #!/opt/bp/a2a-gateway/venv/bin/python3 -I
 """a2a-gateway-serve: run a2a-gateway on 127.0.0.1:8100 with its API key.
 
-Started by s6 (/etc/s6-overlay/s6-rc.d/a2a-gateway/run) as the container's
-non-root user. Two secrets, each read through /opt/bp/lib/secret, which refuses a
-missing, empty, malformed or known-placeholder value:
+Started by /opt/bp/services/a2a-gateway/run, which stack-gateway runs as the
+container's own non-root user (plan Revision 8). Two secrets, both from this
+container's one secrets directory, /secrets/a2a-gateway, each read through
+/opt/bp/lib/secret, which refuses a missing, empty, malformed or known-placeholder
+value:
   - a2a-gateway api-key: the one key callers present in X-API-Key (API_KEYS);
-  - event-router token: the bearer token of the audit sink, event-router in this
-    container (A2A_AUDIT_EVENT_ROUTER_TOKEN).
+  - a2a-gateway event-router-token: init's copy of event-router's token
+    (shared-secrets "event-router token a2a-gateway"), the bearer token of the
+    audit sink, event-router's own container (A2A_AUDIT_EVENT_ROUTER_TOKEN).
 The values are handed to the app in this process only: never in an argv, never in
 the environment the process was started with (so not in /proc/<pid>/environ). They
 stay in os.environ for the life of the process, because the component reads
@@ -21,13 +24,13 @@ subprocess executor (never "echo", which reports success without running
 anything), no invoker template and no env file. The app is imported directly, not
 through `python -m src`, so no .env file is read.
 
-Environment (set by the s6 run script): A2A_REGISTRY_PATH, A2A_AUDIT_EVENT_ROUTER_URL
+Environment (set by the run script): A2A_REGISTRY_PATH, A2A_AUDIT_EVENT_ROUTER_URL
 (read at import) and RATE_LIMIT_RPM for the app; BP_SECRET (default
 /opt/bp/lib/secret); BP_A2A_GATEWAY_ROOT (default /opt/bp/a2a-gateway);
 BP_A2A_GATEWAY_HOST and BP_A2A_GATEWAY_PORT (default 127.0.0.1, 8100).
 
-Exit codes: 1 a secret is not usable (s6 restarts the service, and the health check
-reports red meanwhile); otherwise uvicorn's.
+Exit codes: 1 a secret is not usable (the gateway restarts the service with backoff,
+and the health check reports red meanwhile); otherwise uvicorn's.
 """
 
 from __future__ import annotations
@@ -72,7 +75,7 @@ def main() -> int:
     key = read_secret("a2a-gateway", "api-key")
     if key is None:
         return 1
-    token = read_secret("event-router", "token")
+    token = read_secret("a2a-gateway", "event-router-token")
     if token is None:
         return 1
     for name in CLEARED:

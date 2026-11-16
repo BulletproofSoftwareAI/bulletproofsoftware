@@ -318,9 +318,10 @@ services:
 
   # event-router (Task 1.5) in its own container (plan Revision 8): the router on
   # 127.0.0.1:8085 inside it, reached only through its gateway's relay on :8180, by
-  # front (Caddy's /api/event-router/*). Its database, the DLQ and routing log, is on
-  # event-router-data. It holds the role's one build: key; every other Python
-  # service's container runs the same image (the step B checklist).
+  # front (Caddy's /api/event-router/*) and by a2a-gateway (its audit events, Task 2.7).
+  # Its database, the DLQ and routing log, is on event-router-data. It holds the role's
+  # one build: key; every other Python service's container runs the same image (the step
+  # B checklist).
   event-router:
     <<: *python-service
     build:
@@ -336,7 +337,7 @@ services:
     container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-event-router
     user: "7100:7100"
     group_add: ["7004"]
-    environment: {BP_SERVICE: event-router, BP_GATEWAY_FORWARD: "8180:8085", BP_GATEWAY_ALLOW: "front"}
+    environment: {BP_SERVICE: event-router, BP_GATEWAY_FORWARD: "8180:8085", BP_GATEWAY_ALLOW: "front,a2a-gateway"}
     volumes:
       - {type: volume, source: event-router-data, target: /data/event-router}
       - {type: volume, source: secrets, target: /secrets/event-router, read_only: true, volume: {subpath: event-router}}
@@ -345,7 +346,8 @@ services:
   # a2a-gateway (Task 2.7) in its own container (plan Revision 8): the agent gateway on
   # 127.0.0.1:8100 inside it, reached only through its gateway's relay on :8180, by front
   # (Caddy's keyed /api/a2a-gateway/ routes). It keeps no state on disk (jobs live in
-  # memory), so it has no volume. Its API key is in its own secrets directory.
+  # memory), so it has no volume. Its secrets directory holds its API key and init's
+  # copy of event-router's token, for the audit events it sends to event-router:8180.
   a2a-gateway:
     <<: *python-service
     container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-a2a-gateway
