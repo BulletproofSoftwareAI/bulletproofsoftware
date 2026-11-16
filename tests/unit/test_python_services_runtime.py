@@ -1316,3 +1316,153 @@ def test_gateway_ends_adopted_processes_when_it_stops(start_gateway, tmp_path):
         assert ends([server_pid], within_s=1) == [], "an adopted process outlived the gateway"
     finally:
         kill_all(pids_in(pids))
+
+
+# --- one verdict behind every health surface (step A review 4, finding 1) -----------------
+#
+# The four surfaces: GET /healthz, GET /healthz/child, GET /healthz/services (what bphome
+# reads for the light) and Docker's health check (/opt/bp/bin/healthcheck, run here with the
+# real stack-gateway-check and run-bounded, as in the image). Before review 4 only Docker's
+# check and /healthz tested the relay; /healthz/services and /healthz/child could be green
+# while /api/<svc> through the relay reached nothing.
+
+SURFACES = ("/healthz", "/healthz/child", "/healthz/services", "docker")
+
+
+def direct_check(port: int) -> str:
+    """A service check that asks the service's loopback port DIRECTLY, as event-router's
+    data/check asks 127.0.0.1:8085: it passes whatever the relay does."""
+    return (f"{sys.executable} -I -c \"import urllib.request; urllib.request.urlopen("
+            f"'http://127.0.0.1:{port}/health', timeout=2).read()\" "
+            f"&& echo 'svc: ok: answers on its port' || {{ echo 'svc: down'; exit 1; }}")
+
+
+def surface_env(tmp_path: Path, services: Path) -> dict[str, str]:
+    """What Docker's health check sees in the container (compose sets the BP_ ones), plus
+    where the test keeps the image's files."""
+    return {"BP_SERVICE": "svc", "BP_SERVICES_DIR": str(services),
+            "BP_GATEWAY_SELF_CHECK": str(SELF_CHECK), "BP_PYTHON": sys.executable,
+            "BP_RUN_BOUNDED": str(RUN_BOUNDED), "TMPDIR": str(tmp_path)}
+
+
+def docker_health(gw: Gateway, env: dict[str, str]) -> tuple[int, str]:
+    full = {"PATH": os.environ["PATH"], **env, "BP_GATEWAY_FORWARD": f"{gw.relay}:1",
+            "BP_GATEWAY_HEALTH": str(gw.health)}
+    proc = subprocess.run(["/bin/sh", str(HEALTHCHECK)], capture_output=True, text=True,
+                          timeout=30, env=full)
+    return proc.returncode, proc.stdout
+
+
+def surfaces(gw: Gateway, env: dict[str, str]) -> dict[str, tuple[bool, str]]:
+    """Each surface: (green, what it said)."""
+    out = {}
+    for path in SURFACES[:2]:
+        status, body = get(gw.health, path)
+        out[path] = (status == 200, body.strip())
+    status, report = services_report(gw)
+    entry = report["services"][0]
+    out["/healthz/services"] = (status == 200 or entry["state"] == "green", entry["reason"])
+    rc, line = docker_health(gw, env)
+    out["docker"] = (rc == 0, line.strip())
+    return out
+
+
+def surface_gateway(start_gateway, tmp_path, router, *, run: str = "exec sleep 600",
+                    check: str | None = None, probe: str | None = None,
+                    target: int | None = None, **extra: str) -> tuple[Gateway, dict[str, str]]:
+    """A gateway as the image runs it: /healthz's command is the real healthcheck (before
+    review 4 the gateway ran it; now the gateway's own verdict answers and the variable is
+    gone), the service directory has run, data/check and data/probe."""
+    port, _ = router
+    services = tmp_path / "services"
+    write_service(services, "svc", run, check=check if check is not None else direct_check(port))
+    (services / "svc" / "data" / "probe").write_text(probe if probe is not None
+                                                     else ROUTER_PROBE.read_text())
+    env = surface_env(tmp_path, services)
+    gw = start_gateway("svc", services, target=port if target is None else target,
+                       check=HEALTHCHECK, **env, **extra)
+    return gw, env
+
+
+def test_every_surface_is_green_when_the_container_works(start_gateway, tmp_path, router):
+    """The control for the table below: a settled child, a passing check and a relay that
+    reaches the service's probe answer: every surface is green, with one reason."""
+    gw, env = surface_gateway(start_gateway, tmp_path, router)
+    seen = surfaces(gw, env)
+    assert all(green for green, _ in seen.values()), seen
+    status, body = get(gw.health, "/healthz")
+    assert re.fullmatch(rf"stack-gateway: ok: svc: svc: ok: answers on its port; relay "
+                        rf":{gw.relay} reaches svc \(GET /health: HTTP 200, taxonomy_loaded\)\n",
+                        body), body
+    assert re.fullmatch(r"stack-gateway: child ok: svc up \d+ s \(run 1\)",
+                        seen["/healthz/child"][1]), seen
+    assert seen["/healthz/services"][1] == "svc: ok: answers on its port", seen
+    assert seen["docker"][1].startswith("healthcheck: ok: svc stack-gateway"), seen
+
+
+def test_a_broken_relay_is_red_on_every_surface(start_gateway, tmp_path, router):
+    """The reviewed case: the service answers on its port (its direct check passes) but the
+    relay's target is a port nothing uses, so /api/<svc> through front reaches nothing.
+    /healthz/services, which bphome trusts for the light and so for the stack's /healthz, is
+    red with the relay's reason, as are the other three surfaces."""
+    gw, env = surface_gateway(start_gateway, tmp_path, router, target=free_port())
+    status, body = get(gw.relay, "/health")  # the premise: the relay reaches nothing
+    assert status != 200 or "taxonomy_loaded" not in body
+    seen = surfaces(gw, env)
+    assert [s for s, (green, _) in seen.items() if green] == [], seen
+    status, report = services_report(gw)
+    entry = report["services"][0]
+    assert (status, entry["state"]) == (503, "red"), entry
+    assert entry["reason"].startswith(f"stack-gateway: the relay on 127.0.0.1:{gw.relay} "), entry
+
+
+SIX_FAILURES = {
+    "child down": dict(run="exit 3"),
+    "child unsettled": dict(BP_GATEWAY_SETTLE="30"),
+    "service check red": dict(check="echo 'svc: database refused the login'; exit 1"),
+    "relay target wrong": dict(target="free"),
+    "another service's marker": dict(behaviour={"plain": True}),
+    "probe malformed": dict(probe="path health\nstatus 200\ncontains taxonomy_loaded\n"),
+}
+
+
+@pytest.mark.parametrize("mode", list(SIX_FAILURES))
+def test_no_surface_is_green_in_any_failure_mode(start_gateway, tmp_path, router, mode):
+    """Six ways a container can be broken; in each, all four surfaces are not green, and
+    stay so over a few seconds (a child in backoff restarts in between)."""
+    case = dict(SIX_FAILURES[mode])
+    _, behaviour = router
+    behaviour.update(case.pop("behaviour", {}))
+    if case.get("target") == "free":
+        case["target"] = free_port()
+    gw, env = surface_gateway(start_gateway, tmp_path, router, **case)
+    for _ in range(3):
+        seen = surfaces(gw, env)
+        assert [s for s, (green, _) in seen.items() if green] == [], (mode, seen)
+        time.sleep(0.4)
+
+
+def test_one_verdict_run_answers_every_surface(start_gateway, tmp_path, router):
+    """One implementation: concurrent requests to /healthz, /healthz/child and
+    /healthz/services share one run of the service's check (and of the relay probe), and
+    Docker's health check asks /healthz instead of running the check itself."""
+    port, _ = router
+    runs = tmp_path / "runs"
+    gw, env = surface_gateway(start_gateway, tmp_path, router,
+                              check=f"echo run >> {runs}; sleep 1; {direct_check(port)}")
+    results: list[tuple[str, int]] = []
+    threads = [threading.Thread(target=lambda p=p: results.append((p, get(gw.health, p)[0])))
+               for p in ("/healthz", "/healthz/child", "/healthz/services") * 2]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join(timeout=20)
+    assert sorted(s for _, s in results) == [200] * 6, results
+    assert runs.read_text().split() == ["run"], "the surfaces ran the check more than once"
+    assert docker_health(gw, env)[0] == 0
+    code = [line for line in HEALTHCHECK.read_text().splitlines()
+            if line.strip() and not line.lstrip().startswith("#")]
+    assert not [line for line in code if "data/check" in line], \
+        "Docker's check runs the service check itself instead of asking the gateway"
+    assert not [line for line in SELF_CHECK.read_text().splitlines() if "def read_probe" in line], \
+        "the self-check still parses the relay probe itself"
