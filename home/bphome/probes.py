@@ -8,8 +8,10 @@ Every store light is an authenticated request with a probe-only credential from
   - valkey: AUTH as the ACL user health, then PING, which must answer PONG.
 Each service container's light (plan Revision 8: one container per service) comes from
 that container's gateway, GET /healthz/services on <service>:8099, whose one entry is the
-service's own check, or, while the service is down, red with the gateway's restart count
-and last exit; no answer within the cap is "not reachable". The front light asks
+gateway's verdict (the current child, the service's own check and the relay probe, the
+same verdict as that container's Docker health check), or, while the service is down, red
+with the gateway's restart count and last exit; no answer within the cap is "not
+reachable". The front light asks
 GET /healthz/front through Caddy, which only bphome answers. The workspace light is
 the project-state exporter's authenticated summary request (project.py), which also
 fills the current-project band. The first-start light is not a container: it reads the
@@ -218,8 +220,10 @@ def gateway_target(service: str) -> tuple[str, int]:
 def gateway_source(store, service: str, host: str | None = None,
                    port: int = GATEWAY_HEALTH_PORT) -> Source:
     """The light of one service container: its gateway's GET /healthz/services, whose one
-    entry is the service's own check, or, while the service is down, red with the gateway's
-    restart count and last exit. No answer is the collector's red "not reachable"."""
+    entry is the gateway's verdict on the container (the current child, the service's own
+    check and the relay probe, the same verdict as the container's Docker health check), or,
+    while the service is down, red with the gateway's restart count and last exit. No answer
+    is the collector's red "not reachable"."""
     host = host or service
 
     async def probe() -> dict[str, Result]:

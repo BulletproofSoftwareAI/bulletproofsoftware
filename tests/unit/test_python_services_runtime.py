@@ -4,12 +4,13 @@ Since Revision 8 the image has no s6: every container of the image runs one serv
 stack-gateway is the entrypoint that starts it (calls 1 to 3).
 - stack-gateway: refuses a service the image does not ship; starts the one service named
   by BP_SERVICE as its one child, restarts it with backoff and reports restarts and the
-  last exit; forwards SIGTERM; the relay, /healthz from the health command (200 / 503 with
-  its reason), /healthz/services with one entry, 404 / 405 / 400, and the peer allow-list;
+  last exit; forwards SIGTERM; the relay; one verdict (the current child, the service's
+  check, the relay probe) behind /healthz, /healthz/child, /healthz/services (one entry)
+  and Docker's check; 404 / 405 / 400, and the peer allow-list;
 - the event-router check against a fake event-router: green only when the function
   works, red with one line of reason otherwise, and never the token;
-- the gateway self-check and /opt/bp/bin/healthcheck, which runs BP_SERVICE's check
-  and then the self-check;
+- the gateway self-check, a client of the verdict, and /opt/bp/bin/healthcheck, which
+  runs it under run-bounded;
 - the image layout: the services table, one directory per service, no s6 anywhere.
 The same scripts run in the image; tests/container/test_event_router.py covers them there.
 """
@@ -257,7 +258,7 @@ def test_allow_list_accepts_loopback_and_resolved_names_only(monkeypatch):
     gw_mod = load_gateway()
 
     async def go() -> list[bool]:
-        gw = gw_mod.Gateway(["front"], 8085, ["true"], 5)
+        gw = gw_mod.Gateway(["front"], 8085)
         loop = asyncio.get_running_loop()
 
         async def fake_getaddrinfo(name, *args, **kwargs):
@@ -299,7 +300,7 @@ def test_exit_reasons_name_the_code_or_the_signal(returncode, want):
     assert load_gateway().describe_exit(returncode) == want
 
 
-async def idle_relay_then_healthz(gw_mod, check: Path, forward_limit: int,
+async def idle_relay_then_healthz(gw_mod, forward_limit: int,
                                   health_limit: int) -> tuple[int, int, bytes]:
     """Fill every forward slot with an idle relayed connection, queue one more, then
     ask /healthz. Returns (upstream connections, forward connections, /healthz reply)."""
@@ -309,7 +310,7 @@ async def idle_relay_then_healthz(gw_mod, check: Path, forward_limit: int,
         upstream.append(w)
 
     up = await asyncio.start_server(hold, "127.0.0.1", 0)
-    gw = gw_mod.Gateway([], up.sockets[0].getsockname()[1], [str(check)], 5,
+    gw = gw_mod.Gateway([], up.sockets[0].getsockname()[1],
                         forward_limit=forward_limit, health_limit=health_limit)
     fwd = await asyncio.start_server(gw.forward, "127.0.0.1", 0)
     hc = await asyncio.start_server(gw.health, "127.0.0.1", 0)
@@ -341,29 +342,31 @@ async def idle_relay_then_healthz(gw_mod, check: Path, forward_limit: int,
             srv.close()
 
 
-def test_healthz_answers_while_every_forward_slot_is_held(tmp_path):
-    """Idle relayed connections (kept up to IDLE_TIMEOUT_S) cannot starve /healthz."""
+def test_healthz_answers_while_every_forward_slot_is_held():
+    """Idle relayed connections (kept up to IDLE_TIMEOUT_S) cannot starve /healthz. (This
+    in-process gateway runs no child, so its verdict is red; what counts is the answer.)"""
     gw_mod = load_gateway()
-    check = tmp_path / "check"
-    check.write_text("#!/bin/sh\necho 'healthcheck: ok: event-router stack-gateway'\n")
-    check.chmod(0o755)
-    held, opened, reply = asyncio.run(idle_relay_then_healthz(gw_mod, check, 4, 2))
+    held, opened, reply = asyncio.run(idle_relay_then_healthz(gw_mod, 4, 2))
     assert (held, opened) == (4, 5), "the forward slots were not all held (the 5th must queue)"
-    assert reply.startswith(b"HTTP/1.1 200 OK\r\n"), reply
-    assert reply.endswith(b"\r\n\r\nhealthcheck: ok: event-router stack-gateway\n"), reply
+    assert reply.startswith(b"HTTP/1.1 503 Service Unavailable\r\n"), reply
+    assert reply.endswith(b"\r\n\r\nstack-gateway: this gateway runs no child\n"), reply
     # Control: with no health slot at all, the same request gets no answer, so the
     # test would see a starved listener.
-    held, _, reply = asyncio.run(idle_relay_then_healthz(gw_mod, check, 4, 0))
+    held, _, reply = asyncio.run(idle_relay_then_healthz(gw_mod, 4, 0))
     assert held == 4 and reply == b"", reply
 
 
 # --- stack-gateway: the real process --------------------------------------------------
 
 
-def write_service(root: Path, name: str, run: str | None, check: str | None = None) -> Path:
-    """One service directory as the image ships it: run, and data/check."""
+def write_service(root: Path, name: str, run: str | None, check: str | None = None,
+                  probe: bool = False) -> Path:
+    """One service directory as the image ships it: run, data/check and, with ``probe``,
+    event-router's data/probe (the fake router answers it)."""
     d = root / name
     (d / "data").mkdir(parents=True)
+    if probe:
+        (d / "data" / "probe").write_text(ROUTER_PROBE.read_text())
     if run is not None:
         (d / "run").write_text(f"#!/bin/sh\n{run}\n")
         (d / "run").chmod(0o755)
@@ -385,18 +388,18 @@ class Gateway:
 
 @pytest.fixture
 def start_gateway(tmp_path):
-    """start(service, services_dir, target_port, check=..., **env) -> Gateway; every
+    """start(service, services_dir, target_port, **env) -> Gateway; every
     gateway is stopped with SIGTERM afterwards and must exit 0. With ``wait`` it returns
     once the health port answers and the child was started. The child counts healthy at
     once (BP_GATEWAY_SETTLE=0) unless a test sets the settle time itself."""
     procs: list[subprocess.Popen] = []
 
-    def start(service: str | None, services: Path, target: int = 1, check: Path | str = "/bin/true",
-              wait: bool = True, **extra: str) -> Gateway:
+    def start(service: str | None, services: Path, target: int = 1, wait: bool = True,
+              **extra: str) -> Gateway:
         relay, health = free_port(), free_port()
         env = {"PATH": os.environ["PATH"], "BP_GATEWAY_FORWARD": f"{relay}:{target}",
                "BP_GATEWAY_HEALTH": str(health), "BP_GATEWAY_LISTEN": "127.0.0.1",
-               "BP_GATEWAY_ALLOW": "front.invalid", "BP_GATEWAY_CHECK": str(check),
+               "BP_GATEWAY_ALLOW": "front.invalid",
                "BP_SERVICES_DIR": str(services), "BP_GATEWAY_SETTLE": "0", **extra}
         if service is not None:
             env["BP_SERVICE"] = service
@@ -534,15 +537,40 @@ def test_gateway_restarts_its_child_and_reports_it(start_gateway, tmp_path):
     assert re.search(r"svc exited with code 3; restart 1 in 1 s", gw.stderr()), gw.stderr()
 
 
+SERVICE_SERVER = """\
+import http.server, json, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+    def do_GET(self):
+        body = json.dumps({"status": "ok", "taxonomy_loaded": True}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+"""
+
+
+def serving(tmp_path: Path, port: int) -> str:
+    """A command that serves event-router's probe answer on 127.0.0.1:<port> (the run's own
+    server, so the gateway's port-in-use guard does not block its restarts)."""
+    server = tmp_path / "service_server.py"
+    server.write_text(SERVICE_SERVER)
+    return f"exec {sys.executable} -I {server} {port}"
+
+
 def test_gateway_reports_the_last_exit_after_a_restart_that_holds(start_gateway, tmp_path):
     """The first run is killed by a signal, the second stays up: the entry is the service's
     own check again, green, and still says how often and why it was restarted."""
+    port = free_port()
     services = tmp_path / "services"
     runs = tmp_path / "runs"
     write_service(services, "svc", f'echo run >> {runs}; [ "$(wc -l < {runs})" -gt 1 ] || '
-                                   f'kill -9 $$; exec sleep 600', check="echo 'svc: ok: fine'")
+                                   f'kill -9 $$; {serving(tmp_path, port)}',
+                  check="echo 'svc: ok: fine'", probe=True)
     # The first run was short, so the second counts healthy only after a stable run.
-    gw = start_gateway("svc", services, BP_GATEWAY_STABLE_RUN="1")
+    gw = start_gateway("svc", services, target=port, BP_GATEWAY_STABLE_RUN="1")
 
     def green():
         status, report = services_report(gw)
@@ -647,16 +675,14 @@ def test_gateway_needs_one_forward_pair(tmp_path, value):
 
 @pytest.fixture
 def relay_gateway(start_gateway, router, tmp_path):
-    """A gateway relaying to the fake router, with a fake child and a switchable check."""
+    """A gateway relaying to the fake router, with a fake child and a service check that
+    fails while <check>.fail exists."""
     port, _ = router
     services = tmp_path / "services"
-    write_service(services, "svc", "exec sleep 600", check="echo 'svc: ok: fine'")
-    (services / "svc" / "data" / "probe").write_text(ROUTER_PROBE.read_text())
-    check = tmp_path / "check"
-    check.write_text("#!/bin/sh\n[ -f \"$0.fail\" ] && { echo 'healthcheck: svc: down'; exit 1; }\n"
-                     "echo 'healthcheck: ok: svc stack-gateway'\n")
-    check.chmod(0o755)
-    return start_gateway("svc", services, target=port, check=check), check
+    write_service(services, "svc", "exec sleep 600",
+                  check="[ -f \"$0.fail\" ] && { echo 'svc: down'; exit 1; }\necho 'svc: ok: fine'",
+                  probe=True)
+    return start_gateway("svc", services, target=port), services / "svc" / "data" / "check"
 
 
 def test_gateway_relays_to_the_service(relay_gateway):
@@ -665,11 +691,13 @@ def test_gateway_relays_to_the_service(relay_gateway):
     assert status == 200 and json.loads(body)["status"] == "ok"
 
 
-def test_gateway_healthz_reports_the_check(relay_gateway):
+def test_gateway_healthz_reports_the_verdict(relay_gateway):
     gw, check = relay_gateway
-    assert get(gw.health, "/healthz") == (200, "healthcheck: ok: svc stack-gateway\n")
+    assert get(gw.health, "/healthz") == (
+        200, f"stack-gateway: ok: svc: svc: ok: fine; relay :{gw.relay} reaches svc (GET "
+             f"/health: HTTP 200, taxonomy_loaded)\n")
     Path(f"{check}.fail").write_text("")
-    assert get(gw.health, "/healthz") == (503, "healthcheck: svc: down\n")
+    assert get(gw.health, "/healthz") == (503, "svc: down\n")
     assert get(gw.health, "/") == (404, "not found\n")
     assert get(gw.health, "/healthz", "POST")[0] == 405
     assert get(gw.health, "/healthz", "HEAD") == (503, "")
@@ -678,10 +706,12 @@ def test_gateway_healthz_reports_the_check(relay_gateway):
 # --- GET /healthz/services: one entry, named BP_SERVICE (call 3) ------------------------
 
 
-def one_entry_gateway(start_gateway, tmp_path, check: str | None) -> Gateway:
+def one_entry_gateway(start_gateway, tmp_path, router, check: str | None) -> Gateway:
+    """A settled child whose relay reaches the fake router (its probe passes), so the entry
+    is the service check's."""
     services = tmp_path / "services"
-    write_service(services, "svc", "exec sleep 600", check=check)
-    gw = start_gateway("svc", services)
+    write_service(services, "svc", "exec sleep 600", check=check, probe=True)
+    gw = start_gateway("svc", services, target=router[0])
     # The child is started right after the listeners; wait until it is running.
     wait_until(lambda: "started svc" in gw.stderr())
     return gw
@@ -694,27 +724,27 @@ def one_entry_gateway(start_gateway, tmp_path, check: str | None) -> Gateway:
     ("exit 7", 503, "red", "svc: check failed with exit code 7"),
     ("exit 0", 200, "green", "svc: ok"),
 ])
-def test_healthz_services_answers_the_one_service(start_gateway, tmp_path, check, status, state,
-                                                  reason):
-    gw = one_entry_gateway(start_gateway, tmp_path, check)
+def test_healthz_services_answers_the_one_service(start_gateway, tmp_path, router, check, status,
+                                                  state, reason):
+    gw = one_entry_gateway(start_gateway, tmp_path, router, check)
     got_status, report = services_report(gw)
     assert got_status == status, report
     assert report == {"schema": "bp-service-health/1", "services": [
         {"name": "svc", "state": state, "reason": reason, "restarts": 0, "last_exit": None}]}
 
 
-def test_healthz_services_red_without_a_check(start_gateway, tmp_path):
-    gw = one_entry_gateway(start_gateway, tmp_path, None)
+def test_healthz_services_red_without_a_check(start_gateway, tmp_path, router):
+    gw = one_entry_gateway(start_gateway, tmp_path, router, None)
     status, report = services_report(gw)
     assert status == 503
     check = tmp_path / "services" / "svc" / "data" / "check"
     assert report["services"][0]["reason"] == f"svc: no executable health check at {check}"
 
 
-def test_healthz_services_caps_the_check_and_kills_its_group(start_gateway, tmp_path):
+def test_healthz_services_caps_the_check_and_kills_its_group(start_gateway, tmp_path, router):
     """A check that hangs is red after 4 s, and it and the child it started are gone."""
     pids = tmp_path / "pids"
-    gw = one_entry_gateway(start_gateway, tmp_path,
+    gw = one_entry_gateway(start_gateway, tmp_path, router,
                            f"echo $$ >> {pids}; sleep 30 & echo $! >> {pids}; wait")
     began = time.monotonic()
     status, report = services_report(gw)
@@ -738,9 +768,9 @@ def test_healthz_services_caps_the_check_and_kills_its_group(start_gateway, tmp_
     assert not [p for p in started if alive(p)], "a timed-out check was left running"
 
 
-def test_healthz_services_head_methods_and_shared_runs(start_gateway, tmp_path):
+def test_healthz_services_head_methods_and_shared_runs(start_gateway, tmp_path, router):
     runs = tmp_path / "runs"
-    gw = one_entry_gateway(start_gateway, tmp_path, f"echo run >> {runs}; sleep 1; "
+    gw = one_entry_gateway(start_gateway, tmp_path, router, f"echo run >> {runs}; sleep 1; "
                                                     "echo 'svc: ok: fine'")
     results: list[tuple[int, str]] = []
     threads = [threading.Thread(target=lambda: results.append(get(gw.health, "/healthz/services")))
@@ -758,48 +788,49 @@ def test_healthz_services_head_methods_and_shared_runs(start_gateway, tmp_path):
     assert get(gw.health, "/healthz/servicesx")[0] == 404
 
 
-# --- the gateway self-check (call 3) ---------------------------------------------------
+# --- the relay probe, in the gateway's verdict (call 3; step A reviews 1 and 4) -------------
 
 
-def self_env(gw: Gateway, services: Path, **extra: str) -> dict[str, str]:
-    return {"BP_GATEWAY_FORWARD": f"{gw.relay}:1", "BP_GATEWAY_HEALTH": str(gw.health),
-            "BP_SERVICE": "svc", "BP_SERVICES_DIR": str(services), **extra}
+def self_env(gw: Gateway, **extra: str) -> dict[str, str]:
+    return {"BP_GATEWAY_HEALTH": str(gw.health), "BP_SERVICE": "svc", **extra}
 
 
-def test_self_check_green_only_with_this_service_s_answer(relay_gateway, router, tmp_path):
+def entry_of(gw: Gateway) -> tuple[int, dict]:
+    status, report = services_report(gw)
+    return status, report["services"][0]
+
+
+def test_relay_probe_green_only_with_this_service_s_answer(relay_gateway, router):
     """Step A review: the relay must reach THIS service. GET <path> from the service's own
-    data/probe must come back with one of its statuses and a body that holds its marker; any
-    other answer (the gateway's own 404, a 503, another service's /health) is red."""
+    data/probe, through the gateway's own relay, must come back with one of its statuses and
+    a body that holds its marker; any other answer (the gateway's own 404, a 503, another
+    service's /health) is red, though the service check passes."""
     gw, _ = relay_gateway
     _, b = router
-    services = tmp_path / "services"
-    proc = run_check(SELF_CHECK, self_env(gw, services))
-    assert (proc.returncode, proc.stdout) == (
-        0, f"stack-gateway: ok: relay :{gw.relay} reaches svc (GET /health: HTTP 200, "
-           f"taxonomy_loaded); health listener :{gw.health} answers\n")
+    assert entry_of(gw) == (200, {"name": "svc", "state": "green", "reason": "svc: ok: fine",
+                                  "restarts": 0, "last_exit": None})
     for behaviour, want in (({"health_status": 503}, "HTTP 503, expected 200"),
                             ({"health_status": 404}, "HTTP 404, expected 200"),
                             ({"plain": True}, "does not hold taxonomy_loaded")):
         b.clear()
         b.update(behaviour)
-        proc = run_check(SELF_CHECK, self_env(gw, services))
-        assert proc.returncode == 1, (behaviour, proc.stdout)
-        assert proc.stdout.startswith(f"stack-gateway: the relay :{gw.relay} does not reach svc: "
-                                      f"GET /health answered "), proc.stdout
-        assert want in proc.stdout, (behaviour, proc.stdout)
+        status, entry = entry_of(gw)
+        assert (status, entry["state"]) == (503, "red"), (behaviour, entry)
+        assert entry["reason"].startswith(f"stack-gateway: the relay :{gw.relay} does not reach "
+                                          f"svc: GET /health answered "), entry
+        assert want in entry["reason"], (behaviour, entry)
 
 
-def test_self_check_red_when_the_relay_reaches_the_gateway_s_own_listener(relay_gateway,
-                                                                          start_gateway, tmp_path):
+def test_relay_probe_red_when_the_relay_reaches_a_gateway_s_own_listener(relay_gateway,
+                                                                         start_gateway, tmp_path):
     """The reviewed case: a relay whose target is a gateway's health listener answers 404
     "not found"; that is red, though the service's own check (on its loopback port) passes."""
     gw, _ = relay_gateway
     services = tmp_path / "services"
     other = start_gateway("svc", services, target=gw.health)
-    proc = run_check(SELF_CHECK, {**self_env(gw, services), "BP_GATEWAY_FORWARD": f"{other.relay}:1",
-                                  "BP_GATEWAY_HEALTH": str(other.health)})
-    assert proc.returncode == 1, proc.stdout
-    assert "GET /health answered HTTP 404, expected 200" in proc.stdout, proc.stdout
+    status, entry = entry_of(other)
+    assert (status, entry["state"]) == (503, "red"), entry
+    assert "GET /health answered HTTP 404, expected 200" in entry["reason"], entry
 
 
 @pytest.mark.parametrize("probe, needle", [
@@ -812,31 +843,23 @@ def test_self_check_red_when_the_relay_reaches_the_gateway_s_own_listener(relay_
     ("path /health\nstatus 200\ncontains x\nbogus 1\n", "{path}: line 4: unknown key bogus"),
     ("path /health\npath /other\nstatus 200\ncontains x\n", "{path}: line 2: path given twice"),
 ])
-def test_self_check_needs_a_well_formed_probe_declaration(relay_gateway, tmp_path, probe, needle):
+def test_relay_probe_needs_a_well_formed_declaration(relay_gateway, tmp_path, probe, needle):
     gw, _ = relay_gateway
-    services = tmp_path / "services"
-    path = services / "svc" / "data" / "probe"
+    path = tmp_path / "services" / "svc" / "data" / "probe"
     if probe is None:
         path.unlink()
     else:
         path.write_text(probe)
-    proc = run_check(SELF_CHECK, self_env(gw, services))
-    assert proc.returncode == 1, proc.stdout
-    assert proc.stdout == f"stack-gateway: {needle.format(path=path)}\n", proc.stdout
-
-
-def load_self_check():
-    loader = importlib.machinery.SourceFileLoader("stack_gateway_check", str(SELF_CHECK))
-    spec = importlib.util.spec_from_loader("stack_gateway_check", loader)
-    mod = importlib.util.module_from_spec(spec)
-    loader.exec_module(mod)
-    return mod
+    status, entry = entry_of(gw)
+    assert (status, entry["state"]) == (503, "red"), entry
+    assert entry["reason"] == f"stack-gateway: {needle.format(path=path)}"[:300], entry
 
 
 def test_every_service_declares_a_relay_probe_only_it_answers():
-    """The rule step B follows: each service directory has data/probe, it parses, it asks a
-    path with success statuses only, and its marker is not a word every /health has."""
-    mod = load_self_check()
+    """The rule step B follows: each service directory has data/probe, it parses (with the
+    gateway's own parser, the one the verdict uses), it asks a path with success statuses
+    only, and its marker is not a word every /health has."""
+    mod = load_gateway()
     for name in services_table():
         probe = mod.read_probe(SERVICES_DIR / name / "data" / "probe")
         assert probe.path.startswith("/"), (name, probe)
@@ -846,83 +869,94 @@ def test_every_service_declares_a_relay_probe_only_it_answers():
     assert mod.read_probe(ROUTER_PROBE) == mod.Probe("/health", (200,), "taxonomy_loaded")
 
 
-def test_self_check_red_when_the_relay_or_the_listener_fails(relay_gateway, start_gateway,
-                                                             tmp_path):
-    gw, _ = relay_gateway
-    # Nothing listens on the relay port.
-    proc = run_check(SELF_CHECK, {**self_env(gw, tmp_path / "services"),
-                                  "BP_GATEWAY_FORWARD": f"{free_port()}:1"})
-    assert proc.returncode == 1 and "stack-gateway: the relay on 127.0.0.1:" in proc.stdout
-    # The relay is up but its service is not: the gateway closes without an answer.
-    services = tmp_path / "other"
-    write_service(services, "svc", "exec sleep 600")
+def test_relay_probe_red_when_the_relay_s_service_is_not_there(start_gateway, tmp_path):
+    """The relay is up but nothing answers on its target: the gateway closes the relayed
+    connection without an answer, and the verdict says so."""
+    services = tmp_path / "services"
+    write_service(services, "svc", "exec sleep 600", check="echo 'svc: ok: fine'", probe=True)
     dead = start_gateway("svc", services, target=free_port())
-    proc = run_check(SELF_CHECK, {**self_env(gw, tmp_path / "services"),
-                                  "BP_GATEWAY_FORWARD": f"{dead.relay}:1",
-                                  "BP_GATEWAY_HEALTH": str(dead.health)})
+    status, entry = entry_of(dead)
+    assert (status, entry["state"]) == (503, "red"), entry
+    assert entry["reason"].startswith(f"stack-gateway: the relay on 127.0.0.1:{dead.relay} gave "
+                                      f"no HTTP answer to GET /health"), entry
+
+
+# --- the gateway self-check: a client of the verdict (step A review 4) -----------------------
+
+
+def test_self_check_passes_only_on_the_gateway_s_green_verdict(relay_gateway):
+    gw, check = relay_gateway
+    proc = run_check(SELF_CHECK, self_env(gw))
+    assert (proc.returncode, proc.stdout) == (
+        0, f"stack-gateway: ok: svc: svc: ok: fine; relay :{gw.relay} reaches svc (GET "
+           f"/health: HTTP 200, taxonomy_loaded)\n"), proc.stdout
+    Path(f"{check}.fail").write_text("")
+    proc = run_check(SELF_CHECK, self_env(gw))
+    assert (proc.returncode, proc.stdout) == (
+        1, "stack-gateway: the gateway does not count svc healthy: svc: down\n")
+    # Another service's verdict does not count for this one.
+    Path(f"{check}.fail").unlink()
+    proc = run_check(SELF_CHECK, self_env(gw, BP_SERVICE="other"))
+    assert proc.returncode == 1 and "does not count other healthy" in proc.stdout, proc.stdout
+
+
+def test_self_check_red_when_the_listener_is_not_the_gateway_s(relay_gateway):
+    gw, _ = relay_gateway
+    # Nothing listens on the health port.
+    proc = run_check(SELF_CHECK, self_env(gw, BP_GATEWAY_HEALTH=str(free_port())))
     assert proc.returncode == 1
-    assert proc.stdout.startswith(f"stack-gateway: the relay on 127.0.0.1:{dead.relay} gave no "
-                                  f"HTTP answer to GET /health"), proc.stdout
-    # The health listener is not the gateway's (it does not answer its own 404).
-    proc = run_check(SELF_CHECK, {**self_env(gw, tmp_path / "services"),
-                                  "BP_GATEWAY_HEALTH": str(gw.relay)})
+    assert proc.stdout.startswith("stack-gateway: the health listener on 127.0.0.1:"), proc.stdout
+    # The health port answers, but not with the gateway's own 404 (here: the relay).
+    proc = run_check(SELF_CHECK, self_env(gw, BP_GATEWAY_HEALTH=str(gw.relay)))
     assert proc.returncode == 1 and "expected its own 404" in proc.stdout, proc.stdout
-    for bad in ({"BP_GATEWAY_FORWARD": "x", "BP_SERVICE": "svc"},
-                {"BP_GATEWAY_FORWARD": f"{gw.relay}:1", "BP_SERVICE": "Bad_Name"}):
-        proc = run_check(SELF_CHECK, bad)
+    for bad in ({"BP_SERVICE": "Bad_Name"}, {"BP_GATEWAY_HEALTH": "x"}, {"BP_SERVICE": ""}):
+        proc = run_check(SELF_CHECK, self_env(gw, **bad))
         assert proc.returncode == 1 and "malformed" in proc.stdout, (bad, proc.stdout)
 
 
-# --- /opt/bp/bin/healthcheck: BP_SERVICE's check, then the self-check (call 1) ------------
+# --- /opt/bp/bin/healthcheck: the self-check under run-bounded (call 1) ----------------------
 
 
-def run_healthcheck(tmp_path, env: dict[str, str], svc_check: str | None = "echo 'svc: ok'",
-                    self_check: str = "echo 'stack-gateway: ok: fine'") -> subprocess.CompletedProcess:
-    services = tmp_path / "hc-services"
-    if not services.exists():
-        write_service(services, "svc", "exec sleep 60", check=svc_check)
+def run_healthcheck(tmp_path, env: dict[str, str],
+                    self_check: str | None = "echo 'stack-gateway: ok: svc: fine'"
+                    ) -> subprocess.CompletedProcess:
     gate = tmp_path / "hc-self-check"
-    gate.write_text(f"#!/bin/sh\n{self_check}\n")
-    gate.chmod(0o755)
-    full = {"PATH": os.environ["PATH"], "BP_SERVICES_DIR": str(services),
-            "BP_GATEWAY_SELF_CHECK": str(gate), "BP_CHECK_TIMEOUT": "2",
-            "BP_PYTHON": sys.executable, "BP_RUN_BOUNDED": str(RUN_BOUNDED),
-            "TMPDIR": str(tmp_path), **env}
+    if gate.exists():
+        gate.unlink()
+    if self_check is not None:
+        gate.write_text(f"#!/bin/sh\n{self_check}\n")
+        gate.chmod(0o755)
+    full = {"PATH": os.environ["PATH"], "BP_GATEWAY_SELF_CHECK": str(gate),
+            "BP_CHECK_TIMEOUT": "2", "BP_PYTHON": sys.executable,
+            "BP_RUN_BOUNDED": str(RUN_BOUNDED), "TMPDIR": str(tmp_path), **env}
     return subprocess.run(["/bin/sh", str(HEALTHCHECK)], capture_output=True, text=True,
                           timeout=30, env=full)
 
 
-def test_healthcheck_runs_the_service_check_then_the_self_check(tmp_path):
+def test_healthcheck_runs_the_self_check(tmp_path):
     proc = run_healthcheck(tmp_path, {"BP_SERVICE": "svc"})
     assert (proc.returncode, proc.stdout) == (0, "healthcheck: ok: svc stack-gateway\n"), proc.stderr
 
 
-@pytest.mark.parametrize("env, svc_check, self_check, want", [
-    ({}, "echo ok", "echo ok", "healthcheck: BP_SERVICE is not set\n"),
-    ({"BP_SERVICE": "Bad_Name"}, "echo ok", "echo ok",
-     "healthcheck: BP_SERVICE is not a service name: Bad_Name\n"),
-    ({"BP_SERVICE": "other"}, "echo ok", "echo ok",
-     "healthcheck: other: no executable health check at {services}/other/data/check\n"),
-    ({"BP_SERVICE": "svc"}, None, "echo ok",
-     "healthcheck: svc: no executable health check at {services}/svc/data/check\n"),
-    ({"BP_SERVICE": "svc"}, "echo 'svc: database refused the login'; exit 1", "echo ok",
-     "healthcheck: svc: svc: database refused the login\n"),
-    ({"BP_SERVICE": "svc"}, "echo 'ollama unreachable'; exit 2", "echo ok",
-     "healthcheck: svc: degraded: ollama unreachable\n"),
-    ({"BP_SERVICE": "svc"}, "sleep 30", "echo ok", "healthcheck: svc: check timed out after 2s\n"),
-    ({"BP_SERVICE": "svc"}, "echo ok", "echo 'stack-gateway: the relay failed'; exit 1",
-     "healthcheck: stack-gateway: stack-gateway: the relay failed\n"),
-    ({"BP_SERVICE": "svc"}, "echo ok", "sleep 30",
-     "healthcheck: stack-gateway: check timed out after 2s\n"),
-    ({"BP_SERVICE": "svc", "BP_CHECK_TIMEOUT": "0"}, "echo ok", "echo ok",
+@pytest.mark.parametrize("env, self_check, want", [
+    ({}, "echo ok", "healthcheck: BP_SERVICE is not set\n"),
+    ({"BP_SERVICE": "Bad_Name"}, "echo ok", "healthcheck: BP_SERVICE is not a service name: Bad_Name\n"),
+    ({"BP_SERVICE": "svc"}, None,
+     "healthcheck: stack-gateway: no executable health check at {gate}\n"),
+    ({"BP_SERVICE": "svc"}, "echo 'stack-gateway: the gateway does not count svc healthy: "
+                            "svc: database refused the login'; exit 1",
+     "healthcheck: stack-gateway: stack-gateway: the gateway does not count svc healthy: "
+     "svc: database refused the login\n"),
+    ({"BP_SERVICE": "svc"}, "sleep 30", "healthcheck: stack-gateway: check timed out after 2s\n"),
+    ({"BP_SERVICE": "svc", "BP_CHECK_TIMEOUT": "0"}, "echo ok",
      "healthcheck: BP_CHECK_TIMEOUT must be a positive whole number of seconds\n"),
-    ({"BP_SERVICE": "svc", "BP_PYTHON": "/nonexistent/python3"}, "echo ok", "echo ok",
+    ({"BP_SERVICE": "svc", "BP_PYTHON": "/nonexistent/python3"}, "echo ok",
      "healthcheck: cannot run checks under a time limit: /nonexistent/python3 is missing\n"),
 ])
-def test_healthcheck_fails_closed(tmp_path, env, svc_check, self_check, want):
-    proc = run_healthcheck(tmp_path, env, svc_check, self_check)
-    services = tmp_path / "hc-services"
-    assert (proc.returncode, proc.stdout) == (1, want.format(services=services)), proc.stderr
+def test_healthcheck_fails_closed(tmp_path, env, self_check, want):
+    proc = run_healthcheck(tmp_path, env, self_check)
+    gate = tmp_path / "hc-self-check"
+    assert (proc.returncode, proc.stdout) == (1, want.format(gate=gate)), proc.stderr
 
 
 def test_healthcheck_defaults_are_the_image_paths():
@@ -930,11 +964,11 @@ def test_healthcheck_defaults_are_the_image_paths():
     assert "PYTHON=${BP_PYTHON:-/usr/bin/python3}" in text
     assert "BOUNDED=${BP_RUN_BOUNDED:-/opt/bp/libexec/run-bounded}" in text
     assert "timeout " not in text.split("set -u", 1)[1], "a check still runs under timeout(1)"
-    assert "SERVICES=${BP_SERVICES_DIR:-/opt/bp/services}" in text
     assert "SELF_CHECK=${BP_GATEWAY_SELF_CHECK:-/opt/bp/libexec/stack-gateway-check}" in text
     assert "TIMEOUT=${BP_CHECK_TIMEOUT:-4}" in text
     gw = load_gateway()
-    assert (gw.DEFAULT_SERVICES_DIR, gw.DEFAULT_CHECK) == ("/opt/bp/services", "/opt/bp/bin/healthcheck")
+    assert gw.DEFAULT_SERVICES_DIR == "/opt/bp/services"
+    assert not hasattr(gw, "DEFAULT_CHECK"), "the gateway still runs a health command"
 
 
 # --- every check tree is ended (step A review, finding 2) --------------------------------
@@ -976,16 +1010,14 @@ def stubborn(pids: Path) -> str:
 
 
 def test_healthz_ends_the_whole_check_tree_at_its_time_limit(start_gateway, tmp_path):
-    """A /healthz check and a descendant that both ignore SIGTERM: at the limit the gateway
-    sends the check's process group SIGTERM, then SIGKILL, and answers only when the group
-    is gone; nothing it started is left. Requests while it runs share that one run."""
+    """/healthz's verdict runs the service check; a check and a descendant that both ignore
+    SIGTERM: at 4 s the gateway sends the check's process group SIGTERM, then SIGKILL, and
+    answers only when the group is gone; nothing it started is left. Requests while it runs
+    share that one run."""
     services = tmp_path / "services"
-    write_service(services, "svc", "exec sleep 600", check="echo 'svc: ok'")
     pids, runs = tmp_path / "pids", tmp_path / "runs"
-    check = tmp_path / "check"
-    check.write_text(f"#!/bin/sh\necho run >> {runs}\n{stubborn(pids)}\n")
-    check.chmod(0o755)
-    gw = start_gateway("svc", services, check=check, BP_GATEWAY_CHECK_TIMEOUT="1")
+    write_service(services, "svc", "exec sleep 600", check=f"echo run >> {runs}\n{stubborn(pids)}")
+    gw = start_gateway("svc", services)
     try:
         results: list[tuple[int, str]] = []
         threads = [threading.Thread(target=lambda: results.append(get(gw.health, "/healthz")))
@@ -995,8 +1027,8 @@ def test_healthz_ends_the_whole_check_tree_at_its_time_limit(start_gateway, tmp_
             th.start()
         for th in threads:
             th.join(timeout=20)
-        assert results == [(503, "healthcheck: timed out after 1s\n")] * 3, results
-        assert time.monotonic() - began < 6
+        assert results == [(503, "svc: check timed out after 4s\n")] * 3, results
+        assert time.monotonic() - began < 9
         assert runs.read_text().split() == ["run"], "concurrent requests started more checks"
         started = pids_in(pids)
         assert len(started) == 2, started
@@ -1008,30 +1040,29 @@ def test_healthz_ends_the_whole_check_tree_at_its_time_limit(start_gateway, tmp_
         kill_all(pids_in(pids))
 
 
-def test_healthz_ends_what_a_finished_check_left_behind(start_gateway, tmp_path):
+def test_healthz_ends_what_a_finished_check_left_behind(start_gateway, tmp_path, router):
     """A check that passes but leaves a process in its group (stdout closed, so nothing waits
     for it): the group is ended when the check exits."""
     services = tmp_path / "services"
-    write_service(services, "svc", "exec sleep 600", check="echo 'svc: ok'")
     pids = tmp_path / "pids"
-    check = tmp_path / "check"
-    check.write_text(f"#!/bin/sh\nsh -c 'trap \"\" TERM; echo $$ >> {pids}; sleep 600' "
-                     f"</dev/null >/dev/null 2>&1 &\nsleep 0.3\necho 'healthcheck: ok: svc'\n")
-    check.chmod(0o755)
-    gw = start_gateway("svc", services, check=check)
+    write_service(services, "svc", "exec sleep 600",
+                  check=f"sh -c 'trap \"\" TERM; echo $$ >> {pids}; sleep 600' "
+                        f"</dev/null >/dev/null 2>&1 &\nsleep 0.3\necho 'svc: ok'", probe=True)
+    gw = start_gateway("svc", services, target=router[0])
     try:
-        assert get(gw.health, "/healthz") == (200, "healthcheck: ok: svc\n")
+        status, body = get(gw.health, "/healthz")
+        assert status == 200 and body.startswith("stack-gateway: ok: svc: svc: ok; relay "), body
         assert len(pids_in(pids)) == 1
         assert ends(pids_in(pids), within_s=3) == [], "a finished check left a process running"
     finally:
         kill_all(pids_in(pids))
 
 
-def test_healthz_services_ends_the_check_tree_and_its_leftovers(start_gateway, tmp_path):
+def test_healthz_services_ends_the_check_tree_and_its_leftovers(start_gateway, tmp_path, router):
     """The service's data/check under /healthz/services: the same rules, SIGTERM then
     SIGKILL at 4 s for a tree that ignores SIGTERM, and a finished check's leftovers."""
     pids = tmp_path / "pids"
-    gw = one_entry_gateway(start_gateway, tmp_path, stubborn(pids))
+    gw = one_entry_gateway(start_gateway, tmp_path, router, stubborn(pids))
     try:
         status, report = services_report(gw)
         assert (status, report["services"][0]["reason"]) == (503, "svc: check timed out after 4s")
@@ -1051,19 +1082,19 @@ def test_healthz_services_ends_the_check_tree_and_its_leftovers(start_gateway, t
 
 
 def test_healthcheck_ends_a_check_tree_that_ignores_sigterm(tmp_path):
-    """/opt/bp/bin/healthcheck (Docker's check, and /healthz's): each check runs under
-    run-bounded in a session of its own, so at BP_CHECK_TIMEOUT the check and everything it
-    started are killed, whatever they do with SIGTERM."""
+    """/opt/bp/bin/healthcheck (Docker's check): the self-check runs under run-bounded in a
+    session of its own, so at BP_CHECK_TIMEOUT it and everything it started are killed,
+    whatever they do with SIGTERM."""
     pids = tmp_path / "pids"
     try:
         began = time.monotonic()
         try:
             proc = run_healthcheck(tmp_path, {"BP_SERVICE": "svc", "BP_CHECK_TIMEOUT": "1"},
-                                   svc_check=stubborn(pids))
+                                   self_check=stubborn(pids))
         except subprocess.TimeoutExpired:
             pytest.fail("the healthcheck never returned from a check that ignores SIGTERM")
         assert (proc.returncode, proc.stdout) == (
-            1, "healthcheck: svc: check timed out after 1s\n"), proc.stderr
+            1, "healthcheck: stack-gateway: check timed out after 1s\n"), proc.stderr
         assert time.monotonic() - began < 5
         assert len(pids_in(pids)) == 2 and ends(pids_in(pids), within_s=1) == []
     finally:
@@ -1079,7 +1110,6 @@ def test_the_bounded_runner_is_init_s():
 # --- health is the CURRENT child's, and no run outlives itself (step A review 3) ----------
 
 COMPOSE = IMAGE.parents[1] / "compose.yaml"
-ALWAYS_OK = "#!/bin/sh\necho 'healthcheck: ok: svc stack-gateway'\n"
 STARTING = r"svc: starting: up \d+ s of the {need} s it must run before it counts healthy"
 
 
@@ -1099,19 +1129,12 @@ def test_the_child_settle_time_is_a_named_constant_inside_the_health_interval():
     assert 0 < gw.CHILD_SETTLE_S < health_interval_s() < gw.STABLE_RUN_S
 
 
-def write_always_ok(tmp_path) -> Path:
-    check = tmp_path / "always-ok"
-    check.write_text(ALWAYS_OK)
-    check.chmod(0o755)
-    return check
-
-
-def test_the_child_counts_healthy_only_after_it_settles(start_gateway, tmp_path):
+def test_the_child_counts_healthy_only_after_it_settles(start_gateway, tmp_path, router):
     """/healthz/child, /healthz and /healthz/services are not green until the child has run
-    BP_GATEWAY_SETTLE seconds, though the health command and the service's check pass."""
+    BP_GATEWAY_SETTLE seconds, though the service's check and the relay probe pass."""
     services = tmp_path / "services"
-    write_service(services, "svc", "exec sleep 600", check="echo 'svc: ok: fine'")
-    gw = start_gateway("svc", services, check=write_always_ok(tmp_path), BP_GATEWAY_SETTLE="2")
+    write_service(services, "svc", "exec sleep 600", check="echo 'svc: ok: fine'", probe=True)
+    gw = start_gateway("svc", services, target=router[0], BP_GATEWAY_SETTLE="2")
     began = time.monotonic()
     status, body = get(gw.health, "/healthz/child")
     assert status == 503 and re.fullmatch(STARTING.format(need=2) + "\n", body), body
@@ -1126,20 +1149,20 @@ def test_the_child_counts_healthy_only_after_it_settles(start_gateway, tmp_path)
     status, body = get(gw.health, "/healthz/child")
     assert status == 200 and re.fullmatch(r"stack-gateway: child ok: svc up \d+ s \(run 1\)\n",
                                           body), body
-    assert get(gw.health, "/healthz") == (200, "healthcheck: ok: svc stack-gateway\n")
+    status, body = get(gw.health, "/healthz")
+    assert status == 200 and body.startswith("stack-gateway: ok: svc: svc: ok: fine; "), body
     assert services_report(gw)[1]["services"][0]["state"] == "green"
 
 
 def test_a_crash_loop_never_reads_green(start_gateway, tmp_path):
-    """A child that keeps exiting after 1.5 s, with a health command and a service check
-    that always pass (as when something else answers on the loopback port): after the first
-    exit, no path of the health listener is ever 200 or green again."""
+    """A child that keeps exiting after 1.5 s, with a service check that always passes (as
+    when something else answers on the loopback port): after the first exit, no path of the
+    health listener is ever 200 or green again."""
     services = tmp_path / "services"
     runs = tmp_path / "runs"
     write_service(services, "svc", f"echo run >> {runs}; sleep 1.5; exit 3",
-                  check="echo 'svc: ok: fine'")
-    gw = start_gateway("svc", services, check=write_always_ok(tmp_path), BP_GATEWAY_SETTLE="0.5",
-                       BP_GATEWAY_STABLE_RUN="4")
+                  check="echo 'svc: ok: fine'", probe=True)
+    gw = start_gateway("svc", services, BP_GATEWAY_SETTLE="0.5", BP_GATEWAY_STABLE_RUN="4")
     wait_until(lambda: "svc exited with code 3" in gw.stderr(), timeout_s=10)
     seen: list[tuple[str, int, str]] = []
     deadline = time.monotonic() + 7
@@ -1158,18 +1181,18 @@ def test_a_crash_loop_never_reads_green(start_gateway, tmp_path):
 
 def test_self_check_red_unless_the_gateway_counts_its_child_healthy(start_gateway, router,
                                                                    tmp_path):
-    """The container health check's gateway self-check asks GET /healthz/child, so it is red
-    while the child settles, though the relay reaches a service that answers its probe."""
+    """The container health check's gateway self-check asks GET /healthz, the verdict, so it
+    is red while the child settles, though the relay reaches a service that answers its
+    probe."""
     port, _ = router
     services = tmp_path / "services"
-    write_service(services, "svc", "exec sleep 600", check="echo 'svc: ok: fine'")
-    (services / "svc" / "data" / "probe").write_text(ROUTER_PROBE.read_text())
+    write_service(services, "svc", "exec sleep 600", check="echo 'svc: ok: fine'", probe=True)
     gw = start_gateway("svc", services, target=port, BP_GATEWAY_SETTLE="2")
-    proc = run_check(SELF_CHECK, self_env(gw, services))
+    proc = run_check(SELF_CHECK, self_env(gw))
     assert proc.returncode == 1, proc.stdout
     assert re.fullmatch(r"stack-gateway: the gateway does not count svc healthy: "
                         + STARTING.format(need=2) + "\n", proc.stdout), proc.stdout
-    wait_until(lambda: run_check(SELF_CHECK, self_env(gw, services)).returncode == 0,
+    wait_until(lambda: run_check(SELF_CHECK, self_env(gw)).returncode == 0,
                timeout_s=10)
 
 
@@ -1225,8 +1248,7 @@ def test_a_detached_server_of_a_failed_run_never_reads_green(start_gateway, tmp_
     services = tmp_path / "services"
     write_service(services, "svc", body, check="echo 'svc: ok: fine'")
     (services / "svc" / "data" / "probe").write_text(ROUTER_PROBE.read_text())
-    gw = start_gateway("svc", services, target=port, check=write_always_ok(tmp_path),
-                       BP_GATEWAY_STOP_GRACE="1")
+    gw = start_gateway("svc", services, target=port, BP_GATEWAY_STOP_GRACE="1")
     try:
         wait_until(lambda: "svc exited with code 1" in gw.stderr(), timeout_s=15)
         first = pids_in(pids)
@@ -1236,7 +1258,7 @@ def test_a_detached_server_of_a_failed_run_never_reads_green(start_gateway, tmp_
             assert get(gw.health, "/healthz")[0] == 503
             assert services_report(gw)[1]["services"][0]["state"] != "green"
             time.sleep(0.2)
-        proc = run_check(SELF_CHECK, self_env(gw, services))
+        proc = run_check(SELF_CHECK, self_env(gw))
         assert proc.returncode == 1, proc.stdout
         assert proc.stdout.startswith("stack-gateway: the gateway does not count svc healthy: "
                                       "svc: "), proc.stdout
@@ -1370,9 +1392,8 @@ def surfaces(gw: Gateway, env: dict[str, str]) -> dict[str, tuple[bool, str]]:
 def surface_gateway(start_gateway, tmp_path, router, *, run: str = "exec sleep 600",
                     check: str | None = None, probe: str | None = None,
                     target: int | None = None, **extra: str) -> tuple[Gateway, dict[str, str]]:
-    """A gateway as the image runs it: /healthz's command is the real healthcheck (before
-    review 4 the gateway ran it; now the gateway's own verdict answers and the variable is
-    gone), the service directory has run, data/check and data/probe."""
+    """A gateway as the image runs it: the service directory has run, data/check and
+    data/probe."""
     port, _ = router
     services = tmp_path / "services"
     write_service(services, "svc", run, check=check if check is not None else direct_check(port))
@@ -1380,7 +1401,7 @@ def surface_gateway(start_gateway, tmp_path, router, *, run: str = "exec sleep 6
                                                      else ROUTER_PROBE.read_text())
     env = surface_env(tmp_path, services)
     gw = start_gateway("svc", services, target=port if target is None else target,
-                       check=HEALTHCHECK, **env, **extra)
+                       **env, **extra)
     return gw, env
 
 
@@ -1406,8 +1427,8 @@ def test_a_broken_relay_is_red_on_every_surface(start_gateway, tmp_path, router)
     /healthz/services, which bphome trusts for the light and so for the stack's /healthz, is
     red with the relay's reason, as are the other three surfaces."""
     gw, env = surface_gateway(start_gateway, tmp_path, router, target=free_port())
-    status, body = get(gw.relay, "/health")  # the premise: the relay reaches nothing
-    assert status != 200 or "taxonomy_loaded" not in body
+    with pytest.raises((OSError, http.client.HTTPException)):  # the premise: reaches nothing
+        get(gw.relay, "/health")
     seen = surfaces(gw, env)
     assert [s for s, (green, _) in seen.items() if green] == [], seen
     status, report = services_report(gw)

@@ -184,34 +184,31 @@ def test_python_services_image_has_no_s6_and_one_user_per_service():
 
 
 def test_python_services_healthcheck_fails_closed(tmp_path):
-    """Plan Revision 8, call 1: the health check runs BP_SERVICE's own check, then the
-    gateway self-check, and fails closed on anything else."""
+    """Plan Revision 8, call 1; step A review 4: the health check runs the gateway self-check,
+    which asks the gateway's one verdict (GET /healthz), and fails closed on anything else."""
     image, user = own_images()["python-services"]
     check = "/opt/bp/bin/healthcheck"
     # As shipped, the container's environment names no service: unhealthy.
     proc = run_image(image, user, [], entrypoint=check)
     assert (proc.returncode, proc.stdout) == (1, "healthcheck: BP_SERVICE is not set\n")
-    # Named but not started (the gateway is not running): the service's own check fails,
-    # with its reason.
+    # Named but not started (no gateway answers): the self-check cannot ask the verdict.
     proc = run_image(image, user, [], entrypoint=check, env={"BP_SERVICE": "event-router"})
-    assert proc.returncode == 1
-    assert proc.stdout.startswith("healthcheck: event-router: event-router: GET /health failed: "
-                                  "ConnectionRefusedError"), proc.stdout
+    assert (proc.returncode, proc.stdout) == (
+        1, "healthcheck: stack-gateway: stack-gateway: the health listener on 127.0.0.1:8099 "
+           "failed: ConnectionRefusedError\n"), proc.stdout
     proc = run_image(image, user, [], entrypoint=check, env={"BP_SERVICE": "../event-router"})
     assert (proc.returncode, proc.stdout) == (
         1, "healthcheck: BP_SERVICE is not a service name: ../event-router\n")
 
     rc = tmp_path / "rc"
-    (rc / "services").mkdir(parents=True)
+    rc.mkdir()
     mount = [f"type=bind,src={rc},dst=/rc,readonly"]
-    env = {"BP_SERVICES_DIR": "/rc/services", "BP_GATEWAY_SELF_CHECK": "/rc/gateway-check",
-           "BP_CHECK_TIMEOUT": "2"}
+    env = {"BP_GATEWAY_SELF_CHECK": "/rc/gateway-check", "BP_CHECK_TIMEOUT": "2"}
 
     def script(path: Path, body: str | None) -> None:
         if path.exists():
             path.unlink()
         if body is not None:
-            path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(f"#!/bin/sh\n{body}\n")
             path.chmod(0o755)
 
@@ -220,41 +217,27 @@ def test_python_services_healthcheck_fails_closed(tmp_path):
                          env={**env, "BP_SERVICE": service})
         return proc.returncode, proc.stdout
 
-    svc_check = rc / "services" / "alpha" / "data" / "check"
     gate = rc / "gateway-check"
-    script(svc_check, "echo alpha answers; exit 0")
     script(gate, "echo gateway answers; exit 0")
     assert health() == (0, "healthcheck: ok: alpha stack-gateway\n")
-
-    cases = [("echo alpha: database refused the login; exit 1", "echo ok",
-              "healthcheck: alpha: alpha: database refused the login\n"),
-             ("echo ollama unreachable; exit 2", "echo ok",
-              "healthcheck: alpha: degraded: ollama unreachable\n"),
-             ("sleep 30", "echo ok", "healthcheck: alpha: check timed out after 2s\n"),
-             (None, "echo ok", "healthcheck: alpha: no executable health check at "
-                               "/rc/services/alpha/data/check\n"),
-             ("echo ok", "echo relay :8180 refused; exit 1",
-              "healthcheck: stack-gateway: relay :8180 refused\n"),
-             ("echo ok", None, "healthcheck: stack-gateway: no executable health check at "
-                               "/rc/gateway-check\n")]
-    for svc_body, gate_body, want in cases:
-        script(svc_check, svc_body)
+    cases = [("echo 'stack-gateway: the gateway does not count alpha healthy: alpha: down'; exit 1",
+              "healthcheck: stack-gateway: stack-gateway: the gateway does not count alpha "
+              "healthy: alpha: down\n"),
+             ("sleep 30", "healthcheck: stack-gateway: check timed out after 2s\n"),
+             (None, "healthcheck: stack-gateway: no executable health check at /rc/gateway-check\n")]
+    for gate_body, want in cases:
         script(gate, gate_body)
-        assert health() == (1, want), (svc_body, gate_body)
-    script(svc_check, "echo ok")
-    script(gate, "echo ok")
-    assert health("beta") == (1, "healthcheck: beta: no executable health check at "
-                                 "/rc/services/beta/data/check\n")
+        assert health() == (1, want), gate_body
 
 
 def test_python_services_healthcheck_ends_a_check_tree_that_ignores_sigterm(tmp_path):
-    """Step A review, finding 2, in the image (BusyBox sh, the image's Python): a service
-    check and a descendant that both ignore SIGTERM are killed at BP_CHECK_TIMEOUT through
+    """Step A review, finding 2, in the image (BusyBox sh, the image's Python): a self-check
+    and a descendant that both ignore SIGTERM are killed at BP_CHECK_TIMEOUT through
     run-bounded, and the health check answers. A killed process left as a zombie (this
     container has no init to reap it) counts as gone."""
     image, user = own_images()["python-services"]
     rc = tmp_path / "rc"
-    check = rc / "services" / "alpha" / "data" / "check"
+    check = rc / "gateway-check"
     check.parent.mkdir(parents=True)
     check.write_text("#!/bin/sh\ntrap '' TERM\nsh -c 'trap \"\" TERM; echo $$ >> /tmp/pids; "
                      "while :; do sleep 0.1; done' </dev/null >/dev/null 2>&1 &\n"
@@ -264,9 +247,9 @@ def test_python_services_healthcheck_ends_a_check_tree_that_ignores_sigterm(tmp_
               "s=$(cut -d' ' -f3 /proc/$p/stat 2>/dev/null); "
               "[ -n \"$s\" ] && [ \"$s\" != Z ] && echo \"alive $p\"; done; echo end")
     proc = run_image(image, user, ["-c", script], mounts=[f"type=bind,src={rc},dst=/rc,readonly"],
-                     env={"BP_SERVICE": "alpha", "BP_SERVICES_DIR": "/rc/services",
+                     env={"BP_SERVICE": "alpha", "BP_GATEWAY_SELF_CHECK": "/rc/gateway-check",
                           "BP_CHECK_TIMEOUT": "1"}, timeout_s=60)
-    assert proc.stdout == "healthcheck: alpha: check timed out after 1s\nrc=1\nend\n", \
+    assert proc.stdout == "healthcheck: stack-gateway: check timed out after 1s\nrc=1\nend\n", \
         (proc.stdout, proc.stderr)
 
 

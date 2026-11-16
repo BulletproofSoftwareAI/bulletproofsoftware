@@ -2,39 +2,36 @@
 # healthcheck (bulletproofsoftware-python-services): does this container's one service
 # work, and does its gateway carry it? (plan Revision 8, call 1)
 #
-# compose.yaml runs this as the container's Docker health check, and the gateway's
-# /healthz answers with the same result. Every container of this image runs one service,
-# named by BP_SERVICE (compose sets it; a health check sees the container's environment).
-# In order, each capped at BP_CHECK_TIMEOUT seconds:
-#   1. the service's own check, /opt/bp/services/$BP_SERVICE/data/check: the plan's health
-#      contract, an executable that exercises the function (not a port) and prints one
-#      line of reason;
-#   2. the gateway self-check, /opt/bp/libexec/stack-gateway-check: the relay reaches this
-#      service (the answer its data/probe declares), the health listener answers its own
-#      404, and the gateway counts its CURRENT child healthy (GET /healthz/child: running,
-#      and long enough; so a crash loop is unhealthy, whatever answers on the service's
-#      port).
-# Each check runs under run-bounded (the init image's lib/run-bounded, the same file): in
-# a session and process group of its own, and at the time limit, or when it exits, the
-# whole group is killed, so nothing a check started outlives it, whatever it does with
-# SIGTERM (step A review).
+# compose.yaml runs this as the container's Docker health check. Every container of this
+# image runs one service, named by BP_SERVICE (compose sets it; a health check sees the
+# container's environment). It judges nothing itself (step A review 4): it runs the
+# gateway self-check, /opt/bp/libexec/stack-gateway-check, which checks that the health
+# listener is the gateway's and asks GET /healthz for the gateway's ONE verdict (the
+# current child runs and has settled, the service's own data/check passes, and the relay
+# probe its data/probe declares reaches this service). /healthz/child and
+# /healthz/services, which the home app reads for the light, answer from the same verdict,
+# so Docker's check and the light cannot disagree.
+# The self-check runs under run-bounded (the init image's lib/run-bounded, the same file):
+# in a session and process group of its own, and at the time limit, or when it exits, the
+# whole group is killed, so nothing it started outlives it, whatever it does with SIGTERM
+# (step A review).
 #
 # Fail closed:
 #   - BP_SERVICE unset, or not a service name: unhealthy;
-#   - no executable check for it: unhealthy;
-#   - a check that exits non-zero, or runs longer than the timeout: unhealthy;
-#   - no Python or run-bounded to run the checks under their limit: unhealthy.
-#     The contract's exit 2 ("degraded, amber") also counts as unhealthy here
-#     until Task 3.5 decides how amber maps onto Docker's two health states.
+#   - no executable self-check: unhealthy;
+#   - a self-check that exits non-zero, or runs longer than the timeout: unhealthy (the
+#     verdict's amber, "degraded", is not 200 on /healthz, so it is unhealthy here too
+#     until Task 3.5 decides how amber maps onto Docker's two health states);
+#   - no Python or run-bounded to run the self-check under its limit: unhealthy.
 #
 # Environment:
 #   BP_SERVICE             the container's service (required)
-#   BP_SERVICES_DIR        default /opt/bp/services
 #   BP_GATEWAY_SELF_CHECK  default /opt/bp/libexec/stack-gateway-check
-#   BP_CHECK_TIMEOUT       seconds per check, default 4
+#   BP_CHECK_TIMEOUT       seconds, default 4
 #   BP_PYTHON              default /usr/bin/python3
 #   BP_RUN_BOUNDED         default /opt/bp/libexec/run-bounded
 #   TMPDIR                 where run-bounded writes its one-line result, default /tmp
+#   (and the self-check's own: BP_GATEWAY_HEALTH)
 #
 # Output: one line on stdout. Exit codes: 0 healthy; 1 unhealthy.
 
@@ -43,7 +40,6 @@ LC_ALL=C
 export LC_ALL
 umask 077
 
-SERVICES=${BP_SERVICES_DIR:-/opt/bp/services}
 SELF_CHECK=${BP_GATEWAY_SELF_CHECK:-/opt/bp/libexec/stack-gateway-check}
 TIMEOUT=${BP_CHECK_TIMEOUT:-4}
 SERVICE=${BP_SERVICE:-}
@@ -98,6 +94,5 @@ run_check() {
   esac
 }
 
-run_check "$SERVICE" "$SERVICES/$SERVICE/data/check"
 run_check stack-gateway "$SELF_CHECK"
 printf 'healthcheck: ok: %s stack-gateway\n' "$SERVICE"

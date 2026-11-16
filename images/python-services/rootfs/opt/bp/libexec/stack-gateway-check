@@ -1,31 +1,22 @@
 #!/usr/bin/python3 -I
-"""stack-gateway-check: do both of this container's gateway listeners do their job?
+"""stack-gateway-check: ask this container's gateway for its verdict.
 
-Run by /opt/bp/bin/healthcheck after the service's own check (plan Revision 8, call 3).
-The plan's health contract: exit 0 when the function works, 1 when it is broken, one
-line of reason on stdout.
-  1. The relay reaches THIS service: GET <path> through 127.0.0.1:<relay port> must
-     answer one of the statuses BP_SERVICE declares in its own
-     <BP_SERVICES_DIR>/<BP_SERVICE>/data/probe, with a body that holds the probe's
-     marker. Any other answer (the gateway's own 404, another port's service, an error
-     status) is unhealthy, though the service's own check, which asks the service's
-     loopback port directly, may pass.
-  2. The health listener: GET / on 127.0.0.1:<health port> must answer the gateway's own
-     404 ("not found"). /healthz is deliberately not called: it runs the container's
-     healthcheck, which runs this check.
-  3. The CURRENT child: GET /healthz/child must answer 200 "stack-gateway: child ok:
-     <service> up ..." (it runs nothing). While the gateway's child is down, waits in
-     backoff, or has not run long enough to count (a crash loop never does), this is
-     red, whatever answered on the relay in 1 (step A review 3).
+Run by /opt/bp/bin/healthcheck, Docker's health check (plan Revision 8, call 3). The plan's
+health contract: exit 0 when the function works, 1 when it is broken, one line of reason
+on stdout. It judges nothing itself: whether the container is healthy (its CURRENT child
+runs and has settled, the service's data/check passes, and GET <path> from the service's
+data/probe through the gateway's own relay answers that service's marker) is decided in
+one place, the gateway's verdict, which /healthz, /healthz/child and /healthz/services also
+answer from (step A review 4). So Docker's check, the home app's light and /healthz cannot
+disagree.
+  1. The health listener is this gateway's: GET / on 127.0.0.1:<health port> must answer
+     its own 404 ("not found").
+  2. GET /healthz must answer 200 "stack-gateway: ok: <service>: ...". Anything else is
+     red with the gateway's reason.
 
-data/probe, one key per line, "#" comments and blank lines ignored:
-  path /health          the path to GET (one; it starts with /)
-  status 200            the statuses that count (one or more 3-digit codes)
-  contains <text>       text only this service's answer holds (the rest of the line)
-
-Environment: BP_SERVICE (required), BP_SERVICES_DIR (default /opt/bp/services),
-BP_GATEWAY_FORWARD (LISTEN:TARGET, required), BP_GATEWAY_HEALTH (default 8099),
-BP_CHECK_REQUEST_TIMEOUT (default 1.5).
+Environment: BP_SERVICE (required), BP_GATEWAY_HEALTH (default 8099),
+BP_CHECK_REQUEST_TIMEOUT (seconds per request, default 10; healthcheck's run-bounded limit
+ends the check sooner).
 """
 
 from __future__ import annotations
@@ -34,52 +25,9 @@ import http.client
 import os
 import re
 import sys
-from pathlib import Path
-from typing import NamedTuple
 
 SERVICE_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 MAX_BODY = 65536
-
-
-class Probe(NamedTuple):
-    path: str
-    statuses: tuple[int, ...]
-    contains: str
-
-
-def read_probe(path: Path) -> Probe:
-    """Parse a service's data/probe; ValueError with the reason when it is not usable."""
-    try:
-        text = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        raise ValueError(f"no relay probe at {path}") from None
-    except (OSError, UnicodeDecodeError) as exc:
-        raise ValueError(f"{path}: cannot be read: {exc.__class__.__name__}") from None
-    seen: dict[str, str] = {}
-    for number, raw in enumerate(text.splitlines(), 1):
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        key, _, value = line.partition(" ")
-        value = value.strip()
-        if key not in ("path", "status", "contains"):
-            raise ValueError(f"{path}: line {number}: unknown key {key[:40]}")
-        if key in seen:
-            raise ValueError(f"{path}: line {number}: {key} given twice")
-        if key == "path" and not value.startswith("/"):
-            raise ValueError(f"{path}: line {number}: the path must start with /")
-        if key == "path" and any(c in value for c in " \t"):
-            raise ValueError(f"{path}: line {number}: the path holds a space")
-        if key == "status" and not all(re.fullmatch(r"[1-5][0-9][0-9]", s)
-                                       for s in (value.split() or ["x"])):
-            raise ValueError(f"{path}: line {number}: statuses are 3-digit codes")
-        if key == "contains" and not value:
-            raise ValueError(f"{path}: line {number}: contains needs a text")
-        seen[key] = value
-    for key in ("path", "status", "contains"):
-        if key not in seen:
-            raise ValueError(f"{path}: no {key} line")
-    return Probe(seen["path"], tuple(int(s) for s in seen["status"].split()), seen["contains"])
 
 
 def fail(reason: str) -> int:
@@ -100,36 +48,14 @@ def get(port: int, path: str, timeout: float) -> tuple[int, bytes]:
 def main() -> int:
     service = os.environ.get("BP_SERVICE", "")
     try:
-        fwd = os.environ.get("BP_GATEWAY_FORWARD", "")
-        if fwd.count(":") != 1 or not SERVICE_NAME.fullmatch(service):
+        if not SERVICE_NAME.fullmatch(service):
             raise ValueError
-        relay = int(fwd.split(":")[0])
         health = int(os.environ.get("BP_GATEWAY_HEALTH", "8099"))
-        timeout = float(os.environ.get("BP_CHECK_REQUEST_TIMEOUT", "1.5"))
+        if not 1 <= health <= 65535:
+            raise ValueError
+        timeout = float(os.environ.get("BP_CHECK_REQUEST_TIMEOUT", "10"))
     except ValueError:
-        return fail("BP_SERVICE, BP_GATEWAY_FORWARD, BP_GATEWAY_HEALTH or "
-                    "BP_CHECK_REQUEST_TIMEOUT is malformed")
-    services = Path(os.environ.get("BP_SERVICES_DIR", "/opt/bp/services"))
-    try:
-        probe = read_probe(services / service / "data" / "probe")
-    except ValueError as exc:
-        return fail(str(exc))
-    try:
-        status, body = get(relay, probe.path, timeout)
-    except ConnectionRefusedError as exc:
-        return fail(f"the relay on 127.0.0.1:{relay} failed: {exc.__class__.__name__}: {exc}")
-    except (OSError, http.client.HTTPException) as exc:
-        return fail(f"the relay on 127.0.0.1:{relay} gave no HTTP answer to GET {probe.path}: "
-                    f"{exc.__class__.__name__} (is the service running?)")
-    wanted = " or ".join(str(s) for s in probe.statuses)
-    if status not in probe.statuses:
-        return fail(f"the relay :{relay} does not reach {service}: GET {probe.path} answered "
-                    f"HTTP {status}, expected {wanted} (is BP_GATEWAY_FORWARD's target "
-                    f"{service}'s port?)")
-    if probe.contains.encode("utf-8") not in body:
-        return fail(f"the relay :{relay} does not reach {service}: GET {probe.path} answered "
-                    f"HTTP {status}, but the answer does not hold {probe.contains} (is "
-                    f"BP_GATEWAY_FORWARD's target {service}'s port?)")
+        return fail("BP_SERVICE, BP_GATEWAY_HEALTH or BP_CHECK_REQUEST_TIMEOUT is malformed")
     try:
         own, own_body = get(health, "/", timeout)
     except (OSError, http.client.HTTPException) as exc:
@@ -137,15 +63,14 @@ def main() -> int:
     if (own, own_body) != (404, b"not found\n"):
         return fail(f"the health listener answered {own} for GET /, expected its own 404")
     try:
-        child, child_body = get(health, "/healthz/child", timeout)
+        status, body = get(health, "/healthz", timeout)
     except (OSError, http.client.HTTPException) as exc:
-        return fail(f"the health listener on 127.0.0.1:{health} did not answer GET "
-                    f"/healthz/child: {exc.__class__.__name__}")
-    line = (child_body.decode("utf-8", "replace").strip().splitlines() or [""])[0][:300]
-    if child != 200 or not line.startswith(f"stack-gateway: child ok: {service} up "):
-        return fail(f"the gateway does not count {service} healthy: {line or f'HTTP {child}'}")
-    print(f"stack-gateway: ok: relay :{relay} reaches {service} (GET {probe.path}: HTTP "
-          f"{status}, {probe.contains}); health listener :{health} answers")
+        return fail(f"the health listener on 127.0.0.1:{health} did not answer GET /healthz: "
+                    f"{exc.__class__.__name__}")
+    line = (body.decode("utf-8", "replace").strip().splitlines() or [""])[0][:300]
+    if status != 200 or not line.startswith(f"stack-gateway: ok: {service}: "):
+        return fail(f"the gateway does not count {service} healthy: {line or f'HTTP {status}'}")
+    print(line)
     return 0
 
 

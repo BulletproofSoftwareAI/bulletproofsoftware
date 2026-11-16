@@ -29,12 +29,11 @@ The child (calls 1 and 3):
   - the gateway keeps the restart count and the last exit (code or signal) and reports
     them in /healthz/services; while the child is down that entry is red with them, so
     the gateway stays reachable while its service crash-loops;
-  - health is the CURRENT child's: /healthz, /healthz/child and so the container's
-    health check (whose self-check asks /healthz/child) are red, and /healthz/services
-    is not green, while the child is not running, waits in backoff, or has run less than
-    BP_GATEWAY_SETTLE seconds (CHILD_SETTLE_S); after a run shorter than STABLE_RUN_S
-    (a crash loop, as the backoff counts it) the next run counts only once it has run
-    STABLE_RUN_S, so a crash loop never reads green, whatever answers on the port;
+  - health is the CURRENT child's: no health surface is green while the child is not
+    running, waits in backoff, or has run less than BP_GATEWAY_SETTLE seconds
+    (CHILD_SETTLE_S); after a run shorter than STABLE_RUN_S (a crash loop, as the
+    backoff counts it) the next run counts only once it has run STABLE_RUN_S, so a crash
+    loop never reads green, whatever answers on the port;
   - SIGTERM or SIGINT goes to the child's group and every adopted process; after
     BP_GATEWAY_STOP_GRACE seconds whatever is left is killed; then the gateway exits 0;
   - the gateway exits non-zero only for its own failures (a listener it cannot open, a
@@ -45,31 +44,37 @@ Two listeners:
     plain TCP relay from BP_GATEWAY_LISTEN:LISTEN to 127.0.0.1:TARGET, so HTTP,
     streaming and websockets pass unchanged; a TARGET that is the gateway's own relay or
     health port is refused at start (exit 2);
-  - health (default 0.0.0.0:8099):
-    - GET /healthz runs /opt/bp/bin/healthcheck, the same check Docker runs for this
-      container, and answers 200 when it passes and the child counts healthy (before and
-      after the check, the same run), and 503 otherwise, with its one line of reason;
-    - GET /healthz/child answers at once, without running anything: 200 "stack-gateway:
-      child ok: <name> up <n> s (run <k>)" when the current child counts healthy, else
-      503 with why (not running and why, the port held, or still settling);
+  - health (default 0.0.0.0:8099). Every path answers from ONE verdict on this container
+    (step A review 4), so none can be green while another is red:
+      1. the CURRENT child runs and counts healthy (above); else red while it is down
+         ("<name>: not running: <last exit>; restarted <n> times; next start in <s> s"),
+         amber while it settles ("<name>: starting: ..."), and nothing is run;
+      2. the service's data/check, capped at 4 s: exit 0 green, 2 amber, anything else, a
+         timeout or a missing check red; the reason is its first line (300 characters);
+      3. the relay probe: GET <path> through this gateway's own relay (127.0.0.1:LISTEN)
+         must answer one of the statuses <dir>/<name>/data/probe declares, with a body
+         that holds its marker; any other answer, none, or a missing or malformed
+         declaration is red, though the check in 2 (which asks the service's loopback
+         port directly) passed;
+      4. the child is still the same run; else red (it ended) or amber (started again).
+    Concurrent requests to any of the paths share one verdict run.
+    - GET /healthz: 200 "stack-gateway: ok: <name>: <check line>; relay :<p> reaches
+      <name> (...)" when the verdict is green, else 503 with its reason;
+    - GET /healthz/child: 200 "stack-gateway: child ok: <name> up <n> s (run <k>)" when
+      the verdict is green, else 503 with its reason;
     - GET /healthz/services (plan Revision 6, call 5; Revision 8, call 3) answers JSON
-      with one entry, named BP_SERVICE:
+      with one entry, named BP_SERVICE, the verdict:
         {"schema": "bp-service-health/1",
          "services": [{"name": ..., "state": "green|amber|red", "reason": ...,
                        "restarts": <int>, "last_exit": <str or null>}]}
-      While the child runs, the entry is the service's data/check, capped at 4 s (exit
-      0 green, 2 amber, anything else, a timeout or a missing check red; the reason is
-      the check's first line, at most 300 characters). While it is down, the entry is
-      red: "<name>: not running: <last exit>; restarted <n> times; next start in <s> s".
-      While it runs but does not count healthy yet, the entry is amber, "<name>:
-      starting: ...", and the check is not run. 200 when the entry is green, 503
-      otherwise.
-    Every check (the health command and the service's data/check) runs as the leader of
-    a session and process group of its own. At its time limit the group gets SIGTERM,
-    then SIGKILL after CHECK_TERM_GRACE_S, and the answer waits until the group is gone;
-    a check that finishes has whatever it left in its group killed. Concurrent requests
-    to one path share one run, so at most one check per path is ever running. Any other
-    path answers 404, any other method 405.
+      200 when the entry is green, 503 otherwise.
+    The container's Docker health check, /opt/bp/bin/healthcheck, asks GET /healthz
+    (through stack-gateway-check), so it is this verdict too, and also fails when the
+    health listener does not answer.
+    The service's data/check runs as the leader of a session and process group of its
+    own. At its time limit the group gets SIGTERM, then SIGKILL after CHECK_TERM_GRACE_S,
+    and the answer waits until the group is gone; a check that finishes has whatever it
+    left in its group killed. Any other path answers 404, any other method 405.
 Each listener has its own connection limit (forward 256, health 16), so idle relayed
 connections, which may stay open for IDLE_TIMEOUT_S, cannot use up the slots /healthz
 needs.
@@ -82,8 +87,6 @@ Environment:
   BP_GATEWAY_HEALTH    listen port, default 8099
   BP_GATEWAY_LISTEN    listen address, default 0.0.0.0
   BP_GATEWAY_ALLOW     comma-separated host names, default front
-  BP_GATEWAY_CHECK     health command, default /opt/bp/bin/healthcheck
-  BP_GATEWAY_CHECK_TIMEOUT  seconds, default 12
   BP_GATEWAY_STOP_GRACE     seconds the child gets after SIGTERM, default 8
   BP_GATEWAY_SETTLE         seconds a run must last before it counts healthy, default 5
   BP_GATEWAY_STABLE_RUN     seconds that make a run stable, default 60
@@ -92,6 +95,7 @@ Environment:
 from __future__ import annotations
 
 import asyncio
+import http.client
 import ipaddress
 import json
 import math
@@ -102,16 +106,18 @@ import socket
 import sys
 import time
 from pathlib import Path
+from typing import NamedTuple
 
 FORWARD_CONNECTIONS = 256
 HEALTH_CONNECTIONS = 16
 HEADER_LIMIT = 8192
 IDLE_TIMEOUT_S = 300
 SERVICE_CHECK_TIMEOUT_S = 4
+RELAY_PROBE_TIMEOUT_S = 1.5  # per request of the relay probe
+MAX_PROBE_BODY = 65536
 SERVICE_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 SCHEMA = "bp-service-health/1"
 DEFAULT_SERVICES_DIR = "/opt/bp/services"
-DEFAULT_CHECK = "/opt/bp/bin/healthcheck"
 DEFAULT_STOP_GRACE_S = 8
 FIRST_DELAY_S = 1
 MAX_DELAY_S = 30
@@ -128,6 +134,66 @@ PR_SET_CHILD_SUBREAPER = 36  # <linux/prctl.h>
 
 def log(msg: str) -> None:
     print(f"stack-gateway: {msg}", file=sys.stderr, flush=True)
+
+
+class Probe(NamedTuple):
+    """A service's relay probe, from /opt/bp/services/<svc>/data/probe."""
+    path: str
+    statuses: tuple[int, ...]
+    contains: str
+
+
+def read_probe(path: Path) -> Probe:
+    """Parse a service's data/probe; ValueError with the reason when it is not usable.
+
+    One key per line, "#" comments and blank lines ignored:
+      path /health          the path to GET (one; it starts with /)
+      status 200            the statuses that count (one or more 3-digit codes)
+      contains <text>       text only this service's answer holds (the rest of the line)
+    """
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        raise ValueError(f"no relay probe at {path}") from None
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ValueError(f"{path}: cannot be read: {exc.__class__.__name__}") from None
+    seen: dict[str, str] = {}
+    for number, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        key, _, value = line.partition(" ")
+        value = value.strip()
+        if key not in ("path", "status", "contains"):
+            raise ValueError(f"{path}: line {number}: unknown key {key[:40]}")
+        if key in seen:
+            raise ValueError(f"{path}: line {number}: {key} given twice")
+        if key == "path" and not value.startswith("/"):
+            raise ValueError(f"{path}: line {number}: the path must start with /")
+        if key == "path" and any(c in value for c in " \t"):
+            raise ValueError(f"{path}: line {number}: the path holds a space")
+        if key == "status" and not all(re.fullmatch(r"[1-5][0-9][0-9]", s)
+                                       for s in (value.split() or ["x"])):
+            raise ValueError(f"{path}: line {number}: statuses are 3-digit codes")
+        if key == "contains" and not value:
+            raise ValueError(f"{path}: line {number}: contains needs a text")
+        seen[key] = value
+    for key in ("path", "status", "contains"):
+        if key not in seen:
+            raise ValueError(f"{path}: no {key} line")
+    return Probe(seen["path"], tuple(int(s) for s in seen["status"].split()), seen["contains"])
+
+
+def http_get(port: int, path: str, timeout: float) -> tuple[int, bytes]:
+    """GET http://127.0.0.1:<port><path>: (status, at most MAX_PROBE_BODY bytes of body).
+    Blocking; the gateway runs it in a thread."""
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+    try:
+        conn.request("GET", path, headers={"User-Agent": "bp-check"})
+        resp = conn.getresponse()
+        return resp.status, resp.read(MAX_PROBE_BODY)
+    finally:
+        conn.close()
 
 
 def next_delay(previous: float | None, ran_for: float, stable_run: float = STABLE_RUN_S) -> float:
@@ -508,26 +574,37 @@ class Child:
             log(f"{self.name} did not stop within {self.stop_grace:g} s; killed what was left")
 
 
+class Verdict(NamedTuple):
+    """The one answer every health surface gives (step A review 4)."""
+    entry: dict      # the /healthz/services entry: name, state, reason, restarts, last_exit
+    line: str        # what /healthz says
+    child_line: str  # what /healthz/child says
+
+    @property
+    def green(self) -> bool:
+        return self.entry["state"] == "green"
+
+
 class Gateway:
-    def __init__(self, allow: list[str], target_port: int, check: list[str], check_timeout: float,
+    def __init__(self, allow: list[str], target_port: int, relay_port: int | None = None,
                  forward_limit: int = FORWARD_CONNECTIONS,
                  health_limit: int = HEALTH_CONNECTIONS,
                  service: str | None = None, services_dir: str = DEFAULT_SERVICES_DIR,
-                 child: Child | None = None, service_timeout: float = SERVICE_CHECK_TIMEOUT_S):
+                 child: Child | None = None, service_timeout: float = SERVICE_CHECK_TIMEOUT_S,
+                 probe_timeout: float = RELAY_PROBE_TIMEOUT_S):
         self.allow = allow
         self.target_port = target_port
-        self.check = check
-        self.check_timeout = check_timeout
+        self.relay_port = relay_port  # this gateway's own relay listener (BP_GATEWAY_FORWARD)
         self.service = service
         self.services_dir = Path(services_dir)
         self.child = child
         self.reaper = child.reaper if child is not None else Reaper(False)
         self.service_timeout = service_timeout
+        self.probe_timeout = probe_timeout
         # Separate limits: a full relay must not stop /healthz from answering.
         self.forward_slots = asyncio.Semaphore(forward_limit)
         self.health_slots = asyncio.Semaphore(health_limit)
-        self.check_task: asyncio.Task | None = None
-        self.services_task: asyncio.Task | None = None
+        self.verdict_task: asyncio.Task | None = None
 
     async def allowed(self, peer: str) -> bool:
         try:
@@ -589,47 +666,7 @@ class Gateway:
             except OSError:
                 dst.close()
 
-    # health -----------------------------------------------------------------
-
-    async def run_check(self) -> tuple[int, str]:
-        try:
-            code, out = await run_bounded(self.check, self.check_timeout, self.reaper)
-        except OSError as exc:
-            return 1, f"healthcheck: cannot run {self.check[0]}: {exc.__class__.__name__}"
-        if code is None:
-            return 1, f"healthcheck: timed out after {self.check_timeout:g}s"
-        line = (out.decode("utf-8", "replace").strip().splitlines() or ["healthcheck: no output"])[0]
-        return code, line[:300]
-
-    async def shared_check(self) -> tuple[int, str]:
-        if self.check_task is None or self.check_task.done():
-            self.check_task = asyncio.create_task(self.run_check())
-        return await asyncio.shield(self.check_task)
-
-    def child_health(self) -> tuple[bool, str]:
-        if self.child is None:
-            return False, "stack-gateway: this gateway runs no child"
-        return self.child.health()
-
-    async def healthz(self) -> tuple[int, str]:
-        """GET /healthz: the health command's answer, only for a child that counts healthy
-        before and after it (the same run): whatever answers on the service's port, a
-        child that is down, in backoff or settling is red."""
-        if self.child is None:
-            return await self.shared_check()
-        ok, why = self.child.health()
-        if not ok:
-            return 1, why[:300]
-        run = self.child.starts
-        rc, line = await self.shared_check()
-        ok, why = self.child.health()
-        if not ok:
-            return 1, why[:300]
-        if self.child.starts != run:
-            return 1, f"{self.child.name}: started again while its health check ran"
-        return rc, line
-
-    # the one service ------------------------------------------------------------
+    # health: one verdict ---------------------------------------------------------
 
     async def run_service_check(self, name: str) -> dict[str, str]:
         check = self.services_dir / name / "data" / "check"
@@ -650,34 +687,86 @@ class Gateway:
                            else f"{name}: check failed with exit code {code}")
         return {"name": name, "state": state, "reason": reason}
 
-    async def run_services(self) -> tuple[int, dict]:
-        if not self.service:
-            return 503, {"schema": SCHEMA, "services": [], "error": "BP_SERVICE is not set"}
+    async def relay_probe(self, name: str) -> tuple[bool, str]:
+        """GET the service's declared probe path through this gateway's OWN relay, so the
+        answer is what front gets for /api/<name>: (reaches the service, one line)."""
+        try:
+            probe = read_probe(self.services_dir / name / "data" / "probe")
+        except ValueError as exc:
+            return False, f"stack-gateway: {exc}"
+        relay = self.relay_port
+        if relay is None:
+            return False, "stack-gateway: this gateway has no relay listener to probe"
+        try:
+            status, body = await asyncio.wait_for(
+                asyncio.to_thread(http_get, relay, probe.path, self.probe_timeout),
+                timeout=self.probe_timeout * 2 + 1)
+        except ConnectionRefusedError as exc:
+            return False, (f"stack-gateway: the relay on 127.0.0.1:{relay} failed: "
+                           f"{exc.__class__.__name__}: {exc}")
+        except (OSError, http.client.HTTPException, asyncio.TimeoutError) as exc:
+            return False, (f"stack-gateway: the relay on 127.0.0.1:{relay} gave no HTTP answer "
+                           f"to GET {probe.path}: {exc.__class__.__name__} (is the service "
+                           f"running, and is BP_GATEWAY_FORWARD's target {name}'s port?)")
+        wanted = " or ".join(str(s) for s in probe.statuses)
+        if status not in probe.statuses:
+            return False, (f"stack-gateway: the relay :{relay} does not reach {name}: GET "
+                           f"{probe.path} answered HTTP {status}, expected {wanted} (is "
+                           f"BP_GATEWAY_FORWARD's target {name}'s port?)")
+        if probe.contains.encode("utf-8") not in body:
+            return False, (f"stack-gateway: the relay :{relay} does not reach {name}: GET "
+                           f"{probe.path} answered HTTP {status}, but the answer does not hold "
+                           f"{probe.contains} (is BP_GATEWAY_FORWARD's target {name}'s port?)")
+        return True, (f"relay :{relay} reaches {name} (GET {probe.path}: HTTP {status}, "
+                      f"{probe.contains})")
+
+    async def run_verdict(self) -> Verdict:
+        """Is this container healthy? The ONE implementation behind /healthz,
+        /healthz/child, /healthz/services and so Docker's health check (module docstring:
+        child, service check, relay probe, same run)."""
+        name = self.service or ""
         child = self.child
-        run = child.starts if child is not None else 0
-        if child is not None and not child.running:
-            entry = {"name": self.service, "state": "red", "reason": child.down_reason()[:300]}
-        elif child is not None and not child.health()[0]:
+
+        def entry(state: str, reason: str) -> dict:
+            return {"name": name, "state": state, "reason": reason[:300]}
+
+        line = ""
+        child_line = ""
+        if child is None:
+            result = entry("red", "stack-gateway: this gateway runs no child")
+        elif not child.running:
+            result = entry("red", child.down_reason())
+        elif not child.health()[0]:
             # Running, but not long enough to count: its check would test a run that may
             # be about to fail again (or whatever else answers on its port).
-            entry = {"name": self.service, "state": "amber", "reason": child.health()[1][:300]}
+            result = entry("amber", child.health()[1])
         else:
-            entry = await self.run_service_check(self.service)
-            # A run that ended while its check ran is reported down, not by that check.
-            if child is not None and not child.running:
-                entry = {"name": self.service, "state": "red",
-                         "reason": child.down_reason()[:300]}
-            elif child is not None and child.starts != run:
-                entry = {"name": self.service, "state": "amber",
-                         "reason": f"{self.service}: started again while its check ran"}
-        entry["restarts"] = child.restarts if child is not None else 0
-        entry["last_exit"] = child.last_exit if child is not None else None
-        return (200 if entry["state"] == "green" else 503), {"schema": SCHEMA, "services": [entry]}
+            run = child.starts
+            up = child.health()[1]
+            result = await self.run_service_check(name)
+            if result["state"] == "green":
+                reaches, why = await self.relay_probe(name)
+                if reaches:
+                    line = f"stack-gateway: ok: {name}: {result['reason']}; {why}"[:300]
+                    child_line = f"stack-gateway: child ok: {up}"[:300]
+                else:
+                    result = entry("red", why)
+            # A run that ended, or was replaced, while it was checked is reported as such.
+            if not child.running:
+                result = entry("red", child.down_reason())
+            elif child.starts != run:
+                result = entry("amber", f"{name}: started again while its check ran")
+        result["restarts"] = child.restarts if child is not None else 0
+        result["last_exit"] = child.last_exit if child is not None else None
+        if result["state"] != "green":
+            line = child_line = result["reason"]
+        return Verdict(result, line, child_line)
 
-    async def shared_services(self) -> tuple[int, dict]:
-        if self.services_task is None or self.services_task.done():
-            self.services_task = asyncio.create_task(self.run_services())
-        return await asyncio.shield(self.services_task)
+    async def shared_verdict(self) -> Verdict:
+        """Concurrent requests to any health path share one verdict run."""
+        if self.verdict_task is None or self.verdict_task.done():
+            self.verdict_task = asyncio.create_task(self.run_verdict())
+        return await asyncio.shield(self.verdict_task)
 
     async def health(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         async with self.health_slots:
@@ -697,19 +786,22 @@ class Gateway:
                 await self.respond(writer, 404, "not found")
             elif parts[0] not in ("GET", "HEAD"):
                 await self.respond(writer, 405, "method not allowed", head_only=False)
-            elif path == "/healthz":
-                rc, line = await self.healthz()
-                await self.respond(writer, 200 if rc == 0 else 503, line,
-                                   head_only=parts[0] == "HEAD")
-            elif path == "/healthz/child":
-                ok, why = self.child_health()
-                await self.respond(writer, 200 if ok else 503,
-                                   f"stack-gateway: child ok: {why}" if ok else why[:300],
-                                   head_only=parts[0] == "HEAD")
-            else:
-                status, report = await self.shared_services()
-                await self.respond(writer, status, json.dumps(report),
+            elif path == "/healthz/services" and not self.service:
+                report = {"schema": SCHEMA, "services": [], "error": "BP_SERVICE is not set"}
+                await self.respond(writer, 503, json.dumps(report),
                                    head_only=parts[0] == "HEAD", content_type="application/json")
+            else:
+                verdict = await self.shared_verdict()
+                status = 200 if verdict.green else 503
+                if path == "/healthz":
+                    text, kind = verdict.line, "text/plain"
+                elif path == "/healthz/child":
+                    text, kind = verdict.child_line, "text/plain"
+                else:
+                    text = json.dumps({"schema": SCHEMA, "services": [verdict.entry]})
+                    kind = "application/json"
+                await self.respond(writer, status, text, head_only=parts[0] == "HEAD",
+                                   content_type=kind)
 
     @staticmethod
     async def respond(writer: asyncio.StreamWriter, status: int, text: str,
@@ -770,17 +862,15 @@ async def amain() -> int:
                          f"(:{own}); it must be the service's loopback port")
     host = env.get("BP_GATEWAY_LISTEN", "0.0.0.0")
     allow = [n.strip() for n in env.get("BP_GATEWAY_ALLOW", "front").split(",") if n.strip()]
-    check = [env.get("BP_GATEWAY_CHECK", DEFAULT_CHECK)]
     try:
-        check_timeout = float(env.get("BP_GATEWAY_CHECK_TIMEOUT", "12"))
         stop_grace = float(env.get("BP_GATEWAY_STOP_GRACE", str(DEFAULT_STOP_GRACE_S)))
         settle = float(env.get("BP_GATEWAY_SETTLE", str(CHILD_SETTLE_S)))
         stable_run = float(env.get("BP_GATEWAY_STABLE_RUN", str(STABLE_RUN_S)))
         if not all(math.isfinite(v) and v >= 0 for v in (stop_grace, settle, stable_run)):
             raise ValueError
     except ValueError:
-        raise refuse("BP_GATEWAY_CHECK_TIMEOUT, BP_GATEWAY_STOP_GRACE, BP_GATEWAY_SETTLE and "
-                     "BP_GATEWAY_STABLE_RUN must be numbers (the last three not negative)") from None
+        raise refuse("BP_GATEWAY_STOP_GRACE, BP_GATEWAY_SETTLE and BP_GATEWAY_STABLE_RUN must "
+                     "be numbers, not negative") from None
     why_not = become_subreaper()
     if why_not is None:
         log(f"child subreaper: on: a process a run of {name} leaves behind, in its process "
@@ -791,7 +881,7 @@ async def amain() -> int:
     reaper = Reaper(why_not is None)
     child = Child(name, run, stop_grace, port=target_port, settle=settle, stable_run=stable_run,
                   reaper=reaper)
-    gw = Gateway(allow, target_port, check, check_timeout, service=name,
+    gw = Gateway(allow, target_port, relay_port=listen_port, service=name,
                  services_dir=str(services_dir), child=child)
     servers = []
     for handler, port in ((gw.forward, listen_port), (gw.health, health_port)):
