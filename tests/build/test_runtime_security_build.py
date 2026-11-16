@@ -203,7 +203,7 @@ NO_PIP_NAMES = ("-name pip -o -name 'pip[0-9]*' -o -name 'pip-*' -o -name setupt
 
 def test_the_venv_checks_name_setuptools_exactly():
     final = DOCKERFILE.read_text()
-    final = final[final.index("# Nothing the services run is writable"):]
+    final = final[final.index("# Nothing any service runs is writable"):]
     assert f"find / -xdev \\( {NO_PIP_NAMES} \\)" in final.replace("\\\n      ", "")
     assert f'find "$DEST/venv" \\( {NO_PIP_NAMES} \\) -print' in SCRIPT.read_text()
 
