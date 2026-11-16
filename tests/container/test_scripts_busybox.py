@@ -120,7 +120,8 @@ def test_scripts_under_busybox_sh(tmp_path):
         name, rc, out, err = line.split("\t")
         res[name] = (int(rc), out, err)
 
-    assert res["shell"][1] == "/bin/busybox|", "the image's /bin/sh is not BusyBox"
+    # Alpine has /bin/busybox, Wolfi (the init image) /usr/bin/busybox.
+    assert res["shell"][1] in ("/bin/busybox|", "/usr/bin/busybox|"), "/bin/sh is not BusyBox"
     assert res["python"][0] == 0, f"{image} has no /usr/bin/python3, which lib/secret reads with"
     assert res["gen1"] == (0, "", "secret: generated memory/k|")
     assert res["gen2"] == (0, "", "secret: kept memory/k|")
