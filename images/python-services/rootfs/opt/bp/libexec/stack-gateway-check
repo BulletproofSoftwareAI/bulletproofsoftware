@@ -13,6 +13,10 @@ line of reason on stdout.
   2. The health listener: GET / on 127.0.0.1:<health port> must answer the gateway's own
      404 ("not found"). /healthz is deliberately not called: it runs the container's
      healthcheck, which runs this check.
+  3. The CURRENT child: GET /healthz/child must answer 200 "stack-gateway: child ok:
+     <service> up ..." (it runs nothing). While the gateway's child is down, waits in
+     backoff, or has not run long enough to count (a crash loop never does), this is
+     red, whatever answered on the relay in 1 (step A review 3).
 
 data/probe, one key per line, "#" comments and blank lines ignored:
   path /health          the path to GET (one; it starts with /)
@@ -132,6 +136,14 @@ def main() -> int:
         return fail(f"the health listener on 127.0.0.1:{health} failed: {exc.__class__.__name__}")
     if (own, own_body) != (404, b"not found\n"):
         return fail(f"the health listener answered {own} for GET /, expected its own 404")
+    try:
+        child, child_body = get(health, "/healthz/child", timeout)
+    except (OSError, http.client.HTTPException) as exc:
+        return fail(f"the health listener on 127.0.0.1:{health} did not answer GET "
+                    f"/healthz/child: {exc.__class__.__name__}")
+    line = (child_body.decode("utf-8", "replace").strip().splitlines() or [""])[0][:300]
+    if child != 200 or not line.startswith(f"stack-gateway: child ok: {service} up "):
+        return fail(f"the gateway does not count {service} healthy: {line or f'HTTP {child}'}")
     print(f"stack-gateway: ok: relay :{relay} reaches {service} (GET {probe.path}: HTTP "
           f"{status}, {probe.contains}); health listener :{health} answers")
     return 0

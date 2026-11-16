@@ -1251,7 +1251,9 @@ def test_a_detached_server_of_a_failed_run_never_reads_green(start_gateway, tmp_
             assert f"not started again while 127.0.0.1:{port} is in use" in reason, reason
             assert f"127.0.0.1:{port} is in use, so svc is not started again" in gw.stderr()
             kill_all(first)
-            wait_until(lambda: len(runs.read_text().split()) >= 2, timeout_s=40)
+            # The next run starts a server of its own, which then blocks the one after.
+            wait_until(lambda: len(pids_in(pids)) >= 2, timeout_s=40)
+            assert len(runs.read_text().split()) == 2
     finally:
         kill_all(pids_in(pids))
 

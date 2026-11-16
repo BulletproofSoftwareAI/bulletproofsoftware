@@ -13,14 +13,30 @@ network: every container drops all capabilities, NET_RAW included.
 The child (calls 1 and 3):
   - a name that is not a service name, or has no executable <dir>/<name>/run, is
     refused before anything listens or starts (exit 2);
-  - the child runs in its own process group; when it exits, whatever is left of that
-    group is killed and the child is started again after 1 s, then 2, 4 and so on up to
-    30 s; a run of at least STABLE_RUN_S starts the wait at 1 s again;
+  - the child runs in its own session and process group. On Linux the gateway is also a
+    child subreaper (prctl PR_SET_CHILD_SUBREAPER, which needs no capability), so every
+    descendant whose parent exits, one a run detached into a session of its own
+    included, is re-parented to the gateway rather than to docker-init; the gateway
+    reaps them. When the child exits, its group and every process the gateway adopted
+    get SIGTERM, then SIGKILL after BP_GATEWAY_STOP_GRACE seconds, and are reaped,
+    again for whatever those kills orphan, before the next start. Off Linux there is
+    no subreaper (the gateway logs it), and only the group is ended;
+  - the child is started again after 1 s, then 2, 4 and so on up to 30 s; a run of at
+    least STABLE_RUN_S starts the wait at 1 s again. A restart is not made while
+    something still answers on the service's loopback port (BP_GATEWAY_FORWARD's
+    target): a process of an earlier run must never stand in for the new one. The child
+    stays down, red with that reason, and the next try follows the same backoff;
   - the gateway keeps the restart count and the last exit (code or signal) and reports
     them in /healthz/services; while the child is down that entry is red with them, so
     the gateway stays reachable while its service crash-loops;
-  - SIGTERM or SIGINT goes to the child's group; after BP_GATEWAY_STOP_GRACE seconds a
-    child still running is killed; then the gateway exits 0;
+  - health is the CURRENT child's: /healthz, /healthz/child and so the container's
+    health check (whose self-check asks /healthz/child) are red, and /healthz/services
+    is not green, while the child is not running, waits in backoff, or has run less than
+    BP_GATEWAY_SETTLE seconds (CHILD_SETTLE_S); after a run shorter than STABLE_RUN_S
+    (a crash loop, as the backoff counts it) the next run counts only once it has run
+    STABLE_RUN_S, so a crash loop never reads green, whatever answers on the port;
+  - SIGTERM or SIGINT goes to the child's group and every adopted process; after
+    BP_GATEWAY_STOP_GRACE seconds whatever is left is killed; then the gateway exits 0;
   - the gateway exits non-zero only for its own failures (a listener it cannot open, a
     malformed setting), and Docker's restart policy restarts the container.
 
@@ -31,8 +47,11 @@ Two listeners:
     health port is refused at start (exit 2);
   - health (default 0.0.0.0:8099):
     - GET /healthz runs /opt/bp/bin/healthcheck, the same check Docker runs for this
-      container, and answers 200 when it passes and 503 when it fails, with its one
-      line of reason;
+      container, and answers 200 when it passes and the child counts healthy (before and
+      after the check, the same run), and 503 otherwise, with its one line of reason;
+    - GET /healthz/child answers at once, without running anything: 200 "stack-gateway:
+      child ok: <name> up <n> s (run <k>)" when the current child counts healthy, else
+      503 with why (not running and why, the port held, or still settling);
     - GET /healthz/services (plan Revision 6, call 5; Revision 8, call 3) answers JSON
       with one entry, named BP_SERVICE:
         {"schema": "bp-service-health/1",
@@ -42,7 +61,9 @@ Two listeners:
       0 green, 2 amber, anything else, a timeout or a missing check red; the reason is
       the check's first line, at most 300 characters). While it is down, the entry is
       red: "<name>: not running: <last exit>; restarted <n> times; next start in <s> s".
-      200 when the entry is green, 503 otherwise.
+      While it runs but does not count healthy yet, the entry is amber, "<name>:
+      starting: ...", and the check is not run. 200 when the entry is green, 503
+      otherwise.
     Every check (the health command and the service's data/check) runs as the leader of
     a session and process group of its own. At its time limit the group gets SIGTERM,
     then SIGKILL after CHECK_TERM_GRACE_S, and the answer waits until the group is gone;
@@ -64,6 +85,8 @@ Environment:
   BP_GATEWAY_CHECK     health command, default /opt/bp/bin/healthcheck
   BP_GATEWAY_CHECK_TIMEOUT  seconds, default 12
   BP_GATEWAY_STOP_GRACE     seconds the child gets after SIGTERM, default 8
+  BP_GATEWAY_SETTLE         seconds a run must last before it counts healthy, default 5
+  BP_GATEWAY_STABLE_RUN     seconds that make a run stable, default 60
 """
 
 from __future__ import annotations
@@ -93,20 +116,63 @@ DEFAULT_STOP_GRACE_S = 8
 FIRST_DELAY_S = 1
 MAX_DELAY_S = 30
 STABLE_RUN_S = 60
+# A run counts healthy once it has run this long: under the compose health check's 10 s
+# interval, so the first check Docker runs can pass (tests pin both).
+CHILD_SETTLE_S = 5
 CHECK_TERM_GRACE_S = 1.0  # after SIGTERM to a timed-out check's group, before SIGKILL
 GROUP_GONE_WAIT_S = 2.0   # how long to wait for a killed group's members to disappear
+END_ROUNDS = 5            # rounds of ending a run's leftovers (each kill can orphan more)
+REAP_EVERY_S = 1.0        # how often adopted processes that exited are reaped
+PR_SET_CHILD_SUBREAPER = 36  # <linux/prctl.h>
 
 
 def log(msg: str) -> None:
     print(f"stack-gateway: {msg}", file=sys.stderr, flush=True)
 
 
-def next_delay(previous: float | None, ran_for: float) -> float:
+def next_delay(previous: float | None, ran_for: float, stable_run: float = STABLE_RUN_S) -> float:
     """The wait before the next start: 1 s, then twice the last wait, at most 30 s; a run
     of at least STABLE_RUN_S starts again at 1 s."""
-    if previous is None or ran_for >= STABLE_RUN_S:
+    if previous is None or ran_for >= stable_run:
         return FIRST_DELAY_S
     return min(previous * 2, MAX_DELAY_S)
+
+
+def become_subreaper() -> str | None:
+    """Make this process a child subreaper (Linux): None when it is one, else why not."""
+    if not sys.platform.startswith("linux"):
+        return f"not Linux: {sys.platform}"
+    try:
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.prctl(PR_SET_CHILD_SUBREAPER, ctypes.c_ulong(1), ctypes.c_ulong(0),
+                      ctypes.c_ulong(0), ctypes.c_ulong(0)) != 0:
+            return f"prctl(PR_SET_CHILD_SUBREAPER) failed: {os.strerror(ctypes.get_errno())}"
+    except (ImportError, OSError, AttributeError) as exc:
+        return f"prctl is not available: {exc.__class__.__name__}"
+    return None
+
+
+def children_of(pid: int) -> list[int]:
+    """The processes whose parent is ``pid``, from /proc (Linux); [] without /proc."""
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return []
+    out = []
+    for name in names:
+        if not name.isdigit():
+            continue
+        try:
+            with open(f"/proc/{name}/stat", "rb") as f:
+                stat = f.read()
+            # pid (comm) state ppid ...: comm may hold spaces and parentheses.
+            ppid = int(stat[stat.rindex(b")") + 2:].split()[1])
+        except (OSError, ValueError, IndexError):
+            continue
+        if ppid == pid:
+            out.append(int(name))
+    return out
 
 
 def describe_exit(returncode: int) -> str:
@@ -137,16 +203,126 @@ def signal_group(pgid: int, sig: int) -> None:
         pass
 
 
-async def wait_group_gone(pgid: int, within_s: float) -> bool:
+class Reaper:
+    """The gateway's children that asyncio does not wait for ("adopted"): with the gateway
+    a child subreaper, every descendant whose parent exits is re-parented to it, a process
+    a run detached into a session of its own included. Spawns, and the scans that find
+    adopted processes, hold one lock, so a process asyncio has just started is never taken
+    for an adopted one, and an adopted pid is reaped only here, so it cannot be reused
+    between the scan that finds it and the signal sent to it. Disabled (off Linux, or when
+    prctl fails) it finds nothing, and the gateway ends process groups only."""
+
+    def __init__(self, enabled: bool):
+        self.enabled = enabled
+        self.managed: set[int] = set()  # the pids asyncio waits for
+        self.lock = asyncio.Lock()
+
+    async def spawn(self, *argv: str, **kwargs) -> asyncio.subprocess.Process:
+        async with self.lock:
+            proc = await asyncio.create_subprocess_exec(*argv, **kwargs)
+            self.managed.add(proc.pid)
+        return proc
+
+    def done(self, proc: asyncio.subprocess.Process) -> None:
+        """``proc`` has been waited for (asyncio reaped it)."""
+        self.managed.discard(proc.pid)
+
+    def _reap(self) -> list[int]:
+        """Reap the adopted processes that have exited; returns the ones still there.
+        Call with the lock held."""
+        if not self.enabled:
+            return []
+        left = []
+        for pid in children_of(os.getpid()):
+            if pid in self.managed:
+                continue
+            try:
+                done, _ = os.waitpid(pid, os.WNOHANG)
+            except ChildProcessError:
+                continue
+            if done == 0:
+                left.append(pid)
+        return left
+
+    async def reap(self) -> list[int]:
+        async with self.lock:
+            return self._reap()
+
+    async def reap_forever(self) -> None:
+        while True:
+            await asyncio.sleep(REAP_EVERY_S)
+            await self.reap()
+
+    @staticmethod
+    def _send(pgid: int | None, pids: list[int], sig: int) -> None:
+        if pgid is not None:
+            signal_group(pgid, sig)
+        for pid in pids:
+            try:
+                os.kill(pid, sig)
+            except (ProcessLookupError, PermissionError):
+                pass
+
+    async def _still_there(self, pgid: int | None, pids: list[int],
+                           proc: asyncio.subprocess.Process | None, within_s: float) -> bool:
+        """Wait up to ``within_s`` for group ``pgid``, ``proc`` and ``pids`` to be gone
+        (reaping meanwhile); True when any of them is still there."""
+        deadline = time.monotonic() + within_s
+        while True:
+            async with self.lock:
+                left = [p for p in self._reap() if p in pids]
+            there = bool(left) or (pgid is not None and group_alive(pgid)) or (
+                proc is not None and proc.returncode is None)
+            if not there:
+                return False
+            if time.monotonic() >= deadline:
+                return True
+            await asyncio.sleep(0.02)
+
+    async def end(self, pgid: int | None, grace: float,
+                  proc: asyncio.subprocess.Process | None = None) -> bool:
+        """End what is left of a run: SIGTERM to process group ``pgid`` (with ``proc``,
+        its still running leader) and every adopted process; SIGKILL after ``grace``
+        seconds to whatever is still there; reap; again for what those kills orphaned, up
+        to END_ROUNDS times. True when something needed SIGKILL."""
+        killed = False
+        for _ in range(END_ROUNDS):
+            async with self.lock:
+                targets = self._reap()
+                group = pgid is not None and group_alive(pgid)
+                running = proc is not None and proc.returncode is None
+                if not (targets or group or running):
+                    return killed
+                self._send(pgid if group or running else None, targets, signal.SIGTERM)
+            if await self._still_there(pgid, targets, proc, grace):
+                killed = True
+                async with self.lock:
+                    still = [p for p in self._reap() if p in targets]
+                    live = pgid if pgid is not None and group_alive(pgid) else None
+                    self._send(live, still, signal.SIGKILL)
+                if await self._still_there(pgid, targets, proc, GROUP_GONE_WAIT_S):
+                    log(f"processes of an ended run are still there after SIGKILL: "
+                        f"group {pgid}, {len(targets)} adopted")
+        log(f"processes kept appearing after {END_ROUNDS} rounds of ending a run")
+        return killed
+
+
+async def wait_group_gone(pgid: int, within_s: float, reaper: Reaper | None = None) -> bool:
+    """Wait for process group ``pgid`` to be gone; members the gateway adopted (their
+    leader exited) are reaped meanwhile, or their zombies would keep the group."""
     deadline = time.monotonic() + within_s
-    while group_alive(pgid):
+    while True:
+        if reaper is not None:
+            await reaper.reap()
+        if not group_alive(pgid):
+            return True
         if time.monotonic() >= deadline:
             return False
         await asyncio.sleep(0.02)
-    return True
 
 
-async def run_bounded(argv: list[str], timeout: float) -> tuple[int | None, bytes]:
+async def run_bounded(argv: list[str], timeout: float,
+                      reaper: Reaper | None = None) -> tuple[int | None, bytes]:
     """Run ``argv`` as the leader of a session and process group of its own, with stdout
     and stderr captured. Returns (returncode, output), or (None, output so far) when it
     ran out of time. Either way the whole group is ended before this returns: at the time
@@ -154,7 +330,8 @@ async def run_bounded(argv: list[str], timeout: float) -> tuple[int | None, byte
     whatever the command left in its group. A group id stays allocated while any member
     lives, so signalling it after the leader is reaped reaches only that group.
     OSError when the command cannot be started."""
-    proc = await asyncio.create_subprocess_exec(
+    spawn = reaper.spawn if reaper is not None else asyncio.create_subprocess_exec
+    proc = await spawn(
         *argv, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT, start_new_session=True)
     pgid = proc.pid
@@ -172,13 +349,15 @@ async def run_bounded(argv: list[str], timeout: float) -> tuple[int | None, byte
     except asyncio.TimeoutError:
         code = None
         signal_group(pgid, signal.SIGTERM)
-        if not await wait_group_gone(pgid, CHECK_TERM_GRACE_S):
+        if not await wait_group_gone(pgid, CHECK_TERM_GRACE_S, reaper):
             signal_group(pgid, signal.SIGKILL)
     # What a finished command left behind goes too; that also closes every copy of the
     # output pipe, so the reader sees its end.
     signal_group(pgid, signal.SIGKILL)
     await proc.wait()
-    if not await wait_group_gone(pgid, GROUP_GONE_WAIT_S):
+    if reaper is not None:
+        reaper.done(proc)
+    if not await wait_group_gone(pgid, GROUP_GONE_WAIT_S, reaper):
         log(f"a check's process group {pgid} is still there after SIGKILL")
     try:
         await asyncio.wait_for(reader, timeout=1)
@@ -190,14 +369,23 @@ async def run_bounded(argv: list[str], timeout: float) -> tuple[int | None, byte
 class Child:
     """The one service process: started, watched and restarted with backoff."""
 
-    def __init__(self, name: str, run: Path, stop_grace: float):
+    def __init__(self, name: str, run: Path, stop_grace: float, port: int | None = None,
+                 settle: float = CHILD_SETTLE_S, stable_run: float = STABLE_RUN_S,
+                 reaper: Reaper | None = None):
         self.name = name
         self.run = run
         self.stop_grace = stop_grace
+        self.port = port  # the service's loopback port (BP_GATEWAY_FORWARD's target)
+        self.settle = settle
+        self.stable_run = stable_run
+        self.reaper = reaper or Reaper(False)
         self.proc: asyncio.subprocess.Process | None = None
         self.starts = 0  # runs started, so a report can tell one run from the next
         self.restarts = 0
         self.last_exit: str | None = None
+        self.started_at: float | None = None  # monotonic time the current run started
+        self.last_run_s: float | None = None  # how long the last finished run lasted
+        self.blocked = False  # the last try found the service's port in use
         self.next_start: float | None = None  # monotonic time of the next start, while down
         self.stopping = False
         self.wake = asyncio.Event()
@@ -209,14 +397,53 @@ class Child:
     def down_reason(self) -> str:
         wait = max(0, math.ceil((self.next_start or time.monotonic()) - time.monotonic()))
         times = "time" if self.restarts == 1 else "times"
-        return (f"{self.name}: not running: {self.last_exit or 'not started yet'}; restarted "
-                f"{self.restarts} {times}; next start in {wait} s")
+        held = (f"; not started again while 127.0.0.1:{self.port} is in use"
+                if self.blocked else "")
+        return (f"{self.name}: not running: {self.last_exit or 'not started yet'}{held}; "
+                f"restarted {self.restarts} {times}; next start in {wait} s")
+
+    def needed_up(self) -> float:
+        """How long the current run must last before it counts healthy: the settle time,
+        or a stable run's after a run that was not one (a crash loop)."""
+        if self.last_run_s is not None and self.last_run_s < self.stable_run:
+            return max(self.settle, self.stable_run)
+        return self.settle
+
+    def health(self) -> tuple[bool, str]:
+        """(counts healthy, one line of why) for the CURRENT run."""
+        if not self.running or self.started_at is None:
+            return False, self.down_reason()
+        up = time.monotonic() - self.started_at
+        need = self.needed_up()
+        if up < need:
+            because = ""
+            if need > self.settle:
+                because = (f", because its last run lasted {self.last_run_s:.0f} s (under "
+                           f"{self.stable_run:g} s)")
+            return False, (f"{self.name}: starting: up {int(up)} s of the {need:g} s it must "
+                           f"run before it counts healthy{because}")
+        return True, f"{self.name} up {int(up)} s (run {self.starts})"
+
+    async def port_in_use(self) -> bool:
+        """Whether something answers on 127.0.0.1:<port>. No answer in time counts as in
+        use: a connection to a loopback port nothing holds is refused at once."""
+        if self.port is None:
+            return False
+        try:
+            _, writer = await asyncio.wait_for(
+                asyncio.open_connection("127.0.0.1", self.port), timeout=1)
+        except asyncio.TimeoutError:
+            return True
+        except OSError:
+            return False
+        writer.close()
+        return True
 
     async def start(self) -> None:
         try:
             # Its own session and process group, so a stop or a restart reaches every
-            # process the service started.
-            self.proc = await asyncio.create_subprocess_exec(
+            # process the service started that stays in it.
+            self.proc = await self.reaper.spawn(
                 str(self.run), stdin=asyncio.subprocess.DEVNULL, start_new_session=True)
         except OSError as exc:
             self.proc = None
@@ -224,55 +451,61 @@ class Child:
             log(f"{self.name}: {self.last_exit}")
             return
         self.starts += 1
+        self.started_at = time.monotonic()
         log(f"started {self.name} (pid {self.proc.pid})")
-
-    def kill_group(self, sig: int) -> None:
-        if self.proc is None:
-            return
-        try:
-            os.killpg(self.proc.pid, sig)
-        except (ProcessLookupError, PermissionError):
-            pass
 
     async def supervise(self) -> None:
         delay: float | None = None
+        tried = False
         while not self.stopping:
             began = time.monotonic()
-            await self.start()
-            if self.proc is not None:
-                code = await self.proc.wait()
-                # Whatever the service left in its group goes with it, so the next run
-                # starts clean.
-                self.kill_group(signal.SIGKILL)
-                self.last_exit = describe_exit(code)
+            ran_for = 0.0
+            # A restart waits while something still answers on the service's port: a
+            # process of an earlier run must not stand in for the new one.
+            self.blocked = tried and await self.port_in_use()
+            if self.blocked:
+                await self.reaper.end(None, self.stop_grace)  # one adopted since
+                self.blocked = await self.port_in_use()
+            if not self.blocked:
+                if tried:
+                    self.restarts += 1
+                tried = True
+                await self.start()
+                if self.proc is not None:
+                    code = await self.proc.wait()
+                    self.reaper.done(self.proc)
+                    ran_for = time.monotonic() - began
+                    self.last_run_s = ran_for
+                    self.last_exit = describe_exit(code)
+                    if self.stopping:
+                        return
+                    # What the run left, in its group or adopted by the gateway, goes
+                    # before the next one starts.
+                    await self.reaper.end(self.proc.pid, self.stop_grace)
             if self.stopping:
                 return
-            delay = next_delay(delay, time.monotonic() - began)
+            delay = next_delay(delay, ran_for, self.stable_run)
             self.next_start = time.monotonic() + delay
-            log(f"{self.name} {self.last_exit}; restart {self.restarts + 1} in {delay:g} s")
+            if self.blocked:
+                log(f"127.0.0.1:{self.port} is in use, so {self.name} is not started again "
+                    f"(a process of an earlier run may hold it); next try in {delay:g} s")
+            else:
+                log(f"{self.name} {self.last_exit}; restart {self.restarts + 1} in {delay:g} s")
             self.wake.clear()
             try:
                 await asyncio.wait_for(self.wake.wait(), timeout=delay)
             except asyncio.TimeoutError:
                 pass
             self.next_start = None
-            if self.stopping:
-                return
-            self.restarts += 1
 
     async def stop(self) -> None:
+        """SIGTERM to the running child's group and every adopted process; SIGKILL after
+        the stop grace to whatever is left; reap."""
         self.stopping = True
         self.wake.set()
-        if not self.running:
-            return
-        self.kill_group(signal.SIGTERM)
-        try:
-            await asyncio.wait_for(self.proc.wait(), timeout=self.stop_grace)
-        except asyncio.TimeoutError:
-            log(f"{self.name} did not stop within {self.stop_grace:g} s; killing it")
-            self.kill_group(signal.SIGKILL)
-            await self.proc.wait()
-        self.kill_group(signal.SIGKILL)
+        proc = self.proc if self.running else None
+        if await self.reaper.end(proc.pid if proc else None, self.stop_grace, proc=proc):
+            log(f"{self.name} did not stop within {self.stop_grace:g} s; killed what was left")
 
 
 class Gateway:
@@ -288,6 +521,7 @@ class Gateway:
         self.service = service
         self.services_dir = Path(services_dir)
         self.child = child
+        self.reaper = child.reaper if child is not None else Reaper(False)
         self.service_timeout = service_timeout
         # Separate limits: a full relay must not stop /healthz from answering.
         self.forward_slots = asyncio.Semaphore(forward_limit)
@@ -359,7 +593,7 @@ class Gateway:
 
     async def run_check(self) -> tuple[int, str]:
         try:
-            code, out = await run_bounded(self.check, self.check_timeout)
+            code, out = await run_bounded(self.check, self.check_timeout, self.reaper)
         except OSError as exc:
             return 1, f"healthcheck: cannot run {self.check[0]}: {exc.__class__.__name__}"
         if code is None:
@@ -372,6 +606,29 @@ class Gateway:
             self.check_task = asyncio.create_task(self.run_check())
         return await asyncio.shield(self.check_task)
 
+    def child_health(self) -> tuple[bool, str]:
+        if self.child is None:
+            return False, "stack-gateway: this gateway runs no child"
+        return self.child.health()
+
+    async def healthz(self) -> tuple[int, str]:
+        """GET /healthz: the health command's answer, only for a child that counts healthy
+        before and after it (the same run): whatever answers on the service's port, a
+        child that is down, in backoff or settling is red."""
+        if self.child is None:
+            return await self.shared_check()
+        ok, why = self.child.health()
+        if not ok:
+            return 1, why[:300]
+        run = self.child.starts
+        rc, line = await self.shared_check()
+        ok, why = self.child.health()
+        if not ok:
+            return 1, why[:300]
+        if self.child.starts != run:
+            return 1, f"{self.child.name}: started again while its health check ran"
+        return rc, line
+
     # the one service ------------------------------------------------------------
 
     async def run_service_check(self, name: str) -> dict[str, str]:
@@ -380,7 +637,7 @@ class Gateway:
             return {"name": name, "state": "red",
                     "reason": f"{name}: no executable health check at {check}"}
         try:
-            code, out = await run_bounded([str(check)], self.service_timeout)
+            code, out = await run_bounded([str(check)], self.service_timeout, self.reaper)
         except OSError as exc:
             return {"name": name, "state": "red",
                     "reason": f"{name}: cannot run {check}: {exc.__class__.__name__}"}
@@ -400,12 +657,19 @@ class Gateway:
         run = child.starts if child is not None else 0
         if child is not None and not child.running:
             entry = {"name": self.service, "state": "red", "reason": child.down_reason()[:300]}
+        elif child is not None and not child.health()[0]:
+            # Running, but not long enough to count: its check would test a run that may
+            # be about to fail again (or whatever else answers on its port).
+            entry = {"name": self.service, "state": "amber", "reason": child.health()[1][:300]}
         else:
             entry = await self.run_service_check(self.service)
             # A run that ended while its check ran is reported down, not by that check.
-            if child is not None and (not child.running or child.starts != run):
+            if child is not None and not child.running:
                 entry = {"name": self.service, "state": "red",
                          "reason": child.down_reason()[:300]}
+            elif child is not None and child.starts != run:
+                entry = {"name": self.service, "state": "amber",
+                         "reason": f"{self.service}: started again while its check ran"}
         entry["restarts"] = child.restarts if child is not None else 0
         entry["last_exit"] = child.last_exit if child is not None else None
         return (200 if entry["state"] == "green" else 503), {"schema": SCHEMA, "services": [entry]}
@@ -429,13 +693,18 @@ class Gateway:
             path = parts[1].split("?", 1)[0] if len(parts) == 3 else ""
             if len(parts) != 3 or not parts[2].startswith("HTTP/1."):
                 await self.respond(writer, 400, "bad request")
-            elif path not in ("/healthz", "/healthz/services"):
+            elif path not in ("/healthz", "/healthz/services", "/healthz/child"):
                 await self.respond(writer, 404, "not found")
             elif parts[0] not in ("GET", "HEAD"):
                 await self.respond(writer, 405, "method not allowed", head_only=False)
             elif path == "/healthz":
-                rc, line = await self.shared_check()
+                rc, line = await self.healthz()
                 await self.respond(writer, 200 if rc == 0 else 503, line,
+                                   head_only=parts[0] == "HEAD")
+            elif path == "/healthz/child":
+                ok, why = self.child_health()
+                await self.respond(writer, 200 if ok else 503,
+                                   f"stack-gateway: child ok: {why}" if ok else why[:300],
                                    head_only=parts[0] == "HEAD")
             else:
                 status, report = await self.shared_services()
@@ -505,9 +774,23 @@ async def amain() -> int:
     try:
         check_timeout = float(env.get("BP_GATEWAY_CHECK_TIMEOUT", "12"))
         stop_grace = float(env.get("BP_GATEWAY_STOP_GRACE", str(DEFAULT_STOP_GRACE_S)))
+        settle = float(env.get("BP_GATEWAY_SETTLE", str(CHILD_SETTLE_S)))
+        stable_run = float(env.get("BP_GATEWAY_STABLE_RUN", str(STABLE_RUN_S)))
+        if not all(math.isfinite(v) and v >= 0 for v in (stop_grace, settle, stable_run)):
+            raise ValueError
     except ValueError:
-        raise refuse("BP_GATEWAY_CHECK_TIMEOUT and BP_GATEWAY_STOP_GRACE must be numbers") from None
-    child = Child(name, run, stop_grace)
+        raise refuse("BP_GATEWAY_CHECK_TIMEOUT, BP_GATEWAY_STOP_GRACE, BP_GATEWAY_SETTLE and "
+                     "BP_GATEWAY_STABLE_RUN must be numbers (the last three not negative)") from None
+    why_not = become_subreaper()
+    if why_not is None:
+        log(f"child subreaper: on: a process a run of {name} leaves behind, in its process "
+            f"group or not, is this gateway's to end before the next run")
+    else:
+        log(f"no child subreaper ({why_not}); a process that leaves {name}'s process group "
+            f"can outlive its run")
+    reaper = Reaper(why_not is None)
+    child = Child(name, run, stop_grace, port=target_port, settle=settle, stable_run=stable_run,
+                  reaper=reaper)
     gw = Gateway(allow, target_port, check, check_timeout, service=name,
                  services_dir=str(services_dir), child=child)
     servers = []
@@ -527,15 +810,19 @@ async def amain() -> int:
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, lambda s=sig: (received.append(s.name), stop.set()))
     supervisor = asyncio.create_task(child.supervise())
+    reaping = asyncio.create_task(reaper.reap_forever()) if reaper.enabled else None
     stopper = asyncio.create_task(stop.wait())
     await asyncio.wait({supervisor, stopper}, return_when=asyncio.FIRST_COMPLETED)
     log(f"stopping: {', '.join(received) or 'the supervisor ended'}; stopping {name}")
     await child.stop()
-    supervisor.cancel()
-    try:
-        await supervisor
-    except asyncio.CancelledError:
-        pass
+    for task in (supervisor, reaping):
+        if task is None:
+            continue
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
     for srv in servers:
         srv.close()
     return 0

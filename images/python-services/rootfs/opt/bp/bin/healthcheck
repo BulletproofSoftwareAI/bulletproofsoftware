@@ -10,8 +10,10 @@
 #      contract, an executable that exercises the function (not a port) and prints one
 #      line of reason;
 #   2. the gateway self-check, /opt/bp/libexec/stack-gateway-check: the relay reaches this
-#      service (the answer its data/probe declares) and the health listener answers its
-#      own 404.
+#      service (the answer its data/probe declares), the health listener answers its own
+#      404, and the gateway counts its CURRENT child healthy (GET /healthz/child: running,
+#      and long enough; so a crash loop is unhealthy, whatever answers on the service's
+#      port).
 # Each check runs under run-bounded (the init image's lib/run-bounded, the same file): in
 # a session and process group of its own, and at the time limit, or when it exits, the
 # whole group is killed, so nothing a check started outlives it, whatever it does with
