@@ -261,7 +261,7 @@ def test_shared_secret_copies_match(stack):
         "postgres/bp-health firststart/postgres-bp-health same",
         "qdrant/api-key firststart/qdrant-api-key same"]
     health = stack.run("init", [], entrypoint="/opt/bp/bin/healthcheck")
-    assert (health.returncode, health.stdout) == (0, "healthcheck: ok: 14 secrets in place\n"), health
+    assert (health.returncode, health.stdout) == (0, "healthcheck: ok: 16 secrets in place\n"), health
     # firststart sees only its own directory, with its own group (it is a one-shot, so a
     # throwaway container of the service is listed).
     listing = stack.run("firststart", ["-c", "ls /secrets; echo --; ls /secrets/firststart; "
@@ -301,4 +301,4 @@ def test_shared_secret_copies_match(stack):
     assert [part.split() for part in listing.stdout.split("--\n")] == [
         ["project-state"], ["token"], ["7300", "7006"]], listing.stdout
     health = stack.run("init", [], entrypoint="/opt/bp/bin/healthcheck")
-    assert (health.returncode, health.stdout) == (0, "healthcheck: ok: 14 secrets in place\n"), health
+    assert (health.returncode, health.stdout) == (0, "healthcheck: ok: 16 secrets in place\n"), health
