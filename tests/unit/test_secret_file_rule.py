@@ -100,8 +100,8 @@ def test_reader_refuses_links_non_regular_files_and_size(tmp_path):
     cases = {link: "secret L is a symbolic link; refused",
              fifo: "secret L is not a regular file",
              good.parent / "dir": "secret L is not a regular file",
-             linked_dir / "name": "the directory of secret L is a symbolic link or not a "
-                                  "directory; refused",
+             linked_dir / "name": f"the path of secret L has a symbolic link or a "
+                                  f"non-directory at {linked_dir}; refused",
              big: "secret L is larger than 8192 bytes"}
     for path, want in cases.items():
         with pytest.raises(mod.SecretFileError) as err:
@@ -110,6 +110,115 @@ def test_reader_refuses_links_non_regular_files_and_size(tmp_path):
     with pytest.raises(mod.SecretFileError) as err:
         mod.read(good.parent / "absent", "L")
     assert (err.value.code, err.value.reason) == (mod.ABSENT, "secret L is absent")
+
+
+# --- no symbolic link anywhere on the path (step A review 5, finding 2) ------------------
+
+
+def linked_at(tmp_path: Path, depth: str) -> tuple[Path, Path]:
+    """A real secret at <tmp>/real/a/b/svc/name (0440) and a path to it through ONE
+    symbolic link at ``depth``: the first directory below the test's base, one in the
+    middle, or the file's own directory. Each linked path names the real file."""
+    real = tmp_path / "real" / "a" / "b" / "svc"
+    real.mkdir(parents=True)
+    real.chmod(0o750)
+    f = real / "name"
+    f.write_text(VALUE)
+    f.chmod(0o440)
+    base = tmp_path / depth
+    base.mkdir()
+    if depth == "first":
+        (base / "a").symlink_to(tmp_path / "real" / "a")
+        where = base / "a"
+    elif depth == "middle":
+        (base / "a").mkdir()
+        (base / "a" / "b").symlink_to(tmp_path / "real" / "a" / "b")
+        where = base / "a" / "b"
+    else:
+        (base / "a" / "b").mkdir(parents=True)
+        (base / "a" / "b" / "svc").symlink_to(real)
+        where = base / "a" / "b" / "svc"
+    path = base / "a" / "b" / "svc" / "name"
+    assert path.read_text() == VALUE  # the premise: open() would follow the link
+    return path, where
+
+
+@pytest.mark.parametrize("depth", ["first", "middle", "immediate"])
+def test_reader_refuses_a_symbolic_link_at_any_depth_of_the_path(tmp_path, depth):
+    """Finding 2 (secretfile.py:80): O_NOFOLLOW on the last directory left every earlier
+    component to os.open(), which followed it, so /tmp/link/real/token was read. Now the
+    path is walked from / one directory at a time with O_NOFOLLOW, and a link at any depth
+    is refused before the file is opened."""
+    mod = load(READER)
+    path, where = linked_at(tmp_path, depth)
+    with pytest.raises(mod.SecretFileError) as err:
+        mod.read(path, "L")
+    assert (err.value.code, err.value.reason) == (
+        mod.REFUSED, f"the path of secret L has a symbolic link or a non-directory at {where}; "
+                     f"refused"), err.value.reason
+    assert VALUE not in err.value.reason
+
+
+@pytest.mark.skipif(not Path("/var").is_symlink(), reason="no system link at / to walk through")
+def test_reader_refuses_a_link_at_the_first_component_below_the_root(tmp_path):
+    """The first component of the path itself (macOS: /var is a link to private/var): the
+    same file is read by its real path and refused through the link."""
+    mod = load(READER)
+    f = secret_file(tmp_path, 0o440)
+    real = f.resolve()
+    assert real.parts[1] == "private", real
+    through = Path("/", *real.parts[2:])
+    assert through.read_text() == VALUE
+    assert mod.read(real, "L") == VALUE.encode()
+    with pytest.raises(mod.SecretFileError) as err:
+        mod.read(through, "L")
+    assert err.value.reason == (f"the path of secret L has a symbolic link or a non-directory "
+                                f"at /{real.parts[2]}; refused"), err.value.reason
+
+
+def test_reader_refuses_a_linked_file_dot_dot_and_a_relative_path(tmp_path, monkeypatch):
+    mod = load(READER)
+    good = secret_file(tmp_path, 0o440)
+    link = good.parent / "link"
+    link.symlink_to(good)
+    dotdot = good.parent / ".." / "svc" / "name"
+    assert dotdot.read_text() == VALUE  # the premise: it names the real file
+    monkeypatch.chdir(tmp_path)
+    relative = Path("secrets") / "svc" / "name"
+    assert relative.read_text() == VALUE
+    cases = {link: "secret L is a symbolic link; refused",
+             dotdot: "the path of secret L has a '..' component; refused",
+             relative: "the path of secret L is not absolute; refused"}
+    for path, want in cases.items():
+        with pytest.raises(mod.SecretFileError) as err:
+            mod.read(path, "L")
+        assert (err.value.code, err.value.reason) == (mod.REFUSED, want), path
+
+
+def test_reader_walks_the_path_component_by_component():
+    """By construction: the reader opens "/" and then each directory relative to its
+    parent's descriptor (dir_fd) with O_NOFOLLOW, never a multi-component path."""
+    text = READER.read_text()
+    assert 'os.open("/", DIR_FLAGS)' in text
+    assert "os.open(part, DIR_FLAGS, dir_fd=fd)" in text
+    assert "os.open(directory" not in text
+
+
+def test_reader_command_line_checks_a_directory(tmp_path):
+    """lib/secret's write forms (--generate, --copy, --put) act on paths: they first ask
+    the reader whether the secrets root is reached with no link on the way."""
+    good = secret_file(tmp_path, 0o440)
+    run = lambda path: subprocess.run([sys.executable, "-I", str(READER), "--directory",  # noqa: E731
+                                       str(path), "secrets root X"],
+                                      capture_output=True, text=True, timeout=30)
+    assert (run(good.parent.parent).returncode, run(good.parent.parent).stderr) == (0, "")
+    path, where = linked_at(tmp_path, "middle")
+    proc = run(path.parent)
+    assert (proc.returncode, proc.stdout) == (5, "")
+    assert proc.stderr == (f"secret: secrets root X has a symbolic link or a non-directory at "
+                           f"{where}; refused\n")
+    proc = run(tmp_path / "absent")
+    assert (proc.returncode, proc.stderr) == (4, "secret: secrets root X is absent\n")
 
 
 def test_reader_command_line_prints_the_value_or_one_reason(tmp_path):
@@ -150,6 +259,49 @@ def test_lib_secret_reads_only_under_the_mode_rule(tmp_path, shell, mode):
         assert (proc.returncode, proc.stdout) == (5, ""), proc
         assert f"(mode {mode:04o}); refused" in proc.stderr, proc.stderr
         assert VALUE not in proc.stderr
+
+
+def ancestor_linked_root(tmp_path: Path) -> tuple[Path, Path]:
+    """BP_SECRETS_DIR whose path has a link ABOVE the root: <tmp>/via/link/secrets, with
+    link -> <tmp>/real. The root itself is a real directory, so a test -L of the root, its
+    service directory and its file sees nothing."""
+    (tmp_path / "real" / "secrets").mkdir(parents=True)
+    (tmp_path / "via").mkdir()
+    (tmp_path / "via" / "link").symlink_to(tmp_path / "real")
+    return tmp_path / "via" / "link" / "secrets", tmp_path / "real" / "secrets"
+
+
+def test_lib_secret_refuses_a_link_above_the_secrets_root(tmp_path):
+    """Finding 2 in lib/secret: the read form refuses through the reader; --generate (and
+    so --copy and --put, which publish the same way) refuses BEFORE it creates, re-groups
+    or writes anything through the link."""
+    root, real = ancestor_linked_root(tmp_path)
+    groups = tmp_path / "secret-groups"
+    groups.write_text(f"svc {os.getgid()}\n")
+    env = {"PATH": os.environ["PATH"], "BP_SECRETS_DIR": str(root),
+           "BP_SECRET_GROUPS": str(groups), "BP_PLACEHOLDERS": str(PLACEHOLDERS)}
+    (real / "svc").mkdir()
+    (real / "svc").chmod(0o750)
+    (real / "svc" / "name").write_text(VALUE)
+    (real / "svc" / "name").chmod(0o440)
+    where = tmp_path / "via" / "link"
+    proc = subprocess.run(["/bin/sh", str(SECRET), "svc", "name"], capture_output=True,
+                          text=True, timeout=60, env=env)
+    assert (proc.returncode, proc.stdout) == (5, ""), proc
+    assert proc.stderr == (f"secret: the path of secret svc/name has a symbolic link or a "
+                           f"non-directory at {where}; refused\n"), proc.stderr
+    for args in (("--generate", "svc", "fresh"), ("--generate", "other", "fresh")):
+        proc = subprocess.run(["/bin/sh", str(SECRET), *args], capture_output=True, text=True,
+                              timeout=60, env=env)
+        assert proc.returncode == 5, (args, proc)
+        assert proc.stderr == (f"secret: secrets root {root} has a symbolic link or a "
+                               f"non-directory at {where}; refused\n"), proc.stderr
+    assert sorted(p.name for p in real.rglob("*")) == ["name", "svc"], "written through the link"
+    assert ((real / "svc").stat().st_mode & 0o777) == 0o750
+    proc = subprocess.run(["/bin/sh", str(SECRET), "--put", "svc", "put"], input=VALUE + "\n",
+                          capture_output=True, text=True, timeout=60, env=env)
+    assert proc.returncode == 5 and "has a symbolic link" in proc.stderr, proc
+    assert not (real / "svc" / "put").exists()
 
 
 def test_lib_secret_generate_narrows_a_kept_secret_before_it_reads_it(tmp_path):
@@ -197,6 +349,28 @@ def test_the_home_app_reads_credentials_through_the_reader(tmp_path):
 
 
 # --- the workspace image: the exporter and its health check ---------------------------------
+
+
+def test_the_home_app_and_the_workspace_refuse_a_link_above_their_secrets(tmp_path):
+    """The two copies are the same reader: a link above the folder is refused too."""
+    sys.path.insert(0, str(REPO / "home"))
+    try:
+        from bphome.collector import ProbeError
+        from bphome.secrets import SecretStore
+    finally:
+        sys.path.remove(str(REPO / "home"))
+    path, where = linked_at(tmp_path, "first")
+    with pytest.raises(ProbeError) as err:
+        SecretStore(path.parent).read("name")
+    assert f"has a symbolic link or a non-directory at {where}" in str(err.value), err.value
+    exporter = load(WORKSPACE / "libexec" / "bp-project-state", "bp_project_state")
+    with pytest.raises(OSError) as err:
+        exporter.read_token(str(path))
+    assert f"has a symbolic link or a non-directory at {where}" in str(err.value), err.value
+    proc = subprocess.run([sys.executable, "-I", str(WORKSPACE / "bin" / "healthcheck")],
+                          capture_output=True, text=True, timeout=30,
+                          env={"PATH": os.environ["PATH"], "BP_STATE_TOKEN": str(path)})
+    assert proc.returncode == 1 and f"non-directory at {where}" in proc.stdout, proc.stdout
 
 
 def test_the_workspace_readers_refuse_a_token_others_can_read(tmp_path):

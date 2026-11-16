@@ -247,6 +247,8 @@ PLACEHOLDERS = IMAGE.parent / "init" / "rootfs" / "opt" / "bp" / "etc" / "placeh
 
 
 @pytest.mark.parametrize("kind, mode, refused", [
+    ("ancestor", 0o440, "secret: the path of secret event-router/token has a symbolic link or "
+                        "a non-directory at {root}; refused"),
     ("file", 0o444, "secret: secret event-router/token can be read or written by others "
                     "(mode 0444); refused"),
     ("file", 0o660, "secret: secret event-router/token can be written by its group "
@@ -262,13 +264,22 @@ def test_router_check_sends_the_token_only_under_the_mode_rule(router, tmp_path,
     /opt/bp/lib/secret, which reads through the one reader: a token others can read (0444)
     or the group can write (0660), a link or a file that is not regular is refused before a
     byte is sent; group read (0640, 0440 as init writes it) is allowed on purpose."""
-    port, _ = router
+    port, behaviour = router
     root = tmp_path / "secrets"
     d = root / "event-router"
     d.mkdir(parents=True)
     d.chmod(0o750)
     token = d / "token"
-    if kind == "link":
+    if kind == "ancestor":  # step A review 5, finding 2: a link above the secrets root
+        (tmp_path / "real").mkdir()
+        root.rename(tmp_path / "real" / "secrets")
+        (tmp_path / "linked").symlink_to(tmp_path / "real")
+        root = tmp_path / "linked" / "secrets"
+        token = tmp_path / "real" / "secrets" / "event-router" / "token"
+        token.write_text(TOKEN)
+        token.chmod(mode)
+        refused = refused.format(root=tmp_path / "linked")
+    elif kind == "link":
         real = tmp_path / "elsewhere"
         real.write_text(TOKEN)
         real.chmod(mode)
@@ -288,6 +299,7 @@ def test_router_check_sends_the_token_only_under_the_mode_rule(router, tmp_path,
     else:
         assert (proc.returncode, proc.stdout) == (
             1, f"event-router: the token is not usable: {refused}\n"), proc.stdout
+        assert [auth for _, auth in behaviour["requests"] if auth] == [], "a token was sent"
 
 
 # --- the image layout (calls 1 and 2) -----------------------------------------------
