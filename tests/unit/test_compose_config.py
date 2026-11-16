@@ -59,8 +59,8 @@ VENDOR_IMAGES = {
 VENDOR_USERS = {"postgres": "999:999", "qdrant": "1000:1000", "valkey": "999:1000"}
 # Which secrets directory (secret-groups service) each container mounts.
 SECRET_DIRS = {"postgres": "postgres", "qdrant": "qdrant", "valkey": "valkey",
-               "event-router": "event-router", "workspace": "project-state",
-               "front": "bphome", "firststart": "firststart"}
+               "event-router": "event-router", "metrics-engine": "metrics-engine",
+               "workspace": "project-state", "front": "bphome", "firststart": "firststart"}
 # The work volume (Task 1.8): the conductor's runs, written by the terminal's user bp
 # from Milestone 4 on, read in this build only by the exporter in -workspace.
 WORK_OWNER = ("7400", "7300", "0750")
@@ -529,13 +529,15 @@ def test_secrets_table_covers_every_secret_group():
 
 def test_bphome_holds_only_probe_credentials():
     """Plan Revision 6, calls 1 and 8: -front's directory holds the copies of the two
-    probe-only store passwords, the derived read-only Qdrant token and (Task 1.8) the
-    copy of the project-state exporter's token, and no generated secret of its own;
-    each copy's source stays in its owner's own directory."""
+    probe-only store passwords, the derived read-only Qdrant token, (Task 1.8) the
+    copy of the project-state exporter's token and (Task 2.5) the copy of
+    metrics-engine's API token, which the System view's outcomes panel reads with (the
+    component has no read-only token class), and no generated secret of its own; each
+    copy's source stays in its owner's own directory."""
     assert [r for r in read_table("secrets") if r[0] == "bphome"] == []
     assert sorted(tuple(r) for r in read_table("shared-secrets") if r[2] == "bphome") == [
-        ("postgres", "bp-health", "bphome"), ("project-state", "token", "bphome"),
-        ("valkey", "health", "bphome")]
+        ("metrics-engine", "api-token", "bphome"), ("postgres", "bp-health", "bphome"),
+        ("project-state", "token", "bphome"), ("valkey", "health", "bphome")]
     assert [tuple(r) for r in read_table("derived-secrets")] == [("bphome", "qdrant-token")]
     assert dict(read_table("secret-groups"))["bphome"] == "7005"
     assert services(base())["front"]["group_add"] == ["7005"]
@@ -551,6 +553,35 @@ def test_the_exporter_token_is_generated_once_and_copied_to_bphome():
     spec = services(base())["workspace"]
     assert spec["group_add"] == ["7006"] and spec["user"] == "7300:7300"
     assert [v["target"] for v in secret_mounts(spec)] == ["/secrets/project-state"]
+
+
+def test_metrics_engine_has_its_own_directory_volume_and_group():
+    """Task 2.5, plan Revision 8: metrics-engine's API token is generated in its own
+    directory, which its own container mounts, alone, with its own group. Its pull of the
+    routing log reads init's copy of event-router's token from that directory (the
+    component's EVENT_ROUTER_TOKEN_FILE), the only copy that goes there, and bphome gets a
+    copy of the API token. Its SQLite store is its own volume, written by its own uid
+    (call 2: 7103) and mounted read-only by init for the ownership step."""
+    assert [r for r in read_table("secrets") if r[0] == "metrics-engine"] == [
+        ["metrics-engine", "api-token"]]
+    assert [r for r in read_table("shared-secrets") if r[2] == "metrics-engine"] == [
+        ["event-router", "token", "metrics-engine"]]
+    assert [r for r in read_table("shared-secrets") if r[0] == "metrics-engine"] == [
+        ["metrics-engine", "api-token", "bphome"]]
+    groups = dict(read_table("secret-groups"))
+    assert groups["metrics-engine"] == "7012"
+    spec = services(base())["metrics-engine"]
+    assert spec["group_add"] == ["7012"] and spec["user"] == "7103:7103"
+    assert groups["event-router"] not in spec["group_add"]
+    assert [v["target"] for v in secret_mounts(spec)] == ["/secrets/metrics-engine"]
+    data = [v for v in spec["volumes"] if v.get("source") == "metrics-engine-data"]
+    assert [(v["target"], bool(v.get("read_only"))) for v in data] == [
+        ("/data/metrics-engine", False)]
+    init = {v["source"]: v for v in services(base())["init"]["volumes"]}
+    assert init["metrics-engine-data"]["target"] == "/mnt/volumes/metrics-engine-data"
+    assert init["metrics-engine-data"]["read_only"] is True
+    assert "7012" in services(base())["init"]["group_add"]
+    assert ["metrics-engine-data", "7103", "7103", "0750"] in read_table("volume-owners")
 
 
 def test_postgres_initdb_uses_scram_for_every_connection():
@@ -1174,7 +1205,7 @@ def test_scripts_take_secrets_only_from_their_own_files():
 
 # state (Task 2.1, spec call 5): the store steps' markers and log.
 VOLUMES = {"secrets", "postgres-data", "qdrant-data", "valkey-data", "event-router-data",
-           "work", "state"}
+           "metrics-engine-data", "work", "state"}
 
 
 def volume_violations(cfg: dict, raw: dict) -> list[str]:
