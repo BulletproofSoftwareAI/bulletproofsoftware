@@ -72,10 +72,12 @@ RUN set -eu; py=/usr/lib/python3.14; \
       -o -name '*.whl' \) -not -path '/proc/*' -not -path '/sys/*' 2>/dev/null); \
     if [ -n "$left" ]; then echo "left behind: $left" >&2; exit 1; fi
 
-# event-router (venv without pip), and the shared secret helper with its placeholder
-# list (the one copy lives in the init image's rootfs).
+# event-router (venv without pip), and the shared secret helper with its reader
+# (secretfile.py, which the helper runs for every read; step A review 4) and its
+# placeholder list (the one copy lives in the init image's rootfs).
 COPY --from=builder /opt/bp/event-router /opt/bp/event-router
 COPY --from=bpinit opt/bp/lib/secret /opt/bp/lib/secret
+COPY --from=bpinit opt/bp/lib/secretfile.py /opt/bp/lib/secretfile.py
 COPY --from=bpinit opt/bp/etc/placeholders.txt /opt/bp/etc/placeholders.txt
 
 # The services (/opt/bp/services/<svc>/{run,data/check,data/probe}), their uid table
@@ -113,6 +115,7 @@ RUN set -eu; table=/opt/bp/etc/services; n=0; \
 RUN set -eu; \
     for f in /opt/bp/libexec/stack-gateway /opt/bp/libexec/stack-gateway-check \
              /opt/bp/libexec/run-bounded /opt/bp/bin/healthcheck \
+             /opt/bp/lib/secret /opt/bp/lib/secretfile.py \
              /opt/bp/event-router/venv/bin/python3; do \
       [ -x "$f" ] || { echo "missing or not executable: $f" >&2; exit 1; }; \
     done; \

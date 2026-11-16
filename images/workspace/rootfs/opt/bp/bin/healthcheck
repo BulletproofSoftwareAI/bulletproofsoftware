@@ -4,7 +4,9 @@
 A function-level check, not a port test: it reads the exporter's token from this
 container's own secrets directory, asks GET /v1/summary on loopback with it, and
 passes only when the exporter answers 200 with a "bp-project-state/1" document, so
-/work was opened and read. One line on stdout; exit 0 healthy, 1 not.
+/work was opened and read. One line on stdout; exit 0 healthy, 1 not. The token is
+read through /opt/bp/lib/secretfile.py, the stack's one secret reader (O_NOFOLLOW; a
+regular file whose mode has no bit for others and no group write; step A review 4).
 
 Environment:
   BP_STATE_PORT   the exporter's port, default 8300
@@ -17,6 +19,13 @@ import http.client
 import json
 import os
 import sys
+from pathlib import Path
+
+# The stack's one secret reader, shipped at /opt/bp/lib/secretfile.py (a byte-identical
+# copy of the init image's; step A review 4).
+sys.dont_write_bytecode = True  # never a __pycache__ beside the shipped reader
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+import secretfile  # noqa: E402
 
 SCHEMA = "bp-project-state/1"
 
@@ -32,14 +41,12 @@ def main() -> int:
     if not port.isdigit():
         return say("BP_STATE_PORT is not a port number", 1)
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        try:
-            token = os.read(fd, 8193).decode("ascii").strip()
-        finally:
-            os.close(fd)
-    except (OSError, UnicodeDecodeError) as exc:
-        return say(f"cannot read the token at {path}: "
-                   f"{getattr(exc, 'strerror', None) or exc.__class__.__name__}", 1)
+        token = secretfile.read(path, path).decode("ascii").strip()
+    except secretfile.SecretFileError as exc:
+        why = exc.reason.removeprefix(f"secret {path} ").removeprefix("is ")
+        return say(f"cannot read the token at {path}: {why}", 1)
+    except UnicodeDecodeError:
+        return say(f"cannot read the token at {path}: not ASCII", 1)
     if not token or any(c in token for c in "\r\n\0"):
         return say(f"cannot read the token at {path}: empty or malformed", 1)
     conn = http.client.HTTPConnection("127.0.0.1", int(port), timeout=4)

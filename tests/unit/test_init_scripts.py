@@ -132,6 +132,7 @@ def test_step_refuses_a_bad_list(env, content, message):
 def test_step_stops_on_a_placeholder_with_the_helper_code(env):
     (env.root / "postgres").mkdir()
     (env.root / "postgres" / "superuser").write_text("changeme\n")
+    (env.root / "postgres" / "superuser").chmod(0o640)  # the reader's rule (review 4)
     proc = env.run(STEP)
     assert proc.returncode == 3, proc.stderr
     assert "placeholder secret refused" in proc.stderr
@@ -261,10 +262,18 @@ def test_healthcheck_passes_only_with_every_secret_in_place(env):
 
 def test_healthcheck_fails_on_a_wrong_mode(env):
     assert env.run(STEP).returncode == 0
+    # A mode the reader allows (owner read only) is still not the 0440 init writes.
+    (env.root / "qdrant" / "api-key").chmod(0o400)
+    proc = env.run(HEALTH)
+    assert proc.returncode == 1
+    assert "qdrant/api-key has mode -r--------" in proc.stdout
+    # One others can read is refused by the reader before the mode is looked at
+    # (step A review 4).
     (env.root / "qdrant" / "api-key").chmod(0o444)
     proc = env.run(HEALTH)
     assert proc.returncode == 1
-    assert "qdrant/api-key has mode -r--r--r--" in proc.stdout
+    assert ("qdrant/api-key is not usable: secret qdrant/api-key can be read or written by "
+            "others (mode 0444); refused") in proc.stdout, proc.stdout
 
 
 def test_healthcheck_fails_on_a_placeholder(env):
@@ -322,7 +331,9 @@ def test_healthcheck_checks_every_copy_and_derived_secret(env):
     copy.write_text(original)
     copy.chmod(0o444)
     proc = env.run(HEALTH)
-    assert proc.returncode == 1 and "bphome/postgres-superuser has mode -r--r--r--" in proc.stdout
+    assert proc.returncode == 1 and ("bphome/postgres-superuser is not usable: secret "
+                                     "bphome/postgres-superuser can be read or written by others "
+                                     "(mode 0444); refused") in proc.stdout, proc.stdout
     copy.chmod(0o440)
     (env.root / "bphome" / "qdrant-token").unlink()
     proc = env.run(HEALTH)
@@ -455,6 +466,7 @@ def test_token_step_refuses_an_absent_or_placeholder_key(env, key, code, message
     if key is not None:
         (env.root / "qdrant").mkdir()
         (env.root / "qdrant" / "api-key").write_text(key)
+        (env.root / "qdrant" / "api-key").chmod(0o640)  # the reader's rule (review 4)
     proc = env.run(TOKEN_STEP)
     assert proc.returncode == code, proc.stderr
     assert message in proc.stderr
@@ -1134,6 +1146,7 @@ def qdrant_key(env) -> str:
     value = "EXAMPLEqdrantkey" + "x" * 27
     (env.root / "firststart").mkdir()
     (env.root / "firststart" / "qdrant-api-key").write_text(value)
+    (env.root / "firststart" / "qdrant-api-key").chmod(0o640)  # the reader's rule (review 4)
     return value
 
 
@@ -1425,6 +1438,8 @@ def pg(tmp_path, monkeypatch):
     (root / "firststart").mkdir(parents=True)
     (root / "firststart" / "postgres-superuser").write_text(PG_SUPERUSER)
     (root / "firststart" / "postgres-bp-health").write_text(PG_PROBE)
+    for name in ("postgres-superuser", "postgres-bp-health"):  # the reader's rule (review 4)
+        (root / "firststart" / name).chmod(0o640)
     calls = tmp_path / "helper-calls"
     wrapper = tmp_path / "secret-wrapper"
     wrapper.write_text(f'#!/bin/sh\necho "$*" >> "{calls}"\nexec /bin/sh "{SECRET}" "$@"\n')

@@ -342,7 +342,15 @@ def test_workspace_healthcheck_fails_closed():
     assert proc.returncode == 1
     assert proc.stdout.startswith("healthcheck: cannot read the token at "
                                   "/secrets/project-state/token"), proc.stdout
+    # A token others can read is refused by the one reader (step A review 4).
     proc = run_image(image, user, [], entrypoint=check, env={"BP_STATE_TOKEN": "/etc/hostname"})
+    assert proc.returncode == 1
+    assert proc.stdout == ("healthcheck: cannot read the token at /etc/hostname: can be read or "
+                           "written by others (mode 0644); refused\n"), proc.stdout
+    # A token under the rule, and nothing listening.
+    proc = run_image(image, user, ["-c", "printf 'EXAMPLE-token' > /tmp/token; chmod 0440 "
+                                         "/tmp/token; BP_STATE_TOKEN=/tmp/token "
+                                         "/opt/bp/bin/healthcheck"])
     assert proc.returncode == 1
     assert proc.stdout.startswith("healthcheck: GET /v1/summary failed: ConnectionRefusedError"), \
         proc.stdout

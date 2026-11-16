@@ -3,16 +3,20 @@
 The folder is the secrets volume's bphome subpath, mounted read-only into -front
 with group 7005; init writes each file 0440 with that group (images/init's
 lib/secret). Files are read at every use, so a regenerated value is picked up
-without a restart. A link is never followed and anything but a regular, non-empty
-file is refused. ``values`` lists every value, for redaction (sanitize.py).
+without a restart. Every read goes through secretfile.py, the stack's one secret
+reader (a byte-identical copy of images/init's lib/secretfile.py, step A review 4):
+a link is never followed, anything but a regular file is refused, and so is a file
+whose mode has any bit for others or group write, all checked on the descriptor the
+value is read from. The value must also be non-empty ASCII. ``values`` lists every
+value, for redaction (sanitize.py).
 """
 
 from __future__ import annotations
 
 import os
-import stat
 from pathlib import Path
 
+from . import secretfile
 from .collector import ProbeError
 
 MAX_BYTES = 8192
@@ -26,22 +30,11 @@ class SecretStore:
         if not name or "/" in name or name.startswith("."):
             raise ProbeError(f"cannot read the credential {name}: not a plain file name")
         try:
-            fd = os.open(self.root / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        except OSError as exc:
-            raise ProbeError(f"cannot read the credential {name}: "
-                             f"{exc.strerror or exc.__class__.__name__}") from None
-        try:
-            info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode):
-                raise ProbeError(f"cannot read the credential {name}: not a regular file")
-            if info.st_size > MAX_BYTES:
-                raise ProbeError(f"cannot read the credential {name}: larger than {MAX_BYTES} bytes")
-            data = os.read(fd, MAX_BYTES + 1)
-        except OSError as exc:
-            raise ProbeError(f"cannot read the credential {name}: "
-                             f"{exc.strerror or exc.__class__.__name__}") from None
-        finally:
-            os.close(fd)
+            data = secretfile.read(self.root / name, name, MAX_BYTES)
+        except secretfile.SecretFileError as exc:
+            # The reader's reason reads "secret <name> is ..."; here: "...: <why>".
+            why = exc.reason.removeprefix(f"secret {name} ").removeprefix("is ")
+            raise ProbeError(f"cannot read the credential {name}: {why}") from None
         try:
             value = data.decode("ascii").strip()
         except UnicodeDecodeError:

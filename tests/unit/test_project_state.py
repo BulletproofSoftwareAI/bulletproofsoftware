@@ -603,6 +603,7 @@ def served(ps, tmp_path):
     work.mkdir()
     token = tmp_path / "token"
     token.write_text(TOKEN + "\n")
+    token.chmod(0o640)  # the reader's rule (review 4)
     put(work, "p", {"project_name": "served"})
     with Served(ps, work, token) as s:
         yield s, work, token
@@ -660,6 +661,7 @@ def test_the_allow_list_accepts_loopback_and_front_only(ps, monkeypatch):
 def test_a_refused_peer_gets_no_answer(ps, tmp_path, monkeypatch):
     token = tmp_path / "token"
     token.write_text(TOKEN)
+    token.chmod(0o640)  # the reader's rule (review 4)
 
     async def never(self, peer):
         return False
@@ -692,6 +694,7 @@ def test_the_healthcheck_asks_for_the_summary_with_the_token(served, tmp_path):
     assert ok.returncode == 0 and ok.stdout.startswith("healthcheck: ok: "), ok
     wrong = tmp_path / "wrong"
     wrong.write_text("not-the-token")
+    wrong.chmod(0o640)  # the reader's rule (review 4)
     bad = run_check({"BP_STATE_PORT": str(s.port), "BP_STATE_TOKEN": str(wrong)})
     assert bad.returncode == 1 and "answered 401" in bad.stdout, bad
     missing = run_check({"BP_STATE_PORT": str(s.port), "BP_STATE_TOKEN": str(tmp_path / "no")})
@@ -722,6 +725,7 @@ def test_the_healthcheck_needs_a_summary_not_just_a_200(tmp_path, body):
     worker.start()
     token = tmp_path / "token"
     token.write_text(TOKEN)
+    token.chmod(0o640)  # the reader's rule (review 4)
     try:
         proc = run_check({"BP_STATE_PORT": str(server.server_address[1]),
                           "BP_STATE_TOKEN": str(token)})
@@ -734,6 +738,7 @@ def test_the_healthcheck_needs_a_summary_not_just_a_200(tmp_path, body):
 def test_the_healthcheck_fails_when_nothing_answers(tmp_path):
     token = tmp_path / "token"
     token.write_text(TOKEN)
+    token.chmod(0o640)  # the reader's rule (review 4)
     proc = run_check({"BP_STATE_PORT": "1", "BP_STATE_TOKEN": str(token)})
     assert proc.returncode == 1 and proc.stdout.startswith("healthcheck: "), proc
 
@@ -741,4 +746,8 @@ def test_the_healthcheck_fails_when_nothing_answers(tmp_path):
 def test_the_scripts_import_the_standard_library_only():
     src = EXPORTER.read_text(encoding="utf-8") + CHECK.read_text(encoding="utf-8")
     mods = set(re.findall(r"^\s*(?:import|from)\s+([a-z_][a-z0-9_]*)", src, re.M))
-    assert mods and mods <= set(sys.stdlib_module_names) | {"__future__"}, mods
+    # secretfile: the stack's one secret reader, shipped beside them (step A review 4).
+    assert mods and mods <= set(sys.stdlib_module_names) | {"__future__", "secretfile"}, mods
+    reader = (ROOTFS / "opt" / "bp" / "lib" / "secretfile.py").read_text(encoding="utf-8")
+    used = set(re.findall(r"^\s*(?:import|from)\s+([a-z_][a-z0-9_]*)", reader, re.M))
+    assert used <= set(sys.stdlib_module_names) | {"__future__"}, used

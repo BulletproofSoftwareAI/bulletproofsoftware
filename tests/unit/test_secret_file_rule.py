@@ -152,17 +152,17 @@ def test_lib_secret_reads_only_under_the_mode_rule(tmp_path, shell, mode):
         assert VALUE not in proc.stderr
 
 
-def test_lib_secret_generate_refuses_to_keep_a_secret_others_could_read(tmp_path):
-    """--generate keeps an existing secret, re-applying 0440 and its group; one that was
-    readable by others may have leaked, so it is refused instead (exit 5) and left as it
-    is, for the owner to look at. init's own writes (0440) pass the rule."""
+def test_lib_secret_generate_narrows_a_kept_secret_before_it_reads_it(tmp_path):
+    """--generate keeps an existing secret and, as before, makes it 0440 with its group;
+    that now happens BEFORE the read, which the rule would refuse at 0444. init's own
+    writes (0440, the service's group) pass the rule."""
     f = secret_file(tmp_path, 0o444)
     proc = run_secret(tmp_path, "--generate", "svc", "name")
-    assert proc.returncode == 5, proc
-    assert "can be read or written by others (mode 0444); refused" in proc.stderr
-    assert (f.read_text(), f.stat().st_mode & 0o777) == (VALUE, 0o444)
+    assert (proc.returncode, proc.stderr) == (0, "secret: kept svc/name\n"), proc
+    assert (f.read_text(), f.stat().st_mode & 0o777) == (VALUE, 0o440)
     proc = run_secret(tmp_path, "--generate", "svc", "fresh")
     assert proc.returncode == 0, proc.stderr
+    assert (tmp_path / "secrets" / "svc" / "fresh").stat().st_mode & 0o777 == 0o440
     assert run_secret(tmp_path, "svc", "fresh").returncode == 0
 
 

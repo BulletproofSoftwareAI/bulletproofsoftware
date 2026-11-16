@@ -59,6 +59,9 @@ gets no answer: the connection is closed, and one line is logged.
 Token (call 8): /secrets/project-state/token, generated once by init and copied to
 the home app's own directory through the shared-secrets table. It is read at every
 request, so a rotated token is picked up without a restart; it never reaches a log.
+It is read through /opt/bp/lib/secretfile.py, the stack's one secret reader: a link,
+anything but a regular file, and a mode with a bit for others or group write are refused
+on the descriptor it is read from (step A review 4).
 
 Environment:
   BP_STATE_ROOT     the folder of runs, default /work
@@ -83,6 +86,13 @@ import stat
 import sys
 import time
 import unicodedata
+from pathlib import Path
+
+# The stack's one secret reader, shipped at /opt/bp/lib/secretfile.py (a byte-identical
+# copy of the init image's; step A review 4).
+sys.dont_write_bytecode = True  # never a __pycache__ beside the shipped reader
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+import secretfile  # noqa: E402
 
 SCHEMA = "bp-project-state/1"
 STATE_FILE = "conductor-state.json"
@@ -605,14 +615,13 @@ def encode(doc: dict) -> bytes:
 
 
 def read_token(path: str) -> bytes:
-    fd = os.open(path, OPEN_FLAGS)
+    """The token, through secretfile.read (O_NOFOLLOW, a regular file whose mode has no bit
+    for others and no group write, read from the descriptor those were checked on); OSError
+    with the reason otherwise."""
     try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_TOKEN_BYTES:
-            raise OSError("not a plain token file")
-        data = os.read(fd, MAX_TOKEN_BYTES + 1)
-    finally:
-        os.close(fd)
+        data = secretfile.read(path, path, MAX_TOKEN_BYTES)
+    except secretfile.SecretFileError as exc:
+        raise OSError(exc.reason) from None
     token = data.strip()
     if not token or len(data) > MAX_TOKEN_BYTES:
         raise OSError("empty or too long")

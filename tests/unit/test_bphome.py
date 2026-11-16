@@ -94,8 +94,11 @@ def secrets_dir(tmp_path) -> Path:
     d.mkdir()
     # Shaped like the real files: 43 base64url characters, and a dotted token.
     (d / "postgres-bp-health").write_text("P" * 20 + "-pg-probe-value-EXAMPLE")
+    (d / "postgres-bp-health").chmod(0o640)  # the reader's rule (review 4)
     (d / "valkey-health").write_text("V" * 20 + "-vk-probe-value-EXAMPLE")
+    (d / "valkey-health").chmod(0o640)  # the reader's rule (review 4)
     (d / "qdrant-token").write_text("EXAMPLEhead.EXAMPLEclaims.EXAMPLEsignature-qd")
+    (d / "qdrant-token").chmod(0o640)  # the reader's rule (review 4)
     return d
 
 
@@ -651,6 +654,7 @@ def test_secret_store_reads_only_regular_files(secrets_dir, tmp_path):
     with pytest.raises(probes.ProbeError, match="cannot read the credential linked"):
         store.read("linked")
     (secrets_dir / "empty").write_text("\n")
+    (secrets_dir / "empty").chmod(0o640)  # the reader's rule (review 4)
     with pytest.raises(probes.ProbeError, match="the credential empty is empty"):
         store.read("empty")
     with pytest.raises(probes.ProbeError, match="cannot read the credential absent"):
@@ -659,9 +663,11 @@ def test_secret_store_reads_only_regular_files(secrets_dir, tmp_path):
     with pytest.raises(probes.ProbeError, match="credential folder: not a regular file"):
         store.read("folder")
     (secrets_dir / "huge").write_text("x" * 9000)
+    (secrets_dir / "huge").chmod(0o640)  # the reader's rule (review 4)
     with pytest.raises(probes.ProbeError, match="credential huge: larger than 8192 bytes"):
         store.read("huge")
     (secrets_dir / "accented").write_bytes(b"caf\xc3\xa9-EXAMPLE")
+    (secrets_dir / "accented").chmod(0o640)  # the reader's rule (review 4)
     with pytest.raises(probes.ProbeError, match="credential accented: not ASCII"):
         store.read("accented")
     for bad in ("../valkey-health", ".hidden", ""):

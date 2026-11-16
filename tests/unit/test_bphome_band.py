@@ -392,6 +392,7 @@ def test_a_gate_value_never_carries_the_beginning_of_a_secret(home, tmp_path, se
     client, collector, clock, _ = home
     secret = "EXAMPLE-token--" + os.urandom(6).hex()
     (secrets_dir / "project-state-token").write_text(secret)
+    (secrets_dir / "project-state-token").chmod(0o640)  # the reader's rule (review 4)
     put(tmp_path, "p", {"project_name": "p", "verification_status": {
         "g": "pass-" + secret, "h": secret, "ok": "pass"}}, mtime=clock.t)
     summary = scan(tmp_path)
@@ -447,6 +448,7 @@ def answers(monkeypatch):
 def test_the_workspace_source_reads_the_summary_with_the_token(answers, secrets_dir, tmp_path):
     calls, queue = answers
     (secrets_dir / "project-state-token").write_text("EXAMPLE-project-state-token-value")
+    (secrets_dir / "project-state-token").chmod(0o640)  # the reader's rule (review 4)
     cache = ProjectCache()
     ticks = iter(range(123, 10_000))
     source = workspace_source(SecretStore(secrets_dir), cache, clock=lambda: float(next(ticks)))
@@ -501,6 +503,7 @@ def test_the_band_carries_no_token(home, secrets_dir, tmp_path):
     client, collector, clock, _ = home
     token = "EXAMPLE-exporter-token-" + os.urandom(8).hex()
     (secrets_dir / "project-state-token").write_text(token)
+    (secrets_dir / "project-state-token").chmod(0o640)  # the reader's rule (review 4)
     put(tmp_path, "p", {"project_name": token, "verification_status": {token: token}},
         mtime=clock.t)
     seed(home, scan(tmp_path))
