@@ -99,9 +99,11 @@ def main() -> int:
         return fail(f"the token gate is off: GET {DASHBOARD} without a token answered {status}")
 
     helper = os.environ.get("BP_SECRET", "/opt/bp/lib/secret")
+    # As in the launcher: the helper gets PATH and the stack's BP_* settings, nothing else.
+    helper_env = {k: v for k, v in os.environ.items() if k == "PATH" or k.startswith("BP_")}
     try:
         proc = subprocess.run([helper, "runtime-security", "admin-token"], capture_output=True,
-                              text=True, timeout=5, stdin=subprocess.DEVNULL)
+                              text=True, timeout=5, stdin=subprocess.DEVNULL, env=helper_env)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return fail(f"cannot run the secret helper: {exc.__class__.__name__}")
     if proc.returncode != 0:

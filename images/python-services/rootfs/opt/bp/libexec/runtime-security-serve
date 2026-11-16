@@ -54,9 +54,12 @@ def read_secret(name: str) -> tuple[str | None, str | None]:
     """(value, None) or (None, the reason it is not usable)."""
     helper = os.environ.get("BP_SECRET", "/opt/bp/lib/secret")
     label = f"{SERVICE}/{name}"
+    # The helper gets PATH and the stack's own BP_* settings, nothing else: no credential
+    # the start environment carried, and not the secret read just before this one.
+    helper_env = {k: v for k, v in os.environ.items() if k == "PATH" or k.startswith("BP_")}
     try:
         proc = subprocess.run([helper, SERVICE, name], capture_output=True, text=True,
-                              timeout=15, stdin=subprocess.DEVNULL)
+                              timeout=15, stdin=subprocess.DEVNULL, env=helper_env)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return None, f"cannot run the secret helper for {label}: {exc.__class__.__name__}"
     if proc.returncode != 0:
@@ -69,6 +72,10 @@ def read_secret(name: str) -> tuple[str | None, str | None]:
 
 
 def main() -> int:
+    # First, before any child process exists: the forwarder's two variables (forwarding is
+    # off in this build) and any stale copy of the service's own two leave this process.
+    for var in (*FORWARDER, *(var for _, var in SECRETS)):
+        os.environ.pop(var, None)
     values = {}
     for name, var in SECRETS:
         value, reason = read_secret(name)
