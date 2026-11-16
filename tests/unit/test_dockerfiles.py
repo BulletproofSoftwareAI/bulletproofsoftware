@@ -161,6 +161,12 @@ def test_final_user_is_the_compose_user(role):
 @pytest.mark.parametrize("role", ROLES)
 def test_role_ships_an_executable_healthcheck(role):
     check = IMAGES / role / "rootfs" / "opt" / "bp" / "bin" / "healthcheck"
+    # -node-services (Task 2.6) ships -python-services' own check, the same file, from the
+    # bpgateway context, and keeps no copy (tests/unit/test_node_services_image.py).
+    if ("COPY", "--from=bpgateway opt/bp/bin/healthcheck /opt/bp/bin/healthcheck") in \
+            instructions(role):
+        assert not check.exists(), f"{role} forks the gateway's health check"
+        check = IMAGES / "python-services" / "rootfs" / "opt" / "bp" / "bin" / "healthcheck"
     assert check.is_file(), role
     assert os.access(check, os.X_OK), role
 
