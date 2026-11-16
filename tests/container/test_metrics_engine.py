@@ -90,16 +90,25 @@ def inspect(stack, service: str, fmt: str) -> str:
     return proc.stdout.strip()
 
 
-SERVICES_FROM_FRONT = ("import http.client as h; c = h.HTTPConnection('metrics-engine', 8099, "
-                       "timeout=10); c.request('GET', '/healthz/services'); r = c.getresponse(); "
-                       "print(r.status); print(r.read().decode())")
+HEALTH_FROM_FRONT = ("import http.client as h, sys; c = h.HTTPConnection('metrics-engine', "
+                     "8099, timeout=10); c.request('GET', sys.argv[1]); r = c.getresponse(); "
+                     "print(r.status); sys.stdout.write(r.read().decode())")
+# The relay probe's line in the gateway's verdict (data/probe, step A review 1).
+RELAY_OK = ("relay :8180 reaches metrics-engine (GET /health: HTTP 200, "
+            "15-outcome-measurement)")
+
+
+def gateway_health(stack, path: str) -> tuple[int, str]:
+    """GET <path> on metrics-engine's health listener, from front (the one allowed peer)."""
+    proc = stack.exec("front", ["python3", "-I", "-c", HEALTH_FROM_FRONT, path])
+    assert proc.returncode == 0, proc.stderr
+    status, body = proc.stdout.split("\n", 1)
+    return int(status), body
 
 
 def services_report(stack) -> tuple[int, dict]:
-    proc = stack.exec("front", ["python3", "-I", "-c", SERVICES_FROM_FRONT])
-    assert proc.returncode == 0, proc.stderr
-    status, body = proc.stdout.split("\n", 1)
-    return int(status), json.loads(body)
+    status, body = gateway_health(stack, "/healthz/services")
+    return status, json.loads(body)
 
 
 def me_light(stack) -> tuple[str, str]:
@@ -127,14 +136,20 @@ def wait_light(stack, want: str, needle: str = "", timeout_s: float = 60) -> str
 
 
 def test_metrics_engine_health_check_passes(stack):
-    """Call 10 f: Docker's health check of the container (BP_SERVICE's data/check, then the
-    gateway self-check) passes, and its gateway reports the one service green to front, with
-    its pull from event-router's own container working (not degraded)."""
+    """Call 10 f: Docker's health check of the container (the gateway self-check, a client
+    of the gateway's one verdict, step A review 4) passes, and its gateway reports the one
+    service green to front, with its pull from event-router's own container working (not
+    degraded). The verdict's line shows that the relay reached THIS service: GET /health
+    through :8180 answered with metrics-engine's own marker (data/probe)."""
     stack.wait_healthy()
     assert inspect(stack, SERVICE, "{{.State.Health.Status}}") == "healthy"
     last = json.loads(inspect(stack, SERVICE, "{{json .State.Health.Log}}"))[-1]
     assert (last["ExitCode"], last["Output"].strip()) == (
         0, "healthcheck: ok: metrics-engine stack-gateway"), last
+    status, text = gateway_health(stack, "/healthz")
+    assert status == 200, text
+    m = re.fullmatch(r"stack-gateway: ok: metrics-engine: (.*); (relay .*)\n", text)
+    assert m and OK.fullmatch(m.group(1)) and m.group(2) == RELAY_OK, text
     status, report = services_report(stack)
     assert status == 200, report
     assert report["schema"] == "bp-service-health/1"
@@ -463,6 +478,39 @@ def test_placeholder_api_token_is_refused(stack):
     body = wait_light(stack, "red", "metrics-engine: not running: exited with code 1")
     assert FIX in body, body
     assert PLACEHOLDER not in stack.logs(), "the placeholder value appears in the logs"
+
+
+def test_the_pull_reads_its_router_token_through_the_one_reader(stack):
+    """Step A review 4: the component's pull reads its copy of event-router's token at
+    every sync through /opt/bp/lib/secret (the launcher replaces its plain file read), so
+    a copy others can read (0444) is refused at the next sync: POST /api/sync answers 503
+    and the service log names the reader's reason, never the value. Back at init's 0440 the
+    next sync works again."""
+    stack.wait_healthy()
+    token = read_secret(stack, "metrics-engine", "api-token")
+    router = read_secret(stack, "event-router", "token")
+    copy = "/secrets/metrics-engine/event-router-token"
+    want = ("[ingest] POST /api/sync: metrics-engine-serve: its copy of event-router's token is "
+            "not usable: secret: secret metrics-engine/event-router-token can be read or "
+            "written by others (mode 0444); refused")
+    chmod = stack.run("init", ["-c", f"chmod 0444 {copy}"], entrypoint="/bin/sh")
+    assert chmod.returncode == 0, chmod.stderr
+    try:
+        status, body = stack.request("POST", f"{API}/api/sync", bearer(token), b"")
+        assert status == 503, f"sync with a 0444 copy: {status} {body[:300]}"
+        deadline = time.monotonic() + 30
+        while want not in stack.logs(SERVICE):
+            if time.monotonic() >= deadline:
+                raise HarnessError("the pull did not refuse the 0444 copy with the reader's "
+                                   "reason within 30 s")
+            time.sleep(1)
+    finally:
+        chmod = stack.run("init", ["-c", f"chmod 0440 {copy}"], entrypoint="/bin/sh")
+        assert chmod.returncode == 0, chmod.stderr
+    status, body = stack.request("POST", f"{API}/api/sync", bearer(token), b"")
+    assert status == 200, f"sync with the copy back at 0440: {status} {body[:300]}"
+    logs = stack.logs()
+    assert token not in logs and router not in logs, "a token appears in the stack's logs"
 
 
 def test_home_shows_metrics_engine(stack):
