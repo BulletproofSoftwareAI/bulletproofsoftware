@@ -171,6 +171,8 @@ contains <marker>     # text only this service's answer holds, not "ok", "status
 - (Review 3) A service container reads healthy 5 s after its child starts
   (`CHILD_SETTLE_S`), and 60 s after a restart that followed a run under 60 s. Container
   tests that kill a service and wait for green allow for that; nothing else changes.
+- (Review 4) See "What step B branches must change (review 4)" below: one verdict, and
+  every secret through the one reader.
 
 ## After the third review (2026-11-16): health is the current child's; no run survives
 
@@ -215,6 +217,110 @@ Changed: `start_gateway` waits for the child's start and sets `BP_GATEWAY_SETTLE
 
 Seen failing at eb04654: 7 failed and 1 skipped (macOS). The detached-server test got
 `/healthz` 200 from the survivor.
+
+## After the fourth review (2026-11-16): one verdict; one secret reader
+
+Codex's fourth review (761e1e4..f665d19) failed two MEDIUM findings. Both are fixed by
+mechanism.
+
+1. **`/healthz/services` could be green while the relay was broken** (`stack-gateway:665`).
+   It ran only the service's own check, which asks the service's loopback port directly.
+   bphome trusts that entry for the light, so the stack's `/healthz` could be 200 while
+   `/api/event-router` reached nothing. Fix: ONE implementation, `Gateway.run_verdict()`:
+   the current child runs and has settled; the service's `data/check` (bounded, 4 s); the
+   relay probe (`read_probe` and the GET moved out of `stack-gateway-check` into the
+   gateway, sent through the gateway's OWN relay listener, so the answer is what front
+   gets); still the same run. `/healthz`, `/healthz/child` and `/healthz/services` answer
+   from it, and concurrent requests to any of them share one run. Docker's check no longer
+   runs `data/check` itself: `bin/healthcheck` runs `stack-gateway-check` under
+   `run-bounded`, now a client that checks the health listener answers its own 404 and asks
+   `GET /healthz`. `BP_GATEWAY_CHECK` and `BP_GATEWAY_CHECK_TIMEOUT` are gone.
+2. **A secret's mode was never checked** (`services/event-router/data/check:81`). Rule: no
+   permission bit for others (`mode & 0o007`) and no group write (`mode & 0o020`); group
+   read is allowed on purpose (init writes 0440 with the service's group). It is enforced
+   on the descriptor in one reader, `secretfile.py`: the directory and the file are opened
+   with `O_NOFOLLOW` (the directory with `O_PATH` on Linux, so it needs search, not read),
+   then `fstat` on that descriptor (a regular file, at most 8192 bytes, the mode rule),
+   then the bytes are read from the same descriptor. POSIX sh cannot do that, so
+   `lib/secret` runs the reader for every read. `--generate`, `--copy` and `--put` narrow a
+   kept file to 0440 and its group before reading it (they did so after, before), so init's
+   own writes and a restored secret pass; the init healthcheck still demands exactly 0440.
+
+### Every place that reads a secret file
+
+"Rule on the fd" = `O_NOFOLLOW` for the file and its directory, then on that descriptor a
+regular file and the mode rule, then the read. All now yes, through `secretfile.py` (one
+file: `images/init/rootfs/opt/bp/lib/secretfile.py`, copied by the python-services
+Dockerfile; byte-identical copies `home/bphome/secretfile.py` and
+`images/workspace/rootfs/opt/bp/lib/secretfile.py`, pinned by
+`test_the_reader_is_one_file_in_every_place_that_reads_a_secret`).
+
+| Image | File | Reads | Before review 4 | Now |
+|---|---|---|---|---|
+| init (and every image that ships it) | `lib/secret` | the read form; `--generate`'s kept file; `--copy`'s source and destination; `--put`'s destination | sh `-L`, `-f`, `-r` by path, then `cat` (follows a swapped-in link); no mode | `secretfile.py` |
+| init | `bin/healthcheck` | every listed, copied and derived secret | `lib/secret`, plus exact 0440 and group by path (`ls -lnd`) | `lib/secret` (rule on the fd), plus the same 0440 check |
+| init | `bin/init` | none (its lists, markers, log) | - | - |
+| init | `lib/qdrant-token`, `lib/qdrant-collection`, `lib/pg-health-role` | Qdrant's key; firststart's copies | `lib/secret` | `lib/secret` |
+| init | `firststart/10-secrets.sh`, `20-shared-secrets.sh`, `30-qdrant-token.sh` | through `secret --generate`, `--copy`, `qdrant-token` | `lib/secret` | `lib/secret` |
+| init | `firststart/00-volume-check.sh`; `firststart-stores/*.sh` and `*.check` | none themselves; the steps run `pg-health-role` and `qdrant-collection` | - | - |
+| python-services | `libexec/event-router-serve`, `services/event-router/data/check` | `event-router/token` | `lib/secret` (no mode) | `lib/secret` |
+| python-services | `stack-gateway`, `stack-gateway-check`, `bin/healthcheck`, `services/*/run` | none | - | - |
+| front | `bphome-serve`, the s6 `bphome/run`, `bin/healthcheck` | none (they set or pass `BP_HOME_SECRETS`, or ask `/healthz/front`) | - | - |
+| front | `bphome/secrets.py` `SecretStore`, used by `probes.py` (`postgres-bp-health`, `valkey-health`, `qdrant-token`), `project.py` (`project-state-token`), `collector.py` and `sanitize.py` (`values()` for redaction), built in `app.py` | `/secrets/bphome/*` | own `O_NOFOLLOW` open, `fstat` regular file and size; no mode; directory followed | `secretfile.py` copy |
+| workspace | `bin/healthcheck` | `project-state/token` | `O_NOFOLLOW` open only: no `fstat`, no type or mode check | `secretfile.py` copy |
+| workspace | `libexec/bp-project-state` `read_token` | `project-state/token`, at every request | `O_NOFOLLOW`, `fstat` regular file and size; no mode | `secretfile.py` copy |
+| vendor stores (compose.yaml) | postgres (`POSTGRES_PASSWORD_FILE`, the initdb script, the health check), qdrant (config, health check), valkey (config, health check) | their own directory's secrets | `cat` or the image's `*_FILE` | **not moved**: vendor images without Python; only init writes those directories (0440). Left for the conductor (see the report). |
+
+### Rules changed
+
+| Rule | Before | Now | Why |
+|---|---|---|---|
+| `test_python_services_runtime.py`: the self-check's probe tests | `stack-gateway-check` parsed `data/probe` and sent the relay GET | the same cases as the verdict's (`test_relay_probe_*`); the self-check tests check only that it passes on a green `/healthz` and that the listener is the gateway's | Finding 1: the probe lives in the gateway now. |
+| `test_healthz_services_*`, `test_gateway_reports_the_last_exit_after_a_restart_that_holds`, the settle tests, `test_healthz_ends_*` | a green entry without a relay that reached anything | the relay's target answers the probe (the fake router, or the run's own server where a restart must not be blocked by the port guard) | A green entry now needs the relay. |
+| `test_healthz_ends_the_whole_check_tree_at_its_time_limit` | `BP_GATEWAY_CHECK` with a 1 s limit | the service's `data/check` under `/healthz` at 4 s | No health command runs in the gateway any more. |
+| `test_healthcheck_fails_closed` (offline and `tests/container/test_images.py`) | rows for the service check | rows for the self-check only; the "named but not started" case fails at the health listener | Docker's check asks the verdict. |
+| `test_healthz_answers_while_every_forward_slot_is_held` | an in-process gateway without a child answered 200 from a fake command | it answers 503 "this gateway runs no child"; the point (an answer while every relay slot is held) is unchanged | The verdict needs a child. |
+| hand-written secret files in `test_secret.py`, `test_init_scripts.py`, `test_bphome*.py`, `test_project_state.py` | the default 0644 | 0640 | The reader refuses 0644. |
+| `test_init_scripts.py::test_healthcheck_fails_on_a_wrong_mode` and the copy's 0444 case | 0444 reported as "has mode -r--r--r--" | 0400 for the 0440 check; 0444 refused by the reader first | Both checks stay covered. |
+| `tests/container/test_scripts_busybox.py` | `BP_BUSYBOX_IMAGE` required (runs used `redis:7-alpine`) | defaults to the init image; must have `/usr/bin/python3`; adds 0444, 0660 and 0640 rows | `lib/secret` reads through Python. |
+| `tests/container/test_images.py::test_workspace_healthcheck_fails_closed` | `/etc/hostname` (0644) as a token reached the HTTP request | refused with its mode; a 0440 token in `/tmp` reaches the request | The rule. |
+
+Added: `test_every_surface_is_green_when_the_container_works`,
+`test_a_broken_relay_is_red_on_every_surface` (the reviewed case),
+`test_no_surface_is_green_in_any_failure_mode` (child down, child unsettled, service check
+red, relay target wrong, another service's marker, probe malformed; all four surfaces),
+`test_one_verdict_run_answers_every_surface`, `test_relay_probe_red_when_the_relay_s_service_is_not_there`,
+`test_self_check_passes_only_on_the_gateway_s_green_verdict`,
+`test_self_check_red_when_the_listener_is_not_the_gateway_s`;
+`test_router_check_sends_the_token_only_under_the_mode_rule` (0444, 0660, a link, a FIFO
+refused; 0640, 0440 allowed; the real `lib/secret`); all of `tests/unit/test_secret_file_rule.py`.
+Seen failing: at cca6e24 7 failed, 2 passed (the child cases passed already); at bf415be 27
+failed, 8 passed (the router check sent the 0444 and 0660 tokens and was green).
+
+In the step A images (`:dev-stepa`, throwaway `docker run --rm`, the stack's hardening):
+the real event-router behind the gateway with `BP_GATEWAY_FORWARD` 8180:8085 is green on
+all four surfaces, and with 8180:8086 red on all four with the relay's reason, while its
+own check passes; its token at 0444 or 0660 turns all four red with the mode, at 0640 green.
+The reader's table, links, a FIFO and a directory with search but no read behave the same
+in the init and python-services images; the workspace check refuses `/etc/hostname`
+(0644); front's `SecretStore` refuses 0444 and 0660.
+
+### What step B branches must change (review 4)
+
+- Nothing judges health but the gateway's verdict. A service's `data/check` may ask its
+  loopback port directly; the relay is the gateway's job, through `data/probe`. Do not
+  add a relay or listener test to `data/check`, and do not call `data/check` from
+  anywhere else.
+- `BP_GATEWAY_CHECK` and `BP_GATEWAY_CHECK_TIMEOUT` no longer exist; drop them.
+- A test that expects a green `/healthz`, `/healthz/child` or `/healthz/services` needs a
+  relay target that answers the service's probe.
+- Every launcher and check that reads a secret reads it through `/opt/bp/lib/secret`
+  (sh, or `subprocess` from Python, as `event-router-serve` does) or, in Python code that
+  cannot run it, imports `secretfile` from `/opt/bp/lib` (the python-services image ships
+  it there). Never `open()`, `cat` or `read_text()` a secret. New images that read
+  secrets ship `secretfile.py` byte for byte and add it to
+  `test_the_reader_is_one_file_in_every_place_that_reads_a_secret`.
+- A test that writes a secret file by hand writes it 0440 or 0640.
 
 ## Kept as they were, and still binding
 
