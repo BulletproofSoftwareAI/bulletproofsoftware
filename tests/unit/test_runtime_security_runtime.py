@@ -399,6 +399,31 @@ def test_launcher_hands_both_secrets_to_the_app_only_at_import(fake_root, secret
         assert value not in proc.stderr
 
 
+def test_launcher_gives_its_helpers_none_of_the_start_environments_credentials(fake_root, tmp_path):
+    """Review of this branch, HIGH: the forwarder's HMAC value (and any stale copy of the
+    service's own two) was still in the launcher's environment when it ran the secret helper,
+    so the helper and its reader child inherited it. The helper must see none of them."""
+    seen = tmp_path / "helper-environments"
+    helper = tmp_path / "recording-helper"
+    helper.write_text("#!/bin/sh\n"
+                      f"env >> '{seen}'\n"
+                      f"case $2 in admin-token) v='{ADMIN}' ;; jwt-secret) v='{JWT}' ;; *) exit 9 ;; esac\n"
+                      "printf '%s\\n' \"$v\"\n")
+    helper.chmod(0o755)
+    stale = {name: FROM_ENV for name in (
+        "GOVERNANCE_AUDIT_INGEST_URL", "GOVERNANCE_AUDIT_INGEST_HMAC_SECRET",
+        "RUNTIME_SECURITY_ADMIN_TOKEN", "RUNTIME_SECURITY_JWT_SECRET", "SOMETHING_ELSE")}
+    proc = run_serve(fake_root, helper, stale)
+    assert proc.returncode == 0, proc.stderr
+    recorded = seen.read_text()
+    assert recorded.count("BP_SECRET=") == 2, "the helper runs once per secret"
+    assert FROM_ENV not in recorded, "a helper inherited a value from the start environment"
+    names = {line.split("=", 1)[0] for line in recorded.splitlines() if "=" in line}
+    assert not {n for n in names if n.startswith(("GOVERNANCE_AUDIT_", "RUNTIME_SECURITY_"))}, names
+    # Nor does the second helper call carry the first secret.
+    assert ADMIN not in recorded and JWT not in recorded
+
+
 @pytest.mark.parametrize("old", [
     {"BP_RUNTIME_SECURITY_HOST": "0.0.0.0"}, {"BP_RUNTIME_SECURITY_HOST": "::"},
     {"BP_RUNTIME_SECURITY_PORT": "9999"}, {"BP_RUNTIME_SECURITY_PORT": "not-a-port"},
