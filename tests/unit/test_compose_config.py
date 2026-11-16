@@ -600,6 +600,27 @@ def test_metrics_engine_pulls_from_event_router_through_its_gateway():
                 if "/secrets/event-router" in s or ":8085" in s]
 
 
+def test_nothing_in_compose_chooses_where_metrics_engine_sends_a_credential():
+    """Step A review 5, finding 1, for metrics-engine: its check, its launcher and the
+    component's pull send their tokens only to constants in the image's scripts (127.0.0.1:8086,
+    event-router:8180), and the launcher sets the component's EVENT_ROUTER_URL from its
+    constant. Compose carries no address for any of them: the container's environment is
+    exactly its gateway's three variables, in the release, the dev and the test
+    configuration, with old and proxy variables set in the shell that runs compose, and no
+    env_file."""
+    expected = {"BP_SERVICE": "metrics-engine", "BP_GATEWAY_FORWARD": "8180:8086",
+                "BP_GATEWAY_ALLOW": "front"}
+    shell = {name: "http://127.0.0.1:9" for name in (
+        "EVENT_ROUTER_URL", "BP_EVENT_ROUTER_URL", "BP_METRICS_ENGINE_URL", "HTTP_PROXY",
+        "http_proxy", "ALL_PROXY")}
+    for cfg in (base(), merged(), config("compose.yaml", env_file=None, **own_digest_env()),
+                config("compose.yaml", **shell),
+                config("compose.yaml", "compose.test.yaml", **shell)):
+        spec = services(cfg)["metrics-engine"]
+        assert spec["environment"] == expected, spec["environment"]
+        assert not spec.get("env_file")
+
+
 def test_postgres_initdb_uses_scram_for_every_connection():
     """initdb's default is trust, which put "127.0.0.1/32 trust" ahead of the SCRAM line
     and let the health check pass with any password (found 2026-11-08)."""

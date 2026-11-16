@@ -5,6 +5,9 @@
   router's token is accepted; exit 0 with degraded text when only the pull from
   event-router is broken; red with one line of reason otherwise; never a token in the
   output;
+- its fixed destinations (step A review 5): the check, the launcher and the component's
+  pull send a token only to constants (127.0.0.1:8086, event-router:8180); with the old
+  address or a proxy variable pointing at a mimic listener, the mimic receives nothing;
 - the front door's route to metrics-engine's own container, through its gateway's relay
   :8180 (plan Revision 8), except its own page;
 - its launcher's preparation: both secrets through the secret helper (so a missing,
@@ -160,22 +163,51 @@ def helper(tmp_path):
     return make
 
 
-def run_check(env: dict[str, str]) -> subprocess.CompletedProcess:
-    return subprocess.run([sys.executable, "-I", str(CHECK)], capture_output=True, text=True,
+def run_check(env: dict[str, str], script: Path = CHECK) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, "-I", str(script)], capture_output=True, text=True,
                           timeout=30, env={"PATH": os.environ["PATH"], **env})
 
 
-def check_env(upstreams, helper_path: Path) -> dict[str, str]:
+# The shipped check sends its two tokens only to fixed destinations (step A review 5,
+# finding 1): its API token to metrics-engine on this container's 127.0.0.1:8086
+# (ENDPOINT), its copy of event-router's token to event-router's gateway relay,
+# event-router:8180 (ROUTER_ENDPOINT, a compose name and port). Nothing in the environment
+# can move either. The tests reach their fakes through a copy of the check whose two
+# endpoint lines name the fakes (step A's router_check_at). The image never ships a copy.
+SHIPPED_ENDPOINT = 'ENDPOINT = ("127.0.0.1", 8086)\n'
+SHIPPED_ROUTER_ENDPOINT = 'ROUTER_ENDPOINT = ("event-router", 8180)\n'
+
+
+def check_at(tmp_path: Path, engine_port: int, router_port: int) -> Path:
+    """A test copy of the shipped check: metrics-engine at 127.0.0.1:<engine_port>,
+    event-router at 127.0.0.1:<router_port>."""
+    text = CHECK.read_text()
+    assert text.count(SHIPPED_ENDPOINT) == 1, "the check's fixed endpoint line moved"
+    assert text.count(SHIPPED_ROUTER_ENDPOINT) == 1, "the check's fixed router endpoint moved"
+    text = text.replace(SHIPPED_ENDPOINT, f'ENDPOINT = ("127.0.0.1", {engine_port})\n')
+    text = text.replace(SHIPPED_ROUTER_ENDPOINT,
+                        f'ROUTER_ENDPOINT = ("127.0.0.1", {router_port})\n')
+    dest = tmp_path / f"check-{engine_port}-{router_port}"
+    dest.write_text(text)
+    dest.chmod(0o755)
+    return dest
+
+
+def at(tmp_path: Path, upstreams) -> Path:
+    """The check copy that asks the two fakes."""
     mport, _, rport, _ = upstreams
-    return {"BP_METRICS_ENGINE_URL": f"http://127.0.0.1:{mport}",
-            "BP_EVENT_ROUTER_URL": f"http://127.0.0.1:{rport}", "BP_SECRET": str(helper_path)}
+    return check_at(tmp_path, mport, rport)
+
+
+def check_env(helper_path: Path) -> dict[str, str]:
+    return {"BP_SECRET": str(helper_path)}
 
 
 # --- data/check ---------------------------------------------------------------------
 
 
-def test_check_green_only_when_everything_works(upstreams, helper):
-    proc = run_check(check_env(upstreams, helper()))
+def test_check_green_only_when_everything_works(upstreams, helper, tmp_path):
+    proc = run_check(check_env(helper()), at(tmp_path, upstreams))
     assert (proc.returncode, proc.stdout) == (
         0, "metrics-engine: ok: version 1.3.0, token enforced, outcomes readable (2 tasks "
            "finished in 24 h), pulling from event-router\n")
@@ -194,26 +226,26 @@ def test_check_green_only_when_everything_works(upstreams, helper):
                                                 "metrics"),
     ({"outcomes": "not json"}, "GET /api/outcomes did not return the outcome metrics"),
 ])
-def test_check_red_with_a_reason(upstreams, helper, behaviour, needle):
+def test_check_red_with_a_reason(upstreams, helper, tmp_path, behaviour, needle):
     _, b, _, _ = upstreams
     b.update(behaviour)
-    proc = run_check(check_env(upstreams, helper()))
+    proc = run_check(check_env(helper()), at(tmp_path, upstreams))
     assert (proc.returncode, proc.stdout) == (1, f"metrics-engine: {needle}\n")
     assert TOKEN not in proc.stdout + proc.stderr
 
 
-def test_check_reports_degraded_text_with_exit_0_when_only_the_pull_is_broken(upstreams, helper):
+def test_check_reports_degraded_text_with_exit_0_when_only_the_pull_is_broken(upstreams, helper,
+                                                                              tmp_path):
     """metrics-engine still serves its numbers but cannot pull new events. That is
     degraded, reported green with the degraded text (shared-allocations: an exit of 2
     makes the container unhealthy and stops front from starting, until Task 3.5)."""
-    _, _, _, router = upstreams
+    mport, _, _, router = upstreams
     router["token"] = "y" * 43
-    proc = run_check(check_env(upstreams, helper()))
+    proc = run_check(check_env(helper()), at(tmp_path, upstreams))
     assert (proc.returncode, proc.stdout) == (
         0, "metrics-engine: degraded: version 1.3.0 serves its outcomes but cannot pull events: "
            "event-router refused metrics-engine's copy of its token (HTTP 401)\n")
-    env = {**check_env(upstreams, helper()), "BP_EVENT_ROUTER_URL": f"http://127.0.0.1:{free_port()}"}
-    proc = run_check(env)
+    proc = run_check(check_env(helper()), check_at(tmp_path, mport, free_port()))
     assert (proc.returncode, proc.stdout) == (
         0, "metrics-engine: degraded: version 1.3.0 serves its outcomes but cannot pull events: "
            "event-router is not reachable (ConnectionRefusedError)\n")
@@ -225,64 +257,192 @@ def test_check_never_exits_2():
     assert "return 2" not in CHECK.read_text() and "exit(2)" not in CHECK.read_text()
 
 
-def test_check_red_when_a_secret_is_not_usable_or_the_service_is_down(upstreams, helper):
-    env = check_env(upstreams, helper(api=("changeme", 3, "secret: placeholder secret refused: "
-                                                         "metrics-engine/api-token")))
-    proc = run_check(env)
+def test_check_red_when_a_secret_is_not_usable_or_the_service_is_down(upstreams, helper,
+                                                                      tmp_path):
+    mport, _, rport, _ = upstreams
+    env = check_env(helper(api=("changeme", 3, "secret: placeholder secret refused: "
+                                               "metrics-engine/api-token")))
+    proc = run_check(env, at(tmp_path, upstreams))
     assert (proc.returncode, proc.stdout) == (
         1, "metrics-engine: the API token is not usable: secret: placeholder secret refused: "
            "metrics-engine/api-token\n")
-    env = check_env(upstreams, helper(router=("", 4, "secret: secret metrics-engine/"
-                                                     "event-router-token is absent")))
-    proc = run_check(env)
+    env = check_env(helper(router=("", 4, "secret: secret metrics-engine/"
+                                          "event-router-token is absent")))
+    proc = run_check(env, at(tmp_path, upstreams))
     assert (proc.returncode, proc.stdout) == (
         1, "metrics-engine: its copy of event-router's token is not usable: secret: secret "
            "metrics-engine/event-router-token is absent\n")
-    env = {**check_env(upstreams, helper()), "BP_METRICS_ENGINE_URL": f"http://127.0.0.1:{free_port()}"}
-    proc = run_check(env)
+    proc = run_check(check_env(helper()), check_at(tmp_path, free_port(), rport))
     assert proc.returncode == 1
     assert proc.stdout.startswith("metrics-engine: GET /health failed: ConnectionRefusedError"), \
         proc.stdout
 
 
-@pytest.mark.parametrize("var, url, needle", [
-    ("BP_METRICS_ENGINE_URL", "http://example.invalid:8086", "not http on loopback"),
-    # metrics-engine is checked in its own container, on its own loopback only.
-    ("BP_METRICS_ENGINE_URL", "http://event-router:8180", "not http on loopback"),
-    ("BP_EVENT_ROUTER_URL", "http://example.invalid:8180", "not http on loopback or "
-                                                           "event-router's gateway"),
-    # event-router's gateway is its relay :8180, never another port of that container.
-    ("BP_EVENT_ROUTER_URL", "http://event-router:8085", "not http on loopback or "
-                                                        "event-router's gateway"),
-    ("BP_EVENT_ROUTER_URL", "https://event-router:8180", "not http on loopback or "
-                                                         "event-router's gateway"),
-])
-def test_check_refuses_a_url_elsewhere(upstreams, helper, var, url, needle):
-    env = {**check_env(upstreams, helper()), var: url}
-    proc = run_check(env)
-    assert proc.returncode == 1 and needle in proc.stdout, proc.stdout
+class Mimic(Fake):
+    """Another loopback listener that answers like metrics-engine (its /health, the 401
+    without a credential and 200 with any) and like event-router's GET /events (200 with
+    any credential), so any check or pull pointed at it would hand it a token. It records
+    every request it receives, with the credential it carried."""
+
+    requests: list = []
+
+    def parse_request(self) -> bool:
+        ok = super().parse_request()
+        if ok:
+            type(self).requests.append((self.path, self.headers.get("Authorization")))
+        return ok
+
+    def do_GET(self) -> None:  # noqa: N802
+        auth = self.headers.get("Authorization")
+        if self.path == "/health":
+            self.reply(200, {"status": "ok", "service": "metrics-engine", "version": "1.3.0",
+                             "prds": METRICS_PRDS})
+        elif self.path.startswith("/api/outcomes"):
+            self.reply(200 if auth else 401, {"completion_rate": {"total": 0}} if auth
+                       else {"detail": "missing or invalid bearer token"})
+        elif self.path.startswith("/events"):
+            self.reply(200 if auth else 401, {"events": [], "count": 0} if auth
+                       else {"detail": "Unauthorized"})
+        else:
+            self.reply(404, {"detail": "Not Found"})
 
 
-def load_check():
-    loader = importlib.machinery.SourceFileLoader("metrics_engine_check", str(CHECK))
-    spec = importlib.util.spec_from_loader("metrics_engine_check", loader)
-    mod = importlib.util.module_from_spec(spec)
-    loader.exec_module(mod)
-    return mod
+@pytest.fixture
+def mimic():
+    Mimic.requests = []
+    srv = serve(Mimic)
+    yield srv.server_address[1], Mimic.requests
+    srv.shutdown()
+    srv.server_close()
 
 
-def test_check_pulls_through_event_router_s_gateway_by_default(monkeypatch):
-    """Plan Revision 8: by default the check asks event-router where metrics-engine's ingest
-    does, its own container's gateway relay (the run script's EVENT_ROUTER_URL), and
-    metrics-engine itself on this container's loopback."""
-    check = load_check()
-    monkeypatch.delenv("BP_EVENT_ROUTER_URL", raising=False)
-    monkeypatch.delenv("BP_METRICS_ENGINE_URL", raising=False)
-    assert check.router_target(1.5) == ("event-router", 8180, 1.5)
-    assert check.target("BP_METRICS_ENGINE_URL", "http://127.0.0.1:8086", 1.5) == (
-        "127.0.0.1", 8086, 1.5)
+def old_variables(port: int) -> dict[str, str]:
+    """Every variable that once chose, or could choose, where the check, the launcher or
+    the component sends a credential, each pointed at ``port`` on loopback."""
+    url = f"http://127.0.0.1:{port}"
+    return {"BP_METRICS_ENGINE_URL": url, "BP_METRICS_ENGINE_HOST": "127.0.0.1",
+            "BP_METRICS_ENGINE_PORT": str(port), "BP_EVENT_ROUTER_URL": url,
+            "EVENT_ROUTER_URL": url, "http_proxy": url, "HTTP_PROXY": url, "ALL_PROXY": url}
+
+
+OLD_VARIABLES = sorted(old_variables(1))
+
+
+@pytest.mark.parametrize("names", [[name] for name in OLD_VARIABLES] + [OLD_VARIABLES],
+                         ids=OLD_VARIABLES + ["all at once"])
+def test_check_sends_nothing_to_a_listener_an_old_variable_names(mimic, helper, names):
+    """Step A review 5, finding 1, for metrics-engine: the SHIPPED check, with the old
+    variables (or a proxy variable) pointing at another loopback listener that mimics
+    metrics-engine and event-router, sends that listener nothing, so no token: its
+    destinations are the constants 127.0.0.1:8086 and event-router:8180."""
+    port, requests = mimic
+    env = {name: value for name, value in old_variables(port).items() if name in names}
+    proc = run_check({**env, **check_env(helper())})
+    assert requests == [], f"the check sent another listener {len(requests)} requests"
+    assert f":{port}" not in proc.stdout, proc.stdout
+    out = proc.stdout + proc.stderr
+    assert TOKEN not in out and ROUTER_TOKEN not in out
+
+
+def test_check_sends_the_router_token_only_to_its_router_endpoint(upstreams, mimic, helper,
+                                                                 tmp_path):
+    """The same with the check passing its own service and reaching the pull: with every
+    old variable at the mimic, metrics-engine's API token goes only to ENDPOINT, the
+    router's token only to ROUTER_ENDPOINT (here a closed port: degraded, not reachable),
+    and the mimic receives nothing."""
+    mport, _, _, _ = upstreams
+    port, requests = mimic
+    proc = run_check({**old_variables(port), **check_env(helper())},
+                     check_at(tmp_path, mport, free_port()))
+    assert requests == [], f"the check sent another listener {len(requests)} requests"
+    assert (proc.returncode, proc.stdout) == (
+        0, "metrics-engine: degraded: version 1.3.0 serves its outcomes but cannot pull events: "
+           "event-router is not reachable (ConnectionRefusedError)\n")
+    assert FakeMetrics.seen == [f"Bearer {TOKEN}"]
+
+
+def env_reads(text: str) -> list[str]:
+    """Every environment variable a Python script reads by name: os.environ[...] or
+    .get(...) on os.environ or on the mapping the launcher passes around (env)."""
+    return sorted(set(re.findall(
+        r"(?:os\.environ|\benv)(?:\.get\(|\.pop\(|\[)\s*[\"']([A-Za-z0-9_]+)[\"']\s*[,)\]]"
+        r"(?!\s*=[^=])", text)))
+
+
+def test_check_and_launcher_have_fixed_endpoints():
+    """Finding 1, by construction. The check's two destinations are one constant line each;
+    the launcher binds the same ENDPOINT and gives the component event-router's address
+    from the same ROUTER_ENDPOINT; neither reads a variable that could move either. The
+    check reads only BP_SECRET (where the secret helper is) and BP_CHECK_REQUEST_TIMEOUT;
+    the launcher only BP_SECRET; the run script sets no address at all."""
+    check = CHECK.read_text()
+    assert check.count(SHIPPED_ENDPOINT) == 1 and check.count(SHIPPED_ROUTER_ENDPOINT) == 1
+    assert env_reads(check) == ["BP_CHECK_REQUEST_TIMEOUT", "BP_SECRET"], env_reads(check)
+    for name in ("getenv", "urlsplit", "BP_METRICS_ENGINE_URL", "BP_EVENT_ROUTER_URL"):
+        assert name not in check, name
+    serve = LAUNCHER.read_text()
+    assert serve.count(SHIPPED_ENDPOINT) == 1, "the launcher does not bind the endpoint"
+    assert serve.count(SHIPPED_ROUTER_ENDPOINT) == 1
+    assert env_reads(serve) == ["BP_SECRET"], env_reads(serve)
+    for name in ("getenv", "BP_METRICS_ENGINE_HOST", "BP_METRICS_ENGINE_PORT"):
+        assert name not in serve, name
+    assert "host=ENDPOINT[0], port=ENDPOINT[1]" in serve
+    assert 'ROUTER_URL = f"http://{ROUTER_ENDPOINT[0]}:{ROUTER_ENDPOINT[1]}"' in serve
+    assert 'env["EVENT_ROUTER_URL"] = ROUTER_URL' in serve
     run = (SERVICE / "run").read_text()
-    assert f"EVENT_ROUTER_URL={check.ROUTER_DEFAULT}" in run.splitlines()
+    assert not re.search(r"(?m)^\s*[A-Za-z0-9_]*(URL|HOST|PORT|proxy|PROXY)=", run), run
+
+
+def test_launcher_gives_the_component_event_router_s_fixed_address(helper, mimic):
+    """The component (metrics-engine 1.3.0) takes its event-router address from
+    EVENT_ROUTER_URL (app/config.py, read once at import) and sends its copy of the
+    router's token there from httpx, which also honours the *_proxy variables. The
+    launcher sets EVENT_ROUTER_URL from ROUTER_ENDPOINT whatever it was given, and removes
+    every *_proxy variable, before the app is imported."""
+    mod = load_launcher()
+    port, _ = mimic
+    env = {**check_env(helper()), **old_variables(port), "https_proxy": "http://127.0.0.1:9",
+           "no_proxy": "", "Http_Proxy": "http://127.0.0.1:9"}
+    assert mod.prepare(env) == 0
+    assert env["EVENT_ROUTER_URL"] == mod.ROUTER_URL == "http://event-router:8180"
+    assert [name for name in env if name.lower().endswith("_proxy")] == []
+
+
+HTTPX_GET = """
+import sys, httpx
+with httpx.Client(timeout=3, headers={"Authorization": "Bearer %s"},
+                  follow_redirects=False) as client:
+    try:
+        client.get(sys.argv[1])
+    except httpx.HTTPError as exc:
+        print(type(exc).__name__)
+"""
+
+
+def test_the_component_s_http_client_sends_nothing_to_a_proxy_the_launcher_removed(helper,
+                                                                                   mimic):
+    """What the proxy removal is for, with the real httpx (the component's client, with its
+    settings: trust_env on): given http_proxy at the mimic, httpx hands the mimic the pull's
+    request for event-router:8180 with the router's token (the negative control); with the
+    environment the launcher prepared, the same request goes to its own destination (which
+    does not resolve here) and the mimic receives nothing."""
+    pytest.importorskip("httpx")
+    mod = load_launcher()
+    port, requests = mimic
+    pull = f"{mod.ROUTER_URL}/events?limit=1"
+    code = HTTPX_GET % ROUTER_TOKEN
+    given = {"PATH": os.environ["PATH"], "http_proxy": f"http://127.0.0.1:{port}"}
+    subprocess.run([sys.executable, "-I", "-c", code, pull], env=given, check=True,
+                   capture_output=True, timeout=30)
+    assert requests == [(pull, f"Bearer {ROUTER_TOKEN}")], requests
+    requests.clear()
+    prepared = {**given, **check_env(helper())}
+    assert mod.prepare(prepared) == 0
+    prepared = {k: v for k, v in prepared.items() if k in ("PATH", "http_proxy")}
+    assert prepared == {"PATH": os.environ["PATH"]}
+    subprocess.run([sys.executable, "-I", "-c", code, pull], env=prepared, check=True,
+                   capture_output=True, text=True, timeout=30)
+    assert requests == [], f"the proxy received {len(requests)} requests"
 
 
 def test_nothing_it_ships_reads_event_router_s_directory_or_port():
@@ -365,8 +525,7 @@ def test_launcher_reads_the_api_token_only_into_its_own_process():
     text = LAUNCHER.read_text()
     assert text.startswith("#!/opt/bp/metrics-engine/venv/bin/python3 -I\n")
     assert os.access(LAUNCHER, os.X_OK)
-    assert 'host = os.environ.get("BP_METRICS_ENGINE_HOST", "127.0.0.1")' in text
-    assert 'int(os.environ.get("BP_METRICS_ENGINE_PORT", "8086"))' in text
+    assert "host=ENDPOINT[0], port=ENDPOINT[1]" in text
     assert "proxy_headers=False" in text and "server_header=False" in text
     assert "subprocess.run([helper, \"metrics-engine\", name]" in text
 
@@ -388,11 +547,12 @@ def test_the_service_directory_has_its_run_and_check_and_its_own_uid():
     run = (SERVICE / "run").read_text()
     assert run.startswith("#!/bin/sh\n") and os.access(SERVICE / "run", os.X_OK)
     # Plan Revision 8: event-router is another container; its gateway relays :8180 to it
-    # (its 127.0.0.1:8085 is that container's own loopback).
+    # (its 127.0.0.1:8085 is that container's own loopback). The launcher, not the run
+    # script, gives the component that address, from its ROUTER_ENDPOINT (step A review 5).
     for line in ("SQLITE_PATH=/data/metrics-engine/metrics.sqlite",
-                 "EVENT_ROUTER_URL=http://event-router:8180",
                  "exec /opt/bp/libexec/metrics-engine-serve"):
         assert line in run.splitlines(), line
+    assert "EVENT_ROUTER_URL" not in run
     # Only names and paths: no value, and no token variable at all.
     assert "TOKEN" not in run and "SECRET" not in run
     assert CHECK.read_text().startswith("#!/usr/bin/python3 -I\n") and os.access(CHECK, os.X_OK)
@@ -570,8 +730,8 @@ def test_check_sends_its_tokens_only_under_the_mode_rule(upstreams, tmp_path, na
     before a byte is sent, to metrics-engine or to event-router; group read (0640, 0440 as
     init writes it) is allowed."""
     root = secrets_dir(tmp_path, name, kind, mode)
-    env = {**check_env(upstreams, INIT_SECRET), **reader_env(root)}
-    proc = run_check(env)
+    env = {**check_env(INIT_SECRET), **reader_env(root)}
+    proc = run_check(env, at(tmp_path, upstreams))
     out = proc.stdout + proc.stderr
     assert TOKEN not in out and ROUTER_TOKEN not in out
     if refused is None:
@@ -606,6 +766,31 @@ def test_launcher_reads_both_secrets_only_under_the_mode_rule(tmp_path, capsys, 
             f"metrics-engine-serve: {LABELS[name]} is not usable: {refused.format(name=name)}")
     out = capsys.readouterr()
     assert TOKEN not in out.out + out.err and ROUTER_TOKEN not in out.out + out.err
+
+
+def test_check_and_launcher_refuse_a_link_above_their_secrets(upstreams, tmp_path, capsys):
+    """Step A review 5, finding 2, for metrics-engine: with the secrets root reached through
+    a link above it (BP_SECRETS_DIR=<tmp>/linked/secrets, <tmp>/linked -> <tmp>/real), the
+    real /opt/bp/lib/secret refuses the first read, the API token, with the link's place:
+    the check sends no token anywhere and the launcher does not prepare the app."""
+    real = tmp_path / "real"
+    real.mkdir()
+    secrets_dir(real)
+    (tmp_path / "linked").symlink_to(real)
+    root = tmp_path / "linked" / "secrets"
+    refused = (f"secret: the path of secret metrics-engine/api-token has a symbolic link or a "
+               f"non-directory at {tmp_path / 'linked'}; refused")
+    proc = run_check({**check_env(INIT_SECRET), **reader_env(root)}, at(tmp_path, upstreams))
+    assert (proc.returncode, proc.stdout) == (
+        1, f"metrics-engine: the API token is not usable: {refused}\n"), proc.stdout
+    assert FakeMetrics.seen + FakeRouter.seen == [], "a token was sent"
+    env = reader_env(root)
+    assert load_launcher().prepare(env) == 1
+    assert "METRICS_API_TOKEN" not in env
+    err = capsys.readouterr().err
+    assert err.strip().splitlines()[-1] == f"metrics-engine-serve: the API token is not usable: " \
+                                           f"{refused}"
+    assert TOKEN not in err and ROUTER_TOKEN not in err
 
 
 class RouterAuthError(Exception):
