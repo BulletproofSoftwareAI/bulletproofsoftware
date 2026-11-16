@@ -73,7 +73,7 @@ Every panel is rendered by the home app from data it fetched server-side. The br
 
 Economics shows a value figure ("notional API cost avoided"), never a bill.
 
-Runtime security (plan Task 2.8) is the System light "Runtime security", filled from its own check, which reads `GET /api/security/dashboard` with the admin token inside `-python-services`: its line carries the live figures (active agent sessions, threats in the last 24 h with the critical count, quarantined memory writes, the guardian's autonomy, audit forwarding on or off). Gap: the detail view (the lists behind those figures) needs a read-only token in runtime-security, because its only credential is the admin token, which provisions and revokes agent credentials and does not go to `-front`. That token is a change in the runtime-security repo.
+Runtime security (plan Task 2.8) is the System light "Runtime security", filled from its own check, which reads `GET /api/security/dashboard` with the admin token inside its own container, `-runtime-security` (plan Revision 8), and reaches the home app through that container's gateway (`runtime-security:8099/healthz/services`): its line carries the live figures (active agent sessions, threats in the last 24 h with the critical count, quarantined memory writes, the guardian's autonomy, audit forwarding on or off). Gap: the detail view (the lists behind those figures) needs a read-only token in runtime-security, because its only credential is the admin token, which provisions and revokes agent credentials and does not go to `-front`. That token is a change in the runtime-security repo.
 
 ## The project-state exporter (new)
 
