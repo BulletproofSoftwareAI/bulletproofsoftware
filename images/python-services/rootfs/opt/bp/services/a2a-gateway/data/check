@@ -15,9 +15,13 @@ broken, one line of reason on stdout. It exercises the service, not a port:
      own invoke endpoint (identities are compared, not only the counts).
 The key is read only into memory and sent in a header; it is never printed.
 
-Environment: BP_A2A_GATEWAY_URL (default http://127.0.0.1:8100, loopback only),
-BP_SECRET (default /opt/bp/lib/secret), BP_CHECK_REQUEST_TIMEOUT (seconds per
-request, default 1.5).
+Endpoint (step A review 5): the key goes only to a2a-gateway itself, on
+127.0.0.1:8100 (ENDPOINT, a constant; a2a-gateway-serve binds the same constant).
+Nothing in the environment can point the check elsewhere, so another listener can
+never be handed the key.
+
+Environment: BP_SECRET (default /opt/bp/lib/secret; the helper's own variables
+pass through), BP_CHECK_REQUEST_TIMEOUT (seconds per request, default 1.5).
 """
 
 from __future__ import annotations
@@ -28,9 +32,8 @@ import os
 import secrets
 import subprocess
 import sys
-import urllib.parse
 
-LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+ENDPOINT = ("127.0.0.1", 8100)
 
 
 def fail(reason: str) -> int:
@@ -82,14 +85,11 @@ def agents(n: int) -> str:
 
 
 def main() -> int:
-    url = urllib.parse.urlsplit(os.environ.get("BP_A2A_GATEWAY_URL", "http://127.0.0.1:8100"))
-    if url.scheme != "http" or url.hostname not in LOOPBACK:
-        return fail(f"refusing a gateway URL that is not http on loopback: {url.geturl()!r}")
     try:
         timeout = float(os.environ.get("BP_CHECK_REQUEST_TIMEOUT", "1.5"))
     except ValueError:
         return fail("BP_CHECK_REQUEST_TIMEOUT must be a number of seconds")
-    target = (url.hostname, url.port or 80, timeout)
+    target = (*ENDPOINT, timeout)
 
     try:
         status, body = request(target, "/health")

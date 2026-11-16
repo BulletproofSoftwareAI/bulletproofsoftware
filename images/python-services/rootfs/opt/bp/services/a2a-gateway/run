@@ -5,15 +5,14 @@
 # its own directory, /secrets/a2a-gateway, through /opt/bp/lib/secret (see
 # /opt/bp/libexec/a2a-gateway-serve). It keeps no state on disk: jobs live in
 # memory. Every invocation's audit event goes to event-router's own container,
-# through that container's gateway, which lets a2a-gateway through (plan Revision 8).
+# through that container's gateway, which lets a2a-gateway through (plan Revision 8);
+# that address is the launcher's constant AUDIT_SINK (step A review 5), set by no variable.
 # The registry is the stack's own (build/components/a2a-gateway.registry.yaml).
 exec 2>&1
 A2A_REGISTRY_PATH=/opt/bp/a2a-gateway/registry/capabilities.yaml
-A2A_AUDIT_EVENT_ROUTER_URL=http://event-router:8180/events
 A2A_INVOKER_EXECUTOR=subprocess
 RATE_LIMIT_RPM=60
 PYTHONDONTWRITEBYTECODE=1
-export A2A_REGISTRY_PATH A2A_AUDIT_EVENT_ROUTER_URL A2A_INVOKER_EXECUTOR RATE_LIMIT_RPM \
-  PYTHONDONTWRITEBYTECODE
+export A2A_REGISTRY_PATH A2A_INVOKER_EXECUTOR RATE_LIMIT_RPM PYTHONDONTWRITEBYTECODE
 cd /
 exec /opt/bp/libexec/a2a-gateway-serve
