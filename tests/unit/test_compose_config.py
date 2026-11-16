@@ -18,6 +18,9 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ETC = REPO_ROOT / "images" / "init" / "rootfs" / "opt" / "bp" / "etc"
 CONTAINER_TESTS = REPO_ROOT / "tests" / "container"
+# The -python-services image's services (plan Revision 8, calls 1 and 2).
+PY_ROOTFS = REPO_ROOT / "images" / "python-services" / "rootfs"
+PY_SERVICES = PY_ROOTFS / "opt" / "bp" / "services"
 
 # firststart (Task 2.1, spec call 1): the second one-shot, on the init image, running the
 # store steps (init stores).
@@ -26,6 +29,9 @@ SERVICES = {"init", "firststart", "postgres", "qdrant", "valkey", "python-servic
 ONE_SHOT = {"init", "firststart"}
 STORES = {"postgres", "qdrant", "valkey"}
 OWN_ROLES = {"init", "python-services", "workspace", "front"}
+# The one container of each role image that carries its build: key.
+ROLE_BUILDER = {"init": "init", "python-services": "python-services", "workspace": "workspace",
+                "front": "front"}
 OWN_IMAGE = "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-{role}:{tag}"
 OWN_IMAGE_VARS = {"init": "BP_INIT_IMAGE", "python-services": "BP_PYTHON_SERVICES_IMAGE",
                   "workspace": "BP_WORKSPACE_IMAGE", "front": "BP_FRONT_IMAGE"}
@@ -578,19 +584,36 @@ def test_tmpfs_owner_options_match_the_service_user():
                     (name, path, opts)
 
 
+def python_service_containers(cfg: dict) -> dict[str, dict]:
+    """Every container that runs the -python-services image (plan Revision 8, call 1)."""
+    image = services(cfg)[ROLE_BUILDER["python-services"]]["image"]
+    return {n: s for n, s in services(cfg).items() if s.get("image") == image}
+
+
 def test_only_the_s6_run_tmpfs_is_exec():
     """s6-overlay execs /run/s6/basedir/bin/init, which Docker's default noexec tmpfs
-    refuses (found 2026-11-08). The /run of each container that s6 supervises, owned by
-    that container's uid, is the only exec tmpfs in the stack: -python-services, and
-    since Task 1.7 -front (plan Revision 6, call 3: s6 runs Caddy and bphome as 7200).
+    refuses (found 2026-11-08). Since plan Revision 8 (call 1) only -front runs s6 (Caddy
+    and bphome as 7200, Revision 6 call 3), so its /run, owned by 7200, is the only exec
+    tmpfs in the stack. Every service container of the -python-services image has no s6
+    and exactly one tmpfs, a noexec /tmp, and Docker's own init as PID 1 (init: true).
     Every /tmp stays noexec."""
-    s6_runs = {"python-services": "7100", "front": "7200"}
+    s6_runs = {"front": "7200"}
     for files in (("compose.yaml",), ("compose.yaml", "compose.test.yaml")):
-        for name, spec in services(config(*files)).items():
+        cfg = config(*files)
+        for name, spec in services(cfg).items():
             for entry in spec.get("tmpfs") or []:
                 path, _, opts = entry.partition(":")
                 if "exec" in opts.split(","):
                     assert name in s6_runs and path == "/run", (name, entry)
+        containers = python_service_containers(cfg)
+        assert containers, "no container runs the -python-services image"
+        for name, spec in containers.items():
+            assert spec["tmpfs"] == ["/tmp"], (name, spec.get("tmpfs"))
+            assert spec.get("init") is True, name
+            # The gateway, the entrypoint, starts the one service compose names (call 1).
+            env = spec.get("environment") or {}
+            assert (PY_SERVICES / env.get("BP_SERVICE", "-") / "run").is_file(), (name, env)
+            assert re.fullmatch(r"8180:[0-9]+", env.get("BP_GATEWAY_FORWARD", "")), (name, env)
     for name, uid in s6_runs.items():
         spec = services(base())[name]
         assert spec["tmpfs"] == [f"/run:uid={uid},gid={uid},mode=0700,exec", "/tmp"], name
