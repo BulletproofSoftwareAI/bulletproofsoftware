@@ -19,6 +19,91 @@
   },
   "secrets": {},
   "services": {
+    "docs-portal": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": null,
+      "container_name": "bulletproofsoftware-docs-portal",
+      "depends_on": {
+        "init": {
+          "condition": "service_completed_successfully",
+          "required": true
+        }
+      },
+      "entrypoint": null,
+      "environment": {
+        "BP_GATEWAY_ALLOW": "front",
+        "BP_GATEWAY_FORWARD": "8180:8094",
+        "BP_SERVICE": "docs-portal"
+      },
+      "group_add": [
+        "7015",
+        "7300"
+      ],
+      "healthcheck": {
+        "interval": "10s",
+        "retries": 6,
+        "start_period": "30s",
+        "test": [
+          "CMD",
+          "/opt/bp/bin/healthcheck"
+        ],
+        "timeout": "5s"
+      },
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-python-services:dev",
+      "init": true,
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "environment",
+        "group_add",
+        "healthcheck",
+        "image",
+        "init",
+        "networks",
+        "pull_policy",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "networks": {
+        "internal": null
+      },
+      "pull_policy": "never",
+      "read_only": true,
+      "restart": "unless-stopped",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7105:7105",
+      "volumes": [
+        {
+          "read_only": true,
+          "source": "work",
+          "target": "/work",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "secrets",
+          "target": "/secrets/docs-portal",
+          "type": "volume",
+          "volume": {
+            "subpath": "docs-portal"
+          }
+        }
+      ]
+    },
     "event-router": {
       "build": {
         "additional_contexts": {
@@ -311,7 +396,8 @@
         "7004",
         "7005",
         "7006",
-        "7007"
+        "7007",
+        "7015"
       ],
       "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
       "keys": [

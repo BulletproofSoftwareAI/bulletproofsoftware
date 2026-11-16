@@ -52,6 +52,7 @@ _PORT_LINE_RE = re.compile(r"^(\[[0-9A-Fa-f:]+\]|[0-9]{1,3}(?:\.[0-9]{1,3}){3}):
 # exec); each component task adds its row.
 SERVICE_COMMANDS: dict[str, str] = {
     "event-router": "/opt/bp/event-router/venv/bin/python3 -I /opt/bp/libexec/event-router-serve",
+    "docs-portal": "/opt/bp/docs-portal/venv/bin/python3 -I /opt/bp/libexec/docs-portal-serve",
 }
 SERVICE_SIGNALS = ("STOP", "CONT", "KILL", "TERM")
 

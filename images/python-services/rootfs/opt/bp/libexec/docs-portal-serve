@@ -1,0 +1,83 @@
+#!/opt/bp/docs-portal/venv/bin/python3 -I
+"""docs-portal-serve: run docs-portal on 127.0.0.1:8094 with its token.
+
+Started by /opt/bp/services/docs-portal/run, the one child of stack-gateway in
+docs-portal's own container, as that container's non-root user (7105).
+docs-portal reads its token from DOCS_PORTAL_TOKEN when its module is imported;
+it has no file option (a change for the component's own repository). So the token comes from the secret bulletproofsoftware-init wrote,
+read through /opt/bp/lib/secret, which refuses a missing, empty, malformed or
+known-placeholder value, and it is handed to the app in this process only:
+never in an argv, never in the environment the process was started with (so not
+in /proc/<pid>/environ), and removed from os.environ once the module has read
+it, so no child process can inherit it.
+
+PDF export renders only the document: DOCS_PORTAL_PDF_FETCH=1 would let it fetch
+every URL a document names, which the stack does not allow (no outbound traffic
+but Ollama), so the variable is removed before the app is imported, whatever the
+environment holds.
+
+Environment (set by the run script): DOCS_ROOT, the folder the portal lists
+(/work, read-only; it must be a directory); BP_SECRET (default
+/opt/bp/lib/secret); BP_DOCS_PORTAL_HOST and BP_DOCS_PORTAL_PORT (default
+127.0.0.1, 8094); BP_DOCS_PORTAL_APP (default /opt/bp/docs-portal/app, the
+folder holding app.py; tests point it at a stand-in).
+
+Exit codes: 1 the token is not usable or DOCS_ROOT is not a directory (the
+gateway restarts the service with backoff, and the health check reports red
+meanwhile); otherwise uvicorn's.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+
+APP_ROOT = os.environ.get("BP_DOCS_PORTAL_APP", "/opt/bp/docs-portal/app")
+
+
+def log(msg: str) -> None:
+    print(f"docs-portal-serve: {msg}", file=sys.stderr, flush=True)
+
+
+def read_token() -> str | None:
+    helper = os.environ.get("BP_SECRET", "/opt/bp/lib/secret")
+    try:
+        proc = subprocess.run([helper, "docs-portal", "token"], capture_output=True, text=True,
+                              timeout=15, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        log(f"cannot run the secret helper: {exc.__class__.__name__}")
+        return None
+    if proc.returncode != 0:
+        reason = (proc.stderr.strip().splitlines() or [f"exit code {proc.returncode}"])[0]
+        log(f"the token is not usable: {reason}")
+        return None
+    token = proc.stdout.strip()
+    return token or None
+
+
+def main() -> int:
+    root = os.environ.get("DOCS_ROOT", "")
+    if not root or not os.path.isdir(root):
+        log(f"DOCS_ROOT {root!r} is not a directory (the work volume is mounted at /work)")
+        return 1
+    token = read_token()
+    if token is None:
+        return 1
+    os.environ.pop("DOCS_PORTAL_PDF_FETCH", None)
+    os.environ["DOCS_PORTAL_TOKEN"] = token
+    sys.path.insert(0, APP_ROOT)
+    import uvicorn  # noqa: E402  (after the token, which app reads at import)
+    from app import app  # noqa: E402
+
+    del os.environ["DOCS_PORTAL_TOKEN"]
+    token = ""
+    host = os.environ.get("BP_DOCS_PORTAL_HOST", "127.0.0.1")
+    port = int(os.environ.get("BP_DOCS_PORTAL_PORT", "8094"))
+    uvicorn.run(app, host=host, port=port, workers=1, proxy_headers=False, server_header=False,
+                log_level="info")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
