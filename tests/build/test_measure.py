@@ -80,7 +80,8 @@ def test_role_builders_find_the_one_container_that_builds_each_role():
 @pytest.mark.parametrize("extra, problem", [
     ({"a2a-gateway": {"image": "r/python-services:measure-x", "build": {"context": "x"}}},
      "python-services is built by 2 services"),
-    ({"event-router": {"image": "r/python-services:measure-x"}}, "python-services is built by no service"),
+    ({"event-router": {"image": "r/python-services:measure-x"}},
+     "python-services is built by no service"),
     ({"other": {"image": "r/other:1", "build": {"context": "images/other"}}},
      "compose builds other, which is not an own image"),
 ])
