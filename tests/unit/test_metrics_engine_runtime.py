@@ -1,0 +1,310 @@
+"""metrics-engine on the -python-services image (Task 2.5), offline on loopback.
+
+- its data/check against a fake metrics-engine and a fake event-router: green only when
+  the service answers, enforces its token and reads its store, and its copy of the
+  router's token is accepted; amber when only the pull from event-router is broken; red
+  with one line of reason otherwise; never a token in the output;
+- its launcher's preparation: both secrets through the secret helper (so a missing,
+  malformed or placeholder value stops the start), the API token in the process's own
+  environment only, the token file path, and the two variables it must never pass on;
+- its service directory (plan Revision 8: /opt/bp/services/metrics-engine, no s6), its row
+  in the image's uid table and the tables it relies on.
+The same scripts run in the image; tests/container/test_metrics_engine.py covers them there.
+"""
+
+from __future__ import annotations
+
+import http.server
+import importlib.machinery
+import importlib.util
+import json
+import os
+import socket
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+ROOTFS = REPO_ROOT / "images" / "python-services" / "rootfs"
+SERVICE = ROOTFS / "opt" / "bp" / "services" / "metrics-engine"
+SERVICES_TABLE = ROOTFS / "opt" / "bp" / "etc" / "services"
+CHECK = SERVICE / "data" / "check"
+LAUNCHER = ROOTFS / "opt" / "bp" / "libexec" / "metrics-engine-serve"
+ETC = REPO_ROOT / "images" / "init" / "rootfs" / "opt" / "bp" / "etc"
+TOKEN = "m" * 43
+ROUTER_TOKEN = "r" * 43
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class Fake(http.server.BaseHTTPRequestHandler):
+    behaviour: dict = {}
+
+    def log_message(self, *args) -> None:
+        pass
+
+    def reply(self, status: int, body: object) -> None:
+        data = (body if isinstance(body, str) else json.dumps(body)).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+class FakeMetrics(Fake):
+    """Answers like metrics-engine 1.3.0 (app/main.py, app/api_auth.py)."""
+
+    behaviour: dict = {}
+
+    def do_GET(self) -> None:  # noqa: N802
+        b = self.behaviour
+        if self.path == "/health":
+            self.reply(b.get("health_status", 200), {
+                "status": b.get("status", "ok"), "service": b.get("service", "metrics-engine"),
+                "version": "1.3.0", "prds": []})
+        elif self.path == "/api/outcomes?period=24h":
+            if b.get("no_token"):
+                self.reply(503, {"detail": "API disabled: METRICS_API_TOKEN not set"})
+            elif b.get("gate_off") or self.headers.get("Authorization") == \
+                    f"Bearer {b.get('token', TOKEN)}":
+                self.reply(200, b.get("outcomes", {
+                    "completion_rate": {"metric": "completion_rate", "period": "24h",
+                                        "value": 0.5, "completed": 1, "total": 2}}))
+            else:
+                self.reply(401, {"detail": "missing or invalid bearer token"})
+        else:
+            self.reply(404, {"detail": "Not Found"})
+
+
+class FakeRouter(Fake):
+    behaviour: dict = {}
+
+    def do_GET(self) -> None:  # noqa: N802
+        if self.path == "/events?limit=1":
+            ok = self.headers.get("Authorization") == \
+                f"Bearer {self.behaviour.get('token', ROUTER_TOKEN)}"
+            self.reply(200 if ok else 401, {"events": [], "count": 0} if ok
+                       else {"detail": "Unauthorized"})
+        else:
+            self.reply(404, {"detail": "Not Found"})
+
+
+def serve(handler):
+    handler.behaviour = {}
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+@pytest.fixture
+def upstreams():
+    metrics, router = serve(FakeMetrics), serve(FakeRouter)
+    yield metrics.server_address[1], FakeMetrics.behaviour, router.server_address[1], \
+        FakeRouter.behaviour
+    for srv in (metrics, router):
+        srv.shutdown()
+        srv.server_close()
+
+
+@pytest.fixture
+def helper(tmp_path):
+    """A stand-in for /opt/bp/lib/secret: answers the two metrics-engine secrets."""
+    def make(api=(TOKEN, 0, ""), router=(ROUTER_TOKEN, 0, "")) -> Path:
+        p = tmp_path / "secret"
+        lines = ["#!/bin/sh", 'case "$1 $2" in']
+        for key, (value, rc, err) in (("metrics-engine api-token", api),
+                                      ("metrics-engine event-router-token", router)):
+            lines.append(f"  '{key}') printf '%s\\n' '{value}'; printf '%s\\n' '{err}' >&2; "
+                         f"exit {rc} ;;")
+        lines += ["  *) exit 9 ;;", "esac"]
+        p.write_text("\n".join(lines) + "\n")
+        p.chmod(0o755)
+        return p
+    return make
+
+
+def run_check(env: dict[str, str]) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, "-I", str(CHECK)], capture_output=True, text=True,
+                          timeout=30, env={"PATH": os.environ["PATH"], **env})
+
+
+def check_env(upstreams, helper_path: Path) -> dict[str, str]:
+    mport, _, rport, _ = upstreams
+    return {"BP_METRICS_ENGINE_URL": f"http://127.0.0.1:{mport}",
+            "BP_EVENT_ROUTER_URL": f"http://127.0.0.1:{rport}", "BP_SECRET": str(helper_path)}
+
+
+# --- data/check ---------------------------------------------------------------------
+
+
+def test_check_green_only_when_everything_works(upstreams, helper):
+    proc = run_check(check_env(upstreams, helper()))
+    assert (proc.returncode, proc.stdout) == (
+        0, "metrics-engine: ok: version 1.3.0, token enforced, outcomes readable (2 tasks "
+           "finished in 24 h), pulling from event-router\n")
+    assert TOKEN not in proc.stdout + proc.stderr and ROUTER_TOKEN not in proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize("behaviour, needle", [
+    ({"health_status": 500}, "GET /health answered 500"),
+    ({"status": "degraded"}, "GET /health reports status 'degraded'"),
+    ({"service": "event-router"}, "GET /health is not metrics-engine's (service 'event-router')"),
+    ({"gate_off": True}, "the token gate is off: GET /api/outcomes without a token answered 200"),
+    ({"no_token": True}, "the service runs without its API token (GET /api/outcomes answered "
+                         "503)"),
+    ({"token": "x" * 43}, "GET /api/outcomes with the token answered 401"),
+    ({"outcomes": {"completion_rate": "none"}}, "GET /api/outcomes did not return the outcome "
+                                                "metrics"),
+    ({"outcomes": "not json"}, "GET /api/outcomes did not return the outcome metrics"),
+])
+def test_check_red_with_a_reason(upstreams, helper, behaviour, needle):
+    _, b, _, _ = upstreams
+    b.update(behaviour)
+    proc = run_check(check_env(upstreams, helper()))
+    assert (proc.returncode, proc.stdout) == (1, f"metrics-engine: {needle}\n")
+    assert TOKEN not in proc.stdout + proc.stderr
+
+
+def test_check_amber_when_only_the_pull_is_broken(upstreams, helper):
+    """metrics-engine still serves its numbers; it cannot pull new events (exit 2)."""
+    _, _, _, router = upstreams
+    router["token"] = "y" * 43
+    proc = run_check(check_env(upstreams, helper()))
+    assert (proc.returncode, proc.stdout) == (
+        2, "metrics-engine: cannot pull events: event-router refused metrics-engine's copy of its "
+           "token (HTTP 401)\n")
+    env = {**check_env(upstreams, helper()), "BP_EVENT_ROUTER_URL": f"http://127.0.0.1:{free_port()}"}
+    proc = run_check(env)
+    assert (proc.returncode, proc.stdout) == (
+        2, "metrics-engine: cannot pull events: event-router is not reachable "
+           "(ConnectionRefusedError)\n")
+    assert ROUTER_TOKEN not in proc.stdout + proc.stderr
+
+
+def test_check_red_when_a_secret_is_not_usable_or_the_service_is_down(upstreams, helper):
+    env = check_env(upstreams, helper(api=("changeme", 3, "secret: placeholder secret refused: "
+                                                         "metrics-engine/api-token")))
+    proc = run_check(env)
+    assert (proc.returncode, proc.stdout) == (
+        1, "metrics-engine: the API token is not usable: secret: placeholder secret refused: "
+           "metrics-engine/api-token\n")
+    env = check_env(upstreams, helper(router=("", 4, "secret: secret metrics-engine/"
+                                                     "event-router-token is absent")))
+    proc = run_check(env)
+    assert (proc.returncode, proc.stdout) == (
+        1, "metrics-engine: its copy of event-router's token is not usable: secret: secret "
+           "metrics-engine/event-router-token is absent\n")
+    env = {**check_env(upstreams, helper()), "BP_METRICS_ENGINE_URL": f"http://127.0.0.1:{free_port()}"}
+    proc = run_check(env)
+    assert proc.returncode == 1
+    assert proc.stdout.startswith("metrics-engine: GET /health failed: ConnectionRefusedError"), \
+        proc.stdout
+
+
+@pytest.mark.parametrize("var", ["BP_METRICS_ENGINE_URL", "BP_EVENT_ROUTER_URL"])
+def test_check_refuses_a_url_off_loopback(upstreams, helper, var):
+    env = {**check_env(upstreams, helper()), var: "http://example.invalid:8086"}
+    proc = run_check(env)
+    assert proc.returncode == 1 and "not http on loopback" in proc.stdout, proc.stdout
+
+
+# --- the launcher --------------------------------------------------------------------
+
+
+def load_launcher():
+    loader = importlib.machinery.SourceFileLoader("metrics_engine_serve", str(LAUNCHER))
+    spec = importlib.util.spec_from_loader("metrics_engine_serve", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def test_launcher_prepares_the_environment(helper, tmp_path, capsys):
+    mod = load_launcher()
+    env = {"BP_SECRET": str(helper()), "BP_SECRETS_DIR": str(tmp_path / "secrets"),
+           "EVENT_ROUTER_TOKEN": "from-the-parent", "METRICS_BACKFILL_HMAC_SECRET": "x" * 43,
+           "EVENT_ROUTER_TOKEN_FILE": "/elsewhere"}
+    assert mod.prepare(env) == 0
+    assert env["METRICS_API_TOKEN"] == TOKEN
+    # The component reads the router token from this file on every sync.
+    assert env["EVENT_ROUTER_TOKEN_FILE"] == str(tmp_path / "secrets" / "metrics-engine" /
+                                                 "event-router-token")
+    # A token in the environment would win over the file; the backfill stays off.
+    assert "EVENT_ROUTER_TOKEN" not in env and "METRICS_BACKFILL_HMAC_SECRET" not in env
+    out = capsys.readouterr()
+    assert TOKEN not in out.out + out.err and ROUTER_TOKEN not in out.out + out.err
+
+
+@pytest.mark.parametrize("which, needle", [
+    ("api", "metrics-engine-serve: the API token is not usable: secret: placeholder secret "
+            "refused: metrics-engine/api-token"),
+    ("router", "metrics-engine-serve: its copy of event-router's token is not usable: secret: "
+               "placeholder secret refused: metrics-engine/event-router-token"),
+])
+def test_launcher_refuses_to_start_on_an_unusable_secret(helper, tmp_path, capsys, which, needle):
+    mod = load_launcher()
+    bad = ("changeme", 3, f"secret: placeholder secret refused: metrics-engine/"
+                          f"{'api-token' if which == 'api' else 'event-router-token'}")
+    path = helper(**{which: bad})
+    env = {"BP_SECRET": str(path), "BP_SECRETS_DIR": str(tmp_path)}
+    assert mod.prepare(env) == 1
+    assert "METRICS_API_TOKEN" not in env
+    err = capsys.readouterr().err
+    assert needle in err and TOKEN not in err
+
+
+def test_launcher_reads_the_api_token_only_into_its_own_process():
+    """The component reads METRICS_API_TOKEN from os.environ on every request
+    (app/api_auth.py), so it stays set inside the process; it is never in the
+    environment the process was started with, and the app starts no child process."""
+    text = LAUNCHER.read_text()
+    assert text.startswith("#!/opt/bp/metrics-engine/venv/bin/python3 -I\n")
+    assert os.access(LAUNCHER, os.X_OK)
+    assert 'host = os.environ.get("BP_METRICS_ENGINE_HOST", "127.0.0.1")' in text
+    assert 'int(os.environ.get("BP_METRICS_ENGINE_PORT", "8086"))' in text
+    assert "proxy_headers=False" in text and "server_header=False" in text
+    assert "subprocess.run([helper, \"metrics-engine\", name]" in text
+
+
+# --- the service directory (plan Revision 8, call 1) -----------------------------------
+
+
+def test_the_service_directory_has_its_run_and_check_and_its_own_uid():
+    """stack-gateway starts /opt/bp/services/metrics-engine/run as its one child; the
+    directory holds run and data/check only (no s6 type, dependencies or bundle), and the
+    image's uid table gives metrics-engine its own user, 7103 (call 2)."""
+    assert sorted(str(p.relative_to(SERVICE)) for p in SERVICE.rglob("*")) == [
+        "data", "data/check", "run"]
+    assert not (ROOTFS / "etc" / "s6-overlay").exists()
+    rows = [line.split() for line in SERVICES_TABLE.read_text().splitlines()
+            if line.strip() and not line.startswith("#")]
+    assert ["metrics-engine", "7103"] in rows
+    run = (SERVICE / "run").read_text()
+    assert run.startswith("#!/bin/sh\n") and os.access(SERVICE / "run", os.X_OK)
+    for line in ("SQLITE_PATH=/data/metrics-engine/metrics.sqlite",
+                 "EVENT_ROUTER_URL=http://127.0.0.1:8085",
+                 "exec /opt/bp/libexec/metrics-engine-serve"):
+        assert line in run.splitlines(), line
+    # Only names and paths: no value, and no token variable at all.
+    assert "TOKEN" not in run and "SECRET" not in run
+    assert CHECK.read_text().startswith("#!/usr/bin/python3 -I\n") and os.access(CHECK, os.X_OK)
+
+
+def test_the_secrets_it_reads_are_written_by_init():
+    def rows(name: str) -> list[list[str]]:
+        return [line.split() for line in (ETC / name).read_text().splitlines()
+                if line.strip() and not line.lstrip().startswith("#")]
+    assert ["metrics-engine", "api-token"] in rows("secrets")
+    # secret --copy event-router token metrics-engine writes metrics-engine/event-router-token.
+    assert ["event-router", "token", "metrics-engine"] in rows("shared-secrets")
+    for script in (LAUNCHER, CHECK):
+        text = script.read_text()
+        assert '"api-token"' in text and '"event-router-token"' in text, script
