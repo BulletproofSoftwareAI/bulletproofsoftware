@@ -8,8 +8,10 @@
 - runtime-security-serve, the launcher, against a fake app and a fake uvicorn: both
   secrets come from the secret helper, reach the app only at import, are gone from the
   environment before it serves, and the audit forwarder (an outbound HTTP client) is
-  switched off; it binds loopback only; an unusable secret stops it with the helper's
-  reason and never the value;
+  switched off; an unusable secret stops it with the helper's reason and never the value;
+- fixed destinations (step A review 5, finding 1): the check sends the token only to
+  127.0.0.1:8093, the launcher binds that same constant and imports from a constant root,
+  so no variable moves either; the tests reach their fakes through copies of the scripts;
 - the service directory /opt/bp/services/runtime-security/{run,data/check,data/probe},
   which the gateway runs as its one child, its row (uid 7102) in the image's services
   table, and its data on its volume;
@@ -29,6 +31,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -135,21 +138,54 @@ def secret_helper(tmp_path):
     return make
 
 
-def run_check(env: dict[str, str]) -> subprocess.CompletedProcess:
-    return subprocess.run([sys.executable, "-I", str(CHECK)], capture_output=True, text=True,
+def run_script(script: Path, env: dict[str, str]) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, "-I", str(script)], capture_output=True, text=True,
                           timeout=30, env={"PATH": os.environ["PATH"], **env})
 
 
-def check_env(port: int, helper: Path) -> dict[str, str]:
-    return {"BP_RUNTIME_SECURITY_URL": f"http://127.0.0.1:{port}", "BP_SECRET": str(helper)}
+# The shipped check sends the admin token only to runtime-security's fixed loopback endpoint,
+# and the launcher binds that same constant (step A review 5, finding 1; event-router's
+# pattern): nothing in the environment can point either elsewhere. The tests reach their
+# fakes through a copy of the script, written here, whose ENDPOINT line (the check) or
+# APP_ROOT line (the launcher, whose uvicorn is a fake) names the fake. The image never ships
+# such a copy.
+SHIPPED_ENDPOINT = 'ENDPOINT = ("127.0.0.1", 8093)\n'
+SHIPPED_APP_ROOT = 'APP_ROOT = "/opt/bp/runtime-security"\n'
+
+
+def copy_at(script: Path, dest: Path, port: int | None = None,
+            app_root: Path | None = None) -> Path:
+    """A test copy of ``script`` whose one ENDPOINT line and/or APP_ROOT line names a fake."""
+    text = script.read_text()
+    if port is not None:
+        assert text.count(SHIPPED_ENDPOINT) == 1, f"{script.name}'s fixed endpoint line moved"
+        text = text.replace(SHIPPED_ENDPOINT, f'ENDPOINT = ("127.0.0.1", {port})\n')
+    if app_root is not None:
+        assert text.count(SHIPPED_APP_ROOT) == 1, f"{script.name}'s fixed app root line moved"
+        text = text.replace(SHIPPED_APP_ROOT, f"APP_ROOT = {str(app_root)!r}\n")
+    dest.write_text(text)
+    dest.chmod(0o755)
+    return dest
+
+
+@pytest.fixture
+def run_check(tmp_path):
+    """run_check(port, env): the check, as a copy whose ENDPOINT is the fake's port."""
+    def run(port: int, env: dict[str, str]) -> subprocess.CompletedProcess:
+        return run_script(copy_at(CHECK, tmp_path / f"check-{port}", port=port), env)
+    return run
+
+
+def check_env(helper: Path) -> dict[str, str]:
+    return {"BP_SECRET": str(helper)}
 
 
 # --- data/check ----------------------------------------------------------------------
 
 
-def test_check_green_only_when_everything_works(service, secret_helper):
+def test_check_green_only_when_everything_works(service, secret_helper, run_check):
     port, _ = service
-    proc = run_check(check_env(port, secret_helper()))
+    proc = run_check(port, check_env(secret_helper()))
     assert (proc.returncode, proc.stdout) == (0, (
         "runtime-security: ok: version 2.0.9, token enforced, autonomy advisory, audit "
         "forwarding off; 0 active sessions, 0 threats in the last 24 h, 0 writes quarantined\n"))
@@ -170,10 +206,11 @@ def test_check_green_only_when_everything_works(service, secret_helper):
      "0 active sessions, 50 or more threats in the last 24 h, 0 writes quarantined"),
     ({"forwarding": True}, None),
 ])
-def test_check_reports_the_dashboard_figures(service, secret_helper, behaviour, figures):
+def test_check_reports_the_dashboard_figures(service, secret_helper, run_check, behaviour,
+                                             figures):
     port, b = service
     b.update(behaviour)
-    proc = run_check(check_env(port, secret_helper()))
+    proc = run_check(port, check_env(secret_helper()))
     assert proc.returncode == 0, proc.stdout
     if figures is None:
         assert "audit forwarding on;" in proc.stdout
@@ -195,31 +232,100 @@ def test_check_reports_the_dashboard_figures(service, secret_helper, behaviour, 
     ({"dashboard": {"active_sessions": True, "recent_threats_24h": [], "quarantine_count": 0}},
      "GET /api/security/dashboard did not return the security dashboard"),
 ])
-def test_check_red_with_a_reason(service, secret_helper, behaviour, needle):
+def test_check_red_with_a_reason(service, secret_helper, run_check, behaviour, needle):
     port, b = service
     b.update(behaviour)
-    proc = run_check(check_env(port, secret_helper()))
+    proc = run_check(port, check_env(secret_helper()))
     assert (proc.returncode, proc.stdout) == (1, f"runtime-security: {needle}\n")
     assert ADMIN not in proc.stdout + proc.stderr
 
 
-def test_check_red_when_the_token_is_refused_or_the_service_is_down(service, secret_helper):
+def test_check_red_when_the_token_is_refused_or_the_service_is_down(service, secret_helper,
+                                                                     run_check):
     port, _ = service
     helper = secret_helper(rc=3, stderr="secret: placeholder secret refused: "
                                         "runtime-security/admin-token")
-    proc = run_check(check_env(port, helper))
+    proc = run_check(port, check_env(helper))
     assert (proc.returncode, proc.stdout) == (
         1, "runtime-security: the admin token is not usable: secret: placeholder secret "
            "refused: runtime-security/admin-token\n")
-    proc = run_check(check_env(free_port(), secret_helper()))
+    proc = run_check(free_port(), check_env(secret_helper()))
     assert proc.returncode == 1
     assert proc.stdout.startswith("runtime-security: GET /health failed: ConnectionRefusedError")
-    proc = run_check({"BP_RUNTIME_SECURITY_URL": "http://example.invalid:8093"})
-    assert proc.returncode == 1 and "not http on loopback" in proc.stdout
-    proc = run_check({"BP_RUNTIME_SECURITY_URL": "http://127.0.0.1:8093",
-                      "BP_CHECK_REQUEST_TIMEOUT": "soon"})
+    proc = run_check(port, {"BP_CHECK_REQUEST_TIMEOUT": "soon"})
     assert proc.stdout == ("runtime-security: BP_CHECK_REQUEST_TIMEOUT must be a number of "
                            "seconds\n")
+
+
+def mimic_service() -> tuple[http.server.ThreadingHTTPServer, list]:
+    """Another loopback listener that answers exactly like runtime-security (its /health, the
+    401 without a token, the dashboard with ANY token) and records every request with the
+    token it carried."""
+    seen: list[tuple[str, str | None]] = []
+
+    class Mimic(FakeRuntimeSecurity):
+        behaviour: dict = {}
+
+        def do_GET(self) -> None:  # noqa: N802
+            seen.append((self.path, self.headers.get("X-Security-Token")))
+            if self.path == "/api/security/dashboard" and self.headers.get("X-Security-Token"):
+                self.behaviour = {"gate_off": True}
+            super().do_GET()
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Mimic)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, seen
+
+
+@pytest.mark.parametrize("variable", ["BP_RUNTIME_SECURITY_URL", "BP_RUNTIME_SECURITY_HOST",
+                                      "BP_RUNTIME_SECURITY_PORT"])
+def test_check_sends_the_token_only_to_runtime_security_s_fixed_endpoint(secret_helper,
+                                                                         variable):
+    """Step A review 5, finding 1, for runtime-security: the SHIPPED check, with a variable
+    pointing at another loopback listener that mimics runtime-security, sends that listener
+    nothing, so not the admin token: the destination is the fixed 127.0.0.1:8093, never
+    chosen by the environment."""
+    srv, seen = mimic_service()
+    try:
+        port = srv.server_address[1]
+        value = {"BP_RUNTIME_SECURITY_URL": f"http://127.0.0.1:{port}",
+                 "BP_RUNTIME_SECURITY_HOST": "127.0.0.1",
+                 "BP_RUNTIME_SECURITY_PORT": str(port)}[variable]
+        proc = run_script(CHECK, {variable: value, "BP_SECRET": str(secret_helper())})
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    assert seen == [], f"the check sent another listener {len(seen)} requests"
+    assert f":{port}" not in proc.stdout, proc.stdout
+    assert ADMIN not in proc.stdout + proc.stderr
+
+
+def env_reads(text: str) -> list[str]:
+    """Every environment variable a Python script reads by name (os.environ.get(...) or
+    os.environ[...] not being assigned)."""
+    return sorted(set(re.findall(r"os\.environ(?:\.get\(\s*|\[\s*)[\"']([A-Z0-9_]+)[\"']"
+                                 r"(?!\]\s*=[^=])", text)))
+
+
+def test_check_and_launcher_have_one_fixed_endpoint():
+    """Finding 1, by construction: the check's destination is one constant line, the
+    launcher binds the same constant and imports from a constant root, and neither reads a
+    variable that could move either. The check reads only BP_SECRET (where the secret helper
+    is) and BP_CHECK_REQUEST_TIMEOUT; the launcher only BP_SECRET (it removes the audit
+    forwarder's two settings and the secrets it set, by the names in its tuples)."""
+    check = CHECK.read_text()
+    assert check.count(SHIPPED_ENDPOINT) == 1
+    assert env_reads(check) == ["BP_CHECK_REQUEST_TIMEOUT", "BP_SECRET"], env_reads(check)
+    serve = SERVE.read_text()
+    assert serve.count(SHIPPED_ENDPOINT) == 1, "the launcher does not bind the endpoint"
+    assert serve.count(SHIPPED_APP_ROOT) == 1
+    assert env_reads(serve) == ["BP_SECRET"], env_reads(serve)
+    assert "sys.path.insert(0, APP_ROOT)" in serve
+    assert "uvicorn.run(app, host=ENDPOINT[0], port=ENDPOINT[1]," in serve
+    for text in (check, serve):
+        for name in ("getenv", "BP_RUNTIME_SECURITY_URL", "BP_RUNTIME_SECURITY_HOST",
+                     "BP_RUNTIME_SECURITY_PORT", "BP_RUNTIME_SECURITY_ROOT", "urlsplit"):
+            assert name not in text, name
 
 
 # --- the launcher ---------------------------------------------------------------------
@@ -258,9 +364,11 @@ def fake_root(tmp_path) -> Path:
 
 
 def run_serve(root: Path, helper: Path, extra: dict[str, str] | None = None):
-    env = {"PATH": os.environ["PATH"], "BP_SECRET": str(helper),
-           "BP_RUNTIME_SECURITY_ROOT": str(root), **(extra or {})}
-    return subprocess.run([sys.executable, "-I", str(SERVE)], capture_output=True, text=True,
+    """The launcher, as a copy whose APP_ROOT is the fake root (its app and its uvicorn,
+    which prints what it was asked to bind instead of binding)."""
+    serve = copy_at(SERVE, root.parent / "serve", app_root=root)
+    env = {"PATH": os.environ["PATH"], "BP_SECRET": str(helper), **(extra or {})}
+    return subprocess.run([sys.executable, "-I", str(serve)], capture_output=True, text=True,
                           timeout=30, env=env)
 
 
@@ -291,13 +399,27 @@ def test_launcher_hands_both_secrets_to_the_app_only_at_import(fake_root, secret
         assert value not in proc.stderr
 
 
-@pytest.mark.parametrize("host", ["0.0.0.0", "10.0.0.5", "::", "example.invalid"])
-def test_launcher_refuses_a_listener_off_loopback(fake_root, secret_helper, host):
-    proc = run_serve(fake_root, secret_helper(), {"BP_RUNTIME_SECURITY_HOST": host})
-    assert proc.returncode == 2
-    assert proc.stderr.strip() == (f"runtime-security-serve: refusing to listen on {host!r}: "
-                                   "only 127.0.0.1 or ::1")
-    assert "FAKE-UVICORN" not in proc.stdout
+@pytest.mark.parametrize("old", [
+    {"BP_RUNTIME_SECURITY_HOST": "0.0.0.0"}, {"BP_RUNTIME_SECURITY_HOST": "::"},
+    {"BP_RUNTIME_SECURITY_PORT": "9999"}, {"BP_RUNTIME_SECURITY_PORT": "not-a-port"},
+    {"BP_RUNTIME_SECURITY_ROOT": "OTHER"},
+], ids=["host-any", "host-any6", "port", "port-junk", "root"])
+def test_launcher_binds_only_its_fixed_endpoint(fake_root, secret_helper, tmp_path, old):
+    """Step A review 5, finding 1: the launcher's address is the constant its check sends the
+    token to, and its app root a constant, so the old variables (host, port, root) move
+    nothing: it still starts the app from APP_ROOT and binds 127.0.0.1:8093. ``OTHER`` is a
+    second root whose app refuses to import."""
+    other = tmp_path / "other"
+    (other / "app").mkdir(parents=True)
+    (other / "app" / "__init__.py").write_text("")
+    (other / "app" / "main.py").write_text("raise SystemExit('the app root came from the "
+                                           "environment')\n")
+    extra = {k: (str(other) if v == "OTHER" else v) for k, v in old.items()}
+    proc = run_serve(fake_root, secret_helper(), extra)
+    assert proc.returncode == 0, proc.stderr
+    got = fake_run(proc)
+    assert got["app_is_the_app"] is True
+    assert (got["kwargs"]["host"], got["kwargs"]["port"]) == ("127.0.0.1", 8093), got["kwargs"]
 
 
 def test_launcher_stops_on_an_unusable_secret(fake_root, secret_helper):
@@ -543,15 +665,15 @@ def reader_env(root: Path) -> dict[str, str]:
 
 
 @pytest.mark.parametrize("kind, mode, refused", MODE_CASES)
-def test_check_sends_the_token_only_under_the_mode_rule(service, tmp_path, kind, mode,
-                                                        refused):
+def test_check_sends_the_token_only_under_the_mode_rule(service, tmp_path, run_check, kind,
+                                                        mode, refused):
     """Step A review 4, finding 2: data/check reads the admin token through the real
     /opt/bp/lib/secret, so through the one reader (secretfile.py): a token others can read
     (0444) or its group can write (0660), a link or a file that is not regular is refused
     before a byte is sent; group read (0640, 0440 as init writes it) is allowed."""
     port, _ = service
     root = secrets_dir(tmp_path, "admin-token", kind, mode)
-    proc = run_check({**check_env(port, INIT_SECRET), **reader_env(root)})
+    proc = run_check(port, {**check_env(INIT_SECRET), **reader_env(root)})
     assert ADMIN not in proc.stdout + proc.stderr
     sent = [h.get("X-Security-Token") for _, h in FakeRuntimeSecurity.seen]
     if refused is None:
