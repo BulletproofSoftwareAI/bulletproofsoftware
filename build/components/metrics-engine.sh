@@ -23,6 +23,9 @@
 #      on the read-only root), and the code is byte-compiled.
 #   5. The app must import with the venv's Python and the stack's settings. The
 #      import opens no database: the store opens in the app's lifespan, at start.
+#      Its pull must still read its router token through app.ingest.router_token(),
+#      the function /opt/bp/libexec/metrics-engine-serve replaces with a read through
+#      the one secret reader (the component's own read is a plain file read).
 set -eu
 LC_ALL=C
 export LC_ALL
@@ -71,11 +74,15 @@ printf '%s\n' "$COMMIT" > "$DEST/COMMIT"
 # The app imports with the venv and the stack's settings (module-level code only).
 (cd / && SQLITE_PATH=/data/metrics-engine/metrics.sqlite EVENT_ROUTER_URL=http://event-router:8180 \
   "$PY" -I -c "
-import sys
+import inspect, sys
 sys.path.insert(0, '$DEST')
-import app.main, pydantic, uvicorn
+import app.main, app.ingest, pydantic, uvicorn
 from app.config import Config
 assert str(Config.SQLITE_PATH) == '/data/metrics-engine/metrics.sqlite', Config.SQLITE_PATH
+assert callable(app.ingest.router_token), 'app.ingest.router_token is gone'
+assert issubclass(app.ingest.RouterAuthError, Exception), 'app.ingest.RouterAuthError is gone'
+assert 'token = router_token()' in inspect.getsource(app.ingest.sync_from_router), \
+    'sync_from_router no longer reads its token through router_token()'
 print('metrics-engine.sh: app', app.__version__, 'imports; pydantic', pydantic.VERSION,
       '; uvicorn', uvicorn.__version__)
 ")

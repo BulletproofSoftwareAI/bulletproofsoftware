@@ -4,22 +4,30 @@
 Started by /opt/bp/services/metrics-engine/run, which stack-gateway runs as the
 container's own non-root user (plan Revision 8). Both secrets bulletproofsoftware-init
 wrote into this container's one secrets directory, /secrets/metrics-engine, are read
-through /opt/bp/lib/secret, which refuses a missing, empty, malformed or known-placeholder
-value; either refusal stops the start (the gateway restarts the service with
-backoff, and the health check reports red meanwhile):
+through /opt/bp/lib/secret, the one reader (step A review 4: O_NOFOLLOW, a regular file
+with no bit for others and no group write, then the bytes from that descriptor), which
+also refuses a missing, empty, malformed or known-placeholder value; either refusal
+stops the start (the gateway restarts the service with backoff, and the health check
+reports red meanwhile):
   - metrics-engine/api-token, the API's bearer token. metrics-engine 1.3.0 reads
     METRICS_API_TOKEN from os.environ on every request (app/api_auth.py) and has
     no file form, so the value is put into this process's environment after it
     started and stays there: it is never in an argv, never in the environment the
-    process was started with (so not in /proc/<pid>/environ), and the app starts
-    no child process that could inherit it.
-  - metrics-engine/event-router-token, init's copy of event-router's token. The
-    component reads it itself, from the file EVENT_ROUTER_TOKEN_FILE names, on
-    every sync of its pull ingest (app/ingest.py); this launcher only checks that
-    the helper accepts it and points the variable at it.
-EVENT_ROUTER_TOKEN (which would win over the file) and METRICS_BACKFILL_HMAC_SECRET
-(the signed cost backfill stays off: POST /api/backfill/costs answers 503) are
-removed if present.
+    process was started with (so not in /proc/<pid>/environ), and no child process
+    gets it (the helper below is started without it).
+  - metrics-engine/event-router-token, init's copy of event-router's token, for the
+    pull ingest's GET /events. The component reads its token on every sync
+    (app/ingest.py router_token(), so a rotated copy takes effect without a restart),
+    but from EVENT_ROUTER_TOKEN_FILE with a plain pathlib read: no O_NOFOLLOW and no
+    mode rule. So the component is never given that variable; after the app is
+    imported this launcher replaces app.ingest.router_token with a read through
+    /opt/bp/lib/secret at every call. A copy the reader refuses raises the
+    component's RouterAuthError with the reader's reason (the sync fails as for a
+    refused token, the value never in it). build/components/metrics-engine.sh fails
+    the image build if router_token goes or the pull stops calling it.
+EVENT_ROUTER_TOKEN (which would win over the reader), EVENT_ROUTER_TOKEN_FILE and
+METRICS_BACKFILL_HMAC_SECRET (the signed cost backfill stays off: POST
+/api/backfill/costs answers 503) are removed if present.
 
 Environment (set by the run script): SQLITE_PATH and EVENT_ROUTER_URL for the
 app; BP_SECRET (default /opt/bp/lib/secret); BP_SECRETS_DIR (default /secrets);
@@ -33,26 +41,56 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-from collections.abc import MutableMapping
+from collections.abc import Callable, Mapping, MutableMapping
 
 APP_ROOT = "/opt/bp/metrics-engine"
-NEVER_PASSED = ("EVENT_ROUTER_TOKEN", "METRICS_BACKFILL_HMAC_SECRET")
+NEVER_PASSED = ("EVENT_ROUTER_TOKEN", "EVENT_ROUTER_TOKEN_FILE", "METRICS_BACKFILL_HMAC_SECRET")
+# Never in the environment of a process this launcher starts (the secret helper).
+NEVER_TO_A_CHILD = ("METRICS_API_TOKEN",) + NEVER_PASSED
+ROUTER_TOKEN_LABEL = "its copy of event-router's token"
 
 
-def read_secret(env: MutableMapping[str, str], name: str, label: str) -> str | None:
+def fetch_secret(env: Mapping[str, str], name: str, label: str) -> tuple[str | None, str]:
+    """(value, "") from the secret helper, or (None, the one line of reason)."""
     helper = env.get("BP_SECRET", "/opt/bp/lib/secret")
+    child_env = {k: v for k, v in env.items() if k not in NEVER_TO_A_CHILD}
     try:
         proc = subprocess.run([helper, "metrics-engine", name], capture_output=True, text=True,
-                              timeout=15, stdin=subprocess.DEVNULL, env=dict(env))
+                              timeout=15, stdin=subprocess.DEVNULL, env=child_env)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        print(f"metrics-engine-serve: cannot run the secret helper: {exc.__class__.__name__}",
-              file=sys.stderr)
-        return None
+        return None, (f"metrics-engine-serve: cannot run the secret helper: "
+                      f"{exc.__class__.__name__}")
     if proc.returncode != 0:
         reason = (proc.stderr.strip().splitlines() or [f"exit code {proc.returncode}"])[0]
-        print(f"metrics-engine-serve: {label} is not usable: {reason}", file=sys.stderr)
-        return None
-    return proc.stdout.strip() or None
+        return None, f"metrics-engine-serve: {label} is not usable: {reason}"
+    value = proc.stdout.strip()
+    if not value:
+        return None, f"metrics-engine-serve: {label} is not usable: the helper printed nothing"
+    return value, ""
+
+
+def read_secret(env: Mapping[str, str], name: str, label: str) -> str | None:
+    value, reason = fetch_secret(env, name, label)
+    if value is None:
+        print(reason, file=sys.stderr)
+    return value
+
+
+def router_token_reader(env: Mapping[str, str],
+                        refused: type[Exception]) -> Callable[[], str]:
+    """The component's router_token(), through the secret helper at every call."""
+    def router_token() -> str:
+        value, reason = fetch_secret(env, "event-router-token", ROUTER_TOKEN_LABEL)
+        if value is None:
+            raise refused(reason)
+        return value
+    return router_token
+
+
+def install_router_token(ingest, env: Mapping[str, str]) -> None:
+    """Replace app.ingest.router_token (read by sync_from_router at every sync) with
+    the read through the one reader."""
+    ingest.router_token = router_token_reader(env, ingest.RouterAuthError)
 
 
 def prepare(env: MutableMapping[str, str]) -> int:
@@ -62,10 +100,8 @@ def prepare(env: MutableMapping[str, str]) -> int:
     token = read_secret(env, "api-token", "the API token")
     if token is None:
         return 1
-    if read_secret(env, "event-router-token", "its copy of event-router's token") is None:
+    if read_secret(env, "event-router-token", ROUTER_TOKEN_LABEL) is None:
         return 1
-    root = env.get("BP_SECRETS_DIR", "/secrets").rstrip("/") or "/"
-    env["EVENT_ROUTER_TOKEN_FILE"] = os.path.join(root, "metrics-engine", "event-router-token")
     env["METRICS_API_TOKEN"] = token
     return 0
 
@@ -76,7 +112,9 @@ def main() -> int:
     sys.path.insert(0, APP_ROOT)
     import uvicorn  # noqa: E402  (after the settings, which app.config reads at import)
     from app.main import app  # noqa: E402
+    from app import ingest  # noqa: E402
 
+    install_router_token(ingest, os.environ)
     host = os.environ.get("BP_METRICS_ENGINE_HOST", "127.0.0.1")
     port = int(os.environ.get("BP_METRICS_ENGINE_PORT", "8086"))
     uvicorn.run(app, host=host, port=port, workers=1, proxy_headers=False, server_header=False,
