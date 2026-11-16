@@ -407,7 +407,7 @@ def test_check_tests_the_portal_and_never_the_relay():
     code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
     for needle in ("8180", "8099", "BP_GATEWAY", "stack-gateway", "/healthz/"):
         assert needle not in code, needle
-    assert '"http://127.0.0.1:8094"' in code
+    assert SHIPPED_ENDPOINT in code  # the loopback port, a constant since step A review 5
 
 
 # --- the relay probe and the one verdict (plan Revision 8, step A reviews 1 and 4) -------

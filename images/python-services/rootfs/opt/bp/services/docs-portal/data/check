@@ -12,9 +12,13 @@ The token is read only into memory and sent in a header; it is never printed.
 The reason names how many projects hold documentation, never their names (they
 are folder names the terminal's user chose).
 
-Environment: BP_DOCS_PORTAL_URL (default http://127.0.0.1:8094, loopback only),
-BP_SECRET (default /opt/bp/lib/secret), BP_CHECK_REQUEST_TIMEOUT (seconds per
-request, default 1.5).
+Endpoint (step A review 5): the token goes only to docs-portal itself, on
+127.0.0.1:8094 (ENDPOINT, a constant; docs-portal-serve binds the same constant).
+Nothing in the environment can point the check elsewhere, so another listener can
+never be handed the token.
+
+Environment: BP_SECRET (default /opt/bp/lib/secret; the helper's own variables
+pass through), BP_CHECK_REQUEST_TIMEOUT (seconds per request, default 1.5).
 """
 
 from __future__ import annotations
@@ -25,9 +29,8 @@ import os
 import re
 import subprocess
 import sys
-import urllib.parse
 
-LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+ENDPOINT = ("127.0.0.1", 8094)
 # docs-portal v0.2.6 heads its index with "<h2>Projects (N)</h2>" (app.py, index()).
 PROJECTS = re.compile(rb"<h2>Projects \((\d+)\)</h2>")
 
@@ -50,14 +53,11 @@ def request(target: tuple[str, int, float], path: str,
 
 
 def main() -> int:
-    url = urllib.parse.urlsplit(os.environ.get("BP_DOCS_PORTAL_URL", "http://127.0.0.1:8094"))
-    if url.scheme != "http" or url.hostname not in LOOPBACK:
-        return fail(f"refusing a portal URL that is not http on loopback: {url.geturl()!r}")
     try:
         timeout = float(os.environ.get("BP_CHECK_REQUEST_TIMEOUT", "1.5"))
     except ValueError:
         return fail("BP_CHECK_REQUEST_TIMEOUT must be a number of seconds")
-    target = (url.hostname, url.port or 80, timeout)
+    target = (*ENDPOINT, timeout)
     try:
         status, _, body = request(target, "/healthz")
     except (OSError, http.client.HTTPException) as exc:
