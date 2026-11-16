@@ -2,7 +2,7 @@
 
 - its data/check against a fake metrics-engine and a fake event-router: green only when
   the service answers, enforces its token and reads its store, and its copy of the
-  router's token is accepted; exit 0 with degraded text when only the pull from
+  router's token is accepted; exit 2 (amber) with degraded text when only the pull from
   event-router is broken; red with one line of reason otherwise; never a token in the
   output;
 - its fixed destinations (step A review 5): the check, the launcher and the component's
@@ -234,27 +234,29 @@ def test_check_red_with_a_reason(upstreams, helper, tmp_path, behaviour, needle)
     assert TOKEN not in proc.stdout + proc.stderr
 
 
-def test_check_reports_degraded_text_with_exit_0_when_only_the_pull_is_broken(upstreams, helper,
+def test_check_reports_degraded_with_exit_2_when_only_the_pull_is_broken(upstreams, helper,
                                                                               tmp_path):
     """metrics-engine still serves its numbers but cannot pull new events. That is
-    degraded, reported green with the degraded text (shared-allocations: an exit of 2
-    makes the container unhealthy and stops front from starting, until Task 3.5)."""
+    degraded: the health contract's exit 2, which the gateway reports as amber. (Review of
+    this branch: an exit of 0 left the light green while nothing new was counted.)"""
     mport, _, _, router = upstreams
     router["token"] = "y" * 43
     proc = run_check(check_env(helper()), at(tmp_path, upstreams))
     assert (proc.returncode, proc.stdout) == (
-        0, "metrics-engine: degraded: version 1.3.0 serves its outcomes but cannot pull events: "
+        2, "metrics-engine: degraded: version 1.3.0 serves its outcomes but cannot pull events: "
            "event-router refused metrics-engine's copy of its token (HTTP 401)\n")
     proc = run_check(check_env(helper()), check_at(tmp_path, mport, free_port()))
     assert (proc.returncode, proc.stdout) == (
-        0, "metrics-engine: degraded: version 1.3.0 serves its outcomes but cannot pull events: "
+        2, "metrics-engine: degraded: version 1.3.0 serves its outcomes but cannot pull events: "
            "event-router is not reachable (ConnectionRefusedError)\n")
     assert ROUTER_TOKEN not in proc.stdout + proc.stderr
 
 
-def test_check_never_exits_2():
-    """No path of the check returns the amber exit code (see the test above)."""
-    assert "return 2" not in CHECK.read_text() and "exit(2)" not in CHECK.read_text()
+def test_check_exits_2_only_for_the_broken_pull():
+    """Amber has one cause in this check: the degraded branch."""
+    text = CHECK.read_text()
+    assert text.count("return 2") == 1 and "exit(2)" not in text
+    assert text.index("if degraded:") < text.index("return 2")
 
 
 def test_check_red_when_a_secret_is_not_usable_or_the_service_is_down(upstreams, helper,
@@ -356,7 +358,7 @@ def test_check_sends_the_router_token_only_to_its_router_endpoint(upstreams, mim
                      check_at(tmp_path, mport, free_port()))
     assert requests == [], f"the check sent another listener {len(requests)} requests"
     assert (proc.returncode, proc.stdout) == (
-        0, "metrics-engine: degraded: version 1.3.0 serves its outcomes but cannot pull events: "
+        2, "metrics-engine: degraded: version 1.3.0 serves its outcomes but cannot pull events: "
            "event-router is not reachable (ConnectionRefusedError)\n")
     assert FakeMetrics.seen == [f"Bearer {TOKEN}"]
 

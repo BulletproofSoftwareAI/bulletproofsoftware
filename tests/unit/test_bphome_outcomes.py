@@ -323,8 +323,8 @@ DEGRADED = ("metrics-engine: degraded: version 1.3.0 serves its outcomes but can
 def test_a_degraded_metrics_engine_is_named_beside_the_figures(home, state):
     """A metrics-engine that serves its numbers but cannot pull new events is not
     counting them: the row says so next to its figures, so they are not read as
-    complete. Its check reports that green with the degraded text (shared-allocations,
-    until Task 3.5 decides the mapping); amber is read the same way."""
+    complete. Its check reports that amber (exit 2) with the degraded text; a green light
+    carrying that text, as the check printed before, is read the same way."""
     client, collector, _, fakes, _ = home
     fakes["lights"].answer = {n: Result("green", f"{n}: ok") for n in fakes["lights"].lights}
     fakes["lights"].answer["metrics-engine"] = Result(state, DEGRADED)

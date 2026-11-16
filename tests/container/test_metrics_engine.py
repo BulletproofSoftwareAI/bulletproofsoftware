@@ -516,8 +516,8 @@ def test_the_pull_reads_its_router_token_through_the_one_reader(stack):
 def test_home_shows_metrics_engine(stack):
     """Plan Revision 4/5 for Milestone 2, Revision 8 call 6: the System panel shows the Metrics
     engine light, green from its own container's gateway. With event-router frozen
-    (SIGSTOP) it stays green with the degraded text (it still serves its numbers; until
-    Task 3.5) while event-router's light is red. Frozen itself, it turns red with its check's
+    (SIGSTOP) it turns amber with the degraded text (it still serves its numbers but
+    counts nothing new) while event-router's light is red. Frozen itself, it turns red with its check's
     reason and a fix line naming its container while event-router stays green; it turns
     green again once it runs again."""
     stack.wait_healthy()
@@ -526,7 +526,7 @@ def test_home_shows_metrics_engine(stack):
 
     assert signal_service(stack, "event-router", "STOP")
     try:
-        body = wait_light(stack, "green", "metrics-engine: degraded: version 1.3.0 serves its "
+        body = wait_light(stack, "amber", "metrics-engine: degraded: version 1.3.0 serves its "
                                           "outcomes but cannot pull events")
         _, html = stack.http("/system")
         assert re.search(r'data-light="event-router" data-state="red"', html), "event-router"
