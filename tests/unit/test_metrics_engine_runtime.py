@@ -221,11 +221,53 @@ def test_check_red_when_a_secret_is_not_usable_or_the_service_is_down(upstreams,
         proc.stdout
 
 
-@pytest.mark.parametrize("var", ["BP_METRICS_ENGINE_URL", "BP_EVENT_ROUTER_URL"])
-def test_check_refuses_a_url_off_loopback(upstreams, helper, var):
-    env = {**check_env(upstreams, helper()), var: "http://example.invalid:8086"}
+@pytest.mark.parametrize("var, url, needle", [
+    ("BP_METRICS_ENGINE_URL", "http://example.invalid:8086", "not http on loopback"),
+    # metrics-engine is checked in its own container, on its own loopback only.
+    ("BP_METRICS_ENGINE_URL", "http://event-router:8180", "not http on loopback"),
+    ("BP_EVENT_ROUTER_URL", "http://example.invalid:8180", "not http on loopback or "
+                                                           "event-router's gateway"),
+    # event-router's gateway is its relay :8180, never another port of that container.
+    ("BP_EVENT_ROUTER_URL", "http://event-router:8085", "not http on loopback or "
+                                                        "event-router's gateway"),
+    ("BP_EVENT_ROUTER_URL", "https://event-router:8180", "not http on loopback or "
+                                                         "event-router's gateway"),
+])
+def test_check_refuses_a_url_elsewhere(upstreams, helper, var, url, needle):
+    env = {**check_env(upstreams, helper()), var: url}
     proc = run_check(env)
-    assert proc.returncode == 1 and "not http on loopback" in proc.stdout, proc.stdout
+    assert proc.returncode == 1 and needle in proc.stdout, proc.stdout
+
+
+def load_check():
+    loader = importlib.machinery.SourceFileLoader("metrics_engine_check", str(CHECK))
+    spec = importlib.util.spec_from_loader("metrics_engine_check", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def test_check_pulls_through_event_router_s_gateway_by_default(monkeypatch):
+    """Plan Revision 8: by default the check asks event-router where metrics-engine's ingest
+    does, its own container's gateway relay (the run script's EVENT_ROUTER_URL), and
+    metrics-engine itself on this container's loopback."""
+    check = load_check()
+    monkeypatch.delenv("BP_EVENT_ROUTER_URL", raising=False)
+    monkeypatch.delenv("BP_METRICS_ENGINE_URL", raising=False)
+    assert check.router_target(1.5) == ("event-router", 8180, 1.5)
+    assert check.target("BP_METRICS_ENGINE_URL", "http://127.0.0.1:8086", 1.5) == (
+        "127.0.0.1", 8086, 1.5)
+    run = (SERVICE / "run").read_text()
+    assert f"EVENT_ROUTER_URL={check.ROUTER_DEFAULT}" in run.splitlines()
+
+
+def test_nothing_it_ships_reads_event_router_s_directory_or_port():
+    """Call 5: one /secrets/<own> per container, so metrics-engine reads only its own copy of
+    the router token; call 3: event-router's 8085 is that container's loopback."""
+    for path in (SERVICE / "run", CHECK, LAUNCHER):
+        text = path.read_text()
+        assert "/secrets/event-router" not in text, path
+        assert ":8085" not in text, path
 
 
 # --- the front door's route -----------------------------------------------------------
@@ -320,8 +362,10 @@ def test_the_service_directory_has_its_run_and_check_and_its_own_uid():
     assert ["metrics-engine", "7103"] in rows
     run = (SERVICE / "run").read_text()
     assert run.startswith("#!/bin/sh\n") and os.access(SERVICE / "run", os.X_OK)
+    # Plan Revision 8: event-router is another container; its gateway relays :8180 to it
+    # (its 127.0.0.1:8085 is that container's own loopback).
     for line in ("SQLITE_PATH=/data/metrics-engine/metrics.sqlite",
-                 "EVENT_ROUTER_URL=http://127.0.0.1:8085",
+                 "EVENT_ROUTER_URL=http://event-router:8180",
                  "exec /opt/bp/libexec/metrics-engine-serve"):
         assert line in run.splitlines(), line
     # Only names and paths: no value, and no token variable at all.

@@ -25,8 +25,9 @@ PY_SERVICES = PY_ROOTFS / "opt" / "bp" / "services"
 # firststart (Task 2.1, spec call 1): the second one-shot, on the init image, running the
 # store steps (init stores).
 # Plan Revision 8: one container per service; python-services became event-router (call 9).
-SERVICES = {"init", "firststart", "postgres", "qdrant", "valkey", "event-router", "workspace",
-            "front"}
+# Task 2.5 added metrics-engine's container (step B).
+SERVICES = {"init", "firststart", "postgres", "qdrant", "valkey", "event-router",
+            "metrics-engine", "workspace", "front"}
 ONE_SHOT = {"init", "firststart"}
 STORES = {"postgres", "qdrant", "valkey"}
 OWN_ROLES = {"init", "python-services", "workspace", "front"}
@@ -584,6 +585,21 @@ def test_metrics_engine_has_its_own_directory_volume_and_group():
     assert ["metrics-engine-data", "7103", "7103", "0750"] in read_table("volume-owners")
 
 
+def test_metrics_engine_pulls_from_event_router_through_its_gateway():
+    """Plan Revision 8, calls 3 to 5: metrics-engine's pull of the routing log crosses
+    containers. It reaches event-router only through event-router's gateway (relay :8180),
+    which lets metrics-engine through; it reads its own copy of the token, never
+    event-router's directory; and nothing lets event-router, or anything but front, into
+    metrics-engine (Task 2.4 adds event-router later)."""
+    cfg = base()
+    router = services(cfg)["event-router"]["environment"]["BP_GATEWAY_ALLOW"].split(",")
+    assert router == ["front", "metrics-engine"]
+    assert services(cfg)["metrics-engine"]["environment"]["BP_GATEWAY_ALLOW"] == "front"
+    assert ["event-router", "token", "metrics-engine"] in read_table("shared-secrets")
+    assert not [s for s in strings_of(services(cfg)["metrics-engine"])
+                if "/secrets/event-router" in s or ":8085" in s]
+
+
 def test_postgres_initdb_uses_scram_for_every_connection():
     """initdb's default is trust, which put "127.0.0.1/32 trust" ahead of the SCRAM line
     and let the health check pass with any password (found 2026-11-08)."""
@@ -675,12 +691,15 @@ def test_only_the_s6_run_tmpfs_is_exec():
 # Call 2: the uid of each service container (the -python-services image's table
 # images/python-services/rootfs/opt/bp/etc/services) and the port its service binds on its
 # own loopback; the gateway relays :8180 to it and answers health on :8099.
-SERVICE_UIDS = {"event-router": "7100"}
-LOOPBACK_PORTS = {"event-router": 8085}
+SERVICE_UIDS = {"event-router": "7100", "metrics-engine": "7103"}
+LOOPBACK_PORTS = {"event-router": 8085, "metrics-engine": 8086}
 # Call 4: who may reach each service through its gateway (BP_GATEWAY_ALLOW), only what is
 # built. Every service allows front; a component task adds its callers (Task 2.7 adds
 # a2a-gateway to event-router, Task 2.4 adds event-router to its targets).
-REACH = {"event-router": ["front"]}
+# event-router: metrics-engine pulls the routing log from it (Task 2.5, GET /events every
+# minute with its copy of event-router's token). metrics-engine: front only (Caddy's
+# /api/metrics-engine/* and the System view's outcomes panel); Task 2.4 adds event-router.
+REACH = {"event-router": ["front", "metrics-engine"], "metrics-engine": ["front"]}
 # One-shots that share a uid by design (Revision 7): both are the init image as 7000.
 SHARED_UID = {"init", "firststart"}
 
@@ -879,6 +898,9 @@ DEPENDS = {
     "valkey": {"init": DONE},
     # SQLite on its own volume, nothing else at start.
     "event-router": {"init": DONE},
+    # SQLite on its own volume; its pull ingest calls event-router at once (app/main.py
+    # lifespan starts the sync loop), so it waits for it to be healthy (call 7). No store.
+    "metrics-engine": {"init": DONE, "event-router": HEALTHY},
     # The exporter needs nothing but its token; -front does not wait for it (the band
     # says so while it is down).
     "workspace": {"init": DONE},
@@ -1375,6 +1397,10 @@ MUTANTS = [
     ("event-router-health-disabled", "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-event-router\n",
      "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-event-router\n"
      "    healthcheck: {disable: true}\n", "health"),
+    ("metrics-engine-health-exit-0",
+     "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-metrics-engine\n",
+     "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-metrics-engine\n"
+     '    healthcheck: {test: ["CMD-SHELL", "exit 0"]}\n', "health"),
     ("python-service-anchor-health-exit-0",
      "    # Asks the gateway's one verdict (child, BP_SERVICE's data/check, relay probe).\n"
      '    test: ["CMD", "/opt/bp/bin/healthcheck"]', '    test: ["CMD-SHELL", "exit 0"]', "health"),
