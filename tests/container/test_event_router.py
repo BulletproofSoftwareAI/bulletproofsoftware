@@ -305,8 +305,9 @@ def test_gateway_refuses_a_container_not_in_its_allow_list(stack):
     refused = [line for line in stack.logs(SERVICE).splitlines()
                if re.search(rf"refused a connection from {re.escape(out['ip'])} ", line)]
     assert len(refused) == 1, refused
-    assert refused[0] == (f"stack-gateway: refused a connection from {out['ip']} (allowed: front "
-                          f"and loopback)"), refused
+    # a2a-gateway is allowed too: its audit events (Task 2.7, plan Revision 8, call 4).
+    assert refused[0] == (f"stack-gateway: refused a connection from {out['ip']} (allowed: front, "
+                          f"a2a-gateway and loopback)"), refused
 
 
 def test_token_not_in_any_argv_or_environment(stack):

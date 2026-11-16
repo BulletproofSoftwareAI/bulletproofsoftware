@@ -568,6 +568,25 @@ def test_the_a2a_gateway_key_is_generated_in_its_own_directory_only():
     assert "7008" in services(base())["init"]["group_add"]
 
 
+def test_the_audit_token_is_copied_from_event_router_to_a2a_gateway():
+    """Plan Revision 8, call 5: a2a-gateway sends its audit events to event-router with
+    event-router's token. The token stays generated in event-router's own directory; init
+    copies it into a2a-gateway's (a2a-gateway/event-router-token), the only copy that goes
+    there, so a2a-gateway still mounts only its own directory and has only its own group.
+    event-router's gateway lets a2a-gateway through (REACH)."""
+    assert ["event-router", "token"] in read_table("secrets")
+    assert [r for r in read_table("shared-secrets") if r[2] == "a2a-gateway"] == [
+        ["event-router", "token", "a2a-gateway"]]
+    assert [r for r in read_table("shared-secrets") if r[0] == "event-router"] == [
+        ["event-router", "token", "a2a-gateway"]]
+    spec = services(base())["a2a-gateway"]
+    assert spec["group_add"] == [dict(read_table("secret-groups"))["a2a-gateway"]]
+    assert dict(read_table("secret-groups"))["event-router"] not in spec["group_add"]
+    assert [v["target"] for v in secret_mounts(spec)] == ["/secrets/a2a-gateway"]
+    allow = services(base())["event-router"]["environment"]["BP_GATEWAY_ALLOW"].split(",")
+    assert "a2a-gateway" in allow
+
+
 def test_postgres_initdb_uses_scram_for_every_connection():
     """initdb's default is trust, which put "127.0.0.1/32 trust" ahead of the SCRAM line
     and let the health check pass with any password (found 2026-11-08)."""
@@ -664,7 +683,8 @@ LOOPBACK_PORTS = {"event-router": 8085, "a2a-gateway": 8100}
 # Call 4: who may reach each service through its gateway (BP_GATEWAY_ALLOW), only what is
 # built. Every service allows front; a component task adds its callers (Task 2.7 adds
 # a2a-gateway to event-router, Task 2.4 adds event-router to its targets).
-REACH = {"event-router": ["front"], "a2a-gateway": ["front"]}
+# event-router: a2a-gateway sends its audit events there (Task 2.7, plan Revision 8, call 4).
+REACH = {"event-router": ["front", "a2a-gateway"], "a2a-gateway": ["front"]}
 # One-shots that share a uid by design (Revision 7): both are the init image as 7000.
 SHARED_UID = {"init", "firststart"}
 

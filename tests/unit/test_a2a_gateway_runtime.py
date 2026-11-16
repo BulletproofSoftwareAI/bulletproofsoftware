@@ -1,4 +1,4 @@
-"""a2a-gateway's runtime pieces in -python-services, offline on loopback (Task 2.7).
+"""a2a-gateway's runtime pieces on the -python-services image, offline on loopback (Task 2.7).
 
 - data/check against a fake a2a-gateway: green only when the gateway answers, the
   API key gate is on (401 without a key, 403 with a wrong one), the stack's key is
@@ -6,23 +6,21 @@
   of reason otherwise, and never the key;
 - the launcher, a2a-gateway-serve, with a fake app package: the key and the audit
   token come from the secret helper into the process only (never an argv, never the
-  start environment), every other gateway secret variable is cleared, the executor
-  is pinned, and a refused secret stops the start;
-- the s6 service files and the user bundle;
-- the way in from the front door: stack-gateway relays 8200 to 127.0.0.1:8100 beside
-  event-router's 8180 (BP_GATEWAY_FORWARD is a list), its own check exercises every
-  relay, and Caddy sends only the gateway's key-checked routes there, with the
-  prefix stripped and only when the request carries a key.
+  start environment), both from a2a-gateway's own directory (the token is init's copy
+  of event-router's, plan Revision 8, call 5), every other gateway secret variable is
+  cleared, the executor is pinned, and a refused secret stops the start;
+- the service files in /opt/bp/services/a2a-gateway (plan Revision 8, call 1): no s6,
+  and the audit sink is event-router's own container, through its gateway;
+- the way in from the front door: Caddy sends only the gateway's key-checked routes to
+  a2a-gateway's own container's relay (a2a-gateway:8180, the one forward pair 8180:8100
+  that tests/unit/test_compose_config.py pins), with the prefix stripped and only when
+  the request carries a key.
 tests/container/test_a2a_gateway.py runs the same pieces in the image.
 """
 
 from __future__ import annotations
 
-import asyncio
-import http.client
 import http.server
-import importlib.machinery
-import importlib.util
 import json
 import os
 import re
@@ -36,16 +34,15 @@ from pathlib import Path
 import pytest
 
 ROOTFS = Path(__file__).resolve().parents[2] / "images" / "python-services" / "rootfs"
-RC = ROOTFS / "etc" / "s6-overlay" / "s6-rc.d"
-BUNDLE = ROOTFS / "etc" / "s6-overlay" / "user-bundles.d" / "user" / "contents.d"
-CHECK = RC / "a2a-gateway" / "data" / "check"
-RUN = RC / "a2a-gateway" / "run"
+SERVICE_DIR = ROOTFS / "opt" / "bp" / "services" / "a2a-gateway"
+CHECK = SERVICE_DIR / "data" / "check"
+RUN = SERVICE_DIR / "run"
 SERVE = ROOTFS / "opt" / "bp" / "libexec" / "a2a-gateway-serve"
-GATEWAY = ROOTFS / "opt" / "bp" / "libexec" / "stack-gateway"
-GATEWAY_CHECK = RC / "stack-gateway" / "data" / "check"
 CADDYFILE = (Path(__file__).resolve().parents[2] / "images" / "front" / "rootfs" / "etc" / "caddy"
              / "Caddyfile")
-FORWARDS = "8180:8085,8200:8100"
+# The audit sink: event-router's own container, through its gateway's relay (plan Revision 8,
+# call 5), whose allow-list names a2a-gateway (call 4).
+AUDIT_URL = "http://event-router:8180/events"
 KEY = "k" * 43
 ROUTER_TOKEN = "r" * 43
 
@@ -138,14 +135,17 @@ def gateway():
 
 @pytest.fixture
 def secret_helper(tmp_path):
-    """A stand-in for /opt/bp/lib/secret: answers exactly the two secrets the gateway reads."""
+    """A stand-in for /opt/bp/lib/secret: answers exactly the two secrets the gateway reads,
+    both from its own directory: its key, and init's copy of event-router's token
+    (shared-secrets "event-router token a2a-gateway")."""
     def make(key: str = KEY, rc: int = 0, stderr: str = "", router_rc: int = 0) -> Path:
         p = tmp_path / f"secret-{rc}-{router_rc}"
         p.write_text("#!/bin/sh\n"
                      f"case \"$1 $2\" in\n"
                      f"  'a2a-gateway api-key') printf '%s\\n' '{key}'; "
                      f"printf '%s\\n' '{stderr}' >&2; exit {rc} ;;\n"
-                     f"  'event-router token') printf '%s\\n' '{ROUTER_TOKEN}'; exit {router_rc} ;;\n"
+                     f"  'a2a-gateway event-router-token') printf '%s\\n' '{ROUTER_TOKEN}'; "
+                     f"exit {router_rc} ;;\n"
                      "esac\nexit 9\n")
         p.chmod(0o755)
         return p
@@ -301,7 +301,7 @@ def fake_app(tmp_path) -> Path:
 def start_serve(fake_app: Path, helper: Path, port: int, extra: dict[str, str] | None = None):
     env = {"PATH": os.environ["PATH"], "BP_SECRET": str(helper),
            "BP_A2A_GATEWAY_ROOT": str(fake_app), "BP_A2A_GATEWAY_PORT": str(port),
-           "A2A_AUDIT_EVENT_ROUTER_URL": "http://127.0.0.1:8085/events",
+           "A2A_AUDIT_EVENT_ROUTER_URL": AUDIT_URL,
            "A2A_REGISTRY_PATH": "/opt/bp/a2a-gateway/registry/capabilities.yaml",
            **(extra or {})}
     return subprocess.Popen([sys.executable, "-I", str(SERVE)], env=env, stdout=subprocess.PIPE,
@@ -343,7 +343,7 @@ def test_launcher_hands_the_secrets_to_the_app_in_process_only(fake_app, secret_
         "A2A_GATEWAY_ENV_FILE": None,
         "A2A_REGISTRY_PATH": "/opt/bp/a2a-gateway/registry/capabilities.yaml"}
     # The audit sink's URL is read at import, so it must be set before the app loads.
-    assert seen["audit_url_at_import"] == "http://127.0.0.1:8085/events"
+    assert seen["audit_url_at_import"] == AUDIT_URL
     assert KEY not in " ".join(seen["argv"]) and ROUTER_TOKEN not in " ".join(seen["argv"])
     assert KEY not in out and ROUTER_TOKEN not in out
 
@@ -352,7 +352,8 @@ def test_launcher_hands_the_secrets_to_the_app_in_process_only(fake_app, secret_
     ({"rc": 3, "stderr": "secret: placeholder secret refused: a2a-gateway/api-key"},
      "a2a-gateway-serve: the a2a-gateway api-key secret is not usable: secret: placeholder "
      "secret refused: a2a-gateway/api-key"),
-    ({"router_rc": 4}, "a2a-gateway-serve: the event-router token secret is not usable: exit code 4"),
+    ({"router_rc": 4}, "a2a-gateway-serve: the a2a-gateway event-router-token secret is not "
+                       "usable: exit code 4"),
     ({"key": "two,keys"}, "a2a-gateway-serve: the a2a-gateway api-key secret is not one "
                           "base64url key"),
 ])
@@ -373,26 +374,43 @@ def test_launcher_listens_on_loopback_8100_by_default():
     assert "workers=1" in text and "proxy_headers=False" in text and "server_header=False" in text
 
 
-# --- the s6 service -----------------------------------------------------------------
+# --- the service files --------------------------------------------------------------
 
 
-def test_s6_service_files():
-    assert (RC / "a2a-gateway" / "type").read_text() == "longrun\n"
-    assert (RC / "a2a-gateway" / "dependencies.d" / "base").is_file()
-    assert (BUNDLE / "a2a-gateway").is_file()
+def test_service_files():
+    """Plan Revision 8, call 1: run and data/check in /opt/bp/services/a2a-gateway, which
+    stack-gateway starts as its one child; no s6 file of the service is left."""
+    assert sorted(p.relative_to(SERVICE_DIR).as_posix() for p in SERVICE_DIR.rglob("*")
+                  if p.is_file()) == ["data/check", "run"]
+    assert not (ROOTFS / "etc" / "s6-overlay").exists()
     run = RUN.read_text()
     assert run.startswith("#!/bin/sh\n")
     for line in ("A2A_REGISTRY_PATH=/opt/bp/a2a-gateway/registry/capabilities.yaml",
-                 "A2A_AUDIT_EVENT_ROUTER_URL=http://127.0.0.1:8085/events",
+                 f"A2A_AUDIT_EVENT_ROUTER_URL={AUDIT_URL}",
                  "A2A_INVOKER_EXECUTOR=subprocess", "RATE_LIMIT_RPM=60",
                  "exec /opt/bp/libexec/a2a-gateway-serve"):
         assert line in run.splitlines(), line
-    # No secret, and no path to one, in what s6 starts the service with.
+    # No secret, and no path to one, in what the gateway starts the service with.
     code = "\n".join(ln for ln in run.splitlines() if not ln.lstrip().startswith("#"))
     assert "/secrets/" not in code and "KEY" not in code
     proc = subprocess.run(["shellcheck", "-s", "sh", str(RUN)], capture_output=True, text=True,
                           timeout=60)
     assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_the_service_reads_only_its_own_secrets_directory():
+    """Plan Revision 8, call 5: a2a-gateway's container mounts only /secrets/a2a-gateway, so
+    the launcher reads both of its secrets there (the audit token as init's copy,
+    event-router-token), and nothing it ships names event-router's directory or its
+    loopback port, which no other container can reach."""
+    serve = SERVE.read_text()
+    assert 'read_secret("a2a-gateway", "api-key")' in serve
+    assert 'read_secret("a2a-gateway", "event-router-token")' in serve
+    assert 'read_secret("event-router"' not in serve
+    for script in (RUN, SERVE, CHECK):
+        text = script.read_text()
+        assert "/secrets/event-router" not in text, script
+        assert "8085" not in text, script
 
 
 def test_scripts_are_executable_with_the_image_interpreters():
@@ -403,161 +421,7 @@ def test_scripts_are_executable_with_the_image_interpreters():
         assert os.access(script, os.X_OK), script
 
 
-# --- the way in: stack-gateway's relays and the front door's route --------------------
-
-
-def load_gateway():
-    loader = importlib.machinery.SourceFileLoader("stack_gateway_a2a", str(GATEWAY))
-    spec = importlib.util.spec_from_loader("stack_gateway_a2a", loader)
-    mod = importlib.util.module_from_spec(spec)
-    loader.exec_module(mod)
-    return mod
-
-
-def test_gateway_and_its_check_default_to_both_relays():
-    """One default, in both scripts: the check runs under Docker's healthcheck, which
-    does not see the s6 run script's environment."""
-    gw = load_gateway()
-    assert gw.DEFAULT_FORWARD == FORWARDS
-    assert gw.parse_forwards(FORWARDS) == [(8180, 8085), (8200, 8100)]
-    assert re.search(rf'^DEFAULT_FORWARD = "{FORWARDS}"$', GATEWAY_CHECK.read_text(), re.M)
-
-
-@pytest.mark.parametrize("value", ["", "8180", "8180:8085,", "8180:8085,8180:8100", "a:b",
-                                   "0:8085", "8180:8085;8200:8100", "8180:8085:1", " 8180:8085"])
-def test_forward_list_refuses_malformed_values(value):
-    with pytest.raises(ValueError):
-        load_gateway().parse_forwards(value)
-
-
-class Upstream(http.server.BaseHTTPRequestHandler):
-    """A loopback service answering GET /health with ``self.server.health``."""
-
-    def log_message(self, *args) -> None:  # quiet
-        pass
-
-    def do_GET(self) -> None:  # noqa: N802
-        data = json.dumps(self.server.health).encode()
-        self.send_response(200 if self.path == "/health" else 404)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
-
-
-@pytest.fixture
-def upstreams():
-    servers = []
-    for health in ({"status": "ok", "service": "router"},
-                   {"status": "healthy", "service": "a2a-gateway"}):
-        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
-        srv.health = health
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
-        servers.append(srv)
-    yield servers
-    for srv in servers:
-        srv.shutdown()
-        srv.server_close()
-
-
-def get_json(port: int, path: str) -> tuple[int, dict]:
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
-    try:
-        conn.request("GET", path)
-        resp = conn.getresponse()
-        return resp.status, json.loads(resp.read())
-    finally:
-        conn.close()
-
-
-def test_gateway_relays_each_forward_to_its_own_target_and_its_check_tries_each(upstreams,
-                                                                                tmp_path):
-    router, a2a = upstreams
-    r_relay, a_relay, health = free_port(), free_port(), free_port()
-    forward = f"{r_relay}:{router.server_address[1]},{a_relay}:{a2a.server_address[1]}"
-    env = {"PATH": os.environ["PATH"], "BP_GATEWAY_FORWARD": forward,
-           "BP_GATEWAY_HEALTH": str(health), "BP_GATEWAY_LISTEN": "127.0.0.1",
-           "BP_GATEWAY_ALLOW": "front.invalid", "BP_GATEWAY_CHECK": "/bin/true"}
-    proc = subprocess.Popen([sys.executable, "-I", str(GATEWAY)], env=env, stderr=subprocess.PIPE,
-                            text=True)
-    try:
-        deadline = time.monotonic() + 15
-        while time.monotonic() < deadline:
-            try:
-                socket.create_connection(("127.0.0.1", a_relay), timeout=1).close()
-                break
-            except OSError:
-                time.sleep(0.1)
-        assert get_json(r_relay, "/health") == (200, router.health)
-        assert get_json(a_relay, "/health") == (200, a2a.health)
-        check_env = {"BP_GATEWAY_FORWARD": forward, "BP_GATEWAY_HEALTH": str(health)}
-        done = subprocess.run([sys.executable, "-I", str(GATEWAY_CHECK)], capture_output=True,
-                              text=True, timeout=30, env={"PATH": os.environ["PATH"], **check_env})
-        assert (done.returncode, done.stdout) == (
-            0, f"stack-gateway: ok: relays :{r_relay}->{router.server_address[1]}, "
-               f":{a_relay}->{a2a.server_address[1]} answer /health; health listener :{health} "
-               "answers\n")
-        # The second relay's service is not healthy: the check names that relay.
-        a2a.health = {"status": "starting"}
-        done = subprocess.run([sys.executable, "-I", str(GATEWAY_CHECK)], capture_output=True,
-                              text=True, timeout=30, env={"PATH": os.environ["PATH"], **check_env})
-        assert (done.returncode, done.stdout) == (
-            1, f"stack-gateway: GET /health through the relay :{a_relay} did not reach a healthy "
-               "service\n")
-    finally:
-        proc.terminate()
-        assert proc.wait(timeout=10) == 0, "the gateway did not stop cleanly on SIGTERM"
-    log = proc.stderr.read()
-    assert (f"forwarding 127.0.0.1:{r_relay} -> 127.0.0.1:{router.server_address[1]}, "
-            f"127.0.0.1:{a_relay} -> 127.0.0.1:{a2a.server_address[1]}") in log, log
-
-
-def test_gateway_refuses_a_malformed_forward_list_at_start():
-    env = {"PATH": os.environ["PATH"], "BP_GATEWAY_FORWARD": "8180:8085,8180:8100",
-           "BP_GATEWAY_HEALTH": str(free_port()), "BP_GATEWAY_LISTEN": "127.0.0.1"}
-    proc = subprocess.run([sys.executable, "-I", str(GATEWAY)], env=env, capture_output=True,
-                          text=True, timeout=30)
-    assert proc.returncode != 0
-    assert "stack-gateway: BP_GATEWAY_FORWARD: listen port 8180 is given twice" in proc.stderr
-
-
-def test_gateway_refuses_a_relay_on_the_health_port():
-    env = {"PATH": os.environ["PATH"], "BP_GATEWAY_FORWARD": "8099:8085",
-           "BP_GATEWAY_HEALTH": "8099", "BP_GATEWAY_LISTEN": "127.0.0.1"}
-    proc = subprocess.run([sys.executable, "-I", str(GATEWAY)], env=env, capture_output=True,
-                          text=True, timeout=30)
-    assert proc.returncode != 0
-    assert "stack-gateway: BP_GATEWAY_FORWARD: listen port 8099 is the health port" in proc.stderr
-
-
-def test_forward_handler_uses_its_own_target():
-    """Each relay's handler connects to its own target; the plain ``forward`` keeps the
-    first target (the gateway's tests and the single-relay start)."""
-    gw_mod = load_gateway()
-
-    async def go() -> list[int]:
-        seen: list[int] = []
-        servers = []
-        for _ in range(2):
-            async def accept(r, w, bucket=seen, srv_index=len(servers)):
-                bucket.append(srv_index)
-                w.close()
-            servers.append(await asyncio.start_server(accept, "127.0.0.1", 0))
-        ports = [s.sockets[0].getsockname()[1] for s in servers]
-        gw = gw_mod.Gateway([], ports[0], ["true"], 5)
-        relays = [await asyncio.start_server(gw.forwarder(p), "127.0.0.1", 0) for p in ports]
-        for relay in reversed(relays):
-            _, w = await asyncio.open_connection("127.0.0.1", relay.sockets[0].getsockname()[1])
-            w.write(b"x")
-            await w.drain()
-            await asyncio.sleep(0.3)
-            w.close()
-        for s in servers + relays:
-            s.close()
-        return seen
-
-    assert asyncio.run(go()) == [1, 0]
-
+# --- the way in: the front door's route --------------------------------------------
 
 # The gateway's routes that check X-API-Key themselves (src/main.py, src/adapters/
 # mcp_bridge.py at v1.2.15). Its key-free routes, /health and /.well-known/agent.json,
@@ -577,13 +441,14 @@ def a2a_blocks(text: str) -> tuple[str, str]:
 
 
 def test_caddy_routes_only_the_key_checked_gateway_api_and_only_with_a_key():
-    """/api/a2a-gateway/ reaches the gateway, through the stack-gateway's relay on 8200
-    with the prefix stripped, only for the routes that check the key themselves, and only
-    when the request carries an X-API-Key header at all: without one Caddy answers 401
+    """/api/a2a-gateway/ reaches the gateway, through its own container's stack-gateway relay
+    (a2a-gateway:8180) with the prefix stripped, only for the routes that check the key
+    themselves, and only when the request carries an X-API-Key header at all: without one
+    Caddy answers 401
     itself. Caddy never compares, rewrites or logs the value (the gateway checks it);
     every other path under the prefix, /health and the agent card included, is 404 at
     Caddy. The home app's light reads the gateway's health server-side through
-    python-services:8099 (/healthz/services), never through this route."""
+    a2a-gateway:8099 (/healthz/services), never through this route."""
     text = CADDYFILE.read_text()
     assert "handle_path /api/a2a-gateway/*" not in text, "the whole gateway is published"
     route, rest = a2a_blocks(text)
@@ -594,9 +459,8 @@ def test_caddy_routes_only_the_key_checked_gateway_api_and_only_with_a_key():
         "@a2a_no_key not header X-API-Key *",
         'respond @a2a_no_key "missing X-API-Key" 401',
         "uri strip_prefix /api/a2a-gateway",
-        "reverse_proxy python-services:8200",
+        "reverse_proxy a2a-gateway:8180",
     ], lines
-    assert (8200, 8100) in load_gateway().parse_forwards(FORWARDS)
     assert [ln.strip() for ln in rest.splitlines()] == [
         "handle /api/a2a-gateway/* {", 'respond "Not found" 404']
     # The route comes before the catch-all, and both before the stack's own catch-all.
@@ -609,4 +473,8 @@ def test_caddy_routes_only_the_key_checked_gateway_api_and_only_with_a_key():
 def test_the_home_app_never_reads_the_gateway_through_the_front_door():
     probes = (Path(__file__).resolve().parents[2] / "home" / "bphome" / "probes.py").read_text()
     assert "/api/a2a-gateway" not in probes
-    assert 'def gateway_source(store, host: str = "python-services", port: int = 8099)' in probes
+    # Plan Revision 8, call 6: each service container's light reads its own gateway, on the
+    # container's compose name and :8099.
+    assert re.search(r"^def gateway_target\(service: str\) -> tuple\[str, int\]:\n(?:    .*\n)*?"
+                     r"    return service, GATEWAY_HEALTH_PORT$", probes, re.M)
+    assert re.search(r"^GATEWAY_HEALTH_PORT = 8099$", probes, re.M)
