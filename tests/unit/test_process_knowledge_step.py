@@ -11,8 +11,13 @@ under Task 2.1's contract for store steps:
     Qdrant volume), the runner runs the step again;
   - safe to repeat from any point: check before create, never drop or recreate;
   - Qdrant's key from the copy in /secrets/firststart, read through lib/secret, sent
-    only in a header, never printed.
-These tests drive both scripts against a fake Qdrant that keeps state.
+    only in a header, never printed;
+  - and, as Task 2.1's store helpers (review of its S3, finding 2): the key goes only to
+    qdrant:6333, one constant ENDPOINT line; nothing in the environment selects where it
+    goes, and BP_SECRET is the only variable the helper reads.
+These tests drive both scripts against a fake Qdrant that keeps state, through a test copy
+of the helper whose ENDPOINT line names the fake (passed with the wrapper's
+BP_PK_COLLECTION); the image ships no such copy.
 """
 
 from __future__ import annotations
@@ -25,6 +30,8 @@ import sys
 import threading
 from pathlib import Path
 
+import re
+
 import pytest
 
 LIB = Path(__file__).resolve().parents[2] / "images" / "init" / "rootfs" / "opt" / "bp" / "lib"
@@ -32,6 +39,7 @@ STEP = LIB / "firststart-stores" / "90-process-knowledge-collection.sh"
 CHECK = LIB / "firststart-stores" / "90-process-knowledge-collection.check"
 SCRIPT = LIB / "process-knowledge-collection"
 KEY = "q" * 20 + "-qdrant-api-key-EXAMPLE"
+SHIPPED_ENDPOINT = 'ENDPOINT = ("qdrant", 6333)\n'
 PATH = "/collections/process_knowledge"
 GOOD = {"size": 384, "distance": "Cosine"}
 
@@ -112,7 +120,7 @@ def qdrant():
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeQdrant)
     t = threading.Thread(target=srv.serve_forever, daemon=True)
     t.start()
-    yield f"http://127.0.0.1:{srv.server_address[1]}", FakeQdrant.state
+    yield srv.server_address[1], FakeQdrant.state
     srv.shutdown()
     srv.server_close()
     # Whatever a test did: the step never deletes or recreates anything.
@@ -130,10 +138,24 @@ def helper(tmp_path):
     return make
 
 
-def run(script: Path, url: str, helper_path: Path, **env: str) -> subprocess.CompletedProcess:
+@pytest.fixture
+def pointed(tmp_path):
+    """A test copy of the shipped helper whose one ENDPOINT line is the fake on loopback."""
+    def make(port: int) -> Path:
+        text = SCRIPT.read_text()
+        assert text.count(SHIPPED_ENDPOINT) == 1, "the helper's fixed endpoint line moved"
+        dest = tmp_path / "process-knowledge-collection"
+        dest.write_text(text.replace(SHIPPED_ENDPOINT, f'ENDPOINT = ("127.0.0.1", {port})\n'))
+        dest.chmod(0o755)
+        return dest
+    return make
+
+
+def run(script: Path, collection: Path, helper_path: Path,
+        **env: str) -> subprocess.CompletedProcess:
     proc = subprocess.run(["/bin/sh", str(script)], capture_output=True, text=True, timeout=60,
                           env={"PATH": os.environ["PATH"], "BP_PYTHON": sys.executable,
-                               "BP_PK_COLLECTION": str(SCRIPT), "BP_QDRANT_URL": url,
+                               "BP_PK_COLLECTION": str(collection),
                                "BP_SECRET": str(helper_path), **env})
     assert KEY not in proc.stdout + proc.stderr, "the key reached the output"
     return proc
@@ -143,9 +165,9 @@ def calls(state: dict) -> list[tuple[str, str]]:
     return [(m, p) for m, p, _, _ in state["requests"]]
 
 
-def test_fresh_qdrant_gets_the_collection_and_both_indexes(qdrant, helper):
-    url, st = qdrant
-    proc = run(STEP, url, helper())
+def test_fresh_qdrant_gets_the_collection_and_both_indexes(qdrant, pointed, helper):
+    port, st = qdrant
+    proc = run(STEP, pointed(port), helper())
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert st["collection"] == {"vectors": GOOD, "indexes": {"id": "keyword", "domain": "keyword"}}
     # Read, create, read back what was created, add the indexes, then the final check.
@@ -166,34 +188,34 @@ def test_fresh_qdrant_gets_the_collection_and_both_indexes(qdrant, helper):
         "and keyword indexes on id and domain"]
 
 
-def test_a_second_run_changes_nothing(qdrant, helper):
-    url, st = qdrant
-    assert run(STEP, url, helper()).returncode == 0
+def test_a_second_run_changes_nothing(qdrant, pointed, helper):
+    port, st = qdrant
+    assert run(STEP, pointed(port), helper()).returncode == 0
     st["requests"].clear()
-    proc = run(STEP, url, helper())
+    proc = run(STEP, pointed(port), helper())
     assert proc.returncode == 0, proc.stdout
     assert calls(st) == [("GET", PATH), ("GET", PATH)]
     assert proc.stdout.splitlines()[0] == ("process-knowledge-collection: process_knowledge "
                                            "exists (384 dimensions, Cosine)")
 
 
-def test_a_run_killed_after_the_create_adds_only_the_missing_indexes(qdrant, helper):
+def test_a_run_killed_after_the_create_adds_only_the_missing_indexes(qdrant, pointed, helper):
     """A kill between the PUT and the indexes leaves the collection without them; the
     step then runs again in full (no marker), and adds what is missing."""
-    url, st = qdrant
+    port, st = qdrant
     st["collection"] = {"vectors": dict(GOOD), "indexes": {"id": "keyword"}}
-    proc = run(STEP, url, helper())
+    proc = run(STEP, pointed(port), helper())
     assert proc.returncode == 0, proc.stdout
     assert calls(st) == [("GET", PATH), ("PUT", PATH + "/index?wait=true"), ("GET", PATH)]
     assert st["collection"]["indexes"] == {"id": "keyword", "domain": "keyword"}
 
 
-def test_a_collection_created_meanwhile_counts_as_created(qdrant, helper):
+def test_a_collection_created_meanwhile_counts_as_created(qdrant, pointed, helper):
     """Qdrant answers 409 when the collection appeared between the GET and the PUT
     (measured on v1.20.0, Task 2.1 call 16); the step reads it back and checks it."""
-    url, st = qdrant
+    port, st = qdrant
     st["race"] = True
-    proc = run(STEP, url, helper())
+    proc = run(STEP, pointed(port), helper())
     assert proc.returncode == 0, proc.stdout
     assert "process-knowledge-collection: process_knowledge already exists (409); checking it" \
         in proc.stdout
@@ -206,63 +228,83 @@ def test_a_collection_created_meanwhile_counts_as_created(qdrant, helper):
                                            "the MCP server's model needs 384, Cosine"),
     (dict(GOOD), {"id": "text"}, "process_knowledge has a text index on id, not keyword"),
 ])
-def test_a_different_collection_is_reported_and_never_changed(qdrant, helper, vectors, indexes,
+def test_a_different_collection_is_reported_and_never_changed(qdrant, pointed, helper, vectors, indexes,
                                                                needle):
-    url, st = qdrant
+    port, st = qdrant
     st["collection"] = {"vectors": vectors, "indexes": dict(indexes)}
-    proc = run(STEP, url, helper())
+    proc = run(STEP, pointed(port), helper())
     assert proc.returncode == 1
     assert needle in proc.stdout, proc.stdout
     assert st["collection"] == {"vectors": vectors, "indexes": indexes}
     assert [m for m, _ in calls(st)] == ["GET"]
 
 
-def test_the_check_passes_only_for_the_finished_collection(qdrant, helper):
-    url, st = qdrant
-    proc = run(CHECK, url, helper())
+def test_the_check_passes_only_for_the_finished_collection(qdrant, pointed, helper):
+    port, st = qdrant
+    proc = run(CHECK, pointed(port), helper())
     assert (proc.returncode, proc.stdout) == (
         1, "process-knowledge-collection: process_knowledge does not exist\n")
     st["collection"] = {"vectors": dict(GOOD), "indexes": {"id": "keyword"}}
-    proc = run(CHECK, url, helper())
+    proc = run(CHECK, pointed(port), helper())
     assert (proc.returncode, proc.stdout) == (
         1, "process-knowledge-collection: process_knowledge has no keyword index on domain\n")
     st["collection"]["indexes"]["domain"] = "keyword"
-    proc = run(CHECK, url, helper())
+    proc = run(CHECK, pointed(port), helper())
     assert proc.returncode == 0, proc.stdout
     # The check only reads.
     assert {m for m, _ in calls(st)} == {"GET"}
 
 
-def test_a_refused_key_or_an_unusable_secret_stops_the_step(qdrant, helper):
-    url, st = qdrant
+def test_a_refused_key_or_an_unusable_secret_stops_the_step(qdrant, pointed, helper):
+    port, st = qdrant
     st["key"] = "another-key-entirely-EXAMPLE"
-    proc = run(STEP, url, helper())
+    proc = run(STEP, pointed(port), helper())
     assert proc.returncode == 1
     assert proc.stdout == ("process-knowledge-collection: Qdrant refused the key: GET "
                            "/collections/process_knowledge answered 403\n")
-    proc = run(STEP, url, helper(rc=4, stderr="secret: absent: firststart/qdrant-api-key"))
+    proc = run(STEP, pointed(port), helper(rc=4, stderr="secret: absent: firststart/qdrant-api-key"))
     assert proc.returncode == 1
     assert proc.stdout == ("process-knowledge-collection: Qdrant's key is not usable: secret: "
                            "absent: firststart/qdrant-api-key\n")
 
 
-def test_an_unreachable_qdrant_stops_the_step(helper):
+def test_an_unreachable_qdrant_stops_the_step(pointed, helper):
     import socket
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    proc = run(STEP, f"http://127.0.0.1:{port}", helper())
+    proc = run(STEP, pointed(port), helper())
     assert proc.returncode == 1
-    assert proc.stdout.startswith("process-knowledge-collection: Qdrant is not reachable: "
-                                  "ConnectionRefusedError")
+    assert proc.stdout.startswith(f"process-knowledge-collection: Qdrant at 127.0.0.1:{port} is "
+                                  "not reachable: ConnectionRefusedError")
 
 
-@pytest.mark.parametrize("url", ["https://qdrant:6333", "http://user:pw@qdrant:6333",
-                                 "file:///etc/passwd", "http://qdrant:6333/x"])
-def test_only_a_plain_http_qdrant_address_is_accepted(helper, url):
-    proc = run(STEP, url, helper())
-    assert proc.returncode == 2
-    assert "BP_QDRANT_URL must be http://<host>:<port>" in proc.stdout
+@pytest.mark.parametrize("script", [STEP, CHECK], ids=lambda p: p.suffix)
+def test_the_shipped_helper_ignores_endpoint_variables(qdrant, helper, script):
+    """Task 2.1's rule for store helpers (review of S3, finding 2): the shipped helper sends
+    Qdrant's key only to qdrant:6333. Variables that name a listener on loopback (here the
+    fake, ready to record the key) change nothing: the fake gets no request and the helper
+    reports qdrant:6333 (unreachable on this host)."""
+    port, st = qdrant
+    url = f"http://127.0.0.1:{port}"
+    proc = run(script, SCRIPT, helper(), BP_QDRANT_URL=url, BP_QDRANT_HOST="127.0.0.1",
+               BP_QDRANT_PORT=str(port), QDRANT_URL=url)
+    assert st["requests"] == [], "the key went to an endpoint the environment chose"
+    assert proc.returncode == 1, (proc.returncode, proc.stdout + proc.stderr)
+    assert "Qdrant at qdrant:6333 is not reachable" in proc.stdout, proc.stdout
+
+
+def test_the_helper_has_a_fixed_endpoint_and_reads_only_bp_secret():
+    """The endpoint is one constant line, and the only variable the shipped helper reads is
+    BP_SECRET (the secret helper's path): nothing in the environment selects where the key
+    goes. The wrappers name no endpoint variable either."""
+    text = SCRIPT.read_text()
+    assert text.count(SHIPPED_ENDPOINT) == 1
+    assert re.findall(r"os\.environ(?:\.get)?[\[(]\s*[\"']([A-Z0-9_]+)", text) == ["BP_SECRET"]
+    assert "getenv" not in text and "os.environ[" not in text
+    for path in (SCRIPT, STEP, CHECK):
+        for name in ("BP_QDRANT_URL", "BP_QDRANT_HOST", "BP_QDRANT_PORT"):
+            assert name not in path.read_text(), (path, name)
 
 
 def test_the_step_follows_the_store_step_contract():
