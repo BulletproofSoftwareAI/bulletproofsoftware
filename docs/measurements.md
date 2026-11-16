@@ -163,8 +163,11 @@ Each component task adds its container's row here (call 8): the idle median and 
 | Container | Image | arm64 idle median (MiB) | arm64 idle max (MiB) | Measured by | Status |
 |---|---|---:|---:|---|---|
 | event-router | python-services | 64.4 | 64.7 | `build/measure.py`, the stack run of step A below | measured 2026-11-16 at 682096a |
+| metrics-engine | python-services | to measure | to measure | `build/measure.py` stack run (conductor) | to measure: added by Task 2.5 (step B). Idle, with no task events, its pull ingest running against event-router. |
 
 The first figure for this row, 69.7 MiB median and 70.9 max, came from one throwaway container with `/data/event-router` on a tmpfs and no network (`docs/base-images.md`, R8-8). The stack run replaces it.
+
+For metrics-engine, a first indication only, not the table's figure: one throwaway `docker run --rm --init` of `python-services:rev8-t25` as 7103, with test secrets and `/data/metrics-engine` on tmpfs and no network (so its pull ingest could not reach event-router and backed off), read 64.98 MiB in each of five `docker stats --no-stream` readings 3 s apart, 30 s after start, with its health check passing (2026-11-16, arm64). The stack run fills the row.
 
 For comparison, Task 1.6's shared `-python-services` container, with s6, event-router and the gateway inside, idled at 65.8 MiB on arm64 and 59.2 MiB on amd64 (the tables above). The plan's estimate for one Python service container was about 50 to 65 MiB, and event-router alone with its gateway measures 64.4 MiB, at the top of it. Dropping s6 saved about 1.4 MiB, so each further Python service should be budgeted at about 65 MiB until its own row says otherwise.
 
