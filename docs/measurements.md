@@ -2,7 +2,7 @@
 title: bulletproofsoftware, Milestone 1 measurements and the first estimate (Task 1.6)
 project: Bulletproof
 type: measurements
-status: arm64 measured natively 2026-11-14 (before Task 1.7); amd64 measured natively 2026-11-14 on a GitHub-hosted runner (with Task 1.7 slices 1 and 2); the two runs are at different commits; estimate re-done 2026-11-15 after Tasks 1.7 and 1.8 (no new image measurement since Task 1.8)
+status: arm64 measured natively 2026-11-14 (before Task 1.7); amd64 measured natively 2026-11-14 on a GitHub-hosted runner (with Task 1.7 slices 1 and 2); the two runs are at different commits; estimate re-done 2026-11-15 after Tasks 1.7 and 1.8 (no new image measurement since Task 1.8); per-service containers table started 2026-11-16 (plan Revision 8 step A, one provisional row, stack run pending)
 date: 2026-11-14
 tags: [bulletproof, docker, measurements, estimate, task-1.6]
 repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/measurements.md (github.com/BulletproofSoftwareAI/bulletproofsoftware)
@@ -148,6 +148,23 @@ Not running after ready (one-shot, exited 0): init.
 | Share of the target | 2.0% (2.1% of 7629 MiB) |
 
 Milestone 1 idles at about 2% of the target. That does not show the full stack fits, because most of its memory arrives later: Node services, Chromium for markdown-for-agents, Claude Code in the workspace, and the code hardener stack (now in release one, Revision 5). The numbers are idle numbers, taken with no first-start work, no requests and no data. Task 2.12 stays conditional: this measurement does not trigger it, and a re-measurement once everything is in decides.
+
+# Per-service containers (plan Revision 8)
+
+Plan Revision 8 gives each service its own container, all Python services running the one `python-services` role image without s6: the service's gateway is the entrypoint and `docker-init` is PID 1. Step A moves event-router into `-event-router`. `build/measure.py` follows (call 8):
+
+- Each role image is built once, through the one service that carries its `build:` key (`python-services` through `event-router`). The image rows record that service as `built_by`.
+- The idle RAM table has one row per running container, with the image it runs, so two containers of one image are two rows.
+- The idle median total is set against the 8 GB target, read as 8 x 10^9 bytes (7629.4 MiB); the record keeps it as `target_bytes`.
+- Vendor images are the services whose image is not an own role image. Before this, a service without `build:` counted as vendor, so `firststart` (Task 2.1, on the init image) would have stopped the preflight as "not present locally".
+
+Each component task adds its container's row here (call 8): the idle median and max from `build/measure.py`, five readings 3 s apart after `wait_healthy`.
+
+| Container | Image | arm64 idle median (MiB) | arm64 idle max (MiB) | Measured by | Status |
+|---|---|---:|---:|---|---|
+| event-router | python-services | 69.7 | 70.9 | one throwaway container, not the stack (`docs/base-images.md`, R8-8) | provisional: `/data/event-router` was a tmpfs, so its SQLite counts as memory, and the container had no network. The `build/measure.py` stack run of step A replaces this row. |
+
+For comparison, Task 1.6's shared `-python-services` container, with s6, event-router and the gateway inside, idled at 65.8 MiB on arm64 and 59.2 MiB on amd64 (the tables above). The plan's estimate for one Python service container was about 50 to 65 MiB. The provisional figure is just above it, so the stack run decides. The sum against 8 GB is taken once the stack run has every container's row. If it passes 8 GB, Task 2.12 applies, as the gateway's lazy mode (Revision 8, call 8).
 
 # Step 2: the rate and the estimate
 

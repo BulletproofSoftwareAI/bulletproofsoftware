@@ -25,6 +25,9 @@ plan Revision 8 changed what it describes; none is relaxed silently. The binding
 | `tests/unit/test_python_services_runtime.py` | the s6 layout: `/healthz/services` over a user bundle (several entries, missing or empty bundle), the gateway's s6 check that needed a healthy event-router | the image layout (services table, one directory per service, no s6), the gateway's run mode, its single-entry `/healthz/services`, the self-check (any HTTP answer through the relay and the listener's own 404) and the one-service healthcheck | Calls 1 and 3. The relay, connection-limit, allow-list, HEAD/405/404 and timeout-kills-the-group tests are kept with the same assertions. The event-router check tests are unchanged except for its path. |
 | `tests/container/test_images.py` | s6 assertions: `/init` entrypoint, the bundle listing, s6-overlay version for `python-services` | the gateway entrypoint, no s6 path in the image, the users from the table, the one-service healthcheck failing closed; front's s6 assertions unchanged | Call 11; S3. |
 | `tests/container/test_event_router.py`, `test_home.py`, `test_project_band.py`, `test_first_start.py`, `test_stores.py` | `python-services`, `s6-svc -d` to stop event-router, 7 lights | `event-router`; the child is frozen with SIGSTOP (its check times out) or killed (the gateway restarts it) instead of `s6-svc`; 6 lights | Calls 6 and 10; S3. The freeze keeps the old assertions' meaning: the light turns red with the check's reason while the container stays up. |
+| `tests/container/test_first_start.py::test_first_start_resumes_after_kill` | `python-services` and `front` both left Created when firststart is killed | `front` Created; `event-router` running | Call 7: event-router no longer waits for firststart, so a failed first start keeps only the front door shut. |
+| `tests/container/test_images.py` `own_images()` | keyed by the compose service that has `build:` | keyed by its build context's directory (the role), and a role built by two services fails | As `compose_users()` above: `python-services` is built by `event-router`. |
+| `tests/build/test_measure.py` | `OWN_SERVICES`: each own image built by the service of the same name; one RAM row per service with no image column; no target | `OWN_ROLES` with `role_builders()`: each role built once through its builder (python-services through event-router), `built_by` on each image row; a fake second container of the role image (`a2a-gateway`, no `build:`) gets its own RAM row; the table names each container's image; the idle median total is set against 8 x 10^9 bytes | Call 8: memory is measured per container against the 8 GB target. The build-failure message names the role and the builder service. Added `test_role_builders_find_the_one_container_that_builds_each_role` and `test_role_builders_refuse_anything_else` (a role built twice, by no service, or a build of a non-own image). |
 
 ## Kept as they were, and still binding
 
@@ -61,9 +64,22 @@ Their logic did not change; only the data they read (`SECRET_DIRS`, `SERVICES`) 
   `test_gateway_needs_one_forward_pair` and `test_restart_backoff_doubles_to_30_s_and_resets_after_a_stable_run`.
 - Container tests for call 10's checks on event-router (S3, run by the conductor): see
   `tests/container/test_event_router.py`.
+- `tests/container/test_images.py::test_python_services_image_has_no_s6_and_one_user_per_service`
+  (no s6 or execline path, no `/init`, `/package`, `/command`, `/etc/s6-overlay`; a user and group
+  per services-table row; one service directory per row).
+- `tests/unit/test_compose_harness.py::test_signal_command_passes_the_command_line_and_signal_as_arguments`
+  and `::test_signal_command_matches_only_the_service_process`, for the harness's
+  `signal_service()`, which replaces `s6-svc` in the container tests.
 
 ## Seen failing before the code
 
 - S1 tests at 63be315, against the s6 image: 55 failed, 11 passed.
 - S2 tests at 17b8799, against the S1 code: 35 failed, 169 passed.
-- S3 container tests are not run here (the conductor runs the container suite).
+- S3 `tests/build/test_measure.py` at 5c9a4f6, against the unchanged `build/measure.py`: 22
+  failed, 84 passed.
+- S3 harness tests, without `signal_command()`: 2 failed (then 72 passed with it).
+- S3 container tests are not run as a suite here (the conductor runs it). Two `test_images.py`
+  bodies were run by hand against the step A image (`:dev-stepa`, throwaway `docker run --rm`
+  only): both pass; against the old s6 image (`:dev`) both fail. `signal_command()` was run in a
+  throwaway step A container: SIGSTOP froze event-router (state T, the health check failed),
+  SIGCONT resumed it, SIGKILL was followed by the gateway's restart (`restarts: 1`).

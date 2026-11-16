@@ -22,7 +22,9 @@
 #   refuses anything else.
 # - local build: docker compose --env-file dev.env build, then
 #   docker compose --env-file dev.env up -d. dev.env sets the four to the
-#   locally built ...:dev names.
+#   locally built ...:dev names. A development stack started before plan
+#   Revision 8 still has the shared python-services container: add
+#   --remove-orphans to that up once to remove it.
 # With neither file given, compose stops with an error instead of pulling a
 # mutable tag. Each reference is a single ${VAR:?...} with nothing nested in it,
 # so every Compose version reads it the same way.
