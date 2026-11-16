@@ -276,8 +276,9 @@ def test_shared_secret_copies_match(stack):
     assert listing.returncode == 0, listing.stderr
     dirs, files, groups = (part.split() for part in listing.stdout.split("--\n"))
     assert dirs == ["bphome"], listing.stdout
-    assert files == ["postgres-bp-health", "project-state-token", "qdrant-token",
-                     "valkey-health"], listing.stdout
+    # Task 2.5: the copy of metrics-engine's API token, for the System view's outcomes panel.
+    assert files == ["metrics-engine-api-token", "postgres-bp-health", "project-state-token",
+                     "qdrant-token", "valkey-health"], listing.stdout
     assert groups == ["7200", "7005"], listing.stdout
 
     # Rotate a source; the next init run follows it and the copies match again.

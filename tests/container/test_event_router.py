@@ -36,8 +36,9 @@ SECRET = "/opt/bp/lib/secret"
 SERVICE = "event-router"
 # images/python-services/rootfs/opt/bp/etc/services (Revision 8, call 2).
 UID = "7100"
-# One light per long-running container, plus first-start (plan Revision 8, step A).
-LIGHTS = 7
+# One light per long-running container, plus first-start (plan Revision 8, step A); Task 2.5
+# added metrics-engine's.
+LIGHTS = 8
 
 
 def router_token(stack) -> str:
@@ -304,8 +305,10 @@ def test_gateway_refuses_a_container_not_in_its_allow_list(stack):
     refused = [line for line in stack.logs(SERVICE).splitlines()
                if re.search(rf"refused a connection from {re.escape(out['ip'])} ", line)]
     assert len(refused) == 1, refused
-    assert refused[0] == (f"stack-gateway: refused a connection from {out['ip']} (allowed: front "
-                          f"and loopback)"), refused
+    # metrics-engine is allowed too: its pull of the routing log (Task 2.5, plan Revision 8,
+    # call 4).
+    assert refused[0] == (f"stack-gateway: refused a connection from {out['ip']} (allowed: front, "
+                          f"metrics-engine and loopback)"), refused
 
 
 def test_token_not_in_any_argv_or_environment(stack):
