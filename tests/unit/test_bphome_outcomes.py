@@ -64,8 +64,11 @@ def answer(total=12, completed=10, value=0.8333, first_pass=0.9, median=252.0, s
 def store(tmp_path) -> SecretStore:
     d = tmp_path / "bphome"
     d.mkdir()
-    (d / "metrics-engine-api-token").write_text(TOKEN)
-    (d / "valkey-health").write_text("V" * 20 + "-vk-probe-value-EXAMPLE")
+    # 0640: the one reader (secretfile.py, step A review 4) refuses a secret others can read.
+    for name, value in (("metrics-engine-api-token", TOKEN),
+                        ("valkey-health", "V" * 20 + "-vk-probe-value-EXAMPLE")):
+        (d / name).write_text(value)
+        (d / name).chmod(0o640)
     return SecretStore(d)
 
 
