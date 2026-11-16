@@ -311,7 +311,8 @@
         "7004",
         "7005",
         "7006",
-        "7007"
+        "7007",
+        "7012"
       ],
       "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
       "keys": [
@@ -374,6 +375,12 @@
         },
         {
           "read_only": true,
+          "source": "metrics-engine-data",
+          "target": "/mnt/volumes/metrics-engine-data",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
           "source": "work",
           "target": "/mnt/volumes/work",
           "type": "volume"
@@ -383,6 +390,91 @@
           "source": "state",
           "target": "/mnt/volumes/state",
           "type": "volume"
+        }
+      ]
+    },
+    "metrics-engine": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": null,
+      "container_name": "bulletproofsoftware-metrics-engine",
+      "depends_on": {
+        "event-router": {
+          "condition": "service_healthy",
+          "required": true
+        },
+        "init": {
+          "condition": "service_completed_successfully",
+          "required": true
+        }
+      },
+      "entrypoint": null,
+      "environment": {
+        "BP_GATEWAY_ALLOW": "front",
+        "BP_GATEWAY_FORWARD": "8180:8086",
+        "BP_SERVICE": "metrics-engine"
+      },
+      "group_add": [
+        "7012"
+      ],
+      "healthcheck": {
+        "interval": "10s",
+        "retries": 6,
+        "start_period": "30s",
+        "test": [
+          "CMD",
+          "/opt/bp/bin/healthcheck"
+        ],
+        "timeout": "5s"
+      },
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-python-services:dev",
+      "init": true,
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "environment",
+        "group_add",
+        "healthcheck",
+        "image",
+        "init",
+        "networks",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "networks": {
+        "internal": null
+      },
+      "read_only": true,
+      "restart": "unless-stopped",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7103:7103",
+      "volumes": [
+        {
+          "source": "metrics-engine-data",
+          "target": "/data/metrics-engine",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "secrets",
+          "target": "/secrets/metrics-engine",
+          "type": "volume",
+          "volume": {
+            "subpath": "metrics-engine"
+          }
         }
       ]
     },
@@ -716,6 +808,9 @@
   "volumes": {
     "event-router-data": {
       "name": "bulletproofsoftware_event-router-data"
+    },
+    "metrics-engine-data": {
+      "name": "bulletproofsoftware_metrics-engine-data"
     },
     "postgres-data": {
       "name": "bulletproofsoftware_postgres-data"

@@ -11,6 +11,8 @@ postgres-data 999 999 0700
 qdrant-data 1000 1000 0750
 valkey-data 999 1000 0750
 event-router-data 7100 7100 0750
+# metrics-engine (Task 2.5): its SQLite store, written by its own uid (plan Revision 8).
+metrics-engine-data 7103 7103 0750
 # /work (Task 1.8): the terminal's user bp (7400, Milestone 4) owns it; the
 # exporter in -workspace (7300) reads it through the group. No service writes it
 # in this build.
