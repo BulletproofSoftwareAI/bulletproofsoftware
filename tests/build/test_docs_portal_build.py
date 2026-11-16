@@ -157,6 +157,30 @@ def test_only_python_services_installs_the_weasyprint_lock_in_both_stages():
     assert "fc-cache" in text
 
 
+def test_the_fontconfig_cache_stays_valid_in_the_image_for_a_service_user():
+    """fontconfig trusts a font directory's cache only while the directory's mtime, to the
+    nanosecond, is the one the cache recorded; an image layer keeps whole seconds only. Built
+    as before, the cache was stale in the image (measured 2026-11-16 on :dev-t210: the font
+    directories' mtimes end in 000000000, and fc-list as uid 7105 printed "Fontconfig error:
+    No writable cache directories" and rescanned every font). So the step sets each font
+    directory to its own whole second before fc-cache, checks that no font directory keeps a
+    fraction, and then requires fc-list, run as an unprivileged uid that can write no cache,
+    to list Liberation Sans with nothing on stderr."""
+    text = DOCKERFILE.read_text()
+    start = text.index("RUN set -eu; python3 -I -c 'import os; [os.utime(")
+    step = text[start:text.index("\n\n", start)]
+    utime, cache = step.index("os.utime("), step.index("fc-cache -s -f")
+    assert "// 10**9 * 10**9" in step[utime:cache]
+    assert '"/usr/share/fonts"' in step[utime:cache]
+    after = step[cache:]
+    assert "st_mtime_ns % 10**9" in after, "no check that the font directories keep no fraction"
+    check = after[after.index("os.setuid(65534)"):]
+    assert "os.setgroups([])" in after and "os.setgid(65534)" in after
+    assert '["fc-list"]' in check and "not r.stderr" in check and '"Liberation Sans"' in check
+    # The old check, which ran fc-list as root (who can always write a cache), is gone.
+    assert "fc-list | grep -q 'Liberation Sans'" not in text
+
+
 def test_the_measurement_stages_docs_portal_too():
     text = (REPO_ROOT / ".github" / "workflows" / "measure.yml").read_text()
     assert text.index("stage_component.py event-router") < text.index(

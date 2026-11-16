@@ -176,6 +176,23 @@ def test_docs_portal_serves_markdown_from_work(stack):
     assert proc.stdout.split(",")[0] == "ro", proc.stdout
 
 
+def test_docs_portal_reads_the_image_font_cache_without_writing_one(stack):
+    """The image's fontconfig cache is valid on the read-only root for the service user: a
+    PDF render and fc-list find the fonts without fontconfig wanting a writable cache, so no
+    "Fontconfig error" reaches the container's log (tests/build/test_docs_portal_build.py
+    pins how the image keeps the cache valid)."""
+    stack.wait_healthy()
+    seed_demo(stack)
+    token = {"X-Docs-Token": portal_token(stack)}
+    status, _, body = stack.fetch("GET", "/api/docs-portal/p/demo-project/pdf/README.md", token,
+                                  timeout_s=60)
+    assert status == 200 and body.startswith("%PDF-"), status
+    proc = stack.exec(SERVICE, ["fc-list", ":", "family"])
+    assert proc.returncode == 0 and "Liberation Sans" in proc.stdout, proc
+    assert proc.stderr == "", proc.stderr
+    assert "Fontconfig error" not in stack.logs(SERVICE)
+
+
 # --- call 10 f: its own user, its own secrets ---------------------------------------------
 
 
