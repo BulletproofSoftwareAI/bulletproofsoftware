@@ -8,8 +8,11 @@ passes only when the exporter answers 200 with a "bp-project-state/1" document, 
 read through /opt/bp/lib/secretfile.py, the stack's one secret reader (O_NOFOLLOW; a
 regular file whose mode has no bit for others and no group write; step A review 4).
 
+Endpoint (step A review 5): the token goes only to the exporter on 127.0.0.1:8300
+(ENDPOINT, a constant; bp-project-state listens on that port as a constant too).
+Nothing in the environment can point the check elsewhere.
+
 Environment:
-  BP_STATE_PORT   the exporter's port, default 8300
   BP_STATE_TOKEN  the token file, default /secrets/project-state/token
 """
 
@@ -28,6 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 import secretfile  # noqa: E402
 
 SCHEMA = "bp-project-state/1"
+ENDPOINT = ("127.0.0.1", 8300)
 
 
 def say(line: str, code: int) -> int:
@@ -36,10 +40,7 @@ def say(line: str, code: int) -> int:
 
 
 def main() -> int:
-    port = os.environ.get("BP_STATE_PORT", "8300")
     path = os.environ.get("BP_STATE_TOKEN", "/secrets/project-state/token")
-    if not port.isdigit():
-        return say("BP_STATE_PORT is not a port number", 1)
     try:
         token = secretfile.read(path, path).decode("ascii").strip()
     except secretfile.SecretFileError as exc:
@@ -49,7 +50,7 @@ def main() -> int:
         return say(f"cannot read the token at {path}: not ASCII", 1)
     if not token or any(c in token for c in "\r\n\0"):
         return say(f"cannot read the token at {path}: empty or malformed", 1)
-    conn = http.client.HTTPConnection("127.0.0.1", int(port), timeout=4)
+    conn = http.client.HTTPConnection(*ENDPOINT, timeout=4)
     try:
         conn.request("GET", "/v1/summary", headers={"Authorization": f"Bearer {token}"})
         resp = conn.getresponse()

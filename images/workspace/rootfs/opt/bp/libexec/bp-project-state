@@ -66,9 +66,11 @@ on the descriptor it is read from (step A review 4).
 Environment:
   BP_STATE_ROOT     the folder of runs, default /work
   BP_STATE_TOKEN    the token file, default /secrets/project-state/token
-  BP_STATE_LISTEN   listen address, default 0.0.0.0
-  BP_STATE_PORT     listen port, default 8300
   BP_STATE_ALLOW    comma-separated host names, default front
+
+Address (step A review 5): always 0.0.0.0:8300 (LISTEN, a constant), the port the
+health check sends the token to on loopback and the home app asks on workspace:8300,
+so no variable can move the exporter and leave that port to another listener.
 """
 
 from __future__ import annotations
@@ -95,6 +97,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 import secretfile  # noqa: E402
 
 SCHEMA = "bp-project-state/1"
+LISTEN = ("0.0.0.0", 8300)
 STATE_FILE = "conductor-state.json"
 MAX_FILE_BYTES = 2 * 1024 * 1024
 MAX_TEXT = 300
@@ -748,17 +751,10 @@ class Exporter:
         writer.close()
 
 
-def parse_port(value: str) -> int:
-    if not value.isdigit() or not 1 <= int(value) <= 65535:
-        raise SystemExit(f"bp-project-state: BP_STATE_PORT must be a port number, got {value!r}")
-    return int(value)
-
-
 async def amain() -> int:
     root = os.environ.get("BP_STATE_ROOT", "/work")
     token = os.environ.get("BP_STATE_TOKEN", "/secrets/project-state/token")
-    host = os.environ.get("BP_STATE_LISTEN", "0.0.0.0")
-    port = parse_port(os.environ.get("BP_STATE_PORT", "8300"))
+    host, port = LISTEN
     allow = [n.strip() for n in os.environ.get("BP_STATE_ALLOW", "front").split(",") if n.strip()]
     exporter = Exporter(root, token, allow)
     server = await asyncio.start_server(exporter.handle, host, port, limit=HEADER_LIMIT)

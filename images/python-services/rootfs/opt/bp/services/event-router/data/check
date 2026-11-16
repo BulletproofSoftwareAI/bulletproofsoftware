@@ -10,9 +10,13 @@ broken, one line of reason on stdout. It exercises the service, not a port:
      with the routing log, which reads the database on the data volume.
 The token is read only into memory and sent in a header; it is never printed.
 
-Environment: BP_EVENT_ROUTER_URL (default http://127.0.0.1:8085, loopback
-only), BP_SECRET (default /opt/bp/lib/secret), BP_CHECK_REQUEST_TIMEOUT
-(seconds per request, default 1.5).
+Endpoint (step A review 5): the token goes only to event-router itself, on
+127.0.0.1:8085 (ENDPOINT, a constant; event-router-serve binds the same constant).
+Nothing in the environment can point the check elsewhere, so another listener can
+never be handed the token.
+
+Environment: BP_SECRET (default /opt/bp/lib/secret; the helper's own variables
+pass through), BP_CHECK_REQUEST_TIMEOUT (seconds per request, default 1.5).
 """
 
 from __future__ import annotations
@@ -22,9 +26,8 @@ import json
 import os
 import subprocess
 import sys
-import urllib.parse
 
-LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+ENDPOINT = ("127.0.0.1", 8085)
 
 
 def fail(reason: str) -> int:
@@ -45,14 +48,11 @@ def request(conn_args: tuple[str, int, float], path: str,
 
 
 def main() -> int:
-    url = urllib.parse.urlsplit(os.environ.get("BP_EVENT_ROUTER_URL", "http://127.0.0.1:8085"))
-    if url.scheme != "http" or url.hostname not in LOOPBACK:
-        return fail(f"refusing a router URL that is not http on loopback: {url.geturl()!r}")
     try:
         timeout = float(os.environ.get("BP_CHECK_REQUEST_TIMEOUT", "1.5"))
     except ValueError:
         return fail("BP_CHECK_REQUEST_TIMEOUT must be a number of seconds")
-    target = (url.hostname, url.port or 80, timeout)
+    target = (*ENDPOINT, timeout)
     try:
         status, body = request(target, "/health")
     except (OSError, http.client.HTTPException) as exc:

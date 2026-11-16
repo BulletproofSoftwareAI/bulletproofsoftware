@@ -10,8 +10,11 @@ not in /proc/<pid>/environ), and it is removed from os.environ once the app
 module has read it, so no child process can inherit it.
 
 Environment (set by the run script): EVENTS_DIR, DLQ_PATH and
-EVENT_ARCHIVE_DIR for the app; BP_SECRET (default /opt/bp/lib/secret);
-BP_EVENT_ROUTER_HOST and BP_EVENT_ROUTER_PORT (default 127.0.0.1, 8085).
+EVENT_ARCHIVE_DIR for the app; BP_SECRET (default /opt/bp/lib/secret).
+
+Address (step A review 5): always 127.0.0.1:8085 (ENDPOINT, a constant), the one
+destination its data/check sends the token to, so no variable can move the router
+and leave that address to another listener.
 
 Exit codes: 1 the token is not usable (the gateway restarts the service with
 backoff, and the health check reports red meanwhile); otherwise uvicorn's.
@@ -24,6 +27,7 @@ import subprocess
 import sys
 
 APP_ROOT = "/opt/bp/event-router"
+ENDPOINT = ("127.0.0.1", 8085)
 
 
 def read_token() -> str | None:
@@ -54,9 +58,7 @@ def main() -> int:
 
     del os.environ["EVENT_ROUTER_TOKEN"]
     token = ""
-    host = os.environ.get("BP_EVENT_ROUTER_HOST", "127.0.0.1")
-    port = int(os.environ.get("BP_EVENT_ROUTER_PORT", "8085"))
-    uvicorn.run(app, host=host, port=port, workers=1, proxy_headers=False, server_header=False,
+    uvicorn.run(app, host=ENDPOINT[0], port=ENDPOINT[1], workers=1, proxy_headers=False, server_header=False,
                 log_level="info")
     return 0
 

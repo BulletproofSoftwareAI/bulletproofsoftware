@@ -234,7 +234,9 @@ def test_router_check_and_launcher_have_one_fixed_endpoint():
     assert "getenv" not in check and "BP_EVENT_ROUTER_URL" not in check
     serve = (ROOTFS / "opt" / "bp" / "libexec" / "event-router-serve").read_text()
     assert serve.count(SHIPPED_ROUTER_ENDPOINT) == 1, "the launcher does not bind the endpoint"
-    assert env_names(serve) == ["BP_SECRET"], env_names(serve)
+    # EVENT_ROUTER_TOKEN is written for the app's import, then deleted; never read.
+    assert env_names(serve) == ["BP_SECRET", "EVENT_ROUTER_TOKEN"], env_names(serve)
+    assert 'os.environ.get("EVENT_ROUTER_TOKEN' not in serve
     for name in ("BP_EVENT_ROUTER_HOST", "BP_EVENT_ROUTER_PORT", "getenv"):
         assert name not in serve, name
     assert "host=ENDPOINT[0], port=ENDPOINT[1]" in serve
