@@ -2,7 +2,7 @@
 title: bulletproofsoftware, base images and vendor-image facts (Task 1.2 / 1.3 evidence)
 project: Bulletproof
 type: decision record
-status: decided 2026-11-08 (later) - Wolfi, under the owner's ruling read strictly (same upstream version only, D1, confirmed by the owner 2026-11-10); libexpat1 at the cooled 2.9.0 with 2 HIGH until 2026-11-16; Task 1.5 third-party tools recorded
+status: decided 2026-11-08 (later) - Wolfi, under the owner's ruling read strictly (same upstream version only, D1, confirmed by the owner 2026-11-10); libexpat1 re-pinned to the cooled 2.10.0-r0 on 2026-11-16 under D1 (cutoff 2026-11-02; made autonomously, pending the owner's review); Task 1.5 third-party tools recorded
 date: 2026-11-08
 tags: [bulletproof, docker, base-images, wolfi, cooldown, trivy]
 repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/base-images.md
@@ -30,8 +30,11 @@ This follows the owner's ruling of 2026-11-08 (below): a same-vendor security re
 14-day cooldown, still pinned by exact version. The ruling is read strictly (decision D1, below):
 only a rebuild of the **same upstream version** as a cooled build qualifies, and
 `build/install_wolfi_python.sh` refuses any other security pin. Wolfi passes criteria 1 to 3. On
-criterion 4 it carries **2 fixable HIGH** in `libexpat1` until the fixed upstream release cools on
-**2026-11-16**; Task 9.2 blocks publishing until then (nothing is published in Milestone 1).
+criterion 4 it carried **2 fixable HIGH** in `libexpat1` until the fixed upstream release cooled on
+**2026-11-16**; Task 9.2 blocked publishing until then (nothing is published in Milestone 1). On
+2026-11-16 the lock was re-pinned under D1: `libexpat1=2.10.0-r0` is `cooled`, the cutoff is
+**2026-11-02**, and the lock has no security exception left ("Re-pin of libexpat1 (2026-11-16)",
+below).
 
 # Wolfi accept test, re-run under the ruling (2026-11-08)
 
@@ -58,14 +61,16 @@ new one), and the build fails if the index files changed during the install. A r
 recorded build dates (cutoff 2026-10-25)` and no `fetch` line from `apk add`.
 `tests/build/test_wolfi_python_lock.py` drives the same checks with an index fixture, with
 negative controls for each rule (among them a fabricated `rebuild_of` that the index dates
-differently) and the old `libexpat1=2.10.0-r0` line.
+differently) and the old `libexpat1=2.10.0-r0` line. Since the re-pin of 2026-11-16 the lock's
+line is `cutoff=2026-11-02` and a real build logs `36 pins and 0 rebuild_of builds listed with the
+recorded build dates (cutoff 2026-11-02)`.
 
 | # | Criterion | Result | Evidence |
 |---|---|---|---|
 | 1 | Pinned by digest, digest at least 14 days old | **PASS** | The index served for `sha256:d69a74aa…` hashes to that digest (re-fetched 2026-11-08) and lists linux/amd64 (`sha256:386b3674…`) and linux/arm64 (`sha256:4e354e15…`). The `.sig` tag's bundle names Rekor log index **3431670292**; `rekor.sigstore.dev` returns `integratedTime` **2026-10-24T01:09:45Z** for it. |
 | 2 | Python 3.14 and Node 26 at exact package versions | **PASS** | `python-3.14=3.14.8_git20261021-r2` and `nodejs-26=26.12.1-r2`, both cooled. `python3 --version`: `Python 3.14.8`; `node --version`: `v26.12.1` (probe image, both architectures). Every one of the 42 probe packages is cooled, except the two security builds below; the same set and versions on both architectures. |
 | 3 | Both architectures build | **PASS** | init, python-services and front each build for linux/arm64 (native) and linux/amd64 (emulated). `uname -m` gives `aarch64` and `x86_64`, and `python3 --version` gives `Python 3.14.8` in all six. |
-| 4 | `trivy image --severity HIGH,CRITICAL --ignore-unfixed` finds nothing fixable | **FAIL until 2026-11-16** | Under D1: 2 HIGH in `libexpat1` 2.9.0-r0 (CVE-2026-113351, CVE-2026-115506) in every role build; the fix, upstream 2.10.0-r0, cools on 2026-11-16. With `libexpat1=2.10.0-r0` (the first reading of the ruling) the six role builds and both Node probes had 0 findings (trivy 0.69.1, 2026-11-08). Counts per image: "Scan of the Task 1.5 images". |
+| 4 | `trivy image --severity HIGH,CRITICAL --ignore-unfixed` finds nothing fixable | **FAIL until 2026-11-16**; re-pinned that day (re-scan: "Re-pin of libexpat1 (2026-11-16)") | Under D1: 2 HIGH in `libexpat1` 2.9.0-r0 (CVE-2026-113351, CVE-2026-115506) in every role build; the fix, upstream 2.10.0-r0, cools on 2026-11-16. With `libexpat1=2.10.0-r0` (the first reading of the ruling) the six role builds and both Node probes had 0 findings (trivy 0.69.1, 2026-11-08). Counts per image: "Scan of the Task 1.5 images". |
 
 Negative control: the same Python install with only cooled builds (`libexpat1=2.9.0-r0`,
 `py3-pip-wheel=26.2.2-r0`) gives exactly the 4 HIGH of the first run, so the scanner sees this
@@ -76,8 +81,8 @@ per package is recorded in `build/wolfi-python.lock`):
 
 | Package | Fixed build | Built | Fixes (Wolfi security database) | Newest cooled | Same upstream version? | Pinned |
 |---|---|---|---|---|---|---|
-| `py3-pip-wheel` | 26.2.2-r2 | 2026-10-29 | r1: CVE-2026-114613; r2: CVE-2026-111943 | 26.2.2-r0 (2026-10-21) | yes (Wolfi rebuild of 26.2.2) | 26.2.2-r2, `security` |
-| `libexpat1` | 2.10.0-r0 | 2026-11-02 | CVE-2026-113351, CVE-2026-115506 | 2.9.0-r0 (2026-10-06) | **no**: a new upstream minor | 2.9.0-r0, `cooled` (D1) |
+| `py3-pip-wheel` | 26.2.2-r2 | 2026-10-29 | r1: CVE-2026-114613; r2: CVE-2026-111943 | 26.2.2-r0 (2026-10-21) | yes (Wolfi rebuild of 26.2.2) | 26.2.2-r2, `security`; `cooled` since 2026-11-16 (cutoff 2026-11-02) |
+| `libexpat1` | 2.10.0-r0 | 2026-11-02 | CVE-2026-113351, CVE-2026-115506 | 2.9.0-r0 (2026-10-06) | **no**: a new upstream minor | 2.9.0-r0, `cooled` (D1); 2.10.0-r0, `cooled`, since 2026-11-16 |
 
 Younger builds that are **not** security fixes stay out; each is pinned to its newest cooled build:
 `gdbm` 1.26-r8 (r9 is newer), `libbz2-1` 1.0.8-r27 (r30), `libstdc++` 16.2.0-r1 (r2), `libuuid`
@@ -85,7 +90,9 @@ Younger builds that are **not** security fixes stay out; each is pinned to its n
 `ncurses-terminfo-base` 6.6.20261024-r0 (6.6.20261107-r0), `xz` 5.8.4-r0 (r1), and for Node
 `libnghttp2-14` 1.70.0-r6 (1.71.0-r0). `libexpat1` 2.9.0-r1 (2026-11-02) and 2.10.0-r1 (2026-11-04)
 record no fix. Python itself stays at the cooled 3.14.8 build: the newer 3.14.10 builds fix no HIGH or
-CRITICAL finding in the role images.
+CRITICAL finding in the role images. (These were the newest cooled builds under the 2026-10-25
+cutoff. The 2026-11-16 re-pin moved only `libexpat1`; under its cutoff, 2026-11-02, newer cooled
+builds exist for most of them and were not taken: "Re-pin of libexpat1 (2026-11-16)".)
 
 The Node probe set, for the Node roles to come (`-node-services`, `-workspace`): the Python set
 plus `nodejs-26=26.12.1-r2`, `c-ares=1.34.9-r0`, `icu78-data-full=78.3-r4`, `libicu78=78.3-r4`,
@@ -118,6 +125,12 @@ How Wolfi's Python differs from the Debian base, and what the images do about it
 > (a new pinning date moves the cutoff). To reverse D1 instead, pin `libexpat1=2.10.0-r0` again; the installer then
 > refuses it as a security pin, so the reversal also means relaxing `rebuild_of`.
 
+> [!note] Re-pinned on 2026-11-16 under D1: made autonomously, **pending the owner's review**
+> The re-pin D1 provides for was done on its first allowed day: `libexpat1=2.10.0-r0 cooled
+> built=2026-11-02`, pinning date 2026-11-16, cutoff 2026-11-02. Details, the rules the moved cutoff
+> touches and the re-scan: "Re-pin of libexpat1 (2026-11-16)", below. The text above is D1 as
+> decided and confirmed, kept as history.
+
 The background, as first written for the owner. The ruling's wording, both in the options put to the owner and in design 3.6, is "a same-version
 security rebuild" or "the vendor's own rebuild to fix a CVE". Wolfi fixed the two expat CVEs by
 packaging **upstream expat 2.10.0**, not by rebuilding 2.9.0: its `2.9.0-r1` (built the same day)
@@ -136,7 +149,8 @@ trivy's title for that CVE is a Go `crypto/x509` flaw, and it reports the same C
 stdlib in Caddy's 2.11.7 release binary. pip contains no Go, so the r2 entry looks like a mis-attribution by
 Wolfi. The narrow rule still admits r2: the database names that exact build as a fix, and it is
 the same upstream pip 26.2.2. Pinning r1 instead (which fixes CVE-2026-114613) would bring back
-one HIGH whose fix and finding both come from that one entry. Either way the wheel file is deleted
+one HIGH whose fix and finding both come from that one entry. Since the re-pin of 2026-11-16
+(cutoff 2026-11-02) r2, built 2026-10-29, is simply `cooled` and needs no exception. Either way the wheel file is deleted
 from every runtime image; only the apk database entry stays.
 
 # Third-party tools (Task 1.5, 2026-11-08)
@@ -233,7 +247,50 @@ rebuilt for linux/arm64 (native, `docker compose --env-file dev.env build`) and 
 with `GOARCH=amd64` in the amd64 image. A first run that used trivy's on-disk cache reported 0 for
 the amd64 image, without the `libexpat1` pair, although `libexpat1` 2.9.0-r0 is installed there;
 the uncached run gives 2, so the counts above are the uncached ones. So from 2026-11-16, with
-`libexpat1` re-pinned, every role is expected to scan clean; that needs a re-scan to confirm.
+`libexpat1` re-pinned, every role is expected to scan clean; the re-scan is in "Re-pin of
+libexpat1 (2026-11-16)", below.
+
+## Re-pin of libexpat1 (2026-11-16)
+
+Done under D1 on the first day it allows, autonomously (no owner available that day), and
+**pending the owner's review**.
+
+**The index, re-fetched 2026-11-16.** `apk update` in the pinned base
+(`docker run --rm --platform linux/arm64|linux/amd64` of the digest above; apk verifies the
+index's signature against `wolfi-keys`) fetched `https://apk.cgr.dev/chainguard/aarch64/APKINDEX.tar.gz`
+and `.../x86_64/APKINDEX.tar.gz`. Both list `libexpat1` `V:2.10.0-r0` with `t:1793620546`, that
+is **2026-11-02T11:55:46Z**, and the same dependencies as 2.9.0-r0 (`so:libc.so.6`, and on
+aarch64 `so:ld-linux-aarch64.so.1`). Every other pin of the lock is listed with its recorded date
+on both architectures.
+
+**The new lock line** is `libexpat1=2.10.0-r0 cooled built=2026-11-02`, with the pinning date
+2026-11-16 and so the cutoff **2026-11-02** (`cutoff=2026-11-02`). What the moved cutoff does to
+the other lines, by the rules the installer and `tests/build/test_wolfi_python_lock.py` enforce:
+- `py3-pip-wheel=26.2.2-r2` (built 2026-10-29) is on or before the new cutoff. The installer
+  refuses a `security` pin built on or before the cutoff ("pin it as cooled"), and the test's rule
+  check reports it ("is cooled; it needs no exception"), so the line becomes
+  `py3-pip-wheel=26.2.2-r2 cooled built=2026-10-29`, without `fixes` or `rebuild_of`. Same version,
+  same build; the lock has no `security` line left.
+- Every other `cooled` pin was built on or before 2026-10-25, so it stays cooled; none changes.
+- The build-time cooldown: the cutoff passes from 2026-11-16 (14 dates), but `libexpat1`
+  2.10.0-r0 is the youngest cooled pin, so an image build is refused until it is 14 days old by its
+  `t:`, at **2026-11-16T11:55:46Z** (`test_real_lock_builds_only_once_libexpat1_is_14_days_old`).
+
+**Newer cooled builds available under the new cutoff and not taken** (the re-pin moves
+`libexpat1` only; the same on both architectures): `apk-tools` 2.14.12-r0, `ca-certificates-bundle`
+20261020-r0, `gdbm` 1.26-r9, `glibc-2.44`, `glibc-2.44-locale-posix`, `ld-linux-2.44` and
+`libcrypt1-2.44` 2.44-r13, `libbrotlicommon1`, `libbrotlidec1` and `libbrotlienc1` 1.2.1-r3,
+`libbz2-1` 1.0.8-r29, `libgcc` and `libstdc++` 16.2.0-r2, `libuuid` 2.42.4-r2, `libxcrypt`
+4.5.2-r7, `libzstd1` 1.5.7-r13, `mpdecimal` 4.0.1-r6, `ncurses` and `ncurses-terminfo-base`
+6.6.20261031-r0, `openssl-provider-legacy-allowed` 4.1.0-r0, `python-3.14`, `python-3.14-base` and
+`python-3.14-runtime` 3.14.10_git20261028-r0, `wolfi-baselayout` 20230201-r31 and `zlib`
+1.3.2.1_rc20260921-r1.
+
+**Re-scan.** Pending: the role images can be built from the re-pinned lock only from
+2026-11-16T11:55:46Z (above). Before the re-pin, the images built at `341f893` (linux/arm64)
+scanned with the criterion 4 command (trivy 0.69.1, DB of 2026-11-16, `--cache-backend memory`)
+gave **2 HIGH** each in init, python-services, workspace and front: `libexpat1` 2.9.0-r0,
+CVE-2026-113351 and CVE-2026-115506, fixed in 2.10.0-r0.
 
 ## Decision D2: Caddy built from source
 
