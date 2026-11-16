@@ -436,7 +436,7 @@ On a clean Apple Silicon Mac and a clean Linux amd64 machine, using only the REA
 **The Claude agent in the terminal is treated as untrusted.** A prompt-injected agent must not be able to approve its own actions or read other services' secrets. So:
 - Claude Code, its hooks and the plugins run as user `bp`. `bp` can write approval **requests** but cannot write **decisions**. Decisions are written only by the home app, which runs as its own user, after a logged-in human clicks approve or deny.
 - `bp` gets only the tokens its plugins need (event-router submit, memory MCP, compliance ingest), each scoped as narrowly as the service allows. It cannot read `/data/secrets` for any other service.
-- `/work` belongs to `bp`. Services never read from it, except codehardener, which scans a copy taken at scan time.
+- `/work` belongs to `bp`. Services never read from it, except codehardener, which scans a copy taken at scan time. (Owner ruling 2026-11-15, Task 2.10: docs-portal also reads it, read-only, as its `DOCS_ROOT`, through the work group; it never writes there.)
 - Services no longer share a uid: each runs in its own container as its own user and mounts only its own secrets directory, so one compromised service cannot read another's secrets (plan Revision 8).
 
 **Workflows and features that need things which don't ship.** Some of memory's workflows (and possibly codehardener's) depend on Telegram, the owner's personal notes or hosts, or outside credentials:

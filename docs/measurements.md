@@ -163,6 +163,7 @@ Each component task adds its container's row here (call 8): the idle median and 
 | Container | Image | arm64 idle median (MiB) | arm64 idle max (MiB) | Measured by | Status |
 |---|---|---:|---:|---|---|
 | event-router | python-services | 64.4 | 64.7 | `build/measure.py`, the stack run of step A below | measured 2026-11-16 at 682096a |
+| docs-portal | python-services | to measure | to measure | `build/measure.py` stack run (conductor) | to measure: added by Task 2.10 (step B). Idle, with an empty /work and no page or PDF rendered. |
 
 The first figure for this row, 69.7 MiB median and 70.9 max, came from one throwaway container with `/data/event-router` on a tmpfs and no network (`docs/base-images.md`, R8-8). The stack run replaces it.
 
