@@ -27,7 +27,8 @@ The child (calls 1 and 3):
 Two listeners:
   - forward (BP_GATEWAY_FORWARD, LISTEN:TARGET, e.g. 8180:8085 for event-router): a
     plain TCP relay from BP_GATEWAY_LISTEN:LISTEN to 127.0.0.1:TARGET, so HTTP,
-    streaming and websockets pass unchanged;
+    streaming and websockets pass unchanged; a TARGET that is the gateway's own relay or
+    health port is refused at start (exit 2);
   - health (default 0.0.0.0:8099):
     - GET /healthz runs /opt/bp/bin/healthcheck, the same check Docker runs for this
       container, and answers 200 when it passes and 503 when it fails, with its one
@@ -41,10 +42,13 @@ Two listeners:
       0 green, 2 amber, anything else, a timeout or a missing check red; the reason is
       the check's first line, at most 300 characters). While it is down, the entry is
       red: "<name>: not running: <last exit>; restarted <n> times; next start in <s> s".
-      200 when the entry is green, 503 otherwise. A check that runs out of time is
-      killed with its whole process group.
-    Concurrent requests to one path share one run. Any other path answers 404, any
-    other method 405.
+      200 when the entry is green, 503 otherwise.
+    Every check (the health command and the service's data/check) runs as the leader of
+    a session and process group of its own. At its time limit the group gets SIGTERM,
+    then SIGKILL after CHECK_TERM_GRACE_S, and the answer waits until the group is gone;
+    a check that finishes has whatever it left in its group killed. Concurrent requests
+    to one path share one run, so at most one check per path is ever running. Any other
+    path answers 404, any other method 405.
 Each listener has its own connection limit (forward 256, health 16), so idle relayed
 connections, which may stay open for IDLE_TIMEOUT_S, cannot use up the slots /healthz
 needs.
@@ -89,6 +93,8 @@ DEFAULT_STOP_GRACE_S = 8
 FIRST_DELAY_S = 1
 MAX_DELAY_S = 30
 STABLE_RUN_S = 60
+CHECK_TERM_GRACE_S = 1.0  # after SIGTERM to a timed-out check's group, before SIGKILL
+GROUP_GONE_WAIT_S = 2.0   # how long to wait for a killed group's members to disappear
 
 
 def log(msg: str) -> None:
@@ -111,6 +117,74 @@ def describe_exit(returncode: int) -> str:
             name = "unknown"
         return f"killed by signal {-returncode} ({name})"
     return f"exited with code {returncode}"
+
+
+def group_alive(pgid: int) -> bool:
+    """Whether any process (a zombie included) is still in process group ``pgid``."""
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def signal_group(pgid: int, sig: int) -> None:
+    try:
+        os.killpg(pgid, sig)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+async def wait_group_gone(pgid: int, within_s: float) -> bool:
+    deadline = time.monotonic() + within_s
+    while group_alive(pgid):
+        if time.monotonic() >= deadline:
+            return False
+        await asyncio.sleep(0.02)
+    return True
+
+
+async def run_bounded(argv: list[str], timeout: float) -> tuple[int | None, bytes]:
+    """Run ``argv`` as the leader of a session and process group of its own, with stdout
+    and stderr captured. Returns (returncode, output), or (None, output so far) when it
+    ran out of time. Either way the whole group is ended before this returns: at the time
+    limit SIGTERM, then SIGKILL after CHECK_TERM_GRACE_S; after a normal exit, SIGKILL to
+    whatever the command left in its group. A group id stays allocated while any member
+    lives, so signalling it after the leader is reaped reaches only that group.
+    OSError when the command cannot be started."""
+    proc = await asyncio.create_subprocess_exec(
+        *argv, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT, start_new_session=True)
+    pgid = proc.pid
+    chunks: list[bytes] = []
+
+    async def drain() -> None:
+        while data := await proc.stdout.read(65536):
+            if sum(map(len, chunks)) < 65536:
+                chunks.append(data)
+
+    reader = asyncio.create_task(drain())
+    try:
+        await asyncio.wait_for(proc.wait(), timeout=timeout)
+        code: int | None = proc.returncode
+    except asyncio.TimeoutError:
+        code = None
+        signal_group(pgid, signal.SIGTERM)
+        if not await wait_group_gone(pgid, CHECK_TERM_GRACE_S):
+            signal_group(pgid, signal.SIGKILL)
+    # What a finished command left behind goes too; that also closes every copy of the
+    # output pipe, so the reader sees its end.
+    signal_group(pgid, signal.SIGKILL)
+    await proc.wait()
+    if not await wait_group_gone(pgid, GROUP_GONE_WAIT_S):
+        log(f"a check's process group {pgid} is still there after SIGKILL")
+    try:
+        await asyncio.wait_for(reader, timeout=1)
+    except (asyncio.TimeoutError, OSError):
+        reader.cancel()
+    return code, b"".join(chunks)
 
 
 class Child:
@@ -285,19 +359,13 @@ class Gateway:
 
     async def run_check(self) -> tuple[int, str]:
         try:
-            proc = await asyncio.create_subprocess_exec(
-                *self.check, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.STDOUT)
+            code, out = await run_bounded(self.check, self.check_timeout)
         except OSError as exc:
             return 1, f"healthcheck: cannot run {self.check[0]}: {exc.__class__.__name__}"
-        try:
-            out, _ = await asyncio.wait_for(proc.communicate(), timeout=self.check_timeout)
-        except asyncio.TimeoutError:
-            proc.kill()
-            await proc.wait()
+        if code is None:
             return 1, f"healthcheck: timed out after {self.check_timeout:g}s"
         line = (out.decode("utf-8", "replace").strip().splitlines() or ["healthcheck: no output"])[0]
-        return proc.returncode, line[:300]
+        return code, line[:300]
 
     async def shared_check(self) -> tuple[int, str]:
         if self.check_task is None or self.check_task.done():
@@ -312,27 +380,17 @@ class Gateway:
             return {"name": name, "state": "red",
                     "reason": f"{name}: no executable health check at {check}"}
         try:
-            # Its own process group, so a timeout kills whatever the check started.
-            proc = await asyncio.create_subprocess_exec(
-                str(check), stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.STDOUT, start_new_session=True)
+            code, out = await run_bounded([str(check)], self.service_timeout)
         except OSError as exc:
             return {"name": name, "state": "red",
                     "reason": f"{name}: cannot run {check}: {exc.__class__.__name__}"}
-        try:
-            out, _ = await asyncio.wait_for(proc.communicate(), timeout=self.service_timeout)
-        except asyncio.TimeoutError:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            await proc.wait()
+        if code is None:
             return {"name": name, "state": "red",
                     "reason": f"{name}: check timed out after {self.service_timeout:g}s"}
         first = (out.decode("utf-8", "replace").strip().splitlines() or [""])[0][:300]
-        state = {0: "green", 2: "amber"}.get(proc.returncode, "red")
+        state = {0: "green", 2: "amber"}.get(code, "red")
         reason = first or (f"{name}: ok" if state == "green"
-                           else f"{name}: check failed with exit code {proc.returncode}")
+                           else f"{name}: check failed with exit code {code}")
         return {"name": name, "state": state, "reason": reason}
 
     async def run_services(self) -> tuple[int, dict]:
@@ -436,6 +494,11 @@ async def amain() -> int:
         raise refuse(f"BP_GATEWAY_FORWARD must be one LISTEN:TARGET pair, got {fwd!r}")
     listen_port, target_port = (parse_port(p, "BP_GATEWAY_FORWARD") for p in fwd.split(":"))
     health_port = parse_port(env.get("BP_GATEWAY_HEALTH", "8099"), "BP_GATEWAY_HEALTH")
+    # A relay to one of the gateway's own listeners reaches no service (step A review).
+    for own, what in ((listen_port, "relay"), (health_port, "health")):
+        if target_port == own:
+            raise refuse(f"BP_GATEWAY_FORWARD {fwd} targets the gateway's own {what} listener "
+                         f"(:{own}); it must be the service's loopback port")
     host = env.get("BP_GATEWAY_LISTEN", "0.0.0.0")
     allow = [n.strip() for n in env.get("BP_GATEWAY_ALLOW", "front").split(",") if n.strip()]
     check = [env.get("BP_GATEWAY_CHECK", DEFAULT_CHECK)]

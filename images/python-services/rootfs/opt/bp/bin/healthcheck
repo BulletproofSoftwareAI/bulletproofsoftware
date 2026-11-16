@@ -9,13 +9,19 @@
 #   1. the service's own check, /opt/bp/services/$BP_SERVICE/data/check: the plan's health
 #      contract, an executable that exercises the function (not a port) and prints one
 #      line of reason;
-#   2. the gateway self-check, /opt/bp/libexec/stack-gateway-check: the relay answers
-#      HTTP and the health listener answers its own 404.
+#   2. the gateway self-check, /opt/bp/libexec/stack-gateway-check: the relay reaches this
+#      service (the answer its data/probe declares) and the health listener answers its
+#      own 404.
+# Each check runs under run-bounded (the init image's lib/run-bounded, the same file): in
+# a session and process group of its own, and at the time limit, or when it exits, the
+# whole group is killed, so nothing a check started outlives it, whatever it does with
+# SIGTERM (step A review).
 #
 # Fail closed:
 #   - BP_SERVICE unset, or not a service name: unhealthy;
 #   - no executable check for it: unhealthy;
-#   - a check that exits non-zero, or runs longer than the timeout: unhealthy.
+#   - a check that exits non-zero, or runs longer than the timeout: unhealthy;
+#   - no Python or run-bounded to run the checks under their limit: unhealthy.
 #     The contract's exit 2 ("degraded, amber") also counts as unhealthy here
 #     until Task 3.5 decides how amber maps onto Docker's two health states.
 #
@@ -24,19 +30,27 @@
 #   BP_SERVICES_DIR        default /opt/bp/services
 #   BP_GATEWAY_SELF_CHECK  default /opt/bp/libexec/stack-gateway-check
 #   BP_CHECK_TIMEOUT       seconds per check, default 4
+#   BP_PYTHON              default /usr/bin/python3
+#   BP_RUN_BOUNDED         default /opt/bp/libexec/run-bounded
+#   TMPDIR                 where run-bounded writes its one-line result, default /tmp
 #
 # Output: one line on stdout. Exit codes: 0 healthy; 1 unhealthy.
 
 set -u
 LC_ALL=C
 export LC_ALL
+umask 077
 
 SERVICES=${BP_SERVICES_DIR:-/opt/bp/services}
 SELF_CHECK=${BP_GATEWAY_SELF_CHECK:-/opt/bp/libexec/stack-gateway-check}
 TIMEOUT=${BP_CHECK_TIMEOUT:-4}
 SERVICE=${BP_SERVICE:-}
+PYTHON=${BP_PYTHON:-/usr/bin/python3}
+BOUNDED=${BP_RUN_BOUNDED:-/opt/bp/libexec/run-bounded}
+RESULT=${TMPDIR:-/tmp}/.bp-healthcheck.$$
 
 fail() {
+  rm -f -- "$RESULT" "$RESULT.tmp"
   printf 'healthcheck: %s\n' "$*"
   exit 1
 }
@@ -44,26 +58,39 @@ fail() {
 case $TIMEOUT in
   '' | *[!0-9]* | 0) fail "BP_CHECK_TIMEOUT must be a positive whole number of seconds" ;;
 esac
-command -v timeout >/dev/null 2>&1 || fail "the timeout command is missing from this image"
+for f in "$PYTHON" "$BOUNDED"; do
+  [ -f "$f" ] || fail "cannot run checks under a time limit: $f is missing"
+done
 
 [ -n "$SERVICE" ] || fail "BP_SERVICE is not set"
 case $SERVICE in
   [!a-z0-9]* | *[!a-z0-9-]*) fail "BP_SERVICE is not a service name: $SERVICE" ;;
 esac
 
-# run_check NAME PATH: one check under the timeout; returns only when it passed.
+# run_check NAME PATH: one check under run-bounded; returns only when it passed.
 run_check() {
   name=$1
   check=$2
   if [ ! -f "$check" ] || [ ! -x "$check" ]; then
     fail "$name: no executable health check at $check"
   fi
-  out=$(timeout "$TIMEOUT" "$check" </dev/null 2>&1)
-  rc=$?
+  rm -f -- "$RESULT" "$RESULT.tmp"
+  out=$("$PYTHON" -I "$BOUNDED" "$TIMEOUT" "$RESULT" "$check" </dev/null 2>&1)
+  brc=$?
+  line=
+  if [ "$brc" -eq 0 ] && [ -f "$RESULT" ] && [ ! -L "$RESULT" ]; then
+    IFS= read -r line < "$RESULT" || [ -n "$line" ]
+  fi
+  rm -f -- "$RESULT" "$RESULT.tmp"
   reason=$(printf '%s\n' "$out" | sed -n '1p')
+  case $line in
+    timeout) fail "$name: check timed out after ${TIMEOUT}s" ;;
+    'exit '[0-9]*) rc=${line#exit } ;;
+    *) fail "$name: cannot run the check under its time limit (run-bounded exited $brc)" ;;
+  esac
   case $rc in
     0) ;;
-    124 | 137 | 143) fail "$name: check timed out after ${TIMEOUT}s" ;;
+    *[!0-9]*) fail "$name: cannot run the check under its time limit (run-bounded said $line)" ;;
     2) fail "$name: degraded: ${reason:-no reason given}" ;;
     *) fail "$name: ${reason:-check failed with exit code $rc}" ;;
   esac

@@ -78,7 +78,7 @@ COPY --from=builder /opt/bp/event-router /opt/bp/event-router
 COPY --from=bpinit opt/bp/lib/secret /opt/bp/lib/secret
 COPY --from=bpinit opt/bp/etc/placeholders.txt /opt/bp/etc/placeholders.txt
 
-# The services (/opt/bp/services/<svc>/{run,data/check}), their uid table
+# The services (/opt/bp/services/<svc>/{run,data/check,data/probe}), their uid table
 # (/opt/bp/etc/services), the launcher, the gateway and its self-check;
 # /opt/bp/bin/healthcheck runs BP_SERVICE's data/check and then the self-check, and is
 # what Docker and the gateway's /healthz call.
@@ -86,7 +86,8 @@ COPY rootfs/ /
 
 # One user per service, from the table (plan Revision 8, call 2): uid = gid, named after
 # the service. The build fails on a malformed row, a uid outside the 7100 range, a row
-# without its service directory or a service directory without a row.
+# without its service directory (run, data/check and the relay probe data/probe) or a
+# service directory without a row.
 RUN set -eu; table=/opt/bp/etc/services; n=0; \
     while read -r svc uid rest; do \
       case $svc in '' | '#'*) continue ;; esac; \
@@ -96,6 +97,7 @@ RUN set -eu; table=/opt/bp/etc/services; n=0; \
       for f in run data/check; do \
         [ -x "/opt/bp/services/$svc/$f" ] || { echo "$svc: /opt/bp/services/$svc/$f is missing" >&2; exit 1; }; \
       done; \
+      [ -f "/opt/bp/services/$svc/data/probe" ] || { echo "$svc: no relay probe (data/probe)" >&2; exit 1; }; \
       addgroup -S -g "$uid" "$svc"; \
       adduser -S -D -H -u "$uid" -G "$svc" -h /nonexistent -s /sbin/nologin "$svc"; \
       n=$((n + 1)); \
@@ -110,7 +112,8 @@ RUN set -eu; table=/opt/bp/etc/services; n=0; \
 # checks that no s6 path is left in the image.
 RUN set -eu; \
     for f in /opt/bp/libexec/stack-gateway /opt/bp/libexec/stack-gateway-check \
-             /opt/bp/bin/healthcheck /opt/bp/event-router/venv/bin/python3; do \
+             /opt/bp/libexec/run-bounded /opt/bp/bin/healthcheck \
+             /opt/bp/event-router/venv/bin/python3; do \
       [ -x "$f" ] || { echo "missing or not executable: $f" >&2; exit 1; }; \
     done; \
     left=$(find / -xdev \( -name pip -o -name 'pip[0-9]*' -o -name 'pip-*' -o -name 'setuptools*' \

@@ -6,7 +6,10 @@ Usage:
   run-bounded SECONDS RESULT COMMAND [ARG...]
 
 Run by bin/init (`init stores`) for each store step's .check (Task 2.1): a check that
-never returns must not hold first start, and nothing it started may outlive it.
+never returns must not hold first start, and nothing it started may outlive it. The
+-python-services image ships the same file as /opt/bp/libexec/run-bounded for each check
+of its /opt/bp/bin/healthcheck (plan Revision 8, step A review);
+tests/unit/test_python_services_runtime.py keeps the two copies byte for byte equal.
 
 How the group is ended without job control, pgrep or setsid(1): COMMAND starts as
 the leader of a new session and process group (setsid in the child, through
