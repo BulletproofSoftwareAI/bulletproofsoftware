@@ -32,13 +32,12 @@ sys.path.insert(0, str(REPO_ROOT / "home"))
 from bphome import app as home_app  # noqa: E402
 from bphome import probes  # noqa: E402
 from bphome.collector import Collector, Result, Source  # noqa: E402
-from bphome.lights import COVERED_BY, LIGHTS, WORDS  # noqa: E402
+from bphome import lights as lights_module  # noqa: E402
+from bphome.lights import LIGHTS, WORDS  # noqa: E402
 from bphome.project import SCHEMA as PROJECT_SCHEMA, ProjectCache, normalize  # noqa: E402
 from bphome.sanitize import sanitize  # noqa: E402
 from bphome.secrets import SecretStore  # noqa: E402
 
-# The services of the -python-services image (plan Revision 8, call 2: one row each).
-SERVICES_TABLE = REPO_ROOT / "images" / "python-services" / "rootfs" / "opt" / "bp" / "etc" / "services"
 # The compose services without a light, and why (plan Revision 6, call 4): the one-shots.
 EXEMPT = {"init": "one-shot: it runs once at start and exits; it has no service to light",
           # Task 2.1, spec call 8.
@@ -79,7 +78,7 @@ class Fake:
 
 def fake_sources() -> dict[str, Fake]:
     return {"postgres": Fake(("postgres",)), "qdrant": Fake(("qdrant",)),
-            "valkey": Fake(("valkey",)), "python-services": Fake(("python-services", "event-router")),
+            "valkey": Fake(("valkey",)), "event-router": Fake(("event-router",)),
             "workspace": Fake(("workspace",)), "front": Fake(("front",))}
 
 
@@ -152,15 +151,10 @@ def compose_services() -> dict[str, dict]:
 
 
 def expected_lights() -> set[str]:
-    """Every long-running compose service, with -python-services expanded into its s6
-    services (stack-gateway is covered by the -python-services light), minus EXEMPT."""
-    services = compose_services()
-    want = set(services) - set(EXEMPT)
-    bundle = {line.split()[0] for line in SERVICES_TABLE.read_text().splitlines()
-              if line.strip() and not line.startswith("#")}
-    want |= {s for s in bundle if s not in COVERED_BY}
-    assert set(COVERED_BY.values()) <= want
-    return want
+    """Every long-running compose service, minus EXEMPT (plan Revision 8, call 6: one light
+    per long-running container; there is no s6 bundle to expand and nothing is covered by
+    another light)."""
+    return set(compose_services()) - set(EXEMPT)
 
 
 def test_every_service_has_a_light(home):
@@ -173,6 +167,10 @@ def test_every_service_has_a_light(home):
                    if k == name), name
     assert set(NAMES) == expected_lights()
     assert len(NAMES) == len(set(NAMES))
+    assert not hasattr(lights_module, "COVERED_BY")
+    # Each service container's light is filled by its own source, of its own name.
+    for spec in LIGHTS:
+        assert spec.source == spec.name, spec
     client, collector, _, _ = home
     run_round(collector)
     page = client.get("/")
@@ -189,7 +187,7 @@ def test_checking_before_the_first_result(home):
     assert {v["state"] for v in lights.values()} == {"checking"}
     assert {v["word"] for v in lights.values()} == {"Checking"}
     page = client.get("/").text
-    assert "0 of 7 healthy" in page
+    assert "0 of 6 healthy" in page
 
 
 def test_no_stale_as_live(home):
@@ -209,7 +207,7 @@ def test_no_stale_as_live(home):
         assert "no result for 31 s" in light["reason"], light
         assert home_app.when(good_at) in light["body"], light
         assert "Healthy" not in light["body"]
-    assert "0 of 7 healthy" in page
+    assert "0 of 6 healthy" in page
     assert client.get("/healthz").status_code == 503
 
 
@@ -241,7 +239,7 @@ def test_panel_isolated_when_source_down(home):
         clock.t += 10
         saved = fake.answer
         fake.answer = OSError(f"[Errno -2] Name does not resolve: {key}")
-        if key == "python-services":
+        if key == "event-router":
             fake.answer = socket.gaierror(-2, "Name does not resolve")
         run_round(collector)
         lights = lights_of(client.get("/").text)
@@ -283,19 +281,17 @@ def test_panel_isolated_when_source_down(home):
 
 def test_a_source_that_omits_a_light_marks_it_red(home):
     client, collector, _, fakes = home
-    fakes["python-services"].answer = {"python-services": Result("green", "python-services: ok")}
+    fakes["event-router"].answer = {}
     run_round(collector)
     light = lights_of(client.get("/").text)["event-router"]
     assert light["word"] == "Down"
-    assert light["reason"] == "event-router: the source python-services reported nothing for it"
-    fakes["python-services"].answer = {
-        "python-services": Result("purple", "python-services: ok"),
-        "event-router": Result("green", "event-router: ok")}
+    assert light["reason"] == "event-router: the source event-router reported nothing for it"
+    fakes["event-router"].answer = {"event-router": Result("purple", "event-router: ok")}
     run_round(collector)
     lights = lights_of(client.get("/").text)
-    assert (lights["python-services"]["word"], lights["python-services"]["reason"]) == (
-        "Down", "python-services: the source python-services reported an unknown state")
-    assert lights["event-router"]["word"] == "Healthy"
+    assert (lights["event-router"]["word"], lights["event-router"]["reason"]) == (
+        "Down", "event-router: the source event-router reported an unknown state")
+    assert lights["valkey"]["word"] == "Healthy"
 
 
 def test_amber_reads_degraded(home):
@@ -304,7 +300,7 @@ def test_amber_reads_degraded(home):
     run_round(collector)
     page = client.get("/").text
     assert lights_of(page)["valkey"]["word"] == "Degraded"
-    assert "6 of 7 healthy" in page
+    assert "5 of 6 healthy" in page
 
 
 # --- /healthz and /healthz/front (call 9) ------------------------------------------------
@@ -315,23 +311,24 @@ def test_healthz_is_the_whole_stack_and_healthz_front_is_the_front(home):
     # Before the first round: nothing is known, so the stack is not green.
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text.splitlines()[0] == "healthz: 0 of 7 services healthy; not healthy: " + \
+    assert r.text.splitlines()[0] == "healthz: 0 of 6 services healthy; not healthy: " + \
         ", ".join(NAMES)
     collector.round_started_at = clock.t
     assert client.get("/healthz/front").status_code == 200
     run_round(collector)
     r = client.get("/healthz")
-    assert (r.status_code, r.text) == (200, "healthz: ok: 7 of 7 services healthy\n")
+    assert (r.status_code, r.text) == (200, "healthz: ok: 6 of 6 services healthy\n")
     assert r.headers["content-type"].startswith("text/plain")
-    fakes["python-services"].answer = {
-        "python-services": Result("red", "stack-gateway: the relay failed"),
-        "event-router": Result("red", "event-router: GET /health failed")}
+    fakes["valkey"].answer = {"valkey": Result("red", "valkey: PING did not answer PONG")}
+    fakes["event-router"].answer = {"event-router": Result(
+        "red", "event-router: not running: exited with code 1; restarted 3 times; next start in 8 s")}
     run_round(collector)
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text == ("healthz: 5 of 7 services healthy; not healthy: python-services, event-router\n"
-                      "python-services: down: stack-gateway: the relay failed\n"
-                      "event-router: down: event-router: GET /health failed\n")
+    assert r.text == ("healthz: 4 of 6 services healthy; not healthy: valkey, event-router\n"
+                      "valkey: down: valkey: PING did not answer PONG\n"
+                      "event-router: down: event-router: not running: exited with code 1; "
+                      "restarted 3 times; next start in 8 s\n")
     # The front door's own check does not follow the other services...
     front = client.get("/healthz/front")
     assert front.status_code == 200, front.text
@@ -486,7 +483,7 @@ def test_every_other_panel_tells_the_truth(home):
     # No number on the page but the health count and the lights' own times.
     text = htmllib.unescape(re.sub(r"<[^>]+>", " ", page))
     numbers = set(re.findall(r"\b\d+\b", text))
-    allowed = {"7"} | set(re.findall(r"\d+", " ".join(
+    allowed = {str(len(NAMES))} | set(re.findall(r"\d+", " ".join(
         home_app.when(collector.entries[n].checked_at) for n in NAMES)))
     assert numbers <= allowed | {"0"}, numbers - allowed
 
@@ -783,51 +780,68 @@ def gateway_report(*entries, error=None) -> str:
     return json.dumps(body)
 
 
-def test_gateway_probe_fills_python_services_and_its_services(secrets_dir):
+def test_gateway_probe_fills_one_light_per_service_container(secrets_dir):
+    """Plan Revision 8, call 6: one gateway source per service container, named after it, on
+    the container's own name and :8099. Its light is the gateway's one entry: the service's
+    check, or, while the service is down, the gateway's red with the restart count and the
+    last exit. An entry for another service, or none, is red; so is no answer."""
     store = SecretStore(secrets_dir)
     green = FakeServer(lambda d: http(200, gateway_report(
-        ("event-router", "green", "event-router: ok: version 1.1.3"),
-        ("stack-gateway", "green", "stack-gateway: ok: relay"))))
+        ("event-router", "green", "event-router: ok: version 1.1.3"))))
     down = FakeServer(lambda d: http(503, gateway_report(
-        ("event-router", "red", "event-router: GET /health failed"),
-        ("stack-gateway", "amber", "stack-gateway: slow")), "Service Unavailable"))
-    empty = FakeServer(lambda d: http(503, gateway_report(error="no service is installed"),
+        ("event-router", "red", "event-router: not running: exited with code 1; restarted 2 "
+                                "times; next start in 4 s")), "Service Unavailable"))
+    amber = FakeServer(lambda d: http(503, gateway_report(
+        ("event-router", "amber", "event-router: degraded")), "Service Unavailable"))
+    empty = FakeServer(lambda d: http(503, gateway_report(error="BP_SERVICE is not set"),
                                       "Service Unavailable"))
     other = FakeServer(lambda d: http(200, gateway_report(
         ("event-router", "green", "event-router: ok")).replace("bp-service-health/1",
                                                                "bp-service-health/2")))
-    nogw = FakeServer(lambda d: http(503, gateway_report(
-        ("event-router", "green", "event-router: ok: version 1.1.3")), "Service Unavailable"))
+    wrong = FakeServer(lambda d: http(200, gateway_report(
+        ("a2a-gateway", "green", "a2a-gateway: ok"))))
     try:
-        r = collect(probes.gateway_source(store, "127.0.0.1", green.port), store)
+        source = probes.gateway_source(store, "event-router", "127.0.0.1", green.port)
+        assert (source.key, source.lights) == ("event-router", ("event-router",))
+        r = collect(source, store)
         assert {n: (x.state, x.reason) for n, x in r.items()} == {
-            "python-services": ("green", "stack-gateway: ok: relay"),
             "event-router": ("green", "event-router: ok: version 1.1.3")}
         assert green.received[0].startswith(b"GET /healthz/services HTTP/1.0\r\n")
-        r = collect(probes.gateway_source(store, "127.0.0.1", down.port), store)
-        assert {n: x.state for n, x in r.items()} == {"python-services": "amber",
-                                                      "event-router": "red"}
-        r = collect(probes.gateway_source(store, "127.0.0.1", empty.port), store)
+        r = collect(probes.gateway_source(store, "event-router", "127.0.0.1", down.port), store)
         assert {n: (x.state, x.reason) for n, x in r.items()} == {
-            "python-services": ("red", "python-services: no service is installed"),
-            "event-router": ("red", "event-router: python-services reported no entry for it")}
-        r = collect(probes.gateway_source(store, "127.0.0.1", other.port), store)
+            "event-router": ("red", "event-router: not running: exited with code 1; restarted 2 "
+                                    "times; next start in 4 s")}
+        r = collect(probes.gateway_source(store, "event-router", "127.0.0.1", amber.port), store)
+        assert r["event-router"].state == "amber"
+        r = collect(probes.gateway_source(store, "event-router", "127.0.0.1", empty.port), store)
         assert {n: (x.state, x.reason) for n, x in r.items()} == {
-            n: ("red", f"{n}: GET /healthz/services did not answer the service list (HTTP 200)")
-            for n in ("python-services", "event-router")}
-        r = collect(probes.gateway_source(store, "127.0.0.1", nogw.port), store)
+            "event-router": ("red", "event-router: BP_SERVICE is not set")}
+        r = collect(probes.gateway_source(store, "event-router", "127.0.0.1", other.port), store)
         assert {n: (x.state, x.reason) for n, x in r.items()} == {
-            "python-services": ("red", "python-services: stack-gateway reported no entry for "
-                                       "itself"),
-            "event-router": ("green", "event-router: ok: version 1.1.3")}
+            "event-router": ("red", "event-router: GET /healthz/services did not answer the "
+                                    "service list (HTTP 200)")}
+        r = collect(probes.gateway_source(store, "event-router", "127.0.0.1", wrong.port), store)
+        assert {n: (x.state, x.reason) for n, x in r.items()} == {
+            "event-router": ("red", "event-router: the gateway reported no entry for it")}
         port = free_port()
-        r = collect(probes.gateway_source(store, "127.0.0.1", port), store)
+        r = collect(probes.gateway_source(store, "event-router", "127.0.0.1", port), store)
         assert {n: x.reason for n, x in r.items()} == {
-            "python-services": "python-services: not reachable: connection refused",
             "event-router": "event-router: not reachable: connection refused"}
     finally:
-        for s in (green, down, empty, other, nogw):
+        for s in (green, down, amber, empty, other, wrong):
             s.close()
+
+
+def test_every_service_light_reads_its_own_container():
+    """The default sources ask each service container by its compose name on :8099, the one
+    health port every gateway has (plan Revision 8, call 3)."""
+    sources = {s.key: s for s in probes.default_sources(None, ProjectCache())}
+    for spec in LIGHTS:
+        if spec.name in probes.OWN_PROBES:
+            continue
+        assert probes.gateway_target(spec.name) == (spec.name, 8099), spec.name
+        assert sources[spec.name].lights == (spec.name,)
+    assert set(probes.OWN_PROBES) == {"postgres", "qdrant", "valkey", "workspace", "front"}
 
 
 def test_front_probe(secrets_dir):
@@ -921,6 +935,6 @@ def test_default_sources_cover_every_light(secrets_dir):
     sources = probes.default_sources(SecretStore(secrets_dir), ProjectCache())
     covered = [n for s in sources for n in s.lights]
     assert sorted(covered) == sorted(NAMES)
-    assert {s.key for s in sources} == {"postgres", "qdrant", "valkey", "python-services",
+    assert {s.key for s in sources} == {"postgres", "qdrant", "valkey", "event-router",
                                         "workspace", "front"}
     assert set(WORDS) == {"green", "amber", "red", "checking", "stale"}

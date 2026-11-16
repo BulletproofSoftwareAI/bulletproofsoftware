@@ -58,7 +58,10 @@ def compose_users() -> dict[str, str]:
                            "json"], cwd=REPO_ROOT, env=env, capture_output=True, text=True,
                           timeout=120)
     assert proc.returncode == 0, proc.stderr
-    return {n: s["user"] for n, s in json.loads(proc.stdout)["services"].items() if "build" in s}
+    # Keyed by role, the build context's directory: since plan Revision 8 the container that
+    # builds a role image is named after its service (event-router builds python-services).
+    return {Path(s["build"]["context"]).name: s["user"]
+            for s in json.loads(proc.stdout)["services"].values() if "build" in s}
 
 
 def test_every_own_role_has_a_dockerfile():
