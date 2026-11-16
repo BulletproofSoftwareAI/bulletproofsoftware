@@ -162,9 +162,63 @@ Each component task adds its container's row here (call 8): the idle median and 
 
 | Container | Image | arm64 idle median (MiB) | arm64 idle max (MiB) | Measured by | Status |
 |---|---|---:|---:|---|---|
-| event-router | python-services | 69.7 | 70.9 | one throwaway container, not the stack (`docs/base-images.md`, R8-8) | provisional: `/data/event-router` was a tmpfs, so its SQLite counts as memory, and the container had no network. The `build/measure.py` stack run of step A replaces this row. |
+| event-router | python-services | 64.4 | 64.7 | `build/measure.py`, the stack run of step A below | measured 2026-11-16 at 682096a |
 
-For comparison, Task 1.6's shared `-python-services` container, with s6, event-router and the gateway inside, idled at 65.8 MiB on arm64 and 59.2 MiB on amd64 (the tables above). The plan's estimate for one Python service container was about 50 to 65 MiB. The provisional figure is just above it, so the stack run decides. The sum against 8 GB is taken once the stack run has every container's row. If it passes 8 GB, Task 2.12 applies, as the gateway's lazy mode (Revision 8, call 8).
+The first figure for this row, 69.7 MiB median and 70.9 max, came from one throwaway container with `/data/event-router` on a tmpfs and no network (`docs/base-images.md`, R8-8). The stack run replaces it.
+
+For comparison, Task 1.6's shared `-python-services` container, with s6, event-router and the gateway inside, idled at 65.8 MiB on arm64 and 59.2 MiB on amd64 (the tables above). The plan's estimate for one Python service container was about 50 to 65 MiB, and event-router alone with its gateway measures 64.4 MiB, at the top of it. Dropping s6 saved about 1.4 MiB, so each further Python service should be budgeted at about 65 MiB until its own row says otherwise.
+
+## Step A stack run
+
+### arm64, native
+
+Measured 2026-11-16T07:02:53Z at commit `682096a468f2c6fcc8481f592c7beb1b63a94d7d` (clean tree) with `python3 build/measure.py --samples 5 --interval 3 --ready-timeout 300`.
+
+| Machine | |
+|---|---|
+| Host architecture (`uname -m`) | arm64 |
+| Docker server architecture | arm64 |
+| Host | Darwin 27.2.0, Apple M4 Max, 16 CPUs, 128.0 GiB memory |
+| Given to Docker | 12 CPUs, 62.7 GiB memory |
+| Docker | Engine 29.9.3, Compose 5.7.0, buildx v0.38.1, Docker Desktop, image store overlayfs (io.containerd.snapshotter.v1) |
+
+| Image | Kind | Architecture | Mode | Size (bytes) | Size (MB) | Cold build (s) |
+|---|---|---|---|---:|---:|---:|
+| init | own | arm64 | native | 109549613 | 109.5 | 51.8 |
+| python-services | own | arm64 | native | 164322826 | 164.3 | 67.5 |
+| workspace | own | arm64 | native | 102578670 | 102.6 | 42.6 |
+| front | own | arm64 | native | 222990531 | 223.0 | 161.7 |
+| postgres | vendor | arm64 | native | 662104858 | 662.1 | not built (vendor image) |
+| qdrant | vendor | arm64 | native | 288196777 | 288.2 | not built (vendor image) |
+| valkey | vendor | arm64 | native | 62138802 | 62.1 | not built (vendor image) |
+| own images, total | own | | native | 599441640 | 599.4 | 323.6 |
+
+| Stack | Mode | Value |
+|---|---|---:|
+| Start to ready (s) | native | 13.4 |
+
+Idle RAM, 5 samples of `docker stats --no-stream` 3 s apart, after ready, one row per container:
+
+| Container | Image | Mode | Median (MiB) | Max (MiB) |
+|---|---|---|---:|---:|
+| event-router | python-services | native | 64.4 | 64.7 |
+| front | front | native | 64.5 | 65.0 |
+| postgres | postgres | native | 21.7 | 23.3 |
+| qdrant | qdrant | native | 322.2 | 322.3 |
+| valkey | valkey | native | 11.3 | 11.3 |
+| workspace | workspace | native | 18.3 | 18.3 |
+| **total** | | native | **502.4** | **504.1** |
+
+Against the 8 GB target (8 x 10^9 bytes, 7629.4 MiB): the idle median total is 502.4 MiB, 6.6 % of it.
+
+Not running after ready (one-shot, exited 0): firststart, init.
+
+Two things in this run differ from Task 1.6's arm64 run and are not caused by Revision 8's container split:
+
+- qdrant idles at 322.2 MiB, against 80.3 MiB in Task 1.6. The stack now runs first start (Task 2.1), which creates the health collection; whether that accounts for the whole difference was not investigated. It is the largest single row and should be looked at before the 8 GB sum is trusted.
+- front idles at 64.5 MiB with the dashboard app inside (Tasks 1.7 and 1.8), against 13.1 MiB before it.
+
+The amd64 run (the `Measure` workflow) has not been repeated for step A.
 
 # Step 2: the rate and the estimate
 
