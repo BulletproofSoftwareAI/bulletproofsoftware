@@ -11,6 +11,11 @@
   cleared, the executor is pinned, and a refused secret stops the start;
 - the service files in /opt/bp/services/a2a-gateway (plan Revision 8, call 1): no s6,
   and the audit sink is event-router's own container, through its gateway;
+- its relay probe (data/probe, step A review 1) and the real stack-gateway's one verdict
+  (review 4): green only when the relay reaches a2a-gateway's own /health;
+- the one secret reader (review 4): the check and the launcher read through the real
+  /opt/bp/lib/secret, so a secret under a mode, type or link the reader refuses is never
+  used;
 - the way in from the front door: Caddy sends only the gateway's key-checked routes to
   a2a-gateway's own container's relay (a2a-gateway:8180, the one forward pair 8180:8100
   that tests/unit/test_compose_config.py pins), with the prefix stripped and only when
@@ -20,7 +25,10 @@ tests/container/test_a2a_gateway.py runs the same pieces in the image.
 
 from __future__ import annotations
 
+import http.client
 import http.server
+import importlib.machinery
+import importlib.util
 import json
 import os
 import re
@@ -378,10 +386,11 @@ def test_launcher_listens_on_loopback_8100_by_default():
 
 
 def test_service_files():
-    """Plan Revision 8, call 1: run and data/check in /opt/bp/services/a2a-gateway, which
-    stack-gateway starts as its one child; no s6 file of the service is left."""
+    """Plan Revision 8, call 1: run, data/check and data/probe (step A's relay probe) in
+    /opt/bp/services/a2a-gateway, which stack-gateway starts as its one child; no s6 file of
+    the service is left."""
     assert sorted(p.relative_to(SERVICE_DIR).as_posix() for p in SERVICE_DIR.rglob("*")
-                  if p.is_file()) == ["data/check", "run"]
+                  if p.is_file()) == ["data/check", "data/probe", "run"]
     assert not (ROOTFS / "etc" / "s6-overlay").exists()
     run = RUN.read_text()
     assert run.startswith("#!/bin/sh\n")
@@ -419,6 +428,225 @@ def test_scripts_are_executable_with_the_image_interpreters():
                             (RUN, "#!/bin/sh\n")):
         assert script.read_text().startswith(shebang), script
         assert os.access(script, os.X_OK), script
+
+
+# --- the relay probe and the one verdict (plan Revision 8, step A reviews 1 and 4) -------
+
+PROBE = SERVICE_DIR / "data" / "probe"
+GATEWAY = ROOTFS / "opt" / "bp" / "libexec" / "stack-gateway"
+ROUTER_PROBE = ROOTFS / "opt" / "bp" / "services" / "event-router" / "data" / "probe"
+# event-router 1.1.3's /health, as its data/check reads it: what a relay pointed at the
+# wrong container's port would bring back.
+ROUTER_HEALTH = {"status": "ok", "version": "1.1.3", "taxonomy_loaded": True,
+                 "routes_loaded": True, "dlq_pending": 0}
+
+
+def load_gateway():
+    loader = importlib.machinery.SourceFileLoader("stack_gateway_a2a", str(GATEWAY))
+    spec = importlib.util.spec_from_loader("stack_gateway_a2a", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def test_relay_probe_asks_a2a_gateway_s_own_health():
+    """The gateway's verdict sends GET /health through the relay and is green only on 200
+    with agent_count in the body: a key of a2a-gateway's key-free /health (the one its
+    data/check reads), not of event-router's /health nor a word every /health holds."""
+    mod = load_gateway()
+    probe = mod.read_probe(PROBE)
+    assert probe == mod.Probe("/health", (200,), "agent_count")
+    assert probe.contains != mod.read_probe(ROUTER_PROBE).contains
+    assert probe.contains not in json.dumps(ROUTER_HEALTH)
+    assert 'health.get("agent_count")' in CHECK.read_text()
+
+
+class FakeRouter(http.server.BaseHTTPRequestHandler):
+    """event-router's /health: another service on the wrong end of the relay."""
+
+    def log_message(self, *args) -> None:  # quiet
+        pass
+
+    def do_GET(self) -> None:  # noqa: N802
+        found = self.path == "/health"
+        data = json.dumps(ROUTER_HEALTH if found else {"detail": "Not Found"}).encode()
+        self.send_response(200 if found else 404)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+@pytest.fixture
+def fake_router():
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeRouter)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    yield srv.server_address[1]
+    srv.shutdown()
+    srv.server_close()
+
+
+def health_get(port: int, path: str) -> tuple[int, str]:
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+    try:
+        conn.request("GET", path)
+        resp = conn.getresponse()
+        return resp.status, resp.read().decode()
+    finally:
+        conn.close()
+
+
+@pytest.fixture
+def a2a_verdict(tmp_path):
+    """verdict(target) -> (relay port, /healthz status, its text, the /healthz/services
+    entry): the real stack-gateway runs a2a-gateway with the image's own data/probe (a child
+    that sleeps and a data/check that passes, so the relay alone decides), relaying to
+    127.0.0.1:<target>."""
+    procs: list[subprocess.Popen] = []
+
+    def verdict(target: int) -> tuple[int, int, str, dict]:
+        services = tmp_path / f"services-{len(procs)}"
+        data = services / "a2a-gateway" / "data"
+        data.mkdir(parents=True)
+        (data / "probe").write_text(PROBE.read_text())
+        for path, body in ((services / "a2a-gateway" / "run", "exec sleep 600"),
+                           (data / "check", "echo 'a2a-gateway: ok: fine'")):
+            path.write_text(f"#!/bin/sh\n{body}\n")
+            path.chmod(0o755)
+        relay, health = free_port(), free_port()
+        env = {"PATH": os.environ["PATH"], "BP_SERVICE": "a2a-gateway",
+               "BP_GATEWAY_FORWARD": f"{relay}:{target}", "BP_GATEWAY_HEALTH": str(health),
+               "BP_GATEWAY_LISTEN": "127.0.0.1", "BP_GATEWAY_ALLOW": "front.invalid",
+               "BP_SERVICES_DIR": str(services), "BP_GATEWAY_SETTLE": "0"}
+        log = tmp_path / f"gateway-{len(procs)}.log"
+        with log.open("w") as err:
+            proc = subprocess.Popen([sys.executable, "-I", str(GATEWAY)], env=env, stderr=err,
+                                    stdout=subprocess.DEVNULL)
+        procs.append(proc)
+        deadline = time.monotonic() + 15
+        while "started a2a-gateway (pid" not in log.read_text():
+            if proc.poll() is not None or time.monotonic() > deadline:
+                pytest.fail(f"the gateway did not start: {log.read_text()}")
+            time.sleep(0.05)
+        status, text = health_get(health, "/healthz")
+        _, report = health_get(health, "/healthz/services")
+        return relay, status, text, json.loads(report)["services"][0]
+
+    yield verdict
+    for proc in procs:
+        proc.terminate()
+        assert proc.wait(timeout=20) == 0, "the gateway did not stop cleanly on SIGTERM"
+
+
+def test_verdict_green_only_when_the_relay_reaches_a2a_gateway(a2a_verdict, gateway,
+                                                               fake_router):
+    """Step A review 4: the gateway's verdict is the one health judge. With the relay on
+    a2a-gateway (the fake gateway's /health) it is green; with the relay on event-router's
+    /health or on nothing, it is red, though a2a-gateway's own check passes."""
+    port, _ = gateway
+    relay, status, text, entry = a2a_verdict(port)
+    assert (status, entry["state"]) == (200, "green"), (text, entry)
+    assert text == (f"stack-gateway: ok: a2a-gateway: a2a-gateway: ok: fine; relay :{relay} "
+                    f"reaches a2a-gateway (GET /health: HTTP 200, agent_count)\n"), text
+    relay, status, text, entry = a2a_verdict(fake_router)
+    assert (status, entry["state"]) == (503, "red"), (text, entry)
+    assert entry["reason"] == (
+        f"stack-gateway: the relay :{relay} does not reach a2a-gateway: GET /health answered "
+        f"HTTP 200, but the answer does not hold agent_count (is BP_GATEWAY_FORWARD's target "
+        f"a2a-gateway's port?)"), entry
+    relay, status, text, entry = a2a_verdict(free_port())
+    assert (status, entry["state"]) == (503, "red"), (text, entry)
+    assert entry["reason"].startswith(f"stack-gateway: the relay on 127.0.0.1:{relay} gave no "
+                                      f"HTTP answer to GET /health"), entry
+
+
+INIT_ETC = ROOTFS.parents[1] / "init" / "rootfs" / "opt" / "bp"
+INIT_SECRET = INIT_ETC / "lib" / "secret"
+PLACEHOLDERS = INIT_ETC / "etc" / "placeholders.txt"
+MODE_CASES = [
+    ("file", 0o444, "secret: secret a2a-gateway/{name} can be read or written by others "
+                    "(mode 0444); refused"),
+    ("file", 0o660, "secret: secret a2a-gateway/{name} can be written by its group "
+                    "(mode 0660); refused"),
+    ("link", 0o440, "secret: secret a2a-gateway/{name} is a symbolic link; refused"),
+    ("fifo", 0o440, "secret: secret a2a-gateway/{name} is not a regular file"),
+    ("file", 0o640, None),
+    ("file", 0o440, None),
+]
+
+
+def secrets_dir(tmp_path: Path, odd: str, kind: str, mode: int) -> Path:
+    """/secrets as init leaves it for a2a-gateway (both files 0440), except ``odd``, which
+    is written as ``kind`` with ``mode``. Returns the root for BP_SECRETS_DIR."""
+    root = tmp_path / "secrets"
+    d = root / "a2a-gateway"
+    d.mkdir(parents=True)
+    d.chmod(0o750)
+    for name, value in (("api-key", KEY), ("event-router-token", ROUTER_TOKEN)):
+        path = d / name
+        if name != odd or kind == "file":
+            path.write_text(value + "\n")
+            path.chmod(mode if name == odd else 0o440)
+        elif kind == "link":
+            real = tmp_path / f"elsewhere-{name}"
+            real.write_text(value + "\n")
+            real.chmod(mode)
+            path.symlink_to(real)
+        else:
+            os.mkfifo(path, mode)
+    return root
+
+
+@pytest.mark.parametrize("kind, mode, refused", MODE_CASES)
+def test_check_sends_the_key_only_under_the_mode_rule(gateway, tmp_path, kind, mode, refused):
+    """Step A review 4, finding 2: data/check reads the API key through the real
+    /opt/bp/lib/secret, so through the one reader (secretfile.py): a key others can read
+    (0444) or its group can write (0660), a link or a file that is not regular is refused
+    before a byte is sent; group read (0640, 0440 as init writes it) is allowed."""
+    port, _ = gateway
+    root = secrets_dir(tmp_path, "api-key", kind, mode)
+    proc = run_check({"BP_A2A_GATEWAY_URL": f"http://127.0.0.1:{port}",
+                      "BP_SECRET": str(INIT_SECRET), "BP_SECRETS_DIR": str(root),
+                      "BP_PLACEHOLDERS": str(PLACEHOLDERS)})
+    assert KEY not in proc.stdout + proc.stderr
+    if refused is None:
+        assert proc.returncode == 0, proc.stdout
+        assert proc.stdout.startswith("a2a-gateway: ok: "), proc.stdout
+        assert FakeGateway.seen_keys[-1] == KEY
+    else:
+        assert (proc.returncode, proc.stdout) == (
+            1, f"a2a-gateway: the API key is not usable: {refused.format(name='api-key')}\n"), \
+            proc.stdout
+        assert KEY not in FakeGateway.seen_keys
+
+
+@pytest.mark.parametrize("name", ["api-key", "event-router-token"])
+@pytest.mark.parametrize("kind, mode, refused", MODE_CASES)
+def test_launcher_reads_both_secrets_only_under_the_mode_rule(fake_app, tmp_path, name, kind,
+                                                              mode, refused):
+    """The launcher reads its key and its copy of the audit token through the real
+    /opt/bp/lib/secret: either one under a mode, type or link the reader refuses stops the
+    start with the reader's reason; at 0640 and 0440 the app starts with both values."""
+    root = secrets_dir(tmp_path, name, kind, mode)
+    port = free_port()
+    proc = start_serve(fake_app, INIT_SECRET, port, {
+        "BP_SECRETS_DIR": str(root), "BP_PLACEHOLDERS": str(PLACEHOLDERS)})
+    if refused is None:
+        try:
+            seen = wait_get(port, proc)
+        finally:
+            proc.terminate()
+            out, _ = proc.communicate(timeout=15)
+        assert (seen["env"]["API_KEYS"], seen["env"]["A2A_AUDIT_EVENT_ROUTER_TOKEN"]) == (
+            KEY, ROUTER_TOKEN)
+    else:
+        out, _ = proc.communicate(timeout=30)
+        assert proc.returncode == 1, out
+        assert out.strip().splitlines()[-1] == (
+            f"a2a-gateway-serve: the a2a-gateway {name} secret is not usable: "
+            f"{refused.format(name=name)}"), out
+    assert KEY not in out and ROUTER_TOKEN not in out
 
 
 # --- the way in: the front door's route --------------------------------------------
