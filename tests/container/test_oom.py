@@ -12,10 +12,17 @@ override passed to the harness (compose.test.yaml is shared by every test stack)
 limited to the same value (memswap_limit), so the kernel kills instead of swapping.
 
 Two variants, both deterministic:
-- test_oom_killed_service_reported: the limit is below what the service needs to start and
-  above what the gateway needs, so the service itself is killed on every start (a crash loop).
-  The gateway raises its child's oom_score_adj by 500, so the child, not the gateway, is the
-  kernel's choice even while the child is still smaller than the gateway.
+- test_oom_killed_service_reported: the limit is well below what the service needs to start
+  and above what the gateway and a Docker health check need together, so the service itself
+  is killed during every start (a crash loop), by its own allocations. The gateway raises its
+  child's oom_score_adj by 500, so the child, not the gateway, is the kernel's choice even
+  while the child is still smaller than the gateway. Measured on Docker Desktop (cgroup v2,
+  private cgroup namespace, :dev-t211): the gateway's RSS is 27 MB, event-router's 65 MB
+  (45 MB anonymous). At 48m, 12 kills in two 60 s runs, every one event-router's (kernel
+  log: oom_score_adj 500), the gateway never, RestartCount 0. At 64m, where event-router
+  just fits, Docker's health-check exec tipped the container over and the kernel killed
+  event-router, then the gateway 0.2 ms later, then the exec (3 runs of 3): a limit that
+  barely fits is not deterministic, so this test does not use one.
 - test_oom_kill_of_another_process_is_a_note: the service runs within its limit; a process
   exec'd into the container raises its own oom_score_adj to 1000 (allowed without a capability)
   and allocates until the kernel kills it. The service survives: its light stays green and
@@ -41,7 +48,7 @@ pytestmark = pytest.mark.container
 # service container on this branch. One constant, so the target moves in one line.
 SERVICE = "event-router"
 # Measured on the -python-services image (docs/plan.md, Task 2.11 "As built"): the gateway
-# alone stays well under START_LIMIT, the service cannot start in it, and runs in NOTE_LIMIT.
+# and a health check fit in START_LIMIT, the service cannot start in it, and runs in NOTE_LIMIT.
 START_LIMIT = "48m"
 NOTE_LIMIT = "256m"
 PYTHON = "/usr/bin/python3"
@@ -136,9 +143,8 @@ def test_oom_kill_of_another_process_is_a_note(stack_factory, tmp_path):
         time.sleep(1)
     assert (status, entry["state"], entry["restarts"], entry["last_exit"]) == (
         200, "green", 0, None), entry
-    assert re.search(r"; note: out of memory: 1 OOM kill in this container since the gateway "
-                     rf"started, 0 of which ended a run of {SERVICE}; the last at {ISO}$",
-                     entry["reason"]), entry
+    assert re.search(r"; note: out of memory 1 time since the gateway started, 0 of them the "
+                     rf"service; last {ISO}$", entry["reason"]), entry
     assert (entry["oom"]["kills"], entry["oom"]["service_kills"]) == (1, 0), entry
     assert inspect(stack, "{{.State.StartedAt}}") == started, "the container restarted"
     stack.wait_healthy(timeout_s=60)

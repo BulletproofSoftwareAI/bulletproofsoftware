@@ -1079,8 +1079,8 @@ def test_an_out_of_memory_service_light_is_red_with_the_reason_and_a_memory_fix(
     light follows the gateway (green) and keeps the note; a plain crash keeps the light's own
     fix line."""
     store = SecretStore(secrets_dir)
-    note = ("note: out of memory: 2 OOM kills in this container since the gateway started, 2 "
-            "of which ended a run of event-router; the last at 2026-11-17T05:10:03Z")
+    note = ("note: out of memory 2 times since the gateway started, 2 of them the service; "
+            "last 2026-11-17T05:10:03Z")
     down = ("event-router: not running: out of memory (killed by signal 9 (SIGKILL)); "
             f"restarted 2 times; next start in 4 s; {note}")
     red = FakeServer(lambda d: http(503, oom_entry("red", down, "out of memory (killed by "
@@ -1097,6 +1097,7 @@ def test_an_out_of_memory_service_light_is_red_with_the_reason_and_a_memory_fix(
         assert (light.state, light.reason) == ("red", down)
         assert light.fix == probes.out_of_memory_fix("event-router")
         assert "out of memory" in light.reason
+        assert len(down) <= 240, "a red reason and its note must fit the light whole"
         r = collect(probes.gateway_source(store, "event-router", "127.0.0.1", held.port), store)
         assert (r["event-router"].state, r["event-router"].reason, r["event-router"].fix) == (
             "green", f"event-router: ok; {note}", None)

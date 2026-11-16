@@ -1850,8 +1850,8 @@ def test_an_oom_killed_child_is_out_of_memory_on_every_surface(start_gateway, tm
     assert entry["last_exit"] == f"out of memory ({plain})", entry
     assert re.fullmatch(
         rf"svc: not running: out of memory \({re.escape(plain)}\); restarted \d+ times?; next "
-        rf"start in \d+ s; note: out of memory: \d+ OOM kills? in this container since the "
-        rf"gateway started, \d+ of which ended a run of svc; the last at {ISO}",
+        rf"start in \d+ s; note: out of memory \d+ times? since the gateway started, \d+ of "
+        rf"them the service; last {ISO}",
         entry["reason"]), entry
     oom = entry["oom"]
     assert oom["counter"] == str(cg.events) and oom["unknown"] is None, oom
@@ -1899,11 +1899,12 @@ def test_a_rise_while_the_child_runs_is_a_note_only(start_gateway, tmp_path, rou
                timeout_s=10)
     seen = surfaces(gw, env)
     assert all(green for green, _ in seen.values()), seen
-    note = (r"note: out of memory: 1 OOM kill in this container since the gateway started, 0 "
-            rf"of which ended a run of svc; the last at {ISO}")
+    note = (r"note: out of memory 1 time since the gateway started, 0 of them the service; "
+            rf"last {ISO}")
     for surface in ("/healthz", "/healthz/child", "/healthz/services"):
         assert re.search(rf"; {note}$", seen[surface][1]), (surface, seen[surface])
-    assert re.search(note, seen["docker"][1]) or seen["docker"][1].startswith("healthcheck: ok"), seen
+    docker = seen["docker"][1]
+    assert re.search(note, docker) or docker.startswith("healthcheck: ok"), seen
     entry = services_report(gw)[1]["services"][0]
     assert (entry["state"], entry["restarts"], entry["last_exit"]) == ("green", 0, None), entry
     assert (entry["oom"]["kills"], entry["oom"]["service_kills"]) == (1, 0), entry
@@ -1930,8 +1931,8 @@ def test_the_last_oom_stays_as_a_note_after_a_restart_that_holds(start_gateway, 
         return (status, entry) if entry["state"] == "green" and entry["restarts"] else None
 
     status, entry = wait_until(green, timeout_s=20)
-    note = (r"note: out of memory: 1 OOM kill in this container since the gateway started, 1 "
-            rf"of which ended a run of svc; the last at {ISO}")
+    note = (r"note: out of memory 1 time since the gateway started, 1 of them the service; "
+            rf"last {ISO}")
     assert status == 200
     assert (entry["restarts"], entry["last_exit"]) == (
         1, "out of memory (killed by signal 9 (SIGKILL))"), entry
@@ -1954,7 +1955,7 @@ def test_a_check_killed_out_of_memory_is_not_the_service_s(start_gateway, tmp_pa
     entry = report["services"][0]
     assert (status, entry["state"]) == (503, "red"), entry
     assert entry["reason"].startswith("svc: its check was killed by signal 9 (SIGKILL): out of "
-                                      "memory; note: out of memory: 1 OOM kill"), entry
+                                      "memory; note: out of memory 1 time since"), entry
     pid = int(re.search(r"started svc \(pid (\d+)\)", gw.stderr()).group(1))
     os.kill(pid, signal.SIGKILL)
     wait_until(lambda: "svc killed by signal 9 (SIGKILL); restart 1 in 1 s" in gw.stderr(),
@@ -1994,9 +1995,10 @@ def test_an_unknown_counter_is_reported_never_a_crash(start_gateway, tmp_path, r
     flag.touch()
     wait_until(lambda: "; restart 1 in 1 s" in gw.stderr(), timeout_s=30)
     entry = services_report(gw)[1]["services"][0]
-    assert entry["last_exit"] == f"killed by signal 9 (SIGKILL) (the OOM counter is unknown: " \
-                                 f"{why})", entry
+    # The last exit is step A's plain text; the oom block says the counter is unknown, and why.
+    assert entry["last_exit"] == "killed by signal 9 (SIGKILL)", entry
     assert entry["oom"]["unknown"] == why, entry
+    assert entry["oom"]["service_kills"] == 0, entry
     assert "out of memory" not in entry["reason"], entry
     assert gw.proc.poll() is None
 

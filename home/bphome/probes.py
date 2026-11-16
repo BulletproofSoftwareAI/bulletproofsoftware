@@ -11,7 +11,9 @@ that container's gateway, GET /healthz/services on <service>:8099, whose one ent
 gateway's verdict (the current child, the service's own check and the relay probe, the
 same verdict as that container's Docker health check), or, while the service is down, red
 with the gateway's restart count and last exit; no answer within the cap is "not
-reachable". The front light asks
+reachable". When the kernel killed the service for memory (Task 2.11), the gateway's reason
+says "out of memory" and its note keeps the count and the time; the light passes them on and
+its fix line says to give Docker more memory. The front light asks
 GET /healthz/front through Caddy, which only bphome answers. The workspace light is
 the project-state exporter's authenticated summary request (project.py), which also
 fills the current-project band. The first-start light is not a container: it reads the
@@ -210,6 +212,14 @@ def qdrant_source(store, host: str = "qdrant", port: int = 6333) -> Source:
 # service container read through its gateway.
 OWN_PROBES = ("first-start", "postgres", "qdrant", "valkey", "workspace", "front")
 GATEWAY_HEALTH_PORT = 8099
+# How the gateway's last exit begins when the kernel killed the service for memory (Task 2.11).
+OUT_OF_MEMORY = "out of memory"
+
+
+def out_of_memory_fix(service: str) -> str:
+    """The fix line of a service light whose service ran out of memory."""
+    return (f"Docker ran out of memory for {service}. Give Docker more memory (Docker Desktop: "
+            f"Settings, Resources, Memory limit), then run docker compose up -d {service}")
 
 
 def gateway_target(service: str) -> tuple[str, int]:
@@ -239,7 +249,13 @@ def gateway_source(store, service: str, host: str | None = None,
         for entry in services:
             if (isinstance(entry, dict) and entry.get("name") == service
                     and all(isinstance(entry.get(k), str) for k in ("state", "reason"))):
-                return {service: Result(entry["state"], entry["reason"])}
+                # Task 2.11: the gateway's last exit says the kernel killed the service for
+                # memory; the reason already says "out of memory", the fix says what to do.
+                last_exit = entry.get("last_exit")
+                fix = (out_of_memory_fix(service)
+                       if entry["state"] != "green" and isinstance(last_exit, str)
+                       and last_exit.startswith(OUT_OF_MEMORY) else None)
+                return {service: Result(entry["state"], entry["reason"], fix)}
         error = report.get("error")
         if isinstance(error, str):
             return {service: Result("red", f"{service}: {error[:300]}")}
