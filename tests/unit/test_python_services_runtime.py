@@ -1225,19 +1225,38 @@ def test_healthcheck_ends_a_check_tree_that_ignores_sigterm(tmp_path):
     """/opt/bp/bin/healthcheck (Docker's check): the self-check runs under run-bounded in a
     session of its own, so at BP_CHECK_TIMEOUT it and everything it started are killed,
     whatever they do with SIGTERM."""
+    # Step A review 5, D: no step waits a fixed time. Before, the whole tree had to start
+    # inside a 1 s limit (else one pid was recorded), the 5 s bound counted interpreter
+    # start-up, and the orphaned descendant had 1 s to be reaped. Now the limit is 3 s,
+    # the test waits for both pids (the tree exists), the time bound counts from then, and
+    # the tree gets a generous deadline to be gone: a survivor of a missing SIGKILL loops
+    # forever, so it is still caught.
+    limit = 3
     pids = tmp_path / "pids"
+    gate = tmp_path / "hc-self-check"
+    gate.write_text(f"#!/bin/sh\n{stubborn(pids)}\n")
+    gate.chmod(0o755)
+    env = {"PATH": os.environ["PATH"], "BP_GATEWAY_SELF_CHECK": str(gate),
+           "BP_CHECK_TIMEOUT": str(limit), "BP_PYTHON": sys.executable,
+           "BP_RUN_BOUNDED": str(RUN_BOUNDED), "TMPDIR": str(tmp_path), "BP_SERVICE": "svc"}
+    proc = subprocess.Popen(["/bin/sh", str(HEALTHCHECK)], stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, env=env)
     try:
-        began = time.monotonic()
+        wait_until(lambda: len(pids_in(pids)) == 2 or proc.poll() is not None, timeout_s=30)
+        ready = time.monotonic()
+        assert len(pids_in(pids)) == 2, "the check tree did not start inside its time limit"
         try:
-            proc = run_healthcheck(tmp_path, {"BP_SERVICE": "svc", "BP_CHECK_TIMEOUT": "1"},
-                                   self_check=stubborn(pids))
+            out, err = proc.communicate(timeout=30)
         except subprocess.TimeoutExpired:
             pytest.fail("the healthcheck never returned from a check that ignores SIGTERM")
-        assert (proc.returncode, proc.stdout) == (
-            1, "healthcheck: stack-gateway: check timed out after 1s\n"), proc.stderr
-        assert time.monotonic() - began < 5
-        assert len(pids_in(pids)) == 2 and ends(pids_in(pids), within_s=1) == []
+        assert (proc.returncode, out) == (
+            1, f"healthcheck: stack-gateway: check timed out after {limit}s\n"), err
+        assert time.monotonic() - ready < limit + 3, "the tree was not killed at the limit"
+        assert ends(pids_in(pids), within_s=15) == [], "a check tree outlived the healthcheck"
     finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
         kill_all(pids_in(pids))
 
 
@@ -1597,6 +1616,13 @@ def test_no_surface_is_green_in_any_failure_mode(start_gateway, tmp_path, router
     if case.get("target") == "free":
         case["target"] = free_port()
     gw, env = surface_gateway(start_gateway, tmp_path, router, **case)
+    if mode == "child down":
+        # The premise, made a condition (step A review 5, D): the child is down once the
+        # gateway has seen its first run end. Before that, run 1 is running and, with the
+        # fixture's settle time of 0 s, rightly counts healthy; a sample taken then under
+        # load (sh not yet exited after a whole verdict) read green on two surfaces.
+        # Every later run comes after a run under STABLE_RUN_S, so it must run 60 s first.
+        wait_until(lambda: "svc exited with code 3; restart 1 in " in gw.stderr(), timeout_s=30)
     for _ in range(3):
         seen = surfaces(gw, env)
         assert [s for s, (green, _) in seen.items() if green] == [], (mode, seen)
