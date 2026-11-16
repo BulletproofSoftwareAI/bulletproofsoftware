@@ -84,6 +84,88 @@ Added: `test_first_start_light_reads_the_store_step_markers`,
 Seen failing at 93f7b2b before the code: bphome 12 failed, runner 4 failed, compose 5 failed,
 and the new container test failed against the images of the time (front started).
 
+## After the independent review (2026-11-16): relay probe and bounded check trees
+
+Codex reviewed 761e1e4..39b1160 and failed it on two MEDIUM findings. Both are fixed by mechanism.
+
+1. **The relay check accepted any HTTP status.** With `BP_GATEWAY_FORWARD=8180:8099` the relay
+   reached the gateway's own health listener, got its 404, and the check still passed. The
+   service check passed too, because it asks 8085 directly. Fixes:
+   - Each service now declares its relay probe in `/opt/bp/services/<svc>/data/probe`: a
+     `path`, the `status` codes that count, and a `contains` marker that only that service's
+     answer holds.
+   - `stack-gateway-check` is red for any other answer, or for a missing or malformed
+     declaration.
+   - The gateway refuses a forward target that is one of its own ports (exit 2).
+   - The Dockerfile's build fails for a service without `data/probe`.
+2. **A timed-out `/healthz` check could outlive its time limit.** The check ran in the
+   gateway's process group, and only the leader was killed, so a check or descendant that
+   ignores SIGTERM survived and repeated requests piled up. Fixes:
+   - Both of the gateway's checks (`/healthz`, `/healthz/services`) go through one
+     `run_bounded()`. It starts the check in a new session; at the limit it sends the group
+     SIGTERM, then SIGKILL after 1 s, and answers only once the group is gone. When a check
+     finishes, it kills whatever the check left behind.
+   - Concurrent requests share one run per path, as before.
+   - `/opt/bp/bin/healthcheck` ran each check under `timeout(1)`, which sends one signal to
+     one process. It now runs them through `/opt/bp/libexec/run-bounded`, which is Task 2.1's
+     `lib/run-bounded` byte for byte.
+   - The child's own start and stop already used a new session with TERM, then KILL, so they
+     are unchanged.
+
+   The other subprocess in the check tree, event-router's `data/check` calling
+   `/opt/bp/lib/secret`, now runs inside a bounded group. No other "any answer counts"
+   shortcut was found:
+   - the health listener must answer its exact 404 body;
+   - `/healthz` is 200 only on exit 0;
+   - `healthcheck` passes only on exit 0.
+
+| Rule | Before | After | Why |
+|---|---|---|---|
+| `test_self_check_needs_an_http_answer_through_the_relay` (200, 404, 503 all passed; `BP_GATEWAY_PROBE=/nowhere` passed with 404) | any status line | removed; `test_self_check_green_only_with_this_service_s_answer` (503, 404, another service's `/health` are red) and `test_self_check_red_when_the_relay_reaches_the_gateway_s_own_listener` | Finding 1: "the service's own check judges the answer" did not hold, because that check asks the service directly, not through the relay. |
+| `test_self_check_red_when_the_relay_or_the_listener_fails` | env without `BP_SERVICE`; `BP_GATEWAY_PROBE=health` was the malformed case | the service's probe is read; malformed cases are a bad `BP_GATEWAY_FORWARD` and a bad `BP_SERVICE` | `BP_GATEWAY_PROBE` is gone; the probe lives in the service directory. |
+| `test_each_service_ships_its_run_and_its_check` | `data/check`, `run` | `data/check`, `data/probe`, `run` | The per-service declaration step B adds. |
+| `test_healthcheck_fails_closed` and `run_healthcheck` | under `timeout(1)` | under `run-bounded` (`BP_PYTHON`, `BP_RUN_BOUNDED`, `TMPDIR`), plus the case where there is no Python to bound a check | Finding 2. The messages are unchanged. |
+
+Added (offline, real processes):
+- `test_gateway_refuses_to_relay_to_its_own_listener[relay|health]`
+- `test_self_check_needs_a_well_formed_probe_declaration` (8 cases)
+- `test_every_service_declares_a_relay_probe_only_it_answers` (the step B rule)
+- `test_healthz_ends_the_whole_check_tree_at_its_time_limit` (a check and a descendant that
+  both ignore SIGTERM; three concurrent requests make one run; a second run leaves nothing)
+- `test_healthz_ends_what_a_finished_check_left_behind`
+- `test_healthz_services_ends_the_check_tree_and_its_leftovers`
+- `test_healthcheck_ends_a_check_tree_that_ignores_sigterm`
+- `test_the_bounded_runner_is_init_s`
+- In the image (container, for the conductor):
+  `tests/container/test_images.py::test_python_services_healthcheck_ends_a_check_tree_that_ignores_sigterm`
+
+Seen failing at 097e7bd: 13 failed and 13 errors. The tree tests failed with "a timed-out
+check tree was left running" and "a finished check left a process running".
+
+### What step B branches must change
+
+Each component branch rebased on step A adds, next to `run` and `data/check`, the file
+`images/python-services/rootfs/opt/bp/services/<svc>/data/probe`:
+
+```
+path /health          # what GET through the relay asks (starts with /)
+status 200            # the statuses that count (one or more)
+contains <marker>     # text only this service's answer holds, not "ok", "status" or "health"
+```
+
+- Pick a marker from the service's own `/health` body, a key or a value no other service
+  returns (event-router: `taxonomy_loaded`).
+- If `/health` needs no token, use it; otherwise pick an unauthenticated path that answers
+  with service-specific content.
+- Without the file the image build fails, and
+  `test_every_service_declares_a_relay_probe_only_it_answers` and
+  `test_each_service_ships_its_run_and_its_check` fail.
+- `BP_GATEWAY_FORWARD`'s target must be the service's loopback port. The gateway refuses its
+  own 8180 or 8099.
+- `BP_GATEWAY_PROBE` no longer exists; drop it from any compose block or test.
+- Checks must not rely on a background process outliving them: when a check exits, its
+  process group is killed.
+
 ## Kept as they were, and still binding
 
 The one secret mount per container (`test_init_mounts_secrets_read_write_and_others_read_only_subpaths`),
