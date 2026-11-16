@@ -318,7 +318,7 @@ def test_services_table_lists_every_shipped_service_with_its_own_uid():
     """Call 2: one row per service, ``<service> <uid>``, in the Python image's 7100 range,
     no uid twice, and exactly the services that ship a directory under /opt/bp/services."""
     table = services_table()
-    assert table == {"event-router": "7100"}
+    assert table == {"event-router": "7100", "docs-portal": "7105"}
     assert len(set(table.values())) == len(table)
     for name, uid in table.items():
         assert re.fullmatch(r"[a-z0-9][a-z0-9-]*", name), name
