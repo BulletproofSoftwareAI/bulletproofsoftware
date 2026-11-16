@@ -746,3 +746,46 @@ def test_the_python_runtime_is_still_checked_beside_node(fake):
     proc = fake.run(GOOD, NODE_SET, index=NODE_INDEX, extra=(NODE,), pyver="Python 3.14.7")
     assert proc.returncode == 1
     assert "python3 reports 'Python 3.14.7', lock pins 3.14.8" in proc.stderr, proc.stderr
+
+
+# --- build/wolfi-npm.lock: npm for the -node-services BUILDER stage only (Task 2.6) ---------
+#
+# The builder stage installs `install_wolfi_python.sh wolfi-python.lock wolfi-node.lock
+# wolfi-npm.lock` and runs `npm ci` there; the runtime stage installs the first two only, so no
+# package manager ships (tests/unit/test_node_services_image.py pins the stages).
+
+NPM_LOCK = REPO_ROOT / "build" / "wolfi-npm.lock"
+# `apk add --simulate npm-12=12.2.1-r1` on the pinned base with both runtime locks installed
+# adds exactly these (2026-11-17, linux/arm64; the same builds and dates in both indexes).
+NPM_ADDS = {"node-gyp": "13.1.0-r1", "npm-12": "12.2.1-r1"}
+
+
+def npm_rows() -> list[re.Match]:
+    return lock_rows(NPM_LOCK.read_text())
+
+
+def test_npm_lock_rows_follow_the_cooldown_rules():
+    text = NPM_LOCK.read_text()
+    rows = npm_rows()
+    assert rule_problems(rows, lock_cutoff(text)) == []
+    assert [m["name"] for m in rows if m["rule"] != "cooled"] == []
+
+
+def test_npm_lock_pins_only_npm_and_what_it_adds():
+    pins = {m["name"]: m["ver"] for m in npm_rows()}
+    assert pins == NPM_ADDS
+    # One base package set: nothing either runtime lock pins is pinned again here.
+    assert not set(pins) & ({m["name"] for m in lock_rows()} | {m["name"] for m in node_rows()})
+
+
+def test_real_npm_lock_passes_the_installer_with_both_runtime_locks(fake):
+    rows = lock_rows() + node_rows() + npm_rows()
+    index = [(m["name"], m["ver"], stamp(m["built"])) for m in rows]
+    index += [(m["name"], m["rb_ver"], stamp(m["rb_built"])) for m in rows if m["rb_ver"]]
+    installed = [f"{m['name']}-{m['ver']}" for m in rows]
+    pyver = "Python " + next(m["ver"] for m in rows if m["name"] == "python-3.14").split("_")[0]
+    proc = fake.run(LOCK.read_text(), installed, pyver=pyver, index=index,
+                    extra=(NODE_LOCK.read_text(), NPM_LOCK.read_text()))
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.endswith(f"install_wolfi_python: {len(rows)} packages installed as "
+                                f"locked; {pyver}, node v26.12.1\n"), proc.stdout
