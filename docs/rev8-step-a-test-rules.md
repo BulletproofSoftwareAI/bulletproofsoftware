@@ -165,6 +165,56 @@ contains <marker>     # text only this service's answer holds, not "ok", "status
 - `BP_GATEWAY_PROBE` no longer exists; drop it from any compose block or test.
 - Checks must not rely on a background process outliving them: when a check exits, its
   process group is killed.
+- (Review 3) A service's run must not rely on a process that outlives the run: when the run
+  exits, everything it left, in its group or detached into a session of its own, is ended
+  before the restart (Linux). A service that daemonizes stays up only while its run does.
+- (Review 3) A service container reads healthy 5 s after its child starts
+  (`CHILD_SETTLE_S`), and 60 s after a restart that followed a run under 60 s. Container
+  tests that kill a service and wait for green allow for that; nothing else changes.
+
+## After the third review (2026-11-16): health is the current child's; no run survives
+
+Codex's third review (761e1e4..3b73d41) found one MEDIUM. The gateway ended only its
+child's process group, so a process that a run detached with `setsid()` /
+`start_new_session=True` survived under docker-init. `/healthz` then stayed green on that
+survivor while the gateway restarted a crash-looping child.
+
+| Rule | Before | Now | Why |
+|---|---|---|---|
+| What health is | `/healthz` and the self-check tested whatever answered on the loopback port | they are red, and `/healthz/services` is amber, unless the CURRENT child runs and has run `CHILD_SETTLE_S` (5 s; after a run under `STABLE_RUN_S`, 60 s). `GET /healthz/child` answers that without running anything, and `stack-gateway-check` asks it | a crash loop must never read green, whatever answers on the port |
+| A run's leftovers | SIGKILL to the child's group only | on Linux the gateway is a child subreaper (prctl through ctypes, no capability). When the child exits, and at shutdown, its group and every adopted process get SIGTERM, then SIGKILL after the stop grace, and are reaped, round by round. Off Linux the gateway logs that there is no subreaper | a detached process must not outlive its run |
+| Restart | always after the backoff | refused while something answers on `127.0.0.1:<target>`: the child is red with the reason, and the restart count does not grow | an old server must never stand in for the new run |
+
+How this differs from Task 2.1's accepted residual (plan Revision 7):
+- There, a one-shot store-step CHECK that detaches into a new session can leave a process.
+  The owner accepted that for one-shot checks.
+- Here, the long-running service child is covered by the subreaper (Linux), the port-holder
+  refusal and the current-child health.
+- What remains for checks: a `/healthz` or `data/check` descendant that detaches is adopted
+  and reaped by the gateway. It is ended only at the next restart or shutdown, not when its
+  check exits, because by then it cannot be told apart from a process the running service
+  detached.
+
+Added (`tests/unit/test_python_services_runtime.py` unless named):
+- `test_the_child_settle_time_is_a_named_constant_inside_the_health_interval`
+- `test_the_child_counts_healthy_only_after_it_settles`
+- `test_a_crash_loop_never_reads_green`
+- `test_self_check_red_unless_the_gateway_counts_its_child_healthy`
+- `test_a_detached_server_of_a_failed_run_never_reads_green`: the reviewed case, with real
+  processes. The Linux branch expects the server ended; the other branch expects the
+  restart refused while the server holds the port.
+- `test_gateway_does_not_restart_its_child_while_its_port_is_in_use`
+- `test_the_gateway_says_whether_it_is_a_child_subreaper`
+- `test_gateway_ends_adopted_processes_when_it_stops` (Linux only)
+- `tests/container/test_images.py::test_python_services_gateway_ends_what_a_failed_run_detached`
+  (`--init`, the stack's hardening)
+
+Changed: `start_gateway` waits for the child's start and sets `BP_GATEWAY_SETTLE=0`.
+`test_gateway_reports_the_last_exit_after_a_restart_that_holds` sets
+`BP_GATEWAY_STABLE_RUN=1`, because its first run was short.
+
+Seen failing at eb04654: 7 failed and 1 skipped (macOS). The detached-server test got
+`/healthz` 200 from the survivor.
 
 ## Kept as they were, and still binding
 
