@@ -245,6 +245,29 @@ def test_python_services_healthcheck_fails_closed(tmp_path):
                                  "/rc/services/beta/data/check\n")
 
 
+def test_python_services_healthcheck_ends_a_check_tree_that_ignores_sigterm(tmp_path):
+    """Step A review, finding 2, in the image (BusyBox sh, the image's Python): a service
+    check and a descendant that both ignore SIGTERM are killed at BP_CHECK_TIMEOUT through
+    run-bounded, and the health check answers. A killed process left as a zombie (this
+    container has no init to reap it) counts as gone."""
+    image, user = own_images()["python-services"]
+    rc = tmp_path / "rc"
+    check = rc / "services" / "alpha" / "data" / "check"
+    check.parent.mkdir(parents=True)
+    check.write_text("#!/bin/sh\ntrap '' TERM\nsh -c 'trap \"\" TERM; echo $$ >> /tmp/pids; "
+                     "while :; do sleep 0.1; done' </dev/null >/dev/null 2>&1 &\n"
+                     "echo $$ >> /tmp/pids\nwhile :; do sleep 0.1; done\n")
+    check.chmod(0o755)
+    script = ("/opt/bp/bin/healthcheck; echo \"rc=$?\"; sleep 1; for p in $(cat /tmp/pids); do "
+              "s=$(cut -d' ' -f3 /proc/$p/stat 2>/dev/null); "
+              "[ -n \"$s\" ] && [ \"$s\" != Z ] && echo \"alive $p\"; done; echo end")
+    proc = run_image(image, user, ["-c", script], mounts=[f"type=bind,src={rc},dst=/rc,readonly"],
+                     env={"BP_SERVICE": "alpha", "BP_SERVICES_DIR": "/rc/services",
+                          "BP_CHECK_TIMEOUT": "1"}, timeout_s=60)
+    assert proc.stdout == "healthcheck: alpha: check timed out after 1s\nrc=1\nend\n", \
+        (proc.stdout, proc.stderr)
+
+
 def test_workspace_healthcheck_fails_closed():
     """-workspace's check needs the exporter to answer its token: with nothing listening,
     or without the token, it fails."""
