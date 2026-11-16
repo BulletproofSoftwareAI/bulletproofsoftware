@@ -2,8 +2,11 @@
 
 - its data/check against a fake metrics-engine and a fake event-router: green only when
   the service answers, enforces its token and reads its store, and its copy of the
-  router's token is accepted; amber when only the pull from event-router is broken; red
-  with one line of reason otherwise; never a token in the output;
+  router's token is accepted; exit 0 with degraded text when only the pull from
+  event-router is broken; red with one line of reason otherwise; never a token in the
+  output;
+- the front door's route to metrics-engine's own container, through its gateway's relay
+  :8180 (plan Revision 8), except its own page;
 - its launcher's preparation: both secrets through the secret helper (so a missing,
   malformed or placeholder value stops the start), the API token in the process's own
   environment only, the token file path, and the two variables it must never pass on;
@@ -19,6 +22,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -33,6 +37,7 @@ SERVICE = ROOTFS / "opt" / "bp" / "services" / "metrics-engine"
 SERVICES_TABLE = ROOTFS / "opt" / "bp" / "etc" / "services"
 CHECK = SERVICE / "data" / "check"
 LAUNCHER = ROOTFS / "opt" / "bp" / "libexec" / "metrics-engine-serve"
+CADDYFILE = REPO_ROOT / "images" / "front" / "rootfs" / "etc" / "caddy" / "Caddyfile"
 ETC = REPO_ROOT / "images" / "init" / "rootfs" / "opt" / "bp" / "etc"
 TOKEN = "m" * 43
 ROUTER_TOKEN = "r" * 43
@@ -173,20 +178,27 @@ def test_check_red_with_a_reason(upstreams, helper, behaviour, needle):
     assert TOKEN not in proc.stdout + proc.stderr
 
 
-def test_check_amber_when_only_the_pull_is_broken(upstreams, helper):
-    """metrics-engine still serves its numbers; it cannot pull new events (exit 2)."""
+def test_check_reports_degraded_text_with_exit_0_when_only_the_pull_is_broken(upstreams, helper):
+    """metrics-engine still serves its numbers but cannot pull new events. That is
+    degraded, reported green with the degraded text (shared-allocations: an exit of 2
+    makes the container unhealthy and stops front from starting, until Task 3.5)."""
     _, _, _, router = upstreams
     router["token"] = "y" * 43
     proc = run_check(check_env(upstreams, helper()))
     assert (proc.returncode, proc.stdout) == (
-        2, "metrics-engine: cannot pull events: event-router refused metrics-engine's copy of its "
-           "token (HTTP 401)\n")
+        0, "metrics-engine: degraded: version 1.3.0 serves its outcomes but cannot pull events: "
+           "event-router refused metrics-engine's copy of its token (HTTP 401)\n")
     env = {**check_env(upstreams, helper()), "BP_EVENT_ROUTER_URL": f"http://127.0.0.1:{free_port()}"}
     proc = run_check(env)
     assert (proc.returncode, proc.stdout) == (
-        2, "metrics-engine: cannot pull events: event-router is not reachable "
-           "(ConnectionRefusedError)\n")
+        0, "metrics-engine: degraded: version 1.3.0 serves its outcomes but cannot pull events: "
+           "event-router is not reachable (ConnectionRefusedError)\n")
     assert ROUTER_TOKEN not in proc.stdout + proc.stderr
+
+
+def test_check_never_exits_2():
+    """No path of the check returns the amber exit code (see the test above)."""
+    assert "return 2" not in CHECK.read_text() and "exit(2)" not in CHECK.read_text()
 
 
 def test_check_red_when_a_secret_is_not_usable_or_the_service_is_down(upstreams, helper):
@@ -214,6 +226,25 @@ def test_check_refuses_a_url_off_loopback(upstreams, helper, var):
     env = {**check_env(upstreams, helper()), var: "http://example.invalid:8086"}
     proc = run_check(env)
     assert proc.returncode == 1 and "not http on loopback" in proc.stdout, proc.stdout
+
+
+# --- the front door's route -----------------------------------------------------------
+
+
+def test_caddy_routes_the_metrics_engine_api_through_its_relay_but_not_its_page():
+    """/api/metrics-engine/* reaches metrics-engine with the prefix stripped, through its own
+    container's gateway relay, metrics-engine:8180 (plan Revision 8: the container's only
+    listener on the network; compose relays it to 127.0.0.1:8086). Caddy adds and relaxes
+    nothing: metrics-engine enforces its own bearer token. Its root page is the one route
+    Caddy answers itself (404): it loads Chart.js from a CDN."""
+    text = CADDYFILE.read_text()
+    m = re.search(r"^\thandle_path /api/metrics-engine/\* \{\n\t\t@ui path /\n"
+                  r"\t\trespond @ui \"Not found\" 404\n"
+                  r"\t\treverse_proxy metrics-engine:8180\n\t\}$", text, re.M)
+    assert m, "no /api/metrics-engine/* route to metrics-engine:8180 in the Caddyfile"
+    route = text[text.index("handle_path /api/metrics-engine/*"):]
+    route = route[:route.index("\n\t}\n")]
+    assert "header" not in route and "Authorization" not in route
 
 
 # --- the launcher --------------------------------------------------------------------
