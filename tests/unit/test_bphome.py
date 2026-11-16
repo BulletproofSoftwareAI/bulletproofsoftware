@@ -1061,8 +1061,10 @@ def free_port() -> int:
 
 def test_default_sources_cover_every_light(secrets_dir):
     sources = probes.default_sources(SecretStore(secrets_dir), ProjectCache())
-    covered = [n for s in sources for n in s.lights]
+    # metrics-outcomes fills the System view's task-outcomes panel (Task 2.5), not a light.
+    covered = [n for s in sources for n in s.lights if n != "metrics-outcomes"]
     assert sorted(covered) == sorted(NAMES)
     assert {s.key for s in sources} == {"first-start", "postgres", "qdrant", "valkey",
-                                        "event-router", "metrics-engine", "workspace", "front"}
+                                        "event-router", "metrics-engine", "workspace", "front",
+                                        "metrics-outcomes"}
     assert set(WORDS) == {"green", "amber", "red", "checking", "stale"}
