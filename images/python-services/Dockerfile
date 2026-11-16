@@ -86,10 +86,18 @@ RUN set -eu; py=/usr/lib/python3.14; \
     if [ -n "$left" ]; then echo "left behind: $left" >&2; exit 1; fi
 
 # fontconfig's cache, built here as root, so WeasyPrint finds the fonts on the
-# read-only root without writing one (no service user has a home); fc-list must
-# then list the Liberation fonts.
-RUN set -eu; fc-cache -s -f >/dev/null; \
-    fc-list | grep -q 'Liberation Sans' || { echo "fontconfig lists no Liberation Sans" >&2; exit 1; }
+# read-only root without writing one (no service user has a home). fontconfig trusts a
+# font directory's cache only while the directory's mtime, to the nanosecond, is the
+# one it recorded, and an image layer keeps whole seconds only (measured 2026-11-16:
+# otherwise every service process printed "Fontconfig error: No writable cache
+# directories" and rescanned the fonts). So each font directory first gets its own
+# whole second; then no font directory may keep a fraction, and fc-list, run as an
+# unprivileged uid that can write no cache, must list Liberation Sans and print nothing
+# on stderr.
+RUN set -eu; python3 -I -c 'import os; [os.utime(d, ns=(os.stat(d).st_mtime_ns // 10**9 * 10**9,) * 2) for d, _, _ in os.walk("/usr/share/fonts")]'; \
+    fc-cache -s -f >/dev/null; \
+    python3 -I -c 'import os, sys; bad = [d for d, _, _ in os.walk("/usr/share/fonts") if os.stat(d).st_mtime_ns % 10**9]; sys.exit("font directories with a fractional mtime: %s" % bad if bad else 0)'; \
+    python3 -I -c 'import os, subprocess, sys; os.setgroups([]); os.setgid(65534); os.setuid(65534); r = subprocess.run(["fc-list"], capture_output=True, text=True, env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent"}); ok = r.returncode == 0 and not r.stderr and "Liberation Sans" in r.stdout; sys.exit(0 if ok else "fontconfig as an unprivileged user: exit %d, stderr %r" % (r.returncode, r.stderr[:300]))'
 
 # event-router and docs-portal (venvs without pip), and the shared secret helper with
 # its reader (secretfile.py, which the helper runs for every read; step A review 4) and
