@@ -13,10 +13,11 @@ line of reason on stdout. It exercises the service, not a port:
      event-router runs in its own container, so this goes where the ingest goes: that
      container's gateway relay, event-router:8180, which lets metrics-engine through. A
      refused or missing router leaves metrics-engine serving its numbers but not
-     counting new events: that is degraded, not broken. It exits 0 with a line that
-     starts "metrics-engine: degraded:" and names the cause, because an exit of 2 makes
-     the container unhealthy (the image's healthcheck counts it so, the shared rule
-     until Task 3.5 decides how degraded maps to a light); the home app reads the text.
+     counting new events: that is degraded, not broken. It exits 2, the health
+     contract's amber, with a line that starts "metrics-engine: degraded:" and names the
+     cause. (It used to exit 0 so that a degraded service could not stop the front door;
+     since Revision 8 the front door waits for no service, so the light is amber as the
+     contract says. Docker counts amber as unhealthy until Task 3.5 decides otherwise.)
 Both tokens are read through /opt/bp/lib/secret (a missing, malformed or placeholder
 value is refused), only into memory, and sent in a header; neither is ever printed.
 
@@ -155,7 +156,7 @@ def main() -> int:
         return 1
     if degraded:
         print(f"metrics-engine: degraded: version {version} serves its outcomes but {degraded}")
-        return 0
+        return 2
     print(f"metrics-engine: ok: version {version}, token enforced, outcomes readable ({total} "
           f"task{'' if total == 1 else 's'} finished in 24 h), pulling from event-router")
     return 0
