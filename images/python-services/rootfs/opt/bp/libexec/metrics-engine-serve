@@ -1,0 +1,88 @@
+#!/opt/bp/metrics-engine/venv/bin/python3 -I
+"""metrics-engine-serve: run metrics-engine on 127.0.0.1:8086 with its secrets.
+
+Started by /opt/bp/services/metrics-engine/run, which stack-gateway runs as the
+container's own non-root user (plan Revision 8). Both secrets bulletproofsoftware-init
+wrote into this container's one secrets directory, /secrets/metrics-engine, are read
+through /opt/bp/lib/secret, which refuses a missing, empty, malformed or known-placeholder
+value; either refusal stops the start (the gateway restarts the service with
+backoff, and the health check reports red meanwhile):
+  - metrics-engine/api-token, the API's bearer token. metrics-engine 1.3.0 reads
+    METRICS_API_TOKEN from os.environ on every request (app/api_auth.py) and has
+    no file form, so the value is put into this process's environment after it
+    started and stays there: it is never in an argv, never in the environment the
+    process was started with (so not in /proc/<pid>/environ), and the app starts
+    no child process that could inherit it.
+  - metrics-engine/event-router-token, init's copy of event-router's token. The
+    component reads it itself, from the file EVENT_ROUTER_TOKEN_FILE names, on
+    every sync of its pull ingest (app/ingest.py); this launcher only checks that
+    the helper accepts it and points the variable at it.
+EVENT_ROUTER_TOKEN (which would win over the file) and METRICS_BACKFILL_HMAC_SECRET
+(the signed cost backfill stays off: POST /api/backfill/costs answers 503) are
+removed if present.
+
+Environment (set by the run script): SQLITE_PATH and EVENT_ROUTER_URL for the
+app; BP_SECRET (default /opt/bp/lib/secret); BP_SECRETS_DIR (default /secrets);
+BP_METRICS_ENGINE_HOST and BP_METRICS_ENGINE_PORT (default 127.0.0.1, 8086).
+
+Exit codes: 1 a secret is not usable; otherwise uvicorn's.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from collections.abc import MutableMapping
+
+APP_ROOT = "/opt/bp/metrics-engine"
+NEVER_PASSED = ("EVENT_ROUTER_TOKEN", "METRICS_BACKFILL_HMAC_SECRET")
+
+
+def read_secret(env: MutableMapping[str, str], name: str, label: str) -> str | None:
+    helper = env.get("BP_SECRET", "/opt/bp/lib/secret")
+    try:
+        proc = subprocess.run([helper, "metrics-engine", name], capture_output=True, text=True,
+                              timeout=15, stdin=subprocess.DEVNULL, env=dict(env))
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print(f"metrics-engine-serve: cannot run the secret helper: {exc.__class__.__name__}",
+              file=sys.stderr)
+        return None
+    if proc.returncode != 0:
+        reason = (proc.stderr.strip().splitlines() or [f"exit code {proc.returncode}"])[0]
+        print(f"metrics-engine-serve: {label} is not usable: {reason}", file=sys.stderr)
+        return None
+    return proc.stdout.strip() or None
+
+
+def prepare(env: MutableMapping[str, str]) -> int:
+    """Put the app's settings into ``env``; 0 when it may start, 1 when it must not."""
+    for name in NEVER_PASSED:
+        env.pop(name, None)
+    token = read_secret(env, "api-token", "the API token")
+    if token is None:
+        return 1
+    if read_secret(env, "event-router-token", "its copy of event-router's token") is None:
+        return 1
+    root = env.get("BP_SECRETS_DIR", "/secrets").rstrip("/") or "/"
+    env["EVENT_ROUTER_TOKEN_FILE"] = os.path.join(root, "metrics-engine", "event-router-token")
+    env["METRICS_API_TOKEN"] = token
+    return 0
+
+
+def main() -> int:
+    if prepare(os.environ) != 0:
+        return 1
+    sys.path.insert(0, APP_ROOT)
+    import uvicorn  # noqa: E402  (after the settings, which app.config reads at import)
+    from app.main import app  # noqa: E402
+
+    host = os.environ.get("BP_METRICS_ENGINE_HOST", "127.0.0.1")
+    port = int(os.environ.get("BP_METRICS_ENGINE_PORT", "8086"))
+    uvicorn.run(app, host=host, port=port, workers=1, proxy_headers=False, server_header=False,
+                log_level="info")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,163 @@
+#!/usr/bin/python3 -I
+"""data/check (metrics-engine): does the metrics engine do its job?
+
+The plan's health contract: exit 0 when the function works, 2 when it works but is
+degraded (amber), 1 when it is broken, one line of reason on stdout. It exercises the
+service, not a port:
+  1. GET /health answers 200 with status "ok" from metrics-engine;
+  2. GET /api/outcomes?period=24h without a token is refused with 401 (the token gate
+     is on; 503 means the service runs without its token);
+  3. the same request with the API token answers 200 with the outcome metrics, which
+     reads its SQLite store on the metrics-engine-data volume;
+  4. its input: event-router accepts metrics-engine's copy of the router's token for
+     GET /events, the read its pull ingest makes every minute. A refused or missing
+     router leaves metrics-engine serving its numbers but not counting new events, so
+     that is amber (exit 2), not red.
+Both tokens are read through /opt/bp/lib/secret (a missing, malformed or placeholder
+value is refused), only into memory, and sent in a header; neither is ever printed.
+
+Environment: BP_METRICS_ENGINE_URL (default http://127.0.0.1:8086) and
+BP_EVENT_ROUTER_URL (default http://127.0.0.1:8085), both loopback only; BP_SECRET
+(default /opt/bp/lib/secret); BP_CHECK_REQUEST_TIMEOUT (seconds per request,
+default 1.5).
+"""
+
+from __future__ import annotations
+
+import http.client
+import json
+import os
+import subprocess
+import sys
+import urllib.parse
+
+LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+OUTCOMES = "/api/outcomes?period=24h"
+
+
+class Broken(Exception):
+    """The check's one line of reason (red)."""
+
+
+def target(var: str, default: str, timeout: float) -> tuple[str, int, float]:
+    url = urllib.parse.urlsplit(os.environ.get(var, default))
+    if url.scheme != "http" or url.hostname not in LOOPBACK:
+        raise Broken(f"refusing a {var} that is not http on loopback: {url.geturl()!r}")
+    return url.hostname, url.port or 80, timeout
+
+
+def request(conn_args: tuple[str, int, float], path: str,
+            headers: dict[str, str] | None = None) -> tuple[int, bytes]:
+    host, port, timeout = conn_args
+    conn = http.client.HTTPConnection(host, port, timeout=timeout)
+    try:
+        conn.request("GET", path, headers={"User-Agent": "bp-check", **(headers or {})})
+        resp = conn.getresponse()
+        return resp.status, resp.read(65536)
+    finally:
+        conn.close()
+
+
+def read_secret(name: str, label: str) -> str:
+    helper = os.environ.get("BP_SECRET", "/opt/bp/lib/secret")
+    try:
+        proc = subprocess.run([helper, "metrics-engine", name], capture_output=True, text=True,
+                              timeout=5, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise Broken(f"cannot run the secret helper: {exc.__class__.__name__}") from None
+    if proc.returncode != 0:
+        reason = (proc.stderr.strip().splitlines() or [f"exit code {proc.returncode}"])[0]
+        raise Broken(f"{label} is not usable: {reason}")
+    return proc.stdout.strip()
+
+
+def check_service(timeout: float) -> tuple[str, int]:
+    """Steps 1 to 3; returns the version and the tasks finished in the last 24 h."""
+    me = target("BP_METRICS_ENGINE_URL", "http://127.0.0.1:8086", timeout)
+    try:
+        status, body = request(me, "/health")
+    except (OSError, http.client.HTTPException) as exc:
+        raise Broken(f"GET /health failed: {exc.__class__.__name__}: {exc} (is it running?)") \
+            from None
+    if status != 200:
+        raise Broken(f"GET /health answered {status}")
+    try:
+        health = json.loads(body)
+        if not isinstance(health, dict):
+            raise ValueError
+    except ValueError:
+        raise Broken("GET /health did not answer JSON") from None
+    if health.get("status") != "ok":
+        raise Broken(f"GET /health reports status {health.get('status')!r}")
+    if health.get("service") != "metrics-engine":
+        raise Broken(f"GET /health is not metrics-engine's (service {health.get('service')!r})")
+
+    try:
+        status, _ = request(me, OUTCOMES)
+    except (OSError, http.client.HTTPException) as exc:
+        raise Broken(f"unauthenticated GET /api/outcomes failed: {exc.__class__.__name__}") \
+            from None
+    if status == 503:
+        raise Broken("the service runs without its API token (GET /api/outcomes answered 503)")
+    if status != 401:
+        raise Broken(f"the token gate is off: GET /api/outcomes without a token answered {status}")
+
+    token = read_secret("api-token", "the API token")
+    try:
+        status, body = request(me, OUTCOMES, {"Authorization": f"Bearer {token}"})
+    except (OSError, http.client.HTTPException) as exc:
+        raise Broken(f"GET /api/outcomes with the token failed: {exc.__class__.__name__}") \
+            from None
+    finally:
+        token = ""
+    if status != 200:
+        raise Broken(f"GET /api/outcomes with the token answered {status}")
+    try:
+        total = json.loads(body)["completion_rate"]["total"]
+        if isinstance(total, bool) or not isinstance(total, int) or total < 0:
+            raise TypeError
+    except (ValueError, KeyError, TypeError):
+        raise Broken("GET /api/outcomes did not return the outcome metrics") from None
+    return str(health.get("version")), total
+
+
+def check_pull(timeout: float) -> str | None:
+    """Step 4; None when event-router accepts metrics-engine's copy, else the amber reason."""
+    router = target("BP_EVENT_ROUTER_URL", "http://127.0.0.1:8085", timeout)
+    token = read_secret("event-router-token", "its copy of event-router's token")
+    try:
+        status, _ = request(router, "/events?limit=1", {"Authorization": f"Bearer {token}"})
+    except (OSError, http.client.HTTPException) as exc:
+        return f"cannot pull events: event-router is not reachable ({exc.__class__.__name__})"
+    finally:
+        token = ""
+    if status in (401, 403):
+        return (f"cannot pull events: event-router refused metrics-engine's copy of its token "
+                f"(HTTP {status})")
+    if status != 200:
+        return f"cannot pull events: event-router answered GET /events with {status}"
+    return None
+
+
+def main() -> int:
+    try:
+        timeout = float(os.environ.get("BP_CHECK_REQUEST_TIMEOUT", "1.5"))
+    except ValueError:
+        print("metrics-engine: BP_CHECK_REQUEST_TIMEOUT must be a number of seconds")
+        return 1
+    try:
+        version, total = check_service(timeout)
+        degraded = check_pull(timeout)
+    except Broken as exc:
+        print(f"metrics-engine: {exc}")
+        return 1
+    if degraded:
+        print(f"metrics-engine: {degraded}")
+        return 2
+    print(f"metrics-engine: ok: version {version}, token enforced, outcomes readable ({total} "
+          f"task{'' if total == 1 else 's'} finished in 24 h), pulling from event-router")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -37,6 +37,9 @@ LIGHTS: tuple[LightSpec, ...] = (
     LightSpec("event-router", "Event router", "event-router",
               "Run docker compose logs event-router to see why, then docker compose up -d "
               "event-router"),
+    LightSpec("metrics-engine", "Metrics engine", "metrics-engine",
+              "Run docker compose logs metrics-engine to see why, then docker compose up -d "
+              "metrics-engine"),
     LightSpec("workspace", "Workspace", "workspace",
               "Run docker compose logs workspace to see why, then docker compose up -d "
               "workspace"),
