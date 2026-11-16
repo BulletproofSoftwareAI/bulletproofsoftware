@@ -46,10 +46,43 @@ SEED_VOLUMES: dict[str, tuple[str, str]] = {"work": ("/work", WORK_SEED_USER),
                                             "state": ("/state", "7000:7000")}
 _SUFFIX_RE = re.compile(r"^[0-9a-f]{8}$")
 _PORT_LINE_RE = re.compile(r"^(\[[0-9A-Fa-f:]+\]|[0-9]{1,3}(?:\.[0-9]{1,3}){3}):([0-9]{1,5})$")
+# Plan Revision 8: each -python-services container runs one service as its gateway's child,
+# and there is no s6 to stop or start it. A test that needs the service down signals that
+# process, found by its command line (what the kernel runs for /opt/bp/services/<svc>/run's
+# exec); each component task adds its row.
+SERVICE_COMMANDS: dict[str, str] = {
+    "event-router": "/opt/bp/event-router/venv/bin/python3 -I /opt/bp/libexec/event-router-serve",
+}
+SERVICE_SIGNALS = ("STOP", "CONT", "KILL", "TERM")
 
 
 class HarnessError(AssertionError):
     """The stack did not behave as a test expects; the message carries the evidence."""
+
+
+def signal_command(service: str, sig: str) -> list[str]:
+    """argv, run in ``service``'s container, that sends SIG``sig`` to the service process the
+    gateway runs there and prints each pid it signalled, one per line."""
+    if service not in SERVICE_COMMANDS:
+        raise ValueError(f"no command line is known for service {service!r}")
+    if sig not in SERVICE_SIGNALS:
+        raise ValueError(f"signal must be one of {', '.join(SERVICE_SIGNALS)}, got {sig!r}")
+    prefix = SERVICE_COMMANDS[service]
+    script = ('for f in /proc/[0-9]*/cmdline; do '
+              'c=$(tr "\\0" " " < "$f" 2>/dev/null) || continue; '
+              'case "$c" in "$1 "*) p=${f#/proc/}; p=${p%/cmdline}; '
+              'kill -"$2" "$p" && echo "$p";; esac; done')
+    return ["sh", "-c", script, "signal", prefix, sig]
+
+
+def signal_service(stack: "Stack", service: str, sig: str) -> list[int]:
+    """Send SIG``sig`` to ``service``'s process in its container (the gateway's child); returns
+    the pids signalled (none when the service is not running)."""
+    proc = stack.exec(service, signal_command(service, sig))
+    if proc.returncode != 0:
+        raise HarnessError(f"signalling {service} with SIG{sig} exited {proc.returncode}: "
+                           f"{proc.stderr.strip()[-500:]}")
+    return [int(p) for p in proc.stdout.split()]
 
 
 # --- pure helpers ------------------------------------------------------------
