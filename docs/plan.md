@@ -260,6 +260,18 @@ repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/plan.md (github.com/Bulle
 >
 > **Known limit (accepted by the owner, 2026-11-15).** A store step's check that detaches a child into a new session, or kills its own supervisor, can leave a process running after the time limit. This was accepted because checks are trusted code shipped in the image, and the one-shot container's exit ends every process in it. A kernel-level reaper (a cgroup or PID namespace owned by the runner) was considered and not built.
 
+> [!important] Revision 8 (2026-11-15): one container per service; read after Revision 7
+> **Owner ruling (2026-11-15):** each service runs in its own container, started from its runtime's shared role image, mounting only its own secret directory. Not chosen: shared service containers; per-service users under a root supervisor. Reason: services sharing uid 7100 in `-python-services` could read each other's secrets (Task 2.7 review).
+> - **Global:** "Each service has its own user" now holds per container (uid table in `images/python-services/rootfs/opt/bp/etc/services`; Node and browser images likewise). Every service binds 127.0.0.1 in its own container; its gateway (`stack-gateway`, the entrypoint) is the one listener on `internal`, relay `:8180`, health `:8099`, peers limited to `BP_GATEWAY_ALLOW`. No s6 in service containers; `init: true`. Container names `bulletproofsoftware-<service>`.
+> - **Supersedes:** Revision 2's "Python services into `-python-services`, Node into `-node-services`"; Revision 3 "Non-root: s6-overlay runs non-root in -python-services and -node-services"; Revision 6 call 3 for service containers (front keeps Caddy and bphome on 7200 until Milestone 3's check), call 4 (one light per long-running container, no s6 expansion, no `COVERED_BY`), call 5 (one entry per container). Restores Revision 3's "each container mounts only its own secrets directory": exactly one `/secrets/<own>` per container; shared values go through `etc/shared-secrets`.
+> - **Milestone 2:** each component task adds `/opt/bp/services/<name>/{run,data/check}`, its compose block, uid, secret rows, light and container test by the step B checklist in `_handoff/2026-11-15/spec-rev8-one-container-per-service.md`. `front` waits for init and firststart, not for any service. Task 2.4 targets `http://<service>:8180` with copied tokens and adds `event-router` to each target's allow-list. Task 2.11: the gateway restarts its child with backoff and reports restarts, the last exit and OOM (`memory.events`) in `/healthz/services`; the test sets `mem_limit` on one container. Task 2.12: the gateway's lazy start replaces the s6 oneshot.
+> - **Milestone 6:** the scheduler is its own container on the Python image. **Milestone 4:** its spec check applies this rule to the terminal and the exporter.
+> - **Memory:** Task 1.6 is re-run after step A, each component task records its container's idle RAM, and the 8 GB check (Decision 3) uses the per-container sum.
+>
+> **Owner's answers (2026-11-15) to the spec's "for the owner to check":** (1) `front` keeps Caddy and bphome together on uid 7200 until Milestone 3's spec check; (2) a2a-gateway's audit sink gets a copy of event-router's token through `shared-secrets` (Task 2.7); (3) the Node role image installs the stack's one Python and runs the same gateway (Task 2.2); (4) no per-container `mem_limit` until the per-container figures are measured.
+>
+> **Step A, as built (2026-11-16).** One pull request in three slices: S1 the image (no s6, the gateway as entrypoint with its run mode, restart backoff and single-entry `/healthz/services`, the `services` uid table, the one-service health check, `init: true`); S2 compose and rules (`python-services` becomes `event-router`, the `x-python-service` anchor, the Caddy route, `front`'s dependencies, the light and probe, every test rule in the spec's call 11, the goldens and the docs below); S3 the container tests, `build/measure.py` for per-service containers, the README and the dev notes. The test rules changed, each with its reason, are listed in `docs/rev8-step-a-test-rules.md`. The facts measured before building on them are in `docs/base-images.md` ("One container per service (plan Revision 8, step A)").
+
 # bulletproofsoftware All-in-One Container Implementation Plan
 
 > **Execution (the owner, 2026-11-08): the conductor runs this plan** (`/conductor-dev:conduct` in this repo, enabled in `.claude/settings.json`). This replaces the earlier subagent-driven choice. Its intent block comes from design §3.6 Intent Engineering. Done so far: Task 0.1 Steps 1 and 2.
@@ -308,9 +320,9 @@ These are the design's five open questions, with the recommended answers this pl
 
 - Image name `ghcr.io/bulletproofsoftware-ai/bulletproofsoftware`. The container name in every doc and test is `bulletproofsoftware`.
 - Platforms `linux/amd64` and `linux/arm64`. The build fails on any other `TARGETARCH`; it never silently falls back to amd64.
-- Only Caddy is published, as `127.0.0.1:8080:8080`. Every other listener binds to 127.0.0.1 inside the container.
+- Only Caddy is published, as `127.0.0.1:8080:8080`. Every other listener binds to 127.0.0.1 inside the container. (Revision 8: each service binds 127.0.0.1 in its own container; that container's gateway, `stack-gateway`, is its one listener on the `internal` network, relay `:8180` and health `:8099`, and accepts only the peers its `BP_GATEWAY_ALLOW` names.)
 - No Docker socket, no `--privileged`, no host network, no added capabilities.
-- Nothing runs as root after start. Each service has its own user. The terminal user is `bp`, and the home app runs as user `bphome`.
+- Nothing runs as root after start. Each service has its own user. The terminal user is `bp`, and the home app runs as user `bphome`. (Revision 8: this holds per container. Each service runs in its own container as its own uid, from the uid table `images/python-services/rootfs/opt/bp/etc/services` for the Python image, and the Node and browser images likewise; `front` keeps Caddy and the home app together on 7200 until Milestone 3's spec check, Revision 6 call 3.)
 - All persistent state lives under `/data`, a named volume. Secrets live in `/data/secrets/<service>/`, mode 0600, owned by that service's user.
 - Generated secrets are random, at least 32 bytes, per install.
 - Each service refuses to start if a secret equals a known placeholder. The list is in `rootfs/opt/bp/etc/placeholders.txt`.
@@ -343,7 +355,8 @@ build/
   check_arch.sh                    # fails unless TARGETARCH in {amd64, arm64}
   components/<name>.sh             # installs one component into /opt/bp/<name>
 rootfs/                            # copied into / of the image
-  etc/s6-overlay/s6-rc.d/<svc>/    # one dir per service: type, run, dependencies.d/, data/check
+  opt/bp/services/<svc>/           # one dir per service: run, data/check (Revision 8; no s6)
+  opt/bp/etc/services              # "<service> <uid>": one user per service (Revision 8)
   etc/caddy/Caddyfile
   opt/bp/bin/bp                    # CLI: status | backup | restore | doctor
   opt/bp/etc/placeholders.txt      # known placeholder secrets, one per line
@@ -365,7 +378,7 @@ docs/design.md  docs/plan.md  docs/operating.md
 ```
 
 Interfaces shared across tasks:
-- **Health contract.** Every service directory has `data/check`, an executable that exits 0 when the function works, 1 when it's broken and 2 for "degraded (amber)", printing one line of reason. The home app and `bp status` both run these checks.
+- **Health contract.** Every service directory has `data/check` (Revision 8: `/opt/bp/services/<svc>/data/check`), an executable that exits 0 when the function works, 1 when it's broken and 2 for "degraded (amber)", printing one line of reason. The home app and `bp status` both run these checks. (Revision 8: each container's gateway runs its service's check for `GET /healthz/services`, and its Docker health check runs the same check, then the gateway's self-check.)
 - **Secrets contract.** `/opt/bp/lib/secret <service> <name>` prints the secret, generating it if absent. It refuses if the value is in `placeholders.txt`. Only the service's user can read it, and so only that user can run this for it.
 - **First-start contract** (Revision 7). Every-start steps, `/opt/bp/lib/firststart/NN-<step>.sh`, run in order in `init` on every start, unmarked, and each is idempotent. Store steps, `/opt/bp/lib/firststart-stores/NN-<name>.sh`, run in order in `firststart` (`init stores`), once each, and must be safe to repeat from any point. Each writes `/state/firststart/<name>.done` on success; an optional `NN-<name>.check` that fails makes its marker stale.
 - **State flags** (Revision 7: the `state` volume). `/state/version` holds the image version that last ran migrations. `/state/setup-complete` is written by the home app when setup finishes.
@@ -526,9 +539,11 @@ The deliverable is an image that builds for both architectures and starts the st
 ## Milestone 2: every service inside, with first start
 
 The steps in each task follow Milestone 1's pattern: failing container test, implement, pass, commit. Each component task:
-- adds `build/components/<name>.sh`, the s6 service, `data/check` and a Caddy route;
-- adds its secrets through `secret`, its user, and its data directory under `/data/<name>`;
-- is tested by `tests/container/test_<name>.py` with at least: health check OK, auth enforced, the service runs as its own user, and its listener is loopback-only.
+- adds `build/components/<name>.sh`, its service directory `/opt/bp/services/<name>/{run,data/check}` and a Caddy route (Revision 8: no s6 service; `handle_path /api/<name>/*` goes to `<name>:8180`);
+- adds its secrets through `secret`, its user (a row in the image's `services` table), its own container (a compose block on the `x-python-service` anchor) and its data volume at `/data/<name>`;
+- is tested by `tests/container/test_<name>.py` with at least: health check OK, auth enforced, the service runs as its own user, it sees only its own secrets, and its listener is loopback-only (reachable only through its gateway, from the peers its allow-list names).
+
+Revision 8's step B checklist (`_handoff/2026-11-15/spec-rev8-one-container-per-service.md`, call 10) lists every row each component task adds.
 
 Where a component repo needs a change, the task makes that change in the component repo first. It's released with its own tag, and `components.lock` is bumped.
 
@@ -540,7 +555,7 @@ Revision 7's calls are this task's spec; this text summarises them.
   - a marked step is skipped unless its `NN-<name>.check` exits non-zero; the marker is then stale and the step runs again;
   - every event is one line of `/state/firststart/log`.
 - The four every-start steps in `lib/firststart/` stay unmarked, in `init`.
-- `front` stays closed until first start completes: `python-services` waits for `firststart` completed successfully, and `front` waits for `python-services`. The progress page is Task 3.1's.
+- `front` stays closed until first start completes: `python-services` waits for `firststart` completed successfully, and `front` waits for `python-services`. (Revision 8: `front` waits for `init` and `firststart` completed itself, and for no service.) The progress page is Task 3.1's.
 - The first store steps are `10-postgres-health-role` (creates or reconciles `bp_health`, with pg8000 from `images/init/requirements.txt`) and `20-qdrant-health-collection` (creates the `bp_health` collection).
 - Tests:
   - `test_first_start_runs_each_step_once`;
@@ -569,7 +584,7 @@ Revision 7's calls are this task's spec; this text summarises them.
 
 ### Task 2.4: event-router bridge wiring
 
-- Set `METRICS_ENGINE_BASE_URL`, `RUNTIME_SECURITY_URL` and `ECONOMICS_EVENTS_URL` to the loopback services.
+- Set `METRICS_ENGINE_BASE_URL`, `RUNTIME_SECURITY_URL` and `ECONOMICS_EVENTS_URL` to the loopback services. (Revision 8: to `http://<service>:8180`, each target's gateway; the bridge sends each target that target's token, copied to event-router through `shared-secrets` as `<target> <token-name> event-router`, and each target adds `event-router` to its `BP_GATEWAY_ALLOW`.)
 - Test: `test_event_reaches_metrics`, which posts an event and checks that metrics-engine counts it.
 
 ### Task 2.5: metrics-engine
@@ -611,12 +626,12 @@ Revision 7's calls are this task's spec; this text summarises them.
 
 ### Task 2.11: Crash and out-of-memory reporting
 
-- Each `data/check` distinguishes "not running". An s6 `finish` script records the exit reason, including OOM kills (exit 137 with the cgroup `oom_kill` counter incremented), to `/data/state/svc/<name>.last-exit`.
-- Test: `test_oom_killed_service_reported` (Review Focus 4): run the container with a tiny memory limit for one target service via a test hook. `bp status` shows `metrics-engine: red (out of memory)`.
+- Each `data/check` distinguishes "not running". ~~An s6 `finish` script records the exit reason, including OOM kills (exit 137 with the cgroup `oom_kill` counter incremented), to `/data/state/svc/<name>.last-exit`.~~ (Revision 8: there is no s6. Each container's gateway already restarts its child with backoff and keeps the restart count and the last exit, shown in `/healthz/services` and red while the child is down; this task adds the OOM reason from the container's `memory.events` `oom_kill` counter. No Docker socket.)
+- Test: `test_oom_killed_service_reported` (Review Focus 4): ~~run the container with a tiny memory limit for one target service via a test hook~~ (Revision 8: `compose.test.yaml` sets `mem_limit` on the target service's own container). `bp status` shows `metrics-engine: red (out of memory)`.
 
 ### Task 2.12: (Only if Task 1.6 or a re-measurement exceeds the 8 GB target) on-demand start
 
-- codehardener's scanner and Chromium-backed services start on first request, through an s6 oneshot triggered by Caddy's first proxy hit.
+- codehardener's scanner and Chromium-backed services start on first request, ~~through an s6 oneshot triggered by Caddy's first proxy hit~~ (Revision 8: through the gateway's lazy mode, `BP_GATEWAY_LAZY=1`: it listens at once, starts its child on the first relayed connection and stops it after `BP_GATEWAY_IDLE_S`).
 - Test: `test_ondemand_service_starts_on_first_request`.
 
 ---
@@ -780,6 +795,8 @@ Tests:
 ---
 
 ## Milestone 6: built-in scheduler replacing n8n (Decision 1, recommended answer)
+
+(Revision 8: the scheduler runs in its own container, `bulletproofsoftware-scheduler`, on the `-python-services` image as uid 7107, with its own secrets directory and volume.)
 
 *If the owner chooses the n8n embed licence:* replace this milestone with "6-alt: bundle n8n, import memory's 33 and codehardener's workflows with in-container URLs and generated credentials, n8n owner login through Task 3.4". *If he chooses user-supplied n8n:* "6-alt2: connect to an external n8n URL from settings, plus an amber light".
 

@@ -19,6 +19,97 @@
   },
   "secrets": {},
   "services": {
+    "event-router": {
+      "build": {
+        "additional_contexts": {
+          "bpbuild": "build",
+          "bpcomponents": ".build/components",
+          "bpinit": "images/init/rootfs"
+        },
+        "context": "images/python-services",
+        "dockerfile": "Dockerfile"
+      },
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": null,
+      "container_name": "bulletproofsoftware-event-router",
+      "depends_on": {
+        "init": {
+          "condition": "service_completed_successfully",
+          "required": true
+        }
+      },
+      "entrypoint": null,
+      "environment": {
+        "BP_GATEWAY_ALLOW": "front",
+        "BP_GATEWAY_FORWARD": "8180:8085",
+        "BP_SERVICE": "event-router"
+      },
+      "group_add": [
+        "7004"
+      ],
+      "healthcheck": {
+        "interval": "10s",
+        "retries": 6,
+        "start_period": "30s",
+        "test": [
+          "CMD",
+          "/opt/bp/bin/healthcheck"
+        ],
+        "timeout": "5s"
+      },
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-python-services:dev",
+      "init": true,
+      "keys": [
+        "build",
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "environment",
+        "group_add",
+        "healthcheck",
+        "image",
+        "init",
+        "networks",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "networks": {
+        "internal": null
+      },
+      "read_only": true,
+      "restart": "unless-stopped",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7100:7100",
+      "volumes": [
+        {
+          "source": "event-router-data",
+          "target": "/data/event-router",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "secrets",
+          "target": "/secrets/event-router",
+          "type": "volume",
+          "volume": {
+            "subpath": "event-router"
+          }
+        }
+      ]
+    },
     "firststart": {
       "cap_drop": [
         "ALL"
@@ -106,12 +197,12 @@
       "command": null,
       "container_name": "bulletproofsoftware-front",
       "depends_on": {
-        "init": {
+        "firststart": {
           "condition": "service_completed_successfully",
           "required": true
         },
-        "python-services": {
-          "condition": "service_healthy",
+        "init": {
+          "condition": "service_completed_successfully",
           "required": true
         }
       },
@@ -360,113 +451,6 @@
           "type": "volume",
           "volume": {
             "subpath": "postgres"
-          }
-        }
-      ]
-    },
-    "python-services": {
-      "build": {
-        "additional_contexts": {
-          "bpbuild": "build",
-          "bpcomponents": ".build/components",
-          "bpinit": "images/init/rootfs"
-        },
-        "context": "images/python-services",
-        "dockerfile": "Dockerfile"
-      },
-      "cap_drop": [
-        "ALL"
-      ],
-      "command": null,
-      "container_name": "bulletproofsoftware-python-services",
-      "depends_on": {
-        "firststart": {
-          "condition": "service_completed_successfully",
-          "required": true
-        },
-        "init": {
-          "condition": "service_completed_successfully",
-          "required": true
-        },
-        "postgres": {
-          "condition": "service_healthy",
-          "required": true
-        },
-        "qdrant": {
-          "condition": "service_healthy",
-          "required": true
-        },
-        "valkey": {
-          "condition": "service_healthy",
-          "required": true
-        }
-      },
-      "entrypoint": null,
-      "environment": {
-        "BP_GATEWAY_ALLOW": "front",
-        "BP_GATEWAY_FORWARD": "8180:8085",
-        "BP_SERVICE": "event-router"
-      },
-      "group_add": [
-        "7004"
-      ],
-      "healthcheck": {
-        "interval": "10s",
-        "retries": 6,
-        "start_period": "30s",
-        "test": [
-          "CMD",
-          "/opt/bp/bin/healthcheck"
-        ],
-        "timeout": "5s"
-      },
-      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-python-services:dev",
-      "init": true,
-      "keys": [
-        "build",
-        "cap_drop",
-        "command",
-        "container_name",
-        "depends_on",
-        "entrypoint",
-        "environment",
-        "group_add",
-        "healthcheck",
-        "image",
-        "init",
-        "networks",
-        "read_only",
-        "restart",
-        "security_opt",
-        "tmpfs",
-        "user",
-        "volumes"
-      ],
-      "networks": {
-        "internal": null
-      },
-      "read_only": true,
-      "restart": "unless-stopped",
-      "security_opt": [
-        "no-new-privileges:true"
-      ],
-      "tmpfs": [
-        "/tmp"
-      ],
-      "user": "7100:7100",
-      "volumes": [
-        {
-          "source": "event-router-data",
-          "target": "/data/event-router",
-          "type": "volume"
-        },
-        {
-          "read_only": true,
-          "source": "secrets",
-          "target": "/secrets/event-router",
-          "type": "volume",
-          "volume": {
-            "subpath": "event-router"
           }
         }
       ]

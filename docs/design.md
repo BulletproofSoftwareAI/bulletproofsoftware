@@ -25,15 +25,16 @@ repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/design.md (github.com/Bul
 - **Upgrade:** download the new release's `compose.yaml` and `images.lock`, then `docker compose --env-file images.lock pull && docker compose --env-file images.lock up -d`.
 - **Own images are named by digest.** `images.lock` sets `BP_INIT_IMAGE`, `BP_PYTHON_SERVICES_IMAGE`, `BP_WORKSPACE_IMAGE` (Task 1.8) and `BP_FRONT_IMAGE` to `name@sha256:...` references, written by the release build from the digests the registry returned and checked by `build/check_images_lock.py`. `compose.yaml` has no default reference: without the file (or `--env-file dev.env`, which names the locally built `:dev` images for a local build) compose stops with an error, so an install never follows a tag that can be re-pointed.
 
-**Containers in `bulletproofsoftware`, grouped by runtime so each patch cycle is shared**
+**Containers in `bulletproofsoftware`: one per service, each runtime with one role image so each patch cycle is shared** (plan Revision 8, 2026-11-15: each service runs in its own container, started from its runtime's role image, as its own uid, mounting only its own secrets directory)
 
 | Container | Contains |
 |---|---|
 | `bulletproofsoftware-front` | Caddy and the home/setup app. The **only** published port, `127.0.0.1:8080`. |
 | `bulletproofsoftware-workspace` | Claude Code (installed at first start), the browser terminal, the six plugins, and the stdio MCP servers they launch: memory MCP, process-knowledge, `bpc mcp`. |
-| `bulletproofsoftware-python-services` | event-router, metrics-engine, a2a-gateway, runtime-security, compliance `bpcd`, docs-portal, memory dashboard and the scheduler. One Python version, with each service in its own venv and process under a small supervisor. |
-| `bulletproofsoftware-node-services` | agent-economics API and memory's governance HTTP. One Node version. |
-| `bulletproofsoftware-browser` | markdown-for-agents with Playwright/Chromium. Kept apart because it is the heaviest and riskiest piece. Its base is whatever Playwright officially supports, isolated here. |
+| `bulletproofsoftware-event-router`, `-a2a-gateway`, `-runtime-security`, `-metrics-engine`, `-compliance` (`bpcd`), `-docs-portal`, `-memory-dashboard`, and `-scheduler` (Milestone 6) | One container per Python service, every one started from the one image `bulletproofsoftware-python-services` (one Python version, each service in its own venv). Each runs as its own uid (the image's `opt/bp/etc/services` table, 7100 up) with its gateway, `stack-gateway`, as entrypoint; no supervisor. |
+| `bulletproofsoftware-memory` (governance HTTP) and `-agent-economics` | One container per Node service, both from the one image `bulletproofsoftware-node-services` (one Node version), uids 7500 and 7501, with the same gateway. |
+| `bulletproofsoftware-markdown-for-agents` | markdown-for-agents with Playwright/Chromium, on the image `bulletproofsoftware-browser` (uid 7600). Kept apart because it is the heaviest and riskiest piece. Its base is whatever Playwright officially supports, isolated here. |
+| `bulletproofsoftware-init`, `bulletproofsoftware-firststart` | The two one-shots, both from the init image (uid 7000): secrets, then the store steps. |
 | `bulletproofsoftware-postgres`, `bulletproofsoftware-qdrant`, `bulletproofsoftware-valkey` | The vendors' official minimal images, pinned by digest and patched by their vendors. |
 
 **Stack `codehardener`** is its own product and its own compose project. Its containers are `codehardener-api`, `codehardener-worker`, `codehardener-dashboard`, `codehardener-postgres` and `codehardener-valkey` (store images *my call*). It is built from codehardener's existing Alpine images, so the tools don't need rebuilding. It works standalone, with its own setup page and login on `127.0.0.1` when alone. When both stacks run, it joins the shared private network `bulletproofsoftware` and appears in the Bulletproof home page behind the one login.
@@ -57,11 +58,11 @@ repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/design.md (github.com/Bul
 - the definition of done, run against the stack.
 
 **What changes in the mechanics:**
-- **Supervisor:** s6 now runs only inside `-python-services` and `-node-services`. Compose starts the containers in order with `depends_on` plus health checks.
+- **Supervisor:** ~~s6 now runs only inside `-python-services` and `-node-services`.~~ (Plan Revision 8.) No service container runs s6: each runs one service, started and restarted with backoff by its gateway, the entrypoint, with Docker's own init (`init: true`) as PID 1. Only `-front` keeps s6, for Caddy and the home app, until Milestone 3's spec check. Compose starts the containers in order with `depends_on` plus health checks, and restarts a container (`restart: unless-stopped`) only when its gateway fails.
 - **First start:** a one-shot container, `bulletproofsoftware-init`, generates the secrets and runs every database and Qdrant init, then exits. The other containers wait for it with `depends_on: condition: service_completed_successfully`.
-- **Secrets:** each container mounts only its own secrets directory, read-only.
-- **Networks:** containers talk on an internal compose network. Only `-front` joins a published port.
-- **Health:** each container has a Docker health check that exercises its function, and the home page's lights read those checks.
+- **Secrets:** each container mounts only its own secrets directory, read-only: exactly one `/secrets/<own>` per container (plan Revision 8). A value two containers need is copied into the second one's directory by `init` (`etc/shared-secrets`), its source staying in the owner's own directory.
+- **Networks:** containers talk on an internal compose network. Only `-front` joins a published port. (Plan Revision 8: no new network. Every service binds 127.0.0.1 in its own container, so no other container reaches its port; its gateway is the container's one listener on `internal` and relays only for the peers its `BP_GATEWAY_ALLOW` names, `front` for every service, plus the callers the design names.)
+- **Health:** each container has a Docker health check that exercises its function, and the home page's lights read those checks. (Plan Revision 8: one light per long-running container. The home app reads each service container's gateway, `GET /healthz/services` on `:8099`, which runs the service's own check and, while the service is down, reports its restart count and last exit; it never touches the Docker socket.)
 
 # Why this exists
 
@@ -315,7 +316,7 @@ While that runs, the front door serves only `/setup`, which shows progress. Afte
 
 ## Resource needs
 
-Unknown until step 1 of the build plan runs.
+Unknown until step 1 of the build plan runs. (Since plan Revision 8 RAM is measured per container: `docs/measurements.md`, "Per-service containers", and the 8 GB check sums those figures.)
 
 The size drivers are Chromium, two Node runtimes, two Python runtimes, Postgres, Qdrant, n8n and codehardener's scanner tools.
 
@@ -393,9 +394,9 @@ This section was checked 2026-11-07 from each project's licence file. It is a re
 
 # Security requirements
 
-- **Users:** nothing runs as root after start, and each service runs as its own user.
+- **Users:** nothing runs as root after start, and each service runs as its own user, in its own container (plan Revision 8: one uid per service container; `front` keeps Caddy and the home app on one uid until Milestone 3's spec check).
 - **No host access:** no Docker socket, no `--privileged`, no host network, and no added capabilities beyond what the stores need.
-- **Network exposure:** only Caddy is published, by default on 127.0.0.1, and every internal port binds to loopback.
+- **Network exposure:** only Caddy is published, by default on 127.0.0.1, and every internal port binds to loopback. (Plan Revision 8: each service's loopback is its own container's; the one listener on the internal network is that container's gateway, which accepts only the peers its allow-list names.)
 - **Secrets:** generated per install, mode 0600, never in the image, never in environment variables visible to other services' users, and never on the home page.
 - **Logins:** one admin login with TOTP. Sessions expire. Failed logins are rate-limited and recorded.
 - **Image checks:** image-risk and gitleaks block publishing. The SBOM is published. Every base image and tool is pinned by digest or version and respects the 14-day cooldown (with the exceptions in 3.6).
@@ -436,6 +437,7 @@ On a clean Apple Silicon Mac and a clean Linux amd64 machine, using only the REA
 - Claude Code, its hooks and the plugins run as user `bp`. `bp` can write approval **requests** but cannot write **decisions**. Decisions are written only by the home app, which runs as its own user, after a logged-in human clicks approve or deny.
 - `bp` gets only the tokens its plugins need (event-router submit, memory MCP, compliance ingest), each scoped as narrowly as the service allows. It cannot read `/data/secrets` for any other service.
 - `/work` belongs to `bp`. Services never read from it, except codehardener, which scans a copy taken at scan time.
+- Services no longer share a uid: each runs in its own container as its own user and mounts only its own secrets directory, so one compromised service cannot read another's secrets (plan Revision 8).
 
 **Workflows and features that need things which don't ship.** Some of memory's workflows (and possibly codehardener's) depend on Telegram, the owner's personal notes or hosts, or outside credentials:
 - Anything tied to the owner's private setup is not shipped, as the July design already decided: no workflows for personal notes or personal servers.

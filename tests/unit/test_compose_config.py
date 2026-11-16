@@ -698,7 +698,12 @@ def test_service_uids_are_distinct_and_match_the_image_table():
         uid = SERVICE_UIDS[name]
         assert spec["user"] == f"{uid}:{uid}", (name, spec["user"])
     uids: dict[str, list[str]] = {}
+    # Our own containers. The vendor stores keep their images' users, pinned by VENDOR_USERS
+    # (postgres and valkey are both uid 999 in their images; each still mounts only its own
+    # secrets directory, with its own group).
     for name, spec in services(cfg).items():
+        if name in STORES:
+            continue
         uids.setdefault(spec["user"].split(":")[0], []).append(name)
     for uid, holders in uids.items():
         assert len(holders) == 1 or set(holders) == SHARED_UID, (uid, holders)

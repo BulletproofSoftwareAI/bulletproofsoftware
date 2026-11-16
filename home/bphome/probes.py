@@ -1,4 +1,4 @@
-"""The sources behind the System lights (plan Revision 6, calls 1, 4 and 5).
+"""The sources behind the System lights (plan Revision 6, calls 1, 4 and 5; Revision 8, call 6).
 
 Every store light is an authenticated request with a probe-only credential from
 /secrets/bphome, never a port test:
@@ -6,9 +6,10 @@ Every store light is an authenticated request with a probe-only credential from
   - qdrant: GET /collections/bp_health with the read-only token, which must answer
     the collection (first start creates it);
   - valkey: AUTH as the ACL user health, then PING, which must answer PONG.
-The -python-services light and the light of each of its s6 services come from
-stack-gateway's GET /healthz/services, which runs every service's own check;
-stack-gateway's own entry is the -python-services light. The front light asks
+Each service container's light (plan Revision 8: one container per service) comes from
+that container's gateway, GET /healthz/services on <service>:8099, whose one entry is the
+service's own check, or, while the service is down, red with the gateway's restart count
+and last exit; no answer within the cap is "not reachable". The front light asks
 GET /healthz/front through Caddy, which only bphome answers. The workspace light is
 the project-state exporter's authenticated summary request (project.py), which also
 fills the current-project band.
@@ -28,8 +29,8 @@ import pg8000.native
 from .collector import ProbeError, Result, Source
 from .lights import LIGHTS
 
-__all__ = ["ProbeError", "default_sources", "front_source", "gateway_source", "postgres_source",
-           "qdrant_source", "valkey_source"]
+__all__ = ["ProbeError", "default_sources", "front_source", "gateway_source", "gateway_target",
+           "postgres_source", "qdrant_source", "valkey_source"]
 
 TIMEOUT_S = 3.5
 MAX_RESPONSE = 65536
@@ -195,14 +196,25 @@ def qdrant_source(store, host: str = "qdrant", port: int = 6333) -> Source:
     return Source("qdrant", ("qdrant",), probe)
 
 
-# --- python-services, through stack-gateway --------------------------------------------
+# --- service containers, each through its own gateway (plan Revision 8, call 6) --------------
+
+# The lights whose probe is their own code above or in project.py; every other light is a
+# service container read through its gateway.
+OWN_PROBES = ("postgres", "qdrant", "valkey", "workspace", "front")
+GATEWAY_HEALTH_PORT = 8099
 
 
-def gateway_source(store, host: str = "python-services", port: int = 8099) -> Source:
-    lights = tuple(spec.name for spec in LIGHTS if spec.source == "python-services")
+def gateway_target(service: str) -> tuple[str, int]:
+    """Where a service container's gateway answers health: its compose name, :8099."""
+    return service, GATEWAY_HEALTH_PORT
 
-    def service_of(light: str) -> str:
-        return "stack-gateway" if light == "python-services" else light
+
+def gateway_source(store, service: str, host: str | None = None,
+                   port: int = GATEWAY_HEALTH_PORT) -> Source:
+    """The light of one service container: its gateway's GET /healthz/services, whose one
+    entry is the service's own check, or, while the service is down, red with the gateway's
+    restart count and last exit. No answer is the collector's red "not reachable"."""
+    host = host or service
 
     async def probe() -> dict[str, Result]:
         status, body = await http_get(host, port, "/healthz/services")
@@ -212,28 +224,18 @@ def gateway_source(store, host: str = "python-services", port: int = 8099) -> So
             if report.get("schema") != SERVICES_SCHEMA or not isinstance(services, list):
                 raise TypeError
         except (ValueError, KeyError, TypeError, AttributeError):
-            return {n: Result("red", f"{n}: GET /healthz/services did not answer the service "
-                                     f"list (HTTP {status})") for n in lights}
-        by_name = {}
+            return {service: Result("red", f"{service}: GET /healthz/services did not answer the "
+                                           f"service list (HTTP {status})")}
         for entry in services:
-            if isinstance(entry, dict) and all(isinstance(entry.get(k), str)
-                                               for k in ("name", "state", "reason")):
-                by_name[entry["name"]] = entry
-        out = {}
-        for light in lights:
-            entry = by_name.get(service_of(light))
-            if entry is not None:
-                out[light] = Result(entry["state"], entry["reason"])
-            elif light == "python-services":
-                error = report.get("error")
-                out[light] = Result("red", f"python-services: {error}" if isinstance(error, str)
-                                    else "python-services: stack-gateway reported no entry "
-                                         "for itself")
-            else:
-                out[light] = Result("red", f"{light}: python-services reported no entry for it")
-        return out
+            if (isinstance(entry, dict) and entry.get("name") == service
+                    and all(isinstance(entry.get(k), str) for k in ("state", "reason"))):
+                return {service: Result(entry["state"], entry["reason"])}
+        error = report.get("error")
+        if isinstance(error, str):
+            return {service: Result("red", f"{service}: {error[:300]}")}
+        return {service: Result("red", f"{service}: the gateway reported no entry for it")}
 
-    return Source("python-services", lights, probe)
+    return Source(service, (service,), probe)
 
 
 # --- front ------------------------------------------------------------------------------
@@ -250,6 +252,18 @@ def front_source(store, host: str = "127.0.0.1", port: int = 8080) -> Source:
 
 
 def default_sources(store, project) -> list[Source]:
+    """One source per light: the stores', the exporter's and the front door's own probes, and
+    a gateway source for every other light, each service container by its compose name."""
     from .project import workspace_source
-    return [postgres_source(store), qdrant_source(store), valkey_source(store),
-            gateway_source(store), workspace_source(store, project), front_source(store)]
+    own = {"postgres": postgres_source(store), "qdrant": qdrant_source(store),
+           "valkey": valkey_source(store), "workspace": workspace_source(store, project),
+           "front": front_source(store)}
+    assert set(own) == set(OWN_PROBES)
+    sources = []
+    for spec in LIGHTS:
+        if spec.name in own:
+            sources.append(own[spec.name])
+        else:
+            host, port = gateway_target(spec.name)
+            sources.append(gateway_source(store, spec.name, host, port))
+    return sources
