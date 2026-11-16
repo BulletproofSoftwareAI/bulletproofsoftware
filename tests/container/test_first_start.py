@@ -225,8 +225,14 @@ def test_first_start_resumes_after_kill(stack_factory, tmp_path):
         time.sleep(2)
     assert 200 not in statuses, statuses
     # The reason is the gate, not an accident of some other light.
-    assert any("first-start: down: first-start: not complete: 1 of 2 store steps done; "
-               "not done: qdrant-health-collection" in b for b in bodies), bodies[-1:]
+    # The kill lands inside step 20, so every shipped step from 20 on is not done (Task 2.10
+    # added step 90, which the light lists after it), in the runner's order.
+    ordered = [re.sub(r"^\d\d-|\.sh$", "", p.name)
+               for p in sorted(STORE_STEPS.glob("[0-9][0-9]-*.sh"))]
+    not_done = [s for s in ordered if s != "postgres-health-role"]
+    assert not_done[0] == "qdrant-health-collection", ordered
+    assert any(f"first-start: down: first-start: not complete: 1 of {len(ordered)} store steps "
+               f"done; not done: {', '.join(not_done)}" in b for b in bodies), bodies[-1:]
     stop = subprocess.run(["docker", "stop", container(stack, "front")], capture_output=True,
                           text=True, timeout=120)
     assert stop.returncode == 0, stop.stderr
