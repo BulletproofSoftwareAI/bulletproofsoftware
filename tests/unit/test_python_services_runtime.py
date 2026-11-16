@@ -74,6 +74,8 @@ class FakeRouter(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802
         b = self.behaviour
+        # Every request, with the credential it carried (None without one).
+        b.setdefault("requests", []).append((self.path, self.headers.get("Authorization")))
         if self.path == "/health" and b.get("plain"):
             self.reply(200, {"status": "ok"})  # some other service's /health
         elif self.path == "/health":
@@ -117,13 +119,30 @@ def run_check(script: Path, env: dict[str, str]) -> subprocess.CompletedProcess:
                           timeout=30, env={"PATH": os.environ["PATH"], **env})
 
 
+# The shipped check sends its token only to event-router's fixed loopback endpoint
+# (step A review 5, finding 1): nothing in the environment can point it elsewhere. The
+# tests reach the fake router through a copy of the check, written here, whose one
+# ENDPOINT line names the fake (Task 2.1's pattern for the store helpers). The image never
+# ships such a copy.
+SHIPPED_ROUTER_ENDPOINT = 'ENDPOINT = ("127.0.0.1", 8085)\n'
+
+
+def router_check_at(tmp_path: Path, port: int) -> Path:
+    """A test copy of the shipped event-router check whose ENDPOINT is the fake's port."""
+    text = ROUTER_CHECK.read_text()
+    assert text.count(SHIPPED_ROUTER_ENDPOINT) == 1, "the check's fixed endpoint line moved"
+    dest = tmp_path / f"router-check-{port}"
+    dest.write_text(text.replace(SHIPPED_ROUTER_ENDPOINT, f'ENDPOINT = ("127.0.0.1", {port})\n'))
+    dest.chmod(0o755)
+    return dest
+
+
 # --- event-router data/check ------------------------------------------------------
 
 
-def test_router_check_green_only_when_everything_works(router, secret_helper):
+def test_router_check_green_only_when_everything_works(router, secret_helper, tmp_path):
     port, _ = router
-    proc = run_check(ROUTER_CHECK, {"BP_EVENT_ROUTER_URL": f"http://127.0.0.1:{port}",
-                                    "BP_SECRET": str(secret_helper())})
+    proc = run_check(router_check_at(tmp_path, port), {"BP_SECRET": str(secret_helper())})
     assert proc.returncode == 0, proc.stdout
     assert proc.stdout == ("event-router: ok: version 1.1.2, token enforced, routing log readable, "
                            "0 DLQ entries pending\n")
@@ -137,29 +156,88 @@ def test_router_check_green_only_when_everything_works(router, secret_helper):
     ({"gate_off": True}, "the token gate is off: GET /events without a token answered 200"),
     ({"token": "s" * 43}, "GET /events with the token answered 401"),
 ])
-def test_router_check_red_with_a_reason(router, secret_helper, behaviour, needle):
+def test_router_check_red_with_a_reason(router, secret_helper, tmp_path, behaviour, needle):
     port, b = router
     b.update(behaviour)
-    proc = run_check(ROUTER_CHECK, {"BP_EVENT_ROUTER_URL": f"http://127.0.0.1:{port}",
-                                    "BP_SECRET": str(secret_helper())})
+    proc = run_check(router_check_at(tmp_path, port), {"BP_SECRET": str(secret_helper())})
     assert proc.returncode == 1
     assert proc.stdout == f"event-router: {needle}\n"
     assert TOKEN not in proc.stdout + proc.stderr
 
 
-def test_router_check_red_when_the_token_is_refused_or_down(router, secret_helper):
+def test_router_check_red_when_the_token_is_refused_or_down(router, secret_helper, tmp_path):
     port, _ = router
     helper = secret_helper(rc=3, stderr="secret: placeholder secret refused: event-router/token")
-    proc = run_check(ROUTER_CHECK, {"BP_EVENT_ROUTER_URL": f"http://127.0.0.1:{port}",
-                                    "BP_SECRET": str(helper)})
+    proc = run_check(router_check_at(tmp_path, port), {"BP_SECRET": str(helper)})
     assert (proc.returncode, proc.stdout) == (
         1, "event-router: the token is not usable: secret: placeholder secret refused: "
            "event-router/token\n")
-    proc = run_check(ROUTER_CHECK, {"BP_EVENT_ROUTER_URL": f"http://127.0.0.1:{free_port()}",
-                                    "BP_SECRET": str(secret_helper())})
+    proc = run_check(router_check_at(tmp_path, free_port()), {"BP_SECRET": str(secret_helper())})
     assert proc.returncode == 1 and "GET /health failed: ConnectionRefusedError" in proc.stdout
-    proc = run_check(ROUTER_CHECK, {"BP_EVENT_ROUTER_URL": "http://example.invalid:8085"})
-    assert proc.returncode == 1 and "not http on loopback" in proc.stdout
+
+
+def mimic() -> tuple[http.server.ThreadingHTTPServer, list]:
+    """Another loopback listener that answers exactly like event-router (its /health, the
+    401 without a credential, 200 with any) and records every request with its credential."""
+    seen: list[tuple[str, str | None]] = []
+
+    class Mimic(FakeRouter):
+        behaviour = {"requests": seen}
+
+        def do_GET(self) -> None:  # noqa: N802
+            if self.path.startswith("/events") and self.headers.get("Authorization"):
+                seen.append((self.path, self.headers["Authorization"]))
+                self.reply(200, {"events": [], "count": 0})
+                return
+            super().do_GET()
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Mimic)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, seen
+
+
+@pytest.mark.parametrize("variable", ["BP_EVENT_ROUTER_URL", "BP_EVENT_ROUTER_HOST",
+                                      "BP_EVENT_ROUTER_PORT"])
+def test_router_check_sends_the_token_only_to_event_router_s_fixed_endpoint(secret_helper,
+                                                                            variable):
+    """Step A review 5, finding 1 (the reviewed case): the SHIPPED check, with a variable
+    pointing at another loopback listener that mimics event-router's /health and its 401,
+    sends that listener nothing, so not the token: the destination is the fixed
+    127.0.0.1:8085, never chosen by the environment."""
+    srv, seen = mimic()
+    try:
+        port = srv.server_address[1]
+        value = {"BP_EVENT_ROUTER_URL": f"http://127.0.0.1:{port}",
+                 "BP_EVENT_ROUTER_HOST": "127.0.0.1", "BP_EVENT_ROUTER_PORT": str(port)}[variable]
+        proc = run_check(ROUTER_CHECK, {variable: value, "BP_SECRET": str(secret_helper())})
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    assert seen == [], f"the check sent another listener {len(seen)} requests"
+    assert f":{port}" not in proc.stdout, proc.stdout
+    assert TOKEN not in proc.stdout + proc.stderr
+
+
+def env_names(text: str) -> list[str]:
+    """Every environment variable a Python script reads by name."""
+    return sorted(set(re.findall(r"os\.environ(?:\.get)?[\[(]\s*[\"']([A-Z0-9_]+)", text)))
+
+
+def test_router_check_and_launcher_have_one_fixed_endpoint():
+    """Finding 1, by construction: the check's destination is one constant line, the
+    launcher binds the same constant, and neither reads a variable that could move either.
+    The check reads only BP_SECRET (where the secret helper is) and BP_CHECK_REQUEST_TIMEOUT;
+    the launcher only BP_SECRET (the app's own variables come from the run script)."""
+    check = ROUTER_CHECK.read_text()
+    assert check.count(SHIPPED_ROUTER_ENDPOINT) == 1
+    assert env_names(check) == ["BP_CHECK_REQUEST_TIMEOUT", "BP_SECRET"], env_names(check)
+    assert "getenv" not in check and "BP_EVENT_ROUTER_URL" not in check
+    serve = (ROOTFS / "opt" / "bp" / "libexec" / "event-router-serve").read_text()
+    assert serve.count(SHIPPED_ROUTER_ENDPOINT) == 1, "the launcher does not bind the endpoint"
+    assert env_names(serve) == ["BP_SECRET"], env_names(serve)
+    for name in ("BP_EVENT_ROUTER_HOST", "BP_EVENT_ROUTER_PORT", "getenv"):
+        assert name not in serve, name
+    assert "host=ENDPOINT[0], port=ENDPOINT[1]" in serve
 
 
 INIT_SECRET = IMAGE.parent / "init" / "rootfs" / "opt" / "bp" / "lib" / "secret"
@@ -198,9 +276,9 @@ def test_router_check_sends_the_token_only_under_the_mode_rule(router, tmp_path,
     else:
         token.write_text(TOKEN)
         token.chmod(mode)
-    proc = run_check(ROUTER_CHECK, {"BP_EVENT_ROUTER_URL": f"http://127.0.0.1:{port}",
-                                    "BP_SECRET": str(INIT_SECRET), "BP_SECRETS_DIR": str(root),
-                                    "BP_PLACEHOLDERS": str(PLACEHOLDERS)})
+    proc = run_check(router_check_at(tmp_path, port),
+                     {"BP_SECRET": str(INIT_SECRET), "BP_SECRETS_DIR": str(root),
+                      "BP_PLACEHOLDERS": str(PLACEHOLDERS)})
     assert TOKEN not in proc.stdout + proc.stderr
     if refused is None:
         assert proc.returncode == 0, proc.stdout

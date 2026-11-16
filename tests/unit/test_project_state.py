@@ -683,24 +683,47 @@ def test_no_token_reaches_a_log_line(served, capfd):
 # --- the container's health check ------------------------------------------------------
 
 
-def run_check(env: dict[str, str]) -> subprocess.CompletedProcess:
-    return subprocess.run([sys.executable, "-I", str(CHECK)], env={**os.environ, **env},
+def run_check(env: dict[str, str], script: Path = CHECK) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, "-I", str(script)], env={**os.environ, **env},
                           capture_output=True, text=True, timeout=30)
+
+
+# The shipped check sends the token only to the exporter's fixed port on loopback (step A
+# review 5): nothing in the environment can point it elsewhere. The tests reach a test
+# exporter through a copy of the check whose one ENDPOINT line names it, next to a copy of
+# the reader it imports from ../lib. The image never ships such a copy.
+SHIPPED_CHECK_ENDPOINT = 'ENDPOINT = ("127.0.0.1", 8300)\n'
+SHIPPED_LISTEN = 'LISTEN = ("0.0.0.0", 8300)\n'
+
+
+def check_at(tmp_path: Path, port: int) -> Path:
+    text = CHECK.read_text()
+    assert text.count(SHIPPED_CHECK_ENDPOINT) == 1, "the check's fixed endpoint line moved"
+    base = tmp_path / f"check-{port}"
+    (base / "bin").mkdir(parents=True)
+    (base / "lib").mkdir()
+    (base / "lib" / "secretfile.py").write_bytes((ROOTFS / "opt" / "bp" / "lib" / "secretfile.py")
+                                                 .read_bytes())
+    dest = base / "bin" / "healthcheck"
+    dest.write_text(text.replace(SHIPPED_CHECK_ENDPOINT, f'ENDPOINT = ("127.0.0.1", {port})\n'))
+    dest.chmod(0o755)
+    return dest
 
 
 def test_the_healthcheck_asks_for_the_summary_with_the_token(served, tmp_path):
     s, work, token = served
-    ok = run_check({"BP_STATE_PORT": str(s.port), "BP_STATE_TOKEN": str(token)})
+    check = check_at(tmp_path, s.port)
+    ok = run_check({"BP_STATE_TOKEN": str(token)}, check)
     assert ok.returncode == 0 and ok.stdout.startswith("healthcheck: ok: "), ok
     wrong = tmp_path / "wrong"
     wrong.write_text("not-the-token")
     wrong.chmod(0o640)  # the reader's rule (review 4)
-    bad = run_check({"BP_STATE_PORT": str(s.port), "BP_STATE_TOKEN": str(wrong)})
+    bad = run_check({"BP_STATE_TOKEN": str(wrong)}, check)
     assert bad.returncode == 1 and "answered 401" in bad.stdout, bad
-    missing = run_check({"BP_STATE_PORT": str(s.port), "BP_STATE_TOKEN": str(tmp_path / "no")})
+    missing = run_check({"BP_STATE_TOKEN": str(tmp_path / "no")}, check)
     assert missing.returncode == 1 and "cannot read the token" in missing.stdout, missing
     s.exporter.root = str(work / "absent")
-    down = run_check({"BP_STATE_PORT": str(s.port), "BP_STATE_TOKEN": str(token)})
+    down = run_check({"BP_STATE_TOKEN": str(token)}, check)
     assert down.returncode == 1 and "answered 503" in down.stdout, down
     for proc in (ok, bad, missing, down):
         assert TOKEN not in proc.stdout + proc.stderr
@@ -727,8 +750,8 @@ def test_the_healthcheck_needs_a_summary_not_just_a_200(tmp_path, body):
     token.write_text(TOKEN)
     token.chmod(0o640)  # the reader's rule (review 4)
     try:
-        proc = run_check({"BP_STATE_PORT": str(server.server_address[1]),
-                          "BP_STATE_TOKEN": str(token)})
+        proc = run_check({"BP_STATE_TOKEN": str(token)},
+                         check_at(tmp_path, server.server_address[1]))
     finally:
         server.shutdown()
     assert proc.returncode == 1
@@ -739,8 +762,64 @@ def test_the_healthcheck_fails_when_nothing_answers(tmp_path):
     token = tmp_path / "token"
     token.write_text(TOKEN)
     token.chmod(0o640)  # the reader's rule (review 4)
-    proc = run_check({"BP_STATE_PORT": "1", "BP_STATE_TOKEN": str(token)})
+    proc = run_check({"BP_STATE_TOKEN": str(token)}, check_at(tmp_path, 1))
     assert proc.returncode == 1 and proc.stdout.startswith("healthcheck: "), proc
+
+
+def test_the_healthcheck_sends_the_token_only_to_the_exporter_s_fixed_port(tmp_path):
+    """Step A review 5, finding 1's pattern: the SHIPPED check, with BP_STATE_PORT pointing
+    at another loopback listener that answers like the exporter, sends that listener
+    nothing, so not the token."""
+    import http.server
+
+    seen: list[str] = []
+    body = json.dumps({"schema": "bp-project-state/1", "current": None}).encode()
+
+    class Mimic(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(self.headers.get("Authorization") or "")
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Mimic)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    token = tmp_path / "token"
+    token.write_text(TOKEN)
+    token.chmod(0o640)
+    try:
+        proc = run_check({"BP_STATE_PORT": str(server.server_address[1]),
+                          "BP_STATE_TOKEN": str(token)})
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert seen == [], f"the check sent another listener {len(seen)} requests"
+    assert TOKEN not in proc.stdout + proc.stderr
+
+
+def env_names(text: str) -> list[str]:
+    return sorted(set(re.findall(r"os\.environ(?:\.get)?[\[(]\s*[\"']([A-Z0-9_]+)", text)))
+
+
+def test_the_check_and_the_exporter_share_one_fixed_port():
+    """By construction: the check's destination is one constant line on loopback, the
+    exporter listens on the same port as a constant, and neither reads a variable that
+    could move it. The check reads only BP_STATE_TOKEN (where the token file is); the
+    exporter only the folder, the token file and the peers it allows."""
+    check = CHECK.read_text()
+    exporter = EXPORTER.read_text()
+    assert check.count(SHIPPED_CHECK_ENDPOINT) == 1
+    assert env_names(check) == ["BP_STATE_TOKEN"], env_names(check)
+    assert exporter.count(SHIPPED_LISTEN) == 1
+    assert env_names(exporter) == ["BP_STATE_ALLOW", "BP_STATE_ROOT", "BP_STATE_TOKEN"], \
+        env_names(exporter)
+    for text in (check, exporter):
+        assert "BP_STATE_PORT" not in text and "BP_STATE_LISTEN" not in text
+        assert "getenv" not in text
 
 
 def test_the_scripts_import_the_standard_library_only():

@@ -203,8 +203,7 @@ def test_the_workspace_readers_refuse_a_token_others_can_read(tmp_path):
     token = secret_file(tmp_path, 0o444)
     proc = subprocess.run([sys.executable, "-I", str(WORKSPACE / "bin" / "healthcheck")],
                           capture_output=True, text=True, timeout=30,
-                          env={"PATH": os.environ["PATH"], "BP_STATE_PORT": "1",
-                               "BP_STATE_TOKEN": str(token)})
+                          env={"PATH": os.environ["PATH"], "BP_STATE_TOKEN": str(token)})
     assert proc.returncode == 1
     assert proc.stdout.startswith(f"healthcheck: cannot read the token at {token}: "), proc.stdout
     assert "(mode 0444)" in proc.stdout, proc.stdout
