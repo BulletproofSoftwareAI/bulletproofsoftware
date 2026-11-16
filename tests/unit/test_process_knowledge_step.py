@@ -268,6 +268,73 @@ def test_a_refused_key_or_an_unusable_secret_stops_the_step(qdrant, pointed, hel
                            "absent: firststart/qdrant-api-key\n")
 
 
+INIT_SECRET = LIB / "secret"
+PLACEHOLDERS = LIB.parent / "etc" / "placeholders.txt"
+MODE_CASES = [
+    ("file", 0o444, "secret: secret firststart/qdrant-api-key can be read or written by "
+                    "others (mode 0444); refused"),
+    ("file", 0o660, "secret: secret firststart/qdrant-api-key can be written by its group "
+                    "(mode 0660); refused"),
+    ("link", 0o440, "secret: secret firststart/qdrant-api-key is a symbolic link; refused"),
+    ("fifo", 0o440, "secret: secret firststart/qdrant-api-key is not a regular file"),
+    ("file", 0o640, None),
+    ("file", 0o440, None),
+]
+
+
+@pytest.mark.parametrize("script", [STEP, CHECK], ids=lambda p: p.suffix)
+@pytest.mark.parametrize("kind, mode, refused", MODE_CASES)
+def test_the_key_is_read_only_under_the_mode_rule(qdrant, pointed, tmp_path, script, kind, mode,
+                                                  refused):
+    """Plan Revision 8 step A review 4, finding 2: step 90 and its check read Qdrant's key
+    through the real /opt/bp/lib/secret, so through the one reader (secretfile.py): a key
+    others can read (0444) or its group can write (0660), a link or a file that is not
+    regular is refused before any request reaches Qdrant; group read (0640, 0440 as init
+    writes its copy) is allowed."""
+    port, st = qdrant
+    st["collection"] = {"vectors": dict(GOOD), "indexes": {"id": "keyword", "domain": "keyword"}}
+    root = tmp_path / "secrets"
+    d = root / "firststart"
+    d.mkdir(parents=True)
+    d.chmod(0o750)
+    path = d / "qdrant-api-key"
+    if kind == "file":
+        path.write_text(KEY + "\n")
+        path.chmod(mode)
+    elif kind == "link":
+        real = tmp_path / "elsewhere-key"
+        real.write_text(KEY + "\n")
+        real.chmod(mode)
+        path.symlink_to(real)
+    else:
+        os.mkfifo(path, mode)
+    proc = run(script, pointed(port), INIT_SECRET, BP_SECRETS_DIR=str(root),
+               BP_PLACEHOLDERS=str(PLACEHOLDERS))
+    if refused is None:
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert {r[3] for r in st["requests"]} == {KEY}
+    else:
+        assert (proc.returncode, proc.stdout) == (
+            1, f"process-knowledge-collection: Qdrant's key is not usable: {refused}\n"), \
+            proc.stdout + proc.stderr
+        assert st["requests"] == [], "a request went out with a key the reader refuses"
+
+
+def test_the_helper_reads_no_secret_file_itself():
+    """Every file-based credential goes through lib/secret: the helper and both wrappers
+    never open, cat or read_text a /secrets path themselves."""
+    import ast
+    for path in (SCRIPT, STEP, CHECK):
+        text = path.read_text()
+        if path == SCRIPT:
+            # Its module docstring describes where the key lives; the code is the rest.
+            text = text.replace(ast.get_docstring(ast.parse(text), clean=False), "", 1)
+        code = "\n".join(line for line in text.splitlines()
+                         if not line.lstrip().startswith("#"))
+        assert "/secrets" not in code, path
+        assert not re.search(r"\bcat\b|open\(|read_text\(|read_bytes\(", code), path
+
+
 def test_an_unreachable_qdrant_stops_the_step(pointed, helper):
     import socket
     with socket.socket() as s:

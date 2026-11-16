@@ -49,7 +49,9 @@ class FakePortal(http.server.BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         b = self.behaviour
         if self.path == "/healthz":
-            body = json.dumps({"status": b.get("status", "ok"), "version": "0.2.6"}).encode()
+            # Compact, as Starlette's JSONResponse renders it (the relay probe's marker).
+            body = json.dumps({"status": b.get("status", "ok"), "version": "0.2.6"},
+                              separators=(",", ":")).encode()
             self.reply(b.get("health_status", 200), body, "application/json")
             return
         token = self.headers.get("X-Docs-Token", "")
@@ -237,32 +239,258 @@ def test_service_directory_holds_run_and_check_and_reads_work():
 
 
 def test_relay_probe_asks_the_public_health_route_for_this_release():
-    """Plan Revision 8 step A (review fix): each service declares the probe its gateway's
-    self-check sends through the relay. docs-portal's one route without the token is
-    /healthz, which answers {"status": "ok", "version": <release>} (app.py at v0.2.6) and
-    no other service's answer holds docs-portal's version field, so that field, at the
-    components.lock release, is the marker. FastAPI renders the dict through Starlette's
-    JSONResponse, without spaces, which is what the marker is matched against."""
-    import importlib.machinery
-    import importlib.util
+    """Plan Revision 8 step A (reviews 1 and 4): each service declares the probe its
+    gateway's one verdict sends through the relay; the gateway itself reads it (review 4
+    moved read_probe from stack-gateway-check into stack-gateway). docs-portal's one route
+    without the token is /healthz, which answers {"status": "ok", "version": <release>}
+    (app.py at v0.2.6) and no other service's answer holds docs-portal's version field, so
+    that field, at the components.lock release, is the marker. FastAPI renders the dict
+    through Starlette's JSONResponse, without spaces, which is what the marker is matched
+    against."""
     import tomllib
 
     from starlette.responses import JSONResponse
 
-    check = ROOTFS / "opt" / "bp" / "libexec" / "stack-gateway-check"
-    loader = importlib.machinery.SourceFileLoader("stack_gateway_check_docs", str(check))
-    spec = importlib.util.spec_from_loader("stack_gateway_check_docs", loader)
-    mod = importlib.util.module_from_spec(spec)
-    loader.exec_module(mod)
-    probe = mod.read_probe(RC / "data" / "probe")
+    mod = load_gateway()
+    probe = mod.read_probe(PROBE)
     lock = tomllib.loads((ROOTFS.parents[2] / "components.lock").read_text())
     version = lock["components"]["docs-portal"]["tag"].removeprefix("v")
     assert probe == mod.Probe("/healthz", (200,), f'"version":"{version}"')
     body = JSONResponse({"status": "ok", "version": version}).body
     assert probe.contains.encode() in body
     # event-router's health answer, which its own probe matches, does not hold it.
+    assert probe.contains != mod.read_probe(ROUTER_PROBE).contains
     assert probe.contains.encode() not in JSONResponse(
         {"status": "ok", "version": "1.1.3", "taxonomy_loaded": True}).body
+    # The probe file names the program that reads it.
+    assert PROBE.read_text().startswith(
+        "# The relay probe of docs-portal (read by /opt/bp/libexec/stack-gateway).\n")
+
+
+def test_check_tests_the_portal_and_never_the_relay():
+    """Step A review 4: nothing judges health but the gateway's verdict. data/check asks
+    the portal on its loopback port only; the relay is the gateway's job, through
+    data/probe, so the check names no relay, no gateway variable and no health listener."""
+    text = CHECK.read_text()
+    code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+    for needle in ("8180", "8099", "BP_GATEWAY", "stack-gateway", "/healthz/"):
+        assert needle not in code, needle
+    assert '"http://127.0.0.1:8094"' in code
+
+
+# --- the relay probe and the one verdict (plan Revision 8, step A reviews 1 and 4) -------
+
+PROBE = RC / "data" / "probe"
+GATEWAY = ROOTFS / "opt" / "bp" / "libexec" / "stack-gateway"
+ROUTER_PROBE = ROOTFS / "opt" / "bp" / "services" / "event-router" / "data" / "probe"
+
+
+def load_gateway():
+    import importlib.machinery
+    import importlib.util
+
+    loader = importlib.machinery.SourceFileLoader("stack_gateway_docs", str(GATEWAY))
+    spec = importlib.util.spec_from_loader("stack_gateway_docs", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def free_port() -> int:
+    import socket
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class FakeOther(http.server.BaseHTTPRequestHandler):
+    """Another service's public /healthz (status ok, another release): what a relay pointed
+    at the wrong port would bring back."""
+
+    def log_message(self, *args) -> None:
+        pass
+
+    def do_GET(self) -> None:  # noqa: N802
+        found = self.path == "/healthz"
+        data = json.dumps({"status": "ok", "version": "1.1.3"} if found
+                          else {"detail": "Not Found"}).encode()
+        self.send_response(200 if found else 404)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+@pytest.fixture
+def other():
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeOther)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    yield srv.server_address[1]
+    srv.shutdown()
+    srv.server_close()
+
+
+def health_get(port: int, path: str) -> tuple[int, str]:
+    import http.client
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+    try:
+        conn.request("GET", path)
+        resp = conn.getresponse()
+        return resp.status, resp.read().decode()
+    finally:
+        conn.close()
+
+
+@pytest.fixture
+def docs_verdict(tmp_path):
+    """verdict(target) -> (relay port, /healthz status, its text, /healthz/child status,
+    the /healthz/services entry): the real stack-gateway runs docs-portal with the image's
+    own data/probe (a child that sleeps and a data/check that passes, so the relay alone
+    decides), relaying to 127.0.0.1:<target>."""
+    import time
+    procs: list[subprocess.Popen] = []
+
+    def verdict(target: int) -> tuple[int, int, str, int, dict]:
+        services = tmp_path / f"services-{len(procs)}"
+        data = services / "docs-portal" / "data"
+        data.mkdir(parents=True)
+        (data / "probe").write_text(PROBE.read_text())
+        for path, body in ((services / "docs-portal" / "run", "exec sleep 600"),
+                           (data / "check", "echo 'docs-portal: ok: fine'")):
+            path.write_text(f"#!/bin/sh\n{body}\n")
+            path.chmod(0o755)
+        relay, health = free_port(), free_port()
+        env = {"PATH": os.environ["PATH"], "BP_SERVICE": "docs-portal",
+               "BP_GATEWAY_FORWARD": f"{relay}:{target}", "BP_GATEWAY_HEALTH": str(health),
+               "BP_GATEWAY_LISTEN": "127.0.0.1", "BP_GATEWAY_ALLOW": "front.invalid",
+               "BP_SERVICES_DIR": str(services), "BP_GATEWAY_SETTLE": "0"}
+        log = tmp_path / f"gateway-{len(procs)}.log"
+        with log.open("w") as err:
+            proc = subprocess.Popen([sys.executable, "-I", str(GATEWAY)], env=env, stderr=err,
+                                    stdout=subprocess.DEVNULL)
+        procs.append(proc)
+        deadline = time.monotonic() + 15
+        while "started docs-portal (pid" not in log.read_text():
+            if proc.poll() is not None or time.monotonic() > deadline:
+                pytest.fail(f"the gateway did not start: {log.read_text()}")
+            time.sleep(0.05)
+        status, text = health_get(health, "/healthz")
+        child, _ = health_get(health, "/healthz/child")
+        _, report = health_get(health, "/healthz/services")
+        return relay, status, text, child, json.loads(report)["services"][0]
+
+    yield verdict
+    for proc in procs:
+        proc.terminate()
+        assert proc.wait(timeout=20) == 0, "the gateway did not stop cleanly on SIGTERM"
+
+
+def test_verdict_green_only_when_the_relay_reaches_docs_portal(docs_verdict, portal, other):
+    """Step A review 4: the gateway's verdict is the one health judge. With the relay on
+    docs-portal (the fake portal's /healthz at v0.2.6) every surface is green; with the
+    relay on another service's /healthz (status ok, another release) or on nothing, every
+    surface is red, though docs-portal's own check passes."""
+    port, _ = portal
+    relay, status, text, child, entry = docs_verdict(port)
+    assert (status, child, entry["state"]) == (200, 200, "green"), (text, entry)
+    assert text == (f'stack-gateway: ok: docs-portal: docs-portal: ok: fine; relay :{relay} '
+                    f'reaches docs-portal (GET /healthz: HTTP 200, "version":"0.2.6")\n'), text
+    relay, status, text, child, entry = docs_verdict(other)
+    assert (status, child, entry["state"]) == (503, 503, "red"), (text, entry)
+    assert entry["reason"] == (
+        f'stack-gateway: the relay :{relay} does not reach docs-portal: GET /healthz answered '
+        f'HTTP 200, but the answer does not hold "version":"0.2.6" (is BP_GATEWAY_FORWARD\'s '
+        f"target docs-portal's port?)"), entry
+    relay, status, text, child, entry = docs_verdict(free_port())
+    assert (status, child, entry["state"]) == (503, 503, "red"), (text, entry)
+    assert entry["reason"].startswith(f"stack-gateway: the relay on 127.0.0.1:{relay} "), entry
+
+
+# --- the one secret reader (plan Revision 8, step A review 4) ---------------------------
+
+INIT_LIB = ROOTFS.parents[1] / "init" / "rootfs" / "opt" / "bp"
+INIT_SECRET = INIT_LIB / "lib" / "secret"
+PLACEHOLDERS = INIT_LIB / "etc" / "placeholders.txt"
+MODE_CASES = [
+    ("file", 0o444, "secret: secret docs-portal/token can be read or written by others "
+                    "(mode 0444); refused"),
+    ("file", 0o660, "secret: secret docs-portal/token can be written by its group "
+                    "(mode 0660); refused"),
+    ("link", 0o440, "secret: secret docs-portal/token is a symbolic link; refused"),
+    ("fifo", 0o440, "secret: secret docs-portal/token is not a regular file"),
+    ("file", 0o640, None),
+    ("file", 0o440, None),
+]
+
+
+def token_dir(tmp_path: Path, kind: str, mode: int) -> dict[str, str]:
+    """/secrets as init leaves it for docs-portal, except its token, written as ``kind``
+    with ``mode``; returns the environment that points the real lib/secret at it."""
+    root = tmp_path / "secrets"
+    d = root / "docs-portal"
+    d.mkdir(parents=True)
+    d.chmod(0o750)
+    path = d / "token"
+    if kind == "file":
+        path.write_text(TOKEN + "\n")
+        path.chmod(mode)
+    elif kind == "link":
+        real = tmp_path / "elsewhere-token"
+        real.write_text(TOKEN + "\n")
+        real.chmod(mode)
+        path.symlink_to(real)
+    else:
+        os.mkfifo(path, mode)
+    return {"BP_SECRETS_DIR": str(root), "BP_PLACEHOLDERS": str(PLACEHOLDERS),
+            "BP_PYTHON": sys.executable}
+
+
+@pytest.mark.parametrize("kind, mode, refused", MODE_CASES)
+def test_check_sends_the_token_only_under_the_mode_rule(portal, tmp_path, kind, mode, refused):
+    """Step A review 4, finding 2: data/check reads the token through the real
+    /opt/bp/lib/secret, so through the one reader (secretfile.py): a token others can read
+    (0444) or its group can write (0660), a link or a file that is not regular is refused
+    before the request with the token is sent; group read (0640, 0440 as init writes it)
+    is allowed."""
+    port, _ = portal
+    proc = check(port, INIT_SECRET, **token_dir(tmp_path, kind, mode))
+    assert TOKEN not in proc.stdout + proc.stderr
+    if refused is None:
+        assert (proc.returncode, proc.stdout) == (
+            0, "docs-portal: ok: token enforced; 2 projects with documentation in /work\n")
+    else:
+        assert (proc.returncode, proc.stdout) == (
+            1, f"docs-portal: the token is not usable: {refused}\n"), proc.stdout
+
+
+@pytest.mark.parametrize("kind, mode, refused", MODE_CASES)
+def test_launcher_reads_the_token_only_under_the_mode_rule(stand_in, tmp_path, kind, mode,
+                                                           refused):
+    """The launcher reads its token through the real /opt/bp/lib/secret: a token under a
+    mode, type or link the reader refuses stops the start with the reader's reason before
+    the app is imported; at 0640 and 0440 the app gets the token."""
+    proc = serve(stand_in, INIT_SECRET, **token_dir(tmp_path, kind, mode))
+    assert TOKEN not in proc.stdout + proc.stderr
+    if refused is None:
+        assert proc.returncode == 0, proc.stderr
+        assert json.loads(stand_in[2].read_text())["seen"]["token"] == TOKEN
+    else:
+        assert proc.returncode == 1
+        assert proc.stderr.strip() == f"docs-portal-serve: the token is not usable: {refused}"
+        assert not stand_in[2].exists()
+
+
+def test_service_scripts_read_no_secret_file_themselves():
+    """Every file-based credential is read through /opt/bp/lib/secret (or secretfile): the
+    run script, the launcher and the check never open, cat or read_text a /secrets path."""
+    for path in (RC / "run", SERVE, CHECK):
+        code = "\n".join(line for line in path.read_text().splitlines()
+                         if not line.lstrip().startswith("#"))
+        assert "/secrets" not in code, path
+        assert not re.search(r"\bcat\b|open\(|read_text\(|read_bytes\(", code), path
+    assert '"/opt/bp/lib/secret"' in SERVE.read_text() and '"/opt/bp/lib/secret"' in \
+        CHECK.read_text()
 
 
 def test_scripts_are_executable_with_the_image_interpreters():
