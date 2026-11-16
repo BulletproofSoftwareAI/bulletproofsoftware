@@ -5,8 +5,9 @@ A function-level check, not a port test: it reads the exporter's token from this
 container's own secrets directory, asks GET /v1/summary on loopback with it, and
 passes only when the exporter answers 200 with a "bp-project-state/1" document, so
 /work was opened and read. One line on stdout; exit 0 healthy, 1 not. The token is
-read through /opt/bp/lib/secretfile.py, the stack's one secret reader (O_NOFOLLOW; a
-regular file whose mode has no bit for others and no group write; step A review 4).
+read through /opt/bp/lib/secretfile.py, the stack's one secret reader (O_NOFOLLOW on
+every directory of the path and on the file; a regular file whose mode has no bit for
+others and no group write; step A reviews 4 and 5).
 
 Endpoint (step A review 5): the token goes only to the exporter on 127.0.0.1:8300
 (ENDPOINT, a constant; bp-project-state listens on that port as a constant too).

@@ -82,8 +82,9 @@ COPY --from=bpinit opt/bp/etc/placeholders.txt /opt/bp/etc/placeholders.txt
 
 # The services (/opt/bp/services/<svc>/{run,data/check,data/probe}), their uid table
 # (/opt/bp/etc/services), the launcher, the gateway and its self-check;
-# /opt/bp/bin/healthcheck runs BP_SERVICE's data/check and then the self-check, and is
-# what Docker and the gateway's /healthz call.
+# /opt/bp/bin/healthcheck, Docker's check, runs only the self-check (under run-bounded),
+# which asks the gateway's one verdict on GET /healthz: the current child, BP_SERVICE's
+# data/check and the relay probe. It never runs data/check itself.
 COPY rootfs/ /
 
 # One user per service, from the table (plan Revision 8, call 2): uid = gid, named after

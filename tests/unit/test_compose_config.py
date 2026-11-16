@@ -1345,7 +1345,7 @@ MUTANTS = [
      "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-event-router\n"
      "    healthcheck: {disable: true}\n", "health"),
     ("python-service-anchor-health-exit-0",
-     "    # BP_SERVICE's data/check, then the gateway's relay and health listener.\n"
+     "    # Asks the gateway's one verdict (child, BP_SERVICE's data/check, relay probe).\n"
      '    test: ["CMD", "/opt/bp/bin/healthcheck"]', '    test: ["CMD-SHELL", "exit 0"]', "health"),
     # Task 1.8: the exporter's health check and its read-only /work
     ("workspace-health-cmd-true", "      # The exporter's own authenticated summary request.\n"

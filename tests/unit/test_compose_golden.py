@@ -189,7 +189,7 @@ POSTGRES_HEALTH = "grep -qx 1\n"
 FRONT_TEST = ("      # collector is running. /healthz stays the whole stack's answer.\n"
               '      test: ["CMD", "/opt/bp/bin/healthcheck"]')
 # The x-python-service anchor's check (plan Revision 8), which every Python service inherits.
-PY_TEST = ("    # BP_SERVICE's data/check, then the gateway's relay and health listener.\n"
+PY_TEST = ("    # Asks the gateway's one verdict (child, BP_SERVICE's data/check, relay probe).\n"
            '    test: ["CMD", "/opt/bp/bin/healthcheck"]')
 QDRANT_GROUPS = '    group_add: ["7002"]\n'
 VALKEY_USER = '    user: "999:1000"\n'

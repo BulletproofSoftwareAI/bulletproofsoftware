@@ -5,7 +5,7 @@ with group 7005; init writes each file 0440 with that group (images/init's
 lib/secret). Files are read at every use, so a regenerated value is picked up
 without a restart. Every read goes through secretfile.py, the stack's one secret
 reader (a byte-identical copy of images/init's lib/secretfile.py, step A review 4):
-a link is never followed, anything but a regular file is refused, and so is a file
+a link anywhere on the path is never followed, anything but a regular file is refused, and so is a file
 whose mode has any bit for others or group write, all checked on the descriptor the
 value is read from. The value must also be non-empty ASCII. ``values`` lists every
 value, for redaction (sanitize.py).

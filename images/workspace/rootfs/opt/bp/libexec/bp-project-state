@@ -59,9 +59,9 @@ gets no answer: the connection is closed, and one line is logged.
 Token (call 8): /secrets/project-state/token, generated once by init and copied to
 the home app's own directory through the shared-secrets table. It is read at every
 request, so a rotated token is picked up without a restart; it never reaches a log.
-It is read through /opt/bp/lib/secretfile.py, the stack's one secret reader: a link,
-anything but a regular file, and a mode with a bit for others or group write are refused
-on the descriptor it is read from (step A review 4).
+It is read through /opt/bp/lib/secretfile.py, the stack's one secret reader: a link
+anywhere on the path, anything but a regular file, and a mode with a bit for others or
+group write are refused on the descriptor it is read from (step A reviews 4 and 5).
 
 Environment:
   BP_STATE_ROOT     the folder of runs, default /work
@@ -618,9 +618,9 @@ def encode(doc: dict) -> bytes:
 
 
 def read_token(path: str) -> bytes:
-    """The token, through secretfile.read (O_NOFOLLOW, a regular file whose mode has no bit
-    for others and no group write, read from the descriptor those were checked on); OSError
-    with the reason otherwise."""
+    """The token, through secretfile.read (O_NOFOLLOW on every component, a regular file
+    whose mode has no bit for others and no group write, read from the descriptor those
+    were checked on); OSError with the reason otherwise."""
     try:
         data = secretfile.read(path, path, MAX_TOKEN_BYTES)
     except secretfile.SecretFileError as exc:

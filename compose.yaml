@@ -63,7 +63,7 @@ x-python-service: &python-service
   networks: [internal]
   healthcheck:
     <<: *health
-    # BP_SERVICE's data/check, then the gateway's relay and health listener.
+    # Asks the gateway's one verdict (child, BP_SERVICE's data/check, relay probe).
     test: ["CMD", "/opt/bp/bin/healthcheck"]
 
 services:

@@ -248,8 +248,9 @@ mechanism.
 
 ### Every place that reads a secret file
 
-"Rule on the fd" = `O_NOFOLLOW` for the file and its directory, then on that descriptor a
-regular file and the mode rule, then the read. All now yes, through `secretfile.py` (one
+"Rule on the fd" = `O_NOFOLLOW` for the file and its directory (since review 5: every
+directory on the path, walked from `/`), then on that descriptor a regular file and the mode
+rule, then the read. All now yes, through `secretfile.py` (one
 file: `images/init/rootfs/opt/bp/lib/secretfile.py`, copied by the python-services
 Dockerfile; byte-identical copies `home/bphome/secretfile.py` and
 `images/workspace/rootfs/opt/bp/lib/secretfile.py`, pinned by
@@ -321,6 +322,149 @@ in the init and python-services images; the workspace check refuses `/etc/hostna
   secrets ship `secretfile.py` byte for byte and add it to
   `test_the_reader_is_one_file_in_every_place_that_reads_a_secret`.
 - A test that writes a secret file by hand writes it 0440 or 0640.
+- (Review 5) See "What step B branches must change (review 5)" below: a fixed destination
+  for every credential, and no link anywhere on a secret's path.
+
+## After the fifth review (2026-11-17): fixed destinations; no link on a secret's path
+
+Codex's fifth review (761e1e4..e2bad0f) failed two MEDIUM findings. Both are fixed by
+mechanism.
+
+1. **An environment variable chose where event-router's token went**
+   (`services/event-router/data/check:48`). With `BP_EVENT_ROUTER_URL` pointing at another
+   loopback listener that mimicked `/health` and the 401, line 90 sent it the bearer token
+   (the regression test saw 3 requests reach the mimic). The option is removed, not
+   narrowed: the check's destination is `ENDPOINT = ("127.0.0.1", 8085)`, a constant, and
+   the launcher `event-router-serve` binds the same constant (`BP_EVENT_ROUTER_HOST` and
+   `BP_EVENT_ROUTER_PORT` are gone), so no variable can move the router and leave 8085 to
+   another listener. The tests reach their fake router through a copy of the check whose
+   one `ENDPOINT` line names it, Task 2.1's pattern for the store helpers. The image never
+   ships such a copy. The one pass found the same shape in the workspace health check
+   (`BP_STATE_PORT`): now `ENDPOINT = ("127.0.0.1", 8300)`, and the exporter listens on
+   `LISTEN = ("0.0.0.0", 8300)` (`BP_STATE_LISTEN`, `BP_STATE_PORT` gone).
+2. **`O_NOFOLLOW` protected only the file's own directory** (`lib/secretfile.py:80`).
+   `os.open()` of the directory's whole path followed a link in any earlier component, so
+   `<tmp>/link/real/token` was read. The reader now walks from `/`: the path must be
+   absolute with no `..`; `/` is opened, then each directory relative to its parent's
+   descriptor (`dir_fd`) with `O_NOFOLLOW|O_DIRECTORY` (`O_PATH` on Linux, `O_SEARCH` on
+   macOS, so search is enough, as for a plain lookup); the file relative to the last one with
+   `O_NOFOLLOW`; then `fstat`, the mode rule and the read on that descriptor, as before. A
+   refusal names the component: "the path of secret X has a symbolic link or a
+   non-directory at /tmp/link; refused". `secretfile.py --directory <path> <label>` runs the
+   same walk for a directory; `lib/secret`'s write forms (`--generate`, and `--copy` and
+   `--put` through `publish`) ask it of the secrets root before `mkdir`, `chgrp`, `chmod`
+   or a write, because those act by path (`refuse_root_links`). The three copies are
+   byte-identical again.
+
+   Trusted root: `/`. Measured on the `:dev-stepa` images with compose's mounts and
+   hardening (throwaway `docker run --rm`): no secret path has a link in any component.
+   `/secrets` is a plain image directory; `/secrets/<svc>` is the volume's subpath mount
+   (`/secrets` itself in init); `/run` (front) is a tmpfs mount point. No reader of ours
+   reads a secret under `/run` (qdrant's and valkey's tmpfs configs are vendor, compose
+   `cat`). See `docs/base-images.md` R8-13.
+
+### Every sender of a file-based credential (the one pass, A)
+
+"Env" = whether any environment variable could change the host, port, scheme or path the
+credential goes to. Variables that choose only the SOURCE (`BP_SECRET`, the helper;
+`BP_SECRETS_DIR`, `BP_HOME_SECRETS`, `BP_STATE_TOKEN`, the file) cannot send the real
+credential anywhere new, so they stay.
+
+| Image | Sender | Credential | Destination | Env before | Now |
+|---|---|---|---|---|---|
+| python-services | `services/event-router/data/check` | `event-router/token` | `127.0.0.1:8085` `/events` | `BP_EVENT_ROUTER_URL` (http, loopback host, any port) | constant `ENDPOINT`; reads only `BP_SECRET`, `BP_CHECK_REQUEST_TIMEOUT` |
+| python-services | `libexec/event-router-serve` (listener) | receives it | binds `127.0.0.1:8085` | `BP_EVENT_ROUTER_HOST`, `_PORT` | the same constant |
+| python-services | `stack-gateway` (relay probe, relay), `stack-gateway-check`, `bin/healthcheck` | none: the probe GET has no credential; the relay carries front's requests to `127.0.0.1:<BP_GATEWAY_FORWARD target>`, pinned to `8180:8085` by `test_reachability_matches_the_design` | - | - | unchanged |
+| init | `lib/qdrant-collection` | `firststart/qdrant-api-key` | `qdrant:6333` | none (Task 2.1, S3 finding 2) | unchanged, pinned by `test_store_helpers_have_a_fixed_endpoint_and_read_only_bp_secret` |
+| init | `lib/pg-health-role` | `firststart/postgres-superuser`, `-bp-health` | `postgres:5432` | none (Task 2.1) | unchanged, same test |
+| init | `lib/qdrant-token`, `bin/init`, `bin/healthcheck`, `firststart/*.sh`, `firststart-stores/*.sh` and `*.check` | none sent: the token is derived locally; the steps run the two helpers above | - | - | - |
+| workspace | `bin/healthcheck` | `project-state/token` | `127.0.0.1:8300` `/v1/summary` | `BP_STATE_PORT` | constant `ENDPOINT`; reads only `BP_STATE_TOKEN` |
+| workspace | `libexec/bp-project-state` (listener) | receives it | binds `0.0.0.0:8300` | `BP_STATE_LISTEN`, `BP_STATE_PORT` | constant `LISTEN` |
+| front | bphome `probes.py` | `postgres-bp-health`, `valkey-health`, `qdrant-token` | `postgres:5432`, `valkey:6379`, `qdrant:6333` | none: function defaults, and `default_sources()` passes none; bphome reads only `BP_HOME_SECRETS` | unchanged |
+| front | bphome `project.py` `workspace_source` | `project-state-token` | `workspace:8300` | none (pinned by `test_bphome_band.py`) | unchanged |
+| front | bphome `collector.py`, `app.py`; `bin/healthcheck`; `bphome-serve`, s6 `bphome/run` | none sent (`bin/healthcheck` asks `BP_FRONT_HEALTH_URL`, loopback only, with no credential) | - | - | - |
+| vendor stores | compose healthchecks: `psql -h 127.0.0.1`, bash `/dev/tcp/127.0.0.1/6333`, `valkey-cli -h 127.0.0.1` | their own passwords and key | fixed in compose's text | `psql` would honour `PGPORT` from the container's environment; compose sets none | **not changed** (compose, vendor images; for the conductor) |
+
+### Secret paths not opened through the reader (the one pass, B)
+
+After the change, every secret file the image trees and the home app read goes through
+`secretfile.py` (`read`, or `--directory` for the root). What remains, each named:
+- **compose (vendor stores)**: `cat /secrets/...` in postgres' initdb script and health
+  check, qdrant's config and health check, valkey's config and health check, and
+  `POSTGRES_PASSWORD_FILE`. Not moved, as in review 4 (vendor images, no Python); only init
+  writes those directories (0440).
+- **Shell pre-checks that follow links**: `lib/secret`'s `load_value` (`-d`, `-x`, `-e`, `-f`,
+  `-r`) only refuse, with an early reason; the reader decides. `secure_existing`'s `chgrp` and
+  `chmod`, and the write forms' `mkdir`, write, `ln` and `mv`, act by path; they now run after
+  `refuse_root_links` (the root's whole path) and `refuse_links` (the root, the service
+  directory and the file). init's `bin/healthcheck` runs `[ -f ] / [ -L ]` and `ls -lnd` by
+  path after the reader passed; they only add refusals (the exact 0440 and group). For any of
+  these, a link swapped in between the check and the act needs write access to `/secrets`,
+  which only init, the writer, has.
+- bphome `SecretStore.values()` lists the folder by path (`os.listdir`); it reads names only,
+  and each value through the reader.
+- Not secrets: `[ -r ]` / `[ -f ]` on the image's own lists, steps and markers (`bin/init`,
+  `firststart/*.sh`, `firststart-stores/*`).
+
+### The two tests that failed under load (D)
+
+| Test | Timing assumption | Now |
+|---|---|---|
+| `test_no_surface_is_green_in_any_failure_mode[child down]` | the first sample came right after "started svc"; with the fixture's `BP_GATEWAY_SETTLE=0`, run 1 rightly counts healthy until the gateway sees `exit 3`. Under load (reproduced 1 in 12 with 40 CPU burners) one verdict finished first: `/healthz` and `/healthz/child` green, the next two surfaces red "not running" | waits (30 s deadline) for the gateway's log `svc exited with code 3; restart 1 in`, the premise "the child is down"; every later run must run 60 s first. 0 in 20 under the same load |
+| `test_healthcheck_ends_a_check_tree_that_ignores_sigterm` | the tree (sh and a descendant) had to record both pids inside a 1 s limit; the 5 s bound counted interpreter start-up; the orphan had 1 s to be reaped (launchd on macOS). Not reproduced in 15 runs each under CPU and process-churn load | a 3 s limit; waits for both pids (30 s); the bound counts from then (limit + 3 s); 15 s for the tree to be gone (a survivor loops forever, so it is still caught). Negative control: `run-bounded` with `os.kill(leader)` instead of `killpg` fails it |
+
+Same assertions in both: no surface green with the child down; the timeout reason, a bound
+on the time after the limit, and no process of the tree left.
+
+### Rules changed
+
+| Rule | Before | Now | Why |
+|---|---|---|---|
+| the event-router check tests (`test_router_check_*`) | `BP_EVENT_ROUTER_URL` pointed the shipped check at the fake | a copy whose `ENDPOINT` line names the fake (`router_check_at`); the "not http on loopback" case is gone with the variable | Finding 1. |
+| the workspace check tests (`test_project_state.py`) | `BP_STATE_PORT` | a copy (`check_at`) beside a copy of the reader | Finding 1's pattern. |
+| `test_reader_refuses_links_non_regular_files_and_size` | "the directory of secret L is a symbolic link or not a directory; refused" | "the path of secret L has a symbolic link or a non-directory at <dir>; refused" | Finding 2: one reason for a link at any depth, naming where. |
+| the compose anchor's healthcheck comment (mutant `python-service-anchor-health-exit-0`, golden `PY_TEST`) | "BP_SERVICE's data/check, then the gateway's relay and health listener." | "Asks the gateway's one verdict (child, BP_SERVICE's data/check, relay probe)." | C: Docker's check has asked the verdict since review 4. |
+
+Added (offline): `test_router_check_sends_the_token_only_to_event_router_s_fixed_endpoint`
+(`BP_EVENT_ROUTER_URL`, `_HOST`, `_PORT` at a mimic: it receives nothing),
+`test_router_check_and_launcher_have_one_fixed_endpoint`, the `ancestor` row of
+`test_router_check_sends_the_token_only_under_the_mode_rule` (no token sent);
+`test_the_healthcheck_sends_the_token_only_to_the_exporter_s_fixed_port`,
+`test_the_check_and_the_exporter_share_one_fixed_port`; in `test_secret_file_rule.py`:
+`test_reader_refuses_a_symbolic_link_at_any_depth_of_the_path[first|middle|immediate]`,
+`test_reader_refuses_a_link_at_the_first_component_below_the_root` (macOS `/var`),
+`test_reader_refuses_a_linked_file_dot_dot_and_a_relative_path`,
+`test_reader_walks_the_path_component_by_component`,
+`test_reader_command_line_checks_a_directory`,
+`test_lib_secret_refuses_a_link_above_the_secrets_root` (read, `--generate`, `--put`; nothing
+written through the link), `test_the_home_app_and_the_workspace_refuse_a_link_above_their_secrets`.
+Seen failing: at b1d5a36 15 router and 7 workspace tests; at c51929b 11 (the first and middle
+depths were read; `lib/secret` printed the value through the link).
+
+In the images (`:dev-stepa`, rebuilt from e6b4777): event-router behind its gateway, started
+with `BP_EVENT_ROUTER_URL`, `_HOST` and `_PORT` all pointing at a mimic on `:9999`, is green on
+all four surfaces and the mimic receives 0 requests; with `BP_SECRETS_DIR=/tmp/link/secrets`
+(`/tmp/link -> /`) the check is red with the link's reason and the reader exits 5, while
+`/secrets/event-router/token` reads; the workspace check under `BP_STATE_PORT` at a mimic is
+red with no exporter and green with it (the exporter, started with the old variables, serves
+on `0.0.0.0:8300`), the mimic receiving 0; front's `SecretStore` refuses `/tmp/link/...`;
+init's `--generate` and `--copy` work on a fresh volume.
+
+### What step B branches must change (review 5)
+
+- A service's `data/check` and its launcher send or bind a credential only at a fixed
+  destination, a constant in the script (event-router: `ENDPOINT = ("127.0.0.1", 8085)` in
+  `data/check`, the same constant bound by `event-router-serve`). No `*_URL`, `*_HOST` or
+  `*_PORT` variable may choose where a token, key or password goes, nor where the listener
+  the check talks to binds. A store or peer the check calls is a compose name and port,
+  written as a constant (Task 2.1's `qdrant:6333`, `postgres:5432`).
+- The tests reach their fakes through a copy of the script whose one `ENDPOINT` line names
+  the fake (`router_check_at` in `tests/unit/test_python_services_runtime.py`), and a test
+  pins the constant and that the script reads no variable but its source (`BP_SECRET`) and
+  its time limit. Add one such pair per service.
+- Variables may still choose a SOURCE (`BP_SECRET`, `BP_SECRETS_DIR`) or a time limit.
+- Secret paths are absolute, with no `..` and no link in any component; the reader refuses
+  anything else. Do not mount a secrets directory through a link.
 
 ## Kept as they were, and still binding
 
