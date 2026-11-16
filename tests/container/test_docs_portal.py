@@ -10,7 +10,8 @@ renders the Markdown under /work (the work volume, read-only, read through the w
 7300; owner ruling 2026-11-15) as sanitised HTML and PDF, and fetches nothing from outside
 the stack. -front routes /api/docs-portal/* to the relay; the portal's own token check is
 the only authentication there. The home app's Documentation portal light and its
-Documentation panel read the portal's check through its gateway.
+Documentation panel read its gateway's one verdict (step A review 4): the child runs and has
+settled, the portal's own check passes, and the relay reaches the portal (data/probe).
 
 The checks every service container gets (Revision 8, step B, call 10 f) are here for
 docs-portal: the health check passes and auth is enforced; `id -u` is the table's uid;
@@ -82,21 +83,37 @@ def inspect(stack, service: str, fmt: str) -> str:
     return proc.stdout.strip()
 
 
-def services_report(stack) -> tuple[int, dict]:
-    """docs-portal's gateway's /healthz/services, asked from -front (the home app's path)."""
-    proc = stack.exec("front", ["python3", "-I", "-c",
-                                "import http.client as h; c = h.HTTPConnection('docs-portal', "
-                                "8099, timeout=5); c.request('GET', '/healthz/services'); "
-                                "r = c.getresponse(); print(r.status); print(r.read().decode())"])
+HEALTH_FROM_FRONT = ("import http.client as h, sys; c = h.HTTPConnection('docs-portal', 8099, "
+                     "timeout=10); c.request('GET', sys.argv[1]); r = c.getresponse(); "
+                     "print(r.status); sys.stdout.write(r.read().decode())")
+# The verdict's relay part (step A review 4): GET /healthz through :8180 answered with
+# docs-portal's own marker (data/probe).
+RELAY_OK = '; relay :8180 reaches docs-portal (GET /healthz: HTTP 200, "version":"0.2.6")\n'
+
+
+def gateway_health(stack, path: str) -> tuple[int, str]:
+    """GET <path> on docs-portal's health listener, from -front (the one allowed peer)."""
+    proc = stack.exec("front", ["python3", "-I", "-c", HEALTH_FROM_FRONT, path])
     assert proc.returncode == 0, proc.stderr[-1000:]
     status, _, body = proc.stdout.partition("\n")
-    return int(status), json.loads(body)
+    return int(status), body
+
+
+def services_report(stack) -> tuple[int, dict]:
+    """docs-portal's gateway's /healthz/services, asked from -front (the home app's path)."""
+    status, body = gateway_health(stack, "/healthz/services")
+    return status, json.loads(body)
 
 
 # --- call 10 f: health and auth ---------------------------------------------------------
 
 
 def test_docs_portal_health(stack):
+    """Call 10 f: the portal's public route answers through the front door, the stack is
+    healthy, and Docker's health check of the container (the gateway self-check, a client of
+    the gateway's one verdict, step A review 4) passes. The verdict's line shows that the
+    relay reached THIS service: GET /healthz through :8180 answered with docs-portal's own
+    marker, its release's version field (data/probe)."""
     stack.wait_healthy()
     status, body = stack.http("/api/docs-portal/healthz")
     assert status == 200, body[:300]
@@ -104,7 +121,17 @@ def test_docs_portal_health(stack):
     status, body = stack.http("/healthz")
     assert (status, body) == (200, f"healthz: ok: {LIGHTS} of {LIGHTS} services healthy\n")
     assert inspect(stack, SERVICE, "{{.State.Health.Status}}") == "healthy"
-    # The gateway's self-check asks the relay probe's /healthz (data/probe), the portal's
+    last = json.loads(inspect(stack, SERVICE, "{{json .State.Health.Log}}"))[-1]
+    assert (last["ExitCode"], last["Output"].strip()) == (
+        0, "healthcheck: ok: docs-portal stack-gateway"), last
+    status, text = gateway_health(stack, "/healthz")
+    assert status == 200, text
+    assert text.startswith("stack-gateway: ok: docs-portal: docs-portal: ok: token enforced; "), \
+        text
+    assert text.endswith(RELAY_OK), text
+    status, text = gateway_health(stack, "/healthz/child")
+    assert status == 200 and text.startswith("stack-gateway: child ok: "), text
+    # The gateway's verdict asks the relay probe's /healthz (data/probe), the portal's
     # public route, never /health, which the portal refuses without its token.
     logs = stack.logs(SERVICE)
     assert '"GET /healthz HTTP/1.1" 200' in logs
