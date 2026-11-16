@@ -270,3 +270,28 @@ def test_scripts_are_executable_with_the_image_interpreters():
                             (SERVE, "#!/opt/bp/docs-portal/venv/bin/python3 -I\n")):
         assert script.read_text().startswith(shebang), script
         assert os.access(script, os.X_OK), script
+
+
+# --- the way in: docs-portal's route (plan Revision 8, call 10 c) -----------------------
+
+import re  # noqa: E402
+
+CADDYFILE = (Path(__file__).resolve().parents[2] / "images" / "front" / "rootfs" / "etc" / "caddy"
+             / "Caddyfile")
+
+
+def test_caddy_routes_the_docs_portal_api_to_its_own_gateway():
+    """/api/docs-portal/* reaches the portal with the prefix stripped, through the relay of
+    docs-portal's own container (docs-portal:8180, which relays to 127.0.0.1:8094 there).
+    Caddy adds and relaxes nothing: the portal enforces its own token (X-Docs-Token or a
+    bearer token), which the browser never holds."""
+    text = CADDYFILE.read_text()
+    m = re.search(r"^\thandle_path /api/docs-portal/\* \{\n\t\treverse_proxy (\S+)\n\t\}$",
+                  text, re.M)
+    assert m, "no /api/docs-portal/* route in the Caddyfile"
+    assert m.group(1) == "docs-portal:8180"
+    route = text[text.index("handle_path /api/docs-portal/*"):]
+    route = route[:route.index("\n\t}\n")]
+    assert "header" not in route and "Docs-Token" not in route
+    # /docs stays the home app's page: the portal's own pages are not routed there.
+    assert "handle_path /docs" not in text and "handle /docs" not in text
