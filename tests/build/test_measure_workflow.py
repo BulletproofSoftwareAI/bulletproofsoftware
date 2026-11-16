@@ -111,8 +111,7 @@ def test_the_secret_reaches_only_the_two_steps_that_need_it_as_bp_git_token():
     assert set(re.findall(r"secrets\.([A-Za-z0-9_]+)", text())) == {"BP_COMPONENT_READ_TOKEN"}
     holders = [s for s in steps(text()) if "secrets." in s or "BP_GIT_TOKEN" in s]
     names = [re.search(r"name: (.+)", s).group(1) for s in holders]
-    assert names == ["Require the component read token",
-                     "Stage the built components at their locked commits"]
+    assert names == ["Require the component read token", "Stage the components at their locked commits"]
     for step in holders:
         env = re.findall(r"^\s+(\S+): \$\{\{ secrets\.BP_COMPONENT_READ_TOKEN \}\}$", step, re.M)
         assert env == ["BP_GIT_TOKEN"], step
@@ -141,15 +140,15 @@ def test_an_empty_secret_fails_with_one_clear_line_before_any_fetch():
     assert "exit 1" in script
 
 
-def test_every_built_component_is_staged():
-    """Each component with a build/components/NAME.files is staged before the build
-    (build/measure.py refuses to run otherwise): event-router, and runtime-security
-    since Task 2.8."""
-    built = sorted(p.name[:-len(".files")]
-                   for p in (REPO_ROOT / "build" / "components").glob("*.files"))
-    assert {"event-router", "runtime-security"} <= set(built)
-    stage = next(s for s in steps(text()) if "stage_component.py" in s)
-    assert re.findall(r"python -I build/stage_component.py (\S+)", run_scripts(stage)) == built
+def test_every_component_the_images_build_from_is_staged():
+    """measure.py refuses to start unless every component with a build/components/NAME.files
+    listing is staged (check_staged), so the workflow stages each of them, in one step."""
+    listed = sorted(p.name.removesuffix(".files")
+                    for p in (REPO_ROOT / "build" / "components").glob("*.files"))
+    stage = next(s for s in steps(text()) if "Stage the components" in s)
+    calls = re.findall(r"^\s*python -I build/stage_component\.py ([a-z0-9-]+)$", run_scripts(stage),
+                       re.M)
+    assert calls == listed
 
 
 def test_stages_builds_measures_and_reports_in_order():

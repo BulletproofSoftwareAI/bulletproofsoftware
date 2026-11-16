@@ -2,11 +2,12 @@
 # measured on its own hardware). Run by hand only: Actions > Measure > Run workflow.
 #
 # It needs the repository secret BP_COMPONENT_READ_TOKEN: a read-only token for the private
-# component repos (today bulletproof-event-router and bulletproof-runtime-security). The token reaches git only as the BP_GIT_TOKEN
-# environment variable of the two steps that need it; build/fetch_components.py hands it to git
-# through GIT_CONFIG_* variables, never on a command line, and nothing writes it to a file.
+# component repos (today bulletproof-event-router and bulletproof-runtime-security). The token reaches
+# git only as the BP_GIT_TOKEN environment variable of the two steps that need it;
+# build/fetch_components.py hands it to git through GIT_CONFIG_* variables, never on a command
+# line, and nothing writes it to a file.
 #
-# Steps: stage each built component at its components.lock commit, build the stack once (this pulls the
+# Steps: stage the components at their components.lock commits, build the stack once (this pulls the
 # base images, so the measured builds start, as on a developer machine, with the bases already
 # present), then build/measure.py does the measured cold builds (--no-cache, its own measure-<hex>
 # tag), starts the stack under its own project name, waits for the harness's readiness rule,
@@ -39,7 +40,7 @@ jobs:
             echo "::error::The repository secret BP_COMPONENT_READ_TOKEN is missing or empty; create a read-only token for the BulletproofSoftwareAI component repos and save it under that name."
             exit 1
           fi
-      - name: Stage the built components at their locked commits
+      - name: Stage the components at their locked commits
         env:
           BP_GIT_TOKEN: ${{ secrets.BP_COMPONENT_READ_TOKEN }}
         run: |

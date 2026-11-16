@@ -274,24 +274,21 @@ def test_the_role_dockerfiles_parse():
 # --- staged components -------------------------------------------------------
 
 
-def _built() -> list[str]:
-    """The components with a file list (build/components/NAME.files), which measure.py
-    requires staged: event-router, and runtime-security since Task 2.8."""
-    return sorted(p.name[:-len(".files")]
-                  for p in (REPO_ROOT / "build" / "components").glob("*.files"))
+# Every component with a build/components/NAME.files listing (Task 2.8 added runtime-security).
+STAGED_NAMES = ["event-router", "runtime-security"]
 
 
-def _stage(tmp_path: Path, commit: str, skip: str | None = None) -> Path:
-    """Stage every built component at its lock commit, except event-router at ``commit``
-    and without its path ``skip``."""
-    for name in _built():
-        root = tmp_path / name
+def _stage(tmp_path: Path, commit: str, skip: str | None = None,
+           name: str = "event-router") -> Path:
+    """Stage every listed component at its lock commit, except ``name``, which gets
+    ``commit`` and lacks ``skip``."""
+    for comp in STAGED_NAMES:
+        root = tmp_path / comp
         root.mkdir(parents=True)
-        (root / "COMMIT").write_text((commit if name == "event-router" else _locked_commit(name))
-                                     + "\n")
-        listing = REPO_ROOT / "build" / "components" / f"{name}.files"
+        (root / "COMMIT").write_text((commit if comp == name else _locked_commit(comp)) + "\n")
+        listing = REPO_ROOT / "build" / "components" / f"{comp}.files"
         for rel in mz.sc.read_file_list(listing):
-            if rel == skip and name == "event-router":
+            if comp == name and rel == skip:
                 continue
             (root / rel).parent.mkdir(parents=True, exist_ok=True)
             (root / rel).write_text("x")
@@ -302,12 +299,25 @@ def _locked_commit(name: str = "event-router") -> str:
     return mz.fc.load_lock(mz.LOCK_FILE, REPO_ROOT)[name].commit
 
 
+def test_every_listed_component_is_staged():
+    listed = sorted(p.name.removesuffix(".files")
+                    for p in (REPO_ROOT / "build" / "components").glob("*.files"))
+    assert listed == STAGED_NAMES
+
+
 def test_check_staged_accepts_the_locked_commit(tmp_path):
-    assert {"event-router", "runtime-security"} <= set(_built())
     got = mz.check_staged(staged=_stage(tmp_path, _locked_commit()))
     assert got == [{"name": n, "ref": g["ref"], "commit": _locked_commit(n)}
-                   for n, g in zip(_built(), got)]
+                   for n, g in zip(STAGED_NAMES, got)]
+    assert len(got) == len(STAGED_NAMES)
     assert all(g["ref"].startswith("tag ") for g in got)
+
+
+@pytest.mark.parametrize("name", STAGED_NAMES)
+def test_check_staged_refuses_each_component_at_another_commit(tmp_path, name):
+    with pytest.raises(mz.PreflightError, match=f"{name}: staged commit f+ is not the "
+                                                "components.lock commit"):
+        mz.check_staged(staged=_stage(tmp_path, "f" * 40, name=name))
 
 
 def test_check_staged_refuses_another_commit(tmp_path):
