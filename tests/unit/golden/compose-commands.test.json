@@ -42,7 +42,7 @@
       },
       "entrypoint": null,
       "environment": {
-        "BP_GATEWAY_ALLOW": "front",
+        "BP_GATEWAY_ALLOW": "front,metrics-engine",
         "BP_GATEWAY_FORWARD": "8180:8085",
         "BP_SERVICE": "event-router"
       },
@@ -442,6 +442,7 @@
         "image",
         "init",
         "networks",
+        "pull_policy",
         "read_only",
         "restart",
         "security_opt",
@@ -452,6 +453,7 @@
       "networks": {
         "internal": null
       },
+      "pull_policy": "never",
       "read_only": true,
       "restart": "unless-stopped",
       "security_opt": [

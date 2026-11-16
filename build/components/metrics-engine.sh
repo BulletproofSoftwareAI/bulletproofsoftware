@@ -69,7 +69,7 @@ printf '%s\n' "$COMMIT" > "$DEST/COMMIT"
 "$PY" -I -m compileall -q "$DEST/app" "$DEST/venv/lib" >/dev/null
 
 # The app imports with the venv and the stack's settings (module-level code only).
-(cd / && SQLITE_PATH=/data/metrics-engine/metrics.sqlite EVENT_ROUTER_URL=http://127.0.0.1:8085 \
+(cd / && SQLITE_PATH=/data/metrics-engine/metrics.sqlite EVENT_ROUTER_URL=http://event-router:8180 \
   "$PY" -I -c "
 import sys
 sys.path.insert(0, '$DEST')

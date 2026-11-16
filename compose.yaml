@@ -319,9 +319,10 @@ services:
 
   # event-router (Task 1.5) in its own container (plan Revision 8): the router on
   # 127.0.0.1:8085 inside it, reached only through its gateway's relay on :8180, by
-  # front (Caddy's /api/event-router/*). Its database, the DLQ and routing log, is on
-  # event-router-data. It holds the role's one build: key; every other Python
-  # service's container runs the same image (the step B checklist).
+  # front (Caddy's /api/event-router/*) and by metrics-engine (its pull of the routing
+  # log, Task 2.5). Its database, the DLQ and routing log, is on event-router-data. It
+  # holds the role's one build: key; every other Python service's container runs the
+  # same image (the step B checklist).
   event-router:
     <<: *python-service
     build:
@@ -338,7 +339,7 @@ services:
     container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-event-router
     user: "7100:7100"
     group_add: ["7004"]
-    environment: {BP_SERVICE: event-router, BP_GATEWAY_FORWARD: "8180:8085", BP_GATEWAY_ALLOW: "front"}
+    environment: {BP_SERVICE: event-router, BP_GATEWAY_FORWARD: "8180:8085", BP_GATEWAY_ALLOW: "front,metrics-engine"}
     volumes:
       - {type: volume, source: event-router-data, target: /data/event-router}
       - {type: volume, source: secrets, target: /secrets/event-router, read_only: true, volume: {subpath: event-router}}

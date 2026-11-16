@@ -9,19 +9,22 @@ line of reason on stdout. It exercises the service, not a port:
   3. the same request with the API token answers 200 with the outcome metrics, which
      reads its SQLite store on the metrics-engine-data volume;
   4. its input: event-router accepts metrics-engine's copy of the router's token for
-     GET /events, the read its pull ingest makes every minute. A refused or missing
-     router leaves metrics-engine serving its numbers but not counting new events: that
-     is degraded, not broken. It exits 0 with a line that starts "metrics-engine:
-     degraded:" and names the cause, because an exit of 2 makes the container
-     unhealthy, which stops front from starting (the shared rule until Task 3.5 decides
-     how degraded maps to a light); the home app reads the text.
+     GET /events, the read its pull ingest makes every minute. Since plan Revision 8
+     event-router runs in its own container, so this goes where the ingest goes: that
+     container's gateway relay, event-router:8180, which lets metrics-engine through. A
+     refused or missing router leaves metrics-engine serving its numbers but not
+     counting new events: that is degraded, not broken. It exits 0 with a line that
+     starts "metrics-engine: degraded:" and names the cause, because an exit of 2 makes
+     the container unhealthy (the image's healthcheck counts it so, the shared rule
+     until Task 3.5 decides how degraded maps to a light); the home app reads the text.
 Both tokens are read through /opt/bp/lib/secret (a missing, malformed or placeholder
 value is refused), only into memory, and sent in a header; neither is ever printed.
 
-Environment: BP_METRICS_ENGINE_URL (default http://127.0.0.1:8086) and
-BP_EVENT_ROUTER_URL (default http://127.0.0.1:8085), both loopback only; BP_SECRET
-(default /opt/bp/lib/secret); BP_CHECK_REQUEST_TIMEOUT (seconds per request,
-default 1.5).
+Environment: BP_METRICS_ENGINE_URL (default http://127.0.0.1:8086, loopback only: this
+container's own service); BP_EVENT_ROUTER_URL (default http://event-router:8180, the run
+script's EVENT_ROUTER_URL; loopback or exactly event-router's gateway relay, nothing
+else); BP_SECRET (default /opt/bp/lib/secret); BP_CHECK_REQUEST_TIMEOUT (seconds per
+request, default 1.5).
 """
 
 from __future__ import annotations
@@ -35,6 +38,11 @@ import urllib.parse
 
 LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 OUTCOMES = "/api/outcomes?period=24h"
+# event-router's own container, through its gateway's relay (plan Revision 8, calls 3 and 4);
+# the run script's EVENT_ROUTER_URL (tests/unit/test_metrics_engine_runtime.py keeps the two
+# equal).
+ROUTER_DEFAULT = "http://event-router:8180"
+ROUTER_GATEWAY = ("event-router", 8180)
 
 
 class Broken(Exception):
@@ -46,6 +54,22 @@ def target(var: str, default: str, timeout: float) -> tuple[str, int, float]:
     if url.scheme != "http" or url.hostname not in LOOPBACK:
         raise Broken(f"refusing a {var} that is not http on loopback: {url.geturl()!r}")
     return url.hostname, url.port or 80, timeout
+
+
+def router_target(timeout: float) -> tuple[str, int, float]:
+    """Where to ask event-router: loopback (the offline tests' fakes) or exactly its own
+    container's gateway relay, never any other host or port."""
+    raw = os.environ.get("BP_EVENT_ROUTER_URL", ROUTER_DEFAULT)
+    url = urllib.parse.urlsplit(raw)
+    try:
+        port = url.port or 80
+    except ValueError:
+        port = None
+    if url.scheme == "http" and port is not None and (
+            url.hostname in LOOPBACK or (url.hostname, port) == ROUTER_GATEWAY):
+        return url.hostname, port, timeout
+    raise Broken(f"refusing a BP_EVENT_ROUTER_URL that is not http on loopback or "
+                 f"event-router's gateway: {raw!r}")
 
 
 def request(conn_args: tuple[str, int, float], path: str,
@@ -125,7 +149,7 @@ def check_service(timeout: float) -> tuple[str, int]:
 
 def check_pull(timeout: float) -> str | None:
     """Step 4; None when event-router accepts metrics-engine's copy, else the degraded reason."""
-    router = target("BP_EVENT_ROUTER_URL", "http://127.0.0.1:8085", timeout)
+    router = router_target(timeout)
     token = read_secret("event-router-token", "its copy of event-router's token")
     try:
         status, _ = request(router, "/events?limit=1", {"Authorization": f"Bearer {token}"})

@@ -5,10 +5,12 @@
 # /secrets/metrics-engine through /opt/bp/lib/secret (see
 # /opt/bp/libexec/metrics-engine-serve); its SQLite store lives on the
 # metrics-engine-data volume at /data/metrics-engine. It pulls the routing log
-# from event-router (GET /events, every minute).
+# from event-router (GET /events, every minute) in event-router's own container,
+# through that container's gateway, which lets metrics-engine through (plan
+# Revision 8); event-router's own port is bound to its container's loopback only.
 exec 2>&1
 SQLITE_PATH=/data/metrics-engine/metrics.sqlite
-EVENT_ROUTER_URL=http://127.0.0.1:8085
+EVENT_ROUTER_URL=http://event-router:8180
 PYTHONDONTWRITEBYTECODE=1
 export SQLITE_PATH EVENT_ROUTER_URL PYTHONDONTWRITEBYTECODE
 exec /opt/bp/libexec/metrics-engine-serve
