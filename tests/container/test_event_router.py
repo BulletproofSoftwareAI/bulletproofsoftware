@@ -37,7 +37,7 @@ SERVICE = "event-router"
 # images/python-services/rootfs/opt/bp/etc/services (Revision 8, call 2).
 UID = "7100"
 # One light per long-running container, plus first-start (plan Revision 8, step A).
-LIGHTS = 7
+LIGHTS = 8
 
 
 def router_token(stack) -> str:

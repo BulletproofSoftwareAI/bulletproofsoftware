@@ -253,7 +253,8 @@ def test_band_says_when_the_exporter_is_down(stack):
         began = time.monotonic()
         status, html = stack.http("/")
         assert status == 200 and time.monotonic() - began < 2
-        for name in ("postgres", "qdrant", "valkey", "event-router", "front"):
+        for name in ("postgres", "qdrant", "valkey", "event-router", "runtime-security",
+                     "front"):
             assert light(stack, name)[0] == "green", name
     finally:
         stack.compose("start", "workspace", check=True, timeout_s=300)
