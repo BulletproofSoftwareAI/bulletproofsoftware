@@ -69,7 +69,7 @@ Every panel is rendered by the home app from data it fetched server-side. The br
 | Compliance | Controls with current evidence, gates, generated documents, evidence-log checkpoint | `GET /v1/projects/{project}/status`, `/controls`, `/v1/checkpoints/latest` (`server/app.py:395,413,362`) | A cross-project summary route. |
 | Documentation | Recently changed documents, counts per project, search | HTML only (`docs-portal/app.py:472-531`), token `X-Docs-Token` | New: a JSON list route and a search route. |
 | Economics | Value this month against the watch line, daily trend, local-model share, anomalies | `GET /live`, `/trends`, `/anomalies` (`agent-economics/src/api/routes/`) | A read token for the home app. |
-| System | One light per service with a fix line; event flow, metrics and runtime security detail inside | Each service's health check; `GET /api/dashboard` (metrics-engine `main.py:334`), `GET /api/security/dashboard` (runtime-security `main.py:648`) | None beyond plan Task 3.5. |
+| System | One light per service with a fix line, and a "First start" light (plan Revision 8, step A); event flow, metrics and runtime security detail inside | Each service's health check; the first-start markers on the `state` volume (`/state/firststart/<name>.done`, read-only in `-front`); `GET /api/dashboard` (metrics-engine `main.py:334`), `GET /api/security/dashboard` (runtime-security `main.py:648`) | None beyond plan Task 3.5. |
 
 Economics shows a value figure ("notional API cost avoided"), never a bill.
 
@@ -135,7 +135,7 @@ The build uses the `design-stack` skill for the real page, and the mockup's toke
 8. `test_forged_trust_header_refused`: per service, from outside the front door.
 9. `test_approve_and_deny_recorded`: both decisions unblock or block the hook and appear in the audit trail with the approver; a request without the anti-forgery token is refused.
 10. `test_no_outside_requests`: load every page with the network recorded; zero requests leave the stack.
-11. `test_every_service_has_a_light`: a service in `compose.yaml` without a light fails.
+11. `test_every_service_has_a_light`: a service in `compose.yaml` without a light fails. The one-shots have none; first start has its own light, green only when every store step of the release is marked done (`test_first_start_light_reads_the_store_step_markers`), so `/healthz` is not 200 on a half-initialised stack.
 12. Accessibility: axe reports no serious or critical issue on every page, light and dark.
 13. Looks: screenshot comparison of the overview at 1440 px and 400 px, light and dark, against approved references; the owner approves the references once.
 14. Speed: shell under 300 ms and all panels under 2 s on the reference laptop, measured.

@@ -29,6 +29,61 @@ plan Revision 8 changed what it describes; none is relaxed silently. The binding
 | `tests/container/test_images.py` `own_images()` | keyed by the compose service that has `build:` | keyed by its build context's directory (the role), and a role built by two services fails | As `compose_users()` above: `python-services` is built by `event-router`. |
 | `tests/build/test_measure.py` | `OWN_SERVICES`: each own image built by the service of the same name; one RAM row per service with no image column; no target | `OWN_ROLES` with `role_builders()`: each role built once through its builder (python-services through event-router), `built_by` on each image row; a fake second container of the role image (`a2a-gateway`, no `build:`) gets its own RAM row; the table names each container's image; the idle median total is set against 8 x 10^9 bytes | Call 8: memory is measured per container against the 8 GB target. The build-failure message names the role and the builder service. Added `test_role_builders_find_the_one_container_that_builds_each_role` and `test_role_builders_refuse_anything_else` (a role built twice, by no service, or a build of a non-own image). |
 
+## After the container suite (2026-11-16): the first-start gate
+
+The suite on af27976 (61 passed, 3 failed) found a real regression. `test_first_start_resumes_after_kill`
+saw `[502, 200, 200, ...]`: firststart is killed inside a step, compose leaves `front` Created,
+and a hand `docker start` of `front` then answered `/healthz` 200. Before step A it never could,
+but only by accident: `python-services` waited for firststart, so its light stayed red. Now
+event-router waits for init only (call 7), so every light was green. The assertion
+(`200 not in statuses`) is kept exactly as strict, and now also requires the first-start reason.
+
+**Mechanism chosen: (a), a "First start" light read from Revision 7's markers.**
+- The light is green only when every store step the init image ships has its marker,
+  `/state/firststart/<name>.done`, as a regular file. Call 5's markers are the only completion
+  record Task 2.1 writes; `/state/version` is Task 8.1's and does not exist yet. No second flag
+  was added.
+- "Complete for this image version": the home app carries the step names
+  (`probes.FIRSTSTART_STEPS`), and `test_first_start_steps_are_the_init_image_s_store_steps` pins
+  them equal to `images/init/.../firststart-stores/NN-<name>.sh`. Both images come from one
+  commit, so an upgrade that adds a step reads red until first start has run it.
+- If first start never ran, there is no marker directory. `front`'s subpath mount then makes
+  Docker refuse to start it (R8-9 in `docs/base-images.md`), and offline the light reads
+  "first start has not run".
+- **Mount:** `front` gets `state` by subpath `firststart`, read-only, at `/state/firststart`.
+  It gets no new secret group, network, port or capability, and firststart is still the one
+  writer.
+- **Runner change:** the runner makes the marker directory 0755 and the markers 0644, also for
+  markers written before this change. This happens after the write probe, so a read-only
+  directory is still refused. The volume root stays 0700, and the log, temporary files and
+  check results stay 0600. Front can read markers (timestamps) and nothing else; no secret is
+  in that directory.
+
+**Not chosen: (b), probing something only a completed first start produces.** The kill test's
+kill lands after the Qdrant step's work and before its marker, so the collection, which is what
+the Qdrant light probes, already exists. A product probe would also need one probe per future
+step, and steps can produce nothing a probe can see.
+
+| Rule | Before | After | Why |
+|---|---|---|---|
+| `tests/unit/test_bphome.py` `expected_lights()`, `fake_sources()` and every count | the long-running services minus `EXEMPT`; 6 lights | plus `NOT_A_CONTAINER = {"first-start"}`; 7 lights, first-start first | The gate is a light, so `/healthz` and the page say why the stack is not ready. firststart stays exempt as a container. |
+| `tests/unit/test_bphome.py::test_the_page_speaks_to_an_owner_not_to_the_plan` | fix lines checked | the light labels checked too | The new label is user-facing. |
+| `tests/unit/test_compose_config.py::test_state_volume_has_one_writer_and_the_init_image_owns_it` | no service but firststart and init mounts `state` | `front` mounts only the subpath `firststart`, read-only; still one writer | The mount the light needs, and no more. |
+| `tests/container/test_browser.py` | `len(lights) == 7` | the page's light names, in order, equal `home/bphome/lights.py`'s | The count was missed in S3; the step-B checklist does not list this file, so it now follows the lights module. |
+| `tests/container/test_home.py`, `test_event_router.py` | 6 lights | 7, with first-start green in every isolation check | The new light. |
+
+Added: `test_first_start_light_reads_the_store_step_markers`,
+`test_first_start_steps_are_the_init_image_s_store_steps`,
+`test_default_first_start_source_reads_the_mounted_markers`,
+`test_healthz_is_not_200_until_first_start_is_complete` (bphome);
+`test_stores_markers_are_readable_by_the_front_door_and_nothing_else_is`,
+`test_stores_opens_up_markers_written_before_the_front_door_read_them` (runner);
+`test_front_mounts_only_the_first_start_markers_read_only`, a `state` rule with the mutants
+`front-state-read-write`, `front-state-whole-volume` and `front-state-root` (compose);
+`tests/container/test_first_start.py::test_front_cannot_start_before_first_start_has_run`.
+Seen failing at 93f7b2b before the code: bphome 12 failed, runner 4 failed, compose 5 failed,
+and the new container test failed against the images of the time (front started).
+
 ## Kept as they were, and still binding
 
 The one secret mount per container (`test_init_mounts_secrets_read_write_and_others_read_only_subpaths`),
