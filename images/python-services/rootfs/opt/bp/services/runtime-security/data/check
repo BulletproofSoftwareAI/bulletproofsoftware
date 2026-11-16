@@ -16,9 +16,13 @@ autonomy and whether audit forwarding is on; the System light on the home page
 shows that line. The token is read only into memory and sent in the
 X-Security-Token header; it is never printed.
 
-Environment: BP_RUNTIME_SECURITY_URL (default http://127.0.0.1:8093, loopback
-only), BP_SECRET (default /opt/bp/lib/secret), BP_CHECK_REQUEST_TIMEOUT
-(seconds per request, default 1.5).
+Endpoint (step A review 5): the token goes only to runtime-security itself, on
+127.0.0.1:8093 (ENDPOINT, a constant; runtime-security-serve binds the same
+constant). Nothing in the environment can point the check elsewhere, so another
+listener can never be handed the token.
+
+Environment: BP_SECRET (default /opt/bp/lib/secret; the helper's own variables
+pass through), BP_CHECK_REQUEST_TIMEOUT (seconds per request, default 1.5).
 """
 
 from __future__ import annotations
@@ -28,9 +32,8 @@ import json
 import os
 import subprocess
 import sys
-import urllib.parse
 
-LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+ENDPOINT = ("127.0.0.1", 8093)
 DASHBOARD = "/api/security/dashboard"
 # The dashboard lists at most 50 threats (list_recent_threats(50, 24) in app/main.py).
 THREAT_LIST_CAP = 50
@@ -63,14 +66,11 @@ def is_count(value: object) -> bool:
 
 
 def main() -> int:
-    url = urllib.parse.urlsplit(os.environ.get("BP_RUNTIME_SECURITY_URL", "http://127.0.0.1:8093"))
-    if url.scheme != "http" or url.hostname not in LOOPBACK:
-        return fail(f"refusing a service URL that is not http on loopback: {url.geturl()!r}")
     try:
         timeout = float(os.environ.get("BP_CHECK_REQUEST_TIMEOUT", "1.5"))
     except ValueError:
         return fail("BP_CHECK_REQUEST_TIMEOUT must be a number of seconds")
-    target = (url.hostname, url.port or 80, timeout)
+    target = (*ENDPOINT, timeout)
 
     try:
         status, body = request(target, "/health")

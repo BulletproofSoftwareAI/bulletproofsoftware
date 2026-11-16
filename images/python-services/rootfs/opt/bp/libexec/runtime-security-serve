@@ -18,13 +18,17 @@ client to a receiver outside this service. It is off in this build (owner ruling
 2026-11-15: no outbound traffic but Ollama), so both settings are removed before
 the app reads them, whatever the start environment holds.
 
+Address (step A review 5): always 127.0.0.1:8093 (ENDPOINT, a constant), the one
+destination its data/check sends the admin token to, so no variable can move the
+service and leave that address to another listener; the app is always imported
+from APP_ROOT.
+
 Environment (set by the run script): SQLITE_PATH, AUDIT_DB_PATH and
-GUARDIAN_AUTONOMY for the app; BP_SECRET (default /opt/bp/lib/secret);
-BP_RUNTIME_SECURITY_HOST and BP_RUNTIME_SECURITY_PORT (default 127.0.0.1, 8093;
-loopback only); BP_RUNTIME_SECURITY_ROOT (default /opt/bp/runtime-security).
+GUARDIAN_AUTONOMY for the app; BP_SECRET (default /opt/bp/lib/secret; the
+helper's own variables pass through).
 
 Exit codes: 1 a secret is not usable (the gateway restarts the service with backoff,
-and its light reports red with the restart count meanwhile); 2 a listener off loopback; otherwise uvicorn's.
+and its light reports red with the restart count meanwhile); otherwise uvicorn's.
 """
 
 from __future__ import annotations
@@ -34,15 +38,16 @@ import subprocess
 import sys
 
 SERVICE = "runtime-security"
+APP_ROOT = "/opt/bp/runtime-security"
+ENDPOINT = ("127.0.0.1", 8093)
 SECRETS = (("admin-token", "RUNTIME_SECURITY_ADMIN_TOKEN"),
            ("jwt-secret", "RUNTIME_SECURITY_JWT_SECRET"))
 FORWARDER = ("GOVERNANCE_AUDIT_INGEST_URL", "GOVERNANCE_AUDIT_INGEST_HMAC_SECRET")
-LOOPBACK = ("127.0.0.1", "::1")
 
 
-def fail(message: str, code: int = 1) -> int:
+def fail(message: str) -> int:
     print(f"runtime-security-serve: {message}", file=sys.stderr)
-    return code
+    return 1
 
 
 def read_secret(name: str) -> tuple[str | None, str | None]:
@@ -64,14 +69,6 @@ def read_secret(name: str) -> tuple[str | None, str | None]:
 
 
 def main() -> int:
-    host = os.environ.get("BP_RUNTIME_SECURITY_HOST", "127.0.0.1")
-    if host not in LOOPBACK:
-        return fail(f"refusing to listen on {host!r}: only 127.0.0.1 or ::1", 2)
-    try:
-        port = int(os.environ.get("BP_RUNTIME_SECURITY_PORT", "8093"))
-    except ValueError:
-        return fail("BP_RUNTIME_SECURITY_PORT must be a port number", 2)
-
     values = {}
     for name, var in SECRETS:
         value, reason = read_secret(name)
@@ -86,7 +83,7 @@ def main() -> int:
     for var in FORWARDER:
         os.environ.pop(var, None)
     os.environ.update(values)
-    sys.path.insert(0, os.environ.get("BP_RUNTIME_SECURITY_ROOT", "/opt/bp/runtime-security"))
+    sys.path.insert(0, APP_ROOT)
     try:
         import uvicorn  # noqa: E402  (after the secrets, which the app reads at import)
         from app.main import app  # noqa: E402
@@ -94,8 +91,8 @@ def main() -> int:
         for _, var in SECRETS:
             os.environ.pop(var, None)
         values.clear()
-    uvicorn.run(app, host=host, port=port, workers=1, proxy_headers=False, server_header=False,
-                log_level="info")
+    uvicorn.run(app, host=ENDPOINT[0], port=ENDPOINT[1], workers=1, proxy_headers=False,
+                server_header=False, log_level="info")
     return 0
 
 
