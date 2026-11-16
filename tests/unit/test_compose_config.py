@@ -805,14 +805,17 @@ def test_firststart_is_the_init_image_running_the_store_steps():
 
 def test_state_volume_has_one_writer_and_the_init_image_owns_it():
     """Task 2.1, spec call 5: firststart writes /state; init mounts it read-only for the
-    volume check; no other service mounts it. Its root is init's uid, 0700, made in the image
-    at both mount points so a fresh volume gets that owner whichever container mounts it
-    first (a mount point the image lacks is root 0755: measured 2026-11-15)."""
+    volume check. Its root is init's uid, 0700, made in the image at both mount points so a
+    fresh volume gets that owner whichever container mounts it first (a mount point the image
+    lacks is root 0755: measured 2026-11-15). Plan Revision 8, step A: front mounts only the
+    marker directory, read-only, by subpath, for the first-start light."""
     for cfg in (base(), merged()):
-        users = {n: (v["target"], bool(v.get("read_only")))
+        users = {n: (v["target"], bool(v.get("read_only")), (v.get("volume") or {}).get("subpath"))
                  for n, s in services(cfg).items() for v in s.get("volumes") or []
                  if v.get("source") == "state"}
-        assert users == {"firststart": ("/state", False), "init": ("/mnt/volumes/state", True)}
+        assert users == {"firststart": ("/state", False, None),
+                         "init": ("/mnt/volumes/state", True, None),
+                         "front": ("/state/firststart", True, "firststart")}
     assert ["state", "7000", "7000", "0700"] in read_table("volume-owners")
     dockerfile = (REPO_ROOT / "images" / "init" / "Dockerfile").read_text()
     assert re.search(r"mkdir -p /state && chown 7000:7000 /state && chmod 0700 /state",
@@ -1216,6 +1219,40 @@ def test_top_level_volumes_are_exactly_the_stack_volumes(project):
     assert volume_violations(*models("compose.yaml", project=project)) == []
 
 
+def state_mount_violations(cfg: dict, raw: dict | None = None) -> list[str]:
+    """The state volume (Task 2.1, spec call 5; plan Revision 8, step A): firststart is its one
+    writer, at /state; init mounts it whole, read-only, for the volume check; any other
+    service mounts only the marker directory (subpath firststart), read-only, at
+    /state/firststart. The root, the log and anything else of the volume stay out of reach."""
+    out = []
+    for name, spec in services(cfg).items():
+        for v in spec.get("volumes") or []:
+            if v.get("source") != "state":
+                continue
+            got = (v.get("target"), bool(v.get("read_only")), (v.get("volume") or {}).get("subpath"))
+            want = {"firststart": ("/state", False, None),
+                    "init": ("/mnt/volumes/state", True, None)}.get(
+                        name, ("/state/firststart", True, "firststart"))
+            if got != want:
+                out.append(f"{name} mounts state as {got}, expected {want}")
+    return out
+
+
+def test_front_mounts_only_the_first_start_markers_read_only():
+    """Plan Revision 8, step A: the first-start light reads /state/firststart/<name>.done in
+    front, so a hand start of front on a half-initialised stack never answers /healthz 200.
+    front gets the marker directory and nothing else of the volume, and no new secret group,
+    network or port."""
+    for cfg in (base(), merged()):
+        front = services(cfg)["front"]
+        assert [(v["source"], v["target"], bool(v.get("read_only")),
+                 (v.get("volume") or {}).get("subpath")) for v in front["volumes"]] == [
+            ("secrets", "/secrets/bphome", True, "bphome"),
+            ("state", "/state/firststart", True, "firststart")]
+        assert front["group_add"] == ["7005"]
+        assert state_mount_violations(cfg) == []
+
+
 # --- mutants that must stay killed ---------------------------------------------------
 
 RULES = {
@@ -1224,6 +1261,7 @@ RULES = {
     "exec": lambda cfg, raw: final_exec_violations(cfg),
     "health": lambda cfg, raw: healthcheck_violations(cfg),
     "volumes": volume_violations,
+    "state": state_mount_violations,
 }
 MUTANTS = [
     # finding 1: a literal secret in a script
@@ -1324,6 +1362,14 @@ MUTANTS = [
      'exec docker-entrypoint.sh postgres -c "$$(cat /secrets/postgres/bp-health)"', "exec"),
     ("postgres-bp-health-in-server-env", "exec docker-entrypoint.sh postgres",
      'BP_HEALTH="$$(cat /secrets/postgres/bp-health)" docker-entrypoint.sh postgres', "read"),
+    # Plan Revision 8, step A: front reads the first-start markers, read-only, and only them.
+    ("front-state-read-write", "target: /state/firststart, read_only: true, volume",
+     "target: /state/firststart, volume", "state"),
+    ("front-state-whole-volume", "target: /state/firststart, read_only: true, volume: {subpath: "
+                                 "firststart}}", "target: /state/firststart, read_only: true}",
+     "state"),
+    ("front-state-root", "target: /state/firststart, read_only: true, volume: {subpath: "
+                         "firststart}}", "target: /state, read_only: true}", "state"),
 ]
 
 

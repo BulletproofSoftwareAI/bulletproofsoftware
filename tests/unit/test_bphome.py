@@ -40,9 +40,14 @@ from bphome.secrets import SecretStore  # noqa: E402
 
 # The compose services without a light, and why (plan Revision 6, call 4): the one-shots.
 EXEMPT = {"init": "one-shot: it runs once at start and exits; it has no service to light",
-          # Task 2.1, spec call 8.
+          # Task 2.1, spec call 8. Its outcome is the first-start light below, which reads
+          # the markers it writes, not the container.
           "firststart": "one-shot: it runs the store steps once at start and exits; it has no "
                         "service to light"}
+# Lights that are not a container (plan Revision 8, step A): first-start is green only when
+# every store step the init image ships has its marker on the state volume, so /healthz is
+# never 200 on a half-initialised stack, even when the front container is started by hand.
+NOT_A_CONTAINER = {"first-start"}
 WRITE_METHODS = ("POST", "PUT", "PATCH", "DELETE", "OPTIONS")
 NAMES = [spec.name for spec in LIGHTS]
 # The exporter's answer with no run in /work (Task 1.8).
@@ -77,7 +82,8 @@ class Fake:
 
 
 def fake_sources() -> dict[str, Fake]:
-    return {"postgres": Fake(("postgres",)), "qdrant": Fake(("qdrant",)),
+    return {"first-start": Fake(("first-start",)), "postgres": Fake(("postgres",)),
+            "qdrant": Fake(("qdrant",)),
             "valkey": Fake(("valkey",)), "event-router": Fake(("event-router",)),
             "workspace": Fake(("workspace",)), "front": Fake(("front",))}
 
@@ -153,8 +159,8 @@ def compose_services() -> dict[str, dict]:
 def expected_lights() -> set[str]:
     """Every long-running compose service, minus EXEMPT (plan Revision 8, call 6: one light
     per long-running container; there is no s6 bundle to expand and nothing is covered by
-    another light)."""
-    return set(compose_services()) - set(EXEMPT)
+    another light), plus the first-start light."""
+    return set(compose_services()) - set(EXEMPT) | NOT_A_CONTAINER
 
 
 def test_every_service_has_a_light(home):
@@ -187,7 +193,7 @@ def test_checking_before_the_first_result(home):
     assert {v["state"] for v in lights.values()} == {"checking"}
     assert {v["word"] for v in lights.values()} == {"Checking"}
     page = client.get("/").text
-    assert "0 of 6 healthy" in page
+    assert "0 of 7 healthy" in page
 
 
 def test_no_stale_as_live(home):
@@ -207,7 +213,7 @@ def test_no_stale_as_live(home):
         assert "no result for 31 s" in light["reason"], light
         assert home_app.when(good_at) in light["body"], light
         assert "Healthy" not in light["body"]
-    assert "0 of 6 healthy" in page
+    assert "0 of 7 healthy" in page
     assert client.get("/healthz").status_code == 503
 
 
@@ -300,7 +306,7 @@ def test_amber_reads_degraded(home):
     run_round(collector)
     page = client.get("/").text
     assert lights_of(page)["valkey"]["word"] == "Degraded"
-    assert "5 of 6 healthy" in page
+    assert "6 of 7 healthy" in page
 
 
 # --- /healthz and /healthz/front (call 9) ------------------------------------------------
@@ -311,13 +317,13 @@ def test_healthz_is_the_whole_stack_and_healthz_front_is_the_front(home):
     # Before the first round: nothing is known, so the stack is not green.
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text.splitlines()[0] == "healthz: 0 of 6 services healthy; not healthy: " + \
+    assert r.text.splitlines()[0] == "healthz: 0 of 7 services healthy; not healthy: " + \
         ", ".join(NAMES)
     collector.round_started_at = clock.t
     assert client.get("/healthz/front").status_code == 200
     run_round(collector)
     r = client.get("/healthz")
-    assert (r.status_code, r.text) == (200, "healthz: ok: 6 of 6 services healthy\n")
+    assert (r.status_code, r.text) == (200, "healthz: ok: 7 of 7 services healthy\n")
     assert r.headers["content-type"].startswith("text/plain")
     fakes["valkey"].answer = {"valkey": Result("red", "valkey: PING did not answer PONG")}
     fakes["event-router"].answer = {"event-router": Result(
@@ -325,7 +331,7 @@ def test_healthz_is_the_whole_stack_and_healthz_front_is_the_front(home):
     run_round(collector)
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text == ("healthz: 4 of 6 services healthy; not healthy: valkey, event-router\n"
+    assert r.text == ("healthz: 5 of 7 services healthy; not healthy: valkey, event-router\n"
                       "valkey: down: valkey: PING did not answer PONG\n"
                       "event-router: down: event-router: not running: exited with code 1; "
                       "restarted 3 times; next start in 8 s\n")
@@ -340,6 +346,24 @@ def test_healthz_is_the_whole_stack_and_healthz_front_is_the_front(home):
     front = client.get("/healthz/front")
     assert front.status_code == 503
     assert front.text == "healthz/front: the collector has not started a round for 31 s\n"
+
+
+def test_healthz_is_not_200_until_first_start_is_complete(home):
+    """Plan Revision 8, step A: with every container green, /healthz is still 503 while the
+    first-start light is red, and names it first."""
+    client, collector, _, fakes = home
+    fakes["first-start"].answer = {"first-start": Result(
+        "red", "first-start: not complete: 1 of 2 store steps done; not done: "
+               "qdrant-health-collection")}
+    run_round(collector)
+    r = client.get("/healthz")
+    assert r.status_code == 503
+    assert r.text == ("healthz: 6 of 7 services healthy; not healthy: first-start\n"
+                      "first-start: down: first-start: not complete: 1 of 2 store steps done; "
+                      "not done: qdrant-health-collection\n")
+    light = lights_of(client.get("/system").text)["first-start"]
+    assert (light["state"], light["word"]) == ("red", "Down"), light
+    assert f"Fix: {lights_module.BY_NAME['first-start'].fix}" in htmllib.unescape(light["body"])
 
 
 def test_healthz_front_fails_before_the_collector_runs(home):
@@ -528,6 +552,7 @@ def test_the_page_speaks_to_an_owner_not_to_the_plan(home):
     plan = re.compile(r"\b(?:Task|Milestone|Revision|Slice)\s*\d|\bplan\b", re.I)
     lines = [spec.fix for spec in LIGHTS] + [probes.POSTGRES_ROLE_FIX, probes.QDRANT_FIX,
                                              home_app.STALE_FIX]
+    lines += [spec.label for spec in LIGHTS]
     lines += [line for _, _, _, line, _ in home_app.PANELS] + list(home_app.ABSENT.values())
     for line in lines:
         assert not plan.search(line), line
@@ -841,7 +866,98 @@ def test_every_service_light_reads_its_own_container():
             continue
         assert probes.gateway_target(spec.name) == (spec.name, 8099), spec.name
         assert sources[spec.name].lights == (spec.name,)
-    assert set(probes.OWN_PROBES) == {"postgres", "qdrant", "valkey", "workspace", "front"}
+    assert set(probes.OWN_PROBES) == {"first-start", "postgres", "qdrant", "valkey", "workspace",
+                                      "front"}
+
+
+# --- the first-start light (plan Revision 8, step A; Revision 7, calls 5 to 7) ---------------
+
+
+def store_step_names() -> list[str]:
+    """The store steps the init image ships, named as the runner names them: the file name
+    without NN- and .sh (images/init/rootfs/opt/bp/bin/init, run_stores)."""
+    d = REPO_ROOT / "images" / "init" / "rootfs" / "opt" / "bp" / "lib" / "firststart-stores"
+    return [re.fullmatch(r"\d\d-([a-z0-9][a-z0-9-]*)\.sh", p.name).group(1)
+            for p in sorted(d.glob("[0-9][0-9]-*.sh"))]
+
+
+def test_first_start_steps_are_the_init_image_s_store_steps():
+    """The front image carries the names of the store steps its release's init image runs, so
+    "complete" means complete for this image version: an image that adds a step reads red until
+    first start has run that step."""
+    assert list(probes.FIRSTSTART_STEPS) == store_step_names()
+    assert probes.FIRSTSTART_STEPS == ("postgres-health-role", "qdrant-health-collection")
+    assert probes.FIRSTSTART_MARKS == "/state/firststart"
+
+
+def first_start(marks: Path, steps: tuple[str, ...] = ("alpha", "beta")) -> tuple[str, str]:
+    source = probes.firststart_source(str(marks), steps)
+    assert (source.key, source.lights) == ("first-start", ("first-start",))
+    r = asyncio.run(source.fn())["first-start"]
+    return r.state, r.reason
+
+
+def test_first_start_light_reads_the_store_step_markers(tmp_path):
+    """Green only when every store step has its marker, a regular file
+    (/state/firststart/<name>.done, Revision 7 call 5). No marker directory (first start never
+    ran), a missing marker (killed inside a step, or a step failed), a step the image added
+    since the last first start, or a marker that is not a regular file: red, naming what is
+    missing. A marker for a step the image no longer ships changes nothing."""
+    marks = tmp_path / "firststart"
+    assert first_start(marks) == (
+        "red", "first-start: first start has not run: there is no marker directory")
+    marks.mkdir()
+    (marks / "log").write_text("2026-11-16T00:00:00Z alpha start\n")
+    assert first_start(marks) == (
+        "red", "first-start: not complete: 0 of 2 store steps done; not done: alpha, beta")
+    (marks / "alpha.done").write_text("2026-11-16T00:00:01Z\n")
+    (marks / ".beta.done.tmp.42").write_text("2026-11-16T00:00:02Z\n")
+    assert first_start(marks) == (
+        "red", "first-start: not complete: 1 of 2 store steps done; not done: beta")
+    (marks / "beta.done").mkdir()
+    assert first_start(marks)[0] == "red"
+    (marks / "beta.done").rmdir()
+    (marks / "beta.done").symlink_to(marks / "alpha.done")
+    assert first_start(marks) == (
+        "red", "first-start: not complete: 1 of 2 store steps done; not done: beta")
+    (marks / "beta.done").unlink()
+    (marks / "beta.done").write_text("2026-11-16T00:00:03Z\n")
+    (marks / "retired-step.done").write_text("2026-11-16T00:00:04Z\n")
+    assert first_start(marks) == ("green", "first-start: complete: 2 of 2 store steps done")
+    # An upgrade whose image adds a store step: red until first start has run it.
+    assert first_start(marks, ("alpha", "beta", "gamma")) == (
+        "red", "first-start: not complete: 2 of 3 store steps done; not done: gamma")
+    # A marker directory that is not a directory, or that this user cannot read.
+    other = tmp_path / "not-a-dir"
+    other.write_text("")
+    assert first_start(other) == (
+        "red", "first-start: the marker directory is not a directory")
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    (locked / "alpha.done").write_text("x\n")
+    locked.chmod(0o000)
+    try:
+        if os.access(locked, os.X_OK):
+            pytest.skip("running as a user that ignores directory modes")
+        assert first_start(locked) == (
+            "red", "first-start: cannot read the markers: permission denied")
+    finally:
+        locked.chmod(0o755)
+
+
+def test_default_first_start_source_reads_the_mounted_markers(tmp_path, monkeypatch):
+    """The default source reads FIRSTSTART_MARKS (front's read-only mount of the state
+    volume's firststart directory) for FIRSTSTART_STEPS, each read when the probe runs."""
+    marks = tmp_path / "firststart"
+    marks.mkdir()
+    monkeypatch.setattr(probes, "FIRSTSTART_MARKS", str(marks))
+    sources = {s.key: s for s in probes.default_sources(None, ProjectCache())}
+    fn = sources["first-start"].fn
+    assert asyncio.run(fn())["first-start"].state == "red"
+    for name in probes.FIRSTSTART_STEPS:
+        (marks / f"{name}.done").write_text("2026-11-16T00:00:00Z\n")
+    assert asyncio.run(fn())["first-start"] == Result(
+        "green", "first-start: complete: 2 of 2 store steps done")
 
 
 def test_front_probe(secrets_dir):
@@ -935,6 +1051,6 @@ def test_default_sources_cover_every_light(secrets_dir):
     sources = probes.default_sources(SecretStore(secrets_dir), ProjectCache())
     covered = [n for s in sources for n in s.lights]
     assert sorted(covered) == sorted(NAMES)
-    assert {s.key for s in sources} == {"postgres", "qdrant", "valkey", "event-router",
-                                        "workspace", "front"}
+    assert {s.key for s in sources} == {"first-start", "postgres", "qdrant", "valkey",
+                                        "event-router", "workspace", "front"}
     assert set(WORDS) == {"green", "amber", "red", "checking", "stale"}

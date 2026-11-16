@@ -602,6 +602,48 @@ def test_stores_runs_each_step_once_and_skips_marked_steps(stores):
     assert stores.hidden() == []
 
 
+def mode(path: Path) -> int:
+    return stat.S_IMODE(path.lstat().st_mode)
+
+
+def test_stores_markers_are_readable_by_the_front_door_and_nothing_else_is(stores):
+    """Plan Revision 8, step A: -front mounts the marker directory read-only (a subpath of the
+    state volume, whose root stays 0700) and lights first start from the markers, so the
+    directory is 0755 and each marker 0644. The log, temporary files and check results keep
+    the runner's umask 077."""
+    stores.step("10-alpha.sh", check="exit 0")
+    stores.step("20-beta.sh")
+    stores.state.chmod(0o700)
+    first = stores.run()
+    assert first.returncode == 0, first.stderr
+    assert mode(stores.state) == 0o700
+    assert mode(stores.marks) == 0o755
+    assert {p.name: mode(p) for p in stores.marks.iterdir()} == {
+        "alpha.done": 0o644, "beta.done": 0o644, "log": 0o600}
+    again = stores.run()
+    assert again.returncode == 0, again.stderr
+    assert stores.events()[-2:] == [("alpha", "skipped"), ("beta", "skipped")]
+    assert {p.name: mode(p) for p in stores.marks.iterdir()} == {
+        "alpha.done": 0o644, "beta.done": 0o644, "log": 0o600}
+
+
+def test_stores_opens_up_markers_written_before_the_front_door_read_them(stores):
+    """A state volume from before step A has a 0700 directory and 0600 markers. The next run
+    (every `up` reruns firststart) makes them readable, whether or not the step has a check,
+    without rerunning a step."""
+    stores.step("10-alpha.sh", check="exit 0")
+    stores.step("20-beta.sh")
+    stores.marks.mkdir(mode=0o700)
+    for name in ("alpha", "beta"):
+        stores.marker(name).write_text("2026-11-15T00:00:00Z\n")
+        stores.marker(name).chmod(0o600)
+    proc = stores.run()
+    assert proc.returncode == 0, proc.stderr
+    assert (stores.runs("alpha"), stores.runs("beta")) == (0, 0)
+    assert mode(stores.marks) == 0o755
+    assert (mode(stores.marker("alpha")), mode(stores.marker("beta"))) == (0o644, 0o644)
+
+
 def test_stores_runner_killed_inside_a_step_leaves_no_marker(stores):
     """The kill nearest the marker that a test can place without hooking the runner: the
     runner is SIGKILLed from the step's last line, with the step's work done. No marker
