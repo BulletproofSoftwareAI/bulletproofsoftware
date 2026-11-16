@@ -70,7 +70,7 @@ recorded build dates (cutoff 2026-11-02)`.
 | 1 | Pinned by digest, digest at least 14 days old | **PASS** | The index served for `sha256:d69a74aa…` hashes to that digest (re-fetched 2026-11-08) and lists linux/amd64 (`sha256:386b3674…`) and linux/arm64 (`sha256:4e354e15…`). The `.sig` tag's bundle names Rekor log index **3431670292**; `rekor.sigstore.dev` returns `integratedTime` **2026-10-24T01:09:45Z** for it. |
 | 2 | Python 3.14 and Node 26 at exact package versions | **PASS** | `python-3.14=3.14.8_git20261021-r2` and `nodejs-26=26.12.1-r2`, both cooled. `python3 --version`: `Python 3.14.8`; `node --version`: `v26.12.1` (probe image, both architectures). Every one of the 42 probe packages is cooled, except the two security builds below; the same set and versions on both architectures. |
 | 3 | Both architectures build | **PASS** | init, python-services and front each build for linux/arm64 (native) and linux/amd64 (emulated). `uname -m` gives `aarch64` and `x86_64`, and `python3 --version` gives `Python 3.14.8` in all six. |
-| 4 | `trivy image --severity HIGH,CRITICAL --ignore-unfixed` finds nothing fixable | **FAIL until 2026-11-16**; re-pinned that day (re-scan: "Re-pin of libexpat1 (2026-11-16)") | Under D1: 2 HIGH in `libexpat1` 2.9.0-r0 (CVE-2026-113351, CVE-2026-115506) in every role build; the fix, upstream 2.10.0-r0, cools on 2026-11-16. With `libexpat1=2.10.0-r0` (the first reading of the ruling) the six role builds and both Node probes had 0 findings (trivy 0.69.1, 2026-11-08). Counts per image: "Scan of the Task 1.5 images". |
+| 4 | `trivy image --severity HIGH,CRITICAL --ignore-unfixed` finds nothing fixable | **PASS since the 2026-11-16 re-pin** (0 findings in all four role images on both architectures; "Re-pin of libexpat1 (2026-11-16)"). It was FAIL from 2026-11-08 until then | Under D1: 2 HIGH in `libexpat1` 2.9.0-r0 (CVE-2026-113351, CVE-2026-115506) in every role build; the fix, upstream 2.10.0-r0, cools on 2026-11-16. With `libexpat1=2.10.0-r0` (the first reading of the ruling) the six role builds and both Node probes had 0 findings (trivy 0.69.1, 2026-11-08). Counts per image: "Scan of the Task 1.5 images". |
 
 Negative control: the same Python install with only cooled builds (`libexpat1=2.9.0-r0`,
 `py3-pip-wheel=26.2.2-r0`) gives exactly the 4 HIGH of the first run, so the scanner sees this
@@ -286,11 +286,16 @@ the other lines, by the rules the installer and `tests/build/test_wolfi_python_l
 `python-3.14-runtime` 3.14.10_git20261028-r0, `wolfi-baselayout` 20230201-r31 and `zlib`
 1.3.2.1_rc20260921-r1.
 
-**Re-scan.** Pending: the role images can be built from the re-pinned lock only from
-2026-11-16T11:55:46Z (above). Before the re-pin, the images built at `341f893` (linux/arm64)
-scanned with the criterion 4 command (trivy 0.69.1, DB of 2026-11-16, `--cache-backend memory`)
+**Re-scan.** Before the re-pin, the images built at `341f893` for linux/arm64 and linux/amd64
+and scanned with the criterion 4 command (trivy 0.69.1, DB of 2026-11-16, `--cache-backend memory`)
 gave **2 HIGH** each in init, python-services, workspace and front: `libexpat1` 2.9.0-r0,
 CVE-2026-113351 and CVE-2026-115506, fixed in 2.10.0-r0.
+
+After the re-pin, the role images were built from the re-pinned lock at `f612b25` between
+2026-11-16T11:56Z and 12:05Z, as soon as the installer's own cooldown check allowed it
+(2026-11-16T11:55:46Z, above), for linux/arm64 and linux/amd64. The same command reports
+**0 findings in all eight builds**: init, python-services, workspace and front on both
+architectures; trivy's summary line for each target reads 0, and no CVE is listed.
 
 ## Decision D2: Caddy built from source
 
