@@ -14,7 +14,8 @@
 # Environment:
 #   BP_PYTHON         the interpreter, default /usr/bin/python3
 #   BP_PK_COLLECTION  the script, default /opt/bp/lib/process-knowledge-collection
-#   BP_QDRANT_URL, BP_SECRET and the secret helper's own variables pass through.
+#   BP_SECRET and the secret helper's own variables pass through to the script,
+#   which always talks to qdrant:6333 (no endpoint variable).
 #
 # Output: the script's lines on stdout; never Qdrant's key.
 # Exit codes: 2 the interpreter or the script is missing; otherwise the script's.

@@ -22,13 +22,14 @@ check: read only; exit 0 when the collection exists exactly as above.
 Qdrant's key is the copy in /secrets/firststart (shared-secrets: qdrant api-key
 firststart), read through `secret firststart qdrant-api-key`, which refuses a
 placeholder or malformed value. It travels only in the api-key header of each
-request: never an argv, the environment, a log line or this script's output.
+request: never an argv, the environment, a log line or this script's output. The
+request goes only to qdrant:6333 (ENDPOINT, a constant, as in Task 2.1's store
+helpers): nothing in the environment selects where the key goes.
 
 Usage: process-knowledge-collection ensure|check
-Environment: BP_QDRANT_URL (default http://qdrant:6333; plain http, host and port
-only), BP_SECRET (default /opt/bp/lib/secret).
+Environment: BP_SECRET (default /opt/bp/lib/secret), the only variable read.
 Output: one line per action on stdout. Exit codes: 0 done (or, for check, as
-expected); 1 not done, with the reason; 2 usage or configuration error.
+expected); 1 not done, with the reason; 2 usage error.
 """
 
 from __future__ import annotations
@@ -38,9 +39,10 @@ import json
 import os
 import subprocess
 import sys
-import urllib.parse
 
 PROG = "process-knowledge-collection"
+# Where Qdrant's key may go: the store's compose name on the internal network, nowhere else.
+ENDPOINT = ("qdrant", 6333)
 COLLECTION = "process_knowledge"
 PATH = f"/collections/{COLLECTION}"
 SIZE = 384
@@ -55,16 +57,6 @@ class StepError(Exception):
 
 def say(line: str) -> None:
     print(f"{PROG}: {line}", flush=True)
-
-
-def target() -> tuple[str, int]:
-    raw = os.environ.get("BP_QDRANT_URL", "http://qdrant:6333")
-    url = urllib.parse.urlsplit(raw)
-    if (url.scheme != "http" or not url.hostname or url.username or url.password
-            or url.path not in ("", "/") or url.query or url.fragment):
-        say(f"BP_QDRANT_URL must be http://<host>:<port>, got {raw!r}")
-        raise SystemExit(2)
-    return url.hostname, url.port or 80
 
 
 def read_key() -> str:
@@ -98,7 +90,8 @@ class Qdrant:
             resp = conn.getresponse()
             raw = resp.read(1 << 20)
         except (OSError, http.client.HTTPException) as exc:
-            raise StepError(f"Qdrant is not reachable: {exc.__class__.__name__}: {exc}") from None
+            raise StepError(f"Qdrant at {self.host}:{self.port} is not reachable: "
+                            f"{exc.__class__.__name__}: {exc}") from None
         finally:
             conn.close()
         if resp.status in (401, 403):
@@ -206,7 +199,7 @@ def main(argv: list[str]) -> int:
     if len(argv) != 1 or argv[0] not in ("ensure", "check"):
         say("usage: process-knowledge-collection ensure|check")
         return 2
-    host, port = target()
+    host, port = ENDPOINT
     try:
         q = Qdrant(host, port, read_key())
         return ensure(q) if argv[0] == "ensure" else check(q)
