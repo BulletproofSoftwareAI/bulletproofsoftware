@@ -1,0 +1,12 @@
+# The relay probe of a2a-gateway (read by /opt/bp/libexec/stack-gateway).
+# The gateway's verdict, behind /healthz, /healthz/child, /healthz/services and Docker's
+# health check, sends GET <path> through its own relay (BP_GATEWAY_FORWARD) and is green
+# only when the answer has one of these statuses and its body holds the marker, a text
+# only this service's answer carries. So a relay that reaches anything else (the
+# gateway's own listener, event-router, another port) is unhealthy, even while the
+# service's own check, which asks 127.0.0.1:8100 directly, passes.
+# a2a-gateway's /health needs no key; agent_count is a key only its /health holds.
+# Keys: path (one, starting with /), status (one or more 3-digit codes), contains (text).
+path /health
+status 200
+contains agent_count
