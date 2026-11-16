@@ -9,6 +9,10 @@
   start environment), both from a2a-gateway's own directory (the token is init's copy
   of event-router's, plan Revision 8, call 5), every other gateway secret variable is
   cleared, the executor is pinned, and a refused secret stops the start;
+- fixed destinations (step A review 5, finding 1): the check sends the key only to
+  127.0.0.1:8100 and the launcher binds that same constant; the audit token goes only to
+  the constant sink http://event-router:8180/events, with no proxy or resolver variable
+  left to divert it; the tests reach their fakes through copies of the scripts;
 - the service files in /opt/bp/services/a2a-gateway (plan Revision 8, call 1): no s6,
   and the audit sink is event-router's own container, through its gateway;
 - its relay probe (data/probe, step A review 1) and the real stack-gateway's one verdict
@@ -160,21 +164,52 @@ def secret_helper(tmp_path):
     return make
 
 
-def run_check(env: dict[str, str]) -> subprocess.CompletedProcess:
-    return subprocess.run([sys.executable, "-I", str(CHECK)], capture_output=True, text=True,
+def run_script(script: Path, env: dict[str, str]) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, "-I", str(script)], capture_output=True, text=True,
                           timeout=30, env={"PATH": os.environ["PATH"], **env})
 
 
-def check_env(port: int, helper: Path) -> dict[str, str]:
-    return {"BP_A2A_GATEWAY_URL": f"http://127.0.0.1:{port}", "BP_SECRET": str(helper)}
+# The shipped check sends the API key only to a2a-gateway's fixed loopback endpoint, and the
+# launcher binds that same constant (step A review 5, finding 1; event-router's pattern):
+# nothing in the environment can point either elsewhere. The tests reach their fakes through
+# a copy of the script, written here, whose ENDPOINT line (and, for the launcher, APP_ROOT
+# line) names the fake. The image never ships such a copy.
+SHIPPED_ENDPOINT = 'ENDPOINT = ("127.0.0.1", 8100)\n'
+SHIPPED_APP_ROOT = 'APP_ROOT = "/opt/bp/a2a-gateway"\n'
+SHIPPED_AUDIT_SINK = f'AUDIT_SINK = "{AUDIT_URL}"\n'
+
+
+def copy_at(script: Path, dest: Path, port: int, app_root: Path | None = None) -> Path:
+    """A test copy of ``script`` whose one ENDPOINT line (and APP_ROOT line) names a fake."""
+    text = script.read_text()
+    assert text.count(SHIPPED_ENDPOINT) == 1, f"{script.name}'s fixed endpoint line moved"
+    text = text.replace(SHIPPED_ENDPOINT, f'ENDPOINT = ("127.0.0.1", {port})\n')
+    if app_root is not None:
+        assert text.count(SHIPPED_APP_ROOT) == 1, f"{script.name}'s fixed app root line moved"
+        text = text.replace(SHIPPED_APP_ROOT, f"APP_ROOT = {str(app_root)!r}\n")
+    dest.write_text(text)
+    dest.chmod(0o755)
+    return dest
+
+
+@pytest.fixture
+def run_check(tmp_path):
+    """run_check(port, env): the check, as a copy whose ENDPOINT is the fake's port."""
+    def run(port: int, env: dict[str, str]) -> subprocess.CompletedProcess:
+        return run_script(copy_at(CHECK, tmp_path / f"check-{port}", port), env)
+    return run
+
+
+def check_env(helper: Path) -> dict[str, str]:
+    return {"BP_SECRET": str(helper)}
 
 
 # --- data/check -------------------------------------------------------------------
 
 
-def test_check_green_only_when_everything_works(gateway, secret_helper):
+def test_check_green_only_when_everything_works(gateway, secret_helper, run_check):
     port, _ = gateway
-    proc = run_check(check_env(port, secret_helper()))
+    proc = run_check(port, check_env(secret_helper()))
     assert proc.returncode == 0, proc.stdout
     assert proc.stdout == ("a2a-gateway: ok: version 1.2.15, API key enforced, "
                            "0 agents registered\n")
@@ -185,14 +220,14 @@ def test_check_green_only_when_everything_works(gateway, secret_helper):
     assert wrong != KEY and len(wrong) >= 43
 
 
-def test_check_counts_agents_in_words(gateway, secret_helper):
+def test_check_counts_agents_in_words(gateway, secret_helper, run_check):
     port, b = gateway
     b["agents"] = TWO[:1]
-    proc = run_check(check_env(port, secret_helper()))
+    proc = run_check(port, check_env(secret_helper()))
     assert (proc.returncode, proc.stdout) == (
         0, "a2a-gateway: ok: version 1.2.15, API key enforced, 1 agent registered\n")
     b["agents"] = TWO
-    proc = run_check(check_env(port, secret_helper()))
+    proc = run_check(port, check_env(secret_helper()))
     assert (proc.returncode, proc.stdout) == (
         0, "a2a-gateway: ok: version 1.2.15, API key enforced, 2 agents registered\n")
 
@@ -222,18 +257,19 @@ def swapped(field: str, value) -> list[dict]:
      "the agent card and discovery list different agents"),
 ])
 def test_check_red_when_the_card_and_discovery_differ_at_the_same_length(gateway, secret_helper,
-                                                                          cards, needle):
+                                                                          run_check, cards,
+                                                                          needle):
     port, b = gateway
     b["agents"] = TWO
     b["card_agents"] = cards
-    proc = run_check(check_env(port, secret_helper()))
+    proc = run_check(port, check_env(secret_helper()))
     assert (proc.returncode, proc.stdout) == (1, f"a2a-gateway: {needle}\n")
 
 
-def test_check_red_when_discovery_lists_an_agent_twice(gateway, secret_helper):
+def test_check_red_when_discovery_lists_an_agent_twice(gateway, secret_helper, run_check):
     port, b = gateway
     b["agents"] = [TWO[0], TWO[0]]
-    proc = run_check(check_env(port, secret_helper()))
+    proc = run_check(port, check_env(secret_helper()))
     assert (proc.returncode, proc.stdout) == (
         1, "a2a-gateway: GET /api/v1/agents with the stack's key did not return the registry\n")
 
@@ -250,37 +286,134 @@ def test_check_red_when_discovery_lists_an_agent_twice(gateway, secret_helper):
     ({"card_status": 503}, "GET /.well-known/agent.json answered 503"),
     ({"card_agents": [card_of(TWO[0])]}, "the agent card and discovery list different agents"),
 ])
-def test_check_red_with_a_reason(gateway, secret_helper, behaviour, needle):
+def test_check_red_with_a_reason(gateway, secret_helper, run_check, behaviour, needle):
     port, b = gateway
     b.update(behaviour)
-    proc = run_check(check_env(port, secret_helper()))
+    proc = run_check(port, check_env(secret_helper()))
     assert proc.returncode == 1
     assert proc.stdout == f"a2a-gateway: {needle}\n"
     assert KEY not in proc.stdout + proc.stderr
 
 
-def test_check_red_when_the_key_is_refused_or_the_gateway_is_down(gateway, secret_helper):
+def test_check_red_when_the_key_is_refused_or_the_gateway_is_down(gateway, secret_helper,
+                                                                    run_check):
     port, _ = gateway
     helper = secret_helper(rc=3, stderr="secret: placeholder secret refused: a2a-gateway/api-key")
-    proc = run_check(check_env(port, helper))
+    proc = run_check(port, check_env(helper))
     assert (proc.returncode, proc.stdout) == (
         1, "a2a-gateway: the API key is not usable: secret: placeholder secret refused: "
            "a2a-gateway/api-key\n")
-    proc = run_check(check_env(free_port(), secret_helper()))
+    proc = run_check(free_port(), check_env(secret_helper()))
     assert proc.returncode == 1 and "GET /health failed: ConnectionRefusedError" in proc.stdout
-    proc = run_check({"BP_A2A_GATEWAY_URL": "http://example.invalid:8100"})
-    assert proc.returncode == 1 and "not http on loopback" in proc.stdout
-    proc = run_check({**check_env(port, secret_helper()), "BP_CHECK_REQUEST_TIMEOUT": "soon"})
+    proc = run_check(port, {**check_env(secret_helper()), "BP_CHECK_REQUEST_TIMEOUT": "soon"})
     assert proc.stdout == "a2a-gateway: BP_CHECK_REQUEST_TIMEOUT must be a number of seconds\n"
+
+
+def mimic_gateway() -> tuple[http.server.ThreadingHTTPServer, list]:
+    """Another loopback listener that answers exactly like a2a-gateway (its /health, the 401
+    without a key, 200 with ANY key, the card) and records every request with the key it
+    carried."""
+    seen: list[tuple[str, str | None]] = []
+
+    class Mimic(FakeGateway):
+        behaviour = {"gate_off": False}
+        seen_keys: list = []
+
+        def do_GET(self) -> None:  # noqa: N802
+            seen.append((self.path, self.headers.get("X-API-Key")))
+            if self.path == "/api/v1/agents" and self.headers.get("X-API-Key"):
+                self.reply(200, {"agents": [], "count": 0})
+                return
+            super().do_GET()
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Mimic)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, seen
+
+
+@pytest.mark.parametrize("variable", ["BP_A2A_GATEWAY_URL", "BP_A2A_GATEWAY_HOST",
+                                      "BP_A2A_GATEWAY_PORT"])
+def test_check_sends_the_key_only_to_a2a_gateway_s_fixed_endpoint(secret_helper, variable):
+    """Step A review 5, finding 1, for a2a-gateway: the SHIPPED check, with a variable
+    pointing at another loopback listener that mimics a2a-gateway, sends that listener
+    nothing, so not the key: the destination is the fixed 127.0.0.1:8100, never chosen by
+    the environment."""
+    srv, seen = mimic_gateway()
+    try:
+        port = srv.server_address[1]
+        value = {"BP_A2A_GATEWAY_URL": f"http://127.0.0.1:{port}",
+                 "BP_A2A_GATEWAY_HOST": "127.0.0.1", "BP_A2A_GATEWAY_PORT": str(port)}[variable]
+        proc = run_script(CHECK, {variable: value, "BP_SECRET": str(secret_helper())})
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    assert seen == [], f"the check sent another listener {len(seen)} requests"
+    assert f":{port}" not in proc.stdout, proc.stdout
+    assert KEY not in proc.stdout + proc.stderr
+
+
+def env_reads(text: str) -> list[str]:
+    """Every environment variable a Python script reads by name (os.environ.get(...) or
+    os.environ[...] not being assigned)."""
+    return sorted(set(re.findall(r"os\.environ(?:\.get\(\s*|\[\s*)[\"']([A-Z0-9_]+)[\"']"
+                                 r"(?!\]\s*=[^=])", text)))
+
+
+def env_writes(text: str) -> list[str]:
+    return sorted(set(re.findall(r"os\.environ\[\s*[\"']([A-Z0-9_]+)[\"']\]\s*=[^=]", text)))
+
+
+def test_check_and_launcher_have_one_fixed_endpoint():
+    """Finding 1, by construction: the check's destination is one constant line, the
+    launcher binds the same constant, and neither reads a variable that could move either.
+    The check reads only BP_SECRET (where the secret helper is) and BP_CHECK_REQUEST_TIMEOUT;
+    the launcher only BP_SECRET. The launcher's app root and the audit sink, where the
+    event-router token goes, are constants too: the launcher WRITES the sink's URL for the
+    app (and the two secrets and the executor); it reads no variable that could choose it."""
+    check = CHECK.read_text()
+    assert check.count(SHIPPED_ENDPOINT) == 1
+    assert env_reads(check) == ["BP_CHECK_REQUEST_TIMEOUT", "BP_SECRET"], env_reads(check)
+    assert env_writes(check) == []
+    serve = SERVE.read_text()
+    assert serve.count(SHIPPED_ENDPOINT) == 1, "the launcher does not bind the endpoint"
+    assert serve.count(SHIPPED_APP_ROOT) == 1 and serve.count(SHIPPED_AUDIT_SINK) == 1
+    assert env_reads(serve) == ["BP_SECRET"], env_reads(serve)
+    assert env_writes(serve) == ["A2A_AUDIT_EVENT_ROUTER_TOKEN", "A2A_AUDIT_EVENT_ROUTER_URL",
+                                 "A2A_INVOKER_EXECUTOR", "API_KEYS"], env_writes(serve)
+    assert 'os.environ["A2A_AUDIT_EVENT_ROUTER_URL"] = AUDIT_SINK' in serve
+    assert "sys.path.insert(0, APP_ROOT)" in serve
+    assert "uvicorn.run(app, host=ENDPOINT[0], port=ENDPOINT[1]," in serve
+    for text in (check, serve):
+        for name in ("getenv", "BP_A2A_GATEWAY_URL", "BP_A2A_GATEWAY_HOST",
+                     "BP_A2A_GATEWAY_PORT", "BP_A2A_GATEWAY_ROOT", "urlsplit"):
+            assert name not in text, name
+    # The run script no longer names the sink: one source, the launcher's constant.
+    assert "A2A_AUDIT_EVENT_ROUTER_URL" not in "\n".join(
+        ln for ln in RUN.read_text().splitlines() if not ln.lstrip().startswith("#"))
 
 
 # --- the launcher -------------------------------------------------------------------
 
 # A stand-in for the component's package: src.main.app answers one request with what the
-# process can see, read the way the component reads it (os.environ, per request).
+# process can see, read the way the component reads it (os.environ, per request). GET /audit
+# first sends one audit event the way the component's src/audit.py does at v1.2.15 (httpx
+# with its default trust_env, the URL read at import, the token per event), so a test sees
+# where the token would go.
 FAKE_MAIN = '''
 import json, os
 AUDIT_URL_AT_IMPORT = os.environ.get("A2A_AUDIT_EVENT_ROUTER_URL")
+RESOLVER = ("HOSTALIASES", "LOCALDOMAIN", "RES_OPTIONS")
+
+async def audit():
+    import httpx
+    token = os.environ.get("A2A_AUDIT_EVENT_ROUTER_TOKEN", "").strip()
+    try:
+        async with httpx.AsyncClient(timeout=1.5, follow_redirects=True) as client:
+            r = await client.post(AUDIT_URL_AT_IMPORT, json={"source": "a2a-gateway"},
+                                  headers={"Authorization": f"Bearer {token}"})
+        return f"HTTP {r.status_code}"
+    except Exception as exc:
+        return exc.__class__.__name__
 
 async def app(scope, receive, send):
     if scope["type"] != "http":
@@ -288,8 +421,12 @@ async def app(scope, receive, send):
     names = ("API_KEYS", "ELEVATED_API_KEYS", "A2A_AUDIT_EVENT_ROUTER_TOKEN",
              "A2A_INVOKER_TEMPLATE", "A2A_INVOKER_EXECUTOR", "A2A_GATEWAY_ENV_FILE",
              "A2A_REGISTRY_PATH")
+    sent = await audit() if scope["path"] == "/audit" else None
     body = json.dumps({"env": {n: os.environ.get(n) for n in names},
                        "audit_url_at_import": AUDIT_URL_AT_IMPORT,
+                       "routing": sorted(n for n in os.environ
+                                         if n.lower().endswith("_proxy") or n in RESOLVER),
+                       "audit": sent, "root": __file__,
                        "argv": __import__("sys").argv}).encode()
     await send({"type": "http.response.start", "status": 200,
                 "headers": [(b"content-type", b"application/json")]})
@@ -307,23 +444,24 @@ def fake_app(tmp_path) -> Path:
 
 
 def start_serve(fake_app: Path, helper: Path, port: int, extra: dict[str, str] | None = None):
+    """The launcher, as a copy whose ENDPOINT is ``port`` and whose APP_ROOT is the fake app.
+    The start environment has no audit URL: the launcher's AUDIT_SINK is the one source."""
+    serve = copy_at(SERVE, fake_app.parent / f"serve-{port}", port, fake_app)
     env = {"PATH": os.environ["PATH"], "BP_SECRET": str(helper),
-           "BP_A2A_GATEWAY_ROOT": str(fake_app), "BP_A2A_GATEWAY_PORT": str(port),
-           "A2A_AUDIT_EVENT_ROUTER_URL": AUDIT_URL,
            "A2A_REGISTRY_PATH": "/opt/bp/a2a-gateway/registry/capabilities.yaml",
            **(extra or {})}
-    return subprocess.Popen([sys.executable, "-I", str(SERVE)], env=env, stdout=subprocess.PIPE,
+    return subprocess.Popen([sys.executable, "-I", str(serve)], env=env, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, text=True)
 
 
-def wait_get(port: int, proc: subprocess.Popen) -> dict:
+def wait_get(port: int, proc: subprocess.Popen, path: str = "/") -> dict:
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
         if proc.poll() is not None:
             pytest.fail(f"the launcher exited {proc.returncode}: {proc.stdout.read()}")
         try:
-            with socket.create_connection(("127.0.0.1", port), timeout=1) as s:
-                s.sendall(b"GET / HTTP/1.0\r\nHost: x\r\n\r\n")
+            with socket.create_connection(("127.0.0.1", port), timeout=10) as s:
+                s.sendall(f"GET {path} HTTP/1.0\r\nHost: x\r\n\r\n".encode())
                 data = b""
                 while chunk := s.recv(65536):
                     data += chunk
@@ -375,11 +513,82 @@ def test_launcher_refuses_to_start_without_usable_secrets(fake_app, secret_helpe
     assert KEY not in out and ROUTER_TOKEN not in out
 
 
-def test_launcher_listens_on_loopback_8100_by_default():
+def test_launcher_listens_only_on_loopback_8100():
     text = SERVE.read_text()
-    assert 'os.environ.get("BP_A2A_GATEWAY_HOST", "127.0.0.1")' in text
-    assert 'os.environ.get("BP_A2A_GATEWAY_PORT", "8100")' in text
+    assert text.count(SHIPPED_ENDPOINT) == 1
     assert "workers=1" in text and "proxy_headers=False" in text and "server_header=False" in text
+
+
+class Mimic(http.server.BaseHTTPRequestHandler):
+    """Another listener, for a sink or a proxy alike: answers 202 to anything and records the
+    request line's target with the credential it carried."""
+
+    seen: list = []
+
+    def log_message(self, *args) -> None:  # quiet
+        pass
+
+    def answer(self) -> None:
+        self.seen.append((self.command, self.path, self.headers.get("Authorization")))
+        length = int(self.headers.get("Content-Length") or 0)
+        self.rfile.read(length)
+        self.send_response(202)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    do_GET = do_POST = do_PUT = do_CONNECT = answer  # noqa: N815
+
+
+@pytest.fixture
+def mimic_sink():
+    Mimic.seen = []
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Mimic)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield srv.server_address[1], Mimic.seen
+    srv.shutdown()
+    srv.server_close()
+
+
+def test_launcher_sends_the_audit_token_only_to_its_fixed_sink(fake_app, secret_helper,
+                                                                mimic_sink, tmp_path):
+    """Step A review 5, finding 1, for a2a-gateway's one outbound call: its audit events carry
+    the event-router token (init's copy) to the sink. Every variable that could have chosen
+    where that POST goes points at a mimic: the old sink URL, the proxies httpx honours by
+    default (any *_proxy, either case; the component's client keeps trust_env), the resolver's
+    own (LOCALDOMAIN, RES_OPTIONS, HOSTALIASES), and the launcher's old address and app root.
+    The app still loads from APP_ROOT, listens only on ENDPOINT, imports the sink as the
+    constant http://event-router:8180/events, sees none of those variables, and its POST
+    reaches the mimic not once (offline, event-router does not resolve, so the POST fails)."""
+    m, seen = mimic_sink
+    other = tmp_path / "other-root"
+    (other / "src").mkdir(parents=True)
+    (other / "src" / "__init__.py").write_text("")
+    (other / "src" / "main.py").write_text("raise SystemExit('the app root came from the "
+                                           "environment')\n")
+    hosts = tmp_path / "hosts"
+    hosts.write_text("event-router 127.0.0.1\n")
+    old_port, port = free_port(), free_port()
+    proxy = f"http://127.0.0.1:{m}"
+    routing = {"HTTP_PROXY": proxy, "http_proxy": proxy, "HTTPS_PROXY": proxy,
+               "https_proxy": proxy, "ALL_PROXY": proxy, "all_proxy": proxy,
+               "LOCALDOMAIN": "invalid", "RES_OPTIONS": "ndots:5", "HOSTALIASES": str(hosts)}
+    proc = start_serve(fake_app, secret_helper(), port, {
+        "A2A_AUDIT_EVENT_ROUTER_URL": f"http://127.0.0.1:{m}/events",
+        "BP_A2A_GATEWAY_URL": f"http://127.0.0.1:{m}", "BP_A2A_GATEWAY_HOST": "0.0.0.0",
+        "BP_A2A_GATEWAY_PORT": str(old_port), "BP_A2A_GATEWAY_ROOT": str(other), **routing})
+    try:
+        report = wait_get(port, proc, "/audit")
+        with pytest.raises(OSError):
+            socket.create_connection(("127.0.0.1", old_port), timeout=2).close()
+    finally:
+        proc.terminate()
+        out, _ = proc.communicate(timeout=15)
+    assert seen == [], f"the mimic received {len(seen)} requests: {[s[:2] for s in seen]}"
+    assert report["audit_url_at_import"] == AUDIT_URL, report
+    assert report["routing"] == [], report["routing"]
+    assert report["root"] == str(fake_app / "src" / "main.py"), report["root"]
+    assert report["audit"] is not None and not report["audit"].startswith("HTTP "), report
+    assert ROUTER_TOKEN not in out and KEY not in out
 
 
 # --- the service files --------------------------------------------------------------
@@ -394,8 +603,9 @@ def test_service_files():
     assert not (ROOTFS / "etc" / "s6-overlay").exists()
     run = RUN.read_text()
     assert run.startswith("#!/bin/sh\n")
+    # The audit sink is no longer here: the launcher's AUDIT_SINK constant is its one source
+    # (test_check_and_launcher_have_one_fixed_endpoint).
     for line in ("A2A_REGISTRY_PATH=/opt/bp/a2a-gateway/registry/capabilities.yaml",
-                 f"A2A_AUDIT_EVENT_ROUTER_URL={AUDIT_URL}",
                  "A2A_INVOKER_EXECUTOR=subprocess", "RATE_LIMIT_RPM=60",
                  "exec /opt/bp/libexec/a2a-gateway-serve"):
         assert line in run.splitlines(), line
@@ -599,16 +809,16 @@ def secrets_dir(tmp_path: Path, odd: str, kind: str, mode: int) -> Path:
 
 
 @pytest.mark.parametrize("kind, mode, refused", MODE_CASES)
-def test_check_sends_the_key_only_under_the_mode_rule(gateway, tmp_path, kind, mode, refused):
+def test_check_sends_the_key_only_under_the_mode_rule(gateway, tmp_path, run_check, kind, mode,
+                                                      refused):
     """Step A review 4, finding 2: data/check reads the API key through the real
     /opt/bp/lib/secret, so through the one reader (secretfile.py): a key others can read
     (0444) or its group can write (0660), a link or a file that is not regular is refused
     before a byte is sent; group read (0640, 0440 as init writes it) is allowed."""
     port, _ = gateway
     root = secrets_dir(tmp_path, "api-key", kind, mode)
-    proc = run_check({"BP_A2A_GATEWAY_URL": f"http://127.0.0.1:{port}",
-                      "BP_SECRET": str(INIT_SECRET), "BP_SECRETS_DIR": str(root),
-                      "BP_PLACEHOLDERS": str(PLACEHOLDERS)})
+    proc = run_check(port, {"BP_SECRET": str(INIT_SECRET), "BP_SECRETS_DIR": str(root),
+                            "BP_PLACEHOLDERS": str(PLACEHOLDERS)})
     assert KEY not in proc.stdout + proc.stderr
     if refused is None:
         assert proc.returncode == 0, proc.stdout

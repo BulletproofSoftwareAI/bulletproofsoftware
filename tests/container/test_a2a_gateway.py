@@ -328,13 +328,13 @@ def test_gateway_refuses_a_container_not_in_its_allow_list(stack):
                           f"and loopback)"), refused
 
 
-# The component's own audit sender, run in a2a-gateway's container with the shipped run
-# script's URL and init's copy of the token (read through the secret helper into this process
+# The component's own audit sender, run in a2a-gateway's container with the launcher's fixed
+# sink (AUDIT_SINK, step A review 5) and init's copy of the token (read through the secret helper into this process
 # only, as a2a-gateway-serve does). It prints the probe results and nothing secret.
 AUDIT_PROBE = """
 import asyncio, json, logging, os, re, socket, subprocess, sys
-run = open("/opt/bp/services/a2a-gateway/run").read()
-url = re.search(r"^A2A_AUDIT_EVENT_ROUTER_URL=(\\S+)$", run, re.M).group(1)
+serve = open("/opt/bp/libexec/a2a-gateway-serve").read()
+url = re.search(r'^AUDIT_SINK = "(\\S+)"$', serve, re.M).group(1)
 os.environ["A2A_AUDIT_EVENT_ROUTER_URL"] = url
 got = subprocess.run(["/opt/bp/lib/secret", "a2a-gateway", "event-router-token"],
                      capture_output=True, text=True, timeout=15)
@@ -358,8 +358,8 @@ print(json.dumps({"url": url, "direct": direct}))
 
 
 def test_audit_events_reach_event_router_through_its_gateway(stack):
-    """Calls 4 and 5: a2a-gateway's audit event, sent by the component's own code with the
-    run script's URL (http://event-router:8180/events) and init's copy of the token, is
+    """Calls 4 and 5: a2a-gateway's audit event, sent by the component's own code to the
+    launcher's fixed sink (http://event-router:8180/events) and init's copy of the token, is
     accepted by event-router's gateway (its allow-list names a2a-gateway) and lands in
     event-router's routing log; event-router's 8085 refuses a2a-gateway like anyone."""
     stack.wait_healthy()
