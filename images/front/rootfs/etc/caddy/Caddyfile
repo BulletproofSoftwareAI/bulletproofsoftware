@@ -18,6 +18,11 @@
 #                          stack-gateway relay on :8180 (plan Revision 8)
 #                          (the prefix is stripped). event-router enforces its own
 #                          token; nothing here adds or relaxes authentication.
+#   /api/runtime-security/*
+#                          runtime-security (Task 2.8), the same way, through its
+#                          own container's relay on :8180 (the prefix is
+#                          stripped); its admin token gates every path but
+#                          /health, and nothing here adds or relaxes that.
 #   anything else          404
 {
 	admin off
@@ -36,6 +41,10 @@
 
 	handle_path /api/event-router/* {
 		reverse_proxy event-router:8180
+	}
+
+	handle_path /api/runtime-security/* {
+		reverse_proxy runtime-security:8180
 	}
 
 	handle {

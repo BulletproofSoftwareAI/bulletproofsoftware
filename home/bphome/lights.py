@@ -37,6 +37,11 @@ LIGHTS: tuple[LightSpec, ...] = (
     LightSpec("event-router", "Event router", "event-router",
               "Run docker compose logs event-router to see why, then docker compose up -d "
               "event-router"),
+    # Task 2.8: its line carries the security dashboard's figures (sessions, threats,
+    # quarantined writes), read by its own authenticated check in its container.
+    LightSpec("runtime-security", "Runtime security", "runtime-security",
+              "Run docker compose logs runtime-security to see why, then docker compose up -d "
+              "runtime-security"),
     LightSpec("workspace", "Workspace", "workspace",
               "Run docker compose logs workspace to see why, then docker compose up -d "
               "workspace"),
