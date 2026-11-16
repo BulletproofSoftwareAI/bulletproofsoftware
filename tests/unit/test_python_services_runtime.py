@@ -162,6 +162,54 @@ def test_router_check_red_when_the_token_is_refused_or_down(router, secret_helpe
     assert proc.returncode == 1 and "not http on loopback" in proc.stdout
 
 
+INIT_SECRET = IMAGE.parent / "init" / "rootfs" / "opt" / "bp" / "lib" / "secret"
+PLACEHOLDERS = IMAGE.parent / "init" / "rootfs" / "opt" / "bp" / "etc" / "placeholders.txt"
+
+
+@pytest.mark.parametrize("kind, mode, refused", [
+    ("file", 0o444, "secret: secret event-router/token can be read or written by others "
+                    "(mode 0444); refused"),
+    ("file", 0o660, "secret: secret event-router/token can be written by its group "
+                    "(mode 0660); refused"),
+    ("link", 0o440, "secret: secret event-router/token is a symbolic link; refused"),
+    ("fifo", 0o440, "secret: secret event-router/token is not a regular file"),
+    ("file", 0o640, None),
+    ("file", 0o440, None),
+])
+def test_router_check_sends_the_token_only_under_the_mode_rule(router, tmp_path, kind, mode,
+                                                               refused):
+    """Step A review 4, finding 2: the check reads its token through the real
+    /opt/bp/lib/secret, which reads through the one reader: a token others can read (0444)
+    or the group can write (0660), a link or a file that is not regular is refused before a
+    byte is sent; group read (0640, 0440 as init writes it) is allowed on purpose."""
+    port, _ = router
+    root = tmp_path / "secrets"
+    d = root / "event-router"
+    d.mkdir(parents=True)
+    d.chmod(0o750)
+    token = d / "token"
+    if kind == "link":
+        real = tmp_path / "elsewhere"
+        real.write_text(TOKEN)
+        real.chmod(mode)
+        token.symlink_to(real)
+    elif kind == "fifo":
+        os.mkfifo(token, mode)
+    else:
+        token.write_text(TOKEN)
+        token.chmod(mode)
+    proc = run_check(ROUTER_CHECK, {"BP_EVENT_ROUTER_URL": f"http://127.0.0.1:{port}",
+                                    "BP_SECRET": str(INIT_SECRET), "BP_SECRETS_DIR": str(root),
+                                    "BP_PLACEHOLDERS": str(PLACEHOLDERS)})
+    assert TOKEN not in proc.stdout + proc.stderr
+    if refused is None:
+        assert proc.returncode == 0, proc.stdout
+        assert proc.stdout.startswith("event-router: ok: "), proc.stdout
+    else:
+        assert (proc.returncode, proc.stdout) == (
+            1, f"event-router: the token is not usable: {refused}\n"), proc.stdout
+
+
 # --- the image layout (calls 1 and 2) -----------------------------------------------
 
 
