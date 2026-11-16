@@ -77,29 +77,40 @@ def inspect(stack, service: str, fmt: str) -> str:
     return proc.stdout.strip()
 
 
-SERVICES_FROM_FRONT = ("import http.client as h; c = h.HTTPConnection('a2a-gateway', 8099, "
-                       "timeout=10); c.request('GET', '/healthz/services'); r = c.getresponse(); "
-                       "print(r.status); print(r.read().decode())")
+HEALTH_FROM_FRONT = ("import http.client as h, sys; c = h.HTTPConnection('a2a-gateway', 8099, "
+                     "timeout=10); c.request('GET', sys.argv[1]); r = c.getresponse(); "
+                     "print(r.status); sys.stdout.write(r.read().decode())")
+
+
+def gateway_health(stack, path: str) -> tuple[int, str]:
+    """GET <path> on a2a-gateway's health listener, from front (the one allowed peer)."""
+    proc = stack.exec("front", ["python3", "-I", "-c", HEALTH_FROM_FRONT, path])
+    assert proc.returncode == 0, proc.stderr
+    status, body = proc.stdout.split("\n", 1)
+    return int(status), body
 
 
 def services_report(stack) -> tuple[int, dict]:
-    proc = stack.exec("front", ["python3", "-I", "-c", SERVICES_FROM_FRONT])
-    assert proc.returncode == 0, proc.stderr
-    status, body = proc.stdout.split("\n", 1)
-    return int(status), json.loads(body)
+    status, body = gateway_health(stack, "/healthz/services")
+    return status, json.loads(body)
 
 
 # --- the health check, and auth through the front door ----------------------------------
 
 
 def test_a2a_gateway_health_check_passes(stack):
-    """Call 10 f: Docker's health check of the container (BP_SERVICE's data/check, then the
-    gateway self-check) passes, and its gateway reports the one service green to front."""
+    """Call 10 f: Docker's health check of the container (the gateway self-check, a client
+    of the gateway's one verdict, step A review 4) passes, and its gateway reports the one
+    service green to front. The verdict's line shows that the relay reached THIS service:
+    GET /health through :8180 answered with a2a-gateway's own marker (data/probe)."""
     stack.wait_healthy()
     assert inspect(stack, SERVICE, "{{.State.Health.Status}}") == "healthy"
     last = json.loads(inspect(stack, SERVICE, "{{json .State.Health.Log}}"))[-1]
     assert (last["ExitCode"], last["Output"].strip()) == (
         0, "healthcheck: ok: a2a-gateway stack-gateway"), last
+    assert gateway_health(stack, "/healthz") == (
+        200, f"stack-gateway: ok: a2a-gateway: {OK}; relay :8180 reaches a2a-gateway (GET "
+             f"/health: HTTP 200, agent_count)\n")
     status, report = services_report(stack)
     assert status == 200, report
     assert report["schema"] == "bp-service-health/1"
