@@ -277,7 +277,7 @@ def test_lib_secret_refuses_a_link_above_the_secrets_root(tmp_path):
     or writes anything through the link."""
     root, real = ancestor_linked_root(tmp_path)
     groups = tmp_path / "secret-groups"
-    groups.write_text(f"svc {os.getgid()}\n")
+    groups.write_text(f"svc {os.getgid()}\nother {os.getgid()}\n")
     env = {"PATH": os.environ["PATH"], "BP_SECRETS_DIR": str(root),
            "BP_SECRET_GROUPS": str(groups), "BP_PLACEHOLDERS": str(PLACEHOLDERS)}
     (real / "svc").mkdir()
