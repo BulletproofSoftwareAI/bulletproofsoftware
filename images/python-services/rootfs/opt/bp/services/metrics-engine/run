@@ -8,9 +8,10 @@
 # from event-router (GET /events, every minute) in event-router's own container,
 # through that container's gateway, which lets metrics-engine through (plan
 # Revision 8); event-router's own port is bound to its container's loopback only.
+# Both addresses are constants in metrics-engine-serve (step A review 5), which
+# also gives the component event-router's address: none is set or read here.
 exec 2>&1
 SQLITE_PATH=/data/metrics-engine/metrics.sqlite
-EVENT_ROUTER_URL=http://event-router:8180
 PYTHONDONTWRITEBYTECODE=1
-export SQLITE_PATH EVENT_ROUTER_URL PYTHONDONTWRITEBYTECODE
+export SQLITE_PATH PYTHONDONTWRITEBYTECODE
 exec /opt/bp/libexec/metrics-engine-serve

@@ -29,11 +29,21 @@ EVENT_ROUTER_TOKEN (which would win over the reader), EVENT_ROUTER_TOKEN_FILE an
 METRICS_BACKFILL_HMAC_SECRET (the signed cost backfill stays off: POST
 /api/backfill/costs answers 503) are removed if present.
 
-Environment (set by the run script): SQLITE_PATH and EVENT_ROUTER_URL for the
-app; BP_SECRET (default /opt/bp/lib/secret); BP_SECRETS_DIR (default /secrets);
-BP_METRICS_ENGINE_HOST and BP_METRICS_ENGINE_PORT (default 127.0.0.1, 8086).
+Addresses (step A review 5): the app always binds 127.0.0.1:8086 (ENDPOINT, a constant),
+the one destination its data/check sends the API token to, so no variable can move it
+and leave that address to another listener. Its pull sends the router token only to
+event-router's gateway relay, event-router:8180 (ROUTER_ENDPOINT, the constant its
+data/check uses): the component reads that address from EVENT_ROUTER_URL once, at import
+(app/config.py), so this launcher sets EVENT_ROUTER_URL from ROUTER_ENDPOINT whatever it
+was given, and checks the imported Config holds it. The pull's client (httpx, trust_env
+on) would also send it through any *_proxy variable (HTTP_PROXY, http_proxy, ALL_PROXY,
+...), so every variable whose name ends in _proxy, in any case, is removed first.
 
-Exit codes: 1 a secret is not usable; otherwise uvicorn's.
+Environment (set by the run script): SQLITE_PATH for the app; BP_SECRET (default
+/opt/bp/lib/secret); BP_SECRETS_DIR (default /secrets), for the helper.
+
+Exit codes: 1 a secret is not usable, or the app does not read event-router's fixed
+address; otherwise uvicorn's.
 """
 
 from __future__ import annotations
@@ -44,6 +54,9 @@ import sys
 from collections.abc import Callable, Mapping, MutableMapping
 
 APP_ROOT = "/opt/bp/metrics-engine"
+ENDPOINT = ("127.0.0.1", 8086)
+ROUTER_ENDPOINT = ("event-router", 8180)
+ROUTER_URL = f"http://{ROUTER_ENDPOINT[0]}:{ROUTER_ENDPOINT[1]}"
 NEVER_PASSED = ("EVENT_ROUTER_TOKEN", "EVENT_ROUTER_TOKEN_FILE", "METRICS_BACKFILL_HMAC_SECRET")
 # Never in the environment of a process this launcher starts (the secret helper).
 NEVER_TO_A_CHILD = ("METRICS_API_TOKEN",) + NEVER_PASSED
@@ -97,6 +110,9 @@ def prepare(env: MutableMapping[str, str]) -> int:
     """Put the app's settings into ``env``; 0 when it may start, 1 when it must not."""
     for name in NEVER_PASSED:
         env.pop(name, None)
+    for name in [name for name in env if name.lower().endswith("_proxy")]:
+        env.pop(name)
+    env["EVENT_ROUTER_URL"] = ROUTER_URL
     token = read_secret(env, "api-token", "the API token")
     if token is None:
         return 1
@@ -113,12 +129,15 @@ def main() -> int:
     import uvicorn  # noqa: E402  (after the settings, which app.config reads at import)
     from app.main import app  # noqa: E402
     from app import ingest  # noqa: E402
+    from app.config import Config  # noqa: E402
 
+    if Config.EVENT_ROUTER_URL != ROUTER_URL:
+        print(f"metrics-engine-serve: the app does not pull from {ROUTER_URL}; refusing to start",
+              file=sys.stderr)
+        return 1
     install_router_token(ingest, os.environ)
-    host = os.environ.get("BP_METRICS_ENGINE_HOST", "127.0.0.1")
-    port = int(os.environ.get("BP_METRICS_ENGINE_PORT", "8086"))
-    uvicorn.run(app, host=host, port=port, workers=1, proxy_headers=False, server_header=False,
-                log_level="info")
+    uvicorn.run(app, host=ENDPOINT[0], port=ENDPOINT[1], workers=1, proxy_headers=False,
+                server_header=False, log_level="info")
     return 0
 
 
