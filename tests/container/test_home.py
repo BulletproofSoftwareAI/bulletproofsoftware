@@ -1,8 +1,10 @@
 """Task 1.7 S2 (plan Revision 6, calls 3, 4, 6, 9 and 11): the home app in -front.
 
 s6-overlay runs Caddy and bphome as uid 7200. bphome answers on 127.0.0.1:8001 only,
-behind Caddy, and renders one light per service from its collector's live,
-authenticated probes. These tests run the real stack: a stopped or frozen service
+behind Caddy, and renders one light per long-running container from its collector's
+live, authenticated probes; a service container's light is its gateway's one
+/healthz/services entry (plan Revision 8, call 3). These tests run the real stack: a
+stopped or frozen service
 turns its light red with a reason and a fix line while the other lights stay
 green and the page keeps answering; every bphome route is GET and HEAD only,
 through Caddy and directly; no value under /secrets/bphome reaches a response.
@@ -20,14 +22,14 @@ import urllib.parse
 
 import pytest
 
-from compose_harness import REPO_ROOT, HarnessError
+from compose_harness import REPO_ROOT, HarnessError, signal_service
 
 pytestmark = pytest.mark.container
 
 SECRET = "/opt/bp/lib/secret"
 S6_SVC = "/command/s6-svc"
-LIGHT_NAMES = ["postgres", "qdrant", "valkey", "python-services", "event-router", "workspace",
-               "front"]
+# Plan Revision 8: one light per long-running container; the python-services light is gone.
+LIGHT_NAMES = ["postgres", "qdrant", "valkey", "event-router", "workspace", "front"]
 WRITE_METHODS = ("POST", "PUT", "PATCH", "DELETE", "OPTIONS")
 LIGHT = re.compile(r'<li class="light" data-light="([a-z0-9-]+)" data-state="([a-z]+)">(.*?)</li>',
                    re.S)
@@ -162,16 +164,16 @@ def test_front_runs_caddy_and_bphome_under_s6_as_7200(stack):
 
 
 def test_light_red_when_service_stopped(stack):
-    """event-router stopped inside -python-services: its light turns red with the
-    reason from its own check, and a fix line; the store lights stay green. /healthz
-    is 503 while /healthz/front, the front container's own Docker check, passes."""
+    """event-router frozen inside its container (SIGSTOP; plan Revision 8 has no s6 to
+    stop it, and a killed one is restarted by its gateway): its light turns red with the
+    reason from its own check, as its gateway reports it, and a fix line; every other
+    light stays green. /healthz is 503 while /healthz/front, the front container's own
+    Docker check, passes."""
     stack.wait_healthy()
     wait_all_healthy(stack)
     _, lights = page_lights(stack)
     assert sorted(lights) == sorted(LIGHT_NAMES)
-    down = stack.exec("python-services", [S6_SVC, "-wD", "-T", "20000", "-d",
-                                          "/run/service/event-router"])
-    assert down.returncode == 0, down.stderr
+    assert signal_service(stack, "event-router", "STOP")
     try:
         lights = wait_light(stack, "event-router", "Down")
         er = lights["event-router"]
@@ -180,9 +182,6 @@ def test_light_red_when_service_stopped(stack):
         assert re.search(r'<span class="last-good">Last good: \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC',
                          er["body"]), er
         assert '<span class="fix">Fix: ' in er["body"], er
-        # stack-gateway's own check goes through the relay to event-router, so the
-        # -python-services light is red too; the stores and the front door are not.
-        assert lights["python-services"]["word"] == "Down", lights["python-services"]
         for name in ("postgres", "qdrant", "valkey", "workspace", "front"):
             assert lights[name]["word"] == "Healthy", (name, lights[name])
 
@@ -201,11 +200,10 @@ def test_light_red_when_service_stopped(stack):
         assert last["Output"].startswith("healthcheck: ok: healthz/front: ok: "), last
         assert stack.http("/healthz")[0] == 503
     finally:
-        up = stack.exec("python-services", [S6_SVC, "-u", "/run/service/event-router"])
-        assert up.returncode == 0, up.stderr
+        assert signal_service(stack, "event-router", "CONT")
     wait_light(stack, "event-router", "Healthy")
     wait_all_healthy(stack)
-    assert stack.http("/healthz") == (200, "healthz: ok: 7 of 7 services healthy\n")
+    assert stack.http("/healthz") == (200, "healthz: ok: 6 of 6 services healthy\n")
 
 
 def test_panel_isolated_when_source_down(stack):
@@ -214,9 +212,9 @@ def test_panel_isolated_when_source_down(stack):
     in under 2 s throughout."""
     stack.wait_healthy()
     wait_all_healthy(stack)
+    # Plan Revision 8: each container is its own source, with its own one light.
     covers = {"postgres": ["postgres"], "qdrant": ["qdrant"], "valkey": ["valkey"],
-              "python-services": ["python-services", "event-router"],
-              "workspace": ["workspace"]}
+              "event-router": ["event-router"], "workspace": ["workspace"]}
     for service, names in covers.items():
         stack.compose("stop", service, check=True, timeout_s=120)
         try:

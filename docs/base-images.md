@@ -190,14 +190,17 @@ they are overridden, with a review note in `build/components/event-router.overri
 2.10.4 -> 2.14.1 and pyyaml 6.0.2 -> 6.0.3. `build/check_component_pins.py` fails the build if a
 component pin moves or an override goes stale.
 
-**s6-overlay as non-root.** `-python-services` runs s6-overlay as uid 7100. s6 keeps all its
-runtime state in `/run`, so that tmpfs is `uid=7100,gid=7100,mode=0700,exec`. `exec` is needed
-because stage0 execs `/run/s6/basedir/bin/init`, and Docker mounts tmpfs `noexec` by default
-("Permission denied"); s6-overlay v3 needs it. The trade-off: a writable and exec `/run` gives
-uid 7100 a plain path for running a native binary it writes there. It could already run one
-through `memfd_create`, so this removes a hurdle rather than adding an ability. Only `/run` is
-exec (0700, owned by 7100); `/tmp` stays `noexec`, and `test_only_the_s6_run_tmpfs_is_exec` pins
-both.
+**s6-overlay as non-root.** Since plan Revision 8 this applies to `-front` only (Caddy and the
+home app as uid 7200, until Milestone 3's spec check); no service container runs s6, and the
+`-python-services` image no longer carries it (see "One container per service" below). `-front`
+runs s6-overlay as uid 7200 (it was first measured in `-python-services` as 7100, Task 1.5). s6
+keeps all its runtime state in `/run`, so that tmpfs is `uid=7200,gid=7200,mode=0700,exec`.
+`exec` is needed because stage0 execs `/run/s6/basedir/bin/init`, and Docker mounts tmpfs
+`noexec` by default ("Permission denied"); s6-overlay v3 needs it. The trade-off: a writable and
+exec `/run` gives the uid a plain path for running a native binary it writes there. It could
+already run one through `memfd_create`, so this removes a hurdle rather than adding an ability.
+Only `-front`'s `/run` is exec (0700, owned by 7200); every `/tmp` stays `noexec`, and
+`test_only_the_s6_run_tmpfs_is_exec` pins both.
 The services are in a user bundle (`/etc/s6-overlay/user-bundles.d/user/contents.d`). s6-overlay
 3.2.3 writes the legacy `user` bundle definition into `s6-rc.d` at boot, which fails on the
 read-only root.
@@ -334,6 +337,41 @@ ConnectionRefusedError`). It names the failing check and the error, never a secr
 is cleaned of each value under `/secrets/bphome` (raw and URL-encoded), of URL credentials and of
 control characters before it is stored (`home/bphome/sanitize.py`), and the front door is
 published on 127.0.0.1 only.
+
+# One container per service (plan Revision 8, step A, 2026-11-16)
+
+The `-python-services` image no longer carries s6-overlay. Every container of the image runs one
+service: compose sets `BP_SERVICE` to the compose service name, and `stack-gateway`, the
+entrypoint, starts `/opt/bp/services/<svc>/run` as its one child, restarts it with backoff and is
+the container's only listener (relay `:8180`, health `:8099`). Each service has its own uid from
+`/opt/bp/etc/services`; the image creates every user from that table. compose gives each
+container `init: true`, so Docker's own init is PID 1, and a single noexec `/tmp` tmpfs.
+
+**Facts measured before building on them** (spec call 12; Docker Engine 29.9.3 and Compose
+v5.7.0 on arm64, throwaway containers only; image
+`ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-python-services:dev-stepa` built from this
+branch, and the existing `:dev` image where the fact does not depend on the new image):
+
+| # | Fact | Command | Result |
+|---|---|---|---|
+| R8-1 | `init: true` works with a read-only root, no capabilities and a non-root user; PID 1 is Docker's init | `docker run --rm --init --read-only --cap-drop ALL --security-opt no-new-privileges:true --user 7100:7100 --tmpfs /tmp --network none --entrypoint /bin/sh IMAGE -c 'cat /proc/1/comm ...'` | `pid1=docker-init cmdline=/sbin/docker-init -- /bin/sh -c ...`, `/proc/1/exe` is `/usr/bin/docker-init`; exit 0. **True.** |
+| R8-2 | docker-init reaps orphans; without it the orphan stays a zombie | the same flags with `--entrypoint /usr/bin/python3 ... -I -c` (a child forks a grandchild that exits once its parent is gone, then count `State: Z`), once with `--init`, once without | `pid1: docker-init zombies: 0`; control without `--init`: `pid1: python3 zombies: 1`. **True.** |
+| R8-3 | the health check process sees the container's `BP_SERVICE` | `docker run --rm -d ... -e BP_SERVICE=event-router --health-cmd 'printf "BP_SERVICE=%s\n" "$BP_SERVICE"; test "$BP_SERVICE" = event-router' --health-interval 1s IMAGE` (a container that exits by itself after 8 s), then `docker inspect -f '{{json .State.Health}}'` | `"Status":"healthy"`, each `Output` `BP_SERVICE=event-router`. Also with the new image (R8-6): `docker exec CID /opt/bp/bin/healthcheck`, with no `-e`, answered `healthcheck: ok: event-router stack-gateway`. **True.** |
+| R8-4 | compose accepts the anchor merges of call 10(b): `<<: *hardening` inside the `x-python-service` anchor, `<<: *health` inside its healthcheck, and `depends_on: {<<: *after-init, ...}` as a flow mapping | `docker compose -f SCRATCH/compose.yaml config --format json` on a scratch project with exactly that block | the service resolves `read_only: true`, `cap_drop: [ALL]`, `restart: unless-stopped`, `init: true`, `tmpfs: [/tmp]`, `networks: {internal}`, the full healthcheck, and `depends_on` = init and firststart completed plus metrics-engine healthy. **True.** `compose.yaml` uses the same shapes (`tests/unit/golden/` pins the result). |
+| R8-5 | the gateway refuses a service the image does not ship, before it listens | `docker run --rm --init --read-only --cap-drop ALL ... IMAGE` with no `BP_SERVICE`; again with `-e BP_SERVICE=a2a-gateway` | `stack-gateway: BP_SERVICE is not set`, exit 2; `stack-gateway: this image ships no service a2a-gateway (no executable /opt/bp/services/a2a-gateway/run)`, exit 2. **True.** |
+| R8-6 | one container runs the gateway and event-router as compose would, as 7100 only, with event-router on loopback only | `docker run --rm -d --init --read-only --cap-drop ALL --user 7100:7100 --network none --tmpfs /tmp --tmpfs /secrets/event-router:uid=7100,... --tmpfs /data/event-router:uid=7100,... -e BP_SERVICE=event-router -e BP_GATEWAY_FORWARD=8180:8085 -e BP_GATEWAY_ALLOW=front --entrypoint /bin/sh IMAGE -c '<generate a throwaway token> && exec timeout -s TERM 100 /opt/bp/libexec/stack-gateway'` (it stops itself; `--rm` removes it) | process tree `1 docker-init`, `8 stack-gateway` (parent 1), `22 event-router-serve` (parent 8), every process uid 7100; listening `0100007F:1F95` (127.0.0.1:8085), `00000000:1FF4` (:8180) and `00000000:1FA3` (:8099) only; `/healthz/services` 200 with one entry `event-router` green, `restarts: 0`, `last_exit: null`. **True.** |
+| R8-7 | a killed child is reported and restarted; the gateway forwards SIGTERM | in the R8-6 container: `kill -9` of event-router-serve, then `GET /healthz/services` | at once: 503, `event-router: not running: killed by signal 9 (SIGKILL); restarted 0 times; next start in 1 s`; healthy again 2 s later with `restarts: 1`, `last_exit: killed by signal 9 (SIGKILL)`. Gateway log: `event-router killed by signal 9 (SIGKILL); restart 1 in 1 s`, `started event-router (pid 136)`, and at the end `stopping: SIGTERM; stopping event-router`; the container exited and was removed (0 left). **True.** |
+| R8-8 | idle RAM of one event-router container (gateway, event-router, docker-init) | in the R8-6 container: `docker stats --no-stream --format '{{.MemUsage}}'`, five readings 3 s apart | 70.91, 69.71, 69.71, 69.71, 69.71 MiB: median 69.7 MiB, max 70.9 MiB (arm64, native). Not the stack figure: `/data/event-router` was a tmpfs here (its SQLite counts as memory) and there was no network; `build/measure.py` gives the stack's per-container figures. The Task 1.6 `-python-services` container (s6, event-router and the gateway) was 65.8 MiB on arm64. |
+
+Not established by hand, because they need a compose stack: what `docker compose up -d` prints
+per container and for the orphaned `python-services` container, and that a peer whose compose
+name is not in `BP_GATEWAY_ALLOW` is closed with one "refused" line. Container tests pin them for
+the run before the merge: `tests/container/test_event_router.py::test_up_prints_one_line_per_container_and_names_the_orphan`
+and `::test_gateway_refuses_a_container_not_in_its_allow_list`.
+
+Seen in R8-6, and harmless: BusyBox's `timeout`, which the health check uses, leaves a watcher
+process that outlives the check by up to a second and is re-parented to PID 1; docker-init reaps
+it. Without an init it would linger as a zombie, as R8-2 shows for any orphan.
 
 # Backlog
 

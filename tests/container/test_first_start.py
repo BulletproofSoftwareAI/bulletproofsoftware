@@ -165,7 +165,8 @@ def test_first_start_runs_each_step_once(stack):
 def test_first_start_resumes_after_kill(stack_factory, tmp_path):
     """Review Focus 1, spec calls 12, 15 and 17: firststart is killed inside a real step
     (after the Qdrant step's work, before its marker). `up` exits 1 and compose leaves
-    python-services and front Created; a hand `docker start` of front gives a /healthz
+    front Created (event-router, which waits for init only, runs); a hand `docker start` of
+    front gives a /healthz
     that is not 200 (a known limit until Task 3.1). The next `up` with the same override
     files completes: every step done exactly once, one role, one collection, healthy."""
     override = tmp_path / "steps-override.json"
@@ -195,8 +196,10 @@ def test_first_start_resumes_after_kill(stack_factory, tmp_path):
     assert up.returncode == 1, out
     assert inspect(stack, "firststart", "{{.State.ExitCode}}") == "137"
 
-    for service in ("python-services", "front"):
-        assert inspect(stack, service, "{{.State.Status}}") == "created", (service, out)
+    # Plan Revision 8, call 4: front waits for firststart, so compose leaves it Created;
+    # event-router waits for init only, so it was started before firststart was killed.
+    assert inspect(stack, "front", "{{.State.Status}}") == "created", out
+    assert inspect(stack, "event-router", "{{.State.Status}}") == "running", out
     evs = events(stack)
     assert count(evs, "postgres-health-role", "done") == 1, evs
     assert count(evs, "qdrant-health-collection", "start") == 1, evs

@@ -142,7 +142,7 @@ def published(row: dict) -> list[tuple[str, int]]:
 def test_only_front_published(stack):
     stack.wait_healthy()
     rows = stack.ps()
-    assert {r["Service"] for r in rows} >= {"front", *STORES, "python-services"}
+    assert {r["Service"] for r in rows} >= {"front", *STORES, "event-router"}
     for row in rows:
         pubs = published(row)
         if row["Service"] == "front":
