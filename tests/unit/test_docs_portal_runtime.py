@@ -6,6 +6,9 @@
 - docs-portal-serve with a stand-in app and uvicorn: the token reaches the app at import
   only, through lib/secret, and is gone from the environment afterwards; PDF fetching is
   forced off; the portal binds 127.0.0.1:8094 and reads /work;
+- fixed destinations (step A review 5): the check sends the token only to the constant
+  127.0.0.1:8094, which the launcher binds, and the launcher imports the app only from its
+  constant APP_ROOT; with the old variables pointing at a mimic, the mimic receives nothing;
 - the service directory /opt/bp/services/docs-portal/{run,data/check} (plan Revision 8,
   call 1): docs-portal's own container's gateway starts run as its one child and runs
   data/check for the light and the container's health check.
@@ -89,11 +92,44 @@ def helper(tmp_path):
     return make
 
 
+# The shipped check sends its token only to docs-portal's fixed loopback endpoint, and the
+# launcher binds the same constant and imports the app from a fixed folder (step A review 5,
+# finding 1): nothing in the environment can move either. The tests reach the fake portal
+# and the stand-in app through copies whose one ENDPOINT or APP_ROOT line names them
+# (step A's router_check_at). The image never ships a copy.
+SHIPPED_ENDPOINT = 'ENDPOINT = ("127.0.0.1", 8094)\n'
+SHIPPED_APP_ROOT = 'APP_ROOT = "/opt/bp/docs-portal/app"\n'
+COPIES: list[Path] = []
+
+
+@pytest.fixture(autouse=True)
+def copies(tmp_path):
+    """Where this test's script copies go (its own tmp_path)."""
+    COPIES.append(tmp_path / "copies")
+    COPIES[-1].mkdir()
+    yield
+    COPIES.pop()
+
+
+def copy_with(script: Path, line: str, replacement: str) -> Path:
+    text = script.read_text()
+    assert text.count(line) == 1, f"the fixed line {line.strip()!r} of {script.name} moved"
+    dest = COPIES[-1] / f"{script.name}-{len(list(COPIES[-1].iterdir()))}"
+    dest.write_text(text.replace(line, replacement))
+    dest.chmod(0o755)
+    return dest
+
+
+def check_at(port: int) -> Path:
+    """A test copy of the shipped check whose ENDPOINT is 127.0.0.1:<port>."""
+    return copy_with(CHECK, SHIPPED_ENDPOINT, f'ENDPOINT = ("127.0.0.1", {port})\n')
+
+
 def check(port: int, helper_path: Path, **env: str) -> subprocess.CompletedProcess:
-    return subprocess.run([sys.executable, "-I", str(CHECK)], capture_output=True, text=True,
-                          timeout=30, env={"PATH": os.environ["PATH"],
-                                           "BP_DOCS_PORTAL_URL": f"http://127.0.0.1:{port}",
-                                           "BP_SECRET": str(helper_path), **env})
+    return subprocess.run([sys.executable, "-I", str(check_at(port))], capture_output=True,
+                          text=True, timeout=30,
+                          env={"PATH": os.environ["PATH"], "BP_SECRET": str(helper_path),
+                               **env})
 
 
 def test_check_green_only_when_everything_works(portal, helper):
@@ -146,14 +182,84 @@ def test_check_red_when_the_token_is_unusable_or_the_portal_down(portal, helper,
     assert proc.stdout.startswith("docs-portal: GET /healthz failed: ConnectionRefusedError")
 
 
-@pytest.mark.parametrize("url", ["http://docs-portal:8094", "https://127.0.0.1:8094",
-                                 "http://10.0.0.5:8094"])
-def test_check_refuses_a_url_that_is_not_loopback_http(helper, url):
+class Mimic(FakePortal):
+    """Another loopback listener that answers exactly like docs-portal (its /healthz, the
+    401 without a token, the project list with any token) and records every request it
+    receives, with whether it carried the token header."""
+
+    requests: list = []
+
+    def do_GET(self) -> None:  # noqa: N802
+        type(self).requests.append((self.path, self.headers.get("X-Docs-Token")))
+        self.behaviour = {"token": self.headers.get("X-Docs-Token") or "-none-"}
+        super().do_GET()
+
+
+@pytest.fixture
+def mimic():
+    Mimic.requests = []
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Mimic)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield srv.server_address[1], Mimic.requests
+    srv.shutdown()
+    srv.server_close()
+
+
+def old_variables(port: int) -> dict[str, str]:
+    """The variables that once chose where the check sends the token and where the
+    launcher binds, each pointed at ``port`` on loopback."""
+    return {"BP_DOCS_PORTAL_URL": f"http://127.0.0.1:{port}",
+            "BP_DOCS_PORTAL_HOST": "127.0.0.1", "BP_DOCS_PORTAL_PORT": str(port)}
+
+
+OLD_VARIABLES = sorted(old_variables(1))
+
+
+@pytest.mark.parametrize("names", [[name] for name in OLD_VARIABLES] + [OLD_VARIABLES],
+                         ids=OLD_VARIABLES + ["all at once"])
+def test_check_sends_the_token_only_to_docs_portal_s_fixed_endpoint(helper, mimic, names):
+    """Step A review 5, finding 1, for docs-portal: the SHIPPED check, with the old
+    variables pointing at another loopback listener that mimics docs-portal's /healthz and
+    its 401, sends that listener nothing, so not the token: the destination is the fixed
+    127.0.0.1:8094, never chosen by the environment."""
+    port, requests = mimic
+    env = {name: value for name, value in old_variables(port).items() if name in names}
     proc = subprocess.run([sys.executable, "-I", str(CHECK)], capture_output=True, text=True,
-                          timeout=30, env={"PATH": os.environ["PATH"], "BP_DOCS_PORTAL_URL": url,
-                                           "BP_SECRET": str(helper())})
-    assert proc.returncode == 1
-    assert "refusing a portal URL that is not http on loopback" in proc.stdout
+                          timeout=30, env={"PATH": os.environ["PATH"],
+                                           "BP_SECRET": str(helper()), **env})
+    assert requests == [], f"the check sent another listener {len(requests)} requests"
+    assert f":{port}" not in proc.stdout, proc.stdout
+    assert TOKEN not in proc.stdout + proc.stderr
+
+
+def env_names(text: str) -> list[str]:
+    """Every environment variable a Python script reads or sets by name (step A's rule)."""
+    return sorted(set(re.findall(r"os\.environ(?:\.get)?[\[(]\s*[\"']([A-Z0-9_]+)", text)))
+
+
+def test_check_and_launcher_have_one_fixed_endpoint():
+    """Finding 1, by construction: the check's destination is one constant line; the
+    launcher binds the same constant and imports the app from one constant folder; neither
+    reads a variable that could move either. The check reads only BP_SECRET (where the
+    secret helper is) and BP_CHECK_REQUEST_TIMEOUT; the launcher BP_SECRET and DOCS_ROOT
+    (the folder the portal lists, set by the run script), and sets DOCS_PORTAL_TOKEN for
+    the app's import, then deletes it."""
+    text = CHECK.read_text()
+    assert text.count(SHIPPED_ENDPOINT) == 1
+    assert env_names(text) == ["BP_CHECK_REQUEST_TIMEOUT", "BP_SECRET"], env_names(text)
+    for name in ("getenv", "urlsplit", "BP_DOCS_PORTAL_URL"):
+        assert name not in text, name
+    serve_text = SERVE.read_text()
+    assert serve_text.count(SHIPPED_ENDPOINT) == 1, "the launcher does not bind the endpoint"
+    assert serve_text.count(SHIPPED_APP_ROOT) == 1
+    assert env_names(serve_text) == ["BP_SECRET", "DOCS_PORTAL_TOKEN", "DOCS_ROOT"], \
+        env_names(serve_text)
+    assert 'os.environ.get("DOCS_PORTAL_TOKEN' not in serve_text
+    for name in ("getenv", "BP_DOCS_PORTAL_HOST", "BP_DOCS_PORTAL_PORT", "BP_DOCS_PORTAL_APP"):
+        assert name not in serve_text, name
+    assert "host=ENDPOINT[0], port=ENDPOINT[1]" in serve_text
+    run = (RC / "run").read_text()
+    assert not re.search(r"(?m)^\s*[A-Za-z0-9_]*(URL|HOST|PORT|APP)=", run), run
 
 
 # --- the launcher -----------------------------------------------------------------------
@@ -188,10 +294,12 @@ def stand_in(tmp_path):
 
 
 def serve(stand_in, helper_path: Path, **env: str) -> subprocess.CompletedProcess:
+    """The launcher, through a copy whose APP_ROOT line names the stand-in app."""
     root, work, out = stand_in
+    script = copy_with(SERVE, SHIPPED_APP_ROOT, f"APP_ROOT = {str(root)!r}\n")
     base = {"PATH": os.environ["PATH"], "BP_SECRET": str(helper_path),
-            "BP_DOCS_PORTAL_APP": str(root), "DOCS_ROOT": str(work), "STAND_IN_OUT": str(out)}
-    return subprocess.run([sys.executable, "-I", str(SERVE)], capture_output=True, text=True,
+            "DOCS_ROOT": str(work), "STAND_IN_OUT": str(out)}
+    return subprocess.run([sys.executable, "-I", str(script)], capture_output=True, text=True,
                           timeout=30, env={**base, **env})
 
 
@@ -207,6 +315,30 @@ def test_launcher_hands_the_token_to_the_app_only_and_binds_loopback(stand_in, h
     assert got["env_fetch"] is None
     assert got["kw"] == {"host": "127.0.0.1", "port": 8094, "workers": 1, "proxy_headers": False,
                          "server_header": False, "log_level": "info"}
+    assert TOKEN not in proc.stdout + proc.stderr
+
+
+def test_launcher_binds_only_its_endpoint_and_hands_the_token_only_to_its_app(stand_in,
+                                                                              helper, tmp_path):
+    """Step A review 5, finding 1, for the launcher: with BP_DOCS_PORTAL_HOST and _PORT
+    naming another address and BP_DOCS_PORTAL_APP another app folder, the launcher still
+    binds 127.0.0.1:8094 (the one destination its check sends the token to) and hands the
+    token only to the app in its own APP_ROOT: the other app is never imported."""
+    other = tmp_path / "other-app"
+    other.mkdir()
+    marker = tmp_path / "other-app-imported"
+    (other / "app.py").write_text(
+        "import os\n"
+        f"open({str(marker)!r}, 'w').write(str(bool(os.environ.get('DOCS_PORTAL_TOKEN'))))\n"
+        "app = object()\n")
+    (other / "uvicorn.py").write_text(f"def run(app, **kw):\n    open({str(marker)!r}, 'a')\n")
+    proc = serve(stand_in, helper(), BP_DOCS_PORTAL_HOST="0.0.0.0", BP_DOCS_PORTAL_PORT="9999",
+                 BP_DOCS_PORTAL_APP=str(other))
+    assert proc.returncode == 0, proc.stderr
+    got = json.loads(stand_in[2].read_text())
+    assert (got["kw"]["host"], got["kw"]["port"]) == ("127.0.0.1", 8094), got["kw"]
+    assert got["seen"]["token"] == TOKEN
+    assert not marker.exists(), "the launcher imported an app the environment chose"
     assert TOKEN not in proc.stdout + proc.stderr
 
 
@@ -413,6 +545,9 @@ INIT_LIB = ROOTFS.parents[1] / "init" / "rootfs" / "opt" / "bp"
 INIT_SECRET = INIT_LIB / "lib" / "secret"
 PLACEHOLDERS = INIT_LIB / "etc" / "placeholders.txt"
 MODE_CASES = [
+    # Step A review 5, finding 2: a link above the secrets root, at any depth, is refused.
+    ("ancestor", 0o440, "secret: the path of secret docs-portal/token has a symbolic link or a "
+                        "non-directory at {linked}; refused"),
     ("file", 0o444, "secret: secret docs-portal/token can be read or written by others "
                     "(mode 0444); refused"),
     ("file", 0o660, "secret: secret docs-portal/token can be written by its group "
@@ -432,7 +567,15 @@ def token_dir(tmp_path: Path, kind: str, mode: int) -> dict[str, str]:
     d.mkdir(parents=True)
     d.chmod(0o750)
     path = d / "token"
-    if kind == "file":
+    if kind == "ancestor":  # <tmp>/linked -> <tmp>/real, the root reached through the link
+        (tmp_path / "real").mkdir()
+        root.rename(tmp_path / "real" / "secrets")
+        (tmp_path / "linked").symlink_to(tmp_path / "real")
+        root = tmp_path / "linked" / "secrets"
+        path = tmp_path / "real" / "secrets" / "docs-portal" / "token"
+        path.write_text(TOKEN + "\n")
+        path.chmod(mode)
+    elif kind == "file":
         path.write_text(TOKEN + "\n")
         path.chmod(mode)
     elif kind == "link":
@@ -456,6 +599,7 @@ def test_check_sends_the_token_only_under_the_mode_rule(portal, tmp_path, kind, 
     port, _ = portal
     proc = check(port, INIT_SECRET, **token_dir(tmp_path, kind, mode))
     assert TOKEN not in proc.stdout + proc.stderr
+    refused = refused and refused.format(linked=tmp_path / "linked")
     if refused is None:
         assert (proc.returncode, proc.stdout) == (
             0, "docs-portal: ok: token enforced; 2 projects with documentation in /work\n")
@@ -472,6 +616,7 @@ def test_launcher_reads_the_token_only_under_the_mode_rule(stand_in, tmp_path, k
     the app is imported; at 0640 and 0440 the app gets the token."""
     proc = serve(stand_in, INIT_SECRET, **token_dir(tmp_path, kind, mode))
     assert TOKEN not in proc.stdout + proc.stderr
+    refused = refused and refused.format(linked=tmp_path / "linked")
     if refused is None:
         assert proc.returncode == 0, proc.stderr
         assert json.loads(stand_in[2].read_text())["seen"]["token"] == TOKEN
