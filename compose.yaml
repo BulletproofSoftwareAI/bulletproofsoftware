@@ -407,8 +407,15 @@ services:
     tmpfs:
       - /run:uid=7200,gid=7200,mode=0700,exec
       - /tmp
+    # The first-start light (plan Revision 8, step A) reads the store steps' markers that
+    # firststart writes: this mount is that one directory of the state volume, read-only
+    # (the root, 0700, stays out of reach; the log is 0600). /healthz is never 200 until
+    # every store step of this release is marked done, even when front is started by
+    # hand. Before first start has ever run the directory does not exist, and Docker
+    # refuses to start front at all (measured 2026-11-16, docs/base-images.md R8-9).
     volumes:
       - {type: volume, source: secrets, target: /secrets/bphome, read_only: true, volume: {subpath: bphome}}
+      - {type: volume, source: state, target: /state/firststart, read_only: true, volume: {subpath: firststart}}
     # work: the project-state exporter in -workspace, and nothing else (call 19).
     networks: [edge, internal, work]
     # The front door opens only after first start (Review Focus 1) and waits for no

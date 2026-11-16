@@ -28,8 +28,10 @@ pytestmark = pytest.mark.container
 
 SECRET = "/opt/bp/lib/secret"
 S6_SVC = "/command/s6-svc"
-# Plan Revision 8: one light per long-running container; the python-services light is gone.
-LIGHT_NAMES = ["postgres", "qdrant", "valkey", "event-router", "workspace", "front"]
+# Plan Revision 8: one light per long-running container (the python-services light is gone),
+# plus first-start, which reads the store steps' markers (step A).
+LIGHT_NAMES = ["first-start", "postgres", "qdrant", "valkey", "event-router", "workspace",
+               "front"]
 WRITE_METHODS = ("POST", "PUT", "PATCH", "DELETE", "OPTIONS")
 LIGHT = re.compile(r'<li class="light" data-light="([a-z0-9-]+)" data-state="([a-z]+)">(.*?)</li>',
                    re.S)
@@ -182,7 +184,7 @@ def test_light_red_when_service_stopped(stack):
         assert re.search(r'<span class="last-good">Last good: \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC',
                          er["body"]), er
         assert '<span class="fix">Fix: ' in er["body"], er
-        for name in ("postgres", "qdrant", "valkey", "workspace", "front"):
+        for name in ("first-start", "postgres", "qdrant", "valkey", "workspace", "front"):
             assert lights[name]["word"] == "Healthy", (name, lights[name])
 
         status, body = stack.http("/healthz")
@@ -203,7 +205,7 @@ def test_light_red_when_service_stopped(stack):
         assert signal_service(stack, "event-router", "CONT")
     wait_light(stack, "event-router", "Healthy")
     wait_all_healthy(stack)
-    assert stack.http("/healthz") == (200, "healthz: ok: 6 of 6 services healthy\n")
+    assert stack.http("/healthz") == (200, "healthz: ok: 7 of 7 services healthy\n")
 
 
 def test_panel_isolated_when_source_down(stack):

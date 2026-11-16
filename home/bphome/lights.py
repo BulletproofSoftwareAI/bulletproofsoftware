@@ -3,6 +3,9 @@
 Every long-running compose service has a light, and since plan Revision 8 every service
 runs in its own container, so there is no s6 bundle to expand and no light covers another.
 The one-shots init and firststart have none (tests/unit/test_bphome.py states that rule).
+One light is not a container: first-start, green only when every store step the init
+image ships has its marker on the state volume (plan Revision 8, step A), so the stack is
+never reported healthy while first start is unfinished.
 ``source`` names the collector source that fills the light: each service container's light
 comes from its own gateway (probes.gateway_source), named after it. ``fix`` is the one line
 shown when the light is not green.
@@ -22,6 +25,9 @@ class LightSpec:
 
 
 LIGHTS: tuple[LightSpec, ...] = (
+    LightSpec("first-start", "First start", "first-start",
+              "Run docker compose --env-file images.lock up -d, which runs first start "
+              "again, and read docker compose logs firststart if it stops"),
     LightSpec("postgres", "Postgres", "postgres",
               "Run docker compose logs postgres to see why, then docker compose up -d postgres"),
     LightSpec("qdrant", "Qdrant", "qdrant",

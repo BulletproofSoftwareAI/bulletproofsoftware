@@ -278,6 +278,15 @@
           "volume": {
             "subpath": "bphome"
           }
+        },
+        {
+          "read_only": true,
+          "source": "state",
+          "target": "/state/firststart",
+          "type": "volume",
+          "volume": {
+            "subpath": "firststart"
+          }
         }
       ]
     },

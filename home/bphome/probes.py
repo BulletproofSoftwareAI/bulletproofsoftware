@@ -12,7 +12,10 @@ service's own check, or, while the service is down, red with the gateway's resta
 and last exit; no answer within the cap is "not reachable". The front light asks
 GET /healthz/front through Caddy, which only bphome answers. The workspace light is
 the project-state exporter's authenticated summary request (project.py), which also
-fills the current-project band.
+fills the current-project band. The first-start light is not a container: it reads the
+store steps' markers that firststart writes (/state/firststart/<name>.done, plan
+Revision 7 call 5) through front's read-only mount of that directory, and is green only
+when every store step this release ships is marked done (plan Revision 8, step A).
 
 Each probe keeps its own time limits under the collector's 4 s cap, reads at most
 64 KiB, and returns Results; the collector turns an exception into a red light.
@@ -22,6 +25,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import stat
 
 import pg8000.exceptions
 import pg8000.native
@@ -29,8 +34,9 @@ import pg8000.native
 from .collector import ProbeError, Result, Source
 from .lights import LIGHTS
 
-__all__ = ["ProbeError", "default_sources", "front_source", "gateway_source", "gateway_target",
-           "postgres_source", "qdrant_source", "valkey_source"]
+__all__ = ["ProbeError", "default_sources", "firststart_source", "front_source",
+           "gateway_source", "gateway_target", "postgres_source", "qdrant_source",
+           "valkey_source"]
 
 TIMEOUT_S = 3.5
 MAX_RESPONSE = 65536
@@ -200,7 +206,7 @@ def qdrant_source(store, host: str = "qdrant", port: int = 6333) -> Source:
 
 # The lights whose probe is their own code above or in project.py; every other light is a
 # service container read through its gateway.
-OWN_PROBES = ("postgres", "qdrant", "valkey", "workspace", "front")
+OWN_PROBES = ("first-start", "postgres", "qdrant", "valkey", "workspace", "front")
 GATEWAY_HEALTH_PORT = 8099
 
 
@@ -238,6 +244,61 @@ def gateway_source(store, service: str, host: str | None = None,
     return Source(service, (service,), probe)
 
 
+# --- first start ----------------------------------------------------------------------
+
+# front's read-only mount of the state volume's marker directory (compose.yaml, front).
+FIRSTSTART_MARKS = "/state/firststart"
+# The store steps the init image of the same release runs, by the runner's name for each
+# (images/init/rootfs/opt/bp/lib/firststart-stores/NN-<name>.sh; tests/unit/test_bphome.py
+# pins the two equal). First start is complete for this image version only when each has
+# its marker, so an image that adds a step reads red until first start has run it.
+FIRSTSTART_STEPS: tuple[str, ...] = ("postgres-health-role", "qdrant-health-collection")
+
+
+def _marked(marks: str, name: str) -> bool:
+    """Whether <marks>/<name>.done is a regular file (not a link, a directory or absent)."""
+    try:
+        return stat.S_ISREG(os.lstat(os.path.join(marks, f"{name}.done")).st_mode)
+    except FileNotFoundError:
+        return False
+
+
+def first_start_result(marks: str, steps: tuple[str, ...]) -> Result:
+    """The first-start light from the marker directory: green only when every step is
+    marked done."""
+    try:
+        if not stat.S_ISDIR(os.lstat(marks).st_mode):
+            return Result("red", "first-start: the marker directory is not a directory")
+        done = [name for name in steps if _marked(marks, name)]
+    except FileNotFoundError:
+        return Result("red", "first-start: first start has not run: there is no marker "
+                             "directory")
+    except PermissionError:
+        return Result("red", "first-start: cannot read the markers: permission denied")
+    except OSError as exc:
+        return Result("red", f"first-start: cannot read the markers: "
+                             f"{(exc.strerror or exc.__class__.__name__).lower()}")
+    missing = [name for name in steps if name not in done]
+    if missing:
+        return Result("red", f"first-start: not complete: {len(done)} of {len(steps)} store "
+                             f"steps done; not done: {', '.join(missing)}")
+    return Result("green", f"first-start: complete: {len(steps)} of {len(steps)} store steps "
+                           f"done")
+
+
+def firststart_source(marks: str | None = None,
+                      steps: tuple[str, ...] | None = None) -> Source:
+    """The first-start light's source; by default FIRSTSTART_MARKS and FIRSTSTART_STEPS, read
+    when the probe runs."""
+
+    async def probe() -> dict[str, Result]:
+        return {"first-start": first_start_result(marks or FIRSTSTART_MARKS,
+                                                  steps if steps is not None
+                                                  else FIRSTSTART_STEPS)}
+
+    return Source("first-start", ("first-start",), probe)
+
+
 # --- front ------------------------------------------------------------------------------
 
 
@@ -255,7 +316,8 @@ def default_sources(store, project) -> list[Source]:
     """One source per light: the stores', the exporter's and the front door's own probes, and
     a gateway source for every other light, each service container by its compose name."""
     from .project import workspace_source
-    own = {"postgres": postgres_source(store), "qdrant": qdrant_source(store),
+    own = {"first-start": firststart_source(),
+           "postgres": postgres_source(store), "qdrant": qdrant_source(store),
            "valkey": valkey_source(store), "workspace": workspace_source(store, project),
            "front": front_source(store)}
     assert set(own) == set(OWN_PROBES)
