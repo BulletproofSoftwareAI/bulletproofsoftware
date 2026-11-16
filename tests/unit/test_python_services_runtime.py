@@ -533,7 +533,8 @@ def test_gateway_reports_the_last_exit_after_a_restart_that_holds(start_gateway,
 
     def green():
         status, report = services_report(gw)
-        return (status, report) if report["services"][0]["state"] == "green" else None
+        entry = report["services"][0]
+        return (status, report) if entry["state"] == "green" and entry["restarts"] else None
 
     status, report = wait_until(green, timeout_s=20)
     assert status == 200

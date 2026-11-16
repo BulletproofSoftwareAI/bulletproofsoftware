@@ -1,46 +1,65 @@
 #!/usr/bin/python3 -I
-"""stack-gateway: the only listener of -python-services on the stack network.
+"""stack-gateway: the entrypoint of every -python-services container (plan Revision 8).
 
-Every service in this container binds 127.0.0.1. The front door reaches them
-through this gateway, which accepts connections only from the addresses the
-names in BP_GATEWAY_ALLOW resolve to (default: "front", the compose service),
-plus loopback for the container's own checks. Peer addresses cannot be forged on
-the compose network: every container drops all capabilities, NET_RAW included.
+Each container of this image runs one service, named by BP_SERVICE (compose sets it to
+the compose service name). The gateway starts that service's /opt/bp/services/<name>/run
+as its one child, as the container's own uid, and is the container's only network
+listener. The service binds 127.0.0.1 in its own network namespace; other containers
+reach it only through this gateway, which accepts connections only from the addresses
+the names in BP_GATEWAY_ALLOW resolve to (default: "front", the compose service), plus
+loopback for the container's own checks. Peer addresses cannot be forged on the compose
+network: every container drops all capabilities, NET_RAW included.
+
+The child (calls 1 and 3):
+  - a name that is not a service name, or has no executable <dir>/<name>/run, is
+    refused before anything listens or starts (exit 2);
+  - the child runs in its own process group; when it exits, whatever is left of that
+    group is killed and the child is started again after 1 s, then 2, 4 and so on up to
+    30 s; a run of at least STABLE_RUN_S starts the wait at 1 s again;
+  - the gateway keeps the restart count and the last exit (code or signal) and reports
+    them in /healthz/services; while the child is down that entry is red with them, so
+    the gateway stays reachable while its service crash-loops;
+  - SIGTERM or SIGINT goes to the child's group; after BP_GATEWAY_STOP_GRACE seconds a
+    child still running is killed; then the gateway exits 0;
+  - the gateway exits non-zero only for its own failures (a listener it cannot open, a
+    malformed setting), and Docker's restart policy restarts the container.
 
 Two listeners:
-  - forward (default 0.0.0.0:8180 -> 127.0.0.1:8085, event-router): a plain TCP
-    relay, so HTTP, streaming and websockets pass unchanged;
+  - forward (BP_GATEWAY_FORWARD, LISTEN:TARGET, e.g. 8180:8085 for event-router): a
+    plain TCP relay from BP_GATEWAY_LISTEN:LISTEN to 127.0.0.1:TARGET, so HTTP,
+    streaming and websockets pass unchanged;
   - health (default 0.0.0.0:8099):
-    - GET /healthz runs /opt/bp/bin/healthcheck, the same check Docker runs for
-      this container, and answers 200 when it passes and 503 when it fails,
-      with its one line of reason;
-    - GET /healthz/services (plan Revision 6, call 5) runs every service's
-      data/check in the s6 user bundle, all at once, each capped at 4 s, with no
-      early exit, and answers JSON with one entry per service:
+    - GET /healthz runs /opt/bp/bin/healthcheck, the same check Docker runs for this
+      container, and answers 200 when it passes and 503 when it fails, with its one
+      line of reason;
+    - GET /healthz/services (plan Revision 6, call 5; Revision 8, call 3) answers JSON
+      with one entry, named BP_SERVICE:
         {"schema": "bp-service-health/1",
-         "services": [{"name": ..., "state": "green|amber|red", "reason": ...}]}
-      (exit 0 green, 2 amber, anything else, a timeout or a missing check red;
-      the reason is the check's first line, at most 300 characters). 200 when
-      every service is green, 503 otherwise; with no service installed, 503 and
-      an "error" instead. A check that runs out of time is killed with its
-      whole process group.
-    Concurrent requests to one path share one run. Any other path answers 404,
-    any other method 405.
-Each listener has its own connection limit (forward 256, health 16), so idle
-relayed connections, which may stay open for IDLE_TIMEOUT_S, cannot use up the
-slots /healthz needs.
+         "services": [{"name": ..., "state": "green|amber|red", "reason": ...,
+                       "restarts": <int>, "last_exit": <str or null>}]}
+      While the child runs, the entry is the service's data/check, capped at 4 s (exit
+      0 green, 2 amber, anything else, a timeout or a missing check red; the reason is
+      the check's first line, at most 300 characters). While it is down, the entry is
+      red: "<name>: not running: <last exit>; restarted <n> times; next start in <s> s".
+      200 when the entry is green, 503 otherwise. A check that runs out of time is
+      killed with its whole process group.
+    Concurrent requests to one path share one run. Any other path answers 404, any
+    other method 405.
+Each listener has its own connection limit (forward 256, health 16), so idle relayed
+connections, which may stay open for IDLE_TIMEOUT_S, cannot use up the slots /healthz
+needs.
 A refused peer gets no answer: the connection is closed, and one line is logged.
 
 Environment:
-  BP_GATEWAY_FORWARD   LISTEN_PORT:TARGET_PORT, default 8180:8085
+  BP_SERVICE           the service to run (required)
+  BP_SERVICES_DIR      default /opt/bp/services
+  BP_GATEWAY_FORWARD   LISTEN_PORT:TARGET_PORT (required)
   BP_GATEWAY_HEALTH    listen port, default 8099
   BP_GATEWAY_LISTEN    listen address, default 0.0.0.0
   BP_GATEWAY_ALLOW     comma-separated host names, default front
   BP_GATEWAY_CHECK     health command, default /opt/bp/bin/healthcheck
   BP_GATEWAY_CHECK_TIMEOUT  seconds, default 12
-  BP_S6_RC_DIR         s6-rc source directory, default /etc/s6-overlay/s6-rc.d
-  BP_S6_BUNDLE_DIR     the user bundle's contents.d, default
-                       /etc/s6-overlay/user-bundles.d/user/contents.d
+  BP_GATEWAY_STOP_GRACE     seconds the child gets after SIGTERM, default 8
 """
 
 from __future__ import annotations
@@ -48,11 +67,13 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import json
+import math
 import os
 import re
 import signal
 import socket
 import sys
+import time
 from pathlib import Path
 
 FORWARD_CONNECTIONS = 256
@@ -60,28 +81,139 @@ HEALTH_CONNECTIONS = 16
 HEADER_LIMIT = 8192
 IDLE_TIMEOUT_S = 300
 SERVICE_CHECK_TIMEOUT_S = 4
-SERVICE_NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
+SERVICE_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 SCHEMA = "bp-service-health/1"
-DEFAULT_RC_DIR = "/etc/s6-overlay/s6-rc.d"
-DEFAULT_BUNDLE_DIR = "/etc/s6-overlay/user-bundles.d/user/contents.d"
+DEFAULT_SERVICES_DIR = "/opt/bp/services"
+DEFAULT_CHECK = "/opt/bp/bin/healthcheck"
+DEFAULT_STOP_GRACE_S = 8
+FIRST_DELAY_S = 1
+MAX_DELAY_S = 30
+STABLE_RUN_S = 60
 
 
 def log(msg: str) -> None:
     print(f"stack-gateway: {msg}", file=sys.stderr, flush=True)
 
 
+def next_delay(previous: float | None, ran_for: float) -> float:
+    """The wait before the next start: 1 s, then twice the last wait, at most 30 s; a run
+    of at least STABLE_RUN_S starts again at 1 s."""
+    if previous is None or ran_for >= STABLE_RUN_S:
+        return FIRST_DELAY_S
+    return min(previous * 2, MAX_DELAY_S)
+
+
+def describe_exit(returncode: int) -> str:
+    if returncode < 0:
+        try:
+            name = signal.Signals(-returncode).name
+        except ValueError:
+            name = "unknown"
+        return f"killed by signal {-returncode} ({name})"
+    return f"exited with code {returncode}"
+
+
+class Child:
+    """The one service process: started, watched and restarted with backoff."""
+
+    def __init__(self, name: str, run: Path, stop_grace: float):
+        self.name = name
+        self.run = run
+        self.stop_grace = stop_grace
+        self.proc: asyncio.subprocess.Process | None = None
+        self.starts = 0  # runs started, so a report can tell one run from the next
+        self.restarts = 0
+        self.last_exit: str | None = None
+        self.next_start: float | None = None  # monotonic time of the next start, while down
+        self.stopping = False
+        self.wake = asyncio.Event()
+
+    @property
+    def running(self) -> bool:
+        return self.proc is not None and self.proc.returncode is None
+
+    def down_reason(self) -> str:
+        wait = max(0, math.ceil((self.next_start or time.monotonic()) - time.monotonic()))
+        times = "time" if self.restarts == 1 else "times"
+        return (f"{self.name}: not running: {self.last_exit or 'not started yet'}; restarted "
+                f"{self.restarts} {times}; next start in {wait} s")
+
+    async def start(self) -> None:
+        try:
+            # Its own session and process group, so a stop or a restart reaches every
+            # process the service started.
+            self.proc = await asyncio.create_subprocess_exec(
+                str(self.run), stdin=asyncio.subprocess.DEVNULL, start_new_session=True)
+        except OSError as exc:
+            self.proc = None
+            self.last_exit = f"could not start: {exc.__class__.__name__}"
+            log(f"{self.name}: {self.last_exit}")
+            return
+        self.starts += 1
+        log(f"started {self.name} (pid {self.proc.pid})")
+
+    def kill_group(self, sig: int) -> None:
+        if self.proc is None:
+            return
+        try:
+            os.killpg(self.proc.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+    async def supervise(self) -> None:
+        delay: float | None = None
+        while not self.stopping:
+            began = time.monotonic()
+            await self.start()
+            if self.proc is not None:
+                code = await self.proc.wait()
+                # Whatever the service left in its group goes with it, so the next run
+                # starts clean.
+                self.kill_group(signal.SIGKILL)
+                self.last_exit = describe_exit(code)
+            if self.stopping:
+                return
+            delay = next_delay(delay, time.monotonic() - began)
+            self.next_start = time.monotonic() + delay
+            log(f"{self.name} {self.last_exit}; restart {self.restarts + 1} in {delay:g} s")
+            self.wake.clear()
+            try:
+                await asyncio.wait_for(self.wake.wait(), timeout=delay)
+            except asyncio.TimeoutError:
+                pass
+            self.next_start = None
+            if self.stopping:
+                return
+            self.restarts += 1
+
+    async def stop(self) -> None:
+        self.stopping = True
+        self.wake.set()
+        if not self.running:
+            return
+        self.kill_group(signal.SIGTERM)
+        try:
+            await asyncio.wait_for(self.proc.wait(), timeout=self.stop_grace)
+        except asyncio.TimeoutError:
+            log(f"{self.name} did not stop within {self.stop_grace:g} s; killing it")
+            self.kill_group(signal.SIGKILL)
+            await self.proc.wait()
+        self.kill_group(signal.SIGKILL)
+
+
 class Gateway:
     def __init__(self, allow: list[str], target_port: int, check: list[str], check_timeout: float,
                  forward_limit: int = FORWARD_CONNECTIONS,
                  health_limit: int = HEALTH_CONNECTIONS,
-                 rc_dir: str = DEFAULT_RC_DIR, bundle_dir: str = DEFAULT_BUNDLE_DIR,
-                 service_timeout: float = SERVICE_CHECK_TIMEOUT_S):
+                 service: str | None = None, services_dir: str = DEFAULT_SERVICES_DIR,
+                 child: Child | None = None, service_timeout: float = SERVICE_CHECK_TIMEOUT_S):
         self.allow = allow
         self.target_port = target_port
         self.check = check
         self.check_timeout = check_timeout
-        self.rc_dir = Path(rc_dir)
-        self.bundle_dir = Path(bundle_dir)
+        self.service = service
+        self.services_dir = Path(services_dir)
+        self.child = child
         self.service_timeout = service_timeout
         # Separate limits: a full relay must not stop /healthz from answering.
         self.forward_slots = asyncio.Semaphore(forward_limit)
@@ -172,24 +304,10 @@ class Gateway:
             self.check_task = asyncio.create_task(self.run_check())
         return await asyncio.shield(self.check_task)
 
-    # per service --------------------------------------------------------------
-
-    def bundle(self) -> list[str]:
-        """The service names in the user bundle, sorted; ValueError says why there are none."""
-        if not self.bundle_dir.is_dir():
-            raise ValueError(f"no service is installed in this image (no s6-rc user bundle at "
-                             f"{self.bundle_dir})")
-        names = sorted(p.name for p in self.bundle_dir.iterdir())
-        for name in names:
-            if not SERVICE_NAME.fullmatch(name):
-                raise ValueError(f"invalid service name in the user bundle: {name[:64]}")
-        if not names:
-            raise ValueError(f"no service is installed in this image (the s6-rc user bundle at "
-                             f"{self.bundle_dir} is empty)")
-        return names
+    # the one service ------------------------------------------------------------
 
     async def run_service_check(self, name: str) -> dict[str, str]:
-        check = self.rc_dir / name / "data" / "check"
+        check = self.services_dir / name / "data" / "check"
         if not (check.is_file() and os.access(check, os.X_OK)):
             return {"name": name, "state": "red",
                     "reason": f"{name}: no executable health check at {check}"}
@@ -218,13 +336,21 @@ class Gateway:
         return {"name": name, "state": state, "reason": reason}
 
     async def run_services(self) -> tuple[int, dict]:
-        try:
-            names = self.bundle()
-        except (ValueError, OSError) as exc:
-            return 503, {"schema": SCHEMA, "services": [], "error": str(exc)}
-        results = await asyncio.gather(*(self.run_service_check(n) for n in names))
-        status = 200 if all(r["state"] == "green" for r in results) else 503
-        return status, {"schema": SCHEMA, "services": list(results)}
+        if not self.service:
+            return 503, {"schema": SCHEMA, "services": [], "error": "BP_SERVICE is not set"}
+        child = self.child
+        run = child.starts if child is not None else 0
+        if child is not None and not child.running:
+            entry = {"name": self.service, "state": "red", "reason": child.down_reason()[:300]}
+        else:
+            entry = await self.run_service_check(self.service)
+            # A run that ended while its check ran is reported down, not by that check.
+            if child is not None and (not child.running or child.starts != run):
+                entry = {"name": self.service, "state": "red",
+                         "reason": child.down_reason()[:300]}
+        entry["restarts"] = child.restarts if child is not None else 0
+        entry["last_exit"] = child.last_exit if child is not None else None
+        return (200 if entry["state"] == "green" else 503), {"schema": SCHEMA, "services": [entry]}
 
     async def shared_services(self) -> tuple[int, dict]:
         if self.services_task is None or self.services_task.done():
@@ -276,38 +402,79 @@ class Gateway:
         writer.close()
 
 
+def refuse(message: str) -> SystemExit:
+    log(message)
+    return SystemExit(2)
+
+
 def parse_port(value: str, name: str) -> int:
     if not value.isdigit() or not 1 <= int(value) <= 65535:
-        raise SystemExit(f"stack-gateway: {name} must be a port number, got {value!r}")
+        raise refuse(f"{name} must be a port number, got {value!r}")
     return int(value)
 
 
+def service_run(env: dict[str, str]) -> tuple[str, Path, Path]:
+    """(name, services dir, run script) for BP_SERVICE; SystemExit(2) when it is not one
+    this image ships."""
+    name = env.get("BP_SERVICE", "")
+    services_dir = Path(env.get("BP_SERVICES_DIR", DEFAULT_SERVICES_DIR))
+    if not name:
+        raise refuse("BP_SERVICE is not set")
+    if not SERVICE_NAME.fullmatch(name):
+        raise refuse(f"BP_SERVICE is not a service name: {name[:64]!r}")
+    run = services_dir / name / "run"
+    if not (run.is_file() and os.access(run, os.X_OK)):
+        raise refuse(f"this image ships no service {name} (no executable {run})")
+    return name, services_dir, run
+
+
 async def amain() -> int:
-    fwd = os.environ.get("BP_GATEWAY_FORWARD", "8180:8085")
+    env = os.environ
+    name, services_dir, run = service_run(dict(env))
+    fwd = env.get("BP_GATEWAY_FORWARD", "")
     if fwd.count(":") != 1:
-        raise SystemExit(f"stack-gateway: BP_GATEWAY_FORWARD must be LISTEN:TARGET, got {fwd!r}")
+        raise refuse(f"BP_GATEWAY_FORWARD must be one LISTEN:TARGET pair, got {fwd!r}")
     listen_port, target_port = (parse_port(p, "BP_GATEWAY_FORWARD") for p in fwd.split(":"))
-    health_port = parse_port(os.environ.get("BP_GATEWAY_HEALTH", "8099"), "BP_GATEWAY_HEALTH")
-    host = os.environ.get("BP_GATEWAY_LISTEN", "0.0.0.0")
-    allow = [n.strip() for n in os.environ.get("BP_GATEWAY_ALLOW", "front").split(",") if n.strip()]
-    check = [os.environ.get("BP_GATEWAY_CHECK", "/opt/bp/bin/healthcheck")]
+    health_port = parse_port(env.get("BP_GATEWAY_HEALTH", "8099"), "BP_GATEWAY_HEALTH")
+    host = env.get("BP_GATEWAY_LISTEN", "0.0.0.0")
+    allow = [n.strip() for n in env.get("BP_GATEWAY_ALLOW", "front").split(",") if n.strip()]
+    check = [env.get("BP_GATEWAY_CHECK", DEFAULT_CHECK)]
     try:
-        check_timeout = float(os.environ.get("BP_GATEWAY_CHECK_TIMEOUT", "12"))
+        check_timeout = float(env.get("BP_GATEWAY_CHECK_TIMEOUT", "12"))
+        stop_grace = float(env.get("BP_GATEWAY_STOP_GRACE", str(DEFAULT_STOP_GRACE_S)))
     except ValueError:
-        raise SystemExit("stack-gateway: BP_GATEWAY_CHECK_TIMEOUT must be a number") from None
-    gw = Gateway(allow, target_port, check, check_timeout,
-                 rc_dir=os.environ.get("BP_S6_RC_DIR", DEFAULT_RC_DIR),
-                 bundle_dir=os.environ.get("BP_S6_BUNDLE_DIR", DEFAULT_BUNDLE_DIR))
-    fwd_srv = await asyncio.start_server(gw.forward, host, listen_port, limit=HEADER_LIMIT)
-    hc_srv = await asyncio.start_server(gw.health, host, health_port, limit=HEADER_LIMIT)
-    log(f"forwarding {host}:{listen_port} -> 127.0.0.1:{target_port}; /healthz and "
+        raise refuse("BP_GATEWAY_CHECK_TIMEOUT and BP_GATEWAY_STOP_GRACE must be numbers") from None
+    child = Child(name, run, stop_grace)
+    gw = Gateway(allow, target_port, check, check_timeout, service=name,
+                 services_dir=str(services_dir), child=child)
+    servers = []
+    for handler, port in ((gw.forward, listen_port), (gw.health, health_port)):
+        try:
+            servers.append(await asyncio.start_server(handler, host, port, limit=HEADER_LIMIT))
+        except OSError as exc:
+            log(f"cannot listen on {host}:{port}: {exc.__class__.__name__}: {exc.strerror}")
+            for srv in servers:
+                srv.close()
+            return 1
+    log(f"{name}: forwarding {host}:{listen_port} -> 127.0.0.1:{target_port}; /healthz and "
         f"/healthz/services on {host}:{health_port}; allowed: {', '.join(allow)} and loopback")
     stop = asyncio.Event()
+    received: list[str] = []
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
-        loop.add_signal_handler(sig, stop.set)
-    async with fwd_srv, hc_srv:
-        await stop.wait()
+        loop.add_signal_handler(sig, lambda s=sig: (received.append(s.name), stop.set()))
+    supervisor = asyncio.create_task(child.supervise())
+    stopper = asyncio.create_task(stop.wait())
+    await asyncio.wait({supervisor, stopper}, return_when=asyncio.FIRST_COMPLETED)
+    log(f"stopping: {', '.join(received) or 'the supervisor ended'}; stopping {name}")
+    await child.stop()
+    supervisor.cancel()
+    try:
+        await supervisor
+    except asyncio.CancelledError:
+        pass
+    for srv in servers:
+        srv.close()
     return 0
 
 

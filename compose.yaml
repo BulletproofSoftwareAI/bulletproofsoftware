@@ -307,20 +307,17 @@ services:
         bpinit: ./images/init/rootfs
         bpcomponents: ./.build/components
     container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-python-services
+    # Plan Revision 8, call 1: no s6. The image's entrypoint, stack-gateway, runs the
+    # one service BP_SERVICE names as its child; Docker's own init is PID 1 and
+    # reaps orphans. So there is no exec /run: /tmp, noexec, is the only tmpfs.
+    init: true
     user: "7100:7100"
     group_add: ["7004"]
-    # s6-overlay runs as 7100 and keeps its whole runtime state in /run, so the
-    # tmpfs carries that uid (a plain tmpfs is root 755: s6 cannot start). It
-    # must also be exec: s6-overlay v3 builds its runtime tree under /run and
-    # its stage0 execs /run/s6/basedir/bin/init, which Docker's default noexec
-    # refuses ("Permission denied", found 2026-11-08). The trade-off: a /run
-    # that is both writable and exec gives uid 7100 a plain path for running a
-    # native binary it writes there (dropped by a compromised service, say).
-    # It could already do that without the path, through memfd_create, so
-    # this removes a hurdle rather than adding an ability. Kept to /run only,
-    # 0700 and owned by 7100; /tmp stays noexec.
+    environment:
+      BP_SERVICE: event-router
+      BP_GATEWAY_FORWARD: "8180:8085"
+      BP_GATEWAY_ALLOW: front
     tmpfs:
-      - /run:uid=7100,gid=7100,mode=0700,exec
       - /tmp
     volumes:
       - {type: volume, source: event-router-data, target: /data/event-router}
@@ -395,9 +392,15 @@ services:
     ports:
       - "127.0.0.1:${BP_FRONT_PORT:-8080}:8080"
     # s6-overlay runs Caddy and bphome as 7200 (plan Revision 6, call 3) and keeps
-    # its runtime state in /run, so the tmpfs carries that uid and is exec, for
-    # the same reason and with the same trade-off as python-services' /run above.
-    # /tmp stays noexec.
+    # its whole runtime state in /run, so the tmpfs carries that uid (a plain tmpfs
+    # is root 755: s6 cannot start). It must also be exec: s6-overlay v3 builds its
+    # runtime tree under /run and its stage0 execs /run/s6/basedir/bin/init, which
+    # Docker's default noexec refuses ("Permission denied", found 2026-11-08). The
+    # trade-off: a /run that is both writable and exec gives uid 7200 a plain path
+    # for running a native binary it writes there. It could already do that
+    # without the path, through memfd_create, so this removes a hurdle rather than
+    # adding an ability. Kept to /run only, 0700 and owned by 7200; /tmp stays
+    # noexec. Since plan Revision 8 this is the stack's only exec tmpfs.
     tmpfs:
       - /run:uid=7200,gid=7200,mode=0700,exec
       - /tmp

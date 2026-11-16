@@ -1,0 +1,73 @@
+#!/usr/bin/python3 -I
+"""stack-gateway-check: do both of this container's gateway listeners do their job?
+
+Run by /opt/bp/bin/healthcheck after the service's own check (plan Revision 8, call 3).
+The plan's health contract: exit 0 when the function works, 1 when it is broken, one
+line of reason on stdout.
+  1. The relay: GET <BP_GATEWAY_PROBE> (default /health) through 127.0.0.1:<relay port>
+     must come back with an HTTP status line, whatever the status, so the relay itself
+     is exercised end to end. Judging the answer is the service's own check's job.
+  2. The health listener: GET / on 127.0.0.1:<health port> must answer the gateway's own
+     404 ("not found"). /healthz is deliberately not called: it runs the container's
+     healthcheck, which runs this check.
+
+Environment: BP_GATEWAY_FORWARD (LISTEN:TARGET, required), BP_GATEWAY_HEALTH (default
+8099), BP_GATEWAY_PROBE (default /health), BP_CHECK_REQUEST_TIMEOUT (default 1.5).
+"""
+
+from __future__ import annotations
+
+import http.client
+import os
+import sys
+
+
+def fail(reason: str) -> int:
+    print(f"stack-gateway: {reason}")
+    return 1
+
+
+def get(port: int, path: str, timeout: float) -> tuple[int, bytes]:
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+    try:
+        conn.request("GET", path, headers={"User-Agent": "bp-check"})
+        resp = conn.getresponse()
+        return resp.status, resp.read(65536)
+    finally:
+        conn.close()
+
+
+def main() -> int:
+    probe = os.environ.get("BP_GATEWAY_PROBE", "/health")
+    try:
+        fwd = os.environ.get("BP_GATEWAY_FORWARD", "")
+        if fwd.count(":") != 1:
+            raise ValueError
+        relay = int(fwd.split(":")[0])
+        health = int(os.environ.get("BP_GATEWAY_HEALTH", "8099"))
+        timeout = float(os.environ.get("BP_CHECK_REQUEST_TIMEOUT", "1.5"))
+        if not probe.startswith("/") or any(c in probe for c in " \r\n"):
+            raise ValueError
+    except ValueError:
+        return fail("BP_GATEWAY_FORWARD, BP_GATEWAY_HEALTH, BP_GATEWAY_PROBE or "
+                    "BP_CHECK_REQUEST_TIMEOUT is malformed")
+    try:
+        status, _ = get(relay, probe, timeout)
+    except ConnectionRefusedError as exc:
+        return fail(f"the relay on 127.0.0.1:{relay} failed: {exc.__class__.__name__}: {exc}")
+    except (OSError, http.client.HTTPException) as exc:
+        return fail(f"the relay on 127.0.0.1:{relay} gave no HTTP answer to GET {probe}: "
+                    f"{exc.__class__.__name__} (is the service running?)")
+    try:
+        own, body = get(health, "/", timeout)
+    except (OSError, http.client.HTTPException) as exc:
+        return fail(f"the health listener on 127.0.0.1:{health} failed: {exc.__class__.__name__}")
+    if (own, body) != (404, b"not found\n"):
+        return fail(f"the health listener answered {own} for GET /, expected its own 404")
+    print(f"stack-gateway: ok: relay :{relay} answers GET {probe} (HTTP {status}); health "
+          f"listener :{health} answers")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

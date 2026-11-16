@@ -37,8 +37,8 @@ from bphome.project import SCHEMA as PROJECT_SCHEMA, ProjectCache, normalize  # 
 from bphome.sanitize import sanitize  # noqa: E402
 from bphome.secrets import SecretStore  # noqa: E402
 
-BUNDLE = (REPO_ROOT / "images" / "python-services" / "rootfs" / "etc" / "s6-overlay"
-          / "user-bundles.d" / "user" / "contents.d")
+# The services of the -python-services image (plan Revision 8, call 2: one row each).
+SERVICES_TABLE = REPO_ROOT / "images" / "python-services" / "rootfs" / "opt" / "bp" / "etc" / "services"
 # The compose services without a light, and why (plan Revision 6, call 4): the one-shots.
 EXEMPT = {"init": "one-shot: it runs once at start and exits; it has no service to light",
           # Task 2.1, spec call 8.
@@ -156,7 +156,8 @@ def expected_lights() -> set[str]:
     services (stack-gateway is covered by the -python-services light), minus EXEMPT."""
     services = compose_services()
     want = set(services) - set(EXEMPT)
-    bundle = {p.name for p in BUNDLE.iterdir()}
+    bundle = {line.split()[0] for line in SERVICES_TABLE.read_text().splitlines()
+              if line.strip() and not line.startswith("#")}
     want |= {s for s in bundle if s not in COVERED_BY}
     assert set(COVERED_BY.values()) <= want
     return want

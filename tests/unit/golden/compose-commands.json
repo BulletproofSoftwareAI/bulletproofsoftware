@@ -402,6 +402,11 @@
         }
       },
       "entrypoint": null,
+      "environment": {
+        "BP_GATEWAY_ALLOW": "front",
+        "BP_GATEWAY_FORWARD": "8180:8085",
+        "BP_SERVICE": "event-router"
+      },
       "group_add": [
         "7004"
       ],
@@ -416,6 +421,7 @@
         "timeout": "5s"
       },
       "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-python-services:dev",
+      "init": true,
       "keys": [
         "build",
         "cap_drop",
@@ -423,9 +429,11 @@
         "container_name",
         "depends_on",
         "entrypoint",
+        "environment",
         "group_add",
         "healthcheck",
         "image",
+        "init",
         "networks",
         "read_only",
         "restart",
@@ -443,7 +451,6 @@
         "no-new-privileges:true"
       ],
       "tmpfs": [
-        "/run:uid=7100,gid=7100,mode=0700,exec",
         "/tmp"
       ],
       "user": "7100:7100",

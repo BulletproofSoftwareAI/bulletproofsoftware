@@ -1,28 +1,29 @@
 #!/bin/sh
-# healthcheck (bulletproofsoftware-python-services): does every supervised
-# service work?
+# healthcheck (bulletproofsoftware-python-services): does this container's one service
+# work, and does its gateway carry it? (plan Revision 8, call 1)
 #
-# compose.yaml runs this as the container's Docker health check, and the
-# front door's /healthz reads the same result (through the stack-gateway).
-# The services are s6-overlay's "user" bundle: one file per service in
-# /etc/s6-overlay/user-bundles.d/user/contents.d/ (s6-overlay 3.2.3's place for
-# it; the old <rc>/user makes s6-overlay write to the read-only root). Each
-# service has the plan's health contract, <rc>/<service>/data/check: an
-# executable that exercises the function (not a port) and prints one line of
-# reason.
+# compose.yaml runs this as the container's Docker health check, and the gateway's
+# /healthz answers with the same result. Every container of this image runs one service,
+# named by BP_SERVICE (compose sets it; a health check sees the container's environment).
+# In order, each capped at BP_CHECK_TIMEOUT seconds:
+#   1. the service's own check, /opt/bp/services/$BP_SERVICE/data/check: the plan's health
+#      contract, an executable that exercises the function (not a port) and prints one
+#      line of reason;
+#   2. the gateway self-check, /opt/bp/libexec/stack-gateway-check: the relay answers
+#      HTTP and the health listener answers its own 404.
 #
 # Fail closed:
-#   - no bundle, or an empty one: unhealthy, "no service is installed";
-#   - a listed service without an executable data/check: unhealthy;
+#   - BP_SERVICE unset, or not a service name: unhealthy;
+#   - no executable check for it: unhealthy;
 #   - a check that exits non-zero, or runs longer than the timeout: unhealthy.
 #     The contract's exit 2 ("degraded, amber") also counts as unhealthy here
 #     until Task 3.5 decides how amber maps onto Docker's two health states.
 #
 # Environment:
-#   BP_S6_RC_DIR       s6-rc source directory, default /etc/s6-overlay/s6-rc.d
-#   BP_S6_BUNDLE_DIR   the user bundle's contents.d, default
-#                      /etc/s6-overlay/user-bundles.d/user/contents.d
-#   BP_CHECK_TIMEOUT   seconds per check, default 4 (compose allows 5 in all)
+#   BP_SERVICE             the container's service (required)
+#   BP_SERVICES_DIR        default /opt/bp/services
+#   BP_GATEWAY_SELF_CHECK  default /opt/bp/libexec/stack-gateway-check
+#   BP_CHECK_TIMEOUT       seconds per check, default 4
 #
 # Output: one line on stdout. Exit codes: 0 healthy; 1 unhealthy.
 
@@ -30,9 +31,10 @@ set -u
 LC_ALL=C
 export LC_ALL
 
-RC=${BP_S6_RC_DIR:-/etc/s6-overlay/s6-rc.d}
+SERVICES=${BP_SERVICES_DIR:-/opt/bp/services}
+SELF_CHECK=${BP_GATEWAY_SELF_CHECK:-/opt/bp/libexec/stack-gateway-check}
 TIMEOUT=${BP_CHECK_TIMEOUT:-4}
-BUNDLE=${BP_S6_BUNDLE_DIR:-/etc/s6-overlay/user-bundles.d/user/contents.d}
+SERVICE=${BP_SERVICE:-}
 
 fail() {
   printf 'healthcheck: %s\n' "$*"
@@ -44,36 +46,29 @@ case $TIMEOUT in
 esac
 command -v timeout >/dev/null 2>&1 || fail "the timeout command is missing from this image"
 
-if [ ! -d "$BUNDLE" ]; then
-  fail "no service is installed in this image (no s6-rc user bundle at $BUNDLE)"
-fi
+[ -n "$SERVICE" ] || fail "BP_SERVICE is not set"
+case $SERVICE in
+  [!a-z0-9]* | *[!a-z0-9-]*) fail "BP_SERVICE is not a service name: $SERVICE" ;;
+esac
 
-count=0
-names=
-for entry in "$BUNDLE"/*; do
-  [ -e "$entry" ] || continue
-  svc=${entry##*/}
-  case $svc in
-    '' | [!a-z0-9]* | *[!a-z0-9-]*) fail "invalid service name in the user bundle: $svc" ;;
-  esac
-  check=$RC/$svc/data/check
+# run_check NAME PATH: one check under the timeout; returns only when it passed.
+run_check() {
+  name=$1
+  check=$2
   if [ ! -f "$check" ] || [ ! -x "$check" ]; then
-    fail "$svc: no executable health check at $check"
+    fail "$name: no executable health check at $check"
   fi
   out=$(timeout "$TIMEOUT" "$check" </dev/null 2>&1)
   rc=$?
   reason=$(printf '%s\n' "$out" | sed -n '1p')
   case $rc in
     0) ;;
-    124 | 137 | 143) fail "$svc: check timed out after ${TIMEOUT}s" ;;
-    2) fail "$svc: degraded: ${reason:-no reason given}" ;;
-    *) fail "$svc: ${reason:-check failed with exit code $rc}" ;;
+    124 | 137 | 143) fail "$name: check timed out after ${TIMEOUT}s" ;;
+    2) fail "$name: degraded: ${reason:-no reason given}" ;;
+    *) fail "$name: ${reason:-check failed with exit code $rc}" ;;
   esac
-  count=$((count + 1))
-  names="$names $svc"
-done
+}
 
-if [ "$count" -eq 0 ]; then
-  fail "no service is installed in this image (the s6-rc user bundle at $BUNDLE is empty)"
-fi
-printf 'healthcheck: ok:%s\n' "$names"
+run_check "$SERVICE" "$SERVICES/$SERVICE/data/check"
+run_check stack-gateway "$SELF_CHECK"
+printf 'healthcheck: ok: %s stack-gateway\n' "$SERVICE"
