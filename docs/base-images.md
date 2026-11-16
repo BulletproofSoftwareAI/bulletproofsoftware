@@ -96,7 +96,10 @@ builds exist for most of them and were not taken: "Re-pin of libexpat1 (2026-11-
 
 The Node probe set, for the Node roles to come (`-node-services`, `-workspace`): the Python set
 plus `nodejs-26=26.12.1-r2`, `c-ares=1.34.9-r0`, `icu78-data-full=78.3-r4`, `libicu78=78.3-r4`,
-`libuv=1.53.0-r0` and `libnghttp2-14=1.70.0-r6`, all cooled.
+`libuv=1.53.0-r0` and `libnghttp2-14=1.70.0-r6`, all cooled. `build/wolfi-node.lock` (Task 2.2)
+pins exactly these six on top of `build/wolfi-python.lock`, and `install_wolfi_python.sh
+wolfi-python.lock wolfi-node.lock` installs both. The Node image, which carries the one Python
+too (plan Revision 8, owner's answer 3), waits for memory's release (`docs/plan.md`, Task 2.2, M2).
 
 How Wolfi's Python differs from the Debian base, and what the images do about it:
 - The interpreter is `/usr/bin/python3` (3.14.8, a git snapshot of the 3.14 branch, not a tagged

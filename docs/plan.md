@@ -572,6 +572,69 @@ Revision 7's calls are this task's spec; this text summarises them.
 - Tests:
   - `test_memory_store_recall_roundtrip`, run after setup with a stub Ollama in the test harness that returns fixed embeddings;
   - `test_memory_refuses_placeholder`.
+- **As built (Revision 8, step B, 2026-11-16). Waits for the memory release.** Revision 8 gives Task 2.2 three containers: `memory` (the governance HTTP server, on the Node role image `-node-services`, uid 7500, secret group 7009, `127.0.0.1:5681`), `memory-dashboard` (on `-python-services`, uid 7106, secret group 7010, `127.0.0.1:8092`) and memory's Node store setup as a second one-shot (owner, 2026-11-15). None of them can start correctly from memory v1.1.19 (`5ad44a5`), the release `components.lock` pins:
+  - `memory` reads `QDRANT_API_KEY`, `GOVERNANCE_API_KEY` and `CLAUDE_MEMORY_PG_PASSWORD` only from the environment, starts only when `dist/index.js` is `argv[1]` (no exported `start()`), always publishes to Rekor (`REKOR_URL` defaults to `rekor.sigstore.dev`, no switch), and its proof engine only reads an Ed25519 key pair it cannot make (nothing in the stack has openssl; the paths default into the read-only package directory);
+  - `memory-dashboard` reads `SESSION_SECRET`, `MEMPG_PASSWORD` and `QDRANT_API_KEY` only from the environment, has no read-only panel token, and always probes Memgraph (`MEMGRAPH_HOST`, default `host.docker.internal:7687`; no switch);
+  - the setup's `bulletproof-memory-init` is not in that release; its only initialiser, `init/run-init.sh`, needs bash, curl, jq and openssl and puts the Qdrant key in argv.
+
+  Every way around these (a secret in the environment, a launcher that fakes `argv[1]`, a `REKOR_URL` that leads nowhere, a port of `run-init.sh`) bridges around a missing component change, which the owner ruled out. So compose has no memory container and nothing of them is half-wired. `tests/unit/test_memory_waits_for_release.py` pins that state and this list. It fails when the lock moves. There is no switch.
+
+  Built here, independent of memory's code:
+  - `build/wolfi-node.lock`: Node 26 (`nodejs-26=26.12.1-r2`) on top of `build/wolfi-python.lock`, through the installer's further-lock mechanism (Task 2.10), because the owner's answer 3 puts the one Python in the Node image. The installer checks `node --version`. A throwaway build of both locks on the pinned base printed "42 packages installed as locked; Python 3.14.8, node v26.12.1" on linux/arm64 and linux/amd64 (2026-11-16).
+  - `build/check_npm_cooldown.py`, the 14-day cooldown for a Node component's npm packages (`record` by hand, `verify` offline in the builder stage).
+
+  The old branch's commits named below stay reachable from `backup/2.2-memory-pre-rev8`. Each piece below is written test first. In order:
+- **M1 The lock bump that unblocks the task.** In `components.lock`, `[components.memory]`: `tag` becomes the release that contains memory's `feat/stack-integration` (head `41b548b` on 2026-11-16; its CHANGELOG's "Unreleased" section), and `commit` that tag's peeled commit. `repo` and `containers` stay. Nothing else is bumped in the same commit.
+- **M2 The `-node-services` role image.** `images/node-services`, on the stack's Wolfi base by digest:
+  - `install_wolfi_python.sh wolfi-python.lock wolfi-node.lock`, then pip removed as in `-python-services`. No npm, npx, corepack, yarn or pnpm at runtime.
+  - The gateway, its self-check, `libexec/run-bounded` and `bin/healthcheck` are taken from `images/python-services/rootfs` through a named build context: one source, no copy under `images/node-services`. A test pins that the Dockerfile copies exactly those files from there.
+  - The same `/opt/bp/services/<svc>/{run,data/check,data/probe}` layout and an `opt/bp/etc/services` table in the 7500 range, built with the same rules. `ENTRYPOINT` is the gateway.
+  - `BP_NODE_SERVICES_IMAGE` in `dev.env`, `build/check_images_lock.py` and the compose rules (`OWN_ROLES`, `ROLE_BUILDER`, with `memory` the builder). `tests/container/test_images.py` `REQUIRED` gains `{"python", "node"}`.
+  - Not the old branch's `node-gateway` or s6: the owner ruled one gateway, in Python.
+- **M3 memory's install.** A builder stage stages `packages/mcp-server` at the lock commit (refusing any other commit, as `event-router.sh` does) and runs `check_npm_cooldown.py verify` against a committed record of its `package-lock.json`. It then runs `npm ci --ignore-scripts`, builds with `tsc`, prunes to production, and copies only `dist/`, `db/` and the production `node_modules` into the image. npm exists only in that stage.
+- **M4 The `memory` container.** On the Node image, uid 7500, `/secrets/memory` (group 7009), relay `8180:5681`, `BP_GATEWAY_ALLOW: front`, stdin `/dev/null` (a daemon serving only the governance HTTP).
+  - Credentials only as `*_FILE`: `GOVERNANCE_API_KEY_FILE`, `CLAUDE_MEMORY_PG_PASSWORD_FILE` and `QDRANT_API_KEY_FILE`, all named in `BPM_REQUIRED_VARS`.
+  - `REKOR_ENABLED=false`. `PROOF_STATE_DIR` on the volume `memory-data` at `/data/memory` (owner 7500:7500 0750; `memory` is its one writer; rows in `volume-owners` and `volume-mounts`, init's read-only mount). `QDRANT_URL=http://qdrant:6333`. `OLLAMA_URL=http://front:11434` (M10).
+  - Started through the exported `start()` or the bin (memory's ADMINISTRATOR.md, "Launching the server without secrets in the environment").
+  - `data/check`. A `data/probe` whose `contains` marker only memory's unauthenticated answer holds (to read from the release).
+  - DEPENDS: init done, postgres and qdrant healthy, firststart done, memory-setup done.
+- **M5 First-start step `30-memory-postgres`.** In the init image, the superuser's part (ADMINISTRATOR.md, "Superuser prerequisite"): role `memory` (NOSUPERUSER, NOCREATEDB, NOCREATEROLE), database `memory` owned by it with no rights for PUBLIC, and the extensions `pg_trgm`, `vector`, `pgcrypto` and `btree_gin`.
+  - Start from the old branch's 8db730e and 4c98553, brought to Task 2.1's review fixes: a constant endpoint, secrets only from files, no password text for the statement loggers, and role drift fails `--check`.
+  - The copy `memory pg-password firststart` goes in `etc/shared-secrets`.
+  - The First start light picks the step up from the init image's step list.
+- **M6 The `memory-setup` one-shot.** On the Node image, `restart: "no"`, after firststart and before memory and memory-dashboard.
+  - It runs `bulletproof-memory-init postgres`, then `qdrant`. Each is checked with `--check` first and again after the run. `BPM_INIT_ALLOWED_HOSTS=postgres,qdrant`, and the credentials go only as `*_FILE`.
+  - The old branch's launcher (`images/node-services/rootfs/opt/bp/libexec/memory-init`, becdf8e) is the starting point.
+  - Its uid and secret directory are the conductor's to allocate: call 2 has no row for it. The least-privilege form is its own uid and directory `memory-setup`, holding copies of `memory pg-password` and `qdrant api-key`, so the setup never sees the governance key. The other form, sharing memory's 7500 and directory, makes `SHARED_UID` grow.
+  - It joins `EXEMPT` in the lights.
+- **M7 First start covers the one-shot.** memory's `data/check` runs the initialiser's `--check` for both stores. So memory's light stays red until setup is complete, even when memory is started by hand after a killed memory-setup; `/healthz` is 200 only when every light is green. Tests:
+  - offline (bphome): memory red with the check's reason keeps `/healthz` from 200;
+  - in containers: kill memory-setup inside its run, `docker start` memory by hand, and `/healthz` is never 200 until memory-setup has completed.
+- **M8 The `memory-dashboard` container.**
+  - Install: `packages/dashboard` at the lock commit, with hash-locked pins in `build/components/memory-dashboard.requirements.txt` (`build/lock_pypi.py`, 14-day cutoff).
+  - The container: on `-python-services`, uid 7106, `/secrets/memory-dashboard` (group 7010), relay `8180:8092`, `BP_GATEWAY_ALLOW: front`.
+  - Secrets: `*_FILE` for `SESSION_SECRET`, `MEMPG_PASSWORD`, `QDRANT_API_KEY` and `DASHBOARD_READ_TOKEN`. `MEMGRAPH_PROBE_ENABLED=false`.
+  - To read from the release: whether `DASHBOARD_PASS_HASH` and the `DECISIONS_PG_*` settings are needed (memory's own UI is not routed in this task), and whether the dashboard writes any file (if it does not, it gets no volume).
+  - DEPENDS: init done, postgres and qdrant healthy, firststart done, memory-setup done.
+- **M9 Secret rows and copies** (the old branch's 4129b48, on Revision 8's one-directory rule).
+  - `secret-groups`: `memory 7009`, `memory-dashboard 7010`.
+  - `secrets`: `memory pg-password`, `memory governance-key`, `memory-dashboard session-secret`, `memory-dashboard read-token`.
+  - `shared-secrets`: `qdrant api-key memory`, `qdrant api-key memory-dashboard`, `memory pg-password memory-dashboard`, `memory pg-password firststart`, `memory-dashboard read-token bphome`. If the dashboard only reads Qdrant, use the derived read-only Qdrant token instead of the full key.
+  - Init's `group_add` gains both groups. `test_bphome_holds_only_probe_credentials` and `test_firststart_holds_exactly_the_three_copies` change with their reason recorded.
+- **M10 Front's Ollama relay.** Owner ruling: in version one the only outbound traffic is to Ollama.
+  - Use the old branch's a831c4b and c0cf019: the `ollama-relay` s6 longrun in `-front` on `:11434`, and `BP_OLLAMA_URL`, empty and off by default.
+  - Its allow-list moves from `python-services,node-services` to the containers that call Ollama (`memory`, `memory-dashboard`). Its `STACK_NAMES` become Revision 8's compose names.
+- **M11 The Memory panel and the "off" lines.**
+  - The old branch's 9b6c57f and 407caa6 (`home/bphome/memory.py`): `GET /api/stats`, `/api/recent` and `/api/decisions` on `memory-dashboard:8180` with the read token. Search stays out, because bphome is GET-only.
+  - Rekor publication shows as an amber "off" line (owner ruling), and the Memgraph probe as off. Until Task 3.5 maps amber, both are green with their text, per the shared allocations.
+- **M12 Lights.** One `LightSpec` each for `memory` and `memory-dashboard` (call 6), with `test_home_shows_memory` and `test_home_shows_memory_dashboard`. The light counts in `test_event_router.py`, `test_home.py`, `test_images.py` and `test_project_band.py` move by two.
+- **M13 Compose rules and goldens.**
+  - `test_compose_config.py`: `SERVICES`, `SECRET_DIRS`, `SERVICE_UIDS`, `LOOPBACK_PORTS`, `REACH`, `DEPENDS`, `VOLUMES`, and one mutant per block. The goldens are regenerated.
+  - `tests/container/test_probe_credentials.py::test_shared_secret_copies_match`: one expected line per `shared-secrets` row, in file order. Both "healthcheck: ok: N secrets in place" counts become the rows in `etc/secrets` plus the rows in `etc/shared-secrets` plus 1.
+- **M14 Container tests and measurements.**
+  - `tests/container/test_memory.py` and `test_memory_dashboard.py` cover call 10(f): health and auth, `id -u`, `ls /secrets`, the loopback port refused from another container, and `:8180` answering from `front` but refused for a name that is not allowed.
+  - memory-setup is tested resuming after a kill, along with this task's `test_memory_store_recall_roundtrip` (the stub Ollama) and `test_memory_refuses_placeholder`.
+  - The idle rows in `docs/measurements.md` are measured. Retire `tests/unit/test_memory_waits_for_release.py` in the same series.
 
 ### Task 2.3: compliance (bpcd)
 

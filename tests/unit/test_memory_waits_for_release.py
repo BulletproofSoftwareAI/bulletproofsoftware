@@ -3,8 +3,8 @@
 components.lock pins memory v1.1.19 (5ad44a5), and none of Task 2.2's three containers can
 start correctly from it (docs/plan.md, Task 2.2, "Waits for the memory release"):
 - memory: every credential only from the environment, main() only when index.js is
-  argv[1] (no exported start()), Rekor publication always on (no REKOR_ENABLED), proof keys
-  and database inside the read-only package directory;
+  argv[1] (no exported start()), Rekor publication always on (no REKOR_ENABLED), and a proof
+  engine that only reads a key pair it cannot make;
 - memory-dashboard: its credentials only from the environment, no read-only panel token,
   the Memgraph probe always dialling host.docker.internal:7687;
 - memory's setup one-shot: bulletproof-memory-init is not in that release.
