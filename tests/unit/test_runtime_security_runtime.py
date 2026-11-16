@@ -10,20 +10,29 @@
   environment before it serves, and the audit forwarder (an outbound HTTP client) is
   switched off; it binds loopback only; an unusable secret stops it with the helper's
   reason and never the value;
-- the service directory /opt/bp/services/runtime-security/{run,data/check}, which the
-  gateway runs as its one child, its row (uid 7102) in the image's services table, and its
-  data on its volume.
+- the service directory /opt/bp/services/runtime-security/{run,data/check,data/probe},
+  which the gateway runs as its one child, its row (uid 7102) in the image's services
+  table, and its data on its volume;
+- its relay probe (data/probe, step A review 1) and the real stack-gateway's one verdict
+  (review 4): green only when the relay reaches runtime-security's own /health;
+- the one secret reader (review 4): the check and the launcher read through the real
+  /opt/bp/lib/secret, so a secret under a mode, type or link the reader refuses is never
+  used.
 tests/container/test_runtime_security.py runs the same pieces in the image.
 """
 
 from __future__ import annotations
 
+import http.client
 import http.server
+import importlib.machinery
+import importlib.util
 import json
 import os
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -39,6 +48,9 @@ SERVE = ROOTFS / "opt" / "bp" / "libexec" / "runtime-security-serve"
 ADMIN = "A" * 36 + "EXAMPLE"
 JWT = "J" * 36 + "EXAMPLE"
 FROM_ENV = "EXAMPLE-value-in-the-start-environment"
+# runtime-security 2.0.9's /health lists its components (app/main.py, health()).
+COMPONENTS = ("behavioral_monitor", "identity_lifecycle", "memory_integrity",
+              "coordination_scorer", "threat_detection", "guardian_agent")
 
 
 def free_port() -> int:
@@ -75,7 +87,7 @@ class FakeRuntimeSecurity(http.server.BaseHTTPRequestHandler):
         if self.path == "/health":
             self.reply(b.get("health_status", 200), {
                 "status": b.get("status", "ok"), "service": b.get("service", "runtime-security"),
-                "version": "2.0.9", "autonomy": "advisory",
+                "version": "2.0.9", "components": list(COMPONENTS), "autonomy": "advisory",
                 "audit_forwarder": {"enabled": b.get("forwarding", False)}})
         elif self.path == "/api/security/dashboard":
             if b.get("unset"):
@@ -313,10 +325,11 @@ def test_launcher_refuses_two_equal_secrets(fake_root, secret_helper):
 
 
 def test_service_directory_holds_only_run_and_its_check():
-    """Plan Revision 8, call 1: the gateway starts /opt/bp/services/<svc>/run; nothing of s6
-    (type, dependencies.d, a bundle entry) is left for it."""
+    """Plan Revision 8, call 1: the gateway starts /opt/bp/services/<svc>/run, and data/probe
+    is step A's relay probe; nothing of s6 (type, dependencies.d, a bundle entry) is left for
+    it."""
     files = sorted(str(p.relative_to(SVC)) for p in SVC.rglob("*") if p.is_file())
-    assert files == ["data/check", "run"], files
+    assert files == ["data/check", "data/probe", "run"], files
     assert not (ROOTFS / "etc" / "s6-overlay").exists()
     for script, shebang in ((SVC / "run", "#!/bin/sh\n"), (CHECK, "#!/usr/bin/python3 -I\n"),
                             (SERVE, "#!/opt/bp/runtime-security/venv/bin/python3 -I\n")):
@@ -347,3 +360,230 @@ def test_service_has_its_own_uid_in_the_image_table():
             if line.strip() and not line.startswith("#")]
     assert ["runtime-security", UID] in rows, rows
     assert [r[1] for r in rows].count(UID) == 1, rows
+
+
+# --- the relay probe and the one verdict (plan Revision 8, step A reviews 1 and 4) -------
+
+PROBE = SVC / "data" / "probe"
+GATEWAY = ROOTFS / "opt" / "bp" / "libexec" / "stack-gateway"
+ROUTER_PROBE = ROOTFS / "opt" / "bp" / "services" / "event-router" / "data" / "probe"
+# event-router 1.1.3's /health, as its data/check reads it: what a relay pointed at the
+# wrong container's port would bring back.
+ROUTER_HEALTH = {"status": "ok", "version": "1.1.3", "taxonomy_loaded": True,
+                 "routes_loaded": True, "dlq_pending": 0}
+
+
+def load_gateway():
+    loader = importlib.machinery.SourceFileLoader("stack_gateway_rs", str(GATEWAY))
+    spec = importlib.util.spec_from_loader("stack_gateway_rs", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def test_relay_probe_asks_runtime_security_s_own_health():
+    """The gateway's verdict sends GET /health through the relay and is green only on 200
+    with guardian_agent in the body: one of the components runtime-security's token-free
+    /health lists, not a key of event-router's /health nor a word every /health holds."""
+    mod = load_gateway()
+    probe = mod.read_probe(PROBE)
+    assert probe == mod.Probe("/health", (200,), "guardian_agent")
+    assert probe.contains in COMPONENTS
+    assert probe.contains != mod.read_probe(ROUTER_PROBE).contains
+    assert probe.contains not in json.dumps(ROUTER_HEALTH)
+    # /health is one of the paths the token gate lets through (app/main.py _PUBLIC_PATHS):
+    # the check asks it without a token too.
+    assert 'request(target, "/health")' in CHECK.read_text()
+
+
+class FakeRouter(http.server.BaseHTTPRequestHandler):
+    """event-router's /health: another service on the wrong end of the relay."""
+
+    def log_message(self, *args) -> None:  # quiet
+        pass
+
+    def do_GET(self) -> None:  # noqa: N802
+        found = self.path == "/health"
+        data = json.dumps(ROUTER_HEALTH if found else {"detail": "Not Found"}).encode()
+        self.send_response(200 if found else 404)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+@pytest.fixture
+def fake_router():
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeRouter)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    yield srv.server_address[1]
+    srv.shutdown()
+    srv.server_close()
+
+
+def health_get(port: int, path: str) -> tuple[int, str]:
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+    try:
+        conn.request("GET", path)
+        resp = conn.getresponse()
+        return resp.status, resp.read().decode()
+    finally:
+        conn.close()
+
+
+@pytest.fixture
+def rs_verdict(tmp_path):
+    """verdict(target) -> (relay port, /healthz status, its text, the /healthz/services
+    entry): the real stack-gateway runs runtime-security with the image's own data/probe (a
+    child that sleeps and a data/check that passes, so the relay alone decides), relaying to
+    127.0.0.1:<target>."""
+    procs: list[subprocess.Popen] = []
+
+    def verdict(target: int) -> tuple[int, int, str, dict]:
+        services = tmp_path / f"services-{len(procs)}"
+        data = services / "runtime-security" / "data"
+        data.mkdir(parents=True)
+        (data / "probe").write_text(PROBE.read_text())
+        for path, body in ((services / "runtime-security" / "run", "exec sleep 600"),
+                           (data / "check", "echo 'runtime-security: ok: fine'")):
+            path.write_text(f"#!/bin/sh\n{body}\n")
+            path.chmod(0o755)
+        relay, health = free_port(), free_port()
+        env = {"PATH": os.environ["PATH"], "BP_SERVICE": "runtime-security",
+               "BP_GATEWAY_FORWARD": f"{relay}:{target}", "BP_GATEWAY_HEALTH": str(health),
+               "BP_GATEWAY_LISTEN": "127.0.0.1", "BP_GATEWAY_ALLOW": "front.invalid",
+               "BP_SERVICES_DIR": str(services), "BP_GATEWAY_SETTLE": "0"}
+        log = tmp_path / f"gateway-{len(procs)}.log"
+        with log.open("w") as err:
+            proc = subprocess.Popen([sys.executable, "-I", str(GATEWAY)], env=env, stderr=err,
+                                    stdout=subprocess.DEVNULL)
+        procs.append(proc)
+        deadline = time.monotonic() + 15
+        while "started runtime-security (pid" not in log.read_text():
+            if proc.poll() is not None or time.monotonic() > deadline:
+                pytest.fail(f"the gateway did not start: {log.read_text()}")
+            time.sleep(0.05)
+        status, text = health_get(health, "/healthz")
+        _, report = health_get(health, "/healthz/services")
+        return relay, status, text, json.loads(report)["services"][0]
+
+    yield verdict
+    for proc in procs:
+        proc.terminate()
+        assert proc.wait(timeout=20) == 0, "the gateway did not stop cleanly on SIGTERM"
+
+
+def test_verdict_green_only_when_the_relay_reaches_runtime_security(rs_verdict, service,
+                                                                    fake_router):
+    """Step A review 4: the gateway's verdict is the one health judge. With the relay on
+    runtime-security (the fake service's /health) it is green; with the relay on
+    event-router's /health or on nothing, it is red, though runtime-security's own check
+    passes."""
+    port, _ = service
+    relay, status, text, entry = rs_verdict(port)
+    assert (status, entry["state"]) == (200, "green"), (text, entry)
+    assert text == (f"stack-gateway: ok: runtime-security: runtime-security: ok: fine; relay "
+                    f":{relay} reaches runtime-security (GET /health: HTTP 200, "
+                    f"guardian_agent)\n"), text
+    relay, status, text, entry = rs_verdict(fake_router)
+    assert (status, entry["state"]) == (503, "red"), (text, entry)
+    assert entry["reason"] == (
+        f"stack-gateway: the relay :{relay} does not reach runtime-security: GET /health "
+        f"answered HTTP 200, but the answer does not hold guardian_agent (is "
+        f"BP_GATEWAY_FORWARD's target runtime-security's port?)"), entry
+    relay, status, text, entry = rs_verdict(free_port())
+    assert (status, entry["state"]) == (503, "red"), (text, entry)
+    assert entry["reason"].startswith(f"stack-gateway: the relay on 127.0.0.1:{relay} gave no "
+                                      f"HTTP answer to GET /health"), entry
+
+
+# --- the one secret reader (plan Revision 8, step A review 4) -----------------------------
+
+INIT_OPT = ROOTFS.parents[1] / "init" / "rootfs" / "opt" / "bp"
+INIT_SECRET = INIT_OPT / "lib" / "secret"
+PLACEHOLDERS = INIT_OPT / "etc" / "placeholders.txt"
+MODE_CASES = [
+    ("file", 0o444, "secret: secret runtime-security/{name} can be read or written by others "
+                    "(mode 0444); refused"),
+    ("file", 0o660, "secret: secret runtime-security/{name} can be written by its group "
+                    "(mode 0660); refused"),
+    ("link", 0o440, "secret: secret runtime-security/{name} is a symbolic link; refused"),
+    ("fifo", 0o440, "secret: secret runtime-security/{name} is not a regular file"),
+    ("file", 0o640, None),
+    ("file", 0o440, None),
+]
+
+
+def secrets_dir(tmp_path: Path, odd: str, kind: str, mode: int) -> Path:
+    """/secrets as init leaves it for runtime-security (both files 0440), except ``odd``,
+    which is written as ``kind`` with ``mode``. Returns the root for BP_SECRETS_DIR."""
+    root = tmp_path / "secrets"
+    d = root / "runtime-security"
+    d.mkdir(parents=True)
+    d.chmod(0o750)
+    for name, value in (("admin-token", ADMIN), ("jwt-secret", JWT)):
+        path = d / name
+        if name != odd or kind == "file":
+            path.write_text(value + "\n")
+            path.chmod(mode if name == odd else 0o440)
+        elif kind == "link":
+            real = tmp_path / f"elsewhere-{name}"
+            real.write_text(value + "\n")
+            real.chmod(mode)
+            path.symlink_to(real)
+        else:
+            os.mkfifo(path, mode)
+    return root
+
+
+def reader_env(root: Path) -> dict[str, str]:
+    """The real helper, reading under ``root``, with the image's placeholder list."""
+    return {"BP_SECRETS_DIR": str(root), "BP_PLACEHOLDERS": str(PLACEHOLDERS)}
+
+
+@pytest.mark.parametrize("kind, mode, refused", MODE_CASES)
+def test_check_sends_the_token_only_under_the_mode_rule(service, tmp_path, kind, mode,
+                                                        refused):
+    """Step A review 4, finding 2: data/check reads the admin token through the real
+    /opt/bp/lib/secret, so through the one reader (secretfile.py): a token others can read
+    (0444) or its group can write (0660), a link or a file that is not regular is refused
+    before a byte is sent; group read (0640, 0440 as init writes it) is allowed."""
+    port, _ = service
+    root = secrets_dir(tmp_path, "admin-token", kind, mode)
+    proc = run_check({**check_env(port, INIT_SECRET), **reader_env(root)})
+    assert ADMIN not in proc.stdout + proc.stderr
+    sent = [h.get("X-Security-Token") for _, h in FakeRuntimeSecurity.seen]
+    if refused is None:
+        assert proc.returncode == 0, proc.stdout
+        assert proc.stdout.startswith("runtime-security: ok: "), proc.stdout
+        assert sent[-1] == ADMIN
+    else:
+        assert (proc.returncode, proc.stdout) == (
+            1, f"runtime-security: the admin token is not usable: "
+               f"{refused.format(name='admin-token')}\n"), proc.stdout
+        assert ADMIN not in sent
+
+
+@pytest.mark.parametrize("name", ["admin-token", "jwt-secret"])
+@pytest.mark.parametrize("kind, mode, refused", MODE_CASES)
+def test_launcher_reads_both_secrets_only_under_the_mode_rule(fake_root, tmp_path, name, kind,
+                                                              mode, refused):
+    """The launcher reads its admin token and its JWT secret through the real
+    /opt/bp/lib/secret: either one under a mode, type or link the reader refuses stops the
+    start with the reader's reason; at 0640 and 0440 the app gets both values."""
+    root = secrets_dir(tmp_path, name, kind, mode)
+    proc = run_serve(fake_root, INIT_SECRET, reader_env(root))
+    if refused is None:
+        assert proc.returncode == 0, proc.stderr
+        got = fake_run(proc)
+        assert (got["admin_at_import"], got["jwt_at_import"]) == (ADMIN, JWT)
+    else:
+        assert proc.returncode == 1, proc.stderr
+        assert proc.stderr.strip() == (
+            f"runtime-security-serve: runtime-security/{name} is not usable: "
+            f"{refused.format(name=name)}"), proc.stderr
+        assert "FAKE-UVICORN" not in proc.stdout
+    # The fake uvicorn prints what the app saw on stdout; the launcher's own lines never
+    # carry a value.
+    assert ADMIN not in proc.stderr and JWT not in proc.stderr
