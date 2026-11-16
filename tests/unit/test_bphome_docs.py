@@ -24,11 +24,16 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_bphome import (Result, home, home_app, run_round, secrets_dir,  # noqa: E402,F401
-                         secret_values)
+from test_bphome import (NAMES, Result, home, home_app, lights_of, run_round,  # noqa: E402,F401
+                         secret_values, secrets_dir)
+
+from bphome import probes  # noqa: E402
+from bphome.lights import BY_NAME  # noqa: E402
 
 OK = "docs-portal: ok: token enforced; 2 projects with documentation in /work"
 DOWN = "docs-portal: GET / answered 500: the portal cannot list /work"
+FIX = ("Run docker compose logs docs-portal to see why, then docker compose up -d "
+       "docs-portal")
 
 
 def panels(html: str) -> dict[str, str]:
@@ -39,6 +44,47 @@ def panels(html: str) -> dict[str, str]:
 def answer(docs: Result) -> dict:
     """docs-portal's own source (one light per container) answers for its one light."""
     return {"docs-portal": docs}
+
+
+def test_home_shows_docs_portal(home):
+    """Plan Revision 4 (Milestone 2) and Revision 8, call 6: the System panel and the
+    overview's System card show the Documentation portal light, filled from docs-portal's
+    own container's gateway (docs-portal:8099), with the check's reason and the word beside
+    the colour, in its place after event-router. tests/container/test_docs_portal.py
+    (test_home_shows_docs_portal) checks the same against the running stack."""
+    client, collector, _, fakes = home
+    fakes["docs-portal"].answer = answer(Result("green", OK))
+    run_round(collector)
+    for path in ("/", "/system"):
+        page = client.get(path).text
+        light = lights_of(page)["docs-portal"]
+        assert (light["state"], light["word"], light["reason"]) == ("green", "Healthy", OK), path
+        assert '<span class="name">Documentation portal</span>' in light["body"], path
+        assert "Fix: " not in light["body"], path
+        order = re.findall(r'data-light="([a-z0-9-]+)"', page)
+        assert order.index("docs-portal") == order.index("event-router") + 1, path
+    spec = BY_NAME["docs-portal"]
+    # Its own source, its own container's gateway (no light covers another).
+    assert (spec.label, spec.source, spec.fix) == ("Documentation portal", "docs-portal", FIX)
+    assert probes.gateway_target("docs-portal") == ("docs-portal", 8099)
+    assert "docs-portal" in NAMES
+
+
+def test_docs_portal_light_red_with_its_reason_and_fix_and_the_rest_unchanged(home):
+    client, collector, _, fakes = home
+    run_round(collector)
+    before = lights_of(client.get("/").text)
+    fakes["docs-portal"].answer = answer(Result("red", DOWN))
+    run_round(collector)
+    lights = lights_of(client.get("/system").text)
+    light = lights["docs-portal"]
+    assert (light["state"], light["word"], light["reason"]) == ("red", "Down", DOWN)
+    assert f'<span class="fix">Fix: {FIX}</span>' in light["body"]
+    for name in set(NAMES) - {"docs-portal"}:
+        assert lights[name]["word"] == before[name]["word"] == "Healthy", name
+    r = client.get("/healthz")
+    assert r.status_code == 503
+    assert f"docs-portal: down: {DOWN}" in r.text.splitlines()
 
 
 def test_docs_panel_shows_the_portal_live(home):
