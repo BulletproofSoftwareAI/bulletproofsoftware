@@ -1,0 +1,146 @@
+#!/usr/bin/python3 -I
+"""data/check (runtime-security): does the security service do its job?
+
+The plan's health contract: exit 0 when the function works, 1 when it is
+broken, one line of reason on stdout. It exercises the service, not a port:
+  1. GET /health answers 200, status "ok", and names runtime-security;
+  2. GET /api/security/dashboard without a token is refused with 401: the token
+     gate is on (503 there means the service runs without its admin token, the
+     failure Task 2.8's test_runtime_security_not_503_after_setup pins);
+  3. GET /api/security/dashboard with the admin token from /opt/bp/lib/secret
+     answers 200 with the security dashboard, which reads every table of the
+     database on the runtime-security-data volume.
+The line it prints when green carries the dashboard's figures (active agent
+sessions, threats in the last 24 h, quarantined memory writes), the guardian's
+autonomy and whether audit forwarding is on; the System light on the home page
+shows that line. The token is read only into memory and sent in the
+X-Security-Token header; it is never printed.
+
+Environment: BP_RUNTIME_SECURITY_URL (default http://127.0.0.1:8093, loopback
+only), BP_SECRET (default /opt/bp/lib/secret), BP_CHECK_REQUEST_TIMEOUT
+(seconds per request, default 1.5).
+"""
+
+from __future__ import annotations
+
+import http.client
+import json
+import os
+import subprocess
+import sys
+import urllib.parse
+
+LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+DASHBOARD = "/api/security/dashboard"
+# The dashboard lists at most 50 threats (list_recent_threats(50, 24) in app/main.py).
+THREAT_LIST_CAP = 50
+MAX_BODY = 1 << 20
+
+
+def fail(reason: str) -> int:
+    print(f"runtime-security: {reason}")
+    return 1
+
+
+def request(target: tuple[str, int, float], path: str,
+            headers: dict[str, str] | None = None) -> tuple[int, bytes]:
+    host, port, timeout = target
+    conn = http.client.HTTPConnection(host, port, timeout=timeout)
+    try:
+        conn.request("GET", path, headers={"User-Agent": "bp-check", **(headers or {})})
+        resp = conn.getresponse()
+        return resp.status, resp.read(MAX_BODY)
+    finally:
+        conn.close()
+
+
+def plural(n: int, one: str, many: str) -> str:
+    return f"{n} {one if n == 1 else many}"
+
+
+def is_count(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def main() -> int:
+    url = urllib.parse.urlsplit(os.environ.get("BP_RUNTIME_SECURITY_URL", "http://127.0.0.1:8093"))
+    if url.scheme != "http" or url.hostname not in LOOPBACK:
+        return fail(f"refusing a service URL that is not http on loopback: {url.geturl()!r}")
+    try:
+        timeout = float(os.environ.get("BP_CHECK_REQUEST_TIMEOUT", "1.5"))
+    except ValueError:
+        return fail("BP_CHECK_REQUEST_TIMEOUT must be a number of seconds")
+    target = (url.hostname, url.port or 80, timeout)
+
+    try:
+        status, body = request(target, "/health")
+    except (OSError, http.client.HTTPException) as exc:
+        return fail(f"GET /health failed: {exc.__class__.__name__}: {exc} (is it running?)")
+    if status != 200:
+        return fail(f"GET /health answered {status}")
+    try:
+        health = json.loads(body)
+        if not isinstance(health, dict):
+            raise ValueError
+    except ValueError:
+        return fail("GET /health did not answer JSON")
+    if health.get("status") != "ok":
+        return fail(f"GET /health reports status {health.get('status')!r}")
+    if health.get("service") != "runtime-security":
+        return fail(f"GET /health is not runtime-security's (service {health.get('service')!r})")
+
+    try:
+        status, _ = request(target, DASHBOARD)
+    except (OSError, http.client.HTTPException) as exc:
+        return fail(f"unauthenticated GET {DASHBOARD} failed: {exc.__class__.__name__}")
+    if status == 503:
+        return fail(f"the admin token is not set: GET {DASHBOARD} answered 503")
+    if status != 401:
+        return fail(f"the token gate is off: GET {DASHBOARD} without a token answered {status}")
+
+    helper = os.environ.get("BP_SECRET", "/opt/bp/lib/secret")
+    try:
+        proc = subprocess.run([helper, "runtime-security", "admin-token"], capture_output=True,
+                              text=True, timeout=5, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return fail(f"cannot run the secret helper: {exc.__class__.__name__}")
+    if proc.returncode != 0:
+        reason = (proc.stderr.strip().splitlines() or [f"exit code {proc.returncode}"])[0]
+        return fail(f"the admin token is not usable: {reason}")
+    token = proc.stdout.strip()
+    try:
+        status, body = request(target, DASHBOARD, {"X-Security-Token": token})
+    except (OSError, http.client.HTTPException) as exc:
+        return fail(f"GET {DASHBOARD} with the token failed: {exc.__class__.__name__}")
+    finally:
+        token = ""
+    if status != 200:
+        return fail(f"GET {DASHBOARD} with the token answered {status}")
+    try:
+        dash = json.loads(body)
+        sessions = dash["active_sessions"]
+        threats = dash["recent_threats_24h"]
+        quarantined = dash["quarantine_count"]
+        if not (is_count(sessions) and is_count(quarantined) and isinstance(threats, list)):
+            raise TypeError
+    except (ValueError, KeyError, TypeError):
+        return fail(f"GET {DASHBOARD} did not return the security dashboard")
+
+    critical = sum(1 for t in threats if isinstance(t, dict) and t.get("severity") == "critical")
+    if len(threats) >= THREAT_LIST_CAP:
+        threat_text = f"{THREAT_LIST_CAP} or more threats in the last 24 h"
+    else:
+        threat_text = plural(len(threats), "threat", "threats") + " in the last 24 h"
+    if critical:
+        threat_text += f" ({critical} critical)"
+    forwarder = health.get("audit_forwarder")
+    forwarding = "on" if isinstance(forwarder, dict) and forwarder.get("enabled") is True else "off"
+    print(f"runtime-security: ok: version {health.get('version')}, token enforced, autonomy "
+          f"{health.get('autonomy')}, audit forwarding {forwarding}; "
+          f"{plural(sessions, 'active session', 'active sessions')}, {threat_text}, "
+          f"{plural(quarantined, 'write quarantined', 'writes quarantined')}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
