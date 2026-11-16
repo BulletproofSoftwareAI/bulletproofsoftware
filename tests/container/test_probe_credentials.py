@@ -259,9 +259,12 @@ def test_shared_secret_copies_match(stack):
         # Task 2.1, spec call 3: the store steps' copies.
         "postgres/superuser firststart/postgres-superuser same",
         "postgres/bp-health firststart/postgres-bp-health same",
-        "qdrant/api-key firststart/qdrant-api-key same"]
+        "qdrant/api-key firststart/qdrant-api-key same",
+        # Task 2.5, plan Revision 8 call 5: the pull from event-router, and the panel's copy.
+        "event-router/token metrics-engine/event-router-token same",
+        "metrics-engine/api-token bphome/metrics-engine-api-token same"]
     health = stack.run("init", [], entrypoint="/opt/bp/bin/healthcheck")
-    assert (health.returncode, health.stdout) == (0, "healthcheck: ok: 14 secrets in place\n"), health
+    assert (health.returncode, health.stdout) == (0, "healthcheck: ok: 17 secrets in place\n"), health
     # firststart sees only its own directory, with its own group (it is a one-shot, so a
     # throwaway container of the service is listed).
     listing = stack.run("firststart", ["-c", "ls /secrets; echo --; ls /secrets/firststart; "
@@ -302,4 +305,4 @@ def test_shared_secret_copies_match(stack):
     assert [part.split() for part in listing.stdout.split("--\n")] == [
         ["project-state"], ["token"], ["7300", "7006"]], listing.stdout
     health = stack.run("init", [], entrypoint="/opt/bp/bin/healthcheck")
-    assert (health.returncode, health.stdout) == (0, "healthcheck: ok: 14 secrets in place\n"), health
+    assert (health.returncode, health.stdout) == (0, "healthcheck: ok: 17 secrets in place\n"), health
