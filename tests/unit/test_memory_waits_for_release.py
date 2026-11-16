@@ -1,0 +1,114 @@
+"""Task 2.2 waits for the memory release: the list of what is left, and no half-wiring.
+
+components.lock pins memory v1.1.19 (5ad44a5), and none of Task 2.2's three containers can
+start correctly from it (docs/plan.md, Task 2.2, "Waits for the memory release"):
+- memory: every credential only from the environment, main() only when index.js is
+  argv[1] (no exported start()), Rekor publication always on (no REKOR_ENABLED), proof keys
+  and database inside the read-only package directory;
+- memory-dashboard: its credentials only from the environment, no read-only panel token,
+  the Memgraph probe always dialling host.docker.internal:7687;
+- memory's setup one-shot: bulletproof-memory-init is not in that release.
+The owner ruled (2026-11-15) that stack builders do not bridge around a missing component
+change, so nothing of these containers is built or wired until components.lock pins the
+release of memory's feat/stack-integration (head 41b548b at this writing).
+
+These tests are the switch-free TODO list: there is no flag that turns memory on. They pin
+1. the lock, so bumping it fails here and sends the builder to the list;
+2. that no piece of the three containers is wired before the release (a half-wired stack
+   is worse than none: a secret group no container mounts, a light that is always red);
+3. that the plan still lists every pending piece, by its number, with the lock bump that
+   unblocks it.
+Retire this file in the commit that wires the containers; their own tests replace it.
+"""
+
+from __future__ import annotations
+
+import re
+import sys
+import tomllib
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from test_compose_config import base, read_table, services  # noqa: E402
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+PLAN = REPO_ROOT / "docs" / "plan.md"
+MEASUREMENTS = REPO_ROOT / "docs" / "measurements.md"
+
+# The memory release components.lock pins (v1.1.19), and the unreleased branch whose
+# release unblocks Task 2.2 (memory's feat/stack-integration, read 2026-11-16).
+RELEASED_TAG = "v1.1.19"
+RELEASED_COMMIT = "5ad44a529fdab5c2fcbbff9bbfd0ef57390715d7"
+INTEGRATION_HEAD = "41b548b"
+
+MEMORY_CONTAINERS = {"memory", "memory-setup", "memory-dashboard"}
+# The pieces docs/plan.md lists under Task 2.2, "Waits for the memory release", in order.
+PENDING = [f"M{n}" for n in range(1, 15)]
+
+BUMP_MESSAGE = (
+    "components.lock no longer pins memory {tag} at {commit}. If this is the release of "
+    "memory's feat/stack-integration, Task 2.2 is unblocked: build and wire the pieces "
+    "docs/plan.md lists under Task 2.2, 'Waits for the memory release' (M1 to M14), each "
+    "test first, then retire tests/unit/test_memory_waits_for_release.py in the same series.")
+
+
+def memory_lock() -> dict:
+    return tomllib.loads((REPO_ROOT / "components.lock").read_text())["components"]["memory"]
+
+
+def task_2_2_text() -> str:
+    text = PLAN.read_text()
+    start = text.index("### Task 2.2:")
+    return text[start:text.index("### Task 2.3:", start)]
+
+
+def test_memory_is_locked_to_its_last_release():
+    lock = memory_lock()
+    assert (lock["tag"], lock["commit"]) == (RELEASED_TAG, RELEASED_COMMIT), \
+        BUMP_MESSAGE.format(tag=RELEASED_TAG, commit=RELEASED_COMMIT)
+    assert lock["repo"] == "BulletproofSoftwareAI/bulletproof-memory"
+    assert lock["containers"] == ["workspace", "node-services", "python-services"]
+
+
+def test_no_memory_container_is_wired_before_the_release():
+    cfg = base()
+    assert not MEMORY_CONTAINERS & set(services(cfg)), sorted(services(cfg))
+    # No role image without a container (tests/unit/test_dockerfiles.py), so no Node image.
+    assert not (REPO_ROOT / "images" / "node-services").exists()
+    py_services = REPO_ROOT / "images" / "python-services" / "rootfs" / "opt" / "bp" / "services"
+    assert not (py_services / "memory-dashboard").exists()
+    table = (py_services.parent / "etc" / "services").read_text()
+    assert not re.search(r"^memory", table, re.M), table
+    # No secret group, generated secret or copy for a container that does not exist.
+    assert not {"memory", "memory-dashboard", "memory-setup"} & {r[0] for r in read_table("secret-groups")}
+    for name in ("secrets", "shared-secrets"):
+        assert not [r for r in read_table(name) if any(c.startswith("memory") for c in r)], name
+    # No store step that prepares a database nothing uses yet.
+    steps = REPO_ROOT / "images" / "init" / "rootfs" / "opt" / "bp" / "lib" / "firststart-stores"
+    assert not [p.name for p in steps.iterdir() if "memory" in p.name]
+    # No route, no light, no relay for a container that is not there.
+    caddyfile = (REPO_ROOT / "images" / "front" / "rootfs" / "etc" / "caddy" / "Caddyfile").read_text()
+    assert "/api/memory" not in caddyfile and "memory-dashboard" not in caddyfile
+    lights = (REPO_ROOT / "home" / "bphome" / "lights.py").read_text()
+    assert not re.search(r"LightSpec\(\s*\"memory", lights), "a memory light before memory exists"
+    assert not (REPO_ROOT / "images" / "front" / "rootfs" / "opt" / "bp" / "libexec" / "ollama-relay").exists()
+    for spec in services(cfg).values():
+        assert "BP_OLLAMA_URL" not in (spec.get("environment") or {})
+
+
+def test_the_plan_lists_every_pending_piece_and_the_bump():
+    text = task_2_2_text()
+    assert "Waits for the memory release" in text
+    found = re.findall(r"^- \*\*(M\d+)\b", text, re.M)
+    assert found == PENDING, found
+    # The bump names the branch whose release unblocks the task, and keeps the pinned one.
+    assert INTEGRATION_HEAD in text and RELEASED_COMMIT[:7] in text
+    assert "[components.memory]" in text
+
+
+def test_the_measurements_table_says_the_containers_are_not_built():
+    rows = [ln for ln in MEASUREMENTS.read_text().splitlines()
+            if re.match(r"\| (memory|memory-dashboard|memory-setup) \|", ln)]
+    assert sorted(r.split("|")[1].strip() for r in rows) == sorted(MEMORY_CONTAINERS), rows
+    assert all("waits for the memory release" in r for r in rows), rows
