@@ -25,8 +25,9 @@ PY_SERVICES = PY_ROOTFS / "opt" / "bp" / "services"
 # firststart (Task 2.1, spec call 1): the second one-shot, on the init image, running the
 # store steps (init stores).
 # Plan Revision 8: one container per service; python-services became event-router (call 9).
-SERVICES = {"init", "firststart", "postgres", "qdrant", "valkey", "event-router", "workspace",
-            "front"}
+# Task 2.8 adds runtime-security's container (step B).
+SERVICES = {"init", "firststart", "postgres", "qdrant", "valkey", "event-router",
+            "runtime-security", "workspace", "front"}
 ONE_SHOT = {"init", "firststart"}
 STORES = {"postgres", "qdrant", "valkey"}
 OWN_ROLES = {"init", "python-services", "workspace", "front"}
@@ -59,8 +60,8 @@ VENDOR_IMAGES = {
 VENDOR_USERS = {"postgres": "999:999", "qdrant": "1000:1000", "valkey": "999:1000"}
 # Which secrets directory (secret-groups service) each container mounts.
 SECRET_DIRS = {"postgres": "postgres", "qdrant": "qdrant", "valkey": "valkey",
-               "event-router": "event-router", "workspace": "project-state",
-               "front": "bphome", "firststart": "firststart"}
+               "event-router": "event-router", "runtime-security": "runtime-security",
+               "workspace": "project-state", "front": "bphome", "firststart": "firststart"}
 # The work volume (Task 1.8): the conductor's runs, written by the terminal's user bp
 # from Milestone 4 on, read in this build only by the exporter in -workspace.
 WORK_OWNER = ("7400", "7300", "0750")
@@ -541,6 +542,32 @@ def test_bphome_holds_only_probe_credentials():
     assert services(base())["front"]["group_add"] == ["7005"]
 
 
+def test_runtime_security_holds_its_two_secrets_and_no_copy():
+    """Task 2.8 (plan Revision 8, calls 2 and 5): init generates the admin token and the JWT
+    secret in runtime-security's own directory (group 7013); its container mounts only that
+    directory with only that group; nothing is copied in or out (no other container reads
+    them, and -front never holds the admin token). Its data volume belongs to its uid 7102,
+    and init mounts it read-only for the volume check."""
+    assert dict(read_table("secret-groups"))["runtime-security"] == "7013"
+    assert sorted(tuple(r) for r in read_table("secrets") if r[0] == "runtime-security") == [
+        ("runtime-security", "admin-token"), ("runtime-security", "jwt-secret")]
+    assert [r for r in read_table("shared-secrets") if "runtime-security" in (r[0], r[2])] == []
+    for cfg in (base(), merged()):
+        spec = services(cfg)["runtime-security"]
+        assert spec["user"] == "7102:7102" and spec["group_add"] == ["7013"]
+        assert "7013" in services(cfg)["init"]["group_add"]
+        assert [(v["source"], v["target"], bool(v.get("read_only")),
+                 (v.get("volume") or {}).get("subpath")) for v in spec["volumes"]] == [
+            ("runtime-security-data", "/data/runtime-security", False, None),
+            ("secrets", "/secrets/runtime-security", True, "runtime-security")]
+        init_mounts = {v["source"]: (v["target"], bool(v.get("read_only")))
+                       for v in services(cfg)["init"]["volumes"]}
+        assert init_mounts["runtime-security-data"] == (
+            "/mnt/volumes/runtime-security-data", True)
+    assert ["runtime-security-data", "7102", "7102", "0750"] in read_table("volume-owners")
+    assert ["/mnt/volumes/runtime-security-data"] in read_table("volume-mounts")
+
+
 def test_the_exporter_token_is_generated_once_and_copied_to_bphome():
     """Plan Revision 6, call 8 for Task 1.8: init generates the token in the exporter's
     own directory; the shared-secrets table copies it to bphome's; -workspace mounts
@@ -644,12 +671,13 @@ def test_only_the_s6_run_tmpfs_is_exec():
 # Call 2: the uid of each service container (the -python-services image's table
 # images/python-services/rootfs/opt/bp/etc/services) and the port its service binds on its
 # own loopback; the gateway relays :8180 to it and answers health on :8099.
-SERVICE_UIDS = {"event-router": "7100"}
-LOOPBACK_PORTS = {"event-router": 8085}
+SERVICE_UIDS = {"event-router": "7100", "runtime-security": "7102"}
+LOOPBACK_PORTS = {"event-router": 8085, "runtime-security": 8093}
 # Call 4: who may reach each service through its gateway (BP_GATEWAY_ALLOW), only what is
 # built. Every service allows front; a component task adds its callers (Task 2.7 adds
 # a2a-gateway to event-router, Task 2.4 adds event-router to its targets).
-REACH = {"event-router": ["front"]}
+# runtime-security (Task 2.8): front only, until Task 2.4 adds event-router.
+REACH = {"event-router": ["front"], "runtime-security": ["front"]}
 # One-shots that share a uid by design (Revision 7): both are the init image as 7000.
 SHARED_UID = {"init", "firststart"}
 
@@ -848,6 +876,9 @@ DEPENDS = {
     "valkey": {"init": DONE},
     # SQLite on its own volume, nothing else at start.
     "event-router": {"init": DONE},
+    # runtime-security (Task 2.8): its SQLite databases on its own volume, nothing else at
+    # start (no store, so no first-start step and no wait for firststart).
+    "runtime-security": {"init": DONE},
     # The exporter needs nothing but its token; -front does not wait for it (the band
     # says so while it is down).
     "workspace": {"init": DONE},
@@ -1173,8 +1204,9 @@ def test_scripts_take_secrets_only_from_their_own_files():
 # --- top-level volumes ---------------------------------------------------------------
 
 # state (Task 2.1, spec call 5): the store steps' markers and log.
+# runtime-security-data (Task 2.8): its SQLite databases and reports.
 VOLUMES = {"secrets", "postgres-data", "qdrant-data", "valkey-data", "event-router-data",
-           "work", "state"}
+           "work", "state", "runtime-security-data"}
 
 
 def volume_violations(cfg: dict, raw: dict) -> list[str]:
@@ -1344,6 +1376,17 @@ MUTANTS = [
     ("event-router-health-disabled", "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-event-router\n",
      "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-event-router\n"
      "    healthcheck: {disable: true}\n", "health"),
+    ("runtime-security-health-exit-0",
+     "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-runtime-security\n",
+     "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-runtime-security\n"
+     '    healthcheck: {test: ["CMD-SHELL", "exit 0"]}\n', "health"),
+    ("runtime-security-health-disabled",
+     "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-runtime-security\n",
+     "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-runtime-security\n"
+     "    healthcheck: {disable: true}\n", "health"),
+    ("runtime-security-data-driver-bind", "  runtime-security-data: {}",
+     "  runtime-security-data: {driver: local, driver_opts: {type: none, o: bind, device: /etc}}",
+     "volumes"),
     ("python-service-anchor-health-exit-0",
      "    # Asks the gateway's one verdict (child, BP_SERVICE's data/check, relay probe).\n"
      '    test: ["CMD", "/opt/bp/bin/healthcheck"]', '    test: ["CMD-SHELL", "exit 0"]', "health"),

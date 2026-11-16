@@ -36,8 +36,9 @@ import regen  # noqa: E402
 
 REGEN = "python3 tests/unit/golden/regen.py --i-reviewed-the-diff"
 # Plan Revision 8: python-services became event-router (one container per service).
-SERVICES = {"init", "firststart", "postgres", "qdrant", "valkey", "event-router", "workspace",
-            "front"}
+# Task 2.8: runtime-security's own container.
+SERVICES = {"init", "firststart", "postgres", "qdrant", "valkey", "event-router",
+            "runtime-security", "workspace", "front"}
 # The files `docker compose` reads on its own, next to compose.yaml, when no -f is given.
 OVERRIDE_FILES = ("compose.override.yaml", "compose.override.yml",
                   "docker-compose.override.yaml", "docker-compose.override.yml")

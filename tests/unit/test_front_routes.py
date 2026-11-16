@@ -44,7 +44,8 @@ def test_each_service_api_goes_to_its_own_gateway():
     text = CADDYFILE.read_text()
     routes = re.findall(r"^\thandle_path /api/([a-z0-9-]+)/\* \{\n\t\treverse_proxy (\S+)\n\t\}$",
                         text, re.M)
-    assert routes == [("event-router", "event-router:8180")], routes
+    assert routes == [("event-router", "event-router:8180"),
+                      ("runtime-security", "runtime-security:8180")], routes
     assert "python-services" not in text
 
 
