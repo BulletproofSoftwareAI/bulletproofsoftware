@@ -386,7 +386,9 @@ class Gateway:
 @pytest.fixture
 def start_gateway(tmp_path):
     """start(service, services_dir, target_port, check=..., **env) -> Gateway; every
-    gateway is stopped with SIGTERM afterwards and must exit 0."""
+    gateway is stopped with SIGTERM afterwards and must exit 0. With ``wait`` it returns
+    once the health port answers and the child was started. The child counts healthy at
+    once (BP_GATEWAY_SETTLE=0) unless a test sets the settle time itself."""
     procs: list[subprocess.Popen] = []
 
     def start(service: str | None, services: Path, target: int = 1, check: Path | str = "/bin/true",
@@ -395,7 +397,7 @@ def start_gateway(tmp_path):
         env = {"PATH": os.environ["PATH"], "BP_GATEWAY_FORWARD": f"{relay}:{target}",
                "BP_GATEWAY_HEALTH": str(health), "BP_GATEWAY_LISTEN": "127.0.0.1",
                "BP_GATEWAY_ALLOW": "front.invalid", "BP_GATEWAY_CHECK": str(check),
-               "BP_SERVICES_DIR": str(services), **extra}
+               "BP_SERVICES_DIR": str(services), "BP_GATEWAY_SETTLE": "0", **extra}
         if service is not None:
             env["BP_SERVICE"] = service
         log = tmp_path / f"gateway-{len(procs)}.log"
@@ -410,13 +412,15 @@ def start_gateway(tmp_path):
         while time.monotonic() < deadline:
             try:
                 socket.create_connection(("127.0.0.1", health), timeout=1).close()
-                return gw
+                if service is None or f"started {service} (pid" in log.read_text():
+                    return gw
             except OSError:
-                if proc.poll() is not None:
-                    pytest.fail(f"the gateway exited {proc.returncode}: {log.read_text()}")
-                time.sleep(0.1)
+                pass
+            if proc.poll() is not None:
+                pytest.fail(f"the gateway exited {proc.returncode}: {log.read_text()}")
+            time.sleep(0.05)
         proc.kill()
-        pytest.fail("the gateway did not start")
+        pytest.fail(f"the gateway did not start: {log.read_text()}")
 
     yield start
     for proc in procs:
@@ -537,7 +541,8 @@ def test_gateway_reports_the_last_exit_after_a_restart_that_holds(start_gateway,
     runs = tmp_path / "runs"
     write_service(services, "svc", f'echo run >> {runs}; [ "$(wc -l < {runs})" -gt 1 ] || '
                                    f'kill -9 $$; exec sleep 600', check="echo 'svc: ok: fine'")
-    gw = start_gateway("svc", services)
+    # The first run was short, so the second counts healthy only after a stable run.
+    gw = start_gateway("svc", services, BP_GATEWAY_STABLE_RUN="1")
 
     def green():
         status, report = services_report(gw)
@@ -1069,3 +1074,243 @@ def test_the_bounded_runner_is_init_s():
     """One implementation of "end the whole group" (Task 2.1's lib/run-bounded): the copy
     this image ships is byte for byte the init image's."""
     assert RUN_BOUNDED.read_bytes() == INIT_RUN_BOUNDED.read_bytes()
+
+
+# --- health is the CURRENT child's, and no run outlives itself (step A review 3) ----------
+
+COMPOSE = IMAGE.parents[1] / "compose.yaml"
+ALWAYS_OK = "#!/bin/sh\necho 'healthcheck: ok: svc stack-gateway'\n"
+STARTING = r"svc: starting: up \d+ s of the {need} s it must run before it counts healthy"
+
+
+def health_interval_s() -> int:
+    m = re.search(r"^x-health: &health\n  interval: (\d+)s$", COMPOSE.read_text(), re.M)
+    assert m, "compose.yaml has no x-health interval"
+    return int(m.group(1))
+
+
+def test_the_child_settle_time_is_a_named_constant_inside_the_health_interval():
+    """A run counts healthy after CHILD_SETTLE_S up: short enough that the first check
+    Docker runs (one interval after the start) can pass, so a healthy start is not
+    delayed. After a run shorter than STABLE_RUN_S (the backoff's crash loop) the next run
+    counts healthy only after STABLE_RUN_S up, so a crash loop never reads green."""
+    gw = load_gateway()
+    assert gw.CHILD_SETTLE_S == 5 and gw.STABLE_RUN_S == 60
+    assert 0 < gw.CHILD_SETTLE_S < health_interval_s() < gw.STABLE_RUN_S
+
+
+def write_always_ok(tmp_path) -> Path:
+    check = tmp_path / "always-ok"
+    check.write_text(ALWAYS_OK)
+    check.chmod(0o755)
+    return check
+
+
+def test_the_child_counts_healthy_only_after_it_settles(start_gateway, tmp_path):
+    """/healthz/child, /healthz and /healthz/services are not green until the child has run
+    BP_GATEWAY_SETTLE seconds, though the health command and the service's check pass."""
+    services = tmp_path / "services"
+    write_service(services, "svc", "exec sleep 600", check="echo 'svc: ok: fine'")
+    gw = start_gateway("svc", services, check=write_always_ok(tmp_path), BP_GATEWAY_SETTLE="2")
+    began = time.monotonic()
+    status, body = get(gw.health, "/healthz/child")
+    assert status == 503 and re.fullmatch(STARTING.format(need=2) + "\n", body), body
+    status, body = get(gw.health, "/healthz")
+    assert status == 503 and re.fullmatch(STARTING.format(need=2) + "\n", body), body
+    status, report = services_report(gw)
+    entry = report["services"][0]
+    assert (status, entry["state"]) == (503, "amber"), report
+    assert re.fullmatch(STARTING.format(need=2), entry["reason"]), entry
+    wait_until(lambda: get(gw.health, "/healthz/child")[0] == 200, timeout_s=10)
+    assert time.monotonic() - began >= 1.5
+    status, body = get(gw.health, "/healthz/child")
+    assert status == 200 and re.fullmatch(r"stack-gateway: child ok: svc up \d+ s \(run 1\)\n",
+                                          body), body
+    assert get(gw.health, "/healthz") == (200, "healthcheck: ok: svc stack-gateway\n")
+    assert services_report(gw)[1]["services"][0]["state"] == "green"
+
+
+def test_a_crash_loop_never_reads_green(start_gateway, tmp_path):
+    """A child that keeps exiting after 1.5 s, with a health command and a service check
+    that always pass (as when something else answers on the loopback port): after the first
+    exit, no path of the health listener is ever 200 or green again."""
+    services = tmp_path / "services"
+    runs = tmp_path / "runs"
+    write_service(services, "svc", f"echo run >> {runs}; sleep 1.5; exit 3",
+                  check="echo 'svc: ok: fine'")
+    gw = start_gateway("svc", services, check=write_always_ok(tmp_path), BP_GATEWAY_SETTLE="0.5",
+                       BP_GATEWAY_STABLE_RUN="4")
+    wait_until(lambda: "svc exited with code 3" in gw.stderr(), timeout_s=10)
+    seen: list[tuple[str, int, str]] = []
+    deadline = time.monotonic() + 7
+    while time.monotonic() < deadline:
+        for path in ("/healthz/child", "/healthz", "/healthz/services"):
+            status, body = get(gw.health, path)
+            seen.append((path, status, body))
+        time.sleep(0.1)
+    assert len(runs.read_text().split()) >= 3, runs.read_text()
+    green = [s for s in seen if s[1] == 200 or '"green"' in s[2]]
+    assert green == [], green[:3]
+    # It was seen running (not only down), counted short of a stable run.
+    assert any("of the 4 s it must run before it counts healthy, because its last run lasted"
+               in body for _, _, body in seen), seen[-3:]
+
+
+def test_self_check_red_unless_the_gateway_counts_its_child_healthy(start_gateway, router,
+                                                                   tmp_path):
+    """The container health check's gateway self-check asks GET /healthz/child, so it is red
+    while the child settles, though the relay reaches a service that answers its probe."""
+    port, _ = router
+    services = tmp_path / "services"
+    write_service(services, "svc", "exec sleep 600", check="echo 'svc: ok: fine'")
+    (services / "svc" / "data" / "probe").write_text(ROUTER_PROBE.read_text())
+    gw = start_gateway("svc", services, target=port, BP_GATEWAY_SETTLE="2")
+    proc = run_check(SELF_CHECK, self_env(gw, services))
+    assert proc.returncode == 1, proc.stdout
+    assert re.fullmatch(r"stack-gateway: the gateway does not count svc healthy: "
+                        + STARTING.format(need=2) + "\n", proc.stdout), proc.stdout
+    wait_until(lambda: run_check(SELF_CHECK, self_env(gw, services)).returncode == 0,
+               timeout_s=10)
+
+
+DETACHED_SERVER = """\
+import http.server, json, os, signal, sys
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+port, pids = int(sys.argv[1]), sys.argv[2]
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+    def do_GET(self):
+        body = json.dumps({"status": "ok", "taxonomy_loaded": True}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+try:
+    srv = http.server.HTTPServer(("127.0.0.1", port), H)
+except OSError:
+    sys.exit(0)
+with open(pids, "a") as f:
+    f.write(f"{os.getpid()}\\n")
+srv.serve_forever()
+"""
+
+
+def detaching_run(tmp_path, port: int, python: str = sys.executable) -> tuple[str, Path, Path]:
+    """A run that starts a loopback server in a session of its own (start_new_session, so
+    it leaves the run's process group), which ignores SIGTERM and answers like event-router,
+    waits until it answers and exits 1. Returns (run body, server pids file, runs file)."""
+    server = tmp_path / "detached_server.py"
+    server.write_text(DETACHED_SERVER)
+    pids, runs = tmp_path / "server-pids", tmp_path / "runs"
+    spawn = (f"import subprocess, sys; subprocess.Popen([sys.executable, '-I', '{server}', "
+             f"'{port}', '{pids}'], start_new_session=True, stdin=subprocess.DEVNULL, "
+             f"stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)")
+    probe = f"import socket; socket.create_connection(('127.0.0.1', {port}), 0.2).close()"
+    body = (f'echo run >> {runs}\n{python} -I -c "{spawn}"\n'
+            f'i=0; while [ $i -lt 50 ]; do {python} -I -c "{probe}" 2>/dev/null && break; '
+            f'sleep 0.1; i=$((i+1)); done\nexit 1')
+    return body, pids, runs
+
+
+def test_a_detached_server_of_a_failed_run_never_reads_green(start_gateway, tmp_path):
+    """The reviewed case: a run starts a loopback server in a new session and exits. That
+    server answers the service check and the relay probe, but the child is not running, so
+    /healthz, /healthz/services and the self-check stay red. On Linux the gateway is a child
+    subreaper: the server is re-parented to it and ended (SIGTERM, SIGKILL after the grace)
+    before the restart. Elsewhere it cannot reach the server, and refuses to start the
+    child again while the server holds the port; it starts it once the port is free."""
+    port = free_port()
+    body, pids, runs = detaching_run(tmp_path, port)
+    services = tmp_path / "services"
+    write_service(services, "svc", body, check="echo 'svc: ok: fine'")
+    (services / "svc" / "data" / "probe").write_text(ROUTER_PROBE.read_text())
+    gw = start_gateway("svc", services, target=port, check=write_always_ok(tmp_path),
+                       BP_GATEWAY_STOP_GRACE="1")
+    try:
+        wait_until(lambda: "svc exited with code 1" in gw.stderr(), timeout_s=15)
+        first = pids_in(pids)
+        assert len(first) == 1, first
+        deadline = time.monotonic() + 4
+        while time.monotonic() < deadline:
+            assert get(gw.health, "/healthz")[0] == 503
+            assert services_report(gw)[1]["services"][0]["state"] != "green"
+            time.sleep(0.2)
+        proc = run_check(SELF_CHECK, self_env(gw, services))
+        assert proc.returncode == 1, proc.stdout
+        assert proc.stdout.startswith("stack-gateway: the gateway does not count svc healthy: "
+                                      "svc: "), proc.stdout
+        if sys.platform.startswith("linux"):
+            assert ends(first, within_s=1) == [], "the detached server outlived its run"
+            assert "restart 1 in 1 s" in gw.stderr(), gw.stderr()
+            assert len(runs.read_text().split()) >= 2
+        else:
+            assert alive(first[0]), "the test's own premise: nothing ends the server here"
+            assert runs.read_text().split() == ["run"], "started again while the port was held"
+            reason = services_report(gw)[1]["services"][0]["reason"]
+            assert f"not started again while 127.0.0.1:{port} is in use" in reason, reason
+            assert f"127.0.0.1:{port} is in use, so svc is not started again" in gw.stderr()
+            kill_all(first)
+            wait_until(lambda: len(runs.read_text().split()) >= 2, timeout_s=40)
+    finally:
+        kill_all(pids_in(pids))
+
+
+def test_gateway_does_not_restart_its_child_while_its_port_is_in_use(start_gateway, tmp_path):
+    """Any process holding the service's loopback port blocks the restart (red, with the
+    reason; the restart count does not grow), and the child starts once the port is free."""
+    services = tmp_path / "services"
+    runs = tmp_path / "runs"
+    write_service(services, "svc", f"echo run >> {runs}; sleep 0.3; exit 1",
+                  check="echo 'svc: ok: fine'")
+    with socket.socket() as held:
+        held.bind(("127.0.0.1", 0))
+        held.listen()
+        port = held.getsockname()[1]
+        gw = start_gateway("svc", services, target=port)
+        wait_until(lambda: "is in use, so svc is not started again" in gw.stderr(), timeout_s=10)
+        time.sleep(2)
+        status, report = services_report(gw)
+        entry = report["services"][0]
+        assert status == 503 and entry["restarts"] == 0, entry
+        assert re.fullmatch(rf"svc: not running: exited with code 1; not started again while "
+                            rf"127\.0\.0\.1:{port} is in use; restarted 0 times; next start in "
+                            rf"\d+ s", entry["reason"]), entry
+        assert runs.read_text().split() == ["run"]
+    wait_until(lambda: len(runs.read_text().split()) >= 2, timeout_s=40)
+    assert services_report(gw)[1]["services"][0]["restarts"] >= 1
+
+
+def test_the_gateway_says_whether_it_is_a_child_subreaper(start_gateway, tmp_path):
+    """On Linux the gateway makes itself a child subreaper (prctl, no capability needed);
+    elsewhere (macOS, where these tests also run) it says it is not one, and runs."""
+    services = tmp_path / "services"
+    write_service(services, "svc", "exec sleep 600")
+    gw = start_gateway("svc", services)
+    if sys.platform.startswith("linux"):
+        assert "child subreaper: on" in gw.stderr(), gw.stderr()
+    else:
+        assert (f"no child subreaper (not Linux: {sys.platform}); a process that leaves svc's "
+                f"process group can outlive its run") in gw.stderr(), gw.stderr()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the subreaper is Linux only")
+def test_gateway_ends_adopted_processes_when_it_stops(start_gateway, tmp_path):
+    """At shutdown, a process the running service detached into a new session (re-parented
+    to the gateway when its parent exits) gets SIGTERM, then SIGKILL after the grace."""
+    port = free_port()
+    _, pids, _ = detaching_run(tmp_path, port)
+    server = tmp_path / "detached_server.py"
+    spawn = (f"import subprocess, sys; subprocess.Popen([sys.executable, '-I', '{server}', "
+             f"'{port}', '{pids}'], start_new_session=True, stdin=subprocess.DEVNULL, "
+             f"stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)")
+    services = tmp_path / "services"
+    write_service(services, "svc", f'{sys.executable} -I -c "{spawn}"; exec sleep 600')
+    gw = start_gateway("svc", services, BP_GATEWAY_STOP_GRACE="1")
+    try:
+        server_pid = wait_until(lambda: pids_in(pids))[0]
+        gw.proc.send_signal(signal.SIGTERM)
+        assert gw.proc.wait(timeout=15) == 0
+        assert ends([server_pid], within_s=1) == [], "an adopted process outlived the gateway"
+    finally:
+        kill_all(pids_in(pids))
