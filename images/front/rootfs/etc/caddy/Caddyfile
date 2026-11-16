@@ -18,6 +18,12 @@
 #                          stack-gateway relay on :8180 (plan Revision 8)
 #                          (the prefix is stripped). event-router enforces its own
 #                          token; nothing here adds or relaxes authentication.
+#   /api/metrics-engine/*  metrics-engine (Task 2.5), through its own container's
+#                          stack-gateway relay on :8180 (plan Revision 8), the
+#                          same way: it enforces its own bearer token. Its own
+#                          root page (/api/metrics-engine/) answers 404 here: it
+#                          loads Chart.js from a CDN, which would run a third-party
+#                          script on this origin; the System view shows the numbers.
 #   anything else          404
 {
 	admin off
@@ -36,6 +42,12 @@
 
 	handle_path /api/event-router/* {
 		reverse_proxy event-router:8180
+	}
+
+	handle_path /api/metrics-engine/* {
+		@ui path /
+		respond @ui "Not found" 404
+		reverse_proxy metrics-engine:8180
 	}
 
 	handle {

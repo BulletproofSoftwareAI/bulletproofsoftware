@@ -1,9 +1,8 @@
 #!/usr/bin/python3 -I
 """data/check (metrics-engine): does the metrics engine do its job?
 
-The plan's health contract: exit 0 when the function works, 2 when it works but is
-degraded (amber), 1 when it is broken, one line of reason on stdout. It exercises the
-service, not a port:
+The plan's health contract: exit 0 when the function works, 1 when it is broken, one
+line of reason on stdout. It exercises the service, not a port:
   1. GET /health answers 200 with status "ok" from metrics-engine;
   2. GET /api/outcomes?period=24h without a token is refused with 401 (the token gate
      is on; 503 means the service runs without its token);
@@ -11,8 +10,11 @@ service, not a port:
      reads its SQLite store on the metrics-engine-data volume;
   4. its input: event-router accepts metrics-engine's copy of the router's token for
      GET /events, the read its pull ingest makes every minute. A refused or missing
-     router leaves metrics-engine serving its numbers but not counting new events, so
-     that is amber (exit 2), not red.
+     router leaves metrics-engine serving its numbers but not counting new events: that
+     is degraded, not broken. It exits 0 with a line that starts "metrics-engine:
+     degraded:" and names the cause, because an exit of 2 makes the container
+     unhealthy, which stops front from starting (the shared rule until Task 3.5 decides
+     how degraded maps to a light); the home app reads the text.
 Both tokens are read through /opt/bp/lib/secret (a missing, malformed or placeholder
 value is refused), only into memory, and sent in a header; neither is ever printed.
 
@@ -122,7 +124,7 @@ def check_service(timeout: float) -> tuple[str, int]:
 
 
 def check_pull(timeout: float) -> str | None:
-    """Step 4; None when event-router accepts metrics-engine's copy, else the amber reason."""
+    """Step 4; None when event-router accepts metrics-engine's copy, else the degraded reason."""
     router = target("BP_EVENT_ROUTER_URL", "http://127.0.0.1:8085", timeout)
     token = read_secret("event-router-token", "its copy of event-router's token")
     try:
@@ -152,8 +154,8 @@ def main() -> int:
         print(f"metrics-engine: {exc}")
         return 1
     if degraded:
-        print(f"metrics-engine: {degraded}")
-        return 2
+        print(f"metrics-engine: degraded: version {version} serves its outcomes but {degraded}")
+        return 0
     print(f"metrics-engine: ok: version {version}, token enforced, outcomes readable ({total} "
           f"task{'' if total == 1 else 's'} finished in 24 h), pulling from event-router")
     return 0
