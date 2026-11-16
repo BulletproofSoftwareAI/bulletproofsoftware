@@ -94,16 +94,25 @@ def inspect(stack, service: str, fmt: str) -> str:
     return proc.stdout.strip()
 
 
-SERVICES_FROM_FRONT = ("import http.client as h; c = h.HTTPConnection('runtime-security', 8099, "
-                       "timeout=10); c.request('GET', '/healthz/services'); r = c.getresponse(); "
-                       "print(r.status); print(r.read().decode())")
+HEALTH_FROM_FRONT = ("import http.client as h, sys; c = h.HTTPConnection('runtime-security', "
+                     "8099, timeout=10); c.request('GET', sys.argv[1]); r = c.getresponse(); "
+                     "print(r.status); sys.stdout.write(r.read().decode())")
+# The verdict's relay part (step A review 4): GET /health through :8180 answered with
+# runtime-security's own marker (data/probe).
+RELAY_OK = "; relay :8180 reaches runtime-security (GET /health: HTTP 200, guardian_agent)\n"
+
+
+def gateway_health(stack, path: str) -> tuple[int, str]:
+    """GET <path> on runtime-security's health listener, from front (the one allowed peer)."""
+    proc = stack.exec("front", ["python3", "-I", "-c", HEALTH_FROM_FRONT, path])
+    assert proc.returncode == 0, proc.stderr
+    status, body = proc.stdout.split("\n", 1)
+    return int(status), body
 
 
 def services_report(stack) -> tuple[int, dict]:
-    proc = stack.exec("front", ["python3", "-I", "-c", SERVICES_FROM_FRONT])
-    assert proc.returncode == 0, proc.stderr
-    status, body = proc.stdout.split("\n", 1)
-    return int(status), json.loads(body)
+    status, body = gateway_health(stack, "/healthz/services")
+    return status, json.loads(body)
 
 
 def test_runtime_security_not_503_after_setup(stack):
@@ -310,8 +319,19 @@ def test_gateway_refuses_a_container_not_in_its_allow_list(stack):
 
 def test_healthz_services_reports_runtime_security_from_front(stack):
     """Call 3: -front reads one entry, named after the container, from its gateway, with the
-    restart count, the last exit and the check's line of figures."""
+    restart count, the last exit and the check's line of figures. Docker's health check (the
+    gateway self-check, a client of the gateway's one verdict, step A review 4) passes, and
+    the verdict's line shows that the relay reached THIS service: GET /health through :8180
+    answered with runtime-security's own marker (data/probe)."""
     stack.wait_healthy()
+    last = json.loads(inspect(stack, SERVICE, "{{json .State.Health.Log}}"))[-1]
+    assert (last["ExitCode"], last["Output"].strip()) == (
+        0, "healthcheck: ok: runtime-security stack-gateway"), last
+    status, text = gateway_health(stack, "/healthz")
+    assert status == 200, text
+    assert text.startswith("stack-gateway: ok: runtime-security: runtime-security: ok: version "
+                           "2.0.9, token enforced, autonomy advisory"), text
+    assert text.endswith(RELAY_OK), text
     status, report = services_report(stack)
     assert status == 200, report
     assert report["schema"] == "bp-service-health/1"
