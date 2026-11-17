@@ -1,0 +1,118 @@
+#!/opt/bp/a2a-gateway/venv/bin/python3 -I
+"""a2a-gateway-serve: run a2a-gateway on 127.0.0.1:8100 with its API key.
+
+Started by /opt/bp/services/a2a-gateway/run, which stack-gateway runs as the
+container's own non-root user (plan Revision 8). Two secrets, both from this
+container's one secrets directory, /secrets/a2a-gateway, each read through
+/opt/bp/lib/secret, which refuses a missing, empty, malformed or known-placeholder
+value:
+  - a2a-gateway api-key: the one key callers present in X-API-Key (API_KEYS);
+  - a2a-gateway event-router-token: init's copy of event-router's token
+    (shared-secrets "event-router token a2a-gateway"), the bearer token of the
+    audit sink, event-router's own container (A2A_AUDIT_EVENT_ROUTER_TOKEN).
+The values are handed to the app in this process only: never in an argv, never in
+the environment the process was started with (so not in /proc/<pid>/environ). They
+stay in os.environ for the life of the process, because the component reads
+API_KEYS on every request and the token on every audit event (src/auth.py,
+src/audit.py at v1.2.15). Child processes cannot inherit them: the gateway's only
+children are agent processes, and its invoker removes both names, and
+ELEVATED_API_KEYS, from their environment (src/invoker.py GATEWAY_SECRET_ENV).
+
+The launcher also pins what the stack does not offer: no elevated key
+(ELEVATED_API_KEYS is cleared, so no key may invoke an elevated agent), the
+subprocess executor (never "echo", which reports success without running
+anything), no invoker template and no env file. The app is imported directly, not
+through `python -m src`, so no .env file is read.
+
+Fixed destinations (step A review 5): the app always listens on 127.0.0.1:8100
+(ENDPOINT, the one destination its data/check sends the key to), is always imported
+from APP_ROOT, and always sends its audit events, with the token, to AUDIT_SINK:
+event-router's own container through that container's gateway relay. All three are
+constants, so no variable can move the gateway and leave 8100 to another listener,
+nor send the token anywhere else. The component reads the sink's URL at import from
+A2A_AUDIT_EVENT_ROUTER_URL, so the launcher writes the constant there, over whatever
+the start environment held; and because its httpx client honours proxy variables
+(trust_env), every *_proxy variable (either case) and the resolver's own
+(LOCALDOMAIN, RES_OPTIONS, HOSTALIASES) are dropped before the app loads, so the
+name event-router is asked of Docker's DNS as it stands and the POST goes to it
+directly. Agent processes inherit the environment without them.
+
+Environment (set by the run script): A2A_REGISTRY_PATH and RATE_LIMIT_RPM for the
+app; BP_SECRET (default /opt/bp/lib/secret; the helper's own variables pass
+through). A2A_AUDIT_TIMEOUT_S, a time limit, is the component's.
+
+Exit codes: 1 a secret is not usable (the gateway restarts the service with backoff,
+and the health check reports red meanwhile); otherwise uvicorn's.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import sys
+
+APP_ROOT = "/opt/bp/a2a-gateway"
+ENDPOINT = ("127.0.0.1", 8100)
+AUDIT_SINK = "http://event-router:8180/events"
+KEY_SHAPE = re.compile(r"[A-Za-z0-9_-]{43,}")
+# Gateway variables the stack never sets; whatever the start environment holds is dropped.
+CLEARED = ("API_KEYS", "ELEVATED_API_KEYS", "A2A_AUDIT_EVENT_ROUTER_TOKEN", "A2A_INVOKER_TEMPLATE",
+           "A2A_INVOKER_CWD", "A2A_GATEWAY_ENV_FILE")
+# Variables that would choose where the audit POST goes other than by its URL: the C
+# resolver's (glibc) search domain, options and host aliases. Every *_proxy is dropped too.
+RESOLVER = ("LOCALDOMAIN", "RES_OPTIONS", "HOSTALIASES")
+
+
+def fail(msg: str) -> None:
+    print(f"a2a-gateway-serve: {msg}", file=sys.stderr, flush=True)
+
+
+def read_secret(service: str, name: str) -> str | None:
+    helper = os.environ.get("BP_SECRET", "/opt/bp/lib/secret")
+    try:
+        proc = subprocess.run([helper, service, name], capture_output=True, text=True,
+                              timeout=15, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        fail(f"cannot run the secret helper: {exc.__class__.__name__}")
+        return None
+    if proc.returncode != 0:
+        reason = (proc.stderr.strip().splitlines() or [f"exit code {proc.returncode}"])[0]
+        fail(f"the {service} {name} secret is not usable: {reason}")
+        return None
+    value = proc.stdout.strip()
+    if not KEY_SHAPE.fullmatch(value):
+        # API_KEYS is a comma-separated list: a value that is not one base64url key
+        # (a comma, a space, a line break) would silently become several keys.
+        fail(f"the {service} {name} secret is not one base64url key")
+        return None
+    return value
+
+
+def main() -> int:
+    key = read_secret("a2a-gateway", "api-key")
+    if key is None:
+        return 1
+    token = read_secret("a2a-gateway", "event-router-token")
+    if token is None:
+        return 1
+    for name in CLEARED:
+        os.environ.pop(name, None)
+    for name in [n for n in os.environ if n.lower().endswith("_proxy") or n in RESOLVER]:
+        os.environ.pop(name)
+    os.environ["A2A_INVOKER_EXECUTOR"] = "subprocess"
+    os.environ["A2A_AUDIT_EVENT_ROUTER_URL"] = AUDIT_SINK
+    os.environ["API_KEYS"] = key
+    os.environ["A2A_AUDIT_EVENT_ROUTER_TOKEN"] = token
+    key = token = ""
+    sys.path.insert(0, APP_ROOT)
+    import uvicorn  # noqa: E402  (after the environment, which src reads at import)
+    from src.main import app  # noqa: E402
+
+    uvicorn.run(app, host=ENDPOINT[0], port=ENDPOINT[1], workers=1, proxy_headers=False,
+                server_header=False, log_level="info")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -102,7 +102,8 @@ def rule_problems(rows: list[re.Match], cutoff: dt.date) -> list[str]:
 
 
 def test_lock_rows_follow_the_cooldown_rules():
-    assert lock_cutoff() == dt.date(2026, 10, 25)
+    # Re-pinned 2026-11-16 (decision D1): the cutoff is 14 days before that date.
+    assert lock_cutoff() == dt.date(2026, 11, 2)
     assert rule_problems(lock_rows(), lock_cutoff()) == []
 
 
@@ -133,18 +134,19 @@ def test_lock_pins_one_python_314_and_no_pip():
 
 
 def test_exceptions_are_exactly_the_recorded_one():
-    """Only the vendor security rebuild docs/base-images.md records is younger.
+    """No pin is younger than the cutoff: the lock has no security exception.
 
-    libexpat1 is back at its newest cooled build (decision D1): its fix is the
-    new upstream release 2.10.0, which the strict reading does not admit.
+    The re-pin of 2026-11-16 (decision D1) moved the cutoff to 2026-11-02. libexpat1's
+    fix, the new upstream release 2.10.0-r0 (built 2026-11-02), is now cooled, and
+    the one former exception, py3-pip-wheel 26.2.2-r2 (built 2026-10-29), is on or
+    before the new cutoff, so the rules require it to be pinned as cooled too.
     """
     young = {m["name"]: (m["ver"], m["fixes"], m["rb_ver"], m["rb_built"]) for m in lock_rows()
              if m["rule"] == "security"}
-    assert young == {
-        "py3-pip-wheel": ("26.2.2-r2", "CVE-2026-114613,CVE-2026-111943", "26.2.2-r0", "2026-10-21"),
-    }
-    pins = {m["name"]: (m["ver"], m["rule"]) for m in lock_rows()}
-    assert pins["libexpat1"] == ("2.9.0-r0", "cooled")
+    assert young == {}
+    pins = {m["name"]: (m["ver"], m["rule"], m["built"]) for m in lock_rows()}
+    assert pins["libexpat1"] == ("2.10.0-r0", "cooled", "2026-11-02")
+    assert pins["py3-pip-wheel"] == ("26.2.2-r2", "cooled", "2026-10-29")
 
 
 # --- the installer, with a fake apk and an APKINDEX fixture ----------------------
@@ -450,7 +452,8 @@ def test_refuses_a_malformed_lock(fake, line, needle):
 
 # The libexpat1 line the first Wolfi switch pinned (7056839): Wolfi's fix was the
 # new upstream release 2.10.0. Under the strict reading it is refused, whether it
-# names the cooled 2.9.0 build or names nothing.
+# names the cooled 2.9.0 build or names nothing. (Since the 2026-11-16 re-pin the
+# real lock pins that build as cooled; these tests keep the 2026-10-25 cutoff.)
 OLD_LIBEXPAT = ("libexpat1=2.10.0-r0 security built=2026-11-02 "
                 "fixes=CVE-2026-113351,CVE-2026-115506")
 
@@ -472,12 +475,15 @@ def test_refuses_the_old_libexpat1_new_upstream_pin(fake, line, needle):
 def test_lock_rule_check_refuses_the_old_libexpat1_line():
     """Negative control for test_lock_rows_follow_the_cooldown_rules: the real lock
     with libexpat1 swapped for the old line breaks the rules, with or without a
-    rebuild_of."""
+    rebuild_of. Under the real lock's cutoff (2026-11-02) its build is also cooled,
+    so a security pin for it is refused on that count too."""
+    cooled = "libexpat1 is cooled; it needs no exception"
     for tail, want in (
             (" rebuild_of=2.9.0-r0@2026-10-06",
-             ["libexpat1: 2.10.0-r0 is a new upstream release, not a rebuild of the cooled 2.9.0-r0",
+             [cooled,
+              "libexpat1: 2.10.0-r0 is a new upstream release, not a rebuild of the cooled 2.9.0-r0",
               "libexpat1: 2.10.0-r0 is not a later build than 2.9.0-r0"]),
-            ("", ["libexpat1: a security pin must name the cooled build it rebuilds"])):
+            ("", [cooled, "libexpat1: a security pin must name the cooled build it rebuilds"])):
         text = re.sub(r"^libexpat1=.*$", OLD_LIBEXPAT + tail, LOCK.read_text(), flags=re.M)
         assert rule_problems(lock_rows(text), lock_cutoff(text)) == want
 
@@ -492,18 +498,53 @@ def test_refuses_a_lock_without_cutoff_python_or_any_pin(fake):
     assert proc.returncode == 2 and "pins no package" in proc.stderr
 
 
-def test_real_lock_passes_the_installer(fake):
-    """The real lock against an index that lists its pins at their recorded dates
-    (the real signed index is checked in every image build)."""
+def real_lock_index(libexpat1_t: int | None = None) -> list[tuple[str, str, int]]:
+    """An index listing the real lock's pins at noon UTC of their recorded dates,
+    or libexpat1 at the given t:."""
     rows = lock_rows()
-    index = [(m["name"], m["ver"], stamp(m["built"])) for m in rows]
+    index = [(m["name"], m["ver"], libexpat1_t if libexpat1_t and m["name"] == "libexpat1"
+              else stamp(m["built"])) for m in rows]
     index += [(m["name"], m["rb_ver"], stamp(m["rb_built"])) for m in rows if m["rb_ver"]]
+    return index
+
+
+def real_lock_run(fake, index, now):
+    rows = lock_rows()
     installed = [f"{m['name']}-{m['ver']}" for m in rows]
     pyver = "Python " + next(m["ver"] for m in rows if m["name"] == "python-3.14").split("_")[0]
-    proc = fake.run(LOCK.read_text(), installed, pyver=pyver, index=index)
+    return fake.run(LOCK.read_text(), installed, pyver=pyver, index=index, now=now)
+
+
+def test_real_lock_passes_the_installer(fake):
+    """The real lock against an index that lists its pins at their recorded dates
+    (the real signed index is checked in every image build). The build runs 14 days
+    after the cutoff, when a pin built at noon on the cutoff date is 14 days old."""
+    rows = lock_rows()
+    proc = real_lock_run(fake, real_lock_index(), now="2026-11-16T12:00:00")
     assert proc.returncode == 0, proc.stderr
     assert len(fake.add_args()) == len(rows) + 2
-    assert f"signed APKINDEX: {len(rows)} pins and 1 rebuild_of builds listed" in proc.stdout
+    assert (f"signed APKINDEX: {len(rows)} pins and 0 rebuild_of builds listed with the recorded "
+            "build dates (cutoff 2026-11-02)") in proc.stdout
+
+
+# libexpat1 2.10.0-r0's build time in the signed APKINDEX of apk.cgr.dev/chainguard,
+# the same on aarch64 and x86_64 (re-fetched 2026-11-16): 2026-11-02T11:55:46Z.
+LIBEXPAT1_2_10_0_R0_T = 1793620546
+
+
+def test_real_lock_builds_only_once_libexpat1_is_14_days_old(fake):
+    """The re-pinned libexpat1 is the youngest cooled pin: an image build of the
+    real lock is refused until 2026-11-16T11:55:46Z, 14 days after its build time,
+    although the cutoff (dates only) already passes at 00:00 that day."""
+    assert LIBEXPAT1_2_10_0_R0_T == stamp("2026-11-02", "11:55:46")
+    index = real_lock_index(LIBEXPAT1_2_10_0_R0_T)
+    proc = real_lock_run(fake, index, now="2026-11-16T11:55:45")
+    assert proc.returncode == 1, proc.stderr
+    assert ("pin libexpat1=2.10.0-r0: built 2026-11-02, less than 14 days before this build"
+            in proc.stderr), proc.stderr
+    assert not fake.apk_ran_add()
+    proc = real_lock_run(fake, index, now="2026-11-16T11:55:46")
+    assert proc.returncode == 0, proc.stderr
 
 
 # --- Gemini round-2 LOW 2: apk installs from the index whose dates were checked ---

@@ -1,0 +1,184 @@
+#!/usr/bin/python3 -I
+"""data/check (a2a-gateway): does the agent gateway do its job?
+
+The plan's health contract: exit 0 when the function works, 1 when it is
+broken, one line of reason on stdout. It exercises the service, not a port:
+  1. GET /health answers 200 with status "healthy" from the service
+     "a2a-gateway", and its agent count;
+  2. GET /api/v1/agents without a key is refused with 401, and with a wrong key
+     (random, of the stack key's shape) with 403: the key gate is on and a key is
+     configured (the gateway answers 500 when it has none);
+  3. GET /api/v1/agents with the key from /opt/bp/lib/secret answers 200 with the
+     registry, whose count agrees with the list and with /health;
+  4. GET /.well-known/agent.json, the agent card, lists the same agents: the same
+     ids, each with the same capabilities and trust level as in discovery and its
+     own invoke endpoint (identities are compared, not only the counts).
+The key is read only into memory and sent in a header; it is never printed.
+
+Endpoint (step A review 5): the key goes only to a2a-gateway itself, on
+127.0.0.1:8100 (ENDPOINT, a constant; a2a-gateway-serve binds the same constant).
+Nothing in the environment can point the check elsewhere, so another listener can
+never be handed the key.
+
+Environment: BP_SECRET (default /opt/bp/lib/secret; the helper's own variables
+pass through), BP_CHECK_REQUEST_TIMEOUT (seconds per request, default 1.5).
+"""
+
+from __future__ import annotations
+
+import http.client
+import json
+import os
+import secrets
+import subprocess
+import sys
+
+ENDPOINT = ("127.0.0.1", 8100)
+
+
+def fail(reason: str) -> int:
+    print(f"a2a-gateway: {reason}")
+    return 1
+
+
+def request(conn_args: tuple[str, int, float], path: str,
+            headers: dict[str, str] | None = None) -> tuple[int, bytes]:
+    host, port, timeout = conn_args
+    conn = http.client.HTTPConnection(host, port, timeout=timeout)
+    try:
+        conn.request("GET", path, headers={"User-Agent": "bp-check", **(headers or {})})
+        resp = conn.getresponse()
+        return resp.status, resp.read(65536)
+    finally:
+        conn.close()
+
+
+def as_json(body: bytes) -> object:
+    try:
+        return json.loads(body)
+    except ValueError:
+        return None
+
+
+def identities(entries: object, id_key: str) -> dict[str, dict] | None:
+    """Per agent id, its normalised identity: capabilities (as a sorted tuple), trust
+    level and, on the card, its endpoint. None when the list is not a list of such
+    entries or names an agent twice."""
+    if not isinstance(entries, list):
+        return None
+    out: dict[str, dict] = {}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            return None
+        agent_id, caps = entry.get(id_key), entry.get("capabilities")
+        if not isinstance(agent_id, str) or agent_id in out or not isinstance(caps, list) \
+                or not all(isinstance(c, str) for c in caps):
+            return None
+        out[agent_id] = {"capabilities": tuple(sorted(caps)),
+                         "trust_level": entry.get("trust_level"),
+                         "endpoint": entry.get("endpoint")}
+    return out
+
+
+def agents(n: int) -> str:
+    return f"{n} agent{'' if n == 1 else 's'}"
+
+
+def main() -> int:
+    try:
+        timeout = float(os.environ.get("BP_CHECK_REQUEST_TIMEOUT", "1.5"))
+    except ValueError:
+        return fail("BP_CHECK_REQUEST_TIMEOUT must be a number of seconds")
+    target = (*ENDPOINT, timeout)
+
+    try:
+        status, body = request(target, "/health")
+    except (OSError, http.client.HTTPException) as exc:
+        return fail(f"GET /health failed: {exc.__class__.__name__}: {exc} (is it running?)")
+    if status != 200:
+        return fail(f"GET /health answered {status}")
+    health = as_json(body)
+    if not isinstance(health, dict):
+        return fail("GET /health did not answer a JSON object")
+    if health.get("status") != "healthy":
+        return fail(f"GET /health reports status {health.get('status')!r}")
+    if health.get("service") != "a2a-gateway":
+        return fail(f"GET /health is not a2a-gateway's: service {health.get('service')!r}")
+    counted = health.get("agent_count")
+    if type(counted) is not int:
+        return fail("GET /health has no agent count")
+
+    try:
+        status, _ = request(target, "/api/v1/agents")
+    except (OSError, http.client.HTTPException) as exc:
+        return fail(f"GET /api/v1/agents without a key failed: {exc.__class__.__name__}")
+    if status != 401:
+        return fail(f"the API key gate is off: GET /api/v1/agents without a key answered {status}")
+    try:
+        status, _ = request(target, "/api/v1/agents", {"X-API-Key": secrets.token_urlsafe(32)})
+    except (OSError, http.client.HTTPException) as exc:
+        return fail(f"GET /api/v1/agents with a wrong key failed: {exc.__class__.__name__}")
+    if status == 500:
+        return fail("the gateway has no API key configured (a wrong key answered 500)")
+    if status != 403:
+        return fail(f"a wrong key was not refused: GET /api/v1/agents answered {status}")
+
+    helper = os.environ.get("BP_SECRET", "/opt/bp/lib/secret")
+    try:
+        proc = subprocess.run([helper, "a2a-gateway", "api-key"], capture_output=True, text=True,
+                              timeout=5, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return fail(f"cannot run the secret helper: {exc.__class__.__name__}")
+    if proc.returncode != 0:
+        reason = (proc.stderr.strip().splitlines() or [f"exit code {proc.returncode}"])[0]
+        return fail(f"the API key is not usable: {reason}")
+    key = proc.stdout.strip()
+    try:
+        status, body = request(target, "/api/v1/agents", {"X-API-Key": key})
+    except (OSError, http.client.HTTPException) as exc:
+        return fail(f"GET /api/v1/agents with the stack's key failed: {exc.__class__.__name__}")
+    finally:
+        key = ""
+    if status != 200:
+        return fail(f"GET /api/v1/agents with the stack's key answered {status}")
+    found = as_json(body)
+    listed = found.get("agents") if isinstance(found, dict) else None
+    count = found.get("count") if isinstance(found, dict) else None
+    registry = identities(listed, "agent_id")
+    if registry is None or type(count) is not int:
+        return fail("GET /api/v1/agents with the stack's key did not return the registry")
+    if count != len(listed):
+        return fail(f"discovery does not agree with itself: count {count}, "
+                    f"{len(listed)} agents listed")
+    if counted != len(listed):
+        return fail(f"GET /health counts {counted} agents, discovery lists {len(listed)}")
+
+    try:
+        status, body = request(target, "/.well-known/agent.json")
+    except (OSError, http.client.HTTPException) as exc:
+        return fail(f"GET /.well-known/agent.json failed: {exc.__class__.__name__}")
+    if status != 200:
+        return fail(f"GET /.well-known/agent.json answered {status}")
+    card = as_json(body)
+    carded = identities(card.get("agents") if isinstance(card, dict) else None, "id")
+    if carded is None:
+        return fail("GET /.well-known/agent.json did not answer the agent card")
+    if set(carded) != set(registry):
+        return fail("the agent card and discovery list different agents")
+    for agent_id, entry in registry.items():
+        public = carded[agent_id]
+        for field in ("capabilities", "trust_level"):
+            if public[field] != entry[field]:
+                return fail(f"the agent card's {agent_id[:64]!r} differs from discovery in {field}")
+        want = f"/api/v1/agents/{agent_id}/invoke"
+        if public["endpoint"] != want:
+            return fail(f"the agent card's {agent_id[:64]!r} has endpoint "
+                        f"{str(public['endpoint'])[:80]!r}, not {want[:80]!r}")
+
+    print(f"a2a-gateway: ok: version {health.get('version')}, API key enforced, "
+          f"{agents(len(listed))} registered")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

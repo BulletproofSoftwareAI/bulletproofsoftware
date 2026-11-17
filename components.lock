@@ -23,6 +23,7 @@ repo = "BulletproofSoftwareAI/bulletproof-a2a-gateway"
 tag = "v1.2.15"
 commit = "d61014a6d4f68fe5256da330be51f950ff72dd60"
 containers = ["python-services"]
+build = "build/components/a2a-gateway.sh"
 
 [components.agent-economics]
 # main is at the tag commit
