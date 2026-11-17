@@ -15,7 +15,7 @@ repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/plan.md (github.com/Bulle
 > The design's "Revision 2" section supersedes the single-container parts. Executors apply these changes to the tasks below:
 > - **Global:**
 >   - "the container `bulletproofsoftware`" now means the compose project `bulletproofsoftware`, and the image becomes one image per container: `ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-<role>`.
->   - Container names are `bulletproofsoftware-{front,workspace,python-services,node-services,browser,postgres,qdrant,valkey,init}`, plus the `codehardener-*` stack.
+>   - Container names are `bulletproofsoftware-{front,workspace,python-services,node-services,browser,postgres,qdrant,valkey,init}`, plus the `codehardener-*` stack. (Revision 9: `-browser` and the `codehardener-*` stack are not in release one.)
 >   - Only `bulletproofsoftware-front` publishes, on `127.0.0.1:8080`.
 >   - One Python version and one Node version across the stack.
 >   - Minimal bases, Wolfi/Chainguard-style preferred.
@@ -26,12 +26,12 @@ repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/plan.md (github.com/Bulle
 >   - **1.4:** `secret` runs in `bulletproofsoftware-init` (one-shot). Each container mounts only its own secrets directory read-only. The tests stay, and `test_bind_mount_warns` applies to every volume.
 >   - **1.5:** event-router goes in `-python-services` (under s6), behind `-front`.
 >   - **1.6:** measure per-image size, total RAM, and build time per image.
-> - **Milestone 2:** each component task targets its runtime container (Python services into `-python-services`, Node into `-node-services`, markdown-for-agents into `-browser`). Add **2.0, align runtimes:** move memory's dashboard to the stack's Python and memory's MCP plus economics to the stack's Node, with changes and releases in those repos. **2.1 first start** becomes the `-init` one-shot plus compose `depends_on: service_completed_successfully`. **2.11** reports a container OOM through Docker's health and restart counts.
+> - **Milestone 2:** each component task targets its runtime container (Python services into `-python-services`, Node into `-node-services`, markdown-for-agents into `-browser`). Add **2.0, align runtimes:** move memory's dashboard to the stack's Python and memory's MCP plus economics to the stack's Node, with changes and releases in those repos. (Revision 9: markdown-for-agents and economics are deferred to release two, and economics' move with them.) **2.1 first start** becomes the `-init` one-shot plus compose `depends_on: service_completed_successfully`. **2.11** reports a container OOM through Docker's health and restart counts.
 > - **Milestone 3:** unchanged, in `-front`.
 > - **Milestone 4:** unchanged, in `-workspace`.
 > - **Milestone 5:** unchanged.
-> - **Milestone 6:** the scheduler runs in `-python-services`.
-> - **Milestone 7:** the `codehardener` stack (`codehardener-api`, `-worker`, `-dashboard`, `-postgres`, `-valkey`). It is standalone-capable and joins network `bulletproofsoftware`. The pairing and bridge tests stay.
+> - **Milestone 6:** the scheduler runs in `-python-services`. (Revision 9: Milestone 6 is deferred to release two.)
+> - **Milestone 7:** the `codehardener` stack (`codehardener-api`, `-worker`, `-dashboard`, `-postgres`, `-valkey`). It is standalone-capable and joins network `bulletproofsoftware`. The pairing and bridge tests stay. (Revision 9: Milestone 7 is deferred to release two.)
 > - **Milestone 8:** `bp` becomes a small CLI in `-front` (`docker compose exec bulletproofsoftware-front bp status|backup|restore`). Backup covers every volume.
 > - **Milestone 9:**
 >   - CI builds and publishes each role image for amd64 and arm64.
@@ -43,7 +43,7 @@ repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/plan.md (github.com/Bulle
 > [!important] Revision 3 (2026-11-08): resolutions from the conductor's spec-alignment check; read after Revision 2
 > **Owner rulings (2026-11-08):**
 > - **Cooldown:** first-party components (the BulletproofSoftwareAI repos) are exempt, and `components.lock` pins their release-tag commits immediately. Third-party bases, packages and tools keep the strict 14-day cooldown, with one exception (the owner, 2026-11-08, later): a same-vendor security rebuild (the base image's or OS package's own vendor rebuilding it to fix a CVE) skips the cooldown, still pinned by exact version plus digest. This lets Task 9.2's "no fixable HIGH or CRITICAL" hold. Evidence: `docs/base-images.md`.
-> - **Runtimes:** Python 3.14 and Node 26 in every image except `-browser`. `-browser` carries whatever the pinned Playwright image ships, and `test_single_python_and_node_versions` checks it separately. Task 2.0 moves the Python 3.12 services and agent-economics (Node 22) up.
+> - **Runtimes:** Python 3.14 and Node 26 in every image except `-browser`. `-browser` carries whatever the pinned Playwright image ships, and `test_single_python_and_node_versions` checks it separately. Task 2.0 moves the Python 3.12 services and agent-economics (Node 22) up. (Revision 9: agent-economics is deferred to release two, and its move with it.)
 > - **Auto-release:** the shipped weekly security rebuild may cut a patch release by itself when image-risk is clean (Task 8.3 stands). The "ask first" list in design §3.6 covers the conductor's own actions during the build.
 >
 > **Conductor calls within the design's limits (the owner approved recording them):**
@@ -58,10 +58,10 @@ repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/plan.md (github.com/Bulle
 >   build/components/<name>.sh   # installs one component into its role image, under /opt/bp/<name>
 >   images/<role>/Dockerfile     # role in {front, workspace, python-services, node-services, browser, init}
 >   images/<role>/rootfs/        # per-role files: s6 services in python-/node-services, the Caddyfile in front
->   home/  scheduler/  tests/container/  .github/workflows/
+>   home/  scheduler/  tests/container/  .github/workflows/   # scheduler/: release two (Revision 9)
 >   ```
 > - **`components.lock`:**
->   - It has 17 entries, marketplace included. `.github` is not a component, and codehardener ships separately (Q4).
+>   - It has 17 entries, marketplace included. `.github` is not a component, and codehardener ships separately (Q4). (Revision 9: for release one this holds again.)
 >   - The `build` key stays optional until a task creates the script, so the lock never points at a missing file.
 >   - A `containers` list names the role images the component goes into.
 >   - A repo with no release tag (today: marketplace) is locked with `branch` plus `commit`. `--verify-only` then checks that the commit is in that branch's history.
@@ -90,11 +90,11 @@ repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/plan.md (github.com/Bulle
 >   - Task 2.11 reads OOM kills from the container's cgroup `memory.events` (`oom_kill`) and reports them in that health check.
 > - **Component repos:** "released with its own tag" (Milestone 2, Task 2.0) means the conductor opens the PR, and the owner merges and releases.
 > - **Task 1.6:** each architecture is measured on native hardware. Emulated numbers are labelled as emulated.
-> - **Task 8.3:** the update banner reads release metadata without storing a GitHub token in `-front`, unless the owner approves one.
+> - **Task 8.3:** the update banner reads release metadata without storing a GitHub token in `-front`, unless the owner approves one. (Revision 9: the banner is deferred to release two; Task 8.3's release flow stays.)
 > - **Definition of done for v1:**
 >   - The checks run against the compose stack (`docker compose up -d`). Check 11 covers every container's published ports.
->   - Check 7 becomes "the codehardener light shows amber: not installed" until the codehardener stack ships.
->   - The n8n route, workflow import and home-page link are dropped.
+>   - Check 7 becomes "the codehardener light shows amber: not installed" until the codehardener stack ships. (Revision 5 reversed this; Revision 9 restores it for release one, as the Code hardener view that says "Not installed in this build", with the grey light Task 1.7 built.)
+>   - The n8n route, workflow import and home-page link are dropped. (Revision 9: and with the scheduler deferred, nothing imports or runs memory's workflows in release one.)
 
 > [!important] Revision 4 (2026-11-14): the home page comes early, as a thin slice; read after Revision 3
 > **Owner ruling (2026-11-14): "Thin home page early".** The home page (lights and links) is built as soon as Milestone 1 is done and grows as each service lands. Not chosen: the order as written (home page after all of Milestone 2), or a separate page outside the stack.
@@ -110,25 +110,25 @@ repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/plan.md (github.com/Bulle
 > - **Task 1.6** measures Milestone 1 without Task 1.7. Task 1.7's time is recorded as its own line in `docs/measurements.md`, so the estimate is not skewed.
 > - **Milestone 2:** each component task (2.2 to 2.10) also adds its row (the light, and the link where the service has a dashboard) and `test_home_shows_<name>`. `test_home_lists_every_service_in_compose` keeps a task from skipping this.
 > - **Milestone 3:** same scope. Task 3.5 becomes "complete the lights": the Ollama light, the amber state with its fix lines, and Review Focus 2. Tasks 3.1 and 3.2 put the existing page behind setup-only mode and the login.
-> - **Not moved:** setup, login and TOTP (3.1 to 3.3), trust between the front door and each service (3.4), settings (3.6), the browser terminal (4.4), approvals (5.2) and the update banner (8.3). Until Task 3.4, a link leads to that service's own login.
+> - **Not moved:** setup, login and TOTP (3.1 to 3.3), trust between the front door and each service (3.4), settings (3.6), the browser terminal (4.4), approvals (5.2) and the update banner (8.3). (Revision 9: settings (3.6) and the update banner are deferred to release two.) Until Task 3.4, a link leads to that service's own login.
 > - **Release guard:** until Task 3.2 the home page has no login, so any process on the host can read it on `127.0.0.1:8080`. That holds for development builds only. Task 9.1 refuses to publish an image while `test_login_requires_totp` or `test_all_paths_redirect_to_setup_before_complete` is missing or failing.
 > - **Conductor:** the spec-alignment check reads this revision before Task 1.7 starts. The design's "the front door serves only `/setup`" (First start) still describes every published image.
 
 > [!important] Revision 5 (2026-11-14, later): the home page is the BPS.ai Dashboard; read after Revision 4
-> **Owner rulings (2026-11-14):** the home page becomes the BPS.ai Dashboard, a single pane of glass, specified in [docs/dashboard.md](dashboard.md). "Code hardener in release one" reverses Q4. "Move it forward" brings the project-state exporter ahead of Milestone 4. Where this revision and Revision 4 differ, this one wins.
+> **Owner rulings (2026-11-14):** the home page becomes the BPS.ai Dashboard, a single pane of glass, specified in [docs/dashboard.md](dashboard.md). "Code hardener in release one" reverses Q4 (Revision 9, 2026-11-17, reverses it again: Code Hardener is release two). "Move it forward" brings the project-state exporter ahead of Milestone 4. Where this revision and Revision 4 differ, this one wins.
 > - **Task 1.7 is now "dashboard shell".** Same package (`home/bphome` in `-front`, user `bphome`, `127.0.0.1:8001`), same four tests. It builds the frame and navigation, the System panel (Revision 4's lights) over the services that exist, and every other panel in its truthful empty state, to the look in `docs/dashboard.md` ("Look and feel"). Added tests: `test_panel_isolated_when_source_down`, `test_no_outside_requests`, `test_no_service_token_in_browser`, `test_every_service_has_a_light` (replaces `test_home_lists_every_service_in_compose`).
 > - **New Task 1.8, project-state exporter.** The `/work` named volume and `bp-project-state` as specified in `docs/dashboard.md`: its own user, `/work` read-only, schema-checked summary on the internal network behind a generated token. It runs in a minimal `-workspace` container that Milestone 4 later fills with Claude Code and the terminal. Tests: `test_project_state_is_untrusted`, `test_home_cannot_read_work`, `test_band_shows_latest_run`, `test_band_empty_state_without_run`.
 > - **Milestone 2:** each component task adds its **panel** (not a row), its panel tests, and the gap listed for it in `docs/dashboard.md` ("The panels"), released in that component's repo and locked.
 > - **Milestone 3:** as written, plus the in-frame full views (`test_full_view_stays_in_frame`) and search.
 > - **Milestone 4:** Task 4.4 begins with the Ghostty trial in `docs/dashboard.md` ("Terminal"); xterm.js is the fallback.
 > - **Milestone 5:** approvals land in the "Needs you" panel.
-> - **Milestone 7 (code hardener) is part of release one.** Revision 2's "ships separately" and every "v1 ships without codehardener" line no longer hold. Milestones 9 and 10 do not start until Task 7.0's gate has passed and the Code hardener panel is live. Definition of done check 7 applies to release one.
+> - ~~**Milestone 7 (code hardener) is part of release one.** Revision 2's "ships separately" and every "v1 ships without codehardener" line no longer hold. Milestones 9 and 10 do not start until Task 7.0's gate has passed and the Code hardener panel is live. Definition of done check 7 applies to release one.~~ (Revision 9: reversed. Milestone 7 is deferred to release two, Milestones 9 and 10 do not wait for it, and check 7 for release one is the "not installed" view.)
 > - **Milestone 10:** adds checks 12 to 14 of `docs/dashboard.md` (accessibility, approved screenshots, measured speed).
 
 > [!important] Revision 6 (2026-11-14, evening): conductor calls for Tasks 1.7 and 1.8; read after Revision 5
 > The spec-alignment check for Tasks 1.7 and 1.8 found 25 points where a builder would have had to guess. None needed the owner. These calls bind both tasks. Where one differs from an earlier line of this plan, this revision wins. Calls 3, 4 and 12 change something the owner approved earlier and are listed again at the end for him to check.
 >
-> **Superseded lines.** `plan.md:5`, the Decision 4 line and the "Order and dependencies" note, and `design.md` lines "v1 ships without codehardener" (Trade-offs, Q4 and its recommendation) no longer hold: code hardener is in release one (Revision 5). The Tech Stack line "Home app: Python 3.12" is superseded by Python 3.14 (Revision 3). `dashboard.md` cites `design.md:433-435` for "services never read `/work`"; the sentence is under "Trust inside the container". docs-portal's `DOCS_ROOT=/work` (Task 2.10) conflicts with that sentence and goes to Task 2.10's spec check.
+> **Superseded lines.** `plan.md:5`, the Decision 4 line and the "Order and dependencies" note, and `design.md` lines "v1 ships without codehardener" (Trade-offs, Q4 and its recommendation) no longer hold: code hardener is in release one (Revision 5). (Revision 9: they hold again for release one, since Code Hardener is release two.) The Tech Stack line "Home app: Python 3.12" is superseded by Python 3.14 (Revision 3). `dashboard.md` cites `design.md:433-435` for "services never read `/work`"; the sentence is under "Trust inside the container". docs-portal's `DOCS_ROOT=/work` (Task 2.10) conflicts with that sentence and goes to Task 2.10's spec check.
 >
 > **Task 1.7 is built in three slices, each its own pull request:** S1 probe credentials and per-service health; S2 `-front` on s6, the bphome collector, the System lights and the `/healthz` rework; S3 the frame, the look and the browser checks. Task 1.7 adds no image, volume or network; Task 1.8 adds the `-workspace` image, the `work` volume and the `work` network.
 >
@@ -157,7 +157,7 @@ repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/plan.md (github.com/Bulle
 > 19. **Network (Task 1.8).** A dedicated `internal: true` network `work`, joined only by `-front` and the exporter, with a peer allow-list that accepts only `front`.
 > 20. **Tests (Task 1.8).** The harness seeds the `work` volume through a throwaway container from the locally built `init` image. Image variables, `volume-mounts`, `volume-owners`, the goldens and the bind-mount warning are extended to the new image and volume.
 > 21. **Theme.** The switch is stored in `localStorage`, not a cookie, and applied from a script file. No inline scripts or styles.
-> 22. **Truthful page.** No version line until Task 8.3. The health count is computed from the lights that exist. No action buttons. Every light and dot has its word.
+> 22. **Truthful page.** No version line until Task 8.3 (Revision 9: the banner is deferred; the version line is Revision 9's open call 13). The health count is computed from the lights that exist. No action buttons. Every light and dot has its word.
 >
 > **For the owner to check:** call 3 (Caddy and the home app share one uid inside `-front`), call 12 (the browser test reaches the front door by its network name, not by `127.0.0.1`) and call 14 (one more allowed download origin in the verified-fetch script).
 
@@ -197,7 +197,7 @@ repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/plan.md (github.com/Bulle
 > 6. **Resume and stale markers.** A marked step is skipped. A step killed before its marker runs again in full, so every store step must be safe to repeat from any point: check before create, never drop or recreate. A step may ship `NN-<name>.check` beside it. When a marker exists and the check exits non-zero, the runner logs `stale`, removes the marker and reruns the step. Both first steps ship a check, so a replaced store volume gets its role or collection back on the next `up`. A failing step stops the run with its own exit code.
 > 7. **The front door.** `front` does not start until first start is complete, so port 8080 does not answer on a half-initialised stack (but see call 15). There is no progress page in this task (owner ruling).
 > 8. **Lights.** `firststart` is a one-shot, so it joins `init` in the explicit exemption in `tests/unit/test_bphome.py`.
-> 9. **First store steps.** Component steps (memory, economics) are added by their own tasks after these two.
+> 9. **First store steps.** Component steps (memory, economics) are added by their own tasks after these two. (Revision 9: economics' step is release two.)
 >    - **`10-postgres-health-role`.** It creates role `bp_health` if it is missing; otherwise it ALTERs the role to the full attribute clause plus the stored probe password. A 42710 race falls back to ALTER.
 >      - The clause is one constant, equal to the initdb step's clause in `compose.yaml` (call 18).
 >      - Client: `pg8000`, installed in a builder stage of the init image from a new `images/init/requirements.txt`. That file holds exactly pg8000's closure, at the versions and hashes already locked in `home/requirements.txt`; a test asserts the two files agree. There is no pip in the runtime image.
@@ -265,7 +265,7 @@ repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/plan.md (github.com/Bulle
 > - **Global:** "Each service has its own user" now holds per container (uid table in `images/python-services/rootfs/opt/bp/etc/services`; Node and browser images likewise). Every service binds 127.0.0.1 in its own container; its gateway (`stack-gateway`, the entrypoint) is the one listener on `internal`, relay `:8180`, health `:8099`, peers limited to `BP_GATEWAY_ALLOW`. No s6 in service containers; `init: true`. Container names `bulletproofsoftware-<service>`.
 > - **Supersedes:** Revision 2's "Python services into `-python-services`, Node into `-node-services`"; Revision 3 "Non-root: s6-overlay runs non-root in -python-services and -node-services"; Revision 6 call 3 for service containers (front keeps Caddy and bphome on 7200 until Milestone 3's check), call 4 (one light per long-running container, no s6 expansion, no `COVERED_BY`), call 5 (one entry per container). Restores Revision 3's "each container mounts only its own secrets directory": exactly one `/secrets/<own>` per container; shared values go through `etc/shared-secrets`.
 > - **Milestone 2:** each component task adds `/opt/bp/services/<name>/{run,data/check}`, its compose block, uid, secret rows, light and container test by the step B checklist in `_handoff/2026-11-15/spec-rev8-one-container-per-service.md`. `front` waits for init and firststart, not for any service. Task 2.4 targets `http://<service>:8180` with copied tokens and adds `event-router` to each target's allow-list. Task 2.11: the gateway restarts its child with backoff and reports restarts, the last exit and OOM (`memory.events`) in `/healthz/services`; the test sets `mem_limit` on one container. Task 2.12: the gateway's lazy start replaces the s6 oneshot.
-> - **Milestone 6:** the scheduler is its own container on the Python image. **Milestone 4:** its spec check applies this rule to the terminal and the exporter.
+> - **Milestone 6:** the scheduler is its own container on the Python image (Revision 9: Milestone 6 is deferred to release two). **Milestone 4:** its spec check applies this rule to the terminal and the exporter.
 > - **Memory:** Task 1.6 is re-run after step A, each component task records its container's idle RAM, and the 8 GB check (Decision 3) uses the per-container sum.
 >
 > **Owner's answers (2026-11-15) to the spec's "for the owner to check":** (1) `front` keeps Caddy and bphome together on uid 7200 until Milestone 3's spec check; (2) a2a-gateway's audit sink gets a copy of event-router's token through `shared-secrets` (Task 2.7); (3) the Node role image installs the stack's one Python and runs the same gateway (Task 2.2); (4) no per-container `mem_limit` until the per-container figures are measured.
@@ -352,7 +352,7 @@ repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/plan.md (github.com/Bulle
 
 The duration is **unknown**. Nothing comparable has been built in this stack, so there is no rate to project from. The one measured reference is the 19-repo release, which took about 9 days from fix rounds to published (dogfood branch 2026-10-29 to 2026-11-07); this is different work.
 
-Milestone 1 ends with a measured rate (tasks done per day, plus the image build time). After Milestone 1, the progress report converts the remaining task count into a real estimate.
+Milestone 1 ends with a measured rate (tasks done per day, plus the image build time). After Milestone 1, the progress report converts the remaining task count into a real estimate. (Revision 9: the remaining count for release one is now 35 tasks, without the deferred ones and with Tasks 4.7 to 4.10; see Revision 9, "Count". The estimates in `docs/measurements.md` were made before Revision 9 and count Milestones 6 and 7; they are not re-done here.)
 
 ## Decisions this plan assumes
 
@@ -360,12 +360,12 @@ These are the design's five open questions, with the recommended answers this pl
 
 > [!success] Chosen (the owner, 2026-11-07 and 2026-11-08): the recommended answer for all five. Every *Alternative* below is **dropped**, so Milestone 11 and Task 3.7 are not built.
 
-1. **n8n:** replaced by a built-in scheduler (Milestone 6).
+1. **n8n:** replaced by a built-in scheduler (Milestone 6). (Revision 9: Milestone 6 is deferred to release two; release one has neither n8n nor a scheduler, and memory ships with no scheduled maintenance.)
    - *Alternative "n8n embed licence":* Milestone 6 becomes "bundle n8n and import the workflows", which is smaller.
    - *Alternative "user brings n8n":* Milestone 6 becomes "connect to an external n8n" plus an amber light.
 2. **One person per install** in version 1. *Alternative "team":* adds Milestone 11 (accounts, per-user terminal and sign-in, approval by someone else). It also changes Task 3.2 (users table) and Task 5.2 (approver identity).
-3. **Target machine:** a 16 GB Apple Silicon laptop with Docker given 8 GB. If Task 1.6's measurement exceeds that once everything is in, Task 2.12 makes codehardener's scanner and Chromium start on first use.
-4. **codehardener:** if it slips, version 1 ships without it. *Alternative "wait":* Milestone 7 moves onto the critical path before Milestone 10.
+3. **Target machine:** a 16 GB Apple Silicon laptop with Docker given 8 GB. If Task 1.6's measurement exceeds that once everything is in, Task 2.12 makes codehardener's scanner and Chromium start on first use. (Revision 9: neither is in release one.)
+4. **codehardener:** if it slips, version 1 ships without it. *Alternative "wait":* Milestone 7 moves onto the critical path before Milestone 10. (Revision 5 put Milestone 7 into release one; Revision 9 takes it out again, by the owner's ruling of 2026-11-17 rather than a slip.)
 5. **Remote access:** none built in for version 1; the README documents an SSH tunnel. *Alternative "in v1":* adds Task 3.7 (domain, TLS on 80/443, stricter login limits) and changes acceptance check 11.
 
 ## Global Constraints
@@ -417,7 +417,7 @@ home/                              # home + setup app (package bphome)
   bphome/{app,auth,setup,health,approvals,secrets_store,settings,trust}.py
   bphome/templates/*.html
   tests/
-scheduler/                         # built-in scheduler replacing n8n (package bpsched)
+scheduler/                         # built-in scheduler replacing n8n (package bpsched); release two (Revision 9)
   bpsched/{runner,registry}.py
   bpsched/jobs/<job>.py
   tests/
@@ -621,6 +621,7 @@ Revision 7's calls are this task's spec; this text summarises them.
 - Postgres database `memory` (pgvector) and the Qdrant collections via memory's `init/run-init.sh`, as first-start step `20-memory-init.sh`.
 - `OLLAMA_URL` comes from settings and is empty until setup. `QDRANT_URL` is `http://127.0.0.1:6333` with the key. The graph tier is off (no Memgraph).
 - **Change in the memory repo:** refuse to start on any `placeholders.txt` value (today the defaults are accepted).
+- (Revision 9: **README change owed by this task.** The README states, as a known limitation, that memory ships with no scheduled maintenance in release one: none of memory's workflows runs, because the scheduler, Milestone 6, is release two.)
 - Tests:
   - `test_memory_store_recall_roundtrip`, run after setup with a stub Ollama in the test harness that returns fixed embeddings;
   - `test_memory_refuses_placeholder`.
@@ -636,7 +637,7 @@ Revision 7's calls are this task's spec; this text summarises them.
 
 ### Task 2.4: event-router bridge wiring
 
-- Set `METRICS_ENGINE_BASE_URL`, `RUNTIME_SECURITY_URL` and `ECONOMICS_EVENTS_URL` to the loopback services. (Revision 8: to `http://<service>:8180`, each target's gateway; the bridge sends each target that target's token, copied to event-router through `shared-secrets` as `<target> <token-name> event-router`, and each target adds `event-router` to its `BP_GATEWAY_ALLOW`.)
+- Set `METRICS_ENGINE_BASE_URL`, `RUNTIME_SECURITY_URL` and `ECONOMICS_EVENTS_URL` to the loopback services. (Revision 8: to `http://<service>:8180`, each target's gateway; the bridge sends each target that target's token, copied to event-router through `shared-secrets` as `<target> <token-name> event-router`, and each target adds `event-router` to its `BP_GATEWAY_ALLOW`.) (Revision 9: agent-economics is deferred to release two, so release one wires `METRICS_ENGINE_BASE_URL` and `RUNTIME_SECURITY_URL` only; what happens to `ECONOMICS_EVENTS_URL` is Revision 9's open call 11.)
 - Test: `test_event_reaches_metrics`, which posts an event and checks that metrics-engine counts it.
 
 ### Task 2.5: metrics-engine
@@ -645,6 +646,8 @@ Revision 7's calls are this task's spec; this text summarises them.
 - Test: `test_metrics_health`.
 
 ### Task 2.6: agent-economics (API and dashboard)
+
+(Revision 9: deferred to release two. The Economics view keeps "Not installed in this build". The branch `task/2.6-agent-economics` is kept, unmerged.)
 
 - API on Node 22 at `127.0.0.1:8097`, with migrations as first-start step `30-economics-migrate.sh`.
 - Postgres database `economics` on Valkey. The dashboard's static files are served by Caddy at `/economics`; its hard-coded nginx upstream `economics-api` is dropped.
@@ -663,6 +666,8 @@ Revision 7's calls are this task's spec; this text summarises them.
 - Test: `test_runtime_security_not_503_after_setup`.
 
 ### Task 2.9: markdown-for-agents
+
+(Revision 9: deferred to release two. Release one ships no `-markdown-for-agents` container and no `-browser` image; the service has no panel, so nothing about it appears.)
 
 - Its Playwright/Chromium runs on the image's noble base. It is moved off 8090 to `127.0.0.1:8091`. `OLLAMA_BASE_URL` comes from settings, and the injection classifier is off.
 - The front-door login guards it, since it has no auth of its own.
@@ -683,6 +688,8 @@ Revision 7's calls are this task's spec; this text summarises them.
 
 ### Task 2.12: (Only if Task 1.6 or a re-measurement exceeds the 8 GB target) on-demand start
 
+(Revision 9: both services named below, codehardener's scanner and the Chromium-backed markdown-for-agents, are deferred to release two, so in release one this task has nothing to start on demand.)
+
 - codehardener's scanner and Chromium-backed services start on first request, ~~through an s6 oneshot triggered by Caddy's first proxy hit~~ (Revision 8: through the gateway's lazy mode, `BP_GATEWAY_LAZY=1`: it listens at once, starts its child on the first relayed connection and stops it after `BP_GATEWAY_IDLE_S`).
 - Test: `test_ondemand_service_starts_on_first_request`.
 
@@ -690,7 +697,7 @@ Revision 7's calls are this task's spec; this text summarises them.
 
 ## Milestone 3: home, setup and one login
 
-Package `home/bphome`, run as user `bphome` on `127.0.0.1:8001`. Caddy sends `/`, `/setup`, `/settings`, `/login` and `/approvals` to it, and uses `forward_auth` to `bphome /auth/check` for every other browser path.
+Package `home/bphome`, run as user `bphome` on `127.0.0.1:8001`. Caddy sends `/`, `/setup`, `/settings`, `/login` and `/approvals` to it, and uses `forward_auth` to `bphome /auth/check` for every other browser path. (Revision 9: `/settings` is release two, with Task 3.6. This milestone is priority 2 of release one: the dashboard, login and lights, Tasks 3.1 to 3.5.)
 
 ### Task 3.1: Setup-only mode and the setup page
 
@@ -727,7 +734,7 @@ Tests:
 
 ### Task 3.4: Trust between the front door and each service's own login
 
-For each of the bpcd portal, the memory dashboard, the economics dashboard, docs-portal and the codehardener dashboard:
+For each of the bpcd portal, the memory dashboard, the economics dashboard, docs-portal and the codehardener dashboard (Revision 9: in release one, the bpcd portal, the memory dashboard and docs-portal; the economics and codehardener dashboards are release two):
 1. use the service's existing trusted-proxy or header option if it has one, accepting only from 127.0.0.1;
 2. otherwise, add one in that repo (released and locked);
 3. otherwise, have setup set the service's own login to the admin credentials and let the home page sign the user in.
@@ -745,6 +752,8 @@ For each of the bpcd portal, the memory dashboard, the economics dashboard, docs
 
 ### Task 3.6: Settings page
 
+(Revision 9: deferred to release two. Release one has no `/settings` route; the Ollama URL is entered on the setup page, the optional integrations stay off, and what their amber line says is Revision 9's open call 12.)
+
 - Change the Ollama URL, and turn optional outside integrations on or off (Telegram, GitHub sync for compliance, SMTP alerts for economics). Each starts off with an amber "off: enter X to turn on" line.
 - Tests:
   - `test_optional_integrations_default_off_amber`;
@@ -758,6 +767,8 @@ For each of the bpcd portal, the memory dashboard, the economics dashboard, docs
 ---
 
 ## Milestone 4: Claude Code inside
+
+(Revision 9: priority 3 of release one. Tasks 4.7 to 4.10, for program-plan rows W2-11, W2-13, W2-15 and W2-17, start with this milestone; their open calls are in Revision 9.)
 
 ### Task 4.1: First-start Claude Code install
 
@@ -946,6 +957,8 @@ Tests:
 
 ## Milestone 6: built-in scheduler replacing n8n (Decision 1, recommended answer)
 
+(Revision 9: the whole milestone, Tasks 6.1 to 6.3, is deferred to release two; the owner, 2026-11-17: "Core, scheduler deferred too". Release one ships no `-scheduler` container and runs none of memory's workflows, so memory has no scheduled maintenance; Task 2.2 owes the README's note on it. Task 6.3 also waits for Milestone 7.)
+
 (Revision 8: the scheduler runs in its own container, `bulletproofsoftware-scheduler`, on the `-python-services` image as uid 7107, with its own secrets directory and volume.)
 
 *If the owner chooses the n8n embed licence:* replace this milestone with "6-alt: bundle n8n, import memory's 33 and codehardener's workflows with in-container URLs and generated credentials, n8n owner login through Task 3.4". *If he chooses user-supplied n8n:* "6-alt2: connect to an external n8n URL from settings, plus an amber light".
@@ -974,6 +987,8 @@ Tests:
 ---
 
 ## Milestone 7: codehardener (gated on its 11-10 fixes and VERDICT-22)
+
+(Revision 9: the whole milestone, Tasks 7.0 to 7.4, is deferred to release two; the owner, 2026-11-17: "lets hold back on codehardener at the moment". In release one the Code hardener view says "Not installed in this build", no `codehardener-*` or scanner image is published, and Milestones 9 and 10 do not wait for this milestone.)
 
 > [!important] Changed by the owner, 2026-11-07: "Separate container for it"
 > The owner: "CodeHardener is worthy of its own container". The container and image are named `codehardener`. It works standalone, with its own setup page and login, published on 127.0.0.1 only when run alone (test `test_codehardener_standalone_setup_and_scan`). It pairs into the stack when the main container is present. Below, `bulletproofsoftware-scanner` means this `codehardener` container.
@@ -1048,19 +1063,21 @@ Tests:
 
 ### Task 8.3: Update banner and release flow (the owner, 2026-11-07: "Great")
 
+(Revision 9: the release flow stays in release one; the banner and its four tests are deferred to release two.)
+
 **Release flow:**
 - Users see only **releases**: a tag `vX.Y.Z` on `bulletproofsoftware`. A push to main runs the tests only.
 - Each component repo's release triggers a bot PR on `bulletproofsoftware` that bumps `components.lock`.
 - The weekly security rebuild cuts a patch release by itself when image-risk shows a fixed vulnerability.
 
-**Banner:**
+**Banner** (Revision 9: release two)**:**
 - `bulletproofsoftware-front` checks the registry for the newest release tag, using the same pull credential as `docker login`, at most once every 6 hours.
 - When a newer release exists, the home page shows "Version X available": the release notes link plus the command `docker compose pull && docker compose up -d`.
 - Security releases are marked as such.
 
 **No Watchtower:** it needs the Docker socket, and it would break the ordered backup and migration upgrade.
 
-**Tests:**
+**Tests** (Revision 9: all four are the banner's, so release two)**:**
 - `test_banner_shows_newer_release`;
 - `test_no_banner_when_current`;
 - `test_security_release_flagged`;
@@ -1121,6 +1138,16 @@ M0 -> M1 -> M2 -> M3 -+-> M5 -> M6 -> M8 -> M9 -> M10
 M7 (gated on codehardener 11-10 + VERDICT-22) joins before M9; if it slips, v1 ships without it (Decision 4).
 ```
 
+(Revision 9: the diagram above and its M7 line no longer describe release one. M6 and M7 are deferred, so M5 leads to M8 directly, and M9 and M10 do not wait for M7. Release one, in the owner's priority order:)
+
+```
+M0 -> M1 -> 2.0, 2.1 -> 2.2 -> M3 (3.1 to 3.5) -> M4 (4.1 to 4.10)
+   -> 2.3, 2.4, 2.5, 2.7, 2.8, 2.10, 2.11 -> M5 -> 8.1, 8.2, 8.3 (release flow) -> M9 -> M10
+Release two: M6 (6.1 to 6.3), M7 (7.0 to 7.4), 2.6, 2.9, 3.6 and the 8.3 banner.
+```
+
+The line is a priority order, not a strict chain: a task still starts once its own dependencies are met. Tasks 4.7 to 4.10 start with Milestone 4 (Task 4.10 against Task 4.1 is Revision 9's open call 8), and Revision 9's open call 10 covers the Milestone 3 and 4 tasks that name compliance, docs-portal and process-knowledge-mcp before Tasks 2.3 and 2.10.
+
 ## Self-review notes (Claude, 2026-11-07)
 
 - **Spec coverage:** every design section maps to a task.
@@ -1130,7 +1157,7 @@ M7 (gated on codehardener 11-10 + VERDICT-22) joins before M9; if it slips, v1 s
   - approvals: 5.x;
   - external Ollama: 3.3 and 3.5;
   - licences: Milestone 6 and 9.2;
-  - codehardener: 7.x;
+  - codehardener: 7.x (Revision 9: release two);
   - upgrades and backup: 8.x;
   - distribution: 9.x;
   - security requirements: 1.3-1.5, 4.5, 9.2 and 10.3;
