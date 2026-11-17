@@ -385,6 +385,7 @@
         "7007",
         "7008",
         "7009",
+        "7010",
         "7017"
       ],
       "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
@@ -568,6 +569,98 @@
           "type": "volume",
           "volume": {
             "subpath": "memory"
+          }
+        }
+      ]
+    },
+    "memory-dashboard": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": null,
+      "container_name": "bulletproofsoftware-memory-dashboard",
+      "depends_on": {
+        "firststart": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
+        "init": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
+        "memory-setup": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
+        "postgres": {
+          "condition": "service_healthy",
+          "required": true
+        },
+        "qdrant": {
+          "condition": "service_healthy",
+          "required": true
+        }
+      },
+      "entrypoint": null,
+      "environment": {
+        "BP_GATEWAY_ALLOW": "front",
+        "BP_GATEWAY_FORWARD": "8180:8092",
+        "BP_SERVICE": "memory-dashboard"
+      },
+      "group_add": [
+        "7010"
+      ],
+      "healthcheck": {
+        "interval": "10s",
+        "retries": 6,
+        "start_period": "30s",
+        "test": [
+          "CMD",
+          "/opt/bp/bin/healthcheck"
+        ],
+        "timeout": "5s"
+      },
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-python-services:dev",
+      "init": true,
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "environment",
+        "group_add",
+        "healthcheck",
+        "image",
+        "init",
+        "networks",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "networks": {
+        "internal": null
+      },
+      "read_only": true,
+      "restart": "unless-stopped",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7106:7106",
+      "volumes": [
+        {
+          "read_only": true,
+          "source": "secrets",
+          "target": "/secrets/memory-dashboard",
+          "type": "volume",
+          "volume": {
+            "subpath": "memory-dashboard"
           }
         }
       ]

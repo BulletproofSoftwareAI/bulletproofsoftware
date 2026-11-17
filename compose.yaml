@@ -97,7 +97,8 @@ services:
     # init's uid; group_add holds every secret group (secret-groups) so it can
     # chgrp each secret to its service.
     user: "7000:7000"
-    group_add: ["7001", "7002", "7003", "7004", "7005", "7006", "7007", "7008", "7009", "7017"]
+    group_add: ["7001", "7002", "7003", "7004", "7005", "7006", "7007", "7008", "7009", "7010",
+                "7017"]
     # init touches no service over the network: it generates the secrets the
     # stores read, so it ends before they start. The steps that talk to a store
     # run in firststart, below.
@@ -440,6 +441,34 @@ services:
       firststart:
         condition: service_completed_successfully
 
+  # memory-dashboard (Task 2.2, M8) in its own container: memory v1.1.20's dashboard on
+  # 127.0.0.1:8092 inside it, reached only through its gateway's relay on :8180, by front,
+  # whose home app reads the Memory panel's numbers with the dashboard's read-only token
+  # (M11); the front door routes none of its pages. Its launcher
+  # (/opt/bp/libexec/memory-dashboard-serve) holds every setting the dashboard reads as a
+  # constant: its credentials only as *_FILE from its own directory (its session secret and
+  # read token, init's copy of memory's Postgres password, the derived read-only Qdrant
+  # token), the Memgraph probe off, Ollama only through front:11434. It writes no file, so
+  # it has no volume. It waits for memory-setup, which makes the schema it reads.
+  memory-dashboard:
+    <<: *python-service
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-memory-dashboard
+    user: "7106:7106"
+    group_add: ["7010"]
+    environment: {BP_SERVICE: memory-dashboard, BP_GATEWAY_FORWARD: "8180:8092", BP_GATEWAY_ALLOW: "front"}
+    volumes:
+      - {type: volume, source: secrets, target: /secrets/memory-dashboard, read_only: true, volume: {subpath: memory-dashboard}}
+    depends_on:
+      <<: *after-init
+      postgres:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+      firststart:
+        condition: service_completed_successfully
+      memory-setup:
+        condition: service_completed_successfully
+
   workspace:
     <<: *hardening
     image: ${BP_WORKSPACE_IMAGE:?use --env-file images.lock for a release or --env-file dev.env for a local build}
@@ -488,7 +517,8 @@ services:
     # bphome's secrets (Task 1.7, plan Revision 6, calls 1 and 8): copies of the
     # probe-only store passwords and the derived read-only Qdrant token, nothing
     # else. The home app's collector reads them for the store lights; the page
-    # never carries them (tests/container/test_home.py).
+    # never carries them (tests/container/test_home.py). Task 2.2 (M11) adds the
+    # copy of memory-dashboard's read-only token, for the Memory panel.
     group_add: ["7005"]
     ports:
       - "127.0.0.1:${BP_FRONT_PORT:-8080}:8080"

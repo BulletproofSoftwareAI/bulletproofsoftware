@@ -38,7 +38,7 @@ REGEN = "python3 tests/unit/golden/regen.py --i-reviewed-the-diff"
 # Plan Revision 8: python-services became event-router (one container per service); Task 2.7
 # added a2a-gateway's container; Task 2.2 memory's and its setup's (M4, M6).
 SERVICES = {"init", "firststart", "postgres", "qdrant", "valkey", "event-router", "a2a-gateway",
-            "memory", "memory-setup", "workspace", "front"}
+            "memory", "memory-setup", "memory-dashboard", "workspace", "front"}
 # The files `docker compose` reads on its own, next to compose.yaml, when no -f is given.
 OVERRIDE_FILES = ("compose.override.yaml", "compose.override.yml",
                   "docker-compose.override.yaml", "docker-compose.override.yml")
