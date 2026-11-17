@@ -46,6 +46,30 @@ PLACEHOLDERS = ROOTFS / "etc" / "placeholders.txt"
 SHELLS = ("/bin/sh", "/bin/dash")
 
 
+# Task 2.10 review 1: the shipped step wrappers name their interpreter (PYTHON=) and the
+# script they run with a key (SCRIPT=) as constants, so a test runs a copy with those two
+# lines replaced (step A's pattern); the image never ships such a copy.
+WRAPPERS = {TOKEN_STEP: "qdrant-token", QDRANT_STEP: "qdrant-collection",
+            QDRANT_CHECK: "qdrant-collection", PG_STEP: "pg-health-role",
+            PG_CHECK: "pg-health-role"}
+
+
+def patched_step(src: Path, dest: Path, python: str | None = None,
+                 script: str | None = None) -> Path:
+    """A copy of the wrapper ``src`` at ``dest`` whose PYTHON= and SCRIPT= lines (exactly
+    one of each) name ``python`` and ``script`` (unchanged where None)."""
+    lines = src.read_text().splitlines(keepends=True)
+    for prefix, value in (("PYTHON=", python), ("SCRIPT=", script)):
+        at = [i for i, line in enumerate(lines) if line.startswith(prefix)]
+        assert len(at) == 1, f"{src.name}: want one {prefix} line, found {len(at)}"
+        if value is not None:
+            lines[at[0]] = f"{prefix}{value}\n"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text("".join(lines))
+    dest.chmod(0o755)
+    return dest
+
+
 def service_gid() -> int:
     others = sorted(set(os.getgroups()) - {os.getgid()})
     return others[-1] if others else os.getgid()
@@ -69,18 +93,42 @@ class Env:
         self.derived = tmp / "derived-secrets"
         self.derived.write_text("# service name\n")
         self.extra: dict[str, str] = {}
+        # What a wrapper's test copy runs (WRAPPERS): the script per helper name, and the
+        # interpreter per wrapper (the PG wrappers keep the shipped venv path by default).
+        self.libs = {"qdrant-token": QDRANT_TOKEN, "qdrant-collection": QDRANT_COLLECTION,
+                     "pg-health-role": PG_ROLE}
+        self.pythons: dict[Path, str] = {TOKEN_STEP: sys.executable, QDRANT_STEP: sys.executable,
+                                         QDRANT_CHECK: sys.executable}
 
     def environ(self) -> dict[str, str]:
         env = {k: v for k, v in os.environ.items() if not k.startswith("BP_")}
         env.update(BP_SECRETS_DIR=str(self.root), BP_SECRET_GROUPS=str(self.groups),
                    BP_PLACEHOLDERS=str(PLACEHOLDERS), BP_SECRETS_LIST=str(self.list),
                    BP_SECRET=str(SECRET), BP_SHARED_SECRETS=str(self.shared),
-                   BP_DERIVED_SECRETS=str(self.derived), BP_PYTHON=sys.executable,
-                   BP_QDRANT_TOKEN=str(QDRANT_TOKEN))
+                   BP_DERIVED_SECRETS=str(self.derived), BP_PYTHON=sys.executable)
         env.update(self.extra)
         return env
 
+    def wrapper(self, script: Path, dest: Path | None = None) -> Path:
+        """The test copy of a shipped wrapper (WRAPPERS) that runs this test's interpreter
+        and script."""
+        return patched_step(script, dest or self.tmp / "wrappers" / script.name,
+                            self.pythons.get(script), str(self.libs[WRAPPERS[script]]))
+
+    def firststart_dir(self) -> Path:
+        """The shipped first-start steps, the wrappers among them as test copies."""
+        d = self.tmp / "firststart"
+        d.mkdir(exist_ok=True)
+        for f in sorted((ROOTFS / "lib" / "firststart").iterdir()):
+            if f in WRAPPERS:
+                self.wrapper(f, d / f.name)
+            else:
+                shutil.copy2(f, d / f.name)
+        return d
+
     def run(self, script: Path, *args: str, timeout: float = 60) -> subprocess.CompletedProcess:
+        if script in WRAPPERS:
+            script = self.wrapper(script)
         return subprocess.run([self.shell, str(script), *args], env=self.environ(),
                               capture_output=True, text=True, timeout=timeout)
 
@@ -229,7 +277,7 @@ def test_runner_runs_the_real_steps(env, tmp_path):
     mountinfo.write_text(
         f"1 0 0:1 /docker/volumes/s/_data {env.root} rw - ext4 /dev/vda1 rw\n"
         f"2 0 0:1 /Users/me/folder {vol} rw - fakeowner /run/host_mark rw\n")
-    env.extra.update(BP_FIRSTSTART_DIR=str(ROOTFS / "lib" / "firststart"),
+    env.extra.update(BP_FIRSTSTART_DIR=str(env.firststart_dir()),
                      BP_VOLUME_MOUNTS=str(mounts), BP_MOUNTINFO=str(mountinfo))
     env.shared.write_text("postgres superuser bphome\n")
     env.derived.write_text("bphome qdrant-token\n")
@@ -474,11 +522,11 @@ def test_token_step_refuses_an_absent_or_placeholder_key(env, key, code, message
 
 
 def test_token_step_needs_its_python_and_script(env):
-    env.extra["BP_PYTHON"] = str(env.tmp / "no-python")
+    env.pythons[TOKEN_STEP] = str(env.tmp / "no-python")
     proc = env.run(TOKEN_STEP)
     assert proc.returncode == 2 and "is missing or not executable" in proc.stderr
-    env.extra["BP_PYTHON"] = sys.executable
-    env.extra["BP_QDRANT_TOKEN"] = str(env.tmp / "no-script")
+    env.pythons[TOKEN_STEP] = sys.executable
+    env.libs["qdrant-token"] = env.tmp / "no-script"
     proc = env.run(TOKEN_STEP)
     assert proc.returncode == 2 and "is missing" in proc.stderr
 
@@ -1101,8 +1149,8 @@ def test_default_mode_ignores_markers_and_writes_no_state(env, steps):
 # check is GET 200 only. A fake Qdrant on loopback answers from a script per request.
 # The shipped helper has no endpoint override (review of S3, finding 2): it always talks
 # to qdrant:6333. The tests reach the fake through a copy of the helper, written here,
-# whose one ENDPOINT line names the fake; the wrapper runs it through
-# BP_QDRANT_COLLECTION. The image never ships such a copy.
+# whose one ENDPOINT line names the fake; the wrapper's test copy runs it (its SCRIPT=
+# line, Task 2.10 review 1). The image never ships such a copy.
 
 COLLECTION_PATH = "/collections/bp_health"
 COLLECTION_BODY = {"vectors": {"size": 1, "distance": "Dot"}}
@@ -1180,7 +1228,7 @@ def qdrant(env):
         fake = FakeQdrant(answers)
         servers.append(fake)
         copy = helper_pointed_at(env.tmp / f"qdrant-collection-{fake.port}", fake.port)
-        env.extra.update(BP_QDRANT_COLLECTION=str(copy))
+        env.libs["qdrant-collection"] = copy
         return fake
 
     yield start
@@ -1253,8 +1301,7 @@ def test_qdrant_shipped_helper_ignores_endpoint_variables(env, qdrant_key, scrip
     (here the fake, ready to record the key) change nothing: the fake gets no request and
     the helper reports qdrant:6333 (unreachable on this host)."""
     fake = FakeQdrant({"GET": [404], "PUT": [200]})
-    env.extra.update(BP_QDRANT_COLLECTION=str(QDRANT_COLLECTION), BP_QDRANT_HOST="127.0.0.1",
-                     BP_QDRANT_PORT=str(fake.port))
+    env.extra.update(BP_QDRANT_HOST="127.0.0.1", BP_QDRANT_PORT=str(fake.port))
     try:
         proc = env.run(script, timeout=60)
     finally:
@@ -1295,12 +1342,12 @@ def test_qdrant_step_through_the_runner_once_skipped_then_stale(env, qdrant, qdr
     the collection is there; stale and created again when it is gone (a replaced volume)."""
     steps = env.tmp / "steps"
     steps.mkdir()
-    for f in (QDRANT_STEP, QDRANT_CHECK):
-        shutil.copy2(f, steps / f.name)
     state = env.tmp / "state"
     state.mkdir()
     env.extra.update(BP_FIRSTSTART_DIR=str(steps), BP_STATE_DIR=str(state))
     fake = qdrant({"GET": [404], "PUT": [200]})
+    for f in (QDRANT_STEP, QDRANT_CHECK):  # after the fake: the copies run its helper
+        env.wrapper(f, steps / f.name)
     first = env.run(RUNNER, "stores")
     assert first.returncode == 0, first.stderr
     assert fake.calls() == [("GET", COLLECTION_PATH), ("PUT", COLLECTION_PATH)]
@@ -1730,7 +1777,7 @@ def test_pg_role_refuses_unknown_arguments(pg):
 
 @pytest.mark.parametrize("script", [PG_STEP, PG_CHECK], ids=lambda p: p.suffix)
 def test_pg_step_wrappers_need_the_venv_interpreter(env, script):
-    env.extra["BP_PG_PYTHON"] = str(env.tmp / "no-venv-python")
+    env.pythons[script] = str(env.tmp / "no-venv-python")
     proc = env.run(script)
     assert proc.returncode == 2
     assert "is missing or not executable" in proc.stderr
@@ -1740,5 +1787,42 @@ def test_pg_step_wrappers_need_the_venv_interpreter(env, script):
                          ids=["sh", "check"])
 def test_pg_step_wrappers_exec_the_helper_in_the_venv(script, args):
     text = script.read_text()
-    assert 'PYTHON=${BP_PG_PYTHON:-/opt/bp/venv/bin/python3}' in text
+    assert "\nPYTHON=/opt/bp/venv/bin/python3\n" in text
+    assert "\nSCRIPT=/opt/bp/lib/pg-health-role\n" in text
     assert f'exec "$PYTHON" -I "$SCRIPT"{args} </dev/null' in text
+
+
+# --- Task 2.10 review 1: no variable selects the code a step runs with a key --------------
+
+FIRSTSTART_FILES = sorted(p for d in (ROOTFS / "lib").glob("firststart*") for p in d.iterdir())
+CODE_VARIABLES = ("BP_PYTHON", "BP_PK_COLLECTION", "BP_QDRANT_TOKEN", "BP_QDRANT_COLLECTION",
+                  "BP_PG_PYTHON", "BP_PG_ROLE")
+
+
+@pytest.mark.parametrize("path", FIRSTSTART_FILES, ids=lambda p: p.name)
+def test_no_first_start_file_lets_the_environment_choose_its_code(path):
+    """Every first-start step and check names its interpreter and script as absolute
+    constants; none reads a variable for either (BP_SECRET, the secret helper's root, is the
+    stack's own mechanism and out of this rule)."""
+    text = path.read_text()
+    for line in text.splitlines():
+        if line.startswith(("PYTHON=", "SCRIPT=")):
+            assert re.fullmatch(r"(PYTHON|SCRIPT)=/[A-Za-z0-9/._-]+", line), (path.name, line)
+    for name in CODE_VARIABLES:
+        assert f"${{{name}" not in text and f"${name}" not in text, (path.name, name)
+
+
+@pytest.mark.parametrize("script", sorted(WRAPPERS), ids=lambda p: p.name)
+def test_a_shipped_wrapper_ignores_variables_that_name_code(env, script):
+    """Behaviour: variables that once chose the interpreter and the script, pointed at a
+    planted script that records it ran, change nothing. The shipped wrapper looks for its
+    own constants (absent on this host: exit 2) and the planted script never runs."""
+    ran = env.tmp / "planted-ran"
+    planted = env.tmp / "planted.py"
+    planted.write_text(f"open({str(ran)!r}, 'w').write('ran')\n")
+    env.extra.update({name: str(planted if name not in ("BP_PYTHON", "BP_PG_PYTHON")
+                                else sys.executable) for name in CODE_VARIABLES})
+    proc = subprocess.run([env.shell, str(script)], env=env.environ(), capture_output=True,
+                          text=True, timeout=60)
+    assert not ran.exists(), "a variable chose the code the step ran"
+    assert proc.returncode == 2, (proc.returncode, proc.stderr)

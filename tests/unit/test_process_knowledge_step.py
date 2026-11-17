@@ -16,8 +16,9 @@ under Task 2.1's contract for store steps:
     qdrant:6333, one constant ENDPOINT line; nothing in the environment selects where it
     goes, and BP_SECRET is the only variable the helper reads.
 These tests drive both scripts against a fake Qdrant that keeps state, through a test copy
-of the helper whose ENDPOINT line names the fake (passed with the wrapper's
-BP_PK_COLLECTION); the image ships no such copy.
+of the helper whose ENDPOINT line names the fake, run by a test copy of the wrapper whose
+PYTHON= and SCRIPT= lines name this interpreter and that helper (the shipped wrappers name
+both as constants, Task 2.10 review 1); the image ships no such copy.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 from pathlib import Path
 
@@ -151,12 +153,26 @@ def pointed(tmp_path):
     return make
 
 
+def patched_wrapper(script: Path, dest: Path, python: str, collection: Path) -> Path:
+    """A copy of the shipped wrapper ``script`` whose one PYTHON= and one SCRIPT= line name
+    ``python`` and ``collection``."""
+    lines = script.read_text().splitlines(keepends=True)
+    for prefix, value in (("PYTHON=", python), ("SCRIPT=", str(collection))):
+        at = [i for i, line in enumerate(lines) if line.startswith(prefix)]
+        assert len(at) == 1, f"{script.name}: want one {prefix} line, found {len(at)}"
+        lines[at[0]] = f"{prefix}{value}\n"
+    dest.write_text("".join(lines))
+    dest.chmod(0o755)
+    return dest
+
+
 def run(script: Path, collection: Path, helper_path: Path,
         **env: str) -> subprocess.CompletedProcess:
-    proc = subprocess.run(["/bin/sh", str(script)], capture_output=True, text=True, timeout=60,
-                          env={"PATH": os.environ["PATH"], "BP_PYTHON": sys.executable,
-                               "BP_PK_COLLECTION": str(collection),
-                               "BP_SECRET": str(helper_path), **env})
+    with tempfile.TemporaryDirectory() as d:
+        copy = patched_wrapper(script, Path(d) / script.name, sys.executable, collection)
+        proc = subprocess.run(["/bin/sh", str(copy)], capture_output=True, text=True,
+                              timeout=60, env={"PATH": os.environ["PATH"],
+                                               "BP_SECRET": str(helper_path), **env})
     assert KEY not in proc.stdout + proc.stderr, "the key reached the output"
     return proc
 
@@ -390,3 +406,24 @@ def test_the_step_follows_the_store_step_contract():
     # Step number 90 is process-knowledge's, and only this step uses it.
     assert sorted(p.name for p in STEP.parent.iterdir() if p.name.startswith("90-")) == [
         "90-process-knowledge-collection.check", "90-process-knowledge-collection.sh"]
+
+
+@pytest.mark.parametrize("script", [STEP, CHECK], ids=["sh", "check"])
+def test_the_wrappers_name_their_interpreter_and_script_as_constants(script, tmp_path):
+    """Task 2.10 review 1: no variable chooses the code that runs with Qdrant's key. The
+    shipped wrapper reads neither BP_PYTHON nor BP_PK_COLLECTION; pointed at a planted
+    script, it still looks for its own (absent on this host: exit 2) and the planted one
+    never runs."""
+    text = script.read_text()
+    assert "\nPYTHON=/usr/bin/python3\n" in text
+    assert "\nSCRIPT=/opt/bp/lib/process-knowledge-collection\n" in text
+    for name in ("BP_PYTHON", "BP_PK_COLLECTION"):
+        assert name not in text, name
+    ran = tmp_path / "planted-ran"
+    planted = tmp_path / "planted.py"
+    planted.write_text(f"open({str(ran)!r}, 'w').write('ran')\n")
+    proc = subprocess.run(["/bin/sh", str(script)], capture_output=True, text=True, timeout=60,
+                          env={"PATH": os.environ["PATH"], "BP_PYTHON": sys.executable,
+                               "BP_PK_COLLECTION": str(planted)})
+    assert not ran.exists(), "a variable chose the code the step ran"
+    assert proc.returncode == 2, (proc.returncode, proc.stderr)
