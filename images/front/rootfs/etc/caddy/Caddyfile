@@ -45,6 +45,14 @@
 #                          (X-Docs-Token or a bearer token), which no browser holds.
 #                          Its own pages are not shown at /docs, which stays the
 #                          home app's page.
+#   /api/compliance/readyz, /api/compliance/v1/summary
+#                          compliance's bpcd (Task 2.3), through its own
+#                          container's relay on :8180 (plan Revision 8), prefix
+#                          stripped: its ledger health and the read-only summary
+#                          the Compliance panel will show, GET and HEAD only (405
+#                          here otherwise). bpcd checks the summary token itself.
+#                          Its ingest API and portal answer 404 here; /compliance
+#                          stays the home app's page.
 #   anything else          404
 {
 	admin off
@@ -89,6 +97,15 @@
 
 	handle_path /api/docs-portal/* {
 		reverse_proxy docs-portal:8180
+	}
+
+	@compliance path /api/compliance/readyz /api/compliance/v1/summary
+	handle @compliance {
+		@compliance_write not method GET HEAD
+		header @compliance_write Allow "GET, HEAD"
+		respond @compliance_write "method not allowed" 405
+		uri strip_prefix /api/compliance
+		reverse_proxy compliance:8180
 	}
 
 	handle {
