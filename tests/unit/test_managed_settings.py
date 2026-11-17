@@ -466,6 +466,48 @@ def test_nothing_else_in_the_image_defines_claude_code_settings():
         assert want in step, want
 
 
+# The plugin seed's files (slice S5) that carry a name the search refuses and are not settings
+# sources. Found when S4 and S5 were merged: the merged image failed this very step.
+KNOWN_SEED_FILES = (
+    # context-guard's own MCP declaration, a plugin component; the managed MCP allow-list
+    # (allowedMcpServers, allowManagedMcpServersOnly) governs it like any other server.
+    "/opt/bp/claude-seed/marketplace/plugins/context-guard/.mcp.json",
+    # governance's test fixtures (its change_impact and scripts suites ship whole).
+    "/opt/bp/claude-seed/marketplace/plugins/governance/change_impact/tests/fixtures/"
+    "managed-settings.sample.json",
+    "/opt/bp/claude-seed/marketplace/plugins/governance/change_impact/tests/fixtures/"
+    "managed-settings.workstation-2.sample.json",
+    "/opt/bp/claude-seed/marketplace/plugins/governance/scripts/tests/fixtures/"
+    "managed-settings.pre-hardening.json",
+)
+
+
+def test_the_settings_search_excepts_exactly_the_known_seed_files():
+    """The image-wide search for other settings sources lets through exactly KNOWN_SEED_FILES
+    and nothing else: each named by its full path (no pattern, no directory), each inside the
+    root-owned seed, each a plugin's .mcp.json at a plugin root or a managed-settings*.json under
+    a tests/fixtures directory, and each required to exist as a regular file (so the list fails
+    the build instead of going stale when a governance bump moves one). Every other hit still
+    fails the build."""
+    step = managed_step()
+    m = re.search(r'seedp=(\S+); +known="([^"]*)"', step)
+    assert m, "the step names its known seed files in one list"
+    seedp, listed = m.group(1), m.group(2).split()
+    assert seedp == "/opt/bp/claude-seed/marketplace/plugins"
+    paths = tuple(p.replace("$seedp", seedp) for p in listed)
+    assert paths == KNOWN_SEED_FILES
+    for p in paths:
+        assert "*" not in p and "?" not in p and ".." not in p.split("/"), p
+        rel = p.removeprefix(seedp + "/").split("/")
+        name = rel[-1]
+        assert (len(rel) == 2 and name == ".mcp.json") or (
+            name.startswith("managed-settings") and name.endswith(".json")
+            and rel[-3:-1] == ["tests", "fixtures"]), p
+    assert 'for k in $known; do [ -f "$k" ] && [ ! -L "$k" ]' in step
+    assert 'grep -vxF "$k"' in step
+    assert '[ -z "$other" ] || { echo "another Claude Code settings source: $other"' in step
+
+
 def test_the_image_users_cannot_write_it():
     """Root-owned with group root and no group or world write bit, in root 0755 directories up
     to /, so none of the image's users (bpstate 7300, bp 7400, claude-install 7401) can change,
