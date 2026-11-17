@@ -159,3 +159,33 @@ def test_nothing_under_opt_bp_is_writable_by_any_service_user():
 @pytest.mark.parametrize("arg", ["PYTHONDONTWRITEBYTECODE=1"])
 def test_the_runtime_writes_no_bytecode_on_the_read_only_root(arg):
     assert ("ENV", arg) in stages()[1]
+
+
+# --- Task 2.2, M2: the image as memory's role (plan Revision 8, owner's answer 3) ------------
+#
+# memory's governance HTTP (uid 7500) is the first and, in release one, the only service of
+# this image: compose's `memory` block builds it (ROLE_BUILDER), and the image's default user is
+# that container's. agent-economics is out of release one (scope cut of 2026-11-17), so nothing
+# here names it.
+BUILDER = ("memory", "7500")
+
+
+def test_the_dockerfile_copies_exactly_the_gateway_files_from_python_services():
+    """M2: the gateway, its self-check, run-bounded and bin/healthcheck come from
+    images/python-services/rootfs through the one named context, and nothing else does."""
+    copies = [rest.split()[1:] for word, rest in stages()[1]
+              if word == "COPY" and rest.startswith("--from=bpgateway ")]
+    assert copies == [[f, f"/{f}"] for f in GATEWAY_FILES], copies
+    assert not [rest for word, rest in stages()[0] if "bpgateway" in rest]
+
+
+def test_the_default_user_is_the_builder_container_s():
+    runtime = stages()[1]
+    users = [rest for word, rest in runtime if word == "USER"]
+    assert users == [f"{BUILDER[1]}:{BUILDER[1]}"], users
+
+
+def test_agent_economics_is_not_part_of_this_release():
+    for path in (DOCKERFILE, TABLE):
+        assert "agent-economics" not in path.read_text(), path
+    assert not (NODE / "rootfs" / "opt" / "bp" / "services" / "agent-economics").exists()

@@ -37,8 +37,10 @@ EXEMPT = {"browser"}
 # single-version check can never pass vacuously).
 # -workspace carries Python only in this build (Task 1.8: the exporter); Node arrives
 # with Claude Code in Milestone 4, and this entry gains it then.
-REQUIRED = {"python-services": {"python"}, "front": {"python"}, "node-services": {"node"},
-            "workspace": {"python"}}
+# -node-services carries the stack's one Python too, for the gateway (plan Revision 8, owner's
+# answer 3; Task 2.2, M2).
+REQUIRED = {"python-services": {"python"}, "front": {"python"},
+            "node-services": {"python", "node"}, "workspace": {"python"}}
 PY_VERSION = re.compile(r"Python 3\.14\.\d+")
 NODE_VERSION = re.compile(r"v26\.\d+\.\d+")
 FIND_RUNTIMES = r"""
