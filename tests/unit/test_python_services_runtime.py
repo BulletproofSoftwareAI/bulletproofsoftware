@@ -2004,6 +2004,79 @@ def test_an_unknown_counter_is_reported_never_a_crash(start_gateway, tmp_path, r
     assert gw.proc.poll() is None
 
 
+COUNTER_READ_CAP = 64 * 1024
+
+
+@pytest.mark.parametrize("target", ["memory.events", "proc-self-cgroup"])
+@pytest.mark.parametrize("kind", ["symlink", "fifo", "directory", "oversized", "unreadable"])
+def test_an_unusable_cgroup_file_is_an_unknown_counter(start_gateway, tmp_path, router, target,
+                                                       kind):
+    """Task 2.11 review 1, finding 1: the two cgroup inputs are opened without following a
+    link and without blocking, must be regular files, and are read up to 64 KiB. A link
+    (even to a forged memory.events whose count rises), a FIFO (which would block the
+    gateway's start), a directory, a file over the cap or an unreadable one is an unknown
+    counter: the gateway starts and keeps serving, says why, and calls no kill "out of
+    memory". The gateway's start is bounded by the start_gateway fixture (15 s)."""
+    if kind == "unreadable" and os.geteuid() == 0:
+        pytest.skip("root reads a file of mode 000")
+    root = tmp_path / "cg"
+    cg = FakeCgroup(root)
+    path = cg.events if target == "memory.events" else cg.proc
+    good = EVENTS.format(kill=0) if target == "memory.events" else "0::/\n"
+    forged = root / "forged"
+    forged.write_text(good)
+    bump_forged = f"{sys.executable} -I {root / 'bump.py'} {forged}; "
+    path.unlink()
+    if kind == "symlink":
+        path.symlink_to(forged)
+    elif kind == "fifo":
+        os.mkfifo(path)
+    elif kind == "directory":
+        path.mkdir()
+    elif kind == "oversized":
+        filler = "x 0\n" if target == "memory.events" else "1:name=x:/\n"
+        path.write_text(good + filler * (COUNTER_READ_CAP // len(filler) + 1))
+        assert path.stat().st_size > COUNTER_READ_CAP
+    else:
+        path.write_text(good)
+        path.chmod(0)
+    why = {"symlink": f"{path}: a symbolic link, not read",
+           "fifo": f"{path}: not a regular file",
+           "directory": f"{path}: not a regular file",
+           "oversized": f"{path}: larger than {COUNTER_READ_CAP} bytes",
+           "unreadable": f"cannot read {path}: PermissionError"}[kind]
+    flag = tmp_path / "go"
+    # The run raises the forged counter (what a link could fake) and is killed by SIGKILL.
+    run = f"while [ ! -e {flag} ]; do sleep 0.05; done; {bump_forged}kill -9 $$"
+    gw, _ = oom_gateway(start_gateway, tmp_path, router, cg, run=run)
+    assert f"out-of-memory counter: unknown: {why}" in gw.stderr(), gw.stderr()
+    flag.touch()
+    wait_until(lambda: "; restart 1 in 1 s" in gw.stderr(), timeout_s=30)
+    for _ in range(2):
+        entry = services_report(gw)[1]["services"][0]
+        assert entry["last_exit"] == "killed by signal 9 (SIGKILL)", entry
+        assert entry["oom"]["unknown"] == why, entry
+        assert (entry["oom"]["kills"], entry["oom"]["service_kills"]) == (None, 0), entry
+        assert "out of memory" not in entry["reason"], entry
+    assert gw.proc.poll() is None
+
+
+def test_the_counter_reader_reads_size_zero_pseudo_files(tmp_path):
+    """cgroup and proc pseudo-files are regular files that report size 0: the reader reads
+    to the end of the file, never by its size."""
+    gw_mod = load_gateway()
+    small = tmp_path / "events"
+    small.write_text("oom_kill 3\n")
+    assert gw_mod.read_counter_file(small) == "oom_kill 3\n"
+    assert gw_mod.COUNTER_READ_CAP == COUNTER_READ_CAP
+    exact = tmp_path / "exact"
+    exact.write_text("x" * COUNTER_READ_CAP)
+    assert len(gw_mod.read_counter_file(exact)) == COUNTER_READ_CAP
+    if sys.platform.startswith("linux"):
+        assert os.stat("/proc/self/cgroup").st_size == 0
+        assert gw_mod.read_counter_file(Path("/proc/self/cgroup")).strip()
+
+
 def test_the_child_s_oom_score_is_raised_above_the_gateway_s():
     """The gateway must outlive an OOM to report it: its child (and what the child starts)
     gets oom_score_adj 500 above the gateway's own, never past the kernel's 1000."""
