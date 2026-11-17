@@ -749,8 +749,10 @@ def test_real_node_lock_passes_the_installer_with_the_runtime_lock(fake):
     index += [(m["name"], m["rb_ver"], stamp(m["rb_built"])) for m in rows if m["rb_ver"]]
     installed = [f"{m['name']}-{m['ver']}" for m in rows]
     pyver = "Python " + next(m["ver"] for m in rows if m["name"] == "python-3.14").split("_")[0]
+    # The build runs when the Python lock's cutoff (2026-11-02, the libexpat1 re-pin) is 14
+    # days old, as in test_real_lock_passes_the_installer.
     proc = fake.run(LOCK.read_text(), installed, pyver=pyver, index=index,
-                    extra=(NODE_LOCK.read_text(),))
+                    extra=(NODE_LOCK.read_text(),), now="2026-11-16T12:00:00")
     assert proc.returncode == 0, proc.stderr
     assert len(fake.add_args()) == len(rows) + 2
     assert proc.stdout.endswith(f"install_wolfi_python: {len(rows)} packages installed as "
@@ -826,7 +828,7 @@ def test_real_npm_lock_passes_the_installer_with_both_runtime_locks(fake):
     installed = [f"{m['name']}-{m['ver']}" for m in rows]
     pyver = "Python " + next(m["ver"] for m in rows if m["name"] == "python-3.14").split("_")[0]
     proc = fake.run(LOCK.read_text(), installed, pyver=pyver, index=index,
-                    extra=(NODE_LOCK.read_text(), NPM_LOCK.read_text()))
+                    extra=(NODE_LOCK.read_text(), NPM_LOCK.read_text()), now="2026-11-16T12:00:00")
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.endswith(f"install_wolfi_python: {len(rows)} packages installed as "
                                 f"locked; {pyver}, node v26.12.1\n"), proc.stdout
