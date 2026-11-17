@@ -30,13 +30,15 @@ import subprocess
 import sys
 import tempfile
 import threading
+import tomllib
 from pathlib import Path
 
 import re
 
 import pytest
 
-LIB = Path(__file__).resolve().parents[2] / "images" / "init" / "rootfs" / "opt" / "bp" / "lib"
+REPO = Path(__file__).resolve().parents[2]
+LIB = REPO / "images" / "init" / "rootfs" / "opt" / "bp" / "lib"
 STEP = LIB / "firststart-stores" / "90-process-knowledge-collection.sh"
 CHECK = LIB / "firststart-stores" / "90-process-knowledge-collection.check"
 SCRIPT = LIB / "process-knowledge-collection"
@@ -427,3 +429,17 @@ def test_the_wrappers_name_their_interpreter_and_script_as_constants(script, tmp
                                "BP_PK_COLLECTION": str(planted)})
     assert not ran.exists(), "a variable chose the code the step ran"
     assert proc.returncode == 2, (proc.returncode, proc.stderr)
+
+
+# The release whose ingest.py and server.py this step's collection was checked against:
+# `process_knowledge`, the default model's 384 dimensions, Cosine, keyword indexes on `id`
+# and `domain`. A components.lock bump fails here until the new release's ingest.py has been
+# read again and this pair moved with it.
+CHECKED_AGAINST = ("v1.0.5", "46a08b86fa183d554af13cc99858b20af815b402")
+
+
+def test_the_collection_was_checked_against_the_locked_release():
+    lock = tomllib.loads((REPO / "components.lock").read_text())["components"]
+    entry = lock["process-knowledge-mcp"]
+    assert (entry["tag"], entry["commit"]) == CHECKED_AGAINST
+    assert f"process-knowledge-mcp {CHECKED_AGAINST[0]} (components.lock)" in SCRIPT.read_text()
