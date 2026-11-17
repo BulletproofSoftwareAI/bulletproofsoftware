@@ -522,7 +522,8 @@ def test_no_service_token_in_browser(stack_factory):
                 status, headers, body = stack.fetch(method, path)
                 blobs.append((f"{method} {path} via Caddy", body + json.dumps(headers)))
         for method, path, _, headers, body in direct(
-                stack, [(m, p) for p in [*paths, "/healthz/home"] for m in ("GET", "HEAD", "POST")]):
+                stack, [(m, p) for p in [*paths, "/healthz/home"] for m in ("GET", "HEAD", "POST")],
+                session=True):
             blobs.append((f"{method} {path} direct", body + json.dumps(headers)))
         for label, value in values.items():
             for form in forms(value):
