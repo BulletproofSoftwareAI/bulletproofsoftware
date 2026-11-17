@@ -60,7 +60,7 @@ class Env:
         self.gid = service_gid()
         self.groups = tmp / "secret-groups"
         self.groups.write_text(f"# service gid\npostgres {self.gid}\nqdrant {self.gid}\n"
-                               f"bphome {self.gid}\n")
+                               f"bphome {self.gid}\nmemory-dashboard {self.gid}\n")
         self.list = tmp / "secrets.list"
         self.list.write_text("# service name\n\npostgres superuser\n  qdrant api-key  \n")
         # Empty tables by default; the copy and token tests fill them.
@@ -425,18 +425,30 @@ def verify_token(token: str, key: str) -> dict:
     return json.loads(b64decode(body))
 
 
+# The tokens lib/qdrant-token derives, in its order: the home app's light reads one
+# collection (Task 1.7); memory's dashboard reads every collection and writes none (Task 2.2,
+# M8 and M9: the derived read-only token instead of Qdrant's key).
+TOKENS = (("bphome", {"access": [{"collection": "bp_health", "access": "r"}]}),
+          ("memory-dashboard", {"access": "r"}))
+
+
+def token_lines(verb: str) -> str:
+    return "".join(f"secret: {verb} {service}/qdrant-token\n" for service, _ in TOKENS)
+
+
 def test_token_step_derives_a_read_only_scoped_token(env):
     assert env.run(STEP).returncode == 0
     proc = env.run(TOKEN_STEP)
     assert (proc.returncode, proc.stdout) == (0, ""), proc.stderr
-    assert proc.stderr == "secret: stored bphome/qdrant-token\n"
+    assert proc.stderr == token_lines("stored")
     key = (env.root / "qdrant" / "api-key").read_text()
-    path = env.root / "bphome" / "qdrant-token"
-    token = path.read_text()
-    # Read access to one collection only; no expiry (see lib/qdrant-token).
-    assert verify_token(token, key) == {"access": [{"collection": "bp_health", "access": "r"}]}
-    assert key not in proc.stderr and token not in proc.stderr
-    assert (stat.S_IMODE(path.stat().st_mode), path.stat().st_gid) == (0o440, env.gid)
+    for service, claims in TOKENS:
+        path = env.root / service / "qdrant-token"
+        token = path.read_text()
+        # Read access only (one collection for bphome); no expiry (see lib/qdrant-token).
+        assert verify_token(token, key) == claims, service
+        assert key not in proc.stderr and token not in proc.stderr
+        assert (stat.S_IMODE(path.stat().st_mode), path.stat().st_gid) == (0o440, env.gid)
 
 
 def test_token_follows_the_key_and_a_rerun_keeps_it(env):
@@ -445,17 +457,19 @@ def test_token_follows_the_key_and_a_rerun_keeps_it(env):
     path = env.root / "bphome" / "qdrant-token"
     first = path.read_text()
     again = env.run(TOKEN_STEP)
-    assert (again.returncode, again.stderr) == (0, "secret: kept bphome/qdrant-token\n")
+    assert (again.returncode, again.stderr) == (0, token_lines("kept"))
     assert path.read_text() == first
     key_file = env.root / "qdrant" / "api-key"
     key_file.chmod(0o640)
     key_file.write_text("K" * 43)
     key_file.chmod(0o440)
     rotated = env.run(TOKEN_STEP)
-    assert (rotated.returncode, rotated.stderr) == (0, "secret: replaced bphome/qdrant-token\n")
+    assert (rotated.returncode, rotated.stderr) == (0, token_lines("replaced"))
     token = path.read_text()
     assert token != first
     assert verify_token(token, "K" * 43)["access"] == [{"collection": "bp_health", "access": "r"}]
+    assert verify_token((env.root / "memory-dashboard" / "qdrant-token").read_text(),
+                        "K" * 43) == {"access": "r"}
 
 
 @pytest.mark.parametrize("key, code, message", [
@@ -471,6 +485,7 @@ def test_token_step_refuses_an_absent_or_placeholder_key(env, key, code, message
     assert proc.returncode == code, proc.stderr
     assert message in proc.stderr
     assert not (env.root / "bphome").exists()
+    assert not (env.root / "memory-dashboard").exists()
 
 
 def test_token_step_needs_its_python_and_script(env):
@@ -506,13 +521,19 @@ def test_shipped_tables_name_the_bphome_credentials():
                                       # and the setup's two copies.
                                       ["qdrant", "api-key", "memory"],
                                       ["memory", "pg-password", "memory-setup"],
-                                      ["qdrant", "api-key", "memory-setup"]]
+                                      ["qdrant", "api-key", "memory-setup"],
+                                      # Task 2.2, M8, M9 and M11: the dashboard's two pools,
+                                      # and its read token for the Memory panel.
+                                      ["memory", "pg-password", "memory-dashboard"],
+                                      ["memory-dashboard", "read-token", "bphome"]]
     assert ["project-state", "token"] in rows("secrets")
-    assert rows("derived-secrets") == [["bphome", "qdrant-token"]]
+    assert rows("derived-secrets") == [[service, "qdrant-token"] for service, _ in TOKENS]
     assert ["postgres", "bp-health"] in rows("secrets") and ["valkey", "health"] in rows("secrets")
     script = QDRANT_TOKEN.read_text()
     assert script.startswith("#!/usr/bin/python3 -I\n") and os.access(QDRANT_TOKEN, os.X_OK)
-    assert re.search(r'^DEST = \("bphome", "qdrant-token"\)$', script, re.M)
+    assert re.search(r'^NAME = "qdrant-token"$', script, re.M)
+    assert re.findall(r'^    \("([a-z-]+)", (\{.*\})\),$', script, re.M) == [
+        (service, json.dumps(claims)) for service, claims in TOKENS]
 
 
 @pytest.mark.parametrize("script", [RUNNER, HEALTH, STEP, SHARED_STEP, TOKEN_STEP, QDRANT_STEP,

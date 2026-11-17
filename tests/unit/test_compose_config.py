@@ -32,9 +32,10 @@ SERVICE_TREES = {"python-services": PY_SERVICES, "node-services": NODE_SERVICES}
 # Plan Revision 8: one container per service; python-services became event-router (call 9).
 # Task 2.7 added a2a-gateway's container (step B).
 # Task 2.2 (M4, M6) added memory's governance HTTP and its store setup, memory-setup, a
-# one-shot; both run the -node-services role image, which memory builds.
+# one-shot; both run the -node-services role image, which memory builds. Slice B (M8) added
+# memory's dashboard, memory-dashboard, on the -python-services image.
 SERVICES = {"init", "firststart", "postgres", "qdrant", "valkey", "event-router", "a2a-gateway",
-            "memory", "memory-setup", "workspace", "front"}
+            "memory", "memory-setup", "memory-dashboard", "workspace", "front"}
 ONE_SHOT = {"init", "firststart", "memory-setup"}
 STORES = {"postgres", "qdrant", "valkey"}
 OWN_ROLES = {"init", "python-services", "node-services", "workspace", "front"}
@@ -74,7 +75,9 @@ SECRET_DIRS = {"postgres": "postgres", "qdrant": "qdrant", "valkey": "valkey",
                # generates memory's Postgres password there and copies it to firststart.
                "memory": "memory",
                # Task 2.2, M6: the store setup's own directory, copies only (no governance key).
-               "memory-setup": "memory-setup"}
+               "memory-setup": "memory-setup",
+               # Task 2.2, M8 and M9: the dashboard's own directory (group 7010).
+               "memory-dashboard": "memory-dashboard"}
 # The work volume (Task 1.8): the conductor's runs, written by the terminal's user bp
 # from Milestone 4 on, read in this build only by the exporter in -workspace.
 WORK_OWNER = ("7400", "7300", "0750")
@@ -545,12 +548,15 @@ def test_bphome_holds_only_probe_credentials():
     """Plan Revision 6, calls 1 and 8: -front's directory holds the copies of the two
     probe-only store passwords, the derived read-only Qdrant token and (Task 1.8) the
     copy of the project-state exporter's token, and no generated secret of its own;
-    each copy's source stays in its owner's own directory."""
+    each copy's source stays in its owner's own directory. Task 2.2, M9 and M11: plus the
+    copy of memory-dashboard's read-only token, which the Memory panel presents on the
+    dashboard's three GET routes (3 + 1 = 4 copies; the derived token is still one)."""
     assert [r for r in read_table("secrets") if r[0] == "bphome"] == []
     assert sorted(tuple(r) for r in read_table("shared-secrets") if r[2] == "bphome") == [
-        ("postgres", "bp-health", "bphome"), ("project-state", "token", "bphome"),
-        ("valkey", "health", "bphome")]
-    assert [tuple(r) for r in read_table("derived-secrets")] == [("bphome", "qdrant-token")]
+        ("memory-dashboard", "read-token", "bphome"), ("postgres", "bp-health", "bphome"),
+        ("project-state", "token", "bphome"), ("valkey", "health", "bphome")]
+    assert [tuple(r) for r in read_table("derived-secrets") if r[0] == "bphome"] == [
+        ("bphome", "qdrant-token")]
     assert dict(read_table("secret-groups"))["bphome"] == "7005"
     assert services(base())["front"]["group_add"] == ["7005"]
 
@@ -706,15 +712,20 @@ def test_only_the_s6_run_tmpfs_is_exec():
 # Call 2: the uid of each service container (the -python-services image's table
 # images/python-services/rootfs/opt/bp/etc/services) and the port its service binds on its
 # own loopback; the gateway relays :8180 to it and answers health on :8099.
-# Task 2.2, M4: memory, the -node-services image's table (7500), its bridge on 5681.
-SERVICE_UIDS = {"event-router": "7100", "a2a-gateway": "7101", "memory": "7500"}
-LOOPBACK_PORTS = {"event-router": 8085, "a2a-gateway": 8100, "memory": 5681}
+# Task 2.2, M4: memory, the -node-services image's table (7500), its bridge on 5681; M8:
+# memory-dashboard, the -python-services table's 7106, the dashboard on 8092.
+SERVICE_UIDS = {"event-router": "7100", "a2a-gateway": "7101", "memory": "7500",
+                "memory-dashboard": "7106"}
+LOOPBACK_PORTS = {"event-router": 8085, "a2a-gateway": 8100, "memory": 5681,
+                  "memory-dashboard": 8092}
 # Call 4: who may reach each service through its gateway (BP_GATEWAY_ALLOW), only what is
 # built. Every service allows front; a component task adds its callers (Task 2.7 adds
 # a2a-gateway to event-router, Task 2.4 adds event-router to its targets).
 # event-router: a2a-gateway sends its audit events there (Task 2.7, plan Revision 8, call 4).
-# memory: front only (M4); the dashboard and the panel are Task 2.2's slice B.
-REACH = {"event-router": ["front", "a2a-gateway"], "a2a-gateway": ["front"], "memory": ["front"]}
+# memory: front only (M4). memory-dashboard: front only (M8), whose home app reads the
+# Memory panel's numbers from it (M11).
+REACH = {"event-router": ["front", "a2a-gateway"], "a2a-gateway": ["front"], "memory": ["front"],
+         "memory-dashboard": ["front"]}
 # One-shots that share a uid by design (Revision 7): both are the init image as 7000.
 SHARED_UID = {"init", "firststart"}
 
@@ -932,7 +943,7 @@ def test_memory_holds_its_own_secrets_and_the_setup_only_copies():
     adds only its own group; init adds both."""
     groups = dict(read_table("secret-groups"))
     assert (groups["memory"], groups["memory-setup"]) == ("7009", "7017")
-    assert [r for r in read_table("secrets") if r[0].startswith("memory")] == [
+    assert [r for r in read_table("secrets") if r[0] == "memory"] == [
         ["memory", "pg-password"], ["memory", "governance-key"]]
     shared = read_table("shared-secrets")
     assert [r for r in shared if r[2] == "memory"] == [["qdrant", "api-key", "memory"]]
@@ -945,6 +956,43 @@ def test_memory_holds_its_own_secrets_and_the_setup_only_copies():
         assert spec["group_add"] == [groups[name]], name
         assert [(v["target"], v.get("read_only"), (v.get("volume") or {}).get("subpath"))
                 for v in secret_mounts(spec)] == [(f"/secrets/{name}", True, name)], name
+
+
+def test_memory_dashboard_holds_its_own_secrets_and_only_read_credentials():
+    """Task 2.2, M8 and M9: the dashboard's directory (group 7010, the allocation table's)
+    holds its session secret and its read token, both generated there; init's copy of role
+    memory's Postgres password (both its pools); and the read-only Qdrant token first start
+    derives for it (global read access), never Qdrant's key: in the stack the dashboard only
+    reads. Its read token is copied to bphome only; memory's governance key never reaches
+    it. It mounts only its own directory and adds only its own group; init adds it too."""
+    groups = dict(read_table("secret-groups"))
+    assert groups["memory-dashboard"] == "7010"
+    assert [r for r in read_table("secrets") if r[0] == "memory-dashboard"] == [
+        ["memory-dashboard", "session-secret"], ["memory-dashboard", "read-token"]]
+    shared = read_table("shared-secrets")
+    assert [r for r in shared if r[2] == "memory-dashboard"] == [
+        ["memory", "pg-password", "memory-dashboard"]]
+    assert [r for r in shared if r[0] == "memory-dashboard"] == [
+        ["memory-dashboard", "read-token", "bphome"]]
+    assert ["memory-dashboard", "qdrant-token"] in read_table("derived-secrets")
+    assert "7010" in services(base())["init"]["group_add"]
+    spec = services(base())["memory-dashboard"]
+    assert spec["group_add"] == ["7010"]
+    assert [(v["target"], v.get("read_only"), (v.get("volume") or {}).get("subpath"))
+            for v in secret_mounts(spec)] == [("/secrets/memory-dashboard", True,
+                                               "memory-dashboard")]
+
+
+def test_memory_dashboard_s_compose_block_sets_only_the_gateway_and_no_volume():
+    """Task 2.2, M8: compose sets only the gateway's three settings (every endpoint the
+    dashboard uses is a constant of its launcher, owner ruling), and the dashboard writes no
+    file (memory v1.1.20 reads its config and logs to stderr), so it has no volume but its
+    secrets."""
+    spec = services(base())["memory-dashboard"]
+    assert spec["environment"] == {"BP_SERVICE": "memory-dashboard",
+                                   "BP_GATEWAY_FORWARD": "8180:8092", "BP_GATEWAY_ALLOW": "front"}
+    assert [v for v in spec["volumes"] if v["source"] != "secrets"] == []
+    assert "build" not in spec
 
 
 def test_memory_setup_is_a_one_shot_of_the_node_image_run_by_its_launcher():
@@ -1005,6 +1053,9 @@ DEPENDS = {
     # M4: the server calls both stores at start, on what the setup made.
     "memory": {"init": DONE, "postgres": HEALTHY, "qdrant": HEALTHY, "firststart": DONE,
                "memory-setup": DONE},
+    # M8: the dashboard opens both pools and reads Qdrant at start, on what the setup made.
+    "memory-dashboard": {"init": DONE, "postgres": HEALTHY, "qdrant": HEALTHY, "firststart": DONE,
+                         "memory-setup": DONE},
     # The exporter needs nothing but its token; -front does not wait for it (the band
     # says so while it is down).
     "workspace": {"init": DONE},
@@ -1027,9 +1078,9 @@ def test_dependencies():
     assert services(cfg)["memory-setup"]["restart"] == "no"
     # Task 2.1, spec calls 1 and 2 (Revision 8, call 7): firststart waits for init and the
     # two stores its steps use (not Valkey); its waiters are front plus the store users
-    # (Task 2.2: memory-setup and memory).
+    # (Task 2.2: memory-setup, memory and memory-dashboard).
     waiters = {n for n, s in services(cfg).items() if "firststart" in (s.get("depends_on") or {})}
-    assert waiters == {"front", "memory-setup", "memory"}
+    assert waiters == {"front", "memory-setup", "memory", "memory-dashboard"}
     for name in long_running(cfg):
         assert services(cfg)[name]["restart"] == "unless-stopped", name
 
@@ -1142,7 +1193,8 @@ def test_each_role_image_is_built_by_one_container_and_shared_by_the_rest():
         own = {n for c in roles.values() for n in c}
         assert own == set(services(cfg)) - STORES, own
     assert set(role_containers(base())["init"]) == {"init", "firststart"}
-    assert set(role_containers(base())["python-services"]) == {"event-router", "a2a-gateway"}
+    assert set(role_containers(base())["python-services"]) == {"event-router", "a2a-gateway",
+                                                                "memory-dashboard"}
     assert set(role_containers(base())["node-services"]) == {"memory", "memory-setup"}
 
 
@@ -1515,6 +1567,10 @@ MUTANTS = [
      "    # A one-shot has no health check: it exits, and memory waits for it to complete.\n"
      "    healthcheck: {disable: true}\n",
      '    healthcheck: {test: ["CMD", "/opt/bp/bin/healthcheck"]}\n', "health"),
+    ("memory-dashboard-health-exit-0",
+     "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-memory-dashboard\n",
+     "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-memory-dashboard\n"
+     '    healthcheck: {test: ["CMD-SHELL", "exit 0"]}\n', "health"),
     ("node-service-anchor-health-exit-0",
      "    # Asks the gateway's one verdict (child, BP_SERVICE's data/check, relay probe) as well.\n"
      '    test: ["CMD", "/opt/bp/bin/healthcheck"]', '    test: ["CMD-SHELL", "exit 0"]', "health"),

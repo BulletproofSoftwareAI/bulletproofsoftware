@@ -79,9 +79,9 @@ def test_memory_is_locked_to_the_stack_integration_release():
 
 
 # Slice A of Task 2.2 (M4, M6, M7, the server's M9, M12, M13 rows): memory's server and its
-# setup are wired; the dashboard (M8), front's Ollama relay (M10), the panel (M11) and the
-# dashboard's light and rows are slice B, and none of them is half-wired before it.
-WIRED = {"memory", "memory-setup"}
+# setup are wired. Slice B wires the dashboard (M8) with its light and rows (M9, M12, M13);
+# front's Ollama relay (M10) and the panel (M11) are not half-wired before their pieces.
+WIRED = {"memory", "memory-setup", "memory-dashboard"}
 
 
 def test_no_memory_container_is_wired_before_the_release():
@@ -100,21 +100,23 @@ def test_no_memory_container_is_wired_before_the_release():
     # Slice B, M8: the dashboard's runtime pieces are in the Python image (row 7106,
     # /opt/bp/services/memory-dashboard), pinned by tests/unit/test_memory_dashboard_runtime.py
     # and test_python_services_runtime.py; it is not in compose until its rows are.
-    # M5 and slice A: memory's and memory-setup's groups, memory's Postgres password and
-    # governance key, and the copies the setup, memory and firststart's step read; no secret
-    # of the dashboard yet.
-    assert "memory-dashboard" not in {r[0] for r in read_table("secret-groups")}
+    # M5, slice A and slice B (M9): the groups of all three, memory's Postgres password and
+    # governance key, the dashboard's session secret and read token, and the copies the
+    # setup, memory, the dashboard, firststart's step and the panel read.
     assert [r for r in read_table("secrets") if r[0].startswith("memory")] == [
-        ["memory", "pg-password"], ["memory", "governance-key"]]
+        ["memory", "pg-password"], ["memory", "governance-key"],
+        ["memory-dashboard", "session-secret"], ["memory-dashboard", "read-token"]]
     assert [r for r in read_table("shared-secrets") if any(c.startswith("memory") for c in r)] == [
         ["memory", "pg-password", "firststart"], ["qdrant", "api-key", "memory"],
-        ["memory", "pg-password", "memory-setup"], ["qdrant", "api-key", "memory-setup"]]
-    # No route, no light, no relay for a container that is not there; memory has its light
-    # and no route (its panel reads the dashboard, slice B).
+        ["memory", "pg-password", "memory-setup"], ["qdrant", "api-key", "memory-setup"],
+        ["memory", "pg-password", "memory-dashboard"], ["memory-dashboard", "read-token", "bphome"]]
+    # No route and no relay yet; memory and memory-dashboard have their lights and no route
+    # (the panel reads the dashboard from bphome, M11).
     caddyfile = (REPO_ROOT / "images" / "front" / "rootfs" / "etc" / "caddy" / "Caddyfile").read_text()
     assert "/api/memory" not in caddyfile and "memory-dashboard" not in caddyfile
     lights = (REPO_ROOT / "home" / "bphome" / "lights.py").read_text()
-    assert re.findall(r"LightSpec\(\s*\"(memory[a-z-]*)\"", lights) == ["memory"]
+    assert re.findall(r"LightSpec\(\s*\"(memory[a-z-]*)\"", lights) == ["memory",
+                                                                          "memory-dashboard"]
     assert not (REPO_ROOT / "images" / "front" / "rootfs" / "opt" / "bp" / "libexec" / "ollama-relay").exists()
     for spec in services(cfg).values():
         assert "BP_OLLAMA_URL" not in (spec.get("environment") or {})
@@ -131,12 +133,11 @@ def test_the_plan_lists_every_pending_piece_and_the_bump():
 
 
 def test_the_measurements_table_says_the_containers_are_not_built():
-    """The dashboard still waits; memory and memory-setup are built and wait for the
-    conductor's stack run (build/measure.py), which measures them."""
+    """All three are built (slice B, M8: the dashboard) and wait for the conductor's stack
+    run (build/measure.py), which measures them."""
     rows = {r.split("|")[1].strip(): r for r in MEASUREMENTS.read_text().splitlines()
             if re.match(r"\| (memory|memory-dashboard|memory-setup) \|", r)}
     assert sorted(rows) == sorted(MEMORY_CONTAINERS), rows
-    assert "waits for the memory release" in rows["memory-dashboard"]
     for name in WIRED:
         assert "built, not yet measured" in rows[name], rows[name]
         assert "waits for the memory release" not in rows[name], rows[name]
