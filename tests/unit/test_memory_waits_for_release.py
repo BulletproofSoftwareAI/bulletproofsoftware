@@ -110,16 +110,14 @@ def test_no_memory_container_is_wired_before_the_release():
         ["memory", "pg-password", "firststart"], ["qdrant", "api-key", "memory"],
         ["memory", "pg-password", "memory-setup"], ["qdrant", "api-key", "memory-setup"],
         ["memory", "pg-password", "memory-dashboard"], ["memory-dashboard", "read-token", "bphome"]]
-    # No route and no relay yet; memory and memory-dashboard have their lights and no route
-    # (the panel reads the dashboard from bphome, M11).
+    # No route; memory and memory-dashboard have their lights and no route (the panel reads
+    # the dashboard from bphome, M11). Front's Ollama relay (M10) is pinned by
+    # tests/unit/test_front_ollama_relay.py.
     caddyfile = (REPO_ROOT / "images" / "front" / "rootfs" / "etc" / "caddy" / "Caddyfile").read_text()
     assert "/api/memory" not in caddyfile and "memory-dashboard" not in caddyfile
     lights = (REPO_ROOT / "home" / "bphome" / "lights.py").read_text()
     assert re.findall(r"LightSpec\(\s*\"(memory[a-z-]*)\"", lights) == ["memory",
                                                                           "memory-dashboard"]
-    assert not (REPO_ROOT / "images" / "front" / "rootfs" / "opt" / "bp" / "libexec" / "ollama-relay").exists()
-    for spec in services(cfg).values():
-        assert "BP_OLLAMA_URL" not in (spec.get("environment") or {})
 
 
 def test_the_plan_lists_every_pending_piece_and_the_bump():
