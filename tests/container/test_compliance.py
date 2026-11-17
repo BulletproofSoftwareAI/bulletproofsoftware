@@ -26,6 +26,8 @@ import pytest
 
 pytestmark = pytest.mark.container
 
+API = "/api/compliance"
+CADDY_404 = (404, "Not found")
 PY = "/opt/bp/compliance/venv/bin/python3"
 LIGHT = re.compile(r'<li class="light" data-light="compliance" data-state="([a-z]+)">(.*?)</li>', re.S)
 SERVICE = "compliance"
@@ -125,6 +127,26 @@ def test_compliance_healthz(stack):
         f"{PY} -I -m bpc.server.cli --data-dir /data/compliance/bpcd serve --host 127.0.0.1 "
         "--port 8740"), line
     assert "bpci_" not in procs and "bpcr_" not in procs
+
+
+def test_front_gives_bpcd_s_two_read_paths_and_nothing_else(stack):
+    """Caddy's /api/compliance/ routes (Task 2.3 S4): readyz and the summary, GET and HEAD
+    only, through compliance's own relay; the summary gate holds at the front door; every
+    other bpcd path, the ingest route and the portal included, is Caddy's 404."""
+    stack.wait_healthy()
+    status, body = stack.http(f"{API}/readyz")
+    assert status == 200, body[:300]
+    ready = json.loads(body)
+    assert (ready["ok"], ready["ledger"], ready["timestamping"]) == (True, "readable", "off")
+    assert re.fullmatch(r"bulletproofsoftware\.local/[0-9a-f]{32}", ready["origin"])
+    assert stack.http(f"{API}/v1/summary")[0] == 401
+    for method in ("POST", "PUT", "DELETE"):
+        status, headers, _ = stack.fetch(method, f"{API}/readyz")
+        assert status == 405, (method, status)
+        assert ("allow", "GET, HEAD") in [(k.lower(), v) for k, v in headers], headers
+    for path in ("/v1/projects/default/status", "/v1/projects/default/records", "/healthz",
+                 "/", "/login", "/.well-known/jwks.json"):
+        assert stack.http(f"{API}{path}") == CADDY_404, path
 
 
 def test_compliance_ingest_test_run(stack):

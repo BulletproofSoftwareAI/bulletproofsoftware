@@ -53,3 +53,29 @@ def test_each_service_api_goes_to_its_own_gateway():
 def test_front_health_check_asks_healthz_front():
     text = HEALTHCHECK.read_text()
     assert re.search(r'^DEFAULT_URL = "http://127\.0\.0\.1:8080/healthz/front"$', text, re.M)
+
+
+def test_caddy_sends_only_bpcd_s_two_read_paths_to_its_own_gateway():
+    """Task 2.3 (spec check finding 7; plan Revision 8, call 10 c): bpcd is reached through
+    its own container's gateway relay (compliance:8180), and only at two paths:
+    /api/compliance/readyz, its health check that reads the ledger, and
+    /api/compliance/v1/summary, the read-only summary (bpcd checks its token) that the
+    Compliance panel will show. GET and HEAD only (405 with Allow here otherwise). The
+    ingest route, the portal and every other bpcd path answer 404 here: /compliance stays
+    the home app's page until the portal can be framed (finding 8)."""
+    text = CADDYFILE.read_text()
+    m = re.search(r"^\s*@compliance path (.+)$", text, re.M)
+    assert m, "no @compliance matcher in the Caddyfile"
+    assert m.group(1).split() == ["/api/compliance/readyz", "/api/compliance/v1/summary"]
+    block = text[text.index("handle @compliance {"):]
+    block = block[:block.index("\n\t}\n")]
+    assert "@compliance_write not method GET HEAD" in block
+    assert re.search(r'^\t\theader @compliance_write Allow "GET, HEAD"$', block, re.M)
+    assert 'respond @compliance_write "method not allowed" 405' in block
+    assert "uri strip_prefix /api/compliance" in block
+    assert block.rstrip().endswith("reverse_proxy compliance:8180")
+    assert text.count("compliance:8180") == 1
+    assert "handle_path /api/compliance/" not in text
+    # The route comes before the catch-all, and the header comment names it.
+    assert text.index("handle @compliance {") < text.index("\thandle {\n")
+    assert "/api/compliance/readyz, /api/compliance/v1/summary" in text.split("{", 1)[0]
