@@ -927,12 +927,19 @@ Tests:
 - Today the workspace joins only the `internal: true` network `work`, so it reaches no outside host. This task gives a route to exactly the listed hosts and to nothing else. The entries are measured at the spec check: what the pinned Claude Code installer and the sign-in reach, the Ollama URL from setup, and Task 4.9's registries.
 - The limits stay: no Docker socket, no added capability, nothing root, no new published port (Global Constraints), unless the owner rules otherwise for open call 7's option (b).
 - Its order against Task 4.1 is open call 8.
+- (After review round 1.) The allow-list is pinned in the repo and is immutable to the agent's user, as open call 6 requires for the install policy: root-owned, outside `/work`, not replaceable by a rename, a parent directory or a symbolic link, and outside the workspace container if the mechanism allows it. Enforcement can be switched off only by a test-only compose override, never in the shipped compose file or image.
 
-**Tests** (fixtures or live hosts is open call 9):
-- `test_unlisted_host_refused`: from the workspace, as `bp`, a request to an unlisted public host fails.
-- `test_listed_host_answers`: a request to a listed host answers.
-- `test_unlisted_address_by_ip_refused`: a direct connection to an unlisted address, by IP and not by name, fails.
+**Tests** (rewritten after review round 1 to prove default-deny; the default-deny tests use fixture destinations, and open call 9 stays open for any further live check):
+- `test_egress_allow_list_pinned` (offline): the shipped allow-list equals the pinned list, entry for entry.
+- `test_unlisted_fixture_reachable_with_enforcement_off` (the control): with the test-only override switching enforcement off, a listed and an unlisted fixture destination, both reached through the same egress path, both answer. This proves the unlisted one is reachable at all, so the next test's refusal is the allow-list's.
+- `test_unlisted_fixture_refused_with_enforcement_on`: with enforcement on, through that same path, the unlisted fixture fails and the listed one answers.
+- `test_unlisted_address_by_ip_refused`: a direct connection to the unlisted fixture by IP address, not by name, fails.
+- `test_alternate_dns_does_not_bypass`: resolving the unlisted name through a resolver other than the configured one, and connecting to the address it returns, fails.
+- `test_ipv6_does_not_bypass`: the unlisted fixture over IPv6 fails, as does any IPv6 route out that the IPv4 rules do not cover.
+- `test_egress_allow_list_immutable_to_bp`: as `bp`, writing, renaming over, replacing a parent directory of, or redirecting through a symbolic link the allow-list fails, and the unlisted fixture still fails afterwards.
+- `test_shipped_stack_has_no_enforcement_off_switch` (offline): the shipped compose file and image carry no setting that turns enforcement off.
 - `test_workspace_gains_no_route_to_stores`: the change gives the workspace no new route to Postgres, Qdrant or Valkey.
+- (Removed after review round 1: `test_unlisted_host_refused` and `test_listed_host_answers`, which could pass while general egress stayed open or the unlisted host was never reachable.)
 
 - [ ] **Step 1:** Write the failing tests. Expected: FAIL.
 - [ ] **Step 2:** Implement the chosen mechanism. Rebuild and run. Expected: PASS.
