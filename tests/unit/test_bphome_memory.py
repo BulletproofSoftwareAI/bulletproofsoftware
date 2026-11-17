@@ -1,0 +1,335 @@
+"""The Memory panel on the overview (Task 2.2, M11), offline.
+
+The home app reads memory's dashboard, memory-dashboard:8180 (its gateway's relay, which
+lets front through), with the dashboard's read-only token (bphome's copy,
+memory-dashboard-read-token) as a Bearer header, on exactly GET /api/stats, /api/recent and
+/api/decisions; bphome is GET-only, so there is no search. The panel keeps counts, the tiers,
+the type, project and day of the newest memories (never their text) and the newest decision
+titles (checked, redacted, escaped). Two "off" lines are always said: Rekor publication and
+the Memgraph probe, green with their text until Task 3.5 maps amber (shared allocations).
+Every failure (a refused token, a backend error such as the dashboard's "credential in
+answer" refusal, a malformed answer, an answer that holds a credential, no answer) is an
+error state of the panel with a fixed line and a fix: never a crash, never the backend's
+text on the page. The panel's source has no light of its own: /healthz is the lights'.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import http.server
+import json
+import re
+import sys
+import threading
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "home"))
+
+from bphome import app as home_app  # noqa: E402
+from bphome import probes  # noqa: E402
+from bphome.collector import Collector  # noqa: E402
+from bphome.project import ProjectCache  # noqa: E402
+from bphome.secrets import SecretStore  # noqa: E402
+
+try:
+    from bphome import memory  # noqa: E402
+except ImportError:  # before M11's commit: every test below fails on its own
+    memory = None
+
+TOKEN = "R" * 20 + "-read-token-EXAMPLE-value"
+TODAY = "2026-11-17"
+
+
+class Clock:
+    def __init__(self, t: float = 1_790_000_000.0):
+        self.t = t
+
+    def __call__(self) -> float:
+        return self.t
+
+
+STATS = {"tier_counts": {"hot": 3, "warm": 2, "cold": 1, "long_term": 7, "short_term": 0,
+                         "working": 1},
+         "conflict_count": 2, "timeline": [["2026-11-16", 4], [TODAY, 5]],
+         "top_accessed": [{"content": "TOP-ACCESSED-CONTENT must never show", "access_count": 9}],
+         "counts": {"long_term": 7}}
+RECENT = {"memories": [
+    {"id": i, "content": f"MEMORY-CONTENT-{i} must never show", "type": "decision" if i % 2 else "fact",
+     "project": "bps", "created_at": f"2026-11-1{i}T10:00:00Z"} for i in range(6)]}
+DECISIONS = {"total": 7, "decisions": [
+    {"id": i, "title": f"Decision {i}", "decision": f"DECISION-TEXT-{i} must never show",
+     "project": "bps", "decided_at": f"2026-11-{10 + i:02d}T09:00:00Z"} for i in range(7)]}
+
+
+class FakeDashboard(http.server.BaseHTTPRequestHandler):
+    """memory v1.1.20's dashboard behind its gateway, as the read token sees it."""
+    answers: dict = {}
+    seen: list = []
+
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        FakeDashboard.seen.append((self.command, self.path, self.headers.get("authorization")))
+        path = self.path.split("?", 1)[0]
+        if self.headers.get("authorization") != f"Bearer {TOKEN}":
+            return self.reply(401, b'{"error": "Unauthorized"}')
+        status, body = FakeDashboard.answers.get(path, (404, b'{"error": "Not found"}'))
+        self.reply(status, body if isinstance(body, bytes) else json.dumps(body).encode())
+
+    def do_POST(self):
+        FakeDashboard.seen.append(("POST", self.path, None))
+        self.reply(405, b"{}")
+
+    def reply(self, status: int, body: bytes):
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+@pytest.fixture
+def dashboard():
+    FakeDashboard.answers = {"/api/stats": (200, STATS), "/api/recent": (200, RECENT),
+                             "/api/decisions": (200, DECISIONS)}
+    FakeDashboard.seen = []
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeDashboard)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield srv.server_address[1], FakeDashboard.answers
+    srv.shutdown()
+    srv.server_close()
+
+
+@pytest.fixture
+def secrets_dir(tmp_path) -> Path:
+    d = tmp_path / "bphome"
+    d.mkdir()
+    (d / "memory-dashboard-read-token").write_text(TOKEN)
+    (d / "memory-dashboard-read-token").chmod(0o640)
+    return d
+
+
+class Panel:
+    def __init__(self, secrets_dir: Path, port: int):
+        self.clock = Clock()
+        self.store = SecretStore(secrets_dir)
+        self.cache = memory.MemoryCache()
+        self.source = memory.memory_source(self.store, self.cache, clock=self.clock,
+                                           host="127.0.0.1", port=port)
+        collector = Collector([], self.store, clock=self.clock)
+        app = home_app.create_app(collector, clock=self.clock, start_collector=False,
+                                  project=ProjectCache(), memory=self.cache)
+        self.client = TestClient(app)
+
+    def ask(self) -> None:
+        assert asyncio.run(self.source.fn()) == {}
+
+    def html(self) -> str:
+        page = self.client.get("/").text
+        m = re.search(r'<section class="panel [a-z0-9]+" data-panel="memory".*?</section>', page, re.S)
+        assert m, page
+        return m.group(0)
+
+
+@pytest.fixture
+def panel(secrets_dir, dashboard):
+    port, _ = dashboard
+    return Panel(secrets_dir, port)
+
+
+def state_of(html: str) -> str:
+    return re.search(r'data-panel="memory" data-state="([a-z]+)"', html).group(1)
+
+
+def test_the_source_reads_the_dashboard_with_the_read_token_on_three_gets_only():
+    assert (memory.HOST, memory.PORT) == ("memory-dashboard", 8180)
+    assert memory.READ_CREDENTIAL_FILE == "memory-dashboard-read-token"
+    assert memory.PATHS == ("/api/stats", f"/api/recent?limit={memory.MAX_RECENT}",
+                            "/api/decisions")
+
+
+def test_live_counts_tiers_recent_kinds_and_decision_titles(panel):
+    panel.ask()
+    html = panel.html()
+    assert state_of(html) == "live"
+    assert "14 memories · 5 added today · 2 conflicts" in html
+    for tier in ("Hot 3", "Warm 2", "Cold 1", "Long-term 7", "Short-term 0", "Working 1"):
+        assert tier in html, tier
+    # The newest five decision titles, newest first; never a decision's text.
+    titles = re.findall(r'<li class="decision">(.*?)</li>', html)
+    assert titles == ["Decision 6", "Decision 5", "Decision 4", "Decision 3", "Decision 2"]
+    assert "7 decisions recorded" in html
+    # The newest memories by kind, project and day; never their text.
+    kinds = re.findall(r'<li class="recent">(.*?)</li>', html)
+    assert kinds == ["decision · bps · 2026-11-15", "fact · bps · 2026-11-14",
+                     "decision · bps · 2026-11-13", "fact · bps · 2026-11-12",
+                     "decision · bps · 2026-11-11"]
+    for never in ("MEMORY-CONTENT", "DECISION-TEXT", "TOP-ACCESSED-CONTENT", TOKEN):
+        assert never not in panel.client.get("/").text, never
+    # Exactly the three GETs, each with the read token as a Bearer header.
+    assert sorted(FakeDashboard.seen) == sorted(
+        ("GET", p, f"Bearer {TOKEN}") for p in memory.PATHS)
+
+
+def test_the_two_off_lines_are_always_said_green_with_their_text(panel):
+    for ask in (False, True):
+        if ask:
+            panel.ask()
+        notes = re.findall(r'<li class="note" data-state="([a-z]+)">(.*?)</li>', panel.html())
+        assert notes == [("green", "Rekor publication: off. Proofs stay in this stack."),
+                         ("green", "Memgraph probe: off. This stack runs no graph tier.")]
+
+
+def test_checking_before_the_first_answer(panel):
+    html = panel.html()
+    assert state_of(html) == "checking" and "Checking" in html
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_refused_token_is_the_refused_state_with_its_fix(panel, dashboard, status):
+    _, answers = dashboard
+    answers["/api/decisions"] = (status, b'{"error": "Forbidden: BACKEND-TEXT"}')
+    panel.ask()
+    html = panel.html()
+    assert state_of(html) == "down" and "Refused" in html
+    assert "The memory dashboard refused the home app's read credential." in html
+    assert "docker compose up -d --force-recreate init" in html
+    assert "BACKEND-TEXT" not in html
+
+
+@pytest.mark.parametrize("path, status, body", [
+    ("/api/decisions", 502, b'{"error": "Qdrant error: 200 credential in answer (POST '
+                            b'/collections/:x/points/scroll) BACKEND-TEXT"}'),
+    ("/api/stats", 500, b'{"error": "Internal error BACKEND-TEXT"}'),
+    ("/api/recent", 503, b'{"error": "Qdrant is not reachable BACKEND-TEXT"}'),
+])
+def test_a_backend_error_is_an_error_state_without_the_backend_s_text(panel, dashboard, path,
+                                                                      status, body):
+    _, answers = dashboard
+    answers[path] = (status, body)
+    panel.ask()
+    html = panel.html()
+    assert state_of(html) == "down" and "Not reachable" not in html
+    assert f"The memory dashboard answered {status} for GET {path}." in html
+    assert "BACKEND-TEXT" not in html and "credential in answer" not in html
+    assert "docker compose logs memory-dashboard" in html
+
+
+@pytest.mark.parametrize("path, body", [
+    ("/api/stats", b"not json BACKEND-TEXT"),
+    ("/api/stats", json.dumps({**STATS, "tier_counts": {"hot": "BACKEND-TEXT"}}).encode()),
+    ("/api/stats", json.dumps({**STATS, "conflict_count": -1}).encode()),
+    ("/api/recent", json.dumps({"memories": "BACKEND-TEXT"}).encode()),
+    ("/api/recent", json.dumps({"memories": [{"type": 5}]}).encode()),
+    ("/api/decisions", json.dumps({"decisions": [{"title": ["BACKEND-TEXT"]}]}).encode()),
+    ("/api/decisions", json.dumps([1, 2]).encode()),
+])
+def test_a_malformed_answer_is_an_error_state_with_a_fixed_line(panel, dashboard, path, body):
+    _, answers = dashboard
+    answers[path] = (200, body)
+    panel.ask()
+    html = panel.html()
+    assert state_of(html) == "down"
+    assert f"The memory dashboard's answer to GET {path} was not the expected shape." in html
+    assert "BACKEND-TEXT" not in html
+
+
+def test_an_answer_that_holds_the_home_app_s_credential_is_refused_whole(panel, dashboard):
+    _, answers = dashboard
+    leaky = json.loads(json.dumps(DECISIONS))
+    leaky["decisions"][6]["title"] = f"see {TOKEN}"
+    answers["/api/decisions"] = (200, leaky)
+    panel.ask()
+    page = panel.client.get("/").text
+    html = panel.html()
+    assert state_of(html) == "down"
+    assert "The memory dashboard's answer to GET /api/decisions held a credential; it was dropped." in html
+    assert TOKEN not in page and "Decision 5" not in html
+
+
+def test_a_dashboard_that_is_down_is_not_reachable(secrets_dir):
+    import socket
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    p = Panel(secrets_dir, port)
+    p.ask()
+    html = p.html()
+    assert state_of(html) == "down" and "Not reachable" in html
+    assert "The memory dashboard is not reachable: connection refused." in html
+
+
+def test_an_unreadable_read_token_is_an_error_state_and_nothing_is_sent(secrets_dir, dashboard):
+    port, _ = dashboard
+    (secrets_dir / memory.READ_CREDENTIAL_FILE).chmod(0o644)
+    p = Panel(secrets_dir, port)
+    p.ask()
+    html = p.html()
+    assert state_of(html) == "down"
+    assert "cannot read the credential memory-dashboard-read-token" in html
+    assert FakeDashboard.seen == []
+
+
+def test_a_failure_after_a_good_answer_shows_the_last_good_time(panel, dashboard):
+    panel.ask()
+    _, answers = dashboard
+    answers["/api/stats"] = (502, b"{}")
+    panel.clock.t += 10
+    panel.ask()
+    html = panel.html()
+    assert state_of(html) == "down" and "Last good answer:" in html
+    assert "14 memories" not in html
+
+
+def test_an_answer_older_than_30_s_is_stale_never_live(panel):
+    panel.ask()
+    panel.clock.t += memory.STALE_AFTER_S + 1
+    html = panel.html()
+    assert state_of(html) == "stale" and "Stale" in html
+    assert "14 memories" not in html
+
+
+def test_untrusted_titles_are_escaped(panel, dashboard):
+    _, answers = dashboard
+    hostile = json.loads(json.dumps(DECISIONS))
+    hostile["decisions"][6]["title"] = '<script>alert(1)</script>'
+    answers["/api/decisions"] = (200, hostile)
+    panel.ask()
+    html = panel.html()
+    assert "<script>" not in html and "&lt;script&gt;alert(1)&lt;/script&gt;" in html
+
+
+def test_the_probe_never_raises(panel, dashboard, monkeypatch):
+    async def boom(*a, **kw):
+        raise RuntimeError("BACKEND-TEXT")
+    monkeypatch.setattr(probes, "http_get", boom)
+    panel.ask()
+    html = panel.html()
+    assert state_of(html) == "down" and "BACKEND-TEXT" not in html
+
+
+def test_without_a_cache_the_panel_says_not_installed(secrets_dir):
+    store = SecretStore(secrets_dir)
+    app = home_app.create_app(Collector([], store), start_collector=False)
+    page = TestClient(app).get("/").text
+    m = re.search(r'data-panel="memory".*?</section>', page, re.S)
+    assert "Not installed in this build" in m.group(0)
+
+
+def test_the_panel_source_has_no_light_and_serve_wires_it(secrets_dir):
+    store = SecretStore(secrets_dir)
+    cache = memory.MemoryCache()
+    sources = probes.default_sources(store, ProjectCache(), cache)
+    panel_sources = [s for s in sources if s.key == "memory-panel"]
+    assert len(panel_sources) == 1 and panel_sources[0].lights == ()
+    assert {s.key for s in probes.default_sources(store, ProjectCache())} == \
+        {s.key for s in sources} - {"memory-panel"}
+    text = (Path(home_app.__file__)).read_text()
+    serve = text[text.index("def serve()"):]
+    assert "MemoryCache()" in serve and "memory=memory_cache" in serve
