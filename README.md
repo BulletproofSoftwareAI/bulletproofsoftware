@@ -46,7 +46,16 @@ This output comes from `tests/container/test_event_router.py::test_up_prints_one
 
 ### What you see at first start
 
-`http://localhost:8080` answers as soon as the home app is up, before the databases are ready. Until setup is complete every address there sends the browser to `/setup`. While first start runs, that page is headed "Setting up BPS.ai", lists each first-start step with "Done" or "Waiting" and the Postgres and Qdrant lights, and reloads itself every 5 seconds. If nothing changes for 5 minutes, run `docker compose logs firststart`. When every step is done the page is headed "Set up BPS.ai". The setup form (admin password, authenticator, Ollama address) is not in this build yet, so the page says "Not installed in this build" and the dashboard stays closed. `/healthz` answers throughout, with one line: how many services are healthy and the names of those that are not. The service API routes under `/api/` answer 503 "setup is not complete" until then.
+`http://localhost:8080` answers as soon as the home app is up, before the databases are ready. Until setup is complete every address there sends the browser to `/setup`. While first start runs, that page is headed "Setting up BPS.ai", lists each first-start step with "Done" or "Waiting" and the Postgres and Qdrant lights, and reloads itself every 5 seconds. If nothing changes for 5 minutes, run `docker compose logs firststart`. When every step is done the page is headed "Set up BPS.ai" and shows the setup form (next section); the dashboard stays closed until the form is finished. `/healthz` answers throughout, with one line: how many services are healthy and the names of those that are not. The service API routes under `/api/` answer 503 "setup is not complete" until then.
+
+### Setting up
+
+Setup is one form in two steps. You need an authenticator app on your phone and an Ollama that this computer can reach.
+
+1. Enter an admin password twice (at least 12 characters; a known default password is refused) and the address your Ollama answers on, for example `http://host.docker.internal:11434` for an Ollama on this computer. Press "Continue". The home app asks that address for its model list. If it does not answer, the page says why ("Ollama did not answer at ... within 5 seconds.", "... refused the connection.", "... answered HTTP 404, not Ollama's model list.") and setup does not go on: fix the address or start Ollama, and try again. On Linux, an Ollama on this computer that listens only on 127.0.0.1 cannot be reached from a container: make it listen on all interfaces (Ollama's `OLLAMA_HOST` setting). Addresses of this stack's own containers, loopback addresses and link-local addresses are refused.
+2. The next page shows a QR code and, under it, the same key as text. Scan the code with your authenticator app (or type the key). The page also lists the models your Ollama has and, for each model this release needs and your Ollama lacks, the line to run on the machine that runs Ollama, `ollama pull <model>`. A missing model does not stop setup. Enter the 6-digit code your app shows and press "Finish setup". You are signed in and the dashboard opens.
+
+The QR code and the key are shown once. If you reload the page or come back to it, it says "Setup was interrupted." and "Start again" gives you a new key; nothing was saved. The same happens after 10 minutes or 5 wrong codes ("Setup timed out. Start again."). The address is stored in `ollama.json` on the `bphome-data` volume.
 
 ### Signing in
 
@@ -54,7 +63,29 @@ Once setup is complete, every page asks for a session: without one the browser i
 
 Each sign-in, failed sign-in and sign-out leaves one line in `docker compose logs bphome` and in `audit.log` on the `bphome-data` volume: the time, what happened and the client address. No line holds a password or a code.
 
-What a restart does: `docker compose restart bphome` (or `down` and `up` without `-v`) signs everyone out; the admin, the failed sign-in count and the audit log stay. `docker compose down -v` removes everything, and setup starts again.
+What a restart does: `docker compose restart bphome` (or `down` and `up` without `-v`) signs everyone out; the admin, the Ollama address, the failed sign-in count and the audit log stay. A setup that was between its two steps is forgotten: start it again. `docker compose down -v` removes everything, and setup starts again.
+
+### Changing the Ollama address, and a lost authenticator
+
+There is no settings page in this release. Two commands run in the home app's container; both read what they need from standard input, never from the command line. Use the same `--env-file` as for `up` (`images.lock` for a release, `dev.env` for a local build).
+
+To change the Ollama address, put the address on standard input:
+
+```
+echo http://host.docker.internal:11434 | docker compose --env-file images.lock exec -T bphome /opt/bp/libexec/bphome-admin ollama-url
+```
+
+It runs the setup form's check and prints what the form shows: "Ollama at <address>: N models found.", the model names, the `ollama pull` line for each missing model, and last the audit line it wrote. An address that does not answer prints the form's sentence and "bphome-admin: nothing was changed".
+
+If you lose your authenticator or the admin password, or the setup page says "The admin record cannot be read. Run the reset command in the README.", reset the admin:
+
+```
+echo reset | docker compose --env-file images.lock exec -T bphome /opt/bp/libexec/bphome-admin reset
+```
+
+It prints its audit line and "bphome-admin: removed admin.json, totp-last-step, login-failures.json. Every session has ended. Open /setup to set up again." From that moment every address sends the browser to `/setup`, and you set up again with a new password and a new key. The Ollama address and the audit log stay. Any input but the one word `reset` removes nothing. Whoever can run `docker compose exec` on this computer can run this: that is the same person who can remove the volumes.
+
+Do not add `-u`: the command refuses to run as another user than the home app's own, because the app could not read what it wrote.
 
 `docker compose up -d` no longer waits for `firststart`: it returns once the front door is up, while first start may still be running. `docker compose ps -a` shows `firststart` as exited with code 0 when it is done. The sample output above was recorded on 2026-11-16, before this change: its two last lines (`firststart Waiting`, `Exited`) come from that wait and have not been recorded again.
 

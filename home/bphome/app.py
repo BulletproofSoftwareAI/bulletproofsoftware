@@ -1,7 +1,8 @@
 """The home app: the overview at /, the System view, the navigation views, /healthz
 and /healthz/home (plan Revision 6, calls 6, 9, 11, 18 and 22; Milestone 3, slice S1), the
-setup-only gate of Task 3.1 (/setup, /auth/check and /auth/ready; gate.py) and, since Task
-3.2, sign-in: /login and /logout, and a session for every page.
+setup-only gate of Task 3.1 (/setup, /auth/check and /auth/ready; gate.py), since Task 3.2
+sign-in (/login and /logout, and a session for every page) and since Task 3.3 the setup
+form on /setup.
 
 Every page renders from the collector's cache and never waits on a source. A
 light with no result yet reads "Checking"; a result older than 30 s reads "Stale"
@@ -11,8 +12,8 @@ renders the project-state exporter's summary from the same cache, under the same
 it is not installed (or, for Activity, not connected) in this build. Every route answers GET and HEAD
 only, and any other method gets 405 before routing, except that exactly /setup, /login and
 /logout also take a form post. Pages carry no script and no style of their own, the only
-forms are the sign-in form and the sign-out control in the rail, and every value from a
-source is escaped by Jinja2's autoescape.
+forms are the setup form's steps, the sign-in form and the sign-out control in the rail,
+and every value from a source is escaped by Jinja2's autoescape.
 
 /healthz is the whole stack: 200 only when every light is green and fresh. It is open
 (Caddy relays it without asking, and the gate lets it through before setup), so it is one
@@ -27,7 +28,15 @@ route it. /healthz/front is Caddy's own answer now, so the app has no such route
 Until setup is complete (an admin record, and every first-start step marked done) every
 path but /setup, the two health routes and the files under /static answers 302 /setup:
 GateMiddleware decides on the exact path, whatever Caddy matched. /setup shows first
-start's progress, then (in this build) the truthful empty state of the setup form.
+start's progress, then the setup form (Milestone 3 spec 2.5), in two steps. Step 1 takes the
+admin password, twice, and the address Ollama answers on; the address is checked from this
+container (ollama.py) and an address that does not answer blocks setup. Step 2, in the same
+answer, shows the new authenticator key once, as a QR code drawn here and as text, and what
+the Ollama has, with the pull line for each required model it lacks; a 6-digit code then
+finishes setup: ollama.json is written, then the admin record (its link is the commit), and
+the browser gets a session. Between the steps the new hash and key live in this process's
+memory only (setupform.PendingTable), so a killed setup leaves no admin, and of two browsers
+that finish together exactly one makes the admin; the other is sent to /login.
 /auth/check and /auth/ready give Caddy's forward_auth the same decision; Caddy answers 404
 for /auth/* from outside.
 
@@ -62,17 +71,20 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Callable, TextIO
 
+import unicodedata
+
 import jinja2
+import markupsafe
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.staticfiles import StaticFiles
 
-from . import audit, csrf
+from . import audit, csrf, ollama, setupform, totp
 from . import gate as gates
 from . import sessions as session_cookies
 from .audit import Audit
-from .auth import Auth, sign_in
+from .auth import Auth, HashFailed, PasswordError, WrongCode, sign_in
 from .collector import Collector, ProbeError
 from .gate import (AUTH_CHECK, AUTH_READY, LOGIN_PATH, LOGOUT_PATH, SETUP_PATH, Access, Gate,
                    GateMiddleware)
@@ -80,7 +92,7 @@ from .lights import BY_NAME, LIGHTS, WORDS
 from .project import ProjectCache, band_view
 from .ratelimit import RateLimit
 from .sessions import Sessions
-from .store import StoreError
+from .store import AlreadySetUp, StoreError
 
 STALE_AFTER_S = 30
 # The collector that refreshes the lights runs in this app, in bphome's container.
@@ -166,16 +178,32 @@ FRONT_ROUTES: tuple[str, ...] = ("/", "/system", "/healthz",
                                  *(path for path, _ in NAV if path not in ("/", "/system")))
 ROUTES: tuple[str, ...] = (*FRONT_ROUTES, HEALTH_ROUTE)
 
-# /setup (Milestone 3 spec 2.2). While first start runs: the progress view, with the two
-# stores' lights. After it, with no admin: the setup form's empty state (the form is Task
-# 3.3). With an admin record that cannot be read: one sentence (open call 8; the reset
-# command is a later task, and no other page names it).
+# /setup (Milestone 3 spec 2.2 and 2.5). While first start runs: the progress view, with
+# the two stores' lights. After it, with no admin: the setup form. With an admin record
+# that cannot be read: one sentence (open call 8; the README has the reset command, and no
+# other page names it). The sentences are the spec's, word for word.
 SETUP_PROGRESS_TITLE = "Setting up BPS.ai"
 SETUP_TITLE = "Set up BPS.ai"
+SETUP_CODE_TITLE = "Scan this code with your authenticator app"
 SETUP_STORE_LIGHTS = ("postgres", "qdrant")
-SETUP_NEXT = ("This build does not include it yet. When it does, it opens on this page once "
-              "first start is done.")
 CORRUPT_ADMIN = "The admin record cannot be read. Run the reset command in the README."
+SETUP_FIRST_START = "First start has not finished."
+PASSWORD_HINT = "At least 12 characters."
+# The example address is here, not in the template: a host and a port read like a model tag
+# to the check that keeps those out of templates (tests/unit/test_no_private_mockup_strings.py).
+OLLAMA_HINT = ("The address your Ollama answers on, for example "
+               "http://host.docker.internal:11434")
+PASSWORDS_DIFFER = "The two passwords differ."
+SETUP_TIMED_OUT = "Setup timed out. Start again."
+SETUP_INTERRUPTED = "Setup was interrupted."
+SETUP_NOT_SAVED = ("Setup could not be saved: the home app cannot write its data directory. "
+                   "Run docker compose logs bphome.")
+HASH_FAILED = ("The password could not be hashed. Try again; if it happens again, run docker "
+               "compose logs bphome.")
+# The setup form's posts, by their hidden "step" field: the fields each must carry, exactly.
+SETUP_STEPS = {"password": frozenset({"csrf", "step", "password", "password2", "ollama"}),
+               "code": frozenset({"csrf", "step", "code"}),
+               "restart": frozenset({"csrf", "step"})}
 
 # Sign-in (Milestone 3 spec 2.3 and 2.4). The sentences are the spec's, word for word.
 LOGIN_TITLE = "Sign in"
@@ -285,12 +313,15 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                start_collector: bool = True, project: ProjectCache | None = None,
                gate: Gate | None = None, session_key: bytes | None = None,
                placeholders: Iterable[str] = (), hasher=None,
-               audit_stream: TextIO | None = None) -> FastAPI:
+               audit_stream: TextIO | None = None,
+               ollama_check: Callable[[str], ollama.OllamaAnswer] = ollama.check) -> FastAPI:
     """The app. ``session_key`` signs sessions and form tokens: serve() passes the stack's
     own; without one a random key is made for this process, which is as good while it runs
     (sessions do not outlive the process anyway). ``placeholders`` are the lines of the
-    placeholder list and ``hasher`` argon2 at another cost: tests pass a cheap one, and the
-    default is the production hasher (auth.py)."""
+    placeholder list (serve() reads the image's; a password equal to one is refused at
+    setup) and ``hasher`` argon2 at another cost: tests pass a cheap one, and the default is
+    the production hasher (auth.py). ``ollama_check`` is the setup form's address check;
+    tests pass one that needs no network."""
     project = project if project is not None else ProjectCache()
     # The real data directory and markers unless a test names others: never "no gate".
     gate = gate if gate is not None else Gate()
@@ -311,6 +342,10 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
     # One sign-in at a time is checked (auth.py hashes one at a time anyway): the others
     # wait here, not in threads of their own.
     one_sign_in = asyncio.Semaphore(1)
+    # Setups between their two steps (memory only), and the lock under which one of them
+    # becomes the admin: two that finish together are decided one after the other.
+    pending = setupform.PendingTable()
+    one_finish = asyncio.Lock()
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -329,6 +364,7 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
     app.state.collector_task = None
     app.state.sessions = sessions
     app.state.auth = auth
+    app.state.pending = pending
     # Added first, so it runs inside ReadOnly: a write method is 405 before the gate, and
     # the gate's own redirect carries the common headers.
     app.add_middleware(GateMiddleware, access=access, static_dir=STATIC_DIR)
@@ -371,15 +407,41 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         response.raw_headers.append((b"set-cookie", csrf.set_cookie(value).encode()))
         return response
 
+    def setup_form(message: str | None = None, address: str = "", status: int = 200,
+                   interrupted: bool = False) -> HTMLResponse:
+        """Step 1 of setup (or, after an interruption, the one button that starts again).
+        ``address`` is the Ollama address as ollama.parse_url rewrote it, or nothing: text
+        that did not parse is never shown again (it may hold a credential), and neither is
+        a password."""
+        return form_page("setup_form.html", SETUP_PATH, SETUP_TITLE, status=status,
+                         message=message, address=address, interrupted=interrupted,
+                         interrupted_line=SETUP_INTERRUPTED, password_hint=PASSWORD_HINT,
+                         ollama_hint=OLLAMA_HINT)
+
+    def code_page(bound: str, shown: setupform.Pending | None = None,
+                  message: str | None = None, status: int = 200) -> HTMLResponse:
+        """Step 2 of setup, bound to the cookie the setup is kept under (no new cookie).
+        With ``shown``, the one answer that carries the new key: as a QR code and as text,
+        with what the Ollama check found. Without it, only the code field again."""
+        extra: dict = {"qr": None, "key_groups": None, "ollama": None}
+        if shown is not None:
+            extra = {"qr": markupsafe.Markup(setupform.qr_svg(shown.enrollment.uri)),
+                     "key_groups": setupform.grouped(shown.enrollment.totp_secret),
+                     "ollama": setupform.report(shown.ollama)}
+        return page("setup_totp.html", SETUP_PATH, SETUP_CODE_TITLE, nav=(), status=status,
+                    csrf=csrf.token(key, bound), message=message, pull_line=setupform.PULL_LINE,
+                    **extra)
+
     def notice(status: int, title: str, line: str, link: str, link_label: str) -> HTMLResponse:
         return page("notice.html", link, title, nav=(), status=status, line=line, link=link,
                     link_label=link_label)
 
     async def read_form(request: Request, bound: str | None,
-                        fields: frozenset[str]) -> dict[str, str]:
+                        fields: frozenset[str] | dict[str, frozenset[str]]) -> dict[str, str]:
         """The fields of a form post, when it comes from this origin, arrived whole, is
-        exactly ``fields`` and carries the token of ``bound`` (the bp_csrf cookie, or the
-        session id for the sign-out control). FormRefused otherwise; nothing is acted on."""
+        exactly ``fields`` (or, for a table of them, the set its "step" field names) and
+        carries the token of ``bound`` (the bp_csrf cookie, or the session id for the
+        sign-out control). FormRefused otherwise; nothing is acted on."""
         if not csrf.check_origin(request.headers.items()):
             raise FormRefused("csrf")
         try:
@@ -394,7 +456,9 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
             raise FormRefused("malformed") from None
         if not csrf.check_token(key, bound, form.get("csrf")):
             raise FormRefused("csrf")
-        if set(form) != fields:
+        if isinstance(fields, dict):
+            fields = fields.get(form.get("step", ""), frozenset())
+        if not fields or set(form) != fields:
             raise FormRefused("malformed")
         return form
 
@@ -439,19 +503,116 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
             f"healthz: {healthy} of {len(lights)} services healthy; not healthy: "
             + ", ".join(light["name"] for light in bad) + "\n", status_code=503)
 
-    @route(SETUP_PATH)
-    async def setup() -> Response:
-        state = gate.state()
-        if state == gates.COMPLETE:
-            return Response(status_code=303, headers={"location": LOGIN_PATH})
+    def setup_state_page(state: str) -> HTMLResponse:
+        """/setup while first start runs (its progress) or with an admin record that cannot
+        be read (one sentence). No navigation: every link would only come back here."""
         steps = gate.step_marks()
-        # No navigation on this page: every link in it would only come back here.
         return page("setup.html", SETUP_PATH,
                     SETUP_PROGRESS_TITLE if state == gates.FIRST_START else SETUP_TITLE,
                     nav=(), status=503 if state == gates.CORRUPT else 200, state=state,
                     steps=steps, done=sum(1 for _, marked in steps if marked),
-                    store_lights=SETUP_STORE_LIGHTS, word=NOT_INSTALLED, next_line=SETUP_NEXT,
-                    corrupt_line=CORRUPT_ADMIN)
+                    store_lights=SETUP_STORE_LIGHTS, corrupt_line=CORRUPT_ADMIN)
+
+    @route(SETUP_PATH)
+    async def setup(request: Request) -> Response:
+        state = gate.state()
+        if state == gates.COMPLETE:
+            return Response(status_code=303, headers={"location": LOGIN_PATH})
+        if state != gates.NO_ADMIN:
+            return setup_state_page(state)
+        # A setup between its steps, met again by a plain GET (a reload, the back button):
+        # its key was shown once and is not shown again, so it is dropped here; the page
+        # says so and starts again.
+        bound = gates.cookie(request.scope, csrf.COOKIE_NAME)
+        interrupted = pending.get(bound, clock()) is not None
+        pending.discard(bound)
+        return setup_form(interrupted=interrupted)
+
+    @app.post(SETUP_PATH, include_in_schema=False)
+    async def setup_post(request: Request) -> Response:
+        ip, now = client_ip(request), clock()
+        state = gate.state()
+        if state == gates.COMPLETE:
+            note(audit.SETUP_REFUSED_ALREADY_DONE, ip, now)
+            return Response(status_code=303, headers={"location": LOGIN_PATH})
+        if state == gates.CORRUPT:
+            return setup_state_page(state)
+        if state == gates.FIRST_START:
+            # A front door started by hand before first start has finished takes no setup.
+            note(audit.SETUP_REFUSED_FIRST_START, ip, now)
+            return PlainTextResponse(f"{SETUP_FIRST_START}\n", status_code=409)
+        bound = gates.cookie(request.scope, csrf.COOKIE_NAME)
+        try:
+            form = await read_form(request, bound, SETUP_STEPS)
+        except FormRefused as refused:
+            note(audit.SETUP_REFUSED_CSRF, ip, now)
+            return notice(refused.status, SETUP_TITLE, refused.line, SETUP_PATH, "Open setup")
+        if form["step"] == "restart":
+            pending.discard(bound)
+            return Response(status_code=303, headers={"location": SETUP_PATH})
+        if form["step"] == "password":
+            return await setup_password(form, bound, now)
+        return await setup_code(form, bound, ip, now)
+
+    async def setup_password(form: dict[str, str], bound: str, now: float) -> Response:
+        """Step 1: the checks in the order the form names them, then the Ollama check; on
+        success the hash and a new key are kept in memory and step 2 is the answer."""
+        try:
+            address = ollama.parse_url(form["ollama"]).display
+        except ollama.UrlRefused:
+            address = ""
+        try:
+            text = auth.check_password(form["password"])
+        except PasswordError as refused:
+            return setup_form(refused.message, address, 400)
+        if unicodedata.normalize("NFC", form["password2"]) != text:
+            return setup_form(PASSWORDS_DIFFER, address, 400)
+        # In a thread: the check waits up to 5 s for the address to answer.
+        answer = await asyncio.to_thread(ollama_check, form["ollama"])
+        if not answer.ok:
+            reason = (f" Reason: {answer.category}." if answer.kind == ollama.NOT_ALLOWED
+                      and answer.category else "")
+            return setup_form(answer.message + reason, address, 400)
+        try:
+            async with one_sign_in:
+                enrollment = await asyncio.to_thread(auth.begin_enrollment, form["password"])
+        except HashFailed:
+            return setup_form(HASH_FAILED, address, 503)
+        pending.put(bound, enrollment, answer, now)
+        return code_page(bound, pending.get(bound, now))
+
+    async def setup_code(form: dict[str, str], bound: str, ip: str | None,
+                         now: float) -> Response:
+        """Step 2: a right code makes the admin. ollama.json is written first and the admin
+        record last: its link is the commit, so a kill in between leaves setup open."""
+        entry = pending.get(bound, now)
+        if entry is None:
+            return setup_form(SETUP_TIMED_OUT, status=400)
+        async with one_finish:
+            if totp.match(entry.enrollment.totp_secret, form["code"], now) is None:
+                note(audit.SETUP_REFUSED_CODE, ip, now)
+                if pending.wrong_code(bound):
+                    return setup_form(SETUP_TIMED_OUT, status=400)
+                return code_page(bound, message=WrongCode.message, status=400)
+            try:
+                if gate.state() != gates.NO_ADMIN:
+                    # Another browser finished first: its ollama.json is not replaced.
+                    raise AlreadySetUp("the admin record already exists")
+                setupform.write_ollama(store, entry.ollama, now)
+                record = auth.finish_enrollment(entry.enrollment, form["code"], now)
+            except AlreadySetUp:
+                pending.discard(bound)
+                note(audit.SETUP_REFUSED_ALREADY_DONE, ip, now)
+                return Response(status_code=303, headers={"location": LOGIN_PATH})
+            except StoreError:
+                return notice(503, SETUP_TITLE, SETUP_NOT_SAVED, SETUP_PATH, "Open setup")
+            except WrongCode:
+                return code_page(bound, message=WrongCode.message, status=400)
+            pending.clear()
+        note(audit.SETUP_COMPLETE, ip, now)
+        value = sessions.issue(record.admin_id, now)
+        return Response(status_code=303, headers={
+            "location": AFTER_SIGN_IN, "set-cookie": session_cookies.set_cookie(value)})
 
     @route(LOGIN_PATH)
     async def login_form() -> Response:
@@ -575,9 +736,18 @@ def serve() -> int:
         print(f"bphome: {exc}; the home app does not start without its session key",
               file=sys.stderr)
         return 1
+    # The placeholder list (the image's copy of init's): a password equal to one of its
+    # lines is refused at setup, so setup does not run without it.
+    try:
+        placeholders = setupform.read_placeholders()
+    except OSError as exc:
+        print(f"bphome: cannot read {setupform.PLACEHOLDERS_FILE}: "
+              f"{exc.strerror or exc.__class__.__name__}; the home app does not start "
+              f"without the placeholder list", file=sys.stderr)
+        return 1
     project = ProjectCache()
     collector = Collector(default_sources(store, project), store)
-    app = create_app(collector, project=project, session_key=key)
+    app = create_app(collector, project=project, session_key=key, placeholders=placeholders)
     uvicorn.run(app, host=HOST, port=PORT, workers=1, proxy_headers=False,
                 server_header=False, access_log=False, log_level="info", lifespan="on")
     return 0

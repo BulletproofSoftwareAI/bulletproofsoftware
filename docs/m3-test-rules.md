@@ -210,3 +210,85 @@ own (a reused code) by failing.
 The setup form and the admin command (Task 3.3): until then an admin exists only when a test
 seeds one. `/setup` with an admin record that cannot be read still answers 503 with its one
 sentence (Task 3.1's choice, kept).
+
+## Task 3.3 (spec slices S4's setup half, S3's wiring and S6): the setup form and the admin command
+
+`/setup`, once first start is done and nobody has set the stack up, is the setup form in two
+steps (spec 2.5): `POST /setup` with `step=password` checks the password and the Ollama address
+and answers step 2 with the new key, once; `step=code` makes the admin and signs in;
+`step=restart` drops a setup in progress. `bphome` joins `edge` and gets `host.docker.internal`.
+`/opt/bp/libexec/bphome-admin` has `ollama-url` and `reset`.
+
+### Changed
+
+| Rule | Before | After | Why |
+|---|---|---|---|
+| `test_stores_only_on_internal_network`, `SERVICE_NETWORKS` (`test_compose_config.py`), both compose goldens | `bphome` on `internal`, `work` | `bphome` on `edge`, `internal`, `work`, with `extra_hosts: ["host.docker.internal:host-gateway"]`; it still publishes and exposes nothing | Spec 2.5 "Ollama check": `edge` is the only network with a way out, and the check must reach the user's Ollama. What the check may reach is `ollama.py`'s rule (`test_ollama_check_refuses_reserved_and_stack_addresses`), not the network's. |
+| `test_all_paths_redirect_to_setup_before_complete` (offline and container) | every write method on `/setup` 405 | PUT, PATCH, DELETE, OPTIONS 405 with `Allow: GET, HEAD, POST`; POST is 409 "First start has not finished." while first start runs or its markers are missing, and 403 "This form expired..." once the form is open and the post lacks this origin's token. No answer sets a cookie | Spec 2.2 (the 409) and 2.5. A post before first start is done must not make an admin. |
+| `test_setup_shows_progress` (offline and container) | with both steps done `/setup` showed "2 of 2 steps done", both steps "Done" and "Not installed in this build", and no form | with both steps done `/setup` is the setup form: no step list, no refresh, `<form method="post" action="/setup" class="form">`. The container test waits for `data-setup="password"` and also asks for the 409 while a step is held | The spec's "2 of 2" page was the empty state of a form that now exists; a finished first start has nothing left to show. The step list is still on the progress page and on a corrupt record's page. |
+| `test_bphome_look.py`, `FORMS` | `base.html` and `login.html` | also `setup_form.html` (the "Start again" form of an interrupted setup, and step 1, "Continue") and `setup_totp.html` (step 2, "Finish setup", and a small "Start again") | The new forms; each still posts to `/setup` and carries the hidden `csrf` field first. |
+| `test_bphome_auth.py`, `ADDED_EVENTS` | one event beyond spec 2.4's list | two: `admin-reset` | Spec S6 asks for an audit line for reset and 2.4's list has no event for it. |
+| `test_front_home_split.py`, the image's import check | `import argon2, cffi, bphome.app` and one hash | also `segno`, `bphome.admin`, `bphome.setupform`, one QR code drawn, and in the runtime stage the placeholder list read; `/opt/bp/libexec/bphome-admin` must be executable | The brief: extend the import check for `segno`. The app does not start without the placeholder list, so the image proves it is there. |
+| `test_bphome_login.py::test_session_key_is_read_at_start_or_the_app_does_not_start` | `serve()` needed the session key | it also needs the placeholder list (`setupform.PLACEHOLDERS_FILE`), and without it exits 1 with one line | Setup must not accept a known default because a file is missing. |
+| The image's "pip is still in the venv" check (`images/python-services/Dockerfile`; no rule changed) | the `-python-services` image had not built since slice S2 locked `argon2-cffi`: `cffi` ships `cffi/setuptools_ext.py`, and the check refuses any file named `setuptools*` | the builder stage removes that one file (and its `.pyc`) from the venv after `pip` is gone, and stops if the file is not where it was; the leftover checks are unchanged and excuse no name; `test_front_home_split.py` pins the line | Found by this lane's image build. Nothing at run time imports the file (it is a hook for building C extensions with setuptools); the import check hashes once with `argon2` afterwards. |
+| `test_bphome_requirements.py::test_bphome_imports_only_locked_packages`, `IMPORT_NAMES` | six third-party imports | eight: `segno` and `markupsafe`, both already in `home/requirements.txt` with hashes | The QR code, and marking that one `<svg>` as trusted markup for the template (`app.py`, `code_page`); every other value on the page is still escaped. |
+| `tests/build/test_measure.py::test_measure_stack_sets_every_attribute_the_harness_stack_sets` (no rule changed) | failed since the Task 3.2 commit: `Stack` had gained `admin`, `session`, `_last_step` | `build/measure.py` sets the three | Found by the whole offline run of the Task 3.2 commit, after it was made. |
+| `compose_harness.py` | an admin only by seeding (`complete_setup`) | also `setup_through_form()` (the real form against the stub Ollama; the record is read back from the volume), `setup_step1`, `setup_step2`, `key_on`; `OLLAMA_STUB_FILE`, `OLLAMA_STUB_URL`, `OLLAMA_STUB_MODELS`. `wait_healthy()` still seeds, so the other container tests need no stub | Spec S5: the harness drives the real form. Seeding stays the default because only the setup tests need an Ollama. |
+| `browser_probe.py`, `test_browser.py::inputs` | modes `check`, `shots`; `session.json` holds the session | a mode `setup`; `session.json` also holds the password the probe types | `test_qr_rendered_locally`. The password is a file, never an argument. |
+
+### Added
+
+- `tests/unit/test_bphome_setup.py` (requests go straight to the ASGI app; the form's Ollama
+  check is the real `ollama.check` against the fake server of `test_bphome_ollama.py`):
+  `test_setup_rejects_short_or_placeholder_password`, `test_setup_ollama_unreachable_message`
+  and `test_setup_lists_missing_models_with_pull_command` (both through the form),
+  `test_setup_twice_keeps_first_admin`, `test_two_browsers_race_one_admin`,
+  `test_killed_setup_restarts_cleanly`, `test_totp_secret_shown_once`,
+  `test_qr_rendered_locally` (the offline half: the inline `<svg>` is the one `segno` draws
+  for the key on the page and refers to nothing), `test_no_secret_in_argv_environment_or_logs`
+  (the setup half), `test_admin_ollama_url_runs_the_same_check`,
+  `test_admin_reset_reopens_setup_and_ends_sessions`,
+  `test_admin_command_reads_values_only_on_stdin`, and `test_setup_form_is_step_one`,
+  `test_step_two_page_is_the_spec`, `test_setup_through_the_form_makes_the_admin_and_signs_in`,
+  `test_wrong_code_has_five_tries`, `test_setup_in_progress_lasts_ten_minutes`,
+  `test_pending_table_limits`, `test_setup_form_checks_origin_token_and_fields`,
+  `test_setup_that_cannot_be_saved_makes_no_admin`,
+  `test_admin_reset_that_cannot_be_recorded_removes_nothing`.
+- `compose.ollama-stub.yaml`: the stub Ollama (`tests/container/ollama_stub.py`, run by the
+  init image's Python) on `edge`. It mounts that one script from the checkout, read-only: a
+  test override, never part of an install.
+- `tests/container/test_setup.py` (not run in this lane): the same names through Caddy against
+  the stub, and `tests/container/test_browser.py::test_qr_rendered_locally` in a browser.
+
+### Seen failing before the code
+
+The offline tests were again written with the code. What was seen to fail first: the nine
+tests of Task 3.2's rules that the form changes (listed above) failed against the new routes
+before they were updated; the new file's first run failed 13 of 21, each on a mistake of the
+test (the brand mark is an `<svg>` too; Jinja2 writes an apostrophe as `&#39;`; a malformed
+form is 403, not 400), not of the app. The import check of the image read `from bphome import
+...` at the start of a line as a base image (`tests/build/test_measure.py` failed), so it
+imports `bphome.setupform` instead.
+
+### Choices the spec leaves open
+
+- The spec's sentences are used word for word, including "1 models found." for one model.
+- A wrong address is shown again in the form only as `ollama.parse_url` rewrote it; text that
+  did not parse is not shown again (it may hold a credential), and a password never is.
+- The fifth wrong code ends the setup in progress with "Setup timed out. Start again."
+- A setup in progress is found by the `bp_csrf` cookie step 1 was posted with, and step 2 is
+  bound to that cookie (no new one is set), so a reload of `/setup` in that browser drops it;
+  another browser's `GET /setup` does not.
+- `reset` writes its audit line before it removes anything, and removes nothing when the line
+  cannot be written. Both commands refuse to run as another user than the data directory's
+  owner. The audit line a command writes is also the last line it prints.
+- The lock around the admin record's `link` holds no `await`, so nothing can wait on it today;
+  the write-once `link` is what decides a race. The lock stays, as the spec asks.
+
+### Not in this task
+
+No settings page (Task 3.6 is out). `/setup` with an admin record that cannot be read still
+answers 503 with its one sentence; `bphome-admin reset` is the repair. The spec's build test
+that stages the two components and compares the required models' names with their files
+(`models.py` says why) is still not built. Task 3.5's Ollama light does not read `ollama.json`
+yet.

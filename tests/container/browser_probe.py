@@ -5,6 +5,7 @@ container of the Playwright image on the stack's edge network, installs the lock
 /tmp/pw and runs:
   python3 -I browser_probe.py check BASE PATHS_JSON
   python3 -I browser_probe.py shots BASE SHOTS_JSON
+  python3 -I browser_probe.py setup BASE SETUP_JSON
 Task 3.2: every page needs a session, so the test also streams session.json, the stack's
 session cookie; it is read from that file, never from an argument.
 It prints one JSON object on stdout (screenshots as base64 PNG) and asserts nothing itself:
@@ -213,9 +214,54 @@ def shots(base: str, plan: list[list]) -> dict:
     return out
 
 
+# What the setup page's step 2 shows of its QR code: how many there are, their boxes, and
+# whether anything in the document is loaded from an address (an inline <svg> is not).
+QR = ("(() => { const codes = [...document.querySelectorAll('div.qr > svg.qr-code')];"
+      " return {codes: codes.map(e => { const r = e.getBoundingClientRect();"
+      "   return [Math.round(r.width), Math.round(r.height)]; }),"
+      " paths: codes.map(e => e.querySelectorAll('path').length),"
+      " loaded: [...document.querySelectorAll('img, iframe, object, embed, image, use')].length,"
+      " key: (document.querySelector('p.key code') || {textContent: ''}).textContent"
+      "   .replace(/ /g, '').length,"
+      " h1: document.querySelector('h1').textContent.trim(),"
+      " step: document.querySelector('section.entry').dataset.setup}; })()")
+
+
+def setup(base: str, plan: dict) -> dict:
+    """Step 1 of the setup form in a real browser, as a person would: type the password
+    (session.json's setup_password, never an argument) twice and the Ollama address, press
+    Continue. Records every request, what step 2 shows of the QR code, and whether the page
+    scrolls sideways at 400 px. The setup is left unfinished."""
+    out = {"requests": [], "console": [], "violations": [], "status": None, "qr": None,
+           "scroll": None}
+    secret = json.loads(Path(__file__).with_name("session.json").read_text())["setup_password"]
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+        ctx.add_init_script(VIOLATIONS)
+        page = ctx.new_page()
+        watch(page, out)
+        page.goto(base + "/setup", wait_until="networkidle")
+        page.get_by_label("Admin password", exact=True).fill(secret)
+        page.get_by_label("Admin password again", exact=True).fill(secret)
+        page.get_by_label("Ollama address", exact=True).fill(plan["ollama"])
+        with page.expect_navigation(wait_until="networkidle") as nav:
+            page.get_by_role("button", name="Continue").click()
+        out["status"] = nav.value.status
+        page.evaluate("document.fonts.ready.then(() => true)")
+        out["violations"] += page.evaluate("window.__bpViolations")
+        out["qr"] = page.evaluate(QR)
+        page.set_viewport_size({"width": 400, "height": 800})
+        out["scroll"] = page.evaluate(SIDEWAYS)
+        out["qr_narrow"] = page.evaluate(QR)["codes"]
+        browser.close()
+    return out
+
+
 def main() -> int:
     mode, base, arg = sys.argv[1:4]
-    result = check(base, json.loads(arg)) if mode == "check" else shots(base, json.loads(arg))
+    modes = {"check": check, "shots": shots, "setup": setup}
+    result = modes[mode](base, json.loads(arg))
     print(json.dumps(result))
     return 0
 

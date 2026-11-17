@@ -171,7 +171,19 @@ def test_all_paths_redirect_to_setup_before_complete(world, admin, done):
     assert status == 200 and headers["content-type"].startswith("text/css") and body
     assert world.get("/static/theme.js")[0] == 200
     for method in WRITE_METHODS:
-        assert call(world.app, method, "/setup")[0] == 405, method
+        status, headers, body = call(world.app, method, "/setup")
+        if method != "POST":
+            assert (status, headers.get("allow")) == (405, "GET, HEAD, POST"), method
+        elif set(done) != set(STEPS):
+            # Task 3.3 (spec 2.2): no setup is taken before first start has finished.
+            assert (status, body) == (409, "First start has not finished.\n"), (status, body)
+        elif admin:
+            raise AssertionError("an admin and every step done is not a closed state")
+        else:
+            # First start is done and nobody has set the stack up: the form is open, and a
+            # post without this origin's token is refused.
+            assert status == 403 and home_app.FORM_EXPIRED in body, (status, body[:200])
+        assert "set-cookie" not in headers, method
     # The answer for the service API routes (spec open call 16): closed.
     status, headers, body = world.get("/auth/ready", forged)
     assert (status, body) == (503, "setup is not complete\n")
@@ -349,15 +361,14 @@ def test_setup_shows_progress(world):
     assert_sent_to_setup(world.get("/"), "a linked marker")
     os.unlink(world.marks / f"{STEPS[1]}.done")
 
-    # Every step done and no admin yet: the progress page is over (no refresh), the steps
-    # read done, and the setup form says truthfully that this build does not have it.
+    # Every step done and no admin yet: the progress page is over (no refresh, no step
+    # list) and /setup is the setup form (Task 3.3; tests/unit/test_bphome_setup.py).
     world.steps(STEPS[1])
     status, _, page = world.get("/setup")
-    assert status == 200 and "2 of 2 steps done" in page
-    assert rows_of(page) == {name: "Done" for name in STEPS}
+    assert status == 200 and "steps done" not in page and rows_of(page) == {}
     assert REFRESH not in page and "refreshes every" not in page
-    assert "<h1>Set up BPS.ai</h1>" in page and "Not installed in this build" in page
-    assert "<form" not in page.lower() and "<input" not in page.lower()
+    assert "<h1>Set up BPS.ai</h1>" in page and "Not installed in this build" not in page
+    assert '<form method="post" action="/setup" class="form">' in page
     assert_sent_to_setup(world.get("/"), "first start done, no admin")
     # HEAD answers like GET, without the body.
     status, headers, body = call(world.app, "HEAD", "/setup")

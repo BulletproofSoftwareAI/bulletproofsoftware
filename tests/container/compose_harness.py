@@ -73,6 +73,13 @@ SESSION_COOKIE = "bp_session"
 CSRF_COOKIE = "bp_csrf"
 FORM_TYPE = "application/x-www-form-urlencoded"
 _CSRF_FIELD = re.compile(r'<input type="hidden" name="csrf" value="([A-Za-z0-9_-]{43})">')
+# The setup form against a stand-in Ollama (Task 3.3): the override that adds the stub to
+# the edge network, the address the home app reaches it on, and the one model it lists.
+OLLAMA_STUB_FILE = REPO_ROOT / "compose.ollama-stub.yaml"
+OLLAMA_STUB_URL = "http://ollama-stub:11434"
+OLLAMA_STUB_MODELS = ("example-model:1b",)
+_KEY_ON_PAGE = re.compile(r'<p class="key"><code>((?:[A-Z2-7]{4} ?)+)</code></p>')
+_SAID = re.compile(r'role="alert">([^<]*)<|<strong>([^<]*)</strong>')
 # Runs in the seed container as the home app's uid, with the record on stdin: written
 # beside its name with the record's mode, then renamed, so the app never reads half of it;
 # a record that is already there is left alone (it is written once).
@@ -673,6 +680,58 @@ class Stack:
         sent.update(headers or {})
         return self.fetch("POST", path, sent, urllib.parse.urlencode(fields).encode(),
                           timeout_s, session=False)
+
+    def setup_step1(self, password: str, address: str = OLLAMA_STUB_URL, again: str | None = None,
+                    timeout_s: float = 60) -> tuple[int, str, str, str]:
+        """Post step 1 of the real setup form from a new form: (status, page, the bp_csrf
+        cookie, the token). On success the page is step 2 and holds the new key."""
+        cookie, token = self.form("/setup")
+        status, _headers, page = self.post_form(
+            "/setup", {"csrf": token, "step": "password", "password": password,
+                       "password2": password if again is None else again, "ollama": address},
+            f"{CSRF_COOKIE}={cookie}", timeout_s=timeout_s)
+        return status, page, cookie, token
+
+    def setup_step2(self, cookie: str, token: str, code: str, timeout_s: float = 30,
+                    ) -> tuple[int, list[tuple[str, str]], str]:
+        return self.post_form("/setup", {"csrf": token, "step": "code", "code": code},
+                              f"{CSRF_COOKIE}={cookie}", timeout_s=timeout_s)
+
+    @staticmethod
+    def key_on(page: str) -> str | None:
+        """The new TOTP key on a step-2 page, without its spaces, or None."""
+        found = _KEY_ON_PAGE.search(page)
+        return found.group(1).replace(" ", "") if found else None
+
+    def setup_through_form(self, address: str = OLLAMA_STUB_URL) -> str:
+        """Set the stack up through the real form (Task 3.3), against the stub Ollama of
+        compose.ollama-stub.yaml: a random password, the key read off the step-2 page, a
+        code computed here. Keeps the admin (the record as the app wrote it, read back from
+        its volume) and the session the form gave. Returns the step-2 page. A failure's
+        message holds the status and the page's own sentence, never the password, the key
+        or the code."""
+        password = secrets.token_urlsafe(18)
+        status, page, cookie, token = self.setup_step1(password, address)
+        key = self.key_on(page)
+        if status != 200 or key is None:
+            said = _SAID.search(page)
+            raise HarnessError(f"step 1 of setup answered HTTP {status}: "
+                               f"{(said.group(1) or said.group(2)) if said else 'no sentence'}")
+        status, headers, answer = self.setup_step2(cookie, token, self.next_code(key))
+        value = cookie_from(headers, SESSION_COOKIE)
+        if status != 303 or dict(headers).get("Location") != "/" or not value:
+            said = _SAID.search(answer)
+            raise HarnessError(f"step 2 of setup answered HTTP {status}: "
+                               f"{(said.group(1) or said.group(2)) if said else 'no sentence'}")
+        proc = self.exec("bphome", ["cat", f"/data/bphome/{ADMIN_FILE}"])
+        if proc.returncode != 0:
+            raise HarnessError(f"the admin record cannot be read back: {proc.stderr.strip()}")
+        record = parse_admin(proc.stdout.encode())
+        if record.totp_secret != key:
+            raise HarnessError("the admin record does not hold the key the form showed")
+        self.admin = StackAdmin(record, password)
+        self.session = value
+        return page
 
     def next_code(self, key: str | None = None) -> str:
         """A code of the admin's TOTP key that was not used by this stack yet: for the

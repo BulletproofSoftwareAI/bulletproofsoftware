@@ -400,8 +400,15 @@ services:
       - {type: volume, source: bphome-data, target: /data/bphome}
     # internal: the stores and the service gateways the lights probe, and front, which the
     # front light asks. work: the project-state exporter in -workspace, and nothing else
-    # (plan Revision 6, call 19).
-    networks: [internal, work]
+    # (plan Revision 6, call 19). edge (Task 3.3, Milestone 3 spec 2.5): the one network
+    # with a way out, for the setup form's Ollama check and nothing else; internal and
+    # work have none. The check refuses loopback, link-local and this stack's own
+    # services (home/bphome/ollama.py). bphome publishes no port on it.
+    networks: [edge, internal, work]
+    # The address the setup form suggests, http://host.docker.internal:11434: Docker
+    # Desktop knows the name by itself; on Linux this line gives it the host's gateway
+    # address (spec F6).
+    extra_hosts: ["host.docker.internal:host-gateway"]
     # The home app waits for init alone (Task 3.1): it answers while first start runs,
     # so /setup can show its progress, and its own gate, not the start order, keeps
     # every other page closed until first start and setup are done (Review Focus 1).

@@ -68,13 +68,15 @@ def page_paths() -> list[str]:
     return [p for p in paths if not p.endswith("*") and not p.startswith("/healthz")]
 
 
-def inputs(session: str | None = None) -> bytes:
+def inputs(session: str | None = None, setup_password: str | None = None) -> bytes:
     """The files streamed into the browser container. Task 3.2: the stack's session cookie
     goes in as a file beside the probe (session.json), never as an argument: an argv is
-    readable by every process of the host."""
+    readable by every process of the host. Task 3.3: so does the password the probe types
+    into the setup form."""
     files = [(name, path.read_bytes()) for path, name in (
         (PROBE, "browser_probe.py"), (REQUIREMENTS, "requirements-browser.txt"))]
-    files.append(("session.json", json.dumps({"bp_session": session}).encode()))
+    files.append(("session.json", json.dumps({"bp_session": session,
+                                              "setup_password": setup_password}).encode()))
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w") as tar:
         for name, data in files:
@@ -84,7 +86,8 @@ def inputs(session: str | None = None) -> bytes:
     return buf.getvalue()
 
 
-def run_browser(stack, mode: str, arg, timeout_s: float = 900) -> dict:
+def run_browser(stack, mode: str, arg, timeout_s: float = 900,
+                setup_password: str | None = None) -> dict:
     """Run browser_probe.py MODE in a Playwright container on the stack's edge network."""
     network = f"{stack.project}_edge"
     script = ("set -eu; mkdir /tmp/in; tar -x -C /tmp/in; "
@@ -96,8 +99,8 @@ def run_browser(stack, mode: str, arg, timeout_s: float = 900) -> dict:
            "--network", network, "--read-only", "--tmpfs", "/tmp:exec,size=1g",
            "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true", "--user", "pwuser",
            "-e", "HOME=/tmp", PLAYWRIGHT_IMAGE, "sh", "-c", script, mode, BASE, json.dumps(arg)]
-    proc = subprocess.run(cmd, input=inputs(stack.session), capture_output=True,
-                          timeout=timeout_s)
+    proc = subprocess.run(cmd, input=inputs(stack.session, setup_password),
+                          capture_output=True, timeout=timeout_s)
     if proc.returncode != 0:
         raise HarnessError(f"the browser container exited {proc.returncode}:\n"
                            f"{proc.stderr.decode('utf-8', 'replace')[-3000:]}")
@@ -260,3 +263,35 @@ def test_no_outside_requests(stack):
         assert base64.b64decode(png)[:8] == b"\x89PNG\r\n\x1a\n"
     assert out["requests"]
     assert [u for u in out["requests"] if not u.startswith(BASE + "/")] == []
+
+
+def test_qr_rendered_locally(stack_factory):
+    """Milestone 3 spec 2.5 and S4: step 2 of the setup form in a real browser. The QR code
+    is an inline <svg> with a real box, the page loads nothing from anywhere but the front
+    door's origin (no request leaves the stack to draw the code), the content security
+    policy is not violated, and at 400 px nothing scrolls sideways."""
+    import secrets
+
+    from compose_harness import OLLAMA_STUB_FILE, OLLAMA_STUB_URL
+
+    stack = stack_factory(extra_files=[OLLAMA_STUB_FILE])
+    stack.wait_healthy(setup=False)
+    out = run_browser(stack, "setup", {"ollama": OLLAMA_STUB_URL},
+                      setup_password=secrets.token_urlsafe(18))
+    assert out["status"] == 200, out
+    qr = out["qr"]
+    assert qr["step"] == "code" and qr["h1"] == "Scan this code with your authenticator app"
+    assert len(qr["codes"]) == 1 and qr["paths"] == [2] and qr["key"] == 32, qr
+    width, height = qr["codes"][0]
+    assert width == height and width >= 150, qr["codes"]
+    assert qr["loaded"] == 0
+    assert out["requests"] and [u for u in out["requests"] if not u.startswith(BASE + "/")] == []
+    assert out["violations"] == [], out["violations"]
+    assert [m for m in out["console"] if m[0] in ("error", "pageerror")] == [], out["console"]
+    document, body, inner, scroll_x = out["scroll"]
+    assert document <= inner and body <= inner and scroll_x == 0, out["scroll"]
+    narrow = out["qr_narrow"][0]
+    assert narrow[0] == narrow[1] and 150 <= narrow[0] <= 400, narrow
+    # Nothing was set up by looking: the stack still has no admin.
+    assert stack.fetch("GET", "/", session=False)[0] == 302
+

@@ -21,7 +21,7 @@ the only code that touches it, so the rules live in one place:
   here renames over it, truncates it, appends to it or deletes it; there is no call that
   could. A record that is present but cannot be read or does not parse is CorruptRecord,
   never "absent": a damaged record must close setup and sign-in, not reopen setup
-  (open call 8: only the documented reset command removes the file).
+  (open call 8: only the documented reset command removes the file, in admin.py).
 
 The TOTP key sits in the record in plain text (open call 13a): the file is readable by
 this uid alone, and a key to encrypt it with would sit on the same host. No error here

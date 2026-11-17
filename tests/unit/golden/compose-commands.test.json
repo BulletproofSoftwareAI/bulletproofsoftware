@@ -115,6 +115,9 @@
         "BP_GATEWAY_FORWARD": "8180:8001",
         "BP_SERVICE": "bphome"
       },
+      "extra_hosts": [
+        "host.docker.internal=host-gateway"
+      ],
       "group_add": [
         "7005"
       ],
@@ -137,6 +140,7 @@
         "depends_on",
         "entrypoint",
         "environment",
+        "extra_hosts",
         "group_add",
         "healthcheck",
         "image",
@@ -151,6 +155,7 @@
         "volumes"
       ],
       "networks": {
+        "edge": null,
         "internal": null,
         "work": null
       },

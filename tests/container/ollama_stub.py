@@ -6,10 +6,10 @@ Answers GET /api/tags with {"models": [{"name": MODEL}, ...]} for the plain name
 command line, and 404 for every other path or method. Standard library only, so it runs in
 the locally built init image.
 
-No test runs it yet. Task 3.3 wires it (Milestone 3 spec, section 4): slice S3's container
-test test_ollama_check_reaches_the_stub_through_edge, through a compose.ollama-stub.yaml
-override that puts it on the edge network, and then slice S5's harness
-(Stack.complete_setup), which drives the setup form against it.
+compose.ollama-stub.yaml runs it on the edge network (Task 3.3; Milestone 3 spec, section
+4). tests/container/test_setup.py drives the real setup form against it through the
+harness (Stack.setup_through_form): the home app's check reaches it through edge, as it
+would reach the user's Ollama.
 """
 
 from __future__ import annotations

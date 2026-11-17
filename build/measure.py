@@ -538,6 +538,10 @@ class MeasureStack(ch.Stack):
         self.files = [root / f for f in ch.COMPOSE_FILES]
         self.env = measure_env(env, tag, project)
         self._front = None
+        # The harness's sign-in state (Task 3.2); a measurement does not sign in.
+        self.admin = None
+        self.session = None
+        self._last_step = -1
 
     def own_refs(self) -> dict[str, str]:
         return {svc: self.env[var] for svc, var in OWN_IMAGE_VAR.items()}

@@ -59,6 +59,10 @@ RUN --mount=type=bind,from=bpcomponents,source=a2a-gateway,target=/tmp/bp-src/a2
 # The venv: wheels only, every one checked against its SHA-256, no dependency pip would
 # pick by itself; then pip check, then pip itself is removed. The venv holds native
 # wheels (pydantic-core, markupsafe) for TARGETARCH, which this stage runs on.
+# cffi (argon2-cffi needs it) ships cffi/setuptools_ext.py, a hook for building C extensions
+# with setuptools: nothing at run time imports it and there is no setuptools here, so the
+# file is removed and the leftover check below stays as it was (no name is excused). The
+# import check further down makes one hash, so a cffi that needed the file would fail there.
 RUN --mount=type=bind,from=bphome,source=requirements.txt,target=/tmp/bp-home/requirements.txt \
     set -eu; \
     python3 -I -m venv /opt/bp/bphome/venv; \
@@ -67,6 +71,10 @@ RUN --mount=type=bind,from=bphome,source=requirements.txt,target=/tmp/bp-home/re
       --require-hashes --only-binary=:all: --no-deps -r /tmp/bp-home/requirements.txt; \
     PIP_DISABLE_PIP_VERSION_CHECK=1 "$py" -I -m pip check; \
     PIP_DISABLE_PIP_VERSION_CHECK=1 "$py" -I -m pip uninstall --yes pip; \
+    [ -f /opt/bp/bphome/venv/lib/python3.14/site-packages/cffi/setuptools_ext.py ] \
+      || { echo "cffi/setuptools_ext.py is not where it was: read cffi again" >&2; exit 1; }; \
+    rm -f /opt/bp/bphome/venv/lib/python3.14/site-packages/cffi/setuptools_ext.py \
+      /opt/bp/bphome/venv/lib/python3.14/site-packages/cffi/__pycache__/setuptools_ext.*.pyc; \
     left=$(find /opt/bp/bphome/venv \( -name pip -o -name 'pip[0-9]*' -o -name 'pip-*' \
       -o -name 'setuptools*' \) -print); \
     [ -z "$left" ] || { echo "pip is still in the venv: $left" >&2; exit 1; }
@@ -100,14 +108,16 @@ RUN --mount=type=bind,from=bpbuild,source=fetch_verified.py,target=/tmp/bp-build
 # The app is byte-compiled and must import with the venv's Python. Sign-in (Task 3.2)
 # needs argon2-cffi, whose bindings are a native wheel over cffi: both are imported and one
 # small hash is made and verified, so a wheel that installs but cannot load fails here.
+# The setup form (Task 3.3) draws its QR code with segno: imported, and one code is drawn.
 RUN set -eu; py=/opt/bp/bphome/venv/bin/python3; \
     "$py" -I -m compileall -q /opt/bp/bphome/app /opt/bp/bphome/venv/lib >/dev/null; \
     cd / && "$py" -I -c "import sys; sys.path.insert(0, '/opt/bp/bphome/app'); \
-import argon2, cffi, bphome.app, fastapi, jinja2, pg8000, uvicorn; \
+import argon2, cffi, segno, bphome.app, bphome.admin, bphome.setupform, fastapi, jinja2, pg8000, uvicorn; \
 h = argon2.PasswordHasher(time_cost=1, memory_cost=8, parallelism=1); \
 assert h.verify(h.hash('import check'), 'import check'); \
+assert bphome.setupform.qr_svg('otpauth://totp/import:check').startswith('<svg '); \
 print('builder: bphome imports; fastapi', fastapi.__version__, '; pg8000', pg8000.__version__, \
-'; cffi', cffi.__version__, '; argon2 hashes')"
+'; cffi', cffi.__version__, '; argon2 hashes; segno', segno.__version__, 'draws')"
 
 # --- runtime -------------------------------------------------------------------
 FROM cgr.dev/chainguard/wolfi-base:latest@sha256:d69a74aa929a006d05880a9287fbbf89aa278d55d7239955331f239122824ba6
@@ -192,7 +202,8 @@ RUN set -eu; \
              /opt/bp/libexec/run-bounded /opt/bp/bin/healthcheck \
              /opt/bp/lib/secret /opt/bp/lib/secretfile.py \
              /opt/bp/event-router/venv/bin/python3 /opt/bp/a2a-gateway/venv/bin/python3 \
-             /opt/bp/bphome/venv/bin/python3 /opt/bp/libexec/bphome-serve; do \
+             /opt/bp/bphome/venv/bin/python3 /opt/bp/libexec/bphome-serve \
+             /opt/bp/libexec/bphome-admin; do \
       [ -x "$f" ] || { echo "missing or not executable: $f" >&2; exit 1; }; \
     done; \
     left=$(find / -xdev \( -name pip -o -name 'pip[0-9]*' -o -name 'pip-*' -o -name 'setuptools*' \
@@ -200,10 +211,12 @@ RUN set -eu; \
       || { echo "the pip search failed" >&2; exit 1; }; \
     if [ -n "$left" ]; then echo "left behind: $left" >&2; exit 1; fi; \
     cd / && /opt/bp/bphome/venv/bin/python3 -I -B -c "import sys; \
-sys.path.insert(0, '/opt/bp/bphome/app'); import argon2, cffi, bphome.app; \
+sys.path.insert(0, '/opt/bp/bphome/app'); import argon2, cffi, segno, bphome.app, bphome.admin, bphome.setupform; \
 h = argon2.PasswordHasher(time_cost=1, memory_cost=8, parallelism=1); \
 assert h.verify(h.hash('import check'), 'import check'); \
-print('runtime: bphome imports; argon2 hashes')"; \
+assert bphome.setupform.qr_svg('otpauth://totp/import:check').startswith('<svg '); \
+assert bphome.setupform.read_placeholders(); \
+print('runtime: bphome imports; argon2 hashes; segno draws; the placeholder list reads')"; \
     while read -r svc uid rest; do \
       case $svc in '' | '#'*) continue ;; esac; \
       writable=$(find /opt/bp -xdev \( -user "$uid" -o -perm -0002 \

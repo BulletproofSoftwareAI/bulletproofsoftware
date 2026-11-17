@@ -680,6 +680,14 @@ Package `home/bphome`, run as user `bphome` on `127.0.0.1:8001`. Caddy sends `/`
 
 ### Task 3.3: Setup form
 
+> **Note, 2026-11-17 (as built).** The form is two steps on `/setup`: the password (twice) and
+> the Ollama address, then one page that shows the new TOTP key once (a QR code drawn in the
+> app, and text) with what the Ollama has, and takes a code. There is one QR code: the home
+> app's own (Task 3.4 is not built). An Ollama that does not answer blocks setup; a missing
+> model does not. The home app's container joins `edge` for that one check. Changing the
+> address later and a lost authenticator are two commands, `bphome-admin ollama-url` and
+> `bphome-admin reset` (README). Rules and reasons: `docs/m3-test-rules.md`, "Task 3.3".
+
 The form has three inputs:
 - **Admin password:** at least 12 characters, rejected if in `placeholders.txt`.
 - **TOTP:** shows the QR for both the home login and bpcd if they are separate (Task 3.4 decides), and confirms one code.

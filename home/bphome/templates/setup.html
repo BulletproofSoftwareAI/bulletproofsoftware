@@ -24,8 +24,6 @@
 <p>If nothing changes for 5 minutes, run docker compose logs firststart.</p>
 {% elif state == "corrupt" %}
 <div class="empty"><span class="word" data-state="none">Setup is closed</span><strong>{{ corrupt_line }}</strong></div>
-{% else %}
-<div class="empty"><span class="word" data-state="none">{{ word }}</span><strong>The setup form: an admin password, an authenticator code and the Ollama address.</strong><p>{{ next_line }}</p></div>
 {% endif %}
 </section>
 {% endblock %}

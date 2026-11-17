@@ -197,6 +197,16 @@ FORMS = {
                    ['<button type="submit" class="theme">'])],
     "login.html": [('<form method="post" action="/login" class="form">',
                     ['<button type="submit" class="action">'])],
+    # Task 3.3, the setup form: "Start again" after an interruption, then step 1
+    # ("Continue"); step 2 ("Finish setup") with its own small "Start again".
+    "setup_form.html": [('<form method="post" action="/setup" class="form">',
+                         ['<button type="submit" class="action">']),
+                        ('<form method="post" action="/setup" class="form">',
+                         ['<button type="submit" class="action">'])],
+    "setup_totp.html": [('<form method="post" action="/setup" class="form">',
+                         ['<button type="submit" class="action">']),
+                        ('<form method="post" action="/setup" class="again">',
+                         ['<button type="submit" class="theme">'])],
 }
 THEME_BUTTON = '<button type="button" id="theme" class="theme" hidden>'
 

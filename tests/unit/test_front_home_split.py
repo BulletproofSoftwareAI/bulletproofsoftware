@@ -128,17 +128,26 @@ def test_bphome_is_built_into_the_python_services_image():
             "--require-hashes --only-binary=:all: --no-deps -r /tmp/bp-home/requirements.txt",
             '"$py" -I -m pip check', '"$py" -I -m pip uninstall --yes pip',
             "pip is still in the venv",
+            # Task 3.3: cffi's setuptools hook is removed from the venv, so the leftover
+            # check needs no exception (the image did not build with it there).
+            "rm -f /opt/bp/bphome/venv/lib/python3.14/site-packages/cffi/setuptools_ext.py",
             "COPY --from=bphome bphome /opt/bp/bphome/app/bphome",
             'fetch_verified.py /tmp/bp-build/third-party.lock plex-sans "$TARGETARCH"',
             'fetch_verified.py /tmp/bp-build/third-party.lock plex-sans-condensed "$TARGETARCH"',
             "SIL OPEN FONT LICENSE Version 1.1", "expected 5 fonts",
-            "import argon2, cffi, bphome.app, fastapi, jinja2, pg8000, uvicorn"):
+            "import argon2, cffi, segno, bphome.app, bphome.admin, bphome.setupform, fastapi, "
+            "jinja2, pg8000, uvicorn"):
         assert needle in builder, needle
     # Task 3.2: sign-in's native wheels are imported and used once, in the builder and again
-    # in the runtime stage (another base layer could lack what they load).
+    # in the runtime stage (another base layer could lack what they load). Task 3.3: so is
+    # segno, which draws the setup page's QR code, and the admin command imports; the
+    # runtime stage also reads the placeholder list the app does not start without.
     for stage in (builder, runtime):
-        assert stage.count("import argon2, cffi, bphome.app") == 1
+        assert stage.count("import argon2, cffi, segno, bphome.app, bphome.admin, bphome.setupform") == 1
         assert stage.count("assert h.verify(h.hash('import check'), 'import check')") == 1
+        assert stage.count("assert bphome.setupform.qr_svg('otpauth://totp/import:check')") == 1
+    assert "assert bphome.setupform.read_placeholders()" in runtime
+    assert "/opt/bp/libexec/bphome-admin; do" in runtime
     for needle in ("COPY --from=builder /opt/bp/bphome /opt/bp/bphome",
                    "COPY --from=builder /fonts/licenses/ /usr/share/licenses/",
                    "/opt/bp/bphome/venv/bin/python3", "/opt/bp/libexec/bphome-serve"):

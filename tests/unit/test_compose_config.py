@@ -390,8 +390,10 @@ def test_stores_only_on_internal_network():
             # services it relays to. It no longer joins work.
             assert nets == {"edge", "internal"}
         elif name == "bphome":
-            # The home app: the stores and gateways it probes, and the exporter on work.
-            assert nets == {"internal", "work"}
+            # The home app: the stores and gateways it probes, the exporter on work, and
+            # since Task 3.3 edge, the only way out, for the setup form's Ollama check.
+            assert nets == {"edge", "internal", "work"}
+            assert not spec.get("ports") and not spec.get("expose")
         elif name == "workspace":
             assert nets == {"work"}
         elif name == "init":
@@ -714,8 +716,8 @@ LOOPBACK_PORTS = {"event-router": 8085, "a2a-gateway": 8100, "bphome": 8001}
 REACH = {"event-router": ["front", "bphome", "a2a-gateway"], "a2a-gateway": ["front", "bphome"],
          "bphome": ["front"]}
 # The networks of a service container when they are not internal alone: the home app also
-# asks the exporter on work.
-SERVICE_NETWORKS = {"bphome": {"internal", "work"}}
+# asks the exporter on work and, since Task 3.3, the user's Ollama through edge.
+SERVICE_NETWORKS = {"bphome": {"edge", "internal", "work"}}
 # One-shots that share a uid by design (Revision 7): both are the init image as 7000.
 SHARED_UID = {"init", "firststart"}
 
@@ -786,7 +788,8 @@ def test_reachability_matches_the_design():
     """Calls 3 and 4: every service container's gateway relays :8180 to its own loopback port
     and answers health on :8099 (the default; nothing overrides it, nor where it listens),
     and BP_GATEWAY_ALLOW is exactly the design's reachability row. Each service joins only
-    internal (bphome also work, for the exporter) and publishes nothing."""
+    internal (bphome also work, for the exporter, and edge, for the Ollama check) and
+    publishes nothing."""
     for cfg in (base(), merged()):
         for name, spec in python_service_containers(cfg).items():
             env = spec.get("environment") or {}

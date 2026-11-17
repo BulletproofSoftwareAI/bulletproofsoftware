@@ -1,0 +1,1031 @@
+"""Offline tests for the setup form and the admin command (Milestone 3 spec 2.5 and slice
+S6, Task 3.3): GET and POST /setup in its two steps, the Ollama check through the form,
+what a killed or raced setup leaves, and bphome-admin's two commands.
+
+Every request goes straight to the ASGI app (test_bphome_login.py's helpers). The Ollama
+the form asks is the fake server of test_bphome_ollama.py: the address under test is a
+documentation name, a fake resolver answers it and the injected connect function dials a
+loopback listener, so the real check runs and nothing needs a network or a stack.
+tests/container/test_setup.py drives the same form through Caddy against the stub Ollama.
+"""
+
+from __future__ import annotations
+
+import ast
+import asyncio
+import html
+import io
+import json
+import os
+import re
+import socket
+import stat
+import sys
+from pathlib import Path
+
+import markupsafe
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "home"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import test_bphome_ollama as ol  # noqa: E402
+from bphome import admin, models, ollama, setupform, totp  # noqa: E402
+from bphome import app as home_app  # noqa: E402
+from bphome.gate import Gate  # noqa: E402
+from bphome.store import Store, parse_admin  # noqa: E402
+from test_bphome import secrets_dir  # noqa: E402,F401
+from test_bphome_gate import STEPS  # noqa: E402
+from test_bphome_login import (AUDIT_LINE, CSRF_COOKIE, CSRF_FIELD, IP,  # noqa: E402
+                               OTHER_PASSPHRASE, PASSPHRASE, SESSION_COOKIE, SITE_KEY, Answer,
+                               Site, assert_no_session)
+
+URL = ol.URL
+# The two required models, read from the table (no model name is written in this file), and
+# a model that is nobody's requirement.
+EMBED, JUDGE = (model for _component, model, _source in models.REQUIRED_MODELS)
+OTHER_MODEL = "example-model:1b"
+PLACEHOLDER = "EXAMPLE-placeholder-line"
+KEY_ON_PAGE = re.compile(r'<p class="key"><code>((?:[A-Z2-7]{4} ?)+)</code></p>')
+TOO_SHORT = "The password needs at least 12 characters."
+KNOWN_DEFAULT = "That password is a known default. Choose another."
+DIFFER = "The two passwords differ."
+TIMED_OUT = "Setup timed out. Start again."
+WRONG_CODE = "That code is not right. Check the time on your phone and try again."
+INTERRUPTED = "Setup was interrupted."
+STEP_1 = 'data-setup="password"'
+STEP_2 = 'data-setup="code"'
+
+
+class Stub:
+    """The Ollama the form asks: the real check, a fake resolver, a loopback listener that
+    answers ``payload``. ``connect`` can be replaced by a test."""
+
+    def __init__(self):
+        self.payload = ol.http(200, ol.tags(JUDGE, OTHER_MODEL))
+        self.server = ol.FakeServer(lambda conn, _request: conn.sendall(self.payload))
+        self.resolver = ol.FakeResolver()
+        self.connect = self.server.connect
+        self.asked: list[str] = []
+
+    def check(self, text: str) -> ollama.OllamaAnswer:
+        self.asked.append(text)
+        return ollama.check(text, resolver=self.resolver, connect=self.connect)
+
+
+@pytest.fixture
+def stub():
+    made = Stub()
+    try:
+        yield made
+    finally:
+        made.server.close()
+
+
+class Fresh(Site):
+    """The app after first start and before setup, with the stub Ollama."""
+
+    def __init__(self, tmp_path: Path, secrets: Path, stub: Stub, set_up: bool = False):
+        self.stub = stub
+        self.app_args = {"ollama_check": stub.check, "placeholders": [PLACEHOLDER]}
+        super().__init__(tmp_path, secrets, set_up=set_up, **self.app_args)
+        self.steps(*STEPS)
+
+    def restart(self) -> None:
+        """The process again on the same data: a new app, nothing kept in memory."""
+        self.gate = Gate(Store(self.data), str(self.marks), STEPS)
+        self.app = home_app.create_app(
+            self.collector, clock=self.clock, start_collector=False, gate=self.gate,
+            hasher=self.hasher, audit_stream=self.out, session_key=SITE_KEY, **self.app_args)
+
+    def step1(self, password: str = PASSPHRASE, again: str | None = None,
+              address: str = URL) -> tuple[Answer, str, str]:
+        """Post step 1 from a new form: (the answer, the bp_csrf cookie, the token)."""
+        cookie, token = self.form("/setup")
+        answer = self.post("/setup", {
+            "csrf": token, "step": "password", "password": password,
+            "password2": password if again is None else again, "ollama": address},
+            f"bp_csrf={cookie}")
+        return answer, cookie, token
+
+    def code_fields(self, token: str, code: str) -> dict[str, str]:
+        return {"csrf": token, "step": "code", "code": code}
+
+    def step2(self, cookie: str, token: str, code: str) -> Answer:
+        return self.post("/setup", self.code_fields(token, code), f"bp_csrf={cookie}")
+
+    def code_of(self, key: str, offset: int = 0) -> str:
+        return totp.code(key, totp.step_at(self.clock()) + offset)
+
+    def wrong_code_of(self, key: str) -> str:
+        near = {self.code_of(key, offset) for offset in (-1, 0, 1)}
+        return next(c for c in (f"{n:06d}" for n in range(10)) if c not in near)
+
+    def set_up(self, password: str = PASSPHRASE) -> tuple[Answer, str]:
+        """The whole form, both steps: (the last answer, the new key)."""
+        shown, cookie, token = self.step1(password)
+        key = key_of(shown)
+        return self.step2(cookie, token, self.code_of(key)), key
+
+    def files(self) -> list[str]:
+        return sorted(os.listdir(self.data))
+
+    def pending(self) -> int:
+        return len(self.app.state.pending)
+
+
+@pytest.fixture
+def fresh(tmp_path, secrets_dir, stub) -> Fresh:  # noqa: F811
+    return Fresh(tmp_path, secrets_dir, stub)
+
+
+def key_of(answer: Answer) -> str:
+    found = KEY_ON_PAGE.findall(answer.body)
+    assert answer.status == 200 and len(found) == 1, (answer.status, answer.body[-600:])
+    return found[0].replace(" ", "")
+
+
+def text_of(answer: Answer) -> str:
+    return html.unescape(answer.body)
+
+
+def assert_step_1(answer: Answer, message: str, status: int = 400) -> None:
+    """Step 1 again with one message: no key, no QR code, no session."""
+    assert answer.status == status, (answer.status, answer.body[:300])
+    assert STEP_1 in answer.body and STEP_2 not in answer.body
+    assert f'<p class="alert" role="alert">{markupsafe.escape(message)}</p>' in answer.body, (
+        message, answer.body[-900:])
+    assert 'class="qr-code"' not in answer.body and not KEY_ON_PAGE.search(answer.body)
+    assert answer.cookie(CSRF_COOKIE), "the form came without a new cookie"
+    assert_no_session(answer)
+
+
+def audit_events(site: Site) -> list[str]:
+    lines = site.log_lines()
+    assert all(AUDIT_LINE.fullmatch(line) for line in lines), lines
+    return [line.split(" bphome ", 1)[1].rsplit(" ip=", 1)[0] for line in lines]
+
+
+# ------------------------------------------------------------------ step 1
+
+
+def test_setup_form_is_step_one(fresh):
+    """Spec 2.5, step 1, word for word: the page a browser gets once first start is done."""
+    answer = fresh.get("/setup")
+    page = answer.body
+    assert answer.status == 200 and answer.headers["cache-control"] == "no-store"
+    assert "<h1>Set up BPS.ai</h1>" in page and STEP_1 in page
+    assert page.count("<form ") == 1 and '<form method="post" action="/setup" class="form">' in page
+    for field, label, autocomplete in (("password", "Admin password", "new-password"),
+                                       ("password2", "Admin password again", "new-password"),
+                                       ("ollama", "Ollama address", "url")):
+        assert f'<label for="{field}">{label}</label>' in page, field
+        tag = re.search(rf'<input id="{field}" name="{field}" [^>]*>', page)
+        assert tag and f'autocomplete="{autocomplete}"' in tag.group(0), field
+        assert " required" in tag.group(0), field
+    assert re.search(r'<input id="password" [^>]*type="password"', page)
+    assert re.search(r'<input id="password2" [^>]*type="password"', page)
+    assert "At least 12 characters." in page
+    assert ("The address your Ollama answers on, for example "
+            "http://host.docker.internal:11434") in page
+    # No default value for the address, and no value at all in a password field.
+    assert re.search(r'<input id="ollama" [^>]*value=""', page)
+    assert not re.search(r'<input id="password2?" [^>]*value=', page)
+    assert '<button type="submit" class="action">Continue</button>' in page
+    assert page.count("<script") == 1 and '<script src="/static/theme.js"></script>' in page
+    assert "<style" not in page and "style=" not in page and 'class="qr-code"' not in page
+    # Nothing was asked of any Ollama, nothing is kept, and no model is named.
+    assert fresh.stub.asked == [] and fresh.pending() == 0
+    assert EMBED not in page and JUDGE not in page and "ollama pull" not in page
+    assert fresh.files() == []
+
+
+def test_setup_rejects_short_or_placeholder_password(fresh):
+    """Shorter than 12, or a line of the placeholder list whatever its case and the spaces
+    around it, or two entries that differ: step 1 again with the fixed sentence, the
+    password never on the page, and nothing hashed, asked or kept."""
+    cases = [
+        ("EXAMPLE-11c", None, TOO_SHORT),
+        ("ChangeMe", None, TOO_SHORT),
+        (" password ", None, TOO_SHORT),
+        (PLACEHOLDER, None, KNOWN_DEFAULT),
+        (f"  {PLACEHOLDER.lower()} ", None, KNOWN_DEFAULT),
+        (PLACEHOLDER.upper(), None, KNOWN_DEFAULT),
+        (PASSPHRASE, OTHER_PASSPHRASE, DIFFER),
+        (PASSPHRASE, PASSPHRASE + " ", DIFFER),
+        (PASSPHRASE, "", DIFFER),
+    ]
+    assert len("EXAMPLE-11c") == 11
+    for password, again, message in cases:
+        answer, _, _ = fresh.step1(password, again)
+        assert_step_1(answer, message)
+        page = text_of(answer)
+        for typed in {password, again or password} - {"", " password "}:
+            assert typed not in page and typed.strip() not in page, (typed, message)
+        # No password field comes back filled (the word "password" is in the labels).
+        assert not re.search(r'<input id="password2?" [^>]*value=', answer.body), message
+        assert re.findall(r'<input type="hidden" name="step" value="([^"]*)">',
+                          answer.body) == ["password"]
+        # The address is kept (as the check would show it); it is not a secret.
+        assert f'value="{URL}"' in answer.body, message
+    assert fresh.hasher.hashed == 0 and fresh.stub.asked == [] and fresh.pending() == 0
+    assert fresh.files() == []
+    # A password of exactly 12 characters is long enough.
+    answer, _, _ = fresh.step1("EXAMPLE-12ch")
+    assert answer.status == 200 and STEP_2 in answer.body
+
+
+def test_setup_ollama_unreachable_message(fresh):
+    """Through the form: an address that does not answer as Ollama blocks setup with the
+    check's fixed sentence, never a byte of what the address sent, and nothing is hashed,
+    kept or written. Then the same browser enters an address that answers and goes on."""
+    stub = fresh.stub
+
+    def closed_port(address, port, timeout):
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            free = probe.getsockname()[1]
+        return socket.create_connection(("127.0.0.1", free), timeout)
+
+    def timing_out(address, port, timeout):
+        raise TimeoutError(ol.EXC_MARK)
+
+    marked = f"<html><script>{ol.BODY_MARK}</script></html>".encode()
+    cases = [
+        (closed_port, None, ol.REFUSED),
+        (timing_out, None, ol.NO_ANSWER),
+        (None, ol.http(200, marked), ol.not_the_list(200)),
+        (None, ol.http(302, ol.BODY_MARK.encode(),
+                       (("Location", f"http://127.0.0.1:9/{ol.BODY_MARK}"),)), ol.REDIRECT),
+        (None, ol.http(500, ol.tags("a") + ol.BODY_MARK.encode(), reason=ol.BODY_MARK),
+         ol.not_the_list(500)),
+        (None, ol.http(200, json.dumps({"models": [ol.BODY_MARK]}).encode()),
+         ol.not_the_list(200)),
+    ]
+    for connect, payload, message in cases:
+        stub.connect = connect or stub.server.connect
+        stub.payload = payload or b""
+        answer, _, _ = fresh.step1()
+        assert_step_1(answer, message)
+        page = text_of(answer)
+        assert ol.BODY_MARK not in page and ol.EXC_MARK not in page, message
+        assert PASSPHRASE not in page and f'value="{URL}"' in answer.body, message
+    # An address setup may not use: the sentence and its reason, and no connection.
+    stub.connect = ol.NoConnect()
+    for address in ("http://127.0.0.1:11434", "http://169.254.169.254", "http://bphome:8001"):
+        answer, _, _ = fresh.step1(address=address)
+        shown = ollama.parse_url(address).display
+        reason = stub.check(address).category
+        assert reason and re.fullmatch(r"[a-z0-9-]+", reason), reason
+        assert_step_1(answer, f"{ol.NOT_ALLOWED.format(shown)} Reason: {reason}.")
+    assert stub.connect.calls == []
+    # Text that is not an address is not shown again: it may hold a credential.
+    answer, _, _ = fresh.step1(address="http://someone:EXAMPLE-cred@ollama.example:11434")
+    assert answer.status == 400 and STEP_1 in answer.body
+    assert ol.UNSHOWN in text_of(answer) and "EXAMPLE-cred" not in answer.body
+    assert re.search(r'<input id="ollama" [^>]*value=""', answer.body)
+    assert stub.connect.calls == []
+
+    assert fresh.hasher.hashed == 0 and fresh.pending() == 0 and fresh.files() == []
+    assert audit_events(fresh) == []
+    # Setup is blocked, not closed: an address that answers goes on to step 2.
+    stub.connect, stub.payload = stub.server.connect, ol.http(200, ol.tags(EMBED, JUDGE))
+    answer, _, _ = fresh.step1()
+    assert answer.status == 200 and STEP_2 in answer.body and fresh.hasher.hashed == 1
+
+
+def test_setup_lists_missing_models_with_pull_command(fresh):
+    """Through the form: step 2 names the models the Ollama has and, for each required
+    model it lacks, exactly its pull line. A missing model does not block setup."""
+    stub = fresh.stub
+
+    def lines(*names: str) -> tuple[Answer, str]:
+        stub.payload = ol.http(200, ol.tags(*names))
+        answer, _, _ = fresh.step1()
+        assert answer.status == 200 and STEP_2 in answer.body, answer.body[:300]
+        return answer, text_of(answer)
+
+    def pull(model: str) -> str:
+        return f'<p class="cmd"><code>ollama pull {model}</code></p>'
+
+    answer, page = lines(JUDGE, OTHER_MODEL)
+    assert f"<p>Ollama at {URL}: 2 models found.</p>" in page
+    assert page.count('<ul class="models">') == 1
+    assert [m for m in re.findall(r"<li><code>([^<]*)</code></li>", page)] == [JUDGE, OTHER_MODEL]
+    assert page.count("Run this on the machine that runs Ollama:") == 1
+    assert page.count(pull(EMBED)) == 1 and "ollama pull " + JUDGE not in page
+    assert page.count("ollama pull ") == 1
+    assert ol.BODY_MARK not in page  # the digest the stub sent is not shown
+
+    # A required name without a tag means :latest, as Ollama lists it.
+    assert ":" not in EMBED
+    answer, page = lines(f"{EMBED}:latest", JUDGE)
+    assert "ollama pull" not in page and "Run this on the machine" not in page
+    assert f"<p>Ollama at {URL}: 2 models found.</p>" in page
+
+    # An Ollama with no model at all: both lines, in the table's order, and no list.
+    answer, page = lines()
+    assert f"<p>Ollama at {URL}: 0 models found.</p>" in page
+    assert '<ul class="models">' not in page
+    assert page.count("Run this on the machine that runs Ollama:") == 2
+    assert page.index(pull(EMBED)) < page.index(pull(JUDGE))
+
+    # The path prefix of the address is kept in the sentence.
+    stub.payload = ol.http(200, ol.tags(EMBED, JUDGE))
+    answer, _, _ = fresh.step1(address=f"{URL}/ollama/")
+    shown = ollama.parse_url(f"{URL}/ollama/").display
+    assert f"<p>Ollama at {shown}: 2 models found.</p>" in text_of(answer)
+    # Missing models did not block: the code finishes setup.
+    answer, key = fresh.set_up()
+    assert answer.status == 303 and answer.headers["location"] == "/"
+
+
+def test_step_two_page_is_the_spec(fresh):
+    answer, cookie, token = fresh.step1()
+    page = answer.body
+    assert answer.status == 200 and answer.headers["cache-control"] == "no-store"
+    assert "<h1>Scan this code with your authenticator app</h1>" in page and STEP_2 in page
+    assert "<p>Or enter this key:</p>" in page
+    key = key_of(answer)
+    assert re.fullmatch(r"[A-Z2-7]{32}", key)
+    assert f"<code>{' '.join(key[i:i + 4] for i in range(0, 32, 4))}</code>" in page
+    assert '<label for="code">6-digit code</label>' in page
+    tag = re.search(r'<input id="code" name="code" [^>]*>', page).group(0)
+    assert 'autocomplete="one-time-code"' in tag and 'inputmode="numeric"' in tag
+    assert '<button type="submit" class="action">Finish setup</button>' in page
+    # Bound to the cookie step 1 came with: no new cookie, the same token.
+    assert answer.cookies() == [] and CSRF_FIELD.findall(page) == [token, token]
+    assert PASSPHRASE not in page and "$argon2" not in page
+    assert fresh.pending() == 1 and fresh.hasher.hashed == 1
+    # Nothing is on disk yet.
+    assert fresh.files() == []
+
+
+def test_qr_rendered_locally(fresh):
+    """The QR code is one inline <svg> made in the app from the otpauth address of the key
+    on the page: nothing on the page is fetched from anywhere to draw it."""
+    answer, _, _ = fresh.step1()
+    page = answer.body
+    key = key_of(answer)
+    drawn = setupform.qr_svg(totp.uri(key))
+    assert drawn.startswith('<svg ') and drawn.endswith("</svg>")
+    # Two <svg> elements: the brand mark every page has, and the code.
+    assert page.count("<svg") == 2 and f'<div class="qr">{drawn}</div>' in page
+    assert 'class="qr-code"' in drawn and "viewBox=" in drawn
+    assert f"<title>{setupform.QR_TITLE}</title>" in drawn
+    for needle in ("http", "href", "style", "<script", "<image", "<use", "url(", "width=",
+                   "data:", "xmlns"):
+        assert needle not in drawn, needle
+    # The page itself loads its stylesheet, theme script and icon from /static and no more.
+    loaded = re.findall(r'(?:src|href)="([^"]*)"', page)
+    assert sorted(loaded) == ["#main", "/static/bphome.css", "/static/theme.js"], loaded
+    assert "<img" not in page and "<iframe" not in page and "<object" not in page
+    # Another key draws another code (the picture is this key's).
+    other, _, _ = fresh.step1()
+    assert key_of(other) != key and setupform.qr_svg(totp.uri(key_of(other))) != drawn
+
+
+# ------------------------------------------------------------------ step 2
+
+
+def test_setup_through_the_form_makes_the_admin_and_signs_in(fresh):
+    """A right code: ollama.json, then the admin record, the code's step recorded, one audit
+    line, a session, 303 to /. After that /setup only points at /login."""
+    shown, cookie, token = fresh.step1()
+    key = key_of(shown)
+    code = fresh.code_of(key)
+    assert fresh.files() == [] and audit_events(fresh) == []
+    answer = fresh.step2(cookie, token, code)
+    assert (answer.status, answer.headers["location"], answer.body) == (303, "/", "")
+    assert answer.headers["cache-control"] == "no-store"
+    session = answer.cookie(SESSION_COOKIE)
+    assert session and len(answer.cookies()) == 1
+    assert fresh.files() == ["admin.json", "audit.log", "ollama.json", "totp-last-step"]
+    assert fresh.pending() == 0
+
+    record = parse_admin((fresh.data / "admin.json").read_bytes())
+    assert record.totp_secret == key and record.password_hash.startswith("$argon2id$")
+    assert stat.S_IMODE((fresh.data / "admin.json").stat().st_mode) == 0o400
+    assert stat.S_IMODE((fresh.data / "ollama.json").stat().st_mode) == 0o600
+    assert json.loads((fresh.data / "ollama.json").read_text()) == {
+        "schema": "bp-ollama/1", "url": URL, "checked": "2027-01-15T08:00:00Z",
+        "models": [JUDGE, OTHER_MODEL]}
+    assert (fresh.data / "totp-last-step").read_text() == f"{totp.step_at(fresh.clock())}\n"
+    assert audit_events(fresh) == ["setup-complete"]
+    assert fresh.log_lines()[0].endswith(f" ip={IP}\n")
+
+    # The session opens every page; without it the answer is the sign-in page's address.
+    for path in ("/", "/system"):
+        assert fresh.get(path, f"bp_session={session}").status == 200, path
+        without = fresh.get(path)
+        assert (without.status, without.headers["location"]) == (302, "/login"), path
+    # /setup is over, for GET and for any POST.
+    again = fresh.get("/setup", f"bp_session={session}")
+    assert (again.status, again.headers["location"], again.body) == (303, "/login", "")
+    posted = fresh.step2(cookie, token, code)
+    assert (posted.status, posted.headers["location"]) == (303, "/login")
+    assert_no_session(posted)
+    assert audit_events(fresh) == ["setup-complete", "setup-refused reason=already-done"]
+
+    # The code that finished setup is used up; the next one signs in with the password.
+    fresh.secret = key
+    refused = fresh.sign_in(code=code)
+    assert refused.status == 401
+    fresh.clock.t += 30
+    assert fresh.sign_in().status == 303
+
+
+def test_wrong_code_has_five_tries(fresh):
+    shown, cookie, token = fresh.step1()
+    key = key_of(shown)
+    wrong = fresh.wrong_code_of(key)
+    for attempt in range(1, 5):
+        answer = fresh.step2(cookie, token, wrong)
+        assert answer.status == 400 and STEP_2 in answer.body, attempt
+        assert f'<p class="alert" role="alert">{WRONG_CODE}</p>' in answer.body
+        # The key was shown once: the page that asks again does not hold it.
+        assert 'class="qr-code"' not in answer.body and not KEY_ON_PAGE.search(answer.body)
+        assert key not in answer.body.replace(" ", "") and answer.cookies() == []
+        assert CSRF_FIELD.findall(answer.body) == [token, token]
+        assert fresh.pending() == 1
+    # A code from two steps away is as wrong as any, and it is the fifth try.
+    answer = fresh.step2(cookie, token, fresh.code_of(key, 2))
+    assert_step_1(answer, TIMED_OUT)
+    assert fresh.pending() == 0
+    # The right code no longer finishes that setup.
+    assert_step_1(fresh.step2(cookie, token, fresh.code_of(key)), TIMED_OUT)
+    assert fresh.files() == ["audit.log"]
+    assert audit_events(fresh) == ["setup-refused reason=code"] * 5
+
+    # Four wrong codes and then the right one: setup finishes.
+    shown, cookie, token = fresh.step1()
+    key = key_of(shown)
+    for _ in range(4):
+        assert fresh.step2(cookie, token, fresh.wrong_code_of(key)).status == 400
+    for bad in ("", "12345", "1234567", "abcdef", "１２３４５６"):
+        assert fresh.pending() == 1
+        fresh.app.state.pending.get(cookie, fresh.clock()).tries = 0
+        assert fresh.step2(cookie, token, bad).status == 400, bad
+    fresh.app.state.pending.get(cookie, fresh.clock()).tries = 4
+    answer = fresh.step2(cookie, token, fresh.code_of(key))
+    assert answer.status == 303 and answer.cookie(SESSION_COOKIE)
+
+
+def test_setup_in_progress_lasts_ten_minutes(fresh):
+    shown, cookie, token = fresh.step1()
+    key = key_of(shown)
+    fresh.clock.t += 600
+    assert_step_1(fresh.step2(cookie, token, fresh.code_of(key)), TIMED_OUT)
+    assert fresh.pending() == 0 and fresh.files() == []
+    # A post for a setup this app never kept (another cookie's token, or none kept at all).
+    other_cookie, other_token = fresh.form("/setup")
+    assert_step_1(fresh.step2(other_cookie, other_token, "000000"), TIMED_OUT)
+
+    shown, cookie, token = fresh.step1()
+    key = key_of(shown)
+    fresh.clock.t += 599
+    answer = fresh.step2(cookie, token, fresh.code_of(key))
+    assert answer.status == 303 and answer.headers["location"] == "/"
+
+
+def test_pending_table_limits():
+    """At most 16 setups in progress (the one that ends first makes room), each 10 minutes
+    from its start, each with 5 tries; kept under the hash of the cookie, never the cookie."""
+    from bphome.auth import Enrollment
+
+    table = setupform.PendingTable()
+    found = ollama.OllamaAnswer(ok=True, kind="ok", url=URL, models=("a",), category=None,
+                                status=200, message="")
+    enrollment = Enrollment(password_hash="EXAMPLE-hash", totp_secret="A" * 32)
+    assert (setupform.PENDING_S, setupform.MAX_PENDING, setupform.MAX_TRIES) == (600, 16, 5)
+    for n in range(16):
+        table.put(f"cookie-{n}", enrollment, found, 1000.0 + n)
+    assert len(table) == 16 and all(table.get(f"cookie-{n}", 1015.0) for n in range(16))
+    assert "cookie-0" not in repr(table._table) and "EXAMPLE-hash" not in repr(table._table)
+    table.put("cookie-16", enrollment, found, 1016.0)
+    assert len(table) == 16 and table.get("cookie-0", 1016.0) is None
+    assert table.get("cookie-1", 1016.0) and table.get("cookie-16", 1016.0)
+    # The same cookie again replaces its own setup and takes nobody's place.
+    table.put("cookie-16", enrollment, found, 1017.0)
+    assert len(table) == 16 and table.get("cookie-16", 1017.0).expires == 1617.0
+    assert table.get("cookie-1", 1600.9) is not None
+    assert table.get("cookie-1", 1601.0) is None
+    for value in (None, "", 7, b"cookie-2", ["cookie-2"]):
+        assert table.get(value, 1017.0) is None
+        assert table.wrong_code(value) is True
+        table.discard(value)
+        with pytest.raises(ValueError):
+            table.put(value, enrollment, found, 1017.0)
+    assert [table.wrong_code("cookie-5") for _ in range(5)] == [False] * 4 + [True]
+    assert table.get("cookie-5", 1017.0) is None
+    table.discard("cookie-6")
+    assert table.get("cookie-6", 1017.0) is None
+    table.clear()
+    assert len(table) == 0
+
+
+def test_totp_secret_shown_once(fresh):
+    """The key and its QR code are in the one answer to step 1 and nowhere after: not in a
+    later GET /setup (which drops the setup and says so), not in the page that asks for the
+    code again, not on /login or any page after setup, not in the logs."""
+    shown, cookie, token = fresh.step1()
+    key = key_of(shown)
+    assert shown.headers["cache-control"] == "no-store"
+    grouped = setupform.grouped(key)
+    secret_hash = fresh.app.state.pending.get(cookie, fresh.clock()).enrollment.password_hash
+
+    def assert_absent(answer: Answer, where: str) -> None:
+        for text in (answer.body, repr(answer.pairs)):
+            assert key not in text and grouped not in text, where
+            assert key not in text.replace(" ", ""), where
+            assert secret_hash not in text and "otpauth" not in text, where
+        assert 'class="qr-code"' not in answer.body and answer.body.count("<svg") <= 1, where
+
+    # Another browser's GET does not touch this setup.
+    assert_absent(fresh.get("/setup"), "another browser")
+    assert fresh.pending() == 1
+    # A reload of this browser: the setup is dropped, and the page says so.
+    reload = fresh.get("/setup", f"bp_csrf={cookie}")
+    assert reload.status == 200 and 'data-setup="interrupted"' in reload.body
+    assert f"<h2>{INTERRUPTED}</h2>" in reload.body
+    assert '<button type="submit" class="action">Start again</button>' in reload.body
+    assert reload.body.count("<form ") == 1 and "<input id=" not in reload.body
+    assert_absent(reload, "the reload")
+    assert fresh.pending() == 0
+    assert_step_1(fresh.step2(cookie, token, fresh.code_of(key)), TIMED_OUT)
+    # Its "Start again" button leads to the plain form.
+    again_cookie, again_token = reload.cookie(CSRF_COOKIE), CSRF_FIELD.search(reload.body).group(1)
+    restart = fresh.post("/setup", {"csrf": again_token, "step": "restart"},
+                         f"bp_csrf={again_cookie}")
+    assert (restart.status, restart.headers["location"], restart.body) == (303, "/setup", "")
+    plain = fresh.get("/setup", f"bp_csrf={again_cookie}")
+    assert STEP_1 in plain.body and INTERRUPTED not in plain.body
+
+    # A new setup, with a new key; "Start again" on step 2 drops it too.
+    shown, cookie, token = fresh.step1()
+    assert key_of(shown) != key
+    restart = fresh.post("/setup", {"csrf": token, "step": "restart"}, f"bp_csrf={cookie}")
+    assert restart.status == 303 and fresh.pending() == 0
+
+    shown, cookie, token = fresh.step1()
+    key = key_of(shown)
+    grouped = setupform.grouped(key)
+    secret_hash = fresh.app.state.pending.get(cookie, fresh.clock()).enrollment.password_hash
+    assert_absent(fresh.step2(cookie, token, fresh.wrong_code_of(key)), "a wrong code")
+    done = fresh.step2(cookie, token, fresh.code_of(key))
+    assert done.status == 303
+    assert_absent(done, "the answer that finishes setup")
+    session = f"bp_session={done.cookie(SESSION_COOKIE)}"
+    for path in ("/setup", "/login", "/", "/system", "/healthz", "/project"):
+        for cookies in (None, session, f"{session}; bp_csrf={cookie}"):
+            assert_absent(fresh.get(path, cookies), (path, cookies is not None))
+    for text in ("".join(fresh.log_lines()), fresh.out.getvalue()):
+        assert key not in text and secret_hash not in text and PASSPHRASE not in text
+
+
+def test_setup_form_checks_origin_token_and_fields(fresh):
+    """A post to /setup is acted on only from this origin, with the token of the cookie it
+    carries, and with exactly the fields of the step it names."""
+    cookie, token = fresh.form("/setup")
+    good = {"csrf": token, "step": "password", "password": PASSPHRASE,
+            "password2": PASSPHRASE, "ollama": URL}
+    jar = f"bp_csrf={cookie}"
+    other_cookie, other_token = fresh.form("/setup")
+    refusals = [
+        (good, jar, {"origin": "http://rebind.example:8180"}),
+        (good, jar, {"origin": None}),
+        (good, jar, {"origin": "null"}),
+        (good, None, {}),
+        (good, f"bp_csrf={other_cookie}", {}),
+        ({**good, "csrf": other_token}, jar, {}),
+        ({**good, "csrf": ""}, jar, {}),
+        ({k: v for k, v in good.items() if k != "csrf"}, jar, {}),
+        (good, f"{jar}; bp_csrf={other_cookie}", {}),
+    ]
+    for fields, cookies, how in refusals:
+        answer = fresh.post("/setup", fields, cookies, **how)
+        assert answer.status == 403, (answer.status, how, answer.body[:200])
+        assert home_app.FORM_EXPIRED in answer.body and STEP_2 not in answer.body
+        assert_no_session(answer)
+    malformed = [
+        {**good, "step": "code"},
+        {**good, "step": "restart"},
+        {**good, "step": "finish"},
+        {k: v for k, v in good.items() if k != "step"},
+        {k: v for k, v in good.items() if k != "password2"},
+        {**good, "next": "/system"},
+        {"csrf": token, "step": "code", "code": "000000", "password": PASSPHRASE},
+        {"csrf": token, "step": "restart", "code": "000000"},
+    ]
+    for fields in malformed:
+        answer = fresh.post("/setup", fields, jar)
+        assert answer.status == 403, (answer.status, sorted(fields), answer.body[:200])
+        assert home_app.FORM_EXPIRED in answer.body
+        assert STEP_2 not in answer.body and PASSPHRASE not in answer.body
+    answer = fresh.post("/setup", good, jar, content_type="multipart/form-data; boundary=x")
+    assert answer.status == 403
+    big = {**good, "password": "x" * 8200}
+    assert fresh.post("/setup", big, jar).status == 413
+    assert fresh.stub.asked == [] and fresh.hasher.hashed == 0 and fresh.pending() == 0
+    assert audit_events(fresh) == ["setup-refused reason=csrf"] * (len(refusals) + len(malformed) + 2)
+    assert fresh.files() == ["audit.log"]
+    # The token is this cookie's, and it still works.
+    assert fresh.post("/setup", good, jar).status == 200
+
+
+def test_setup_twice_keeps_first_admin(fresh):
+    """A second complete run of the form, by a browser that was between the steps when the
+    first one finished or that starts afterwards: /login, and the record's bytes and file
+    are the first admin's."""
+    early, early_cookie, early_token = fresh.step1(OTHER_PASSPHRASE)
+    early_key = key_of(early)
+    answer, key = fresh.set_up()
+    assert answer.status == 303 and answer.headers["location"] == "/"
+    record = fresh.data / "admin.json"
+    before = (record.read_bytes(), record.stat().st_ino, record.stat().st_mtime_ns)
+    ollama_before = (fresh.data / "ollama.json").read_bytes()
+    fresh.stub.payload = ol.http(200, ol.tags(EMBED))
+
+    fresh.clock.t += 30
+    late = fresh.step2(early_cookie, early_token, fresh.code_of(early_key))
+    assert (late.status, late.headers["location"], late.body) == (303, "/login", "")
+    assert_no_session(late)
+    get = fresh.get("/setup")
+    assert (get.status, get.headers["location"]) == (303, "/login")
+    assert get.cookies() == []
+    cookie, token = early_cookie, early_token
+    step1 = fresh.post("/setup", {"csrf": token, "step": "password", "password": OTHER_PASSPHRASE,
+                                  "password2": OTHER_PASSPHRASE, "ollama": URL},
+                       f"bp_csrf={cookie}")
+    assert (step1.status, step1.headers["location"]) == (303, "/login")
+    assert_no_session(step1)
+
+    assert (record.read_bytes(), record.stat().st_ino, record.stat().st_mtime_ns) == before
+    assert (fresh.data / "ollama.json").read_bytes() == ollama_before
+    assert parse_admin(before[0]).totp_secret == key != early_key
+    assert fresh.pending() == 0 and fresh.hasher.hashed == 2
+    assert audit_events(fresh) == ["setup-complete"] + ["setup-refused reason=already-done"] * 2
+    # The first admin's password signs in; the second browser's does not.
+    fresh.secret = key
+    assert fresh.sign_in(OTHER_PASSPHRASE).status == 401
+    fresh.clock.t += 30
+    assert fresh.sign_in().status == 303
+
+
+def test_two_browsers_race_one_admin(fresh):
+    """Two browsers, each with its own password and key, post their right codes together:
+    one admin record, one session, and the other is sent to /login."""
+    first, first_cookie, first_token = fresh.step1(PASSPHRASE)
+    second, second_cookie, second_token = fresh.step1(OTHER_PASSPHRASE)
+    keys = [key_of(first), key_of(second)]
+    assert keys[0] != keys[1] and fresh.pending() == 2
+
+    async def together():
+        return await asyncio.gather(
+            fresh.posting("/setup", fresh.code_fields(first_token, fresh.code_of(keys[0])),
+                          f"bp_csrf={first_cookie}"),
+            fresh.posting("/setup", fresh.code_fields(second_token, fresh.code_of(keys[1])),
+                          f"bp_csrf={second_cookie}"))
+
+    answers = asyncio.run(together())
+    assert [a.status for a in answers] == [303, 303]
+    assert sorted(a.headers["location"] for a in answers) == ["/", "/login"]
+    winner = next(i for i, a in enumerate(answers) if a.headers["location"] == "/")
+    assert answers[winner].cookie(SESSION_COOKIE)
+    assert_no_session(answers[1 - winner])
+    assert [name for name in fresh.files() if "admin" in name] == ["admin.json"]
+    assert parse_admin((fresh.data / "admin.json").read_bytes()).totp_secret == keys[winner]
+    assert sorted(audit_events(fresh)) == ["setup-complete", "setup-refused reason=already-done"]
+    assert fresh.pending() == 0
+    # The loser's session never existed; the winner's opens the pages.
+    assert fresh.get("/", f"bp_session={answers[winner].cookie(SESSION_COOKIE)}").status == 200
+
+
+def test_killed_setup_restarts_cleanly(fresh):
+    """The process dies after step 1, and again between ollama.json and the admin record:
+    nothing on disk names an admin, setup starts again from step 1 and makes one record."""
+    shown, cookie, token = fresh.step1()
+    key = key_of(shown)
+    assert fresh.files() == []  # a setup in progress is in memory only
+    fresh.restart()
+    assert fresh.pending() == 0
+    assert_step_1(fresh.step2(cookie, token, fresh.code_of(key)), TIMED_OUT)
+    plain = fresh.get("/setup", f"bp_csrf={cookie}")
+    assert plain.status == 200 and STEP_1 in plain.body and INTERRUPTED not in plain.body
+    assert fresh.get("/").headers["location"] == "/setup"
+    assert fresh.files() == []
+
+    # Killed after ollama.json was written and before the record's link: what such a death
+    # leaves is the old ollama.json and the record's temp file.
+    store = Store(fresh.data)
+    stale = b'{"schema":"bp-ollama/1","url":"http://stale.example:11434","checked":' \
+            b'"2027-01-01T00:00:00Z","models":[]}\n'
+    store.write("ollama.json", stale)
+    dfd = store._open_dir()
+    try:
+        temp = Store._temp(dfd, "admin.json", b'{"schema":"bp-admin/1"', 0o400)
+    finally:
+        os.close(dfd)
+    assert fresh.files() == sorted([temp, "ollama.json"])
+    fresh.restart()
+    assert fresh.files() == ["ollama.json"], "the temp file a killed write left was not swept"
+    assert fresh.get("/").headers["location"] == "/setup"
+    assert STEP_1 in fresh.get("/setup").body
+
+    answer, key = fresh.set_up()
+    assert answer.status == 303 and answer.headers["location"] == "/"
+    assert fresh.files() == ["admin.json", "audit.log", "ollama.json", "totp-last-step"]
+    assert json.loads((fresh.data / "ollama.json").read_text())["url"] == URL
+    assert parse_admin((fresh.data / "admin.json").read_bytes()).totp_secret == key
+    assert audit_events(fresh) == ["setup-complete"]
+    # A restart after setup: the admin stays, the session is gone, the password signs in.
+    session = f"bp_session={answer.cookie(SESSION_COOKIE)}"
+    assert fresh.get("/", session).status == 200
+    fresh.restart()
+    assert fresh.get("/", session).headers["location"] == "/login"
+    fresh.secret = key
+    fresh.clock.t += 30
+    assert fresh.sign_in().status == 303
+
+
+def test_setup_that_cannot_be_saved_makes_no_admin(fresh):
+    shown, cookie, token = fresh.step1()
+    key = key_of(shown)
+    os.chmod(fresh.data, 0o500)
+    try:
+        answer = fresh.step2(cookie, token, fresh.code_of(key))
+    finally:
+        os.chmod(fresh.data, 0o700)
+    assert answer.status == 503 and home_app.SETUP_NOT_SAVED in text_of(answer)
+    assert_no_session(answer)
+    assert fresh.files() == [] and fresh.get("/").headers["location"] == "/setup"
+
+
+def test_no_secret_in_argv_environment_or_logs(fresh, capfd):
+    """Offline half (the container half reads the processes and the container's log): after
+    a setup with every kind of refusal and a sign-in, no log holds the password, the key,
+    the hash or a code; and the home app starts no process and sets no environment."""
+    fresh.step1("EXAMPLE-11c")
+    fresh.step1(PLACEHOLDER)
+    shown, cookie, token = fresh.step1()
+    key = key_of(shown)
+    secret_hash = fresh.app.state.pending.get(cookie, fresh.clock()).enrollment.password_hash
+    wrong, code = fresh.wrong_code_of(key), fresh.code_of(key)
+    fresh.step2(cookie, token, wrong)
+    assert fresh.step2(cookie, token, code).status == 303
+    fresh.secret = key
+    fresh.sign_in(OTHER_PASSPHRASE)
+    fresh.clock.t += 30
+    later = fresh.code()
+    assert fresh.sign_in(code=later).status == 303
+    out = io.StringIO()
+    assert admin.main([admin.NAME, "ollama-url"], io.StringIO(URL + "\n"), out, out,
+                      store=Store(fresh.data), check=fresh.stub.check, clock=fresh.clock) == 0
+    printed = capfd.readouterr()
+    logs = {"audit.log": "".join(fresh.log_lines()), "the app's output": fresh.out.getvalue(),
+            "the command's output": out.getvalue(), "stdout": printed.out, "stderr": printed.err,
+            "ollama.json": (fresh.data / "ollama.json").read_text()}
+    assert audit_events(fresh) == ["setup-refused reason=code", "setup-complete",
+                                   "login-failed reason=credentials", "login-ok",
+                                   "ollama-url-set"]
+    for where, text in logs.items():
+        for secret in (PASSPHRASE, OTHER_PASSPHRASE, PLACEHOLDER, "EXAMPLE-11c", key,
+                       setupform.grouped(key), secret_hash, "$argon2", wrong, code, later,
+                       SITE_KEY.decode()):
+            assert secret not in text, (where, secret[:4])
+    # No module of the home app starts a process, sets an environment variable or reads a
+    # value from one beyond the two folders serve() and the probes are told about.
+    for path in sorted((REPO_ROOT / "home" / "bphome").glob("*.py")):
+        tree = ast.parse(path.read_text())
+        imported = {alias.name.split(".")[0] for node in ast.walk(tree)
+                    if isinstance(node, (ast.Import, ast.ImportFrom))
+                    for alias in node.names} | {
+            node.module.split(".")[0] for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom) and node.module}
+        assert not imported & {"subprocess", "multiprocessing", "pty"}, path.name
+        calls = {ast.unparse(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)}
+        assert not calls & {"os.system", "os.popen", "os.putenv", "os.execv", "os.execve",
+                            "os.spawnv", "os.fork", "os.posix_spawn"}, path.name
+        assigned = [ast.unparse(t) for node in ast.walk(tree) if isinstance(node, ast.Assign)
+                    for t in node.targets]
+        assert not [t for t in assigned if "environ" in t], path.name
+    for name in ("admin.py", "setupform.py", "auth.py", "totp.py", "sessions.py", "csrf.py",
+                 "store.py", "audit.py", "ratelimit.py", "ollama.py"):
+        source = (REPO_ROOT / "home" / "bphome" / name).read_text()
+        tree = ast.parse(source)
+        names = {ast.unparse(node) for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
+        assert not [n for n in names if "environ" in n or "getenv" in n], name
+
+
+# ------------------------------------------------------------------ bphome-admin
+
+
+def run_admin(site: Site, command: list[str], typed: str, check=None):
+    out, err = io.StringIO(), io.StringIO()
+    code = admin.main([admin.NAME, *command], io.StringIO(typed), out, err,
+                      store=Store(site.data), check=check or site.stub.check, clock=site.clock)
+    return code, out.getvalue(), err.getvalue()
+
+
+def test_admin_ollama_url_runs_the_same_check(fresh):
+    """bphome-admin ollama-url: the form's own check on the address read from standard
+    input, the lines the form shows, ollama.json and one audit line. An address the form
+    would refuse changes nothing and says the form's sentence."""
+    stub = fresh.stub
+    page, _, _ = fresh.step1()
+    shown = text_of(page)
+    code, out, err = run_admin(fresh, ["ollama-url"], URL + "\n")
+    assert (code, err) == (0, "")
+    lines = out.splitlines()
+    assert lines[:5] == [f"Ollama at {URL}: 2 models found.", JUDGE, OTHER_MODEL,
+                         "Run this on the machine that runs Ollama:", f"ollama pull {EMBED}"]
+    for line in lines[:5]:
+        assert line in shown, line
+    # The audit line it wrote, with the container's own address, is the last thing printed.
+    assert len(lines) == 6 and AUDIT_LINE.fullmatch(lines[5] + "\n")
+    assert lines[5].endswith(" bphome ollama-url-set ip=127.0.0.1")
+    assert fresh.log_lines() == [lines[5] + "\n"]
+    document = fresh.data / "ollama.json"
+    assert json.loads(document.read_text()) == {
+        "schema": "bp-ollama/1", "url": URL, "checked": "2027-01-15T08:00:00Z",
+        "models": [JUDGE, OTHER_MODEL]}
+    assert stat.S_IMODE(document.stat().st_mode) == 0o600
+    assert stub.asked[-1] == URL
+
+    # The same refusals, in the same words, and nothing changes.
+    before = document.read_bytes()
+    stub.payload = ol.http(302, b"", (("Location", "http://127.0.0.1:9/"),))
+    form, _, _ = fresh.step1()
+    assert_step_1(form, ol.REDIRECT)
+    code, out, err = run_admin(fresh, ["ollama-url"], URL + "\n")
+    assert (code, out) == (1, "") and err == f"{ol.REDIRECT}\nbphome-admin: nothing was changed\n"
+    stub.connect = ol.NoConnect()
+    form, _, _ = fresh.step1(address="http://127.0.0.1:11434")
+    sentence = re.search(r'<p class="alert" role="alert">([^<]*)</p>', form.body).group(1)
+    code, out, err = run_admin(fresh, ["ollama-url"], "http://127.0.0.1:11434\n")
+    assert (code, out) == (1, "") and err.splitlines()[0] == html.unescape(sentence)
+    assert "Reason: " in sentence and stub.connect.calls == []
+    code, out, err = run_admin(fresh, ["ollama-url"], "http://someone:EXAMPLE-cred@h.example\n")
+    assert code == 1 and "EXAMPLE-cred" not in out + err and ol.UNSHOWN in err
+    assert document.read_bytes() == before and len(fresh.log_lines()) == 1
+
+    # It works after setup too, and changes neither the admin nor a session.
+    stub.connect, stub.payload = stub.server.connect, ol.http(200, ol.tags(EMBED, JUDGE))
+    done, key = fresh.set_up()
+    session = f"bp_session={done.cookie(SESSION_COOKIE)}"
+    record = (fresh.data / "admin.json").read_bytes()
+    fresh.clock.t += 3600
+    stub.payload = ol.http(200, ol.tags(EMBED))
+    code, out, err = run_admin(fresh, ["ollama-url"], f"{URL}/\r\n")
+    assert (code, err) == (0, "") and out.splitlines()[:4] == [
+        f"Ollama at {URL}: 1 models found.", EMBED,
+        "Run this on the machine that runs Ollama:", f"ollama pull {JUDGE}"]
+    assert json.loads(document.read_text())["checked"] == "2027-01-15T09:00:00Z"
+    assert json.loads(document.read_text())["models"] == [EMBED]
+    assert (fresh.data / "admin.json").read_bytes() == record
+    assert fresh.get("/", session).status == 200
+    assert audit_events(fresh) == ["ollama-url-set", "setup-complete", "ollama-url-set"]
+
+
+def test_admin_reset_reopens_setup_and_ends_sessions(tmp_path, secrets_dir, stub):  # noqa: F811
+    """bphome-admin reset, while the app runs: after the word reset on standard input the
+    admin record, the last used code and the failed sign-in counter are gone, the app
+    answers setup-only at once and a session from before opens nothing, even after a new
+    admin exists. ollama.json and the audit log stay."""
+    site = Fresh(tmp_path, secrets_dir, stub, set_up=True)
+    session = site.session()
+    assert site.sign_in(OTHER_PASSPHRASE).status == 401  # one counted failure
+    code, out, err = run_admin(site, ["ollama-url"], URL + "\n")
+    assert code == 0
+    kept = (site.data / "ollama.json").read_bytes()
+    assert site.files() == ["admin.json", "audit.log", "login-failures.json", "ollama.json",
+                            "totp-last-step"]
+    assert site.get("/", session).status == 200
+    lines_before = len(site.log_lines())
+
+    # Anything but the one word removes nothing.
+    for typed in ("", "\n", "RESET\n", "reset now\n", "yes\n", "reset\nreset\n", " reset\n",
+                  "x" * 5000):
+        code, out, err = run_admin(site, ["reset"], typed)
+        assert (code, out) == (2, ""), typed[:12]
+        assert err == ("bphome-admin: nothing was removed. To reset the admin, send the word "
+                       "reset on standard input\n")
+    assert len(site.files()) == 5 and len(site.log_lines()) == lines_before
+    assert site.get("/", session).status == 200
+
+    code, out, err = run_admin(site, ["reset"], "reset\n")
+    assert (code, err) == (0, ""), err
+    printed = out.splitlines()
+    assert printed[0].endswith(" bphome admin-reset ip=127.0.0.1")
+    assert printed[1] == ("bphome-admin: removed admin.json, totp-last-step, login-failures.json."
+                          " Every session has ended. Open /setup to set up again.")
+    assert site.files() == ["audit.log", "ollama.json"]
+    assert (site.data / "ollama.json").read_bytes() == kept
+    assert audit_events(site)[-1] == "admin-reset" and len(site.log_lines()) == lines_before + 1
+
+    # The running app, with no restart: setup-only, for the old session too.
+    for path in ("/", "/system", "/login"):
+        answer = site.get(path, session)
+        assert (answer.status, answer.headers["location"]) == (302, "/setup"), path
+    check = site.get("/auth/check", session)
+    assert (check.status, check.headers["location"]) == (302, "/setup")
+    assert site.get("/auth/ready").status == 503
+    assert STEP_1 in site.get("/setup", session).body
+    # The old password and a right code of the old key sign nobody in.
+    site.clock.t += 30
+    cookie, token = site.form("/setup")
+    refused = site.post("/login", {"csrf": token, "password": PASSPHRASE, "code": site.code()},
+                        f"bp_csrf={cookie}")
+    assert refused.status == 401
+    assert_no_session(refused)
+
+    # A new admin through the form; the session from before still opens nothing.
+    done, key = site.set_up(OTHER_PASSPHRASE)
+    assert done.status == 303 and done.headers["location"] == "/"
+    old = site.get("/", session)
+    assert (old.status, old.headers["location"]) == (302, "/login")
+    assert site.get("/", f"bp_session={done.cookie(SESSION_COOKIE)}").status == 200
+
+    # A second reset with nothing to remove, and reset as the repair of a damaged record.
+    assert run_admin(site, ["reset"], "reset")[0] == 0
+    code, out, err = run_admin(site, ["reset"], "reset\n")
+    assert code == 0 and out.splitlines()[1].startswith(
+        "bphome-admin: removed nothing (there was no admin).")
+    damaged = site.data / "admin.json"
+    damaged.write_bytes(b"{")
+    damaged.chmod(0o400)
+    assert site.get("/setup").status == 503
+    assert home_app.CORRUPT_ADMIN in site.get("/setup").body
+    assert run_admin(site, ["reset"], "reset\n")[0] == 0
+    assert site.get("/setup").status == 200 and not damaged.exists()
+
+
+def test_admin_reset_that_cannot_be_recorded_removes_nothing(tmp_path, secrets_dir, stub,  # noqa: F811
+                                                             monkeypatch):
+    site = Fresh(tmp_path, secrets_dir, stub, set_up=True)
+    os.chmod(site.data, 0o500)
+    try:
+        code, out, err = run_admin(site, ["reset"], "reset\n")
+    finally:
+        os.chmod(site.data, 0o700)
+    assert code == 1 and err.startswith("bphome-admin: ") and "admin.json" in site.files()
+    # Run as another user than the data directory's owner (docker compose exec -u root):
+    # refused before anything is read or written, since the app could not read the result.
+    monkeypatch.setattr(os, "geteuid", lambda: os.stat(site.data).st_uid + 1)
+    for command, typed in ((["reset"], "reset\n"), (["ollama-url"], URL + "\n")):
+        code, out, err = run_admin(site, command, typed)
+        assert (code, out) == (1, "") and "as the home app's own user" in err
+    assert "admin.json" in site.files() and "ollama.json" not in site.files()
+    assert stub.asked == []
+
+
+def test_admin_command_reads_values_only_on_stdin(fresh):
+    """The command line holds the command's name and nothing else: an address or the word
+    reset given as an argument is refused, not used and not repeated. No value comes from
+    the environment."""
+    done, key = fresh.set_up()
+    files = fresh.files()
+    asked = len(fresh.stub.asked)
+    marked = "http://argv-mark.example:11434"
+    for command in ([], ["ollama-url", marked], ["ollama-url", "--url", marked],
+                    ["reset", "reset"], ["reset", "--yes"], ["--help"], ["-h"], [marked],
+                    ["ollama-url=" + marked], ["RESET"], ["reset", ""]):
+        code, out, err = run_admin(fresh, command, "reset\n")
+        assert (code, out, err) == (2, "", admin.USAGE + "\n"), command
+        assert "argv-mark" not in err
+    assert fresh.files() == files and len(fresh.stub.asked) == asked
+    assert admin.USAGE == (
+        "usage: bphome-admin ollama-url   (the address is read from standard input)\n"
+        "       bphome-admin reset        (the word reset is read from standard input)")
+    # Nothing on standard input is not an address.
+    for typed in ("", "\n", f"{URL}\n{URL}\n", "x" * 2000):
+        code, out, err = run_admin(fresh, ["ollama-url"], typed)
+        assert (code, out) == (2, "") and "on standard input" in err
+    assert len(fresh.stub.asked) == asked
+
+    # In the code: argv is looked at in main() only, and only its length and its second
+    # item; no environment, no argument parser, no prompt.
+    source = (REPO_ROOT / "home" / "bphome" / "admin.py").read_text()
+    tree = ast.parse(source)
+    uses = [node for node in ast.walk(tree) if isinstance(node, ast.Name) and node.id == "argv"]
+    main = next(node for node in tree.body
+                if isinstance(node, ast.FunctionDef) and node.name == "main")
+    inside = {id(node) for node in ast.walk(main)}
+    assert uses and all(id(node) in inside for node in uses)
+    subscripts = {ast.unparse(node) for node in ast.walk(main)
+                  if isinstance(node, ast.Subscript) and ast.unparse(node.value) == "argv"}
+    assert subscripts == {"argv[1]"}
+    for banned in ("os.environ", "getenv", "argparse", "getpass", "input(", "sys.argv"):
+        assert banned not in source, banned
+
+    # The file the README names: the venv's Python in isolated mode, the app's folder, and
+    # main() with the process's own argv and streams.
+    script = REPO_ROOT / "images/python-services/rootfs/opt/bp/libexec/bphome-admin"
+    text = script.read_text()
+    assert text.splitlines()[0] == "#!/opt/bp/bphome/venv/bin/python3 -I"
+    assert os.access(script, os.X_OK)
+    compile(text, str(script), "exec")
+    assert "sys.exit(main(sys.argv, sys.stdin, sys.stdout, sys.stderr))" in text
+    for banned in ("environ", "getenv", "argparse", "input("):
+        assert banned not in text, banned

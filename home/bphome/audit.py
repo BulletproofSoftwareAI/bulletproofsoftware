@@ -15,8 +15,9 @@ A line is built from three things only, so no text a client typed can reach it:
   part after the % is free text that ip_address keeps as it is, line breaks included.
 
 There is no user agent, path, field value or reason text. The events are the spec's,
-plus one: login-failures-reset reason=corrupt, written by ratelimit.py when the failed
-sign-in counter could not be read and was started again.
+plus two: login-failures-reset reason=corrupt, written by ratelimit.py when the failed
+sign-in counter could not be read and was started again, and admin-reset, written by the
+reset command (admin.py) before it removes the admin record.
 """
 
 from __future__ import annotations
@@ -46,12 +47,13 @@ SETUP_REFUSED_CSRF = "setup-refused reason=csrf"
 SETUP_REFUSED_CODE = "setup-refused reason=code"
 OLLAMA_URL_SET = "ollama-url-set"
 LOGIN_FAILURES_RESET = "login-failures-reset reason=corrupt"
+ADMIN_RESET = "admin-reset"
 
 EVENTS = frozenset({
     LOGIN_OK, LOGIN_FAILED_CREDENTIALS, LOGIN_FAILED_RATE_LIMITED, LOGIN_FAILED_CSRF,
     LOGIN_FAILED_MALFORMED, LOGOUT, SETUP_COMPLETE, SETUP_REFUSED_ALREADY_DONE,
     SETUP_REFUSED_FIRST_START, SETUP_REFUSED_CSRF, SETUP_REFUSED_CODE, OLLAMA_URL_SET,
-    LOGIN_FAILURES_RESET})
+    LOGIN_FAILURES_RESET, ADMIN_RESET})
 
 
 def client_ip(text: object) -> str:

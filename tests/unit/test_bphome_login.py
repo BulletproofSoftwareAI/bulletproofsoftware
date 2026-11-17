@@ -67,8 +67,8 @@ class Answer:
         return found[0] if found else None
 
 
-def ask(app, method: str, raw: str, headers: list[tuple[str, str]] | None = None,
-        messages: list[dict] | None = None) -> Answer:
+async def asked(app, method: str, raw: str, headers: list[tuple[str, str]] | None = None,
+                messages: list[dict] | None = None) -> Answer:
     """One request, straight to the ASGI app. ``headers`` are sent as given (a name may
     repeat); ``messages`` are what the server would hand over for the body, in order."""
     raw_path, _, query = raw.partition("?")
@@ -93,11 +93,17 @@ def ask(app, method: str, raw: str, headers: list[tuple[str, str]] | None = None
     async def send(message):
         sent.append(message)
 
-    asyncio.run(app(scope, receive, send))
+    await app(scope, receive, send)
     start = next(m for m in sent if m["type"] == "http.response.start")
     body = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
     return Answer(start["status"], [(k.decode().lower(), v.decode()) for k, v in start["headers"]],
                   body.decode("utf-8", "replace"), received)
+
+
+def ask(app, method: str, raw: str, headers: list[tuple[str, str]] | None = None,
+        messages: list[dict] | None = None) -> Answer:
+    """``asked``, alone in a loop of its own."""
+    return asyncio.run(asked(app, method, raw, headers, messages))
 
 
 class CountingHasher:
@@ -147,9 +153,11 @@ class Site(World):
         assert value and token, answer.cookies()
         return value, token.group(1)
 
-    def post(self, path: str, fields: dict[str, str] | bytes, cookie: str | None = None,
-             ip: str | None = IP, origin: str | None = ORIGIN, content_type: str | None = FORM,
-             extra: list[tuple[str, str]] | None = None) -> Answer:
+    def posting(self, path: str, fields: dict[str, str] | bytes, cookie: str | None = None,
+                ip: str | None = IP, origin: str | None = ORIGIN,
+                content_type: str | None = FORM,
+                extra: list[tuple[str, str]] | None = None):
+        """A form post, not yet sent: await it (two of them can run in one loop)."""
         body = fields if isinstance(fields, bytes) else urllib.parse.urlencode(fields).encode()
         headers = [("Content-Length", str(len(body)))]
         if content_type is not None:
@@ -160,8 +168,12 @@ class Site(World):
             headers.append(("Cookie", cookie))
         if ip is not None:
             headers.append(("X-Bp-Client-Ip", ip))
-        return ask(self.app, "POST", path, headers + list(extra or []),
-                   [{"type": "http.request", "body": body, "more_body": False}])
+        return asked(self.app, "POST", path, headers + list(extra or []),
+                     [{"type": "http.request", "body": body, "more_body": False}])
+
+    def post(self, path: str, fields: dict[str, str] | bytes, cookie: str | None = None,
+             **how) -> Answer:
+        return asyncio.run(self.posting(path, fields, cookie, **how))
 
     def sign_in(self, password: str = PASSPHRASE, code: str | None = None, **how) -> Answer:
         cookie, token = self.form()
@@ -751,6 +763,13 @@ def test_session_key_is_read_at_start_or_the_app_does_not_start(tmp_path, monkey
     folder = tmp_path / "bphome"
     folder.mkdir()
     monkeypatch.setenv("BP_HOME_SECRETS", str(folder))
+    # The image's placeholder list (Task 3.3): here, a list of this test's own.
+    from bphome import setupform
+
+    assert setupform.PLACEHOLDERS_FILE == "/opt/bp/etc/placeholders.txt"
+    listed = tmp_path / "placeholders.txt"
+    listed.write_text("EXAMPLE-placeholder-line\n")
+    monkeypatch.setattr(setupform, "PLACEHOLDERS_FILE", str(listed))
     assert home_app.KEY_FILE == "session-key"
     assert home_app.serve() == 1
     err = capsys.readouterr().err
@@ -775,9 +794,23 @@ def test_session_key_is_read_at_start_or_the_app_does_not_start(tmp_path, monkey
     key.unlink()
     key.write_text(value + "\n")
     key.chmod(0o440)
+    # With its key and without the placeholder list the app does not start either: setup
+    # would accept a known default.
+    monkeypatch.setattr(setupform, "PLACEHOLDERS_FILE", str(tmp_path / "absent.txt"))
+    assert home_app.serve() == 1
+    err = capsys.readouterr().err
+    assert err.startswith(f"bphome: cannot read {tmp_path / 'absent.txt'}: ") and err.endswith(
+        "; the home app does not start without the placeholder list\n"), err
+    assert started == [] and value not in err
+    monkeypatch.setattr(setupform, "PLACEHOLDERS_FILE", str(listed))
     assert home_app.serve() == 0
     assert len(started) == 1
     app, how = started[0]
+    # The list reached the app: a password equal to one of its lines is refused.
+    from bphome.auth import PasswordIsPlaceholder
+
+    with pytest.raises(PasswordIsPlaceholder):
+        app.state.auth.check_password(" example-PLACEHOLDER-line ")
     assert (how["host"], how["port"], how["workers"]) == ("127.0.0.1", 8001, 1)
     assert how["access_log"] is False and how["proxy_headers"] is False
     # The app that would be served signs with that key: a session another process made

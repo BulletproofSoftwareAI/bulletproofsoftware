@@ -66,9 +66,9 @@ def test_all_paths_redirect_to_setup_before_complete(stack):
                 assert "set-cookie" not in got, target
         for method in WRITE_METHODS:
             status, got, body = stack.raw(method, target, FORGED)
-            if (method, target) == ("POST", "/login"):
-                # Task 3.2: the sign-in form's own path takes a post; without this
-                # origin's token it is refused and signs nobody in.
+            if (method, target) in (("POST", "/login"), ("POST", "/setup")):
+                # Task 3.2 and 3.3: a form's own path takes a post; without this origin's
+                # token it is refused, signs nobody in and sets nothing up.
                 assert status == 403 and "set-cookie" not in got, (status, got)
                 continue
             assert status in (302, 405), (method, target, status)
@@ -76,17 +76,23 @@ def test_all_paths_redirect_to_setup_before_complete(stack):
                 got.get("allow") in ("GET, HEAD", "GET, HEAD, POST"), (method, target, got)
             assert "<html" not in body.lower(), (method, target)
     # What stays open: the setup page (first start is done, nobody has set the stack up, so
-    # it is the form's empty state), the one-line health, the static files, Caddy's own check.
+    # it is the setup form, Task 3.3), the one-line health, the static files, Caddy's own
+    # check.
     status, page = stack.http("/setup")
     assert status == 200 and "<h1>Set up BPS.ai</h1>" in page, page[-1500:]
-    assert "Not installed in this build" in page and "2 of 2 steps done" in page
-    assert step_words(page) == {name: "Done" for name in STEPS}
-    assert "<form" not in page.lower() and 'http-equiv="refresh"' not in page
+    assert "Not installed in this build" not in page and step_words(page) == {}
+    assert '<form method="post" action="/setup" class="form">' in page
+    assert 'http-equiv="refresh"' not in page
     assert stack.http("/healthz") == (200, "healthz: ok: 9 of 9 services healthy\n")
     assert stack.http("/static/bphome.css")[0] == 200
     assert stack.http("/healthz/front") == (200, "front: ok: caddy answers")
     for method in WRITE_METHODS:
-        assert stack.raw(method, "/setup")[0] == 405, method
+        status, got, body = stack.raw(method, "/setup")
+        if method == "POST":
+            # The form's own path takes a post; without this origin's token it is refused.
+            assert status == 403 and "set-cookie" not in got, (status, got)
+        else:
+            assert (status, got.get("allow")) == (405, "GET, HEAD, POST"), (method, status, got)
 
     stack.complete_setup()
     wait_open(stack)
@@ -130,15 +136,21 @@ def test_setup_shows_progress(stack_factory, tmp_path):
         assert f'<li class="light" data-light="{light}" data-state="' in page, light
     assert page.count('data-light="') == 2 and "<nav" not in page and "<form" not in page.lower()
     assert_closed(stack, "first start is blocked")
+    # Task 3.3 (spec 2.2): no setup is taken while first start runs, whatever is posted.
+    status, got, body = stack.raw("POST", "/setup")
+    assert (status, body) == (409, "First start has not finished.\n"), (status, body[:200])
 
     kill = subprocess.run(["docker", "kill", container(stack, "firststart")],
                           capture_output=True, text=True, timeout=60)
     assert kill.returncode == 0, kill.stderr
     stack.up()
     assert stack.wait_exited("firststart") == 0, stack.logs("firststart")
-    page = wait_setup_page(stack, "2 of 2 steps done")
-    assert step_words(page) == {name: "Done" for name in STEPS}, page[-1500:]
-    assert 'http-equiv="refresh"' not in page and "Not installed in this build" in page
+    # Both steps done: the progress page is over and /setup is the setup form (Task 3.3).
+    page = wait_setup_page(stack, 'data-setup="password"')
+    assert step_words(page) == {} and "steps done" not in page, page[-1500:]
+    assert 'http-equiv="refresh"' not in page and "Not installed in this build" not in page
+    assert '<form method="post" action="/setup" class="form">' in page
+    assert stack.raw("POST", "/setup")[0] == 403
     assert_closed(stack, "first start is done, nobody has set the stack up")
 
 

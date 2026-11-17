@@ -622,14 +622,15 @@ def test_totp_secret_and_uri(monkeypatch):
 
 # ---------------------------------------------------------------- the audit line
 
-# Spec 2.4, word for word, plus the one line this slice adds (the failed sign-in counter
-# was unreadable and was started again).
+# Spec 2.4, word for word, plus the one line slice S2 adds (the failed sign-in counter
+# was unreadable and was started again) and the reset command's line (Task 3.3, spec S6:
+# "audit line", for which the spec's list has no event).
 SPEC_EVENTS = {
     "login-ok", "login-failed reason=credentials", "login-failed reason=rate-limited",
     "login-failed reason=csrf", "login-failed reason=malformed", "logout", "setup-complete",
     "setup-refused reason=already-done", "setup-refused reason=first-start",
     "setup-refused reason=csrf", "setup-refused reason=code", "ollama-url-set"}
-ADDED_EVENTS = {"login-failures-reset reason=corrupt"}
+ADDED_EVENTS = {"login-failures-reset reason=corrupt", "admin-reset"}
 STAMP = "2027-01-15T08:00:00Z"  # NOW
 LINE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z bphome "
                   r"[a-z-]+( reason=[a-z-]+)? ip=([0-9a-f.:]+|invalid)\n")
