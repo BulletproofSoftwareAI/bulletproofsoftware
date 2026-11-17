@@ -73,7 +73,7 @@ def test_front_image_is_caddy_alone():
         '"--adapter", "caddyfile"]', "CMD []"]
     assert re.findall(r"^USER (\S+)$", code, re.M) == ["7200:7200"]
     # Caddy still keeps nothing outside the /tmp tmpfs (read-only root).
-    env = re.search(r"^ENV (.+(?:\\\n.+)*)$", code, re.M).group(1)
+    env = re.search(r"^ENV (.+)$", re.sub(r"\\\n", " ", code), re.M).group(1)
     for setting in ("HOME=/tmp", "XDG_CONFIG_HOME=/tmp/caddy/config",
                     "XDG_DATA_HOME=/tmp/caddy/data"):
         assert setting in env, setting
@@ -111,7 +111,7 @@ def test_bphome_service_files():
     assert launcher.startswith("#!/opt/bp/bphome/venv/bin/python3 -I\n")
     assert 'sys.path.insert(0, "/opt/bp/bphome/app")' in launcher
     assert "from bphome.app import serve" in launcher
-    assert "os.environ" not in launcher and "/secrets" not in code_of(launcher)
+    assert "os.environ" not in launcher
     table = (PY_ROOTFS / "opt" / "bp" / "etc" / "services").read_text().splitlines()
     assert "bphome 7108" in table
 

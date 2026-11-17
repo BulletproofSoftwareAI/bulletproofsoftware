@@ -1,0 +1,11 @@
+#!/bin/sh
+# bphome: the home app on 127.0.0.1:8001, started (and restarted) by stack-gateway,
+# the container's entrypoint (plan Revision 8, call 1; Milestone 3, slice S1).
+# Its collector reads the probe credentials in /secrets/bphome (read-only, group
+# 7005) at every probe, and the first-start markers in /state/firststart (read-only).
+# It keeps no state on disk. See /opt/bp/libexec/bphome-serve.
+exec 2>&1
+BP_HOME_SECRETS=/secrets/bphome
+PYTHONDONTWRITEBYTECODE=1
+export BP_HOME_SECRETS PYTHONDONTWRITEBYTECODE
+exec /opt/bp/libexec/bphome-serve

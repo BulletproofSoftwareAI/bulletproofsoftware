@@ -3,17 +3,22 @@
 # compose publishes :8080 on 127.0.0.1 only. Caddy runs as uid 7200 on a
 # read-only root: no admin API, no automatic HTTPS (local-only v1, owner
 # decision Q5), and no saved config. Its config and data directories point at
-# the /tmp tmpfs (XDG_* in the Dockerfile).
+# the /tmp tmpfs (XDG_* in the Dockerfile). Since Milestone 3 (slice S1) Caddy is
+# alone in this container: every upstream is another container.
 #
-# Routes (Task 1.7, plan Revision 6, calls 9 and 11):
-#   /, /static/*, /system and the navigation paths, /healthz, /healthz/front
-#                          bphome, the home app, on 127.0.0.1:8001 in this
-#                          container (s6 runs both). GET and HEAD only: any other
-#                          method answers 405 here, and bphome refuses it too.
-#                          /healthz is the whole stack (200 only when every light
-#                          is green and fresh); /healthz/front is this container's
-#                          own Docker health check (bphome answers and its
-#                          collector is running).
+# Routes (Task 1.7, plan Revision 6, calls 9 and 11; Milestone 3, slice S1):
+#   /healthz/front         Caddy itself: 200 "front: ok: caddy answers", with no
+#                          upstream. This container's own Docker health check and
+#                          the home app's front light ask it; it says nothing
+#                          about the home app. GET and HEAD only (405 otherwise).
+#   /, /static/*, /system and the navigation paths, /healthz
+#                          bphome, the home app, through its own container's
+#                          stack-gateway relay on :8180 (plan Revision 8), which
+#                          lets in only this container. GET and HEAD only: any
+#                          other method answers 405 here, and bphome refuses it
+#                          too. /healthz is the whole stack (200 only when every
+#                          light is green and fresh). The home app's own check,
+#                          /healthz/home, is not routed.
 #   /api/event-router/*    event-router, through its own container's
 #                          stack-gateway relay on :8180 (plan Revision 8)
 #                          (the prefix is stripped). event-router enforces its own
@@ -37,12 +42,20 @@
 }
 
 :8080 {
-	@home path / /static/* /system /healthz /healthz/front /project /memory /codehardener /compliance /docs /economics /approvals /terminal
+	@front_health path /healthz/front
+	handle @front_health {
+		@write not method GET HEAD
+		header @write Allow "GET, HEAD"
+		respond @write "method not allowed" 405
+		respond "front: ok: caddy answers" 200
+	}
+
+	@home path / /static/* /system /healthz /project /memory /codehardener /compliance /docs /economics /approvals /terminal
 	handle @home {
 		@write not method GET HEAD
 		header @write Allow "GET, HEAD"
 		respond @write "method not allowed" 405
-		reverse_proxy 127.0.0.1:8001
+		reverse_proxy bphome:8180
 	}
 
 	handle_path /api/event-router/* {

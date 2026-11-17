@@ -3,11 +3,12 @@
 
 compose.yaml runs this as the container's Docker health check. It sends
 GET /healthz/front to the front door inside the container (127.0.0.1:8080, the
-port compose publishes): Caddy passes it to bphome, which answers 200 only
-while its collector is running (plan Revision 6, call 9). So it exercises both
-s6 services, Caddy and bphome, and not the rest of the stack: /healthz, the
-whole stack's answer, is for people and tools outside. Anything else is
-unhealthy: a refused or timed-out connection, or any status but 200.
+port compose publishes), which Caddy answers itself with 200 (Milestone 3,
+slice S1: Caddy is alone in this container; plan Revision 6, call 9). So it
+exercises Caddy, this container's one job, and not the home app (bphome's own
+container has its own check) nor the rest of the stack: /healthz, the whole
+stack's answer, is for people and tools outside. Anything else is unhealthy:
+a refused or timed-out connection, or any status but 200.
 
 Environment:
   BP_FRONT_HEALTH_URL  default http://127.0.0.1:8080/healthz/front (loopback only)

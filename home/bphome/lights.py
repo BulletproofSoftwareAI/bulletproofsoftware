@@ -43,9 +43,12 @@ LIGHTS: tuple[LightSpec, ...] = (
     LightSpec("workspace", "Workspace", "workspace",
               "Run docker compose logs workspace to see why, then docker compose up -d "
               "workspace"),
+    # The home app's own container (Milestone 3, slice S1), from its own gateway's verdict.
+    LightSpec("bphome", "Dashboard", "bphome",
+              "Run docker compose logs bphome to see why, then docker compose up -d bphome"),
+    # Caddy alone since the same slice: GET /healthz/front, which Caddy answers itself.
     LightSpec("front", "Front door", "front",
-              "Run docker compose logs front and look for caddy or bphome; docker compose restart "
-              "front restarts them"),
+              "Run docker compose logs front to see why, then docker compose up -d front"),
 )
 
 BY_NAME = {spec.name: spec for spec in LIGHTS}

@@ -1,5 +1,5 @@
 """The home app: the overview at /, the System view, the navigation views, /healthz
-and /healthz/front (plan Revision 6, calls 6, 9, 11, 18 and 22).
+and /healthz/home (plan Revision 6, calls 6, 9, 11, 18 and 22; Milestone 3, slice S1).
 
 Every page renders from the collector's cache and never waits on a source. A
 light with no result yet reads "Checking"; a result older than 30 s reads "Stale"
@@ -11,8 +11,11 @@ only; any other method gets 405 before routing. Pages carry no script, no style
 and no form, and every value from a source is escaped by Jinja2's autoescape.
 
 /healthz is the whole stack: 200 only when every light is green and fresh.
-/healthz/front is the front container's own Docker health check: the home app
-answers and its collector started a round within the last 30 s.
+/healthz/home is this container's own health: the home app answers and its collector
+started a round within the last 30 s. Since Milestone 3 (slice S1) the app runs in its
+own container, bphome, behind stack-gateway; that container's check (data/check) and
+the gateway's relay probe ask /healthz/home, and Caddy, in the front container, does not
+route it. /healthz/front is Caddy's own answer now, so the app has no such route.
 
 The look (S3, calls 12, 13, 14, 21): one stylesheet and the theme script under
 /static (fonts there too, in the image), and the strict content security policy
@@ -39,8 +42,9 @@ from .lights import BY_NAME, HEALTHZ_WORDS, LIGHTS, WORDS
 from .project import ProjectCache, band_view
 
 STALE_AFTER_S = 30
-STALE_FIX = ("This light has not been refreshed. Run docker compose logs front, then docker "
-             "compose restart front")
+# The collector that refreshes the lights runs in this app, in bphome's container.
+STALE_FIX = ("This light has not been refreshed. Run docker compose logs bphome, then docker "
+             "compose restart bphome")
 HOST = "127.0.0.1"
 PORT = 8001
 ALLOWED = ("GET", "HEAD")
@@ -108,8 +112,14 @@ OPENS = {"needs-you": "/approvals", "memory": "/memory", "codehardener": "/codeh
          "compliance": "/compliance", "docs": "/docs", "economics": "/economics",
          "system": "/system"}
 
-ROUTES: tuple[str, ...] = ("/", "/system", "/healthz", "/healthz/front",
-                           *(path for path, _ in NAV if path not in ("/", "/system")))
+# This container's own health, asked on loopback by data/check and through the relay by
+# the gateway's probe; never sent here by Caddy.
+HEALTH_ROUTE = "/healthz/home"
+# The routes Caddy sends to this app (tests/unit/test_front_routes.py pins its matcher to
+# these), and every route the app answers.
+FRONT_ROUTES: tuple[str, ...] = ("/", "/system", "/healthz",
+                                 *(path for path, _ in NAV if path not in ("/", "/system")))
+ROUTES: tuple[str, ...] = (*FRONT_ROUTES, HEALTH_ROUTE)
 
 _TEMPLATES = jinja2.Environment(
     loader=jinja2.FileSystemLoader(Path(__file__).with_name("templates")),
@@ -255,20 +265,22 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                   for light in bad]
         return PlainTextResponse("\n".join(lines) + "\n", status_code=503)
 
-    @route("/healthz/front")
-    async def healthz_front(request: Request) -> PlainTextResponse:
+    @route(HEALTH_ROUTE)
+    async def healthz_home(request: Request) -> PlainTextResponse:
+        # Every line starts "bphome: ", the service's name, as a check's reason does; only
+        # the healthy one holds "bphome: ok", the relay probe's marker (data/probe).
         task = request.app.state.collector_task
         started = collector.round_started_at
         if task is not None and task.done():
-            return PlainTextResponse("healthz/front: the collector stopped\n", status_code=503)
+            return PlainTextResponse("bphome: the collector stopped\n", status_code=503)
         if started is None:
-            return PlainTextResponse("healthz/front: the collector has not started\n",
+            return PlainTextResponse("bphome: the collector has not started\n",
                                      status_code=503)
         age = clock() - started
         if age > STALE_AFTER_S:
-            return PlainTextResponse(f"healthz/front: the collector has not started a round for "
+            return PlainTextResponse(f"bphome: the collector has not started a round for "
                                      f"{int(age)} s\n", status_code=503)
-        return PlainTextResponse(f"healthz/front: ok: the home app answers; the collector started "
+        return PlainTextResponse(f"bphome: ok: the home app answers; the collector started "
                                  f"a round {max(0, int(age))} s ago\n")
 
     @app.exception_handler(StarletteHTTPException)
