@@ -23,8 +23,11 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "home"))
 
+from bphome import audit, ratelimit  # noqa: E402
 from bphome import store as store_module  # noqa: E402
 from bphome import totp  # noqa: E402
+from bphome.audit import Audit  # noqa: E402
+from bphome.ratelimit import RateLimit  # noqa: E402
 from bphome.store import AdminRecord, AlreadySetUp, CorruptRecord, Store, StoreError  # noqa: E402
 
 NOW = 1_800_000_000.0
@@ -603,3 +606,266 @@ def test_totp_secret_and_uri(monkeypatch):
             assert str(caught.value) == "not a TOTP key of 32 base32 characters"
     assert (totp.DIGITS, totp.PERIOD, totp.ALGORITHM) == (
         store_module.TOTP_DIGITS, store_module.TOTP_PERIOD, store_module.TOTP_ALGORITHM)
+
+
+# ---------------------------------------------------------------- the audit line
+
+# Spec 2.4, word for word, plus the one line this slice adds (the failed sign-in counter
+# was unreadable and was started again).
+SPEC_EVENTS = {
+    "login-ok", "login-failed reason=credentials", "login-failed reason=rate-limited",
+    "login-failed reason=csrf", "login-failed reason=malformed", "logout", "setup-complete",
+    "setup-refused reason=already-done", "setup-refused reason=first-start",
+    "setup-refused reason=csrf", "setup-refused reason=code", "ollama-url-set"}
+ADDED_EVENTS = {"login-failures-reset reason=corrupt"}
+STAMP = "2027-01-15T08:00:00Z"  # NOW
+LINE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z bphome "
+                  r"[a-z-]+( reason=[a-z-]+)? ip=([0-9a-f.:]+|invalid)\n")
+
+
+def log_lines(store: Store) -> list[str]:
+    path = Path(store.root) / "audit.log"
+    return path.read_text().splitlines(keepends=True) if path.exists() else []
+
+
+def test_audit_line_format_goes_to_stdout_and_the_log(data, capsys):
+    import datetime as dt
+    assert dt.datetime.fromtimestamp(NOW, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") == STAMP
+    log = Audit(data)
+    assert log.write("login-ok", "172.18.0.1", NOW) == f"{STAMP} bphome login-ok ip=172.18.0.1\n"
+    log.write("login-failed reason=credentials", "::1", NOW + 0.999)
+    log.write("setup-complete", "192.0.2.7", 0)
+    expected = [f"{STAMP} bphome login-ok ip=172.18.0.1\n",
+                f"{STAMP} bphome login-failed reason=credentials ip=::1\n",
+                "1970-01-01T00:00:00Z bphome setup-complete ip=192.0.2.7\n"]
+    assert log_lines(data) == expected
+    assert capsys.readouterr().out == "".join(expected)
+    assert mode_of(Path(data.root) / "audit.log") == 0o600
+    # Another stream instead of stdout, for a caller that has one.
+    import io
+    stream = io.StringIO()
+    Audit(data, stream).write("logout", "172.18.0.1", NOW)
+    assert stream.getvalue() == f"{STAMP} bphome logout ip=172.18.0.1\n"
+    assert capsys.readouterr().out == ""
+    assert log_lines(data)[-1] == stream.getvalue()
+
+
+def test_audit_takes_only_the_fixed_events(data, capsys):
+    assert audit.EVENTS == SPEC_EVENTS | ADDED_EVENTS
+    log = Audit(data)
+    for event in sorted(audit.EVENTS):
+        line = log.write(event, "172.18.0.1", NOW)
+        assert line == f"{STAMP} bphome {event} ip=172.18.0.1\n" and LINE.fullmatch(line)
+    count = len(log_lines(data))
+    assert count == len(audit.EVENTS)
+    for event in ("", "login", "login-ok ", "LOGIN-OK", "login-ok\n", "login-ok ip=10.0.0.1",
+                  "login-failed", "login-failed reason=EXAMPLE-typed-text",
+                  "login-failed reason=credentials user=admin", b"login-ok", None, 7,
+                  ("login-ok",)):
+        with pytest.raises(ValueError) as caught:
+            log.write(event, "172.18.0.1", NOW)
+        assert str(caught.value) == "not an audit event"  # the text itself is not echoed
+    assert len(log_lines(data)) == count
+    assert capsys.readouterr().out.count("\n") == count
+
+
+def test_audit_reprints_the_address_or_says_invalid(data, capsys):
+    log = Audit(data)
+    same = {"127.0.0.1": "127.0.0.1", "::1": "::1", "0:0:0:0:0:0:0:1": "::1",
+            "2001:DB8:0:0::00A1": "2001:db8::a1", "::ffff:192.0.2.1": "::ffff:192.0.2.1",
+            "255.255.255.255": "255.255.255.255"}
+    for given, printed in same.items():
+        assert audit.client_ip(given) == printed
+        assert log.write("login-ok", given, NOW) == f"{STAMP} bphome login-ok ip={printed}\n"
+    # Anything that is not exactly one address, in any way, prints as "invalid": no text a
+    # client chose reaches the line. A scoped address carries free text after the %.
+    for bad in ("", " ", "localhost", "front", " 127.0.0.1", "127.0.0.1 ", "127.0.0.1\n",
+                "127.0.0.1\n2027-01-15T08:00:00Z bphome login-ok ip=10.0.0.1", "127.1", "0177.0.0.1",
+                "999.1.1.1", "1.2.3.4/32", "1.2.3.4:8080", "[::1]", "fe80::1%eth0",
+                "fe80::1%x login-ok ip=10.0.0.1", "fe80::1%a\nb", "EXAMPLE-typed-text", None, 2130706433,
+                b"\x7f\x00\x00\x01", ["127.0.0.1"]):
+        assert audit.client_ip(bad) == "invalid", repr(bad)
+        assert log.write("login-ok", bad, NOW) == f"{STAMP} bphome login-ok ip=invalid\n", repr(bad)
+    for line in log_lines(data):
+        assert LINE.fullmatch(line), line
+    assert capsys.readouterr().out == "".join(log_lines(data))
+
+
+def test_audit_log_rotates_once_at_256_kib(data, capsys):
+    assert audit.ROTATE_BYTES == 256 * 1024
+    line = f"{STAMP} bphome login-ok ip=172.18.0.1\n"
+    filler = (256 * 1024 - 2 * len(line)) * b"x" + b"\n"
+    put(data, "audit.log", filler)
+    log = Audit(data)
+    log.write("login-ok", "172.18.0.1", NOW)  # fits: 256 KiB less one line
+    assert names(data) == ["audit.log"]
+    log.write("login-ok", "172.18.0.1", NOW)  # would pass 256 KiB
+    assert names(data) == ["audit.log", "audit.log.1"]
+    assert (Path(data.root) / "audit.log.1").read_bytes() == filler + line.encode()
+    assert log_lines(data) == [line]
+    assert mode_of(Path(data.root) / "audit.log.1") == 0o600
+
+
+def test_audit_says_so_when_the_log_cannot_be_written(data, capsys):
+    put(data, "audit.log", b"", 0o644)  # a mode the store refuses to append to
+    with pytest.raises(StoreError):
+        Audit(data).write("login-ok", "172.18.0.1", NOW)
+    # The line still reached stdout (docker compose logs) before the refusal.
+    assert capsys.readouterr().out == f"{STAMP} bphome login-ok ip=172.18.0.1\n"
+
+
+# ---------------------------------------------------------------- the failed sign-in limit
+
+IP = "172.18.0.1"
+
+
+@pytest.fixture
+def limiter(data) -> RateLimit:
+    return RateLimit(data, Audit(data))
+
+
+def failures_file(store: Store) -> dict:
+    return json.loads((Path(store.root) / "login-failures.json").read_text())
+
+
+def test_rate_limit_window_and_persistence(data, limiter, capsys):
+    assert (ratelimit.MAX_FAILURES, ratelimit.WINDOW, ratelimit.MAX_IPS) == (5, 900, 1024)
+    assert limiter.locked(IP, NOW) == 0
+    assert names(data) == [], "asking is not a failure: nothing is written"
+    for n in range(4):
+        limiter.record_failure(IP, NOW + n * 60)
+        assert limiter.locked(IP, NOW + n * 60) == 0, n
+    assert failures_file(data) == {IP: [int(NOW) + n * 60 for n in range(4)]}
+    assert mode_of(Path(data.root) / "login-failures.json") == 0o600
+    limiter.record_failure(IP, NOW + 240)
+    # Locked until the oldest of the five is 15 minutes old: seconds left, rounded up.
+    assert limiter.locked(IP, NOW + 240) == 660
+    assert limiter.locked(IP, NOW + 240.5) == 660
+    assert limiter.locked(IP, NOW + 899) == 1
+    assert limiter.locked(IP, NOW + 899.999) == 1
+    assert limiter.locked(IP, NOW + 900) == 0
+    # Another address is not locked, and locks on its own count.
+    assert limiter.locked("172.18.0.2", NOW + 240) == 0
+    assert limiter.locked("::1", NOW + 240) == 0
+    # A restart keeps the count: a new limiter on the same directory.
+    again = RateLimit(Store(data.root), Audit(Store(data.root)))
+    assert again.locked(IP, NOW + 240) == 660
+    # After the first failure has aged out, four remain: one more locks again, until the
+    # second of the old ones is 15 minutes old.
+    assert again.locked(IP, NOW + 900) == 0
+    again.record_failure(IP, NOW + 900)
+    assert again.locked(IP, NOW + 900) == 60
+    assert failures_file(data) == {IP: [int(NOW) + 60, int(NOW) + 120, int(NOW) + 180,
+                                        int(NOW) + 240, int(NOW) + 900]}
+    # A success clears that address only.
+    limiter.record_failure("172.18.0.2", NOW + 900)
+    limiter.clear(IP, NOW + 901)
+    assert limiter.locked(IP, NOW + 901) == 0
+    assert failures_file(data) == {"172.18.0.2": [int(NOW) + 900]}
+    limiter.clear(IP, NOW + 902)  # nothing to clear
+    assert failures_file(data) == {"172.18.0.2": [int(NOW) + 900]}
+    assert capsys.readouterr().out == "" and log_lines(data) == []
+    assert names(data) == ["login-failures.json"]
+
+
+def test_rate_limit_keys_are_reprinted_addresses(data, limiter):
+    for n in range(5):
+        limiter.record_failure("0:0:0:0:0:0:0:1" if n % 2 else "::1", NOW)
+    assert limiter.locked("::1", NOW) == 900 and limiter.locked("0::1", NOW) == 900
+    # Whatever is not an address shares one bucket: a header that is missing or odd is
+    # limited too, it does not get a fresh count for each spelling.
+    for odd in ("", "EXAMPLE-typed-text", None, "fe80::1%eth0", "fe80::1%eth1"):
+        assert limiter.locked(odd, NOW) == 0
+        limiter.record_failure(odd, NOW)
+    assert limiter.locked("something else again", NOW) == 900
+    assert failures_file(data) == {"::1": [int(NOW)] * 5, "invalid": [int(NOW)] * 5}
+    # A failure counted while locked keeps the newest five: the file never outgrows its shape.
+    limiter.record_failure("::1", NOW + 1)
+    assert failures_file(data)["::1"] == [int(NOW)] * 4 + [int(NOW) + 1]
+    assert limiter.locked("::1", NOW + 1) == 899 and log_lines(data) == []
+
+
+def test_rate_limit_forgets_old_failures_and_keeps_at_most_1024_addresses(data, limiter):
+    def address(n: int) -> str:
+        return f"10.0.{n // 256}.{n % 256}"
+
+    # 1024 addresses, one failure each, a second apart. 1900 s on, those up to 10.0.3.232
+    # (n = 1000) are 15 minutes old or more: a write drops them.
+    put(data, "login-failures.json",
+        json.dumps({address(n): [int(NOW) + n] for n in range(1024)}).encode())
+    assert limiter.locked(address(1000), NOW + 1900) == 0
+    limiter.record_failure(IP, NOW + 1900)
+    kept = failures_file(data)
+    assert sorted(kept) == sorted([address(n) for n in range(1001, 1024)] + [IP])
+    # At the cap, the address whose last failure is oldest makes room; never the new one.
+    table = {address(n): [int(NOW) - 100] for n in range(1024)}
+    table[address(7)] = [int(NOW) - 899, int(NOW) - 898]
+    put(data, "login-failures.json", json.dumps(table).encode())
+    limiter.record_failure(IP, NOW)
+    kept = failures_file(data)
+    assert len(kept) == 1024 and kept[IP] == [int(NOW)]
+    assert address(7) not in kept and address(6) in kept and address(8) in kept
+    # The file stays readable at its largest: 1024 long addresses with five failures each.
+    full = {f"2001:db8:aaaa:bbbb:cccc:dddd:eeee:{n:x}": [int(NOW)] * 5
+            for n in range(0x1000, 0x1400)}
+    put(data, "login-failures.json", json.dumps(full).encode())
+    assert limiter.locked("2001:db8:aaaa:bbbb:cccc:dddd:eeee:1000", NOW) == 900
+    limiter.record_failure(IP, NOW)
+    assert len(failures_file(data)) == 1024 and IP in failures_file(data)
+    assert log_lines(data) == [], "a full, valid file was taken for a corrupt one"
+
+
+def test_rate_limit_corrupt_counter_starts_fresh_and_is_logged(data, limiter, capsys):
+    reset = f"{STAMP} bphome login-failures-reset reason=corrupt ip={IP}\n"
+    good = json.dumps({IP: [int(NOW)] * 5}).encode()
+    corrupt = [b"", b"{", good[:-3], b"[]", b"null", b'{"172.18.0.1": 5}', b'{"172.18.0.1": []}',
+               b'{"172.18.0.1": ["1800000000"]}', b'{"172.18.0.1": [1800000000.5]}',
+               b'{"172.18.0.1": [true]}', b'{"172.18.0.1": [-1]}',
+               b'{"172.18.0.1": [1, 2, 3, 4, 5, 6]}', b'{"172.018.0.1": [1800000000]}',
+               b'{"not an address": [1800000000]}', b'{"0:0:0:0:0:0:0:1": [1800000000]}',
+               json.dumps({IP: [int(NOW)] * 5, "x": 1}).encode(), good + b"\xff",
+               json.dumps({f"10.1.{n // 256}.{n % 256}": [int(NOW)] for n in range(1025)}).encode()]
+    for n, content in enumerate(corrupt):
+        put(data, "login-failures.json", content)
+        # Not locked for ever, and not silently: a fresh count, one audit line.
+        assert limiter.locked(IP, NOW) == 0, content
+        assert failures_file(data) == {}, content
+        assert log_lines(data) == [reset] * (n + 1), content
+        assert limiter.locked(IP, NOW) == 0
+        assert log_lines(data) == [reset] * (n + 1), "the reset is logged once, not on every read"
+    assert capsys.readouterr().out == reset * len(corrupt)
+    # The limit still works from the fresh count.
+    for _ in range(5):
+        limiter.record_failure(IP, NOW)
+    assert limiter.locked(IP, NOW) == 900
+    # A file the reader refuses (a loose mode, a link) is treated the same way.
+    os.chmod(Path(data.root) / "login-failures.json", 0o644)
+    assert limiter.locked(IP, NOW) == 0
+    assert mode_of(Path(data.root) / "login-failures.json") == 0o600
+    limiter.record_failure(IP, NOW)
+    assert failures_file(data) == {IP: [int(NOW)]}
+    assert len(log_lines(data)) == len(corrupt) + 1
+    # A good file is not reset: the valid shape is accepted as it is.
+    put(data, "login-failures.json", good)
+    assert limiter.locked(IP, NOW) == 900
+    assert len(log_lines(data)) == len(corrupt) + 1
+
+
+def test_rate_limit_survives_a_clock_set_back(data, limiter):
+    """Failures stamped after now (the clock was set back) are not counted, so they cannot
+    lock anyone out until the old clock's time comes round again; no lock is ever longer
+    than 15 minutes."""
+    put(data, "login-failures.json", json.dumps({IP: [int(NOW) + 86400] * 5}).encode())
+    assert limiter.locked(IP, NOW) == 0
+    put(data, "login-failures.json",
+        json.dumps({IP: [int(NOW) - 5] * 4 + [int(NOW) + 86400]}).encode())
+    assert limiter.locked(IP, NOW) == 0
+    limiter.record_failure(IP, NOW)
+    assert failures_file(data) == {IP: [int(NOW) - 5] * 4 + [int(NOW)]}
+    assert limiter.locked(IP, NOW) == 895
+
+
+def test_rate_limit_failure_that_cannot_be_recorded_is_an_error(data):
+    broken = BrokenStore(data.root)
+    with pytest.raises(StoreError):
+        RateLimit(broken, Audit(broken)).record_failure(IP, NOW)
