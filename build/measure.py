@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure the stack: per-image size and cold build time, start to ready, idle RAM.
+"""Measure the stack: per-image size and cold build time, start to ready, idle RAM per container.
 
 Usage:
   measure.py [--json FILE] [--markdown FILE] [--samples N] [--interval S]
@@ -7,6 +7,10 @@ Usage:
 
 docs/plan.md Task 1.6, as Revisions 2 to 5 change it: numbers per image, each
 architecture measured on its own hardware, emulated numbers labelled as emulated.
+Revision 8 (one container per service) re-runs it per container: a role image
+(init, python-services, workspace, front) is built once, through the one compose
+service that carries its build: key, and every container of it is measured on
+its own idle RAM row, against the 8 GB target.
 The stack is the one compose.yaml plus compose.test.yaml define, with the own
 images dev.env names, run from the repo root. In order:
 
@@ -16,7 +20,8 @@ images dev.env names, run from the repo root. In order:
    build/components/NAME.files lists; the vendor store images are already
    present (this script never pulls: docker compose --env-file dev.env pull
    postgres qdrant valkey); no image already carries this run's tag.
-2. Cold build of each own image (init, python-services, workspace, front), one at a time:
+2. Cold build of each own role image (init, python-services, workspace, front), one at a
+   time, through its builder service (python-services through event-router):
    `docker compose build --no-cache SERVICE`, timed, tagged measure-<12 hex>,
    never :dev, so the developer's images are not replaced. --no-cache reuses no
    earlier layer. It does not re-download a base image that is already in the
@@ -32,8 +37,9 @@ images dev.env names, run from the repo root. In order:
    taken as ready. The front door gets a random loopback port from
    compose.test.yaml; the project is bp-measure-<12 hex>.
 5. Idle RAM: --samples readings of `docker stats --no-stream`, --interval
-   seconds apart, per container and in total, reported as median and max. The
-   readiness rule is checked again after the last reading.
+   seconds apart, per container (with the image it runs) and in total, reported
+   as median and max, with the total set against the 8 GB target (8 x 10^9
+   bytes). The readiness rule is checked again after the last reading.
 6. Cleanup, on success, on failure and on SIGINT or SIGTERM: `docker compose
    down -v --remove-orphans` for the project, a check that no container, volume
    or network with the project's name or label is left, and `docker image rm`
@@ -80,10 +86,15 @@ PROJECT_PREFIX = "bp-measure-"
 PROJECT_RE = re.compile(r"^bp-measure-[0-9a-f]{12}$")
 TAG_PREFIX = "measure-"
 TAG_RE = re.compile(r"^measure-[0-9a-f]{12}$")
-# The own images in build order, and the compose variable that names each one.
-OWN_SERVICES = ("init", "python-services", "workspace", "front")
+# The own role images in build order, and the compose variable that names each one.
+# Plan Revision 8: several containers can run one role image; exactly one of them
+# (the builder) carries the build: key, so each role is built once.
+OWN_ROLES = ("init", "python-services", "workspace", "front")
 OWN_IMAGE_VAR = {"init": "BP_INIT_IMAGE", "python-services": "BP_PYTHON_SERVICES_IMAGE",
                  "workspace": "BP_WORKSPACE_IMAGE", "front": "BP_FRONT_IMAGE"}
+# The memory target the idle total is set against (plan Revision 8, call 8): 8 GB,
+# read as 8 x 10^9 bytes (7629.4 MiB).
+TARGET_BYTES = 8 * 10 ** 9
 ARCH_ALIASES = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}
 ADDRESS_POOL_ERROR = "all predefined address pools have been fully subnetted"
 NO_SUCH_IMAGE = "no such image"
@@ -231,6 +242,40 @@ def summarize_ram(samples: list[dict[str, int]], expected: list[str]) -> dict:
             "samples_bytes": [dict(sorted(s.items())) for s in samples]}
 
 
+def role_builders(services: dict, refs: dict[str, str]) -> dict[str, str]:
+    """The one compose service that builds each own role image (pure).
+
+    ``refs`` maps each role to the image reference this run gives it. A service
+    with a build: key must resolve to one of those references, and each role must
+    be built by exactly one service; anything else is a PreflightError.
+    """
+    role_of = {ref: role for role, ref in refs.items()}
+    built: dict[str, list[str]] = {role: [] for role in refs}
+    for svc, spec in services.items():
+        if "build" not in spec:
+            continue
+        role = role_of.get(spec.get("image"))
+        if role is None:
+            raise PreflightError(f"compose builds {svc}, which is not an own image (it resolves "
+                                 f"{spec.get('image')!r}; this script builds "
+                                 f"{', '.join(refs.values())})")
+        built[role].append(svc)
+    for role, svcs in built.items():
+        if not svcs:
+            raise PreflightError(f"{role} is built by no service: one service running "
+                                 f"{refs[role]} must carry its build: key")
+        if len(svcs) > 1:
+            raise PreflightError(f"{role} is built by {len(svcs)} services ({', '.join(svcs)}); "
+                                 f"only the first container of a role carries build:")
+    return {role: svcs[0] for role, svcs in built.items()}
+
+
+def container_images(services: dict, refs: dict[str, str]) -> dict[str, str]:
+    """Each compose service and the image it runs: its role for an own image, else itself."""
+    role_of = {ref: role for role, ref in refs.items()}
+    return {svc: role_of.get(spec.get("image"), svc) for svc, spec in services.items()}
+
+
 def dockerfile_facts(text: str) -> dict:
     """Base images a Dockerfile starts from (not its own stages) and its cache mounts."""
     stages: set[str] = set()
@@ -315,13 +360,21 @@ def render_markdown(result: dict) -> str:
     lines += ["", "| Stack | Mode | Value |", "|---|---|---:|",
               f"| Start to ready (s) | {ready['mode']} | {ready['seconds']:.1f} |", ""]
     lines += [f"Idle RAM, {ram['samples']} samples of `docker stats --no-stream` "
-              f"{ram['interval_seconds']:g} s apart, after ready:", "",
-              "| Container | Mode | Median (MiB) | Max (MiB) |", "|---|---|---:|---:|"]
+              f"{ram['interval_seconds']:g} s apart, after ready, one row per container:", "",
+              "| Container | Image | Mode | Median (MiB) | Max (MiB) |", "|---|---|---|---:|---:|"]
+    # Records from before Revision 8 have no "images": each container then ran its own image.
+    image_of = ram.get("images", {})
     for name, row in ram["containers"].items():
-        lines.append(f"| {name} | {ram['mode']} | {_mib(row['median_bytes'])} "
-                     f"| {_mib(row['max_bytes'])} |")
-    lines.append(f"| **total** | {ram['mode']} | **{_mib(ram['total']['median_bytes'])}** "
+        lines.append(f"| {name} | {image_of.get(name, name)} | {ram['mode']} "
+                     f"| {_mib(row['median_bytes'])} | {_mib(row['max_bytes'])} |")
+    lines.append(f"| **total** | | {ram['mode']} | **{_mib(ram['total']['median_bytes'])}** "
                  f"| **{_mib(ram['total']['max_bytes'])}** |")
+    if "target_bytes" in ram:
+        target = ram["target_bytes"]
+        share = 100 * ram["total"]["median_bytes"] / target
+        lines += ["", f"Against the {target / 10 ** 9:g} GB target ({target / 10 ** 9:g} x 10^9 "
+                      f"bytes, {_mib(target)} MiB): the idle median total is "
+                      f"{_mib(ram['total']['median_bytes'])} MiB, {share:.1f} % of it."]
     if ram["not_running"]:
         lines += ["", f"Not running after ready (one-shot, exited 0): "
                       f"{', '.join(ram['not_running'])}."]
@@ -506,14 +559,12 @@ def preflight(stack: MeasureStack, opts: argparse.Namespace) -> tuple[dict, list
     except (MeasureError, ch.HarnessError, fc.LockError, json.JSONDecodeError) as exc:
         raise PreflightError(str(exc)) from None
     services = config.get("services", {})
-    built = sorted(svc for svc, spec in services.items() if "build" in spec)
-    if built != sorted(OWN_SERVICES):
-        raise PreflightError(f"compose builds {built}; this script measures {list(OWN_SERVICES)}")
-    for svc, ref in stack.own_refs().items():
-        if services[svc].get("image") != ref:
-            raise PreflightError(f"{svc}: compose resolves image {services[svc].get('image')!r}, "
-                                 f"expected {ref!r}")
-    vendor = sorted(svc for svc, spec in services.items() if "build" not in spec)
+    own = stack.own_refs()
+    role_builders(services, own)
+    # Every service whose image is not an own role image is a vendor image (the stores);
+    # a container that shares a role image without a build: key (firststart on init,
+    # a second Python service) is neither built nor pulled.
+    vendor = sorted(svc for svc, spec in services.items() if spec.get("image") not in own.values())
     try:
         missing = [services[svc]["image"] for svc in vendor
                    if image_inspect(services[svc]["image"]) is None]
@@ -536,8 +587,10 @@ def measure(stack: MeasureStack, opts: argparse.Namespace, config: dict, vendor:
     host = facts["machine"]["host"]["architecture"]
     server = facts["machine"]["docker"]["server_arch"]
     services = config["services"]
+    builders = role_builders(services, stack.own_refs())
     images = []
-    for svc, ref in stack.own_refs().items():
+    for role, ref in stack.own_refs().items():
+        svc = builders[role]
         build = services[svc]["build"]
         dockerfile = Path(build["context"]) / build.get("dockerfile", "Dockerfile")
         dfacts = dockerfile_facts(dockerfile.read_text(encoding="utf-8"))
@@ -546,25 +599,25 @@ def measure(stack: MeasureStack, opts: argparse.Namespace, config: dict, vendor:
         if load >= opts.max_load:
             raise MeasureError(f"the 1-minute load is {load:.1f} (limit {opts.max_load:g}); a "
                                f"cold build now would measure the load, not the build")
-        progress(f"cold build of {svc} (docker compose build --no-cache {svc}), load {load:.1f}")
+        progress(f"cold build of {role} (docker compose build --no-cache {svc}), load {load:.1f}")
         started = time.monotonic()
         try:
             proc = stack.compose("--progress", "plain", "build", "--no-cache", svc,
                                  timeout_s=opts.build_timeout)
         except subprocess.TimeoutExpired:
-            raise MeasureError(f"{svc}: the build did not finish within "
+            raise MeasureError(f"{role}: the build did not finish within "
                                f"{opts.build_timeout:g}s") from None
         seconds = time.monotonic() - started
         if proc.returncode != 0:
             tail = "\n".join((proc.stdout + proc.stderr).strip().splitlines()[-30:])
-            raise MeasureError(f"{svc}: `docker compose build --no-cache` exited "
+            raise MeasureError(f"{role}: `docker compose build --no-cache {svc}` exited "
                                f"{proc.returncode}; last lines:\n{tail}")
         info = image_inspect(ref)
         if info is None:
-            raise MeasureError(f"{svc}: the build succeeded but {ref} does not exist")
+            raise MeasureError(f"{role}: the build succeeded but {ref} does not exist")
         mode, reason = execution_mode(info["architecture"], host, server)
-        progress(f"{svc}: {seconds:.1f} s, {info['size_bytes']} bytes, {mode}")
-        images.append({"service": svc, "kind": "own", "reference": ref, **info,
+        progress(f"{role}: {seconds:.1f} s, {info['size_bytes']} bytes, {mode}")
+        images.append({"service": role, "built_by": svc, "kind": "own", "reference": ref, **info,
                        "mode": mode, "mode_reason": reason,
                        "cold_build_seconds": round(seconds, 1),
                        "load_1m_at_build_start": round(load, 2),
@@ -577,7 +630,7 @@ def measure(stack: MeasureStack, opts: argparse.Namespace, config: dict, vendor:
         if info is None:
             raise MeasureError(f"{svc}: vendor image {ref} vanished during the run")
         mode, reason = execution_mode(info["architecture"], host, server)
-        images.append({"service": svc, "kind": "vendor", "reference": ref, **info,
+        images.append({"service": svc, "built_by": None, "kind": "vendor", "reference": ref, **info,
                        "mode": mode, "mode_reason": reason, "cold_build_seconds": None})
     stack_mode = overall_mode([img["mode"] for img in images])
 
@@ -611,6 +664,9 @@ def measure(stack: MeasureStack, opts: argparse.Namespace, config: dict, vendor:
         samples.append({running.get(name, name): used
                         for name, used in parse_stats(proc.stdout).items()})
     ram = summarize_ram(samples, sorted(running.values()))
+    image_of = container_images(services, stack.own_refs())
+    ram["images"] = {svc: image_of.get(svc, svc) for svc in ram["containers"]}
+    ram["target_bytes"] = TARGET_BYTES
     problems = ch.stack_problems(config, stack.ps())
     if problems:
         raise MeasureError("the stack stopped being ready while RAM was sampled: "
@@ -618,7 +674,7 @@ def measure(stack: MeasureStack, opts: argparse.Namespace, config: dict, vendor:
 
     return {
         "schema": 1,
-        "task": "docs/plan.md Task 1.6 (Milestone 1 without Tasks 1.7 and 1.8)",
+        "task": "docs/plan.md Task 1.6, re-run per container after plan Revision 8 step A",
         "measured_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "command": command_line(opts),
         "repo": facts["repo"],
@@ -626,7 +682,8 @@ def measure(stack: MeasureStack, opts: argparse.Namespace, config: dict, vendor:
         "machine": facts["machine"],
         "mode": stack_mode,
         "cold_build": {
-            "definition": "docker compose build --no-cache SERVICE, one image at a time: no "
+            "definition": "docker compose build --no-cache SERVICE, one role image at a time, "
+                          "through the service that carries its build: key: no "
                           "earlier layer is reused; a base image already in the local image "
                           "store is not downloaded again (recorded per image)",
             "cache_mounts": sum(img.get("cache_mounts", 0) for img in images),

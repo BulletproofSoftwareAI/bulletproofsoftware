@@ -89,16 +89,27 @@ def test_the_variables_match_compose_yaml():
     text = (REPO_ROOT / "compose.yaml").read_text()
     lines = [line.strip() for line in text.splitlines() if line.strip().startswith("image: ${")]
     # firststart (Task 2.1, spec call 1) runs the init image, so BP_INIT_IMAGE is read a
-    # second time, by the service right after init; no other variable is ever shared.
+    # second time, by the service right after init. Plan Revision 8: the -python-services
+    # image is read once, in the x-python-service anchor (before the services) that every
+    # Python service container merges. No other variable is ever shared.
     assert lines == [f"image: ${{{var}:?{COMPOSE_MESSAGE}}}"
-                     for var in ("BP_INIT_IMAGE", "BP_INIT_IMAGE", "BP_PYTHON_SERVICES_IMAGE",
+                     for var in ("BP_PYTHON_SERVICES_IMAGE", "BP_INIT_IMAGE", "BP_INIT_IMAGE",
                                  "BP_WORKSPACE_IMAGE", "BP_FRONT_IMAGE")]
     firststart = text.split("\n  firststart:\n", 1)[1].split("\n  postgres:\n", 1)[0]
     assert f"image: ${{BP_INIT_IMAGE:?{COMPOSE_MESSAGE}}}" in firststart
     assert "build:" not in firststart
+    anchor = text.split("\nx-python-service: &python-service\n", 1)[1].split("\nservices:\n", 1)[0]
+    assert f"image: ${{BP_PYTHON_SERVICES_IMAGE:?{COMPOSE_MESSAGE}}}" in anchor
+    assert "build:" not in anchor
     assert set(cil.ROLES) == {"BP_INIT_IMAGE", "BP_PYTHON_SERVICES_IMAGE", "BP_WORKSPACE_IMAGE",
                               "BP_FRONT_IMAGE"}
     for var, role in cil.ROLES.items():
+        if var == "BP_PYTHON_SERVICES_IMAGE":
+            # The role's one build: is its first container's, which merges the anchor.
+            block = text.split("\n  event-router:\n", 1)[1].split("\n  workspace:\n", 1)[0]
+            assert "    <<: *python-service\n" in block and f"context: images/{role}\n" in block
+            assert text.count(f"context: images/{role}\n") == 1
+            continue
         block = text.split(f"image: ${{{var}:?", 1)[1].split("image:", 1)[0]
         assert f"context: images/{role}\n" in block, var
 

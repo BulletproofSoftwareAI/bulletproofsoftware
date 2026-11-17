@@ -1,8 +1,0 @@
-#!/bin/sh
-# stack-gateway (s6-rc longrun): carries the front door's requests to the
-# loopback-only services of this container, and serves /healthz from the same
-# check Docker runs. See /opt/bp/libexec/stack-gateway.
-exec 2>&1
-PYTHONDONTWRITEBYTECODE=1
-export PYTHONDONTWRITEBYTECODE
-exec /opt/bp/libexec/stack-gateway

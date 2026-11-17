@@ -24,6 +24,7 @@ import io
 import json
 import re
 import subprocess
+import sys
 import tarfile
 import time
 from pathlib import Path
@@ -45,6 +46,20 @@ LIGHT_PAPER = "rgb(248, 250, 252)"
 DARK_PAPER = "rgb(10, 18, 32)"
 PROBE = Path(__file__).with_name("browser_probe.py")
 REQUIREMENTS = REPO_ROOT / "tests" / "requirements-browser.txt"
+
+
+def light_names() -> list[str]:
+    """The lights home/bphome/lights.py defines, in page order (tests/unit/test_bphome.py
+    ties them to compose.yaml)."""
+    sys.path.insert(0, str(REPO_ROOT / "home"))
+    try:
+        from bphome.lights import LIGHTS
+    finally:
+        sys.path.remove(str(REPO_ROOT / "home"))
+    return [spec.name for spec in LIGHTS]
+
+
+LIGHT_NAMES = light_names()
 
 
 def page_paths() -> list[str]:
@@ -147,7 +162,9 @@ def test_the_page_in_a_browser(stack):
         if not (key.startswith("/system") or key.startswith("/ ") or key == "/"):
             assert lights == [], key
             continue
-        assert len(lights) == 7, (key, lights)
+        # Every light the home app defines, in its order (plan Revision 8: one per
+        # long-running container, plus first-start), so a new light needs no edit here.
+        assert [light[0] for light in lights] == LIGHT_NAMES, (key, lights)
         for name, state, word, visible in lights:
             assert word == WORDS[state] and visible, (key, name, state, word, visible)
 

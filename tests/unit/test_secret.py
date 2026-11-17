@@ -163,6 +163,7 @@ def test_generate_refuses_an_existing_placeholder_and_keeps_it(sec):
     d = sec.root / "memory"
     d.mkdir()
     (d / "governance-key").write_text("changeme-governance-key\n")
+    (d / "governance-key").chmod(0o640)  # the reader's rule (review 4)
     proc = sec.run("--generate", "memory", "governance-key")
     assert proc.returncode == 3
     assert "placeholder secret refused" in proc.stderr
@@ -237,6 +238,7 @@ def write_secret(sec: Env, service: str, name: str, value: str) -> Path:
     d.mkdir(exist_ok=True)
     f = d / name
     f.write_text(value)
+    f.chmod(0o640)  # the reader's rule (step A review 4): no bit for others
     return f
 
 
@@ -307,6 +309,7 @@ def test_non_ascii_bytes_refused_as_malformed(sec, raw):
     d = sec.root / "memory"
     d.mkdir()
     (d / "k").write_bytes(raw)
+    (d / "k").chmod(0o640)  # the reader's rule (review 4)
     for args in (("memory", "k"), ("--generate", "memory", "k")):
         proc = subprocess.run([sec.shell, str(SCRIPT), *args], env=sec.environ(),
                               capture_output=True, timeout=60)
@@ -678,6 +681,7 @@ def test_copy_refuses_a_symlinked_or_bad_destination(two_groups, victim):
     # A placeholder sitting at the copy's name is refused and left for a person.
     (home / "memory-k").unlink()
     (home / "memory-k").write_text("changeme\n")
+    (home / "memory-k").chmod(0o640)  # the reader's rule (review 4)
     proc = sec.run("--copy", "memory", "k", "home")
     assert proc.returncode == 3 and "placeholder secret refused: home/memory-k" in proc.stderr
     assert (home / "memory-k").read_text() == "changeme\n"

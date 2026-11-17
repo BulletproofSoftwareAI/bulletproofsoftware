@@ -14,7 +14,8 @@
 #                          is green and fresh); /healthz/front is this container's
 #                          own Docker health check (bphome answers and its
 #                          collector is running).
-#   /api/event-router/*    event-router, through the stack-gateway's relay
+#   /api/event-router/*    event-router, through its own container's
+#                          stack-gateway relay on :8180 (plan Revision 8)
 #                          (the prefix is stripped). event-router enforces its own
 #                          token; nothing here adds or relaxes authentication.
 #   anything else          404
@@ -34,7 +35,7 @@
 	}
 
 	handle_path /api/event-router/* {
-		reverse_proxy python-services:8180
+		reverse_proxy event-router:8180
 	}
 
 	handle {

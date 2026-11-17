@@ -2,7 +2,7 @@
 {% block main %}
 <section class="panel" data-panel="system">
 <header><span class="dot" data-state="{{ overall }}" aria-hidden="true"></span><h2>Every service</h2><span class="sub">{{ healthy }} of {{ total }} healthy</span></header>
-<p class="lead">One light per service, from a live check every few seconds. A light that is not healthy says why, when it was last good, and what to run.</p>
+<p class="lead">One light for first start and one per service, from a live check every few seconds. A light that is not healthy says why, when it was last good, and what to run.</p>
 {% set compact = false %}
 {% include "lights.html" %}
 </section>

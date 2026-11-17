@@ -32,18 +32,22 @@ sys.path.insert(0, str(REPO_ROOT / "home"))
 from bphome import app as home_app  # noqa: E402
 from bphome import probes  # noqa: E402
 from bphome.collector import Collector, Result, Source  # noqa: E402
-from bphome.lights import COVERED_BY, LIGHTS, WORDS  # noqa: E402
+from bphome import lights as lights_module  # noqa: E402
+from bphome.lights import LIGHTS, WORDS  # noqa: E402
 from bphome.project import SCHEMA as PROJECT_SCHEMA, ProjectCache, normalize  # noqa: E402
 from bphome.sanitize import sanitize  # noqa: E402
 from bphome.secrets import SecretStore  # noqa: E402
 
-BUNDLE = (REPO_ROOT / "images" / "python-services" / "rootfs" / "etc" / "s6-overlay"
-          / "user-bundles.d" / "user" / "contents.d")
 # The compose services without a light, and why (plan Revision 6, call 4): the one-shots.
 EXEMPT = {"init": "one-shot: it runs once at start and exits; it has no service to light",
-          # Task 2.1, spec call 8.
+          # Task 2.1, spec call 8. Its outcome is the first-start light below, which reads
+          # the markers it writes, not the container.
           "firststart": "one-shot: it runs the store steps once at start and exits; it has no "
                         "service to light"}
+# Lights that are not a container (plan Revision 8, step A): first-start is green only when
+# every store step the init image ships has its marker on the state volume, so /healthz is
+# never 200 on a half-initialised stack, even when the front container is started by hand.
+NOT_A_CONTAINER = {"first-start"}
 WRITE_METHODS = ("POST", "PUT", "PATCH", "DELETE", "OPTIONS")
 NAMES = [spec.name for spec in LIGHTS]
 # The exporter's answer with no run in /work (Task 1.8).
@@ -78,8 +82,9 @@ class Fake:
 
 
 def fake_sources() -> dict[str, Fake]:
-    return {"postgres": Fake(("postgres",)), "qdrant": Fake(("qdrant",)),
-            "valkey": Fake(("valkey",)), "python-services": Fake(("python-services", "event-router")),
+    return {"first-start": Fake(("first-start",)), "postgres": Fake(("postgres",)),
+            "qdrant": Fake(("qdrant",)),
+            "valkey": Fake(("valkey",)), "event-router": Fake(("event-router",)),
             "workspace": Fake(("workspace",)), "front": Fake(("front",))}
 
 
@@ -89,8 +94,11 @@ def secrets_dir(tmp_path) -> Path:
     d.mkdir()
     # Shaped like the real files: 43 base64url characters, and a dotted token.
     (d / "postgres-bp-health").write_text("P" * 20 + "-pg-probe-value-EXAMPLE")
+    (d / "postgres-bp-health").chmod(0o640)  # the reader's rule (review 4)
     (d / "valkey-health").write_text("V" * 20 + "-vk-probe-value-EXAMPLE")
+    (d / "valkey-health").chmod(0o640)  # the reader's rule (review 4)
     (d / "qdrant-token").write_text("EXAMPLEhead.EXAMPLEclaims.EXAMPLEsignature-qd")
+    (d / "qdrant-token").chmod(0o640)  # the reader's rule (review 4)
     return d
 
 
@@ -152,14 +160,10 @@ def compose_services() -> dict[str, dict]:
 
 
 def expected_lights() -> set[str]:
-    """Every long-running compose service, with -python-services expanded into its s6
-    services (stack-gateway is covered by the -python-services light), minus EXEMPT."""
-    services = compose_services()
-    want = set(services) - set(EXEMPT)
-    bundle = {p.name for p in BUNDLE.iterdir()}
-    want |= {s for s in bundle if s not in COVERED_BY}
-    assert set(COVERED_BY.values()) <= want
-    return want
+    """Every long-running compose service, minus EXEMPT (plan Revision 8, call 6: one light
+    per long-running container; there is no s6 bundle to expand and nothing is covered by
+    another light), plus the first-start light."""
+    return set(compose_services()) - set(EXEMPT) | NOT_A_CONTAINER
 
 
 def test_every_service_has_a_light(home):
@@ -172,6 +176,10 @@ def test_every_service_has_a_light(home):
                    if k == name), name
     assert set(NAMES) == expected_lights()
     assert len(NAMES) == len(set(NAMES))
+    assert not hasattr(lights_module, "COVERED_BY")
+    # Each service container's light is filled by its own source, of its own name.
+    for spec in LIGHTS:
+        assert spec.source == spec.name, spec
     client, collector, _, _ = home
     run_round(collector)
     page = client.get("/")
@@ -240,7 +248,7 @@ def test_panel_isolated_when_source_down(home):
         clock.t += 10
         saved = fake.answer
         fake.answer = OSError(f"[Errno -2] Name does not resolve: {key}")
-        if key == "python-services":
+        if key == "event-router":
             fake.answer = socket.gaierror(-2, "Name does not resolve")
         run_round(collector)
         lights = lights_of(client.get("/").text)
@@ -282,19 +290,17 @@ def test_panel_isolated_when_source_down(home):
 
 def test_a_source_that_omits_a_light_marks_it_red(home):
     client, collector, _, fakes = home
-    fakes["python-services"].answer = {"python-services": Result("green", "python-services: ok")}
+    fakes["event-router"].answer = {}
     run_round(collector)
     light = lights_of(client.get("/").text)["event-router"]
     assert light["word"] == "Down"
-    assert light["reason"] == "event-router: the source python-services reported nothing for it"
-    fakes["python-services"].answer = {
-        "python-services": Result("purple", "python-services: ok"),
-        "event-router": Result("green", "event-router: ok")}
+    assert light["reason"] == "event-router: the source event-router reported nothing for it"
+    fakes["event-router"].answer = {"event-router": Result("purple", "event-router: ok")}
     run_round(collector)
     lights = lights_of(client.get("/").text)
-    assert (lights["python-services"]["word"], lights["python-services"]["reason"]) == (
-        "Down", "python-services: the source python-services reported an unknown state")
-    assert lights["event-router"]["word"] == "Healthy"
+    assert (lights["event-router"]["word"], lights["event-router"]["reason"]) == (
+        "Down", "event-router: the source event-router reported an unknown state")
+    assert lights["valkey"]["word"] == "Healthy"
 
 
 def test_amber_reads_degraded(home):
@@ -322,15 +328,16 @@ def test_healthz_is_the_whole_stack_and_healthz_front_is_the_front(home):
     r = client.get("/healthz")
     assert (r.status_code, r.text) == (200, "healthz: ok: 7 of 7 services healthy\n")
     assert r.headers["content-type"].startswith("text/plain")
-    fakes["python-services"].answer = {
-        "python-services": Result("red", "stack-gateway: the relay failed"),
-        "event-router": Result("red", "event-router: GET /health failed")}
+    fakes["valkey"].answer = {"valkey": Result("red", "valkey: PING did not answer PONG")}
+    fakes["event-router"].answer = {"event-router": Result(
+        "red", "event-router: not running: exited with code 1; restarted 3 times; next start in 8 s")}
     run_round(collector)
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text == ("healthz: 5 of 7 services healthy; not healthy: python-services, event-router\n"
-                      "python-services: down: stack-gateway: the relay failed\n"
-                      "event-router: down: event-router: GET /health failed\n")
+    assert r.text == ("healthz: 5 of 7 services healthy; not healthy: valkey, event-router\n"
+                      "valkey: down: valkey: PING did not answer PONG\n"
+                      "event-router: down: event-router: not running: exited with code 1; "
+                      "restarted 3 times; next start in 8 s\n")
     # The front door's own check does not follow the other services...
     front = client.get("/healthz/front")
     assert front.status_code == 200, front.text
@@ -342,6 +349,24 @@ def test_healthz_is_the_whole_stack_and_healthz_front_is_the_front(home):
     front = client.get("/healthz/front")
     assert front.status_code == 503
     assert front.text == "healthz/front: the collector has not started a round for 31 s\n"
+
+
+def test_healthz_is_not_200_until_first_start_is_complete(home):
+    """Plan Revision 8, step A: with every container green, /healthz is still 503 while the
+    first-start light is red, and names it first."""
+    client, collector, _, fakes = home
+    fakes["first-start"].answer = {"first-start": Result(
+        "red", "first-start: not complete: 1 of 2 store steps done; not done: "
+               "qdrant-health-collection")}
+    run_round(collector)
+    r = client.get("/healthz")
+    assert r.status_code == 503
+    assert r.text == ("healthz: 6 of 7 services healthy; not healthy: first-start\n"
+                      "first-start: down: first-start: not complete: 1 of 2 store steps done; "
+                      "not done: qdrant-health-collection\n")
+    light = lights_of(client.get("/system").text)["first-start"]
+    assert (light["state"], light["word"]) == ("red", "Down"), light
+    assert f"Fix: {lights_module.BY_NAME['first-start'].fix}" in htmllib.unescape(light["body"])
 
 
 def test_healthz_front_fails_before_the_collector_runs(home):
@@ -485,7 +510,7 @@ def test_every_other_panel_tells_the_truth(home):
     # No number on the page but the health count and the lights' own times.
     text = htmllib.unescape(re.sub(r"<[^>]+>", " ", page))
     numbers = set(re.findall(r"\b\d+\b", text))
-    allowed = {"7"} | set(re.findall(r"\d+", " ".join(
+    allowed = {str(len(NAMES))} | set(re.findall(r"\d+", " ".join(
         home_app.when(collector.entries[n].checked_at) for n in NAMES)))
     assert numbers <= allowed | {"0"}, numbers - allowed
 
@@ -530,6 +555,7 @@ def test_the_page_speaks_to_an_owner_not_to_the_plan(home):
     plan = re.compile(r"\b(?:Task|Milestone|Revision|Slice)\s*\d|\bplan\b", re.I)
     lines = [spec.fix for spec in LIGHTS] + [probes.POSTGRES_ROLE_FIX, probes.QDRANT_FIX,
                                              home_app.STALE_FIX]
+    lines += [spec.label for spec in LIGHTS]
     lines += [line for _, _, _, line, _ in home_app.PANELS] + list(home_app.ABSENT.values())
     for line in lines:
         assert not plan.search(line), line
@@ -628,6 +654,7 @@ def test_secret_store_reads_only_regular_files(secrets_dir, tmp_path):
     with pytest.raises(probes.ProbeError, match="cannot read the credential linked"):
         store.read("linked")
     (secrets_dir / "empty").write_text("\n")
+    (secrets_dir / "empty").chmod(0o640)  # the reader's rule (review 4)
     with pytest.raises(probes.ProbeError, match="the credential empty is empty"):
         store.read("empty")
     with pytest.raises(probes.ProbeError, match="cannot read the credential absent"):
@@ -636,9 +663,11 @@ def test_secret_store_reads_only_regular_files(secrets_dir, tmp_path):
     with pytest.raises(probes.ProbeError, match="credential folder: not a regular file"):
         store.read("folder")
     (secrets_dir / "huge").write_text("x" * 9000)
+    (secrets_dir / "huge").chmod(0o640)  # the reader's rule (review 4)
     with pytest.raises(probes.ProbeError, match="credential huge: larger than 8192 bytes"):
         store.read("huge")
     (secrets_dir / "accented").write_bytes(b"caf\xc3\xa9-EXAMPLE")
+    (secrets_dir / "accented").chmod(0o640)  # the reader's rule (review 4)
     with pytest.raises(probes.ProbeError, match="credential accented: not ASCII"):
         store.read("accented")
     for bad in ("../valkey-health", ".hidden", ""):
@@ -782,51 +811,159 @@ def gateway_report(*entries, error=None) -> str:
     return json.dumps(body)
 
 
-def test_gateway_probe_fills_python_services_and_its_services(secrets_dir):
+def test_gateway_probe_fills_one_light_per_service_container(secrets_dir):
+    """Plan Revision 8, call 6: one gateway source per service container, named after it, on
+    the container's own name and :8099. Its light is the gateway's one entry: the service's
+    check, or, while the service is down, the gateway's red with the restart count and the
+    last exit. An entry for another service, or none, is red; so is no answer."""
     store = SecretStore(secrets_dir)
     green = FakeServer(lambda d: http(200, gateway_report(
-        ("event-router", "green", "event-router: ok: version 1.1.3"),
-        ("stack-gateway", "green", "stack-gateway: ok: relay"))))
+        ("event-router", "green", "event-router: ok: version 1.1.3"))))
     down = FakeServer(lambda d: http(503, gateway_report(
-        ("event-router", "red", "event-router: GET /health failed"),
-        ("stack-gateway", "amber", "stack-gateway: slow")), "Service Unavailable"))
-    empty = FakeServer(lambda d: http(503, gateway_report(error="no service is installed"),
+        ("event-router", "red", "event-router: not running: exited with code 1; restarted 2 "
+                                "times; next start in 4 s")), "Service Unavailable"))
+    amber = FakeServer(lambda d: http(503, gateway_report(
+        ("event-router", "amber", "event-router: degraded")), "Service Unavailable"))
+    empty = FakeServer(lambda d: http(503, gateway_report(error="BP_SERVICE is not set"),
                                       "Service Unavailable"))
     other = FakeServer(lambda d: http(200, gateway_report(
         ("event-router", "green", "event-router: ok")).replace("bp-service-health/1",
                                                                "bp-service-health/2")))
-    nogw = FakeServer(lambda d: http(503, gateway_report(
-        ("event-router", "green", "event-router: ok: version 1.1.3")), "Service Unavailable"))
+    wrong = FakeServer(lambda d: http(200, gateway_report(
+        ("a2a-gateway", "green", "a2a-gateway: ok"))))
     try:
-        r = collect(probes.gateway_source(store, "127.0.0.1", green.port), store)
+        source = probes.gateway_source(store, "event-router", "127.0.0.1", green.port)
+        assert (source.key, source.lights) == ("event-router", ("event-router",))
+        r = collect(source, store)
         assert {n: (x.state, x.reason) for n, x in r.items()} == {
-            "python-services": ("green", "stack-gateway: ok: relay"),
             "event-router": ("green", "event-router: ok: version 1.1.3")}
         assert green.received[0].startswith(b"GET /healthz/services HTTP/1.0\r\n")
-        r = collect(probes.gateway_source(store, "127.0.0.1", down.port), store)
-        assert {n: x.state for n, x in r.items()} == {"python-services": "amber",
-                                                      "event-router": "red"}
-        r = collect(probes.gateway_source(store, "127.0.0.1", empty.port), store)
+        r = collect(probes.gateway_source(store, "event-router", "127.0.0.1", down.port), store)
         assert {n: (x.state, x.reason) for n, x in r.items()} == {
-            "python-services": ("red", "python-services: no service is installed"),
-            "event-router": ("red", "event-router: python-services reported no entry for it")}
-        r = collect(probes.gateway_source(store, "127.0.0.1", other.port), store)
+            "event-router": ("red", "event-router: not running: exited with code 1; restarted 2 "
+                                    "times; next start in 4 s")}
+        r = collect(probes.gateway_source(store, "event-router", "127.0.0.1", amber.port), store)
+        assert r["event-router"].state == "amber"
+        r = collect(probes.gateway_source(store, "event-router", "127.0.0.1", empty.port), store)
         assert {n: (x.state, x.reason) for n, x in r.items()} == {
-            n: ("red", f"{n}: GET /healthz/services did not answer the service list (HTTP 200)")
-            for n in ("python-services", "event-router")}
-        r = collect(probes.gateway_source(store, "127.0.0.1", nogw.port), store)
+            "event-router": ("red", "event-router: BP_SERVICE is not set")}
+        r = collect(probes.gateway_source(store, "event-router", "127.0.0.1", other.port), store)
         assert {n: (x.state, x.reason) for n, x in r.items()} == {
-            "python-services": ("red", "python-services: stack-gateway reported no entry for "
-                                       "itself"),
-            "event-router": ("green", "event-router: ok: version 1.1.3")}
+            "event-router": ("red", "event-router: GET /healthz/services did not answer the "
+                                    "service list (HTTP 200)")}
+        r = collect(probes.gateway_source(store, "event-router", "127.0.0.1", wrong.port), store)
+        assert {n: (x.state, x.reason) for n, x in r.items()} == {
+            "event-router": ("red", "event-router: the gateway reported no entry for it")}
         port = free_port()
-        r = collect(probes.gateway_source(store, "127.0.0.1", port), store)
+        r = collect(probes.gateway_source(store, "event-router", "127.0.0.1", port), store)
         assert {n: x.reason for n, x in r.items()} == {
-            "python-services": "python-services: not reachable: connection refused",
             "event-router": "event-router: not reachable: connection refused"}
     finally:
-        for s in (green, down, empty, other, nogw):
+        for s in (green, down, amber, empty, other, wrong):
             s.close()
+
+
+def test_every_service_light_reads_its_own_container():
+    """The default sources ask each service container by its compose name on :8099, the one
+    health port every gateway has (plan Revision 8, call 3)."""
+    sources = {s.key: s for s in probes.default_sources(None, ProjectCache())}
+    for spec in LIGHTS:
+        if spec.name in probes.OWN_PROBES:
+            continue
+        assert probes.gateway_target(spec.name) == (spec.name, 8099), spec.name
+        assert sources[spec.name].lights == (spec.name,)
+    assert set(probes.OWN_PROBES) == {"first-start", "postgres", "qdrant", "valkey", "workspace",
+                                      "front"}
+
+
+# --- the first-start light (plan Revision 8, step A; Revision 7, calls 5 to 7) ---------------
+
+
+def store_step_names() -> list[str]:
+    """The store steps the init image ships, named as the runner names them: the file name
+    without NN- and .sh (images/init/rootfs/opt/bp/bin/init, run_stores)."""
+    d = REPO_ROOT / "images" / "init" / "rootfs" / "opt" / "bp" / "lib" / "firststart-stores"
+    return [re.fullmatch(r"\d\d-([a-z0-9][a-z0-9-]*)\.sh", p.name).group(1)
+            for p in sorted(d.glob("[0-9][0-9]-*.sh"))]
+
+
+def test_first_start_steps_are_the_init_image_s_store_steps():
+    """The front image carries the names of the store steps its release's init image runs, so
+    "complete" means complete for this image version: an image that adds a step reads red until
+    first start has run that step."""
+    assert list(probes.FIRSTSTART_STEPS) == store_step_names()
+    assert probes.FIRSTSTART_STEPS == ("postgres-health-role", "qdrant-health-collection")
+    assert probes.FIRSTSTART_MARKS == "/state/firststart"
+
+
+def first_start(marks: Path, steps: tuple[str, ...] = ("alpha", "beta")) -> tuple[str, str]:
+    source = probes.firststart_source(str(marks), steps)
+    assert (source.key, source.lights) == ("first-start", ("first-start",))
+    r = asyncio.run(source.fn())["first-start"]
+    return r.state, r.reason
+
+
+def test_first_start_light_reads_the_store_step_markers(tmp_path):
+    """Green only when every store step has its marker, a regular file
+    (/state/firststart/<name>.done, Revision 7 call 5). No marker directory (first start never
+    ran), a missing marker (killed inside a step, or a step failed), a step the image added
+    since the last first start, or a marker that is not a regular file: red, naming what is
+    missing. A marker for a step the image no longer ships changes nothing."""
+    marks = tmp_path / "firststart"
+    assert first_start(marks) == (
+        "red", "first-start: first start has not run: there is no marker directory")
+    marks.mkdir()
+    (marks / "log").write_text("2026-11-16T00:00:00Z alpha start\n")
+    assert first_start(marks) == (
+        "red", "first-start: not complete: 0 of 2 store steps done; not done: alpha, beta")
+    (marks / "alpha.done").write_text("2026-11-16T00:00:01Z\n")
+    (marks / ".beta.done.tmp.42").write_text("2026-11-16T00:00:02Z\n")
+    assert first_start(marks) == (
+        "red", "first-start: not complete: 1 of 2 store steps done; not done: beta")
+    (marks / "beta.done").mkdir()
+    assert first_start(marks)[0] == "red"
+    (marks / "beta.done").rmdir()
+    (marks / "beta.done").symlink_to(marks / "alpha.done")
+    assert first_start(marks) == (
+        "red", "first-start: not complete: 1 of 2 store steps done; not done: beta")
+    (marks / "beta.done").unlink()
+    (marks / "beta.done").write_text("2026-11-16T00:00:03Z\n")
+    (marks / "retired-step.done").write_text("2026-11-16T00:00:04Z\n")
+    assert first_start(marks) == ("green", "first-start: complete: 2 of 2 store steps done")
+    # An upgrade whose image adds a store step: red until first start has run it.
+    assert first_start(marks, ("alpha", "beta", "gamma")) == (
+        "red", "first-start: not complete: 2 of 3 store steps done; not done: gamma")
+    # A marker directory that is not a directory, or that this user cannot read.
+    other = tmp_path / "not-a-dir"
+    other.write_text("")
+    assert first_start(other) == (
+        "red", "first-start: the marker directory is not a directory")
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    (locked / "alpha.done").write_text("x\n")
+    locked.chmod(0o000)
+    try:
+        if os.access(locked, os.X_OK):
+            pytest.skip("running as a user that ignores directory modes")
+        assert first_start(locked) == (
+            "red", "first-start: cannot read the markers: permission denied")
+    finally:
+        locked.chmod(0o755)
+
+
+def test_default_first_start_source_reads_the_mounted_markers(tmp_path, monkeypatch):
+    """The default source reads FIRSTSTART_MARKS (front's read-only mount of the state
+    volume's firststart directory) for FIRSTSTART_STEPS, each read when the probe runs."""
+    marks = tmp_path / "firststart"
+    marks.mkdir()
+    monkeypatch.setattr(probes, "FIRSTSTART_MARKS", str(marks))
+    sources = {s.key: s for s in probes.default_sources(None, ProjectCache())}
+    fn = sources["first-start"].fn
+    assert asyncio.run(fn())["first-start"].state == "red"
+    for name in probes.FIRSTSTART_STEPS:
+        (marks / f"{name}.done").write_text("2026-11-16T00:00:00Z\n")
+    assert asyncio.run(fn())["first-start"] == Result(
+        "green", "first-start: complete: 2 of 2 store steps done")
 
 
 def test_front_probe(secrets_dir):
@@ -920,6 +1057,6 @@ def test_default_sources_cover_every_light(secrets_dir):
     sources = probes.default_sources(SecretStore(secrets_dir), ProjectCache())
     covered = [n for s in sources for n in s.lights]
     assert sorted(covered) == sorted(NAMES)
-    assert {s.key for s in sources} == {"postgres", "qdrant", "valkey", "python-services",
-                                        "workspace", "front"}
+    assert {s.key for s in sources} == {"first-start", "postgres", "qdrant", "valkey",
+                                        "event-router", "workspace", "front"}
     assert set(WORDS) == {"green", "amber", "red", "checking", "stale"}

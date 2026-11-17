@@ -1,11 +1,15 @@
-# bulletproofsoftware-python-services: the Python 3.14 services under s6-overlay,
-# non-root (event-router first, Task 1.5; the rest in Milestone 2).
+# bulletproofsoftware-python-services: the role image of every Python 3.14 service
+# container (event-router first, Task 1.5; the rest in Milestone 2). Since plan
+# Revision 8 each service runs in its own container, all started from this one image:
+# compose names the service (BP_SERVICE) and its uid, and stack-gateway, the
+# entrypoint, runs that one service as its child. There is no supervisor in the image;
+# compose gives every container `init: true`, Docker's own init, as PID 1.
 #
 # Build: stage the component sources, then build (compose passes the named
 # contexts "bpbuild" = build/, "bpinit" = images/init/rootfs for the shared
 # secret helper, "bpcomponents" = .build/components):
 #   python3 build/stage_component.py event-router
-#   docker compose --env-file dev.env build python-services
+#   docker compose --env-file dev.env build event-router
 # By hand:
 #   docker buildx build --build-context bpbuild=build \
 #     --build-context bpinit=images/init/rootfs \
@@ -13,11 +17,10 @@
 #
 # Base: the stack's one base, Wolfi (cgr.dev/chainguard/wolfi-base), pinned by
 # digest, with the one Python runtime installed from build/wolfi-python.lock
-# (docs/base-images.md). Third-party downloads (s6-overlay) are pinned by
-# version and SHA-256 per architecture in build/third-party.lock; Python
-# packages by version and wheel SHA-256 in build/components/*.requirements.txt.
+# (docs/base-images.md). Python packages are pinned by version and wheel SHA-256
+# in build/components/*.requirements.txt.
 
-# --- builder: downloads and the venv; pip lives only here ----------------------
+# --- builder: the venvs; pip lives only here -----------------------------------
 FROM cgr.dev/chainguard/wolfi-base:latest@sha256:d69a74aa929a006d05880a9287fbbf89aa278d55d7239955331f239122824ba6 AS builder
 
 ARG TARGETARCH
@@ -27,12 +30,6 @@ RUN --mount=type=bind,from=bpbuild,source=check_arch.sh,target=/tmp/bp-build/che
 RUN --mount=type=bind,from=bpbuild,source=install_wolfi_python.sh,target=/tmp/bp-build/install_wolfi_python.sh \
     --mount=type=bind,from=bpbuild,source=wolfi-python.lock,target=/tmp/bp-build/wolfi-python.lock \
     sh /tmp/bp-build/install_wolfi_python.sh /tmp/bp-build/wolfi-python.lock
-
-# s6-overlay for this architecture plus its noarch part, each checked against
-# its SHA-256 before anything is extracted.
-RUN --mount=type=bind,from=bpbuild,source=fetch_verified.py,target=/tmp/bp-build/fetch_verified.py \
-    --mount=type=bind,from=bpbuild,source=third-party.lock,target=/tmp/bp-build/third-party.lock \
-    python3 -I /tmp/bp-build/fetch_verified.py /tmp/bp-build/third-party.lock s6-overlay "$TARGETARCH" /s6root
 
 # event-router at the components.lock commit (tests/build/test_event_router_build.py
 # ties this pin to the lock; event-router.sh refuses any other staged commit).
@@ -63,8 +60,8 @@ RUN --mount=type=bind,from=bpbuild,source=install_wolfi_python.sh,target=/tmp/bp
 # (python-services: event-router's venv) does it in a separate builder stage
 # FROM this same base digest, then copies only the finished venv. The build
 # fails if pip survives (by name: pip, pip3*, pip-*.dist-info, setuptools, any
-# wheel; not a prefix match, which would hit BusyBox's pipe_progress, execline's
-# pipeline or uvloop's pipe.pxd).
+# wheel; not a prefix match, which would hit BusyBox's pipe_progress or uvloop's
+# pipe.pxd).
 RUN set -eu; py=/usr/lib/python3.14; \
     rm -rf "$py/site-packages/pip" "$py"/site-packages/pip-*.dist-info "$py/ensurepip" \
       /usr/share/python-wheels /usr/bin/pip /usr/bin/pip3 /usr/bin/pip3.14; \
@@ -75,41 +72,69 @@ RUN set -eu; py=/usr/lib/python3.14; \
       -o -name '*.whl' \) -not -path '/proc/*' -not -path '/sys/*' 2>/dev/null); \
     if [ -n "$left" ]; then echo "left behind: $left" >&2; exit 1; fi
 
-RUN addgroup -S -g 7100 bpsvc \
- && adduser -S -D -H -u 7100 -G bpsvc -h /nonexistent -s /sbin/nologin bpsvc
-
-# s6-overlay, event-router (venv without pip), and the shared secret helper with
-# its placeholder list (the one copy lives in the init image's rootfs).
-COPY --from=builder /s6root/ /
+# event-router (venv without pip), and the shared secret helper with its reader
+# (secretfile.py, which the helper runs for every read; step A review 4) and its
+# placeholder list (the one copy lives in the init image's rootfs).
 COPY --from=builder /opt/bp/event-router /opt/bp/event-router
 COPY --from=bpinit opt/bp/lib/secret /opt/bp/lib/secret
+COPY --from=bpinit opt/bp/lib/secretfile.py /opt/bp/lib/secretfile.py
 COPY --from=bpinit opt/bp/etc/placeholders.txt /opt/bp/etc/placeholders.txt
 
-# The s6-rc services (event-router, stack-gateway), their data/check health
-# checks, the launcher and the gateway; /opt/bp/bin/healthcheck runs every
-# service's data/check and is what Docker and the front door's /healthz call.
+# The services (/opt/bp/services/<svc>/{run,data/check,data/probe}), their uid table
+# (/opt/bp/etc/services), the launcher, the gateway and its self-check;
+# /opt/bp/bin/healthcheck, Docker's check, runs only the self-check (under run-bounded),
+# which asks the gateway's one verdict on GET /healthz: the current child, BP_SERVICE's
+# data/check and the relay probe. It never runs data/check itself.
 COPY rootfs/ /
 
-# Nothing the services run is writable by their user, and still no pip anywhere
-# (the venv and s6-overlay are checked by the same name pattern).
+# One user per service, from the table (plan Revision 8, call 2): uid = gid, named after
+# the service. The build fails on a malformed row, a uid outside the 7100 range, a row
+# without its service directory (run, data/check and the relay probe data/probe) or a
+# service directory without a row.
+RUN set -eu; table=/opt/bp/etc/services; n=0; \
+    while read -r svc uid rest; do \
+      case $svc in '' | '#'*) continue ;; esac; \
+      case $svc in *[!a-z0-9-]* | -*) echo "bad service name in $table: $svc" >&2; exit 1 ;; esac; \
+      case $uid in 71[0-9][0-9]) ;; *) echo "$svc: uid $uid is outside 7100-7199" >&2; exit 1 ;; esac; \
+      [ -z "$rest" ] || { echo "$svc: extra field in $table" >&2; exit 1; }; \
+      for f in run data/check; do \
+        [ -x "/opt/bp/services/$svc/$f" ] || { echo "$svc: /opt/bp/services/$svc/$f is missing" >&2; exit 1; }; \
+      done; \
+      [ -f "/opt/bp/services/$svc/data/probe" ] || { echo "$svc: no relay probe (data/probe)" >&2; exit 1; }; \
+      addgroup -S -g "$uid" "$svc"; \
+      adduser -S -D -H -u "$uid" -G "$svc" -h /nonexistent -s /sbin/nologin "$svc"; \
+      n=$((n + 1)); \
+    done < "$table"; \
+    [ "$n" -gt 0 ] || { echo "$table lists no service" >&2; exit 1; }; \
+    for d in /opt/bp/services/*; do \
+      grep -q "^${d##*/} " "$table" || { echo "$d has no row in $table" >&2; exit 1; }; \
+    done
+
+# Nothing any service runs is writable by any service's user, and still no pip
+# anywhere (the venv is checked by the same name pattern). tests/container/test_images.py
+# checks that no s6 path is left in the image.
 RUN set -eu; \
-    for f in /init /command/s6-svscan /opt/bp/event-router/venv/bin/python3; do \
+    for f in /opt/bp/libexec/stack-gateway /opt/bp/libexec/stack-gateway-check \
+             /opt/bp/libexec/run-bounded /opt/bp/bin/healthcheck \
+             /opt/bp/lib/secret /opt/bp/lib/secretfile.py \
+             /opt/bp/event-router/venv/bin/python3; do \
       [ -x "$f" ] || { echo "missing or not executable: $f" >&2; exit 1; }; \
     done; \
     left=$(find / -xdev \( -name pip -o -name 'pip[0-9]*' -o -name 'pip-*' -o -name 'setuptools*' \
       -o -name '*.whl' \) -not -path '/proc/*' -not -path '/sys/*') \
       || { echo "the pip search failed" >&2; exit 1; }; \
     if [ -n "$left" ]; then echo "left behind: $left" >&2; exit 1; fi; \
-    writable=$(find /opt/bp /etc/s6-overlay /command /package -xdev \( -user 7100 -o -perm -0002 \
-      -o \( -group 7100 -perm -0020 \) \) \
-      ! -type l) || { echo "the ownership search failed" >&2; exit 1; }; \
-    if [ -n "$writable" ]; then echo "writable by the service user: $writable" >&2; exit 1; fi
+    while read -r svc uid rest; do \
+      case $svc in '' | '#'*) continue ;; esac; \
+      writable=$(find /opt/bp -xdev \( -user "$uid" -o -perm -0002 \
+        -o \( -group "$uid" -perm -0020 \) \) ! -type l) \
+        || { echo "the ownership search failed" >&2; exit 1; }; \
+      if [ -n "$writable" ]; then echo "writable by $svc ($uid): $writable" >&2; exit 1; fi; \
+    done < /opt/bp/etc/services
 
-# s6-overlay runs as this non-root user; compose gives /run as a tmpfs owned by it.
-# A service that cannot start stops the container (stage 2 failure: exit).
-ENV S6_BEHAVIOUR_IF_STAGE2_FAILS=2 \
-    S6_VERBOSITY=1 \
-    PYTHONDONTWRITEBYTECODE=1
+# The image's default user is the first service's; compose gives every container its own
+# (user:, from the same table). The gateway is the entrypoint and needs BP_SERVICE.
+ENV PYTHONDONTWRITEBYTECODE=1
 USER 7100:7100
-ENTRYPOINT ["/init"]
+ENTRYPOINT ["/opt/bp/libexec/stack-gateway"]
 CMD []

@@ -60,7 +60,9 @@ def test_placeholder_refused(stack_factory):
     stack = stack_factory(services=("init",))
     assert stack.wait_exited("init") == 0
     prep = init_sh(stack, "mkdir -p /secrets/memory && rm -f /secrets/memory/governance-key && "
-                          "printf 'changeme-governance-key\\n' > /secrets/memory/governance-key")
+                          "printf 'changeme-governance-key\\n' > /secrets/memory/governance-key && "
+                          # 0440: the reader's mode rule would refuse a 0644 file before the placeholder rule
+                          "chmod 0440 /secrets/memory/governance-key")
     assert prep.returncode == 0, prep.stderr
 
     proc = stack.run("init", ["memory", "governance-key"], entrypoint=SECRET)

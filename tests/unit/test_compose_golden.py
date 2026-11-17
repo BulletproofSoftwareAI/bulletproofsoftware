@@ -35,7 +35,8 @@ sys.path.insert(0, str(GOLDEN_DIR))
 import regen  # noqa: E402
 
 REGEN = "python3 tests/unit/golden/regen.py --i-reviewed-the-diff"
-SERVICES = {"init", "firststart", "postgres", "qdrant", "valkey", "python-services", "workspace",
+# Plan Revision 8: python-services became event-router (one container per service).
+SERVICES = {"init", "firststart", "postgres", "qdrant", "valkey", "event-router", "workspace",
             "front"}
 # The files `docker compose` reads on its own, next to compose.yaml, when no -f is given.
 OVERRIDE_FILES = ("compose.override.yaml", "compose.override.yml",
@@ -102,7 +103,7 @@ def test_goldens_cover_every_service_and_no_host_path():
         # Exactly the seven services: a profiled extra one, once pinned, fails here.
         assert set(data["services"]) == SERVICES, name
         assert {k: v["build"]["context"] for k, v in data["services"].items() if "build" in v} == {
-            "init": "images/init", "python-services": "images/python-services",
+            "init": "images/init", "event-router": "images/python-services",
             "workspace": "images/workspace", "front": "images/front"}, name
         assert set(data) == {"name", "services", "networks", "volumes", "secrets", "configs"}, name
 
@@ -187,8 +188,9 @@ VALKEY_HEALTH = "ping | grep -qx PONG"
 POSTGRES_HEALTH = "grep -qx 1\n"
 FRONT_TEST = ("      # collector is running. /healthz stays the whole stack's answer.\n"
               '      test: ["CMD", "/opt/bp/bin/healthcheck"]')
-PY_TEST = ("      # The image's check exercises each service it supervises.\n"
-           '      test: ["CMD", "/opt/bp/bin/healthcheck"]')
+# The x-python-service anchor's check (plan Revision 8), which every Python service inherits.
+PY_TEST = ("    # Asks the gateway's one verdict (child, BP_SERVICE's data/check, relay probe).\n"
+           '    test: ["CMD", "/opt/bp/bin/healthcheck"]')
 QDRANT_GROUPS = '    group_add: ["7002"]\n'
 VALKEY_USER = '    user: "999:1000"\n'
 FRONT_BUILD = "      context: images/front\n"
@@ -203,7 +205,7 @@ GOLDEN_MUTANTS = [
     ("or-subshell-true", VALKEY_HEALTH, VALKEY_HEALTH + " || (true)"),
     ("or-group-true", VALKEY_HEALTH, VALKEY_HEALTH + " || { true; }"),
     ("or-quoted-true", VALKEY_HEALTH, VALKEY_HEALTH + " || 'true'"),
-    ("exit-quoted-0", PY_TEST, '      test: ["CMD-SHELL", "exit \'0\'"]'),
+    ("exit-quoted-0", PY_TEST, '    test: ["CMD-SHELL", "exit \'0\'"]'),
     ("set-plus-o-errexit", 'REDISCLI_AUTH="$$(cat /secrets/valkey/password)"\n          valkey-cli',
      'set +o errexit; REDISCLI_AUTH="$$(cat /secrets/valkey/password)"\n          valkey-cli'),
     ("cmd-echo-ok", FRONT_TEST, '      test: ["CMD", "echo", "ok"]'),
@@ -215,7 +217,7 @@ GOLDEN_MUTANTS = [
     ("token-file-value", QDRANT_GROUPS, QDRANT_GROUPS + '    command: ["--token-file-value=hunter2"]\n'),
     ("auth-header", QDRANT_GROUPS, QDRANT_GROUPS + '    command: ["--auth-header=hunter2"]\n'),
     ("split-flag-in-healthcheck", PY_TEST,
-     '      test: ["CMD", "/opt/bp/bin/healthcheck", "--token", "hunter2hunter2"]'),
+     '    test: ["CMD", "/opt/bp/bin/healthcheck", "--token", "hunter2hunter2"]'),
     # Fields the first projection reduced to a key name, or left out of the model.
     ("build-dockerfile", FRONT_BUILD, FRONT_BUILD + "      dockerfile: Dockerfile.evil\n"),
     ("build-args", FRONT_BUILD, FRONT_BUILD + "      args: {BASE: evil/img}\n"),

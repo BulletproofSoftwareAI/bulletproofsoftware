@@ -1,5 +1,6 @@
 #!/bin/sh
-# event-router (s6-rc longrun): the event router on 127.0.0.1:8085.
+# event-router: the event router on 127.0.0.1:8085, started (and restarted) by
+# stack-gateway, the container's entrypoint (plan Revision 8, call 1).
 # Its token comes from /secrets/event-router/token through /opt/bp/lib/secret
 # (see /opt/bp/libexec/event-router-serve); its database, the DLQ and routing
 # log, lives on the event-router-data volume at /data/event-router.

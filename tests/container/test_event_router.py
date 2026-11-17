@@ -1,28 +1,43 @@
-"""Task 1.5 (Revision 2/3): event-router in -python-services under s6, behind -front.
+"""Task 1.5 (Revision 2/3), plan Revision 8: event-router in its own container, behind -front.
 
-event-router runs non-root under s6-overlay on 127.0.0.1:8085 inside
--python-services, with its token from the secret -init wrote and its database
-on the event-router-data volume. -front (Caddy, :8080) routes
-/api/event-router/* to it through the container's stack-gateway, which accepts
-only the front container; since Task 1.7, /healthz is the whole stack's answer
-from the home app's lights, which read -python-services' per-service checks. The token is read only into this process's memory and is
-never printed: assertion messages carry statuses and bodies, never headers.
+event-router runs non-root on 127.0.0.1:8085 inside -event-router, a container of the
+-python-services image. Its gateway, stack-gateway, is the entrypoint: it starts
+event-router as its one child (Docker's own init is PID 1), restarts it with backoff, and is
+the container's only listener (relay :8180, health :8099), accepting only the peers
+BP_GATEWAY_ALLOW names (front). The token comes from the secret -init wrote and the
+database is on the event-router-data volume. -front (Caddy, :8080) routes
+/api/event-router/* to the relay; /healthz is the whole stack's answer from the home app's
+lights, which read the gateway's /healthz/services. The token is read only into this
+process's memory and is never printed: assertion messages carry statuses and bodies, never
+headers.
+
+The checks every service container gets (Revision 8, step B, call 10 f) are here for
+event-router: the health check passes and auth is enforced; `id -u` is the table's uid;
+`ls /secrets` shows only its own directory; its loopback port refuses another container; its
+relay answers front and closes on a container the allow-list does not name.
 """
 
 from __future__ import annotations
 
 import json
+import re
+import subprocess
 import time
 import uuid
+from pathlib import Path
 
 import pytest
 
-from compose_harness import HarnessError
+from compose_harness import REPO_ROOT, HarnessError, Stack, signal_service, up_args
 
 pytestmark = pytest.mark.container
 
 SECRET = "/opt/bp/lib/secret"
-S6_SVC = "/command/s6-svc"
+SERVICE = "event-router"
+# images/python-services/rootfs/opt/bp/etc/services (Revision 8, call 2).
+UID = "7100"
+# One light per long-running container, plus first-start (plan Revision 8, step A).
+LIGHTS = 7
 
 
 def router_token(stack) -> str:
@@ -51,7 +66,7 @@ def test_event_router_health(stack):
     assert health["version"] == "1.1.3", health  # components.lock tag v1.1.3
     assert health["taxonomy_loaded"] is True and health["routes_loaded"] is True, health
     status, body = stack.http("/healthz")
-    assert (status, body) == (200, "healthz: ok: 7 of 7 services healthy\n")
+    assert (status, body) == (200, f"healthz: ok: {LIGHTS} of {LIGHTS} services healthy\n")
 
 
 def test_event_router_requires_token(stack):
@@ -79,10 +94,10 @@ def test_event_router_requires_token(stack):
     assert status == 200, f"routing log with the token: {status}"
     log = json.loads(body)
     assert log["count"] == 1 and log["events"][0]["correlation_id"] == cid, log
-    db = stack.exec("python-services", ["sh", "-c", "stat -c '%u %s' /data/event-router/dlq.sqlite"])
+    db = stack.exec(SERVICE, ["sh", "-c", "stat -c '%u %s' /data/event-router/dlq.sqlite"])
     assert db.returncode == 0, db.stderr
     uid, size = db.stdout.split()
-    assert uid == "7100" and int(size) > 0, db.stdout
+    assert uid == UID and int(size) > 0, db.stdout
 
     assert token not in stack.logs(), "the event-router token appears in the stack's logs"
 
@@ -100,27 +115,7 @@ def wait_for(stack, path: str, want: int, timeout_s: float = 60) -> str:
         time.sleep(2)
 
 
-def test_front_healthz_follows_python_services_check(stack):
-    """/healthz is the function-level check, not "the front door is up": stopping
-    event-router inside -python-services turns it 503 with the reason (from the
-    home app's lights since Task 1.7), and starting it again turns it back to 200."""
-    stack.wait_healthy()
-    down = stack.exec("python-services", [S6_SVC, "-wD", "-T", "20000", "-d",
-                                          "/run/service/event-router"])
-    assert down.returncode == 0, down.stderr
-    body = wait_for(stack, "/healthz", 503)
-    lines = body.splitlines()
-    assert lines[0].startswith("healthz: 5 of 7 services healthy; not healthy: "), body
-    assert any(line.startswith("event-router: down: event-router: GET /health failed")
-               for line in lines[1:]), body
-    status, _ = stack.http("/api/event-router/health")
-    assert status == 502, status
-    up = stack.exec("python-services", [S6_SVC, "-u", "/run/service/event-router"])
-    assert up.returncode == 0, up.stderr
-    assert wait_for(stack, "/healthz", 200) == "healthz: ok: 7 of 7 services healthy\n"
-
-
-SERVICES_FROM_FRONT = ("import http.client as h; c = h.HTTPConnection('python-services', 8099, "
+SERVICES_FROM_FRONT = ("import http.client as h; c = h.HTTPConnection('event-router', 8099, "
                        "timeout=10); c.request('GET', '/healthz/services'); r = c.getresponse(); "
                        "print(r.status); print(r.read().decode())")
 
@@ -132,85 +127,254 @@ def services_report(stack) -> tuple[int, dict]:
     return int(status), json.loads(body)
 
 
-def test_healthz_services_reports_each_service_from_front(stack):
-    """Plan Revision 6, call 5: -front reads one entry per s6 service from the gateway;
-    with event-router stopped, every service still has its own entry and reason."""
+def test_front_healthz_follows_the_event_router_check(stack):
+    """/healthz is the function-level check, not "the front door is up": with event-router
+    frozen inside its container (SIGSTOP: it accepts and never answers, so its own check times
+    out) /healthz turns 503 with the reason from the home app's lights, and it turns back to
+    200 once event-router runs again. The gateway, the container's PID 1 child, keeps
+    answering throughout."""
+    stack.wait_healthy()
+    assert signal_service(stack, SERVICE, "STOP")
+    try:
+        body = wait_for(stack, "/healthz", 503)
+        lines = body.splitlines()
+        assert lines[0] == f"healthz: {LIGHTS - 1} of {LIGHTS} services healthy; not healthy: " \
+                           "event-router", body
+        assert lines[1].startswith("event-router: down: event-router: GET /health failed"), body
+        status, report = services_report(stack)
+        assert status == 503 and report["services"][0]["state"] == "red", report
+        assert report["services"][0]["restarts"] == 0, report
+    finally:
+        assert signal_service(stack, SERVICE, "CONT")
+    assert wait_for(stack, "/healthz", 200) == f"healthz: ok: {LIGHTS} of {LIGHTS} services healthy\n"
+
+
+def test_healthz_services_reports_the_one_service_from_front(stack):
+    """Plan Revision 8, call 3: -front reads one entry, named after the container, from its
+    gateway, with the restart count and the last exit."""
     stack.wait_healthy()
     status, report = services_report(stack)
     assert status == 200, report
     assert report["schema"] == "bp-service-health/1"
-    assert [(s["name"], s["state"]) for s in report["services"]] == [
-        ("event-router", "green"), ("stack-gateway", "green")], report
+    assert [(s["name"], s["state"], s["restarts"], s["last_exit"])
+            for s in report["services"]] == [("event-router", "green", 0, None)], report
     assert report["services"][0]["reason"].startswith("event-router: ok: version 1.1.3"), report
 
-    down = stack.exec("python-services", [S6_SVC, "-wD", "-T", "20000", "-d",
-                                          "/run/service/event-router"])
-    assert down.returncode == 0, down.stderr
-    status, report = services_report(stack)
-    assert status == 503, report
-    by_name = {s["name"]: s for s in report["services"]}
-    assert sorted(by_name) == ["event-router", "stack-gateway"], report
-    assert by_name["event-router"]["state"] == "red"
-    assert by_name["event-router"]["reason"].startswith("event-router: GET /health failed"), report
-    # The gateway's own check goes through the relay to event-router, so it is red
-    # too, with its own reason: the report did not stop at the first failure.
-    assert by_name["stack-gateway"]["state"] == "red"
-    assert by_name["stack-gateway"]["reason"].startswith("stack-gateway: the relay"), report
 
-    up = stack.exec("python-services", [S6_SVC, "-u", "/run/service/event-router"])
-    assert up.returncode == 0, up.stderr
-    deadline = time.monotonic() + 60
-    while (status := services_report(stack)[0]) != 200 and time.monotonic() < deadline:
-        time.sleep(2)
-    assert status == 200
-
-
-def test_python_services_runs_non_root_under_s6(stack):
+def test_gateway_restarts_event_router_and_reports_it(stack):
+    """Call 3 (Task 2.11's in-container knowledge, no Docker socket): event-router killed
+    inside its container is restarted by its gateway after 1 s; the container itself is not
+    restarted, /healthz/services keeps the restart count and the last exit, and the relay
+    answers again."""
     stack.wait_healthy()
-    proc = stack.exec("python-services", ["sh", "-c",
-                                          "cat /proc/1/comm; for s in /proc/[0-9]*/status; do "
-                                          "awk '/^Uid:/ {print $2, $3, $4, $5}' \"$s\" 2>/dev/null; "
-                                          "done | sort -u"])
+    started = inspect(stack, SERVICE, "{{.State.StartedAt}}")
+    killed = signal_service(stack, SERVICE, "KILL")
+    assert len(killed) == 1, killed
+    deadline = time.monotonic() + 90
+    while True:
+        status, report = services_report(stack)
+        entry = report["services"][0]
+        if status == 200 and entry["restarts"] >= 1:
+            break
+        assert time.monotonic() < deadline, f"event-router did not come back: {report}"
+        time.sleep(1)
+    assert (entry["restarts"], entry["last_exit"]) == (1, "killed by signal 9 (SIGKILL)"), entry
+    assert inspect(stack, SERVICE, "{{.State.StartedAt}}") == started, "the container restarted"
+    assert inspect(stack, SERVICE, "{{.RestartCount}}") == "0"
+    logs = stack.logs(SERVICE)
+    assert "stack-gateway: event-router killed by signal 9 (SIGKILL); restart 1 in 1 s" in logs
+    assert stack.http("/api/event-router/health")[0] == 200
+    # SIGCONT is harmless to a running process: it only finds the restarted child's pid.
+    again = signal_service(stack, SERVICE, "CONT")
+    assert len(again) == 1 and again != killed, "the restarted child has a new pid"
+
+
+def inspect(stack, service: str, fmt: str) -> str:
+    cid = stack.compose("ps", "-aq", service, check=True).stdout.strip()
+    proc = subprocess.run(["docker", "inspect", "-f", fmt, cid], capture_output=True, text=True,
+                          timeout=60)
     assert proc.returncode == 0, proc.stderr
-    comm, *uids = proc.stdout.split("\n")
-    assert comm == "s6-svscan", proc.stdout
-    assert [u for u in uids if u] == ["7100 7100 7100 7100"], proc.stdout
-    procs = stack.exec("python-services", ["ps", "-o", "user,args"]).stdout
-    assert "event-router-serve" in procs and "stack-gateway" in procs, procs
+    return proc.stdout.strip()
+
+
+def test_event_router_runs_as_its_own_user_under_docker_init(stack):
+    """Calls 1 and 2: PID 1 is Docker's init, the gateway is its child and event-router the
+    gateway's; every process is the table's uid 7100, and nothing of s6 runs."""
+    stack.wait_healthy()
+    proc = stack.exec(SERVICE, ["id", "-u"])
+    assert (proc.returncode, proc.stdout.strip()) == (0, UID), proc
+    proc = stack.exec(SERVICE, ["sh", "-c",
+                                "for s in /proc/[0-9]*/stat; do read -r pid comm st ppid rest "
+                                "< \"$s\" 2>/dev/null || continue; u=$(awk '/^Uid:/ {print $2, "
+                                "$3, $4, $5}' \"${s%stat}status\"); echo \"$pid $ppid $comm $u\"; "
+                                "done"])
+    assert proc.returncode == 0, proc.stderr
+    rows = {int(r.split()[0]): r.split() for r in proc.stdout.splitlines() if r.strip()}
+    assert rows[1][2] == "(docker-init)", rows[1]
+    gateway = [pid for pid, r in rows.items() if r[2] == "(stack-gateway)"]
+    assert len(gateway) == 1 and rows[gateway[0]][1] == "1", rows
+    child = [pid for pid, r in rows.items() if r[2] == "(event-router-se)"]
+    assert len(child) == 1 and rows[child[0]][1] == str(gateway[0]), rows
+    # Every process of the container (exec'd ones too) is 7100, real, effective, saved, fs.
+    assert {tuple(r[3:]) for r in rows.values()} == {(UID,) * 4}, rows
+    assert not [r for r in rows.values() if "s6" in r[2]], rows
+    assert inspect(stack, SERVICE, "{{json .HostConfig.Init}}") == "true"
+
+
+def test_event_router_sees_only_its_own_secrets(stack):
+    """Call 5: exactly one /secrets/<own> per container."""
+    stack.wait_healthy()
+    proc = stack.exec(SERVICE, ["ls", "-A", "/secrets"])
+    assert (proc.returncode, proc.stdout.split()) == (0, ["event-router"]), proc
+    proc = stack.exec(SERVICE, ["ls", "-A", "/secrets/event-router"])
+    assert proc.returncode == 0 and proc.stdout.split() == ["token"], proc.stdout
+
+
+PEER_PROBE = """
+import json, socket
+out = {}
+s = socket.create_connection(("event-router", 8180), timeout=5)
+out["ip"] = s.getsockname()[0]
+s.sendall(b"GET /health HTTP/1.0\\r\\n\\r\\n")
+s.settimeout(5)
+try:
+    out["reply"] = s.recv(64).decode("latin-1")
+except OSError as exc:
+    out["reply"] = "error: " + exc.__class__.__name__
+s.close()
+try:
+    socket.create_connection(("event-router", 8085), timeout=5).close()
+    out["direct"] = "connected"
+except OSError as exc:
+    out["direct"] = exc.__class__.__name__
+print(json.dumps(out))
+"""
 
 
 def test_event_router_listens_on_loopback_and_only_front_reaches_it(stack):
+    """Calls 3 and 4 (a) and (b): 8085 is bound to the container's loopback only, so no other
+    container reaches it; the relay answers front, and a store on the same network gets no
+    answer."""
     stack.wait_healthy()
-    # LISTEN sockets (st 0A) in python-services: 8085 (1F95) on 127.0.0.1 only.
-    proc = stack.exec("python-services", ["sh", "-c", "awk '$4 == \"0A\" {print $2}' /proc/net/tcp"])
-    listening = set(proc.stdout.split())
+    # LISTEN sockets (st 0A): 8085 (1F95) on 127.0.0.1 only; the gateway's 8180 and 8099.
+    proc = stack.exec(SERVICE, ["sh", "-c",
+                                "awk 'NR > 1 && $4 == \"0A\" {print $2}' /proc/net/tcp /proc/net/tcp6"])
+    # Docker's own resolver on 127.0.0.11 (0B00007F, a random port) is put in the namespace
+    # by Docker, not by this image, and is left out.
+    listening = {a for a in proc.stdout.split() if not a.startswith("0B00007F:")}
     assert "0100007F:1F95" in listening, listening
     assert not [a for a in listening if a.endswith(":1F95") and a != "0100007F:1F95"], listening
+    assert {a.rsplit(":", 1)[1] for a in listening} == {"1F95", "1FF4", "1FA3"}, listening
 
-    probe = ('exec 3<>/dev/tcp/python-services/{port} || exit 7; '
+    probe = ('exec 3<>/dev/tcp/event-router/{port} || exit 7; '
              'printf "GET /health HTTP/1.0\\r\\n\\r\\n" >&3; timeout 5 head -c 12 <&3')
-    # A store on the same network: 8085 refuses, the gateway closes without an answer.
     direct = stack.exec("qdrant", ["bash", "-c", probe.format(port=8085)])
     assert direct.returncode == 7 and "Connection refused" in direct.stderr, direct
     relayed = stack.exec("qdrant", ["bash", "-c", probe.format(port=8180)])
     assert relayed.stdout == "", relayed.stdout
-    assert "refused a connection from" in stack.logs("python-services")
-    # The front container is allowed.
+    assert "refused a connection from" in stack.logs(SERVICE)
+    # The front container is allowed through the relay, and refused on 8085 like anyone.
     front = stack.exec("front", ["python3", "-I", "-c",
-                                 "import http.client as h; c = h.HTTPConnection('python-services', "
+                                 "import http.client as h; c = h.HTTPConnection('event-router', "
                                  "8180, timeout=5); c.request('GET', '/health'); "
                                  "print(c.getresponse().status)"])
     assert front.stdout.strip() == "200", front
+    front_direct = stack.exec("front", ["python3", "-I", "-c",
+                                        "import socket; socket.create_connection(('event-router', "
+                                        "8085), timeout=5)"])
+    assert front_direct.returncode != 0 and "ConnectionRefusedError" in front_direct.stderr, \
+        front_direct
+
+
+def test_gateway_refuses_a_container_not_in_its_allow_list(stack):
+    """Call 4 (b) and spec call 12: a throwaway container on internal whose compose name is
+    not in BP_GATEWAY_ALLOW gets no answer from the relay (the connection is closed), is
+    refused on 8085, and the gateway logs exactly one "refused" line for its address."""
+    stack.wait_healthy()
+    peer = f"{stack.project}-peer-{uuid.uuid4().hex[:8]}"
+    cmd = ["docker", "run", "--rm", "-i", "--pull", "never", "--name", peer,
+           "--network", f"{stack.project}_internal", "--read-only", "--cap-drop", "ALL",
+           "--security-opt", "no-new-privileges:true", "--user", "7000:7000",
+           "--entrypoint", "python3", stack.env["BP_INIT_IMAGE"], "-I", "-c", PEER_PROBE]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 0, proc.stderr[-1000:]
+    out = json.loads(proc.stdout)
+    assert out["reply"] == "", out
+    assert out["direct"] == "ConnectionRefusedError", out
+    refused = [line for line in stack.logs(SERVICE).splitlines()
+               if re.search(rf"refused a connection from {re.escape(out['ip'])} ", line)]
+    assert len(refused) == 1, refused
+    assert refused[0] == (f"stack-gateway: refused a connection from {out['ip']} (allowed: front "
+                          f"and loopback)"), refused
 
 
 def test_token_not_in_any_argv_or_environment(stack):
     stack.wait_healthy()
     token = router_token(stack)
-    proc = stack.exec("python-services", ["sh", "-c",
-                                          "for p in /proc/[0-9]*; do cat $p/cmdline $p/environ "
-                                          "2>/dev/null; echo; done"])
+    proc = stack.exec(SERVICE, ["sh", "-c",
+                                "for p in /proc/[0-9]*; do cat $p/cmdline $p/environ "
+                                "2>/dev/null; echo; done"])
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.strip(), "read no process data"
     assert token not in proc.stdout, "the token is in a process argv or environment"
-    inspect = stack.compose("config", "--format", "json", check=True).stdout
-    assert token not in inspect
+    inspect_out = stack.compose("config", "--format", "json", check=True).stdout
+    assert token not in inspect_out
+
+
+def test_up_prints_one_line_per_container_and_names_the_orphan(stack_factory, tmp_path):
+    """Spec calls 7 and 12, recorded for the README: what `docker compose up -d` prints for
+    this stack, and what it prints while the old shared container (python-services, from
+    before Revision 8) is still there as an orphan; `--remove-orphans` then removes it. A dev
+    stack upgraded from before step A carries exactly such a container. The two outputs are
+    printed (run with -rP to read them)."""
+    stack = stack_factory(start=False)
+    old = f"{stack.project}-python-services"
+    override = tmp_path / "old-shared-container.json"
+    override.write_text(json.dumps({"services": {"python-services": {
+        "image": stack.env["BP_INIT_IMAGE"], "container_name": old, "user": "7000:7000",
+        "entrypoint": ["/bin/sh", "-c", "exec sleep 600"], "read_only": True,
+        "cap_drop": ["ALL"], "security_opt": ["no-new-privileges:true"], "network_mode": "none",
+        "restart": "no"}}}))
+    with_old = Stack(stack.project, extra_files=[override])
+    with_old.compose(*up_args(["python-services"]), check=True)
+    # The harness tears down `stack`, which has no override: its `down --remove-orphans`
+    # removes the old container too, whatever happens below.
+    first = stack.compose(*up_args())
+    first_out = first.stdout + first.stderr
+    assert first.returncode == 0, first_out
+    assert old in first_out and "orphan" in first_out.lower(), first_out
+    for name in sorted(stack.config()["services"]):
+        assert f"{stack.project}-{name}" in first_out, (name, first_out)
+    second = stack.compose("up", "-d", "--no-build", "--pull", "never", "--remove-orphans")
+    second_out = second.stdout + second.stderr
+    assert second.returncode == 0, second_out
+    left = subprocess.run(["docker", "ps", "-aq", "--filter", f"name=^/{old}$"],
+                          capture_output=True, text=True, timeout=60).stdout.split()
+    assert left == [], f"{old} is still there after --remove-orphans"
+    stack.wait_healthy()
+    third = stack.compose(*up_args())
+    third_out = third.stdout + third.stderr
+    assert third.returncode == 0 and "orphan" not in third_out.lower(), third_out
+    per_container = {name: [line for line in third_out.splitlines()
+                            if f"{stack.project}-{name}" in line]
+                     for name in sorted(stack.config()["services"])}
+    print("--- docker compose up -d, with the old python-services container left over:")
+    print(first_out.replace(stack.project, "bulletproofsoftware"))
+    print("--- docker compose up -d --remove-orphans:")
+    print(second_out.replace(stack.project, "bulletproofsoftware"))
+    print("--- docker compose up -d on the running stack (lines per container: "
+          + ", ".join(f"{n} {len(v)}" for n, v in per_container.items()) + "):")
+    print(third_out.replace(stack.project, "bulletproofsoftware"))
+    assert all(len(v) >= 1 for v in per_container.values()), per_container
+
+
+def test_the_pid_table_names_a_running_service():
+    """signal_service finds the gateway's child by its command line; the table must name
+    every service the image ships, so a later service is not signalled by a guess."""
+    from compose_harness import SERVICE_COMMANDS
+    table = (REPO_ROOT / "images" / "python-services" / "rootfs" / "opt" / "bp" / "etc"
+             / "services").read_text()
+    shipped = {line.split()[0] for line in table.splitlines()
+               if line.strip() and not line.startswith("#")}
+    assert shipped <= set(SERVICE_COMMANDS), shipped - set(SERVICE_COMMANDS)
+    assert Path(SERVICE_COMMANDS["event-router"].split()[2]).name == "event-router-serve"

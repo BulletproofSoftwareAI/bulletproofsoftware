@@ -13,14 +13,18 @@
 # tests/unit/test_compose_config.py pins every rule here offline.
 #
 # Our own images (init, python-services, workspace, front) have no default
-# reference. Each comes from one required variable: BP_INIT_IMAGE,
+# reference. (Since plan Revision 8 they are role images: every Python service has
+# its own container, all running the one python-services image; see
+# x-python-service.) Each comes from one required variable: BP_INIT_IMAGE,
 # BP_PYTHON_SERVICES_IMAGE, BP_WORKSPACE_IMAGE and BP_FRONT_IMAGE.
 # - release: docker compose --env-file images.lock up -d. images.lock sets the
 #   four to digest references (name@sha256:...); build/check_images_lock.py
 #   refuses anything else.
 # - local build: docker compose --env-file dev.env build, then
 #   docker compose --env-file dev.env up -d. dev.env sets the four to the
-#   locally built ...:dev names.
+#   locally built ...:dev names. A development stack started before plan
+#   Revision 8 still has the shared python-services container: add
+#   --remove-orphans to that up once to remove it.
 # With neither file given, compose stops with an error instead of pulling a
 # mutable tag. Each reference is a single ${VAR:?...} with nothing nested in it,
 # so every Compose version reads it the same way.
@@ -42,6 +46,25 @@ x-health: &health
 x-after-init: &after-init
   init:
     condition: service_completed_successfully
+
+# Every container of the -python-services image (plan Revision 8, calls 1, 3 and 4):
+# one service per container, all from the one role image. stack-gateway, the image's
+# entrypoint, runs the service BP_SERVICE names as its one child and is the container's
+# only listener on internal (relay :8180, health :8099, peers BP_GATEWAY_ALLOW). No s6,
+# so no exec /run: Docker's own init is PID 1 and reaps orphans, and /tmp, noexec, is the
+# only tmpfs. Each service's block adds its name, uid, secret group, gateway settings,
+# volumes and dependencies.
+x-python-service: &python-service
+  <<: *hardening
+  image: ${BP_PYTHON_SERVICES_IMAGE:?use --env-file images.lock for a release or --env-file dev.env for a local build}
+  init: true
+  tmpfs:
+    - /tmp
+  networks: [internal]
+  healthcheck:
+    <<: *health
+    # Asks the gateway's one verdict (child, BP_SERVICE's data/check, relay probe).
+    test: ["CMD", "/opt/bp/bin/healthcheck"]
 
 services:
   init:
@@ -82,8 +105,8 @@ services:
   # marks it done in /state/firststart (markers and a log); a marked step is
   # skipped unless its .check fails, so a replaced store volume gets its role or
   # collection back on the next up. It runs after init and once Postgres and
-  # Qdrant are healthy; python-services, and front through it, wait for it to
-  # complete, so 8080 does not answer on a half-initialised stack. A hand
+  # Qdrant are healthy; front, and each service that uses a store, waits for it
+  # to complete, so 8080 does not answer on a half-initialised stack. A hand
   # `docker start` of front skips that wait (a known limit until Task 3.1).
   firststart:
     <<: *hardening
@@ -293,9 +316,13 @@ services:
           REDISCLI_AUTH="$$(cat /secrets/valkey/password)"
           valkey-cli -h 127.0.0.1 ping | grep -qx PONG
 
-  python-services:
-    <<: *hardening
-    image: ${BP_PYTHON_SERVICES_IMAGE:?use --env-file images.lock for a release or --env-file dev.env for a local build}
+  # event-router (Task 1.5) in its own container (plan Revision 8): the router on
+  # 127.0.0.1:8085 inside it, reached only through its gateway's relay on :8180, by
+  # front (Caddy's /api/event-router/*). Its database, the DLQ and routing log, is on
+  # event-router-data. It holds the role's one build: key; every other Python
+  # service's container runs the same image (the step B checklist).
+  event-router:
+    <<: *python-service
     build:
       context: images/python-services
       # build/check_arch.sh, the architecture guard every Dockerfile runs first.
@@ -306,41 +333,14 @@ services:
         bpbuild: ./build
         bpinit: ./images/init/rootfs
         bpcomponents: ./.build/components
-    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-python-services
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-event-router
     user: "7100:7100"
     group_add: ["7004"]
-    # s6-overlay runs as 7100 and keeps its whole runtime state in /run, so the
-    # tmpfs carries that uid (a plain tmpfs is root 755: s6 cannot start). It
-    # must also be exec: s6-overlay v3 builds its runtime tree under /run and
-    # its stage0 execs /run/s6/basedir/bin/init, which Docker's default noexec
-    # refuses ("Permission denied", found 2026-11-08). The trade-off: a /run
-    # that is both writable and exec gives uid 7100 a plain path for running a
-    # native binary it writes there (dropped by a compromised service, say).
-    # It could already do that without the path, through memfd_create, so
-    # this removes a hurdle rather than adding an ability. Kept to /run only,
-    # 0700 and owned by 7100; /tmp stays noexec.
-    tmpfs:
-      - /run:uid=7100,gid=7100,mode=0700,exec
-      - /tmp
+    environment: {BP_SERVICE: event-router, BP_GATEWAY_FORWARD: "8180:8085", BP_GATEWAY_ALLOW: "front"}
     volumes:
       - {type: volume, source: event-router-data, target: /data/event-router}
       - {type: volume, source: secrets, target: /secrets/event-router, read_only: true, volume: {subpath: event-router}}
-    networks: [internal]
-    depends_on:
-      <<: *after-init
-      postgres:
-        condition: service_healthy
-      qdrant:
-        condition: service_healthy
-      valkey:
-        condition: service_healthy
-      # The store steps have run (Task 2.1); front waits for python-services.
-      firststart:
-        condition: service_completed_successfully
-    healthcheck:
-      <<: *health
-      # The image's check exercises each service it supervises.
-      test: ["CMD", "/opt/bp/bin/healthcheck"]
+    depends_on: {<<: *after-init}
 
   workspace:
     <<: *hardening
@@ -395,20 +395,36 @@ services:
     ports:
       - "127.0.0.1:${BP_FRONT_PORT:-8080}:8080"
     # s6-overlay runs Caddy and bphome as 7200 (plan Revision 6, call 3) and keeps
-    # its runtime state in /run, so the tmpfs carries that uid and is exec, for
-    # the same reason and with the same trade-off as python-services' /run above.
-    # /tmp stays noexec.
+    # its whole runtime state in /run, so the tmpfs carries that uid (a plain tmpfs
+    # is root 755: s6 cannot start). It must also be exec: s6-overlay v3 builds its
+    # runtime tree under /run and its stage0 execs /run/s6/basedir/bin/init, which
+    # Docker's default noexec refuses ("Permission denied", found 2026-11-08). The
+    # trade-off: a /run that is both writable and exec gives uid 7200 a plain path
+    # for running a native binary it writes there. It could already do that
+    # without the path, through memfd_create, so this removes a hurdle rather than
+    # adding an ability. Kept to /run only, 0700 and owned by 7200; /tmp stays
+    # noexec. Since plan Revision 8 this is the stack's only exec tmpfs.
     tmpfs:
       - /run:uid=7200,gid=7200,mode=0700,exec
       - /tmp
+    # The first-start light (plan Revision 8, step A) reads the store steps' markers that
+    # firststart writes: this mount is that one directory of the state volume, read-only
+    # (the root, 0700, stays out of reach; the log is 0600). /healthz is never 200 until
+    # every store step of this release is marked done, even when front is started by
+    # hand. Before first start has ever run the directory does not exist, and Docker
+    # refuses to start front at all (measured 2026-11-16, docs/base-images.md R8-9).
     volumes:
       - {type: volume, source: secrets, target: /secrets/bphome, read_only: true, volume: {subpath: bphome}}
+      - {type: volume, source: state, target: /state/firststart, read_only: true, volume: {subpath: firststart}}
     # work: the project-state exporter in -workspace, and nothing else (call 19).
     networks: [edge, internal, work]
+    # The front door opens only after first start (Review Focus 1) and waits for no
+    # service (plan Revision 8, call 7): one broken service must not keep the
+    # dashboard, and that service's red light, out of sight.
     depends_on:
       <<: *after-init
-      python-services:
-        condition: service_healthy
+      firststart:
+        condition: service_completed_successfully
     healthcheck:
       <<: *health
       # The image's check asks /healthz/front: Caddy answers and bphome's

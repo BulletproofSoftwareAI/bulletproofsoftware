@@ -165,9 +165,12 @@ def test_first_start_runs_each_step_once(stack):
 def test_first_start_resumes_after_kill(stack_factory, tmp_path):
     """Review Focus 1, spec calls 12, 15 and 17: firststart is killed inside a real step
     (after the Qdrant step's work, before its marker). `up` exits 1 and compose leaves
-    python-services and front Created; a hand `docker start` of front gives a /healthz
-    that is not 200 (a known limit until Task 3.1). The next `up` with the same override
-    files completes: every step done exactly once, one role, one collection, healthy."""
+    front Created (event-router, which waits for init only, runs); a hand `docker start` of
+    front gives a /healthz that is not 200: since plan Revision 8 step A, by the first-start
+    light, which reads the store steps' markers and names the step that is not done (a hand
+    start can still open 8080, a known limit until Task 3.1). The next `up` with the same
+    override files completes: every step done exactly once, one role, one collection,
+    healthy."""
     override = tmp_path / "steps-override.json"
     override.write_text(json.dumps({"services": {"firststart": {
         "environment": {"BP_FIRSTSTART_DIR": "/state/test-steps"}}}}))
@@ -195,8 +198,10 @@ def test_first_start_resumes_after_kill(stack_factory, tmp_path):
     assert up.returncode == 1, out
     assert inspect(stack, "firststart", "{{.State.ExitCode}}") == "137"
 
-    for service in ("python-services", "front"):
-        assert inspect(stack, service, "{{.State.Status}}") == "created", (service, out)
+    # Plan Revision 8, call 4: front waits for firststart, so compose leaves it Created;
+    # event-router waits for init only, so it was started before firststart was killed.
+    assert inspect(stack, "front", "{{.State.Status}}") == "created", out
+    assert inspect(stack, "event-router", "{{.State.Status}}") == "running", out
     evs = events(stack)
     assert count(evs, "postgres-health-role", "done") == 1, evs
     assert count(evs, "qdrant-health-collection", "start") == 1, evs
@@ -208,14 +213,20 @@ def test_first_start_resumes_after_kill(stack_factory, tmp_path):
                            text=True, timeout=60)
     assert start.returncode == 0, start.stderr
     statuses: list[int] = []
+    bodies: list[str] = []
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
         try:
-            statuses.append(stack.http("/healthz")[0])
+            status, body = stack.http("/healthz")
+            statuses.append(status)
+            bodies.append(body)
         except HarnessError:
             stack._front = None
         time.sleep(2)
     assert 200 not in statuses, statuses
+    # The reason is the gate, not an accident of some other light.
+    assert any("first-start: down: first-start: not complete: 1 of 2 store steps done; "
+               "not done: qdrant-health-collection" in b for b in bodies), bodies[-1:]
     stop = subprocess.run(["docker", "stop", container(stack, "front")], capture_output=True,
                           text=True, timeout=120)
     assert stop.returncode == 0, stop.stderr
@@ -235,6 +246,25 @@ def test_first_start_resumes_after_kill(stack_factory, tmp_path):
     assert role_count(stack) == 1
     assert collections(stack).count("bp_health") == 1
     assert_healthz_ok(stack)
+
+
+def test_front_cannot_start_before_first_start_has_run(stack_factory):
+    """Plan Revision 8, step A: front mounts the state volume's marker directory, which only
+    firststart creates. Before first start has ever run, a hand `docker start` of a created
+    front fails (Docker cannot mount a subpath that does not exist), so nothing answers 8080
+    and /healthz cannot be 200."""
+    stack = stack_factory(start=False)
+    stack.up(["init"])
+    assert stack.wait_exited("init") == 0, stack.logs("init")
+    stack.compose("create", "--no-build", "--pull", "never", "front", check=True,
+                  timeout_s=300)
+    assert inspect(stack, "firststart", "{{.State.Status}}") == "created"
+    start = subprocess.run(["docker", "start", container(stack, "front")], capture_output=True,
+                           text=True, timeout=60)
+    assert start.returncode != 0, start.stdout
+    assert "firststart" in start.stderr and "no such file or directory" in start.stderr, \
+        start.stderr
+    assert inspect(stack, "front", "{{.State.Running}}") == "false"
 
 
 def test_postgres_health_role_reconciled(stack_factory):

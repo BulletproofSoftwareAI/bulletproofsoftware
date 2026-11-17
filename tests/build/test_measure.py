@@ -47,8 +47,48 @@ def test_ids_reject_bad_hex(bad):
 
 def test_the_own_image_variables_are_the_harness_s():
     assert sorted(mz.OWN_IMAGE_VAR.values()) == sorted(ch.OWN_IMAGE_VARS)
-    assert tuple(mz.OWN_IMAGE_VAR) == mz.OWN_SERVICES
-    assert mz.OWN_SERVICES == ("init", "python-services", "workspace", "front")
+    assert tuple(mz.OWN_IMAGE_VAR) == mz.OWN_ROLES
+    assert mz.OWN_ROLES == ("init", "python-services", "workspace", "front")
+    assert mz.TARGET_BYTES == 8 * 10 ** 9
+
+
+ROLE_BUILDERS = {"init": "init", "python-services": "event-router", "workspace": "workspace",
+                 "front": "front"}
+
+
+def _services(extra: dict | None = None) -> tuple[dict, dict]:
+    refs = {role: f"r/{role}:measure-x" for role in mz.OWN_ROLES}
+    services = {svc: {"image": refs[role], "build": {"context": f"images/{role}"}}
+                for role, svc in ROLE_BUILDERS.items()}
+    services["firststart"] = {"image": refs["init"]}
+    services["postgres"] = {"image": "pg/pg@sha256:" + "1" * 64}
+    services.update(extra or {})
+    return services, refs
+
+
+def test_role_builders_find_the_one_container_that_builds_each_role():
+    """Plan Revision 8: a role image is built by its first container; the others share its
+    image and have no build: key."""
+    services, refs = _services({"a2a-gateway": {"image": "r/python-services:measure-x"}})
+    assert mz.role_builders(services, refs) == ROLE_BUILDERS
+    assert mz.container_images(services, refs) == {
+        "init": "init", "firststart": "init", "event-router": "python-services",
+        "a2a-gateway": "python-services", "workspace": "workspace", "front": "front",
+        "postgres": "postgres"}
+
+
+@pytest.mark.parametrize("extra, problem", [
+    ({"a2a-gateway": {"image": "r/python-services:measure-x", "build": {"context": "x"}}},
+     "python-services is built by 2 services"),
+    ({"event-router": {"image": "r/python-services:measure-x"}},
+     "python-services is built by no service"),
+    ({"other": {"image": "r/other:1", "build": {"context": "images/other"}}},
+     "compose builds other, which is not an own image"),
+])
+def test_role_builders_refuse_anything_else(extra, problem):
+    services, refs = _services(extra)
+    with pytest.raises(mz.PreflightError, match=problem):
+        mz.role_builders(services, refs)
 
 
 def test_measure_env_tags_every_own_image_with_the_run_tag_never_dev():
@@ -225,7 +265,7 @@ def test_dockerfile_facts():
 
 
 def test_the_role_dockerfiles_parse():
-    for svc in mz.OWN_SERVICES:
+    for svc in mz.OWN_ROLES:
         facts = mz.dockerfile_facts((REPO_ROOT / "images" / svc / "Dockerfile").read_text())
         assert facts["bases"], svc
         assert all("@sha256:" in base for base in facts["bases"]), facts
@@ -300,6 +340,8 @@ def _result(own_arch: str = "arm64", host: str = "arm64") -> dict:
                      "not_running": ["init"],
                      "containers": {"postgres": {"median_bytes": 40 * MiB, "max_bytes": 41 * MiB},
                                     "front": {"median_bytes": 20 * MiB, "max_bytes": 22 * MiB}},
+                     "images": {"postgres": "postgres", "front": "front"},
+                     "target_bytes": 8 * 10 ** 9,
                      "total": {"median_bytes": 60 * MiB, "max_bytes": 63 * MiB}},
     }
 
@@ -313,8 +355,13 @@ def test_render_markdown_native():
     assert "| postgres | vendor | arm64 | native | 500000000 | 500.0 | not built (vendor image) |" in md
     assert "| own images, total | own | | native | 456937073 | 456.9 | 436.3 |" in md
     assert "| Start to ready (s) | native | 38.4 |" in md
-    assert "| postgres | native | 40.0 | 41.0 |" in md
-    assert "| **total** | native | **60.0** | **63.0** |" in md
+    # Plan Revision 8, call 8: the per-service containers table names each container's image,
+    # and the idle total is set against the 8 GB target (8 * 10^9 bytes, 7629.4 MiB).
+    assert "| Container | Image | Mode | Median (MiB) | Max (MiB) |" in md
+    assert "| postgres | postgres | native | 40.0 | 41.0 |" in md
+    assert "| **total** | | native | **60.0** | **63.0** |" in md
+    assert ("Against the 8 GB target (8 x 10^9 bytes, 7629.4 MiB): the idle median total is "
+            "60.0 MiB, 0.8 % of it.") in md
     assert "| Given to Docker | 12 CPUs, 8.0 GiB memory |" in md
     assert "one-shot, exited 0): init." in md
 
@@ -435,7 +482,8 @@ class FakeDocker:
             if svc == self.fail_build:
                 return self.done(cmd, "#5 ERROR: boom\n", rc=17)
             self.clock += self.build_seconds.get(svc, 0.0)
-            self.images[env[mz.OWN_IMAGE_VAR[svc]]] = self.own_arch
+            role = {b: r for r, b in ROLE_BUILDERS.items()}[svc]
+            self.images[env[mz.OWN_IMAGE_VAR[role]]] = self.own_arch
             return self.done(cmd, "built\n")
         if sub[:1] == ["up"]:
             assert sub == ["up", "-d", "--no-build", "--pull", "never"], sub
@@ -465,16 +513,22 @@ BASE = "cgr.dev/chainguard/wolfi-base:latest@sha256:" \
        "d69a74aa929a006d05880a9287fbbf89aa278d55d7239955331f239122824ba6"
 VENDOR = {"postgres": "pg/pg:16@sha256:" + "1" * 64, "qdrant": "q/q:1@sha256:" + "2" * 64,
           "valkey": "v/v:8@sha256:" + "3" * 64}
-SERVICES = ("front", "init", "postgres", "python-services", "qdrant", "valkey", "workspace")
+# Plan Revision 8: event-router builds the python-services image; a2a-gateway stands for a
+# second container of the same image (no build: key), measured on its own row.
+SERVICES = ("a2a-gateway", "event-router", "front", "init", "postgres", "qdrant", "valkey",
+            "workspace")
 
 
 def config_for(env: dict) -> dict:
     services = {svc: {"image": ref} for svc, ref in VENDOR.items()}
-    for svc, var in mz.OWN_IMAGE_VAR.items():
-        services[svc] = {"image": env[var], "build": {"context": str(REPO_ROOT / "images" / svc),
+    for role, var in mz.OWN_IMAGE_VAR.items():
+        svc = ROLE_BUILDERS[role]
+        services[svc] = {"image": env[var], "build": {"context": str(REPO_ROOT / "images" / role),
                                                       "dockerfile": "Dockerfile"}}
         if svc != "init":
             services[svc]["depends_on"] = {"init": {"condition": "service_completed_successfully"}}
+    services["a2a-gateway"] = {"image": env["BP_PYTHON_SERVICES_IMAGE"], "depends_on": {
+        "init": {"condition": "service_completed_successfully"}}}
     return {"services": services}
 
 
@@ -532,7 +586,7 @@ def assert_touched_only_its_own(docker: FakeDocker) -> None:
             assert call[call.index("-p") + 1] == PROJECT, call
 
 
-BUILD_SECONDS = {"init": 61.5, "python-services": 80.0, "workspace": 50.0, "front": 186.5}
+BUILD_SECONDS = {"init": 61.5, "event-router": 80.0, "workspace": 50.0, "front": 186.5}
 
 
 def test_a_full_run_records_every_number_and_removes_what_it_built(fake, tmp_path):
@@ -543,7 +597,7 @@ def test_a_full_run_records_every_number_and_removes_what_it_built(fake, tmp_pat
     result = json.loads(out_json.read_text())
     assert result["mode"] == "native"
     assert result["repo"] == {"commit": "c" * 40, "dirty": False, "changed_paths": 0}
-    assert [i["service"] for i in result["images"]] == [*mz.OWN_SERVICES, "postgres", "qdrant",
+    assert [i["service"] for i in result["images"]] == [*mz.OWN_ROLES, "postgres", "qdrant",
                                                         "valkey"]
     for img in result["images"]:
         assert img["mode"] == "native" and img["architecture"] == "arm64"
@@ -553,29 +607,37 @@ def test_a_full_run_records_every_number_and_removes_what_it_built(fake, tmp_pat
             assert img["base_images_present_before_build"] == {BASE: True}
             assert img["cache_mounts"] == 0
             assert img["dockerfile"] == f"images/{img['service']}/Dockerfile"
-            assert img["cold_build_seconds"] == BUILD_SECONDS[img["service"]]
+            assert img["built_by"] == ROLE_BUILDERS[img["service"]]
+            assert img["cold_build_seconds"] == BUILD_SECONDS[img["built_by"]]
         else:
-            assert img["cold_build_seconds"] is None
+            assert img["cold_build_seconds"] is None and img["built_by"] is None
     assert result["start_to_ready"]["mode"] == "native"
     # From `up -d` until ready: up (2.5 s) plus the readiness wait (15.5 s), no build time.
     assert result["start_to_ready"]["seconds"] == 18.0
     ram = result["idle_ram"]
     assert ram["not_running"] == ["init"]
-    assert sorted(ram["containers"]) == ["front", "postgres", "python-services", "qdrant", "valkey",
-                                         "workspace"]
+    # One row per running container (plan Revision 8), each with its image.
+    assert sorted(ram["containers"]) == ["a2a-gateway", "event-router", "front", "postgres",
+                                         "qdrant", "valkey", "workspace"]
+    assert ram["images"] == {"a2a-gateway": "python-services", "event-router": "python-services",
+                             "front": "front", "postgres": "postgres", "qdrant": "qdrant",
+                             "valkey": "valkey", "workspace": "workspace"}
+    assert ram["target_bytes"] == 8 * 10 ** 9
     assert len(ram["samples_bytes"]) == 3
-    assert ram["total"]["median_bytes"] == sum((10 + i) * MiB for i in range(6))
+    assert ram["total"]["median_bytes"] == sum((10 + i) * MiB for i in range(7))
     assert result["machine"]["docker"]["cpus"] == 8
     assert result["machine"]["host"]["cpu_model"] == "Apple M-test"
     # Builds ran one at a time, in order, without cache.
     builds = [c[-1] for c in docker.calls if "--no-cache" in c]
-    assert builds == list(mz.OWN_SERVICES)
+    assert builds == [ROLE_BUILDERS[role] for role in mz.OWN_ROLES]
     # Cleanup: compose down for this project, then exactly the four images it built.
     assert len(downs(docker)) == 1
     assert sorted(removed(docker)) == sorted(own_refs().values())
     assert_touched_only_its_own(docker)
     md = out_md.read_text()
     assert md == mz.render_markdown(result)
+    assert "| a2a-gateway | python-services | native |" in md
+    assert "| event-router | python-services | native |" in md
     assert "| Start to ready (s) | native | 18.0 |" in md
     assert "| own images, total | own | | native |" in md and "| 378.0 |" in md
     # Neither output names the daemon's host, a home directory or a user.
@@ -608,11 +670,11 @@ def test_a_docker_server_of_another_architecture_makes_everything_emulated(fake,
 
 
 def test_a_failed_build_still_cleans_up_what_was_built(fake, tmp_path, capsys):
-    docker = fake(fail_build="python-services")
+    docker = fake(fail_build="event-router")
     out_json = tmp_path / "m.json"
     assert mz.main(["--json", str(out_json)]) == 1
     err = capsys.readouterr().err
-    assert "python-services: `docker compose build --no-cache` exited 17" in err
+    assert "python-services: `docker compose build --no-cache event-router` exited 17" in err
     assert "#5 ERROR: boom" in err
     assert not out_json.exists()
     assert len(downs(docker)) == 1
@@ -658,7 +720,7 @@ def test_a_build_that_times_out_fails_and_still_cleans_up(fake, tmp_path, capsys
     err = capsys.readouterr().err
     assert "measurement failed: front: the build did not finish within 5s" in err
     # --build-timeout is the timeout every build was given.
-    assert docker.build_timeouts == {svc: 5.0 for svc in mz.OWN_SERVICES}
+    assert docker.build_timeouts == {svc: 5.0 for svc in ROLE_BUILDERS.values()}
     assert not [c for c in docker.calls if "up" in c]
     assert not out_json.exists()
     assert len(downs(docker)) == 1

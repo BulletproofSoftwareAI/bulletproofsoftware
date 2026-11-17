@@ -1,10 +1,14 @@
-"""The System lights: one per long-running service (plan Revision 6, call 4).
+"""The System lights: one per long-running container (plan Revision 6, call 4; Revision 8, call 6).
 
-Every long-running compose service has a light; -python-services expands into its
-s6 services, except stack-gateway, which the -python-services light covers. The
-one-shot init has none (tests/unit/test_bphome.py states that rule). ``source``
-names the collector source that fills the light; ``fix`` is the one line shown
-when the light is not green.
+Every long-running compose service has a light, and since plan Revision 8 every service
+runs in its own container, so there is no s6 bundle to expand and no light covers another.
+The one-shots init and firststart have none (tests/unit/test_bphome.py states that rule).
+One light is not a container: first-start, green only when every store step the init
+image ships has its marker on the state volume (plan Revision 8, step A), so the stack is
+never reported healthy while first start is unfinished.
+``source`` names the collector source that fills the light: each service container's light
+comes from its own gateway (probes.gateway_source), named after it. ``fix`` is the one line
+shown when the light is not green.
 """
 
 from __future__ import annotations
@@ -21,18 +25,18 @@ class LightSpec:
 
 
 LIGHTS: tuple[LightSpec, ...] = (
+    LightSpec("first-start", "First start", "first-start",
+              "Run docker compose --env-file images.lock up -d, which runs first start "
+              "again, and read docker compose logs firststart if it stops"),
     LightSpec("postgres", "Postgres", "postgres",
               "Run docker compose logs postgres to see why, then docker compose up -d postgres"),
     LightSpec("qdrant", "Qdrant", "qdrant",
               "Run docker compose logs qdrant to see why, then docker compose up -d qdrant"),
     LightSpec("valkey", "Valkey", "valkey",
               "Run docker compose logs valkey to see why, then docker compose up -d valkey"),
-    LightSpec("python-services", "Python services", "python-services",
-              "Run docker compose logs python-services to see why, then docker compose up -d "
-              "python-services"),
-    LightSpec("event-router", "Event router", "python-services",
-              "Run docker compose logs python-services and look for event-router; docker compose "
-              "restart python-services restarts it"),
+    LightSpec("event-router", "Event router", "event-router",
+              "Run docker compose logs event-router to see why, then docker compose up -d "
+              "event-router"),
     LightSpec("workspace", "Workspace", "workspace",
               "Run docker compose logs workspace to see why, then docker compose up -d "
               "workspace"),
@@ -42,10 +46,6 @@ LIGHTS: tuple[LightSpec, ...] = (
 )
 
 BY_NAME = {spec.name: spec for spec in LIGHTS}
-
-# s6 services of -python-services that have no light of their own, and the light
-# that covers each.
-COVERED_BY = {"stack-gateway": "python-services"}
 
 # Every state has its word: colour is never the only signal (plan Revision 6, call 22).
 WORDS = {"green": "Healthy", "amber": "Degraded", "red": "Down", "checking": "Checking",

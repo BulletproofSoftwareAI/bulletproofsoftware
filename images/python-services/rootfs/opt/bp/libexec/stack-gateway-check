@@ -1,0 +1,78 @@
+#!/usr/bin/python3 -I
+"""stack-gateway-check: ask this container's gateway for its verdict.
+
+Run by /opt/bp/bin/healthcheck, Docker's health check (plan Revision 8, call 3). The plan's
+health contract: exit 0 when the function works, 1 when it is broken, one line of reason
+on stdout. It judges nothing itself: whether the container is healthy (its CURRENT child
+runs and has settled, the service's data/check passes, and GET <path> from the service's
+data/probe through the gateway's own relay answers that service's marker) is decided in
+one place, the gateway's verdict, which /healthz, /healthz/child and /healthz/services also
+answer from (step A review 4). So Docker's check, the home app's light and /healthz cannot
+disagree.
+  1. The health listener is this gateway's: GET / on 127.0.0.1:<health port> must answer
+     its own 404 ("not found").
+  2. GET /healthz must answer 200 "stack-gateway: ok: <service>: ...". Anything else is
+     red with the gateway's reason.
+
+Environment: BP_SERVICE (required), BP_GATEWAY_HEALTH (default 8099),
+BP_CHECK_REQUEST_TIMEOUT (seconds per request, default 10; healthcheck's run-bounded limit
+ends the check sooner).
+"""
+
+from __future__ import annotations
+
+import http.client
+import os
+import re
+import sys
+
+SERVICE_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
+MAX_BODY = 65536
+
+
+def fail(reason: str) -> int:
+    print(f"stack-gateway: {reason}")
+    return 1
+
+
+def get(port: int, path: str, timeout: float) -> tuple[int, bytes]:
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+    try:
+        conn.request("GET", path, headers={"User-Agent": "bp-check"})
+        resp = conn.getresponse()
+        return resp.status, resp.read(MAX_BODY)
+    finally:
+        conn.close()
+
+
+def main() -> int:
+    service = os.environ.get("BP_SERVICE", "")
+    try:
+        if not SERVICE_NAME.fullmatch(service):
+            raise ValueError
+        health = int(os.environ.get("BP_GATEWAY_HEALTH", "8099"))
+        if not 1 <= health <= 65535:
+            raise ValueError
+        timeout = float(os.environ.get("BP_CHECK_REQUEST_TIMEOUT", "10"))
+    except ValueError:
+        return fail("BP_SERVICE, BP_GATEWAY_HEALTH or BP_CHECK_REQUEST_TIMEOUT is malformed")
+    try:
+        own, own_body = get(health, "/", timeout)
+    except (OSError, http.client.HTTPException) as exc:
+        return fail(f"the health listener on 127.0.0.1:{health} failed: {exc.__class__.__name__}")
+    if (own, own_body) != (404, b"not found\n"):
+        return fail(f"the health listener answered {own} for GET /, expected its own 404")
+    try:
+        status, body = get(health, "/healthz", timeout)
+    except (OSError, http.client.HTTPException) as exc:
+        return fail(f"the health listener on 127.0.0.1:{health} did not answer GET /healthz: "
+                    f"{exc.__class__.__name__}")
+    line = (body.decode("utf-8", "replace").strip().splitlines() or [""])[0][:300]
+    if status != 200 or not line.startswith(f"stack-gateway: ok: {service}: "):
+        return fail(f"the gateway does not count {service} healthy: {line or f'HTTP {status}'}")
+    print(line)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

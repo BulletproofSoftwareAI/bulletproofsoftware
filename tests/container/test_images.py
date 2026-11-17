@@ -10,6 +10,10 @@ for leftovers. The images are the locally built images dev.env names.
   Playwright image ships and is checked on its own (Revision 3).
 - the architecture guard refuses riscv64 before anything else is built.
 - every role ships /opt/bp/bin/healthcheck, and the checks fail closed.
+
+Plan Revision 8: several containers can run one role image, and only the first
+carries the build: key, so a role is found through its build context
+(images/<role>), not its service name: python-services is built by event-router.
 """
 
 from __future__ import annotations
@@ -21,6 +25,8 @@ import subprocess
 import uuid
 
 import pytest
+
+from pathlib import Path
 
 from compose_harness import REPO_ROOT, Stack, new_project_name
 
@@ -50,20 +56,30 @@ done
 """
 
 
-def own_images() -> dict[str, tuple[str, str]]:
-    """{role: (image, compose user)} for every compose service with a build section."""
+def role_builders() -> dict[str, str]:
+    """{role: the compose service that builds it}: the role is its build context's name."""
     cfg = Stack(new_project_name()).config()
-    out = {}
+    out: dict[str, str] = {}
     for name, spec in sorted(cfg["services"].items()):
         if "build" in spec:
-            out[name] = (spec["image"], spec["user"])
+            role = Path(spec["build"]["context"]).name
+            assert role not in out, f"{role} is built by {out[role]} and {name}"
+            out[role] = name
     assert {"init", "python-services", "workspace", "front"} <= set(out), out
     return out
 
 
+def own_images() -> dict[str, tuple[str, str]]:
+    """{role: (image, compose user of its builder)} for every own role image."""
+    services = Stack(new_project_name()).config()["services"]
+    return {role: (services[svc]["image"], services[svc]["user"])
+            for role, svc in role_builders().items()}
+
+
 def compose_build_contexts(role: str) -> dict[str, str]:
     """The role's build.additional_contexts from the resolved compose config."""
-    contexts = Stack(new_project_name()).config()["services"][role]["build"].get(
+    service = role_builders()[role]
+    contexts = Stack(new_project_name()).config()["services"][service]["build"].get(
         "additional_contexts", {})
     assert "bpbuild" in contexts, (role, contexts)
     return contexts
@@ -71,11 +87,13 @@ def compose_build_contexts(role: str) -> dict[str, str]:
 
 def run_image(image: str, user: str, args: list[str], entrypoint: str = "/bin/sh",
               mounts: list[str] = (), env: dict[str, str] | None = None,
-              timeout_s: float = 300) -> subprocess.CompletedProcess:
+              timeout_s: float = 300, init: bool = False) -> subprocess.CompletedProcess:
     label = f"bp-test-images={uuid.uuid4().hex[:12]}"
     cmd = ["docker", "run", "--rm", "--pull", "never", "--network", "none", "--read-only",
            "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true", "--user", user,
            "--tmpfs", "/tmp", "--label", label, "--entrypoint", entrypoint]
+    if init:  # Docker's init as PID 1, as compose runs the long-running roles
+        cmd.append("--init")
     for m in mounts:
         cmd += ["--mount", m]
     for k, v in (env or {}).items():
@@ -135,59 +153,184 @@ def test_every_role_ships_its_healthcheck():
         assert proc.returncode == 0, f"{role} has no executable /opt/bp/bin/healthcheck"
 
 
+def services_table() -> list[tuple[str, str]]:
+    """(service, uid) rows of the image's services table (plan Revision 8, call 2)."""
+    path = REPO_ROOT / "images" / "python-services" / "rootfs" / "opt" / "bp" / "etc" / "services"
+    rows = [tuple(line.split()[:2]) for line in path.read_text().splitlines()
+            if line.strip() and not line.lstrip().startswith("#")]
+    assert rows, path
+    return rows
+
+
+def test_python_services_image_has_no_s6_and_one_user_per_service():
+    """Plan Revision 8, call 1: no s6 in the image (the gateway is the entrypoint and
+    docker-init PID 1); call 2: a user per service from the services table, uid = gid,
+    and a service directory for each row and no other."""
+    image, user = own_images()["python-services"]
+    rows = services_table()
+    proc = run_image(image, user, ["-c",
+                                   "find / -xdev \\( -name 's6*' -o -name 'execline*' \\) "
+                                   "-not -path '/proc/*' 2>/dev/null; "
+                                   "for p in /init /package /command /etc/s6-overlay /run/service; "
+                                   "do test -e $p && echo present $p; done; echo end"])
+    assert proc.stdout == "end\n", f"s6 is still in the image:\n{proc.stdout}"
+    proc = run_image(image, user, ["-c", "cat /etc/passwd; echo --; cat /etc/group; echo --; "
+                                         "ls /opt/bp/services"])
+    passwd, group, dirs = proc.stdout.split("--\n")
+    for service, uid in rows:
+        assert f"{service}:x:{uid}:{uid}:" in passwd, (service, passwd)
+        assert f"\n{service}:x:{uid}:" in f"\n{group}", (service, group)
+    assert dirs.split() == sorted(s for s, _ in rows), dirs
+
+
 def test_python_services_healthcheck_fails_closed(tmp_path):
+    """Plan Revision 8, call 1; step A review 4: the health check runs the gateway self-check,
+    which asks the gateway's one verdict (GET /healthz), and fails closed on anything else."""
     image, user = own_images()["python-services"]
     check = "/opt/bp/bin/healthcheck"
-    # As shipped but not started (no s6, so no service runs): the first service's
-    # own check fails, with its reason.
+    # As shipped, the container's environment names no service: unhealthy.
     proc = run_image(image, user, [], entrypoint=check)
-    assert proc.returncode == 1
-    assert proc.stdout.startswith("healthcheck: event-router: event-router: GET /health failed: "
-                                  "ConnectionRefusedError"), proc.stdout
-    # The shipped bundle lists exactly the services with their checks.
-    proc = run_image(image, user, ["-c", "ls /etc/s6-overlay/user-bundles.d/user/contents.d; "
-                                         "test ! -e /etc/s6-overlay/s6-rc.d/user"])
-    assert (proc.returncode, proc.stdout.split()) == (0, ["event-router", "stack-gateway"]), proc
+    assert (proc.returncode, proc.stdout) == (1, "healthcheck: BP_SERVICE is not set\n")
+    # Named but not started (no gateway answers): the self-check cannot ask the verdict.
+    proc = run_image(image, user, [], entrypoint=check, env={"BP_SERVICE": "event-router"})
+    assert (proc.returncode, proc.stdout) == (
+        1, "healthcheck: stack-gateway: stack-gateway: the health listener on 127.0.0.1:8099 "
+           "failed: ConnectionRefusedError\n"), proc.stdout
+    proc = run_image(image, user, [], entrypoint=check, env={"BP_SERVICE": "../event-router"})
+    assert (proc.returncode, proc.stdout) == (
+        1, "healthcheck: BP_SERVICE is not a service name: ../event-router\n")
 
     rc = tmp_path / "rc"
-    bundle = rc / "user" / "contents.d"
-    bundle.mkdir(parents=True)
+    rc.mkdir()
     mount = [f"type=bind,src={rc},dst=/rc,readonly"]
-    env = {"BP_S6_RC_DIR": "/rc", "BP_S6_BUNDLE_DIR": "/rc/user/contents.d", "BP_CHECK_TIMEOUT": "2"}
-    proc = run_image(image, user, [], entrypoint=check, mounts=mount,
-                     env={**env, "BP_S6_BUNDLE_DIR": "/rc/absent"})
-    assert (proc.returncode, proc.stdout) == (
-        1, "healthcheck: no service is installed in this image (no s6-rc user bundle at /rc/absent)\n")
+    env = {"BP_GATEWAY_SELF_CHECK": "/rc/gateway-check", "BP_CHECK_TIMEOUT": "2"}
 
-    def service(name: str, body: str | None) -> None:
-        (bundle / name).write_text("")
+    def script(path: Path, body: str | None) -> None:
+        if path.exists():
+            path.unlink()
         if body is not None:
-            data = rc / name / "data"
-            data.mkdir(parents=True)
-            (data / "check").write_text(f"#!/bin/sh\n{body}\n")
-            (data / "check").chmod(0o755)
+            path.write_text(f"#!/bin/sh\n{body}\n")
+            path.chmod(0o755)
 
-    proc = run_image(image, user, [], entrypoint=check, mounts=mount, env=env)
-    assert (proc.returncode, proc.stdout) == (
-        1, "healthcheck: no service is installed in this image "
-           "(the s6-rc user bundle at /rc/user/contents.d is empty)\n")
+    def health(service: str = "alpha") -> tuple[int, str]:
+        proc = run_image(image, user, [], entrypoint=check, mounts=mount,
+                         env={**env, "BP_SERVICE": service})
+        return proc.returncode, proc.stdout
 
-    service("alpha", "echo alpha answers; exit 0")
-    proc = run_image(image, user, [], entrypoint=check, mounts=mount, env=env)
-    assert (proc.returncode, proc.stdout) == (0, "healthcheck: ok: alpha\n"), proc.stderr
+    gate = rc / "gateway-check"
+    script(gate, "echo gateway answers; exit 0")
+    assert health() == (0, "healthcheck: ok: alpha stack-gateway\n")
+    cases = [("echo 'stack-gateway: the gateway does not count alpha healthy: alpha: down'; exit 1",
+              "healthcheck: stack-gateway: stack-gateway: the gateway does not count alpha "
+              "healthy: alpha: down\n"),
+             ("sleep 30", "healthcheck: stack-gateway: check timed out after 2s\n"),
+             (None, "healthcheck: stack-gateway: no executable health check at /rc/gateway-check\n")]
+    for gate_body, want in cases:
+        script(gate, gate_body)
+        assert health() == (1, want), gate_body
 
-    cases = [("beta", "echo beta: database refused the login; exit 1",
-              "healthcheck: beta: beta: database refused the login\n"),
-             ("beta", "echo ollama unreachable; exit 2",
-              "healthcheck: beta: degraded: ollama unreachable\n"),
-             ("beta", "sleep 30", "healthcheck: beta: check timed out after 2s\n"),
-             ("beta", None, "healthcheck: beta: no executable health check at "
-                            "/rc/beta/data/check\n")]
-    for name, body, want in cases:
-        shutil.rmtree(rc / name, ignore_errors=True)
-        service(name, body)
-        proc = run_image(image, user, [], entrypoint=check, mounts=mount, env=env)
-        assert (proc.returncode, proc.stdout) == (1, want), (body, proc.stdout, proc.stderr)
+
+def test_python_services_healthcheck_ends_a_check_tree_that_ignores_sigterm(tmp_path):
+    """Step A review, finding 2, in the image (BusyBox sh, the image's Python): a self-check
+    and a descendant that both ignore SIGTERM are killed at BP_CHECK_TIMEOUT through
+    run-bounded, and the health check answers. A killed process left as a zombie (this
+    container has no init to reap it) counts as gone."""
+    image, user = own_images()["python-services"]
+    rc = tmp_path / "rc"
+    check = rc / "gateway-check"
+    check.parent.mkdir(parents=True)
+    check.write_text("#!/bin/sh\ntrap '' TERM\nsh -c 'trap \"\" TERM; echo $$ >> /tmp/pids; "
+                     "while :; do sleep 0.1; done' </dev/null >/dev/null 2>&1 &\n"
+                     "echo $$ >> /tmp/pids\nwhile :; do sleep 0.1; done\n")
+    check.chmod(0o755)
+    script = ("/opt/bp/bin/healthcheck; echo \"rc=$?\"; sleep 1; for p in $(cat /tmp/pids); do "
+              "s=$(cut -d' ' -f3 /proc/$p/stat 2>/dev/null); "
+              "[ -n \"$s\" ] && [ \"$s\" != Z ] && echo \"alive $p\"; done; echo end")
+    proc = run_image(image, user, ["-c", script], mounts=[f"type=bind,src={rc},dst=/rc,readonly"],
+                     env={"BP_SERVICE": "alpha", "BP_GATEWAY_SELF_CHECK": "/rc/gateway-check",
+                          "BP_CHECK_TIMEOUT": "1"}, timeout_s=60)
+    assert proc.stdout == "healthcheck: stack-gateway: check timed out after 1s\nrc=1\nend\n", \
+        (proc.stdout, proc.stderr)
+
+
+DETACHED_SERVER = """\
+import http.server, json, os, signal, sys
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+    def do_GET(self):
+        body = json.dumps({"status": "ok", "taxonomy_loaded": True}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+try:
+    srv = http.server.HTTPServer(("127.0.0.1", 8085), H)
+except OSError:
+    sys.exit(0)
+with open("/tmp/pids", "a") as f:
+    f.write(f"{os.getpid()}\\n")
+srv.serve_forever()
+"""
+
+DETACHING_RUN = """#!/bin/sh
+/usr/bin/python3 -I -c "import subprocess; subprocess.Popen(['/usr/bin/python3', '-I', \
+'/rc/detached_server.py'], start_new_session=True, stdin=subprocess.DEVNULL, \
+stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)"
+i=0; while [ $i -lt 50 ]; do /usr/bin/python3 -I -c "import socket; \
+socket.create_connection(('127.0.0.1', 8085), 0.2).close()" 2>/dev/null && break; \
+sleep 0.1; i=$((i+1)); done
+echo exited >> /tmp/exited
+exit 1
+"""
+
+GATEWAY_REAPS = r"""
+/opt/bp/libexec/stack-gateway 2>/tmp/gw.log & gw=$!
+i=0; until [ -s /tmp/exited ] || [ $i -ge 200 ]; do sleep 0.05; i=$((i+1)); done
+s=$(sed -n 1p /tmp/pids)
+sleep 0.3
+grep -q 'child subreaper: on' /tmp/gw.log && echo subreaper on || echo subreaper off
+[ "$(cut -d' ' -f4 /proc/$s/stat)" = "$gw" ] && echo server re-parented to the gateway
+sleep 3
+st=$(cut -d' ' -f3 /proc/$s/stat 2>/dev/null); echo "server after the restart: ${st:-gone}"
+/opt/bp/bin/healthcheck >/dev/null; echo "healthcheck rc=$?"
+kill -TERM $gw; wait $gw; echo "gateway rc=$?"
+for p in $(cat /tmp/pids); do
+  st=$(cut -d' ' -f3 /proc/$p/stat 2>/dev/null); [ -n "$st" ] && echo "left $p $st"
+done
+grep -c 'restart 1 in 1 s' /tmp/gw.log | sed 's/^/restart lines /'
+echo end
+"""
+
+
+def test_python_services_gateway_ends_what_a_failed_run_detached(tmp_path):
+    """Step A review 3, in the image under Docker's init and the stack's hardening (read-only,
+    no capability, no-new-privileges, the service's uid): a run that starts a loopback
+    server in a new session (start_new_session, which leaves its process group), ignoring
+    SIGTERM, and exits. The gateway is a child subreaper (prctl needs no capability), so the
+    server is re-parented to it rather than to docker-init, is ended before the restart, and
+    nothing of any run is left after the gateway stops; the health check is red meanwhile,
+    though the server answers the service's probe."""
+    image, user = own_images()["python-services"]
+    rc = tmp_path / "rc"
+    svc = rc / "services" / "alpha"
+    (svc / "data").mkdir(parents=True)
+    (rc / "detached_server.py").write_text(DETACHED_SERVER)
+    (svc / "run").write_text(DETACHING_RUN)
+    (svc / "data" / "check").write_text("#!/bin/sh\necho 'alpha: ok'\n")
+    (svc / "data" / "probe").write_text("path /health\nstatus 200\ncontains taxonomy_loaded\n")
+    for p in (svc / "run", svc / "data" / "check"):
+        p.chmod(0o755)
+    rc.chmod(0o755)
+    proc = run_image(image, user, ["-c", GATEWAY_REAPS], init=True,
+                     mounts=[f"type=bind,src={rc},dst=/rc,readonly"],
+                     env={"BP_SERVICE": "alpha", "BP_SERVICES_DIR": "/rc/services",
+                          "BP_GATEWAY_FORWARD": "8180:8085", "BP_GATEWAY_STOP_GRACE": "1"},
+                     timeout_s=90)
+    assert proc.stdout == ("subreaper on\nserver re-parented to the gateway\n"
+                           "server after the restart: gone\nhealthcheck rc=1\ngateway rc=0\n"
+                           "restart lines 1\nend\n"), (proc.stdout, proc.stderr)
 
 
 def test_workspace_healthcheck_fails_closed():
@@ -199,7 +342,15 @@ def test_workspace_healthcheck_fails_closed():
     assert proc.returncode == 1
     assert proc.stdout.startswith("healthcheck: cannot read the token at "
                                   "/secrets/project-state/token"), proc.stdout
+    # A token others can read is refused by the one reader (step A review 4).
     proc = run_image(image, user, [], entrypoint=check, env={"BP_STATE_TOKEN": "/etc/hostname"})
+    assert proc.returncode == 1
+    assert proc.stdout == ("healthcheck: cannot read the token at /etc/hostname: can be read or "
+                           "written by others (mode 0644); refused\n"), proc.stdout
+    # A token under the rule, and nothing listening.
+    proc = run_image(image, user, ["-c", "printf 'EXAMPLE-token' > /tmp/token; chmod 0440 "
+                                         "/tmp/token; BP_STATE_TOKEN=/tmp/token "
+                                         "/opt/bp/bin/healthcheck"])
     assert proc.returncode == 1
     assert proc.stdout.startswith("healthcheck: GET /v1/summary failed: ConnectionRefusedError"), \
         proc.stdout
@@ -219,11 +370,12 @@ def test_front_healthcheck_fails_closed():
 
 
 def test_long_running_roles_start_their_supervisor_or_server():
-    """Task 1.5: -python-services runs s6-overlay's /init; since Task 1.7 (plan
-    Revision 6, call 3) -front does too, and s6 runs Caddy on its Caddyfile and
-    bphome; the placeholder start scripts that refused to run are gone."""
+    """-front runs s6-overlay's /init (Task 1.7, plan Revision 6, call 3), and s6 runs
+    Caddy on its Caddyfile and bphome; -python-services runs its gateway, which starts
+    BP_SERVICE's run script as its one child (plan Revision 8, call 1; docker-init is
+    PID 1 through compose's init: true); the placeholder start scripts are gone."""
     images = own_images()
-    want = {"python-services": '["/init"]', "front": '["/init"]',
+    want = {"python-services": '["/opt/bp/libexec/stack-gateway"]', "front": '["/init"]',
             "workspace": '["/opt/bp/libexec/bp-project-state"]'}
     for role, entrypoint in want.items():
         image, user = images[role]
@@ -247,7 +399,8 @@ def test_long_running_roles_start_their_supervisor_or_server():
 
 
 def test_pinned_third_party_versions_are_what_ships():
-    """s6-overlay is the version build/third-party.lock pins; Caddy is the version
+    """s6-overlay is the version build/third-party.lock pins (-front only since plan
+    Revision 8, step A; -python-services has no s6); Caddy is the version
     build/caddy/go.mod pins, built from source with the locked Go and the fixed
     modules, and the runtime image carries no Go toolchain."""
     import tomllib
@@ -256,7 +409,7 @@ def test_pinned_third_party_versions_are_what_ships():
                           (REPO_ROOT / "build" / "caddy" / "go.mod").read_text(), re.M)[1]
     images = own_images()
     # s6-overlay-[0-9]*: the overlay itself, not its s6-overlay-helpers package.
-    for role in ("python-services", "front"):
+    for role in ("front",):
         image, user = images[role]
         proc = run_image(image, user, ["-c", "ls -d /package/admin/s6-overlay-[0-9]*"])
         assert proc.stdout.split() == [

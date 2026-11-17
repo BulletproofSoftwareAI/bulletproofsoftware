@@ -132,6 +132,7 @@ def test_step_refuses_a_bad_list(env, content, message):
 def test_step_stops_on_a_placeholder_with_the_helper_code(env):
     (env.root / "postgres").mkdir()
     (env.root / "postgres" / "superuser").write_text("changeme\n")
+    (env.root / "postgres" / "superuser").chmod(0o640)  # the reader's rule (review 4)
     proc = env.run(STEP)
     assert proc.returncode == 3, proc.stderr
     assert "placeholder secret refused" in proc.stderr
@@ -261,10 +262,18 @@ def test_healthcheck_passes_only_with_every_secret_in_place(env):
 
 def test_healthcheck_fails_on_a_wrong_mode(env):
     assert env.run(STEP).returncode == 0
+    # A mode the reader allows (owner read only) is still not the 0440 init writes.
+    (env.root / "qdrant" / "api-key").chmod(0o400)
+    proc = env.run(HEALTH)
+    assert proc.returncode == 1
+    assert "qdrant/api-key has mode -r--------" in proc.stdout
+    # One others can read is refused by the reader before the mode is looked at
+    # (step A review 4).
     (env.root / "qdrant" / "api-key").chmod(0o444)
     proc = env.run(HEALTH)
     assert proc.returncode == 1
-    assert "qdrant/api-key has mode -r--r--r--" in proc.stdout
+    assert ("qdrant/api-key is not usable: secret qdrant/api-key can be read or written by "
+            "others (mode 0444); refused") in proc.stdout, proc.stdout
 
 
 def test_healthcheck_fails_on_a_placeholder(env):
@@ -322,7 +331,9 @@ def test_healthcheck_checks_every_copy_and_derived_secret(env):
     copy.write_text(original)
     copy.chmod(0o444)
     proc = env.run(HEALTH)
-    assert proc.returncode == 1 and "bphome/postgres-superuser has mode -r--r--r--" in proc.stdout
+    assert proc.returncode == 1 and ("bphome/postgres-superuser is not usable: secret "
+                                     "bphome/postgres-superuser can be read or written by others "
+                                     "(mode 0444); refused") in proc.stdout, proc.stdout
     copy.chmod(0o440)
     (env.root / "bphome" / "qdrant-token").unlink()
     proc = env.run(HEALTH)
@@ -455,6 +466,7 @@ def test_token_step_refuses_an_absent_or_placeholder_key(env, key, code, message
     if key is not None:
         (env.root / "qdrant").mkdir()
         (env.root / "qdrant" / "api-key").write_text(key)
+        (env.root / "qdrant" / "api-key").chmod(0o640)  # the reader's rule (review 4)
     proc = env.run(TOKEN_STEP)
     assert proc.returncode == code, proc.stderr
     assert message in proc.stderr
@@ -600,6 +612,48 @@ def test_stores_runs_each_step_once_and_skips_marked_steps(stores):
         "init: first start of the stores complete (2 steps: 0 run, 2 skipped)"
     assert not (stores.marks / "log.1").exists()
     assert stores.hidden() == []
+
+
+def mode(path: Path) -> int:
+    return stat.S_IMODE(path.lstat().st_mode)
+
+
+def test_stores_markers_are_readable_by_the_front_door_and_nothing_else_is(stores):
+    """Plan Revision 8, step A: -front mounts the marker directory read-only (a subpath of the
+    state volume, whose root stays 0700) and lights first start from the markers, so the
+    directory is 0755 and each marker 0644. The log, temporary files and check results keep
+    the runner's umask 077."""
+    stores.step("10-alpha.sh", check="exit 0")
+    stores.step("20-beta.sh")
+    stores.state.chmod(0o700)
+    first = stores.run()
+    assert first.returncode == 0, first.stderr
+    assert mode(stores.state) == 0o700
+    assert mode(stores.marks) == 0o755
+    assert {p.name: mode(p) for p in stores.marks.iterdir()} == {
+        "alpha.done": 0o644, "beta.done": 0o644, "log": 0o600}
+    again = stores.run()
+    assert again.returncode == 0, again.stderr
+    assert stores.events()[-2:] == [("alpha", "skipped"), ("beta", "skipped")]
+    assert {p.name: mode(p) for p in stores.marks.iterdir()} == {
+        "alpha.done": 0o644, "beta.done": 0o644, "log": 0o600}
+
+
+def test_stores_opens_up_markers_written_before_the_front_door_read_them(stores):
+    """A state volume from before step A has a 0700 directory and 0600 markers. The next run
+    (every `up` reruns firststart) makes them readable, whether or not the step has a check,
+    without rerunning a step."""
+    stores.step("10-alpha.sh", check="exit 0")
+    stores.step("20-beta.sh")
+    stores.marks.mkdir(mode=0o700)
+    for name in ("alpha", "beta"):
+        stores.marker(name).write_text("2026-11-15T00:00:00Z\n")
+        stores.marker(name).chmod(0o600)
+    proc = stores.run()
+    assert proc.returncode == 0, proc.stderr
+    assert (stores.runs("alpha"), stores.runs("beta")) == (0, 0)
+    assert mode(stores.marks) == 0o755
+    assert (mode(stores.marker("alpha")), mode(stores.marker("beta"))) == (0o644, 0o644)
 
 
 def test_stores_runner_killed_inside_a_step_leaves_no_marker(stores):
@@ -1092,6 +1146,7 @@ def qdrant_key(env) -> str:
     value = "EXAMPLEqdrantkey" + "x" * 27
     (env.root / "firststart").mkdir()
     (env.root / "firststart" / "qdrant-api-key").write_text(value)
+    (env.root / "firststart" / "qdrant-api-key").chmod(0o640)  # the reader's rule (review 4)
     return value
 
 
@@ -1383,6 +1438,8 @@ def pg(tmp_path, monkeypatch):
     (root / "firststart").mkdir(parents=True)
     (root / "firststart" / "postgres-superuser").write_text(PG_SUPERUSER)
     (root / "firststart" / "postgres-bp-health").write_text(PG_PROBE)
+    for name in ("postgres-superuser", "postgres-bp-health"):  # the reader's rule (review 4)
+        (root / "firststart" / name).chmod(0o640)
     calls = tmp_path / "helper-calls"
     wrapper = tmp_path / "secret-wrapper"
     wrapper.write_text(f'#!/bin/sh\necho "$*" >> "{calls}"\nexec /bin/sh "{SECRET}" "$@"\n')

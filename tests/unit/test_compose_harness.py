@@ -362,3 +362,42 @@ def test_the_seed_user_owns_work_in_the_init_image():
             if line.strip() and not line.startswith("#")]
     work = [r for r in rows if r[0] == "work"]
     assert work and f"{work[0][1]}:{work[0][2]}" == ch.WORK_SEED_USER
+
+
+# --- signalling a service's process (plan Revision 8: no s6 in service containers) --------
+
+
+def test_signal_command_passes_the_command_line_and_signal_as_arguments():
+    """The service's command line and the signal reach the script as arguments, never pasted
+    into it; only the signals the container tests use are accepted, for known services."""
+    argv = ch.signal_command("event-router", "STOP")
+    assert argv[:2] == ["sh", "-c"] and argv[3:] == [
+        "signal", ch.SERVICE_COMMANDS["event-router"], "STOP"]
+    assert ch.SERVICE_COMMANDS["event-router"] not in argv[2]
+    assert '"$1 "*' in argv[2] and 'kill -"$2"' in argv[2]
+    for sig in ("STOP", "CONT", "KILL", "TERM"):
+        assert ch.signal_command("event-router", sig)[-1] == sig
+    with pytest.raises(ValueError, match="no command line is known"):
+        ch.signal_command("python-services", "STOP")
+    for bad in ("9", "SIGKILL", "STOP; echo injected", ""):
+        with pytest.raises(ValueError, match="signal must be one of"):
+            ch.signal_command("event-router", bad)
+
+
+def test_signal_command_matches_only_the_service_process(tmp_path):
+    """Run against a fake /proc layout: the script picks the process whose command line
+    starts with the service's, not the gateway, not a check, not a longer name."""
+    script = ch.signal_command("event-router", "STOP")[2]
+    fake = script.replace("/proc/", f"{tmp_path}/proc/").replace(
+        'kill -"$2" "$p" && echo "$p"', 'echo "$p"')
+    cmdlines = {"8": "/usr/bin/python3\0-I\0/opt/bp/libexec/stack-gateway\0",
+                "22": ch.SERVICE_COMMANDS["event-router"].replace(" ", "\0") + "\0",
+                "30": "/usr/bin/python3\0-I\0/opt/bp/services/event-router/data/check\0",
+                "31": "/opt/bp/event-router/venv/bin/python3\0-I\0/opt/bp/libexec/"
+                      "event-router-serve-other\0"}
+    for pid, text in cmdlines.items():
+        (tmp_path / "proc" / pid).mkdir(parents=True)
+        (tmp_path / "proc" / pid / "cmdline").write_text(text)
+    proc = subprocess.run(["sh", "-c", fake, "signal", ch.SERVICE_COMMANDS["event-router"], "STOP"],
+                          capture_output=True, text=True, timeout=30)
+    assert (proc.returncode, proc.stdout.split()) == (0, ["22"]), proc.stderr

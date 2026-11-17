@@ -18,7 +18,9 @@
 #   ^[a-z0-9][a-z0-9-]*$) in lexical order, each with /bin/sh, and marks each one
 #   done: <state>/firststart/<name>.done is written only after the step exits 0,
 #   as a temporary file in the same directory, flushed, then renamed. The marker is
-#   keyed by <name>, so renumbering a step does not rerun it. A marked step is
+#   keyed by <name>, so renumbering a step does not rerun it. The marker directory
+#   is 0755 and each marker 0644: -front reads them, through a read-only mount of
+#   that directory alone, for its first-start light. A marked step is
 #   skipped, unless NN-<name>.check exists beside it and exits non-zero: the marker
 #   is then stale (the store lost what the step made), so it is removed and the
 #   step runs again. A step killed before its marker runs again in full on the next
@@ -193,6 +195,7 @@ mark_done() {
   rm -f -- "$tmp"
   (set -C && printf '%s\n' "$now" > "$tmp") 2>/dev/null || \
     die 5 "cannot write the marker of $1 in $MARKS"
+  chmod 0644 "$tmp" || die 5 "cannot make the marker of $1 readable"
   sync || die 5 "cannot flush the marker of $1"
   mv -f -- "$tmp" "$MARKS/$1.done" || die 5 "cannot publish the marker of $1"
   tmp=
@@ -219,11 +222,19 @@ check_state() {
   probe=$MARKS/.probe.$$
   (set -C && : > "$probe") 2>/dev/null || die 5 "state directory $MARKS is not writable"
   rm -f -- "$probe"
+  # -front mounts this directory alone, read-only (a subpath of the state volume, whose
+  # root stays 0700), and reads the markers for its first-start light: the directory is
+  # 0755 and every marker 0644. The log and every other file keep umask 077. This comes
+  # after the write probe, so a directory made read-only is refused, not opened up.
+  chmod 0755 "$MARKS" || die 5 "cannot make $MARKS readable"
   check_log_files
 }
 
-# skip NAME FILE: report and log a marked step that is not run.
+# skip NAME FILE: report and log a marked step that is not run. Its marker (a regular
+# file, checked by the caller) is made readable, as mark_done makes a new one, so a
+# marker written before -front read them counts too.
 skip() {
+  chmod 0644 "$MARKS/$1.done" || die 5 "cannot make the marker of $1 readable"
   printf '%s: %s skipped (marked done)\n' "$PROG" "$2" >&2
   log_event "$1" skipped
   skipped=$((skipped + 1))

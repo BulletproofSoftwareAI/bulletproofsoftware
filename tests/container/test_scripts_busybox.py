@@ -1,9 +1,11 @@
 """The shell scripts under BusyBox sh, as they run in a Wolfi or Alpine base.
 
-BP_BUSYBOX_IMAGE names a locally available image whose /bin/sh is BusyBox
-(the container never pulls and has no network). The test fails when it is
-unset. The scripts are mounted read-only and run as a non-root user with an
-extra group, like -init.
+BP_BUSYBOX_IMAGE names a locally available image whose /bin/sh is BusyBox and
+which has /usr/bin/python3 (lib/secret reads every secret through secretfile.py,
+step A review 4; every role image has both, redis:7-alpine has no Python), by
+default the init image of this checkout (dev.env). The container never pulls and
+has no network. The scripts are mounted read-only and run as a non-root user with
+an extra group, like -init.
 """
 
 from __future__ import annotations
@@ -39,12 +41,14 @@ r() {{
   printf '%s\\t%s\\t%s\\t%s\\n' "$label" "$rc" "$(tr '\\n' '|' < /t/out)" "$(tr '\\n' '|' < /t/err)"
 }}
 r shell readlink -f /bin/sh
+r python test -x /usr/bin/python3
 r gen1 sh $S --generate memory k
 r gen2 sh $S --generate memory k
 r read sh $S memory k
 r filestat stat -c '%a %g' /t/secrets/memory/k
 r dirstat stat -c '%a %g' /t/secrets/memory
 printf 'changeme-governance-key\\n' > /t/secrets/memory/p
+chmod 0640 /t/secrets/memory/p
 r placeholder sh $S memory p
 r copy1 sh $S --copy memory k home
 r copy2 sh $S --copy memory k home
@@ -62,6 +66,13 @@ r putread sh $S home tok
 r putbad sh -c 'printf "tok\\303\\251n" | sh /opt/bp/lib/secret --put home bad'
 r putph sh -c 'printf changeme | sh /opt/bp/lib/secret --put home ph'
 r absent sh $S memory nope
+sh $S --generate memory m 2>/dev/null
+chmod 0444 /t/secrets/memory/m
+r mode444 sh $S memory m
+chmod 0660 /t/secrets/memory/m
+r mode660 sh $S memory m
+chmod 0640 /t/secrets/memory/m
+r mode640 sh $S memory m
 r traversal sh $S ../etc passwd
 r foreign sh $S --generate foreign k
 r nogroups env BP_SECRET_GROUPS=/t/none sh $S --generate memory z
@@ -75,9 +86,7 @@ r deflist sh $V
 
 
 def test_scripts_under_busybox_sh(tmp_path):
-    image = os.environ.get("BP_BUSYBOX_IMAGE")
-    if not image:
-        pytest.fail("set BP_BUSYBOX_IMAGE to a locally available image whose /bin/sh is BusyBox")
+    image = os.environ.get("BP_BUSYBOX_IMAGE") or dev_images()["BP_INIT_IMAGE"]
     if shutil.which("docker") is None:
         pytest.fail("docker is not on PATH")
     run_id = uuid.uuid4().hex[:12]
@@ -111,7 +120,9 @@ def test_scripts_under_busybox_sh(tmp_path):
         name, rc, out, err = line.split("\t")
         res[name] = (int(rc), out, err)
 
-    assert res["shell"][1] == "/bin/busybox|", "the image's /bin/sh is not BusyBox"
+    # Alpine has /bin/busybox, Wolfi (the init image) /usr/bin/busybox.
+    assert res["shell"][1] in ("/bin/busybox|", "/usr/bin/busybox|"), "/bin/sh is not BusyBox"
+    assert res["python"][0] == 0, f"{image} has no /usr/bin/python3, which lib/secret reads with"
     assert res["gen1"] == (0, "", "secret: generated memory/k|")
     assert res["gen2"] == (0, "", "secret: kept memory/k|")
     rc, out, _ = res["read"]
@@ -135,6 +146,10 @@ def test_scripts_under_busybox_sh(tmp_path):
     assert res["putbad"][0] == 3 and "contains a non-ASCII byte" in res["putbad"][2]
     assert res["putph"][0] == 3 and "matches a known placeholder" in res["putph"][2]
     assert res["absent"][0] == 4
+    # The one reader's mode rule under BusyBox (step A review 4).
+    assert res["mode444"][:2] == (5, "") and "(mode 0444); refused" in res["mode444"][2]
+    assert res["mode660"][:2] == (5, "") and "(mode 0660); refused" in res["mode660"][2]
+    assert res["mode640"][0] == 0 and len(res["mode640"][1]) == 44, res["mode640"]
     assert res["traversal"][0] == 2
     assert res["foreign"][0] == 5 and "cannot set group" in res["foreign"][2]
     assert res["nogroups"][0] == 2 and "secret group map /t/none is missing" in res["nogroups"][2]

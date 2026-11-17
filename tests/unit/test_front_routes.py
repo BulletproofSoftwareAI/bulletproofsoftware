@@ -34,7 +34,18 @@ def test_caddy_sends_exactly_the_home_routes_to_bphome():
     assert re.search(r'^\t\theader @write Allow "GET, HEAD"$', block, re.M)
     assert re.search(r'respond @write "method not allowed" 405', block)
     assert block.rstrip().endswith("reverse_proxy 127.0.0.1:8001")
-    assert "reverse_proxy python-services:8099" not in text, "/healthz still goes to the gateway"
+    assert not re.search(r"reverse_proxy \S+:8099", text), "/healthz still goes to a gateway"
+
+
+def test_each_service_api_goes_to_its_own_gateway():
+    """Plan Revision 8, call 9: /api/<svc>/* goes to that service's own container, through its
+    gateway's relay on :8180 (the prefix is stripped); no route names the old shared
+    container."""
+    text = CADDYFILE.read_text()
+    routes = re.findall(r"^\thandle_path /api/([a-z0-9-]+)/\* \{\n\t\treverse_proxy (\S+)\n\t\}$",
+                        text, re.M)
+    assert routes == [("event-router", "event-router:8180")], routes
+    assert "python-services" not in text
 
 
 def test_front_health_check_asks_healthz_front():

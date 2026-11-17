@@ -18,14 +18,22 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ETC = REPO_ROOT / "images" / "init" / "rootfs" / "opt" / "bp" / "etc"
 CONTAINER_TESTS = REPO_ROOT / "tests" / "container"
+# The -python-services image's services (plan Revision 8, calls 1 and 2).
+PY_ROOTFS = REPO_ROOT / "images" / "python-services" / "rootfs"
+PY_SERVICES = PY_ROOTFS / "opt" / "bp" / "services"
 
 # firststart (Task 2.1, spec call 1): the second one-shot, on the init image, running the
 # store steps (init stores).
-SERVICES = {"init", "firststart", "postgres", "qdrant", "valkey", "python-services", "workspace",
+# Plan Revision 8: one container per service; python-services became event-router (call 9).
+SERVICES = {"init", "firststart", "postgres", "qdrant", "valkey", "event-router", "workspace",
             "front"}
 ONE_SHOT = {"init", "firststart"}
 STORES = {"postgres", "qdrant", "valkey"}
 OWN_ROLES = {"init", "python-services", "workspace", "front"}
+# The one container of each role image that carries its build: key (Revision 8, call 11): the
+# others run the same image: and have no build: key, the firststart pattern.
+ROLE_BUILDER = {"init": "init", "python-services": "event-router", "workspace": "workspace",
+                "front": "front"}
 OWN_IMAGE = "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-{role}:{tag}"
 OWN_IMAGE_VARS = {"init": "BP_INIT_IMAGE", "python-services": "BP_PYTHON_SERVICES_IMAGE",
                   "workspace": "BP_WORKSPACE_IMAGE", "front": "BP_FRONT_IMAGE"}
@@ -51,7 +59,7 @@ VENDOR_IMAGES = {
 VENDOR_USERS = {"postgres": "999:999", "qdrant": "1000:1000", "valkey": "999:1000"}
 # Which secrets directory (secret-groups service) each container mounts.
 SECRET_DIRS = {"postgres": "postgres", "qdrant": "qdrant", "valkey": "valkey",
-               "python-services": "event-router", "workspace": "project-state",
+               "event-router": "event-router", "workspace": "project-state",
                "front": "bphome", "firststart": "firststart"}
 # The work volume (Task 1.8): the conductor's runs, written by the terminal's user bp
 # from Milestone 4 on, read in this build only by the exporter in -workspace.
@@ -192,7 +200,8 @@ def test_test_override_gives_one_random_loopback_port():
 
 def test_test_override_never_pulls_own_images():
     for role in OWN_ROLES:
-        assert services(merged())[role].get("pull_policy") == "never", role
+        for name, spec in role_containers(merged())[role].items():
+            assert spec.get("pull_policy") == "never", (role, name)
     for store in STORES:
         assert services(merged())[store].get("pull_policy") in (None, "missing"), store
 
@@ -351,8 +360,16 @@ def test_stores_accept_only_scoped_probe_credentials():
 
 
 def test_own_images_use_the_in_image_check():
-    for role in ("python-services", "workspace", "front"):
-        assert services(base())[role]["healthcheck"]["test"] == ["CMD", "/opt/bp/bin/healthcheck"]
+    """Every long-running container of an own image runs its image's check (Revision 8: every
+    container of the -python-services image, not only the first)."""
+    checked = set()
+    for role in OWN_ROLES:
+        for name, spec in role_containers(base())[role].items():
+            if name in ONE_SHOT:
+                continue
+            assert spec["healthcheck"]["test"] == ["CMD", "/opt/bp/bin/healthcheck"], name
+            checked.add(name)
+    assert checked == set(long_running(base())) - STORES
 
 
 # --- networks ------------------------------------------------------------------------
@@ -578,23 +595,140 @@ def test_tmpfs_owner_options_match_the_service_user():
                     (name, path, opts)
 
 
+def role_containers(cfg: dict) -> dict[str, dict[str, dict]]:
+    """Per own role, every container that runs its image (plan Revision 8, call 11)."""
+    out: dict[str, dict[str, dict]] = {}
+    for role, builder in ROLE_BUILDER.items():
+        image = services(cfg)[builder]["image"]
+        out[role] = {n: s for n, s in services(cfg).items() if s.get("image") == image}
+    return out
+
+
+def python_service_containers(cfg: dict) -> dict[str, dict]:
+    """Every container that runs the -python-services image (plan Revision 8, call 1)."""
+    return role_containers(cfg)["python-services"]
+
+
 def test_only_the_s6_run_tmpfs_is_exec():
     """s6-overlay execs /run/s6/basedir/bin/init, which Docker's default noexec tmpfs
-    refuses (found 2026-11-08). The /run of each container that s6 supervises, owned by
-    that container's uid, is the only exec tmpfs in the stack: -python-services, and
-    since Task 1.7 -front (plan Revision 6, call 3: s6 runs Caddy and bphome as 7200).
+    refuses (found 2026-11-08). Since plan Revision 8 (call 1) only -front runs s6 (Caddy
+    and bphome as 7200, Revision 6 call 3), so its /run, owned by 7200, is the only exec
+    tmpfs in the stack. Every service container of the -python-services image has no s6
+    and exactly one tmpfs, a noexec /tmp, and Docker's own init as PID 1 (init: true).
     Every /tmp stays noexec."""
-    s6_runs = {"python-services": "7100", "front": "7200"}
+    s6_runs = {"front": "7200"}
     for files in (("compose.yaml",), ("compose.yaml", "compose.test.yaml")):
-        for name, spec in services(config(*files)).items():
+        cfg = config(*files)
+        for name, spec in services(cfg).items():
             for entry in spec.get("tmpfs") or []:
                 path, _, opts = entry.partition(":")
                 if "exec" in opts.split(","):
                     assert name in s6_runs and path == "/run", (name, entry)
+        containers = python_service_containers(cfg)
+        assert containers, "no container runs the -python-services image"
+        for name, spec in containers.items():
+            assert spec["tmpfs"] == ["/tmp"], (name, spec.get("tmpfs"))
+            assert spec.get("init") is True, name
+            # The gateway, the entrypoint, starts the one service compose names (call 1).
+            env = spec.get("environment") or {}
+            assert (PY_SERVICES / env.get("BP_SERVICE", "-") / "run").is_file(), (name, env)
+            assert re.fullmatch(r"8180:[0-9]+", env.get("BP_GATEWAY_FORWARD", "")), (name, env)
     for name, uid in s6_runs.items():
         spec = services(base())[name]
         assert spec["tmpfs"] == [f"/run:uid={uid},gid={uid},mode=0700,exec", "/tmp"], name
         assert spec["user"] == f"{uid}:{uid}", name
+
+
+# --- one container per service (plan Revision 8) ----------------------------------------
+
+# Call 2: the uid of each service container (the -python-services image's table
+# images/python-services/rootfs/opt/bp/etc/services) and the port its service binds on its
+# own loopback; the gateway relays :8180 to it and answers health on :8099.
+SERVICE_UIDS = {"event-router": "7100"}
+LOOPBACK_PORTS = {"event-router": 8085}
+# Call 4: who may reach each service through its gateway (BP_GATEWAY_ALLOW), only what is
+# built. Every service allows front; a component task adds its callers (Task 2.7 adds
+# a2a-gateway to event-router, Task 2.4 adds event-router to its targets).
+REACH = {"event-router": ["front"]}
+# One-shots that share a uid by design (Revision 7): both are the init image as 7000.
+SHARED_UID = {"init", "firststart"}
+
+
+def image_services_table() -> dict[str, str]:
+    rows = [line.split() for line in (PY_ROOTFS / "opt" / "bp" / "etc" / "services").read_text()
+            .splitlines() if line.strip() and not line.lstrip().startswith("#")]
+    assert all(len(r) == 2 for r in rows), rows
+    return dict(rows)
+
+
+def test_one_service_per_container():
+    """Calls 1 and 5: each -python-services container names itself in BP_SERVICE (the gateway
+    runs exactly that service), mounts exactly its own secrets directory, has Docker's init as
+    PID 1, and no string it sees at start names another service's secrets, data or service
+    directory."""
+    names = set(SERVICE_UIDS) | set(image_services_table())
+    for cfg in (base(), merged()):
+        containers = python_service_containers(cfg)
+        assert set(containers) == set(SERVICE_UIDS)
+        for name, spec in containers.items():
+            env = spec.get("environment") or {}
+            assert env.get("BP_SERVICE") == name, (name, env)
+            assert (PY_SERVICES / name / "run").is_file(), name
+            assert spec.get("init") is True, name
+            assert [(m["target"], m.get("read_only"), (m.get("volume") or {}).get("subpath"))
+                    for m in secret_mounts(spec)] == [(f"/secrets/{name}", True, name)], name
+            assert SECRET_DIRS[name] == name
+            seen = strings_of(spec) + [str(v.get("target", "")) for v in spec.get("volumes") or []]
+            for other in names - {name}:
+                path = re.compile(rf"/(?:secrets|data|opt/bp/services)/{re.escape(other)}(?![a-z0-9-])")
+                assert not [s for s in seen if path.search(s)], (name, other)
+            for vol in spec.get("volumes") or []:
+                if vol.get("source") != "secrets":
+                    assert vol["source"] == f"{name}-data" and vol["target"] == f"/data/{name}", \
+                        (name, vol)
+
+
+def test_service_uids_are_distinct_and_match_the_image_table():
+    """Call 2: compose user: equals the image's services table (uid = gid) for every
+    -python-services container; no two containers share a uid except init and firststart;
+    no service uid is a secret group."""
+    assert image_services_table() == SERVICE_UIDS
+    cfg = base()
+    for name, spec in python_service_containers(cfg).items():
+        uid = SERVICE_UIDS[name]
+        assert spec["user"] == f"{uid}:{uid}", (name, spec["user"])
+    uids: dict[str, list[str]] = {}
+    # Our own containers. The vendor stores keep their images' users, pinned by VENDOR_USERS
+    # (postgres and valkey are both uid 999 in their images; each still mounts only its own
+    # secrets directory, with its own group).
+    for name, spec in services(cfg).items():
+        if name in STORES:
+            continue
+        uids.setdefault(spec["user"].split(":")[0], []).append(name)
+    for uid, holders in uids.items():
+        assert len(holders) == 1 or set(holders) == SHARED_UID, (uid, holders)
+    gids = {gid for _, gid in read_table("secret-groups")}
+    assert not gids & set(SERVICE_UIDS.values())
+    assert not gids & set(uids), gids & set(uids)
+
+
+def test_reachability_matches_the_design():
+    """Calls 3 and 4: every service container's gateway relays :8180 to its own loopback port
+    and answers health on :8099 (the default; nothing overrides it, nor where it listens),
+    and BP_GATEWAY_ALLOW is exactly the design's reachability row. Each service joins only
+    internal and publishes nothing."""
+    for cfg in (base(), merged()):
+        for name, spec in python_service_containers(cfg).items():
+            env = spec.get("environment") or {}
+            assert env["BP_GATEWAY_FORWARD"] == f"8180:{LOOPBACK_PORTS[name]}", name
+            assert "BP_GATEWAY_HEALTH" not in env and "BP_GATEWAY_LISTEN" not in env, name
+            assert env["BP_GATEWAY_ALLOW"].split(",") == REACH[name], name
+            assert set(spec["networks"]) == {"internal"}, name
+            assert not spec.get("ports") and not spec.get("expose"), name
+    assert set(REACH) == set(SERVICE_UIDS) == set(LOOPBACK_PORTS)
+    gateway = (PY_ROOTFS / "opt" / "bp" / "libexec" / "stack-gateway").read_text()
+    assert 'env.get("BP_GATEWAY_HEALTH", "8099")' in gateway
+    assert 'env.get("BP_GATEWAY_LISTEN", "0.0.0.0")' in gateway
 
 
 def test_qdrant_writable_tmpfs_carry_its_user():
@@ -671,14 +805,17 @@ def test_firststart_is_the_init_image_running_the_store_steps():
 
 def test_state_volume_has_one_writer_and_the_init_image_owns_it():
     """Task 2.1, spec call 5: firststart writes /state; init mounts it read-only for the
-    volume check; no other service mounts it. Its root is init's uid, 0700, made in the image
-    at both mount points so a fresh volume gets that owner whichever container mounts it
-    first (a mount point the image lacks is root 0755: measured 2026-11-15)."""
+    volume check. Its root is init's uid, 0700, made in the image at both mount points so a
+    fresh volume gets that owner whichever container mounts it first (a mount point the image
+    lacks is root 0755: measured 2026-11-15). Plan Revision 8, step A: front mounts only the
+    marker directory, read-only, by subpath, for the first-start light."""
     for cfg in (base(), merged()):
-        users = {n: (v["target"], bool(v.get("read_only")))
+        users = {n: (v["target"], bool(v.get("read_only")), (v.get("volume") or {}).get("subpath"))
                  for n, s in services(cfg).items() for v in s.get("volumes") or []
                  if v.get("source") == "state"}
-        assert users == {"firststart": ("/state", False), "init": ("/mnt/volumes/state", True)}
+        assert users == {"firststart": ("/state", False, None),
+                         "init": ("/mnt/volumes/state", True, None),
+                         "front": ("/state/firststart", True, "firststart")}
     assert ["state", "7000", "7000", "0700"] in read_table("volume-owners")
     dockerfile = (REPO_ROOT / "images" / "init" / "Dockerfile").read_text()
     assert re.search(r"mkdir -p /state && chown 7000:7000 /state && chmod 0700 /state",
@@ -698,32 +835,43 @@ def test_firststart_holds_exactly_the_three_copies():
 # --- order and images ----------------------------------------------------------------
 
 
-def test_dependencies():
-    cfg = base()
-    for name, spec in services(cfg).items():
-        deps = spec.get("depends_on") or {}
-        if name == "init":
-            assert not deps
-            continue
-        assert deps["init"]["condition"] == "service_completed_successfully", name
-    py = services(cfg)["python-services"]["depends_on"]
-    assert {s: py[s]["condition"] for s in STORES} == {s: "service_healthy" for s in STORES}
-    assert services(cfg)["front"]["depends_on"]["python-services"]["condition"] == "service_healthy"
+DONE, HEALTHY = "service_completed_successfully", "service_healthy"
+# Plan Revision 8, call 7: what each container waits for. init plus, per service, a healthy
+# condition for each service or store it calls at start and firststart completed when it uses
+# a store or a store step's output. Every row is pinned exactly, so a component task adds its
+# own row (step B, call 10 d).
+DEPENDS = {
+    "init": {},
+    "firststart": {"init": DONE, "postgres": HEALTHY, "qdrant": HEALTHY},
+    "postgres": {"init": DONE},
+    "qdrant": {"init": DONE},
+    "valkey": {"init": DONE},
+    # SQLite on its own volume, nothing else at start.
+    "event-router": {"init": DONE},
     # The exporter needs nothing but its token; -front does not wait for it (the band
     # says so while it is down).
-    assert set(services(cfg)["workspace"]["depends_on"]) == {"init"}
-    assert "workspace" not in services(cfg)["front"]["depends_on"]
+    "workspace": {"init": DONE},
+    # The front door opens only after first start (Review Focus 1), and waits for no
+    # service: one broken service would otherwise keep the dashboard, and its red light,
+    # out of sight.
+    "front": {"init": DONE, "firststart": DONE},
+}
+
+
+def test_dependencies():
+    for cfg in (base(), merged()):
+        assert set(DEPENDS) == set(services(cfg))
+        for name, spec in services(cfg).items():
+            deps = spec.get("depends_on") or {}
+            assert {s: d["condition"] for s, d in deps.items()} == DEPENDS[name], name
+    cfg = base()
     assert services(cfg)["init"]["restart"] == "no"
-    # Task 2.1, spec calls 1 and 2: firststart waits for init and the two stores its steps
-    # use (not Valkey); only python-services waits for firststart, and front waits through it.
-    fs = services(cfg)["firststart"]["depends_on"]
-    assert {s: fs[s]["condition"] for s in fs} == {
-        "init": "service_completed_successfully", "postgres": "service_healthy",
-        "qdrant": "service_healthy"}
     assert services(cfg)["firststart"]["restart"] == "no"
-    assert py["firststart"]["condition"] == "service_completed_successfully"
+    # Task 2.1, spec calls 1 and 2 (Revision 8, call 7): firststart waits for init and the
+    # two stores its steps use (not Valkey); its waiters are front plus the store users
+    # (none among the services built so far).
     waiters = {n for n, s in services(cfg).items() if "firststart" in (s.get("depends_on") or {})}
-    assert waiters == {"python-services"}
+    assert waiters == {"front"}
     for name in long_running(cfg):
         assert services(cfg)[name]["restart"] == "unless-stopped", name
 
@@ -743,7 +891,7 @@ def own_image_violations(cfg: dict) -> list[str]:
     """Own images that are neither digest references nor the development tag."""
     out = []
     for role in sorted(OWN_ROLES):
-        image = services(cfg)[role]["image"]
+        image = services(cfg)[ROLE_BUILDER[role]]["image"]
         if DIGEST_REF.fullmatch(image) and image.startswith(own_repo(role) + "@"):
             continue
         if image == OWN_IMAGE.format(role=role, tag=DEV_TAG):
@@ -809,13 +957,34 @@ def test_dev_checkout_uses_the_local_dev_tag_and_build_contexts():
     """The local build path, as a user runs it: --env-file dev.env."""
     cfg = config("compose.yaml", env_file=DEV_ENV)
     for role in OWN_ROLES:
-        spec = services(cfg)[role]
+        spec = services(cfg)[ROLE_BUILDER[role]]
         assert spec["image"] == OWN_IMAGE.format(role=role, tag=DEV_TAG)
         assert Path(spec["build"]["context"]) == REPO_ROOT / "images" / role
     assert own_image_violations(cfg) == []
     # tests/container never pulls an own image, whatever its tag.
     for role in OWN_ROLES:
-        assert services(merged())[role]["pull_policy"] == "never"
+        for name, spec in role_containers(merged())[role].items():
+            assert spec["pull_policy"] == "never", name
+
+
+def test_each_role_image_is_built_by_one_container_and_shared_by_the_rest():
+    """Plan Revision 8, call 11: only the first container of each role carries build:; the
+    others name the same image: and have no build: key, as firststart does for init. No
+    other container runs an own image."""
+    for cfg in (base(), merged(), config("compose.yaml", env_file=None, **own_digest_env())):
+        built = {n: Path(s["build"]["context"]).name for n, s in services(cfg).items()
+                 if "build" in s}
+        assert built == {builder: role for role, builder in ROLE_BUILDER.items()}, built
+        roles = role_containers(cfg)
+        for role, containers in roles.items():
+            image = services(cfg)[ROLE_BUILDER[role]]["image"]
+            for name, spec in containers.items():
+                assert spec["image"] == image, (role, name)
+                assert ("build" in spec) is (name == ROLE_BUILDER[role]), (role, name)
+        own = {n for c in roles.values() for n in c}
+        assert own == set(services(cfg)) - STORES, own
+    assert set(role_containers(base())["init"]) == {"init", "firststart"}
+    assert set(role_containers(base())["python-services"]) == set(SERVICE_UIDS)
 
 
 def test_release_configuration_names_every_image_by_digest():
@@ -841,7 +1010,8 @@ def test_release_env_file_names_every_image_by_digest(tmp_path):
     cfg = json.loads(proc.stdout)
     assert own_image_violations(cfg) == []
     for role, var in OWN_IMAGE_VARS.items():
-        assert services(cfg)[role]["image"] == own_digest_env()[var], role
+        for name, spec in role_containers(cfg)[role].items():
+            assert spec["image"] == own_digest_env()[var], (role, name)
     for name, spec in services(cfg).items():
         assert re.search(r"@sha256:[0-9a-f]{64}$", spec["image"]), name
 
@@ -1049,6 +1219,40 @@ def test_top_level_volumes_are_exactly_the_stack_volumes(project):
     assert volume_violations(*models("compose.yaml", project=project)) == []
 
 
+def state_mount_violations(cfg: dict, raw: dict | None = None) -> list[str]:
+    """The state volume (Task 2.1, spec call 5; plan Revision 8, step A): firststart is its one
+    writer, at /state; init mounts it whole, read-only, for the volume check; any other
+    service mounts only the marker directory (subpath firststart), read-only, at
+    /state/firststart. The root, the log and anything else of the volume stay out of reach."""
+    out = []
+    for name, spec in services(cfg).items():
+        for v in spec.get("volumes") or []:
+            if v.get("source") != "state":
+                continue
+            got = (v.get("target"), bool(v.get("read_only")), (v.get("volume") or {}).get("subpath"))
+            want = {"firststart": ("/state", False, None),
+                    "init": ("/mnt/volumes/state", True, None)}.get(
+                        name, ("/state/firststart", True, "firststart"))
+            if got != want:
+                out.append(f"{name} mounts state as {got}, expected {want}")
+    return out
+
+
+def test_front_mounts_only_the_first_start_markers_read_only():
+    """Plan Revision 8, step A: the first-start light reads /state/firststart/<name>.done in
+    front, so a hand start of front on a half-initialised stack never answers /healthz 200.
+    front gets the marker directory and nothing else of the volume, and no new secret group,
+    network or port."""
+    for cfg in (base(), merged()):
+        front = services(cfg)["front"]
+        assert [(v["source"], v["target"], bool(v.get("read_only")),
+                 (v.get("volume") or {}).get("subpath")) for v in front["volumes"]] == [
+            ("secrets", "/secrets/bphome", True, "bphome"),
+            ("state", "/state/firststart", True, "firststart")]
+        assert front["group_add"] == ["7005"]
+        assert state_mount_violations(cfg) == []
+
+
 # --- mutants that must stay killed ---------------------------------------------------
 
 RULES = {
@@ -1057,6 +1261,7 @@ RULES = {
     "exec": lambda cfg, raw: final_exec_violations(cfg),
     "health": lambda cfg, raw: healthcheck_violations(cfg),
     "volumes": volume_violations,
+    "state": state_mount_violations,
 }
 MUTANTS = [
     # finding 1: a literal secret in a script
@@ -1130,9 +1335,18 @@ MUTANTS = [
     ("front-health-cmd-true", "      # collector is running. /healthz stays the whole stack's answer.\n"
                               '      test: ["CMD", "/opt/bp/bin/healthcheck"]',
      '      test: ["CMD", "true"]', "health"),
-    ("python-services-health-exit-0", "      # The image's check exercises each service it supervises.\n"
-                                      '      test: ["CMD", "/opt/bp/bin/healthcheck"]',
-     '      test: ["CMD-SHELL", "exit 0"]', "health"),
+    # Plan Revision 8: the check lives in the x-python-service anchor; a service's own block
+    # can still replace it, so a mutant is anchored on the block (step B, call 10 d) and one
+    # on the anchor.
+    ("event-router-health-exit-0", "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-event-router\n",
+     "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-event-router\n"
+     '    healthcheck: {test: ["CMD-SHELL", "exit 0"]}\n', "health"),
+    ("event-router-health-disabled", "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-event-router\n",
+     "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-event-router\n"
+     "    healthcheck: {disable: true}\n", "health"),
+    ("python-service-anchor-health-exit-0",
+     "    # Asks the gateway's one verdict (child, BP_SERVICE's data/check, relay probe).\n"
+     '    test: ["CMD", "/opt/bp/bin/healthcheck"]', '    test: ["CMD-SHELL", "exit 0"]', "health"),
     # Task 1.8: the exporter's health check and its read-only /work
     ("workspace-health-cmd-true", "      # The exporter's own authenticated summary request.\n"
                                   '      test: ["CMD", "/opt/bp/bin/healthcheck"]',
@@ -1148,6 +1362,14 @@ MUTANTS = [
      'exec docker-entrypoint.sh postgres -c "$$(cat /secrets/postgres/bp-health)"', "exec"),
     ("postgres-bp-health-in-server-env", "exec docker-entrypoint.sh postgres",
      'BP_HEALTH="$$(cat /secrets/postgres/bp-health)" docker-entrypoint.sh postgres', "read"),
+    # Plan Revision 8, step A: front reads the first-start markers, read-only, and only them.
+    ("front-state-read-write", "target: /state/firststart, read_only: true, volume",
+     "target: /state/firststart, volume", "state"),
+    ("front-state-whole-volume", "target: /state/firststart, read_only: true, volume: {subpath: "
+                                 "firststart}}", "target: /state/firststart, read_only: true}",
+     "state"),
+    ("front-state-root", "target: /state/firststart, read_only: true, volume: {subpath: "
+                         "firststart}}", "target: /state, read_only: true}", "state"),
 ]
 
 
