@@ -189,3 +189,43 @@ def test_agent_economics_is_not_part_of_this_release():
     for path in (DOCKERFILE, TABLE):
         assert "agent-economics" not in path.read_text(), path
     assert not (NODE / "rootfs" / "opt" / "bp" / "services" / "agent-economics").exists()
+
+
+# --- Task 2.2, M4 and M6: memory's two containers -----------------------------------------
+#
+# memory (the governance HTTP, M4) is the table's one service. memory-setup (M6), the store
+# setup, is a one-shot: no gateway child, no relay probe and no light, so it has no service
+# directory; it gets its own user (least privilege: it never holds the governance key) from a
+# second table, the one-shots, in the same 7500 range, and its entrypoint is its launcher.
+ONESHOTS = NODE / "rootfs" / "opt" / "bp" / "etc" / "oneshots"
+LIBEXEC = NODE / "rootfs" / "opt" / "bp" / "libexec"
+
+
+def test_the_services_table_holds_memory():
+    assert table_rows() == [BUILDER]
+
+
+def test_the_one_shots_table_holds_memory_setup_with_its_own_uid():
+    rows = table_rows(ONESHOTS)
+    assert rows == [("memory-setup", "7502")]
+    assert not {r[1] for r in rows} & {r[1] for r in table_rows()}
+    py_uids = {r[1] for r in table_rows(PY_TABLE)}
+    gids = {r[1] for r in table_rows(SECRET_GROUPS)}
+    assert not {r[1] for r in rows} & (py_uids | gids), rows
+    for name, _ in rows:
+        launcher = LIBEXEC / name
+        assert launcher.is_file(), launcher
+        assert not (NODE / "rootfs" / "opt" / "bp" / "services" / name).exists(), name
+
+
+def test_the_build_creates_the_one_shot_users_and_checks_their_launchers():
+    runtime = stages()[1]
+    steps = [rest for word, rest in runtime if word == "RUN" and "/opt/bp/etc/oneshots" in rest
+             and "adduser" in rest]
+    assert len(steps) == 1, steps
+    for needle in ("75[0-9][0-9])", "outside 7500-7599", '[ -x "/opt/bp/libexec/$svc" ]',
+                   '[ ! -e "/opt/bp/services/$svc" ]', "is also a service uid",
+                   'addgroup -S -g "$uid" "$svc"', 'adduser -S -D -H -u "$uid" -G "$svc"'):
+        assert needle in steps[0], needle
+    writable = [rest for word, rest in runtime if word == "RUN" and "writable by" in rest]
+    assert len(writable) == 1 and "/opt/bp/etc/oneshots" in writable[0], writable
