@@ -115,12 +115,16 @@ def test_the_record_verifies_the_staged_lock_offline():
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
-def test_the_staged_file_list_is_the_server_package_only():
+def test_the_staged_file_list_is_the_server_and_the_dashboard_packages_only():
+    """M3 the server's package; M8 (slice B) the dashboard's app, config and licence, which
+    the -python-services builder installs (tests/build/test_memory_dashboard_build.py)."""
     lines = [ln for ln in FILES.read_text().splitlines() if ln and not ln.startswith("#")]
     assert lines == ["packages/mcp-server/package.json", "packages/mcp-server/package-lock.json",
                      "packages/mcp-server/tsconfig.json", "packages/mcp-server/src",
                      "packages/mcp-server/db", "packages/mcp-server/LICENSE",
-                     "packages/mcp-server/NOTICE"]
+                     "packages/mcp-server/NOTICE",
+                     "packages/dashboard/app", "packages/dashboard/config.yaml",
+                     "packages/dashboard/LICENSE", "packages/dashboard/NOTICE"]
 
 
 # --- better-sqlite3's prebuilt binding (conductor's ruling after slice A) -----------------
