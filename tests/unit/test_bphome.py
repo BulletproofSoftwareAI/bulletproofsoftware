@@ -1073,3 +1073,52 @@ def test_default_sources_cover_every_light(secrets_dir):
                                         "event-router", "a2a-gateway", "metrics-engine",
                                         "docs-portal", "workspace", "front", "metrics-outcomes"}
     assert set(WORDS) == {"green", "amber", "red", "checking", "stale"}
+
+
+# --- Task 2.11: an out-of-memory service (Review Focus 4) -----------------------------------
+
+
+def oom_entry(state: str, reason: str, last_exit: str | None) -> str:
+    return json.dumps({"schema": "bp-service-health/1", "services": [
+        {"name": "event-router", "state": state, "reason": reason, "restarts": 2,
+         "last_exit": last_exit,
+         "oom": {"counter": "/sys/fs/cgroup/memory.events", "unknown": None, "kills": 2,
+                 "before_start": 0, "service_kills": 2, "last_at": "2026-11-17T05:10:03Z"}}]})
+
+
+def test_an_out_of_memory_service_light_is_red_with_the_reason_and_a_memory_fix(secrets_dir):
+    """The light is the gateway's report: red with "out of memory" while the service is down
+    after an OOM kill, and its fix line says to give Docker more memory. Once a run holds, the
+    light follows the gateway (green) and keeps the note; a plain crash keeps the light's own
+    fix line."""
+    store = SecretStore(secrets_dir)
+    note = ("note: out of memory 2 times since the gateway started, 2 of them the service; "
+            "last 2026-11-17T05:10:03Z")
+    down = ("event-router: not running: out of memory (killed by signal 9 (SIGKILL)); "
+            f"restarted 2 times; next start in 4 s; {note}")
+    red = FakeServer(lambda d: http(503, oom_entry("red", down, "out of memory (killed by "
+                                                   "signal 9 (SIGKILL))"), "Service Unavailable"))
+    held = FakeServer(lambda d: http(200, oom_entry("green", f"event-router: ok; {note}",
+                                                    "out of memory (killed by signal 9 "
+                                                    "(SIGKILL))")))
+    plain = FakeServer(lambda d: http(503, oom_entry(
+        "red", "event-router: not running: exited with code 1; restarted 2 times; next start "
+               "in 4 s", "exited with code 1"), "Service Unavailable"))
+    try:
+        r = collect(probes.gateway_source(store, "event-router", "127.0.0.1", red.port), store)
+        light = r["event-router"]
+        assert (light.state, light.reason) == ("red", down)
+        assert light.fix == probes.out_of_memory_fix("event-router")
+        assert "out of memory" in light.reason
+        assert len(down) <= 240, "a red reason and its note must fit the light whole"
+        r = collect(probes.gateway_source(store, "event-router", "127.0.0.1", held.port), store)
+        assert (r["event-router"].state, r["event-router"].reason, r["event-router"].fix) == (
+            "green", f"event-router: ok; {note}", None)
+        r = collect(probes.gateway_source(store, "event-router", "127.0.0.1", plain.port), store)
+        assert r["event-router"].state == "red" and r["event-router"].fix is None
+    finally:
+        for s in (red, held, plain):
+            s.close()
+    fix = probes.out_of_memory_fix("event-router")
+    assert fix[0].isupper() and "memory" in fix and "docker compose up -d event-router" in fix
+    assert not re.search(r"\b(?:Task|Milestone|Revision|Slice)\s*\d|\bplan\b", fix, re.I), fix
