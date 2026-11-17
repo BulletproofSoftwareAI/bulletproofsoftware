@@ -186,11 +186,12 @@ serves every architecture, so these entries list a `noarch` file only; an entry 
 architecture is still refused. Each SHA-256 was computed from the downloaded tarball after
 checking it against the sha512 `integrity` value the registry publishes. The front image takes
 five WOFF2 files unmodified (Sans 400, 500, 600 and 700; Condensed 600) and the SIL OFL 1.1 of
-each package, which it installs under `/usr/share/licenses/ibm-plex-sans*/`.
+each package, which it installs under `/usr/share/licenses/ibm-plex-sans*/`. (Since Milestone 3, slice S1 the fonts and their licences ship with the home app in the `-python-services` image.)
 Caddy is not a downloaded archive any more: it is built from source (D2, "Caddy built from
 source" below). `test_pinned_third_party_versions_are_what_ships` checks that the built images
-run s6-overlay 3.2.3.2 and Caddy v2.11.7 built with Go 1.26.10 and the fixed modules, and that the
-front image carries no Go toolchain.
+run Caddy v2.11.7 built with Go 1.26.10 and the fixed modules, and that the
+front image carries no Go toolchain. (Until Milestone 3, slice S1 it also checked s6-overlay 3.2.3.2 in
+`-front`; no image carries s6-overlay now.)
 
 **event-router's venv** (in `-python-services`) is built in a builder stage from the same Wolfi
 digest and locked Python. pip exists only there, from the venv's own `ensurepip`. The component
@@ -204,7 +205,11 @@ they are overridden, with a review note in `build/components/event-router.overri
 2.10.4 -> 2.14.1 and pyyaml 6.0.2 -> 6.0.3. `build/check_component_pins.py` fails the build if a
 component pin moves or an override goes stale.
 
-**s6-overlay as non-root.** Since plan Revision 8 this applies to `-front` only (Caddy and the
+**s6-overlay as non-root (history).** Milestone 3, slice S1 (2026-11-17) took s6 out of `-front`: it
+runs Caddy alone under Docker's own init with one noexec `/tmp`, the home app is the service
+`bphome` of `-python-services`, no tmpfs in the stack is exec, and `test_no_tmpfs_is_exec` pins
+that (it replaced `test_only_the_s6_run_tmpfs_is_exec`). What follows records how it ran until
+then. Since plan Revision 8 this applied to `-front` only (Caddy and the
 home app as uid 7200, until Milestone 3's spec check); no service container runs s6, and the
 `-python-services` image no longer carries it (see "One container per service" below). `-front`
 runs s6-overlay as uid 7200 (it was first measured in `-python-services` as 7100, Task 1.5). s6

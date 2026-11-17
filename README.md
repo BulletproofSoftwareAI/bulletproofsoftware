@@ -13,7 +13,7 @@ docker compose --env-file dev.env build
 docker compose --env-file dev.env up -d --remove-orphans
 ```
 
-Each service runs in its own container, named after it (plan Revision 8). event-router, which used to run inside `bulletproofsoftware-python-services`, now runs in `bulletproofsoftware-event-router`, from the same `python-services` image. A development stack started before that change still has the old `python-services` container, which compose no longer knows. `--remove-orphans` removes it; it is needed once. No release exists yet, so no installed stack is affected. Until the old container is removed, every `up -d` warns (after a `time=` field):
+Each service runs in its own container, named after it (plan Revision 8). event-router, which used to run inside `bulletproofsoftware-python-services`, now runs in `bulletproofsoftware-event-router`, from the same `python-services` image. A development stack started before that change still has the old `python-services` container, which compose no longer knows. `--remove-orphans` removes it; it is needed once. No release exists yet, so no installed stack is affected. Since Milestone 3, slice S1 (2026-11-17) the front door is two containers: `bulletproofsoftware-front` runs Caddy alone and `bulletproofsoftware-bphome` runs the home app, from the `python-services` image; the output below was recorded before that and has no `bphome` lines. Until the old container is removed, every `up -d` warns (after a `time=` field):
 
 ```
 level=warning msg="Found orphan containers (bulletproofsoftware-python-services) for this project. If you removed or renamed this service in your compose file, you can run this command with the --remove-orphans flag to clean it up."
