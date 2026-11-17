@@ -394,7 +394,7 @@ def test_healthz_is_not_200_while_memory_s_setup_is_incomplete(home):
     run_round(collector)
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text == ("healthz: 12 of 13 services healthy; not healthy: memory\n"
+    assert r.text == ("healthz: 13 of 14 services healthy; not healthy: memory\n"
                       f"memory: down: {reason}\n")
     light = lights_of(client.get("/system").text)["memory"]
     assert (light["state"], light["word"], light["reason"]) == ("red", "Down", reason), light

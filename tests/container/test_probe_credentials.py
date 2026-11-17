@@ -291,9 +291,10 @@ def test_shared_secret_copies_match(stack):
         # copy of the dashboard's read token.
         "memory/pg-password memory-dashboard/memory-pg-password same",
         "memory-dashboard/read-token bphome/memory-dashboard-read-token same"]
-    # The rows in etc/secrets (16) plus the rows in etc/shared-secrets (15) plus the derived
-    # tokens (2): 33 (Task 2.5, 2.8 and 2.10 added 4 secrets and 2 copies; Task 2.2 slices A
-    # and B added 4 secrets, 6 copies and memory-dashboard's Qdrant token).
+    # The rows in etc/secrets (20) plus the rows in etc/shared-secrets (15) plus the derived
+    # tokens (4): 39 (main had 8 + 7 + 1; Task 2.5, 2.8 and 2.10 added 4 secrets and 2
+    # copies; Task 2.2 slices A and B 4 secrets, 6 copies and memory-dashboard's Qdrant
+    # token; Task 2.3 compliance's 4 secrets and its 2 prefixed tokens).
     health = stack.run("init", [], entrypoint="/opt/bp/bin/healthcheck")
     assert (health.returncode, health.stdout) == (0, IN_PLACE), health
     # firststart sees only its own directory, with its own group (it is a one-shot, so a
