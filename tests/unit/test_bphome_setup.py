@@ -336,8 +336,20 @@ def test_setup_lists_missing_models_with_pull_command(fresh):
     answer, page = lines()
     assert f"<p>Ollama at {URL}: 0 models found.</p>" in page
     assert '<ul class="models">' not in page
-    assert page.count("Run this on the machine that runs Ollama:") == 2
-    assert page.index(pull(EMBED)) < page.index(pull(JUDGE))
+    # The sentence is said once, and each missing model has its own line under it.
+    assert page.count("Run this on the machine that runs Ollama:") == 1
+    assert ("<p>Run this on the machine that runs Ollama:</p>\n"
+            f"{pull(EMBED)}\n{pull(JUDGE)}\n") in page
+    assert re.findall(r'<p class="cmd"><code>([^<]*)</code></p>', page) == [
+        f"ollama pull {EMBED}", f"ollama pull {JUDGE}"]
+    # The admin command prints the same lines: the sentence once, then a line per model,
+    # and no sentence when nothing is missing.
+    both = (("one", "x", "ollama pull x"), ("two", "y:1b", "ollama pull y:1b"))
+    assert setupform.OllamaReport(URL, ("m:1b",), both).lines() == [
+        f"Ollama at {URL}: 1 model found.", "m:1b", setupform.PULL_LINE,
+        "ollama pull x", "ollama pull y:1b"]
+    assert setupform.OllamaReport(URL, ("m:1b",), ()).lines() == [
+        f"Ollama at {URL}: 1 model found.", "m:1b"]
 
     # The path prefix of the address is kept in the sentence.
     stub.payload = ol.http(200, ol.tags(EMBED, JUDGE))

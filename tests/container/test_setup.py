@@ -138,7 +138,7 @@ def test_setup_lists_missing_models_with_pull_command(stub_stack):
     assert "<h1>Scan this code with your authenticator app</h1>" in page
     assert f"<p>{FOUND}</p>" in page
     assert re.findall(r"<li><code>([^<]*)</code></li>", page) == list(OLLAMA_STUB_MODELS)
-    assert page.count(PULL) == len(REQUIRED) == 2
+    assert page.count(PULL) == 1 and len(REQUIRED) == 2
     assert re.findall(r'<p class="cmd"><code>([^<]*)</code></p>', page) == [
         f"ollama pull {model}" for model in REQUIRED]
     assert stack.http("/")[0] == 200 and stack.http("/system")[0] == 200
@@ -306,9 +306,7 @@ def test_admin_ollama_url_runs_the_same_check(stub_stack):
     code, out, err = run_admin(stack, ["ollama-url"], OLLAMA_STUB_URL + "\n")
     assert (code, err) == (0, ""), err
     lines = out.splitlines()
-    expected = [FOUND, *OLLAMA_STUB_MODELS]
-    for model in REQUIRED:
-        expected += [PULL, f"ollama pull {model}"]
+    expected = [FOUND, *OLLAMA_STUB_MODELS, PULL, *(f"ollama pull {model}" for model in REQUIRED)]
     assert lines[:-1] == expected and all(line in page for line in expected)
     assert AUDIT_LINE.fullmatch(lines[-1]) and lines[-1].endswith(" ollama-url-set ip=127.0.0.1")
     assert audit_lines(stack)[-1] == lines[-1]

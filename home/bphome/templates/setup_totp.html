@@ -13,10 +13,12 @@
 {% endfor %}
 </ul>
 {% endif %}
-{% for component, model, command in ollama.missing %}
+{% if ollama.missing %}
 <p>{{ pull_line }}</p>
+{% for component, model, command in ollama.missing %}
 <p class="cmd"><code>{{ command }}</code></p>
 {% endfor %}
+{% endif %}
 {% endif %}
 {% if message %}
 <p class="alert" role="alert">{{ message }}</p>

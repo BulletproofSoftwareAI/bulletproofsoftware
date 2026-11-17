@@ -141,8 +141,9 @@ class OllamaReport:
 
     def lines(self) -> list[str]:
         out = [self.found_line, *self.names]
-        for _component, _model, command in self.missing:
-            out += [PULL_LINE, command]
+        if self.missing:
+            # The sentence once, then one command per missing model.
+            out += [PULL_LINE, *(command for _component, _model, command in self.missing)]
         return out
 
 
