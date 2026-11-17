@@ -11,8 +11,16 @@ repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/design.md (github.com/Bul
 > [!info] Canonical copy
 > The canonical copy is this file, `docs/design.md`. The build plan is [docs/plan.md](plan.md).
 
+> [!important] Revision 4 (2026-11-17): release one is the core; Code Hardener and the scheduler wait (plan Revision 9)
+> The owner, 2026-11-17: "lets hold back on codehardener at the moment, prioritize development efforts that will allow us to release core components faster" and "I want the dashboard, memory, conductors, orchestrator, etc...". Then: "Core, scheduler deferred too". This reverses Revision 3's "Code hardener in release one". Plan Revision 9 holds the detail, the remaining task count and the open calls; where it and this section differ from anything below, they win.
+> - **Not in release one (release two):** Code Hardener (its stack, plan Milestone 7, and its workflows); the built-in scheduler (plan Milestone 6), so memory ships with no scheduled maintenance and nothing imports or runs workflows; markdown-for-agents and its `-browser` image; agent-economics; the settings page; the update banner. The release flow and the weekly security rebuild (plan Task 8.3) stay in release one.
+> - **What the user sees instead:** the Code hardener and Economics views say "Not installed in this build". markdown-for-agents and the scheduler do not appear at all. There is no settings page, so the Ollama address is entered on the setup page and the optional outside integrations stay off. There is no "Version X available" line. The README states that memory has no scheduled maintenance (owed by plan Task 2.2).
+> - **What is in, in priority order:** memory in the stack; the dashboard with login and lights; Claude Code inside with the conductor, orchestrator, governance, validation-gate and context-guard plugins; then compliance, the other services (event-router's bridges, metrics-engine, a2a-gateway, runtime-security, process-knowledge-mcp and docs-portal, crash reporting), the web approver, upgrades and backup, the release pipeline and acceptance.
+> - **New in the workspace for release one** (program plan rows W2-11, W2-13, W2-15 and W2-17; plan Tasks 4.7 to 4.10). These are planned, not built: managed settings that let only the shipped marketplace and MCP servers load; governance's destructive-action, credential-write and secret-output guards armed on install, each failure mode closed or accepted in writing; an install gate, a pre-execution hook on package installs (the package exists, is older than the 14-day cooldown, and is locked or allow-listed; registry misses are logged; an install that cannot be verified is refused); and an egress allow-list for the workspace container (default deny; the list pinned and out of the agent's reach). The CI runner's allow-list and the kernel-sandbox decision are not part of this repo's release one.
+> - **Lines below that this revision supersedes,** each marked in place: the containers table (`-scheduler`, `-agent-economics`, `-markdown-for-agents`, stack `codehardener`); the bases' runtime move for economics; "What carries over unchanged" (the scheduler); the first five minutes, step 3; Intent Engineering objective 2 and the Trade-offs' Q4 and Q1 lines; the Goals' codehardener; the owner's codehardener decision; the component table's n8n, economics, markdown-for-agents and codehardener rows; the shared Postgres databases and the Valkey check for economics; the path table and the one-login list; markdown-for-agents' Ollama model; First start steps 3 and 4; the resource drivers; the codehardener section; Definition of done check 7; "Valkey compatibility for economics"; the `/work` exception for codehardener; the trust section's workflow and settings-page lines; Q1, Q3 and Q4 (with its recommended answer's light) in the open questions. Q4's "ship without it" describes release one again, now by the owner's priority ruling rather than codehardener's gate.
+
 > [!important] Revision 3 (2026-11-14): the home page is the BPS.ai Dashboard, and code hardener is in release one
-> The owner, 2026-11-14: "I want a BulletproofSoftware.ai (BPS.ai) Dashboard... the single pane of glass for all BPS.ai." Everything below that describes the home page as lights and links is replaced by [docs/dashboard.md](dashboard.md). The owner also ruled "Code hardener in release one", which reverses Q4: every line below that says version 1 ships without codehardener no longer holds.
+> The owner, 2026-11-14: "I want a BulletproofSoftware.ai (BPS.ai) Dashboard... the single pane of glass for all BPS.ai." Everything below that describes the home page as lights and links is replaced by [docs/dashboard.md](dashboard.md). The owner also ruled "Code hardener in release one", which reverses Q4: every line below that says version 1 ships without codehardener no longer holds. (Revision 4: Code Hardener is out of release one again; those lines describe release one once more.)
 
 # Revision 2 (2026-11-07, later): two compose stacks, not one container
 
@@ -32,16 +40,16 @@ repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/design.md (github.com/Bul
 | `bulletproofsoftware-front` | Caddy alone (Milestone 3, slice S1, 2026-11-17; before that, Caddy and the home app under s6). The **only** published port, `127.0.0.1:8080`. |
 | `bulletproofsoftware-bphome` | The home/setup app: the service `bphome` of the `-python-services` image, uid 7108, behind its gateway, which relays for `front` only. It publishes no port. |
 | `bulletproofsoftware-workspace` | Claude Code (installed at first start), the browser terminal, the six plugins, and the stdio MCP servers they launch: memory MCP, process-knowledge, `bpc mcp`. |
-| `bulletproofsoftware-event-router`, `-a2a-gateway`, `-runtime-security`, `-metrics-engine`, `-compliance` (`bpcd`), `-docs-portal`, `-memory-dashboard`, and `-scheduler` (Milestone 6) | One container per Python service, every one started from the one image `bulletproofsoftware-python-services` (one Python version, each service in its own venv). Each runs as its own uid (the image's `opt/bp/etc/services` table, 7100 up) with its gateway, `stack-gateway`, as entrypoint; no supervisor. |
-| `bulletproofsoftware-memory` (governance HTTP) and `-agent-economics` | One container per Node service, both from the one image `bulletproofsoftware-node-services` (one Node version), uids 7500 and 7501, with the same gateway. |
-| `bulletproofsoftware-markdown-for-agents` | markdown-for-agents with Playwright/Chromium, on the image `bulletproofsoftware-browser` (uid 7600). Kept apart because it is the heaviest and riskiest piece. Its base is whatever Playwright officially supports, isolated here. |
+| `bulletproofsoftware-event-router`, `-a2a-gateway`, `-runtime-security`, `-metrics-engine`, `-compliance` (`bpcd`), `-docs-portal`, `-memory-dashboard`, and `-scheduler` (Milestone 6) | One container per Python service, every one started from the one image `bulletproofsoftware-python-services` (one Python version, each service in its own venv). Each runs as its own uid (the image's `opt/bp/etc/services` table, 7100 up) with its gateway, `stack-gateway`, as entrypoint; no supervisor. (Revision 4: `-scheduler` is release two.) |
+| `bulletproofsoftware-memory` (governance HTTP) and `-agent-economics` | One container per Node service, both from the one image `bulletproofsoftware-node-services` (one Node version), uids 7500 and 7501, with the same gateway. (Revision 4: `-agent-economics` is release two.) |
+| `bulletproofsoftware-markdown-for-agents` | markdown-for-agents with Playwright/Chromium, on the image `bulletproofsoftware-browser` (uid 7600). Kept apart because it is the heaviest and riskiest piece. Its base is whatever Playwright officially supports, isolated here. (Revision 4: release two; release one ships no `-browser` image.) |
 | `bulletproofsoftware-init`, `bulletproofsoftware-firststart` | The two one-shots, both from the init image (uid 7000): secrets, then the store steps. |
 | `bulletproofsoftware-postgres`, `bulletproofsoftware-qdrant`, `bulletproofsoftware-valkey` | The vendors' official minimal images, pinned by digest and patched by their vendors. |
 
-**Stack `codehardener`** is its own product and its own compose project. Its containers are `codehardener-api`, `codehardener-worker`, `codehardener-dashboard`, `codehardener-postgres` and `codehardener-valkey` (store images *my call*). It is built from codehardener's existing Alpine images, so the tools don't need rebuilding. It works standalone, with its own setup page and login on `127.0.0.1` when alone. When both stacks run, it joins the shared private network `bulletproofsoftware` and appears in the Bulletproof home page behind the one login.
+**Stack `codehardener`** is its own product and its own compose project. Its containers are `codehardener-api`, `codehardener-worker`, `codehardener-dashboard`, `codehardener-postgres` and `codehardener-valkey` (store images *my call*). It is built from codehardener's existing Alpine images, so the tools don't need rebuilding. It works standalone, with its own setup page and login on `127.0.0.1` when alone. When both stacks run, it joins the shared private network `bulletproofsoftware` and appears in the Bulletproof home page behind the one login. (Revision 4: the `codehardener` stack is release two. In release one its view says "Not installed in this build".)
 
 **Bases (the owner's maintenance and security concern)**
-- Minimal, continuously patched bases instead of a general distro. The preferred choice is Wolfi/Chainguard-style images for Python and Node, verified in Milestone 1. Exactly **one** Python version and **one** Node version across the stack: **Python 3.14 and Node 26** (the owner, 2026-11-08). The Python 3.12 services and economics (Node 22) move up first; `-browser` is exempt and carries what its pinned Playwright image ships. Plan Revision 3 records the rest of the 2026-11-08 resolutions.
+- Minimal, continuously patched bases instead of a general distro. The preferred choice is Wolfi/Chainguard-style images for Python and Node, verified in Milestone 1. Exactly **one** Python version and **one** Node version across the stack: **Python 3.14 and Node 26** (the owner, 2026-11-08). The Python 3.12 services and economics (Node 22) move up first (Revision 4: economics, and its move, are release two); `-browser` is exempt and carries what its pinned Playwright image ships. Plan Revision 3 records the rest of the 2026-11-08 resolutions.
 - Patching is automatic: dependency bots, a scheduled weekly rebuild of every image, and a release only when the image-risk check is clean. A CVE fix rebuilds only the containers that carry the affected component.
 
 **What carries over unchanged from below:**
@@ -51,7 +59,7 @@ repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/design.md (github.com/Bul
 - the governance web approver;
 - Claude Code inside (now in `-workspace`);
 - external Ollama;
-- the built-in scheduler instead of n8n;
+- the built-in scheduler instead of n8n (Revision 4: release two; release one has neither, and memory ships with no scheduled maintenance);
 - one person per install;
 - local-only v1;
 - the private ghcr images (one per container, plus the `compose.yaml` as a release asset);
@@ -87,7 +95,7 @@ The audience is invited teams and customers: people the owner adds to the Bullet
    - the address of their Ollama.
 
    Everything else (every service key, database password and token) is generated by the container and kept in the data volume.
-3. **See it running.** The home page shows a green or red light per service and links to every dashboard: memory, compliance portal, agent economics, docs portal, codehardener and n8n.
+3. **See it running.** The home page shows a green or red light per service and links to every dashboard: memory, compliance portal, agent economics, docs portal, codehardener and n8n. (Revision 4: in release one the agent economics and codehardener views say "Not installed in this build", and n8n is gone, plan Revision 3.)
 4. **Start working.** The home page has a browser terminal running Claude Code with all six Bulletproof plugins installed and connected to the services. The person signs in once with their own Claude subscription and starts work, for example `/conductor-dev:conduct`.
 5. **Approve risky actions.** When governance pauses an action for approval, it appears on the home page and in the terminal, and they approve or deny it there.
 
@@ -99,7 +107,7 @@ Drafted by Claude on 2026-11-08 from this note's Goals, Anti-goals, Security req
 
 **Objectives (priority order)**
 1. Security first: no default or shared secret survives first start. Only the front door is reachable, on 127.0.0.1:8080. No container gets the Docker socket, `--privileged`, host networking or added capabilities. Nothing runs as root after start.
-2. Every function of the Bulletproof repos works wired together in the `bulletproofsoftware` compose stack, proven by function-level health checks and the 12 Definition of done checks. codehardener ships as its own stack later (Q4).
+2. Every function of the Bulletproof repos works wired together in the `bulletproofsoftware` compose stack, proven by function-level health checks and the 12 Definition of done checks. codehardener ships as its own stack later (Q4). (Revision 3 reversed this sentence; Revision 4 restores it. Release one also leaves out the scheduler, markdown-for-agents and agent-economics.)
 3. An invited user goes from the README to working, using `docker compose up -d` plus a three-input setup page (admin password, TOTP, Ollama address).
 4. Easy to keep patched: one image per role, minimal pinned bases, weekly security rebuilds, and safe upgrades (backup, migrations, downgrade refusal).
 5. Runs on linux/amd64 and linux/arm64, within 8 GB of Docker memory on a 16 GB Apple Silicon laptop.
@@ -108,8 +116,8 @@ Drafted by Claude on 2026-11-08 from this note's Goals, Anti-goals, Security req
 - Security over convenience: if a feature needs a weaker default, it ships off, or it doesn't ship.
 - Patchability over fewer containers: separate role images, never one fat image.
 - Truthful health over a clean dashboard: a red or amber light with a one-line fix beats a green light that isn't true.
-- Shipping v1 over waiting: v1 ships without codehardener (Q4), team mode (Q2) or remote access (Q5).
-- Tested code over bundled tools: the built-in scheduler replaces n8n (Q1).
+- Shipping v1 over waiting: v1 ships without codehardener (Q4), team mode (Q2) or remote access (Q5). (Revision 3 reversed the codehardener part; Revision 4 restores it.)
+- Tested code over bundled tools: the built-in scheduler replaces n8n (Q1). (Revision 4: the scheduler is release two; release one bundles neither.)
 - Real measurements over estimates: durations come from measured rates (Task 1.6), never guesses.
 
 **Delegation boundaries**
@@ -139,7 +147,7 @@ Drafted by Claude on 2026-11-08 from this note's Goals, Anti-goals, Security req
 # Goals
 
 - One image, one container named `bulletproofsoftware`, and one data volume. "Literally one container", in the style of GitLab Omnibus (the owner).
-- Every function of the 18 repos plus codehardener works inside it, wired together, with no manual configuration beyond the setup page.
+- Every function of the 18 repos plus codehardener works inside it, wired together, with no manual configuration beyond the setup page. (Revision 4: release one leaves out codehardener, the scheduler, markdown-for-agents and agent-economics.)
 - First run takes three inputs: admin password, TOTP scan and Ollama address.
 - Upgrades: pull the newer image and restart. Data and settings survive, and migrations run automatically.
 - It runs on Intel/AMD and Apple Silicon: linux/amd64 and linux/arm64 (the owner).
@@ -175,7 +183,7 @@ Drafted by Claude on 2026-11-08 from this note's Goals, Anti-goals, Security req
 | Distribution | Prebuilt private image, built by CI per release, on ghcr.io under BulletproofSoftwareAI |
 | First start | Setup page; the container generates all keys; one login for everything |
 | Governance approvals | Approve or deny in the web home (and terminal); Telegram optional (new work in the governance plugin) |
-| codehardener | Included, after its 11-10 fixes |
+| codehardener | Included, after its 11-10 fixes (Revision 4: release two) |
 | Platforms | linux/amd64 and linux/arm64 |
 
 # What goes in
@@ -186,19 +194,19 @@ Facts come from the 2026-11-07 read of all 18 repos' main branches. Runtime beha
 |---|---|---|---|---|
 | memory MCP server | MCP (stdio) + governance HTTP | Node 26 | 5681 | Qdrant, Postgres (pgvector), Memgraph (optional) |
 | memory dashboard | web | Python 3.14 | 8092 | reads memory stores |
-| memory operations | 33 scheduled n8n workflows | n8n | 5678 | n8n's Postgres DB |
+| memory operations | 33 scheduled n8n workflows (Revision 4: none runs in release one; memory ships with no scheduled maintenance) | n8n | 5678 | n8n's Postgres DB |
 | compliance `bpcd` + `bpc` + plugin | server, CLI, MCP, 3 hooks | Python 3.12 | 8740 | SQLite + keys in its data dir |
 | event-router | service | Python 3.12 | 8085 | SQLite DLQ, YAML config |
 | metrics-engine | service | Python 3.12 | 8086 | SQLite |
-| agent-economics API + dashboard | service + nginx static | Node 22 | 8097 (+ static) | Postgres, Redis |
+| agent-economics API + dashboard (Revision 4: release two) | service + nginx static | Node 22 | 8097 (+ static) | Postgres, Redis |
 | a2a-gateway | service | Python 3.12 | 8100 | none |
 | runtime-security | service | Python 3.12 | 8093 | SQLite |
-| markdown-for-agents | service | Python + Playwright/Chromium (Ubuntu noble) | 8090 → **remapped** | in-memory |
+| markdown-for-agents (Revision 4: release two) | service | Python + Playwright/Chromium (Ubuntu noble) | 8090 → **remapped** | in-memory |
 | process-knowledge-mcp | MCP (stdio) | Python 3.12 | none | Qdrant collection `process_knowledge` (384-dim) |
 | docs-portal | web | Python (FastAPI, WeasyPrint) | 8090 → **remapped** | serves files from `DOCS_ROOT` |
 | conductor-kernel, conductor-dev, context-guard, governance, orchestrator, validation-gate | Claude Code plugins | bash, jq, python3 (governance: PyYAML, httpx, numpy, qdrant-client) | n/a | governance audit DB, plugin state dirs |
 | marketplace | plugin catalog (`bulletproof`) | n/a | n/a | pins the six plugins to tags |
-| codehardener | code-assurance platform | see the codehardener section | 7002 (API) | its own Postgres DB (and queue) |
+| codehardener (Revision 4: release two) | code-assurance platform | see the codehardener section | 7002 (API) | its own Postgres DB (and queue) |
 | `.github` | org metadata | nothing to ship | | |
 
 # Architecture
@@ -214,9 +222,9 @@ Facts come from the 2026-11-07 read of all 18 repos' main branches. Runtime beha
 - **Users:** each service runs as its own unprivileged user, and nothing runs as root after start.
 - **Ports:** every internal port binds to 127.0.0.1 inside the container.
 - **Data stores (one of each, shared):**
-  - PostgreSQL 16 with pgvector, holding the databases memory, economics, n8n and codehardener, each with its own role;
+  - PostgreSQL 16 with pgvector, holding the databases memory, economics, n8n and codehardener, each with its own role (Revision 4: of these four, release one has memory's only);
   - Qdrant;
-  - Valkey, the BSD-licensed Redis fork, to avoid Redis' current licence (*my call; the builder confirms economics works on it*);
+  - Valkey, the BSD-licensed Redis fork, to avoid Redis' current licence (*my call; the builder confirms economics works on it*) (Revision 4: with economics in release two, that check moves with it);
   - no Memgraph in version 1; memory's optional graph tier is off (see Licences);
   - SQLite files for the Python services.
 - **Volume:** everything persistent lives under `/data`, a named volume. The event-router notes that SQLite WAL over a Docker Desktop bind mount corrupted its database (`docker-compose.yml:3-7`), so the README tells users to use a named volume, never a bind mount.
@@ -235,15 +243,15 @@ Facts come from the 2026-11-07 read of all 18 repos' main branches. Runtime beha
   | `/terminal` | browser terminal |
   | `/memory` | memory dashboard |
   | `/compliance` | bpcd portal |
-  | `/economics` | economics dashboard |
+  | `/economics` | economics dashboard (Revision 4: release two; release one shows "Not installed in this build") |
   | `/docs` | docs-portal |
-  | `/codehardener` | codehardener dashboard |
-  | `/n8n` | n8n |
+  | `/codehardener` | codehardener dashboard (Revision 4: release two; release one shows "Not installed in this build") |
+  | `/n8n` | n8n (dropped, plan Revision 3) |
   | `/api/<service>/` | that service's API, for tools and the plugins |
 
 - **One login:** the home app owns the login (admin password plus TOTP) and the session.
   - Caddy asks the home app (`forward_auth`) before passing any browser request through.
-  - Services with their own logins need to trust the front door's identity instead of asking again. Today that covers the bpcd portal's password and TOTP, the memory dashboard's password hash, the economics dashboard's JWT, docs-portal's token, codehardener's users and n8n's owner account. Each needs a small change, or a setting it already has, to accept a trusted header from Caddy on 127.0.0.1. The builder lists, per service, which of the two applies. Where a service can't do either, the setup page sets that service's own login to the admin password, and the home page signs the user in to it.
+  - Services with their own logins need to trust the front door's identity instead of asking again. Today that covers the bpcd portal's password and TOTP, the memory dashboard's password hash, the economics dashboard's JWT, docs-portal's token, codehardener's users and n8n's owner account (Revision 4: in release one, the bpcd portal, the memory dashboard and docs-portal; economics and codehardener are release two, and n8n was dropped in plan Revision 3). Each needs a small change, or a setting it already has, to accept a trusted header from Caddy on 127.0.0.1. The builder lists, per service, which of the two applies. Where a service can't do either, the setup page sets that service's own login to the admin password, and the home page signs the user in to it.
   - API tokens between services stay. The container generates them, and they never pass through the browser.
 
 ## Claude Code inside
@@ -267,7 +275,7 @@ Facts come from the 2026-11-07 read of all 18 repos' main branches. Runtime beha
 The setup page asks for the Ollama URL and checks it is reachable. It then checks the models that need it:
 - memory's embedding model;
 - validation-gate's judge model;
-- markdown-for-agents' injection classifier, which is off by default.
+- markdown-for-agents' injection classifier, which is off by default (Revision 4: release two).
 
 For a missing model, it prints the exact `ollama pull <model>` line. The home page shows Ollama as its own light.
 
@@ -293,8 +301,8 @@ Rules:
 The container detects an empty `/data` and, before opening the front door:
 1. creates the stores;
 2. generates every service secret (random, at least 32 bytes) into `/data/secrets/<service>`, mode 0600 and owned by that service's user;
-3. runs every service's init and migrations, among them memory's `init/run-init.sh` (Qdrant collections and the signing keypair), economics' migrations, bpcd's init (non-interactive, with the TOTP secret generated, and its QR shown on the setup page) and codehardener's migrations and first user;
-4. imports and activates memory's 33 n8n workflows with their credentials pointing at the in-container stores.
+3. runs every service's init and migrations, among them memory's `init/run-init.sh` (Qdrant collections and the signing keypair), economics' migrations, bpcd's init (non-interactive, with the TOTP secret generated, and its QR shown on the setup page) and codehardener's migrations and first user (Revision 4: release one runs neither economics' migrations nor codehardener's steps);
+4. ~~imports and activates memory's 33 n8n workflows with their credentials pointing at the in-container stores.~~ (Revision 4: nothing imports workflows in release one. n8n was dropped in plan Revision 3, and the scheduler that would run memory's jobs is release two, so memory ships with no scheduled maintenance.)
 
 While that runs, the front door serves only `/setup`, which shows progress. After the user completes setup, the container records it, enables every route and the home page turns green.
 
@@ -319,11 +327,13 @@ While that runs, the front door serves only `/setup`, which shows progress. Afte
 
 Unknown until step 1 of the build plan runs. (Since plan Revision 8 RAM is measured per container: `docs/measurements.md`, "Per-service containers", and the 8 GB check sums those figures.)
 
-The size drivers are Chromium, two Node runtimes, two Python runtimes, Postgres, Qdrant, n8n and codehardener's scanner tools.
+The size drivers are Chromium, two Node runtimes, two Python runtimes, Postgres, Qdrant, n8n and codehardener's scanner tools. (Revision 4: markdown-for-agents' Chromium, n8n and the scanner tools are not in release one.)
 
 Once step 1 runs, the README states measured minimums for image size, RAM at idle and RAM during a scan.
 
 # codehardener
+
+(Revision 4, 2026-11-17: this whole section is release two. In release one Code Hardener is not installed, its view says "Not installed in this build", and none of its containers ships.)
 
 > [!important] The owner, 2026-11-07: "Separate container for it"
 > The owner, again: "CodeHardener is worthy of its own container". It is a product in its own right. It runs **standalone**, with its own one-time setup and login when the main container is absent, and **joins** the Bulletproof stack automatically when both run. The container and image are named `codehardener` (*my call, following the owner's wording*; everywhere below and in the plan, `bulletproofsoftware-scanner` means this container).
@@ -382,7 +392,7 @@ The scanner Dockerfile already switches on `TARGETARCH`, but **an unknown archit
 - the `chk_findings_dataflow` constraint and migration;
 - `golang.org/x/net` v0.62.0, eligible on 2026-11-10.
 
-It also needs an independent verifier pass (VERDICT-22) on that release. The image's first release can ship without codehardener only if the owner says so.
+It also needs an independent verifier pass (VERDICT-22) on that release. The image's first release can ship without codehardener only if the owner says so. (Revision 4: the owner said so on 2026-11-17.)
 
 # Licences of bundled third-party software
 
@@ -413,7 +423,7 @@ On a clean Apple Silicon Mac and a clean Linux amd64 machine, using only the REA
 4. In the browser terminal, after `/login`, `/conductor-dev:conduct` runs a small task and its gates fire.
 5. A test run is ingested into compliance and shows `ci_verified` or the local equivalent on the compliance portal.
 6. A governance approval is raised, approved on the home page, and raised again and denied there. Both appear in the audit trail.
-7. A codehardener scan of a fixture repo completes, with findings stored.
+7. A codehardener scan of a fixture repo completes, with findings stored. (Revision 4: for release one, the Code hardener view says "Not installed in this build"; the scan check is release two.)
 8. The context-guard status line shows in the terminal, and validation-gate judges a completion claim through the external Ollama.
 9. Upgrading from the previous image tag keeps all data; backup then restore into a fresh volume reproduces it.
 10. No secret is a placeholder: a check script reads every service's live config and compares it with the placeholder list.
@@ -428,7 +438,7 @@ On a clean Apple Silicon Mac and a clean Linux amd64 machine, using only the REA
 - Exact path layout.
 - How each service trusts the front door.
 - Image layering for size.
-- Valkey compatibility for economics.
+- Valkey compatibility for economics (Revision 4: release two).
 - cosign.
 - The exact `docker run` line.
 
@@ -437,12 +447,12 @@ On a clean Apple Silicon Mac and a clean Linux amd64 machine, using only the REA
 **The Claude agent in the terminal is treated as untrusted.** A prompt-injected agent must not be able to approve its own actions or read other services' secrets. So:
 - Claude Code, its hooks and the plugins run as user `bp`. `bp` can write approval **requests** but cannot write **decisions**. Decisions are written only by the home app, which runs as its own user, after a logged-in human clicks approve or deny.
 - `bp` gets only the tokens its plugins need (event-router submit, memory MCP, compliance ingest), each scoped as narrowly as the service allows. It cannot read `/data/secrets` for any other service.
-- `/work` belongs to `bp`. Services never read from it, except codehardener, which scans a copy taken at scan time.
+- `/work` belongs to `bp`. Services never read from it, except codehardener, which scans a copy taken at scan time. (Revision 4: codehardener is release two, so release one has no such exception.)
 - Services no longer share a uid: each runs in its own container as its own user and mounts only its own secrets directory, so one compromised service cannot read another's secrets (plan Revision 8).
 
-**Workflows and features that need things which don't ship.** Some of memory's workflows (and possibly codehardener's) depend on Telegram, the owner's personal notes or hosts, or outside credentials:
+**Workflows and features that need things which don't ship.** Some of memory's workflows (and possibly codehardener's) depend on Telegram, the owner's personal notes or hosts, or outside credentials (Revision 4: no workflow runs in release one; the workflow part applies when the scheduler lands in release two):
 - Anything tied to the owner's private setup is not shipped, as the July design already decided: no workflows for personal notes or personal servers.
-- Anything that needs an outside account the user may or may not have (Telegram alerts, GitHub sync, SMTP) ships **off**, with an amber light on the home page and a one-line "to turn on, enter X on the settings page". Nothing ships silently inert.
+- Anything that needs an outside account the user may or may not have (Telegram alerts, GitHub sync, SMTP) ships **off**, with an amber light on the home page and a one-line "to turn on, enter X on the settings page". Nothing ships silently inert. (Revision 4: the settings page, plan Task 3.6, is release two; what the amber line says in release one is plan Revision 9's open call 12.)
 
 **Claude Code itself is not redistributed in the image.** The image ships an installer that fetches the pinned Claude Code version from Anthropic's official source at first start. The six Bulletproof plugins, which are ours, are baked in. This keeps Anthropic's software out of what we redistribute. First start already needs the internet, for the Claude sign-in and the user's Ollama.
 
@@ -451,10 +461,10 @@ On a clean Apple Silicon Mac and a clean Linux amd64 machine, using only the REA
 Each has my recommended answer. The plan is written to the recommendations, and notes which steps change if he picks otherwise.
 
 > [!success] Answered by the owner, 2026-11-07
-> - Q1: "Built-in scheduler (Recommended)".
+> - Q1: "Built-in scheduler (Recommended)". (Revision 4: built in release two; release one has no scheduler.)
 > - Q2: "One person per install (Recommended)".
 > - Q5: "Local only in v1 (Recommended)".
-> - Q4: "Ship without it (Recommended)" (the owner, 2026-11-08). Version 1 of the bulletproofsoftware stack doesn't wait for the codehardener stack, which ships separately once VERDICT-22 passes.
+> - Q4: "Ship without it (Recommended)" (the owner, 2026-11-08). Version 1 of the bulletproofsoftware stack doesn't wait for the codehardener stack, which ships separately once VERDICT-22 passes. (Revision 3 reversed this; Revision 4 restores it for release one, by the owner's priority ruling of 2026-11-17: Code Hardener ships in release two.)
 > - Q3 (size target) keeps the recommended default unless the owner changes it.
 
 1. **n8n can't be bundled for customers under its licence. What replaces it?**
@@ -465,9 +475,9 @@ Each has my recommended answer. The plan is written to the recommendations, and 
    - **Recommended:** one person per install for version 1, with each team member running their own. One login, one terminal and one Claude sign-in. Approvals are by that person, recorded with their name.
    - Team mode (several accounts, per-user terminals and sign-ins, approval by someone other than the requester) becomes version 2.
 3. **Size and memory target.**
-   - **Recommended:** it must run on a 16 GB Apple Silicon laptop with Docker given 8 GB. If step 1 measures more than that with everything on, codehardener's scanner and Chromium start only when first used, rather than at boot.
+   - **Recommended:** it must run on a 16 GB Apple Silicon laptop with Docker given 8 GB. If step 1 measures more than that with everything on, codehardener's scanner and Chromium start only when first used, rather than at boot. (Revision 4: neither is in release one.)
 4. **If codehardener's fixes or its independent check slip, does version 1 wait?**
-   - **Recommended:** no. Version 1 ships without codehardener (its light shows "coming in the next release"). codehardener lands in the next image release once VERDICT-22 passes. The image is designed with it from day one either way.
+   - **Recommended:** no. Version 1 ships without codehardener (its light shows "coming in the next release"). (Revision 4: as built in plan Task 1.7, the view says "Not installed in this build".) codehardener lands in the next image release once VERDICT-22 passes. The image is designed with it from day one either way.
 5. **Is reaching the install from other machines part of version 1?**
    - **Recommended:** not built in. Version 1 listens on 127.0.0.1 only, and the README documents reaching it on a server through an SSH tunnel. Built-in domain plus TLS (ports 80 and 443, certificates, harder login limits) comes in version 1.1.
 
