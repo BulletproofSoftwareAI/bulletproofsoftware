@@ -8,9 +8,12 @@ in a later slice.
 
 from __future__ import annotations
 
+import base64
+import hmac
 import json
 import os
 import re
+import secrets
 import stat
 import sys
 from pathlib import Path
@@ -21,6 +24,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "home"))
 
 from bphome import store as store_module  # noqa: E402
+from bphome import totp  # noqa: E402
 from bphome.store import AdminRecord, AlreadySetUp, CorruptRecord, Store, StoreError  # noqa: E402
 
 NOW = 1_800_000_000.0
@@ -453,3 +457,149 @@ def test_corrupt_admin_record_fails_closed(data, tmp_path):
 def test_store_default_directory_is_the_data_volume():
     assert store_module.DATA_DIR == "/data/bphome"
     assert os.fspath(Store().root) == "/data/bphome"
+
+
+# ---------------------------------------------------------------- TOTP (RFC 6238)
+
+# RFC 6238 Appendix B: the SHA1 key is the ASCII text 12345678901234567890; this is its
+# base32. The published codes have 8 digits; a 6-digit code is their last 6.
+RFC_KEY = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+RFC_VECTORS = ((59, "94287082"), (1111111109, "07081804"), (1111111111, "14050471"),
+               (1234567890, "89005924"), (2000000000, "69279037"), (20000000000, "65353130"))
+STEP = int(NOW // 30)
+
+
+class BrokenStore(Store):
+    """A data directory whose disk is full: every write fails."""
+
+    def write(self, name, data, mode=0o600):
+        raise StoreError(f"cannot write {name}: No space left on device")
+
+
+def test_totp_matches_rfc6238_vectors():
+    assert base64.b32decode(RFC_KEY) == b"12345678901234567890"
+    for when, published in RFC_VECTORS:
+        assert totp.step_at(when) == when // 30
+        assert totp.code(RFC_KEY, when // 30) == published[-6:], when
+        assert totp.match(RFC_KEY, published[-6:], when) == when // 30
+        assert totp.match(RFC_KEY, published[:6], when) is None  # the wrong end of the number
+    assert totp.code(RFC_KEY, 1) == "287082"  # 59 s is step 1: the counter is 8 bytes, big end first
+    assert totp.step_at(29.999) == 0 and totp.step_at(30) == 1 and totp.step_at(59.999) == 1
+    assert (totp.DIGITS, totp.PERIOD, totp.ALGORITHM, totp.WINDOW) == (6, 30, "SHA1", 1)
+
+
+def test_totp_window_is_one_step():
+    for offset in (-1, 0, 1):
+        assert totp.match(EXAMPLE_KEY, totp.code(EXAMPLE_KEY, STEP + offset), NOW) == STEP + offset
+    for offset in (-3, -2, 2, 3):
+        assert totp.match(EXAMPLE_KEY, totp.code(EXAMPLE_KEY, STEP + offset), NOW) is None, offset
+    # The window moves with the clock, to the second.
+    edge = STEP * 30
+    previous = totp.code(EXAMPLE_KEY, STEP - 2)
+    assert totp.match(EXAMPLE_KEY, previous, edge - 0.001) == STEP - 2
+    assert totp.match(EXAMPLE_KEY, previous, edge) is None
+
+
+def test_totp_code_must_be_six_ascii_digits():
+    good = totp.code(EXAMPLE_KEY, STEP)
+    assert totp.clean(good) == good
+    assert totp.clean(f" {good[:3]} {good[3:]} ") == good  # as authenticator apps show it
+    assert totp.match(EXAMPLE_KEY, f"{good[:3]} {good[3:]}", NOW) == STEP
+    fullwidth = "".join(chr(ord(c) - ord("0") + 0xFF10) for c in good)
+    arabic = "".join(chr(ord(c) - ord("0") + 0x0660) for c in good)
+    assert fullwidth.isdigit() and arabic.isdigit()  # digits to str.isdigit, not to us
+    for bad in ("", " ", good[:5], good + "0", "0" + good, good[:5] + "x", f"{good}\n",
+                f"\t{good}", f"+{good[1:]}", f"-{good[1:]}", fullwidth, arabic,
+                good[:3] + "\u00a0" + good[3:],  # a no-break space is not a space
+                good.encode(), int(good), None, [good]):
+        assert totp.clean(bad) is None, repr(bad)
+        assert totp.match(EXAMPLE_KEY, bad, NOW) is None, repr(bad)
+
+
+def test_totp_compares_every_step_in_constant_time(monkeypatch):
+    calls = []
+    real = hmac.compare_digest
+
+    def compare(a, b):
+        calls.append((a, b))
+        return real(a, b)
+
+    monkeypatch.setattr(totp.hmac, "compare_digest", compare)
+    expected = [totp.code(EXAMPLE_KEY, STEP + offset) for offset in (-1, 0, 1)]
+    # Whichever step matches, and when none does or the input is malformed: three comparisons.
+    for text in (expected[0], expected[1], expected[2], "000000", "12", "", None):
+        calls.clear()
+        totp.match(EXAMPLE_KEY, text, NOW)
+        assert [a for a, _ in calls] == expected, repr(text)
+
+
+def test_totp_replay_refused(data):
+    now_code = totp.code(EXAMPLE_KEY, STEP)
+    assert data.read("totp-last-step") is None
+    assert totp.accept(data, EXAMPLE_KEY, now_code, NOW) is True
+    assert data.read("totp-last-step") == f"{STEP}\n".encode()
+    assert mode_of(Path(data.root) / "totp-last-step") == 0o600
+    # The same code again: refused, also by a new process on the same directory, and also
+    # 30 seconds later when it is still inside the window.
+    assert totp.accept(data, EXAMPLE_KEY, now_code, NOW) is False
+    assert totp.accept(Store(data.root), EXAMPLE_KEY, now_code, NOW + 1) is False
+    assert totp.accept(data, EXAMPLE_KEY, now_code, NOW + 30) is False
+    # A later step, then an earlier one that is still in the window.
+    assert totp.accept(data, EXAMPLE_KEY, totp.code(EXAMPLE_KEY, STEP + 1), NOW) is True
+    assert totp.accept(data, EXAMPLE_KEY, now_code, NOW) is False
+    assert totp.accept(data, EXAMPLE_KEY, totp.code(EXAMPLE_KEY, STEP - 1), NOW) is False
+    assert data.read("totp-last-step") == f"{STEP + 1}\n".encode()
+    # A wrong code changes nothing; the next step's code is accepted when its time comes.
+    assert totp.accept(data, EXAMPLE_KEY, totp.code(EXAMPLE_KEY, STEP + 9), NOW) is False
+    assert data.read("totp-last-step") == f"{STEP + 1}\n".encode()
+    assert totp.accept(data, EXAMPLE_KEY, totp.code(EXAMPLE_KEY, STEP + 2), NOW + 60) is True
+
+
+def test_totp_step_is_written_before_success_and_a_failed_write_refuses(data, monkeypatch):
+    good = totp.code(EXAMPLE_KEY, STEP)
+    broken = BrokenStore(data.root)
+    assert totp.accept(broken, EXAMPLE_KEY, good, NOW) is False
+    assert data.read("totp-last-step") is None
+    # A last step that cannot be read or is not a number refuses too: which codes were
+    # used is unknown.
+    for content in (b"", b"\n", b"abc\n", b"-1\n", b"12 34\n", f"{STEP - 5}".encode(),
+                    f"{STEP - 5}\n\n".encode(), f"{STEP - 5}.0\n".encode(), b"9" * 16 + b"\n"):
+        put(data, "totp-last-step", content)
+        assert totp.accept(data, EXAMPLE_KEY, good, NOW) is False, content
+        assert data.read("totp-last-step") == content
+    put(data, "totp-last-step", f"{STEP - 5}\n".encode(), 0o644)
+    assert totp.accept(data, EXAMPLE_KEY, good, NOW) is False
+    os.unlink(Path(data.root) / "totp-last-step")
+    put(data, "totp-last-step", f"{STEP - 5}\n".encode())
+    # The write happens inside accept, before it answers.
+    order = []
+    real_write = Store.write
+    monkeypatch.setattr(Store, "write", lambda self, *a, **k: (order.append("write"),
+                                                               real_write(self, *a, **k))[1])
+    assert totp.accept(data, EXAMPLE_KEY, good, NOW) is True
+    order.append("answered")
+    assert order == ["write", "answered"]
+    assert data.read("totp-last-step") == f"{STEP}\n".encode()
+
+
+def test_totp_secret_and_uri(monkeypatch):
+    asked = []
+    real = secrets.token_bytes
+    monkeypatch.setattr(totp.secrets, "token_bytes", lambda n: (asked.append(n), real(n))[1])
+    first, second = totp.new_secret(), totp.new_secret()
+    assert asked == [20, 20]
+    assert first != second
+    for secret in (first, second):
+        assert re.fullmatch(r"[A-Z2-7]{32}", secret)
+        assert len(base64.b32decode(secret)) == 20
+    assert totp.uri(EXAMPLE_KEY) == ("otpauth://totp/BPS.ai:admin?secret=" + EXAMPLE_KEY
+                                     + "&issuer=BPS.ai&algorithm=SHA1&digits=6&period=30")
+    for bad in ("", EXAMPLE_KEY.lower(), EXAMPLE_KEY[:-1], EXAMPLE_KEY + "A", EXAMPLE_KEY[:-1] + "=",
+                EXAMPLE_KEY[:-1] + "1", None):
+        for call in (lambda: totp.code(bad, STEP), lambda: totp.uri(bad),
+                     lambda: totp.match(bad, "000000", NOW)):
+            with pytest.raises(ValueError) as caught:
+                call()
+            assert str(caught.value) == "not a TOTP key of 32 base32 characters"
+    assert (totp.DIGITS, totp.PERIOD, totp.ALGORITHM) == (
+        store_module.TOTP_DIGITS, store_module.TOTP_PERIOD, store_module.TOTP_ALGORITHM)
