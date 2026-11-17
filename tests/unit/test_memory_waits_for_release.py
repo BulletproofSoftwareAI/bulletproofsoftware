@@ -121,3 +121,11 @@ def test_the_measurements_table_says_the_containers_are_not_built():
             if re.match(r"\| (memory|memory-dashboard|memory-setup) \|", ln)]
     assert sorted(r.split("|")[1].strip() for r in rows) == sorted(MEMORY_CONTAINERS), rows
     assert all("waits for the memory release" in r for r in rows), rows
+
+
+def test_the_readme_says_memory_has_no_scheduled_maintenance():
+    """Release-one scope cut (2026-11-17): there is no scheduler, so memory ships with no
+    scheduled maintenance, and the README says so as a known limitation."""
+    text = (REPO_ROOT / "README.md").read_text()
+    section = text[text.index("## Known limitations"):]
+    assert "no scheduler, so memory ships with no scheduled maintenance" in section
