@@ -134,17 +134,18 @@ def services_report(stack) -> tuple[int, dict]:
 def test_front_healthz_follows_the_event_router_check(stack):
     """/healthz is the function-level check, not "the front door is up": with event-router
     frozen inside its container (SIGSTOP: it accepts and never answers, so its own check times
-    out) /healthz turns 503 with the reason from the home app's lights, and it turns back to
+    out) /healthz turns 503 and names it (one line, no reason: the route is open, Milestone 3
+    spec open call 10; the reason is on the System page), and it turns back to
     200 once event-router runs again. The gateway, the container's PID 1 child, keeps
     answering throughout."""
     stack.wait_healthy()
     assert signal_service(stack, SERVICE, "STOP")
     try:
         body = wait_for(stack, "/healthz", 503)
-        lines = body.splitlines()
-        assert lines[0] == f"healthz: {LIGHTS - 1} of {LIGHTS} services healthy; not healthy: " \
-                           "event-router", body
-        assert lines[1].startswith("event-router: down: event-router: GET /health failed"), body
+        assert body == (f"healthz: {LIGHTS - 1} of {LIGHTS} services healthy; not healthy: "
+                        "event-router\n"), body
+        status, page = stack.http("/system")
+        assert status == 200 and "event-router: GET /health failed" in page, page[-2000:]
         status, report = services_report(stack)
         assert status == 503 and report["services"][0]["state"] == "red", report
         assert report["services"][0]["restarts"] == 0, report

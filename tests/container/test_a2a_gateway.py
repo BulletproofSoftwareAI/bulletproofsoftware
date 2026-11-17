@@ -459,8 +459,10 @@ def test_home_shows_a2a_gateway(stack):
                 'docker compose up -d a2a-gateway</span>') in body, body
         status, html = stack.http("/system")
         assert re.search(r'data-light="event-router" data-state="green"', html), "event-router"
+        # One line, the light's name and no reason (Milestone 3 spec, open call 10).
         status, text = stack.http("/healthz")
-        assert status == 503 and "a2a-gateway: down: a2a-gateway: GET /health failed" in text, text
+        assert (status, text) == (503, "healthz: 8 of 9 services healthy; not healthy: "
+                                       "a2a-gateway\n"), text
     finally:
         assert signal_service(stack, SERVICE, "CONT")
     wait_light_state(stack, "green")

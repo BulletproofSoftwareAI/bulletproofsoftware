@@ -9,10 +9,12 @@ drives the real ``docker compose`` CLI.
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -20,6 +22,11 @@ import uuid
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+# The home app's own serialiser of the admin record (complete_setup): the record a test
+# seeds is written by the code that reads it, so the two cannot drift.
+sys.path.insert(0, str(REPO_ROOT / "home"))
+from bphome.store import ADMIN_FILE, ADMIN_MODE, AdminRecord, parse_admin  # noqa: E402
+
 COMPOSE_FILES: tuple[str, ...] = ("compose.yaml", "compose.test.yaml")
 PROJECT_PREFIX = "bp-test-"
 PROJECT_RE = re.compile(r"^bp-test-[0-9a-f]{12}$")
@@ -41,9 +48,25 @@ DOCKER_TIMEOUT_S = 900
 # (Task 1.8; plan Revision 6, call 20).
 WORK_SEED_USER = "7400:7300"
 # The volumes a test may seed, with the target and the user (its volume-owners row) it is
-# written as: work (Task 1.8), and state (Task 2.1, spec call 12: the kill test's steps).
+# written as: work (Task 1.8), state (Task 2.1, spec call 12: the kill test's steps), and
+# bphome-data (Task 3.1: the admin record, complete_setup).
 SEED_VOLUMES: dict[str, tuple[str, str]] = {"work": ("/work", WORK_SEED_USER),
-                                            "state": ("/state", "7000:7000")}
+                                            "state": ("/state", "7000:7000"),
+                                            "bphome-data": ("/data/bphome", "7108:7108")}
+# The admin record a test stack is set up with (Task 3.1). Sign-in arrives with Task 3.2:
+# until then no test signs in, so the password field is a well-formed argon2id string that
+# is the hash of no password (salt and hash of zero bytes), and the TOTP key is 20 zero
+# bytes in base32. Neither is a credential of anything.
+TEST_ADMIN = AdminRecord(
+    admin_id="bp-test-admin-00000000", created="2026-11-17T00:00:00Z",
+    password_hash="$argon2id$v=19$m=65536,t=3,p=4$" + "A" * 22 + "$" + "A" * 43,
+    totp_secret="A" * 32)
+# Runs in the seed container as the home app's uid, with the record on stdin: written
+# beside its name with the record's mode, then renamed, so the app never reads half of it;
+# a record that is already there is left alone (it is written once).
+SEED_ADMIN = (f"set -eu; cd /data/bphome; [ ! -e {ADMIN_FILE} ] || exit 0; umask 0377; "
+              f"cat > .seed-admin; chmod {ADMIN_MODE:04o} .seed-admin; "
+              f"mv .seed-admin {ADMIN_FILE}")
 _SUFFIX_RE = re.compile(r"^[0-9a-f]{8}$")
 _PORT_LINE_RE = re.compile(r"^(\[[0-9A-Fa-f:]+\]|[0-9]{1,3}(?:\.[0-9]{1,3}){3}):([0-9]{1,5})$")
 # Plan Revision 8: each -python-services container runs one service as its gateway's child,
@@ -148,8 +171,11 @@ def parse_ps_json(text: str) -> list[dict]:
 
 
 def one_shot_services(config: dict) -> set[str]:
-    """Services some other service waits on with ``service_completed_successfully``."""
-    result: set[str] = set()
+    """Services that run once and exit: those some other service waits on with
+    ``service_completed_successfully``, and those with ``restart: "no"`` (Task 3.1: nothing
+    built so far waits for firststart, which is still a one-shot)."""
+    result: set[str] = {name for name, spec in config.get("services", {}).items()
+                        if spec.get("restart") == "no"}
     for spec in config.get("services", {}).values():
         depends = spec.get("depends_on") or {}
         if isinstance(depends, dict):
@@ -232,7 +258,7 @@ def volume_targets(config: dict, service: str) -> list[str]:
 def seed_command(project: str, image: str, script: str, suffix: str | None = None,
                  volume: str = "work") -> list[str]:
     """argv of the throwaway container that writes one of the project's volumes for a
-    test (``SEED_VOLUMES``: work, or state): the locally built init image, as the
+    test (``SEED_VOLUMES``: work, state or bphome-data): the locally built init image, as the
     volume's owner, with no network, a read-only root, no capabilities, and the volume
     at its service's target; ``script`` runs in ``sh -c`` with the test's data on
     stdin. Its name carries the project's, so a leftover is found."""
@@ -323,6 +349,14 @@ def compose_env(base: dict[str, str], tag: str | None, project: str) -> dict[str
             env[var] = base.get(var) or ref
     env["BP_NAME_PREFIX"] = project
     return env
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A 3xx answer is returned to the test, never followed: the gate's redirects (Task 3.1)
+    are what the tests assert, status and Location."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
 # --- the stack ---------------------------------------------------------------
@@ -443,7 +477,7 @@ class Stack:
 
     def seed(self, volume: str, script: str, data: bytes | None = None,
              timeout_s: float = 300) -> subprocess.CompletedProcess:
-        """Write one of the stack's volumes (work or state) through a throwaway init
+        """Write one of the stack's volumes (``SEED_VOLUMES``) through a throwaway init
         container (``seed_command``). The volume must already exist, made by ``up`` with
         the project's labels: a volume ``docker run`` made on its own would escape
         ``down -v``."""
@@ -490,12 +524,13 @@ class Stack:
     def fetch(self, method: str, path: str, headers: dict[str, str] | None = None,
               body: bytes | None = None,
               timeout_s: float = 10) -> tuple[int, list[tuple[str, str]], str]:
-        """Like ``request``, and also returns the response headers, in order."""
+        """Like ``request``, and also returns the response headers, in order. A redirect
+        is returned as it is (its status and its Location header), not followed."""
         if method not in ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"):
             raise ValueError(f"unsupported method {method!r}")
         host, port = self.front()
         url = front_url(host, port, path)
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
         req = urllib.request.Request(url, data=body, method=method, headers=dict(headers or {}))
         try:
             with opener.open(req, timeout=timeout_s) as resp:
@@ -508,14 +543,53 @@ class Stack:
             reason = getattr(exc, "reason", exc)
             raise HarnessError(f"{method} {url} failed: {reason}") from exc
 
-    def wait_healthy(self, timeout_s: float = 300, interval_s: float = 2) -> None:
-        """Poll until ``GET /healthz`` returns 200 and Docker reports the whole stack up.
+    def raw(self, method: str, target: str, headers: dict[str, str] | None = None,
+            timeout_s: float = 10) -> tuple[int, dict[str, str], str]:
+        """One request to the front door with the request target exactly as written
+        (``//system``, ``/%2Fsystem``, ``/static/../system``: ``fetch`` refuses or tidies
+        some of these) and, when ``headers`` names one, the test's own Host. Returns
+        ``(status, headers by lower-case name, body)``; nothing is followed."""
+        if not target.startswith("/") or any(c in target for c in " \r\n"):
+            raise ValueError(f"not a request target: {target!r}")
+        host, port = self.front()
+        conn = http.client.HTTPConnection(host, port, timeout=timeout_s)
+        try:
+            conn.request(method, target, headers=dict(headers or {}))
+            resp = conn.getresponse()
+            return (resp.status, {k.lower(): v for k, v in resp.getheaders()},
+                    resp.read().decode("utf-8", "replace"))
+        except (http.client.HTTPException, OSError) as exc:
+            raise HarnessError(f"{method} {target} on the front door failed: {exc}") from exc
+        finally:
+            conn.close()
+
+    def complete_setup(self) -> None:
+        """Make setup complete (Task 3.1): write ``TEST_ADMIN`` as the home app's admin
+        record into bphome-data, through a seed container running as the app's uid. The
+        bytes are the app's own serialiser's, checked with its own parser, and go in on
+        stdin. The stack must be up (the volume exists); a record already there is kept."""
+        data = TEST_ADMIN.to_json()
+        if parse_admin(data) != TEST_ADMIN:
+            raise HarnessError("the test admin record does not read back as written")
+        self.seed("bphome-data", SEED_ADMIN, data)
+
+    def wait_healthy(self, timeout_s: float = 300, interval_s: float = 2,
+                     setup: bool = True) -> None:
+        """Poll until ``GET /healthz`` returns 200 and Docker reports the whole stack up;
+        then, unless ``setup`` is false, complete setup and wait until ``GET /`` is 200.
 
         /healthz is the whole stack's answer from the home app's collector (plan
         Revision 6, call 9), but Docker marks a container healthy only after its
         own first health check, so both are waited for:
         every long-running service running (and healthy when it has a check),
         every one-shot exited 0. Raises with evidence on timeout.
+
+        Task 3.1: the home app serves its pages only once setup is complete, so a test
+        that reads a page needs an admin record; ``complete_setup`` writes one after the
+        stack is healthy (first start is then done), and ``/`` answering 200 shows the
+        gate has opened. A test about the gate itself passes ``setup=False``. The home
+        app's own light is amber during its first collector round (about 10 s), so
+        /healthz is not 200 right after start: the poll allows for it, as before.
         """
         deadline = time.monotonic() + timeout_s
         last = "no attempt"
@@ -526,7 +600,7 @@ class Stack:
                 if status == 200:
                     problems = stack_problems(config, self.ps())
                     if not problems:
-                        return
+                        break
                     last = "/healthz 200, but: " + "; ".join(problems)
                 else:
                     last = f"HTTP {status}: {body.strip()[:300]}"
@@ -535,6 +609,22 @@ class Stack:
                 last = str(exc)
             if time.monotonic() >= deadline:
                 raise HarnessError(f"/healthz did not return 200 within {timeout_s}s; "
+                                   f"last result: {last}\n--- docker compose ps -a\n{self.ps_text()}")
+            time.sleep(interval_s)
+        if not setup:
+            return
+        self.complete_setup()
+        while True:
+            try:
+                status, body = self.http("/")
+                if status == 200:
+                    return
+                last = f"GET / answered HTTP {status}: {body.strip()[:300]}"
+            except HarnessError as exc:
+                self._front = None
+                last = str(exc)
+            if time.monotonic() >= deadline:
+                raise HarnessError(f"GET / did not return 200 within {timeout_s}s of setup; "
                                    f"last result: {last}\n--- docker compose ps -a\n{self.ps_text()}")
             time.sleep(interval_s)
 

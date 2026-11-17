@@ -43,10 +43,14 @@ LIGHT = re.compile(r'<li class="light" data-light="([a-z0-9-]+)" data-state="([a
 
 
 def home_routes() -> list[str]:
-    """The paths Caddy sends to bphome (tests/unit/test_bphome.py ties them to the app)."""
+    """The app's routes Caddy sends to bphome: the pages (@home, behind the gate) and
+    /healthz (among the open paths since Task 3.1); tests/unit/test_front_routes.py ties both
+    matchers to the app. /setup, the other open path, has its own tests (test_gate.py)."""
     text = (REPO_ROOT / "images" / "front" / "rootfs" / "etc" / "caddy" / "Caddyfile").read_text()
     paths = re.search(r"^\s*@home path (.+)$", text, re.M).group(1).split()
-    return [p for p in paths if not p.endswith("*")]
+    opened = re.search(r"^\s*@open path (.+)$", text, re.M).group(1).split()
+    assert "/healthz" in opened, opened
+    return [p for p in paths if not p.endswith("*")] + ["/healthz"]
 
 
 def parse_lights(html: str) -> dict[str, dict[str, str]]:
@@ -206,7 +210,11 @@ def test_bphome_runs_under_its_gateway_as_7108(stack):
     assert (proc.returncode, proc.stdout.split()) == (0, ["bphome"]), proc
     mounts = sorted((m["Destination"], m["RW"]) for m in
                     json.loads(inspect(stack, "bphome", "{{json .Mounts}}")))
-    assert mounts == [("/secrets/bphome", False), ("/state/firststart", False)], mounts
+    # Its data (the admin record, Task 3.1) is the one mount it can write.
+    assert mounts == [("/data/bphome", True), ("/secrets/bphome", False),
+                      ("/state/firststart", False)], mounts
+    proc = stack.exec("bphome", ["stat", "-c", "%u %g %a", "/data/bphome", "/data/bphome/admin.json"])
+    assert proc.stdout.split("\n")[:2] == ["7108 7108 700", "7108 7108 400"], proc
     # The home app listens on loopback only (8001 = 1F41); the gateway's relay (8180 =
     # 1FF4) and health listener (8099 = 1FA3) are the container's outside listeners.
     listening = listeners(stack, "bphome")
@@ -309,9 +317,11 @@ def test_light_red_when_service_stopped(stack):
             lights["bphome"]
         assert '<span class="name">Dashboard</span>' in lights["bphome"]["body"], lights["bphome"]
 
+        # /healthz is open, so it names the light and gives no reason (Milestone 3 spec,
+        # open call 10); the reason is on the page, asserted above.
         status, body = stack.http("/healthz")
-        assert status == 503, body
-        assert "event-router: down: event-router: GET /health failed" in body, body
+        assert (status, body) == (503, "healthz: 8 of 9 services healthy; not healthy: "
+                                       "event-router\n"), body
         status, body = stack.http("/healthz/front")
         assert (status, body) == (200, "front: ok: caddy answers"), (status, body)
         # Docker's next check of -front reads /healthz/front, so it passes now.
@@ -378,7 +388,8 @@ def test_no_stale_as_live(stack):
             time.sleep(2)
         assert seen[-1][2] == "valkey: no answer within 4 s", seen
         status, body = stack.http("/healthz")
-        assert status == 503 and "valkey: down: valkey: no answer within 4 s" in body, body
+        assert (status, body) == (503, "healthz: 8 of 9 services healthy; not healthy: "
+                                       "valkey\n"), body
     finally:
         stack.compose("unpause", "valkey", check=True, timeout_s=60)
     wait_light(stack, "valkey", "Healthy")
