@@ -335,6 +335,93 @@ def test_token_not_in_any_argv_or_environment(stack):
     assert token not in inspect_out
 
 
+# Task 2.4 and Revision 9, open call 11 (a): agent-economics does not ship in release one and
+# no bridge is wired (event-router v1.1.3 cannot send a target its token from a file).
+# Every variable through which the component's router, bridge or hook would reach
+# metrics-engine, runtime-security or agent-economics (tests/unit/test_compose_config.py
+# BRIDGE_VARIABLES).
+BRIDGE_VARIABLES = {"METRICS_ENGINE_BASE_URL", "METRICS_BACKFILL_HMAC_SECRET",
+                    "METRICS_BACKFILL_ENABLED", "RUNTIME_SECURITY_URL", "ECONOMICS_EVENTS_URL",
+                    "ECONOMICS_TOKEN_PATH", "ECONOMICS_DSN", "EVENT_ROUTER_BASE_URL",
+                    "DATA_PLANE_DSN", "N8N_BASE_URL", "CONDUCTOR_STATE_DIR"}
+# Longer than the slowest repeating worker of event-router v1.1.3 (the DLQ retry, every 60 s;
+# the config reload and the delayed dispatch run every 30 s), so a loop would log in it.
+QUIET_WINDOW_S = 65
+SHIPPED_LIGHTS = {"first-start", "postgres", "qdrant", "valkey", "event-router", "a2a-gateway",
+                  "runtime-security", "metrics-engine", "docs-portal", "workspace", "front"}
+ANY_LIGHT = re.compile(r'<li class="light" data-light="([a-z0-9-]+)" data-state="([a-z]+)">')
+# The app's own log format (app/main.py: "%(asctime)s %(levelname)s %(name)s %(message)s").
+APP_ERROR = re.compile(r"^\S+ \S+ (?:ERROR|CRITICAL) ", re.M)
+
+
+def cost_event(correlation_id: str) -> bytes:
+    """agent-economics' own event (taxonomy cost.recorded), the one a bridge to it would carry."""
+    return json.dumps({"category": "cost", "type": "recorded", "source": "bp-test",
+                       "correlation_id": correlation_id,
+                       "payload": {"agent_id": "bp-test", "session_id": "bp-test",
+                                   "project_id": "bp-test", "cost_cents": 1, "model": "bp-test",
+                                   "routed_tier": "bp-test"}}).encode()
+
+
+def test_event_router_runs_without_the_economics_bridge(stack):
+    """Open call 11 (a): ECONOMICS_EVENTS_URL stays unset, and so does every other bridge
+    variable, in the container's configuration and in every process of it. event-router routes
+    agent-economics' own event with no failure and puts nothing in the DLQ; over a window longer
+    than its slowest repeating worker it logs no error, no traceback and no line about
+    economics; and no light reads red or amber for a service that does not ship: the System
+    view has exactly the shipped lights, all green, and Economics says it is not installed."""
+    stack.wait_healthy()
+    configured = {e.split("=", 1)[0] for e in json.loads(inspect(stack, SERVICE, "{{json .Config.Env}}"))}
+    assert not configured & BRIDGE_VARIABLES, sorted(configured & BRIDGE_VARIABLES)
+    proc = stack.exec(SERVICE, ["sh", "-c", "for p in /proc/[0-9]*; do tr '\\000' '\\n' "
+                                            "< $p/environ 2>/dev/null; done"])
+    assert proc.returncode == 0, proc.stderr
+    names = {line.split("=", 1)[0] for line in proc.stdout.splitlines() if "=" in line}
+    assert "BP_SERVICE" in names, "read no process environment"
+    assert not names & BRIDGE_VARIABLES, sorted(names & BRIDGE_VARIABLES)
+
+    # A few seconds early, for a Docker VM clock slightly behind the host's.
+    since = str(int(time.time()) - 5)
+    token = router_token(stack)
+    auth = {**JSON, "Authorization": f"Bearer {token}"}
+    cid = f"bp-test-{uuid.uuid4().hex}"
+    status, body = stack.request("POST", "/api/event-router/events/sync", auth, cost_event(cid))
+    assert status == 200, f"cost.recorded: {status} {body[:300]}"
+    routed = json.loads(body)
+    assert (routed["status"], routed["failures"]) == ("routed", 0), routed
+    # Only the direct handlers run (routing-rules.yaml): no consumer was tried for economics.
+    assert routed["matched_rules"] == ["*"] and routed["consumers_targeted"] == 1, routed
+
+    time.sleep(QUIET_WINDOW_S)
+    status, body = stack.request("GET", "/api/event-router/dlq", {"X-Router-Token": token})
+    assert status == 200, f"dlq: {status} {body[:300]}"
+    dlq = json.loads(body)
+    assert dlq["pending"] == 0 and not [e for e in dlq["entries"]
+                                        if e.get("correlation_id") == cid], dlq
+    cid_of = stack.compose("ps", "-aq", SERVICE, check=True).stdout.strip()
+    logs = subprocess.run(["docker", "logs", "--since", since, cid_of], capture_output=True,
+                          text=True, timeout=60)
+    assert logs.returncode == 0, logs.stderr[-500:]
+    window = logs.stdout + logs.stderr
+    # The log_event handler's own line for this event (app/main.py _dispatch_direct).
+    assert f"Direct: cost recorded {cid}" in window, "the window does not hold this event"
+    assert not APP_ERROR.findall(window), APP_ERROR.findall(window)[:5]
+    assert "Traceback" not in window
+    assert "economics" not in window.lower()
+    assert token not in window
+
+    status, html = stack.http("/system")
+    assert status == 200, status
+    lights = dict(ANY_LIGHT.findall(html))
+    assert set(lights) == SHIPPED_LIGHTS and len(lights) == LIGHTS, sorted(lights)
+    assert {name: state for name, state in lights.items() if state != "green"} == {}, lights
+    status, html = stack.http("/economics")
+    assert status == 200, status
+    assert "Not installed in this build" in html
+    assert 'data-state="red"' not in html and 'data-state="amber"' not in html
+    assert stack.http("/healthz") == (200, f"healthz: ok: {LIGHTS} of {LIGHTS} services healthy\n")
+
+
 def test_up_prints_one_line_per_container_and_names_the_orphan(stack_factory, tmp_path):
     """Spec calls 7 and 12, recorded for the README: what `docker compose up -d` prints for
     this stack, and what it prints while the old shared container (python-services, from
