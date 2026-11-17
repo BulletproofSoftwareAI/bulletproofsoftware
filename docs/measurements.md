@@ -167,6 +167,7 @@ Each component task adds its container's row here (call 8): the idle median and 
 | runtime-security | python-services | to measure | to measure | `build/measure.py`, a stack run of Task 2.8 (not run by its builder: one container suite at a time) | to measure; budget about 65 MiB until then |
 | metrics-engine | python-services | to measure | to measure | `build/measure.py` stack run (conductor) | to measure: added by Task 2.5 (step B). Idle, with no task events, its pull ingest running against event-router. |
 | docs-portal | python-services | to measure | to measure | `build/measure.py` stack run (conductor) | to measure: added by Task 2.10 (step B). Idle, with an empty /work and no page or PDF rendered. |
+| compliance | python-services | to measure | to measure | `build/measure.py` stack run (conductor) | to measure: added by Task 2.3 (step B). Idle after its setup, one empty default project, no document issued. |
 
 The first figure for this row, 69.7 MiB median and 70.9 max, came from one throwaway container with `/data/event-router` on a tmpfs and no network (`docs/base-images.md`, R8-8). The stack run replaces it.
 

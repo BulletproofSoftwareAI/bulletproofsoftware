@@ -376,6 +376,28 @@ cooled inputs, which D2 takes; (2) take 2.11.9 under a wider reading of the ruli
   standard library is compiled in). Its build fails if `go`, `/usr/local/go` or a module cache is
   present, and `caddy validate` runs there on the target architecture.
 
+# bpcd's venv (Task 2.3, 2026-11-17)
+
+compliance's venv: `build/components/compliance.requirements.txt`, 47 packages (the
+component's dependencies, its `server` extra and its build-system requires), resolved with
+`uv pip compile --python-version 3.14 --python-platform {aarch64,x86_64}-manylinux_2_28
+--exclude-newer 2026-11-01T00:00:00Z --only-binary :all:` for both architectures (identical)
+and hashed by `build/lock_pypi.py --cutoff 2026-10-31`. Re-checked on 2026-11-17 for
+v0.1.0.dev11, whose `pyproject.toml` declares the same requirements as v0.1.0.dev10: uv 0.9.26
+gave the same 47 versions on both architectures and `lock_pypi.py` the same pins and hashes.
+The component declares ranges, not pins, so `build/check_component_ranges.py` replaces
+`check_component_pins.py` for it (11 declared requirements met). The component is built and
+installed as a real distribution (`--no-build-isolation --no-deps --no-index`), so documents
+record its version; then setuptools, wheel and pip are removed from the venv.
+
+bpcd refuses to serve without a PDF renderer (WeasyPrint, which loads Pango from the OS). The
+image already carries those libraries for docs-portal (`build/wolfi-weasyprint.lock`), so this
+task adds no apk lock. The runtime stage renders a page with bpcd's own `bpc.docs.pdf` (its
+deny-all fetcher, so nothing is fetched) and seals and validates it with `bpc.docs.seal`; the
+build fails otherwise. The image was not built by Task 2.3's builder (the conductor runs the one
+image build and container suite); its build line, scan and the compliance row of
+`docs/measurements.md` come from that run.
+
 # Known upstream items (event-router, Task 2.0)
 
 Found while wiring event-router v1.1.2 (commit `cde22489bbe70ec0f39c7068902a6b4434dae097`) behind
