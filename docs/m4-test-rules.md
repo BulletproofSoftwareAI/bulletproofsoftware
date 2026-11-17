@@ -474,3 +474,55 @@ that is not JSON) and passed on the unmodified image. The three image-only test 
 container module were called directly against that tag (not through `pytest -m container`, and
 with no stack) and passed. Run as root, which owns the file, the not-writable test failed as it
 should. The image was then removed, and no container was left. The `live` tests were not run.
+
+## Merge of S4 and S5 (2026-11-18)
+
+S5 (`7be09f2`) was merged into the S4 branch with no text conflict: S5's Dockerfile blocks and
+docs section and S4's are kept as they were. One build of the merged workspace image failed at
+S4's settings-source search, which S4's "What later slices must change" had warned of. S5's seed
+carries four files with a name that search refuses:
+
+| File in the seed (`/opt/bp/claude-seed/marketplace/plugins/...`) | What it is |
+|---|---|
+| `context-guard/.mcp.json` | context-guard's own MCP declaration (`context-budget`, run from the plugin root). A plugin component, not a user or project MCP file. The managed MCP allow-list governs it like any server, so with S4's empty list it does not start (see below). |
+| `governance/change_impact/tests/fixtures/managed-settings.sample.json` | test fixture |
+| `governance/change_impact/tests/fixtures/managed-settings.workstation-2.sample.json` | test fixture |
+| `governance/scripts/tests/fixtures/managed-settings.pre-hardening.json` | test fixture |
+
+The fixtures are in the seed because `build/components/governance.files` lists `change_impact`
+and `scripts` whole, tests included (S5's readback meant to ship runtime paths only). Changing
+the file list would mean restaging governance from GitHub, which this slice does not do.
+
+### Rule changed
+
+- **The image's settings-source search** (`images/workspace/Dockerfile`, S4's managed-settings
+  step) now excepts exactly those four paths, each named in full in one list. Each must exist as
+  a regular file, or the build fails, so the list cannot hide a fifth file or outlive a
+  governance bump that moves one. Every other hit still fails the build. Pinned by
+  `test_the_settings_search_excepts_exactly_the_known_seed_files` (`tests/unit/test_managed_settings.py`):
+  the list equals `KNOWN_SEED_FILES`, and each entry is a plugin-root MCP declaration or a
+  `managed-settings*.json` under `tests/fixtures`.
+
+### Added
+
+- `test_the_marketplace_entry_is_where_the_seed_puts_it`: the managed
+  `strictKnownMarketplaces` entry is exactly
+  `{"source": "directory", "path": "/opt/bp/claude-seed/marketplace"}`. The Dockerfile builds,
+  copies and verifies the seed at `/opt/bp/claude-seed`. `seed_marketplace.py` writes the
+  catalogue under `<dest>/marketplace` and records that path, shown by building a seed from
+  S5's test trees. `bp-claude-plugins` adds `SEED/marketplace` with the same `SEED`.
+
+### For later slices and the owner
+
+- Narrowing `governance.files` to runtime paths, so the three fixtures leave the seed and this
+  list, needs a restage. S5's owner or the conductor can do it; this list must then lose those
+  three entries, or the build fails.
+- context-guard's MCP server (`context-budget`) is blocked by the empty `allowedMcpServers`.
+  S7 decides whether to list it by `serverCommand`, which is `python3` with the plugin's
+  `mcp/server.py`. Listing it needs that exact command line as Claude Code expands it.
+
+### Seen failing before the fix
+
+At `198b715`, against the merge: the new test fails and the 17 others pass. One
+`docker buildx build` of the merged image (tag `bp-m4s6-merge-probe:1`, arm64) stopped at S4's
+step with "another Claude Code settings source:" and the four paths. No image was produced.

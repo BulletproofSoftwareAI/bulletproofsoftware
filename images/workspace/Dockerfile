@@ -172,7 +172,20 @@ print("claude-code lock:", p.version, p.platform, p.size, "bytes, sha256", p.sha
 # up to / are root's and nobody else can write them. The build fails if any of them is a link,
 # if a second managed source (managed-settings.d/, managed-mcp.json) or a user or project
 # settings file is in the image, or if the file is not one JSON object.
+# Four files in the plugin seed (S5) carry a searched name and are not settings sources; each is
+# named exactly and must exist, so the list cannot hide a fifth or outlive a governance bump:
+# context-guard's .mcp.json is that plugin's own MCP declaration (a plugin component, governed by
+# the managed MCP allow-list above, not a user or project file), and the three
+# managed-settings*.json are test fixtures of governance's change_impact and scripts suites,
+# inert data in the root-owned seed (S5's governance.files ships those suites whole).
 RUN set -eu; f=/etc/claude-code/managed-settings.json; \
+    seedp=/opt/bp/claude-seed/marketplace/plugins; \
+    known="$seedp/context-guard/.mcp.json \
+      $seedp/governance/change_impact/tests/fixtures/managed-settings.sample.json \
+      $seedp/governance/change_impact/tests/fixtures/managed-settings.workstation-2.sample.json \
+      $seedp/governance/scripts/tests/fixtures/managed-settings.pre-hardening.json"; \
+    for k in $known; do [ -f "$k" ] && [ ! -L "$k" ] \
+      || { echo "$k, a known seed file, is not a regular file" >&2; exit 1; }; done; \
     chown 0:0 /etc/claude-code /etc/claude-code/managed-settings.json; \
     chmod 0755 /etc/claude-code; chmod 0644 /etc/claude-code/managed-settings.json; \
     for p in / /etc /etc/claude-code; do \
@@ -189,6 +202,7 @@ assert isinstance(d, dict) and d, "the managed file is not a JSON object"' "$f";
         -o -name managed-mcp.json -o -name 'managed-settings*' \) \
         -not -path '/proc/*' -not -path '/sys/*' ! -path "$f") \
       || { echo "the settings search failed" >&2; exit 1; }; \
+    for k in $known; do other=$(printf '%s\n' "$other" | grep -vxF "$k" || true); done; \
     [ -z "$other" ] || { echo "another Claude Code settings source: $other" >&2; exit 1; }; \
     for top in /home /root /data /work; do \
       [ -e "$top" ] || continue; \
