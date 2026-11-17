@@ -20,8 +20,8 @@ LC_ALL=C
 export LC_ALL
 
 PROG=20-qdrant-health-collection.check
-PYTHON=${BP_PYTHON:-/usr/bin/python3}
-SCRIPT=${BP_QDRANT_COLLECTION:-/opt/bp/lib/qdrant-collection}
+PYTHON=/usr/bin/python3
+SCRIPT=/opt/bp/lib/qdrant-collection
 
 die() {
   code=$1

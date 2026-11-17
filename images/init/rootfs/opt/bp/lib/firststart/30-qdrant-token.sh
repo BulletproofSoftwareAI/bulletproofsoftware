@@ -11,9 +11,9 @@
 #   30-qdrant-token.sh
 #
 # Environment:
-#   BP_PYTHON        the interpreter, default /usr/bin/python3
-#   BP_QDRANT_TOKEN  the deriving script, default /opt/bp/lib/qdrant-token
-#   BP_SECRET and the helper's own variables pass through to the script.
+#   The interpreter and the script are constants (PYTHON= and SCRIPT= below; Task
+#   2.10 review 1): no variable selects the code that runs with the key.
+#   BP_SECRET and the secret helper's own variables pass through to the script.
 #
 # Output: the helper's "secret: stored|kept|replaced bphome/qdrant-token" line
 # on stderr; never the key or the token.
@@ -26,8 +26,8 @@ LC_ALL=C
 export LC_ALL
 
 PROG=30-qdrant-token
-PYTHON=${BP_PYTHON:-/usr/bin/python3}
-SCRIPT=${BP_QDRANT_TOKEN:-/opt/bp/lib/qdrant-token}
+PYTHON=/usr/bin/python3
+SCRIPT=/opt/bp/lib/qdrant-token
 
 die() {
   code=$1
