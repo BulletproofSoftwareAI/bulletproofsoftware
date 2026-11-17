@@ -86,6 +86,7 @@ repo = "BulletproofSoftwareAI/bulletproof-governance-plugin"
 tag = "governance--v0.3.6"
 commit = "bb6a65dc16bdf7c68a5fcd04c00baf9570989287"
 containers = ["workspace"]
+build = "build/components/governance.sh"
 
 [components.markdown-for-agents]
 # main is at the tag commit

@@ -23,6 +23,38 @@
 # for every role image; docs/base-images.md), from the workspace's own apk lock,
 # build/wolfi-workspace.lock, which pins that runtime and, from later slices, the terminal's
 # tools. The exporter, its health check and the installer use the standard library only.
+
+# --- Task 4.2 (M4 slice S5): the plugin seed and governance's venv, built here --------------
+# Stage the components first (git-ignored .build/components, the named context "bpcomponents"):
+#   for c in marketplace conductor-kernel conductor-dev context-guard governance orchestrator \
+#     validation-gate; do python3 build/stage_component.py "$c"; done
+# build/seed_marketplace.py refuses a staged commit, a plugin manifest or a marketplace
+# catalogue that disagrees with components.lock (through build/components/claude-seed.json,
+# its plan, which tests/unit/test_seed_marketplace.py keeps equal to the lock) and writes
+# /opt/bp/claude-seed; governance.sh builds the venv (pip lives only in this stage).
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:d69a74aa929a006d05880a9287fbbf89aa278d55d7239955331f239122824ba6 AS plugins
+
+ARG TARGETARCH
+RUN --mount=type=bind,from=bpbuild,source=check_arch.sh,target=/tmp/bp-build/check_arch.sh \
+    sh /tmp/bp-build/check_arch.sh
+
+RUN --mount=type=bind,from=bpbuild,source=install_wolfi_python.sh,target=/tmp/bp-build/install_wolfi_python.sh \
+    --mount=type=bind,from=bpbuild,source=wolfi-workspace.lock,target=/tmp/bp-build/wolfi-workspace.lock \
+    sh /tmp/bp-build/install_wolfi_python.sh /tmp/bp-build/wolfi-workspace.lock
+
+# governance at the components.lock commit (tests/build/test_claude_seed_build.py ties this pin
+# to the lock and to the seed plan; governance.sh refuses any other staged commit).
+ARG GOVERNANCE_COMMIT=bb6a65dc16bdf7c68a5fcd04c00baf9570989287
+RUN --mount=type=bind,from=bpcomponents,target=/tmp/bp-src \
+    --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
+    umask 022 \
+ && mkdir -p /opt/bp \
+ && python3 -I -B /tmp/bp-build/seed_marketplace.py build /tmp/bp-src /opt/bp/claude-seed \
+      /tmp/bp-build/components/claude-seed.json \
+ && sh /tmp/bp-build/components/governance.sh /tmp/bp-src/governance /opt/bp/governance \
+      "$GOVERNANCE_COMMIT" /tmp/bp-build
+# --- end of Task 4.2's builder stage ----------------------------------------------------------
+
 FROM cgr.dev/chainguard/wolfi-base:latest@sha256:d69a74aa929a006d05880a9287fbbf89aa278d55d7239955331f239122824ba6
 
 # The architecture guard runs first: the build stops on anything but amd64 or
@@ -76,6 +108,32 @@ RUN addgroup -S -g 7300 bpstate \
 COPY --from=bpgateway opt/bp/libexec/stack-gateway /opt/bp/libexec/stack-gateway
 COPY --from=bpgateway opt/bp/libexec/stack-gateway-check /opt/bp/libexec/stack-gateway-check
 COPY --from=bpgateway opt/bp/libexec/run-bounded /opt/bp/libexec/run-bounded
+
+# --- Task 4.2 (M4 slice S5): the plugin seed and governance's venv ---------------------------
+# /opt/bp/claude-seed: the Bulletproof marketplace (marketplace/, catalogue name "bulletproof")
+# with the six release-one plugins at their locked tags under marketplace/plugins/<name>/, each
+# listed by the relative source ./plugins/<name>, which Claude Code loads in place from a
+# marketplace added from a local directory; and manifest.json, every file's SHA-256 and mode.
+# The check below proves it is exactly that, root's, with nothing writable by group or others
+# and no link (the ownership check further down covers the terminal's uid 7400 too).
+# /opt/bp/libexec/bp-claude-plugins (rootfs) adds the marketplace and installs the six as bp,
+# offline; the terminal's start (slice S9) runs it. /opt/bp/governance/venv: governance's
+# Python packages, hash-pinned; /usr/local/governance-venv, the path governance's hooks try
+# without any variable, is a link to it.
+COPY --from=plugins /opt/bp/claude-seed /opt/bp/claude-seed
+COPY --from=plugins /opt/bp/governance /opt/bp/governance
+RUN --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
+    set -eu; \
+    python3 -I -B /tmp/bp-build/seed_marketplace.py verify /opt/bp/claude-seed \
+      /tmp/bp-build/components/claude-seed.json; \
+    mkdir -p /usr/local; \
+    ln -s /opt/bp/governance/venv /usr/local/governance-venv; \
+    /usr/local/governance-venv/bin/python3 -I -B -c 'import httpx, numpy, qdrant_client, yaml; \
+print("governance venv: yaml", yaml.__version__, "httpx", httpx.__version__, "numpy", numpy.__version__)'; \
+    left=$(find /opt/bp/governance /opt/bp/claude-seed \( -name pip -o -name 'pip[0-9]*' \
+      -o -name 'pip-*' -o -name 'setuptools*' -o -name '*.whl' \) -print); \
+    if [ -n "$left" ]; then echo "left behind: $left" >&2; exit 1; fi
+# --- end of Task 4.2's block ------------------------------------------------------------------
 
 COPY rootfs/ /
 

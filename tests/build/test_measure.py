@@ -274,8 +274,13 @@ def test_the_role_dockerfiles_parse():
 # --- staged components -------------------------------------------------------
 
 
-# Every component with a build/components/NAME.files listing (Task 2.7 added a2a-gateway).
-STAGED_NAMES = ["a2a-gateway", "event-router"]
+# Every component with a build/components/NAME.files listing (Task 2.7 added a2a-gateway; Task
+# 4.2, M4 slice S5, the marketplace and the six plugins of the workspace's seed).
+STAGED_NAMES = ["a2a-gateway", "conductor-dev", "conductor-kernel", "context-guard",
+                "event-router", "governance", "marketplace", "orchestrator", "validation-gate"]
+# The one listed component locked to a branch: the marketplace has no release tag yet
+# (components.lock).
+BRANCH_LOCKED = {"marketplace": "branch main"}
 
 
 def _stage(tmp_path: Path, commit: str, skip: str | None = None,
@@ -310,7 +315,11 @@ def test_check_staged_accepts_the_locked_commit(tmp_path):
     assert got == [{"name": n, "ref": g["ref"], "commit": _locked_commit(n)}
                    for n, g in zip(STAGED_NAMES, got)]
     assert len(got) == len(STAGED_NAMES)
-    assert all(g["ref"].startswith("tag ") for g in got)
+    for g in got:
+        if g["name"] in BRANCH_LOCKED:
+            assert g["ref"] == BRANCH_LOCKED[g["name"]], g
+        else:
+            assert g["ref"].startswith("tag "), g
 
 
 @pytest.mark.parametrize("name", STAGED_NAMES)
