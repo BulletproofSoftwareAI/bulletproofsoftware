@@ -2,6 +2,10 @@
 # (everything else in the repo, such as media/, init/, integrations/ and the tests, stays
 # out). packages/mcp-server: the governance HTTP server and bulletproof-memory-init, built
 # in the -node-services builder stage by build/components/memory.sh (Task 2.2, M3).
+# packages/dashboard: the dashboard's app (its modules, templates and version-only pins),
+# its config.yaml and licence, installed in the -python-services builder stage by
+# build/components/memory-dashboard.sh (Task 2.2, M8); not its Dockerfile, tests or
+# example environment.
 packages/mcp-server/package.json
 packages/mcp-server/package-lock.json
 packages/mcp-server/tsconfig.json
@@ -9,3 +13,7 @@ packages/mcp-server/src
 packages/mcp-server/db
 packages/mcp-server/LICENSE
 packages/mcp-server/NOTICE
+packages/dashboard/app
+packages/dashboard/config.yaml
+packages/dashboard/LICENSE
+packages/dashboard/NOTICE
