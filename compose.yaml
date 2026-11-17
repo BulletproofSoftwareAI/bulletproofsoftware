@@ -332,7 +332,8 @@ services:
       # bpinit: the one copy of the secret helper and placeholder list.
       # bpcomponents: component sources staged at their components.lock commits
       # (python3 build/stage_component.py event-router, then metrics-engine, then
-      # python3 build/stage_component.py docs-portal; git-ignored).
+      # python3 build/stage_component.py docs-portal, then
+      # python3 build/stage_component.py compliance; git-ignored).
       additional_contexts:
         bpbuild: ./build
         bpinit: ./images/init/rootfs
