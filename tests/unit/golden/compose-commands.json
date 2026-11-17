@@ -828,6 +828,7 @@
       "build": {
         "additional_contexts": {
           "bpbuild": "build",
+          "bpcomponents": ".build/components",
           "bpgateway": "images/python-services/rootfs"
         },
         "context": "images/workspace",

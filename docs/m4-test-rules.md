@@ -6,6 +6,115 @@ spec is `_handoff/2026-11-17/installer/spec-m4-claude-code-inside.md`; the facts
 are `_handoff/2026-11-17/installer/m4-s0-claude-code-facts.md`. File
 `tests/unit/test_compose_config.py` unless named.
 
+## Slice S5: Task 4.2, the Bulletproof plugins baked in (2026-11-18)
+
+Open calls relied on: 9 (a) fixtures in every container run (the live tests download only Claude
+Code, as S3's do), 10 (a) only what ships, N2 (a) the claude-code volume read-only for bp, N4 (a)
+the plugin's own hooks are advisory, N8 (a) governance's Qdrant threat detection off, N10 (a) no
+git host: the plugins come from the image, never from GitHub at run time.
+
+What it adds: a builder stage `plugins` in `images/workspace/Dockerfile` that runs
+`build/seed_marketplace.py build` on the seven components `build/stage_component.py` staged at
+their `components.lock` commits (the named context `bpcomponents`, as for -python-services) and
+`build/components/governance.sh`; in the final stage `/opt/bp/claude-seed` (the marketplace
+`bulletproof` with the six plugins under `marketplace/plugins/<name>/`, each listed by the
+relative source `./plugins/<name>`, and `manifest.json` with every file's SHA-256 and mode),
+checked by `seed_marketplace.py verify` (root's, nothing writable by group or others, no link,
+the files exactly the manifest, the catalogue and every plugin manifest at the lock's versions);
+`/opt/bp/governance/venv` (governance's 21 pins, hash-locked, cooled) with the link
+`/usr/local/governance-venv`, the interpreter path governance's hooks try with no variable;
+`/opt/bp/libexec/bp-claude-plugins` (not run by anything yet: the terminal's start, slice S9,
+runs it); `build/components/claude-seed.json`, the seed plan, derived from `components.lock`.
+
+Found: the marketplace's own catalogue at `fc2212ce` (the spec: UNREAD) pins exactly the lock's
+six tags and commits; the build refuses if that ever stops being true. Anthropic's plugin docs
+(the S0 copies): a relative-path plugin of a marketplace added from a local directory loads in
+place, so `CLAUDE_PLUGIN_ROOT` is the root-owned seed and bp has no copy to change; a relative
+source must start with `./` inside the marketplace root, which is why the plugins live under
+`marketplace/plugins/` and not beside it as the spec drew.
+
+### Rules changed
+
+| Rule | Before | After | Why |
+|---|---|---|---|
+| `test_the_workspace_image_takes_the_gateway_from_python_services` | contexts exactly `bpbuild`, `bpgateway` | plus `bpcomponents: ./.build/components`, the same directory -python-services builds from | The seed and the venv are built from the components staged at the lock's commits. Still exact: no other context. |
+| `tests/unit/test_workspace_image.py::test_the_image_installs_from_its_own_lock` | exactly one `install_wolfi_python.sh` RUN | one per stage (the builder `plugins` and the final stage), each from `wolfi-workspace.lock`; still no `wolfi-python.lock` | The builder stage needs the same Python to make the venv. `tests/unit/test_dockerfiles.py` already required the install as the second RUN of every stage, unchanged. |
+| The goldens | | regenerated with `regen.py --i-reviewed-the-diff`: the workspace's `bpcomponents` context, in both, and nothing else | Same commit as the compose change. |
+| `tests/build/test_measure_workflow.py::test_every_component_the_images_build_from_is_staged` | unchanged | unchanged; `.github/workflows/measure.yml` now stages the seven components too | The rule requires a staging line for every `build/components/*.files`. `BP_COMPONENT_READ_TOKEN` must be able to read the seven repositories (all private). |
+| `tests/build/test_measure.py` `STAGED_NAMES` (`test_every_listed_component_is_staged`, `test_check_staged_*`) | a2a-gateway, event-router | plus the seven, each refused at another commit as before; `test_check_staged_accepts_the_locked_commit` expects `branch main` for the marketplace (`BRANCH_LOCKED`) and a tag for every other | `measure.py`'s preflight requires every component with a file list staged at its lock commit. Found by the full offline suite after the failing-test commit; extended in the code commit. |
+| `components.lock` | governance without `build` | `build = "build/components/governance.sh"` | The convention of every component with a build script; no pin changed. |
+
+### Added
+
+- `tests/unit/test_seed_marketplace.py`: the plan equals `components.lock`
+  (`test_seed_marketplace_pins_equal_components_lock`), the plan file is the `plan` command's
+  output, the locked catalogue (a byte copy of git blob `5098400972d6` at `fc2212ce`) names
+  exactly the lock's tags; a plugin locked to a branch, malformed plans; the build from small
+  staged trees, then every break refused with nothing left behind: a catalogue pinning another
+  tag, commit or repository, an extra, missing or duplicate plugin, an entry adding `hooks`, a
+  wrong version or name in `plugin.json`, a staged commit that is not the lock's, a symbolic link
+  escaping the tree, a symlinked directory, a FIFO, a hard link; the verify of a built seed
+  refusing a wrong version, an extra or missing plugin or catalogue entry, a source elsewhere,
+  group- or world-writable files and directories, files owned by another uid, a symbolic link
+  to `/etc/passwd`, a symlinked plugin, a changed, added or re-moded file, a top-level extra, a
+  manifest or plan that disagrees, a hard link; the command line's exit codes.
+- `tests/unit/test_claude_plugins.py`: `bp-claude-plugins` against a fake `claude`: exactly the
+  documented commands, in order, with the constant environment, stdin closed and `/` as working
+  directory, whatever the caller's environment holds; a repeat run; no argument, only uid 7400;
+  no Claude Code; a damaged seed manifest (link, writable, another owner, not JSON, wrong
+  schema or marketplace, duplicates, a path outside the seed); a failed or "failed"-outcome
+  marketplace add, a marketplace named `bulletproof` that is not the seed (from GitHub, another
+  directory, absent, twice), an install failure, a hang, control characters in Claude Code's
+  message; a listed plugin at another version, disabled, with load errors, loading from
+  elsewhere, at project scope or missing; a copied install equal to the seed, and one with a
+  changed, extra, missing or linked file; the source reads no environment and runs no shell.
+- `tests/build/test_claude_seed_build.py`: the seven file lists, the Dockerfile's two stages,
+  governance's commit pinned to the lock and the plan, the final stage's copies and checks
+  before the image-wide ownership check, governance's lock (21 pins, SHA-256 per architecture,
+  no override, the wheel record's cooldown: cutoff 2026-11-04, newest wheel 2026-10-22),
+  `governance.sh` under shellcheck and refusing a foreign staging.
+- `tests/container/test_workspace_plugins.py` (not run by this slice's builder): without Claude
+  Code, the seed in the image is root's and unwritable by bp and equals its manifest, the venv
+  imports offline from `/usr/local/governance-venv`, and the installer stops cleanly with no
+  `claude`; `live` (they need the real binary, which only the claude-install one-shot downloads):
+  `test_plugin_install_offline` (no network interface but loopback, no sign-in: exit 0 for the
+  add and all six installs, and again on a second run), `test_six_plugins_installed` (exactly six,
+  user scope, lock versions, enabled, no load error, loading from the seed) and
+  `test_plugin_tamper_and_reinstall_experiment` (S0 claim 5, NOT DOCUMENTED: reports, as a pytest
+  warning, where the plugin loads from, whether bp could change it, and if so whether a
+  reinstall or update restored it; fails only on a broken invariant).
+
+### What later slices must change
+
+- S9 (terminal): `services/workspace/run` runs `/opt/bp/libexec/bp-claude-plugins` as bp after
+  the seed settings and before ttyd, with `/data/claude` (claude-config) and `/home/bp`
+  (workspace-home) mounted and the claude-code volume read-only with group 7401; its light shows
+  the installer's stderr line when it exits non-zero. The plugins' hooks need bash and jq
+  (Task 4.4's packages): until then they install and list but their hooks cannot start.
+- S4 (managed settings): `strictKnownMarketplaces` must allow exactly
+  `{"source": "directory", "path": "/opt/bp/claude-seed/marketplace"}`.
+- S7 (seed settings): governance's data directory under `/data/claude`; no `GOVERNANCE_PYTHON`
+  is needed (the link), and none may be set.
+- The container suite's checkout must stage the seven components before `docker compose build`
+  (the loop in the Dockerfile's comment); without them the workspace image does not build.
+
+### Seen failing before the code (S5)
+
+The tests at the failing-test commit, against c92eded (S1 to S3): the four new modules fail to
+import (`seed_marketplace` and the governance files do not exist), and of the extended rules
+`test_the_image_installs_from_its_own_lock` and
+`test_the_workspace_image_takes_the_gateway_from_python_services` fail. One correction after that
+commit, before the code commit: three damaged-manifest cases were added to
+`tests/unit/test_claude_plugins.py` (a marketplace entry that is not an object, a file list that
+is not one, a malformed file entry) after a review found the first would have been an uncaught
+exception instead of exit 2.
+
+One build of the `plugins` stage alone (`docker buildx build --target plugins`, linux/arm64,
+exported as a tar; no container, volume or network left) ran the real seed build (6 plugins,
+516 files), the pin check, the cooldown check and the venv build with its imports; the exported
+seed passed `seed_marketplace.py verify`, every entry `0:0`, 0644, 0755 or a 0755 directory.
+amd64 was not built.
+
 ## Slice S2: Task 4.10, the egress allow-list (2026-11-18)
 
 Open calls relied on: 7 (a) an egress proxy container, 8 (a) the proxy lands before the

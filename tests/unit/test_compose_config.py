@@ -1269,12 +1269,18 @@ def test_each_role_image_is_built_by_one_container_and_shared_by_the_rest():
 def test_the_workspace_image_takes_the_gateway_from_python_services():
     """Spec M4, section 1.2: the -workspace image takes stack-gateway's files from
     images/python-services/rootfs through the named build context bpgateway, as the Node image
-    does, so there is one source."""
+    does, so there is one source. Since Task 4.2 (M4 slice S5) it also takes bpcomponents, the
+    components build/stage_component.py staged at their components.lock commits, as
+    -python-services does: the marketplace and the six plugins for the seed, and governance for
+    its venv (docs/m4-test-rules.md). No other context."""
     for cfg in (base(), config("compose.yaml", env_file=None, **own_digest_env())):
         contexts = services(cfg)["workspace"]["build"]["additional_contexts"]
         assert {k: Path(v) for k, v in contexts.items()} == {
             "bpbuild": REPO_ROOT / "build",
-            "bpgateway": REPO_ROOT / "images" / "python-services" / "rootfs"}
+            "bpgateway": REPO_ROOT / "images" / "python-services" / "rootfs",
+            "bpcomponents": REPO_ROOT / ".build" / "components"}
+        assert Path(contexts["bpcomponents"]) == Path(
+            services(cfg)["event-router"]["build"]["additional_contexts"]["bpcomponents"])
 
 
 def test_release_configuration_names_every_image_by_digest():

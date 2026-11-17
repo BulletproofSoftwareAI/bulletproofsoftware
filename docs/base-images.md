@@ -204,6 +204,18 @@ they are overridden, with a review note in `build/components/event-router.overri
 2.10.4 -> 2.14.1 and pyyaml 6.0.2 -> 6.0.3. `build/check_component_pins.py` fails the build if a
 component pin moves or an override goes stale.
 
+**governance's venv** (in `-workspace`, Task 4.2) is built the same way, in the workspace image's
+builder stage `plugins`, by `build/components/governance.sh` from governance's `requirements.txt` at
+its `components.lock` commit (`bb6a65dc16bdf7c68a5fcd04c00baf9570989287`, tag governance--v0.3.6).
+`build/components/governance.requirements.txt` pins the component's own 21 packages (PyYAML,
+httpx, numpy, qdrant-client and their dependencies) by version and wheel SHA-256 for aarch64 and
+x86_64, unchanged (`governance.overrides` is empty). Every wheel was uploaded on or before the
+cutoff 2026-11-04, the newest on 2026-10-22; `governance.wheels.json` is the record
+`build/lock_pypi.py --verify` checks. The final stage copies it to `/opt/bp/governance/venv`, links
+`/usr/local/governance-venv` to it (the interpreter governance's hooks look for when no variable
+names one), and checks that it imports. The plugin's own files are in the plugin seed
+(`/opt/bp/claude-seed`, `build/seed_marketplace.py`), not here.
+
 **s6-overlay as non-root.** Since plan Revision 8 this applies to `-front` only (Caddy and the
 home app as uid 7200, until Milestone 3's spec check); no service container runs s6, and the
 `-python-services` image no longer carries it (see "One container per service" below). `-front`

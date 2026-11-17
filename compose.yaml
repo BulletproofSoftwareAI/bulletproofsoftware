@@ -384,9 +384,12 @@ services:
       context: images/workspace
       # build/check_arch.sh and the Python install, as for every role image. bpgateway:
       # stack-gateway's files, the -python-services image's own (one source; Task 4.1).
+      # bpcomponents: the marketplace and the six plugins staged at their components.lock
+      # commits, for the plugin seed and governance's venv (Task 4.2; git-ignored).
       additional_contexts:
         bpbuild: ./build
         bpgateway: ./images/python-services/rootfs
+        bpcomponents: ./.build/components
     container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-workspace
     # bp-project-state, the project-state exporter (Task 1.8; plan Revision 6, calls
     # 2, 15, 16 and 19), as its own user. It reads /work, read-only: the conductor's
