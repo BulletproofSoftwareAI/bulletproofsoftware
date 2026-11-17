@@ -419,3 +419,22 @@ the test's event loop open for 10 s).
 The container tests were not run. The lights of memory and validation-gate turn amber only once
 those services are in the stack under those names. The check runs every 10 s against the user's
 Ollama (one `GET /api/tags`); there is no slower schedule for it.
+
+## Fixes after the first full container suite
+
+The first full container suite on the milestone (head 79f6fc5) gave 4 failed, 108 passed. One
+failure was the product; three were rules that Tasks 3.2 and 3.3 had made out of date and that
+had not been run since.
+
+### Changed
+
+| Rule | Before | After | Why |
+|---|---|---|---|
+| `tests/unit/test_bphome.py::test_every_response_carries_the_strict_csp`, `app.REFERRER_POLICY` | `Referrer-Policy: no-referrer` on every response | `same-origin` | A product bug, seen by `tests/container/test_browser.py::test_qr_rendered_locally`: under `no-referrer` a browser sends `Origin: null` with a form post, also to the page's own origin (Fetch, "serializing a request origin"; measured on Chrome: `no-referrer` gives `Origin: null`, `same-origin` gives the page's origin). `csrf.check_origin` rightly refuses `null`, so `/setup`, `/login` and `/logout` answered 403 "This form expired" to every real browser. The harness's form path writes the `Origin` header itself and never met it. Not relaxed: the CSRF rule and its tests (`null` refused, also with `Sec-Fetch-Site`) are unchanged, and `same-origin` still sends no referrer to any other origin. `test_qr_rendered_locally` itself is unchanged. |
+| `tests/container/test_home.py::test_bphome_runs_under_its_gateway_as_7108` | after the kill, waited 90 s for `/system` to answer 200 with the session of before the kill | waits (90 s, as before) for `/login` to answer 200 without a session; the gateway's child has a new pid; `/system` with the old session is 302 `/login`; a new sign-in; `/system` is 200 | The session table is in the home app's memory (Task 3.2, D9), so the old session ended with the killed process and the wait could never end. Start time is not the cause and the deadline is not raised: the form answered 2.0 s after the kill in the container (1 s of that is the gateway's restart delay), and offline the import takes 0.66 s, the argon2 stand-in hash 0.02 s, `Store.sweep` under 1 ms. Stricter: the test now also pins that a kill signs everyone out. |
+| `test_home.py::test_home_is_read_only`, `direct` | `/openapi.json`, `/redoc`, `/docs/` asked directly at 127.0.0.1:8001 without a cookie: 404 | with the session: 404, through Caddy and directly; without one: 302 `/login`, through Caddy and directly. `direct(..., session=True)` sends the stack's session cookie (on stdin, never in the argv); its default sends none, as before | Since Task 3.2 the gate answers before routing: a client is told what exists only after it. Both cases are now stated. |
+| `tests/container/test_probe_credentials.py::test_shared_secret_copies_match` | `healthcheck: ok: 16 secrets in place` (twice) | the count of the rows of init's `secrets`, `shared-secrets` and `derived-secrets` (`secrets_in_place`; at least 17) | Task 3.2 added `bphome session-key`: 9 generated, 7 copies and 1 derived are 17. The rows themselves are pinned by `tests/unit/test_compose_config.py`. |
+
+### Seen
+
+The four tests, run in the container on the three commits before this note: `4 passed`.
