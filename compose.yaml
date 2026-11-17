@@ -80,7 +80,7 @@ services:
     # init's uid; group_add holds every secret group (secret-groups) so it can
     # chgrp each secret to its service.
     user: "7000:7000"
-    group_add: ["7001", "7002", "7003", "7004", "7005", "7006", "7007", "7008"]
+    group_add: ["7001", "7002", "7003", "7004", "7005", "7006", "7007", "7008", "7009"]
     # init touches no service over the network: it generates the secrets the
     # stores read, so it ends before they start. The steps that talk to a store
     # run in firststart, below.

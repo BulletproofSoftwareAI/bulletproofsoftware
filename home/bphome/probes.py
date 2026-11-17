@@ -256,7 +256,8 @@ FIRSTSTART_MARKS = "/state/firststart"
 # (images/init/rootfs/opt/bp/lib/firststart-stores/NN-<name>.sh; tests/unit/test_bphome.py
 # pins the two equal). First start is complete for this image version only when each has
 # its marker, so an image that adds a step reads red until first start has run it.
-FIRSTSTART_STEPS: tuple[str, ...] = ("postgres-health-role", "qdrant-health-collection")
+FIRSTSTART_STEPS: tuple[str, ...] = ("postgres-health-role", "qdrant-health-collection",
+                                     "memory-postgres")
 
 
 def _marked(marks: str, name: str) -> bool:

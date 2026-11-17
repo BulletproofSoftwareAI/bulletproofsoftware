@@ -1,0 +1,368 @@
+#!/opt/bp/venv/bin/python3 -I
+"""memory-postgres: the superuser's part of memory's Postgres (Task 2.2, M5).
+
+Run by the store step /opt/bp/lib/firststart-stores/30-memory-postgres.sh (and, with
+--check, by its .check) in bulletproofsoftware-firststart, on the internal network, with the
+init image's pg8000 venv (Task 2.1's runner and venv).
+
+memory's own initialiser, `bulletproof-memory-init postgres` (memory-setup, M6), applies
+db/init/000-005 as role memory, never as a superuser, and stops before any DDL while an
+extension 000_init.sql names is missing. The role, the database and those extensions are the
+superuser's prerequisite (memory v1.1.20, docs/ADMINISTRATOR.md, "Superuser prerequisite"),
+and this script is that prerequisite:
+
+  memory-postgres          As the superuser: role memory, created if missing or altered,
+                           with CLAUSE and the stored password (as a SCRAM-SHA-256 verifier),
+                           then any membership it has gained revoked; database memory,
+                           created if missing, owned by memory, with no rights for PUBLIC (so
+                           no other role, bp_health included, can connect to it); then in that
+                           database CREATE EXTENSION IF NOT EXISTS for each of EXTENSIONS.
+                           Never drops anything, so it is safe to repeat from any point.
+  memory-postgres --check  As memory, with its password: log in to database memory, then
+                           read its own pg_roles row and memberships, the database's owner,
+                           PUBLIC's entries in its ACL and the extensions, and exit 1 on any
+                           difference, so the marker goes stale and the step reconciles. It
+                           never reads the superuser password and changes nothing.
+
+Secrets, the endpoint and logging follow Task 2.1's pg-health-role (its review fixes): both
+passwords come from `secret firststart <name>` (firststart's copies, etc/shared-secrets:
+postgres-superuser and memory-pg-password), travel only through a pipe from the helper and
+in-process to pg8000, and never reach an argv, the environment, a log line or this output.
+The role statement carries only the verifier this script computes, never the password, and
+is sent only after every statement logger the session can turn off is off and read back.
+A failure is reported by SQLSTATE only. The endpoint is the constant postgres:5432.
+
+Environment: BP_SECRET (default /opt/bp/lib/secret; the helper's own variables pass
+through).
+
+Output: one line on stderr. Exit codes: 0 done (or, for --check, everything in place); 1
+Postgres refused, could not be reached, or (--check) something drifted; 2 usage; 3 memory's
+password is not base64url; otherwise the helper's exit code (3 refused, 4 absent, 5 I/O or
+permission), or 5 when the helper cannot be run.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import os
+import re
+import subprocess
+import sys
+
+import pg8000.exceptions
+from pg8000.native import Connection
+
+PROG = "memory-postgres"
+ROLE = "memory"
+DATABASE = "memory"
+# ADMINISTRATOR.md's LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE, with every other pg_roles
+# attribute set explicitly so that --check compares each column.
+CLAUSE = ("LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS "
+          "CONNECTION LIMIT -1")
+# The extensions memory's db/init/000_init.sql creates, in its order.
+EXTENSIONS = ("pg_trgm", "vector", "pgcrypto", "btree_gin")
+# The only place either password is ever sent: the compose service on the internal network.
+ENDPOINT = ("postgres", 5432)
+KEYWORDS = {
+    "LOGIN": ("rolcanlogin", True), "NOLOGIN": ("rolcanlogin", False),
+    "SUPERUSER": ("rolsuper", True), "NOSUPERUSER": ("rolsuper", False),
+    "CREATEDB": ("rolcreatedb", True), "NOCREATEDB": ("rolcreatedb", False),
+    "CREATEROLE": ("rolcreaterole", True), "NOCREATEROLE": ("rolcreaterole", False),
+    "INHERIT": ("rolinherit", True), "NOINHERIT": ("rolinherit", False),
+    "REPLICATION": ("rolreplication", True), "NOREPLICATION": ("rolreplication", False),
+    "BYPASSRLS": ("rolbypassrls", True), "NOBYPASSRLS": ("rolbypassrls", False),
+}
+COLUMNS = ("rolcanlogin", "rolsuper", "rolcreatedb", "rolcreaterole", "rolinherit",
+           "rolreplication", "rolbypassrls", "rolconnlimit")
+ATTRIBUTES_SQL = f"SELECT {', '.join(COLUMNS)} FROM pg_roles WHERE rolname = current_user"
+MEMBERSHIPS_SQL = ("SELECT r.rolname, g.rolname FROM pg_auth_members m "
+                   "JOIN pg_roles r ON r.oid = m.roleid JOIN pg_roles u ON u.oid = m.member "
+                   f"JOIN pg_roles g ON g.oid = m.grantor WHERE u.rolname = '{ROLE}' "
+                   "ORDER BY 1, 2")
+OWNER_SQL = ("SELECT pg_get_userbyid(datdba) FROM pg_database "
+             "WHERE datname = current_database()")
+# PUBLIC is grantee 0 in an ACL; a database made by CREATE DATABASE has a NULL ACL, which
+# means PUBLIC's default CONNECT and TEMP, so the step always revokes and the check counts.
+PUBLIC_SQL = ("SELECT count(*) FROM aclexplode(COALESCE((SELECT datacl FROM pg_database "
+              "WHERE datname = current_database()), acldefault('d', (SELECT datdba FROM "
+              "pg_database WHERE datname = current_database())))) WHERE grantee = 0")
+# The same statement-logger list and checks as pg-health-role (pinned equal by
+# tests/unit/test_memory_postgres.py).
+LOGGING_OFF = (("log_statement", "none"), ("log_min_error_statement", "panic"),
+               ("log_min_duration_statement", "-1"), ("log_min_duration_sample", "-1"),
+               ("log_statement_sample_rate", "0"), ("log_transaction_sample_rate", "0"),
+               ("log_duration", "off"))
+OPTIONAL_LOGGING_OFF = (("auto_explain.log_min_duration", "-1"),
+                        ("pg_stat_statements.track_utility", "off"))
+OPTIONAL_SQL = ("SELECT name FROM pg_settings WHERE name IN ("
+                + ", ".join(f"'{n}'" for n, _ in OPTIONAL_LOGGING_OFF) + ") ORDER BY 1")
+TIMEOUT_S = 10
+BASE64URL = re.compile(r"[A-Za-z0-9_-]+")
+SCRAM_ITERATIONS = 4096
+VERIFIER = re.compile(r"SCRAM-SHA-256\$[0-9]+:[A-Za-z0-9+/=]+\$[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+")
+
+
+class Refused(Exception):
+    """Postgres refused one part of the step; ``part`` names it."""
+
+    def __init__(self, part: str, exc: Exception):
+        super().__init__(part)
+        self.part = part
+        self.exc = exc
+
+
+def say(text: str) -> None:
+    print(f"{PROG}: {text}", file=sys.stderr)
+
+
+def expected_attributes(clause: str = CLAUSE) -> dict[str, object]:
+    words = clause.split()
+    found: dict[str, object] = {}
+    i = 0
+    while i < len(words):
+        if words[i:i + 2] == ["CONNECTION", "LIMIT"] and i + 2 < len(words) \
+                and re.fullmatch(r"-?[0-9]+", words[i + 2]):
+            found["rolconnlimit"] = int(words[i + 2])
+            i += 3
+            continue
+        if words[i] not in KEYWORDS:
+            raise ValueError(f"CLAUSE has a token the check does not know: {words[i]}")
+        column, value = KEYWORDS[words[i]]
+        found[column] = value
+        i += 1
+    missing = [c for c in COLUMNS if c not in found]
+    if missing:
+        raise ValueError(f"CLAUSE leaves {', '.join(missing)} unset")
+    return {c: found[c] for c in COLUMNS}
+
+
+def quote_ident(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def scram_verifier(password: str, salt: bytes | None = None,
+                   iterations: int = SCRAM_ITERATIONS) -> str:
+    """Postgres's stored SCRAM-SHA-256 form of a base64url password (as pg-health-role)."""
+    if not BASE64URL.fullmatch(password):
+        raise ValueError("memory's Postgres password is not base64url")
+    salt = os.urandom(16) if salt is None else salt
+    salted = hashlib.pbkdf2_hmac("sha256", password.encode("ascii"), salt, iterations)
+    stored = hashlib.sha256(hmac.new(salted, b"Client Key", hashlib.sha256).digest()).digest()
+    server = hmac.new(salted, b"Server Key", hashlib.sha256).digest()
+
+    def b64(data: bytes) -> str:
+        return base64.b64encode(data).decode("ascii")
+    return f"SCRAM-SHA-256${iterations}:{b64(salt)}${b64(stored)}:{b64(server)}"
+
+
+def literal(verifier: str) -> str:
+    if not VERIFIER.fullmatch(verifier):
+        raise ValueError("a role statement takes only a SCRAM-SHA-256 verifier")
+    return f"'{verifier}'"
+
+
+def logging_left_on(conn) -> str | None:
+    wanted = list(LOGGING_OFF)
+    for name, value in LOGGING_OFF:
+        conn.run(f"SET {name} = '{value}'")
+    present = {row[0] for row in conn.run(OPTIONAL_SQL) or []}
+    for name, value in OPTIONAL_LOGGING_OFF:
+        if name in present:
+            conn.run(f"SET {name} = '{value}'")
+            wanted.append((name, value))
+    for name, value in wanted:
+        rows = conn.run(f"SHOW {name}")
+        shown = str(rows[0][0]).strip().lower() if rows and rows[0] else ""
+        try:
+            same = float(shown) == float(value)
+        except ValueError:
+            same = shown == value
+        if not same:
+            return name
+    return None
+
+
+def read_secret(name: str) -> tuple[int, str]:
+    try:
+        proc = subprocess.run([os.environ.get("BP_SECRET", "/opt/bp/lib/secret"), "firststart",
+                               name], input="", capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        say(f"cannot run the secret helper: {exc.__class__.__name__}")
+        return 5, ""
+    if proc.returncode != 0:
+        # The helper's stderr holds status or refusal lines only, never a value.
+        for line in proc.stderr.splitlines():
+            print(line, file=sys.stderr)
+        return proc.returncode, ""
+    return 0, proc.stdout.rstrip("\n")
+
+
+def sqlstate(exc: Exception) -> str:
+    info = exc.args[0] if exc.args and isinstance(exc.args[0], dict) else {}
+    code = str(info.get("C") or "")
+    return code if re.fullmatch(r"[0-9A-Z]{5}", code) else "unknown"
+
+
+def close(conn) -> None:
+    try:
+        conn.close()
+    except (pg8000.exceptions.InterfaceError, OSError):
+        pass
+
+
+def connect(user: str, password: str, database: str, name: str):
+    host, port = ENDPOINT
+    return Connection(user=user, password=password, host=host, port=port, database=database,
+                      timeout=TIMEOUT_S, application_name=name)
+
+
+def run(conn, part: str, sql: str):
+    try:
+        return conn.run(sql)
+    except pg8000.exceptions.DatabaseError as exc:
+        raise Refused(part, exc) from None
+
+
+def create_or(conn, part: str, create: str, duplicate: str) -> bool:
+    """Run ``create``; False when it raced with another run (SQLSTATE ``duplicate``)."""
+    try:
+        conn.run(create)
+        return True
+    except pg8000.exceptions.DatabaseError as exc:
+        if sqlstate(exc) != duplicate:
+            raise Refused(part, exc) from None
+        return False
+
+
+def reconcile() -> int:
+    host, port = ENDPOINT
+    rc, superuser = read_secret("postgres-superuser")
+    if rc:
+        return rc
+    rc, password = read_secret("memory-pg-password")
+    if rc:
+        return rc
+    try:
+        verifier = scram_verifier(password)
+    except ValueError as exc:
+        say(str(exc))
+        return 3
+    finally:
+        password = ""
+    create = f"CREATE ROLE {ROLE} {CLAUSE} PASSWORD {literal(verifier)}"
+    alter = f"ALTER ROLE {ROLE} {CLAUSE} PASSWORD {literal(verifier)}"
+    verifier = ""
+    conns = []
+    try:
+        conns.append(connect("postgres", superuser, "postgres", "bp-firststart"))
+        admin = conns[0]
+        left_on = logging_left_on(admin)
+        if left_on is not None:
+            say(f"statement logging is still on ({left_on}); the password was not sent")
+            return 1
+        if run(admin, "the role", f"SELECT 1 FROM pg_roles WHERE rolname = '{ROLE}'"):
+            run(admin, "the role", alter)
+            role = "updated"
+        elif create_or(admin, "the role", create, "42710"):
+            role = "created"
+        else:
+            run(admin, "the role", alter)
+            role = "updated"
+        create = alter = ""
+        for granted, grantor in run(admin, "the role", MEMBERSHIPS_SQL) or []:
+            run(admin, "the role", f"REVOKE {quote_ident(granted)} FROM {ROLE} "
+                                   f"GRANTED BY {quote_ident(grantor)}")
+        if run(admin, "the database", f"SELECT 1 FROM pg_database WHERE datname = '{DATABASE}'"):
+            database = "kept"
+        elif create_or(admin, "the database", f"CREATE DATABASE {DATABASE} OWNER {ROLE}", "42P04"):
+            database = "created"
+        else:
+            database = "kept"
+        run(admin, "the database", f"ALTER DATABASE {DATABASE} OWNER TO {ROLE}")
+        run(admin, "the database", f"REVOKE ALL ON DATABASE {DATABASE} FROM PUBLIC")
+        conns.append(connect("postgres", superuser, DATABASE, "bp-firststart"))
+        for ext in EXTENSIONS:
+            run(conns[1], "the extensions", f"CREATE EXTENSION IF NOT EXISTS {ext}")
+    except Refused as refused:
+        say(f"Postgres refused {refused.part}: SQLSTATE {sqlstate(refused.exc)}")
+        return 1
+    except pg8000.exceptions.DatabaseError as exc:
+        say(f"Postgres refused the superuser: SQLSTATE {sqlstate(exc)}")
+        return 1
+    except (pg8000.exceptions.InterfaceError, OSError) as exc:
+        say(f"cannot reach Postgres at {host}:{port}: {exc.__class__.__name__}")
+        return 1
+    finally:
+        superuser = create = alter = ""
+        for conn in conns:
+            close(conn)
+    say(f"{role} role {ROLE}, {database} database {DATABASE}, extensions "
+        f"{', '.join(EXTENSIONS)} in place")
+    return 0
+
+
+def check() -> int:
+    host, port = ENDPOINT
+    rc, password = read_secret("memory-pg-password")
+    if rc:
+        return rc
+    try:
+        conn = connect(ROLE, password, DATABASE, "bp-firststart-check")
+    except pg8000.exceptions.DatabaseError as exc:
+        say(f"{ROLE} cannot log in to database {DATABASE}: SQLSTATE {sqlstate(exc)}")
+        return 1
+    except (pg8000.exceptions.InterfaceError, OSError) as exc:
+        say(f"cannot reach Postgres at {host}:{port}: {exc.__class__.__name__}")
+        return 1
+    finally:
+        password = ""
+    names = ", ".join(f"'{e}'" for e in EXTENSIONS)
+    try:
+        rows = conn.run(ATTRIBUTES_SQL)
+        memberships = conn.run(MEMBERSHIPS_SQL) or []
+        owner = conn.run(OWNER_SQL)
+        public = conn.run(PUBLIC_SQL)
+        found = conn.run(f"SELECT extname FROM pg_extension WHERE extname IN ({names}) "
+                         "ORDER BY extname")
+    except (pg8000.exceptions.DatabaseError, pg8000.exceptions.InterfaceError, OSError) as exc:
+        say(f"{ROLE} logged in but the lookups failed: {exc.__class__.__name__}")
+        return 1
+    finally:
+        close(conn)
+    if not rows:
+        say(f"{ROLE} has no pg_roles row")
+        return 1
+    got = dict(zip(COLUMNS, rows[0]))
+    drifted = [c for c, want in expected_attributes().items() if got.get(c) != want]
+    if drifted:
+        say(f"{ROLE} has drifted from its clause: {', '.join(drifted)}")
+        return 1
+    if memberships:
+        say(f"{ROLE} is a member of {len(memberships)} other role(s)")
+        return 1
+    if owner != [[ROLE]]:
+        say(f"database {DATABASE} is not owned by {ROLE}")
+        return 1
+    if not public or public[0][0] != 0:
+        say(f"PUBLIC has rights on database {DATABASE}")
+        return 1
+    missing = [e for e in EXTENSIONS if e not in {row[0] for row in found}]
+    if missing:
+        say(f"database {DATABASE} lacks the extensions {', '.join(missing)}")
+        return 1
+    say(f"{ROLE} logs in to database {DATABASE}, which it owns, matches its clause, and has "
+        f"its {len(EXTENSIONS)} extensions")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    if argv not in ([], ["--check"]):
+        say("usage: memory-postgres [--check]")
+        return 2
+    return check() if argv == ["--check"] else reconcile()
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -498,7 +498,10 @@ def test_shipped_tables_name_the_bphome_credentials():
                                       ["qdrant", "api-key", "firststart"],
                                       # Task 2.7, plan Revision 8 call 5: a2a-gateway's audit
                                       # token, event-router's.
-                                      ["event-router", "token", "a2a-gateway"]]
+                                      ["event-router", "token", "a2a-gateway"],
+                                      # Task 2.2, M5: memory's Postgres password for step
+                                      # 30-memory-postgres.
+                                      ["memory", "pg-password", "firststart"]]
     assert ["project-state", "token"] in rows("secrets")
     assert rows("derived-secrets") == [["bphome", "qdrant-token"]]
     assert ["postgres", "bp-health"] in rows("secrets") and ["valkey", "health"] in rows("secrets")

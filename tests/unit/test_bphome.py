@@ -893,7 +893,9 @@ def test_first_start_steps_are_the_init_image_s_store_steps():
     "complete" means complete for this image version: an image that adds a step reads red until
     first start has run that step."""
     assert list(probes.FIRSTSTART_STEPS) == store_step_names()
-    assert probes.FIRSTSTART_STEPS == ("postgres-health-role", "qdrant-health-collection")
+    # Task 2.2, M5: memory's step 30-memory-postgres is the third.
+    assert probes.FIRSTSTART_STEPS == ("postgres-health-role", "qdrant-health-collection",
+                                       "memory-postgres")
     assert probes.FIRSTSTART_MARKS == "/state/firststart"
 
 
@@ -964,7 +966,7 @@ def test_default_first_start_source_reads_the_mounted_markers(tmp_path, monkeypa
     for name in probes.FIRSTSTART_STEPS:
         (marks / f"{name}.done").write_text("2026-11-16T00:00:00Z\n")
     assert asyncio.run(fn())["first-start"] == Result(
-        "green", "first-start: complete: 2 of 2 store steps done")
+        "green", "first-start: complete: 3 of 3 store steps done")
 
 
 def test_front_probe(secrets_dir):
