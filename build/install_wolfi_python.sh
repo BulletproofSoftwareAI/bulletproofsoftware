@@ -2,9 +2,16 @@
 # install_wolfi_python.sh: install the role images' Python runtime from a lock.
 #
 # Usage (as root, in a Dockerfile RUN on the Wolfi base):
-#   install_wolfi_python.sh LOCKFILE
+#   install_wolfi_python.sh LOCKFILE [LOCKFILE...]
 #
-# LOCKFILE is build/wolfi-python.lock. Its first non-comment line is the
+# The first LOCKFILE is build/wolfi-python.lock, the runtime every role image
+# carries. A role that needs more packages names its own lock after it
+# (-python-services: build/wolfi-weasyprint.lock, WeasyPrint's Pango and fonts,
+# Task 2.10). Each lock follows every rule below on its own, under its own
+# cutoff; a package may be pinned in only one of them, python-3.14 among them,
+# and the installed set must be exactly their union.
+#
+# Each LOCKFILE's first non-comment line is the
 # cooldown cutoff, "cutoff=<YYYY-MM-DD>"; then one "<name>=<version> <rule>
 # built=<date> [fixes=<CVE,...> rebuild_of=<version>@<date>]" per line, blank and
 # # lines ignored. <rule> is "cooled" (built on or before the cutoff), or
@@ -95,18 +102,26 @@ check_rebuild() {
     die 2 "line $1: $2 rebuild_of $rb_ver is dated $rb_date, after the cutoff $cutoff: it is not a cooled build"
 }
 
-[ "$#" -eq 1 ] || die 2 "usage: install_wolfi_python.sh LOCKFILE"
-LOCK=$1
-{ [ -f "$LOCK" ] && [ -r "$LOCK" ]; } || die 2 "lock $LOCK is missing or unreadable"
+[ "$#" -ge 1 ] || die 2 "usage: install_wolfi_python.sh LOCKFILE [LOCKFILE...]"
+FIRST=$1
+LOCKS=$*
+for LOCK in "$@"; do
+  { [ -f "$LOCK" ] && [ -r "$LOCK" ]; } || die 2 "lock $LOCK is missing or unreadable"
+done
 
-cutoff=
-cutoff_n=
+cutoffs=
 pins=
 want=
 checks=
 python_pin=
 count=0
 rebuilds=0
+# One pass per lock; `set --` below reuses the positional parameters, which the
+# for list has already expanded.
+for LOCK in "$@"; do
+cutoff=
+cutoff_n=
+lock_count=0
 lineno=0
 while IFS= read -r line || [ -n "$line" ]; do
   lineno=$((lineno + 1))
@@ -185,19 +200,25 @@ while IFS= read -r line || [ -n "$line" ]; do
   want="$want$name-$version$NL"
   checks="$checks$name=$version $built pin $rule$NL"
   count=$((count + 1))
+  lock_count=$((lock_count + 1))
 done < "$LOCK"
 
 [ -n "$cutoff" ] || die 2 "lock $LOCK has no cutoff line"
-[ "$count" -gt 0 ] || die 2 "lock $LOCK pins no package"
-[ -n "$python_pin" ] || die 2 "lock $LOCK does not pin python-3.14"
+[ "$lock_count" -gt 0 ] || die 2 "lock $LOCK pins no package"
+cutoffs="${cutoffs:+$cutoffs }$cutoff"
+done
+
+[ -n "$python_pin" ] || die 2 "lock $FIRST does not pin python-3.14"
 
 # The build's own time, for the cooldown.
 now=$(date -u +%s 2>/dev/null) || now=
 case $now in
   '' | *[!0-9]*) die 1 "cannot read the build time from date -u +%s (got '$now')" ;;
 esac
-[ "$(epoch_day "$cutoff")" -le $((now / 86400 - 14)) ] ||
-  die 2 "the cutoff $cutoff is less than 14 days before this build: the lock is not cooled yet"
+for cutoff in $cutoffs; do
+  [ "$(epoch_day "$cutoff")" -le $((now / 86400 - 14)) ] ||
+    die 2 "the cutoff $cutoff is less than 14 days before this build: the lock is not cooled yet"
+done
 
 # The signed index: fetched and verified by apk, then read for build times.
 "$APK" update >/dev/null || die 1 "apk update failed: no verified APKINDEX to check the lock against"
@@ -258,7 +279,7 @@ if [ -n "$problems" ]; then
   die 1 "the lock does not match the signed APKINDEX:$NL$problems"
 fi
 printf '%s: signed APKINDEX: %s pins and %s rebuild_of builds listed with the recorded build dates (cutoff %s)\n' \
-  "$PROG" "$count" "$rebuilds" "$cutoff"
+  "$PROG" "$count" "$rebuilds" "$(printf '%s' "$cutoffs" | sed 's/ /, /g')"
 
 # Install from the index just checked: keep a byte copy, let apk use its cache
 # (a year's --cache-max-age, so it never refreshes), then require the same files
@@ -283,7 +304,7 @@ want=$(printf '%s' "$want" | sort)
 if [ "$have" != "$want" ]; then
   extra=$(printf '%s\n' "$have" | grep -vxF "$want" || true)
   missing=$(printf '%s\n' "$want" | grep -vxF "$have" || true)
-  die 1 "installed packages differ from $LOCK; not in the lock: [${extra:-none}]; locked but not installed: [${missing:-none}]"
+  die 1 "installed packages differ from $LOCKS; not in the lock: [${extra:-none}]; locked but not installed: [${missing:-none}]"
 fi
 
 pyver=$(python3 --version 2>&1) || die 1 "python3 does not run: $pyver"

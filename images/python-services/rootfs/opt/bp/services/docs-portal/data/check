@@ -1,0 +1,112 @@
+#!/usr/bin/python3 -I
+"""data/check (docs-portal): does the documentation portal do its job?
+
+The plan's health contract: exit 0 when the function works, 1 when it is
+broken, one line of reason on stdout. It exercises the service, not a port:
+  1. GET /healthz answers 200 with status "ok" (the one public route);
+  2. GET / without a token is refused with 401 (the token gate is on);
+  3. GET / with the token from /opt/bp/lib/secret answers 200 with the project
+     list, which the portal builds by reading DOCS_ROOT (/work): the light turns
+     red when it cannot read the folder.
+The token is read only into memory and sent in a header; it is never printed.
+The reason names how many projects hold documentation, never their names (they
+are folder names the terminal's user chose).
+
+Endpoint (step A review 5): the token goes only to docs-portal itself, on
+127.0.0.1:8094 (ENDPOINT, a constant; docs-portal-serve binds the same constant).
+Nothing in the environment can point the check elsewhere, so another listener can
+never be handed the token.
+
+Environment: BP_SECRET (default /opt/bp/lib/secret; the helper's own variables
+pass through), BP_CHECK_REQUEST_TIMEOUT (seconds per request, default 1.5).
+"""
+
+from __future__ import annotations
+
+import http.client
+import json
+import os
+import re
+import subprocess
+import sys
+
+ENDPOINT = ("127.0.0.1", 8094)
+# docs-portal v0.2.6 heads its index with "<h2>Projects (N)</h2>" (app.py, index()).
+PROJECTS = re.compile(rb"<h2>Projects \((\d+)\)</h2>")
+
+
+def fail(reason: str) -> int:
+    print(f"docs-portal: {reason}")
+    return 1
+
+
+def request(target: tuple[str, int, float], path: str,
+            headers: dict[str, str] | None = None) -> tuple[int, str, bytes]:
+    host, port, timeout = target
+    conn = http.client.HTTPConnection(host, port, timeout=timeout)
+    try:
+        conn.request("GET", path, headers={"User-Agent": "bp-check", **(headers or {})})
+        resp = conn.getresponse()
+        return resp.status, resp.getheader("Content-Type") or "", resp.read(262144)
+    finally:
+        conn.close()
+
+
+def main() -> int:
+    try:
+        timeout = float(os.environ.get("BP_CHECK_REQUEST_TIMEOUT", "1.5"))
+    except ValueError:
+        return fail("BP_CHECK_REQUEST_TIMEOUT must be a number of seconds")
+    target = (*ENDPOINT, timeout)
+    try:
+        status, _, body = request(target, "/healthz")
+    except (OSError, http.client.HTTPException) as exc:
+        return fail(f"GET /healthz failed: {exc.__class__.__name__}: {exc} (is it running?)")
+    if status != 200:
+        return fail(f"GET /healthz answered {status}")
+    try:
+        health = json.loads(body)
+    except ValueError:
+        return fail("GET /healthz did not answer JSON")
+    if not isinstance(health, dict) or health.get("status") != "ok":
+        status_value = health.get("status") if isinstance(health, dict) else None
+        return fail(f"GET /healthz reports status {status_value!r}")
+
+    try:
+        status, _, _ = request(target, "/")
+    except (OSError, http.client.HTTPException) as exc:
+        return fail(f"unauthenticated GET / failed: {exc.__class__.__name__}")
+    if status != 401:
+        return fail(f"the token gate is off: GET / without a token answered {status}")
+
+    helper = os.environ.get("BP_SECRET", "/opt/bp/lib/secret")
+    try:
+        proc = subprocess.run([helper, "docs-portal", "token"], capture_output=True, text=True,
+                              timeout=5, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return fail(f"cannot run the secret helper: {exc.__class__.__name__}")
+    if proc.returncode != 0:
+        reason = (proc.stderr.strip().splitlines() or [f"exit code {proc.returncode}"])[0]
+        return fail(f"the token is not usable: {reason}")
+    token = proc.stdout.strip()
+    try:
+        status, ctype, body = request(target, "/", {"X-Docs-Token": token})
+    except (OSError, http.client.HTTPException) as exc:
+        return fail(f"GET / with the token failed: {exc.__class__.__name__}")
+    finally:
+        token = ""
+    if status in (401, 503):
+        return fail(f"the token was refused: GET / answered {status}")
+    if status != 200:
+        return fail(f"GET / answered {status}: the portal cannot list /work")
+    found = PROJECTS.search(body) if ctype.startswith("text/html") else None
+    if not found:
+        return fail("GET / did not answer the project list")
+    n = int(found.group(1))
+    print(f"docs-portal: ok: token enforced; {n} project{'' if n == 1 else 's'} with "
+          f"documentation in /work")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

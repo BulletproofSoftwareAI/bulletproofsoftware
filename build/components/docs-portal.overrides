@@ -1,0 +1,5 @@
+# Pins of bulletproof-docs-portal (requirements.txt at the components.lock commit) that the
+# stack changes, and why: "name component-version stack-version reason".
+# build/check_component_pins.py fails the build when the component's pin moves or an
+# override goes stale. None: every pin of v0.2.6 has CPython 3.14 wheels and was uploaded
+# before the cutoff (Task 2.0 ran the component's 148 tests on Python 3.14 unchanged).

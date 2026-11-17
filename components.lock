@@ -67,6 +67,7 @@ repo = "BulletproofSoftwareAI/bulletproof-docs-portal"
 tag = "v0.2.6"
 commit = "07d36d1ac966402e884d22e7a34fb3916123dbf0"
 containers = ["python-services"]
+build = "build/components/docs-portal.sh"
 
 [components.event-router]
 # main is at the tag commit

@@ -1,0 +1,42 @@
+#!/bin/sh
+# 90-process-knowledge-collection.check: is step 90's collection still there?
+#
+# Run by the firststart runner when step 90 has a marker (Task 2.1, call 6): exit 0
+# when Qdrant holds process_knowledge with 384 dimensions, Cosine distance and
+# keyword indexes on id and domain; otherwise non-zero, and the runner logs the
+# marker as stale and runs the step again. It only reads.
+#
+# Usage:
+#   90-process-knowledge-collection.check
+#
+# Environment:
+#   BP_PYTHON         the interpreter, default /usr/bin/python3
+#   BP_PK_COLLECTION  the script, default /opt/bp/lib/process-knowledge-collection
+#   BP_SECRET and the secret helper's own variables pass through to the script,
+#   which always talks to qdrant:6333 (no endpoint variable).
+#
+# Output: one line on stdout; never Qdrant's key.
+# Exit codes: 2 the interpreter or the script is missing; otherwise the script's.
+
+set -u
+LC_ALL=C
+export LC_ALL
+
+PROG=90-process-knowledge-collection.check
+PYTHON=${BP_PYTHON:-/usr/bin/python3}
+SCRIPT=${BP_PK_COLLECTION:-/opt/bp/lib/process-knowledge-collection}
+
+die() {
+  code=$1
+  shift
+  printf '%s: %s\n' "$PROG" "$*" >&2
+  exit "$code"
+}
+
+if [ ! -f "$PYTHON" ] || [ ! -x "$PYTHON" ]; then
+  die 2 "python $PYTHON is missing or not executable"
+fi
+if [ ! -f "$SCRIPT" ]; then
+  die 2 "the collection script $SCRIPT is missing"
+fi
+exec "$PYTHON" -I "$SCRIPT" check </dev/null

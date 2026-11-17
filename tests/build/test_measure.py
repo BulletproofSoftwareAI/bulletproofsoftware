@@ -275,8 +275,10 @@ def test_the_role_dockerfiles_parse():
 
 
 # Every component with a build/components/NAME.files listing (Task 2.7 added a2a-gateway,
-# Task 2.5 metrics-engine).
-STAGED_NAMES = ["a2a-gateway", "event-router", "metrics-engine"]
+# Task 2.5 metrics-engine, Task 2.10 docs-portal). Each is staged at its lock commit; the
+# one under test gets ``commit`` and ``skip``.
+STAGED_NAMES = ["a2a-gateway", "docs-portal", "event-router", "metrics-engine"]
+STAGED = tuple(STAGED_NAMES)
 
 
 def _built() -> list[str]:
@@ -315,6 +317,7 @@ def test_every_listed_component_is_staged():
 def test_check_staged_accepts_the_locked_commit(tmp_path):
     got = mz.check_staged(staged=_stage(tmp_path, _locked_commit()))
     assert [g["name"] for g in got] == _built() and "metrics-engine" in _built()
+    assert [(g["name"], g["commit"]) for g in got] == [(n, _locked_commit(n)) for n in STAGED]
     assert got == [{"name": n, "ref": g["ref"], "commit": _locked_commit(n)}
                    for n, g in zip(STAGED_NAMES, got)]
     assert len(got) == len(STAGED_NAMES)

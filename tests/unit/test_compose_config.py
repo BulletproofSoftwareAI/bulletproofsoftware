@@ -25,9 +25,10 @@ PY_SERVICES = PY_ROOTFS / "opt" / "bp" / "services"
 # firststart (Task 2.1, spec call 1): the second one-shot, on the init image, running the
 # store steps (init stores).
 # Plan Revision 8: one container per service; python-services became event-router (call 9).
-# Task 2.7 added a2a-gateway's container, Task 2.5 metrics-engine's (step B).
+# Task 2.7 added a2a-gateway's container, Task 2.5 metrics-engine's, Task 2.10
+# docs-portal's (step B).
 SERVICES = {"init", "firststart", "postgres", "qdrant", "valkey", "event-router", "a2a-gateway",
-            "metrics-engine", "workspace", "front"}
+            "metrics-engine", "docs-portal", "workspace", "front"}
 ONE_SHOT = {"init", "firststart"}
 STORES = {"postgres", "qdrant", "valkey"}
 OWN_ROLES = {"init", "python-services", "workspace", "front"}
@@ -61,11 +62,14 @@ VENDOR_USERS = {"postgres": "999:999", "qdrant": "1000:1000", "valkey": "999:100
 # Which secrets directory (secret-groups service) each container mounts.
 SECRET_DIRS = {"postgres": "postgres", "qdrant": "qdrant", "valkey": "valkey",
                "event-router": "event-router", "a2a-gateway": "a2a-gateway",
-               "metrics-engine": "metrics-engine",
+               "metrics-engine": "metrics-engine", "docs-portal": "docs-portal",
                "workspace": "project-state", "front": "bphome", "firststart": "firststart"}
 # The work volume (Task 1.8): the conductor's runs, written by the terminal's user bp
-# from Milestone 4 on, read in this build only by the exporter in -workspace.
+# from Milestone 4 on. Read, read-only, by the exporter in -workspace and by docs-portal,
+# whose DOCS_ROOT it is (plan Task 2.10; owner ruling 2026-11-15: "Docs portal may read
+# the workspace read-only"); never by -front, never written by a service in this build.
 WORK_OWNER = ("7400", "7300", "0750")
+WORK_READERS = {"workspace": "/work", "docs-portal": "/work"}
 SECRETISH = re.compile(r"(PASS|PASSWORD|SECRET|TOKEN|KEY|AUTH|CREDENTIAL)", re.I)
 SECRET_PATH = re.compile(r"/secrets/([a-z0-9][a-z0-9-]*)")
 
@@ -414,8 +418,9 @@ def test_work_network_joins_only_front_and_workspace():
 
 def test_work_is_read_only_and_never_reaches_front():
     """docs/dashboard.md: the home app never mounts /work (nor the Docker socket). The
-    exporter mounts it read-only; init mounts it read-only for the volume check; no
-    other service mounts it in this build."""
+    exporter mounts it read-only; init mounts it read-only for the volume check; and
+    docs-portal (Task 2.10, owner ruling 2026-11-15) mounts it read-only, its DOCS_ROOT.
+    No other service mounts it, and nothing mounts it writable."""
     for cfg in (base(), merged()):
         users = {}
         for name, spec in services(cfg).items():
@@ -423,8 +428,8 @@ def test_work_is_read_only_and_never_reaches_front():
                 if vol.get("source") == "work":
                     users[name] = (vol["target"], bool(vol.get("read_only")),
                                    (vol.get("volume") or {}).get("subpath"))
-                assert vol.get("target") != "/work" or name == "workspace", name
-        assert users == {"workspace": ("/work", True, None),
+                assert vol.get("target") != "/work" or name in WORK_READERS, name
+        assert users == {**{n: (t, True, None) for n, t in WORK_READERS.items()},
                          "init": ("/mnt/volumes/work", True, None)}
         front = services(cfg)["front"]
         assert all(v.get("source") != "work" and not str(v.get("target", "")).startswith("/work")
@@ -482,6 +487,10 @@ def test_secret_groups_reach_only_their_owner_and_init():
         added = set(spec.get("group_add") or [])
         primary = spec["user"].split(":")[1]
         want = {groups[SECRET_DIRS[name]]} if name in SECRET_DIRS else set()
+        # A /work reader whose own gid is not the work group reads it through that group
+        # (volume-owners: 7400:7300 0750, Task 2.10), and through nothing else.
+        if name in WORK_READERS and primary != WORK_OWNER[1]:
+            want.add(WORK_OWNER[1])
         assert added == want, name
         assert primary not in set(groups.values()), name
 
@@ -657,6 +666,22 @@ def test_nothing_in_compose_chooses_where_metrics_engine_sends_a_credential():
         assert not spec.get("env_file")
 
 
+def test_docs_portal_token_is_its_own_and_reaches_no_other_container():
+    """Task 2.10: init generates docs-portal's token in its own directory (group 7015);
+    docs-portal's container (plan Revision 8) mounts only that directory, read-only. Nothing
+    copies it: no other container calls docs-portal in this build, and the home app's
+    Documentation light reads its check through docs-portal's own gateway."""
+    assert [r for r in read_table("secrets") if r[0] == "docs-portal"] == [["docs-portal", "token"]]
+    assert dict(read_table("secret-groups"))["docs-portal"] == "7015"
+    assert [r for r in read_table("shared-secrets") if "docs-portal" in (r[0], r[2])] == []
+    spec = services(base())["docs-portal"]
+    assert spec["user"] == "7105:7105"
+    # Its token's group, and the work group for reading /work (WORK_OWNER), nothing else.
+    assert spec["group_add"] == ["7015", "7300"]
+    assert [v["target"] for v in secret_mounts(spec)] == ["/secrets/docs-portal"]
+    assert "7015" in services(base())["init"]["group_add"]
+
+
 def test_postgres_initdb_uses_scram_for_every_connection():
     """initdb's default is trust, which put "127.0.0.1/32 trust" ahead of the SCRAM line
     and let the health check pass with any password (found 2026-11-08)."""
@@ -748,8 +773,10 @@ def test_only_the_s6_run_tmpfs_is_exec():
 # Call 2: the uid of each service container (the -python-services image's table
 # images/python-services/rootfs/opt/bp/etc/services) and the port its service binds on its
 # own loopback; the gateway relays :8180 to it and answers health on :8099.
-SERVICE_UIDS = {"event-router": "7100", "a2a-gateway": "7101", "metrics-engine": "7103"}
-LOOPBACK_PORTS = {"event-router": 8085, "a2a-gateway": 8100, "metrics-engine": 8086}
+SERVICE_UIDS = {"event-router": "7100", "a2a-gateway": "7101", "metrics-engine": "7103",
+                "docs-portal": "7105"}
+LOOPBACK_PORTS = {"event-router": 8085, "a2a-gateway": 8100, "metrics-engine": 8086,
+                  "docs-portal": 8094}
 # Call 4: who may reach each service through its gateway (BP_GATEWAY_ALLOW), only what is
 # built. Every service allows front; a component task adds its callers (Task 2.7 adds
 # a2a-gateway to event-router, Task 2.4 adds event-router to its targets).
@@ -757,8 +784,9 @@ LOOPBACK_PORTS = {"event-router": 8085, "a2a-gateway": 8100, "metrics-engine": 8
 # and metrics-engine pulls the routing log from it (Task 2.5, GET /events every minute with
 # its copy of event-router's token). metrics-engine: front only (Caddy's
 # /api/metrics-engine/* and the System view's outcomes panel); Task 2.4 adds event-router.
+# docs-portal: front only (Task 2.10; Caddy's /api/docs-portal/*).
 REACH = {"event-router": ["front", "a2a-gateway", "metrics-engine"], "a2a-gateway": ["front"],
-         "metrics-engine": ["front"]}
+         "metrics-engine": ["front"], "docs-portal": ["front"]}
 # One-shots that share a uid by design (Revision 7): both are the init image as 7000.
 SHARED_UID = {"init", "firststart"}
 
@@ -792,7 +820,11 @@ def test_one_service_per_container():
                 path = re.compile(rf"/(?:secrets|data|opt/bp/services)/{re.escape(other)}(?![a-z0-9-])")
                 assert not [s for s in seen if path.search(s)], (name, other)
             for vol in spec.get("volumes") or []:
-                if vol.get("source") != "secrets":
+                if vol.get("source") == "work" and name in WORK_READERS:
+                    # docs-portal's DOCS_ROOT (Task 2.10): the work volume, read-only, whole.
+                    assert (vol["target"], vol.get("read_only"), vol.get("volume")) == \
+                        (WORK_READERS[name], True, None), (name, vol)
+                elif vol.get("source") != "secrets":
                     assert vol["source"] == f"{name}-data" and vol["target"] == f"/data/{name}", \
                         (name, vol)
 
@@ -881,12 +913,18 @@ def test_volume_owners_match_each_writer():
                           for v in s.get("volumes") or [])]
         if vol == "work":
             # No service writes /work in this build; its owner is the terminal's user bp
-            # (Milestone 4), and its group is the exporter's, the one reader (0750).
+            # (Milestone 4), and its group is the exporter's (0750); docs-portal reads it
+            # through that group (Task 2.10).
             assert writers == [], (vol, writers)
             assert (uid, gid, mode) == WORK_OWNER
             readers = [n for n, s in services(cfg).items() if n != "init"
                        and any(v.get("source") == vol for v in s.get("volumes") or [])]
-            assert [services(cfg)[r]["user"].split(":")[1] for r in readers] == [gid]
+            assert set(readers) == set(WORK_READERS), readers
+            # Each reader has the volume's group: the exporter as its own gid, docs-portal
+            # as an added one (Task 2.10).
+            for r in readers:
+                spec = services(cfg)[r]
+                assert gid in {spec["user"].split(":")[1], *(spec.get("group_add") or [])}, r
             continue
         assert len(writers) == 1, (vol, writers)
         assert services(cfg)[writers[0]]["user"] == f"{uid}:{gid}", (vol, writers[0])
@@ -963,6 +1001,8 @@ DEPENDS = {
     # SQLite on its own volume; its pull ingest calls event-router at once (app/main.py
     # lifespan starts the sync loop), so it waits for it to be healthy (call 7). No store.
     "metrics-engine": {"init": DONE, "event-router": HEALTHY},
+    # No state and no store: it reads /work and its token, nothing else at start.
+    "docs-portal": {"init": DONE},
     # The exporter needs nothing but its token; -front does not wait for it (the band
     # says so while it is down).
     "workspace": {"init": DONE},
@@ -1465,6 +1505,9 @@ MUTANTS = [
     ("metrics-engine-health-exit-0",
      "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-metrics-engine\n",
      "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-metrics-engine\n"
+     '    healthcheck: {test: ["CMD-SHELL", "exit 0"]}\n', "health"),
+    ("docs-portal-health-exit-0", "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-docs-portal\n",
+     "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-docs-portal\n"
      '    healthcheck: {test: ["CMD-SHELL", "exit 0"]}\n', "health"),
     ("python-service-anchor-health-exit-0",
      "    # Asks the gateway's one verdict (child, BP_SERVICE's data/check, relay probe).\n"

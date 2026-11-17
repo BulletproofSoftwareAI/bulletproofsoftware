@@ -23,9 +23,25 @@ import json
 
 import pytest
 
+from compose_harness import REPO_ROOT
+
 pytestmark = pytest.mark.container
 
 SECRET = "/opt/bp/lib/secret"
+ETC = REPO_ROOT / "images" / "init" / "rootfs" / "opt" / "bp" / "etc"
+
+
+def table_rows(name: str) -> int:
+    return sum(1 for line in (ETC / name).read_text().splitlines()
+               if line.strip() and not line.lstrip().startswith("#"))
+
+
+# The init healthcheck checks every generated secret, every shared-secrets copy and every
+# derived secret (images/init/rootfs/opt/bp/bin/healthcheck), so its count is the three
+# tables' rows; each component task that adds a row moves it (Task 2.10: docs-portal's
+# token made it 15).
+IN_PLACE = (f"healthcheck: ok: {table_rows('secrets') + table_rows('shared-secrets') + table_rows('derived-secrets')} "
+            "secrets in place\n")
 
 # Runs in -front with `python3 -I -c`: only code in the argv. It reads the probe
 # credentials from /secrets/bphome and the test-only inputs (Qdrant's API key for
@@ -266,7 +282,7 @@ def test_shared_secret_copies_match(stack):
         "event-router/token metrics-engine/event-router-token same",
         "metrics-engine/api-token bphome/metrics-engine-api-token same"]
     health = stack.run("init", [], entrypoint="/opt/bp/bin/healthcheck")
-    assert (health.returncode, health.stdout) == (0, "healthcheck: ok: 19 secrets in place\n"), health
+    assert (health.returncode, health.stdout) == (0, IN_PLACE), health
     # firststart sees only its own directory, with its own group (it is a one-shot, so a
     # throwaway container of the service is listed).
     listing = stack.run("firststart", ["-c", "ls /secrets; echo --; ls /secrets/firststart; "
@@ -307,4 +323,4 @@ def test_shared_secret_copies_match(stack):
     assert [part.split() for part in listing.stdout.split("--\n")] == [
         ["project-state"], ["token"], ["7300", "7006"]], listing.stdout
     health = stack.run("init", [], entrypoint="/opt/bp/bin/healthcheck")
-    assert (health.returncode, health.stdout) == (0, "healthcheck: ok: 19 secrets in place\n"), health
+    assert (health.returncode, health.stdout) == (0, IN_PLACE), health

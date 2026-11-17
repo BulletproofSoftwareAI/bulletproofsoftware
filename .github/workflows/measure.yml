@@ -45,6 +45,7 @@ jobs:
           BP_GIT_TOKEN: ${{ secrets.BP_COMPONENT_READ_TOKEN }}
         run: |
           python -I build/stage_component.py a2a-gateway
+          python -I build/stage_component.py docs-portal
           python -I build/stage_component.py event-router
           python -I build/stage_component.py metrics-engine
       - name: Tool versions

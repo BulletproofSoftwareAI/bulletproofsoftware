@@ -19,6 +19,8 @@ services:
     pull_policy: never
   metrics-engine:
     pull_policy: never
+  docs-portal:
+    pull_policy: never
   workspace:
     pull_policy: never
   front:

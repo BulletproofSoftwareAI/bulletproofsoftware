@@ -87,6 +87,7 @@ def fake_sources() -> dict[str, Fake]:
             "valkey": Fake(("valkey",)), "event-router": Fake(("event-router",)),
             "a2a-gateway": Fake(("a2a-gateway",)),
             "metrics-engine": Fake(("metrics-engine",)),
+            "docs-portal": Fake(("docs-portal",)),
             "workspace": Fake(("workspace",)), "front": Fake(("front",))}
 
 
@@ -198,7 +199,7 @@ def test_checking_before_the_first_result(home):
     assert {v["state"] for v in lights.values()} == {"checking"}
     assert {v["word"] for v in lights.values()} == {"Checking"}
     page = client.get("/").text
-    assert "0 of 9 healthy" in page
+    assert "0 of 10 healthy" in page
 
 
 def test_no_stale_as_live(home):
@@ -218,7 +219,7 @@ def test_no_stale_as_live(home):
         assert "no result for 31 s" in light["reason"], light
         assert home_app.when(good_at) in light["body"], light
         assert "Healthy" not in light["body"]
-    assert "0 of 9 healthy" in page
+    assert "0 of 10 healthy" in page
     assert client.get("/healthz").status_code == 503
 
 
@@ -311,7 +312,7 @@ def test_amber_reads_degraded(home):
     run_round(collector)
     page = client.get("/").text
     assert lights_of(page)["valkey"]["word"] == "Degraded"
-    assert "8 of 9 healthy" in page
+    assert "9 of 10 healthy" in page
 
 
 # --- /healthz and /healthz/front (call 9) ------------------------------------------------
@@ -322,13 +323,13 @@ def test_healthz_is_the_whole_stack_and_healthz_front_is_the_front(home):
     # Before the first round: nothing is known, so the stack is not green.
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text.splitlines()[0] == "healthz: 0 of 9 services healthy; not healthy: " + \
+    assert r.text.splitlines()[0] == "healthz: 0 of 10 services healthy; not healthy: " + \
         ", ".join(NAMES)
     collector.round_started_at = clock.t
     assert client.get("/healthz/front").status_code == 200
     run_round(collector)
     r = client.get("/healthz")
-    assert (r.status_code, r.text) == (200, "healthz: ok: 9 of 9 services healthy\n")
+    assert (r.status_code, r.text) == (200, "healthz: ok: 10 of 10 services healthy\n")
     assert r.headers["content-type"].startswith("text/plain")
     fakes["valkey"].answer = {"valkey": Result("red", "valkey: PING did not answer PONG")}
     fakes["event-router"].answer = {"event-router": Result(
@@ -341,7 +342,7 @@ def test_healthz_is_the_whole_stack_and_healthz_front_is_the_front(home):
     run_round(collector)
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text == ("healthz: 7 of 9 services healthy; not healthy: valkey, event-router\n"
+    assert r.text == ("healthz: 8 of 10 services healthy; not healthy: valkey, event-router\n"
                       "valkey: down: valkey: PING did not answer PONG\n"
                       "event-router: down: event-router: not running: exited with code 1; "
                       "restarted 3 times; next start in 8 s\n")
@@ -368,7 +369,7 @@ def test_healthz_is_not_200_until_first_start_is_complete(home):
     run_round(collector)
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text == ("healthz: 8 of 9 services healthy; not healthy: first-start\n"
+    assert r.text == ("healthz: 9 of 10 services healthy; not healthy: first-start\n"
                       "first-start: down: first-start: not complete: 1 of 2 store steps done; "
                       "not done: qdrant-health-collection\n")
     light = lights_of(client.get("/system").text)["first-start"]
@@ -451,7 +452,7 @@ def test_home_is_read_only(home):
     # No API documentation, no schema.
     for path in ("/docs/", "/redoc", "/openapi.json", "/docs/oauth2-redirect"):
         assert client.get(path).status_code == 404, path
-    assert client.get("/docs").text.count("Not installed in this build") >= 1
+    assert client.get("/docs").text.count(home_app.DOCS_VIEW_WORD) >= 1
 
 
 THEME_SCRIPT = '<script src="/static/theme.js"></script>'
@@ -501,11 +502,12 @@ def test_every_other_panel_tells_the_truth(home):
         in panels["activity"]
     assert '<span class="word" data-state="empty">No run yet</span>' in panels["project"]
     assert home_app.BAND_EMPTY in panels["project"]
-    for name in ("needs-you", "memory", "codehardener", "compliance", "docs", "economics"):
+    # The Documentation panel and view are live (test_bphome_docs.py).
+    for name in ("needs-you", "memory", "codehardener", "compliance", "economics"):
         assert '<span class="word" data-state="none">Not installed in this build</span>' \
             in panels[name], name
     for path, label in home_app.NAV:
-        if path in ("/", "/system"):
+        if path in ("/", "/system", "/docs"):
             continue
         view = client.get(path)
         assert view.status_code == 200, path
@@ -899,7 +901,9 @@ def test_first_start_steps_are_the_init_image_s_store_steps():
     "complete" means complete for this image version: an image that adds a step reads red until
     first start has run that step."""
     assert list(probes.FIRSTSTART_STEPS) == store_step_names()
-    assert probes.FIRSTSTART_STEPS == ("postgres-health-role", "qdrant-health-collection")
+    # Task 2.10 added step 90, process-knowledge-mcp's collection.
+    assert probes.FIRSTSTART_STEPS == ("postgres-health-role", "qdrant-health-collection",
+                                       "process-knowledge-collection")
     assert probes.FIRSTSTART_MARKS == "/state/firststart"
 
 
@@ -970,7 +974,7 @@ def test_default_first_start_source_reads_the_mounted_markers(tmp_path, monkeypa
     for name in probes.FIRSTSTART_STEPS:
         (marks / f"{name}.done").write_text("2026-11-16T00:00:00Z\n")
     assert asyncio.run(fn())["first-start"] == Result(
-        "green", "first-start: complete: 2 of 2 store steps done")
+        "green", "first-start: complete: 3 of 3 store steps done")
 
 
 def test_front_probe(secrets_dir):
@@ -1067,5 +1071,5 @@ def test_default_sources_cover_every_light(secrets_dir):
     assert sorted(covered) == sorted(NAMES)
     assert {s.key for s in sources} == {"first-start", "postgres", "qdrant", "valkey",
                                         "event-router", "a2a-gateway", "metrics-engine",
-                                        "workspace", "front", "metrics-outcomes"}
+                                        "docs-portal", "workspace", "front", "metrics-outcomes"}
     assert set(WORDS) == {"green", "amber", "red", "checking", "stale"}

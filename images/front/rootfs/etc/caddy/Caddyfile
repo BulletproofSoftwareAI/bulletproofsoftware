@@ -35,6 +35,11 @@
 #                          root page (/api/metrics-engine/) answers 404 here: it
 #                          loads Chart.js from a CDN, which would run a third-party
 #                          script on this origin; the System view shows the numbers.
+#   /api/docs-portal/*     docs-portal (Task 2.10), through its own container's
+#                          relay on :8180, the same way: it enforces its own token
+#                          (X-Docs-Token or a bearer token), which no browser holds.
+#                          Its own pages are not shown at /docs, which stays the
+#                          home app's page.
 #   anything else          404
 {
 	admin off
@@ -71,6 +76,10 @@
 		@ui path /
 		respond @ui "Not found" 404
 		reverse_proxy metrics-engine:8180
+	}
+
+	handle_path /api/docs-portal/* {
+		reverse_proxy docs-portal:8180
 	}
 
 	handle {

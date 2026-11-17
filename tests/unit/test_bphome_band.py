@@ -238,7 +238,7 @@ def test_band_says_when_the_exporter_is_down_and_the_page_is_unaffected(home, tm
     # Every other panel is exactly as it was.
     strip = re.compile(r'<section class="panel band".*?</section>|<ul class="lights.*?</ul>|'
                        r'<p class="health".*?</p>|<span class="sub">.*?</span>|'
-                       r'<span class="dot" data-state="[a-z]+"', re.S)
+                       r'<span class="dot" data-state="[a-z]+"|<p class="checked">.*?</p>', re.S)
     assert strip.sub("", page) == strip.sub("", before)
 
     fakes["workspace"].answer = {"workspace": Result(
