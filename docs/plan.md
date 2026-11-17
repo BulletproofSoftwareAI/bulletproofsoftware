@@ -272,6 +272,58 @@ repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/plan.md (github.com/Bulle
 >
 > **Step A, as built (2026-11-16).** One pull request in three slices: S1 the image (no s6, the gateway as entrypoint with its run mode, restart backoff and single-entry `/healthz/services`, the `services` uid table, the one-service health check, `init: true`); S2 compose and rules (`python-services` becomes `event-router`, the `x-python-service` anchor, the Caddy route, `front`'s dependencies, the light and probe, every test rule in the spec's call 11, the goldens and the docs below); S3 the container tests, `build/measure.py` for per-service containers, the README and the dev notes. The container suite then found that, with event-router no longer waiting for firststart, a hand `docker start` of `front` during a failed first start answered `/healthz` 200 (Revision 7, call 15 had pinned it not 200, which held before only because `python-services` waited for firststart). Fixed by mechanism: a "First start" light, green only when every store step the release's init image ships has its marker `/state/firststart/<name>.done` (call 5's markers; no second flag). `front` mounts that one directory of `state` read-only by subpath, so before first start has ever run Docker refuses to start it, and the runner makes the directory 0755 and the markers 0644 (the volume root stays 0700, the log 0600). The step names are a constant in the home app that a test pins to the init image's steps, so an upgrade that adds a step reads red until the step has run. Not chosen: probing what the steps produce (the kill lands after the Qdrant step's work and before its marker, so the collection already exists). An independent review then failed two points, both fixed. First, the gateway self-check accepted any HTTP answer through the relay, so a relay to the gateway's own health port passed. Each service now declares, in `/opt/bp/services/<svc>/data/probe`, the path, the statuses and a body marker only it answers. The check is red for anything else, and the gateway refuses a forward target that is one of its own ports. Second, a timed-out `/healthz` check could outlive its limit. Every check the gateway or `healthcheck` runs is now the leader of its own process group, which gets SIGTERM then SIGKILL at the limit, and is killed when the check exits. `healthcheck` uses Task 2.1's `run-bounded`, copied byte for byte. A third review found that a process a run detached into a new session survived its run, and that `/healthz` stayed green on it while the child crash-looped. Health is now the current child's: `/healthz`, the new `/healthz/child` and the container health check are red, and `/healthz/services` is amber, until the running child has run 5 s, or 60 s after a short run. On Linux the gateway is a child subreaper, so it ends and reaps such processes before each restart and at shutdown. It also refuses a restart while anything answers on the service's loopback port. Unlike Task 2.1's accepted residual (a one-shot store check that detaches), this covers the long-running service child. A fourth review found two more. First, `/healthz/services`, which the home app trusts for the light, ran only the service's own check, so it was green while the relay reached nothing. Every health surface now answers from one verdict in the gateway: the current child has settled, the service's check passes, and the relay probe reaches the service through the gateway's own relay. `/healthz`, `/healthz/child` and `/healthz/services` answer from it, and Docker's check asks `/healthz`. Second, no secret reader checked a file's mode, so a token others could read was used. Every secret file is now read through one reader, `secretfile.py`, shipped next to `lib/secret` and byte for byte in the home app and the workspace image. It opens with `O_NOFOLLOW`, and on that descriptor refuses anything but a regular file and any mode with a bit for others or group write (group read is allowed), before it reads. The vendor stores still read their secrets with `cat` in compose; that is listed as not moved. A fifth review found two more. First, event-router's check sent its token wherever `BP_EVENT_ROUTER_URL` pointed, so another loopback listener that mimicked `/health` and the 401 received it. The variable is gone: the check's destination is a constant, `127.0.0.1:8085`, and the launcher binds the same constant. The workspace health check and its exporter got the same treatment (`127.0.0.1:8300`, `BP_STATE_PORT` and `BP_STATE_LISTEN` gone). Every other sender in the images and the home app already had a fixed destination. Second, the reader's `O_NOFOLLOW` covered only the file's own directory, and `os.open()` followed a link in any earlier component. The reader now walks the path from `/` one directory at a time, each opened relative to its parent with `O_NOFOLLOW`, and refuses `..` and relative paths. `lib/secret`'s write forms ask the same walk of the secrets root before they act on any path. In every role image, with compose's mounts, no secret path has a link: `/secrets` is an image directory and `/secrets/<svc>` is the volume's subpath mount. Step B branches add a `data/probe` per service, and give each check and launcher a fixed destination. The test rules changed, each with its reason, are listed in `docs/rev8-step-a-test-rules.md`. The facts measured before building on them are in `docs/base-images.md` ("One container per service (plan Revision 8, step A)").
 
+> [!important] Revision 9 (2026-11-17): release one is the core; Code Hardener and the scheduler wait; Milestone 4 gains four tasks; read after Revision 8
+> **Owner rulings (2026-11-17).** The owner: "lets hold back on codehardener at the moment, prioritize development efforts that will allow us to release core components faster" and "I want the dashboard, memory, conductors, orchestrator, etc...". Then, through AskUserQuestion: "Core, scheduler deferred too". Not chosen: core with the scheduler kept (the recommendation); only Code Hardener out. Earlier the same day, on the ADLC review in the program plan ("Bulletproof: live up to the name", section 12): "Amend, and 4 into release one", which puts rows W2-11, W2-13, W2-15 (the hook) and W2-17 (the workspace) into Milestone 4. That section's "Release one keeps Code Hardener" ("Keep it in release one") was superseded the same evening by the ruling above (program plan, section 13). Where this revision and an earlier one differ, this one wins. "Deferred" below means release two: the task text stays, marked in place, and nothing is deleted.
+>
+> **Out of release one (deferred to release two), and what the user sees instead:**
+> - **Code Hardener:** Milestone 7 (Tasks 7.0 to 7.4) and Task 6.3. This reverses Revision 5's "Milestone 7 (code hardener) is part of release one". No `codehardener-*` container ships. The Code hardener entry in the navigation and its panel keep the "Not installed in this build" view that Task 1.7 built (Revision 6, call 18, with a grey light). For release one, definition of done check 7 is that this view says it is not installed; Revision 3 had worded it as an amber light, before the dashboard existed.
+> - **The built-in scheduler:** Tasks 6.1 and 6.2, so all of Milestone 6 with Task 6.3. No `-scheduler` container ships, and none of memory's workflows runs, either as n8n workflows (dropped, Revision 3) or as scheduler jobs. Memory ships with no scheduled maintenance. The README must say so as a known limitation; that README change is owed by Task 2.2, and this revision does not make it.
+> - **Task 2.9, markdown-for-agents:** no `-markdown-for-agents` container and no `-browser` role image. It has no panel or navigation entry (an internal service, `docs/dashboard.md` principle 2), and only long-running compose services have a light, so it does not appear at all.
+> - **Task 2.6, agent-economics:** no `-agent-economics` container. The Economics entry and panel keep their "Not installed in this build" view. The branch `task/2.6-agent-economics` is kept, unmerged. Task 2.4 does not wire it (open call 11).
+> - **Task 3.6, settings page:** no `/settings` route. The Ollama URL is entered on the setup page (Task 3.3). The optional outside integrations stay off with their amber line (open call 12); SMTP alerts belonged to economics.
+> - **Task 8.3's update banner:** no "Version X available" line and no registry check from `-front`. Task 8.3's release flow (release tags, the component bot pull requests, the weekly security rebuild) stays in release one, so Revision 3's "Auto-release" holds.
+> - **Milestones 9 and 10 no longer wait for Milestone 7.** Revision 5's "Milestones 9 and 10 do not start until Task 7.0's gate has passed and the Code hardener panel is live" no longer holds. Revision 4's release guard (Task 9.1 refuses to publish without the login tests) still holds.
+> - **Task 2.12** stays conditional, and in release one it has nothing to start on demand: both of its targets, codehardener's scanner and the Chromium-backed markdown-for-agents, are deferred.
+> - `components.lock` keeps its agent-economics and markdown-for-agents entries: this revision changes no file but this plan and `docs/design.md`.
+>
+> **In release one, in priority order** (the owner's order, program plan section 13):
+> 1. Task 2.2, memory in the stack.
+> 2. Milestone 3, the dashboard, login and lights: Tasks 3.1 to 3.5.
+> 3. Milestone 4, Claude Code inside with the conductor (conductor-kernel and conductor-dev), orchestrator, governance, validation-gate and context-guard plugins: Tasks 4.1 to 4.6, and the new Tasks 4.7 to 4.10, which start with Milestone 4.
+> 4. Then Task 2.3 (compliance), Tasks 2.4, 2.5, 2.7, 2.8, 2.10 and 2.11, Milestone 5, Tasks 8.1 and 8.2, and Milestones 9 and 10.
+>
+> The ruling does not name Task 2.0 (align runtimes), Task 2.1 (first start, which every later task runs on) or Task 8.3's release flow. All three stay in release one.
+>
+> **Count.** By the method of `docs/measurements.md` ("Remaining task count"): the 43 task headings of Milestones 2 to 10 before this revision, plus Task 2.0 (no heading), less Task 3.7 (not built) and Task 2.12 (conditional), make 42. Less the 11 deferred tasks (2.6, 2.9, 3.6, 6.1, 6.2, 6.3 and 7.0 to 7.4) leaves 31; Task 8.3 stays, without its banner. Plus Tasks 4.7 to 4.10 makes **35** (the headings now number 47). A task counts until it is merged on `main`. The program plan's "28 installer tasks remain of 45" (section 13) matches the tasks the ruling names, without Tasks 4.7 to 4.10 (2.2; 3.1 to 3.5; 4.1 to 4.6; 2.3, 2.4, 2.5, 2.7, 2.8, 2.10 and 2.11; 5.1 and 5.2; 8.1 and 8.2; 9.1 and 9.2; 10.1 to 10.3: 28). This count adds the four new tasks, Tasks 2.0 and 2.1, and Task 8.3's release flow. The program plan does not say where its 45 comes from. The estimate in `docs/measurements.md` is not re-done here.
+>
+> **New Milestone 4 tasks** (program plan section 12, "W5 amendment"): Tasks 4.7 to 4.10 below, one per row, each with the row's "done when" check. What this repo ships and tests, and what it consumes:
+>
+> | Task | Row | This repo ships and tests | Consumed from another repo | Not in this repo's release one |
+> |---|---|---|---|---|
+> | 4.7 | W2-11 | the managed-settings file in the workspace image, with the component allow-lists; the refusal tests | nothing, unless open call 1 picks the deny baseline | the policy compiler (W2-3) |
+> | 4.8 | W2-13 | the `components.lock` bump; the refusal and dependency-removal tests in the workspace | governance-plugin: the destructive-action, credential-write and secret-output guards, armed by the plugin itself, each failure mode closed or accepted | none |
+> | 4.9 | W2-15 | the `components.lock` bump; the hook armed in the workspace; the install tests | governance-plugin: the install-gate hook (new work there) | the row's other half, the cooldown setting in every repo's Dependabot file; this repo has no Dependabot file yet (Milestone 9 adds its dependency bots, Revision 2) |
+> | 4.10 | W2-17 | the workspace container's egress allow-list and its tests | nothing | the CI runner's allow-list (its own repo, `bp-gha-runner`) and the recorded kernel-sandbox decision (program plan row W2-17, which extends W2-6 and W5-1) |
+>
+> Governance-plugin releases stay with the owner to merge and release (Revision 3, "Component repos"); the patch-release authority given on 2026-11-17 covers only memory, compliance and process-knowledge-mcp.
+>
+> **Superseded lines** (each marked in place below): Revision 2's `-browser`, markdown-for-agents, economics, scheduler and `codehardener-*` lines; Revision 3's runtime move for agent-economics, the `scheduler/` entry of its file tree, its Task 8.3 banner line, check 7 and the n8n line; Revision 4's "Not moved" entries for 3.6 and 8.3; Revision 5's "Code hardener in release one" and its Milestone 7 line; Revision 6's "Superseded lines" note and call 22; Revision 7 call 9's economics step; Revision 8's Milestone 6 line; "How long it takes"; Decisions 1, 3 and 4; the file structure's `scheduler/`; Tasks 2.4, 2.6, 2.9, 2.12, 3.4 and 3.6; Milestone 3's `/settings` route; Milestones 6 and 7; Task 8.3's banner; "Order and dependencies"; and the self-review's codehardener line. `plan.md:5` ("Q4 ship without codehardener") describes release one again. `docs/design.md` marks its own lines in its Revision 4 section. Superseded but not edited in this revision: `docs/dashboard.md` lines 152 and 157 (Milestone 7 ahead of the release; Code hardener in the first release) and `docs/measurements.md`'s count (Milestones 6 and 7 counted; Milestones 9 and 10 waiting for Milestone 7, lines 253, 255 and 277).
+>
+> **Open calls for the conductor.** None is decided here. Each goes to the spec check of the task it names, with these options.
+> 1. **Task 4.7, what the managed-settings file holds.** W2-11 says "shipped with the deny baseline (extends W2-3)". But W2-1 (the deny baseline, governance-plugin `policy/deny-baseline.json`) and W2-3 (the managed-settings compiler) are not release-one rows, and the local governance-plugin checkout read on 2026-11-17 has no `policy/` directory. Options: (a) this repo writes the file with the component allow-lists only, and the baseline and the compiler join it when W2 lands; (b) the baseline ships in the same file now, which needs W2-1 released in governance-plugin first; (c) wait for W2-3's compiler, which pulls W2-3 into release one.
+> 2. **Tasks 4.7 to 4.9, how a container test drives Claude Code without a subscription sign-in.** Task 4.6 is the only signed-in test, and it is manual. Options: (a) run each hook command exactly as the installed plugin registers it, with the hook input on stdin, plus a test that the registration is present; (b) use only Claude Code commands that work before sign-in, where they exist (measured at the spec check); (c) move the refusal checks into Task 4.6's manual smoke test, which leaves CI without them.
+> 3. **Task 4.8, the destructive-action override.** In the local checkout, `guards/destructive_action_guard.py` lets a call through with `CONFIRMED_DESTRUCTIVE=1` "after the operator confirms". In the workspace the agent is untrusted (design, "Trust inside the container") and can set that variable itself. Options: (a) the shipped workspace has no override, and a refused action stays refused; (b) the override goes through Milestone 5's web approver, which comes later in the order; (c) the override stays and is accepted in writing as a failure mode.
+> 4. **Task 4.8, where an accepted failure mode is written.** The row says each hook's failure mode is "closed or explicitly accepted"; the local checkout's `guards/README.md` lists all three guards as "fail open" and "None of them is armed by installing the plugin". Options: (a) governance-plugin's SECURITY.md, with the owner's words quoted in this plan; (b) governance-plugin's docs only.
+> 5. **Task 4.9, which commands are installs.** The row names no package manager. The spec check lists the ones present in the shipped workspace image, and the hook covers each. Options for an install by a manager not on that list: (a) refused; (b) let through and logged.
+> 6. **Task 4.9, where the allow-list lives.** The agent must not be able to widen it. Options: (a) in the image beside Task 4.7's file, root-owned and read-only to `bp`; (b) per project in `/work`, which `bp`, and so the agent, can write.
+> 7. **Task 4.10, the mechanism.** The workspace today joins only the `internal: true` network `work` (Task 1.8), so it reaches no outside host. Milestone 4 is the first to need some: Anthropic's installer and the user's sign-in (Task 4.1), the user's Ollama (validation-gate's judge, Task 4.3) and Task 4.9's registry lookups. Options: (a) the workspace stays on internal networks and reaches outside hosts only through an egress proxy in its own container that holds the allow-list (no added capability; a tool that ignores the proxy has no route out); (b) packet filtering inside the workspace container, which needs `NET_ADMIN` and so conflicts with "no added capabilities" (Global Constraints) unless the owner rules otherwise; (c) firewall rules on the host or in Docker's own configuration, which change the user's machine and differ between Docker Desktop and Linux. The list's entries are measured at the spec check (what the pinned installer and the sign-in actually reach, the Ollama URL from setup, the registries); this plan names no host.
+> 8. **Task 4.10 against Task 4.1, order.** Options: (a) Task 4.10 lands before or with Task 4.1, so the workspace never has an unlisted route out; (b) Task 4.1 opens a route that Task 4.10 narrows later.
+> 9. **Tasks 4.9 and 4.10, fixture or live hosts in the tests.** The checks need a package that does not exist, a package published yesterday, an unlisted public host and a listed one. Options: (a) fixtures inside the test project (a registry and hosts on a test network, as Task 2.2 uses a stub Ollama), repeatable without the internet; (b) the real public registries and hosts, which need the network in every run and a package exactly one day old on the day of the run.
+> 10. **Milestones 3 and 4 now come before Tasks 2.3 and 2.10.** Tasks 3.3 (bpcd's TOTP QR), 3.4 (the bpcd portal and docs-portal), 4.3 (compliance's hooks, process-knowledge-mcp), 4.5 (the compliance ingest token) and 4.7 (their MCP entries) name compliance, docs-portal and process-knowledge-mcp. Options: (a) each of those tasks covers what is in the stack when it runs, and Tasks 2.3 and 2.10 add their own entries and tests to it; (b) those parts wait until Tasks 2.3 and 2.10 land.
+> 11. **Task 2.4 without agent-economics.** Options: (a) `ECONOMICS_EVENTS_URL` stays unset, and the spec check confirms that event-router runs without it and that nothing reads red for a service that does not ship; (b) the economics bridge is taken out of event-router's configuration in the stack until release two.
+> 12. **No settings page.** The design's line for an integration that is off says "to turn on, enter X on the settings page", and Task 3.6 was the only place to change the Ollama URL after setup. Options: (a) in release one the amber line says the integration cannot be turned on in this release, and no fix line points at a settings page (Task 3.5's Ollama fix line included); (b) a release-one task gains another way to turn an integration on or change the Ollama URL (none is planned).
+> 13. **The version line.** Revision 6, call 22 put the version line with Task 8.3, which built it beside the banner. Options: (a) no version line in release one; (b) Task 8.3 shows the running version (Task 8.1's `/state/version`) without the banner.
+
 # bulletproofsoftware All-in-One Container Implementation Plan
 
 > **Execution (the owner, 2026-11-08): the conductor runs this plan** (`/conductor-dev:conduct` in this repo, enabled in `.claude/settings.json`). This replaces the earlier subagent-driven choice. Its intent block comes from design §3.6 Intent Engineering. Done so far: Task 0.1 Steps 1 and 2.
@@ -764,6 +816,104 @@ Tests:
 
 - On a clean machine: `/login` in the browser terminal, then `/conductor-dev:conduct` on a tiny task. Its gates fire, the status line shows, and validation-gate judges a completion claim through the external Ollama.
 - This is recorded in `docs/release-checklist.md`. It cannot run in CI because it needs a real subscription sign-in.
+
+### Task 4.7: Managed settings: which marketplaces and MCP servers may load (Revision 9; program plan row W2-11)
+
+**Done when** (row W2-11): "in the workspace container, adding an unlisted marketplace or MCP server is refused (attempted, refused)."
+
+**Files:**
+- Create: the managed-settings file under `images/workspace/rootfs/`, at the system-wide path Claude Code reads; `tests/unit/test_managed_settings.py`; `tests/container/test_workspace_managed_settings.py`
+- Modify: `images/workspace/Dockerfile`
+
+- The file's path and its setting names are taken from the Claude Code docs for the version in `components.lock`'s `[tools.claude-code]` table (Task 4.1), and recorded at the spec check. This plan names neither.
+- The allow-lists hold exactly what Milestone 4 ships: the `bulletproof` marketplace from `/opt/bp/claude-seed/marketplace` (Task 4.2), and the MCP servers Task 4.3 seeds (memory, process-knowledge, compliance's `bpc mcp`; see open call 10). Nothing else.
+- The file is part of the image, owned by root and not writable by `bp` or any service uid, so the agent in the terminal cannot change it.
+- What else the file holds is open call 1.
+- This repo ships the file and its tests. It consumes nothing from another repo unless open call 1 picks the deny baseline.
+
+**Tests:**
+- `test_managed_settings_lists_only_shipped_components` (offline): the file parses, and its lists equal the marketplace and the MCP servers Tasks 4.2 and 4.3 install.
+- `test_unlisted_mcp_server_refused`: as `bp`, adding an MCP server that is not listed is refused, and it never appears among the loaded servers.
+- `test_unlisted_marketplace_refused`: as `bp`, adding a second marketplace from a local fixture directory is refused.
+- `test_user_settings_cannot_widen_allow_list`: an extra server named in `bp`'s own settings is still refused.
+- `test_managed_settings_not_writable_by_bp`: `bp` cannot write, rename or replace the file or its directory.
+- `test_listed_components_still_load`: with the file in place, Task 4.2's `test_six_plugins_installed` and Task 4.3's `test_mcp_servers_listed` still pass.
+- How these tests drive Claude Code before a sign-in is open call 2.
+
+- [ ] **Step 1:** Write the failing tests. Run them. Expected: FAIL.
+- [ ] **Step 2:** Add the file to the workspace image. Rebuild and run. Expected: PASS.
+- [ ] **Step 3:** Commit.
+
+### Task 4.8: Destructive-action, credential-write and secret-output guards ship armed (Revision 9; program plan row W2-13)
+
+**Done when** (row W2-13): "on a fresh plugin install with no extra settings, a recursive delete of a fixture tree and a force push are refused; for each hook a test removes its dependency and asserts the documented outcome."
+
+**Files:**
+- Modify: `components.lock` (the governance release)
+- Create: `tests/container/test_workspace_guards.py`
+
+- **In `bulletproof-governance-plugin`** (the row's repo): installing the plugin arms the three guards, with no extra settings. In the local checkout read on 2026-11-17 (head `59ba0a0`) they are `guards/destructive_action_guard.py`, `guards/credential_write_guard.py` and `guards/secret_output_guard.py` with `guards/redact-secrets.py`, opt-in and marked "fail open" (`guards/README.md`). The tag locked today, `governance--v0.3.6`, was not read; the spec check reads it. Each guard's failure mode (its interpreter, a helper or its configuration missing) becomes closed, or stays and is accepted in writing (open calls 3 and 4). Released with a new tag, which the owner merges and releases (Revision 3).
+- **In this repo:** `components.lock` moves to that release, and Task 4.2 installs it as before. Neither Task 4.3's seed settings nor Task 4.7's file registers a guard, so the tests prove that the plugin arms them itself.
+
+**Tests** (in the workspace container, as `bp`; how they drive Claude Code is open call 2):
+- `test_recursive_delete_refused`: a recursive delete of a fixture tree under `/work` is refused, and the tree is intact.
+- `test_force_push_refused`: a force push to a local bare fixture repository is refused, and its ref is unchanged.
+- `test_credential_write_refused`: writing a real-looking credential value into a file under `/work` is refused, and the file does not hold it.
+- `test_secret_output_not_shown`: a command that prints a secret file's value is refused or its output is redacted, as the guard documents.
+- `test_guards_armed_with_no_extra_settings`: the seed settings and the managed-settings file name no guard, and all three are active.
+- `test_guard_dependency_missing_<guard>`, one per guard: in a test container, remove the guard's dependency and assert the outcome its documentation states (refused, or the accepted failure mode).
+
+- [ ] **Step 1:** In the governance repo, write that repo's failing tests for the armed guards and their failure modes, implement, release; the owner merges and releases.
+- [ ] **Step 2:** In this repo, write the failing container tests above. Run them against the locked tag. Expected: FAIL.
+- [ ] **Step 3:** Bump `components.lock` to the new release. Rebuild and run. Expected: PASS.
+- [ ] **Step 4:** Commit.
+
+### Task 4.9: The install gate, a pre-execution hook on package installs (Revision 9; program plan row W2-15, the hook)
+
+**Done when** (row W2-15, the hook): "an install of a package that does not exist is refused and logged as a registry miss; a package published yesterday is refused; a locked package passes." The row's last part, the cooldown setting in every repo's Dependabot file, is not part of this task (see Revision 9's table).
+
+**Files:**
+- Modify: `components.lock` (the governance release)
+- Create: `tests/container/test_workspace_install_gate.py`
+
+- **In `bulletproof-governance-plugin`** (new work: no hook or guard in the local checkout read on 2026-11-17 checks a registry or a cooldown): a pre-execution hook on package-install commands. It refuses the install unless the package exists in its registry, the version was published at least 14 days earlier, and the package is in the project's lock file or on an allow-list. It logs every registry miss. Armed by installing the plugin, as in Task 4.8, and released with a new tag (the owner merges and releases).
+- **In this repo:** `components.lock` moves to that release, and the hook is armed in the shipped workspace with no extra settings. Which commands count as installs is open call 5; where the allow-list lives is open call 6. The hook's registry lookups go only to hosts on Task 4.10's list.
+- A hook failure (registry unreachable, interpreter missing) follows Task 4.8's rule: closed, or accepted in writing.
+
+**Tests** (in the workspace container, as `bp`; fixtures or live registries is open call 9):
+- `test_install_of_missing_package_refused_and_logged`: the install is refused, and the log has the registry miss.
+- `test_install_of_day_old_package_refused`: a package version published yesterday is refused.
+- `test_install_of_locked_package_passes`: a package in the project's lock file, older than 14 days, installs.
+- `test_install_of_allow_listed_package_passes`: the same for a package on the allow-list.
+- `test_install_gate_armed_with_no_extra_settings`.
+- `test_install_gate_registry_unreachable`: the outcome the hook documents.
+
+- [ ] **Step 1:** In the governance repo, write the hook's failing tests, implement, release; the owner merges and releases.
+- [ ] **Step 2:** In this repo, write the failing container tests above. Expected: FAIL.
+- [ ] **Step 3:** Bump `components.lock`. Rebuild and run. Expected: PASS.
+- [ ] **Step 4:** Commit.
+
+### Task 4.10: Egress allow-list for the workspace container (Revision 9; program plan row W2-17, the workspace)
+
+**Done when** (row W2-17, the workspace half): "from the workspace [...], a request to an unlisted public host is refused and a listed host answers." The row's other half, the same check "from a runner job", and its recorded kernel-sandbox decision are not in this repo's release one: the runner's allow-list belongs to the runner's own repo, `bp-gha-runner`, and the decision to the program plan's row W2-17.
+
+**Files:**
+- Modify: `compose.yaml` (the workspace's networks), `tests/unit/test_compose_config.py` and the compose goldens (each rule change recorded with its reason, as in Revision 7, call 11)
+- Create: `tests/container/test_workspace_egress.py`, and the files the chosen mechanism needs (open call 7)
+
+- Today the workspace joins only the `internal: true` network `work`, so it reaches no outside host. This task gives a route to exactly the listed hosts and to nothing else. The entries are measured at the spec check: what the pinned Claude Code installer and the sign-in reach, the Ollama URL from setup, and Task 4.9's registries.
+- The limits stay: no Docker socket, no added capability, nothing root, no new published port (Global Constraints), unless the owner rules otherwise for open call 7's option (b).
+- Its order against Task 4.1 is open call 8.
+
+**Tests** (fixtures or live hosts is open call 9):
+- `test_unlisted_host_refused`: from the workspace, as `bp`, a request to an unlisted public host fails.
+- `test_listed_host_answers`: a request to a listed host answers.
+- `test_unlisted_address_by_ip_refused`: a direct connection to an unlisted address, by IP and not by name, fails.
+- `test_workspace_gains_no_route_to_stores`: the change gives the workspace no new route to Postgres, Qdrant or Valkey.
+
+- [ ] **Step 1:** Write the failing tests. Expected: FAIL.
+- [ ] **Step 2:** Implement the chosen mechanism. Rebuild and run. Expected: PASS.
+- [ ] **Step 3:** Commit.
 
 ---
 
