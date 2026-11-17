@@ -1,0 +1,25 @@
+{
+  "strictKnownMarketplaces": [
+    {
+      "source": "directory",
+      "path": "/opt/bp/claude-seed/marketplace"
+    }
+  ],
+  "allowedMcpServers": [],
+  "allowManagedMcpServersOnly": true,
+  "permissions": {
+    "disableBypassPermissionsMode": "disable"
+  },
+  "forceLoginMethod": "claudeai",
+  "env": {
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+    "DISABLE_AUTOUPDATER": "1",
+    "DISABLE_UPDATES": "1",
+    "DISABLE_TELEMETRY": "1",
+    "DISABLE_ERROR_REPORTING": "1",
+    "HTTPS_PROXY": "http://egress:8180",
+    "https_proxy": "http://egress:8180",
+    "HTTP_PROXY": "http://egress:8180",
+    "http_proxy": "http://egress:8180"
+  }
+}

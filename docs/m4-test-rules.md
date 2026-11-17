@@ -234,3 +234,134 @@ spec's `tests/container/test_claude_install.py` to `tests/container/test_workspa
 pytest's default import mode cannot collect two test modules with one basename, and the unit
 module keeps the spec's `tests/unit/test_claude_install.py` (the S2 module is
 `test_workspace_egress.py` the same way).
+
+## Slice S4: Task 4.7, managed settings (2026-11-18)
+
+Open calls relied on: 1 (a) the managed file holds the component allow-lists now, and the deny
+baseline joins later; 2 (c) the container suite drives what it can without a sign-in, and Task
+4.6's signed-in run covers the rest; 7 (a) the proxy address is a managed-settings constant whose
+misuse can only fail; 10 (a) only what ships is listed, so the MCP list is empty until S11 and
+S12.
+
+What it adds: `/etc/claude-code/managed-settings.json` in the `-workspace` image (the Linux system
+path, S0 facts claim 1; root 0644 in root 0755 directories up to `/`), and one build step that
+sets and checks that. There is no compose change, so no compose rule changed. The keys are all
+from S0 facts claim 2:
+
+| Key | Value | Why |
+|---|---|---|
+| `strictKnownMarketplaces` | one `directory` source, `/opt/bp/claude-seed/marketplace` | The seeded Bulletproof marketplace only (S5). Managed-only. An empty list would block it too; leaving the key out would allow every marketplace. |
+| `allowedMcpServers` | `[]` | No server a user, project or plugin adds. Leaving the key out would allow every server. |
+| `allowManagedMcpServersOnly` | `true` | Without it, the allow-lists of every scope merge, so bp's own settings could widen the empty list (managed-mcp page). |
+| `permissions.disableBypassPermissionsMode` | `"disable"` | Nested, as claim 2 corrects. `--dangerously-skip-permissions` is then rejected. |
+| `forceLoginMethod` | `"claudeai"` | The subscription sign-in. See the residuals. |
+| `env` | `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `DISABLE_AUTOUPDATER`, `DISABLE_UPDATES`, `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING` = `"1"`; `HTTPS_PROXY`, `https_proxy`, `HTTP_PROXY`, `http_proxy` = `http://egress:8180` | Auto-update and telemetry are environment variables, not keys (claim 2). Error reporting is on by default for Pro, Max and Ultra sign-ins. Claude Code reads the lowercase proxy name first (network-config page), so all four names are pinned. A managed `env` value overrides the same name in the shell and in every lower file. |
+
+Not in the file, on purpose: `hooks` and `allowManagedHooksOnly` (S6 adds them to this same
+object); `disableAllHooks` (never); `managedSourcesBehavior` (not in the facts file, and it works
+only from the highest-ranked source); `NO_PROXY` (a user value can only send traffic direct,
+which the internal networks do not route; pinning it now could block S12's memory MCP). The spec's
+Task 4.7 also lists an empty Anthropic key, auth token and base URL, and the hook-environment keys
+(`PYTHONPATH`, `BASH_ENV`, `ENV`, `SHELLOPTS`, `PS4`, `LD_PRELOAD`). They are left out here:
+- The effect of an empty `ANTHROPIC_BASE_URL` is not documented. Claude Code already refuses
+  sessions that authenticate with `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or `apiKeyHelper`
+  (claim 2), and `test_no_anthropic_credential_or_endpoint` keeps all three names out of the file.
+- The hook-environment keys go with S6's hooks.
+
+### Residuals (stated, not caught by any test)
+
+- **`forceLoginMethod` does not bind `/login`.** Per Anthropic's authentication page, `/login`
+  "pre-selects a claudeai or console method without enforcing it, so even with forceLoginMethod
+  set to claudeai, a developer can still complete a Console login there." A user can therefore
+  still sign in with a Console (metered API) account in the terminal. No test claims otherwise
+  (`test_login_method_is_the_subscription` says so in its docstring). What holds: API-key, token
+  and `apiKeyHelper` sessions are refused. Egress cannot tell the two sign-ins apart, because
+  `platform.claude.com` carries the token exchange for both (claim 8). Task 4.6 step 2 records
+  which method the screen offers.
+- **A Team or Enterprise sign-in can bring server-managed settings that replace this file.**
+  The managed-settings page ranks remote (server-managed) settings above the file. Under the
+  default `first-wins` rule, a remote policy with any policy key makes Claude Code ignore this
+  file's `strictKnownMarketplaces` and bypass lock. Remote settings come only with Claude for
+  Teams or Enterprise. From every admin source Claude Code still reads `allowManagedMcpServersOnly`
+  (but the list then comes from the higher source), `env`, and the login keys (`forceLoginMethod`
+  is taken from the file ahead of remote settings). The egress allow-list still holds. Release
+  one targets Pro and Max subscriptions. This is for the owner to accept or answer.
+- **Key names at the pinned version.** The facts file read Anthropic's current docs on
+  2026-11-17, when the newest release was 2.1.326; the pin is 2.1.317. Only the `live` container
+  tests prove the keys are honoured at 2.1.317. The one version note found: the MCP lock read
+  across sources needs 2.1.273 or later.
+
+### Added
+
+- `tests/unit/test_managed_settings.py` (16 tests): strict JSON (no duplicate key, no NaN, no BOM);
+  every key on `CONFIRMED_KEYS` (claim 2) with its type; claim 2's not-keys at no path; the
+  document and its bytes equal `EXPECTED`; one marketplace, no pattern or network source; the MCP
+  list present, empty and locked; the bypass key nested; the login method; the `env` block exact;
+  the proxy constant equals compose's `egress` service at its gateway port, and the gateway admits
+  `workspace`; no Anthropic credential or endpoint; no secret-looking value (by key words and by
+  value shapes, with the detectors self-tested); `LATER` (S6's keys) and `NEVER` absent; the
+  build step (owner, modes, no link, the only entry, valid JSON, the settings-source search, the
+  uid check); no other managed, user or project settings file in the rootfs, and no `ENV` in the
+  Dockerfile.
+- `tests/container/test_workspace_managed_settings.py` (not run by this builder):
+  - `test_managed_settings_owner_mode_and_content_in_the_container`
+  - `test_managed_settings_not_writable_by_the_image_users` (7300, 7400 with group 7401, 7401; 15
+    attempts with the root filesystem writable)
+  - `test_no_other_claude_code_settings_source_in_the_image`
+  - marked `live`, on the binary the real `claude-install` puts on the volume, as bp with no
+    sign-in and network `none`:
+    - `test_unlisted_marketplace_refused`
+    - `test_unlisted_mcp_server_refused` (default, local, user and project scope)
+    - each with a control under a test-only managed file that lists it:
+      `test_unlisted_marketplace_accepted_when_listed_control` and
+      `test_unlisted_mcp_server_accepted_when_listed_control`
+    - `test_user_settings_cannot_widen_allow_list`
+
+  If the CLI demands a sign-in, these fail with that finding and never skip. Claim 6 says the
+  no-sign-in refusal is NOT DOCUMENTED, so these tests are the experiment. The marketplace
+  control also settles a fact S5 needs: whether a CLI add of a local path matches a `directory`
+  entry.
+
+### What later slices must change
+
+- S5 (plugins): the seeded marketplace must be the directory `/opt/bp/claude-seed/marketplace`
+  holding `.claude-plugin/marketplace.json`, added by exactly that path. If S5 uses
+  `CLAUDE_CODE_PLUGIN_SEED_DIR` instead, the allow-list entry must be reviewed against how that
+  mechanism registers the marketplace. The build step refuses any `.claude` directory,
+  `.claude.json`, project MCP file (`.mcp.json`), `managed-mcp.json` or other `managed-settings*`
+  anywhere in the image, so staged plugin trees must not carry one. If the control
+  `test_unlisted_marketplace_accepted_when_listed_control` fails, the `directory` entry does not
+  match a CLI path add, and this file and S5 must agree on another form.
+- S6 (guards): add `hooks` and `allowManagedHooksOnly` to this file and to `EXPECTED`, remove them
+  from `LATER`, and set `"onFailure": "block"` on each guard entry (S0 facts, claim 12: hooks fail
+  open by default). The hook-environment keys go into `env` then, each with a test.
+- S7 (seed settings): `images/workspace/rootfs/opt/bp/claude-seed/settings.json` is banned by
+  `test_nothing_else_in_the_image_defines_claude_code_settings` (its name is `settings.json`).
+  S7 exempts exactly that one path, with its reason. It is a merge source that `bp-claude-seed`
+  writes into `/data/claude`, not a file Claude Code reads.
+- S11 and S12: add their servers to `allowedMcpServers` by `serverCommand` or `serverUrl`, never
+  `serverName` alone (a name is a user's label, not a control), and update `EXPECTED` and
+  `test_the_mcp_allow_list_is_empty_and_authoritative`. If memory's MCP is an HTTP server
+  reached through Claude Code, `NO_PROXY` must name `memory` (managed `env`), with a test.
+- S9 (terminal): run the live tests of this module against the terminal's real compose service
+  as well (the real `HOME`, `CLAUDE_CONFIG_DIR` and volumes).
+
+### Seen failing before the code (S4)
+
+The tests at eab734d, against c92eded (S1, S2 and S3): 4 failed, 10 errors and 2 passed. The two
+that pass need no code: the strict loader's self-test and the compose cross-check of the proxy
+constant. One correction after that commit, before the code commit: the not-key check compared
+leaf names, so it refused the correctly nested `permissions.disableBypassPermissionsMode`. It
+now refuses a not-key at any path that is not confirmed. Eleven mutants of the file (the MCP
+lock removed, the MCP list removed or widened, a `pathPattern` marketplace, a top-level bypass
+key, the lowercase proxy removed, an `ANTHROPIC_API_KEY`, a `hooks` key, an `autoUpdates` key,
+the proxy on the wrong port, a boolean bypass value) each fail the unit tests.
+
+One `docker buildx build` of the workspace image (arm64, tag `bp-m4s4-throwaway:managed`)
+passed, including S3's checks after the new step. In `docker run --rm --network none` containers
+of that image, the build step's script refused each planted source (a `managed-settings.d/`, a
+`managed-mcp.json`, `/home/bp/.claude`, `/root/settings.json`, `/work/settings.local.json`, a file
+that is not JSON) and passed on the unmodified image. The three image-only test functions of the
+container module were called directly against that tag (not through `pytest -m container`, and
+with no stack) and passed. Run as root, which owns the file, the not-writable test failed as it
+should. The image was then removed, and no container was left. The `live` tests were not run.

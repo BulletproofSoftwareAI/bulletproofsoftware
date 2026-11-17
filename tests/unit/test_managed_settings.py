@@ -181,8 +181,11 @@ def test_every_key_is_a_confirmed_one(settings):
         for part in path.split("."):
             node = node[part]
         assert isinstance(node, CONFIRMED_KEYS[path]), (path, node)
-    leaves = {p.rsplit(".", 1)[-1] for p in paths}
-    assert not (leaves & NOT_KEYS), leaves & NOT_KEYS
+    # A not-key may not appear at any path other than a confirmed one (the bypass key is
+    # confirmed only nested, as permissions.disableBypassPermissionsMode).
+    misplaced = [p for p in paths if p.rsplit(".", 1)[-1] in NOT_KEYS and p not in CONFIRMED_KEYS]
+    assert misplaced == [], misplaced
+    assert "disableBypassPermissionsMode" not in CONFIRMED_KEYS
     # The variable names are keys only inside env.
     assert not ({p.rsplit(".", 1)[-1] for p in paths} & ENV_ONLY)
 

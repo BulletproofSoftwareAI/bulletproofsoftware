@@ -105,6 +105,45 @@ p = c.read_lock("/opt/bp/etc/claude-code.lock", machine, 0); \
 assert p.arch == sys.argv[1], p; \
 print("claude-code lock:", p.version, p.platform, p.size, "bytes, sha256", p.sha256)' "$TARGETARCH"
 
+# Claude Code's managed settings (Task 4.7, M4 slice S4): /etc/claude-code/managed-settings.json,
+# the Linux system path (S0 facts, claim 1), placed by COPY rootfs/ above. Managed settings rank
+# above every user, project, local and --settings value, so the terminal's user bp (7400) cannot
+# override the policy that limits it: one marketplace, no MCP server it adds itself, no bypass
+# mode, the subscription sign-in, and the managed env (tests/unit/test_managed_settings.py pins
+# the content). Slice S6 adds the managed hooks to this same file. The file and every directory
+# up to / are root's and nobody else can write them. The build fails if any of them is a link,
+# if a second managed source (managed-settings.d/, managed-mcp.json) or a user or project
+# settings file is in the image, or if the file is not one JSON object.
+RUN set -eu; f=/etc/claude-code/managed-settings.json; \
+    chown 0:0 /etc/claude-code /etc/claude-code/managed-settings.json; \
+    chmod 0755 /etc/claude-code; chmod 0644 /etc/claude-code/managed-settings.json; \
+    for p in / /etc /etc/claude-code; do \
+      [ -d "$p" ] && [ ! -L "$p" ] && [ "$(stat -c '%u:%g:%a' "$p")" = "0:0:755" ] \
+        || { echo "$p is not a root 0755 directory" >&2; exit 1; }; \
+    done; \
+    [ -f "$f" ] && [ ! -L "$f" ] && [ "$(stat -c '%u:%g:%a' "$f")" = "0:0:644" ] \
+      || { echo "$f is not a regular root 0644 file" >&2; exit 1; }; \
+    [ "$(ls -A /etc/claude-code)" = managed-settings.json ] \
+      || { echo "/etc/claude-code holds more than the managed file" >&2; exit 1; }; \
+    python3 -I -B -c 'import json, sys; d = json.load(open(sys.argv[1], encoding="utf-8")); \
+assert isinstance(d, dict) and d, "the managed file is not a JSON object"' "$f"; \
+    other=$(find / -xdev \( -name .claude -o -name .claude.json -o -name .mcp.json \
+        -o -name managed-mcp.json -o -name 'managed-settings*' \) \
+        -not -path '/proc/*' -not -path '/sys/*' ! -path "$f") \
+      || { echo "the settings search failed" >&2; exit 1; }; \
+    [ -z "$other" ] || { echo "another Claude Code settings source: $other" >&2; exit 1; }; \
+    for top in /home /root /data /work; do \
+      [ -e "$top" ] || continue; \
+      s=$(find "$top" -xdev \( -name settings.json -o -name settings.local.json \)) \
+        || { echo "the settings search failed" >&2; exit 1; }; \
+      [ -z "$s" ] || { echo "a user or project settings file: $s" >&2; exit 1; }; \
+    done; \
+    for uid in 7300 7400 7401; do \
+      w=$(find /etc/claude-code \( -user "$uid" -o -perm -0002 -o \( -group "$uid" -perm -0020 \) \)) \
+        || { echo "the owner search failed" >&2; exit 1; }; \
+      [ -z "$w" ] || { echo "uid $uid can change $w" >&2; exit 1; }; \
+    done
+
 # No Claude Code in the image: no regular file named claude anywhere, and the one entry of
 # that name is the link above. Nothing under /opt/bp or /usr is writable by the image's users
 # (not by owner, group or world), so neither the exporter, the terminal nor the installer can
