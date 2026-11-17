@@ -263,9 +263,15 @@ def test_shared_secret_copies_match(stack):
         # Task 2.7, plan Revision 8 call 5: a2a-gateway's copy for its audit sink.
         "event-router/token a2a-gateway/event-router-token same",
         # Task 2.2, M5: memory's Postgres password for step 30-memory-postgres.
-        "memory/pg-password firststart/memory-pg-password same"]
+        "memory/pg-password firststart/memory-pg-password same",
+        # Task 2.2, M4 and M6: memory's copy of Qdrant's key; the setup's two copies.
+        "qdrant/api-key memory/qdrant-api-key same",
+        "memory/pg-password memory-setup/memory-pg-password same",
+        "qdrant/api-key memory-setup/qdrant-api-key same"]
+    # The rows in etc/secrets (10) plus the rows in etc/shared-secrets (11) plus 1 (the
+    # derived token): 22 (Task 2.2 added memory governance-key and three copies).
     health = stack.run("init", [], entrypoint="/opt/bp/bin/healthcheck")
-    assert (health.returncode, health.stdout) == (0, "healthcheck: ok: 18 secrets in place\n"), health
+    assert (health.returncode, health.stdout) == (0, "healthcheck: ok: 22 secrets in place\n"), health
     # firststart sees only its own directory, with its own group (it is a one-shot, so a
     # throwaway container of the service is listed).
     listing = stack.run("firststart", ["-c", "ls /secrets; echo --; ls /secrets/firststart; "
@@ -306,4 +312,4 @@ def test_shared_secret_copies_match(stack):
     assert [part.split() for part in listing.stdout.split("--\n")] == [
         ["project-state"], ["token"], ["7300", "7006"]], listing.stdout
     health = stack.run("init", [], entrypoint="/opt/bp/bin/healthcheck")
-    assert (health.returncode, health.stdout) == (0, "healthcheck: ok: 18 secrets in place\n"), health
+    assert (health.returncode, health.stdout) == (0, "healthcheck: ok: 22 secrets in place\n"), health

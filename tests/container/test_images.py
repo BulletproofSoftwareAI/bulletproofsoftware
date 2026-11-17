@@ -67,7 +67,7 @@ def role_builders() -> dict[str, str]:
             role = Path(spec["build"]["context"]).name
             assert role not in out, f"{role} is built by {out[role]} and {name}"
             out[role] = name
-    assert {"init", "python-services", "workspace", "front"} <= set(out), out
+    assert {"init", "python-services", "node-services", "workspace", "front"} <= set(out), out
     return out
 
 
@@ -378,6 +378,7 @@ def test_long_running_roles_start_their_supervisor_or_server():
     PID 1 through compose's init: true); the placeholder start scripts are gone."""
     images = own_images()
     want = {"python-services": '["/opt/bp/libexec/stack-gateway"]', "front": '["/init"]',
+            "node-services": '["/opt/bp/libexec/stack-gateway"]',
             "workspace": '["/opt/bp/libexec/bp-project-state"]'}
     for role, entrypoint in want.items():
         image, user = images[role]
@@ -480,7 +481,7 @@ def test_build_refuses_unknown_arch():
     is the first step and fails closed: the platform is arm64 (the base resolves)
     and TARGETARCH is forced to riscv64, so only check_arch.sh can stop it.
     """
-    for role in ("init", "python-services", "workspace", "front"):
+    for role in ("init", "python-services", "node-services", "workspace", "front"):
         proc = build_for(role, "linux/riscv64")
         out = proc.stdout + proc.stderr
         assert proc.returncode != 0, f"{role} built for riscv64"
