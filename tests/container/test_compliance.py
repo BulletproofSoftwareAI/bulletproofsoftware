@@ -122,7 +122,9 @@ def test_compliance_healthz(stack):
     assert "timestamping off" in m.group(2)
     procs = stack.exec(SERVICE, ["ps", "-o", "user,args"]).stdout
     line = next(ln for ln in procs.splitlines() if "bpc.server.cli" in ln and " serve " in ln)
-    assert line.split()[0] in (UID, "compliance"), line
+    # The image's ps cuts a user name to eight characters ("complian"); the numeric uid of every
+    # process is checked exactly in test_compliance_runs_as_its_own_user_with_only_its_own_secrets.
+    assert line.split()[0] in (UID, "compliance", "compliance"[:8]), line
     assert line.split(None, 1)[1].strip() == (
         f"{PY} -I -m bpc.server.cli --data-dir /data/compliance/bpcd serve --host 127.0.0.1 "
         "--port 8740"), line
