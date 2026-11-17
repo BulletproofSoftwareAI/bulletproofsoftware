@@ -317,9 +317,11 @@ def front_source(store, host: str = "127.0.0.1", port: int = 8080) -> Source:
     return Source("front", ("front",), probe)
 
 
-def default_sources(store, project) -> list[Source]:
+def default_sources(store, project, memory=None) -> list[Source]:
     """One source per light: the stores', the exporter's and the front door's own probes, and
-    a gateway source for every other light, each service container by its compose name."""
+    a gateway source for every other light, each service container by its compose name; with
+    ``memory`` (a MemoryCache), the Memory panel's source too (Task 2.2, M11), which has no
+    light."""
     from .project import workspace_source
     own = {"first-start": firststart_source(),
            "postgres": postgres_source(store), "qdrant": qdrant_source(store),
@@ -333,4 +335,7 @@ def default_sources(store, project) -> list[Source]:
         else:
             host, port = gateway_target(spec.name)
             sources.append(gateway_source(store, spec.name, host, port))
+    if memory is not None:
+        from .memory import memory_source
+        sources.append(memory_source(store, memory))
     return sources

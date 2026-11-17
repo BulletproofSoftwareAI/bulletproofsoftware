@@ -45,7 +45,7 @@ TODAY = "2026-11-17"
 
 
 class Clock:
-    def __init__(self, t: float = 1_790_000_000.0):
+    def __init__(self, t: float = 1_794_916_800.0):  # 2026-11-17T12:00:00Z, TODAY
         self.t = t
 
     def __call__(self) -> float:
@@ -142,6 +142,12 @@ def panel(secrets_dir, dashboard):
     return Panel(secrets_dir, port)
 
 
+def said(line: str, html: str) -> bool:
+    """The page says ``line`` (Jinja2's autoescape writes an apostrophe as &#39;)."""
+    import markupsafe
+    return str(markupsafe.escape(line)) in html
+
+
 def state_of(html: str) -> str:
     return re.search(r'data-panel="memory" data-state="([a-z]+)"', html).group(1)
 
@@ -197,7 +203,7 @@ def test_a_refused_token_is_the_refused_state_with_its_fix(panel, dashboard, sta
     panel.ask()
     html = panel.html()
     assert state_of(html) == "down" and "Refused" in html
-    assert "The memory dashboard refused the home app's read credential." in html
+    assert said("The memory dashboard refused the home app's read credential.", html)
     assert "docker compose up -d --force-recreate init" in html
     assert "BACKEND-TEXT" not in html
 
@@ -235,7 +241,7 @@ def test_a_malformed_answer_is_an_error_state_with_a_fixed_line(panel, dashboard
     panel.ask()
     html = panel.html()
     assert state_of(html) == "down"
-    assert f"The memory dashboard's answer to GET {path} was not the expected shape." in html
+    assert said(f"The memory dashboard's answer to GET {path} was not the expected shape.", html)
     assert "BACKEND-TEXT" not in html
 
 
@@ -248,7 +254,8 @@ def test_an_answer_that_holds_the_home_app_s_credential_is_refused_whole(panel, 
     page = panel.client.get("/").text
     html = panel.html()
     assert state_of(html) == "down"
-    assert "The memory dashboard's answer to GET /api/decisions held a credential; it was dropped." in html
+    assert said("The memory dashboard's answer to GET /api/decisions held a credential; it was "
+                "dropped.", html)
     assert TOKEN not in page and "Decision 5" not in html
 
 

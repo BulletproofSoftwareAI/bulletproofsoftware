@@ -36,6 +36,7 @@ from starlette.staticfiles import StaticFiles
 
 from .collector import Collector
 from .lights import BY_NAME, HEALTHZ_WORDS, LIGHTS, WORDS
+from .memory import MemoryCache, panel_view
 from .project import ProjectCache, band_view
 
 STALE_AFTER_S = 30
@@ -179,7 +180,10 @@ class ReadOnly:
 
 
 def create_app(collector: Collector, clock: Callable[[], float] = time.time,
-               start_collector: bool = True, project: ProjectCache | None = None) -> FastAPI:
+               start_collector: bool = True, project: ProjectCache | None = None,
+               memory: MemoryCache | None = None) -> FastAPI:
+    """``memory``: the Memory panel's cache (Task 2.2, M11), filled by its source; None keeps
+    the panel "Not installed in this build"."""
     project = project if project is not None else ProjectCache()
 
     @contextlib.asynccontextmanager
@@ -224,8 +228,9 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
     async def overview() -> HTMLResponse:
         band = band_view(collector.entries.get("workspace"), project, clock(), when,
                          BY_NAME["workspace"].fix)
+        mem = panel_view(memory, clock(), when) if memory is not None else None
         return page("overview.html", "/", "Overview", panels=PANELS, opens=OPENS, band=band,
-                    band_empty=BAND_EMPTY)
+                    band_empty=BAND_EMPTY, mem=mem)
 
     @route("/system")
     async def system() -> HTMLResponse:
@@ -288,7 +293,9 @@ def serve() -> int:
 
     store = SecretStore(os.environ.get("BP_HOME_SECRETS", "/secrets/bphome"))
     project = ProjectCache()
-    collector = Collector(default_sources(store, project), store)
-    uvicorn.run(create_app(collector, project=project), host=HOST, port=PORT, workers=1, proxy_headers=False,
+    memory_cache = MemoryCache()
+    collector = Collector(default_sources(store, project, memory_cache), store)
+    uvicorn.run(create_app(collector, project=project, memory=memory_cache), host=HOST, port=PORT,
+                workers=1, proxy_headers=False,
                 server_header=False, access_log=False, log_level="info", lifespan="on")
     return 0
