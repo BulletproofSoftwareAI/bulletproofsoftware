@@ -25,9 +25,9 @@ PY_SERVICES = PY_ROOTFS / "opt" / "bp" / "services"
 # firststart (Task 2.1, spec call 1): the second one-shot, on the init image, running the
 # store steps (init stores).
 # Plan Revision 8: one container per service; python-services became event-router (call 9).
-# Task 2.7 added a2a-gateway's container (step B).
+# Task 2.7 added a2a-gateway's container, Task 2.5 metrics-engine's (step B).
 SERVICES = {"init", "firststart", "postgres", "qdrant", "valkey", "event-router", "a2a-gateway",
-            "workspace", "front"}
+            "metrics-engine", "workspace", "front"}
 ONE_SHOT = {"init", "firststart"}
 STORES = {"postgres", "qdrant", "valkey"}
 OWN_ROLES = {"init", "python-services", "workspace", "front"}
@@ -61,6 +61,7 @@ VENDOR_USERS = {"postgres": "999:999", "qdrant": "1000:1000", "valkey": "999:100
 # Which secrets directory (secret-groups service) each container mounts.
 SECRET_DIRS = {"postgres": "postgres", "qdrant": "qdrant", "valkey": "valkey",
                "event-router": "event-router", "a2a-gateway": "a2a-gateway",
+               "metrics-engine": "metrics-engine",
                "workspace": "project-state", "front": "bphome", "firststart": "firststart"}
 # The work volume (Task 1.8): the conductor's runs, written by the terminal's user bp
 # from Milestone 4 on, read in this build only by the exporter in -workspace.
@@ -530,13 +531,15 @@ def test_secrets_table_covers_every_secret_group():
 
 def test_bphome_holds_only_probe_credentials():
     """Plan Revision 6, calls 1 and 8: -front's directory holds the copies of the two
-    probe-only store passwords, the derived read-only Qdrant token and (Task 1.8) the
-    copy of the project-state exporter's token, and no generated secret of its own;
-    each copy's source stays in its owner's own directory."""
+    probe-only store passwords, the derived read-only Qdrant token, (Task 1.8) the
+    copy of the project-state exporter's token and (Task 2.5) the copy of
+    metrics-engine's API token, which the System view's outcomes panel reads with (the
+    component has no read-only token class), and no generated secret of its own; each
+    copy's source stays in its owner's own directory."""
     assert [r for r in read_table("secrets") if r[0] == "bphome"] == []
     assert sorted(tuple(r) for r in read_table("shared-secrets") if r[2] == "bphome") == [
-        ("postgres", "bp-health", "bphome"), ("project-state", "token", "bphome"),
-        ("valkey", "health", "bphome")]
+        ("metrics-engine", "api-token", "bphome"), ("postgres", "bp-health", "bphome"),
+        ("project-state", "token", "bphome"), ("valkey", "health", "bphome")]
     assert [tuple(r) for r in read_table("derived-secrets")] == [("bphome", "qdrant-token")]
     assert dict(read_table("secret-groups"))["bphome"] == "7005"
     assert services(base())["front"]["group_add"] == ["7005"]
@@ -577,14 +580,81 @@ def test_the_audit_token_is_copied_from_event_router_to_a2a_gateway():
     assert ["event-router", "token"] in read_table("secrets")
     assert [r for r in read_table("shared-secrets") if r[2] == "a2a-gateway"] == [
         ["event-router", "token", "a2a-gateway"]]
+    # Task 2.5 adds the one other copy of event-router's token, metrics-engine's.
     assert [r for r in read_table("shared-secrets") if r[0] == "event-router"] == [
-        ["event-router", "token", "a2a-gateway"]]
+        ["event-router", "token", "a2a-gateway"], ["event-router", "token", "metrics-engine"]]
     spec = services(base())["a2a-gateway"]
     assert spec["group_add"] == [dict(read_table("secret-groups"))["a2a-gateway"]]
     assert dict(read_table("secret-groups"))["event-router"] not in spec["group_add"]
     assert [v["target"] for v in secret_mounts(spec)] == ["/secrets/a2a-gateway"]
     allow = services(base())["event-router"]["environment"]["BP_GATEWAY_ALLOW"].split(",")
     assert "a2a-gateway" in allow
+
+
+def test_metrics_engine_has_its_own_directory_volume_and_group():
+    """Task 2.5, plan Revision 8: metrics-engine's API token is generated in its own
+    directory, which its own container mounts, alone, with its own group. Its pull of the
+    routing log reads init's copy of event-router's token from that directory (the
+    component's EVENT_ROUTER_TOKEN_FILE), the only copy that goes there, and bphome gets a
+    copy of the API token. Its SQLite store is its own volume, written by its own uid
+    (call 2: 7103) and mounted read-only by init for the ownership step."""
+    assert [r for r in read_table("secrets") if r[0] == "metrics-engine"] == [
+        ["metrics-engine", "api-token"]]
+    assert [r for r in read_table("shared-secrets") if r[2] == "metrics-engine"] == [
+        ["event-router", "token", "metrics-engine"]]
+    assert [r for r in read_table("shared-secrets") if r[0] == "metrics-engine"] == [
+        ["metrics-engine", "api-token", "bphome"]]
+    groups = dict(read_table("secret-groups"))
+    assert groups["metrics-engine"] == "7012"
+    spec = services(base())["metrics-engine"]
+    assert spec["group_add"] == ["7012"] and spec["user"] == "7103:7103"
+    assert groups["event-router"] not in spec["group_add"]
+    assert [v["target"] for v in secret_mounts(spec)] == ["/secrets/metrics-engine"]
+    data = [v for v in spec["volumes"] if v.get("source") == "metrics-engine-data"]
+    assert [(v["target"], bool(v.get("read_only"))) for v in data] == [
+        ("/data/metrics-engine", False)]
+    init = {v["source"]: v for v in services(base())["init"]["volumes"]}
+    assert init["metrics-engine-data"]["target"] == "/mnt/volumes/metrics-engine-data"
+    assert init["metrics-engine-data"]["read_only"] is True
+    assert "7012" in services(base())["init"]["group_add"]
+    assert ["metrics-engine-data", "7103", "7103", "0750"] in read_table("volume-owners")
+
+
+def test_metrics_engine_pulls_from_event_router_through_its_gateway():
+    """Plan Revision 8, calls 3 to 5: metrics-engine's pull of the routing log crosses
+    containers. It reaches event-router only through event-router's gateway (relay :8180),
+    which lets metrics-engine through; it reads its own copy of the token, never
+    event-router's directory; and nothing lets event-router, or anything but front, into
+    metrics-engine (Task 2.4 adds event-router later)."""
+    cfg = base()
+    router = services(cfg)["event-router"]["environment"]["BP_GATEWAY_ALLOW"].split(",")
+    # Task 2.7 lets a2a-gateway through as well (its audit events).
+    assert router == ["front", "a2a-gateway", "metrics-engine"]
+    assert services(cfg)["metrics-engine"]["environment"]["BP_GATEWAY_ALLOW"] == "front"
+    assert ["event-router", "token", "metrics-engine"] in read_table("shared-secrets")
+    assert not [s for s in strings_of(services(cfg)["metrics-engine"])
+                if "/secrets/event-router" in s or ":8085" in s]
+
+
+def test_nothing_in_compose_chooses_where_metrics_engine_sends_a_credential():
+    """Step A review 5, finding 1, for metrics-engine: its check, its launcher and the
+    component's pull send their tokens only to constants in the image's scripts (127.0.0.1:8086,
+    event-router:8180), and the launcher sets the component's EVENT_ROUTER_URL from its
+    constant. Compose carries no address for any of them: the container's environment is
+    exactly its gateway's three variables, in the release, the dev and the test
+    configuration, with old and proxy variables set in the shell that runs compose, and no
+    env_file."""
+    expected = {"BP_SERVICE": "metrics-engine", "BP_GATEWAY_FORWARD": "8180:8086",
+                "BP_GATEWAY_ALLOW": "front"}
+    shell = {name: "http://127.0.0.1:9" for name in (
+        "EVENT_ROUTER_URL", "BP_EVENT_ROUTER_URL", "BP_METRICS_ENGINE_URL", "HTTP_PROXY",
+        "http_proxy", "ALL_PROXY")}
+    for cfg in (base(), merged(), config("compose.yaml", env_file=None, **own_digest_env()),
+                config("compose.yaml", **shell),
+                config("compose.yaml", "compose.test.yaml", **shell)):
+        spec = services(cfg)["metrics-engine"]
+        assert spec["environment"] == expected, spec["environment"]
+        assert not spec.get("env_file")
 
 
 def test_postgres_initdb_uses_scram_for_every_connection():
@@ -678,13 +748,17 @@ def test_only_the_s6_run_tmpfs_is_exec():
 # Call 2: the uid of each service container (the -python-services image's table
 # images/python-services/rootfs/opt/bp/etc/services) and the port its service binds on its
 # own loopback; the gateway relays :8180 to it and answers health on :8099.
-SERVICE_UIDS = {"event-router": "7100", "a2a-gateway": "7101"}
-LOOPBACK_PORTS = {"event-router": 8085, "a2a-gateway": 8100}
+SERVICE_UIDS = {"event-router": "7100", "a2a-gateway": "7101", "metrics-engine": "7103"}
+LOOPBACK_PORTS = {"event-router": 8085, "a2a-gateway": 8100, "metrics-engine": 8086}
 # Call 4: who may reach each service through its gateway (BP_GATEWAY_ALLOW), only what is
 # built. Every service allows front; a component task adds its callers (Task 2.7 adds
 # a2a-gateway to event-router, Task 2.4 adds event-router to its targets).
-# event-router: a2a-gateway sends its audit events there (Task 2.7, plan Revision 8, call 4).
-REACH = {"event-router": ["front", "a2a-gateway"], "a2a-gateway": ["front"]}
+# event-router: a2a-gateway sends its audit events there (Task 2.7, plan Revision 8, call 4),
+# and metrics-engine pulls the routing log from it (Task 2.5, GET /events every minute with
+# its copy of event-router's token). metrics-engine: front only (Caddy's
+# /api/metrics-engine/* and the System view's outcomes panel); Task 2.4 adds event-router.
+REACH = {"event-router": ["front", "a2a-gateway", "metrics-engine"], "a2a-gateway": ["front"],
+         "metrics-engine": ["front"]}
 # One-shots that share a uid by design (Revision 7): both are the init image as 7000.
 SHARED_UID = {"init", "firststart"}
 
@@ -886,6 +960,9 @@ DEPENDS = {
     # No volume, and it calls nothing at start: its audit events go to event-router per
     # invocation (Task 2.7), so it does not wait for it.
     "a2a-gateway": {"init": DONE},
+    # SQLite on its own volume; its pull ingest calls event-router at once (app/main.py
+    # lifespan starts the sync loop), so it waits for it to be healthy (call 7). No store.
+    "metrics-engine": {"init": DONE, "event-router": HEALTHY},
     # The exporter needs nothing but its token; -front does not wait for it (the band
     # says so while it is down).
     "workspace": {"init": DONE},
@@ -1212,7 +1289,7 @@ def test_scripts_take_secrets_only_from_their_own_files():
 
 # state (Task 2.1, spec call 5): the store steps' markers and log.
 VOLUMES = {"secrets", "postgres-data", "qdrant-data", "valkey-data", "event-router-data",
-           "work", "state"}
+           "metrics-engine-data", "work", "state"}
 
 
 def volume_violations(cfg: dict, raw: dict) -> list[str]:
@@ -1384,6 +1461,10 @@ MUTANTS = [
      "    healthcheck: {disable: true}\n", "health"),
     ("a2a-gateway-health-exit-0", "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-a2a-gateway\n",
      "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-a2a-gateway\n"
+     '    healthcheck: {test: ["CMD-SHELL", "exit 0"]}\n', "health"),
+    ("metrics-engine-health-exit-0",
+     "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-metrics-engine\n",
+     "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-metrics-engine\n"
      '    healthcheck: {test: ["CMD-SHELL", "exit 0"]}\n', "health"),
     ("python-service-anchor-health-exit-0",
      "    # Asks the gateway's one verdict (child, BP_SERVICE's data/check, relay probe).\n"

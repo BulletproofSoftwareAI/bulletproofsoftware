@@ -17,6 +17,8 @@ services:
     pull_policy: never
   a2a-gateway:
     pull_policy: never
+  metrics-engine:
+    pull_policy: never
   workspace:
     pull_policy: never
   front:

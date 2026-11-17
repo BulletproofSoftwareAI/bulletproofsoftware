@@ -31,6 +31,7 @@ S6_SVC = "/command/s6-svc"
 # Plan Revision 8: one light per long-running container (the python-services light is gone),
 # plus first-start, which reads the store steps' markers (step A).
 LIGHT_NAMES = ["first-start", "postgres", "qdrant", "valkey", "event-router", "a2a-gateway",
+               "metrics-engine",
                "workspace", "front"]
 WRITE_METHODS = ("POST", "PUT", "PATCH", "DELETE", "OPTIONS")
 LIGHT = re.compile(r'<li class="light" data-light="([a-z0-9-]+)" data-state="([a-z]+)">(.*?)</li>',
@@ -184,7 +185,10 @@ def test_light_red_when_service_stopped(stack):
         assert re.search(r'<span class="last-good">Last good: \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC',
                          er["body"]), er
         assert '<span class="fix">Fix: ' in er["body"], er
-        for name in ("first-start", "postgres", "qdrant", "valkey", "a2a-gateway", "workspace",
+        # metrics-engine still serves its numbers without event-router: green with the
+        # degraded text (until Task 3.5), so it reads Healthy.
+        for name in ("first-start", "postgres", "qdrant", "valkey", "a2a-gateway",
+                     "metrics-engine", "workspace",
                      "front"):
             assert lights[name]["word"] == "Healthy", (name, lights[name])
 
@@ -206,7 +210,7 @@ def test_light_red_when_service_stopped(stack):
         assert signal_service(stack, "event-router", "CONT")
     wait_light(stack, "event-router", "Healthy")
     wait_all_healthy(stack)
-    assert stack.http("/healthz") == (200, "healthz: ok: 8 of 8 services healthy\n")
+    assert stack.http("/healthz") == (200, "healthz: ok: 9 of 9 services healthy\n")
 
 
 def test_panel_isolated_when_source_down(stack):
@@ -218,6 +222,7 @@ def test_panel_isolated_when_source_down(stack):
     # Plan Revision 8: each container is its own source, with its own one light.
     covers = {"postgres": ["postgres"], "qdrant": ["qdrant"], "valkey": ["valkey"],
               "event-router": ["event-router"], "a2a-gateway": ["a2a-gateway"],
+              "metrics-engine": ["metrics-engine"],
               "workspace": ["workspace"]}
     for service, names in covers.items():
         stack.compose("stop", service, check=True, timeout_s=120)
@@ -317,7 +322,7 @@ def test_no_service_token_in_browser(stack_factory):
     stack = stack_factory(start=False)
     seeded = {}
     for service, name in (("postgres", "bp-health"), ("valkey", "health"), ("qdrant", "api-key"),
-                          ("project-state", "token")):
+                          ("project-state", "token"), ("metrics-engine", "api-token")):
         value = secrets.token_urlsafe(32)
         proc = stack.run("init", ["--put", service, name], entrypoint=SECRET, stdin=value)
         assert proc.returncode == 0, f"secret --put {service} {name}: exit {proc.returncode}"
@@ -326,16 +331,21 @@ def test_no_service_token_in_browser(stack_factory):
     stack.wait_healthy()
     wait_all_healthy(stack)
     listing = stack.exec("front", ["ls", "/secrets/bphome"])
-    assert listing.stdout.split() == ["postgres-bp-health", "project-state-token", "qdrant-token",
+    # Task 2.5: the copy of metrics-engine's API token, for the System view's outcomes panel.
+    assert listing.stdout.split() == ["metrics-engine-api-token", "postgres-bp-health",
+                                      "project-state-token", "qdrant-token",
                                       "valkey-health"], listing.stdout
     values = dict(seeded)
-    for name in ("postgres-bp-health", "valkey-health", "qdrant-token", "project-state-token"):
+    for name in ("postgres-bp-health", "valkey-health", "qdrant-token", "project-state-token",
+                 "metrics-engine-api-token"):
         proc = stack.run("init", ["bphome", name], entrypoint=SECRET)
         assert proc.returncode == 0, f"secret bphome {name}: exit {proc.returncode}"
         values[f"bphome/{name}"] = proc.stdout.strip()
     assert values["bphome/postgres-bp-health"] == seeded["postgres/bp-health"], "copy differs"
     assert values["bphome/valkey-health"] == seeded["valkey/health"], "copy differs"
     assert values["bphome/project-state-token"] == seeded["project-state/token"], "copy differs"
+    assert values["bphome/metrics-engine-api-token"] == seeded["metrics-engine/api-token"], \
+        "copy differs"
     assert len(values["bphome/qdrant-token"].split(".")) == 3, "the token is not a JWT"
 
     paths = [*home_routes(), "/static/app.css", "/nowhere", "/api/event-router/health"]

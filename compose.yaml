@@ -80,7 +80,7 @@ services:
     # init's uid; group_add holds every secret group (secret-groups) so it can
     # chgrp each secret to its service.
     user: "7000:7000"
-    group_add: ["7001", "7002", "7003", "7004", "7005", "7006", "7007", "7008"]
+    group_add: ["7001", "7002", "7003", "7004", "7005", "7006", "7007", "7008", "7012"]
     # init touches no service over the network: it generates the secrets the
     # stores read, so it ends before they start. The steps that talk to a store
     # run in firststart, below.
@@ -97,6 +97,7 @@ services:
       - {type: volume, source: qdrant-data, target: /mnt/volumes/qdrant-data, read_only: true}
       - {type: volume, source: valkey-data, target: /mnt/volumes/valkey-data, read_only: true}
       - {type: volume, source: event-router-data, target: /mnt/volumes/event-router-data, read_only: true}
+      - {type: volume, source: metrics-engine-data, target: /mnt/volumes/metrics-engine-data, read_only: true}
       - {type: volume, source: work, target: /mnt/volumes/work, read_only: true}
       - {type: volume, source: state, target: /mnt/volumes/state, read_only: true}
 
@@ -318,10 +319,10 @@ services:
 
   # event-router (Task 1.5) in its own container (plan Revision 8): the router on
   # 127.0.0.1:8085 inside it, reached only through its gateway's relay on :8180, by
-  # front (Caddy's /api/event-router/*) and by a2a-gateway (its audit events, Task 2.7).
-  # Its database, the DLQ and routing log, is on event-router-data. It holds the role's
-  # one build: key; every other Python service's container runs the same image (the step
-  # B checklist).
+  # front (Caddy's /api/event-router/*), by a2a-gateway (its audit events, Task 2.7) and
+  # by metrics-engine (its pull of the routing log, Task 2.5). Its database, the DLQ and
+  # routing log, is on event-router-data. It holds the role's one build: key; every
+  # other Python service's container runs the same image (the step B checklist).
   event-router:
     <<: *python-service
     build:
@@ -329,7 +330,8 @@ services:
       # build/check_arch.sh, the architecture guard every Dockerfile runs first.
       # bpinit: the one copy of the secret helper and placeholder list.
       # bpcomponents: component sources staged at their components.lock commits
-      # (python3 build/stage_component.py event-router; git-ignored).
+      # (python3 build/stage_component.py event-router, then metrics-engine;
+      # git-ignored).
       additional_contexts:
         bpbuild: ./build
         bpinit: ./images/init/rootfs
@@ -337,7 +339,7 @@ services:
     container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-event-router
     user: "7100:7100"
     group_add: ["7004"]
-    environment: {BP_SERVICE: event-router, BP_GATEWAY_FORWARD: "8180:8085", BP_GATEWAY_ALLOW: "front,a2a-gateway"}
+    environment: {BP_SERVICE: event-router, BP_GATEWAY_FORWARD: "8180:8085", BP_GATEWAY_ALLOW: "front,a2a-gateway,metrics-engine"}
     volumes:
       - {type: volume, source: event-router-data, target: /data/event-router}
       - {type: volume, source: secrets, target: /secrets/event-router, read_only: true, volume: {subpath: event-router}}
@@ -357,6 +359,23 @@ services:
     volumes:
       - {type: volume, source: secrets, target: /secrets/a2a-gateway, read_only: true, volume: {subpath: a2a-gateway}}
     depends_on: {<<: *after-init}
+
+  # metrics-engine (Task 2.5) in its own container (plan Revision 8): the metrics engine
+  # on 127.0.0.1:8086 inside it, reached only through its gateway's relay on :8180, by
+  # front (Caddy's /api/metrics-engine/* and the System view's outcomes panel). Its
+  # SQLite store is on metrics-engine-data. Its secrets directory holds its API token and
+  # init's copy of event-router's, for the pull of the routing log from
+  # event-router:8180, which its ingest starts at once: it waits for event-router.
+  metrics-engine:
+    <<: *python-service
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-metrics-engine
+    user: "7103:7103"
+    group_add: ["7012"]
+    environment: {BP_SERVICE: metrics-engine, BP_GATEWAY_FORWARD: "8180:8086", BP_GATEWAY_ALLOW: "front"}
+    volumes:
+      - {type: volume, source: metrics-engine-data, target: /data/metrics-engine}
+      - {type: volume, source: secrets, target: /secrets/metrics-engine, read_only: true, volume: {subpath: metrics-engine}}
+    depends_on: {<<: *after-init, event-router: {condition: service_healthy}}
 
   workspace:
     <<: *hardening
@@ -461,6 +480,7 @@ volumes:
   qdrant-data: {}
   valkey-data: {}
   event-router-data: {}
+  metrics-engine-data: {}
   work: {}
   # firststart's markers and log (Task 2.1): written by firststart only.
   state: {}

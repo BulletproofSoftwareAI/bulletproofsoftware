@@ -5,7 +5,8 @@ Every page renders from the collector's cache and never waits on a source. A
 light with no result yet reads "Checking"; a result older than 30 s reads "Stale"
 with its last-good time, never its old word. The current-project band (Task 1.8)
 renders the project-state exporter's summary from the same cache, under the same
-30 s rule (project.py). Every other panel and navigation view says truthfully that
+30 s rule (project.py), and so does the System view's task-outcomes panel from
+metrics-engine (outcomes.py, Task 2.5). Every other panel and navigation view says truthfully that
 it is not installed (or, for Activity, not connected) in this build. Every route answers GET and HEAD
 only; any other method gets 405 before routing. Pages carry no script, no style
 and no form, and every value from a source is escaped by Jinja2's autoescape.
@@ -36,6 +37,8 @@ from starlette.staticfiles import StaticFiles
 
 from .collector import Collector
 from .lights import BY_NAME, HEALTHZ_WORDS, LIGHTS, WORDS
+from .outcomes import KEY as OUTCOMES_KEY
+from .outcomes import OutcomesCache, panel_view
 from .project import ProjectCache, band_view
 
 STALE_AFTER_S = 30
@@ -179,8 +182,10 @@ class ReadOnly:
 
 
 def create_app(collector: Collector, clock: Callable[[], float] = time.time,
-               start_collector: bool = True, project: ProjectCache | None = None) -> FastAPI:
+               start_collector: bool = True, project: ProjectCache | None = None,
+               outcomes: OutcomesCache | None = None) -> FastAPI:
     project = project if project is not None else ProjectCache()
+    outcomes = outcomes if outcomes is not None else OutcomesCache()
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -229,7 +234,9 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
 
     @route("/system")
     async def system() -> HTMLResponse:
-        return page("system.html", "/system", "System")
+        panel = panel_view(collector.entries.get(OUTCOMES_KEY),
+                           collector.entries.get("metrics-engine"), outcomes, clock(), when)
+        return page("system.html", "/system", "System", outcomes=panel)
 
     def absent_view(path: str, label: str):
         async def absent() -> HTMLResponse:
@@ -288,7 +295,9 @@ def serve() -> int:
 
     store = SecretStore(os.environ.get("BP_HOME_SECRETS", "/secrets/bphome"))
     project = ProjectCache()
-    collector = Collector(default_sources(store, project), store)
-    uvicorn.run(create_app(collector, project=project), host=HOST, port=PORT, workers=1, proxy_headers=False,
+    outcomes = OutcomesCache()
+    collector = Collector(default_sources(store, project, outcomes), store)
+    uvicorn.run(create_app(collector, project=project, outcomes=outcomes), host=HOST, port=PORT,
+                workers=1, proxy_headers=False,
                 server_header=False, access_log=False, log_level="info", lifespan="on")
     return 0

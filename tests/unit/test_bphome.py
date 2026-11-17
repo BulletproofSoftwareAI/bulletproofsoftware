@@ -86,6 +86,7 @@ def fake_sources() -> dict[str, Fake]:
             "qdrant": Fake(("qdrant",)),
             "valkey": Fake(("valkey",)), "event-router": Fake(("event-router",)),
             "a2a-gateway": Fake(("a2a-gateway",)),
+            "metrics-engine": Fake(("metrics-engine",)),
             "workspace": Fake(("workspace",)), "front": Fake(("front",))}
 
 
@@ -197,7 +198,7 @@ def test_checking_before_the_first_result(home):
     assert {v["state"] for v in lights.values()} == {"checking"}
     assert {v["word"] for v in lights.values()} == {"Checking"}
     page = client.get("/").text
-    assert "0 of 8 healthy" in page
+    assert "0 of 9 healthy" in page
 
 
 def test_no_stale_as_live(home):
@@ -217,7 +218,7 @@ def test_no_stale_as_live(home):
         assert "no result for 31 s" in light["reason"], light
         assert home_app.when(good_at) in light["body"], light
         assert "Healthy" not in light["body"]
-    assert "0 of 8 healthy" in page
+    assert "0 of 9 healthy" in page
     assert client.get("/healthz").status_code == 503
 
 
@@ -310,7 +311,7 @@ def test_amber_reads_degraded(home):
     run_round(collector)
     page = client.get("/").text
     assert lights_of(page)["valkey"]["word"] == "Degraded"
-    assert "7 of 8 healthy" in page
+    assert "8 of 9 healthy" in page
 
 
 # --- /healthz and /healthz/front (call 9) ------------------------------------------------
@@ -321,21 +322,26 @@ def test_healthz_is_the_whole_stack_and_healthz_front_is_the_front(home):
     # Before the first round: nothing is known, so the stack is not green.
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text.splitlines()[0] == "healthz: 0 of 8 services healthy; not healthy: " + \
+    assert r.text.splitlines()[0] == "healthz: 0 of 9 services healthy; not healthy: " + \
         ", ".join(NAMES)
     collector.round_started_at = clock.t
     assert client.get("/healthz/front").status_code == 200
     run_round(collector)
     r = client.get("/healthz")
-    assert (r.status_code, r.text) == (200, "healthz: ok: 8 of 8 services healthy\n")
+    assert (r.status_code, r.text) == (200, "healthz: ok: 9 of 9 services healthy\n")
     assert r.headers["content-type"].startswith("text/plain")
     fakes["valkey"].answer = {"valkey": Result("red", "valkey: PING did not answer PONG")}
     fakes["event-router"].answer = {"event-router": Result(
         "red", "event-router: not running: exited with code 1; restarted 3 times; next start in 8 s")}
+    # Degraded-but-up is reported green with the degraded text (shared-allocations, until
+    # Task 3.5), so it counts as healthy here.
+    fakes["metrics-engine"].answer = {"metrics-engine": Result(
+        "green", "metrics-engine: degraded: version 1.3.0 serves its outcomes but cannot pull "
+                 "events: event-router is not reachable")}
     run_round(collector)
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text == ("healthz: 6 of 8 services healthy; not healthy: valkey, event-router\n"
+    assert r.text == ("healthz: 7 of 9 services healthy; not healthy: valkey, event-router\n"
                       "valkey: down: valkey: PING did not answer PONG\n"
                       "event-router: down: event-router: not running: exited with code 1; "
                       "restarted 3 times; next start in 8 s\n")
@@ -362,7 +368,7 @@ def test_healthz_is_not_200_until_first_start_is_complete(home):
     run_round(collector)
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text == ("healthz: 7 of 8 services healthy; not healthy: first-start\n"
+    assert r.text == ("healthz: 8 of 9 services healthy; not healthy: first-start\n"
                       "first-start: down: first-start: not complete: 1 of 2 store steps done; "
                       "not done: qdrant-health-collection\n")
     light = lights_of(client.get("/system").text)["first-start"]
@@ -1056,8 +1062,10 @@ def free_port() -> int:
 
 def test_default_sources_cover_every_light(secrets_dir):
     sources = probes.default_sources(SecretStore(secrets_dir), ProjectCache())
-    covered = [n for s in sources for n in s.lights]
+    # metrics-outcomes fills the System view's task-outcomes panel (Task 2.5), not a light.
+    covered = [n for s in sources for n in s.lights if n != "metrics-outcomes"]
     assert sorted(covered) == sorted(NAMES)
     assert {s.key for s in sources} == {"first-start", "postgres", "qdrant", "valkey",
-                                        "event-router", "a2a-gateway", "workspace", "front"}
+                                        "event-router", "a2a-gateway", "metrics-engine",
+                                        "workspace", "front", "metrics-outcomes"}
     assert set(WORDS) == {"green", "amber", "red", "checking", "stale"}

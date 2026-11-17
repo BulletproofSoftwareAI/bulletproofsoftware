@@ -18,6 +18,8 @@ fills the current-project band. The first-start light is not a container: it rea
 store steps' markers that firststart writes (/state/firststart/<name>.done, plan
 Revision 7 call 5) through front's read-only mount of that directory, and is green only
 when every store step this release ships is marked done (plan Revision 8, step A).
+One source fills no light: metrics-engine's outcomes for the System view's panel
+(outcomes.py).
 
 Each probe keeps its own time limits under the collector's 4 s cap, reads at most
 64 KiB, and returns Results; the collector turns an exception into a red light.
@@ -316,10 +318,13 @@ def front_source(store, host: str = "127.0.0.1", port: int = 8080) -> Source:
     return Source("front", ("front",), probe)
 
 
-def default_sources(store, project) -> list[Source]:
+def default_sources(store, project, outcomes=None) -> list[Source]:
     """One source per light: the stores', the exporter's and the front door's own probes, and
-    a gateway source for every other light, each service container by its compose name."""
+    a gateway source for every other light, each service container by its compose name;
+    then the System view's task-outcomes panel (outcomes.py), which is not a light."""
+    from .outcomes import OutcomesCache, outcomes_source
     from .project import workspace_source
+    outcomes = outcomes if outcomes is not None else OutcomesCache()
     own = {"first-start": firststart_source(),
            "postgres": postgres_source(store), "qdrant": qdrant_source(store),
            "valkey": valkey_source(store), "workspace": workspace_source(store, project),
@@ -332,4 +337,5 @@ def default_sources(store, project) -> list[Source]:
         else:
             host, port = gateway_target(spec.name)
             sources.append(gateway_source(store, spec.name, host, port))
+    sources.append(outcomes_source(store, outcomes))
     return sources

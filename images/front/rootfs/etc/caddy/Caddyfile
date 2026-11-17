@@ -29,6 +29,12 @@
 #                          404: until the Milestone 3 login nothing of the gateway
 #                          answers on the published port without the key. The
 #                          home app's light reads its health inside the stack.
+#   /api/metrics-engine/*  metrics-engine (Task 2.5), through its own container's
+#                          stack-gateway relay on :8180 (plan Revision 8), the
+#                          same way: it enforces its own bearer token. Its own
+#                          root page (/api/metrics-engine/) answers 404 here: it
+#                          loads Chart.js from a CDN, which would run a third-party
+#                          script on this origin; the System view shows the numbers.
 #   anything else          404
 {
 	admin off
@@ -59,6 +65,12 @@
 
 	handle /api/a2a-gateway/* {
 		respond "Not found" 404
+	}
+
+	handle_path /api/metrics-engine/* {
+		@ui path /
+		respond @ui "Not found" 404
+		reverse_proxy metrics-engine:8180
 	}
 
 	handle {

@@ -485,7 +485,8 @@ def test_token_step_needs_its_python_and_script(env):
 
 def test_shipped_tables_name_the_bphome_credentials():
     """The copies and the derived token Task 1.7's probes read (plan Revision 6, calls 1 and 8),
-    and the project-state exporter's token, which Task 1.8's band sends."""
+    the project-state exporter's token, which Task 1.8's band sends, and (Task 2.5)
+    metrics-engine's copy of the router token and bphome's copy of its API token."""
     def rows(name: str) -> list[list[str]]:
         return [line.split() for line in (ROOTFS / "etc" / name).read_text().splitlines()
                 if line.strip() and not line.lstrip().startswith("#")]
@@ -498,7 +499,12 @@ def test_shipped_tables_name_the_bphome_credentials():
                                       ["qdrant", "api-key", "firststart"],
                                       # Task 2.7, plan Revision 8 call 5: a2a-gateway's audit
                                       # token, event-router's.
-                                      ["event-router", "token", "a2a-gateway"]]
+                                      ["event-router", "token", "a2a-gateway"],
+                                      # Task 2.5: metrics-engine's pull of the routing log and
+                                      # the System view's outcomes panel.
+                                      ["event-router", "token", "metrics-engine"],
+                                      ["metrics-engine", "api-token", "bphome"]]
+    assert ["metrics-engine", "api-token"] in rows("secrets")
     assert ["project-state", "token"] in rows("secrets")
     assert rows("derived-secrets") == [["bphome", "qdrant-token"]]
     assert ["postgres", "bp-health"] in rows("secrets") and ["valkey", "health"] in rows("secrets")
