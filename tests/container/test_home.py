@@ -54,6 +54,10 @@ def parse_lights(html: str) -> dict[str, dict[str, str]]:
     return out
 
 
+# Lights that read Degraded (amber) while the keyed service is stopped, and why.
+DEGRADED_WITHOUT = {"event-router": ("metrics-engine",)}
+
+
 def page_lights(stack) -> tuple[float, dict[str, dict[str, str]]]:
     began = time.monotonic()
     status, html = stack.http("/")
@@ -185,11 +189,13 @@ def test_light_red_when_service_stopped(stack):
         assert re.search(r'<span class="last-good">Last good: \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC',
                          er["body"]), er
         assert '<span class="fix">Fix: ' in er["body"], er
-        # metrics-engine still serves its numbers without event-router: green with the
-        # degraded text (until Task 3.5), so it reads Healthy.
-        for name in ("first-start", "postgres", "qdrant", "valkey", "a2a-gateway",
-                     "metrics-engine", "docs-portal", "workspace",
-                     "front"):
+        # metrics-engine still serves its numbers without event-router but cannot pull new
+        # events: its check exits 2, so its light is amber, "Degraded", and names the cause.
+        me = wait_light(stack, "metrics-engine", "Degraded")["metrics-engine"]
+        assert me["state"] == "amber", me
+        assert "event-router is not reachable" in me["reason"], me
+        _, lights = page_lights(stack)
+        for name in sorted(set(LIGHT_NAMES) - {"event-router", "metrics-engine"}):
             assert lights[name]["word"] == "Healthy", (name, lights[name])
 
         status, body = stack.http("/healthz")
@@ -237,7 +243,15 @@ def test_panel_isolated_when_source_down(stack):
                 assert light["reason"].startswith(f"{name}: not reachable: "), (service, light)
                 assert re.search(r"Last good: \d{4}-", light["body"]), (service, light)
                 assert '<span class="fix">Fix: ' in light["body"], (service, light)
-            for name in set(LIGHT_NAMES) - set(names):
+            # The one dependency between lights: metrics-engine pulls from event-router, so
+            # with event-router stopped it reads Degraded (amber), never Down, never Healthy.
+            dependents = DEGRADED_WITHOUT.get(service, ())
+            for name in dependents:
+                light = wait_light(stack, name, "Degraded")[name]
+                assert f"{service} is not reachable" in light["reason"], (service, name, light)
+            if dependents:
+                _, lights = page_lights(stack)
+            for name in set(LIGHT_NAMES) - set(names) - set(dependents):
                 assert lights[name]["word"] == "Healthy", (service, name, lights[name])
         finally:
             stack.compose("start", service, check=True, timeout_s=300)

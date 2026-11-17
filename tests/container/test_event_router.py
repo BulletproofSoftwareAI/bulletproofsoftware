@@ -139,10 +139,19 @@ def test_front_healthz_follows_the_event_router_check(stack):
     assert signal_service(stack, SERVICE, "STOP")
     try:
         body = wait_for(stack, "/healthz", 503)
-        lines = body.splitlines()
-        assert lines[0] == f"healthz: {LIGHTS - 1} of {LIGHTS} services healthy; not healthy: " \
-                           "event-router", body
+        # metrics-engine pulls its events from event-router, so its own check turns amber
+        # (exit 2, "degraded") a moment after event-router stops answering: two lights are
+        # not healthy, event-router down and metrics-engine degraded, and nothing else.
+        want = f"healthz: {LIGHTS - 2} of {LIGHTS} services healthy; not healthy: " \
+               "event-router, metrics-engine"
+        deadline = time.monotonic() + 60
+        while (lines := body.splitlines())[0] != want:
+            assert time.monotonic() < deadline, body
+            time.sleep(2)
+            body = wait_for(stack, "/healthz", 503)
         assert lines[1].startswith("event-router: down: event-router: GET /health failed"), body
+        assert lines[2].startswith("metrics-engine: degraded: metrics-engine: degraded: "), body
+        assert "event-router is not reachable" in lines[2], body
         status, report = services_report(stack)
         assert status == 503 and report["services"][0]["state"] == "red", report
         assert report["services"][0]["restarts"] == 0, report
