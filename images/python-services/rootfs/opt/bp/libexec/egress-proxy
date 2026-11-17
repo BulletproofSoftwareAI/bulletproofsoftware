@@ -329,6 +329,9 @@ class Proxy:
             await self.refuse(reader, writer, entry, exc)
         except (OSError, asyncio.IncompleteReadError) as exc:
             self.record("refused", entry, f"the client went away: {exc.__class__.__name__}")
+        except Exception as exc:  # noqa: BLE001 - never a traceback, which could quote a request
+            await self.refuse(reader, writer, entry,
+                              Refused(502, f"an internal error: {exc.__class__.__name__}"))
         finally:
             self.active -= 1
             writer.close()
