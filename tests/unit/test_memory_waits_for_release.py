@@ -74,8 +74,11 @@ def test_memory_is_locked_to_its_last_release():
 def test_no_memory_container_is_wired_before_the_release():
     cfg = base()
     assert not MEMORY_CONTAINERS & set(services(cfg)), sorted(services(cfg))
-    # No role image without a container (tests/unit/test_dockerfiles.py), so no Node image.
-    assert not (REPO_ROOT / "images" / "node-services").exists()
+    # The Node role image exists (Task 2.6 A, e539184 and fe89e0b), but holds nothing of
+    # memory: no row in its services table and no service directory.
+    node = REPO_ROOT / "images" / "node-services" / "rootfs" / "opt" / "bp"
+    assert not [p.name for p in (node / "services").glob("memory*")]
+    assert not re.search(r"^memory", (node / "etc" / "services").read_text(), re.M)
     py_services = REPO_ROOT / "images" / "python-services" / "rootfs" / "opt" / "bp" / "services"
     assert not (py_services / "memory-dashboard").exists()
     table = (py_services.parent / "etc" / "services").read_text()
