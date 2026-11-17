@@ -376,6 +376,64 @@ cooled inputs, which D2 takes; (2) take 2.11.9 under a wider reading of the ruli
   standard library is compiled in). Its build fails if `go`, `/usr/local/go` or a module cache is
   present, and `caddy validate` runs there on the target architecture.
 
+# Claude Code (Task 4.1, Milestone 4 slice S1, 2026-11-17)
+
+Claude Code is not in any image. The `claude-install` one-shot downloads it at first start (slice
+S3). What it may download is pinned in `components.lock` as `[tools.claude-code]` and checked by
+`build/check_tools_lock.py`. `build/fetch_components.py` runs the same check whenever it reads
+the lock.
+
+| Tool | Version | Published | Pinned | Rule | License | Binary (arch) | Size | SHA-256 |
+|---|---|---|---|---|---|---|---|---|
+| Claude Code | 2.1.317 | 2026-11-02 | 2026-11-17 | cooled | LicenseRef-Anthropic-Proprietary | `linux-x64/claude` (amd64) | 331362672 | `eb224419e344575faa4a1f39b290b649425a10cd5ee2ef1d003480cd9ae57eb0` |
+| | | | | | | `linux-arm64/claude` (arm64) | 331212056 | `563a0d60ad0c223d9415768210997acb0f7134ea51dc3c238e88bc2e18ddeefa` |
+
+**Origin.** The only accepted URL is
+`https://downloads.claude.ai/claude-code-releases/<version>/<platform>/claude`, with platform
+`linux-x64` or `linux-arm64`. These are the glibc builds that Wolfi needs; `-musl`, `darwin` and
+`win32` are refused. The validator holds the origin as a constant and compares each URL whole,
+so another host, port, scheme, user-info, query, path or version is refused. The source is that
+version's `manifest.json` on the same origin. No Anthropic script is used (open call N3,
+option a).
+
+**Checksum source.** Anthropic publishes `<origin><version>/manifest.json`, with
+`platforms.<platform>.checksum` (SHA-256) and `size`, and a detached signature
+`manifest.json.sig` made with the release key `https://downloads.claude.ai/keys/claude-code.asc`.
+That key's fingerprint is `31DD DE24 DDFA B679 F42D 7BD2 BAA9 29FF 1A7E CACE`
+(code.claude.com/docs/en/setup, "Binary integrity and code signing"). The manifest, its signature
+and the key are committed byte for byte under `build/claude-code/`. `.gitattributes` turns off
+end-of-line conversion for them. On 2026-11-17:
+- the signature verified with that key (VALIDSIG of the same fingerprint);
+- both binaries were downloaded and hashed, and their SHA-256 and size equal the manifest's;
+- `file` reports a glibc ELF for each: `/lib64/ld-linux-x86-64.so.2` and
+  `/lib/ld-linux-aarch64.so.1`;
+- nothing was executed.
+
+The validator refuses a lock whose version, checksum, size or binary name differs from the
+committed manifest, or whose `published` is before the manifest's `buildDate`.
+`tests/unit/test_tools_lock.py` verifies the committed signature offline with `gpgv` and checks
+that a one-byte change fails.
+
+**Publication date.** No Anthropic page documents one (`m4-s0` facts, claim 7). `published` is
+therefore the latest of four records, all on 2026-11-02:
+
+| Record | Time |
+|---|---|
+| npm registry, `@anthropic-ai/claude-code` `time["2.1.317"]` | 2026-11-02T23:57:53Z |
+| `Last-Modified` of `manifest.json` on downloads.claude.ai | 2026-11-02T23:50:01Z |
+| the signature's creation time | 2026-11-02T22:42:14Z |
+| the manifest's `buildDate` (undocumented field) | 2026-11-02T22:39:48Z |
+
+Pinned 2026-11-17 under the lock's 15-date rule (`fetch_verified.check_dates`), so the version is
+at least 14 full days old at every build. 2.1.318 is dated 2026-11-03 by all four records, too
+young on 2026-11-17. On that day npm's `stable` tag was 2.1.311 and `latest` was 2.1.326. The
+`security` exception is refused for this tool: it covers a base image's or OS package's own
+vendor (`docs/plan.md`, "Cooldown").
+
+**For S3.** The binaries are about 316 MiB, above `fetch_verified.MAX_BYTES` (256 MiB). The
+installer's size cap is therefore the lock's `size` for the architecture, and
+`check_tools_lock.MAX_BYTES` (512 MiB) bounds any pin.
+
 # Known upstream items (event-router, Task 2.0)
 
 Found while wiring event-router v1.1.2 (commit `cde22489bbe70ec0f39c7068902a6b4434dae097`) behind
