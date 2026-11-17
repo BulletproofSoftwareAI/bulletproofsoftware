@@ -82,7 +82,13 @@ DOCS_VIEW_WORD = "Not in this frame yet"
 DOCS_VIEW_NEXT = ("The documentation portal runs in this build, and its light on the System "
                   "page shows its health. Its pages cannot open inside this frame yet; when "
                   "they can, they open on this page, with the same navigation.")
-VIEW_WORDS = {"/docs": (DOCS_VIEW_WORD, DOCS_VIEW_NEXT)}
+# compliance's bpcd runs in this build too (Task 2.3), and its portal refuses to be framed
+# (frame-ancestors 'none', X-Frame-Options: DENY), so /compliance says the same.
+COMPLIANCE_VIEW_NEXT = ("The compliance server runs in this build, and its light on the System "
+                        "page shows its health. Its portal cannot open inside this frame yet; "
+                        "when it can, it opens on this page, with the same navigation.")
+VIEW_WORDS = {"/docs": (DOCS_VIEW_WORD, DOCS_VIEW_NEXT),
+              "/compliance": (DOCS_VIEW_WORD, COMPLIANCE_VIEW_NEXT)}
 
 # The overview's panels other than System: (key, heading, word, what appears here, grid
 # span). The spans are the mockup's 12-column layout.
@@ -92,9 +98,14 @@ NOT_CONNECTED = "Not connected in this build"
 # no word of its own: the Documentation panel shows docs-portal's own check (its token
 # gate and its listing of /work). The portal offers no list of documents or search
 # to this page, so the panel says where those will appear and shows no sample data.
-LIVE_PANELS = {"docs": "docs-portal"}
+# The Compliance panel (Task 2.3) shows bpcd's own check (the ledger, the summary gate,
+# timestamping off); the controls and gates come from bpcd's read-only summary, which this
+# app holds no token for in this build, so it says where they will appear.
+LIVE_PANELS = {"docs": "docs-portal", "compliance": "compliance"}
 DOCS_GAP = ("Recently changed documents and search appear here once the documentation "
             "portal can hand them to this page.")
+COMPLIANCE_GAP = ("Controls with current evidence and open gates appear here once the front "
+                  "door can read compliance's summary.")
 PANELS = (
     ("needs-you", "Needs you", NOT_INSTALLED,
      "Approvals and decisions that wait on you are collected here once governance approvals "
@@ -108,9 +119,7 @@ PANELS = (
     ("codehardener", "Code hardener", NOT_INSTALLED,
      "The quality score and open findings appear here once code hardener is part of this "
      "build.", "c4"),
-    ("compliance", "Compliance", NOT_INSTALLED,
-     "Controls with current evidence and open gates appear here once compliance is part of "
-     "this build.", "c4"),
+    ("compliance", "Compliance", None, COMPLIANCE_GAP, "c4"),
     ("docs", "Documentation", None, DOCS_GAP, "c6"),
     ("economics", "Economics", NOT_INSTALLED,
      "The value figure for this month appears here once agent economics is part of this "

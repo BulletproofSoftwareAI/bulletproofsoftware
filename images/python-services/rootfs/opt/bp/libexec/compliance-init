@@ -1,0 +1,126 @@
+#!/bin/sh
+# compliance-init: set up bpcd's data directory, unattended, before bpcd starts.
+#
+# Run by /opt/bp/services/compliance/run, the compliance container's one service (plan
+# Revision 8), on every start of it, before it execs bpcd serve. Every step is safe to rerun
+# and resumes a setup a kill interrupted at any point (bulletproof-compliance v0.1.0.dev11
+# makes bpcd init resumable and its rerun on a finished setup a no-op):
+#   1. each of the four secret files is read once through /opt/bp/lib/secret, the stack's
+#      one reader (no link on the path, no bit for others, no group write, no placeholder),
+#      before bpcd is given its path; the value goes to /dev/null;
+#   2. the ledger origin, bulletproofsoftware.local/<32 hex>, made once from the kernel's
+#      random source and kept in $DATA/origin (written to a new temporary file, synced and
+#      renamed, so a kill leaves no half value). Once bpcd is set up, a missing origin file
+#      is refused, never made again: the origin is the ledger's identity;
+#   3. bpcd init from compliance's secret files: the admin password, the TOTP secret
+#      (base64url, as /opt/bp/lib/secret writes it, 32 bytes decoded), no timestamping (no
+#      outbound request: owner ruling 2026-11-17) and the read-only summary token. A rerun
+#      on a finished setup with the same files changes nothing; other settings or files are
+#      refused (bpcd never changes a finished setup), which stops the container;
+#   4. the one default project, "default";
+#   5. its ingest token, the bpci_ file init derived (bpcd keeps only its hash);
+#   6. bpcd init --check: the setup is finished, or this script fails.
+# A failing step ends this script with its code, so run ends before bpcd starts;
+# stack-gateway restarts run with backoff and reports the exit, and the next start resumes.
+# bpcd reads the secret files itself: only their paths reach an argv.
+#
+# Constants (owner ruling 2026-11-17: no environment variable chooses an interpreter, a
+# script or a file used with a credential): PY, bpcd's venv Python, which runs bpcd as its
+# module in isolated mode (-I: no PYTHONPATH, PYTHONHOME or user site) and the origin step;
+# SECRET, the secret helper; DATA, the compliance-data volume (bpcd's own directory is its
+# bpcd/); SECRETS, compliance's secret directory. The helper's own variables are cleared,
+# so it reads the very files whose paths bpcd is given. tests/unit/test_compliance_runtime.py
+# runs a copy with these lines replaced.
+# The TOTP secret stays in compliance's own directory and is copied nowhere; showing it
+# (as a QR code at setup) is Milestone 3's.
+#
+# Output: bpcd's own lines and one "compliance-init: ok" line; never a secret.
+# Exit codes: 0 the setup is finished; 2 a malformed or lost origin file; 3, 4 or 5 the
+# secret helper's code for a secret file it refused (3 placeholder or malformed, 4 absent,
+# 5 link, mode or I/O); 5 the origin could not be made; otherwise the exit code of the bpcd
+# step that failed.
+
+set -u
+LC_ALL=C
+export LC_ALL
+umask 077
+
+PROG=compliance-init
+PY=/opt/bp/compliance/venv/bin/python3
+SECRET=/opt/bp/lib/secret
+DATA=/data/compliance
+SECRETS=/secrets/compliance
+DIR=$DATA/bpcd
+ORIGIN_FILE=$DATA/origin
+ORIGIN_HOST=bulletproofsoftware.local
+unset BP_SECRETS_DIR BP_SECRET_GROUPS BP_PLACEHOLDERS BP_PYTHON
+
+die() {
+  code=$1
+  shift
+  printf '%s: %s\n' "$PROG" "$*" >&2
+  exit "$code"
+}
+
+bpcd() {
+  "$PY" -I -m bpc.server.cli --data-dir "$DIR" "$@" </dev/null
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    die "$rc" "bpcd $1 failed with exit code $rc"
+  fi
+}
+
+for name in admin-password totp-secret summary-token ingest-token; do
+  "$SECRET" compliance "$name" >/dev/null </dev/null
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    die "$rc" "compliance/$name is not usable (the secret helper exited $rc); bpcd is not set up"
+  fi
+done
+
+if [ ! -s "$ORIGIN_FILE" ]; then
+  if [ -e "$DIR/bpcd.json" ]; then
+    die 2 "$ORIGIN_FILE is missing, but $DIR is set up: restore the file from a backup of the volume (bpcd.json there holds the origin); a new origin would be another ledger's"
+  fi
+  # A new value in a new file, synced, then renamed over the name; leftovers of a killed
+  # run go first. No single quote in the code below: it is one sh word.
+  "$PY" -I -c '
+import os, secrets, sys
+path, host = sys.argv[1], sys.argv[2]
+folder, base = os.path.split(path)
+for entry in os.listdir(folder):
+    if entry.startswith(base + ".tmp."):
+        os.unlink(os.path.join(folder, entry))
+tmp = "%s.tmp.%d" % (path, os.getpid())
+fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+try:
+    os.write(fd, ("%s/%s\n" % (host, secrets.token_hex(16))).encode("ascii"))
+    os.fsync(fd)
+finally:
+    os.close(fd)
+os.replace(tmp, path)
+dfd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+try:
+    os.fsync(dfd)
+finally:
+    os.close(dfd)
+' "$ORIGIN_FILE" "$ORIGIN_HOST" </dev/null || die 5 "cannot write $ORIGIN_FILE"
+fi
+origin=$(cat -- "$ORIGIN_FILE") || die 5 "cannot read $ORIGIN_FILE"
+id=${origin#"$ORIGIN_HOST"/}
+case $id in
+  *[!0-9a-f]* | '') die 2 "$ORIGIN_FILE does not hold $ORIGIN_HOST/<32 hex digits>" ;;
+esac
+if [ "$id" = "$origin" ] || [ "${#id}" -ne 32 ]; then
+  die 2 "$ORIGIN_FILE does not hold $ORIGIN_HOST/<32 hex digits>"
+fi
+
+bpcd init --origin "$origin" --org "Local install" --public-url http://localhost:8080 \
+  --admin-email admin@localhost \
+  --admin-password-file "$SECRETS/admin-password" \
+  --totp-secret-file "$SECRETS/totp-secret" --totp-secret-encoding base64url \
+  --no-timestamping --summary-token-file "$SECRETS/summary-token"
+bpcd project add default --name "Default project" --exist-ok
+bpcd token register default --label stack --token-file "$SECRETS/ingest-token"
+bpcd init --check
+printf '%s: ok: %s set up, project default and its ingest token registered\n' "$PROG" "$origin" >&2

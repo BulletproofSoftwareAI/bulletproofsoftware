@@ -122,8 +122,11 @@ def test_compliance_panel_isolated_when_source_down(home):
     assert f'<span class="reason">{DOWN}</span>' in panel
     assert f"Last good: {home_app.when(good_at)}" in panel
     assert f"Fix: {FIX}" in panel
+    # Another live panel (Documentation) shows its own light's check time, which every
+    # round moves on; the rest of it must not change.
+    checked = re.compile(r"Checked: [^<]*")
     for key in set(before) - {"compliance", "system"}:
-        assert after[key] == before[key], key
+        assert checked.sub("", after[key]) == checked.sub("", before[key]), key
 
 
 def test_compliance_panel_never_shows_stale_as_live(home):
