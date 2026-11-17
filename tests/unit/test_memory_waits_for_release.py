@@ -90,13 +90,12 @@ def test_no_memory_container_is_wired_before_the_release():
     assert not (py_services / "memory-dashboard").exists()
     table = (py_services.parent / "etc" / "services").read_text()
     assert not re.search(r"^memory", table, re.M), table
-    # No secret group, generated secret or copy for a container that does not exist.
-    assert not {"memory", "memory-dashboard", "memory-setup"} & {r[0] for r in read_table("secret-groups")}
-    for name in ("secrets", "shared-secrets"):
-        assert not [r for r in read_table(name) if any(c.startswith("memory") for c in r)], name
-    # No store step that prepares a database nothing uses yet.
-    steps = REPO_ROOT / "images" / "init" / "rootfs" / "opt" / "bp" / "lib" / "firststart-stores"
-    assert not [p.name for p in steps.iterdir() if "memory" in p.name]
+    # M5 (step 30-memory-postgres) adds memory's group, its Postgres password and the copy
+    # firststart's step reads, and nothing else; no secret of the setup or the dashboard yet.
+    assert not {"memory-dashboard", "memory-setup"} & {r[0] for r in read_table("secret-groups")}
+    assert [r for r in read_table("secrets") if r[0].startswith("memory")] == [["memory", "pg-password"]]
+    assert [r for r in read_table("shared-secrets") if any(c.startswith("memory") for c in r)] == [
+        ["memory", "pg-password", "firststart"]]
     # No route, no light, no relay for a container that is not there.
     caddyfile = (REPO_ROOT / "images" / "front" / "rootfs" / "etc" / "caddy" / "Caddyfile").read_text()
     assert "/api/memory" not in caddyfile and "memory-dashboard" not in caddyfile

@@ -61,7 +61,10 @@ VENDOR_USERS = {"postgres": "999:999", "qdrant": "1000:1000", "valkey": "999:100
 # Which secrets directory (secret-groups service) each container mounts.
 SECRET_DIRS = {"postgres": "postgres", "qdrant": "qdrant", "valkey": "valkey",
                "event-router": "event-router", "a2a-gateway": "a2a-gateway",
-               "workspace": "project-state", "front": "bphome", "firststart": "firststart"}
+               "workspace": "project-state", "front": "bphome", "firststart": "firststart",
+               # Task 2.2: memory's governance HTTP (M4); its group exists from M5 on, which
+               # generates memory's Postgres password there and copies it to firststart.
+               "memory": "memory"}
 # The work volume (Task 1.8): the conductor's runs, written by the terminal's user bp
 # from Milestone 4 on, read in this build only by the exporter in -workspace.
 WORK_OWNER = ("7400", "7300", "0750")
@@ -857,14 +860,25 @@ def test_state_volume_has_one_writer_and_the_init_image_owns_it():
                      dockerfile), "the init image does not pre-create /state"
 
 
-def test_firststart_holds_exactly_the_three_copies():
+def test_firststart_holds_exactly_the_four_copies():
     """Task 2.1, spec call 3: its own directory (group 7007) holds copies of the Postgres
-    superuser password, the probe password and Qdrant's key, and no generated secret."""
+    superuser password, the probe password and Qdrant's key, and no generated secret.
+    Task 2.2, M5: plus memory's Postgres password, which step 30-memory-postgres sets on role
+    memory (3 + 1 = 4 copies)."""
     assert dict(read_table("secret-groups"))["firststart"] == "7007"
     assert [r for r in read_table("secrets") if r[0] == "firststart"] == []
     assert sorted(tuple(r) for r in read_table("shared-secrets") if r[2] == "firststart") == [
-        ("postgres", "bp-health", "firststart"), ("postgres", "superuser", "firststart"),
-        ("qdrant", "api-key", "firststart")]
+        ("memory", "pg-password", "firststart"), ("postgres", "bp-health", "firststart"),
+        ("postgres", "superuser", "firststart"), ("qdrant", "api-key", "firststart")]
+
+
+def test_memory_s_postgres_password_is_generated_in_its_own_directory():
+    """Task 2.2, M5 and M9: init generates memory's Postgres password in memory's directory
+    (group 7009, the allocation table's) and copies it only where a store step or a container
+    of memory needs it."""
+    assert dict(read_table("secret-groups"))["memory"] == "7009"
+    assert ["memory", "pg-password"] in read_table("secrets")
+    assert "7009" in services(base())["init"]["group_add"]
 
 
 # --- order and images ----------------------------------------------------------------
