@@ -63,9 +63,9 @@ def test_home_shows_docs_portal(home):
         assert "Fix: " not in light["body"], path
         order = re.findall(r'data-light="([a-z0-9-]+)"', page)
         # The service lights follow their uid order (7100 event-router, 7101 a2a-gateway,
-        # 7103 metrics-engine, 7105 docs-portal), so docs-portal's comes right after
-        # metrics-engine's.
-        assert order.index("docs-portal") == order.index("metrics-engine") + 1, path
+        # 7103 metrics-engine, 7104 compliance, 7105 docs-portal), so docs-portal's comes
+        # right after compliance's (Task 2.3).
+        assert order.index("docs-portal") == order.index("compliance") + 1, path
     spec = BY_NAME["docs-portal"]
     # Its own source, its own container's gateway (no light covers another).
     assert (spec.label, spec.source, spec.fix) == ("Documentation portal", "docs-portal", FIX)
@@ -124,8 +124,11 @@ def test_docs_panel_isolated_when_source_down(home):
     assert f"Last good: {home_app.when(good_at)}" in panel
     assert re.search(r'<p class="fix">Fix: \S', panel)
     assert home_app.DOCS_GAP in panel
+    # Another live panel (Compliance, Task 2.3) shows its own light's check time, which
+    # every round moves on; the rest of it must not change.
+    checked = re.compile(r"Checked: [^<]*")
     for key in set(before) - {"docs", "system"}:
-        assert after[key] == before[key], key
+        assert checked.sub("", after[key]) == checked.sub("", before[key]), key
 
 
 def test_docs_panel_never_shows_stale_as_live(home):
