@@ -29,6 +29,11 @@
 #                          404: until the Milestone 3 login nothing of the gateway
 #                          answers on the published port without the key. The
 #                          home app's light reads its health inside the stack.
+#   /api/runtime-security/*
+#                          runtime-security (Task 2.8), the same way, through its
+#                          own container's relay on :8180 (the prefix is
+#                          stripped); its admin token gates every path but
+#                          /health, and nothing here adds or relaxes that.
 #   /api/metrics-engine/*  metrics-engine (Task 2.5), through its own container's
 #                          stack-gateway relay on :8180 (plan Revision 8), the
 #                          same way: it enforces its own bearer token. Its own
@@ -70,6 +75,10 @@
 
 	handle /api/a2a-gateway/* {
 		respond "Not found" 404
+	}
+
+	handle_path /api/runtime-security/* {
+		reverse_proxy runtime-security:8180
 	}
 
 	handle_path /api/metrics-engine/* {

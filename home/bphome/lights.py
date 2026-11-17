@@ -40,6 +40,11 @@ LIGHTS: tuple[LightSpec, ...] = (
     LightSpec("a2a-gateway", "Agent gateway", "a2a-gateway",
               "Run docker compose logs a2a-gateway to see why, then docker compose up -d "
               "a2a-gateway"),
+    # Task 2.8: its line carries the security dashboard's figures (sessions, threats,
+    # quarantined writes), read by its own authenticated check in its container.
+    LightSpec("runtime-security", "Runtime security", "runtime-security",
+              "Run docker compose logs runtime-security to see why, then docker compose up -d "
+              "runtime-security"),
     LightSpec("metrics-engine", "Metrics engine", "metrics-engine",
               "Run docker compose logs metrics-engine to see why, then docker compose up -d "
               "metrics-engine"),

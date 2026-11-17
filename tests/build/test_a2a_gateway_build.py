@@ -264,13 +264,70 @@ def test_pin_check_compares_hash_pinned_versions(tmp_path):
     "-e git+https://example.invalid/x.git#egg=x",
     "fastapi==0.162.0 --hash=md5:" + "a" * 32,
     "fastapi==0.162.0 --no-binary=:all:",
-    "fastapi>=0.162",
     "fastapi==0.162.0 \\",
+    # Every requirement form but "==" and a plain ">=" floor (conductor's ruling,
+    # 2026-11-17, at the Task 2.8 merge; the floor is below).
+    "fastapi~=0.162",
+    "fastapi>0.162",
+    "fastapi<1",
+    "fastapi!=0.161.0",
+    "fastapi>=0.162,<1",
+    "fastapi>=0.162rc1",
+    "fastapi>=0.162.dev1",
+    "fastapi>=0.162+local",
+    "fastapi>=0.162.post1",
+    "fastapi",
+    "https://example.invalid/fastapi-0.162.0-py3-none-any.whl",
+    "./vendor/fastapi",
+    "fastapi @ https://example.invalid/fastapi-0.162.0.tar.gz",
+    # A floor is plain: no environment marker, no hash option.
+    "fastapi>=0.162 ; python_version >= '3.12'",
+    "fastapi>=0.162 --hash=sha256:" + "a" * 64,
 ])
 def test_pin_check_refuses_anything_but_exact_pins_and_sha256_hashes(tmp_path, line):
-    """Only "name==version", an optional marker and --hash=sha256 options are read; any
-    other option, a range, or a continuation with nothing after it is a malformed file."""
+    """Only "name==version" (with an optional marker and --hash=sha256 options) and a plain
+    "name>=X" floor are read; any other option or requirement form, or a continuation with
+    nothing after it, is a malformed file."""
     proc = run_check(tmp_path, f"uvicorn==0.54.0\n{line}\n", LOCKED, "")
+    assert proc.returncode == 2, (proc.stdout, proc.stderr)
+
+
+@pytest.mark.parametrize("locked_fastapi, rc, needle", [
+    ("0.162.0", 0, None),
+    ("0.163.1", 0, None),
+    (None, 1, "fastapi: the component needs >=0.162, the lock has None"),
+    ("0.161.9", 1, "fastapi: the component needs >=0.162, the lock has 0.161.9"),
+    ("0.163.0rc1", 1,
+     "fastapi: the lock's 0.163.0rc1 is not a plain release; compare it with >=0.162 by hand"),
+])
+def test_a_component_floor_holds_only_against_an_exact_lock_pin_at_or_above_it(
+        tmp_path, locked_fastapi, rc, needle):
+    """The conductor's ruling (2026-11-17, Task 2.8 merge): a floor in the COMPONENT's own
+    requirements is accepted only when the stack's LOCKED file pins that package exactly,
+    as a plain release at or above the floor; missing, lower or a pre-release fails (exit 1).
+    What the stack installs stays the exact, hash-pinned version."""
+    locked = "".join(f"{n}=={v} \\\n    --hash=sha256:{h * 64}\n"
+                     for n, v, h in (("fastapi", locked_fastapi, "1"), ("uvicorn", "0.54.0", "2"))
+                     if v is not None)
+    proc = run_check(tmp_path, "uvicorn==0.54.0\nfastapi>=0.162\n", locked, "")
+    assert proc.returncode == rc, (proc.stdout, proc.stderr)
+    if needle:
+        assert needle in proc.stderr, proc.stderr
+    else:
+        assert "2 component pins match the lock" in proc.stdout, proc.stdout
+
+
+@pytest.mark.parametrize("locked_line", [
+    "fastapi>=0.162.0 \\\n    --hash=sha256:" + "1" * 64,
+    "fastapi~=0.162.0 \\\n    --hash=sha256:" + "1" * 64,
+    "fastapi!=0.161.0 \\\n    --hash=sha256:" + "1" * 64,
+    "fastapi==0.162.0 ; python_version >= '3.12' \\\n    --hash=sha256:" + "1" * 64,
+])
+def test_the_lock_must_be_exact_sha256_pins(tmp_path, locked_line):
+    """The stack's LOCKED file is never loosened: every package is "name==version" and
+    nothing else; a floor, any other operator or a marker is a malformed lock (exit 2)."""
+    locked = f"{locked_line}\nuvicorn==0.54.0 \\\n    --hash=sha256:{'2' * 64}\n"
+    proc = run_check(tmp_path, "uvicorn==0.54.0\nfastapi==0.162.0\n", locked, "")
     assert proc.returncode == 2, (proc.stdout, proc.stderr)
 
 

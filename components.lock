@@ -135,6 +135,7 @@ repo = "BulletproofSoftwareAI/bulletproof-runtime-security"
 tag = "v2.0.9"
 commit = "afe807854d8e34e25d43c0369c89c2ca960ef9c8"
 containers = ["python-services"]
+build = "build/components/runtime-security.sh"
 
 [components.validation-gate]
 # main is at the tag commit

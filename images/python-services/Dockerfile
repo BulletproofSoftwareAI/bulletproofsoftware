@@ -1,6 +1,6 @@
 # bulletproofsoftware-python-services: the role image of every Python 3.14 service
-# container (event-router first, Task 1.5; a2a-gateway, Task 2.7; the rest in
-# Milestone 2). Since plan Revision 8 each service runs in its own container, all
+# container (event-router first, Task 1.5; a2a-gateway, Task 2.7;
+# runtime-security, Task 2.8; the rest in Milestone 2). Since plan Revision 8 each service runs in its own container, all
 # started from this one image:
 # compose names the service (BP_SERVICE) and its uid, and stack-gateway, the
 # entrypoint, runs that one service as its child. There is no supervisor in the image;
@@ -11,6 +11,7 @@
 # secret helper, "bpcomponents" = .build/components):
 #   python3 build/stage_component.py event-router
 #   python3 build/stage_component.py a2a-gateway
+#   python3 build/stage_component.py runtime-security
 #   python3 build/stage_component.py metrics-engine
 #   python3 build/stage_component.py docs-portal
 #   docker compose --env-file dev.env build event-router
@@ -52,6 +53,14 @@ RUN --mount=type=bind,from=bpcomponents,source=a2a-gateway,target=/tmp/bp-src/a2
     --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
     sh /tmp/bp-build/components/a2a-gateway.sh /tmp/bp-src/a2a-gateway /opt/bp/a2a-gateway \
       "$A2A_GATEWAY_COMMIT" /tmp/bp-build
+
+# runtime-security at the components.lock commit (tests/build/test_runtime_security_build.py
+# ties this pin to the lock; runtime-security.sh refuses any other staged commit).
+ARG RUNTIME_SECURITY_COMMIT=afe807854d8e34e25d43c0369c89c2ca960ef9c8
+RUN --mount=type=bind,from=bpcomponents,source=runtime-security,target=/tmp/bp-src/runtime-security \
+    --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
+    sh /tmp/bp-build/components/runtime-security.sh /tmp/bp-src/runtime-security /opt/bp/runtime-security \
+      "$RUNTIME_SECURITY_COMMIT" /tmp/bp-build
 
 # metrics-engine at the components.lock commit (tests/build/test_metrics_engine_build.py
 # ties this pin to the lock; metrics-engine.sh refuses any other staged commit).
@@ -118,12 +127,13 @@ RUN set -eu; python3 -I -c 'import os; [os.utime(d, ns=(os.stat(d).st_mtime_ns /
     python3 -I -c 'import os, sys; bad = [d for d, _, _ in os.walk("/usr/share/fonts") if os.stat(d).st_mtime_ns % 10**9]; sys.exit("font directories with a fractional mtime: %s" % bad if bad else 0)'; \
     python3 -I -c 'import os, subprocess, sys; os.setgroups([]); os.setgid(65534); os.setuid(65534); r = subprocess.run(["fc-list"], capture_output=True, text=True, env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent"}); ok = r.returncode == 0 and not r.stderr and "Liberation Sans" in r.stdout; sys.exit(0 if ok else "fontconfig as an unprivileged user: exit %d, stderr %r" % (r.returncode, r.stderr[:300]))'
 
-# event-router, a2a-gateway, metrics-engine and docs-portal (each its own venv, without
-# pip), and the shared secret helper with its reader (secretfile.py, which the helper runs
-# for every read; step A review 4) and its placeholder list (the one copy lives in the init
-# image's rootfs).
+# event-router, a2a-gateway, runtime-security, metrics-engine and docs-portal (each its
+# own venv, without pip), and the shared secret helper with its reader (secretfile.py,
+# which the helper runs for every read; step A review 4) and its placeholder list (the
+# one copy lives in the init image's rootfs).
 COPY --from=builder /opt/bp/event-router /opt/bp/event-router
 COPY --from=builder /opt/bp/a2a-gateway /opt/bp/a2a-gateway
+COPY --from=builder /opt/bp/runtime-security /opt/bp/runtime-security
 COPY --from=builder /opt/bp/metrics-engine /opt/bp/metrics-engine
 COPY --from=builder /opt/bp/docs-portal /opt/bp/docs-portal
 COPY --from=bpinit opt/bp/lib/secret /opt/bp/lib/secret
@@ -161,17 +171,22 @@ RUN set -eu; table=/opt/bp/etc/services; n=0; \
     done
 
 # Nothing any service runs is writable by any service's user, and still no pip
-# anywhere (the venv is checked by the same name pattern). tests/container/test_images.py
-# checks that no s6 path is left in the image.
+# anywhere (the venvs are checked by the same names). tests/container/test_images.py
+# checks that no s6 path is left in the image. setuptools is matched by its own names
+# (the package, its dist-info, pkg_resources, _distutils_hack), not by prefix: cffi,
+# which cryptography needs in runtime-security's venv, ships its own module
+# cffi/setuptools_ext.py, which is not setuptools.
 RUN set -eu; \
     for f in /opt/bp/libexec/stack-gateway /opt/bp/libexec/stack-gateway-check \
              /opt/bp/libexec/run-bounded /opt/bp/bin/healthcheck \
              /opt/bp/lib/secret /opt/bp/lib/secretfile.py \
              /opt/bp/event-router/venv/bin/python3 /opt/bp/a2a-gateway/venv/bin/python3 \
+             /opt/bp/runtime-security/venv/bin/python3 \
              /opt/bp/metrics-engine/venv/bin/python3 /opt/bp/docs-portal/venv/bin/python3; do \
       [ -x "$f" ] || { echo "missing or not executable: $f" >&2; exit 1; }; \
     done; \
-    left=$(find / -xdev \( -name pip -o -name 'pip[0-9]*' -o -name 'pip-*' -o -name 'setuptools*' \
+    left=$(find / -xdev \( -name pip -o -name 'pip[0-9]*' -o -name 'pip-*' -o -name setuptools \
+      -o -name 'setuptools-*' -o -name pkg_resources -o -name _distutils_hack \
       -o -name '*.whl' \) -not -path '/proc/*' -not -path '/sys/*') \
       || { echo "the pip search failed" >&2; exit 1; }; \
     if [ -n "$left" ]; then echo "left behind: $left" >&2; exit 1; fi; \

@@ -31,7 +31,7 @@ S6_SVC = "/command/s6-svc"
 # Plan Revision 8: one light per long-running container (the python-services light is gone),
 # plus first-start, which reads the store steps' markers (step A).
 LIGHT_NAMES = ["first-start", "postgres", "qdrant", "valkey", "event-router", "a2a-gateway",
-               "metrics-engine", "docs-portal",
+               "runtime-security", "metrics-engine", "docs-portal",
                "workspace", "front"]
 WRITE_METHODS = ("POST", "PUT", "PATCH", "DELETE", "OPTIONS")
 LIGHT = re.compile(r'<li class="light" data-light="([a-z0-9-]+)" data-state="([a-z]+)">(.*?)</li>',
@@ -210,7 +210,7 @@ def test_light_red_when_service_stopped(stack):
         assert signal_service(stack, "event-router", "CONT")
     wait_light(stack, "event-router", "Healthy")
     wait_all_healthy(stack)
-    assert stack.http("/healthz") == (200, "healthz: ok: 10 of 10 services healthy\n")
+    assert stack.http("/healthz") == (200, "healthz: ok: 11 of 11 services healthy\n")
 
 
 def test_panel_isolated_when_source_down(stack):
@@ -222,6 +222,7 @@ def test_panel_isolated_when_source_down(stack):
     # Plan Revision 8: each container is its own source, with its own one light.
     covers = {"postgres": ["postgres"], "qdrant": ["qdrant"], "valkey": ["valkey"],
               "event-router": ["event-router"], "a2a-gateway": ["a2a-gateway"],
+              "runtime-security": ["runtime-security"],
               "metrics-engine": ["metrics-engine"], "docs-portal": ["docs-portal"],
               "workspace": ["workspace"]}
     for service, names in covers.items():
