@@ -644,6 +644,14 @@ Package `home/bphome`, run as user `bphome` on `127.0.0.1:8001`. Caddy sends `/`
 
 ### Task 3.1: Setup-only mode and the setup page
 
+> **Note, 2026-11-17 (as built).** "Setup complete" is the admin record
+> `/data/bphome/admin.json` on the new `bphome-data` volume plus every first-start marker, not
+> `/data/state/setup-complete` (the `state` volume has one writer, firststart). `/setup` reads
+> the markers in `/state/firststart`, not the log. `bphome` and `front` start before first start
+> has finished; the home app's own gate keeps everything but `/setup` closed, and the service
+> API routes answer 503 until setup is complete. The form is Task 3.3. Rules and reasons:
+> `docs/m3-test-rules.md`, "Task 3.1".
+
 - Until `/data/state/setup-complete` exists, Caddy routes everything to `/setup`. `/setup` shows first-start progress (reading `/data/state/firststart`), then the form.
 - Tests (home unit tests plus container tests):
   - `test_all_paths_redirect_to_setup_before_complete`;

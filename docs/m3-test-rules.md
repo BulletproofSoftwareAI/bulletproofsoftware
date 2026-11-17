@@ -79,3 +79,75 @@ relays `/api/event-router/*` and the a2a-gateway routes to services that check t
 The home routes answer 502 and `/healthz` is never 200, which
 `test_bphome_cannot_start_before_first_start_has_run` pins. Compose's own `up` still waits
 (`front` waits for `bphome` healthy, `bphome` for first start).
+
+## Task 3.1 (spec slice S5, without sessions): setup-only mode and first-start progress
+
+Until setup is complete (an admin record on the new `bphome-data` volume, and every first-start
+step marked done) the home app answers `/setup`, `/healthz`, its own `/healthz/home` and the
+static files, and nothing else. `bphome` and `front` no longer wait for `firststart`: they start
+beside it and `/setup` shows its progress. Caddy asks the home app before it relays anything
+(`forward_auth` to `/auth/check`, or to `/auth/ready` for the service API routes). There is no
+sign-in yet (Task 3.2) and no setup form (Task 3.3): the harness completes setup by writing the
+record.
+
+### Changed
+
+| Rule | Before | After | Why |
+|---|---|---|---|
+| `DEPENDS` (`tests/unit/test_compose_config.py`), `test_dependencies` | `bphome: {init: completed, firststart: completed}`; firststart's waiters `{bphome}` | `bphome: {init: completed}`; firststart's waiters are the empty set; `front` unchanged (`init` completed, `bphome` healthy) | Spec 2.2 "Early start": the progress page must answer while first start runs. What kept a half-initialised stack closed was the start order; now it is the home app's gate, which also holds for a container started by hand. |
+| `VOLUMES`, `test_bphome_mounts_only_the_first_start_markers_read_only`, the goldens | 7 volumes; `bphome` mounts its secrets and the markers | plus `bphome-data`: `bphome` mounts it read-write at `/data/bphome`, `init` read-only at `/mnt/volumes/bphome-data`; rows in `volume-owners` (7108:7108 0700) and `volume-mounts` | Spec 2.3 "Volume": the admin record needs a place only the home app writes. The goldens were regenerated with `regen.py --i-reviewed-the-diff` after reading the diff: only `bphome`'s `depends_on` (no `firststart`), the two mounts and the volume changed. |
+| `test_state_volume_has_one_writer_and_the_init_image_owns_it` | the init image pre-makes `/state` | also `/mnt/volumes/state/firststart` (7000:7000, 0755), after the mount points | Spec open call 6: `bphome` mounts that subpath before firststart has made it, so Docker's copy-up at init's first mount must (verified, `docs/base-images.md` "The gate"). |
+| `tests/unit/test_bphome.py::test_every_service_has_a_light` (the `EXEMPT` check) | each one-shot is waited for with `service_completed_successfully` by some service | each has `restart: "no"` and no health check; every other service waits for `init` to complete; `firststart` is the init image with the one command `stores` | Nothing built so far waits for `firststart` any more. The exemption is still a rule about one-shots, stated without the waiter. |
+| `/healthz` body (`test_healthz_is_the_whole_stack_...`, `test_healthz_is_not_200_until_first_start_is_complete`, `test_bphome_a2a_gateway.py`, and in `tests/container`: `test_home.py`, `test_event_router.py`, `test_a2a_gateway.py`, `test_first_start.py`) | 503 with a first line and one `name: word: reason` line per light that is not healthy | 503 with the first line only: the count and the names | Spec open call 10: the route is open before setup and without a session. Each test now reads the reason where it still is: the System page (offline) or the light on the page (container). `lights.HEALTHZ_WORDS` went with the lines. |
+| The `home` fixture of `tests/unit/test_bphome.py` (used by the band and a2a-gateway tests), `test_no_private_mockup_strings.py::rendered_pages` | `create_app(collector, ...)` served every page | the app gets `gate=open_gate(tmp_path)`: an admin record written by `Store.publish_admin` and both markers | The pages are served only once setup is complete. Without it every page these tests read would be an empty 302, and they would pass on nothing; `rendered_pages` now also fails on an empty page and scans `/setup`. |
+| `tests/unit/test_front_routes.py` | `@home` held the home routes, `/static/*` and `/healthz`; blocks were found by text | the whole site is one `route` block, pinned statement by statement, in order (`test_every_request_goes_through_the_gate_in_order`); `@open` is `/healthz /static/* /setup`, `@home` the pages; every request to `bphome:8180` sets `X-Bp-Client-Ip`; `/api/event-router/*` is a `route` with `forward_auth` first, not `handle_path` | Spec 2.2 "Caddy, in order". The order is the rule, so the test reads the order. |
+| `tests/unit/test_a2a_gateway_runtime.py::test_caddy_routes_only_the_key_checked_gateway_api_and_only_with_a_key` | the keyed block, then `handle /api/a2a-gateway/* { respond 404 }` | the keyed block starts with `forward_auth` to `/auth/ready`; the prefix's own catch-all is gone: other paths under it reach the site's last statements (`/auth/check`, then 404) | Spec 2.1: "anything else" is 404 only after the gate, so a client is not told what exists before setup. After setup the answer is the same 404. |
+| `compose_harness.one_shot_services` | services waited for with `service_completed_successfully` | those, and services with `restart: "no"` | Otherwise `stack_problems` would call the exited `firststart` a stopped long-running service and `wait_healthy` would never return. |
+| `compose_harness.Stack.fetch` (and `request`, `http`) | followed redirects | returns a 3xx as it is (status and `Location`) | The gate's redirect is what the tests assert. No test relied on a redirect being followed: the app had none. |
+| `compose_harness.Stack.wait_healthy` | waits for `/healthz` 200 and every container as it should be | the same, then (default `setup=True`) `complete_setup()` and `GET /` 200 | Every existing container test reads a page after `wait_healthy`. Tests about the gate pass `setup=False`. |
+| `SEED_VOLUMES` | `work`, `state` | plus `bphome-data` (`/data/bphome`, as 7108:7108) | `complete_setup` writes `admin.json` (0400) through the seed container, from stdin, with `store.py`'s own serialiser. |
+| `tests/container/test_first_start.py::test_first_start_resumes_after_kill` | `up` exits 1, `bphome` and `front` stay Created; a hand start never gives `/healthz` 200, with the first-start reason in its body | `up` returns with `bphome`, `front` and `event-router` running while the step blocks; `/setup` shows "1 of 2 steps done" with the Qdrant step "Waiting"; every page is 302 `/setup`, the event-router route 503, `/healthz` never 200 and names `first-start`; the same after the kill; the next `up` completes | The front door runs during first start by design (spec D16). "`up` exits 1" is gone because no container waits for firststart; what the test protects, that a half-initialised stack serves nothing, is asserted directly. |
+| `tests/container/test_first_start.py::test_bphome_cannot_start_before_first_start_has_run` | Docker refuses to start `bphome` (missing subpath); `front` alone answers 502 | renamed `test_home_starts_before_first_start_completes`: with firststart not even created, a hand start of `bphome`, `event-router` and `front` works; the marker directory is there (7000:7000 0755, empty); `/setup` shows "0 of 2"; `/healthz` 503; pages 302; the API route 503 | The limit recorded for slice S1 is closed: nothing is relayed before setup is complete, because Caddy asks `/auth/ready` first. |
+| `tests/container/test_home.py::test_bphome_runs_under_its_gateway_as_7108` | mounts `/secrets/bphome`, `/state/firststart`, both read-only | plus `/data/bphome`, writable, 7108:7108 0700, holding `admin.json` 0400 | The new volume. |
+
+### Added
+
+- `tests/unit/test_bphome_gate.py`: `test_all_paths_redirect_to_setup_before_complete` (six ways
+  of being short of complete; every route, 36 odd spellings, GET and HEAD, forged
+  `X-Forwarded-Uri`/`-Method`: 302 `/setup` with no body; write methods 405),
+  `test_setup_complete_opens_the_routes` (the other half, and nothing is cached),
+  `test_the_default_gate_is_the_real_data_directory_and_markers` (no gate argument means closed),
+  `test_setup_shows_progress`, `test_setup_progress_without_a_marker_directory`,
+  `test_corrupt_admin_record_closes_everything` (six kinds of damage),
+  `test_static_files_are_open_only_when_the_mount_serves_them`,
+  `test_static_gate_refuses_a_link_out_of_the_folder`,
+  `test_auth_answers_never_depend_on_request_headers`, `test_healthz_from_outside_is_one_line`.
+  Requests go straight to the ASGI app, so no client library tidies a path first.
+- `tests/unit/test_front_routes.py`: `test_the_open_paths_are_the_gate_s_own`,
+  `test_the_gate_statements_can_fail`.
+- `tests/unit/test_compose_config.py`: `test_bphome_data_has_one_writer_and_both_images_premake_it`,
+  the rule `bphome-data` and four mutants (`bphome-data-init-read-write`, `-read-only`,
+  `-on-front`, `-undeclared-extra`).
+- `tests/unit/test_compose_harness.py`: `test_the_test_admin_record_is_the_home_app_s_own_format`,
+  `test_complete_setup_and_wait_healthy`, `test_fetch_and_raw_do_not_follow_a_redirect`.
+- `tests/container/test_gate.py` (not run in this lane): the same
+  `test_all_paths_redirect_to_setup_before_complete` through Caddy, `test_setup_shows_progress`,
+  `test_api_paths_closed_until_setup`, `test_unknown_host_refused`,
+  `test_auth_paths_not_routable`, `test_home_enforces_the_gate_without_caddy`.
+
+### Seen failing before the code
+
+The first commit of the task (d5aeb00) holds the offline tests alone. Against the code before
+it, six of the ten test modules it touches or feeds do not import (`bphome.gate`, `bphome.store`
+names in the harness, `open_gate`), so pytest reports 6 errors and runs nothing of them. Because
+an import error says little about each test, three mutations of the finished code were also run
+by hand: the middleware letting everything through (16 of the 20 tests in `test_bphome_gate.py`
+fail), `/auth/ready` answering 204 always (14 fail), and the Host check moved after the open
+routes in the Caddyfile (2 of the 7 tests in `test_front_routes.py` fail).
+
+### Not in this task
+
+No sign-in, session, cookie, POST route or CSRF (Task 3.2); no setup form (Task 3.3: `/setup`
+says "Not installed in this build" for it); no reset command (the sentence on `/setup` for a
+record that cannot be read names it; nothing else does). After setup `/setup` answers 303 `/`,
+not the spec's `/login`, until `/login` exists.

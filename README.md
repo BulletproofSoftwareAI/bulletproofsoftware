@@ -44,4 +44,10 @@ On a running stack, `docker compose --env-file dev.env up -d` prints a line or m
 
 This output comes from `tests/container/test_event_router.py::test_up_prints_one_line_per_container_and_names_the_orphan` (Docker Compose 5.7.0, Engine 29.9.3, 2026-11-16), with the test's project name replaced by `bulletproofsoftware`. Compose's order differs from run to run.
 
+### What you see at first start
+
+`http://localhost:8080` answers as soon as the home app is up, before the databases are ready. Until setup is complete every address there sends the browser to `/setup`. While first start runs, that page is headed "Setting up BPS.ai", lists each first-start step with "Done" or "Waiting" and the Postgres and Qdrant lights, and reloads itself every 5 seconds. If nothing changes for 5 minutes, run `docker compose logs firststart`. When every step is done the page is headed "Set up BPS.ai". The setup form (admin password, authenticator, Ollama address) is not in this build yet, so the page says "Not installed in this build" and the dashboard stays closed. `/healthz` answers throughout, with one line: how many services are healthy and the names of those that are not. The service API routes under `/api/` answer 503 "setup is not complete" until then.
+
+`docker compose up -d` no longer waits for `firststart`: it returns once the front door is up, while first start may still be running. `docker compose ps -a` shows `firststart` as exited with code 0 when it is done. The sample output above was recorded on 2026-11-16, before this change: its two last lines (`firststart Waiting`, `Exited`) come from that wait and have not been recorded again.
+
 The offline tests run with `python -m pytest -m "not container"`. The container tests (`-m container`) start their own `bp-test-*` stacks from the `:dev` images.
