@@ -103,6 +103,11 @@ HOSTILE = {
     "BP_PLACEHOLDERS": "/dev/null",
 }
 
+# Set inside the fake node itself, not by the script that started it: Python's own locale
+# coercion (PEP 538) and, on macOS, CoreFoundation. HOSTILE sets neither, so a script that
+# passed its environment on is still caught by every other name.
+ADDED_INSIDE_THE_FAKE = ("LC_CTYPE", "__CF_USER_TEXT_ENCODING")
+
 FAKE_NODE = '''#!{python} -I
 import json, os, stat, sys, time
 LOG = {log!r}
@@ -163,7 +168,11 @@ class World:
     def calls(self) -> list[dict]:
         if not self.log.exists():
             return []
-        return [json.loads(line) for line in self.log.read_text().splitlines()]
+        calls = [json.loads(line) for line in self.log.read_text().splitlines()]
+        for call in calls:
+            for name in ADDED_INSIDE_THE_FAKE:
+                call["env"].pop(name, None)
+        return calls
 
     def copy(self, script: Path, secrets_line: str, port: int | None = None) -> Path:
         text = script.read_text()
@@ -529,5 +538,5 @@ def test_relay_probe_asks_memory_s_own_unauthenticated_answer():
     the key 401 {"error":"Unauthorized"} (index.ts governanceRequestHandler at v1.1.20), a
     body no other service of the stack sends, so a relay that reaches anything else is red."""
     probe = load_gateway().read_probe(PROBE)
-    assert (probe.path, probe.status, probe.contains) == (
+    assert (probe.path, probe.statuses, probe.contains) == (
         "/governance/health", (401,), '{"error":"Unauthorized"}')

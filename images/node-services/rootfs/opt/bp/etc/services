@@ -8,3 +8,4 @@
 # -python-services uid (7100 range).
 # Rows are added by each component task (step B of Revision 8): memory (the governance
 # HTTP, Task 2.2) 7500. 7501 is allocated to a later Node service (plan Revision 8, call 2).
+memory 7500

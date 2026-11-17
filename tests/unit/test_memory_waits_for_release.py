@@ -81,11 +81,16 @@ def test_memory_is_locked_to_the_stack_integration_release():
 def test_no_memory_container_is_wired_before_the_release():
     cfg = base()
     assert not MEMORY_CONTAINERS & set(services(cfg)), sorted(services(cfg))
-    # The Node role image exists (Task 2.6 A, e539184 and fe89e0b), but holds nothing of
-    # memory: no row in its services table and no service directory.
+    # The Node role image holds memory's runtime pieces since M4 and M6 (Task 2.2): the
+    # service memory (row 7500, /opt/bp/services/memory) and the one-shot memory-setup (row
+    # 7502 in etc/oneshots, its launcher), pinned by tests/unit/test_memory_runtime.py and
+    # test_node_services_image.py; nothing else of memory, and no service directory for the
+    # one-shot.
     node = REPO_ROOT / "images" / "node-services" / "rootfs" / "opt" / "bp"
-    assert not [p.name for p in (node / "services").glob("memory*")]
-    assert not re.search(r"^memory", (node / "etc" / "services").read_text(), re.M)
+    assert [p.name for p in (node / "services").glob("memory*")] == ["memory"]
+    assert re.findall(r"^memory\S*", (node / "etc" / "services").read_text(), re.M) == ["memory"]
+    assert re.findall(r"^memory\S*", (node / "etc" / "oneshots").read_text(), re.M) == [
+        "memory-setup"]
     py_services = REPO_ROOT / "images" / "python-services" / "rootfs" / "opt" / "bp" / "services"
     assert not (py_services / "memory-dashboard").exists()
     table = (py_services.parent / "etc" / "services").read_text()

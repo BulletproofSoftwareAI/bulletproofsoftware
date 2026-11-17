@@ -130,20 +130,38 @@ RUN set -eu; table=/opt/bp/etc/services; n=0; \
       grep -q "^${d##*/} " "$table" || { echo "$d has no row in $table" >&2; exit 1; }; \
     done
 
-# Nothing any service runs is writable by any service's user.
+# One user per one-shot, from its own table (Task 2.2, M6: memory-setup): uid = gid, in the
+# 7500 range but never a service's uid, an executable launcher /opt/bp/libexec/<name> (the
+# container's entrypoint) and no service directory (no gateway child, no relay probe).
+RUN set -eu; table=/opt/bp/etc/oneshots; \
+    while read -r svc uid rest; do \
+      case $svc in '' | '#'*) continue ;; esac; \
+      case $svc in *[!a-z0-9-]* | -*) echo "bad one-shot name in $table: $svc" >&2; exit 1 ;; esac; \
+      case $uid in 75[0-9][0-9]) ;; *) echo "$svc: uid $uid is outside 7500-7599" >&2; exit 1 ;; esac; \
+      [ -z "$rest" ] || { echo "$svc: extra field in $table" >&2; exit 1; }; \
+      if grep -q "^[^:]*:[^:]*:$uid:" /etc/passwd; then \
+        echo "$svc: uid $uid is also a service uid or another user's" >&2; exit 1; \
+      fi; \
+      [ -x "/opt/bp/libexec/$svc" ] || { echo "$svc: /opt/bp/libexec/$svc is missing" >&2; exit 1; }; \
+      [ ! -e "/opt/bp/services/$svc" ] || { echo "$svc: a one-shot has no service directory" >&2; exit 1; }; \
+      addgroup -S -g "$uid" "$svc"; \
+      adduser -S -D -H -u "$uid" -G "$svc" -h /nonexistent -s /sbin/nologin "$svc"; \
+    done < "$table"
+
+# Nothing any service or one-shot runs is writable by any of their users.
 RUN set -eu; \
     for f in /opt/bp/libexec/stack-gateway /opt/bp/libexec/stack-gateway-check \
              /opt/bp/libexec/run-bounded /opt/bp/bin/healthcheck \
              /opt/bp/lib/secret /opt/bp/lib/secretfile.py /usr/bin/node /usr/bin/python3; do \
       [ -x "$f" ] || { echo "missing or not executable: $f" >&2; exit 1; }; \
     done; \
-    while read -r svc uid rest; do \
+    cat /opt/bp/etc/services /opt/bp/etc/oneshots | while read -r svc uid rest; do \
       case $svc in '' | '#'*) continue ;; esac; \
       writable=$(find /opt/bp -xdev \( -user "$uid" -o -perm -0002 \
         -o \( -group "$uid" -perm -0020 \) \) ! -type l) \
         || { echo "the ownership search failed" >&2; exit 1; }; \
       if [ -n "$writable" ]; then echo "writable by $svc ($uid): $writable" >&2; exit 1; fi; \
-    done < /opt/bp/etc/services
+    done
 
 # The image's default user is its builder container's (memory, Task 2.2); compose gives every
 # container its own (user:, from the same table). The gateway needs BP_SERVICE.
