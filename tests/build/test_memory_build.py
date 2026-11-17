@@ -46,11 +46,11 @@ def test_the_dockerfile_pins_the_lock_commit_and_the_lock_names_the_script():
 def test_the_builder_installs_memory_and_the_runtime_copies_only_the_tree():
     builder, runtime = stages()
     assert re.search(r"--mount=type=bind,from=bpcomponents,source=memory,target=/tmp/bp-src/memory"
-                     r".*sh /tmp/bp-build/components/memory\.sh /tmp/bp-src/memory /opt/bp/memory "
+                     r".*sh /tmp/bp-build/components/memory\.sh /tmp/bp-src/memory /opt/bp/memory\s+"
                      r"\"\$MEMORY_COMMIT\" /tmp/bp-build", builder), builder
     assert "COPY --from=builder /opt/bp/memory /opt/bp/memory" in runtime
-    assert "memory.sh" not in runtime and "npm" not in re.sub(r"(?m)^#.*$", "", runtime).replace(
-        "command -v npm", "").replace("-name npm", "")
+    code = re.sub(r"(?m)^#.*$", "", runtime).replace("command -v npm", "").replace("-name npm", "")
+    assert "memory.sh" not in runtime and not re.search(r"\bnpm\b", code), code
 
 
 def test_the_install_script_follows_m3():
@@ -67,8 +67,11 @@ def test_the_install_script_follows_m3():
         assert needle in text, needle
     # Copied into the image: only these.
     assert re.findall(r'cp -R "\$WORK/([a-z_]+)" "\$DEST/', text) == ["dist", "db", "node_modules"]
-    # The verify runs before any npm command.
-    assert text.index("check_npm_cooldown.py\" verify") < text.index("npm ci")
+    # The verify runs before any npm command (the first line, not a comment, that runs npm).
+    code = [ln for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+    verify = next(i for i, ln in enumerate(code) if "check_npm_cooldown.py\" verify" in ln)
+    npm = next(i for i, ln in enumerate(code) if re.search(r"\bnpm (ci|prune|install)\b", ln))
+    assert verify < npm, (verify, npm)
 
 
 def test_the_install_script_is_posix_sh_and_clean_under_shellcheck():

@@ -37,6 +37,15 @@ RUN --mount=type=bind,from=bpbuild,source=install_wolfi_python.sh,target=/tmp/bp
     --mount=type=bind,from=bpbuild,source=wolfi-npm.lock,target=/tmp/bp-build/wolfi-npm.lock \
     sh /tmp/bp-build/install_wolfi_python.sh /tmp/bp-build/wolfi-python.lock /tmp/bp-build/wolfi-node.lock /tmp/bp-build/wolfi-npm.lock
 
+# memory's server package at the components.lock commit (Task 2.2, M3;
+# tests/build/test_memory_build.py ties this pin to the lock; memory.sh refuses any other staged
+# commit and checks the npm cooldown record offline before npm ci --ignore-scripts).
+ARG MEMORY_COMMIT=ab84968d79b4564663e59901ccf3690882fed1d3
+RUN --mount=type=bind,from=bpcomponents,source=memory,target=/tmp/bp-src/memory \
+    --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
+    sh /tmp/bp-build/components/memory.sh /tmp/bp-src/memory /opt/bp/memory \
+      "$MEMORY_COMMIT" /tmp/bp-build
+
 # --- runtime -------------------------------------------------------------------
 FROM cgr.dev/chainguard/wolfi-base:latest@sha256:d69a74aa929a006d05880a9287fbbf89aa278d55d7239955331f239122824ba6
 
@@ -71,6 +80,9 @@ RUN set -eu; \
     left=$(find / -xdev \( -name npm -o -name npx -o -name corepack -o -name 'yarn*' -o -name 'pnpm*' \) \
       -not -path '/proc/*' -not -path '/sys/*' 2>/dev/null); \
     if [ -n "$left" ]; then echo "left behind: $left" >&2; exit 1; fi
+
+# memory's finished tree (dist/, db/, the production node_modules), built above.
+COPY --from=builder /opt/bp/memory /opt/bp/memory
 
 # The gateway, its self-check, the bounded runner and Docker's health check: the
 # -python-services image's own files (one file of each; Revision 8 step A, reviews 1-5).
