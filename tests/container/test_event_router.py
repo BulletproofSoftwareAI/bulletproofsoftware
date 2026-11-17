@@ -4,7 +4,8 @@ event-router runs non-root on 127.0.0.1:8085 inside -event-router, a container o
 -python-services image. Its gateway, stack-gateway, is the entrypoint: it starts
 event-router as its one child (Docker's own init is PID 1), restarts it with backoff, and is
 the container's only listener (relay :8180, health :8099), accepting only the peers
-BP_GATEWAY_ALLOW names (front). The token comes from the secret -init wrote and the
+BP_GATEWAY_ALLOW names (front; bphome, the home app's container, for the light; and
+a2a-gateway). The token comes from the secret -init wrote and the
 database is on the event-router-data volume. -front (Caddy, :8080) routes
 /api/event-router/* to the relay; /healthz is the whole stack's answer from the home app's
 lights, which read the gateway's /healthz/services. The token is read only into this
@@ -38,7 +39,8 @@ SERVICE = "event-router"
 UID = "7100"
 # One light per long-running container, plus first-start (plan Revision 8, step A); Task 2.7
 # added a2a-gateway's.
-LIGHTS = 8
+# Milestone 3, slice S1 added bphome's (the home app's own container).
+LIGHTS = 9
 
 
 def router_token(stack) -> str:
@@ -116,13 +118,14 @@ def wait_for(stack, path: str, want: int, timeout_s: float = 60) -> str:
         time.sleep(2)
 
 
-SERVICES_FROM_FRONT = ("import http.client as h; c = h.HTTPConnection('event-router', 8099, "
+# Run in bphome's container, where the home app reads it (Milestone 3, slice S1).
+SERVICES_FROM_HOME = ("import http.client as h; c = h.HTTPConnection('event-router', 8099, "
                        "timeout=10); c.request('GET', '/healthz/services'); r = c.getresponse(); "
                        "print(r.status); print(r.read().decode())")
 
 
 def services_report(stack) -> tuple[int, dict]:
-    proc = stack.exec("front", ["python3", "-I", "-c", SERVICES_FROM_FRONT])
+    proc = stack.exec("bphome", ["python3", "-I", "-c", SERVICES_FROM_HOME])
     assert proc.returncode == 0, proc.stderr
     status, body = proc.stdout.split("\n", 1)
     return int(status), json.loads(body)
@@ -150,9 +153,10 @@ def test_front_healthz_follows_the_event_router_check(stack):
     assert wait_for(stack, "/healthz", 200) == f"healthz: ok: {LIGHTS} of {LIGHTS} services healthy\n"
 
 
-def test_healthz_services_reports_the_one_service_from_front(stack):
-    """Plan Revision 8, call 3: -front reads one entry, named after the container, from its
-    gateway, with the restart count and the last exit."""
+def test_healthz_services_reports_the_one_service_to_the_home_app(stack):
+    """Plan Revision 8, call 3: the home app (in bphome's container since Milestone 3, slice
+    S1) reads one entry, named after the container, from its gateway, with the restart
+    count and the last exit."""
     stack.wait_healthy()
     status, report = services_report(stack)
     assert status == 200, report
@@ -305,9 +309,10 @@ def test_gateway_refuses_a_container_not_in_its_allow_list(stack):
     refused = [line for line in stack.logs(SERVICE).splitlines()
                if re.search(rf"refused a connection from {re.escape(out['ip'])} ", line)]
     assert len(refused) == 1, refused
-    # a2a-gateway is allowed too: its audit events (Task 2.7, plan Revision 8, call 4).
+    # a2a-gateway is allowed too: its audit events (Task 2.7, plan Revision 8, call 4); and
+    # bphome, the home app's container, for the light (Milestone 3, slice S1).
     assert refused[0] == (f"stack-gateway: refused a connection from {out['ip']} (allowed: front, "
-                          f"a2a-gateway and loopback)"), refused
+                          f"bphome, a2a-gateway and loopback)"), refused
 
 
 def test_token_not_in_any_argv_or_environment(stack):
