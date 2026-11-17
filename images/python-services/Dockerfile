@@ -127,6 +127,7 @@ RUN set -eu; table=/opt/bp/etc/services; n=0; \
 RUN set -eu; \
     for f in /opt/bp/libexec/stack-gateway /opt/bp/libexec/stack-gateway-check \
              /opt/bp/libexec/run-bounded /opt/bp/bin/healthcheck \
+             /opt/bp/libexec/egress-proxy /opt/bp/services/egress/data/check \
              /opt/bp/lib/secret /opt/bp/lib/secretfile.py \
              /opt/bp/event-router/venv/bin/python3 /opt/bp/a2a-gateway/venv/bin/python3; do \
       [ -x "$f" ] || { echo "missing or not executable: $f" >&2; exit 1; }; \
@@ -142,6 +143,22 @@ RUN set -eu; \
         || { echo "the ownership search failed" >&2; exit 1; }; \
       if [ -n "$writable" ]; then echo "writable by $svc ($uid): $writable" >&2; exit 1; fi; \
     done < /opt/bp/etc/services
+
+# egress's allow-list (Task 4.10) is the image's and nobody else's: root 0644 in a root 0755
+# directory, a regular file, not a link, and it parses with the proxy's own reader, so an image
+# with a malformed list cannot be built (the proxy would refuse to start on it). compose mounts
+# nothing over it (tests/unit/test_compose_config.py, test_shipped_stack_has_no_enforcement_off_switch).
+RUN set -eu; \
+    [ -f /opt/bp/etc/egress/allow ] && [ ! -L /opt/bp/etc/egress/allow ] \
+      || { echo "/opt/bp/etc/egress/allow is not a regular file" >&2; exit 1; }; \
+    [ "$(stat -c '%u:%g:%a' /opt/bp/etc/egress/allow)" = "0:0:644" ] \
+      || { echo "/opt/bp/etc/egress/allow is not root 0644" >&2; exit 1; }; \
+    [ "$(stat -c '%u:%g:%a' /opt/bp/etc/egress)" = "0:0:755" ] \
+      || { echo "/opt/bp/etc/egress is not root 0755" >&2; exit 1; }; \
+    python3 -I -B -c 'import importlib.machinery as m, importlib.util as u; \
+l = m.SourceFileLoader("egress_proxy", "/opt/bp/libexec/egress-proxy"); \
+p = u.module_from_spec(u.spec_from_loader("egress_proxy", l)); l.exec_module(p); \
+print("egress allow-list:", ", ".join(sorted(p.read_allow_list(p.ALLOW_LIST))))'
 
 # The image's default user is the first service's; compose gives every container its own
 # (user:, from the same table). The gateway is the entrypoint and needs BP_SERVICE.

@@ -7,6 +7,8 @@
 # range is this image's; no uid here may equal a secret group (7001-7016).
 # Rows are added by each component task (step B of Revision 8), in this order:
 # event-router 7100, a2a-gateway 7101, runtime-security 7102, metrics-engine 7103,
-# compliance 7104, docs-portal 7105, memory-dashboard 7106, scheduler 7107.
+# compliance 7104, docs-portal 7105, memory-dashboard 7106, scheduler 7107; Milestone 3 adds
+# bphome 7108; Milestone 4 adds egress 7109 (Task 4.10: the workspace's one way out).
 event-router 7100
 a2a-gateway 7101
+egress 7109

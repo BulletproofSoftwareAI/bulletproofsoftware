@@ -2,9 +2,19 @@
   "configs": {},
   "name": "bulletproofsoftware",
   "networks": {
+    "agent": {
+      "internal": true,
+      "ipam": {},
+      "name": "bulletproofsoftware_agent"
+    },
     "edge": {
       "ipam": {},
       "name": "bulletproofsoftware_edge"
+    },
+    "install": {
+      "internal": true,
+      "ipam": {},
+      "name": "bulletproofsoftware_install"
     },
     "internal": {
       "internal": true,
@@ -94,6 +104,61 @@
           }
         }
       ]
+    },
+    "egress": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": null,
+      "container_name": "bulletproofsoftware-egress",
+      "entrypoint": null,
+      "environment": {
+        "BP_GATEWAY_ALLOW": "front,workspace,claude-install",
+        "BP_GATEWAY_FORWARD": "8180:3128",
+        "BP_SERVICE": "egress"
+      },
+      "healthcheck": {
+        "interval": "10s",
+        "retries": 6,
+        "start_period": "30s",
+        "test": [
+          "CMD",
+          "/opt/bp/bin/healthcheck"
+        ],
+        "timeout": "5s"
+      },
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-python-services:dev",
+      "init": true,
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "entrypoint",
+        "environment",
+        "healthcheck",
+        "image",
+        "init",
+        "networks",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user"
+      ],
+      "networks": {
+        "agent": null,
+        "edge": null,
+        "install": null
+      },
+      "read_only": true,
+      "restart": "unless-stopped",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7109:7109"
     },
     "event-router": {
       "build": {
