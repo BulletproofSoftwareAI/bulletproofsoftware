@@ -628,7 +628,9 @@ def test_every_response_carries_the_strict_csp(home):
             r = client.request(method, path)
             assert r.headers.get("content-security-policy") == CSP, (method, path, r.status_code)
             assert r.headers["x-content-type-options"] == "nosniff", (method, path)
-            assert r.headers["referrer-policy"] == "no-referrer", (method, path)
+            # same-origin, never no-referrer: under no-referrer a browser posts a form
+            # with "Origin: null", which the CSRF check refuses (docs/m3-test-rules.md).
+            assert r.headers["referrer-policy"] == "same-origin", (method, path)
             assert r.headers["cache-control"] == "no-store", (method, path)
             seen += 1
     assert seen == 3 * (len(home_app.ROUTES) + 8)

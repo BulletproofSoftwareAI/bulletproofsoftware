@@ -109,8 +109,15 @@ FORM_METHODS = {SETUP_PATH: ("GET", "HEAD", "POST"), LOGIN_PATH: ("GET", "HEAD",
 # form-action 'self' since Task 3.2 (spec D14): the forms post to this origin, nowhere else.
 CSP = "default-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'"
 STATIC_DIR = Path(__file__).with_name("static")
+# Referrer-Policy is same-origin, not no-referrer: under no-referrer a browser sends
+# "Origin: null" with a form post, even to the page's own origin (Fetch, "serializing a
+# request origin"; measured on Chrome), and csrf.check_origin rightly refuses that, so no
+# form of this app could be posted from a real browser. Under same-origin the browser names
+# its origin to this origin and still sends no referrer, and no Origin but null, anywhere
+# else.
+REFERRER_POLICY = "same-origin"
 COMMON_HEADERS = [(b"cache-control", b"no-store"), (b"x-content-type-options", b"nosniff"),
-                  (b"referrer-policy", b"no-referrer"),
+                  (b"referrer-policy", REFERRER_POLICY.encode()),
                   (b"content-security-policy", CSP.encode())]
 
 NAV: tuple[tuple[str, str], ...] = (
