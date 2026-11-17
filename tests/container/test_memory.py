@@ -167,7 +167,7 @@ def test_memory_and_its_setup_see_only_their_own_secrets(stack):
         read_secret(stack, "memory", "pg-password")
     assert read_secret(stack, "memory-setup", "qdrant-api-key") == \
         read_secret(stack, "qdrant", "api-key") == read_secret(stack, "memory", "qdrant-api-key")
-    for container in ("front", "workspace", "event-router", "a2a-gateway"):
+    for container in ("front", "workspace", "event-router", "a2a-gateway", "memory-dashboard"):
         proc = stack.exec(container, ["sh", "-c", "test -e /secrets/memory"])
         assert proc.returncode != 0, f"{container} mounts memory's secrets"
 
@@ -323,3 +323,227 @@ def test_memory_refuses_placeholder(stack):
                      stdin=secrets.token_urlsafe(32) + "\n")
     assert proc.returncode == 0, proc.stderr[-500:]
     wait_for(lambda: gateway_health(stack, "/healthz")[0] == 200, 120, "memory to recover")
+
+
+# --- M14: store and recall through front's Ollama relay, with a stub Ollama -------------
+
+# A stand-in for the user's Ollama, outside the stack (on the edge network only, as a host
+# on the user's network would be): it answers the routes memory uses with fixed bodies (one
+# fixed 768-dimension vector, the collections' size) and logs each request's method, path,
+# Host and header names, never a header's value but Host's.
+OLLAMA_STUB = r"""
+import json, sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+VECTOR = [0.0] * 767 + [1.0]
+ANSWERS = {
+    ("POST", "/api/embeddings"): {"embedding": VECTOR},
+    ("POST", "/api/embed"): {"embeddings": [VECTOR]},
+    ("POST", "/api/generate"): {"response": "", "done": True},
+    ("POST", "/api/show"): {"details": {"family": "stub"}},
+    ("GET", "/api/tags"): {"models": [{"name": "nomic-embed-text:latest"}]},
+    ("GET", "/api/version"): {"version": "0.0.0-stub"},
+}
+class Stub(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    def answer(self, method):
+        length = int(self.headers.get("Content-Length") or 0)
+        if length:
+            self.rfile.read(length)
+        print(json.dumps({"method": method, "path": self.path, "host": self.headers.get("Host"),
+                          "headers": sorted(k.lower() for k in self.headers.keys())}), flush=True)
+        doc = ANSWERS.get((method, self.path))
+        body = json.dumps(doc if doc is not None else {"error": "not found"}).encode()
+        self.send_response(200 if doc is not None else 404)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(body)
+    def do_GET(self):
+        self.answer("GET")
+    def do_POST(self):
+        self.answer("POST")
+    def log_message(self, *args):
+        pass
+print("stub: listening", flush=True)
+ThreadingHTTPServer(("0.0.0.0", 11434), Stub).serve_forever()
+"""
+
+# memory_store is not one of the bridge's HTTP tools (HTTP_TOOL_ALLOWLIST): it is stored the
+# way an MCP client stores, over stdio. This client runs in -memory as memory (7500) and
+# starts memory's server with a pipe on stdin, with an environment of constants and *_FILE
+# paths only, as memory-serve builds it, minus the governance key (so this instance starts no
+# HTTP bridge) and the proof state (the running server owns it). No value is in an argv.
+STORE_OVER_STDIO = r"""
+import json, os, selectors, subprocess, sys, threading, time
+ENV = {
+    "PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "NODE_ENV": "production",
+    "QDRANT_URL": "http://qdrant:6333",
+    "CLAUDE_MEMORY_PG_HOST": "postgres", "CLAUDE_MEMORY_PG_PORT": "5432",
+    "CLAUDE_MEMORY_PG_USER": "memory", "CLAUDE_MEMORY_PG_DB": "memory",
+    "REKOR_ENABLED": "false", "RERANK_ENABLED": "false",
+    "OLLAMA_URL": "http://front:11434", "OLLAMA_HOST": "http://front:11434",
+    "CLAUDE_MEMORY_PG_PASSWORD_FILE": "/secrets/memory/pg-password",
+    "QDRANT_API_KEY_FILE": "/secrets/memory/qdrant-api-key",
+    "BPM_REQUIRED_VARS": "CLAUDE_MEMORY_PG_PASSWORD QDRANT_API_KEY CLAUDE_MEMORY_PG_USER "
+                         "CLAUDE_MEMORY_PG_DB",
+}
+args = json.loads(sys.argv[1])
+proc = subprocess.Popen(["/usr/bin/node", "/opt/bp/memory/dist/index.js"], stdin=subprocess.PIPE,
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=ENV, cwd="/")
+errors = []
+threading.Thread(target=lambda: errors.extend(proc.stderr), daemon=True).start()
+sel = selectors.DefaultSelector()
+sel.register(proc.stdout, selectors.EVENT_READ)
+pending = b""
+def send(msg):
+    proc.stdin.write((json.dumps(msg) + "\n").encode())
+    proc.stdin.flush()
+def reply(msg_id, deadline):
+    global pending
+    while time.monotonic() < deadline:
+        while b"\n" in pending:
+            line, pending = pending.split(b"\n", 1)
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                continue
+            if msg.get("id") == msg_id:
+                return msg
+        if sel.select(timeout=1):
+            chunk = os.read(proc.stdout.fileno(), 65536)
+            if not chunk:
+                break
+            pending += chunk
+    tail = b"".join(errors[-20:]).decode("utf-8", "replace")
+    sys.exit(f"no answer to request {msg_id} from memory over stdio; its log ends: {tail}")
+try:
+    deadline = time.monotonic() + 180
+    send({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+          "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                     "clientInfo": {"name": "bp-roundtrip", "version": "1"}}})
+    reply(1, deadline)
+    send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+    send({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+          "params": {"name": "memory_store", "arguments": args}})
+    print(json.dumps(reply(2, deadline)))
+finally:
+    proc.stdin.close()
+    try:
+        proc.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+"""
+
+# memory_recall through memory's relay from front, with the governance key from stdin.
+RECALL_FROM_FRONT = """
+import http.client as h, json, sys
+key = sys.stdin.read().strip()
+body = json.dumps({"tool": "memory_recall", "args": json.loads(sys.argv[1])}).encode()
+c = h.HTTPConnection("memory", 8180, timeout=120)
+c.request("POST", "/tools/call", body=body,
+          headers={"x-api-key": key, "Content-Type": "application/json"})
+r = c.getresponse()
+print(r.status)
+sys.stdout.write(r.read().decode("utf-8", "replace"))
+"""
+
+RELAY_PEER_PROBE = """
+import json, socket
+out = {}
+s = socket.create_connection(("front", 11434), timeout=5)
+out["ip"] = s.getsockname()[0]
+s.sendall(b"GET /api/tags HTTP/1.1\\r\\nHost: front\\r\\n\\r\\n")
+s.settimeout(5)
+try:
+    out["reply"] = s.recv(64).decode("latin-1")
+except OSError as exc:
+    out["reply"] = "error: " + exc.__class__.__name__
+s.close()
+print(json.dumps(out))
+"""
+SAFE_HEADERS = {"host", "content-type", "accept", "content-length", "connection", "user-agent"}
+
+
+def stub_requests(name: str) -> list[dict]:
+    proc = subprocess.run(["docker", "logs", name], capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr[-500:]
+    return [json.loads(line) for line in proc.stdout.splitlines() if line.startswith("{")]
+
+
+def test_memory_store_recall_roundtrip(stack_factory):
+    """M10 and M14: with BP_OLLAMA_URL naming a stub Ollama outside the stack, front's relay
+    turns on; a memory stored over MCP stdio in -memory (its embedding from the stub through
+    the relay) is recalled through memory's governance bridge from front; the stub saw only
+    the relay's request, with no credential header and no credential value; the dashboard
+    reports Ollama reachable; a container the relay does not allow gets no answer."""
+    stack = stack_factory(start=False)
+    stub = f"{stack.project}-ollama-stub"
+    stack.env["BP_OLLAMA_URL"] = f"http://{stub}:11434"
+    stack.up()
+    try:
+        run = subprocess.run(["docker", "run", "-d", "--rm", "--pull", "never", "--name", stub,
+                              "--network", f"{stack.project}_edge", "--read-only",
+                              "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
+                              "--user", "7000:7000", "--entrypoint", "python3",
+                              stack.env["BP_INIT_IMAGE"], "-I", "-u", "-c", OLLAMA_STUB],
+                             capture_output=True, text=True, timeout=120)
+        assert run.returncode == 0, run.stderr[-1000:]
+        stack.wait_healthy()
+        wait_for(lambda: f"ollama-relay: on: relaying http://{stub}:11434 on :11434 for memory "
+                         "and memory-dashboard" in stack.logs("front"), 60, "the relay to turn on")
+        marker = uuid.uuid4().hex
+        content = f"The roundtrip check stored this fact with marker {marker}."
+        proc = stack.exec(SERVICE, ["python3", "-I", "-c", STORE_OVER_STDIO, json.dumps({
+            "content": content, "type": "fact", "project": "bp-roundtrip",
+            "tags": ["bp-roundtrip"], "sensitivity": "internal"})], timeout_s=300)
+        assert proc.returncode == 0, proc.stderr[-2000:]
+        stored = json.loads(proc.stdout.strip().splitlines()[-1])
+        assert "error" not in stored and not stored["result"].get("isError"), stored
+        answer = json.loads(stored["result"]["content"][0]["text"])
+        assert answer["success"] is True and answer["project"] == "bp-roundtrip", answer
+
+        key = read_secret(stack, SERVICE, "governance-key")
+        proc = stack.exec("front", ["python3", "-I", "-c", RECALL_FROM_FRONT, json.dumps({
+            "query": f"roundtrip check marker {marker}", "project": "bp-roundtrip",
+            "limit": 5})], stdin=key, timeout_s=300)
+        assert proc.returncode == 0, proc.stderr[-1000:]
+        status, body = proc.stdout.split("\n", 1)
+        assert status == "200", (status, body[:500])
+        assert marker in body and answer["id"] in body, body[:2000]
+
+        seen = stub_requests(stub)
+        embeddings = [r for r in seen if (r["method"], r["path"]) == ("POST", "/api/embeddings")]
+        assert len(embeddings) >= 2, seen
+        for request in seen:
+            assert request["host"] == f"{stub}:11434", request
+            assert set(request["headers"]) <= SAFE_HEADERS, request
+        values = [key, read_secret(stack, SERVICE, "pg-password"),
+                  read_secret(stack, SERVICE, "qdrant-api-key"),
+                  read_secret(stack, "qdrant", "api-key")]
+        logged = subprocess.run(["docker", "logs", stub], capture_output=True, text=True,
+                                timeout=60)
+        for value in values:
+            assert value not in logged.stdout + logged.stderr, "a credential reached the stub"
+
+        health = stack.exec("front", ["python3", "-I", "-c",
+                                      "import http.client as h; c = h.HTTPConnection("
+                                      "'memory-dashboard', 8180, timeout=30); "
+                                      "c.request('GET', '/health'); "
+                                      "print(c.getresponse().read().decode())"])
+        assert json.loads(health.stdout)["ollama"] == "ok", health.stdout
+
+        peer = f"{stack.project}-peer-{uuid.uuid4().hex[:8]}"
+        probe = subprocess.run(["docker", "run", "--rm", "-i", "--pull", "never", "--name", peer,
+                                "--network", f"{stack.project}_internal", "--read-only",
+                                "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
+                                "--user", "7000:7000", "--entrypoint", "python3",
+                                stack.env["BP_INIT_IMAGE"], "-I", "-c", RELAY_PEER_PROBE],
+                               capture_output=True, text=True, timeout=120)
+        assert probe.returncode == 0, probe.stderr[-1000:]
+        out = json.loads(probe.stdout)
+        assert out["reply"] == "", out
+        assert (f"ollama-relay: refused a connection from {out['ip']} (not memory or "
+                f"memory-dashboard)") in stack.logs("front")
+    finally:
+        subprocess.run(["docker", "rm", "-f", stub], capture_output=True, text=True, timeout=120)

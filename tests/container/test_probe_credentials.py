@@ -267,11 +267,16 @@ def test_shared_secret_copies_match(stack):
         # Task 2.2, M4 and M6: memory's copy of Qdrant's key; the setup's two copies.
         "qdrant/api-key memory/qdrant-api-key same",
         "memory/pg-password memory-setup/memory-pg-password same",
-        "qdrant/api-key memory-setup/qdrant-api-key same"]
-    # The rows in etc/secrets (10) plus the rows in etc/shared-secrets (11) plus 1 (the
-    # derived token): 22 (Task 2.2 added memory governance-key and three copies).
+        "qdrant/api-key memory-setup/qdrant-api-key same",
+        # Task 2.2, M8 and M11: the dashboard's copy of memory's Postgres password; bphome's
+        # copy of the dashboard's read token.
+        "memory/pg-password memory-dashboard/memory-pg-password same",
+        "memory-dashboard/read-token bphome/memory-dashboard-read-token same"]
+    # The rows in etc/secrets (12) plus the rows in etc/shared-secrets (13) plus the derived
+    # tokens (2): 27 (Task 2.2 slice B added memory-dashboard's session secret and read
+    # token, two copies and its Qdrant token).
     health = stack.run("init", [], entrypoint="/opt/bp/bin/healthcheck")
-    assert (health.returncode, health.stdout) == (0, "healthcheck: ok: 22 secrets in place\n"), health
+    assert (health.returncode, health.stdout) == (0, "healthcheck: ok: 27 secrets in place\n"), health
     # firststart sees only its own directory, with its own group (it is a one-shot, so a
     # throwaway container of the service is listed).
     listing = stack.run("firststart", ["-c", "ls /secrets; echo --; ls /secrets/firststart; "
@@ -287,8 +292,8 @@ def test_shared_secret_copies_match(stack):
     assert listing.returncode == 0, listing.stderr
     dirs, files, groups = (part.split() for part in listing.stdout.split("--\n"))
     assert dirs == ["bphome"], listing.stdout
-    assert files == ["postgres-bp-health", "project-state-token", "qdrant-token",
-                     "valkey-health"], listing.stdout
+    assert files == ["memory-dashboard-read-token", "postgres-bp-health", "project-state-token",
+                     "qdrant-token", "valkey-health"], listing.stdout
     assert groups == ["7200", "7005"], listing.stdout
 
     # Rotate a source; the next init run follows it and the copies match again.
@@ -305,6 +310,7 @@ def test_shared_secret_copies_match(stack):
     assert "secret: kept bphome/postgres-bp-health" in rerun.stderr
     assert "secret: kept bphome/qdrant-token" in rerun.stderr
     assert "secret: kept bphome/project-state-token" in rerun.stderr
+    assert "secret: kept bphome/memory-dashboard-read-token" in rerun.stderr
     # -workspace sees only its own directory, with its own group.
     listing = stack.exec("workspace", ["sh", "-c", "ls /secrets; echo --; ls /secrets/project-state; "
                                                    "echo --; id -G"])
@@ -312,4 +318,4 @@ def test_shared_secret_copies_match(stack):
     assert [part.split() for part in listing.stdout.split("--\n")] == [
         ["project-state"], ["token"], ["7300", "7006"]], listing.stdout
     health = stack.run("init", [], entrypoint="/opt/bp/bin/healthcheck")
-    assert (health.returncode, health.stdout) == (0, "healthcheck: ok: 22 secrets in place\n"), health
+    assert (health.returncode, health.stdout) == (0, "healthcheck: ok: 27 secrets in place\n"), health

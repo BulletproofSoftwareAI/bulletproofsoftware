@@ -394,11 +394,13 @@ def test_long_running_roles_start_their_supervisor_or_server():
     assert proc.returncode == 0 and "Valid configuration" in proc.stdout + proc.stderr, proc
     proc = run_image(image, user, ["-c", "ls /etc/s6-overlay/user-bundles.d/user/contents.d; "
                                          "tail -n 1 /etc/s6-overlay/s6-rc.d/caddy/run; "
-                                         "tail -n 1 /etc/s6-overlay/s6-rc.d/bphome/run"])
+                                         "tail -n 1 /etc/s6-overlay/s6-rc.d/bphome/run; "
+                                         "tail -n 1 /etc/s6-overlay/s6-rc.d/ollama-relay/run"])
     assert proc.stdout.split("\n") == [
-        "bphome", "caddy",
+        "bphome", "caddy", "ollama-relay",
         "exec /usr/bin/caddy run --config /etc/caddy/Caddyfile --adapter caddyfile",
-        "exec /opt/bp/libexec/bphome-serve", ""], proc.stdout
+        "exec /opt/bp/libexec/bphome-serve",
+        "exec /usr/bin/env -i PATH=/usr/bin:/bin /opt/bp/libexec/ollama-relay", ""], proc.stdout
 
 
 def test_pinned_third_party_versions_are_what_ships():
