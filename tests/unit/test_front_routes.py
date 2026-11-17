@@ -1,12 +1,13 @@
-"""The front door's routes to the home app (Task 1.7 S2, plan Revision 6, calls 9 and 11;
-Milestone 3, slice S1: Caddy and the home app are two containers).
+"""The front door's routes (Task 1.7 S2, plan Revision 6, calls 9 and 11; Milestone 3,
+slice S1: Caddy and the home app are two containers; Task 3.1: the setup-only gate).
 
-Caddy sends exactly the home app's routes, plus /static/*, to bphome's own container,
-through that container's stack-gateway relay (bphome:8180), and answers 405 with
-"Allow: GET, HEAD" to any other method there itself. /healthz is the home app's, from its
-lights. /healthz/front is Caddy's own answer: the front container's Docker health check and
-the home app's front light ask it, and it says nothing about the home app.
-tests/container/test_home.py checks the same through the running stack.
+Caddy runs every request through one ordered "route" block (Milestone 3 spec 2.2): it
+removes X-Bp-* headers, refuses a Host that is not this stack's, caps the body, answers
+/healthz/front itself and /auth/* with 404, relays the open paths to the home app, asks the
+home app's /auth/ready before relaying a service API path and its /auth/check before
+anything else, and only then relays the home routes or answers 404. The order is the rule,
+so these tests pin the block statement by statement. tests/container/test_gate.py and
+test_home.py check the same through the running stack.
 """
 
 from __future__ import annotations
@@ -19,56 +20,127 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "home"))
 
 from bphome import app as home_app  # noqa: E402
+from bphome import gate as home_gate  # noqa: E402
 
 FRONT = REPO_ROOT / "images" / "front" / "rootfs"
 CADDYFILE = FRONT / "etc" / "caddy" / "Caddyfile"
 HEALTHCHECK = FRONT / "opt" / "bp" / "bin" / "healthcheck"
 
+READ_ONLY = ["@write not method GET HEAD", 'header @write Allow "GET, HEAD"',
+             'respond @write "method not allowed" 405']
+TO_HOME = ["reverse_proxy bphome:8180 {", "header_up X-Bp-Client-Ip {remote_host}", "}"]
+KEYED = ("/api/a2a-gateway/api/v1/agents /api/a2a-gateway/api/v1/agents/*/invoke "
+         "/api/a2a-gateway/api/v1/jobs/* /api/a2a-gateway/mcp")
 
-def block_of(text: str, opening: str) -> str:
-    """The site-level block that starts with ``opening``, without its closing brace."""
-    start = text.index(opening)
-    return text[start:text.index("\n\t}\n", start)]
+
+def ask(uri: str) -> list[str]:
+    return ["forward_auth bphome:8180 {", f"uri {uri}", "header_up X-Bp-Client-Ip {remote_host}",
+            "}"]
+
+
+def code_of(text: str) -> str:
+    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+
+
+def statements(text: str | None = None) -> list[tuple[str, list[str]]]:
+    """The site's one route block as its statements, in order: (first line, the lines inside
+    its braces), read by indentation (a tab per level, as the file is written)."""
+    code = code_of(CADDYFILE.read_text() if text is None else text)
+    site = code[code.index("\n:8080 {\n"):]
+    lines = [line for line in site.splitlines() if line.strip()]
+    assert lines[0] == ":8080 {" and lines[1] == "\troute {", lines[:2]
+    assert lines[-2:] == ["\t}", "}"], lines[-2:]
+    out: list[tuple[str, list[str]]] = []
+    for line in lines[2:-2]:
+        assert line.startswith("\t\t"), f"a line outside the route block: {line!r}"
+        if not line.startswith("\t\t\t") and line != "\t\t}":
+            out.append((line.strip(), []))
+        elif line != "\t\t}":
+            out[-1][1].append(line.strip())
+    return out
+
+
+def test_every_request_goes_through_the_gate_in_order():
+    """Milestone 3 spec 2.2, "Caddy, in order": the whole site is one route block and these
+    are its statements. Anything added, removed or moved fails here."""
+    home = " ".join(p for p in home_app.FRONT_ROUTES if p not in home_gate.OPEN_PATHS)
+    assert statements() == [
+        ("request_header -X-Bp-*", []),
+        ("@badhost not host localhost 127.0.0.1 ::1 front", []),
+        ('respond @badhost "misdirected request" 421', []),
+        ("request_body {", ["max_size 8KB"]),
+        ("@front_health path /healthz/front", []),
+        ("handle @front_health {", [*READ_ONLY, 'respond "front: ok: caddy answers" 200']),
+        ("@auth path /auth/*", []),
+        ('respond @auth "Not found" 404', []),
+        ("@open path /healthz /static/* /setup", []),
+        ("handle @open {", [*READ_ONLY, *TO_HOME]),
+        ("@event_router path /api/event-router/*", []),
+        ("route @event_router {", [*ask("/auth/ready"), "uri strip_prefix /api/event-router",
+                                   "reverse_proxy event-router:8180"]),
+        (f"@a2a_keyed path {KEYED}", []),
+        ("route @a2a_keyed {", [*ask("/auth/ready"), "@a2a_no_key not header X-API-Key *",
+                                'respond @a2a_no_key "missing X-API-Key" 401',
+                                "uri strip_prefix /api/a2a-gateway",
+                                "reverse_proxy a2a-gateway:8180"]),
+        ("forward_auth bphome:8180 {", ask("/auth/check")[1:-1]),
+        (f"@home path {home}", []),
+        ("handle @home {", [*READ_ONLY, *TO_HOME]),
+        ('respond "Not found" 404', []),
+    ]
+
+
+def test_the_open_paths_are_the_gate_s_own():
+    """What Caddy relays without asking is what the home app's gate leaves open, and nothing
+    else: /setup, /healthz and the static files. The app's own check, /healthz/home, is open
+    in the app (its container asks it) and not routed here; /auth/* is never relayed as a
+    client's request."""
+    rows = dict(statements())
+    opened = next(first for first in rows if first.startswith("@open path ")).split()[2:]
+    assert set(opened) == (set(home_gate.OPEN_PATHS) - {home_app.HEALTH_ROUTE}) | {"/static/*"}
+    assert home_gate.STATIC_PREFIX == "/static/"
+    home = next(first for first in rows if first.startswith("@home path ")).split()[2:]
+    assert set(home) == set(home_app.FRONT_ROUTES) - {"/healthz"}
+    assert not set(home) & set(opened)
+    assert (home_gate.AUTH_CHECK, home_gate.AUTH_READY) == ("/auth/check", "/auth/ready")
+    for path in ("/healthz/home", "/healthz/front", "/auth/check", "/auth/ready"):
+        assert path not in opened and path not in home, path
 
 
 def test_caddy_sends_exactly_the_home_routes_to_bphome():
+    """Milestone 3, slice S1: the home app is in another container, reached through its
+    gateway's relay. Task 3.1: every request Caddy sends it, the forward_auth questions
+    included, carries the peer address in X-Bp-Client-Ip, set after the client's own X-Bp-*
+    headers were removed."""
     text = CADDYFILE.read_text()
-    m = re.search(r"^\s*@home path (.+)$", text, re.M)
-    assert m, "no @home matcher in the Caddyfile"
-    assert set(m.group(1).split()) == {*home_app.FRONT_ROUTES, "/static/*"}
-    # The home app's own check is asked only inside its container, and /healthz/front is
-    # Caddy's own answer: neither is sent to bphome.
-    assert not {"/healthz/home", "/healthz/front"} & set(m.group(1).split())
-    block = block_of(text, "handle @home {")
-    assert "@write not method GET HEAD" in block
-    assert re.search(r'^\t\theader @write Allow "GET, HEAD"$', block, re.M)
-    assert re.search(r'respond @write "method not allowed" 405', block)
-    assert block.rstrip().endswith("reverse_proxy bphome:8180")
-    # The home app is in another container: nothing is proxied to this container's loopback,
-    # to bphome's loopback port, or to any gateway's health listener.
-    code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
-    assert "127.0.0.1" not in code and ":8001" not in code, code
+    code = code_of(text)
+    assert "127.0.0.1:" not in code and ":8001" not in code, code
     assert not re.search(r"reverse_proxy \S+:8099", text), "/healthz still goes to a gateway"
     assert set(re.findall(r"reverse_proxy (\S+)", code)) == {
         "bphome:8180", "event-router:8180", "a2a-gateway:8180"}
+    assert set(re.findall(r"forward_auth (\S+)", code)) == {"bphome:8180"}
+    to_home = re.findall(r"(?:reverse_proxy|forward_auth) bphome:8180 \{\n(.*?)\n\t+\}(?=\n)",
+                         code, re.S)
+    assert len(to_home) == code.count("bphome:8180") == 5, to_home
+    for block in to_home:
+        assert "header_up X-Bp-Client-Ip {remote_host}" in block, block
+    assert code.index("request_header -X-Bp-*") < code.index("bphome:8180")
+    assert code.count("X-Bp-") == 6
+    assert not re.search(r"^\s*log\b", text, re.M), "an access log would hold request headers"
+    assert "copy_headers" not in code and "trusted_proxies" not in code
 
 
 def test_caddy_answers_healthz_front_itself():
     """Milestone 3, slice S1: /healthz/front is answered by Caddy alone (GET and HEAD, 405 to
     anything else), with no upstream, so the front container's health is Caddy's own and
-    not the home app's; the route comes before the home routes."""
-    text = CADDYFILE.read_text()
-    assert re.search(r"^\t@front_health path /healthz/front$", text, re.M)
-    block = block_of(text, "handle @front_health {")
-    assert [line.strip() for line in block.splitlines()] == [
-        "handle @front_health {",
-        "@write not method GET HEAD",
-        'header @write Allow "GET, HEAD"',
-        'respond @write "method not allowed" 405',
-        'respond "front: ok: caddy answers" 200',
-    ], block
-    assert text.index("handle @front_health {") < text.index("handle @home {")
-    code =[line for line in text.splitlines() if not line.lstrip().startswith("#")]
+    not the home app's; it comes before every route that needs the home app."""
+    rows = statements()
+    firsts = [first for first, _ in rows]
+    assert dict(rows)["handle @front_health {"] == [*READ_ONLY,
+                                                    'respond "front: ok: caddy answers" 200']
+    assert firsts.index("handle @front_health {") < min(
+        i for i, (first, inner) in enumerate(rows) if "bphome:8180" in first + " ".join(inner))
+    code = code_of(CADDYFILE.read_text()).splitlines()
     assert [line.strip() for line in code if "/healthz/front" in line] == [
         "@front_health path /healthz/front"]
 
@@ -76,12 +148,32 @@ def test_caddy_answers_healthz_front_itself():
 def test_each_service_api_goes_to_its_own_gateway():
     """Plan Revision 8, call 9: /api/<svc>/* goes to that service's own container, through its
     gateway's relay on :8180 (the prefix is stripped); no route names the old shared
-    container."""
+    container. Task 3.1 (spec open call 16): only after the home app's /auth/ready said 204,
+    so nothing is relayed before setup is complete, whatever token the request carries."""
+    rows = dict(statements())
+    for name in ("route @event_router {", "route @a2a_keyed {"):
+        inner = rows[name]
+        assert inner[:4] == ask("/auth/ready"), name
+        assert inner[-1].startswith("reverse_proxy ") and "bphome" not in inner[-1], name
+        assert sum(1 for line in inner if line.startswith("reverse_proxy ")) == 1, name
     text = CADDYFILE.read_text()
-    routes = re.findall(r"^\thandle_path /api/([a-z0-9-]+)/\* \{\n\t\treverse_proxy (\S+)\n\t\}$",
-                        text, re.M)
-    assert routes == [("event-router", "event-router:8180")], routes
     assert "python-services" not in text
+    assert "handle_path" not in code_of(text), "a route without the /auth/ready question"
+
+
+def test_the_gate_statements_can_fail():
+    """The reader above sees what it must: a statement moved before the Host check, or a
+    relay without the question, changes its result."""
+    text = CADDYFILE.read_text()
+    moved = text.replace("\t\trequest_header -X-Bp-*\n\n", "", 1).replace(
+        "\t\trequest_body {", "\t\trequest_header -X-Bp-*\n\n\t\trequest_body {", 1)
+    assert moved != text and statements(moved) != statements()
+    assert [first for first, _ in statements(moved)].index("request_header -X-Bp-*") == 2
+    open_api = text.replace("\t\t\tforward_auth bphome:8180 {\n\t\t\t\turi /auth/ready\n"
+                            "\t\t\t\theader_up X-Bp-Client-Ip {remote_host}\n\t\t\t}\n", "", 1)
+    assert open_api != text
+    assert dict(statements(open_api))["route @event_router {"][0] == \
+        "uri strip_prefix /api/event-router"
 
 
 def test_front_health_check_asks_healthz_front():

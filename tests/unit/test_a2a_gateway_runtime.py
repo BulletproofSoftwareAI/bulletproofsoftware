@@ -869,13 +869,10 @@ KEYED_PATHS = ["/api/a2a-gateway/api/v1/agents", "/api/a2a-gateway/api/v1/agents
                "/api/a2a-gateway/api/v1/jobs/*", "/api/a2a-gateway/mcp"]
 
 
-def a2a_blocks(text: str) -> tuple[str, str]:
-    """The Caddyfile's a2a-gateway route and its catch-all, as text."""
-    start = text.index("\t@a2a_keyed path ")
-    route = text[start:text.index("\n\t}\n", start)]
-    start = text.index("\thandle /api/a2a-gateway/* {")
-    rest = text[start:text.index("\n\t}\n", start)]
-    return route, rest
+def a2a_route(text: str) -> list[str]:
+    """The Caddyfile's a2a-gateway route: its matcher line and the block that uses it."""
+    start = text.index("\t\t@a2a_keyed path ")
+    return [ln.strip() for ln in text[start:text.index("\n\t\t}\n", start)].splitlines()]
 
 
 def test_caddy_routes_only_the_key_checked_gateway_api_and_only_with_a_key():
@@ -883,29 +880,37 @@ def test_caddy_routes_only_the_key_checked_gateway_api_and_only_with_a_key():
     (a2a-gateway:8180) with the prefix stripped, only for the routes that check the key
     themselves, and only when the request carries an X-API-Key header at all: without one
     Caddy answers 401
-    itself. Caddy never compares, rewrites or logs the value (the gateway checks it);
-    every other path under the prefix, /health and the agent card included, is 404 at
-    Caddy. The home app's light reads the gateway's health server-side through
+    itself. Caddy never compares, rewrites or logs the value (the gateway checks it).
+    Task 3.1: before any of that Caddy asks the home app's /auth/ready, so nothing of the
+    gateway answers until setup is complete; and every other path under the prefix, /health
+    and the agent card included, has no route of its own any more: it falls to the site's
+    last statements, the /auth/check question and then 404, like any path that does not
+    exist. The home app's light reads the gateway's health server-side through
     a2a-gateway:8099 (/healthz/services), never through this route."""
     text = CADDYFILE.read_text()
+    code = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
     assert "handle_path /api/a2a-gateway/*" not in text, "the whole gateway is published"
-    route, rest = a2a_blocks(text)
-    lines = [ln.strip() for ln in route.splitlines()]
+    lines = a2a_route(text)
     assert lines[0].split()[2:] == KEYED_PATHS
     assert lines[1:] == [
-        "handle @a2a_keyed {",
+        "route @a2a_keyed {",
+        "forward_auth bphome:8180 {",
+        "uri /auth/ready",
+        "header_up X-Bp-Client-Ip {remote_host}",
+        "}",
         "@a2a_no_key not header X-API-Key *",
         'respond @a2a_no_key "missing X-API-Key" 401',
         "uri strip_prefix /api/a2a-gateway",
         "reverse_proxy a2a-gateway:8180",
     ], lines
-    assert [ln.strip() for ln in rest.splitlines()] == [
-        "handle /api/a2a-gateway/* {", 'respond "Not found" 404']
-    # The route comes before the catch-all, and both before the stack's own catch-all.
-    assert text.index("@a2a_keyed path") < text.index("handle /api/a2a-gateway/*") \
-        < text.index("\thandle {\n")
+    # The only statements that name the gateway's prefix or its container are this route's.
+    assert [ln.strip() for ln in code.splitlines() if "a2a-gateway" in ln] == [
+        lines[0], "uri strip_prefix /api/a2a-gateway", "reverse_proxy a2a-gateway:8180"]
+    # The route comes before the site's last question and its catch-all 404.
+    assert code.index("@a2a_keyed path") < code.index("uri /auth/check") \
+        < code.rindex('respond "Not found" 404')
     assert not re.search(r"^\s*log\b", text, re.M), "an access log would hold request headers"
-    assert "/health" not in route and "agent.json" not in route
+    assert "/health" not in " ".join(lines) and "agent.json" not in " ".join(lines)
 
 
 def test_the_home_app_never_reads_the_gateway_through_the_front_door():

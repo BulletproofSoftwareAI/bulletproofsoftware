@@ -33,7 +33,12 @@ sys.path.insert(0, str(REPO_ROOT / "home"))
 from bphome import app as home_app  # noqa: E402
 from bphome.collector import Collector, Result, Source  # noqa: E402
 from bphome.lights import LIGHTS  # noqa: E402
+from bphome.gate import Gate  # noqa: E402
 from bphome.secrets import SecretStore  # noqa: E402
+from bphome.store import Store  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_bphome import open_gate  # noqa: E402
 
 HOME = REPO_ROOT / "home" / "bphome"
 IPV4 = re.compile(r"(?<![0-9.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![0-9]|\.[0-9])")
@@ -196,12 +201,23 @@ def rendered_pages(tmp_path) -> list[str]:
         clock = Clock()
         collector = Collector([Source("all", tuple(s.name for s in LIGHTS), answer)],
                               SecretStore(tmp_path / "s"), clock=clock)
-        client = TestClient(home_app.create_app(collector, clock=clock, start_collector=False))
+        # Task 3.1: the pages are served only once setup is complete, so the app gets a
+        # gate that is; the setup page itself is read from one that is not.
+        (tmp_path / answer.__name__).mkdir()
+        client = TestClient(home_app.create_app(collector, clock=clock, start_collector=False,
+                                                gate=open_gate(tmp_path / answer.__name__)))
+        (tmp_path / answer.__name__ / "marks").mkdir()
+        closed = TestClient(home_app.create_app(
+            collector, clock=clock, start_collector=False,
+            gate=Gate(Store(tmp_path / answer.__name__ / "gate-data"),
+                      str(tmp_path / answer.__name__ / "marks"))))
         for path in home_app.ROUTES:
             pages.append(client.get(path).text)
         asyncio.run(collector.run_round())
         for path in home_app.ROUTES:
             pages.append(client.get(path).text)
+        pages.append(closed.get("/setup").text)
+        assert all(pages), "a page came back empty: the scan would prove nothing"
     return pages
 
 

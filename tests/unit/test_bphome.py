@@ -33,11 +33,13 @@ sys.path.insert(0, str(REPO_ROOT / "home"))
 from bphome import app as home_app  # noqa: E402
 from bphome import probes  # noqa: E402
 from bphome.collector import Collector, Result, Source  # noqa: E402
+from bphome.gate import Gate  # noqa: E402
 from bphome import lights as lights_module  # noqa: E402
 from bphome.lights import LIGHTS, WORDS  # noqa: E402
 from bphome.project import SCHEMA as PROJECT_SCHEMA, ProjectCache, normalize  # noqa: E402
 from bphome.sanitize import sanitize  # noqa: E402
 from bphome.secrets import SecretStore  # noqa: E402
+from bphome.store import AdminRecord, Store  # noqa: E402
 
 # The compose services without a light, and why (plan Revision 6, call 4): the one-shots.
 EXEMPT = {"init": "one-shot: it runs once at start and exits; it has no service to light",
@@ -105,12 +107,39 @@ def secrets_dir(tmp_path) -> Path:
     return d
 
 
+def example_admin() -> AdminRecord:
+    """A bp-admin/1 record shaped like a real one and plainly not real."""
+    return AdminRecord(
+        admin_id="EXAMPLE-admin-id-22chr", created="2026-11-17T12:00:00Z",
+        password_hash=("$argon2id$v=19$m=65536,t=3,p=4$" + "EXAMPLEsalt" * 2 + "$"
+                       + "EXAMPLEhash" * 3 + "EXAMPLEha+"),
+        totp_secret="EXAMPLEKEYEXAMPLEKEYEXAMPLEKEY22")
+
+
+def mark_steps(marks: Path, names=probes.FIRSTSTART_STEPS) -> None:
+    """Mark first-start steps done, as the runner does: a regular file <name>.done."""
+    for name in names:
+        (marks / f"{name}.done").write_text("2026-11-17T12:00:00Z\n")
+
+
+def open_gate(tmp_path: Path) -> Gate:
+    """A gate whose setup is complete (Task 3.1): an admin record in a data directory and
+    every first-start step marked, so the pages these tests read are served. The gate itself
+    is tested in tests/unit/test_bphome_gate.py."""
+    data, marks = tmp_path / "gate-data", tmp_path / "gate-marks"
+    data.mkdir(mode=0o700)
+    marks.mkdir()
+    Store(data).publish_admin(example_admin())
+    mark_steps(marks)
+    return Gate(Store(data), str(marks))
+
+
 def secret_values(d: Path) -> list[str]:
     return [p.read_text().strip() for p in d.iterdir()]
 
 
 @pytest.fixture
-def home(secrets_dir):
+def home(secrets_dir, tmp_path):
     """(client, collector, clock, fakes): the app with fake sources and a fake clock. The
     workspace source fills the band's cache (collector.project) as the real one does:
     with the summary of a /work that holds no run, unless a test sets another."""
@@ -129,7 +158,8 @@ def home(secrets_dir):
     sources = [Source(key, fake.lights, fake) for key, fake in fakes.items()]
     collector = Collector(sources, SecretStore(secrets_dir), clock=clock)
     collector.project = project
-    app = home_app.create_app(collector, clock=clock, start_collector=False, project=project)
+    app = home_app.create_app(collector, clock=clock, start_collector=False, project=project,
+                              gate=open_gate(tmp_path))
     return TestClient(app), collector, clock, fakes
 
 
@@ -171,12 +201,17 @@ def expected_lights() -> set[str]:
 
 def test_every_service_has_a_light(home):
     services = compose_services()
-    # The exemption is a rule about one-shots, not a free pass: init must be one.
+    # The exemption is a rule about one-shots, not a free pass: each must be one. Every
+    # container waits for init to complete; since Task 3.1 nothing built so far waits for
+    # firststart (the home app shows its progress instead), so what makes it a one-shot is
+    # that it is the init image's second run: restart "no", no health check, one command.
     for name in EXEMPT:
         assert services[name].get("restart") == "no", name
-        assert any(d.get("condition") == "service_completed_successfully"
-                   for s in services.values() for k, d in (s.get("depends_on") or {}).items()
-                   if k == name), name
+        assert "healthcheck" not in services[name], name
+    assert all(s.get("depends_on", {}).get("init", {}).get("condition")
+               == "service_completed_successfully" for n, s in services.items() if n != "init")
+    assert services["firststart"]["image"] == services["init"]["image"]
+    assert services["firststart"]["command"] == ["stores"]
     assert set(NAMES) == expected_lights()
     assert len(NAMES) == len(set(NAMES))
     assert not hasattr(lights_module, "COVERED_BY")
@@ -342,10 +377,10 @@ def test_healthz_is_the_whole_stack_and_healthz_home_is_the_home_app(home):
     run_round(collector)
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text == ("healthz: 7 of 9 services healthy; not healthy: valkey, event-router\n"
-                      "valkey: down: valkey: PING did not answer PONG\n"
-                      "event-router: down: event-router: not running: exited with code 1; "
-                      "restarted 3 times; next start in 8 s\n")
+    # One line, names only (Milestone 3 spec, open call 10): the route is open, so the
+    # reasons stay on the System page.
+    assert r.text == "healthz: 7 of 9 services healthy; not healthy: valkey, event-router\n"
+    assert "PING did not answer PONG" in htmllib.unescape(client.get("/system").text)
     # The home app's own check does not follow the other services...
     own = client.get("/healthz/home")
     assert own.status_code == 200, own.text
@@ -369,9 +404,7 @@ def test_healthz_is_not_200_until_first_start_is_complete(home):
     run_round(collector)
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text == ("healthz: 8 of 9 services healthy; not healthy: first-start\n"
-                      "first-start: down: first-start: not complete: 1 of 2 store steps done; "
-                      "not done: qdrant-health-collection\n")
+    assert r.text == "healthz: 8 of 9 services healthy; not healthy: first-start\n"
     light = lights_of(client.get("/system").text)["first-start"]
     assert (light["state"], light["word"]) == ("red", "Down"), light
     assert f"Fix: {lights_module.BY_NAME['first-start'].fix}" in htmllib.unescape(light["body"])

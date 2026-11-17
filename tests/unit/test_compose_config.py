@@ -728,8 +728,9 @@ def test_one_service_per_container():
     """Calls 1 and 5: each -python-services container names itself in BP_SERVICE (the gateway
     runs exactly that service), mounts exactly its own secrets directory, has Docker's init as
     PID 1, and no string it sees at start names another service's secrets, data or service
-    directory. Its only other volume is its own <name>-data, except bphome's read-only
-    view of the first-start markers (state_mount_violations pins its shape)."""
+    directory. Its only other volume is its own <name>-data (bphome-data for bphome, since
+    Task 3.1), except bphome's read-only view of the first-start markers
+    (state_mount_violations pins its shape)."""
     names = set(SERVICE_UIDS) | set(image_services_table())
     for cfg in (base(), merged()):
         containers = python_service_containers(cfg)
@@ -888,6 +889,53 @@ def test_state_volume_has_one_writer_and_the_init_image_owns_it():
     dockerfile = (REPO_ROOT / "images" / "init" / "Dockerfile").read_text()
     assert re.search(r"mkdir -p /state && chown 7000:7000 /state && chmod 0700 /state",
                      dockerfile), "the init image does not pre-create /state"
+    # Task 3.1 (spec open call 6): bphome starts before firststart has run, and Docker
+    # refuses a subpath that does not exist, so the init image carries the marker directory
+    # at init's mount point (the runner's owner and mode) and Docker copies it into the empty
+    # volume at init's first mount. After the mount points are made, so the parent exists.
+    premade = ("RUN mkdir /mnt/volumes/state/firststart && chown 7000:7000 "
+               "/mnt/volumes/state/firststart \\\n && chmod 0755 /mnt/volumes/state/firststart\n")
+    assert premade in dockerfile, "the init image does not pre-create the marker directory"
+    assert dockerfile.index("volume-owners creates") < dockerfile.index(premade) \
+        < dockerfile.index("\nUSER 7000:7000\n")
+
+
+def bphome_data_violations(cfg: dict, raw: dict | None = None) -> list[str]:
+    """bphome-data (Task 3.1; Milestone 3 spec 2.3): the home app's data, the admin record
+    first of all. bphome is its one writer, at /data/bphome; init mounts it read-only for the
+    volume check; no other service mounts it at all, and nobody mounts a part of it."""
+    out = []
+    want = {"bphome": ("/data/bphome", False, None),
+            "init": ("/mnt/volumes/bphome-data", True, None)}
+    got = {name: (v.get("target"), bool(v.get("read_only")), (v.get("volume") or {}).get("subpath"))
+           for name, spec in services(cfg).items() for v in spec.get("volumes") or []
+           if v.get("source") == "bphome-data"}
+    if got != want:
+        out.append(f"bphome-data is mounted as {got}, expected {want}")
+    for name, spec in services(cfg).items():
+        if name != "bphome" and any(str(v.get("target", "")).startswith("/data/bphome")
+                                    for v in spec.get("volumes") or []):
+            out.append(f"{name} mounts something at /data/bphome")
+    return out
+
+
+def test_bphome_data_has_one_writer_and_both_images_premake_it():
+    """Task 3.1: the volume's root is the home app's uid alone, 0700 (volume-owners), made at
+    init's mount point by the init image (the table) and at /data/bphome by the
+    -python-services image, so an empty volume gets that owner whichever container meets it
+    first. The path is a constant of the app, not an environment choice."""
+    for cfg in (base(), merged()):
+        assert bphome_data_violations(cfg) == []
+        assert services(cfg)["bphome"]["user"] == "7108:7108"
+        assert not [k for k in services(cfg)["bphome"].get("environment") or {}
+                    if "DATA" in k], "the data directory became an environment choice"
+    assert ["bphome-data", "7108", "7108", "0700"] in read_table("volume-owners")
+    assert ["/mnt/volumes/bphome-data"] in read_table("volume-mounts")
+    dockerfile = (REPO_ROOT / "images" / "python-services" / "Dockerfile").read_text()
+    assert ("RUN mkdir -p /data/bphome && chown 7108:7108 /data/bphome && chmod 0700 "
+            "/data/bphome\n") in dockerfile
+    store = (REPO_ROOT / "home" / "bphome" / "store.py").read_text()
+    assert 'DATA_DIR = "/data/bphome"' in store and "environ" not in store
 
 
 def test_firststart_holds_exactly_the_three_copies():
@@ -922,12 +970,14 @@ DEPENDS = {
     # The exporter needs nothing but its token; the home app does not wait for it (the band
     # says so while it is down).
     "workspace": {"init": DONE},
-    # The home app (Milestone 3, slice S1) starts only after first start (Review Focus 1),
-    # and waits for no service: one broken service would otherwise keep the dashboard, and
-    # its red light, out of sight.
-    "bphome": {"init": DONE, "firststart": DONE},
-    # Caddy opens the port once the home app answers, so 8080 never shows a 502 at start;
-    # through bphome it still opens only after first start. It waits for no other service.
+    # The home app (Milestone 3, slice S1) waits for init alone (Task 3.1, spec 2.2 "Early
+    # start"): it answers while first start runs, to show its progress on /setup, and its own
+    # gate keeps every other page closed until first start and setup are done. It waits for
+    # no service: one broken service would otherwise keep the dashboard, and its red light,
+    # out of sight.
+    "bphome": {"init": DONE},
+    # Caddy opens the port once the home app answers, so 8080 never shows a 502 at start.
+    # It waits for no other service, and no longer (through bphome) for first start.
     "front": {"init": DONE, "bphome": HEALTHY},
 }
 
@@ -942,10 +992,10 @@ def test_dependencies():
     assert services(cfg)["init"]["restart"] == "no"
     assert services(cfg)["firststart"]["restart"] == "no"
     # Task 2.1, spec calls 1 and 2 (Revision 8, call 7): firststart waits for init and the
-    # two stores its steps use (not Valkey); its waiters are the home app (and so front,
-    # which waits for it) plus the store users (none among the services built so far).
+    # two stores its steps use (not Valkey); its waiters are the services that use a store
+    # (none among the services built so far). Task 3.1: not the home app, and so not front.
     waiters = {n for n, s in services(cfg).items() if "firststart" in (s.get("depends_on") or {})}
-    assert waiters == {"bphome"}
+    assert waiters == set()
     assert {n for n, s in services(cfg).items() if "bphome" in (s.get("depends_on") or {})} == {
         "front"}
     for name in long_running(cfg):
@@ -1248,9 +1298,10 @@ def test_scripts_take_secrets_only_from_their_own_files():
 
 # --- top-level volumes ---------------------------------------------------------------
 
-# state (Task 2.1, spec call 5): the store steps' markers and log.
+# state (Task 2.1, spec call 5): the store steps' markers and log. bphome-data (Task 3.1,
+# Milestone 3 spec 2.3): the home app's data, the admin record.
 VOLUMES = {"secrets", "postgres-data", "qdrant-data", "valkey-data", "event-router-data",
-           "work", "state"}
+           "work", "state", "bphome-data"}
 
 
 def volume_violations(cfg: dict, raw: dict) -> list[str]:
@@ -1325,7 +1376,8 @@ def test_bphome_mounts_only_the_first_start_markers_read_only():
         assert [(v["source"], v["target"], bool(v.get("read_only")),
                  (v.get("volume") or {}).get("subpath")) for v in bphome["volumes"]] == [
             ("secrets", "/secrets/bphome", True, "bphome"),
-            ("state", "/state/firststart", True, "firststart")]
+            ("state", "/state/firststart", True, "firststart"),
+            ("bphome-data", "/data/bphome", False, None)]
         assert bphome["group_add"] == ["7005"]
         assert not services(cfg)["front"].get("volumes")
         assert state_mount_violations(cfg) == []
@@ -1340,6 +1392,7 @@ RULES = {
     "health": lambda cfg, raw: healthcheck_violations(cfg),
     "volumes": volume_violations,
     "state": state_mount_violations,
+    "bphome-data": bphome_data_violations,
 }
 MUTANTS = [
     # finding 1: a literal secret in a script
@@ -1455,6 +1508,17 @@ MUTANTS = [
      "state"),
     ("bphome-state-root", "target: /state/firststart, read_only: true, volume: {subpath: "
                           "firststart}}", "target: /state, read_only: true}", "state"),
+    # Task 3.1: the admin record's volume has one writer, the home app, and one read-only
+    # reader, init's volume check.
+    ("bphome-data-init-read-write", "target: /mnt/volumes/bphome-data, read_only: true}",
+     "target: /mnt/volumes/bphome-data}", "bphome-data"),
+    ("bphome-data-read-only", "source: bphome-data, target: /data/bphome}",
+     "source: bphome-data, target: /data/bphome, read_only: true}", "bphome-data"),
+    ("bphome-data-on-front", "    networks: [edge, internal]\n",
+     "    networks: [edge, internal]\n    volumes:\n      - {type: volume, source: bphome-data, "
+     "target: /data/bphome, read_only: true}\n", "bphome-data"),
+    ("bphome-data-undeclared-extra", "  bphome-data: {}", "  bphome-data: {}\n  bphome-data2: {}",
+     "volumes"),
 ]
 
 
