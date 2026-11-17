@@ -347,8 +347,11 @@ BRIDGE_VARIABLES = {"METRICS_ENGINE_BASE_URL", "METRICS_BACKFILL_HMAC_SECRET",
 # Longer than the slowest repeating worker of event-router v1.1.3 (the DLQ retry, every 60 s;
 # the config reload and the delayed dispatch run every 30 s), so a loop would log in it.
 QUIET_WINDOW_S = 65
+# The integrated release's 14 lights (LIGHTS): the services branch's 11, compliance's (Task
+# 2.3), memory's and memory-dashboard's (Task 2.2).
 SHIPPED_LIGHTS = {"first-start", "postgres", "qdrant", "valkey", "event-router", "a2a-gateway",
-                  "runtime-security", "metrics-engine", "docs-portal", "workspace", "front"}
+                  "runtime-security", "metrics-engine", "compliance", "docs-portal", "memory",
+                  "memory-dashboard", "workspace", "front"}
 ANY_LIGHT = re.compile(r'<li class="light" data-light="([a-z0-9-]+)" data-state="([a-z]+)">')
 # The app's own log format (app/main.py: "%(asctime)s %(levelname)s %(name)s %(message)s").
 APP_ERROR = re.compile(r"^\S+ \S+ (?:ERROR|CRITICAL) ", re.M)
