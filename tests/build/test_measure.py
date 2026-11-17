@@ -274,8 +274,9 @@ def test_the_role_dockerfiles_parse():
 # --- staged components -------------------------------------------------------
 
 
-# Every component with a build/components/NAME.files listing (Task 2.7 added a2a-gateway).
-STAGED_NAMES = ["a2a-gateway", "event-router"]
+# Every component with a build/components/NAME.files listing (Task 2.7 added a2a-gateway,
+# Task 2.2 memory: 2 + 1 = 3).
+STAGED_NAMES = ["a2a-gateway", "event-router", "memory"]
 
 
 def _stage(tmp_path: Path, commit: str, skip: str | None = None,
