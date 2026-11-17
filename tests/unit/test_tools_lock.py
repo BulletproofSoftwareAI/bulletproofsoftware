@@ -519,34 +519,46 @@ def test_the_repo_lock_passes_fetch_components_with_its_tools_table():
     assert "governance" in comps
 
 
-def gpg_run(gpg: str, home: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run([gpg, "--batch", "--no-autostart", "--homedir", str(home), *args],
-                          capture_output=True, text=True, timeout=60, check=False)
+def run(*argv: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(list(argv), capture_output=True, text=True, timeout=60, check=False)
 
 
-@pytest.mark.skipif(shutil.which("gpg") is None, reason="gpg is not installed")
+@pytest.mark.skipif(shutil.which("gpg") is None or shutil.which("gpgv") is None,
+                    reason="gpg and gpgv are not installed")
 def test_the_committed_manifest_is_signed_by_anthropics_release_key(ctl, tmp_path):
     """Offline: the detached signature committed beside the manifest verifies with the committed
-    release key, whose fingerprint is the one Anthropic documents."""
-    gpg = shutil.which("gpg")
-    assert gpg is not None
+    release key, whose fingerprint is the one Anthropic documents; a copy with one byte added
+    does not. gpgv reads a plain keyring file and uses no agent, so no socket is made under
+    pytest's (long) temporary path."""
+    gpg, gpgv = shutil.which("gpg"), shutil.which("gpgv")
+    assert gpg is not None and gpgv is not None
     assert ctl.RELEASE_KEY_FINGERPRINT == DOCUMENTED_FINGERPRINT
     v = ctl.load(LOCK)["claude-code"]["version"]
     record = REPO_ROOT / "build" / "claude-code"
     home = tmp_path / "g"
     home.mkdir(mode=0o700)
-    shown = gpg_run(gpg, home, "--with-colons", "--show-keys", str(record / "claude-code.asc"))
+    gpg_args = (gpg, "--batch", "--no-autostart", "--homedir", str(home))
+    shown = run(*gpg_args, "--with-colons", "--show-keys", str(record / "claude-code.asc"))
     assert shown.returncode == 0, shown.stderr
-    assert [ln.split(":")[9] for ln in shown.stdout.splitlines() if ln.startswith("fpr:")][0] == \
-        DOCUMENTED_FINGERPRINT
-    imported = gpg_run(gpg, home, "--import", str(record / "claude-code.asc"))
-    assert imported.returncode == 0, imported.stderr
-    verified = gpg_run(gpg, home, "--status-fd", "1", "--verify",
-                       str(record / v / "manifest.json.sig"), str(record / v / "manifest.json"))
+    assert [ln.split(":")[9] for ln in shown.stdout.splitlines() if ln.startswith("fpr:")] == \
+        [DOCUMENTED_FINGERPRINT]
+    keyring = tmp_path / "claude-code.gpg"
+    dearmored = run(*gpg_args, "--dearmor", "-o", str(keyring), str(record / "claude-code.asc"))
+    assert dearmored.returncode == 0, dearmored.stderr
+
+    def verify(data: Path) -> subprocess.CompletedProcess[str]:
+        return run(gpgv, "--homedir", str(home), "--keyring", str(keyring), "--status-fd", "1",
+                   str(record / v / "manifest.json.sig"), str(data))
+
+    verified = verify(record / v / "manifest.json")
     assert verified.returncode == 0, verified.stderr
     valid = [ln.split() for ln in verified.stdout.splitlines() if ln.startswith("[GNUPG:] VALIDSIG ")]
     assert len(valid) == 1 and valid[0][2] == DOCUMENTED_FINGERPRINT and valid[0][-1] == DOCUMENTED_FINGERPRINT
     assert "[GNUPG:] BADSIG" not in verified.stdout
+    tampered = tmp_path / "manifest.json"
+    tampered.write_bytes((record / v / "manifest.json").read_bytes() + b" ")
+    refused = verify(tampered)
+    assert refused.returncode != 0 and "[GNUPG:] BADSIG" in refused.stdout
 
 
 def test_the_lock_comment_names_every_publication_source():
