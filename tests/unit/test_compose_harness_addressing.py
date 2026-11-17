@@ -62,7 +62,7 @@ def fixture_subnets() -> list[ipaddress.IPv4Network]:
 def fixture_private_addresses() -> list[ipaddress.IPv4Address]:
     """The addresses compose.egress-fixtures.yaml maps listed names to for the "private"
     refusal: they must stay outside every test stack, or the refusal's meaning changes."""
-    found = re.findall(r'"[a-z0-9.-]+:([0-9.]+)"', FIXTURES.read_text())
+    found = re.findall(r'"[a-z0-9.-]+:([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)"', FIXTURES.read_text())
     return [ipaddress.ip_address(a) for a in found if ipaddress.ip_address(a).is_private
             and not ipaddress.ip_address(a).is_loopback
             and not ipaddress.ip_address(a).is_link_local]
@@ -403,7 +403,8 @@ def test_a_second_stack_object_of_the_project_reuses_its_networks_subnets(fake):
                         "Labels": {"com.docker.compose.project": project(10),
                                    "com.docker.compose.network": name}}
                        for name, s in made.items()]
-    ch._ADDRESSING.clear()  # as if another process had made them: only Docker knows
+    first.forget_address()  # as if another process had made them: only Docker knows
+    assert project(10) not in ch._ADDRESSING
     ch.Stack(project(10), env={}).up()
     assert subnets_of(docker.overrides[-1]) == made
 

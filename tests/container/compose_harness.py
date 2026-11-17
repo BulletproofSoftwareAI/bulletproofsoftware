@@ -5,18 +5,29 @@ the repo root with ``compose.yaml`` plus ``compose.test.yaml`` and the own image
 ``dev.env`` names (the locally built ``:dev`` images). The pure helpers at the top of this module
 have offline unit tests in ``tests/unit/test_compose_harness.py``; ``Stack``
 drives the real ``docker compose`` CLI.
+
+Every network of a test stack gets an explicit subnet from ``TEST_SUBNET_RANGE`` through a
+generated override, added last (m4net, docs/m4-test-rules.md "Test stacks address their own
+networks"): a test stack never draws from Docker's default address pools, which a machine's
+other projects may have used up. The shipped compose.yaml keeps Docker's own addressing.
+Offline tests: ``tests/unit/test_compose_harness_addressing.py``.
 """
 
 from __future__ import annotations
 
+import hashlib
+import ipaddress
 import json
 import os
 import re
+import shutil
 import subprocess
+import tempfile
 import time
 import urllib.error
 import urllib.request
 import uuid
+from dataclasses import dataclass, field
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -56,6 +67,49 @@ SERVICE_COMMANDS: dict[str, str] = {
     "egress": "/usr/bin/python3 -I /opt/bp/libexec/egress-proxy",
 }
 SERVICE_SIGNALS = ("STOP", "CONT", "KILL", "TERM")
+
+# --- test-stack addressing (m4net) ---
+# The range test stacks take their subnets from. Inside 10.0.0.0/8; outside Docker's default
+# pools and the egress fixtures' addresses (FORBIDDEN_RANGES); when chosen (2026-11-18) also
+# outside every network on the development machine (10.213.44.0/24, 10.213.45.0/24 and
+# 10.213.79.16/28 to .48/28 in 10/8) and its VPN route (10.5.0.0/16). A network created later
+# in it is found at `up` time (stack_block's unavailable, then Docker's "Pool overlaps").
+TEST_SUBNET_RANGE = ipaddress.IPv4Network("10.231.0.0/16")
+# One block per stack, one subnet per network: 256 blocks of 8 subnets of 30 addresses (a
+# stack declares six networks at most today, egress fixtures included).
+STACK_BLOCK_PREFIX = 24
+NETWORK_PREFIX = 27
+# `up` attempts on Docker's "Pool overlaps" before the harness gives up.
+ADDRESS_ATTEMPTS = 5
+# The engine's default-address-pools: what a network without a subnet draws from.
+DOCKER_DEFAULT_POOLS: tuple[ipaddress.IPv4Network, ...] = (
+    *(ipaddress.IPv4Network(f"172.{n}.0.0/16") for n in range(17, 32)),
+    ipaddress.IPv4Network("192.168.0.0/16"))
+# Never inside a test stack: the pools; compose.egress-fixtures.yaml's public-unicast network;
+# and 10.0.0.1, its "private" destination (claude.ai), which must stay a private address that
+# is not a stack service's, as it is on a shipped stack.
+FORBIDDEN_RANGES: tuple[ipaddress.IPv4Network, ...] = (
+    *DOCKER_DEFAULT_POOLS, ipaddress.IPv4Network("11.0.0.0/24"),
+    ipaddress.IPv4Network("10.0.0.1/32"))
+# Docker's answer when an explicit subnet overlaps an existing network.
+POOL_OVERLAP = "Pool overlaps"
+# The compose commands that create the project's networks when they are missing.
+NETWORK_CREATING_COMMANDS = frozenset({"up", "run", "create"})
+NETWORK_LABEL = "com.docker.compose.network"
+
+
+@dataclass
+class _Addressing:
+    """One project's addressing in this process: its block, the subnet of each network, and
+    the override written for each list of compose files (in ``directory``)."""
+    block: ipaddress.IPv4Network
+    directory: Path
+    subnets: dict[str, ipaddress.IPv4Network] = field(default_factory=dict)
+    files: dict[tuple[str, ...], Path] = field(default_factory=dict)
+
+
+# project -> its addressing, for the test stacks of this process; down() releases it.
+_ADDRESSING: dict[str, _Addressing] = {}
 
 
 class HarnessError(AssertionError):
@@ -330,6 +384,119 @@ def compose_env(base: dict[str, str], tag: str | None, project: str) -> dict[str
     return env
 
 
+def stack_blocks() -> list[ipaddress.IPv4Network]:
+    """Every block of ``TEST_SUBNET_RANGE``, in address order."""
+    return list(TEST_SUBNET_RANGE.subnets(new_prefix=STACK_BLOCK_PREFIX))
+
+
+def block_start(project: str) -> int:
+    """Index of the project's first-choice block: SHA-256 of its name, so a project always
+    starts at the same block and different projects spread over the range."""
+    digest = hashlib.sha256(project.encode("utf-8")).digest()
+    return int.from_bytes(digest[:8], "big") % len(stack_blocks())
+
+
+def stack_block(project: str, unavailable=()) -> ipaddress.IPv4Network:
+    """The project's block: the first one, from ``block_start`` on (wrapping), that overlaps
+    no ``unavailable`` subnet (existing networks, a test's own subnets, other live stacks'
+    blocks, blocks Docker refused) and no ``FORBIDDEN_RANGES``."""
+    avoid = [n for n in unavailable if n.version == 4]
+    blocks = stack_blocks()
+    start = block_start(project)
+    for step in range(len(blocks)):
+        block = blocks[(start + step) % len(blocks)]
+        if not any(block.overlaps(n) for n in (*avoid, *FORBIDDEN_RANGES)):
+            return block
+    raise HarnessError(f"no free /{STACK_BLOCK_PREFIX} block left in {TEST_SUBNET_RANGE} for "
+                       f"{project}: every one overlaps an existing network, another live test "
+                       f"stack or a block Docker refused. Remove leftover bp-test-* stacks "
+                       f"(`docker network ls --filter name=bp-test-`); never other projects'.")
+
+
+def _own_subnet_texts(spec: dict) -> list[str]:
+    ipam = spec.get("ipam") or {}
+    return [str(c["subnet"]) for c in ipam.get("config") or []
+            if isinstance(c, dict) and c.get("subnet")]
+
+
+def addressable_networks(config: dict) -> list[str]:
+    """Networks of a rendered config the harness gives a subnet: every one except external
+    networks and those that already set a subnet (a test's own subnet wins)."""
+    return sorted(name for name, spec in (config.get("networks") or {}).items()
+                  if not (spec or {}).get("external") and not _own_subnet_texts(spec or {}))
+
+
+def own_subnets(config: dict) -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
+    """The subnets a rendered config's networks set themselves, by network name."""
+    found = []
+    for name, spec in sorted((config.get("networks") or {}).items()):
+        for text in _own_subnet_texts(spec or {}):
+            try:
+                found.append(ipaddress.ip_network(text, strict=False))
+            except ValueError as exc:
+                raise HarnessError(f"network {name}: subnet {text!r} is not a network") from exc
+    return found
+
+
+def assign_subnets(block: ipaddress.IPv4Network, names, keep: dict | None = None,
+                   occupied=()) -> dict[str, ipaddress.IPv4Network]:
+    """A /``NETWORK_PREFIX`` of ``block`` for each network name. A name in ``keep`` keeps its
+    subnet (a network Docker already holds); the others take the block's free slots in name
+    order, skipping slots that overlap ``keep`` or ``occupied`` (a test's own subnets)."""
+    keep = dict(keep or {})
+    result = {n: keep[n] for n in names if n in keep}
+    busy = [*keep.values(), *(o for o in occupied if o.version == 4)]
+    free = [s for s in block.subnets(new_prefix=NETWORK_PREFIX)
+            if not any(s.overlaps(b) for b in busy)]
+    todo = sorted(n for n in set(names) if n not in result)
+    if len(todo) > len(free):
+        raise HarnessError(f"{block} has {len(free)} free /{NETWORK_PREFIX} slots for "
+                           f"{len(todo)} networks ({', '.join(todo)}): raise STACK_BLOCK_PREFIX's "
+                           f"room in the harness")
+    result.update(zip(todo, free))
+    return result
+
+
+def addressing_override(subnets: dict[str, ipaddress.IPv4Network]) -> dict:
+    """The compose override that gives each network its subnet. It sets ``ipam`` only:
+    compose merges it into the network, so ``internal`` and every other attribute stay."""
+    return {"networks": {name: {"ipam": {"config": [{"subnet": str(subnet)}]}}
+                         for name, subnet in sorted(subnets.items())}}
+
+
+def parse_network_inspect(text: str, project: str):
+    """``docker network inspect`` output as (IPv4 subnets of every other network, this
+    project's networks by compose name -> IPv4 subnet)."""
+    rows = json.loads(text) if text.strip() else []
+    if not isinstance(rows, list):
+        raise HarnessError(f"unexpected `docker network inspect` output: {text[:200]!r}")
+    taken: list[ipaddress.IPv4Network] = []
+    mine: dict[str, ipaddress.IPv4Network] = {}
+    for row in rows:
+        labels = row.get("Labels") or {}
+        v4 = []
+        for entry in (row.get("IPAM") or {}).get("Config") or []:
+            if isinstance(entry, dict) and entry.get("Subnet"):
+                try:
+                    subnet = ipaddress.ip_network(entry["Subnet"], strict=False)
+                except ValueError as exc:
+                    raise HarnessError(f"network {row.get('Name')}: subnet "
+                                       f"{entry['Subnet']!r} is not a network") from exc
+                if subnet.version == 4:
+                    v4.append(subnet)
+        if labels.get(PROJECT_LABEL) == project and labels.get(NETWORK_LABEL):
+            if v4:
+                mine[str(labels[NETWORK_LABEL])] = v4[0]
+        else:
+            taken.extend(v4)
+    return taken, mine
+
+
+def is_pool_overlap(text: str) -> bool:
+    """Docker refused an explicit subnet because an existing network overlaps it."""
+    return POOL_OVERLAP in text
+
+
 # --- the stack ---------------------------------------------------------------
 
 
@@ -349,22 +516,154 @@ class Stack:
 
     # command plumbing
 
-    def base_cmd(self) -> list[str]:
+    def _cmd(self, files) -> list[str]:
         cmd = ["docker", "compose", "-p", self.project]
-        for f in self.files:
+        for f in files:
             cmd += ["-f", str(f)]
         return cmd
+
+    def base_cmd(self) -> list[str]:
+        """``docker compose -p <project>`` with the compose files, then the addressing
+        override once this file list has one."""
+        files = list(self.files)
+        state = _ADDRESSING.get(self.project)
+        if state is not None and self._files_key() in state.files:
+            files.append(state.files[self._files_key()])
+        return self._cmd(files)
 
     def compose(self, *args: str, timeout_s: float = DOCKER_TIMEOUT_S,
                 check: bool = False, stdin: str | None = None) -> subprocess.CompletedProcess:
         """Run ``docker compose`` for this project. ``stdin`` is fed to the command (None:
-        no input), so a test hands a value to a process without putting it in an argv."""
-        proc = subprocess.run([*self.base_cmd(), *args], cwd=self.root, env=self.env,
-                              input=stdin, capture_output=True, text=True, timeout=timeout_s)
+        no input), so a test hands a value to a process without putting it in an argv.
+
+        A command that creates networks (``NETWORK_CREATING_COMMANDS``) of a test stack runs
+        with the addressing override (``address``). When Docker refuses a subnet ("Pool
+        overlaps": a network made since the block was chosen, by another run or a crashed
+        one) and the project has no container yet, the attempt's networks are removed
+        (``down --remove-orphans``, this project only), the block is refused and the next one
+        tried, ``ADDRESS_ATTEMPTS`` times at most; then a HarnessError names every block."""
+        creates = (bool(args) and args[0] in NETWORK_CREATING_COMMANDS
+                   and self.harness_addressed())
+        refused: list[ipaddress.IPv4Network] = []
+        while True:
+            if creates:
+                self.address(refused)
+            proc = subprocess.run([*self.base_cmd(), *args], cwd=self.root, env=self.env,
+                                  input=stdin, capture_output=True, text=True,
+                                  timeout=timeout_s)
+            said = (proc.stdout or "") + (proc.stderr or "")
+            if not (creates and proc.returncode != 0 and is_pool_overlap(said)):
+                break
+            block = _ADDRESSING[self.project].block
+            refused.append(block)
+            tried = ", ".join(str(b) for b in refused)
+            if self._has_containers():
+                raise HarnessError(
+                    f"`docker compose {args[0]}`: Docker refused a subnet of {block} for "
+                    f"{self.project}, which already has containers, so the harness does not "
+                    f"remove its networks to try another block:\n{said.strip()[-2000:]}")
+            if len(refused) >= ADDRESS_ATTEMPTS:
+                raise HarnessError(
+                    f"`docker compose {args[0]}`: no block of {TEST_SUBNET_RANGE} worked for "
+                    f"{self.project} after {ADDRESS_ATTEMPTS} attempts ({tried}); "
+                    f"Docker said:\n{said.strip()[-2000:]}")
+            down = self.compose("down", "--remove-orphans", timeout_s=300)
+            if down.returncode != 0:
+                raise HarnessError(f"removing {self.project}'s networks after Docker refused "
+                                   f"{block} failed:\n{down.stderr.strip()}")
+            self.forget_address()
         if check and proc.returncode != 0:
             raise HarnessError(f"`docker compose {' '.join(args[:3])}` exited "
                                f"{proc.returncode}:\n{proc.stderr.strip()}")
         return proc
+
+    # addressing (m4net)
+
+    def harness_addressed(self) -> bool:
+        """Only ``bp-test-`` stacks: build/measure.py's ``bp-measure-`` stacks share this
+        class's ``up`` and measure a stack as a user runs it, on Docker's own addressing."""
+        return bool(PROJECT_RE.match(self.project))
+
+    def _files_key(self) -> tuple[str, ...]:
+        return tuple(str(f) for f in self.files)
+
+    def address(self, refused=()) -> Path | None:
+        """Write (once per file list) the override that gives every network the rendered
+        config declares a subnet of this project's block, and return its path; None for a
+        stack the harness does not address. The block is chosen once per project in this
+        process: the one Docker already holds this project's networks in, else
+        ``stack_block`` past existing networks, the config's own subnets, other live test
+        stacks' blocks and ``refused``."""
+        if not self.harness_addressed():
+            return None
+        key = self._files_key()
+        state = _ADDRESSING.get(self.project)
+        if state is not None and key in state.files:
+            return state.files[key]
+        config = self._declared_config()
+        names = addressable_networks(config)
+        own = own_subnets(config)
+        if state is None:
+            taken, mine = self._docker_networks()
+            inside = sorted((s for s in mine.values() if s.subnet_of(TEST_SUBNET_RANGE)),
+                            key=lambda s: int(s.network_address))
+            if inside:
+                block = inside[0].supernet(new_prefix=STACK_BLOCK_PREFIX)
+            else:
+                others = [s.block for p, s in _ADDRESSING.items() if p != self.project]
+                block = stack_block(self.project, [*taken, *mine.values(), *own, *others,
+                                                   *refused])
+            directory = Path(tempfile.mkdtemp(prefix=f"{self.project}-addressing-"))
+            state = _Addressing(block, directory, dict(mine))
+            _ADDRESSING[self.project] = state
+        subnets = assign_subnets(state.block, names, keep=state.subnets, occupied=own)
+        state.subnets.update(subnets)
+        digest = hashlib.sha256("\n".join(key).encode("utf-8")).hexdigest()[:12]
+        path = state.directory / f"addressing-{digest}.json"
+        path.write_text(json.dumps(addressing_override(subnets), indent=2) + "\n",
+                        encoding="utf-8")
+        state.files[key] = path
+        return path
+
+    def forget_address(self) -> None:
+        """Release this project's block in this process and remove its overrides."""
+        state = _ADDRESSING.pop(self.project, None)
+        if state is not None:
+            shutil.rmtree(state.directory, ignore_errors=True)
+
+    def _declared_config(self) -> dict:
+        """The rendered config of the compose files alone (no addressing override)."""
+        proc = subprocess.run([*self._cmd(self.files), "config", "--format", "json"],
+                              cwd=self.root, env=self.env, capture_output=True, text=True,
+                              timeout=120)
+        if proc.returncode != 0:
+            raise HarnessError(f"`docker compose config` exited {proc.returncode}:\n"
+                               f"{proc.stderr.strip()}")
+        return json.loads(proc.stdout)
+
+    def _docker_networks(self):
+        """``parse_network_inspect`` of every network Docker has now (read-only)."""
+        ls = subprocess.run(["docker", "network", "ls", "-q", "--no-trunc"],
+                            capture_output=True, text=True, timeout=120)
+        if ls.returncode != 0:
+            raise HarnessError(f"`docker network ls` failed: {ls.stderr.strip()}")
+        ids = ls.stdout.split()
+        if not ids:
+            return [], {}
+        proc = subprocess.run(["docker", "network", "inspect", *ids],
+                              capture_output=True, text=True, timeout=120)
+        # A network removed between the two calls makes inspect exit 1 after printing the rest.
+        if proc.returncode != 0 and not proc.stdout.strip().startswith("["):
+            raise HarnessError(f"`docker network inspect` failed: {proc.stderr.strip()}")
+        return parse_network_inspect(proc.stdout, self.project)
+
+    def _has_containers(self) -> bool:
+        proc = subprocess.run(["docker", "ps", "-aq", "--filter",
+                               f"label={PROJECT_LABEL}={self.project}"],
+                              capture_output=True, text=True, timeout=120)
+        if proc.returncode != 0:
+            raise HarnessError(f"`docker ps` failed: {proc.stderr.strip()}")
+        return bool(proc.stdout.split())
 
     @staticmethod
     def _check_service(service: str) -> None:
@@ -380,8 +679,12 @@ class Stack:
         self.compose(*up_args(services), check=True)
 
     def down(self) -> subprocess.CompletedProcess:
+        """Remove the project (volumes and orphans too) and release its block; a later
+        ``up`` addresses it again."""
         self._front = None
-        return self.compose("down", "-v", "--remove-orphans")
+        proc = self.compose("down", "-v", "--remove-orphans")
+        self.forget_address()
+        return proc
 
     def leftovers(self) -> list[str]:
         """Containers, volumes and networks still carrying this project's name or label."""

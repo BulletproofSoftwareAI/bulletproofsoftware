@@ -713,3 +713,101 @@ the command makes it allow.
   `"onFailure": "block"`.
 - S14 (governance bump) changes `FILES` if the guard files change. The build then fails until
   this repo agrees. S14 also adds `test_plugin_alone_arms_guards`.
+
+## Test stacks address their own networks (m4net, 2026-11-18)
+
+The first full container run on the Milestone 4 lineage (`c92eded`) ended `15 failed, 30
+passed, 54 errors`. Every failing start stopped at the same place:
+
+```
+failed to create network bp-test-<id>_internal: Error response from daemon: all predefined address pools have been fully subnetted
+```
+
+The other creates of that `up` then show "context canceled". Before Milestone 4 a stack needed
+three networks (edge, internal, work). Task 4.10 adds install and agent, and the egress fixtures
+add a sixth. The development machine's other projects hold 38 networks, which use every default
+/16 in 172.17-31 and most /20s of 192.168.0.0/16. Docker's default pools therefore had too few
+free subnets for a test stack. Those networks and the daemon's settings are the owner's, so the
+harness, not the machine, changed.
+
+### Rules changed
+
+- **Test stacks no longer use Docker's default addressing.** `tests/container/compose_harness.py`
+  gives every network of a `bp-test-` stack an explicit subnet. It writes a generated override to
+  a temporary directory and adds it last to `base_cmd`. `compose()` writes the override before the
+  first `up`, `run` or `create`. The override is never committed, so a user's stack and the
+  golden compose tests (explicit `-f compose.yaml -f compose.test.yaml`) do not change. The
+  goldens were not regenerated. The shipped compose.yaml keeps Docker's default addressing,
+  which is right on a user's machine.
+- **The reserved range is `TEST_SUBNET_RANGE = 10.231.0.0/16`.** It is inside 10.0.0.0/8 and
+  outside Docker's default pools (172.17.0.0/16 to 172.31.0.0/16, 192.168.0.0/16). It is also
+  outside the egress fixtures' 11.0.0.0/24 and 10.0.0.1, and outside every network on the
+  machine when chosen (read-only `docker network inspect`: in 10/8 only 10.213.44.0/24,
+  10.213.45.0/24 and 10.213.79.16/28 to .48/28). The host's VPN route, 10.5.0.0/16, is clear too.
+  Each stack gets one /24 block of the range (256 blocks) and each network one /27 of the block
+  (8 slots, 29 usable addresses each). A stack declares six networks at most today.
+- **Collisions are handled in three ways.** First, the block comes from SHA-256 of the project
+  name and is the same on every attempt. It walks forward past blocks that overlap an existing
+  Docker network (read at `up` time), a test's own subnet, another live test stack of this
+  process, or a block Docker refused. Second, on Docker's "Pool overlaps" error, if the project
+  has no container yet, the harness removes that attempt's networks with `down
+  --remove-orphans` (this project only), refuses the block and tries the next one. After
+  `ADDRESS_ATTEMPTS = 5` it raises a HarnessError that names every block it tried and Docker's
+  message. Once the project has containers, nothing is removed and no retry is made. Third,
+  `down()` releases the block. "fully subnetted" is not retried: it cannot come from an explicit
+  subnet.
+- **The networks are read from the rendered config, not from a list.** That includes networks
+  that a test's extra files add. External networks and networks with their own subnet (the
+  egress fixtures' 11.0.0.0/24) are left alone, so a test's own subnet wins. The override sets
+  `ipam` only. Compose's own render shows that every other attribute, `internal: true` included,
+  is unchanged
+  (`test_override_keeps_every_shipped_network_attribute_when_rendered`). A second `Stack`
+  object of a project reuses the subnets Docker already holds for it
+  (`test_event_router.py`'s orphan test makes one).
+- **`bp-measure-` stacks are not addressed.** `build/measure.py`'s `MeasureStack` shares `up`
+  and `compose` and measures a stack as a user runs it.
+
+### The proxy's address rules are unaffected
+
+`egress-proxy` reads no subnet from a constant or an interface. It refuses an answer by its
+class (`ipaddress`: loopback, private, link-local, CGNAT, reserved, not global), then refuses
+an address of a stack service by resolving `STACK_NAMES` at request time. 10/8 and 172.16/12 are
+both `is_private`, so a 10.231.x stack is judged exactly as a 172.x one. No test asserts
+172.x or 192.168.x addresses:
+
+- the container egress tests use the fixtures' own 11.0.0.0/24;
+- `claude.ai` maps to 10.0.0.1 for the "private" refusal. 10.0.0.1 is in `FORBIDDEN_RANGES`,
+  so it stays a private address that is no stack service's, as on a shipped stack;
+- `tests/unit/test_egress_proxy.py` uses offline literals.
+
+The comment's "front's Ollama relay" has no code in this tree.
+
+### Added
+
+`tests/unit/test_compose_harness_addressing.py`, 33 offline tests (a fake `docker`, plus
+`docker compose config` renders as in the golden tests). They cover the range against the
+pools and the fixtures, determinism, 2000 projects never in a forbidden range, no overlap
+among 40 concurrent stacks or two that hash to one block, existing networks walked past, a
+test's own subnet respected (outside or inside the range), reuse by a second `Stack` object,
+the retry and its bound, no retry once containers exist, no retry on exhaustion, release on
+`down`, and the measurement stack left alone.
+
+### Not covered (stated)
+
+- The "Pool overlaps" text comes from the engine source. It was not reproduced on Engine
+  29.9.3, because this task creates no network. The first container run with this harness
+  shows it only if a collision happens.
+- The egress fixtures' 11.0.0.0/24 and its fixed addresses are the test's own. So two
+  egress-fixture stacks still cannot live at the same time, as before.
+- `build/measure.py` still draws from the default pools. It already stops with "no free network
+  address range" and removes no foreign network.
+- The product does not check for free address pools. The README states the requirement and the
+  error.
+
+### Seen failing before the fix
+
+At `0e7dbc6` all 33 tests errored, because the harness had no `_ADDRESSING`. With the fix, one
+test of that commit failed for a reason of its own: its regex read the fixture's
+`"7490:7490"` user field as a host mapping. The fix commit narrows the regex to dotted quads.
+The same commit makes the second-object test release its block through `forget_address()`.
+Clearing the registry directly had leaked a temporary directory.

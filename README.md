@@ -13,6 +13,8 @@ docker compose --env-file dev.env build
 docker compose --env-file dev.env up -d --remove-orphans
 ```
 
+The stack needs five free networks from Docker's default address pools (edge, internal, work, install and agent). If Docker has no free range left, `up` stops with `failed to create network bulletproofsoftware_<name>: Error response from daemon: all predefined address pools have been fully subnetted`.
+
 Each service runs in its own container, named after it (plan Revision 8). event-router, which used to run inside `bulletproofsoftware-python-services`, now runs in `bulletproofsoftware-event-router`, from the same `python-services` image. A development stack started before that change still has the old `python-services` container, which compose no longer knows. `--remove-orphans` removes it; it is needed once. No release exists yet, so no installed stack is affected. Until the old container is removed, every `up -d` warns (after a `time=` field):
 
 ```
