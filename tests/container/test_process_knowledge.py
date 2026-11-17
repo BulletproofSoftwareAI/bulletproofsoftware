@@ -2,9 +2,9 @@
 
 process-knowledge-mcp is a stdio MCP server that Claude Code starts in -workspace
 (Milestone 4); it has no container, relay or route of its own (plan Task 2.10, the design's
-container table, plan Revision 8). Its install in -workspace waits for the component release
-that reads Qdrant's key from a file and ships a verified offline model, so the server itself
-is not in an image yet. What this build delivers is its store: the collection v1.0.4's
+container table, plan Revision 8). v1.0.5 is the release that reads Qdrant's key from a file
+and verifies an offline model; its install in -workspace is Milestone 4's, so the server is
+not in an image yet. What this build delivers is its store: the collection v1.0.5's
 server.py and ingest.py read and fill (384-dimension vectors, the size of its default model
 sentence-transformers/all-MiniLM-L6-v2, Cosine distance, keyword indexes on id and domain),
 made once by firststart-stores/90-process-knowledge-collection.sh and checked on every later

@@ -15,7 +15,8 @@
 # (post-release CI, docs and dependency commits), main's SHA at lock time is recorded in a comment.
 # First-party components are exempt from the 14-day cooldown (owner, 2026-11-08); third-party
 # bases and tools are not. codehardener ships as its own stack (Q4) and .github is not a component.
-# Refs read from the remote with git ls-remote on 2026-11-14.
+# Refs read from the remote with git ls-remote on 2026-11-14; process-knowledge-mcp's
+# again on 2026-11-17 (v1.0.5).
 
 [components.a2a-gateway]
 # main 75ad8b1f6a19 is ahead of the tag
@@ -125,8 +126,8 @@ containers = ["workspace"]
 [components.process-knowledge-mcp]
 # main is at the tag commit
 repo = "BulletproofSoftwareAI/bulletproof-process-knowledge-mcp"
-tag = "v1.0.4"
-commit = "8a6b7f3bbc2efdd1de8a1cf115770c4681a5e536"
+tag = "v1.0.5"
+commit = "46a08b86fa183d554af13cc99858b20af815b402"
 containers = ["workspace"]
 
 [components.runtime-security]

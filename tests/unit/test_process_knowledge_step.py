@@ -1,6 +1,6 @@
 """First-start step 90: the process_knowledge Qdrant collection (Task 2.10), offline.
 
-process-knowledge-mcp (v1.0.4) reads the collection `process_knowledge`; its own
+process-knowledge-mcp (v1.0.5) reads the collection `process_knowledge`; its own
 writer, ingest.py, creates it as 384-dim Cosine vectors (the default model
 all-MiniLM-L6-v2) with keyword payload indexes on `id` and `domain`, and reuses a
 collection that already exists. Step 90 makes exactly that collection at first start,
