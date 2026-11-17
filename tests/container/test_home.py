@@ -350,10 +350,11 @@ def forms(value: str) -> list[str]:
 
 
 def test_no_service_token_in_browser(stack_factory):
-    """Seeded store credentials, their bphome copies, the derived Qdrant token and the
-    project-state exporter's token (Task 1.8): none in any body or header of any route,
-    through Caddy or directly, with every light green and with one red, nor in the front
-    container's log."""
+    """Seeded store credentials, their bphome copies, the derived Qdrant token, the
+    project-state exporter's token (Task 1.8), metrics-engine's API token (Task 2.5) and
+    memory-dashboard's read token with its bphome copy (Task 2.2): none in any body or
+    header of any route, through Caddy or directly, with every light green and with one
+    red, nor in the front container's log."""
     stack = stack_factory(start=False)
     seeded = {}
     for service, name in (("postgres", "bp-health"), ("valkey", "health"), ("qdrant", "api-key"),
@@ -366,21 +367,31 @@ def test_no_service_token_in_browser(stack_factory):
     stack.wait_healthy()
     wait_all_healthy(stack)
     listing = stack.exec("front", ["ls", "/secrets/bphome"])
-    # Task 2.5: the copy of metrics-engine's API token, for the System view's outcomes panel.
-    assert listing.stdout.split() == ["metrics-engine-api-token", "postgres-bp-health",
-                                      "project-state-token", "qdrant-token",
-                                      "valkey-health"], listing.stdout
+    # Every file the integrated stack puts in bphome's directory, from the tables: the
+    # shared-secrets copies to bphome (postgres bp-health, valkey health, project-state's
+    # token, Task 2.5's metrics-engine API token for the outcomes panel, Task 2.2's
+    # memory-dashboard read token for the Memory panel) and the derived Qdrant token.
+    # Compliance (Task 2.3) copies nothing to bphome.
+    assert listing.stdout.split() == ["memory-dashboard-read-token", "metrics-engine-api-token",
+                                      "postgres-bp-health", "project-state-token",
+                                      "qdrant-token", "valkey-health"], listing.stdout
     values = dict(seeded)
     for name in ("postgres-bp-health", "valkey-health", "qdrant-token", "project-state-token",
-                 "metrics-engine-api-token"):
+                 "metrics-engine-api-token", "memory-dashboard-read-token"):
         proc = stack.run("init", ["bphome", name], entrypoint=SECRET)
         assert proc.returncode == 0, f"secret bphome {name}: exit {proc.returncode}"
         values[f"bphome/{name}"] = proc.stdout.strip()
+    # memory-dashboard's read token is init's own (not seeded): its source joins the search.
+    proc = stack.run("init", ["memory-dashboard", "read-token"], entrypoint=SECRET)
+    assert proc.returncode == 0, f"secret memory-dashboard read-token: exit {proc.returncode}"
+    values["memory-dashboard/read-token"] = proc.stdout.strip()
     assert values["bphome/postgres-bp-health"] == seeded["postgres/bp-health"], "copy differs"
     assert values["bphome/valkey-health"] == seeded["valkey/health"], "copy differs"
     assert values["bphome/project-state-token"] == seeded["project-state/token"], "copy differs"
     assert values["bphome/metrics-engine-api-token"] == seeded["metrics-engine/api-token"], \
         "copy differs"
+    assert values["bphome/memory-dashboard-read-token"] == \
+        values["memory-dashboard/read-token"], "copy differs"
     assert len(values["bphome/qdrant-token"].split(".")) == 3, "the token is not a JWT"
 
     paths = [*home_routes(), "/static/app.css", "/nowhere", "/api/event-router/health"]
