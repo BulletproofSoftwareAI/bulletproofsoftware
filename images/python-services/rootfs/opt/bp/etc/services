@@ -10,3 +10,4 @@
 # compliance 7104, docs-portal 7105, memory-dashboard 7106, scheduler 7107.
 event-router 7100
 a2a-gateway 7101
+memory-dashboard 7106

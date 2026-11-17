@@ -80,6 +80,13 @@ cp "$PKG/NOTICE" "$DEST/NOTICE"
 printf '%s\n' "$COMMIT" > "$DEST/COMMIT"
 "$PY" -I -m compileall -q "$DEST/app" "$DEST/venv/lib" >/dev/null
 
+# Every option memory-dashboard-serve passes exists in this uvicorn (its --help names it), so
+# a uvicorn that dropped one fails here, not at the first start.
+usage=$("$PY" -I -m uvicorn --help)
+for option in --app-dir --host --port --workers --no-proxy-headers --no-server-header --log-level; do
+  printf '%s\n' "$usage" | grep -q -e "$option" || die "uvicorn has no option $option"
+done
+
 # The app imports with the venv, nothing on sys.path but its own directory, and an empty
 # environment: no *_FILE is set, so it reads no secret, and it opens no connection at import.
 (cd / && env -i PATH=/usr/bin:/bin "$PY" -I -B -c "

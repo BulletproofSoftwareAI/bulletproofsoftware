@@ -396,10 +396,10 @@ def test_the_build_proves_uvicorn_takes_the_launcher_s_options():
     """The launcher's options exist in the locked uvicorn: the install script asks its --help
     for each, so a uvicorn that dropped one fails the build, not the first start."""
     script = (REPO / "build" / "components" / "memory-dashboard.sh").read_text()
-    for option in ("--app-dir", "--no-proxy-headers", "--no-server-header", "--workers",
-                   "--log-level"):
-        assert option in ARGV_TAIL
-        assert f"-- {option}" in script, option
+    (loop,) = [ln for ln in script.splitlines() if ln.startswith("for option in ")]
+    assert '"$PY" -I -m uvicorn --help' in script and 'die "uvicorn has no option' in script
+    asked = loop.removeprefix("for option in ").removesuffix("; do").split()
+    assert sorted(asked) == sorted(a for a in ARGV_TAIL if a.startswith("--")), asked
 
 
 def load_gateway():
