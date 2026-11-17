@@ -36,6 +36,11 @@ SECRET = "/opt/bp/lib/secret"
 # bphome, the home app's own container, has its light ("Dashboard") beside front's.
 LIGHT_NAMES = ["first-start", "postgres", "qdrant", "valkey", "event-router", "a2a-gateway",
                "workspace", "bphome", "front"]
+# Task 3.5: the one light outside the stack, the user's Ollama. These stacks are set up by
+# seeding the admin record (wait_healthy), so no address is stored and the light reads
+# "Degraded", not set yet; /healthz does not count it. tests/container/test_lights.py sets a
+# stack up through the form, against the stub, and sees it green.
+OLLAMA_LIGHT = "ollama"
 BPHOME_UID = "7108"
 WRITE_METHODS = ("POST", "PUT", "PATCH", "DELETE", "OPTIONS")
 LIGHT = re.compile(r'<li class="light" data-light="([a-z0-9-]+)" data-state="([a-z]+)">(.*?)</li>',
@@ -82,11 +87,14 @@ def wait_light(stack, name: str, word: str, timeout_s: float = 60) -> dict[str, 
         time.sleep(1)
 
 
-def wait_all_healthy(stack, timeout_s: float = 90) -> None:
+def wait_all_healthy(stack, timeout_s: float = 90, ollama: str = "Degraded") -> None:
+    """Every light of the stack reads Healthy, and the Ollama light reads ``ollama``:
+    "Degraded" in a stack with no stored address, "Healthy" after setup against the stub."""
     deadline = time.monotonic() + timeout_s
     while True:
         _, lights = page_lights(stack)
-        bad = {n: f"{v['word']}: {v['reason']}" for n, v in lights.items() if v["word"] != "Healthy"}
+        bad = {n: f"{v['word']}: {v['reason']}" for n, v in lights.items()
+               if v["word"] != (ollama if n == OLLAMA_LIGHT else "Healthy")}
         if not bad:
             return
         if time.monotonic() >= deadline:
@@ -299,7 +307,8 @@ def test_light_red_when_service_stopped(stack):
     stack.wait_healthy()
     wait_all_healthy(stack)
     _, lights = page_lights(stack)
-    assert sorted(lights) == sorted(LIGHT_NAMES)
+    assert sorted(lights) == sorted([*LIGHT_NAMES, OLLAMA_LIGHT])
+    assert lights[OLLAMA_LIGHT]["reason"] == "ollama: not set yet: no Ollama address is stored"
     assert signal_service(stack, "event-router", "STOP")
     try:
         lights = wait_light(stack, "event-router", "Down")

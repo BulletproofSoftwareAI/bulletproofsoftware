@@ -292,3 +292,84 @@ answers 503 with its one sentence; `bphome-admin reset` is the repair. The spec'
 that stages the two components and compares the required models' names with their files
 (`models.py` says why) is still not built. Task 3.5's Ollama light does not read `ollama.json`
 yet.
+
+## Task 3.5: the Ollama light, and the lights that need it
+
+`home/bphome/health.py`: a collector source, `ollama`, that reads the address in `ollama.json`
+and runs the setup form's own check (`ollama.check`) on it every round; green, or amber with one
+fix line, never red. `lights.NEEDS` is the table of lights that need another light; `health.finish`
+(the last step of `app.view`) turns a light that is green on its own check amber, with the needed
+light's fix line, while the needed light is amber. `health.collect()` is the plan's function, over
+the same view. `collector.Source` may carry a cap of its own.
+
+### Changed
+
+| Rule | Before | After | Why |
+|---|---|---|---|
+| `test_bphome.py::test_every_service_has_a_light`, `expected_lights()` | the lights are the long-running compose services plus `first-start` | plus `ollama` (`OUTSIDE`), the one light whose `LightSpec.stack` is False; it is not a compose service | The plan: "Ollama gets its own light". It is the user's Ollama, outside the stack. |
+| `/healthz` (`test_healthz_is_the_whole_stack_and_healthz_home_is_the_home_app`; new `test_healthz_is_the_stack_s_answer_and_does_not_count_the_ollama_light`) | 200 only when every light is green and fresh; the line counts every light | 200 only when every light of the stack (`LightSpec.stack`) is green and fresh by its own check; the line still says "N of 9 services healthy" and names stack lights only. The Ollama light, and a light that is amber only because it needs the Ollama, do not make it 503 | Review Focus 2: an Ollama outage degrades, it does not take the stack down. The harness's `wait_healthy()` waits for `/healthz` before any setup, when no Ollama address can be stored yet, and every seeded test stack has none: counting the light would make `/healthz` 503 for good there. No container test's `/healthz` line changes. |
+| The pages' count (`test_checking_before_the_first_result`, `test_no_stale_as_live`, `test_amber_reads_degraded`) | "0 of 9 healthy", "8 of 9 healthy" | "0 of 10 healthy", "9 of 10 healthy": the page counts every light it shows, the Ollama light too, by the state it shows | The page shows ten lights. A dependent light that is amber counts as not healthy on the page, and as healthy for `/healthz`. |
+| `test_home_shows_bphome`, the order of the lights | the last two are `bphome`, `front` | the last three are `bphome`, `front`, `ollama` | The light outside the stack comes last. |
+| `test_default_sources_cover_every_light`, `test_every_service_light_reads_its_own_container`, `probes.OWN_PROBES` | six probes of their own; nine source keys | seven and ten: `ollama` (`health.ollama_source()`, on the home app's own data directory) | The new source. |
+| The collector's cap (`test_a_source_may_have_a_cap_of_its_own`) | every source is cut off at 4 s and its lights turn red | a source may carry its own cap; only the Ollama source does (6 s). Its check keeps its own 5 s limit, the source gives up by itself at 5.5 s with amber, so the collector's red never applies to it. Every other source keeps 4 s | The brief: each check keeps a 5 s limit, and the Ollama light is never red. A round with an Ollama that hangs takes up to about 5.5 s instead of 4 s; the 10 s schedule and the 30 s stale rule are unchanged. |
+| `tests/container/test_home.py`: `wait_all_healthy`, `test_light_red_when_service_stopped` (not run in this lane) | every light on the page reads "Healthy"; the page's lights are `LIGHT_NAMES` | every stack light reads "Healthy" and the Ollama light reads "Degraded", "not set yet" (an argument: "Healthy" in `test_lights.py`); the page's lights are `LIGHT_NAMES` and `ollama` | These stacks are set up by seeding the admin record, so no address is stored. |
+
+### Added
+
+- `tests/unit/test_bphome_health.py`: the light for each state
+  (`test_ollama_light_is_green_when_it_answers_with_every_required_model`,
+  `..._is_amber_with_the_pull_line_for_a_missing_model`, `..._is_amber_when_it_does_not_answer`,
+  `..._is_amber_not_set_yet_without_a_stored_address`,
+  `..._is_amber_when_the_stored_address_cannot_be_read`,
+  `..._refuses_a_stored_file_the_reader_refuses`,
+  `..._reads_the_largest_document_setup_can_write`); the setup check's defences on a stored
+  address, with the real `ollama.check` and a connect that records
+  (`test_the_light_runs_the_setup_check_itself`,
+  `test_a_stored_loopback_or_stack_address_is_refused_not_fetched`,
+  `test_a_stored_name_that_resolves_into_the_stack_is_refused_not_fetched`,
+  `test_an_allowed_stored_address_is_connected_to_by_its_checked_address`);
+  `test_a_failing_ollama_source_never_raises_out_of_the_collector`,
+  `test_a_check_that_hangs_is_amber_within_its_limit_and_the_other_lights_are_filled`,
+  `test_default_sources_fill_the_ollama_light_from_the_data_directory`; the page
+  (`test_the_page_shows_the_fix_line_under_an_amber_ollama_light`); the dependent lights
+  (`test_the_dependency_table_names_the_components_that_need_a_model`,
+  `test_dependent_lights_turn_amber_with_the_ollama_fix_line`,
+  `test_a_dependent_light_follows_only_an_amber_ollama_light`);
+  `test_no_model_name_is_in_a_template_or_a_static_file`;
+  `test_collect_is_the_page_s_lights_as_name_state_reason`.
+- `tests/container/test_lights.py` (not run in this lane): `test_lights_all_green_after_setup`
+  and `test_ollama_down_turns_amber_not_crash`. The stub lists every required model there,
+  through an override the test writes at run time from `models.py`; no file of the repo names a
+  model.
+
+### Seen failing before the code
+
+`test_bphome_health.py` and the changed rows of `test_bphome.py` were written before
+`health.py`: the first run failed at collection (`LightSpec` had no `stack`). With the code, the
+first run failed 4: two existing rules that the new light changes (the order of the last lights,
+`OWN_PROBES`; both listed above) and two mistakes of the new tests (a resolver that gave the
+stack's names the Ollama's address, so the check rightly refused it; a hanging thread that held
+the test's event loop open for 10 s).
+
+### Choices the brief leaves open
+
+- `/healthz` does not count the Ollama light (the row above). The page does.
+- Neither memory nor validation-gate is a service of `compose.yaml` on this branch, so
+  `lights.NEEDS` has their two rows and no light to act on yet. The mechanism is tested offline
+  with two existing lights put in the table; the container test checks every name of the table
+  that has a light, which is none today.
+- All the lights that need the Ollama follow the Ollama light as a whole: when one required
+  model is missing, both rows turn amber with the same pull line, as the brief says ("the same
+  fix line").
+- A stored address that the form's rules refuse (`not-allowed`) is amber with the form's
+  sentence and its reason category, and the fix line is `bphome-admin ollama-url`.
+- `ollama.json` is read with a 128 KiB limit: the document holds every model name the check
+  accepted (up to 500 names of 200 characters), more than the data directory's 8 KiB default.
+- The fix lines name `bphome-admin ollama-url` and point to the README for the full
+  `docker compose ... exec` line; none names a settings page (Revision 9, open call 12, option a).
+
+### Not in this task
+
+The container tests were not run. The lights of memory and validation-gate turn amber only once
+those services are in the stack under those names. The check runs every 10 s against the user's
+Ollama (one `GET /api/tags`); there is no slower schedule for it.

@@ -20,6 +20,8 @@ fills the current-project band. The first-start light is not a container: it rea
 store steps' markers that firststart writes (/state/firststart/<name>.done, plan
 Revision 7 call 5) through bphome's read-only mount of that directory, and is green only
 when every store step this release ships is marked done (plan Revision 8, step A).
+The ollama light (Task 3.5) is not part of the stack: health.py runs the setup form's
+address check on the address setup stored, under a cap of its own.
 
 Each probe keeps its own time limits under the collector's 4 s cap, reads at most
 64 KiB, and returns Results; the collector turns an exception into a red light.
@@ -211,7 +213,7 @@ def qdrant_source(store, host: str = "qdrant", port: int = 6333) -> Source:
 
 # The lights whose probe is their own code above or in project.py; every other light is a
 # service container read through its gateway.
-OWN_PROBES = ("first-start", "postgres", "qdrant", "valkey", "workspace", "front")
+OWN_PROBES = ("first-start", "postgres", "qdrant", "valkey", "workspace", "front", "ollama")
 GATEWAY_HEALTH_PORT = 8099
 # This app's own service, and so its own container's gateway (Milestone 3, slice S1).
 SELF = "bphome"
@@ -343,14 +345,15 @@ def front_source(store, host: str = FRONT_HEALTH[0], port: int = FRONT_HEALTH[1]
 
 
 def default_sources(store, project) -> list[Source]:
-    """One source per light: the stores', the exporter's and the front door's own probes, and
-    a gateway source for every other light, each service container by its compose name
-    (the app's own on loopback)."""
+    """One source per light: the stores', the exporter's and the front door's own probes,
+    the Ollama check on the stored address (health.py), and a gateway source for every
+    other light, each service container by its compose name (the app's own on loopback)."""
+    from . import health
     from .project import workspace_source
     own = {"first-start": firststart_source(),
            "postgres": postgres_source(store), "qdrant": qdrant_source(store),
            "valkey": valkey_source(store), "workspace": workspace_source(store, project),
-           "front": front_source(store)}
+           "front": front_source(store), "ollama": health.ollama_source()}
     assert set(own) == set(OWN_PROBES)
     sources = []
     for spec in LIGHTS:

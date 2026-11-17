@@ -1,6 +1,7 @@
 """The background collector behind the System lights (plan Revision 6, call 6).
 
-Every 10 s it runs every source at once, each capped at 4 s, and caches each
+Every 10 s it runs every source at once, each capped at 4 s (a source may carry a cap of
+its own: the Ollama light's check has 5 s, Task 3.5), and caches each
 light's result with the time it was taken and the time it was last green. The
 page renders from this cache and never waits on a source. A source that hangs is
 cut off by the cap and its lights turn red; one that fails or omits a light turns
@@ -49,6 +50,8 @@ class Source:
     key: str
     lights: tuple[str, ...]
     fn: Callable[[], Awaitable[dict[str, Result]]]
+    # This source's own cap in seconds; None is the collector's.
+    cap: float | None = None
 
 
 def describe(exc: BaseException) -> str:
@@ -79,10 +82,11 @@ class Collector:
         self.round_started_at: float | None = None
 
     async def run_source(self, source: Source) -> dict[str, Result]:
+        cap = self.cap if source.cap is None else source.cap
         try:
-            got = await asyncio.wait_for(source.fn(), self.cap)
+            got = await asyncio.wait_for(source.fn(), cap)
         except TimeoutError:
-            return {n: Result("red", f"{n}: no answer within {self.cap:g} s") for n in source.lights}
+            return {n: Result("red", f"{n}: no answer within {cap:g} s") for n in source.lights}
         except ProbeError as exc:
             return {n: Result("red", f"{n}: {exc}") for n in source.lights}
         except Exception as exc:  # noqa: BLE001 - any failure is this source's red light

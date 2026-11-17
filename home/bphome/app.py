@@ -15,7 +15,8 @@ only, and any other method gets 405 before routing, except that exactly /setup, 
 forms are the setup form's steps, the sign-in form and the sign-out control in the rail,
 and every value from a source is escaped by Jinja2's autoescape.
 
-/healthz is the whole stack: 200 only when every light is green and fresh. It is open
+/healthz is the whole stack: 200 only when every light of the stack is green and fresh (the
+user's Ollama is outside it and is not counted: health.py, Task 3.5). It is open
 (Caddy relays it without asking, and the gate lets it through before setup), so it is one
 line: how many lights are healthy and the names of those that are not. The reasons are on
 the System page, behind the gate (Milestone 3 spec, open call 10).
@@ -82,6 +83,7 @@ from starlette.staticfiles import StaticFiles
 
 from . import audit, csrf, ollama, setupform, totp
 from . import gate as gates
+from . import health
 from . import sessions as session_cookies
 from .audit import Audit
 from .auth import Auth, HashFailed, PasswordError, WrongCode, sign_in
@@ -254,7 +256,8 @@ def view(collector: Collector, now: float) -> list[dict]:
                 light.update(last_good=when(entry.last_good_at), fix=entry.fix or spec.fix)
         light["word"] = WORDS[light["state"]]
         out.append(light)
-    return out
+    # Task 3.5: what /healthz counts, and amber for a light whose service needs an amber one.
+    return health.finish(out)
 
 
 class FormRefused(Exception):
@@ -492,8 +495,10 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
 
     @route("/healthz")
     async def healthz() -> PlainTextResponse:
-        lights = view(collector, clock())
-        bad = [light for light in lights if light["state"] != "green"]
+        # The stack's own lights, each by its own check (Task 3.5): the user's Ollama is
+        # outside the stack, and its outage degrades the stack without taking it down.
+        lights = [light for light in view(collector, clock()) if light["counted"]]
+        bad = [light for light in lights if not light["healthy"]]
         healthy = len(lights) - len(bad)
         if not bad:
             return PlainTextResponse(f"healthz: ok: {healthy} of {len(lights)} services healthy\n")

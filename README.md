@@ -65,6 +65,19 @@ Each sign-in, failed sign-in and sign-out leaves one line in `docker compose log
 
 What a restart does: `docker compose restart bphome` (or `down` and `up` without `-v`) signs everyone out; the admin, the Ollama address, the failed sign-in count and the audit log stay. A setup that was between its two steps is forgotten: start it again. `docker compose down -v` removes everything, and setup starts again.
 
+### The Ollama light
+
+The System panel has one light that is not a part of the stack: "Ollama", your own Ollama at the address setup stored. Every 10 seconds the home app asks that address for its model list, with the same check and the same rules as the setup form. The light is "Healthy" when Ollama answers and has every model this release needs. Otherwise it is "Degraded" (amber), with one line that says what to do. It is never "Down": without Ollama the features that need a model stop working, and nothing else does. No container restarts, the other lights keep their state, and `/healthz` does not count this light.
+
+An amber Ollama light means one of these:
+
+- Ollama does not answer at the stored address ("Ollama did not answer at ... within 5 seconds.", "... refused the connection.", "... answered HTTP 404, not Ollama's model list."). Ollama must be running: start it on the machine that runs it. If its address changed, store the new one with `bphome-admin ollama-url` (next section).
+- Ollama answers and lacks a model this release needs. The line names each missing model with its command, `ollama pull <model>`: run it on the machine that runs Ollama.
+- "not set yet: no Ollama address is stored", or "the stored Ollama address cannot be read": store the address with `bphome-admin ollama-url`.
+- "... is not an address setup may use.": the stored address is one the setup form refuses (a loopback or link-local address, or one of this stack's own containers). It is not asked. Store another with `bphome-admin ollama-url`.
+
+The light turns "Healthy" again within about 10 seconds of the fix, without a restart. When a service that needs Ollama is part of the stack, its light is amber with the same line for as long as the Ollama light is, unless that service is down itself, which stays "Down" with its own reason.
+
 ### Changing the Ollama address, and a lost authenticator
 
 There is no settings page in this release. Two commands run in the home app's container; both read what they need from standard input, never from the command line. Use the same `--env-file` as for `up` (`images.lock` for a release, `dev.env` for a local build).

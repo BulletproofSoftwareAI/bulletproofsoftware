@@ -776,6 +776,8 @@ For each of the bpcd portal, the memory dashboard, the economics dashboard, docs
   - `test_lights_all_green_after_setup`;
   - `test_ollama_down_turns_amber_not_crash` (Review Focus 2): stop the stub Ollama; the memory and validation-gate lights turn amber with the fix line, and no service restarts more than once in 60 s.
 
+> **Note, 2026-11-17 (as built; `docs/m3-test-rules.md`, "Task 3.5").** What differs from the text above: (1) `bphome.health.collect()` is a thin function over the page's existing view of the collector's cache (`app.view`); the checks run in the collector that exists since Task 1.7, every 10 s, not on a call. (2) The limit of the service lights stays the collector's 4 s; only the Ollama check has 5 s, its own limit. (3) The Ollama light is never red and `/healthz` does not count it: `/healthz` is the stack's own answer, and an Ollama outage degrades. (4) memory and validation-gate are not in the stack on this branch, so the table of lights that need the Ollama (`lights.NEEDS`) has their rows and no light to turn amber yet; `test_ollama_down_turns_amber_not_crash` checks the Ollama light and every light of the table that exists. (5) The fix lines name `bphome-admin ollama-url` and `ollama pull <model>`, never a settings page (Revision 9, open call 12, option a).
+
 ### Task 3.6: Settings page
 
 (Revision 9: deferred to release two. Release one has no `/settings` route; the Ollama URL is entered on the setup page, the optional integrations stay off, and what their amber line says is Revision 9's open call 12.)

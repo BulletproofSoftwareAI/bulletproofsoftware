@@ -52,8 +52,14 @@ EXEMPT = {"init": "one-shot: it runs once at start and exits; it has no service 
 # every store step the init image ships has its marker on the state volume, so /healthz is
 # never 200 on a half-initialised stack, even when the front door is started by hand.
 NOT_A_CONTAINER = {"first-start"}
+# The one light that is not part of the stack at all (Task 3.5): the user's own Ollama, at
+# the address setup stored. It has a row on the page and is left out of /healthz, the
+# stack's own answer (tests/unit/test_bphome_health.py).
+OUTSIDE = {"ollama"}
 WRITE_METHODS = ("POST", "PUT", "PATCH", "DELETE", "OPTIONS")
 NAMES = [spec.name for spec in LIGHTS]
+# The lights /healthz counts: the stack's own.
+STACK_LIGHTS = [spec.name for spec in LIGHTS if spec.stack]
 # The exporter's answer with no run in /work (Task 1.8).
 EMPTY_RUN = {"schema": PROJECT_SCHEMA, "current": None, "other_runs": 0, "more_runs": False,
              "skipped": [], "skipped_total": 0}
@@ -91,7 +97,7 @@ def fake_sources() -> dict[str, Fake]:
             "valkey": Fake(("valkey",)), "event-router": Fake(("event-router",)),
             "a2a-gateway": Fake(("a2a-gateway",)),
             "workspace": Fake(("workspace",)), "bphome": Fake(("bphome",)),
-            "front": Fake(("front",))}
+            "front": Fake(("front",)), "ollama": Fake(("ollama",))}
 
 
 @pytest.fixture
@@ -216,7 +222,7 @@ def expected_lights() -> set[str]:
     """Every long-running compose service, minus EXEMPT (plan Revision 8, call 6: one light
     per long-running container; there is no s6 bundle to expand and nothing is covered by
     another light), plus the first-start light."""
-    return set(compose_services()) - set(EXEMPT) | NOT_A_CONTAINER
+    return set(compose_services()) - set(EXEMPT) | NOT_A_CONTAINER | OUTSIDE
 
 
 def test_every_service_has_a_light(home):
@@ -234,6 +240,7 @@ def test_every_service_has_a_light(home):
     assert services["firststart"]["command"] == ["stores"]
     assert set(NAMES) == expected_lights()
     assert len(NAMES) == len(set(NAMES))
+    assert set(NAMES) - set(STACK_LIGHTS) == OUTSIDE and not OUTSIDE & set(services)
     assert not hasattr(lights_module, "COVERED_BY")
     # Each service container's light is filled by its own source, of its own name.
     for spec in LIGHTS:
@@ -254,7 +261,7 @@ def test_checking_before_the_first_result(home):
     assert {v["state"] for v in lights.values()} == {"checking"}
     assert {v["word"] for v in lights.values()} == {"Checking"}
     page = client.get("/").text
-    assert "0 of 9 healthy" in page
+    assert "0 of 10 healthy" in page
 
 
 def test_no_stale_as_live(home):
@@ -274,7 +281,7 @@ def test_no_stale_as_live(home):
         assert "no result for 31 s" in light["reason"], light
         assert home_app.when(good_at) in light["body"], light
         assert "Healthy" not in light["body"]
-    assert "0 of 9 healthy" in page
+    assert "0 of 10 healthy" in page
     assert client.get("/healthz").status_code == 503
 
 
@@ -367,7 +374,7 @@ def test_amber_reads_degraded(home):
     run_round(collector)
     page = client.get("/").text
     assert lights_of(page)["valkey"]["word"] == "Degraded"
-    assert "8 of 9 healthy" in page
+    assert "9 of 10 healthy" in page
 
 
 # --- /healthz and /healthz/home (call 9; Milestone 3, slice S1) ---------------------------
@@ -383,7 +390,7 @@ def test_healthz_is_the_whole_stack_and_healthz_home_is_the_home_app(home):
     r = client.get("/healthz")
     assert r.status_code == 503
     assert r.text.splitlines()[0] == "healthz: 0 of 9 services healthy; not healthy: " + \
-        ", ".join(NAMES)
+        ", ".join(STACK_LIGHTS)
     collector.round_started_at = clock.t
     assert client.get("/healthz/home").status_code == 200
     assert client.get("/healthz/front").status_code == 404
@@ -970,7 +977,7 @@ def test_every_service_light_reads_its_own_container():
         assert sources[spec.name].lights == (spec.name,)
     assert probes.SELF == "bphome" and "bphome" not in probes.OWN_PROBES
     assert set(probes.OWN_PROBES) == {"first-start", "postgres", "qdrant", "valkey", "workspace",
-                                      "front"}
+                                      "front", "ollama"}
 
 
 def test_home_shows_bphome(home):
@@ -988,7 +995,8 @@ def test_home_shows_bphome(home):
         assert (light["state"], light["word"], light["reason"]) == ("green", "Healthy", ok), path
         assert '<span class="name">Dashboard</span>' in light["body"], path
         order = re.findall(r'data-light="([a-z0-9-]+)"', page)
-        assert order[-2:] == ["bphome", "front"], path
+        # Task 3.5: the one light outside the stack, the user's Ollama, comes after them.
+        assert order[-3:] == ["bphome", "front", "ollama"], path
     spec = lights_module.BY_NAME["bphome"]
     assert (spec.label, spec.source, spec.fix) == (
         "Dashboard", "bphome",
@@ -1196,5 +1204,5 @@ def test_default_sources_cover_every_light(secrets_dir):
     assert sorted(covered) == sorted(NAMES)
     assert {s.key for s in sources} == {"first-start", "postgres", "qdrant", "valkey",
                                         "event-router", "a2a-gateway", "workspace", "bphome",
-                                        "front"}
+                                        "front", "ollama"}
     assert set(WORDS) == {"green", "amber", "red", "checking", "stale"}
