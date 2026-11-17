@@ -43,7 +43,11 @@ EXEMPT = {"init": "one-shot: it runs once at start and exits; it has no service 
           # Task 2.1, spec call 8. Its outcome is the first-start light below, which reads
           # the markers it writes, not the container.
           "firststart": "one-shot: it runs the store steps once at start and exits; it has no "
-                        "service to light"}
+                        "service to light",
+          # Task 2.2, M6. Its outcome is memory's light: memory's check runs the initialiser's
+          # --check for both stores, so it stays red until the setup has completed (M7).
+          "memory-setup": "one-shot: it sets up memory's stores once at start and exits; it has "
+                          "no service to light"}
 # Lights that are not a container (plan Revision 8, step A): first-start is green only when
 # every store step the init image ships has its marker on the state volume, so /healthz is
 # never 200 on a half-initialised stack, even when the front container is started by hand.
@@ -197,7 +201,7 @@ def test_checking_before_the_first_result(home):
     assert {v["state"] for v in lights.values()} == {"checking"}
     assert {v["word"] for v in lights.values()} == {"Checking"}
     page = client.get("/").text
-    assert "0 of 8 healthy" in page
+    assert "0 of 9 healthy" in page
 
 
 def test_no_stale_as_live(home):
@@ -217,7 +221,7 @@ def test_no_stale_as_live(home):
         assert "no result for 31 s" in light["reason"], light
         assert home_app.when(good_at) in light["body"], light
         assert "Healthy" not in light["body"]
-    assert "0 of 8 healthy" in page
+    assert "0 of 9 healthy" in page
     assert client.get("/healthz").status_code == 503
 
 
@@ -310,7 +314,7 @@ def test_amber_reads_degraded(home):
     run_round(collector)
     page = client.get("/").text
     assert lights_of(page)["valkey"]["word"] == "Degraded"
-    assert "7 of 8 healthy" in page
+    assert "8 of 9 healthy" in page
 
 
 # --- /healthz and /healthz/front (call 9) ------------------------------------------------
@@ -321,13 +325,13 @@ def test_healthz_is_the_whole_stack_and_healthz_front_is_the_front(home):
     # Before the first round: nothing is known, so the stack is not green.
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text.splitlines()[0] == "healthz: 0 of 8 services healthy; not healthy: " + \
+    assert r.text.splitlines()[0] == "healthz: 0 of 9 services healthy; not healthy: " + \
         ", ".join(NAMES)
     collector.round_started_at = clock.t
     assert client.get("/healthz/front").status_code == 200
     run_round(collector)
     r = client.get("/healthz")
-    assert (r.status_code, r.text) == (200, "healthz: ok: 8 of 8 services healthy\n")
+    assert (r.status_code, r.text) == (200, "healthz: ok: 9 of 9 services healthy\n")
     assert r.headers["content-type"].startswith("text/plain")
     fakes["valkey"].answer = {"valkey": Result("red", "valkey: PING did not answer PONG")}
     fakes["event-router"].answer = {"event-router": Result(
@@ -335,7 +339,7 @@ def test_healthz_is_the_whole_stack_and_healthz_front_is_the_front(home):
     run_round(collector)
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text == ("healthz: 6 of 8 services healthy; not healthy: valkey, event-router\n"
+    assert r.text == ("healthz: 7 of 9 services healthy; not healthy: valkey, event-router\n"
                       "valkey: down: valkey: PING did not answer PONG\n"
                       "event-router: down: event-router: not running: exited with code 1; "
                       "restarted 3 times; next start in 8 s\n")
@@ -362,12 +366,32 @@ def test_healthz_is_not_200_until_first_start_is_complete(home):
     run_round(collector)
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text == ("healthz: 7 of 8 services healthy; not healthy: first-start\n"
+    assert r.text == ("healthz: 8 of 9 services healthy; not healthy: first-start\n"
                       "first-start: down: first-start: not complete: 1 of 2 store steps done; "
                       "not done: qdrant-health-collection\n")
     light = lights_of(client.get("/system").text)["first-start"]
     assert (light["state"], light["word"]) == ("red", "Down"), light
     assert f"Fix: {lights_module.BY_NAME['first-start'].fix}" in htmllib.unescape(light["body"])
+
+
+def test_healthz_is_not_200_while_memory_s_setup_is_incomplete(home):
+    """Task 2.2, M7: memory's own check runs the initialiser's --check for both stores, so a
+    memory started by hand after a killed memory-setup is red with the check's reason (through
+    its gateway's verdict), and /healthz is not 200, though every other light is green."""
+    client, collector, _, fakes = home
+    reason = ("memory: memory-setup has not completed: qdrant: missing collection episodes")
+    fakes["memory"].answer = {"memory": Result("red", reason)}
+    run_round(collector)
+    r = client.get("/healthz")
+    assert r.status_code == 503
+    assert r.text == ("healthz: 8 of 9 services healthy; not healthy: memory\n"
+                      f"memory: down: {reason}\n")
+    light = lights_of(client.get("/system").text)["memory"]
+    assert (light["state"], light["word"], light["reason"]) == ("red", "Down", reason), light
+    assert "Fix: Run docker compose logs memory-setup" in htmllib.unescape(light["body"])
+    fakes["memory"].answer = {"memory": Result("green", "memory: ok: ...")}
+    run_round(collector)
+    assert client.get("/healthz").status_code == 200
 
 
 def test_healthz_front_fails_before_the_collector_runs(home):

@@ -78,9 +78,15 @@ def test_memory_is_locked_to_the_stack_integration_release():
     assert lock["containers"] == ["workspace", "node-services", "python-services"]
 
 
+# Slice A of Task 2.2 (M4, M6, M7, the server's M9, M12, M13 rows): memory's server and its
+# setup are wired; the dashboard (M8), front's Ollama relay (M10), the panel (M11) and the
+# dashboard's light and rows are slice B, and none of them is half-wired before it.
+WIRED = {"memory", "memory-setup"}
+
+
 def test_no_memory_container_is_wired_before_the_release():
     cfg = base()
-    assert not MEMORY_CONTAINERS & set(services(cfg)), sorted(services(cfg))
+    assert MEMORY_CONTAINERS & set(services(cfg)) == WIRED, sorted(services(cfg))
     # The Node role image holds memory's runtime pieces since M4 and M6 (Task 2.2): the
     # service memory (row 7500, /opt/bp/services/memory) and the one-shot memory-setup (row
     # 7502 in etc/oneshots, its launcher), pinned by tests/unit/test_memory_runtime.py and
@@ -95,17 +101,21 @@ def test_no_memory_container_is_wired_before_the_release():
     assert not (py_services / "memory-dashboard").exists()
     table = (py_services.parent / "etc" / "services").read_text()
     assert not re.search(r"^memory", table, re.M), table
-    # M5 (step 30-memory-postgres) adds memory's group, its Postgres password and the copy
-    # firststart's step reads, and nothing else; no secret of the setup or the dashboard yet.
-    assert not {"memory-dashboard", "memory-setup"} & {r[0] for r in read_table("secret-groups")}
-    assert [r for r in read_table("secrets") if r[0].startswith("memory")] == [["memory", "pg-password"]]
+    # M5 and slice A: memory's and memory-setup's groups, memory's Postgres password and
+    # governance key, and the copies the setup, memory and firststart's step read; no secret
+    # of the dashboard yet.
+    assert "memory-dashboard" not in {r[0] for r in read_table("secret-groups")}
+    assert [r for r in read_table("secrets") if r[0].startswith("memory")] == [
+        ["memory", "pg-password"], ["memory", "governance-key"]]
     assert [r for r in read_table("shared-secrets") if any(c.startswith("memory") for c in r)] == [
-        ["memory", "pg-password", "firststart"]]
-    # No route, no light, no relay for a container that is not there.
+        ["memory", "pg-password", "firststart"], ["qdrant", "api-key", "memory"],
+        ["memory", "pg-password", "memory-setup"], ["qdrant", "api-key", "memory-setup"]]
+    # No route, no light, no relay for a container that is not there; memory has its light
+    # and no route (its panel reads the dashboard, slice B).
     caddyfile = (REPO_ROOT / "images" / "front" / "rootfs" / "etc" / "caddy" / "Caddyfile").read_text()
     assert "/api/memory" not in caddyfile and "memory-dashboard" not in caddyfile
     lights = (REPO_ROOT / "home" / "bphome" / "lights.py").read_text()
-    assert not re.search(r"LightSpec\(\s*\"memory", lights), "a memory light before memory exists"
+    assert re.findall(r"LightSpec\(\s*\"(memory[a-z-]*)\"", lights) == ["memory"]
     assert not (REPO_ROOT / "images" / "front" / "rootfs" / "opt" / "bp" / "libexec" / "ollama-relay").exists()
     for spec in services(cfg).values():
         assert "BP_OLLAMA_URL" not in (spec.get("environment") or {})
@@ -122,10 +132,15 @@ def test_the_plan_lists_every_pending_piece_and_the_bump():
 
 
 def test_the_measurements_table_says_the_containers_are_not_built():
-    rows = [ln for ln in MEASUREMENTS.read_text().splitlines()
-            if re.match(r"\| (memory|memory-dashboard|memory-setup) \|", ln)]
-    assert sorted(r.split("|")[1].strip() for r in rows) == sorted(MEMORY_CONTAINERS), rows
-    assert all("waits for the memory release" in r for r in rows), rows
+    """The dashboard still waits; memory and memory-setup are built and wait for the
+    conductor's stack run (build/measure.py), which measures them."""
+    rows = {r.split("|")[1].strip(): r for r in MEASUREMENTS.read_text().splitlines()
+            if re.match(r"\| (memory|memory-dashboard|memory-setup) \|", r)}
+    assert sorted(rows) == sorted(MEMORY_CONTAINERS), rows
+    assert "waits for the memory release" in rows["memory-dashboard"]
+    for name in WIRED:
+        assert "built, not yet measured" in rows[name], rows[name]
+        assert "waits for the memory release" not in rows[name], rows[name]
 
 
 def test_the_readme_says_memory_has_no_scheduled_maintenance():

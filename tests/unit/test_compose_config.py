@@ -21,23 +21,31 @@ CONTAINER_TESTS = REPO_ROOT / "tests" / "container"
 # The -python-services image's services (plan Revision 8, calls 1 and 2).
 PY_ROOTFS = REPO_ROOT / "images" / "python-services" / "rootfs"
 PY_SERVICES = PY_ROOTFS / "opt" / "bp" / "services"
+# The -node-services image's services and one-shots (Task 2.2, M4 and M6).
+NODE_ROOTFS = REPO_ROOT / "images" / "node-services" / "rootfs"
+NODE_SERVICES = NODE_ROOTFS / "opt" / "bp" / "services"
+# Where each gateway role image keeps its services (/opt/bp/services/<svc>/run).
+SERVICE_TREES = {"python-services": PY_SERVICES, "node-services": NODE_SERVICES}
 
 # firststart (Task 2.1, spec call 1): the second one-shot, on the init image, running the
 # store steps (init stores).
 # Plan Revision 8: one container per service; python-services became event-router (call 9).
 # Task 2.7 added a2a-gateway's container (step B).
+# Task 2.2 (M4, M6) added memory's governance HTTP and its store setup, memory-setup, a
+# one-shot; both run the -node-services role image, which memory builds.
 SERVICES = {"init", "firststart", "postgres", "qdrant", "valkey", "event-router", "a2a-gateway",
-            "workspace", "front"}
-ONE_SHOT = {"init", "firststart"}
+            "memory", "memory-setup", "workspace", "front"}
+ONE_SHOT = {"init", "firststart", "memory-setup"}
 STORES = {"postgres", "qdrant", "valkey"}
-OWN_ROLES = {"init", "python-services", "workspace", "front"}
+OWN_ROLES = {"init", "python-services", "node-services", "workspace", "front"}
 # The one container of each role image that carries its build: key (Revision 8, call 11): the
 # others run the same image: and have no build: key, the firststart pattern.
-ROLE_BUILDER = {"init": "init", "python-services": "event-router", "workspace": "workspace",
-                "front": "front"}
+ROLE_BUILDER = {"init": "init", "python-services": "event-router", "node-services": "memory",
+                "workspace": "workspace", "front": "front"}
 OWN_IMAGE = "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-{role}:{tag}"
 OWN_IMAGE_VARS = {"init": "BP_INIT_IMAGE", "python-services": "BP_PYTHON_SERVICES_IMAGE",
-                  "workspace": "BP_WORKSPACE_IMAGE", "front": "BP_FRONT_IMAGE"}
+                  "node-services": "BP_NODE_SERVICES_IMAGE", "workspace": "BP_WORKSPACE_IMAGE",
+                  "front": "BP_FRONT_IMAGE"}
 # The one tag an own image may carry without a digest: the locally built image of
 # a development checkout (never pulled: tests/container runs with --pull never).
 # Every other configuration must name own images by digest (images.lock).
@@ -64,7 +72,9 @@ SECRET_DIRS = {"postgres": "postgres", "qdrant": "qdrant", "valkey": "valkey",
                "workspace": "project-state", "front": "bphome", "firststart": "firststart",
                # Task 2.2: memory's governance HTTP (M4); its group exists from M5 on, which
                # generates memory's Postgres password there and copies it to firststart.
-               "memory": "memory"}
+               "memory": "memory",
+               # Task 2.2, M6: the store setup's own directory, copies only (no governance key).
+               "memory-setup": "memory-setup"}
 # The work volume (Task 1.8): the conductor's runs, written by the terminal's user bp
 # from Milestone 4 on, read in this build only by the exporter in -workspace.
 WORK_OWNER = ("7400", "7300", "0750")
@@ -646,6 +656,19 @@ def python_service_containers(cfg: dict) -> dict[str, dict]:
     return role_containers(cfg)["python-services"]
 
 
+def service_containers(cfg: dict) -> dict[str, dict]:
+    """Every service container of a gateway role image (-python-services, -node-services):
+    the gateway runs one service in each. The one-shots of those images are not among them."""
+    roles = role_containers(cfg)
+    return {n: s for role in SERVICE_TREES for n, s in roles[role].items() if n not in ONE_SHOT}
+
+
+def service_tree(cfg: dict, name: str) -> Path:
+    roles = role_containers(cfg)
+    (role,) = [r for r in SERVICE_TREES if name in roles[r]]
+    return SERVICE_TREES[role]
+
+
 def test_only_the_s6_run_tmpfs_is_exec():
     """s6-overlay execs /run/s6/basedir/bin/init, which Docker's default noexec tmpfs
     refuses (found 2026-11-08). Since plan Revision 8 (call 1) only -front runs s6 (Caddy
@@ -661,14 +684,16 @@ def test_only_the_s6_run_tmpfs_is_exec():
                 path, _, opts = entry.partition(":")
                 if "exec" in opts.split(","):
                     assert name in s6_runs and path == "/run", (name, entry)
-        containers = python_service_containers(cfg)
-        assert containers, "no container runs the -python-services image"
+        containers = service_containers(cfg)
+        assert set(python_service_containers(cfg)) & set(containers), \
+            "no container runs the -python-services image"
         for name, spec in containers.items():
             assert spec["tmpfs"] == ["/tmp"], (name, spec.get("tmpfs"))
             assert spec.get("init") is True, name
             # The gateway, the entrypoint, starts the one service compose names (call 1).
             env = spec.get("environment") or {}
-            assert (PY_SERVICES / env.get("BP_SERVICE", "-") / "run").is_file(), (name, env)
+            assert (service_tree(cfg, name) / env.get("BP_SERVICE", "-") / "run").is_file(), \
+                (name, env)
             assert re.fullmatch(r"8180:[0-9]+", env.get("BP_GATEWAY_FORWARD", "")), (name, env)
     for name, uid in s6_runs.items():
         spec = services(base())[name]
@@ -681,22 +706,36 @@ def test_only_the_s6_run_tmpfs_is_exec():
 # Call 2: the uid of each service container (the -python-services image's table
 # images/python-services/rootfs/opt/bp/etc/services) and the port its service binds on its
 # own loopback; the gateway relays :8180 to it and answers health on :8099.
-SERVICE_UIDS = {"event-router": "7100", "a2a-gateway": "7101"}
-LOOPBACK_PORTS = {"event-router": 8085, "a2a-gateway": 8100}
+# Task 2.2, M4: memory, the -node-services image's table (7500), its bridge on 5681.
+SERVICE_UIDS = {"event-router": "7100", "a2a-gateway": "7101", "memory": "7500"}
+LOOPBACK_PORTS = {"event-router": 8085, "a2a-gateway": 8100, "memory": 5681}
 # Call 4: who may reach each service through its gateway (BP_GATEWAY_ALLOW), only what is
 # built. Every service allows front; a component task adds its callers (Task 2.7 adds
 # a2a-gateway to event-router, Task 2.4 adds event-router to its targets).
 # event-router: a2a-gateway sends its audit events there (Task 2.7, plan Revision 8, call 4).
-REACH = {"event-router": ["front", "a2a-gateway"], "a2a-gateway": ["front"]}
+# memory: front only (M4); the dashboard and the panel are Task 2.2's slice B.
+REACH = {"event-router": ["front", "a2a-gateway"], "a2a-gateway": ["front"], "memory": ["front"]}
 # One-shots that share a uid by design (Revision 7): both are the init image as 7000.
 SHARED_UID = {"init", "firststart"}
 
 
-def image_services_table() -> dict[str, str]:
-    rows = [line.split() for line in (PY_ROOTFS / "opt" / "bp" / "etc" / "services").read_text()
-            .splitlines() if line.strip() and not line.lstrip().startswith("#")]
+def table_of(path: Path) -> dict[str, str]:
+    rows = [line.split() for line in path.read_text().splitlines()
+            if line.strip() and not line.lstrip().startswith("#")]
     assert all(len(r) == 2 for r in rows), rows
     return dict(rows)
+
+
+def image_services_table() -> dict[str, str]:
+    """The services tables of both gateway role images (-python-services, -node-services)."""
+    py = table_of(PY_ROOTFS / "opt" / "bp" / "etc" / "services")
+    node = table_of(NODE_ROOTFS / "opt" / "bp" / "etc" / "services")
+    assert not set(py) & set(node), (py, node)
+    return {**py, **node}
+
+
+# Task 2.2, M6: the -node-services image's one-shots, each with its own uid.
+ONESHOT_UIDS = {"memory-setup": "7502"}
 
 
 def test_one_service_per_container():
@@ -704,14 +743,14 @@ def test_one_service_per_container():
     runs exactly that service), mounts exactly its own secrets directory, has Docker's init as
     PID 1, and no string it sees at start names another service's secrets, data or service
     directory."""
-    names = set(SERVICE_UIDS) | set(image_services_table())
+    names = set(SERVICE_UIDS) | set(image_services_table()) | set(ONESHOT_UIDS)
     for cfg in (base(), merged()):
-        containers = python_service_containers(cfg)
+        containers = service_containers(cfg)
         assert set(containers) == set(SERVICE_UIDS)
         for name, spec in containers.items():
             env = spec.get("environment") or {}
             assert env.get("BP_SERVICE") == name, (name, env)
-            assert (PY_SERVICES / name / "run").is_file(), name
+            assert (service_tree(cfg, name) / name / "run").is_file(), name
             assert spec.get("init") is True, name
             assert [(m["target"], m.get("read_only"), (m.get("volume") or {}).get("subpath"))
                     for m in secret_mounts(spec)] == [(f"/secrets/{name}", True, name)], name
@@ -731,10 +770,13 @@ def test_service_uids_are_distinct_and_match_the_image_table():
     -python-services container; no two containers share a uid except init and firststart;
     no service uid is a secret group."""
     assert image_services_table() == SERVICE_UIDS
+    assert table_of(NODE_ROOTFS / "opt" / "bp" / "etc" / "oneshots") == ONESHOT_UIDS
     cfg = base()
-    for name, spec in python_service_containers(cfg).items():
+    for name, spec in service_containers(cfg).items():
         uid = SERVICE_UIDS[name]
         assert spec["user"] == f"{uid}:{uid}", (name, spec["user"])
+    for name, uid in ONESHOT_UIDS.items():
+        assert services(cfg)[name]["user"] == f"{uid}:{uid}", name
     uids: dict[str, list[str]] = {}
     # Our own containers. The vendor stores keep their images' users, pinned by VENDOR_USERS
     # (postgres and valkey are both uid 999 in their images; each still mounts only its own
@@ -746,7 +788,7 @@ def test_service_uids_are_distinct_and_match_the_image_table():
     for uid, holders in uids.items():
         assert len(holders) == 1 or set(holders) == SHARED_UID, (uid, holders)
     gids = {gid for _, gid in read_table("secret-groups")}
-    assert not gids & set(SERVICE_UIDS.values())
+    assert not gids & set(SERVICE_UIDS.values()) and not gids & set(ONESHOT_UIDS.values())
     assert not gids & set(uids), gids & set(uids)
 
 
@@ -756,7 +798,7 @@ def test_reachability_matches_the_design():
     and BP_GATEWAY_ALLOW is exactly the design's reachability row. Each service joins only
     internal and publishes nothing."""
     for cfg in (base(), merged()):
-        for name, spec in python_service_containers(cfg).items():
+        for name, spec in service_containers(cfg).items():
             env = spec.get("environment") or {}
             assert env["BP_GATEWAY_FORWARD"] == f"8180:{LOOPBACK_PORTS[name]}", name
             assert "BP_GATEWAY_HEALTH" not in env and "BP_GATEWAY_LISTEN" not in env, name
@@ -881,6 +923,63 @@ def test_memory_s_postgres_password_is_generated_in_its_own_directory():
     assert "7009" in services(base())["init"]["group_add"]
 
 
+def test_memory_holds_its_own_secrets_and_the_setup_only_copies():
+    """Task 2.2, M4, M6 and M9 (the server's rows): memory's directory (group 7009) holds its
+    Postgres password and its governance key, both generated there, and init's copy of
+    Qdrant's key; memory-setup's own directory (group 7017, the conductor's allocation) holds
+    only copies of the Postgres password and Qdrant's key. The governance key is copied
+    nowhere, so the setup never holds it. Each container mounts only its own directory and
+    adds only its own group; init adds both."""
+    groups = dict(read_table("secret-groups"))
+    assert (groups["memory"], groups["memory-setup"]) == ("7009", "7017")
+    assert [r for r in read_table("secrets") if r[0].startswith("memory")] == [
+        ["memory", "pg-password"], ["memory", "governance-key"]]
+    shared = read_table("shared-secrets")
+    assert [r for r in shared if r[2] == "memory"] == [["qdrant", "api-key", "memory"]]
+    assert [r for r in shared if r[2] == "memory-setup"] == [
+        ["memory", "pg-password", "memory-setup"], ["qdrant", "api-key", "memory-setup"]]
+    assert not [r for r in shared if r[:2] == ["memory", "governance-key"]]
+    assert {"7009", "7017"} <= set(services(base())["init"]["group_add"])
+    for name in ("memory", "memory-setup"):
+        spec = services(base())[name]
+        assert spec["group_add"] == [groups[name]], name
+        assert [(v["target"], v.get("read_only"), (v.get("volume") or {}).get("subpath"))
+                for v in secret_mounts(spec)] == [(f"/secrets/{name}", True, name)], name
+
+
+def test_memory_setup_is_a_one_shot_of_the_node_image_run_by_its_launcher():
+    """Task 2.2, M6: no gateway (it would restart the setup), so its launcher is the
+    entrypoint; `restart: "no"`, no health check, nothing set in its environment (every
+    setting is the launcher's constant), only internal, no volume but its secrets."""
+    cfg = base()
+    spec = services(cfg)["memory-setup"]
+    assert spec["image"] == services(cfg)["memory"]["image"]
+    assert "build" not in spec
+    assert spec["entrypoint"] == ["/opt/bp/libexec/memory-setup"]
+    assert not spec.get("command")
+    assert spec["restart"] == "no" and spec.get("init") is True
+    assert spec["tmpfs"] == ["/tmp"]
+    assert set(spec["networks"]) == {"internal"}
+    assert not spec.get("ports") and not spec.get("expose")
+    assert not (spec.get("healthcheck") or {}).get("test")
+    assert not spec.get("environment"), spec.get("environment")
+    assert [v for v in spec.get("volumes") or [] if v.get("source") != "secrets"] == []
+
+
+def test_memory_s_compose_block_sets_only_the_gateway_and_its_proof_volume():
+    """Task 2.2, M4: compose names the service and its gateway's relay, nothing else (every
+    endpoint memory uses is a constant of its launcher, owner ruling); the proof engine's
+    state is on memory-data at /data/memory, which memory alone writes (7500:7500 0750) and
+    init mounts read-only for its volume check."""
+    spec = services(base())["memory"]
+    assert spec["environment"] == {"BP_SERVICE": "memory", "BP_GATEWAY_FORWARD": "8180:5681",
+                                   "BP_GATEWAY_ALLOW": "front"}
+    assert [(v["source"], v["target"], bool(v.get("read_only"))) for v in spec["volumes"]
+            if v["source"] != "secrets"] == [("memory-data", "/data/memory", False)]
+    assert ["memory-data", "7500", "7500", "0750"] in read_table("volume-owners")
+    assert ["/mnt/volumes/memory-data"] in read_table("volume-mounts")
+
+
 # --- order and images ----------------------------------------------------------------
 
 
@@ -900,6 +999,12 @@ DEPENDS = {
     # No volume, and it calls nothing at start: its audit events go to event-router per
     # invocation (Task 2.7), so it does not wait for it.
     "a2a-gateway": {"init": DONE},
+    # Task 2.2, M6: the store setup needs both stores and step 30-memory-postgres (role and
+    # database memory), so firststart completed.
+    "memory-setup": {"init": DONE, "postgres": HEALTHY, "qdrant": HEALTHY, "firststart": DONE},
+    # M4: the server calls both stores at start, on what the setup made.
+    "memory": {"init": DONE, "postgres": HEALTHY, "qdrant": HEALTHY, "firststart": DONE,
+               "memory-setup": DONE},
     # The exporter needs nothing but its token; -front does not wait for it (the band
     # says so while it is down).
     "workspace": {"init": DONE},
@@ -919,11 +1024,12 @@ def test_dependencies():
     cfg = base()
     assert services(cfg)["init"]["restart"] == "no"
     assert services(cfg)["firststart"]["restart"] == "no"
+    assert services(cfg)["memory-setup"]["restart"] == "no"
     # Task 2.1, spec calls 1 and 2 (Revision 8, call 7): firststart waits for init and the
     # two stores its steps use (not Valkey); its waiters are front plus the store users
-    # (none among the services built so far).
+    # (Task 2.2: memory-setup and memory).
     waiters = {n for n, s in services(cfg).items() if "firststart" in (s.get("depends_on") or {})}
-    assert waiters == {"front"}
+    assert waiters == {"front", "memory-setup", "memory"}
     for name in long_running(cfg):
         assert services(cfg)[name]["restart"] == "unless-stopped", name
 
@@ -1036,7 +1142,8 @@ def test_each_role_image_is_built_by_one_container_and_shared_by_the_rest():
         own = {n for c in roles.values() for n in c}
         assert own == set(services(cfg)) - STORES, own
     assert set(role_containers(base())["init"]) == {"init", "firststart"}
-    assert set(role_containers(base())["python-services"]) == set(SERVICE_UIDS)
+    assert set(role_containers(base())["python-services"]) == {"event-router", "a2a-gateway"}
+    assert set(role_containers(base())["node-services"]) == {"memory", "memory-setup"}
 
 
 def test_release_configuration_names_every_image_by_digest():
@@ -1225,8 +1332,9 @@ def test_scripts_take_secrets_only_from_their_own_files():
 # --- top-level volumes ---------------------------------------------------------------
 
 # state (Task 2.1, spec call 5): the store steps' markers and log.
+# memory-data (Task 2.2, M4): the proof engine's database and key pair, memory its one writer.
 VOLUMES = {"secrets", "postgres-data", "qdrant-data", "valkey-data", "event-router-data",
-           "work", "state"}
+           "memory-data", "work", "state"}
 
 
 def volume_violations(cfg: dict, raw: dict) -> list[str]:
@@ -1399,6 +1507,17 @@ MUTANTS = [
     ("a2a-gateway-health-exit-0", "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-a2a-gateway\n",
      "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-a2a-gateway\n"
      '    healthcheck: {test: ["CMD-SHELL", "exit 0"]}\n', "health"),
+    # Task 2.2: one mutant on each of memory's blocks, one on the Node anchor.
+    ("memory-health-exit-0", "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-memory\n",
+     "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-memory\n"
+     '    healthcheck: {test: ["CMD-SHELL", "exit 0"]}\n', "health"),
+    ("memory-setup-has-a-health-check",
+     "    # A one-shot has no health check: it exits, and memory waits for it to complete.\n"
+     "    healthcheck: {disable: true}\n",
+     '    healthcheck: {test: ["CMD", "/opt/bp/bin/healthcheck"]}\n', "health"),
+    ("node-service-anchor-health-exit-0",
+     "    # Asks the gateway's one verdict (child, BP_SERVICE's data/check, relay probe) as well.\n"
+     '    test: ["CMD", "/opt/bp/bin/healthcheck"]', '    test: ["CMD-SHELL", "exit 0"]', "health"),
     ("python-service-anchor-health-exit-0",
      "    # Asks the gateway's one verdict (child, BP_SERVICE's data/check, relay probe).\n"
      '    test: ["CMD", "/opt/bp/bin/healthcheck"]', '    test: ["CMD-SHELL", "exit 0"]', "health"),

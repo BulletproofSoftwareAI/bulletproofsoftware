@@ -179,6 +179,7 @@ def test_volume_targets():
 REGISTRY = "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-"
 DEV_IMAGES = {"BP_INIT_IMAGE": REGISTRY + "init:dev",
               "BP_PYTHON_SERVICES_IMAGE": REGISTRY + "python-services:dev",
+              "BP_NODE_SERVICES_IMAGE": REGISTRY + "node-services:dev",
               "BP_WORKSPACE_IMAGE": REGISTRY + "workspace:dev",
               "BP_FRONT_IMAGE": REGISTRY + "front:dev"}
 DEV_ENV_TEXT = "# comment\n\n" + "".join(f"{k}={v}\n" for k, v in DEV_IMAGES.items())
