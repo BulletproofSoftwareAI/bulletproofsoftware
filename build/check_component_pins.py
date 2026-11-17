@@ -114,14 +114,21 @@ def component_pins(path: Path) -> dict[str, str]:
 
 
 def locked_pins(path: Path) -> dict[str, str]:
+    """``name: version`` of the stack's lock. Every entry is exactly ``name==version`` (no
+    extras, no marker) followed by one or more ``--hash=sha256:<64 hex>`` options and
+    nothing else, so the lock never admits a range or an unhashed package."""
     out = {}
-    for line in _lines(path):
-        if not line or line.startswith("--hash="):
-            continue
-        line = line.rstrip("\\").strip()
-        m = REQ.match(line)
+    for line in _logical_lines(path):
+        words = line.split()
+        pin, options = words[0], words[1:]
+        m = REQ.match(pin)
         if not m or m.group(2):
             raise PinError(f"{path}: not a plain exact pin: {line!r}")
+        if not options:
+            raise PinError(f"{path}: {pin} has no --hash=sha256 option")
+        for opt in options:
+            if not HASH_OPTION.fullmatch(opt):
+                raise PinError(f"{path}: only --hash=sha256 options may follow a pin: {line!r}")
         name = norm(m.group(1))
         if name in out:
             raise PinError(f"{path}: {name} is pinned twice")
