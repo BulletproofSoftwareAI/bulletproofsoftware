@@ -26,7 +26,7 @@ import urllib.parse
 
 import pytest
 
-from compose_harness import REPO_ROOT, HarnessError, signal_service
+from compose_harness import REPO_ROOT, SESSION_COOKIE, HarnessError, signal_service
 
 pytestmark = pytest.mark.container
 
@@ -105,12 +105,15 @@ def wait_all_healthy(stack, timeout_s: float = 90, ollama: str = "Degraded") -> 
 # Runs in bphome's container with `python3 -I -c` (code only in the argv): sends each
 # (method, path) from stdin straight to the home app on 127.0.0.1:8001, past Caddy and
 # past the gateway, and prints JSON [method, path, status, headers, body] per request.
+# The Cookie header, when the caller wants one sent, comes on stdin too, never in the argv.
 DIRECT = r'''
 import http.client, json, sys
+plan = json.loads(sys.stdin.read())
+headers = {"Cookie": plan["cookie"]} if plan["cookie"] else {}
 out = []
-for method, path in json.loads(sys.stdin.read()):
+for method, path in plan["requests"]:
     c = http.client.HTTPConnection("127.0.0.1", 8001, timeout=10)
-    c.request(method, path)
+    c.request(method, path, headers=headers)
     r = c.getresponse()
     out.append([method, path, r.status, r.getheaders(), r.read().decode("utf-8", "replace")])
     c.close()
@@ -118,8 +121,14 @@ print(json.dumps(out))
 '''
 
 
-def direct(stack, requests: list[tuple[str, str]]) -> list[list]:
-    proc = stack.exec("bphome", ["python3", "-I", "-c", DIRECT], stdin=json.dumps(requests))
+def direct(stack, requests: list[tuple[str, str]], session: bool = False) -> list[list]:
+    """Each (method, path) sent straight to the home app. Without a session by default, as
+    before Task 3.2: the gate then answers every closed path 302. ``session=True`` sends
+    the stack's session cookie, as ``stack.fetch`` does through Caddy."""
+    cookie = f"{SESSION_COOKIE}={stack.session}" if session and stack.session else None
+    assert cookie or not session, "the stack has no session to send"
+    proc = stack.exec("bphome", ["python3", "-I", "-c", DIRECT],
+                      stdin=json.dumps({"cookie": cookie, "requests": requests}))
     assert proc.returncode == 0, proc.stderr[-2000:]
     return json.loads(proc.stdout)
 
@@ -229,19 +238,29 @@ def test_bphome_runs_under_its_gateway_as_7108(stack):
     assert "0100007F:1F41" in listening, listening
     assert not [a for a in listening if a.endswith(":1F41") and a != "0100007F:1F41"], listening
     assert {a.rsplit(":", 1)[1] for a in listening} == {"1F41", "1FF4", "1FA3"}, listening
-    # The gateway restarts the home app when it dies, and the page comes back through Caddy.
+    # The gateway restarts the home app when it dies, and it answers again through Caddy.
+    # What is waited for is the sign-in form, without a session: the session table is in
+    # the home app's memory (sessions.py, D9), so the session of before the kill ended
+    # with the process, and a page asked for with it is 302 /login for good, however long
+    # the wait (Task 3.2; docs/m3-test-rules.md has the measured start time).
     assert signal_service(stack, "bphome", "KILL") == child
-    deadline = time.monotonic() + 90
+    killed = time.monotonic()
     while True:
         try:
-            if stack.http("/system")[0] == 200:
+            if stack.http("/login", session=False)[0] == 200:
                 break
         except HarnessError:
             pass
-        assert time.monotonic() < deadline, "bphome did not come back after a kill"
+        assert time.monotonic() < killed + 90, "bphome did not come back after a kill"
         time.sleep(1)
+    print(f"bphome answered again {time.monotonic() - killed:.1f} s after the kill")
     again = [pid for pid, r in processes(stack, "bphome").items() if r[2] == "(bphome-serve)"]
     assert len(again) == 1 and again != child, (child, again)
+    # The old session is refused by the new process; a new sign-in brings the page back.
+    status, headers, _ = stack.fetch("GET", "/system")
+    assert (status, dict(headers).get("Location")) == (302, "/login"), status
+    stack.login()
+    assert stack.http("/system")[0] == 200
 
 
 # Runs in another container with `python3 -I -c`: what a peer gets from bphome's relay
@@ -440,11 +459,19 @@ def test_home_is_read_only(stack):
             names = {k.lower() for k, _ in headers}
             assert "set-cookie" not in names, path
             assert dict((k.lower(), v) for k, v in headers)["cache-control"] == "no-store", path
+    # No API documentation. A path that does not exist is 404 to a session, and without
+    # one it is the gate's 302 /login like every closed path (Task 3.2: a client is told
+    # what exists only after the gate), through Caddy and directly at the home app.
     for path in ("/openapi.json", "/redoc", "/docs/oauth2-redirect"):
         assert stack.http(path)[0] == 404, path
-    for method, path, status, _, _ in direct(stack, [("GET", "/openapi.json"), ("GET", "/redoc"),
-                                                     ("GET", "/docs/")]):
+        status, headers, _ = stack.fetch("GET", path, session=False)
+        assert (status, dict(headers).get("Location")) == (302, "/login"), (path, status)
+    undocumented = [("GET", "/openapi.json"), ("GET", "/redoc"), ("GET", "/docs/")]
+    for method, path, status, _, _ in direct(stack, undocumented, session=True):
         assert status == 404, (path, status)
+    for method, path, status, headers, _ in direct(stack, undocumented):
+        location = {k.lower(): v for k, v in headers}.get("location")
+        assert (status, location) == (302, "/login"), (path, status, location)
     status, body = stack.http("/docs")
     assert status == 200 and "Not installed in this build" in body, status
 
