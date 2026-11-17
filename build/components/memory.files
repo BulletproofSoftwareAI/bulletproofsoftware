@@ -1,0 +1,11 @@
+# Paths of bulletproof-memory that build/stage_component.py exports for the image build
+# (everything else in the repo, such as media/, init/, integrations/ and the tests, stays
+# out). packages/mcp-server: the governance HTTP server and bulletproof-memory-init, built
+# in the -node-services builder stage by build/components/memory.sh (Task 2.2, M3).
+packages/mcp-server/package.json
+packages/mcp-server/package-lock.json
+packages/mcp-server/tsconfig.json
+packages/mcp-server/src
+packages/mcp-server/db
+packages/mcp-server/LICENSE
+packages/mcp-server/NOTICE
