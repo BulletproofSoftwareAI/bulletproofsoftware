@@ -393,7 +393,7 @@ def test_healthz_is_not_200_while_memory_s_setup_is_incomplete(home):
     run_round(collector)
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text == ("healthz: 9 of 10 services healthy; not healthy: memory\n"
+    assert r.text == ("healthz: 12 of 13 services healthy; not healthy: memory\n"
                       f"memory: down: {reason}\n")
     light = lights_of(client.get("/system").text)["memory"]
     assert (light["state"], light["word"], light["reason"]) == ("red", "Down", reason), light
@@ -1000,8 +1000,9 @@ def test_default_first_start_source_reads_the_mounted_markers(tmp_path, monkeypa
     assert asyncio.run(fn())["first-start"].state == "red"
     for name in probes.FIRSTSTART_STEPS:
         (marks / f"{name}.done").write_text("2026-11-16T00:00:00Z\n")
+    # Four shipped steps: 10 and 20 (Task 2.1), 30 (Task 2.2), 90 (Task 2.10).
     assert asyncio.run(fn())["first-start"] == Result(
-        "green", "first-start: complete: 3 of 3 store steps done")
+        "green", "first-start: complete: 4 of 4 store steps done")
 
 
 def test_front_probe(secrets_dir):
@@ -1187,7 +1188,7 @@ def test_home_shows_runtime_security(home):
     assert lights["event-router"]["word"] == "Healthy"
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text.splitlines()[0] == ("healthz: 10 of 11 services healthy; not healthy: "
+    assert r.text.splitlines()[0] == ("healthz: 12 of 13 services healthy; not healthy: "
                                       "runtime-security")
     assert "runtime-security: down: runtime-security: the admin token is not set" in r.text
     # Its own container's gateway, by its compose name, fills it (plan Revision 8, call 6).

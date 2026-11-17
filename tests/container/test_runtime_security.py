@@ -37,8 +37,9 @@ SERVICE = "runtime-security"
 # images/python-services/rootfs/opt/bp/etc/services (Revision 8, call 2).
 UID = "7102"
 # One light per long-running container, plus first-start (plan Revision 8, step A): with
-# a2a-gateway, metrics-engine and docs-portal, 11.
-LIGHTS = 11
+# a2a-gateway, metrics-engine and docs-portal, 11; with Task 2.2's memory and
+# memory-dashboard, 13.
+LIGHTS = 13
 API = "/api/runtime-security"
 DASHBOARD = f"{API}/api/security/dashboard"
 JSON = {"Content-Type": "application/json"}

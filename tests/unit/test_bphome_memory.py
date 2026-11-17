@@ -332,7 +332,7 @@ def test_without_a_cache_the_panel_says_not_installed(secrets_dir):
 def test_the_panel_source_has_no_light_and_serve_wires_it(secrets_dir):
     store = SecretStore(secrets_dir)
     cache = memory.MemoryCache()
-    sources = probes.default_sources(store, ProjectCache(), cache)
+    sources = probes.default_sources(store, ProjectCache(), memory=cache)
     panel_sources = [s for s in sources if s.key == "memory-panel"]
     assert len(panel_sources) == 1 and panel_sources[0].lights == ()
     assert {s.key for s in probes.default_sources(store, ProjectCache())} == \

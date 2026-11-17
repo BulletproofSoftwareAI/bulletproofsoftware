@@ -55,8 +55,8 @@ ALLOW = ("memory", "memory-dashboard")
 # Every compose service of the stack (tests/unit/test_front_ollama_relay.py keeps it equal to
 # compose.yaml's), so the relay can never become a way from memory to another part of it.
 STACK_NAMES = frozenset({"init", "firststart", "postgres", "qdrant", "valkey", "event-router",
-                         "a2a-gateway", "memory", "memory-setup", "memory-dashboard",
-                         "workspace", "front"})
+                         "a2a-gateway", "runtime-security", "metrics-engine", "docs-portal",
+                         "memory", "memory-setup", "memory-dashboard", "workspace", "front"})
 ROUTES = frozenset({("GET", "/api/tags"), ("GET", "/api/version"), ("POST", "/api/show"),
                     ("POST", "/api/embed"), ("POST", "/api/embeddings"),
                     ("POST", "/api/generate")})

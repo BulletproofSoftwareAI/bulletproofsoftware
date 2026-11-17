@@ -49,9 +49,9 @@ jobs:
           python -I build/stage_component.py a2a-gateway
           python -I build/stage_component.py docs-portal
           python -I build/stage_component.py event-router
+          python -I build/stage_component.py memory
           python -I build/stage_component.py metrics-engine
           python -I build/stage_component.py runtime-security
-          python -I build/stage_component.py memory
       - name: Tool versions
         run: |
           uname -m

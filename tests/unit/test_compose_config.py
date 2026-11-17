@@ -1344,6 +1344,8 @@ def test_each_role_image_is_built_by_one_container_and_shared_by_the_rest():
         assert own == set(services(cfg)) - STORES, own
     assert set(role_containers(base())["init"]) == {"init", "firststart"}
     assert set(role_containers(base())["python-services"]) == {"event-router", "a2a-gateway",
+                                                                "runtime-security",
+                                                                "metrics-engine", "docs-portal",
                                                                 "memory-dashboard"}
     assert set(role_containers(base())["node-services"]) == {"memory", "memory-setup"}
 
