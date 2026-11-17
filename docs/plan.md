@@ -598,6 +598,18 @@ Revision 7's calls are this task's spec; this text summarises them.
   - Started through the exported `start()` or the bin (memory's ADMINISTRATOR.md, "Launching the server without secrets in the environment").
   - `data/check`. A `data/probe` whose `contains` marker only memory's unauthenticated answer holds (to read from the release).
   - DEPENDS: init done, postgres and qdrant healthy, firststart done, memory-setup done.
+  - As built (2026-11-17): `libexec/memory-serve` reads the three credentials through
+    `/opt/bp/lib/secret` (the reader and the placeholder list), then execs
+    `node /opt/bp/memory/dist/index.js` with stdin `/dev/null` and an environment built only
+    from constants: the three `*_FILE` paths, `BPM_REQUIRED_VARS`, `REKOR_ENABLED=false`,
+    `PROOF_STATE_DIR=/data/memory`, `qdrant:6333`, `postgres:5432` (role and database
+    `memory`), `OLLAMA_URL`/`OLLAMA_HOST` `http://front:11434`, `127.0.0.1:5681`,
+    `RERANK_ENABLED=false`. Nothing of its own environment is passed on, and the reader runs
+    with `PATH` alone, so no variable (`BP_SECRET`, `BP_PYTHON`, a proxy, the resolver's,
+    `NODE_OPTIONS`) chooses a script, an interpreter or a destination. The probe is the
+    bridge's unauthenticated `401 {"error":"Unauthorized"}`. memory gets no Caddy route.
+    `memory`'s directory: `pg-password`, `governance-key` (generated) and the copy
+    `qdrant-api-key`. Volume `memory-data` (7500:7500 0750).
 - **M5 First-start step `30-memory-postgres`.** In the init image, the superuser's part (ADMINISTRATOR.md, "Superuser prerequisite"): role `memory` (NOSUPERUSER, NOCREATEDB, NOCREATEROLE), database `memory` owned by it with no rights for PUBLIC, and the extensions `pg_trgm`, `vector`, `pgcrypto` and `btree_gin`.
   - Start from the old branch's 8db730e and 4c98553, brought to Task 2.1's review fixes: a constant endpoint, secrets only from files, no password text for the statement loggers, and role drift fails `--check`.
   - The copy `memory pg-password firststart` goes in `etc/shared-secrets`.
@@ -607,9 +619,23 @@ Revision 7's calls are this task's spec; this text summarises them.
   - The old branch's launcher (`images/node-services/rootfs/opt/bp/libexec/memory-init`, becdf8e) is the starting point.
   - Its uid and secret directory are the conductor's to allocate: call 2 has no row for it. The least-privilege form is its own uid and directory `memory-setup`, holding copies of `memory pg-password` and `qdrant api-key`, so the setup never sees the governance key. The other form, sharing memory's 7500 and directory, makes `SHARED_UID` grow.
   - It joins `EXEMPT` in the lights.
+  - As built (2026-11-17, conductor's allocation): uid **7502** from a new one-shots table
+    in the Node image (`opt/bp/etc/oneshots`: no gateway child, no relay probe, no service
+    directory; the build creates its user and checks its launcher), secret group **7017**
+    and directory `memory-setup` holding only the copies `memory-pg-password` and
+    `qdrant-api-key`. Its entrypoint is `libexec/memory-setup`; per store, `--check` 0 skips
+    the apply, 1 applies and checks again, any other status stops it; its exit status is
+    the initialiser's. compose disables its health check (a one-shot).
 - **M7 First start covers the one-shot.** memory's `data/check` runs the initialiser's `--check` for both stores. So memory's light stays red until setup is complete, even when memory is started by hand after a killed memory-setup; `/healthz` is 200 only when every light is green. Tests:
   - offline (bphome): memory red with the check's reason keeps `/healthz` from 200;
   - in containers: kill memory-setup inside its run, `docker start` memory by hand, and `/healthz` is never 200 until memory-setup has completed.
+  - As built (2026-11-17): the check also wants the key gate on (no key and a wrong key
+    401) and `proof_engine` true with the stack's key; the two `--check` runs go in
+    parallel inside a 2.5 s deadline (the gateway caps the check at 4 s). A "credential in
+    answer" refusal reaches the check as the initialiser's exit 3: red with that status,
+    never with the answer. Tests: `tests/unit/test_memory_runtime.py`,
+    `test_bphome.py::test_healthz_is_not_200_while_memory_s_setup_is_incomplete`,
+    `tests/container/test_memory.py`.
 - **M8 The `memory-dashboard` container.**
   - Install: `packages/dashboard` at the lock commit, with hash-locked pins in `build/components/memory-dashboard.requirements.txt` (`build/lock_pypi.py`, 14-day cutoff).
   - The container: on `-python-services`, uid 7106, `/secrets/memory-dashboard` (group 7010), relay `8180:8092`, `BP_GATEWAY_ALLOW: front`.
