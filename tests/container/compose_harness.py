@@ -53,6 +53,9 @@ _PORT_LINE_RE = re.compile(r"^(\[[0-9A-Fa-f:]+\]|[0-9]{1,3}(?:\.[0-9]{1,3}){3}):
 SERVICE_COMMANDS: dict[str, str] = {
     "event-router": "/opt/bp/event-router/venv/bin/python3 -I /opt/bp/libexec/event-router-serve",
     "a2a-gateway": "/opt/bp/a2a-gateway/venv/bin/python3 -I /opt/bp/libexec/a2a-gateway-serve",
+    # memory-dashboard-serve execs uvicorn in the venv's python (Task 2.2, M8).
+    "memory-dashboard": ("/opt/bp/memory-dashboard/venv/bin/python3 -I -B -m uvicorn "
+                         "--app-dir /opt/bp/memory-dashboard/app"),
 }
 SERVICE_SIGNALS = ("STOP", "CONT", "KILL", "TERM")
 
