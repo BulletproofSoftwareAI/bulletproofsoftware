@@ -19,8 +19,12 @@ Every key comes from S0 facts claim 2, with that claim's corrections:
   test_login_method_is_the_subscription;
 - auto-update, telemetry, error reporting and non-essential traffic have no settings key: they
   are environment variables in the managed `env` block, as is the egress proxy address;
-- the managed hooks and their lock (`hooks`, `allowManagedHooksOnly`) are slice S6's. They are
-  absent here, and S6 adds them to this same object (LATER).
+- the managed hooks are slice S6's (Task 4.8, open call N4, option a): governance's three
+  PreToolUse guards, each started by one constant command through the root-owned launcher
+  /opt/bp/libexec/bp-guard-run, each with "onFailure": "block" (claim 12: a hook fails open
+  unless that is set; it needs 2.1.295, the pin is 2.1.317). S6 also pins in `env` what reaches
+  the hook's shell and loader before the launcher clears the environment. The hooks lock
+  `allowManagedHooksOnly` is NOT set; test_the_hooks_lock_is_not_set says why.
 """
 
 from __future__ import annotations
@@ -71,11 +75,39 @@ NOT_KEYS = {
 ENV_ONLY = {"DISABLE_AUTOUPDATER", "DISABLE_UPDATES", "DISABLE_TELEMETRY",
             "DISABLE_ERROR_REPORTING", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DO_NOT_TRACK",
             "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"}
-# Slice S6 adds these (managed hooks from root-owned copies, and the hooks lock). Until then,
-# none may be present. disableAllHooks must never be present: it would also unload the
-# managed guards' siblings, and only managed settings could turn it back off.
-LATER = {"hooks": "S6", "allowManagedHooksOnly": "S6"}
+# Confirmed keys this file deliberately leaves unset (test_the_hooks_lock_is_not_set).
+NOT_SET = {"allowManagedHooksOnly"}
+# disableAllHooks must never be present: in the managed file it turns off the managed guards.
 NEVER = {"disableAllHooks"}
+
+# Slice S6: governance's guards at governance--v0.3.6, by the launcher's names, with the event
+# and matcher governance's guards/README.md documents for each (build/managed_guards.py checks
+# the matchers against the staged README in the image build).
+GUARD_HOOKS = (
+    ("destructive-action", "destructive_action_guard.py", ""),
+    ("credential-write", "credential_write_guard.py", "Write|Edit|MultiEdit|NotebookEdit"),
+    ("secret-output", "secret_output_guard.py", "Bash"),
+)
+LAUNCHER = "/opt/bp/libexec/bp-guard-run"
+GUARD_COMMAND = ("/usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I -S -B "
+                 f"{LAUNCHER} {{name}}")
+GUARD_TIMEOUT = 30
+# What reaches a hook command before `env -i` clears it: the shell Claude Code starts it with
+# (`sh -c`, hooks page) and the dynamic loader of that shell and of /usr/bin/env. Pinned empty
+# (a set, empty value; each of these reads empty as unset), and PATH pinned, so that neither bp's
+# own settings `env` nor its shell can choose the hook's shell or load code into it. The first
+# six are the spec's (Task 4.7, from governance's scripts/hook_env_wrap.py).
+HOOK_ENV = {
+    "PATH": "/usr/local/bin:/usr/bin:/bin",
+    "LD_PRELOAD": "",
+    "LD_LIBRARY_PATH": "",
+    "LD_AUDIT": "",
+    "BASH_ENV": "",
+    "ENV": "",
+    "SHELLOPTS": "",
+    "PS4": "",
+    "PYTHONPATH": "",
+}
 
 EXPECTED = {
     "strictKnownMarketplaces": [
@@ -97,6 +129,15 @@ EXPECTED = {
         "https_proxy": PROXY,
         "HTTP_PROXY": PROXY,
         "http_proxy": PROXY,
+        **HOOK_ENV,
+    },
+    "hooks": {
+        "PreToolUse": [
+            {"matcher": matcher,
+             "hooks": [{"type": "command", "command": GUARD_COMMAND.format(name=name),
+                        "timeout": GUARD_TIMEOUT, "onFailure": "block"}]}
+            for name, _, matcher in GUARD_HOOKS
+        ],
     },
 }
 
@@ -123,13 +164,14 @@ def settings() -> dict:
 
 def key_paths(node: object, prefix: str = "") -> list[str]:
     """Every object key in the document, as a dotted path; `env`'s own keys are left out (they
-    are variable names, not settings keys)."""
+    are variable names, not settings keys), and so are `hooks`' (event names, checked exactly by
+    test_the_guards_are_registered_exactly)."""
     out = []
     if isinstance(node, dict):
         for k, v in node.items():
             path = f"{prefix}{k}"
             out.append(path)
-            if path != "env":
+            if path not in ("env", "hooks"):
                 out += key_paths(v, path + ".")
     elif isinstance(node, list):
         for item in node:
@@ -306,9 +348,14 @@ def test_env_pins_updates_telemetry_and_the_proxy(settings):
       the order https_proxy, HTTPS_PROXY, http_proxy, HTTP_PROXY, and a managed value overrides
       only the same name in a lower file. So pinning only HTTPS_PROXY would let a user's
       https_proxy win. A wrong value can only make requests fail: the workspace's networks are
-      internal (open call 7, option a).
+      internal (open call 7, option a);
+    - (slice S6) HOOK_ENV: what a hook command meets before `env -i` clears it, pinned, so bp's
+      settings `env` cannot choose the hook's shell (PATH) or load code into the shell or into
+      /usr/bin/env (LD_PRELOAD, LD_LIBRARY_PATH, LD_AUDIT, BASH_ENV, ENV, SHELLOPTS with PS4).
+      PYTHONPATH is the spec's sixth; the managed guards run Python with -I, which ignores it,
+      and it is pinned for every other Python a hook or a tool starts.
     A managed `env` value overrides the same variable from the shell and from every lower
-    settings file (settings-reference page, `env`)."""
+    settings file (settings-reference page, `env`; S0 facts claim 2)."""
     env = settings["env"]
     assert all(isinstance(k, str) and isinstance(v, str) for k, v in env.items()), env
     for name in ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_AUTOUPDATER",
@@ -317,6 +364,13 @@ def test_env_pins_updates_telemetry_and_the_proxy(settings):
     for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
         assert env[name] == PROXY, name
     assert "NO_PROXY" not in env and "no_proxy" not in env
+    for name, value in HOOK_ENV.items():
+        assert env[name] == value, name
+    # The spec's six (Task 4.7) are all there.
+    assert {"PYTHONPATH", "BASH_ENV", "ENV", "SHELLOPTS", "PS4", "LD_PRELOAD"} <= set(env)
+    # PATH holds only root's system directories, and none bp can write (the image build checks
+    # /usr; /usr/local/bin holds the claude link).
+    assert env["PATH"].split(":") == ["/usr/local/bin", "/usr/bin", "/bin"]
     assert set(env) == set(EXPECTED["env"])
 
 
@@ -381,14 +435,109 @@ def test_no_secret_looking_value(settings):
         "sk-ant-x", "Bearer x", "eyJhbGciOiJI", "a" * 32, "Zm9v" * 8, "http://u:p@h")))
 
 
-def test_hooks_are_left_for_slice_s6(settings):
-    """The managed guards and their lock are slice S6's. Until S6, no hooks key and no hooks
-    lock. disableAllHooks is never set: it would turn off every hook, the managed guards
-    included."""
-    for key, owner in LATER.items():
-        assert key not in settings, f"{key} is slice {owner}'s"
-    for key in NEVER:
+def test_the_hooks_lock_is_not_set(settings):
+    """`allowManagedHooksOnly` is confirmed (S0 facts claim 2) and deliberately left unset.
+
+    The brief's rule: set it only if the key exists AND the plugins' own hooks would still load.
+    The second part fails. Under the lock only managed hooks, and hooks of plugins that managed
+    settings force-enable, run (claim 2: "Force-enabled managed plugins still run; user, project
+    and local hooks do not"). The six Bulletproof plugins are installed by bp at user scope
+    (bp-claude-plugins), and force-enabling them (managed `enabledPlugins`) is not a key the
+    facts file confirms. So the lock would silence context-guard's, the conductor's,
+    validation-gate's and governance's own hooks, and narrow the status line to managed settings.
+
+    What that costs, recorded for the owner: bp can add hooks of its own (user, project, local).
+    It cannot remove or disable the managed ones: only managed settings can disable managed
+    hooks (claim 2), so bp's `disableAllHooks: true` leaves them running, and on PreToolUse a
+    deny from any hook wins over an allow (hooks page: deny > defer > ask > allow). Not
+    documented in the facts file: what Claude Code runs when a user hook returns an
+    `updatedInput` rewriting the call that a managed guard saw and passed. Task 4.6 records it.
+
+    disableAllHooks is never set here: in the managed file it would turn off the managed guards."""
+    for key in NOT_SET | NEVER:
         assert key not in settings, key
+    assert NOT_SET <= set(CONFIRMED_KEYS) and NEVER <= set(CONFIRMED_KEYS)
+
+
+def test_the_guards_are_registered_exactly(settings):
+    """`hooks` holds one event, PreToolUse (the event governance documents for all three guards
+    and S0 facts claims 10 and 12 name), with one entry per guard, in GUARD_HOOKS' order: the
+    matcher governance's README gives it and one command hook. Each hook has exactly the fields
+    `type`, `command`, `timeout` and `onFailure` (claim 12, and the command-hook field table of
+    Anthropic's hooks page; no `args`, which the facts file does not confirm, no `async`, no
+    `if`, no `shell`, no `once`)."""
+    hooks = settings["hooks"]
+    assert list(hooks) == ["PreToolUse"]
+    entries = hooks["PreToolUse"]
+    assert [e["matcher"] for e in entries] == [m for _, _, m in GUARD_HOOKS]
+    for entry, (name, _, matcher) in zip(entries, GUARD_HOOKS, strict=True):
+        assert set(entry) == {"matcher", "hooks"}
+        assert len(entry["hooks"]) == 1
+        hook = entry["hooks"][0]
+        assert list(hook) == ["type", "command", "timeout", "onFailure"]
+        assert hook["type"] == "command"
+        assert hook["command"] == GUARD_COMMAND.format(name=name)
+
+
+def test_every_hook_fails_closed(settings):
+    """`"onFailure": "block"` on every hook in the file, whatever event or entry: a hook that
+    cannot start, crashes or times out then blocks the call instead of letting it through
+    (claim 12: the default is to let it through; the option needs 2.1.295, the pin is
+    2.1.317, checked against components.lock here)."""
+    hooks = [h for entries in settings["hooks"].values() for e in entries for h in e["hooks"]]
+    assert hooks and all(h.get("onFailure") == "block" for h in hooks), hooks
+    lock = (REPO_ROOT / "components.lock").read_text()
+    pinned = re.search(r'^\[tools\.claude-code\]\n(?:.*\n)*?version = "([0-9.]+)"', lock, re.M)
+    assert pinned, "components.lock has no [tools.claude-code] version"
+    assert tuple(map(int, pinned.group(1).split("."))) >= (2, 1, 295), pinned.group(1)
+
+
+def test_each_command_is_a_constant_with_no_variable(settings):
+    """The command is the same constant for every guard but its last word, the launcher's name
+    for it. Claude Code runs it through `sh -c` (hooks page, shell form), so it holds nothing
+    the shell would expand or chain: no `$`, backtick, quote, glob, redirection, `;`, `&`, `|`
+    or newline. Its programs are absolute paths: /usr/bin/env, which clears the environment and
+    sets PATH and LANG; /usr/bin/python3 with -I (no PYTHON* variable, no user site, no script
+    directory on the path), -S (no site module) and -B (no bytecode written); the launcher by
+    its absolute path. No variable chooses the interpreter or the script (the plugin's own hooks
+    take theirs from GOVERNANCE_PYTHON; these do not)."""
+    for entry in settings["hooks"]["PreToolUse"]:
+        command = entry["hooks"][0]["command"]
+        assert not re.search(r"[$`'\"*?\[\]<>;&|\n\\(){}~]", command), command
+        words = command.split(" ")
+        assert words[:6] == ["/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "LANG=C.UTF-8",
+                             "/usr/bin/python3", "-I"]
+        assert words[6:9] == ["-S", "-B", LAUNCHER]
+        assert len(words) == 10 and words[9] in {n for n, _, _ in GUARD_HOOKS}
+        assert "GOVERNANCE_PYTHON" not in command and "CLAUDE_PLUGIN_ROOT" not in command
+
+
+def test_the_registrations_are_the_launchers_guards():
+    """Each name the managed file passes is a row of bp-guard-run's GUARDS table, mapped to the
+    guard file GUARD_HOOKS names, and every row is registered: no guard ships unarmed and no
+    registration names a guard the launcher would refuse."""
+    import ast
+    text = (ROOTFS / LAUNCHER.lstrip("/")).read_text()
+    consts = {t.id: ast.literal_eval(n.value) for n in ast.parse(text).body
+              if isinstance(n, ast.Assign) for t in n.targets if isinstance(t, ast.Name)
+              and isinstance(n.value, (ast.Dict, ast.Constant))}
+    assert consts["GUARDS"] == {name: file for name, file, _ in GUARD_HOOKS}
+    assert consts["PYTHON"] == "/usr/bin/python3" and consts["GUARD_DIR"] == "/opt/bp/guards"
+
+
+def test_the_hook_timeout_outlasts_the_launchers_own(settings):
+    """Claude Code's timeout for each hook (seconds) is longer than the launcher's limit on the
+    guard plus its two reaping waits, so a slow guard is answered by the launcher's own refusal
+    with its reason, not by Claude Code's timeout (which onFailure also turns into a block)."""
+    import ast
+    text = (ROOTFS / LAUNCHER.lstrip("/")).read_text()
+    consts = {t.id: n.value.value for n in ast.parse(text).body if isinstance(n, ast.Assign)
+              for t in n.targets if isinstance(t, ast.Name) and isinstance(n.value, ast.Constant)}
+    limit = consts["TIMEOUT_S"] + 2 * consts["REAP_S"]
+    for entry in settings["hooks"]["PreToolUse"]:
+        timeout = entry["hooks"][0]["timeout"]
+        assert isinstance(timeout, int) and not isinstance(timeout, bool)
+        assert limit < timeout == GUARD_TIMEOUT < 600
 
 
 # --- the image -------------------------------------------------------------------------------
