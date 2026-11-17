@@ -30,6 +30,9 @@ pytestmark = pytest.mark.container
 
 STORE_STEPS = REPO_ROOT / "images" / "init" / "rootfs" / "opt" / "bp" / "lib" / "firststart-stores"
 STEPS = sorted(re.sub(r"^\d\d-|\.sh$", "", p.name) for p in STORE_STEPS.glob("[0-9][0-9]-*.sh"))
+# The same names in the order first start runs them (by their two-digit prefix).
+STEPS_IN_ORDER = [re.sub(r"^\d\d-|\.sh$", "", p.name)
+                  for p in sorted(STORE_STEPS.glob("[0-9][0-9]-*.sh"))]
 LOG_LINE = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ (\S+) (.+)$")
 BLOCKING = "bp-test: the real qdrant step is done; blocking"
 
@@ -225,8 +228,11 @@ def test_first_start_resumes_after_kill(stack_factory, tmp_path):
         time.sleep(2)
     assert 200 not in statuses, statuses
     # The reason is the gate, not an accident of some other light.
-    assert any("first-start: down: first-start: not complete: 1 of 2 store steps done; "
-               "not done: qdrant-health-collection" in b for b in bodies), bodies[-1:]
+    # Every store step after the killed one is not done either (Task 2.2 added memory's).
+    not_done = ", ".join(STEPS_IN_ORDER[STEPS_IN_ORDER.index("qdrant-health-collection"):])
+    want = (f"first-start: down: first-start: not complete: 1 of {len(STEPS_IN_ORDER)} store "
+            f"steps done; not done: {not_done}")
+    assert any(want in b for b in bodies), (want, bodies[-1:])
     stop = subprocess.run(["docker", "stop", container(stack, "front")], capture_output=True,
                           text=True, timeout=120)
     assert stop.returncode == 0, stop.stderr

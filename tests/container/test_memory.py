@@ -273,6 +273,9 @@ def test_memory_stays_red_until_a_killed_setup_has_completed(stack):
     assert proc.stdout.strip() == "200", proc.stdout + proc.stderr[-500:]
     reason = "memory: memory-setup has not completed: qdrant: missing collection episodes"
     wait_for(lambda: reason in gateway_health(stack, "/healthz")[1], 90, "memory's red check")
+    # The home app collects the lights on its own clock, so its /healthz follows the
+    # gateway's a moment later. From the first 503 on it must never read 200 again.
+    wait_for(lambda: stack.http("/healthz")[0] == 503, 60, "/healthz turning 503")
 
     stack.compose("start", "memory-setup", check=True)
     time.sleep(0.2)
@@ -317,7 +320,9 @@ def test_memory_refuses_placeholder(stack):
              in stack.logs(SERVICE), 90, "the launcher's refusal")
     assert "placeholder" in stack.logs(SERVICE)
     assert gateway_health(stack, "/healthz")[0] == 503
-    assert stack.http("/healthz")[0] != 200
+    # The home app collects the lights on its own clock: its /healthz follows a moment later.
+    wait_for(lambda: stack.http("/healthz")[0] == 503, 60, "/healthz turning 503")
+    assert "memory: down: " in stack.http("/healthz")[1]
 
     proc = stack.run("init", ["-c", WRITE_SECRET], entrypoint="sh",
                      stdin=secrets.token_urlsafe(32) + "\n")
