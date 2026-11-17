@@ -83,6 +83,13 @@ RUN set -eu; \
 
 # memory's finished tree (dist/, db/, the production node_modules), built above.
 COPY --from=builder /opt/bp/memory /opt/bp/memory
+# better-sqlite3's prebuilt binding (build/third-party.lock), unpacked in the
+# builder: it must be here, a regular file owned by root, and not writable by group or others
+# (so by no service user; the loop below checks every service uid as well).
+RUN set -eu; f=/opt/bp/memory/node_modules/better-sqlite3/build/Release/better_sqlite3.node; \
+    [ -f "$f" ] && [ ! -L "$f" ] || { echo "no better-sqlite3 binding at $f" >&2; exit 1; }; \
+    [ -n "$(find "$f" -user 0 -group 0 ! -perm -0020 ! -perm -0002)" ] \
+      || { echo "$f is not owned by root or is not writable only by root" >&2; exit 1; }
 
 # The gateway, its self-check, the bounded runner and Docker's health check: the
 # -python-services image's own files (one file of each; Revision 8 step A, reviews 1-5).

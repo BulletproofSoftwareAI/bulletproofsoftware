@@ -7,6 +7,8 @@
 #
 # Usage:
 #   memory.sh SRC DEST COMMIT BUILD_DIR
+#   memory.sh --check-prebuilt THIRD_PARTY_LOCK ARCH ABI
+#     (the prebuilt binding's asset check alone, as step 5 runs it; tests/build)
 #     SRC        the staged source (build/stage_component.py memory)
 #     DEST       install root, /opt/bp/memory
 #     COMMIT     the commit pinned in the Dockerfile (equal to components.lock)
@@ -20,14 +22,16 @@
 #   3. npm ci --ignore-scripts from that lock: every tarball checked against its integrity, no
 #      lifecycle script of any package run.
 #   4. The lock's own TypeScript compiler builds dist/; then npm prune --omit=dev.
-#   5. dist/, db/, the production node_modules, package.json, LICENSE and NOTICE are copied to
+#   5. better-sqlite3's binding (the proof engine's SQLite, a native addon that npm ci builds
+#      no binding for): its own prebuilt release asset, pinned by size and sha256 in
+#      build/third-party.lock (conductor's ruling, 2026-11-17). The pin's version must equal
+#      the package-lock's better-sqlite3, and its asset must be for this Node's ABI
+#      (process.versions.modules) and for glibc Linux on this architecture. fetch_verified.py
+#      unpacks only build/Release/better_sqlite3.node into node_modules/better-sqlite3; no
+#      script from the archive runs, and nothing is compiled. An in-memory database must open.
+#   6. dist/, db/, the production node_modules, package.json, LICENSE and NOTICE are copied to
 #      DEST; nothing of the development tree is.
-#   6. bulletproof-memory-init answers --help with the stack's Node.
-#
-# Known gap (reported for Task 2.2, not bridged): better-sqlite3, a production dependency of
-# the proof engine, is a native addon whose binding its install script would fetch or compile.
-# With --ignore-scripts no binding is built, so this tree serves bulletproof-memory-init (pg
-# only) but not a server with PROOF_STATE_DIR set. The script says so on its last line.
+#   7. bulletproof-memory-init answers --help with the stack's Node.
 set -eu
 LC_ALL=C
 export LC_ALL
@@ -36,6 +40,31 @@ die() {
   printf 'memory.sh: %s\n' "$*" >&2
   exit 1
 }
+
+# The asset for ARCH (amd64 or arm64) in the third-party lock must be better-sqlite3's own
+# release file for Node ABI ABI on glibc Linux: node-v<ABI>-linux-<arm64|x64>.
+check_prebuilt() {
+  python3 -I - "$1" "$2" "$3" <<'EOF'
+import sys, tomllib
+lock, arch, abi = sys.argv[1], sys.argv[2], sys.argv[3]
+entry = tomllib.load(open(lock, "rb"))["better-sqlite3"]
+platform = {"arm64": "linux-arm64", "amd64": "linux-x64"}.get(arch)
+if platform is None or not abi.isdigit():
+    sys.exit(f"memory.sh: unsupported architecture {arch!r} or ABI {abi!r}")
+version = entry["version"]
+url = entry["files"][arch]["url"]
+name = url.rsplit("/", 1)[-1]
+if f"-node-v{abi}-" not in name:
+    sys.exit(f"memory.sh: the pinned better-sqlite3 asset {name} is not built for Node ABI {abi}")
+if name != f"better-sqlite3-v{version}-node-v{abi}-{platform}.tar.gz":
+    sys.exit(f"memory.sh: the pinned better-sqlite3 asset {name} is not the glibc {platform} asset")
+EOF
+}
+
+if [ "$#" -eq 4 ] && [ "$1" = "--check-prebuilt" ]; then
+  check_prebuilt "$2" "$3" "$4"
+  exit 0
+fi
 
 [ "$#" -eq 4 ] || die "usage: memory.sh SRC DEST COMMIT BUILD_DIR"
 SRC=$1
@@ -67,6 +96,32 @@ for dev in typescript vitest tsx fast-check; do
   [ ! -e "node_modules/$dev" ] || die "a development package survived the prune: $dev"
 done
 
+case $(uname -m) in
+  aarch64 | arm64) ARCH=arm64 ;;
+  x86_64 | amd64) ARCH=amd64 ;;
+  *) die "unsupported machine $(uname -m)" ;;
+esac
+ABI=$(node -p process.versions.modules)
+check_prebuilt "$B/third-party.lock" "$ARCH" "$ABI"
+python3 -I - "$WORK/package-lock.json" "$B/third-party.lock" <<'EOF'
+import json, sys, tomllib
+locked = json.load(open(sys.argv[1]))["packages"]["node_modules/better-sqlite3"]["version"]
+pinned = tomllib.load(open(sys.argv[2], "rb"))["better-sqlite3"]["version"]
+if locked != pinned:
+    sys.exit(f"memory.sh: memory locks better-sqlite3 {locked}, build/third-party.lock pins "
+             f"{pinned}: review the prebuilt pin")
+EOF
+[ ! -e node_modules/better-sqlite3/build ] || die "better-sqlite3 already has a build directory"
+python3 -I "$B/fetch_verified.py" "$B/third-party.lock" better-sqlite3 "$ARCH" \
+  "$WORK/node_modules/better-sqlite3" --member build/Release/better_sqlite3.node
+node -e "
+const Database = require('./node_modules/better-sqlite3');
+const db = new Database(':memory:');
+const row = db.prepare('SELECT sqlite_version() AS v').get();
+db.close();
+console.log('memory.sh: better-sqlite3 opens a database (SQLite ' + row.v + ', Node ABI ' + process.versions.modules + ')');
+"
+
 mkdir -p "$DEST"
 cp -R "$WORK/dist" "$DEST/dist"
 cp -R "$WORK/db" "$DEST/db"
@@ -77,8 +132,4 @@ cd /
 rm -rf "$WORK"
 
 node "$DEST/dist/store-init.js" --help >/dev/null || die "bulletproof-memory-init does not run"
-if [ -e "$DEST/node_modules/better-sqlite3/build/Release/better_sqlite3.node" ]; then
-  echo "memory.sh: installed at $COMMIT; better-sqlite3's binding is present"
-else
-  echo "memory.sh: installed at $COMMIT; better-sqlite3 has no binding (--ignore-scripts): the proof engine cannot open its database"
-fi
+echo "memory.sh: installed at $COMMIT"
