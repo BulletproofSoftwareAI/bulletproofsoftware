@@ -8,8 +8,42 @@
 # digest, with the one Python runtime installed from build/wolfi-python.lock
 # (docs/base-images.md: the accept test and every package's cooldown rule).
 # init itself needs only POSIX sh and the BusyBox tools; sharing the base and
-# the Python runtime keeps one patch cycle for every role image, and Milestone
-# 2's database and Qdrant inits run in Python here.
+# the Python runtime keeps one patch cycle for every role image. The store steps
+# (`init stores`, the firststart service; Task 2.1) run in Python here: the
+# Qdrant step with the standard library, the Postgres step with pg8000 from the
+# stores-builder stage's venv.
+
+# --- stores-builder: the store steps' pg8000 venv; pip lives only here ----------
+# It runs on the target platform, from the same base digest. The venv holds
+# exactly images/init/requirements.txt: pg8000 and its closure, each wheel
+# checked against its SHA-256, no dependency pip would pick by itself; then pip
+# check, then pip itself is removed, and the venv must import pg8000.
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:d69a74aa929a006d05880a9287fbbf89aa278d55d7239955331f239122824ba6 AS stores-builder
+
+ARG TARGETARCH
+RUN --mount=type=bind,from=bpbuild,source=check_arch.sh,target=/tmp/bp-build/check_arch.sh \
+    sh /tmp/bp-build/check_arch.sh
+
+RUN --mount=type=bind,from=bpbuild,source=install_wolfi_python.sh,target=/tmp/bp-build/install_wolfi_python.sh \
+    --mount=type=bind,from=bpbuild,source=wolfi-python.lock,target=/tmp/bp-build/wolfi-python.lock \
+    sh /tmp/bp-build/install_wolfi_python.sh /tmp/bp-build/wolfi-python.lock
+
+RUN --mount=type=bind,source=requirements.txt,target=/tmp/bp-init/requirements.txt \
+    set -eu; \
+    python3 -I -m venv /opt/bp/venv; \
+    py=/opt/bp/venv/bin/python3; \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_INPUT=1 "$py" -I -m pip install --no-cache-dir \
+      --require-hashes --only-binary=:all: --no-deps -r /tmp/bp-init/requirements.txt; \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 "$py" -I -m pip check; \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 "$py" -I -m pip uninstall --yes pip; \
+    left=$(find /opt/bp/venv \( -name pip -o -name 'pip[0-9]*' -o -name 'pip-*' \
+      -o -name 'setuptools*' -o -name '*.whl' \) -print); \
+    [ -z "$left" ] || { echo "pip is still in the venv: $left" >&2; exit 1; }; \
+    "$py" -I -m compileall -q /opt/bp/venv/lib >/dev/null; \
+    cd / && "$py" -I -c "import pg8000, pg8000.native, scramp; \
+print('stores-builder: pg8000', pg8000.__version__)"
+
+# --- runtime -------------------------------------------------------------------
 FROM cgr.dev/chainguard/wolfi-base:latest@sha256:d69a74aa929a006d05880a9287fbbf89aa278d55d7239955331f239122824ba6
 
 # The architecture guard runs first: the build stops on anything but amd64 or
@@ -42,11 +76,15 @@ RUN set -eu; py=/usr/lib/python3.14; \
       -o -name '*.whl' \) -not -path '/proc/*' -not -path '/sys/*' 2>/dev/null); \
     if [ -n "$left" ]; then echo "left behind: $left" >&2; exit 1; fi
 
-# init's own user; the secret groups (7001-7004) come from compose group_add.
+# init's own user; the secret groups (7001-7007, secret-groups) come from compose group_add.
 RUN addgroup -S -g 7000 bpinit \
  && adduser -S -D -H -u 7000 -G bpinit -h /nonexistent -s /sbin/nologin bpinit
 
 COPY rootfs/ /
+
+# The store steps' venv (pg8000 and its closure, no pip), from stores-builder;
+# lib/pg-health-role runs with its interpreter.
+COPY --from=stores-builder /opt/bp/venv /opt/bp/venv
 
 # Pre-create every volume's mount point with the owner and mode in
 # volume-owners: init is the first container to mount each empty volume, so
@@ -69,6 +107,12 @@ RUN set -eu; \
     if [ "$want" != "$have" ]; then \
       echo "volume-owners creates [$have] but volume-mounts lists [$want]" >&2; exit 1; \
     fi
+
+# firststart mounts the state volume at /state (Task 2.1). A mount point the image
+# lacks is root 0755, and an empty volume takes its owner from the mount point of
+# the first container that mounts it, so /state gets volume-owners' row too
+# (measured 2026-11-15).
+RUN mkdir -p /state && chown 7000:7000 /state && chmod 0700 /state
 
 USER 7000:7000
 ENTRYPOINT ["/opt/bp/bin/init"]

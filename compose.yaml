@@ -57,9 +57,10 @@ services:
     # init's uid; group_add holds every secret group (secret-groups) so it can
     # chgrp each secret to its service.
     user: "7000:7000"
-    group_add: ["7001", "7002", "7003", "7004", "7005", "7006"]
-    # M1 init touches no service over the network; M2 joins "internal" for the
-    # database and Qdrant inits.
+    group_add: ["7001", "7002", "7003", "7004", "7005", "7006", "7007"]
+    # init touches no service over the network: it generates the secrets the
+    # stores read, so it ends before they start. The steps that talk to a store
+    # run in firststart, below.
     network_mode: none
     tmpfs:
       - /tmp
@@ -74,6 +75,38 @@ services:
       - {type: volume, source: valkey-data, target: /mnt/volumes/valkey-data, read_only: true}
       - {type: volume, source: event-router-data, target: /mnt/volumes/event-router-data, read_only: true}
       - {type: volume, source: work, target: /mnt/volumes/work, read_only: true}
+      - {type: volume, source: state, target: /mnt/volumes/state, read_only: true}
+
+  # firststart (Task 2.1): the second one-shot, on the init image. `init stores`
+  # runs each store step (/opt/bp/lib/firststart-stores/NN-<name>.sh) once and
+  # marks it done in /state/firststart (markers and a log); a marked step is
+  # skipped unless its .check fails, so a replaced store volume gets its role or
+  # collection back on the next up. It runs after init and once Postgres and
+  # Qdrant are healthy; python-services, and front through it, wait for it to
+  # complete, so 8080 does not answer on a half-initialised stack. A hand
+  # `docker start` of front skips that wait (a known limit until Task 3.1).
+  firststart:
+    <<: *hardening
+    image: ${BP_INIT_IMAGE:?use --env-file images.lock for a release or --env-file dev.env for a local build}
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-firststart
+    restart: "no"
+    command: ["stores"]
+    # init's uid (it owns /state, volume-owners) and only its own secret group:
+    # copies of the Postgres superuser and probe passwords and Qdrant's key.
+    user: "7000:7000"
+    group_add: ["7007"]
+    tmpfs:
+      - /tmp
+    volumes:
+      - {type: volume, source: state, target: /state}
+      - {type: volume, source: secrets, target: /secrets/firststart, read_only: true, volume: {subpath: firststart}}
+    networks: [internal]
+    depends_on:
+      <<: *after-init
+      postgres:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
 
   postgres:
     <<: *hardening
@@ -89,12 +122,18 @@ services:
     # bp_health, the home app's probe-only role (Task 1.7, plan Revision 6, call
     # 1): LOGIN, and no other attribute or grant. init has no network and ends
     # before the stores start, so an initdb .sql step creates it, in this
-    # container and only on a fresh volume (a volume made before has no such
-    # role: the light is red with a fix line; Task 2.1 owns the reconcile).
+    # container and only on a fresh volume. On every volume, fresh or older,
+    # firststart's 10-postgres-health-role step reconciles it (Task 2.1): the
+    # role is created if missing and its attributes and password are set, with
+    # the same attribute clause (lib/pg-health-role CLAUSE; the two are pinned
+    # equal by tests/unit/test_init_scripts.py).
     # printf is a shell builtin and writes the step to a tmpfs owned by 999,
     # umask 077, so the password never reaches an argv, the environment or an
-    # image layer. The step turns statement logging off for its own session, so
-    # a failing CREATE ROLE cannot copy the password into the server log. psql
+    # image layer. The step turns off every statement logger its session can
+    # (the same list as lib/pg-health-role's LOGGING_OFF: statement, error,
+    # duration and sampling logging) and checks each with current_setting; a
+    # setting that did not take effect divides by zero, so with ON_ERROR_STOP the
+    # step stops before CREATE ROLE and the server never logs the password. psql
     # ends each statement at \g instead of a semicolon (a semicolon in this
     # script would read as a command separator to tests/unit/test_compose_config.py).
     # verified (2026-11-14, compose up of the stack): the entrypoint runs the
@@ -107,7 +146,7 @@ services:
       - -c
       - >-
         umask 077 &&
-        printf "SET log_statement = 'none' \\\\g\nSET log_min_error_statement = 'panic' \\\\g\nCREATE ROLE bp_health LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 4 PASSWORD '%s' \\\\g\n"
+        printf "\\\\set ON_ERROR_STOP on\nSET log_statement = 'none' \\\\g\nSET log_min_error_statement = 'panic' \\\\g\nSET log_min_duration_statement = '-1' \\\\g\nSET log_min_duration_sample = '-1' \\\\g\nSET log_statement_sample_rate = '0' \\\\g\nSET log_transaction_sample_rate = '0' \\\\g\nSET log_duration = 'off' \\\\g\nSELECT 1 / (current_setting('log_statement') = 'none' AND current_setting('log_min_error_statement') = 'panic' AND current_setting('log_min_duration_statement')::float8 = -1 AND current_setting('log_min_duration_sample')::float8 = -1 AND current_setting('log_statement_sample_rate')::float8 = 0 AND current_setting('log_transaction_sample_rate')::float8 = 0 AND current_setting('log_duration') = 'off')::int \\\\g\nCREATE ROLE bp_health LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 4 PASSWORD '%s' \\\\g\n"
         "$$(cat /secrets/postgres/bp-health)" > /docker-entrypoint-initdb.d/10-bp-health.sql &&
         exec docker-entrypoint.sh postgres
     environment:
@@ -295,6 +334,9 @@ services:
         condition: service_healthy
       valkey:
         condition: service_healthy
+      # The store steps have run (Task 2.1); front waits for python-services.
+      firststart:
+        condition: service_completed_successfully
     healthcheck:
       <<: *health
       # The image's check exercises each service it supervises.
@@ -388,3 +430,5 @@ volumes:
   valkey-data: {}
   event-router-data: {}
   work: {}
+  # firststart's markers and log (Task 2.1): written by firststart only.
+  state: {}

@@ -11,12 +11,17 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import http.server
 import json
 import os
 import re
+import shutil
+import signal
 import stat
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -29,6 +34,13 @@ SHARED_STEP = ROOTFS / "lib" / "firststart" / "20-shared-secrets.sh"
 TOKEN_STEP = ROOTFS / "lib" / "firststart" / "30-qdrant-token.sh"
 QDRANT_TOKEN = ROOTFS / "lib" / "qdrant-token"
 RUNNER = ROOTFS / "bin" / "init"
+STORE_STEPS = ROOTFS / "lib" / "firststart-stores"
+QDRANT_STEP = STORE_STEPS / "20-qdrant-health-collection.sh"
+QDRANT_CHECK = STORE_STEPS / "20-qdrant-health-collection.check"
+QDRANT_COLLECTION = ROOTFS / "lib" / "qdrant-collection"
+PG_STEP = STORE_STEPS / "10-postgres-health-role.sh"
+PG_CHECK = STORE_STEPS / "10-postgres-health-role.check"
+PG_ROLE = ROOTFS / "lib" / "pg-health-role"
 HEALTH = ROOTFS / "bin" / "healthcheck"
 PLACEHOLDERS = ROOTFS / "etc" / "placeholders.txt"
 SHELLS = ("/bin/sh", "/bin/dash")
@@ -68,9 +80,9 @@ class Env:
         env.update(self.extra)
         return env
 
-    def run(self, script: Path, *args: str) -> subprocess.CompletedProcess:
+    def run(self, script: Path, *args: str, timeout: float = 60) -> subprocess.CompletedProcess:
         return subprocess.run([self.shell, str(script), *args], env=self.environ(),
-                              capture_output=True, text=True, timeout=60)
+                              capture_output=True, text=True, timeout=timeout)
 
 
 @pytest.fixture(params=SHELLS)
@@ -188,6 +200,22 @@ def test_runner_refuses_no_steps_a_missing_dir_and_arguments(env, steps):
     assert proc.returncode == 2 and "is missing" in proc.stderr
     proc = env.run(RUNNER, "extra")
     assert proc.returncode == 2 and "takes no arguments" in proc.stderr
+    # Task 2.1, call 1: the one argument `stores` is accepted (the store steps, below);
+    # anything else, and `stores` with anything after it, is still refused before any step.
+    log = env.tmp / "log"
+    write_step(steps, "00-a.sh", f"echo a >> {log}")
+    env.extra["BP_FIRSTSTART_DIR"] = str(steps)
+    for args in (["extra"], ["stores", "extra"], ["--stores"], ["STORES"], ["stores", "stores"],
+                 [""]):
+        proc = env.run(RUNNER, *args)
+        assert proc.returncode == 2 and "takes no arguments other than stores" in proc.stderr, args
+    assert not log.exists(), "a refused call ran a step"
+    state = env.tmp / "state"
+    state.mkdir()
+    env.extra["BP_STATE_DIR"] = str(state)
+    proc = env.run(RUNNER, "stores")
+    assert proc.returncode == 0, proc.stderr
+    assert log.read_text().split() == ["a"]
 
 
 def test_runner_runs_the_real_steps(env, tmp_path):
@@ -451,7 +479,11 @@ def test_shipped_tables_name_the_bphome_credentials():
                 if line.strip() and not line.lstrip().startswith("#")]
     assert rows("shared-secrets") == [["postgres", "bp-health", "bphome"],
                                       ["valkey", "health", "bphome"],
-                                      ["project-state", "token", "bphome"]]
+                                      ["project-state", "token", "bphome"],
+                                      # Task 2.1, spec call 3: the store steps' copies.
+                                      ["postgres", "superuser", "firststart"],
+                                      ["postgres", "bp-health", "firststart"],
+                                      ["qdrant", "api-key", "firststart"]]
     assert ["project-state", "token"] in rows("secrets")
     assert rows("derived-secrets") == [["bphome", "qdrant-token"]]
     assert ["postgres", "bp-health"] in rows("secrets") and ["valkey", "health"] in rows("secrets")
@@ -460,11 +492,1187 @@ def test_shipped_tables_name_the_bphome_credentials():
     assert re.search(r'^DEST = \("bphome", "qdrant-token"\)$', script, re.M)
 
 
-@pytest.mark.parametrize("script", [RUNNER, HEALTH, STEP, SHARED_STEP, TOKEN_STEP],
-                         ids=lambda p: p.name)
+@pytest.mark.parametrize("script", [RUNNER, HEALTH, STEP, SHARED_STEP, TOKEN_STEP, QDRANT_STEP,
+                                    QDRANT_CHECK, PG_STEP, PG_CHECK], ids=lambda p: p.name)
 def test_init_shell_scripts_are_posix_sh_and_clean_under_shellcheck(script):
     assert script.read_text().startswith("#!/bin/sh\n")
     assert os.access(script, os.X_OK)
     proc = subprocess.run(["shellcheck", "-s", "sh", str(script)], capture_output=True,
                           text=True, timeout=60)
     assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+# --- the runner's stores mode (Task 2.1) ---------------------------------------------
+#
+# `init stores` runs /opt/bp/lib/firststart-stores/NN-<name>.sh once each: a step that
+# exits 0 gets the marker <state>/firststart/<name>.done (temporary file in the same
+# directory, flush, rename), and a marked step is skipped unless its NN-<name>.check
+# exits non-zero. Every event is one line of <state>/firststart/log. Each test step
+# appends a line to effects/<name> as its first action, so the effects directory records
+# which steps really ran, independently of the runner's own log.
+
+LOG_CAP = 256 * 1024
+TIME = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"
+LOG_LINE = re.compile(rf"^{TIME} ([a-z0-9][a-z0-9-]*|-) "
+                      r"(start|done|failed [0-9]+|skipped|stale|unknown-marker"
+                      r"|check-timeout [0-9]+|check-error|unrecognised-markers [0-9]+)$")
+MARK = re.compile(rf"^{TIME}\n$")
+
+
+class Stores:
+    """A store-step directory, a state directory and the effects record, for one test."""
+
+    def __init__(self, env: Env):
+        self.env = env
+        self.dir = env.tmp / "firststart-stores"
+        self.dir.mkdir()
+        self.state = env.tmp / "state"
+        self.state.mkdir()
+        self.marks = self.state / "firststart"
+        self.log = self.marks / "log"
+        self.effects = env.tmp / "effects"
+        self.effects.mkdir()
+        env.extra.update(BP_FIRSTSTART_DIR=str(self.dir), BP_STATE_DIR=str(self.state))
+
+    def step(self, file: str, body: str = "", check: str | None = None) -> None:
+        name = file[3:-3]
+        write_step(self.dir, file, f'echo run >> "{self.effects}/{name}"\n{body}')
+        if check is not None:
+            write_step(self.dir, file[:-3] + ".check", check)
+
+    def runs(self, name: str) -> int:
+        f = self.effects / name
+        return len(f.read_text().splitlines()) if f.exists() else 0
+
+    def marker(self, name: str) -> Path:
+        return self.marks / f"{name}.done"
+
+    def run(self) -> subprocess.CompletedProcess:
+        return self.env.run(RUNNER, "stores")
+
+    def run_bounded(self, timeout: float = 15) -> subprocess.CompletedProcess:
+        """``run`` with a short limit: a runner that blocks fails the test instead of
+        hanging it."""
+        try:
+            return self.env.run(RUNNER, "stores", timeout=timeout)
+        except subprocess.TimeoutExpired:
+            pytest.fail(f"init stores did not finish within {timeout} s")
+
+    def events(self) -> list[tuple[str, str]]:
+        """The log as (name, event) pairs; every line must have the logged shape."""
+        if not self.log.exists():
+            return []
+        out = []
+        for line in self.log.read_text().splitlines():
+            m = LOG_LINE.match(line)
+            assert m, f"malformed first-start log line {line!r}"
+            out.append((m.group(1), m.group(2)))
+        return out
+
+    def hidden(self) -> list[str]:
+        """Dot files in the marker directory (a temporary marker left behind)."""
+        return sorted(p.name for p in self.marks.iterdir() if p.name.startswith("."))
+
+
+@pytest.fixture
+def stores(env) -> Stores:
+    return Stores(env)
+
+
+def test_stores_runs_each_step_once_and_skips_marked_steps(stores):
+    stores.step("10-alpha.sh")
+    stores.step("20-beta.sh")
+    write_step(stores.dir, "README", f'echo never >> "{stores.effects}/readme"')
+    first = stores.run()
+    assert first.returncode == 0, first.stderr
+    assert (stores.runs("alpha"), stores.runs("beta"), stores.runs("readme")) == (1, 1, 0)
+    for name in ("alpha", "beta"):
+        assert MARK.match(stores.marker(name).read_text()), name
+    assert stores.events() == [("alpha", "start"), ("alpha", "done"),
+                               ("beta", "start"), ("beta", "done")]
+    assert first.stderr.splitlines()[-1] == \
+        "init: first start of the stores complete (2 steps: 2 run, 0 skipped)"
+    again = stores.run()
+    assert again.returncode == 0, again.stderr
+    assert (stores.runs("alpha"), stores.runs("beta")) == (1, 1)
+    assert stores.events()[4:] == [("alpha", "skipped"), ("beta", "skipped")]
+    assert again.stderr.splitlines()[-1] == \
+        "init: first start of the stores complete (2 steps: 0 run, 2 skipped)"
+    assert not (stores.marks / "log.1").exists()
+    assert stores.hidden() == []
+
+
+def test_stores_runner_killed_inside_a_step_leaves_no_marker(stores):
+    """The kill nearest the marker that a test can place without hooking the runner: the
+    runner is SIGKILLed from the step's last line, with the step's work done. No marker
+    (nor any final name) exists, at the step's end or after the kill; the later step has
+    not run. The next run redoes the step in full and its marker is complete. What a kill
+    during the marker's own write leaves (temporary files, no final name) is covered by
+    test_stores_leftover_temporary_markers_never_count_and_are_cleaned."""
+    gate = stores.env.tmp / "kill-the-runner"
+    gate.touch()
+    at_end = stores.env.tmp / "at-step-end"
+    stores.step("10-alpha.sh",
+                f'ls -a "{stores.marks}" > "{at_end}"\n'
+                f'if [ -e "{gate}" ]; then kill -KILL "$PPID"; sleep 5; fi')
+    stores.step("20-beta.sh")
+    killed = stores.run()
+    assert killed.returncode == -9, (killed.returncode, killed.stderr)
+    assert "alpha.done" not in at_end.read_text().split(), "marked before the step ended"
+    assert stores.runs("alpha") == 1 and stores.runs("beta") == 0
+    assert not stores.marker("alpha").exists()
+    assert stores.events() == [("alpha", "start")]
+    gate.unlink()
+    rerun = stores.run()
+    assert rerun.returncode == 0, rerun.stderr
+    assert (stores.runs("alpha"), stores.runs("beta")) == (2, 1)
+    assert MARK.match(stores.marker("alpha").read_text()), "the marker is not complete"
+    assert stores.hidden() == []
+
+
+def test_stores_leftover_temporary_markers_never_count_and_are_cleaned(stores):
+    """What a run killed while writing a marker can leave: temporary files, empty or with
+    partial content, and no final name. They are never taken for a marker (the step still
+    runs), the next run removes them, and the final marker it writes is complete."""
+    stores.step("10-alpha.sh")
+    stores.marks.mkdir()
+    (stores.marks / ".alpha.done.tmp.12345").write_text("2026-")
+    (stores.marks / ".alpha.done.tmp.999").write_text("")
+    proc = stores.run()
+    assert proc.returncode == 0, proc.stderr
+    assert stores.runs("alpha") == 1, "a temporary file was taken for the marker"
+    assert MARK.match(stores.marker("alpha").read_text())
+    assert stores.hidden() == [], "a leftover temporary marker was not cleaned"
+    assert stores.events() == [("alpha", "start"), ("alpha", "done")]
+
+
+def test_stores_leftover_write_probes_and_check_results_are_cleaned(stores):
+    """What a run killed between creating its write probe (or a check's result file) and
+    removing it leaves: the next run removes those too, so kills never accumulate files in
+    the state volume."""
+    stores.step("10-alpha.sh")
+    stores.marks.mkdir()
+    (stores.marks / ".probe.4242").write_text("")
+    (stores.marks / ".check-result.4242").write_text("exit 0\n")
+    (stores.marks / ".check-result.4242.tmp").write_text("exit")
+    proc = stores.run()
+    assert proc.returncode == 0, proc.stderr
+    assert stores.hidden() == [], "a leftover probe or check result was not cleaned"
+    assert stores.events() == [("alpha", "start"), ("alpha", "done")]
+
+
+def test_stores_failing_step_stops_the_run_and_is_not_marked(stores):
+    gate = stores.env.tmp / "beta-fails"
+    gate.touch()
+    stores.step("10-alpha.sh")
+    stores.step("20-beta.sh", f'if [ -e "{gate}" ]; then exit 7; fi')
+    stores.step("30-gamma.sh")
+    proc = stores.run()
+    assert proc.returncode == 7
+    assert "20-beta.sh failed with exit code 7; first start stopped" in proc.stderr
+    assert (stores.runs("alpha"), stores.runs("beta"), stores.runs("gamma")) == (1, 1, 0)
+    assert stores.marker("alpha").exists() and not stores.marker("beta").exists()
+    assert stores.events() == [("alpha", "start"), ("alpha", "done"), ("beta", "start"),
+                               ("beta", "failed 7")]
+    gate.unlink()
+    proc = stores.run()
+    assert proc.returncode == 0, proc.stderr
+    assert (stores.runs("alpha"), stores.runs("beta"), stores.runs("gamma")) == (1, 2, 1)
+    assert stores.events()[4:] == [("alpha", "skipped"), ("beta", "start"), ("beta", "done"),
+                                   ("gamma", "start"), ("gamma", "done")]
+
+
+def test_stores_stale_marker_with_a_failing_check_reruns_the_step(stores):
+    ok = stores.env.tmp / "store-ok"
+    fail = stores.env.tmp / "alpha-fails"
+    stores.step("10-alpha.sh", f'if [ -e "{fail}" ]; then exit 4; fi',
+                check=f'echo checked >> "{stores.effects}/alpha-check"\n[ -e "{ok}" ]')
+    stores.step("20-beta.sh")
+    # No marker yet: the step runs and the check is not consulted.
+    assert stores.run().returncode == 0
+    assert (stores.runs("alpha"), stores.runs("alpha-check")) == (1, 0)
+    # A marker and a passing check: skipped.
+    ok.touch()
+    assert stores.run().returncode == 0
+    assert (stores.runs("alpha"), stores.runs("alpha-check")) == (1, 1)
+    # A marker and a failing check (the store lost what the step made): stale, rerun, marked.
+    ok.unlink()
+    stores.marker("alpha").write_text("old\n")
+    proc = stores.run()
+    assert proc.returncode == 0, proc.stderr
+    assert (stores.runs("alpha"), stores.runs("alpha-check"), stores.runs("beta")) == (2, 2, 1)
+    assert MARK.match(stores.marker("alpha").read_text()), "the stale marker was not replaced"
+    assert stores.events()[-4:] == [("alpha", "stale"), ("alpha", "start"), ("alpha", "done"),
+                                    ("beta", "skipped")]
+    # A stale step whose rerun fails is left unmarked, so the next start tries again.
+    fail.touch()
+    proc = stores.run()
+    assert proc.returncode == 4
+    assert not stores.marker("alpha").exists(), "a failed rerun left the step marked done"
+    assert stores.events()[-3:] == [("alpha", "stale"), ("alpha", "start"), ("alpha", "failed 4")]
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def test_stores_check_that_never_returns_is_killed_and_keeps_the_marker(stores):
+    """Review S1 finding 2: a .check that never returns is killed, with its children, after
+    BP_CHECK_TIMEOUT seconds; that is a runner error (exit 6, logged "check-timeout"), the
+    marker is kept and the step is not rerun, and no later step runs."""
+    pids = stores.env.tmp / "check-pids"
+    stores.step("10-alpha.sh", check=(
+        f'echo $$ >> "{pids}"\n'
+        f"/bin/sh -c 'echo $$ >> \"{pids}\"; while :; do :; done' &\n"
+        "while :; do :; done"))
+    stores.step("20-beta.sh")
+    stores.marks.mkdir()
+    stores.marker("alpha").write_text("2026-01-01T00:00:00Z\n")
+    stores.env.extra["BP_CHECK_TIMEOUT"] = "2"
+    started = time.monotonic()
+    left: list[int] = []
+    try:
+        proc = stores.run_bounded(timeout=20)
+        elapsed = time.monotonic() - started
+    finally:
+        found = [int(p) for p in pids.read_text().split()] if pids.exists() else []
+        deadline = time.monotonic() + 3
+        while any(alive(p) for p in found) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        left = [p for p in found if alive(p)]
+        for p in left:
+            os.kill(p, signal.SIGKILL)
+    assert len(found) == 2, f"the check and its child did not both start: {found}"
+    assert left == [], f"the check or its child was left running: {left}"
+    assert proc.returncode == 6, (proc.returncode, proc.stderr)
+    assert "check of 10-alpha.sh did not finish within 2 s" in proc.stderr
+    assert elapsed < 15, elapsed
+    assert stores.marker("alpha").read_text() == "2026-01-01T00:00:00Z\n", "the marker changed"
+    assert (stores.runs("alpha"), stores.runs("beta")) == (0, 0)
+    assert stores.events() == [("alpha", "check-timeout 2")]
+
+
+def test_stores_check_timeout_kills_a_detached_grandchild(stores):
+    """Review S1 finding 2, loop 2: the time limit kills the check's whole process group,
+    including a grandchild the check detached (its parent exits, so it is no longer the
+    check's child and pgrep -P cannot find it). The grandchild writes a heartbeat; once
+    the runner has returned, the heartbeat must stop."""
+    beat = stores.env.tmp / "heartbeat"
+    pidfile = stores.env.tmp / "grandchild-pid"
+    stores.step("10-alpha.sh", check=(
+        f"( /bin/sh -c 'echo $$ > \"{pidfile}\"; while :; do echo beat >> \"{beat}\"; "
+        f"sleep 0.2; done' & )\n"
+        "while :; do :; done"))
+    stores.marks.mkdir()
+    stores.marker("alpha").write_text("2026-01-01T00:00:00Z\n")
+    stores.env.extra["BP_CHECK_TIMEOUT"] = "2"
+    try:
+        proc = stores.run_bounded(timeout=20)
+        size = beat.stat().st_size if beat.exists() else 0
+        time.sleep(1.2)
+        after = beat.stat().st_size if beat.exists() else 0
+    finally:
+        pid = int(pidfile.read_text()) if pidfile.exists() and pidfile.read_text().strip() else 0
+        survived = bool(pid) and alive(pid)
+        if survived:
+            os.kill(pid, signal.SIGKILL)
+    assert pid, "the detached grandchild never started"
+    assert size > 0, "the grandchild never wrote its heartbeat"
+    assert after == size and not survived, "the detached grandchild survived the time limit"
+    assert proc.returncode == 6, (proc.returncode, proc.stderr)
+    assert stores.marker("alpha").read_text() == "2026-01-01T00:00:00Z\n"
+    assert stores.runs("alpha") == 0
+    assert stores.events() == [("alpha", "check-timeout 2")]
+
+
+def test_stores_check_that_cannot_be_bounded_fails_closed(stores):
+    """Without the means to bound a check (here: no interpreter for the supervisor), the
+    runner stops at once with exit 6, keeps the marker and does not run the step: it
+    never runs a check it cannot stop."""
+    stores.step("10-alpha.sh", check="exit 0")
+    stores.marks.mkdir()
+    stores.marker("alpha").write_text("2026-01-01T00:00:00Z\n")
+    stores.env.extra["BP_PYTHON"] = str(stores.env.tmp / "no-python")
+    proc = stores.run_bounded()
+    assert proc.returncode == 6, (proc.returncode, proc.stderr)
+    assert "cannot run the check of 10-alpha.sh under its time limit" in proc.stderr
+    assert stores.marker("alpha").read_text() == "2026-01-01T00:00:00Z\n"
+    assert stores.runs("alpha") == 0
+
+
+def test_stores_check_that_returns_in_time_is_unaffected_by_the_limit(stores):
+    stores.step("10-alpha.sh", check="sleep 1; exit 0")
+    stores.marks.mkdir()
+    stores.marker("alpha").write_text("2026-01-01T00:00:00Z\n")
+    stores.env.extra["BP_CHECK_TIMEOUT"] = "5"
+    proc = stores.run_bounded()
+    assert proc.returncode == 0, proc.stderr
+    assert stores.events() == [("alpha", "skipped")]
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "abc", "1.5", " 3"])
+def test_stores_refuses_a_bad_check_timeout(stores, value):
+    stores.step("10-alpha.sh")
+    stores.env.extra["BP_CHECK_TIMEOUT"] = value
+    proc = stores.run_bounded()
+    assert proc.returncode == 2, (proc.returncode, proc.stderr)
+    assert "BP_CHECK_TIMEOUT must be a whole number of seconds from 1" in proc.stderr
+    assert stores.runs("alpha") == 0
+
+
+def test_stores_unknown_marker_is_logged_once_per_run_and_kept(stores):
+    stores.step("10-alpha.sh")
+    stores.marks.mkdir()
+    stores.marker("retired").write_text("2026-01-01T00:00:00Z\n")
+    for n in (1, 2):
+        proc = stores.run()
+        assert proc.returncode == 0, proc.stderr
+        assert "unknown marker retired.done (no such store step); kept" in proc.stderr
+        assert stores.events().count(("retired", "unknown-marker")) == n
+    assert stores.marker("retired").read_text() == "2026-01-01T00:00:00Z\n"
+    assert stores.runs("alpha") == 1
+
+
+def test_stores_unknown_marker_with_a_hostile_name_is_counted_not_copied(stores):
+    """Review S1 finding 3: a marker whose name is not a store-step name (here one that
+    carries a newline and a forged log line, and one with a space and a capital) is never
+    written to the log or stderr verbatim: one fixed line counts them. A well-formed
+    unknown name is still logged by name. Every file is kept."""
+    stores.step("10-alpha.sh")
+    stores.marks.mkdir()
+    forged = "x\n2026-01-01T00:00:00Z forged unknown-marker"
+    hostile = [f"{forged}.done", "Bad Name.done"]
+    for n in hostile:
+        (stores.marks / n).write_text("2026-01-01T00:00:00Z\n")
+    stores.marker("retired").write_text("2026-01-01T00:00:00Z\n")
+    proc = stores.run()
+    assert proc.returncode == 0, proc.stderr
+    text = stores.log.read_text()
+    assert "forged" not in text and "Bad" not in text, text
+    assert "forged" not in proc.stderr and "Bad" not in proc.stderr, proc.stderr
+    assert stores.events() == [("retired", "unknown-marker"), ("-", "unrecognised-markers 2"),
+                               ("alpha", "start"), ("alpha", "done")]
+    assert "2 marker files whose names are not store-step names; kept" in proc.stderr
+    for n in hostile + ["retired.done"]:
+        assert (stores.marks / n).exists(), n
+
+
+def test_stores_renumbered_step_keeps_its_marker(stores):
+    """The marker is keyed by the name without NN-, so renumbering does not rerun a step."""
+    stores.step("10-alpha.sh")
+    assert stores.run().returncode == 0
+    (stores.dir / "10-alpha.sh").rename(stores.dir / "40-alpha.sh")
+    proc = stores.run()
+    assert proc.returncode == 0, proc.stderr
+    assert stores.runs("alpha") == 1
+    assert stores.events()[-1] == ("alpha", "skipped")
+
+
+@pytest.mark.parametrize("files, message", [
+    (("10-alpha.sh", "05-beta.sh", "20-alpha.sh"),
+     "duplicate store step name alpha (10-alpha.sh and 20-alpha.sh)"),
+    (("10-alpha.sh", "20-Bad.sh"), "invalid store step name in 20-Bad.sh"),
+    (("10-alpha.sh", "20-.sh"), "invalid store step name in 20-.sh"),
+])
+def test_stores_refuses_bad_step_names_before_anything_runs(stores, files, message):
+    for f in files:
+        write_step(stores.dir, f, f'echo run >> "{stores.effects}/{f}"')
+    proc = stores.run()
+    assert proc.returncode == 2, proc.stderr
+    assert message in proc.stderr
+    assert list(stores.effects.iterdir()) == [], "a step ran before the refusal"
+    assert list(stores.state.iterdir()) == [], "the state directory was written"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes a read-only directory")
+@pytest.mark.parametrize("how", ["state-read-only", "marks-read-only", "log-read-only",
+                                 "state-missing", "state-is-a-link", "marks-is-a-file"])
+def test_stores_unwritable_state_exits_5_before_any_step(stores, how):
+    stores.step("10-alpha.sh")
+    if how == "state-read-only":
+        stores.state.chmod(0o500)
+    elif how == "marks-read-only":
+        stores.marks.mkdir()
+        stores.marks.chmod(0o500)
+    elif how == "log-read-only":
+        stores.marks.mkdir()
+        stores.log.write_text("")
+        stores.log.chmod(0o400)
+    elif how == "state-missing":
+        stores.state.rmdir()
+    elif how == "state-is-a-link":
+        real = stores.env.tmp / "elsewhere"
+        stores.state.rename(real)
+        stores.state.symlink_to(real)
+    elif how == "marks-is-a-file":
+        stores.marks.write_text("")
+    try:
+        proc = stores.run()
+    finally:
+        for p in (stores.state, stores.marks):
+            if p.is_dir() and not p.is_symlink():
+                p.chmod(0o700)
+    assert proc.returncode == 5, (proc.returncode, proc.stderr)
+    assert "init: state directory" in proc.stderr or "init: cannot write" in proc.stderr, \
+        proc.stderr
+    assert stores.runs("alpha") == 0, "a step ran without a writable state directory"
+
+
+def test_stores_log_is_rotated_once_past_256_kib(stores):
+    stores.step("10-alpha.sh")
+    stores.marks.mkdir()
+    full = "x" * (LOG_CAP - 1) + "\n"
+    stores.log.write_text(full)
+    (stores.marks / "log.1").write_text("older\n")
+    proc = stores.run()
+    assert proc.returncode == 0, proc.stderr
+    # Exactly 256 KiB is not past the cap, so "start" is appended to it. That append takes
+    # it past the cap, so "done" goes to a new log and the old one replaces the older log.1.
+    rotated = (stores.marks / "log.1").read_text()
+    assert rotated.startswith(full) and "older" not in rotated
+    assert re.fullmatch(rf"{TIME} alpha start\n", rotated[len(full):])
+    assert stores.events() == [("alpha", "done")]
+    assert sorted(p.name for p in stores.marks.iterdir()) == ["alpha.done", "log", "log.1"]
+
+
+@pytest.mark.parametrize("how", ["log1-link-to-outside-dir", "log1-directory", "log-fifo",
+                                 "log-directory", "log1-link-to-file"])
+def test_stores_refuses_a_log_that_is_not_a_regular_file(stores, how):
+    """Review S1 finding 1: log and log.1 must each be absent or a regular file that is not a
+    link. Anything else exits 5 before any step, writes nothing outside the state directory,
+    and never blocks (a FIFO at log would block the append)."""
+    stores.step("10-alpha.sh")
+    stores.marks.mkdir()
+    outside = stores.env.tmp / "outside"
+    outside.mkdir()
+    full = "x" * LOG_CAP + "x\n"  # past the cap, so a rotation is due
+    if how == "log1-link-to-outside-dir":
+        stores.log.write_text(full)
+        (stores.marks / "log.1").symlink_to(outside)
+    elif how == "log1-directory":
+        stores.log.write_text(full)
+        (stores.marks / "log.1").mkdir()
+    elif how == "log-fifo":
+        os.mkfifo(stores.log)
+    elif how == "log-directory":
+        stores.log.mkdir()
+    elif how == "log1-link-to-file":
+        stores.log.write_text(full)
+        (outside / "file").write_text("outside\n")
+        (stores.marks / "log.1").symlink_to(outside / "file")
+    proc = stores.run_bounded()
+    assert proc.returncode == 5, (proc.returncode, proc.stderr)
+    assert re.search(r"init: first-start log \S+/log(\.1)? is not a regular file", proc.stderr), \
+        proc.stderr
+    assert stores.runs("alpha") == 0, "a step ran with a hostile log in place"
+    assert sorted(p.name for p in outside.iterdir()) == ([] if how != "log1-link-to-file"
+                                                         else ["file"])
+    if how == "log1-link-to-file":
+        assert (outside / "file").read_text() == "outside\n"
+    if how in ("log1-link-to-outside-dir", "log1-directory", "log1-link-to-file"):
+        assert stores.log.read_text() == full, "the log was moved or written"
+
+
+def test_stores_rotation_removes_an_accepted_old_log1_first(stores):
+    """A regular old log.1 is removed and the log renamed onto the free name."""
+    stores.step("10-alpha.sh")
+    stores.marks.mkdir()
+    full = "x" * LOG_CAP + "x\n"
+    stores.log.write_text(full)
+    (stores.marks / "log.1").write_text("older\n")
+    proc = stores.run()
+    assert proc.returncode == 0, proc.stderr
+    assert (stores.marks / "log.1").read_text() == full
+    assert stores.events() == [("alpha", "start"), ("alpha", "done")]
+
+
+def test_stores_empty_or_absent_step_directory(stores):
+    """No store step means nothing to do (exit 0); an unknown marker is still reported. A
+    directory named by BP_FIRSTSTART_DIR that does not exist is an error, as in the default
+    mode; the image's own default directory may be absent (no store step shipped)."""
+    stores.marks.mkdir()
+    stores.marker("retired").write_text("2026-01-01T00:00:00Z\n")
+    proc = stores.run()
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stderr.splitlines()[-1] == \
+        "init: first start of the stores complete (0 steps: 0 run, 0 skipped)"
+    assert stores.events() == [("retired", "unknown-marker")]
+    stores.env.extra["BP_FIRSTSTART_DIR"] = str(stores.env.tmp / "absent")
+    proc = stores.run()
+    assert proc.returncode == 2 and "is missing" in proc.stderr
+    if not Path("/opt/bp/lib/firststart-stores").exists():
+        del stores.env.extra["BP_FIRSTSTART_DIR"]
+        proc = stores.run()
+        assert proc.returncode == 0, proc.stderr
+        assert "(0 steps: 0 run, 0 skipped)" in proc.stderr
+
+
+def test_default_mode_ignores_markers_and_writes_no_state(env, steps):
+    """The four shipped steps run on every start (call 4): the default mode never skips a
+    step, never consults a marker and never writes the state directory, even when one is
+    named."""
+    state = env.tmp / "state"
+    (state / "firststart").mkdir(parents=True)
+    (state / "firststart" / "a.done").write_text("2026-01-01T00:00:00Z\n")
+    env.extra["BP_STATE_DIR"] = str(state)
+    log = env.tmp / "log"
+    write_step(steps, "10-a.sh", f"echo a >> {log}")
+    for _ in range(2):
+        proc = env.run(RUNNER)
+        assert proc.returncode == 0, proc.stderr
+    assert log.read_text().split() == ["a", "a"]
+    assert sorted(p.name for p in (state / "firststart").iterdir()) == ["a.done"]
+
+
+# --- 20-qdrant-health-collection (Task 2.1, spec calls 9 and 16) ----------------------
+#
+# The step makes sure Qdrant has the collection bp_health, which the home app's read-only
+# token is scoped to: GET, and on 404 a PUT with the API key; 409 ("already exists", which
+# Qdrant also answers when the parameters differ: measured 2026-11-15) is success. Its
+# check is GET 200 only. A fake Qdrant on loopback answers from a script per request.
+# The shipped helper has no endpoint override (review of S3, finding 2): it always talks
+# to qdrant:6333. The tests reach the fake through a copy of the helper, written here,
+# whose one ENDPOINT line names the fake; the wrapper runs it through
+# BP_QDRANT_COLLECTION. The image never ships such a copy.
+
+COLLECTION_PATH = "/collections/bp_health"
+COLLECTION_BODY = {"vectors": {"size": 1, "distance": "Dot"}}
+
+
+class FakeQdrant:
+    """HTTP on 127.0.0.1: ``answers`` maps a method to the statuses it answers, in turn
+    (the last one repeats); every request is recorded with its headers and body."""
+
+    def __init__(self, answers: dict[str, list[int]]):
+        self.answers = {k: list(v) for k, v in answers.items()}
+        self.requests: list[dict] = []
+        fake = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def _answer(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(length) if length else b""
+                fake.requests.append({"method": self.command, "path": self.path,
+                                      "headers": dict(self.headers.items()), "body": body})
+                queue = fake.answers.get(self.command) or [405]
+                status = queue.pop(0) if len(queue) > 1 else queue[0]
+                data = json.dumps({"status": "ok" if status < 300 else {"error": "x"}}).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            do_GET = do_PUT = do_DELETE = do_POST = _answer
+
+            def log_message(self, *args):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def calls(self) -> list[tuple[str, str]]:
+        return [(r["method"], r["path"]) for r in self.requests]
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.fixture
+def qdrant_key(env) -> str:
+    """firststart's copy of Qdrant's key, in the test's secrets root."""
+    value = "EXAMPLEqdrantkey" + "x" * 27
+    (env.root / "firststart").mkdir()
+    (env.root / "firststart" / "qdrant-api-key").write_text(value)
+    return value
+
+
+SHIPPED_QDRANT_ENDPOINT = 'ENDPOINT = ("qdrant", 6333)\n'
+SHIPPED_PG_ENDPOINT = 'ENDPOINT = ("postgres", 5432)\n'
+
+
+def helper_pointed_at(dest: Path, port: int) -> Path:
+    """A test copy of the shipped Qdrant helper whose ENDPOINT is the fake on loopback."""
+    text = QDRANT_COLLECTION.read_text()
+    assert text.count(SHIPPED_QDRANT_ENDPOINT) == 1, "the helper's fixed endpoint line moved"
+    dest.write_text(text.replace(SHIPPED_QDRANT_ENDPOINT, f'ENDPOINT = ("127.0.0.1", {port})\n'))
+    dest.chmod(0o755)
+    return dest
+
+
+@pytest.fixture
+def qdrant(env):
+    servers: list[FakeQdrant] = []
+
+    def start(answers: dict[str, list[int]]) -> FakeQdrant:
+        fake = FakeQdrant(answers)
+        servers.append(fake)
+        copy = helper_pointed_at(env.tmp / f"qdrant-collection-{fake.port}", fake.port)
+        env.extra.update(BP_QDRANT_COLLECTION=str(copy))
+        return fake
+
+    yield start
+    for fake in servers:
+        fake.close()
+
+
+def test_qdrant_step_creates_the_collection_when_absent(env, qdrant, qdrant_key):
+    fake = qdrant({"GET": [404], "PUT": [200]})
+    proc = env.run(QDRANT_STEP)
+    assert proc.returncode == 0, proc.stderr
+    assert fake.calls() == [("GET", COLLECTION_PATH), ("PUT", COLLECTION_PATH)]
+    for r in fake.requests:
+        assert r["headers"].get("api-key") == qdrant_key
+    put = fake.requests[1]
+    assert json.loads(put["body"]) == COLLECTION_BODY
+    assert put["headers"].get("Content-Type") == "application/json"
+    assert proc.stderr.splitlines() == ["qdrant-collection: created bp_health"]
+    assert qdrant_key not in proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize("answers, message", [
+    ({"GET": [200]}, "qdrant-collection: bp_health exists"),
+    ({"GET": [404], "PUT": [409]}, "qdrant-collection: bp_health already exists"),
+])
+def test_qdrant_step_accepts_an_existing_collection(env, qdrant, qdrant_key, answers, message):
+    fake = qdrant(answers)
+    proc = env.run(QDRANT_STEP)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stderr.splitlines() == [message]
+    assert ("DELETE", COLLECTION_PATH) not in fake.calls()
+    assert len(fake.calls()) == (1 if answers == {"GET": [200]} else 2)
+
+
+@pytest.mark.parametrize("answers, message", [
+    ({"GET": [401]}, "GET /collections/bp_health answered 401"),
+    ({"GET": [500]}, "GET /collections/bp_health answered 500"),
+    ({"GET": [404], "PUT": [403]}, "PUT /collections/bp_health answered 403"),
+    ({"GET": [404], "PUT": [500]}, "PUT /collections/bp_health answered 500"),
+])
+def test_qdrant_step_fails_on_any_other_answer(env, qdrant, qdrant_key, answers, message):
+    qdrant(answers)
+    proc = env.run(QDRANT_STEP)
+    assert proc.returncode == 1, proc.stderr
+    assert message in proc.stderr
+    assert qdrant_key not in proc.stdout + proc.stderr
+
+
+def test_qdrant_step_fails_when_qdrant_cannot_be_reached(env, qdrant, qdrant_key):
+    fake = qdrant({"GET": [200]})
+    port = fake.port
+    fake.close()
+    proc = env.run(QDRANT_STEP, timeout=30)
+    assert proc.returncode == 1, proc.stderr
+    assert f"qdrant-collection: cannot reach Qdrant at 127.0.0.1:{port}" in proc.stderr
+
+
+def test_qdrant_step_needs_the_key_and_sends_nothing_without_it(env, qdrant):
+    fake = qdrant({"GET": [404], "PUT": [200]})
+    proc = env.run(QDRANT_STEP)
+    assert proc.returncode == 4, proc.stderr
+    assert "secret firststart/qdrant-api-key is absent" in proc.stderr
+    assert fake.calls() == []
+
+
+@pytest.mark.parametrize("script", [QDRANT_STEP, QDRANT_CHECK], ids=lambda p: p.suffix)
+def test_qdrant_shipped_helper_ignores_endpoint_variables(env, qdrant_key, script):
+    """Review of S3, finding 2 (MEDIUM): the shipped helper sends the API key only to
+    qdrant:6333. BP_QDRANT_HOST and BP_QDRANT_PORT pointing at a listener on loopback
+    (here the fake, ready to record the key) change nothing: the fake gets no request and
+    the helper reports qdrant:6333 (unreachable on this host)."""
+    fake = FakeQdrant({"GET": [404], "PUT": [200]})
+    env.extra.update(BP_QDRANT_COLLECTION=str(QDRANT_COLLECTION), BP_QDRANT_HOST="127.0.0.1",
+                     BP_QDRANT_PORT=str(fake.port))
+    try:
+        proc = env.run(script, timeout=60)
+    finally:
+        fake.close()
+    assert fake.calls() == [], "the key went to an endpoint the environment chose"
+    assert proc.returncode == 1, (proc.returncode, proc.stderr)
+    assert "cannot reach Qdrant at qdrant:6333" in proc.stderr
+    assert qdrant_key not in proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize("helper, endpoint", [(QDRANT_COLLECTION, SHIPPED_QDRANT_ENDPOINT),
+                                              (PG_ROLE, SHIPPED_PG_ENDPOINT)],
+                         ids=["qdrant", "postgres"])
+def test_store_helpers_have_a_fixed_endpoint_and_read_only_bp_secret(helper, endpoint):
+    """Finding 2: the endpoint is one constant line, and the only variable either shipped
+    helper reads is BP_SECRET (the secret helper's path): nothing in the environment
+    selects where a credential goes."""
+    text = helper.read_text()
+    assert text.count(endpoint) == 1
+    assert re.findall(r"os\.environ(?:\.get)?[\[(]\s*[\"']([A-Z0-9_]+)", text) == ["BP_SECRET"]
+    assert "getenv" not in text and "os.environ[" not in text
+    for name in ("BP_QDRANT_HOST", "BP_QDRANT_PORT", "BP_POSTGRES_HOST", "BP_POSTGRES_PORT"):
+        assert name not in text
+
+
+@pytest.mark.parametrize("answers, code", [({"GET": [200]}, 0), ({"GET": [404]}, 1),
+                                           ({"GET": [403]}, 1)])
+def test_qdrant_check_is_get_200_only(env, qdrant, qdrant_key, answers, code):
+    fake = qdrant(answers)
+    proc = env.run(QDRANT_CHECK)
+    assert proc.returncode == code, proc.stderr
+    assert fake.calls() == [("GET", COLLECTION_PATH)], "the check changed something"
+    assert qdrant_key not in proc.stdout + proc.stderr
+
+
+def test_qdrant_step_through_the_runner_once_skipped_then_stale(env, qdrant, qdrant_key):
+    """The shipped step and check under `init stores`: created and marked; skipped while
+    the collection is there; stale and created again when it is gone (a replaced volume)."""
+    steps = env.tmp / "steps"
+    steps.mkdir()
+    for f in (QDRANT_STEP, QDRANT_CHECK):
+        shutil.copy2(f, steps / f.name)
+    state = env.tmp / "state"
+    state.mkdir()
+    env.extra.update(BP_FIRSTSTART_DIR=str(steps), BP_STATE_DIR=str(state))
+    fake = qdrant({"GET": [404], "PUT": [200]})
+    first = env.run(RUNNER, "stores")
+    assert first.returncode == 0, first.stderr
+    assert fake.calls() == [("GET", COLLECTION_PATH), ("PUT", COLLECTION_PATH)]
+    assert (state / "firststart" / "qdrant-health-collection.done").is_file()
+    fake.answers["GET"] = [200]
+    again = env.run(RUNNER, "stores")
+    assert again.returncode == 0, again.stderr
+    assert "20-qdrant-health-collection.sh skipped (marked done)" in again.stderr
+    assert fake.calls()[2:] == [("GET", COLLECTION_PATH)]
+    fake.answers["GET"] = [404]
+    fake.answers["PUT"] = [200]
+    stale = env.run(RUNNER, "stores")
+    assert stale.returncode == 0, stale.stderr
+    assert "is marked done but its check exited 1; running it again" in stale.stderr
+    assert fake.calls()[3:] == [("GET", COLLECTION_PATH), ("GET", COLLECTION_PATH),
+                                ("PUT", COLLECTION_PATH)]
+    assert qdrant_key not in first.stderr + again.stderr + stale.stderr
+
+
+# --- 10-postgres-health-role (Task 2.1, spec calls 9 and 18) ---------------------------
+#
+# The step reconciles the home app's probe-only role bp_health: created if missing, its
+# attributes and password set to the stored probe password if present, with the one
+# attribute clause the initdb step in compose.yaml also uses. The helper runs in the
+# image's pg8000 venv; here it is loaded in-process and pg8000's Connection is replaced
+# by a recording fake (the real server is the container tests' job).
+
+PG_SUPERUSER = "EXAMPLEsuperuser" + "s" * 27
+PG_PROBE = "EXAMPLEprobe-pw_" + "p" * 27
+COMPOSE_CLAUSE = re.compile(r"CREATE ROLE bp_health (.+?) PASSWORD '%s'")
+# What CLAUSE means in pg_roles, written out here independently of the helper.
+CLAUSE_ATTRIBUTES = {"rolcanlogin": True, "rolsuper": False, "rolcreatedb": False,
+                     "rolcreaterole": False, "rolinherit": False, "rolreplication": False,
+                     "rolbypassrls": False, "rolconnlimit": 4}
+CLAUSE_ROW = list(CLAUSE_ATTRIBUTES.values())
+# Every statement logger a superuser session can turn off (review of S3, finding 3),
+# written out here independently of the helper, in the order the step sets them.
+LOGGING_OFF = ["SET log_statement = 'none'", "SET log_min_error_statement = 'panic'",
+               "SET log_min_duration_statement = '-1'", "SET log_min_duration_sample = '-1'",
+               "SET log_statement_sample_rate = '0'", "SET log_transaction_sample_rate = '0'",
+               "SET log_duration = 'off'"]
+LOGGING_SHOW = ["SHOW " + s.split()[1] for s in LOGGING_OFF]
+ROLE_LOOKUP = "SELECT 1 FROM pg_roles WHERE rolname = 'bp_health'"
+VERIFIER = re.compile(r"SCRAM-SHA-256\$4096:[A-Za-z0-9+/=]+\$[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+")
+
+
+def scram_login(verifier: str, password: str) -> None:
+    """A full SCRAM-SHA-256 exchange (scramp, the library pg8000 logs in with) between a
+    client holding ``password`` and a server holding only ``verifier``; raises
+    scramp.ScramException when they do not match."""
+    import base64
+
+    import scramp
+    m = re.fullmatch(r"SCRAM-SHA-256\$(\d+):([^$]+)\$([^:]+):(.+)", verifier)
+    assert m, verifier
+    info = (base64.b64decode(m[2]), base64.b64decode(m[3]), base64.b64decode(m[4]), int(m[1]))
+    server = scramp.ScramMechanism("SCRAM-SHA-256").make_server(lambda _user: info)
+    client = scramp.ScramClient(["SCRAM-SHA-256"], "bp_health", password)
+    server.set_client_first(client.get_client_first())
+    client.set_server_first(server.get_server_first())
+    server.set_client_final(client.get_client_final())
+    client.set_server_final(server.get_server_final())
+
+
+def role_statement(conn, verb: str) -> str:
+    (sql,) = [s for s in conn.statements if s.startswith(f"{verb} ROLE")]
+    return sql
+
+
+def load_pg_role():
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader("pg_health_role_under_test", str(PG_ROLE))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+class FakePgConnection:
+    """Stands in for pg8000.native.Connection: records the connection and every statement;
+    ``exists`` is the answer to the role lookup; ``fail`` maps a statement prefix to the
+    exception it raises."""
+    instances: list["FakePgConnection"] = []
+    exists = False
+    fail: dict[str, Exception] = {}
+    connect_error: Exception | None = None
+    # bp_health's pg_roles row as the check reads it (None: no row), and its memberships
+    # as [granted role, grantor] rows.
+    role_row: list | None = None
+    memberships: list[list[str]] = []
+    # Session settings: a SET is remembered and SHOW answers it, unless the name is in
+    # ``ignored`` (the server keeps its own value, "on-at-the-server"); ``optional`` are
+    # the module settings (auto_explain, pg_stat_statements) the server has loaded.
+    ignored: set[str] = set()
+    optional: list[str] = []
+
+    def __init__(self, **kwargs):
+        if FakePgConnection.connect_error is not None:
+            raise FakePgConnection.connect_error
+        self.kwargs = kwargs
+        self.statements: list[str] = []
+        self.settings: dict[str, str] = {}
+        self.closed = False
+        FakePgConnection.instances.append(self)
+
+    def run(self, sql, **params):
+        assert not params, "a statement took bound parameters"
+        self.statements.append(sql)
+        for prefix, exc in FakePgConnection.fail.items():
+            if sql.startswith(prefix):
+                raise exc
+        set_ = re.fullmatch(r"SET ([a-z_.]+) = '([^']*)'", sql)
+        if set_:
+            if set_.group(1) not in FakePgConnection.ignored:
+                self.settings[set_.group(1)] = set_.group(2)
+            return None
+        show = re.fullmatch(r"SHOW ([a-z_.]+)", sql)
+        if show:
+            return [[self.settings.get(show.group(1), "on-at-the-server")]]
+        if sql.startswith("SELECT name FROM pg_settings"):
+            return [[n] for n in FakePgConnection.optional]
+        if sql.startswith("SELECT 1 FROM pg_roles"):
+            return [[1]] if FakePgConnection.exists else []
+        if sql.startswith("SELECT rolcanlogin"):
+            row = FakePgConnection.role_row
+            return [list(row)] if row is not None else []
+        if sql.startswith("SELECT r.rolname"):
+            return [list(m) for m in FakePgConnection.memberships]
+        if sql == "SELECT 1":
+            return [[1]]
+        return None
+
+    def close(self):
+        self.closed = True
+
+
+@pytest.fixture
+def pg(tmp_path, monkeypatch):
+    """The helper module with a fake pg8000 Connection, the real secret helper over a test
+    secrets root holding firststart's two copies, and a record of the helper's calls."""
+    import pg8000.exceptions
+    root = tmp_path / "secrets"
+    (root / "firststart").mkdir(parents=True)
+    (root / "firststart" / "postgres-superuser").write_text(PG_SUPERUSER)
+    (root / "firststart" / "postgres-bp-health").write_text(PG_PROBE)
+    calls = tmp_path / "helper-calls"
+    wrapper = tmp_path / "secret-wrapper"
+    wrapper.write_text(f'#!/bin/sh\necho "$*" >> "{calls}"\nexec /bin/sh "{SECRET}" "$@"\n')
+    wrapper.chmod(0o755)
+    for k in [k for k in os.environ if k.startswith("BP_")]:
+        monkeypatch.delenv(k)
+    monkeypatch.setenv("BP_SECRET", str(wrapper))
+    monkeypatch.setenv("BP_SECRETS_DIR", str(root))
+    monkeypatch.setenv("BP_PLACEHOLDERS", str(PLACEHOLDERS))
+    module = load_pg_role()
+    FakePgConnection.instances = []
+    FakePgConnection.exists = False
+    FakePgConnection.fail = {}
+    FakePgConnection.connect_error = None
+    FakePgConnection.role_row = list(CLAUSE_ROW)
+    FakePgConnection.memberships = []
+    FakePgConnection.ignored = set()
+    FakePgConnection.optional = []
+    monkeypatch.setattr(module, "Connection", FakePgConnection)
+    module.calls_file = calls
+    module.root = root
+    module.exceptions = pg8000.exceptions
+    return module
+
+
+def helper_calls(pg) -> list[str]:
+    return pg.calls_file.read_text().splitlines() if pg.calls_file.exists() else []
+
+
+def test_pg_role_clause_is_the_initdb_steps_clause(pg):
+    """Spec call 18: the initdb step in compose.yaml stays; its attribute clause, the CREATE
+    path and the ALTER path are one and the same."""
+    found = COMPOSE_CLAUSE.findall((REPO_ROOT / "compose.yaml").read_text())
+    assert len(found) == 1, found
+    assert pg.CLAUSE == found[0]
+    v = pg.scram_verifier(PG_PROBE)
+    assert pg.create_sql(v) == f"CREATE ROLE bp_health {found[0]} PASSWORD '{v}'"
+    assert pg.alter_sql(v) == f"ALTER ROLE bp_health {found[0]} PASSWORD '{v}'"
+
+
+@pytest.mark.parametrize("bad", ["it's", "a b", "semi;colon", "back\\slash", "x\"y", ""])
+def test_pg_role_verifier_refuses_a_password_that_is_not_base64url(pg, bad):
+    with pytest.raises(ValueError):
+        pg.scram_verifier(bad)
+
+
+@pytest.mark.parametrize("value", [PG_PROBE, "SCRAM-SHA-256$4096:x'y$a:b", "md5abc", ""])
+def test_pg_role_statements_take_only_a_scram_verifier(pg, value):
+    """Review of S3, finding 3: a role statement can only carry a SCRAM-SHA-256 verifier,
+    never a plaintext password, so no server log, statistics view or error can hold it."""
+    for build in (pg.create_sql, pg.alter_sql):
+        with pytest.raises(ValueError):
+            build(value)
+
+
+def test_pg_role_verifier_is_postgres_scram_and_logs_in(pg):
+    """The verifier is Postgres's SCRAM-SHA-256 format (4096 iterations, a fresh 16-byte
+    salt each time), equal to scramp's for the same salt, and a client with the probe
+    password completes a SCRAM exchange against it; one with another password does not."""
+    import base64
+
+    import scramp
+    salt = bytes(range(16))
+    v = pg.scram_verifier(PG_PROBE, salt=salt)
+    _, stored, server, n = scramp.ScramMechanism("SCRAM-SHA-256").make_auth_info(
+        PG_PROBE, iteration_count=4096, salt=salt)
+    b64 = lambda b: base64.b64encode(b).decode()  # noqa: E731
+    assert v == f"SCRAM-SHA-256${n}:{b64(salt)}${b64(stored)}:{b64(server)}"
+    fresh = pg.scram_verifier(PG_PROBE)
+    assert VERIFIER.fullmatch(fresh) and fresh != pg.scram_verifier(PG_PROBE)
+    assert len(base64.b64decode(fresh.split("$")[1].split(":")[1])) == 16
+    scram_login(fresh, PG_PROBE)
+    with pytest.raises(scramp.ScramException):
+        scram_login(fresh, "EXAMPLEnot-the-probe-password")
+
+
+def test_pg_role_creates_a_missing_role_with_logging_off_first(pg, capsys):
+    assert pg.main([]) == 0
+    (conn,) = FakePgConnection.instances
+    assert conn.kwargs["user"] == "postgres" and conn.kwargs["password"] == PG_SUPERUSER
+    assert conn.kwargs["host"] == "postgres" and conn.kwargs["port"] == 5432
+    assert conn.kwargs["database"] == "postgres"
+    lookup = conn.statements.index(ROLE_LOOKUP)
+    assert conn.statements[:lookup] == LOGGING_OFF + [pg.OPTIONAL_SQL] + LOGGING_SHOW
+    create = role_statement(conn, "CREATE")
+    assert conn.statements[lookup + 1:] == [create, pg.MEMBERSHIPS_SQL]
+    assert re.fullmatch(rf"CREATE ROLE bp_health {re.escape(pg.CLAUSE)} PASSWORD "
+                        rf"'({VERIFIER.pattern})'", create)
+    scram_login(create.split("'")[1], PG_PROBE)
+    assert not [s for s in conn.statements if PG_PROBE in s], "a statement held the password"
+    assert conn.closed
+    err = capsys.readouterr().err
+    assert err.splitlines() == ["pg-health-role: created bp_health"]
+    assert PG_PROBE not in err and PG_SUPERUSER not in err
+    assert PG_PROBE not in os.environ.values() and PG_SUPERUSER not in os.environ.values()
+    assert helper_calls(pg) == ["firststart postgres-superuser", "firststart postgres-bp-health"]
+
+
+def test_pg_role_alters_an_existing_role(pg, capsys):
+    FakePgConnection.exists = True
+    assert pg.main([]) == 0
+    (conn,) = FakePgConnection.instances
+    alter = role_statement(conn, "ALTER")
+    assert conn.statements[conn.statements.index(ROLE_LOOKUP) + 1:] == [alter, pg.MEMBERSHIPS_SQL]
+    scram_login(alter.split("'")[1], PG_PROBE)
+    assert not [s for s in conn.statements if PG_PROBE in s]
+    assert capsys.readouterr().err.splitlines() == ["pg-health-role: updated bp_health"]
+
+
+def test_pg_role_falls_back_to_alter_when_create_races(pg, capsys):
+    FakePgConnection.fail = {"CREATE ROLE": pg.exceptions.DatabaseError(
+        {"S": "ERROR", "C": "42710", "M": 'role "bp_health" already exists'})}
+    assert pg.main([]) == 0
+    (conn,) = FakePgConnection.instances
+    create, alter = role_statement(conn, "CREATE"), role_statement(conn, "ALTER")
+    assert conn.statements[conn.statements.index(ROLE_LOOKUP) + 1:] == [
+        create, alter, pg.MEMBERSHIPS_SQL]
+    assert capsys.readouterr().err.splitlines() == ["pg-health-role: updated bp_health"]
+
+
+@pytest.mark.parametrize("setting", [s.split()[1] for s in LOGGING_OFF])
+def test_pg_role_sends_no_role_statement_unless_every_logger_is_off(pg, capsys, setting):
+    """Review of S3, finding 3 (MEDIUM): log_statement and log_min_error_statement are not
+    the only statement loggers. The step turns off every one a superuser session can,
+    checks each with SHOW, and sends no role statement when any did not take effect."""
+    FakePgConnection.exists = True
+    FakePgConnection.ignored = {setting}
+    assert pg.main([]) == 1
+    (conn,) = FakePgConnection.instances
+    assert not [s for s in conn.statements if " ROLE " in f" {s} "], conn.statements
+    assert ROLE_LOOKUP not in conn.statements
+    err = capsys.readouterr().err
+    assert f"statement logging is still on ({setting}); the password was not sent" in err
+    assert conn.closed
+
+
+def test_pg_role_turns_off_the_module_loggers_it_finds(pg, capsys):
+    """auto_explain and pg_stat_statements, when the server has loaded them, are turned off
+    and checked too; when it has not, they are not touched (their settings do not exist)."""
+    FakePgConnection.optional = ["auto_explain.log_min_duration",
+                                 "pg_stat_statements.track_utility"]
+    assert pg.main([]) == 0
+    (conn,) = FakePgConnection.instances
+    lookup = conn.statements.index(ROLE_LOOKUP)
+    assert conn.statements[:lookup] == LOGGING_OFF + [
+        pg.OPTIONAL_SQL, "SET auto_explain.log_min_duration = '-1'",
+        "SET pg_stat_statements.track_utility = 'off'"] + LOGGING_SHOW + [
+        "SHOW auto_explain.log_min_duration", "SHOW pg_stat_statements.track_utility"]
+    assert pg.OPTIONAL_SQL == ("SELECT name FROM pg_settings WHERE name IN "
+                               "('auto_explain.log_min_duration', "
+                               "'pg_stat_statements.track_utility') ORDER BY 1")
+    FakePgConnection.instances = []
+    FakePgConnection.ignored = {"auto_explain.log_min_duration"}
+    assert pg.main([]) == 1
+    assert "statement logging is still on (auto_explain.log_min_duration)" in \
+        capsys.readouterr().err
+
+
+def test_pg_role_refuses_a_probe_password_that_is_not_base64url(pg, capsys):
+    (pg.root / "firststart" / "postgres-bp-health").write_text("EXAMPLE'quote" + "q" * 30)
+    assert pg.main([]) == 3
+    assert FakePgConnection.instances == [], "it connected with a password it must refuse"
+    err = capsys.readouterr().err
+    assert "the probe password is not base64url" in err and "EXAMPLE'quote" not in err
+
+
+@pytest.mark.parametrize("argv", [[], ["--check"]])
+def test_pg_role_ignores_endpoint_variables(pg, monkeypatch, argv):
+    """Review of S3, finding 2 (MEDIUM): the superuser and probe passwords go only to
+    postgres:5432; BP_POSTGRES_HOST and BP_POSTGRES_PORT change nothing."""
+    monkeypatch.setenv("BP_POSTGRES_HOST", "127.0.0.1")
+    monkeypatch.setenv("BP_POSTGRES_PORT", "6543")
+    pg.main(argv)
+    assert FakePgConnection.instances, "it never connected"
+    for conn in FakePgConnection.instances:
+        assert (conn.kwargs["host"], conn.kwargs["port"]) == ("postgres", 5432)
+
+
+def test_pg_role_reports_failures_without_any_secret(pg, capsys):
+    FakePgConnection.fail = {"ALTER ROLE": pg.exceptions.DatabaseError(
+        {"S": "ERROR", "C": "42501", "M": f"permission denied near '{PG_PROBE}'"})}
+    FakePgConnection.exists = True
+    assert pg.main([]) == 1
+    err = capsys.readouterr().err
+    assert "pg-health-role: Postgres refused the role step: SQLSTATE 42501" in err
+    assert PG_PROBE not in err and "permission denied" not in err, \
+        "the server's message (which can quote the statement) reached the output"
+    assert FakePgConnection.instances[0].closed
+    FakePgConnection.instances = []
+    FakePgConnection.fail = {}
+    FakePgConnection.connect_error = pg.exceptions.InterfaceError(
+        f"Can't create a connection to host postgres {PG_SUPERUSER}")
+    assert pg.main([]) == 1
+    err = capsys.readouterr().err
+    assert "pg-health-role: cannot reach Postgres at postgres:5432: InterfaceError" in err
+    assert PG_SUPERUSER not in err
+
+
+def test_pg_role_without_its_secrets_exits_with_the_helpers_code(pg, capsys):
+    (pg.root / "firststart" / "postgres-superuser").unlink()
+    assert pg.main([]) == 4
+    assert FakePgConnection.instances == []
+    assert "secret firststart/postgres-superuser is absent" in capsys.readouterr().err
+
+
+def test_pg_role_check_logs_in_as_bp_health(pg, capsys):
+    """The check: the role logs in with the probe password and its own pg_roles row and
+    memberships are exactly CLAUSE. It never reads the superuser password and changes
+    nothing."""
+    assert pg.main(["--check"]) == 0
+    (conn,) = FakePgConnection.instances
+    assert conn.kwargs["user"] == "bp_health" and conn.kwargs["password"] == PG_PROBE
+    assert conn.statements == [pg.ATTRIBUTES_SQL, pg.MEMBERSHIPS_SQL]
+    assert pg.ATTRIBUTES_SQL == ("SELECT " + ", ".join(CLAUSE_ATTRIBUTES)
+                                 + " FROM pg_roles WHERE rolname = current_user")
+    assert helper_calls(pg) == ["firststart postgres-bp-health"]
+    FakePgConnection.instances = []
+    FakePgConnection.connect_error = pg.exceptions.DatabaseError(
+        {"S": "FATAL", "C": "28P01", "M": 'password authentication failed for user "bp_health"'})
+    assert pg.main(["--check"]) == 1
+    assert "SQLSTATE 28P01" in capsys.readouterr().err
+
+
+def test_pg_role_clause_attributes_are_parsed_from_the_clause(pg):
+    """Review of S3, finding 4: the check's expected attributes come from CLAUSE itself, the
+    one source; a token it does not know, or an attribute CLAUSE leaves out, is an error."""
+    assert pg.expected_attributes() == CLAUSE_ATTRIBUTES
+    assert list(pg.expected_attributes()) == list(CLAUSE_ATTRIBUTES)
+    for bad in (pg.CLAUSE + " VALID UNTIL 'infinity'", pg.CLAUSE.replace("NOINHERIT ", ""),
+                pg.CLAUSE.replace("LIMIT 4", "LIMIT four")):
+        with pytest.raises(ValueError):
+            pg.expected_attributes(bad)
+
+
+@pytest.mark.parametrize("column, value", [
+    ("rolsuper", True), ("rolcreatedb", True), ("rolcreaterole", True), ("rolinherit", True),
+    ("rolreplication", True), ("rolbypassrls", True), ("rolconnlimit", -1),
+    ("rolconnlimit", 5)])
+def test_pg_role_check_fails_on_drift_from_the_clause(pg, capsys, column, value):
+    """Review of S3, finding 4 (MEDIUM): a bp_health that gained an attribute or lost its
+    connection limit still logs in, but the check exits 1 and names what drifted, so the
+    marker goes stale and the step reconciles the role."""
+    row = dict(CLAUSE_ATTRIBUTES, **{column: value})
+    FakePgConnection.role_row = list(row.values())
+    assert pg.main(["--check"]) == 1
+    err = capsys.readouterr().err
+    assert f"bp_health has drifted from its clause: {column}" in err
+    assert PG_PROBE not in err
+
+
+def test_pg_role_check_fails_without_its_row_or_with_a_membership(pg, capsys):
+    FakePgConnection.role_row = None
+    assert pg.main(["--check"]) == 1
+    assert "bp_health has no pg_roles row" in capsys.readouterr().err
+    FakePgConnection.role_row = list(CLAUSE_ROW)
+    FakePgConnection.memberships = [["pg_read_all_data", "postgres"]]
+    assert pg.main(["--check"]) == 1
+    assert "bp_health is a member of 1 other role" in capsys.readouterr().err
+
+
+def test_pg_role_step_revokes_every_membership(pg, capsys):
+    """CLAUSE grants no role, so the step removes any membership bp_health has gained
+    (each from its own grantor), quoting the names as identifiers."""
+    FakePgConnection.exists = True
+    FakePgConnection.memberships = [["pg_read_all_data", "postgres"], ['we"ird', "admin"]]
+    assert pg.main([]) == 0
+    (conn,) = FakePgConnection.instances
+    tail = conn.statements[conn.statements.index(pg.MEMBERSHIPS_SQL):]
+    assert tail == [pg.MEMBERSHIPS_SQL,
+                    'REVOKE "pg_read_all_data" FROM bp_health GRANTED BY "postgres"',
+                    'REVOKE "we""ird" FROM bp_health GRANTED BY "admin"']
+    assert capsys.readouterr().err.splitlines() == ["pg-health-role: updated bp_health"]
+
+
+def test_pg_role_refuses_unknown_arguments(pg):
+    assert pg.main(["--drop"]) == 2
+    assert FakePgConnection.instances == []
+
+
+@pytest.mark.parametrize("script", [PG_STEP, PG_CHECK], ids=lambda p: p.suffix)
+def test_pg_step_wrappers_need_the_venv_interpreter(env, script):
+    env.extra["BP_PG_PYTHON"] = str(env.tmp / "no-venv-python")
+    proc = env.run(script)
+    assert proc.returncode == 2
+    assert "is missing or not executable" in proc.stderr
+
+
+@pytest.mark.parametrize("script, args", [(PG_STEP, ""), (PG_CHECK, " --check")],
+                         ids=["sh", "check"])
+def test_pg_step_wrappers_exec_the_helper_in_the_venv(script, args):
+    text = script.read_text()
+    assert 'PYTHON=${BP_PG_PYTHON:-/opt/bp/venv/bin/python3}' in text
+    assert f'exec "$PYTHON" -I "$SCRIPT"{args} </dev/null' in text

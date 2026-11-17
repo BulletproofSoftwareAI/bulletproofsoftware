@@ -40,6 +40,10 @@ DOCKER_TIMEOUT_S = 900
 # /work's owner and group (images/init's volume-owners): the user a test seeds it as
 # (Task 1.8; plan Revision 6, call 20).
 WORK_SEED_USER = "7400:7300"
+# The volumes a test may seed, with the target and the user (its volume-owners row) it is
+# written as: work (Task 1.8), and state (Task 2.1, spec call 12: the kill test's steps).
+SEED_VOLUMES: dict[str, tuple[str, str]] = {"work": ("/work", WORK_SEED_USER),
+                                            "state": ("/state", "7000:7000")}
 _SUFFIX_RE = re.compile(r"^[0-9a-f]{8}$")
 _PORT_LINE_RE = re.compile(r"^(\[[0-9A-Fa-f:]+\]|[0-9]{1,3}(?:\.[0-9]{1,3}){3}):([0-9]{1,5})$")
 
@@ -190,22 +194,27 @@ def volume_targets(config: dict, service: str) -> list[str]:
             if isinstance(v, dict) and v.get("type") == "volume"]
 
 
-def seed_command(project: str, image: str, script: str, suffix: str | None = None) -> list[str]:
-    """argv of the throwaway container that writes the project's ``work`` volume for a
-    test: the locally built init image, as /work's owner, with no network, a read-only
-    root, no capabilities, and the volume at /work; ``script`` runs in ``sh -c`` with the
-    test's data on stdin. Its name carries the project's, so a leftover is found."""
+def seed_command(project: str, image: str, script: str, suffix: str | None = None,
+                 volume: str = "work") -> list[str]:
+    """argv of the throwaway container that writes one of the project's volumes for a
+    test (``SEED_VOLUMES``: work, or state): the locally built init image, as the
+    volume's owner, with no network, a read-only root, no capabilities, and the volume
+    at its service's target; ``script`` runs in ``sh -c`` with the test's data on
+    stdin. Its name carries the project's, so a leftover is found."""
     if not PROJECT_RE.match(project):
         raise ValueError(f"project must match {PROJECT_RE.pattern}, got {project!r}")
     if not image or any(c.isspace() for c in image):
         raise ValueError(f"invalid image reference {image!r}")
+    if volume not in SEED_VOLUMES:
+        raise ValueError(f"volume {volume!r} is not one a test may seed")
+    target, user = SEED_VOLUMES[volume]
     suffix = uuid.uuid4().hex[:8] if suffix is None else suffix
     if not _SUFFIX_RE.match(suffix):
         raise ValueError(f"invalid name suffix {suffix!r}")
     return ["docker", "run", "--rm", "-i", "--pull", "never", "--name", f"{project}-seed-{suffix}",
             "--network", "none", "--read-only", "--tmpfs", "/tmp", "--cap-drop", "ALL",
-            "--security-opt", "no-new-privileges:true", "--user", WORK_SEED_USER,
-            "--mount", f"type=volume,source={project}_work,target=/work",
+            "--security-opt", "no-new-privileges:true", "--user", user,
+            "--mount", f"type=volume,source={project}_{volume},target={target}",
             "--entrypoint", "/bin/sh", image, "-c", script]
 
 
@@ -397,23 +406,29 @@ class Stack:
             args += ["--entrypoint", entrypoint]
         return self.compose(*args, service, *cmd, timeout_s=timeout_s, stdin=stdin)
 
-    def seed_work(self, script: str, data: bytes | None = None,
-                  timeout_s: float = 300) -> subprocess.CompletedProcess:
-        """Write the stack's /work through a throwaway init container (``seed_command``).
-        The volume must already exist, made by ``up`` with the project's labels: a volume
-        ``docker run`` made on its own would escape ``down -v``."""
-        volume = f"{self.project}_work"
+    def seed(self, volume: str, script: str, data: bytes | None = None,
+             timeout_s: float = 300) -> subprocess.CompletedProcess:
+        """Write one of the stack's volumes (work or state) through a throwaway init
+        container (``seed_command``). The volume must already exist, made by ``up`` with
+        the project's labels: a volume ``docker run`` made on its own would escape
+        ``down -v``."""
+        name = f"{self.project}_{volume}"
         found = subprocess.run(["docker", "volume", "ls", "-q", "--filter",
                                 f"label={PROJECT_LABEL}={self.project}"],
                                capture_output=True, text=True, timeout=60)
-        if volume not in found.stdout.split():
-            raise HarnessError(f"{volume} does not exist yet: start the stack before seeding it")
-        cmd = seed_command(self.project, self.env["BP_INIT_IMAGE"], script)
+        if name not in found.stdout.split():
+            raise HarnessError(f"{name} does not exist yet: start the stack before seeding it")
+        cmd = seed_command(self.project, self.env["BP_INIT_IMAGE"], script, volume=volume)
         proc = subprocess.run(cmd, input=data, capture_output=True, timeout=timeout_s)
         if proc.returncode != 0:
-            raise HarnessError(f"seeding /work exited {proc.returncode}: "
+            raise HarnessError(f"seeding {SEED_VOLUMES[volume][0]} exited {proc.returncode}: "
                                f"{proc.stderr.decode('utf-8', 'replace')[-2000:]}")
         return proc
+
+    def seed_work(self, script: str, data: bytes | None = None,
+                  timeout_s: float = 300) -> subprocess.CompletedProcess:
+        """``seed("work", ...)``: the stack's /work (Task 1.8)."""
+        return self.seed("work", script, data, timeout_s)
 
     # the front door
 

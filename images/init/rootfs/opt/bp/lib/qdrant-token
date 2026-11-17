@@ -7,8 +7,8 @@ with its API key (HS256) and grants exactly the access the token names. This
 token names read access ("r") to one collection, bp_health, and nothing else:
 Qdrant refuses it every write, every other collection and every global call
 (verified against the pinned image, tests/container/test_probe_credentials.py).
-The light's probe is an authenticated GET /collections, which Qdrant answers
-with the collections the token may read (plan Revision 6, call 1).
+The light's probe is an authenticated GET /collections/bp_health, the collection
+first start creates (lib/qdrant-collection; Task 2.1, spec call 9).
 
 No expiry, no issue time. The token is a pure function of the key, so:
   - a rerun with the same key derives the same token, and `secret --put` keeps

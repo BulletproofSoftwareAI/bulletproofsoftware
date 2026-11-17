@@ -1,30 +1,81 @@
 #!/bin/sh
-# init: the entrypoint of the one-shot bulletproofsoftware-init container.
+# init: the entrypoint of the one-shot containers bulletproofsoftware-init and, with
+# the argument `stores`, bulletproofsoftware-firststart (Task 2.1). One image, two
+# modes.
 #
-# Runs every first-start step /opt/bp/lib/firststart/NN-<step>.sh (two digits,
-# a dash, a name, .sh) in lexical order, each with /bin/sh. It stops at the
-# first step that fails and exits with that step's code, so compose's
-# `depends_on: service_completed_successfully` keeps every other container
-# from starting on a half-initialised stack. Every step is idempotent, so a
-# rerun after a failure or a kill redoes only what is missing.
+# init (every-start steps)
+#   Runs every first-start step /opt/bp/lib/firststart/NN-<step>.sh (two digits,
+#   a dash, a name, .sh) in lexical order, each with /bin/sh. It stops at the
+#   first step that fails and exits with that step's code, so compose's
+#   `depends_on: service_completed_successfully` keeps every other container
+#   from starting on a half-initialised stack. Every step is idempotent, so a
+#   rerun after a failure or a kill redoes only what is missing. These steps are
+#   never marked done: they run on every start, because a later image may add a
+#   secret that a skipped step would never generate.
+#
+# init stores (store steps, run once)
+#   Runs every store step /opt/bp/lib/firststart-stores/NN-<name>.sh (<name>:
+#   ^[a-z0-9][a-z0-9-]*$) in lexical order, each with /bin/sh, and marks each one
+#   done: <state>/firststart/<name>.done is written only after the step exits 0,
+#   as a temporary file in the same directory, flushed, then renamed. The marker is
+#   keyed by <name>, so renumbering a step does not rerun it. A marked step is
+#   skipped, unless NN-<name>.check exists beside it and exits non-zero: the marker
+#   is then stale (the store lost what the step made), so it is removed and the
+#   step runs again. A step killed before its marker runs again in full on the next
+#   start, so every store step must be safe to repeat from any point. The run stops
+#   at the first step that fails, with that step's code. Two steps with the same
+#   name, or a step whose name breaks the rule above, are refused before anything
+#   runs. A marker whose step no longer exists is reported once per run and kept;
+#   markers whose names are not step names are only counted, never copied into
+#   the log. Every event is one line of <state>/firststart/log:
+#     <UTC time> <name> start|done|failed <code>|skipped|stale|unknown-marker
+#     <UTC time> <name> check-timeout <seconds>|check-error
+#     <UTC time> - unrecognised-markers <count>
+#   When the log has passed 256 KiB it is rotated once, to log.1 (replacing an
+#   older log.1), before the next line is written.
 #
 # Usage:
 #   init
+#   init stores
 #
 # Environment:
-#   BP_FIRSTSTART_DIR  directory of steps, default /opt/bp/lib/firststart
+#   BP_FIRSTSTART_DIR  directory of steps for the mode that runs, default
+#                      /opt/bp/lib/firststart, or /opt/bp/lib/firststart-stores
+#                      for `stores`
+#   BP_STATE_DIR       `stores` only: the state volume, default /state; it must
+#                      exist (a missing one means the volume is not mounted)
+#   BP_CHECK_TIMEOUT   `stores` only: seconds a .check may run, default 60. A
+#                      check still running then is killed with its whole process
+#                      group (lib/run-bounded), logged "check-timeout <s>", and the
+#                      run stops with exit 6; the marker is kept and the step is not
+#                      rerun (a check that hangs says nothing about the store). A
+#                      check that cannot be run under the limit is not run: logged
+#                      "check-error", exit 6, marker kept.
+#   BP_PYTHON          `stores` only: the interpreter for lib/run-bounded, default
+#                      /usr/bin/python3
+#   BP_RUN_BOUNDED     `stores` only: the supervisor, default lib/run-bounded beside
+#                      this script's bin/ (/opt/bp/lib/run-bounded)
 #
 # Output: "init: running <step>" and "init: <step> done" on stderr, the steps'
-# own output, then "init: first start complete (N steps)".
-# Exit codes: 0 every step succeeded; 2 no step found or the directory is
-# missing; otherwise the exit code of the first step that failed.
+# own output, then "init: first start complete (N steps)"; for `stores`, also
+# "init: <step> skipped (marked done)" and the stale and unknown-marker lines,
+# then "init: first start of the stores complete (N steps: R run, S skipped)".
+# Exit codes: 0 every step succeeded (for `stores`, also: no store step to run);
+# 2 usage error, no step found or the directory is missing, or (`stores`) an
+# invalid or duplicate step name; 5 (`stores`) the state directory is missing,
+# a link or not writable, log or log.1 is anything but a regular file, or a
+# marker or log line cannot be written; 6 (`stores`) a check did not finish
+# within BP_CHECK_TIMEOUT, or could not be run under it; otherwise
+# the exit code of the first step that failed.
 
 set -u
 LC_ALL=C
 export LC_ALL
 
 PROG=init
-DIR=${BP_FIRSTSTART_DIR:-/opt/bp/lib/firststart}
+NL='
+'
+LOG_CAP=262144
 
 die() {
   code=$1
@@ -33,9 +84,308 @@ die() {
   exit "$code"
 }
 
-if [ "$#" -ne 0 ]; then
-  die 2 "usage: init (takes no arguments)"
+case $# in
+  0) MODE=every-start ;;
+  1)
+    if [ "$1" = stores ]; then
+      MODE=stores
+    else
+      die 2 "usage: init [stores] (takes no arguments other than stores)"
+    fi
+    ;;
+  *) die 2 "usage: init [stores] (takes no arguments other than stores)" ;;
+esac
+
+# --- init stores ---------------------------------------------------------------------
+
+tmp=
+spid=
+
+cleanup() {
+  if [ -n "$tmp" ]; then
+    rm -f -- "$tmp"
+  fi
+  # A check still running when the runner is told to stop: its supervisor ends the
+  # check's whole process group, then exits. spid is cleared once it is reaped, so a
+  # reaped pid is never signalled.
+  if [ -n "$spid" ]; then
+    kill -TERM "$spid" 2>/dev/null
+    wait "$spid" 2>/dev/null
+    spid=
+  fi
+}
+
+# run_check FILE: run a step's check with /bin/sh under lib/run-bounded, which starts
+# it as the leader of a session and process group of its own and kills that whole
+# group (detached grandchildren included) when the check exits, after CHECK_TIMEOUT
+# seconds, or when the supervisor gets TERM, HUP or INT; no job control, pgrep or
+# setsid(1) is needed. Sets check_outcome to exited (crc holds the code), timeout, or
+# unbounded: the supervisor could not run or gave no result, so the check was not
+# run under its limit (the caller fails closed).
+run_check() {
+  result=$MARKS/.check-result.$$
+  rm -f -- "$result" "$result.tmp"
+  check_outcome=unbounded
+  crc=
+  if [ ! -f "$PYTHON" ] || [ ! -x "$PYTHON" ] || [ ! -f "$BOUNDED" ]; then
+    return 0
+  fi
+  "$PYTHON" -I "$BOUNDED" "$CHECK_TIMEOUT" "$result" /bin/sh "$1" </dev/null &
+  spid=$!
+  wait "$spid"
+  src=$?
+  spid=
+  if [ "$src" -eq 0 ] && [ -f "$result" ] && [ ! -L "$result" ]; then
+    line=
+    IFS= read -r line < "$result" || [ -n "$line" ]
+    case $line in
+      timeout) check_outcome=timeout ;;
+      'exit '[0-9]*)
+        case ${line#exit } in
+          *[!0-9]*) ;;
+          *)
+            check_outcome=exited
+            crc=${line#exit }
+            ;;
+        esac
+        ;;
+    esac
+  fi
+  rm -f -- "$result" "$result.tmp"
+}
+
+# check_log_files: log and log.1 are each absent or a regular file that is not a
+# link. A link could send a write or the rotation out of the state directory (mv
+# onto a link to a directory moves the log into it), and a FIFO would block the
+# append, so anything else is refused before it is touched.
+check_log_files() {
+  for f in "$LOG" "$LOG.1"; do
+    if [ -L "$f" ] || { [ -e "$f" ] && [ ! -f "$f" ]; }; then
+      die 5 "first-start log $f is not a regular file; refused"
+    fi
+  done
+}
+
+# log_event NAME EVENT...: append "<UTC time> NAME EVENT..." to the log, first
+# rotating a log that has passed LOG_CAP bytes to log.1 (an older log.1, a regular
+# file, is removed first, so the rename never lands on anything but a free name).
+log_event() {
+  check_log_files
+  if [ -f "$LOG" ]; then
+    size=$(wc -c < "$LOG" | tr -d ' ')
+    case $size in
+      '' | *[!0-9]*) die 5 "cannot read the size of the first-start log $LOG" ;;
+    esac
+    if [ "$size" -gt "$LOG_CAP" ]; then
+      rm -f -- "$LOG.1" || die 5 "cannot remove the old first-start log $LOG.1"
+      mv -- "$LOG" "$LOG.1" || die 5 "cannot rotate the first-start log $LOG"
+    fi
+  fi
+  now=$(date -u +%Y-%m-%dT%H:%M:%SZ) || die 5 "cannot read the clock"
+  printf '%s %s\n' "$now" "$*" >> "$LOG" || die 5 "cannot write the first-start log $LOG"
+}
+
+# mark_done NAME: publish NAME's marker atomically (temporary file in the marker
+# directory, flush, rename), so the final name never exists half-written.
+mark_done() {
+  now=$(date -u +%Y-%m-%dT%H:%M:%SZ) || die 5 "cannot read the clock"
+  tmp=$MARKS/.$1.done.tmp.$$
+  rm -f -- "$tmp"
+  (set -C && printf '%s\n' "$now" > "$tmp") 2>/dev/null || \
+    die 5 "cannot write the marker of $1 in $MARKS"
+  sync || die 5 "cannot flush the marker of $1"
+  mv -f -- "$tmp" "$MARKS/$1.done" || die 5 "cannot publish the marker of $1"
+  tmp=
+}
+
+# check_state: the state volume and its marker directory exist, are not links, and
+# take a new file.
+check_state() {
+  if [ -L "$STATE" ]; then
+    die 5 "state directory $STATE is a symbolic link; refused"
+  fi
+  if [ ! -d "$STATE" ]; then
+    die 5 "state directory $STATE is missing (is the state volume mounted?)"
+  fi
+  if [ -L "$MARKS" ]; then
+    die 5 "state directory $MARKS is a symbolic link; refused"
+  fi
+  if [ ! -d "$MARKS" ]; then
+    if [ -e "$MARKS" ]; then
+      die 5 "state directory $MARKS is not a directory"
+    fi
+    mkdir -- "$MARKS" 2>/dev/null || die 5 "state directory $STATE is not writable"
+  fi
+  probe=$MARKS/.probe.$$
+  (set -C && : > "$probe") 2>/dev/null || die 5 "state directory $MARKS is not writable"
+  rm -f -- "$probe"
+  check_log_files
+}
+
+# skip NAME FILE: report and log a marked step that is not run.
+skip() {
+  printf '%s: %s skipped (marked done)\n' "$PROG" "$2" >&2
+  log_event "$1" skipped
+  skipped=$((skipped + 1))
+}
+
+run_stores() {
+  umask 077
+  trap cleanup EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
+  STATE=${BP_STATE_DIR:-/state}
+  while [ "$STATE" != / ] && [ "${STATE%/}" != "$STATE" ]; do
+    STATE=${STATE%/}
+  done
+  MARKS=$STATE/firststart
+  LOG=$MARKS/log
+  if [ ! -d "$DIR" ] && [ -n "${BP_FIRSTSTART_DIR:-}" ]; then
+    die 2 "first-start directory $DIR is missing"
+  fi
+  PYTHON=${BP_PYTHON:-/usr/bin/python3}
+  case $0 in
+    */*) BOUNDED=${BP_RUN_BOUNDED:-${0%/*}/../lib/run-bounded} ;;
+    *) BOUNDED=${BP_RUN_BOUNDED:-/opt/bp/lib/run-bounded} ;;
+  esac
+  CHECK_TIMEOUT=${BP_CHECK_TIMEOUT:-60}
+  case $CHECK_TIMEOUT in
+    '' | *[!0-9]*) die 2 "BP_CHECK_TIMEOUT must be a whole number of seconds from 1" ;;
+  esac
+  if [ "$CHECK_TIMEOUT" -lt 1 ]; then
+    die 2 "BP_CHECK_TIMEOUT must be a whole number of seconds from 1"
+  fi
+
+  # Every step name is checked before anything runs or the state is touched.
+  # seen holds "<name>=<file>" lines.
+  seen=$NL
+  count=0
+  for step in "$DIR"/[0-9][0-9]-*.sh; do
+    if [ ! -f "$step" ]; then
+      continue
+    fi
+    file=${step##*/}
+    name=${file#[0-9][0-9]-}
+    name=${name%.sh}
+    case $name in
+      '' | [!a-z0-9]* | *[!a-z0-9-]*)
+        die 2 "invalid store step name in $file (allowed: ^[a-z0-9][a-z0-9-]*\$)"
+        ;;
+    esac
+    case $seen in
+      *"$NL$name="*)
+        prev=${seen#*"$NL$name="}
+        die 2 "duplicate store step name $name (${prev%%"$NL"*} and $file)"
+        ;;
+    esac
+    seen=$seen$name=$file$NL
+    count=$((count + 1))
+  done
+
+  check_state
+  # A temporary marker left by a run that was killed at its flush, a check result
+  # left by a run that was killed while a check ran, and a write probe left by a run
+  # killed inside check_state (this run's own probe is already removed).
+  rm -f -- "$MARKS"/.*.done.tmp.* "$MARKS"/.check-result.* "$MARKS"/.probe.*
+
+  # A marker whose name is not a store-step name is counted, never printed or logged:
+  # its bytes (a newline, a forged log line, anything) stay out of the log.
+  unrecognised=0
+  for m in "$MARKS"/*.done; do
+    if [ ! -f "$m" ]; then
+      continue
+    fi
+    mname=${m##*/}
+    mname=${mname%.done}
+    case $mname in
+      '' | [!a-z0-9]* | *[!a-z0-9-]*)
+        unrecognised=$((unrecognised + 1))
+        continue
+        ;;
+    esac
+    case $seen in
+      *"$NL$mname="*) continue ;;
+    esac
+    printf '%s: unknown marker %s.done (no such store step); kept\n' "$PROG" "$mname" >&2
+    log_event "$mname" unknown-marker
+  done
+  if [ "$unrecognised" -gt 0 ]; then
+    printf '%s: %s marker files whose names are not store-step names; kept\n' \
+      "$PROG" "$unrecognised" >&2
+    log_event - unrecognised-markers "$unrecognised"
+  fi
+
+  ran=0
+  skipped=0
+  for step in "$DIR"/[0-9][0-9]-*.sh; do
+    if [ ! -f "$step" ]; then
+      continue
+    fi
+    file=${step##*/}
+    name=${file#[0-9][0-9]-}
+    name=${name%.sh}
+    marker=$MARKS/$name.done
+    check=${step%.sh}.check
+    if [ -L "$marker" ] || { [ -e "$marker" ] && [ ! -f "$marker" ]; }; then
+      die 5 "marker $marker is not a regular file"
+    fi
+    if [ -f "$marker" ]; then
+      if [ ! -f "$check" ]; then
+        skip "$name" "$file"
+        continue
+      fi
+      run_check "$check"
+      case $check_outcome in
+        timeout)
+          log_event "$name" check-timeout "$CHECK_TIMEOUT"
+          die 6 "check of $file did not finish within $CHECK_TIMEOUT s; it was stopped" \
+            "with every process it started, the marker of $name is kept and first start" \
+            "stopped"
+          ;;
+        unbounded)
+          log_event "$name" check-error
+          die 6 "cannot run the check of $file under its time limit ($PYTHON -I $BOUNDED" \
+            "is missing or failed); the marker of $name is kept and first start stopped"
+          ;;
+      esac
+      if [ "$crc" -eq 0 ]; then
+        skip "$name" "$file"
+        continue
+      fi
+      printf '%s: %s is marked done but its check exited %s; running it again\n' \
+        "$PROG" "$file" "$crc" >&2
+      log_event "$name" stale
+      rm -f -- "$marker" || die 5 "cannot remove the stale marker $marker"
+    fi
+    printf '%s: running %s\n' "$PROG" "$file" >&2
+    log_event "$name" start
+    /bin/sh "$step" </dev/null
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+      log_event "$name" failed "$rc"
+      die "$rc" "$file failed with exit code $rc; first start stopped"
+    fi
+    mark_done "$name"
+    log_event "$name" "done"
+    printf '%s: %s done\n' "$PROG" "$file" >&2
+    ran=$((ran + 1))
+  done
+
+  printf '%s: first start of the stores complete (%s steps: %s run, %s skipped)\n' \
+    "$PROG" "$count" "$ran" "$skipped" >&2
+  exit 0
+}
+
+if [ "$MODE" = stores ]; then
+  DIR=${BP_FIRSTSTART_DIR:-/opt/bp/lib/firststart-stores}
+  run_stores
 fi
+
+# --- init (every-start steps) --------------------------------------------------------
+
+DIR=${BP_FIRSTSTART_DIR:-/opt/bp/lib/firststart}
+
 if [ ! -d "$DIR" ]; then
   die 2 "first-start directory $DIR is missing"
 fi

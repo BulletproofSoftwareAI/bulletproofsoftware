@@ -39,8 +39,11 @@ from bphome.secrets import SecretStore  # noqa: E402
 
 BUNDLE = (REPO_ROOT / "images" / "python-services" / "rootfs" / "etc" / "s6-overlay"
           / "user-bundles.d" / "user" / "contents.d")
-# The one compose service without a light, and why (plan Revision 6, call 4).
-EXEMPT = {"init": "one-shot: it runs once at start and exits; it has no service to light"}
+# The compose services without a light, and why (plan Revision 6, call 4): the one-shots.
+EXEMPT = {"init": "one-shot: it runs once at start and exits; it has no service to light",
+          # Task 2.1, spec call 8.
+          "firststart": "one-shot: it runs the store steps once at start and exits; it has no "
+                        "service to light"}
 WRITE_METHODS = ("POST", "PUT", "PATCH", "DELETE", "OPTIONS")
 NAMES = [spec.name for spec in LIGHTS]
 # The exporter's answer with no run in /work (Task 1.8).
@@ -525,7 +528,8 @@ def test_the_page_speaks_to_an_owner_not_to_the_plan(home):
     """No user-facing line cites the build plan (tasks, milestones, revisions)."""
     client, collector, clock, fakes = home
     plan = re.compile(r"\b(?:Task|Milestone|Revision|Slice)\s*\d|\bplan\b", re.I)
-    lines = [spec.fix for spec in LIGHTS] + [probes.POSTGRES_ROLE_FIX, home_app.STALE_FIX]
+    lines = [spec.fix for spec in LIGHTS] + [probes.POSTGRES_ROLE_FIX, probes.QDRANT_FIX,
+                                             home_app.STALE_FIX]
     lines += [line for _, _, _, line, _ in home_app.PANELS] + list(home_app.ABSENT.values())
     for line in lines:
         assert not plan.search(line), line
@@ -733,38 +737,40 @@ def test_valkey_probe(secrets_dir):
 
 
 def test_qdrant_probe(secrets_dir):
+    """Task 2.1, spec call 9: the light reads the collection first start creates,
+    GET /collections/bp_health with the read-only token (scoped to that collection)."""
     store = SecretStore(secrets_dir)
     token = (secrets_dir / "qdrant-token").read_text()
-    ok = FakeServer(lambda d: http(200, '{"result":{"collections":[{"name":"bp_health"}]},'
-                                        '"status":"ok"}'))
+    ok = FakeServer(lambda d: http(200, '{"result":{"status":"green","points_count":0,'
+                                        '"config":{}},"status":"ok"}'))
+    missing = FakeServer(lambda d: http(404, '{"status":{"error":"Not found: Collection '
+                                             '`bp_health` doesn\'t exist!"}}', "Not Found"))
     refused = FakeServer(lambda d: http(403, "InvalidSignature", "Forbidden"))
     junk = FakeServer(lambda d: http(200, "not json"))
-    notlist = FakeServer(lambda d: http(200, '{"result":{"collections":"bp_health"}}'))
-    none = FakeServer(lambda d: http(200, '{"result":{"collections":[]},"status":"ok"}'))
+    notdict = FakeServer(lambda d: http(200, '{"result":["bp_health"]}'))
     broken = FakeServer(lambda d: http(500, "panic", "Internal Server Error"))
     try:
         r = collect(probes.qdrant_source(store, "127.0.0.1", ok.port), store)["qdrant"]
-        assert (r.state, r.reason) == ("green", "qdrant: ok: the read-only token lists "
-                                                "1 collection")
+        assert (r.state, r.reason, r.fix) == (
+            "green", "qdrant: ok: the read-only token reads the bp_health collection", None)
         request = ok.received[0].decode()
-        assert request.startswith("GET /collections HTTP/1.0\r\n")
+        assert request.startswith("GET /collections/bp_health HTTP/1.0\r\n")
         assert f"\r\napi-key: {token}\r\n" in request
+        r = collect(probes.qdrant_source(store, "127.0.0.1", missing.port), store)["qdrant"]
+        assert (r.state, r.reason, r.fix) == (
+            "red", "qdrant: the bp_health collection does not exist yet", probes.QDRANT_FIX)
+        assert "docker compose --env-file images.lock up -d" in probes.QDRANT_FIX
         r = collect(probes.qdrant_source(store, "127.0.0.1", refused.port), store)["qdrant"]
         assert (r.state, r.reason) == ("red", "qdrant: the read-only token was refused: "
                                               "HTTP 403 InvalidSignature")
-        r = collect(probes.qdrant_source(store, "127.0.0.1", junk.port), store)["qdrant"]
-        assert (r.state, r.reason) == ("red", "qdrant: GET /collections did not answer the "
-                                              "collection list")
-        r = collect(probes.qdrant_source(store, "127.0.0.1", notlist.port), store)["qdrant"]
-        assert (r.state, r.reason) == ("red", "qdrant: GET /collections did not answer the "
-                                              "collection list")
-        r = collect(probes.qdrant_source(store, "127.0.0.1", none.port), store)["qdrant"]
-        assert (r.state, r.reason) == ("green", "qdrant: ok: the read-only token lists "
-                                                "0 collections")
+        for server in (junk, notdict):
+            r = collect(probes.qdrant_source(store, "127.0.0.1", server.port), store)["qdrant"]
+            assert (r.state, r.reason) == ("red", "qdrant: GET /collections/bp_health did not "
+                                                  "answer the collection")
         r = collect(probes.qdrant_source(store, "127.0.0.1", broken.port), store)["qdrant"]
-        assert (r.state, r.reason) == ("red", "qdrant: GET /collections answered 500")
+        assert (r.state, r.reason) == ("red", "qdrant: GET /collections/bp_health answered 500")
     finally:
-        for s in (ok, refused, junk, notlist, none, broken):
+        for s in (ok, missing, refused, junk, notdict, broken):
             s.close()
 
 
@@ -883,8 +889,11 @@ def test_postgres_probe(secrets_dir, monkeypatch):
     assert r.state == "red"
     assert r.reason == ('postgres: bp_health was refused: password authentication failed for '
                         'user "bp_health"')
-    assert "docker volume rm bulletproofsoftware_postgres-data" in r.fix
-    assert "deletes" in r.fix
+    # Task 2.1, spec call 9: first start reconciles the role, so the fix reruns it (the
+    # install command, as for Qdrant) and never deletes the database.
+    assert r.fix == probes.POSTGRES_ROLE_FIX
+    assert "docker compose --env-file images.lock up -d" in r.fix
+    assert "volume rm" not in r.fix and "delete" not in r.fix
     FakePg.behaviour = pg8000.exceptions.InterfaceError(
         "Can't create a connection to host db.invalid and port 5432")
     r = collect(probes.postgres_source(store, "db.invalid", 5432), store)["postgres"]

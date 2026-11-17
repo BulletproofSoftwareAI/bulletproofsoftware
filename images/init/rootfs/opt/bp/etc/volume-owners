@@ -15,3 +15,6 @@ event-router-data 7100 7100 0750
 # exporter in -workspace (7300) reads it through the group. No service writes it
 # in this build.
 work 7400 7300 0750
+# /state (Task 2.1): firststart's markers and log, as init's uid (firststart runs
+# as it); no other service reads it.
+state 7000 7000 0700

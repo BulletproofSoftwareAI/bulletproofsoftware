@@ -327,6 +327,33 @@ def test_seed_command_refuses_bad_input(project, image, suffix):
         ch.seed_command(project, image, "true", suffix)
 
 
+def test_seed_command_writes_state_as_its_owner():
+    """Task 2.1, spec call 12: the kill test seeds the state volume (its steps directory)
+    the same way, as /state's owner, at /state."""
+    image = REGISTRY + "init:dev"
+    cmd = ch.seed_command("bp-test-0123456789ab", image, "echo hi", "abcd1234", volume="state")
+    assert cmd[cmd.index("--user") + 1] == "7000:7000"
+    assert cmd[cmd.index("--mount") + 1] == \
+        "type=volume,source=bp-test-0123456789ab_state,target=/state"
+    assert cmd[cmd.index("--network") + 1] == "none"
+    assert cmd[-5:] == ["--entrypoint", "/bin/sh", image, "-c", "echo hi"]
+    with pytest.raises(ValueError):
+        ch.seed_command("bp-test-0123456789ab", image, "true", "abcd1234", volume="secrets")
+
+
+def test_every_seedable_volume_is_seeded_as_its_owner():
+    """Each volume a test may seed is written as its owner and group in volume-owners, at the
+    target its one compose user mounts it on."""
+    rows = {r[0]: f"{r[1]}:{r[2]}" for r in (
+        line.split() for line in (REPO_ROOT / "images" / "init" / "rootfs" / "opt" / "bp" / "etc"
+                                  / "volume-owners").read_text().splitlines()
+        if line.strip() and not line.startswith("#"))}
+    assert set(ch.SEED_VOLUMES) == {"work", "state"}
+    for volume, (target, user) in ch.SEED_VOLUMES.items():
+        assert rows[volume] == user, volume
+    assert ch.SEED_VOLUMES["state"][0] == "/state" and ch.SEED_VOLUMES["work"][0] == "/work"
+
+
 def test_the_seed_user_owns_work_in_the_init_image():
     """The seeding user is /work's owner and group (volume-owners), so a seeded file
     looks like one the terminal's user writes."""

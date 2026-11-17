@@ -161,6 +161,105 @@ repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/plan.md (github.com/Bulle
 >
 > **For the owner to check:** call 3 (Caddy and the home app share one uid inside `-front`), call 12 (the browser test reaches the front door by its network name, not by `127.0.0.1`) and call 14 (one more allowed download origin in the verified-fetch script).
 
+> [!important] Revision 7 (2026-11-15): conductor calls for Task 2.1; read after Revision 6
+> The spec-alignment check for Task 2.1 (first draft: verdict DRIFT, 10 findings) and three owner rulings produced the 19 calls below. They bind Task 2.1. Where one differs from an earlier line of this plan, this revision wins. Calls 4, 5 and 15, and the third copy of two master keys, change something the owner approved earlier and are listed again at the end for him to check.
+>
+> **Owner rulings (2026-11-15):**
+> - **Second one-shot.** Store steps run in a new container, `bulletproofsoftware-firststart`. Not chosen: running them inside `-python-services`.
+> - **Own directory of copies.** The master keys reach it through `/secrets/firststart`. Not chosen: mounting the stores' secret directories.
+> - **Closed now, page in 3.1.** In this task `front` does not start until first start has finished. Task 3.1 makes `front` start early with a read-only view of the first-start log and shows progress, as `design.md` "First start" says. Not chosen: building the page now, or dropping it.
+>
+> **Superseded lines.**
+> - Task 2.1's text below, rewritten to match.
+> - The First-start contract and State flags under "Interfaces": `/data/state/...` becomes `/state/...`, and only store steps are marked.
+> - Task 3.1's `/data/state/setup-complete` and `/data/state/firststart`: read `/state/...`.
+> - `design.md:61`, and step 3 of `design.md` "First start", where they put the database and Qdrant inits in `init`. Those run in `firststart`. `init` keeps generating the secrets and has no network.
+>
+> 1. **Two one-shots from the one init image.** `init` stays as it is: no network, it runs before the stores, and it accepts no arguments in its default mode. A new compose service `firststart` runs the same image (`${BP_INIT_IMAGE:?...}`, no `build:`; `pull_policy: never` in `compose.test.yaml`) with the single argument `stores`. `bin/init` accepts exactly that one argument and still refuses anything else; the existing refusal test is extended, not removed.
+>    - `firststart` joins only `internal`. It waits for `init` completed successfully and for Postgres and Qdrant healthy (not Valkey: no step uses it).
+>    - It has `init`'s hardening: read-only root, no capabilities, non-root uid 7000, `restart: "no"`. It publishes nothing and has no `group_add` beyond its own secret group.
+> 2. **Who waits.** Only `python-services` waits for `firststart` completed successfully. `front` already waits through `python-services`. `workspace` does not wait: the exporter touches no store.
+> 3. **Secrets.**
+>    - A new secret directory `firststart`, group 7007, is added to `secret-groups`, `SECRET_DIRS` and init's `group_add`.
+>    - `etc/shared-secrets` copies exactly three secrets into it, as `postgres-superuser`, `postgres-bp-health` and `qdrant-api-key`.
+>    - `firststart` mounts only `/secrets/firststart`, read-only, by subpath. The "copies match" test covers the new rows, so the copy count goes from 11 to 14.
+> 4. **Two kinds of step.**
+>    - The four existing steps (`lib/firststart/`) are "every start" steps: unmarked, run on every start, because a later image may add a secret that a skipped step would never generate.
+>    - Store steps (`lib/firststart-stores/NN-<name>.sh`) are run only by `init stores` and are "once" steps with markers. `<name>` is the file name without `NN-` and `.sh`, so renumbering does not rerun a step. Two steps with the same name, or a name outside `^[a-z0-9][a-z0-9-]*$`, are refused (exit 2) before anything runs.
+>    - `BP_FIRSTSTART_DIR` overrides the directory of whichever mode is running.
+> 5. **State volume.** A new named volume, `state`, owned by uid 7000 with mode 0700. Only `firststart` mounts it read-write; `init` mounts it read-only, as it does every volume, for the bind-mount check. The init image pre-creates `/state` as 7000, 0700, because a fresh volume with no mount point in the image is root-owned 0755.
+>    - Markers: `/state/firststart/<name>.done`, written only after the step exits 0, atomically (a temporary file in the same directory, `sync`, rename).
+>    - Log: `/state/firststart/log` gets one line per event, `<UTC time> <name> start|done|failed <code>|skipped|stale|unknown-marker`. Once it passes 256 KiB it is rotated once to `log.1`, replacing any older `log.1`.
+>    - A marker for a step that no longer exists is logged once per run as `unknown-marker` and kept.
+>    - `BP_STATE_DIR` (default `/state`) exists for offline tests. A missing, linked or unwritable state directory exits 5.
+>    - `state` is the future home of `version` (Task 8.1) and `setup-complete` (Task 3.1).
+>    - `volume-mounts`, `volume-owners`, the VOLUMES list, the compose goldens, the bind-mount warning and the harness cover the new volume and service, as Revision 6 call 20 did for `work`.
+> 6. **Resume and stale markers.** A marked step is skipped. A step killed before its marker runs again in full, so every store step must be safe to repeat from any point: check before create, never drop or recreate. A step may ship `NN-<name>.check` beside it. When a marker exists and the check exits non-zero, the runner logs `stale`, removes the marker and reruns the step. Both first steps ship a check, so a replaced store volume gets its role or collection back on the next `up`. A failing step stops the run with its own exit code.
+> 7. **The front door.** `front` does not start until first start is complete, so port 8080 does not answer on a half-initialised stack (but see call 15). There is no progress page in this task (owner ruling).
+> 8. **Lights.** `firststart` is a one-shot, so it joins `init` in the explicit exemption in `tests/unit/test_bphome.py`.
+> 9. **First store steps.** Component steps (memory, economics) are added by their own tasks after these two.
+>    - **`10-postgres-health-role`.** It creates role `bp_health` if it is missing; otherwise it ALTERs the role to the full attribute clause plus the stored probe password. A 42710 race falls back to ALTER.
+>      - The clause is one constant, equal to the initdb step's clause in `compose.yaml` (call 18).
+>      - Client: `pg8000`, installed in a builder stage of the init image from a new `images/init/requirements.txt`. That file holds exactly pg8000's closure, at the versions and hashes already locked in `home/requirements.txt`; a test asserts the two files agree. There is no pip in the runtime image.
+>      - CREATE and ALTER ROLE take no bound parameters, so the statement carries only the role's SCRAM-SHA-256 verifier, computed by the step (4096 iterations, a fresh salt), never the probe password. The step refuses a password that is not base64url and never puts one in an argv, the environment or a log; errors are reported by SQLSTATE only.
+>      - As defence in depth, before any role statement the session turns off every statement logger it can (`log_statement`, `log_min_error_statement`, `log_min_duration_statement`, `log_min_duration_sample`, `log_statement_sample_rate`, `log_transaction_sample_rate`, `log_duration`, and `auto_explain` and `pg_stat_statements` when loaded). It reads each back with SHOW and sends nothing unless all took effect. The initdb step in `compose.yaml`, which still sends the plaintext on a fresh volume, sets the same seven switches and checks them before CREATE ROLE.
+>      - The step also revokes any role membership `bp_health` has gained, since the clause grants none.
+>      - Its check: `bp_health` logs in with the probe password, and its own `pg_roles` row and memberships match the clause exactly. Any drift (an added attribute, a lost connection limit, a membership) makes the marker stale.
+>    - **`20-qdrant-health-collection`.** It runs GET `/collections/bp_health` and, on 404, PUT `{"vectors":{"size":1,"distance":"Dot"}}` with the API key. "Already exists" (409) is success (call 16). Its check: the GET answers 200.
+>    - The home app's Qdrant probe then reads `GET /collections/bp_health` with the read-only token.
+>    - `POSTGRES_ROLE_FIX` and `QDRANT_FIX` in `home/bphome/probes.py` tell the user to rerun first start with `docker compose --env-file images.lock up -d`. The comment on the postgres service in `compose.yaml` describes the reconcile.
+> 10. **Existing test that changes.** `tests/container/test_probe_credentials.py` is rewritten for a `bp_health` collection that already exists, and never deletes it. The token-scope assertions stay: 403 on create, 403 on another collection.
+> 11. **Test rules that change.** Each is recorded in the pull request with its reason; none is weakened silently. These are in `tests/unit/test_compose_config.py` unless named:
+>     - SERVICES and ONE_SHOT, and `test_compose_golden.py`;
+>     - the one-shot network rule splits into "`init` has `network_mode: none`" and "`firststart` joins exactly `internal`";
+>     - SECRET_DIRS and the group rules gain `firststart`;
+>     - VOLUMES gains `state`, and `init` mounts `state` read-only;
+>     - one writer per volume holds, with `firststart` as `state`'s writer;
+>     - the `workspace` dependency rule is untouched.
+> 12. **Tests added.**
+>     - `test_first_start_runs_each_step_once`: bring the stack up, then `up` again. The log has exactly one `done` per store step and `skipped` on the second run, and the role and the collection each exist once. It asserts that the second run of `firststart` really happened (a new start time and new log lines).
+>     - `test_first_start_resumes_after_kill`: the kill lands inside a real step. No test hook is added to the product image.
+>       - The harness seeds the `state` volume (after `up init`, so the volume carries the project's labels) with a steps directory holding the image's real steps. The Qdrant step is wrapped: run the real step, print a line, then block once (call 17).
+>       - A test-only compose override points `BP_FIRSTSTART_DIR` at that directory. The first `up` runs through Popen and is expected to fail; the test waits for the wrapper's line in `docker logs`, then `docker kill`s `firststart`.
+>       - After the next `up` with the same override files, every step has exactly one `done`, the role and the collection each exist once, and the stack is healthy.
+>     - Offline runner tests: a kill between step exit and marker, a stale marker with a failing check, an unknown marker, a duplicate step name, an unwritable state directory, a failing step stopping the run, log rotation, the `stores` argument and the refusal of any other.
+>     - `test_postgres_health_role_reconciled`: `up postgres` (init and postgres only), drop `bp_health`, then the full `up`; the Postgres light is green.
+>     - `test_qdrant_collection_restored_after_volume_replaced`: remove the Qdrant volume while `state` keeps its marker. After `up`, the log shows `stale` and the Qdrant light is green.
+> 13. **Facts measured before building on them** (2026-11-15, throwaway containers, Docker 29.9.3, compose v5.7.0):
+>     - `docker compose up -d` reruns an exited one-shot after exit 0 and after exit 137. It blocks on `service_completed_successfully`, exits 1 when the one-shot fails, and leaves dependents Created.
+>     - Named volumes are not noexec.
+>     - Qdrant v1.20.0 answers 409 "already exists" to a PUT on an existing collection, also when the parameters differ.
+>     - On Postgres 16.15 with the two SETs, no password text reached the server log on a failing or succeeding CREATE or ALTER ROLE, with the simple or the extended protocol. The control without the SETs logged it.
+> 14. **Limits kept.** No Docker socket, no added capability, nothing root, no new published port, and no secret in an argv, an environment, a log or an image layer. Third-party packages stay under the 14-day cooldown and hash pins. One pull request, squash-merged, with required check `offline`; the container suite is run locally before the merge.
+> 15. **A hand start.** `docker start` on a Created dependent runs it: Docker itself checks no dependency. The kill test asserts that compose leaves `front` Created and never starts it, and pins that a hand `docker start <prefix>-front` gives a `/healthz` that is not 200. A hand start can still open 8080 on a half-initialised stack; that is a known limit until Task 3.1 gives `front` its own gate. This replaces "does not give an answering 8080" in call 12.
+> 16. **Qdrant's 409 is success.** The step treats 409 as success. The check is GET 200 only and does not compare parameters.
+> 17. **The kill test's wrapper blocks only once.** It writes a flag in `/state` before blocking, so the second `up` with the same override completes.
+> 18. **One clause.** The initdb role step in `compose.yaml` stays. The attribute clause is one constant in the store step, and a test extracts the clause from `compose.yaml` and asserts that it, the CREATE path and the ALTER path are equal.
+> 19. **Builder's assumptions, accepted.**
+>     - `init stores` runs only `firststart-stores/`.
+>     - A duplicate step name exits 2, unwritable state exits 5, and a step's own code passes through.
+>     - Rotation replaces any older `log.1`.
+>     - The copies are read through `lib/secret`.
+>     - ALTER re-applies the full clause plus the password.
+>
+> **Added in review (slices S1 to S3), binding as built:**
+> - **Check time limit.** A `.check` runs under `BP_CHECK_TIMEOUT` (whole seconds, default 60) through `lib/run-bounded`, a small Python supervisor (no job control, `pgrep` or `setsid(1)`, so it behaves the same under dash, BusyBox ash and macOS sh).
+>   - The check is the leader of its own session and process group. At the limit the whole group is killed, including grandchildren that left the check's process tree but not its group (see the known limit below); the log says `check-timeout <s>`, the marker is kept and the run stops with exit 6. A TERM to the runner ends the group the same way.
+>   - It fails closed: a check that cannot be run under the limit (no interpreter, no supervisor, no valid result) is not run. The log says `check-error` and the run exits 6.
+> - **Hostile log files.** `log` and `log.1` must each be absent or a regular file that is not a link. Anything else exits 5 before any step, so nothing is written through a link and a FIFO never blocks.
+> - **Hostile marker names.** A marker whose name is not a store-step name is counted on one fixed line, `- unrecognised-markers <n>`, and never copied into the log or stderr.
+> - **Leftovers.** What a killed run leaves (temporary markers, check results, write probes) is removed at the start of the next run.
+> - **Credentials go only to their own store.** The endpoints are constants, `postgres:5432` and `qdrant:6333`; no environment variable can point a credential elsewhere. The offline tests reach their fakes by replacing the transport in-process, or through a test copy of the Qdrant helper that the image does not ship.
+> - **The fix line names the env file.** Fix lines say `docker compose --env-file images.lock up -d`, the documented install command. `compose.yaml` names no own image by default (Task 1.8, `build/check_images_lock.py`), so a bare `docker compose up -d` stops with an error. Call 13's rerun behaviour belongs to compose's `up` itself, so it holds for this command too; this refines the measurement's "plain `docker compose up -d`".
+>
+> **For the owner to check:**
+> - **Call 15.** Until Task 3.1, starting the front container by hand (`docker start`) during a failed first start opens port 8080. Compose itself never does.
+> - **Call 4.** Markers apply only to the store steps; the four existing steps keep running on every start.
+> - **Call 5.** State lives on a new `state` volume at `/state/...`, not `/data/state/...`.
+> - **A third copy of the master keys.** A third place on disk, `/secrets/firststart`, holds the Postgres superuser password and the Qdrant master key (ruled 2026-11-15).
+>
+> **Known limit (accepted by the owner, 2026-11-15).** A store step's check that detaches a child into a new session, or kills its own supervisor, can leave a process running after the time limit. This was accepted because checks are trusted code shipped in the image, and the one-shot container's exit ends every process in it. A kernel-level reaper (a cgroup or PID namespace owned by the runner) was considered and not built.
+
 # bulletproofsoftware All-in-One Container Implementation Plan
 
 > **Execution (the owner, 2026-11-08): the conductor runs this plan** (`/conductor-dev:conduct` in this repo, enabled in `.claude/settings.json`). This replaces the earlier subagent-driven choice. Its intent block comes from design §3.6 Intent Engineering. Done so far: Task 0.1 Steps 1 and 2.
@@ -268,8 +367,8 @@ docs/design.md  docs/plan.md  docs/operating.md
 Interfaces shared across tasks:
 - **Health contract.** Every service directory has `data/check`, an executable that exits 0 when the function works, 1 when it's broken and 2 for "degraded (amber)", printing one line of reason. The home app and `bp status` both run these checks.
 - **Secrets contract.** `/opt/bp/lib/secret <service> <name>` prints the secret, generating it if absent. It refuses if the value is in `placeholders.txt`. Only the service's user can read it, and so only that user can run this for it.
-- **First-start contract.** `/opt/bp/lib/firststart/NN-<step>.sh` scripts run in order. Each is idempotent and writes `/data/state/firststart/<step>.done` on success.
-- **State flags.** `/data/state/version` holds the image version that last ran migrations. `/data/state/setup-complete` is written by the home app when setup finishes.
+- **First-start contract** (Revision 7). Every-start steps, `/opt/bp/lib/firststart/NN-<step>.sh`, run in order in `init` on every start, unmarked, and each is idempotent. Store steps, `/opt/bp/lib/firststart-stores/NN-<name>.sh`, run in order in `firststart` (`init stores`), once each, and must be safe to repeat from any point. Each writes `/state/firststart/<name>.done` on success; an optional `NN-<name>.check` that fails makes its marker stale.
+- **State flags** (Revision 7: the `state` volume). `/state/version` holds the image version that last ran migrations. `/state/setup-complete` is written by the home app when setup finishes.
 
 ---
 
@@ -435,10 +534,19 @@ Where a component repo needs a change, the task makes that change in the compone
 
 ### Task 2.1: First-start runner
 
-- Create `rootfs/opt/bp/lib/firststart/runner.sh`. It runs the `NN-*.sh` scripts in order, skips those with a `.done` marker, and keeps the front door in setup-only mode until all are done.
+Revision 7's calls are this task's spec; this text summarises them.
+- `bin/init stores` runs in the second one-shot, `firststart` (internal network only; it waits for `init`, Postgres and Qdrant). It runs `lib/firststart-stores/NN-<name>.sh` in order, once each:
+  - the marker `/state/firststart/<name>.done` is written atomically after the step exits 0;
+  - a marked step is skipped unless its `NN-<name>.check` exits non-zero; the marker is then stale and the step runs again;
+  - every event is one line of `/state/firststart/log`.
+- The four every-start steps in `lib/firststart/` stay unmarked, in `init`.
+- `front` stays closed until first start completes: `python-services` waits for `firststart` completed successfully, and `front` waits for `python-services`. The progress page is Task 3.1's.
+- The first store steps are `10-postgres-health-role` (creates or reconciles `bp_health`, with pg8000 from `images/init/requirements.txt`) and `20-qdrant-health-collection` (creates the `bp_health` collection).
 - Tests:
   - `test_first_start_runs_each_step_once`;
-  - `test_first_start_resumes_after_kill` (Review Focus 1): `docker kill` during step 3, restart, and every step ends done exactly once, with no duplicate database or collection.
+  - `test_first_start_resumes_after_kill` (Review Focus 1): the kill lands inside a real step (Revision 7, calls 12, 15 and 17). After the next `up`, every step ends done exactly once, with one role and one collection;
+  - `test_postgres_health_role_reconciled` and `test_qdrant_collection_restored_after_volume_replaced`;
+  - the runner's offline tests in `tests/unit/test_init_scripts.py`, and `tests/container/test_scripts_busybox.py::test_runner_stores_mode_under_busybox_ash`.
 
 ### Task 2.2: memory (MCP server, governance HTTP, dashboard)
 

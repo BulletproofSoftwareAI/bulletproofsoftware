@@ -3,8 +3,8 @@
 Every store light is an authenticated request with a probe-only credential from
 /secrets/bphome, never a port test:
   - postgres: log in as bp_health (SCRAM, pg8000) and run SELECT 1;
-  - qdrant: GET /collections with the read-only token, which must answer the
-    collection list;
+  - qdrant: GET /collections/bp_health with the read-only token, which must answer
+    the collection (first start creates it);
   - valkey: AUTH as the ACL user health, then PING, which must answer PONG.
 The -python-services light and the light of each of its s6 services come from
 stack-gateway's GET /healthz/services, which runs every service's own check;
@@ -34,11 +34,19 @@ __all__ = ["ProbeError", "default_sources", "front_source", "gateway_source", "p
 TIMEOUT_S = 3.5
 MAX_RESPONSE = 65536
 SERVICES_SCHEMA = "bp-service-health/1"
+# First start reconciles the bp_health role (the init image's lib/pg-health-role): it
+# creates or repairs it on any database volume, so the fix reruns first start.
 POSTGRES_ROLE_FIX = (
-    "The database volume is older than the bp_health role this light logs in with. Back up "
-    "what you need, then run docker compose down, docker volume rm "
-    "bulletproofsoftware_postgres-data and docker compose up -d (this deletes the database's "
-    "data)")
+    "First start sets up the bp_health role this light logs in with and has not finished. "
+    "Run docker compose --env-file images.lock up -d, which runs first start again, and "
+    "read the firststart container's log if it fails")
+# The collection the read-only token is scoped to; first start creates it (the init
+# image's lib/qdrant-collection).
+QDRANT_COLLECTION = "bp_health"
+QDRANT_FIX = (
+    "First start creates this collection and has not finished. Run docker compose "
+    "--env-file images.lock up -d, which runs first start again, and read the "
+    "firststart container's log if it fails")
 
 
 def _first_line(data: bytes, limit: int = 160) -> str:
@@ -162,24 +170,27 @@ def valkey_source(store, host: str = "valkey", port: int = 6379) -> Source:
 
 
 def qdrant_source(store, host: str = "qdrant", port: int = 6333) -> Source:
+    path = f"/collections/{QDRANT_COLLECTION}"
+
     async def probe() -> dict[str, Result]:
         token = store.read("qdrant-token")
-        status, body = await http_get(host, port, "/collections", (("api-key", token),))
+        status, body = await http_get(host, port, path, (("api-key", token),))
         if status in (401, 403):
             return {"qdrant": Result("red", f"qdrant: the read-only token was refused: "
                                             f"HTTP {status} {_first_line(body)}".rstrip())}
+        if status == 404:
+            return {"qdrant": Result("red", f"qdrant: the {QDRANT_COLLECTION} collection does "
+                                            f"not exist yet", QDRANT_FIX)}
         if status != 200:
-            return {"qdrant": Result("red", f"qdrant: GET /collections answered {status}")}
+            return {"qdrant": Result("red", f"qdrant: GET {path} answered {status}")}
         try:
-            collections = json.loads(body)["result"]["collections"]
-            if not isinstance(collections, list):
+            if not isinstance(json.loads(body)["result"], dict):
                 raise TypeError
         except (ValueError, KeyError, TypeError):
-            return {"qdrant": Result("red", "qdrant: GET /collections did not answer the "
-                                            "collection list")}
-        n = len(collections)
-        return {"qdrant": Result("green", f"qdrant: ok: the read-only token lists {n} "
-                                          f"collection{'' if n == 1 else 's'}")}
+            return {"qdrant": Result("red", f"qdrant: GET {path} did not answer the "
+                                            f"collection")}
+        return {"qdrant": Result("green", f"qdrant: ok: the read-only token reads the "
+                                          f"{QDRANT_COLLECTION} collection")}
 
     return Source("qdrant", ("qdrant",), probe)
 

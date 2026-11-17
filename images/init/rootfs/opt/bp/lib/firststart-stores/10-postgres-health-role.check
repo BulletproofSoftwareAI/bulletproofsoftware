@@ -1,0 +1,39 @@
+#!/bin/sh
+# 10-postgres-health-role.check: does bp_health still log in and match its clause?
+#
+# Where it runs: under `init stores`, when 10-postgres-health-role is marked done.
+# Exit 0 keeps the marker; anything else makes the runner log "stale" and run the
+# step again (a replaced database volume, or a changed role, gets its role back). It
+# runs `pg-health-role --check`: log in as bp_health and compare its own pg_roles row
+# and memberships with CLAUSE. It never reads the superuser password and changes
+# nothing. The last command is exec'd.
+#
+# Usage:
+#   10-postgres-health-role.check
+#
+# Environment: as 10-postgres-health-role.sh.
+# Exit codes: 0 bp_health logs in and matches its clause; 2 the interpreter or the script is missing;
+# otherwise the script's exit code.
+
+set -u
+LC_ALL=C
+export LC_ALL
+
+PROG=10-postgres-health-role.check
+PYTHON=${BP_PG_PYTHON:-/opt/bp/venv/bin/python3}
+SCRIPT=${BP_PG_ROLE:-/opt/bp/lib/pg-health-role}
+
+die() {
+  code=$1
+  shift
+  printf '%s: %s\n' "$PROG" "$*" >&2
+  exit "$code"
+}
+
+if [ ! -f "$PYTHON" ] || [ ! -x "$PYTHON" ]; then
+  die 2 "python $PYTHON is missing or not executable"
+fi
+if [ ! -f "$SCRIPT" ]; then
+  die 2 "the role script $SCRIPT is missing"
+fi
+exec "$PYTHON" -I "$SCRIPT" --check </dev/null

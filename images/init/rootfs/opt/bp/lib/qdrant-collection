@@ -1,0 +1,134 @@
+#!/usr/bin/python3 -I
+"""qdrant-collection: make sure Qdrant has the collection bp_health.
+
+Run by the store step /opt/bp/lib/firststart-stores/20-qdrant-health-collection.sh
+(and, with --check, by its .check) in bulletproofsoftware-firststart, on the internal
+network (Task 2.1, spec calls 9 and 16). bp_health is the collection the home app's
+read-only token is scoped to (lib/qdrant-token); its Qdrant light reads
+GET /collections/bp_health with that token. The collection holds nothing: one
+dimension, Dot distance.
+
+  qdrant-collection          GET /collections/bp_health; on 404, PUT it. 200 on the
+                             GET, 200 on the PUT, or 409 on the PUT ("already
+                             exists", which Qdrant also answers when the parameters
+                             differ; measured on the pinned v1.20.0, 2026-11-15) is
+                             success. It never deletes or recreates a collection, so
+                             it is safe to repeat from any point.
+  qdrant-collection --check  GET /collections/bp_health must answer 200; it changes
+                             nothing.
+
+The API key is read through `secret firststart qdrant-api-key` (firststart's copy;
+etc/shared-secrets), so a placeholder or malformed key is refused, and it travels
+only through a pipe from the helper and in the request header: never an argv, the
+environment, a log line or this script's output.
+
+Endpoint. The key goes only to the stack's own Qdrant, qdrant:6333 (ENDPOINT, a
+constant): nothing in the environment can point it elsewhere.
+
+Environment: BP_SECRET (default /opt/bp/lib/secret; the helper's own variables pass
+through).
+
+Output: one line on stderr. Exit codes: 0 the collection exists (or, for --check,
+answers 200); 1 Qdrant answered anything else or could not be reached; 2 usage or
+configuration error; otherwise the helper's exit code (3 refused, 4 the key is
+absent, 5 I/O or permission), or 5 when the helper cannot be run.
+"""
+
+from __future__ import annotations
+
+import http.client
+import json
+import os
+import subprocess
+import sys
+
+PROG = "qdrant-collection"
+COLLECTION = "bp_health"
+PATH = f"/collections/{COLLECTION}"
+BODY = json.dumps({"vectors": {"size": 1, "distance": "Dot"}}, separators=(",", ":"))
+SOURCE = ("firststart", "qdrant-api-key")
+# The only place the key is ever sent: the compose service on the internal network.
+ENDPOINT = ("qdrant", 6333)
+TIMEOUT_S = 10
+MAX_RESPONSE = 65536
+
+
+def say(text: str) -> None:
+    print(f"{PROG}: {text}", file=sys.stderr)
+
+
+def read_key() -> tuple[int, str]:
+    try:
+        proc = subprocess.run([os.environ.get("BP_SECRET", "/opt/bp/lib/secret"), *SOURCE],
+                              input="", capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        say(f"cannot run the secret helper: {exc.__class__.__name__}")
+        return 5, ""
+    if proc.returncode != 0:
+        # The helper's stderr holds status or refusal lines only, never a value.
+        for line in proc.stderr.splitlines():
+            print(line, file=sys.stderr)
+        return proc.returncode, ""
+    return 0, proc.stdout.rstrip("\n")
+
+
+def request(method: str, key: str, body: str | None = None) -> int:
+    conn = http.client.HTTPConnection(*ENDPOINT, timeout=TIMEOUT_S)
+    try:
+        headers = {"api-key": key}
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+        conn.request(method, PATH, body=body.encode("ascii") if body is not None else None,
+                     headers=headers)
+        resp = conn.getresponse()
+        resp.read(MAX_RESPONSE)
+        return resp.status
+    finally:
+        conn.close()
+
+
+def main(argv: list[str]) -> int:
+    if argv not in ([], ["--check"]):
+        say("usage: qdrant-collection [--check]")
+        return 2
+    check = argv == ["--check"]
+    rc, key = read_key()
+    if rc != 0:
+        return rc
+    try:
+        status = request("GET", key)
+        if check:
+            if status == 200:
+                say(f"{COLLECTION} answers")
+                return 0
+            say(f"GET {PATH} answered {status}")
+            return 1
+        if status == 200:
+            say(f"{COLLECTION} exists")
+            return 0
+        if status != 404:
+            say(f"GET {PATH} answered {status}")
+            return 1
+        status = request("PUT", key, BODY)
+    except (OSError, http.client.HTTPException) as exc:
+        say(f"cannot reach Qdrant at {ENDPOINT[0]}:{ENDPOINT[1]}: {exc.__class__.__name__}")
+        return 1
+    except ValueError:
+        # http.client refuses a header value with a line break; the helper already
+        # refuses such a key, so this is a second line of defence.
+        say("the API key cannot be sent in a header")
+        return 3
+    finally:
+        key = ""
+    if status == 200:
+        say(f"created {COLLECTION}")
+        return 0
+    if status == 409:
+        say(f"{COLLECTION} already exists")
+        return 0
+    say(f"PUT {PATH} answered {status}")
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

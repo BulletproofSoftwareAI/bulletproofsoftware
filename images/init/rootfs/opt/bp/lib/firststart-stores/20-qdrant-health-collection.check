@@ -1,0 +1,39 @@
+#!/bin/sh
+# 20-qdrant-health-collection.check: does Qdrant still have the collection bp_health?
+#
+# Where it runs: under `init stores`, when 20-qdrant-health-collection is marked
+# done. Exit 0 keeps the marker; anything else makes the runner log "stale" and run
+# the step again (a replaced Qdrant volume gets its collection back). It runs
+# `qdrant-collection --check`: GET /collections/bp_health must answer 200 (spec call
+# 16: the parameters are not compared). It changes nothing. The last command is
+# exec'd, so the runner's time limit kills a single process.
+#
+# Usage:
+#   20-qdrant-health-collection.check
+#
+# Environment: as 20-qdrant-health-collection.sh.
+# Exit codes: 0 the collection answers; 2 the interpreter or the script is missing;
+# otherwise the script's exit code.
+
+set -u
+LC_ALL=C
+export LC_ALL
+
+PROG=20-qdrant-health-collection.check
+PYTHON=${BP_PYTHON:-/usr/bin/python3}
+SCRIPT=${BP_QDRANT_COLLECTION:-/opt/bp/lib/qdrant-collection}
+
+die() {
+  code=$1
+  shift
+  printf '%s: %s\n' "$PROG" "$*" >&2
+  exit "$code"
+}
+
+if [ ! -f "$PYTHON" ] || [ ! -x "$PYTHON" ]; then
+  die 2 "python $PYTHON is missing or not executable"
+fi
+if [ ! -f "$SCRIPT" ]; then
+  die 2 "the collection script $SCRIPT is missing"
+fi
+exec "$PYTHON" -I "$SCRIPT" --check </dev/null

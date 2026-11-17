@@ -19,6 +19,80 @@
   },
   "secrets": {},
   "services": {
+    "firststart": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": [
+        "stores"
+      ],
+      "container_name": "bulletproofsoftware-firststart",
+      "depends_on": {
+        "init": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
+        "postgres": {
+          "condition": "service_healthy",
+          "required": true
+        },
+        "qdrant": {
+          "condition": "service_healthy",
+          "required": true
+        }
+      },
+      "entrypoint": null,
+      "group_add": [
+        "7007"
+      ],
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "group_add",
+        "image",
+        "networks",
+        "pull_policy",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "networks": {
+        "internal": null
+      },
+      "pull_policy": "never",
+      "read_only": true,
+      "restart": "no",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7000:7000",
+      "volumes": [
+        {
+          "source": "state",
+          "target": "/state",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "secrets",
+          "target": "/secrets/firststart",
+          "type": "volume",
+          "volume": {
+            "subpath": "firststart"
+          }
+        }
+      ]
+    },
     "front": {
       "build": {
         "additional_contexts": {
@@ -134,7 +208,8 @@
         "7003",
         "7004",
         "7005",
-        "7006"
+        "7006",
+        "7007"
       ],
       "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
       "keys": [
@@ -200,6 +275,12 @@
           "source": "work",
           "target": "/mnt/volumes/work",
           "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "state",
+          "target": "/mnt/volumes/state",
+          "type": "volume"
         }
       ]
     },
@@ -218,7 +299,7 @@
       "entrypoint": [
         "/bin/sh",
         "-c",
-        "umask 077 && printf \"SET log_statement = 'none' \\\\\\\\g\\nSET log_min_error_statement = 'panic' \\\\\\\\g\\nCREATE ROLE bp_health LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 4 PASSWORD '%s' \\\\\\\\g\\n\" \"$$(cat /secrets/postgres/bp-health)\" > /docker-entrypoint-initdb.d/10-bp-health.sql && exec docker-entrypoint.sh postgres"
+        "umask 077 && printf \"\\\\\\\\set ON_ERROR_STOP on\\nSET log_statement = 'none' \\\\\\\\g\\nSET log_min_error_statement = 'panic' \\\\\\\\g\\nSET log_min_duration_statement = '-1' \\\\\\\\g\\nSET log_min_duration_sample = '-1' \\\\\\\\g\\nSET log_statement_sample_rate = '0' \\\\\\\\g\\nSET log_transaction_sample_rate = '0' \\\\\\\\g\\nSET log_duration = 'off' \\\\\\\\g\\nSELECT 1 / (current_setting('log_statement') = 'none' AND current_setting('log_min_error_statement') = 'panic' AND current_setting('log_min_duration_statement')::float8 = -1 AND current_setting('log_min_duration_sample')::float8 = -1 AND current_setting('log_statement_sample_rate')::float8 = 0 AND current_setting('log_transaction_sample_rate')::float8 = 0 AND current_setting('log_duration') = 'off')::int \\\\\\\\g\\nCREATE ROLE bp_health LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 4 PASSWORD '%s' \\\\\\\\g\\n\" \"$$(cat /secrets/postgres/bp-health)\" > /docker-entrypoint-initdb.d/10-bp-health.sql && exec docker-entrypoint.sh postgres"
       ],
       "environment": {
         "PGDATA": "/var/lib/postgresql/data",
@@ -304,6 +385,10 @@
       "command": null,
       "container_name": "bulletproofsoftware-python-services",
       "depends_on": {
+        "firststart": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
         "init": {
           "condition": "service_completed_successfully",
           "required": true
@@ -640,6 +725,9 @@
     },
     "secrets": {
       "name": "bulletproofsoftware_secrets"
+    },
+    "state": {
+      "name": "bulletproofsoftware_state"
     },
     "valkey-data": {
       "name": "bulletproofsoftware_valkey-data"

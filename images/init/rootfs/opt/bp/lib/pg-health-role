@@ -1,0 +1,339 @@
+#!/opt/bp/venv/bin/python3 -I
+"""pg-health-role: reconcile the home app's probe-only Postgres role, bp_health.
+
+Run by the store step /opt/bp/lib/firststart-stores/10-postgres-health-role.sh (and,
+with --check, by its .check) in bulletproofsoftware-firststart, on the internal network,
+with the init image's pg8000 venv (Task 2.1, spec calls 9 and 18).
+
+  pg-health-role          As the superuser: create bp_health if it is missing, or alter
+                          it, with CLAUSE and the stored probe password, then revoke any
+                          role membership it has gained (CLAUSE grants none). A database
+                          made before Task 1.7 has no such role, and one whose role was
+                          dropped, changed or whose probe password was rotated gets it
+                          back. Never drops anything, so it is safe to repeat from any
+                          point.
+  pg-health-role --check  As bp_health, with the probe password: log in, then read its own
+                          pg_roles row and memberships (any role may read both) and exit 1
+                          on any difference from CLAUSE, so the marker goes stale and the
+                          step reconciles the role. It never reads the superuser password
+                          and changes nothing.
+
+CLAUSE is the one attribute clause; compose.yaml's initdb step uses the same text for a
+fresh volume (tests/unit/test_init_scripts.py pins that the three are equal).
+
+Secrets. Both passwords are read through `secret firststart <name>` (firststart's
+copies; etc/shared-secrets), so a placeholder or malformed value is refused, and they
+travel only through a pipe from the helper and in-process to pg8000: never an argv,
+the environment, a log line or this script's output. The superuser password reaches
+Postgres only inside pg8000's SCRAM exchange. The probe password never reaches it at
+all: CREATE and ALTER ROLE take no bound parameters, so the step computes the role's
+SCRAM-SHA-256 verifier here (RFC 7677 with Postgres's format and 4096 iterations, a
+fresh 16-byte salt each run) and the statement carries only that verifier; the
+statement builders refuse anything else. The probe password must be base64url, as every
+generated secret is.
+
+Logging, as defence in depth (review of S3, finding 3). Before any role statement the
+session turns off every statement logger a superuser session can: log_statement,
+log_min_error_statement, log_min_duration_statement, log_min_duration_sample,
+log_statement_sample_rate, log_transaction_sample_rate and log_duration, and, when the
+server has loaded them, auto_explain.log_min_duration and
+pg_stat_statements.track_utility. It reads each back with SHOW and sends no role
+statement unless every one took effect. A failure is reported by SQLSTATE only: a
+server message can quote a statement.
+
+Endpoint. The passwords go only to the stack's own Postgres, postgres:5432 (ENDPOINT,
+a constant): nothing in the environment can point them elsewhere.
+
+Environment: BP_SECRET (default /opt/bp/lib/secret; the helper's own variables pass
+through).
+
+Output: one line on stderr. Exit codes: 0 done (or, for --check, bp_health logs in and
+matches CLAUSE); 1 Postgres refused or could not be reached, or (--check) the role
+drifted from CLAUSE; 2 usage or configuration error; 3 the probe password is not
+base64url; otherwise the helper's exit code (3 refused, 4 absent, 5 I/O or
+permission), or 5 when the helper cannot be run.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import os
+import re
+import subprocess
+import sys
+
+import pg8000.exceptions
+from pg8000.native import Connection
+
+PROG = "pg-health-role"
+ROLE = "bp_health"
+CLAUSE = ("LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS "
+          "CONNECTION LIMIT 4")
+# The only place either password is ever sent: the compose service on the internal network.
+ENDPOINT = ("postgres", 5432)
+# CLAUSE's keywords and the pg_roles column each one sets; CONNECTION LIMIT <n> sets
+# rolconnlimit. expected_attributes() reads CLAUSE through this table, so the check and
+# the statements share one source.
+KEYWORDS = {
+    "LOGIN": ("rolcanlogin", True), "NOLOGIN": ("rolcanlogin", False),
+    "SUPERUSER": ("rolsuper", True), "NOSUPERUSER": ("rolsuper", False),
+    "CREATEDB": ("rolcreatedb", True), "NOCREATEDB": ("rolcreatedb", False),
+    "CREATEROLE": ("rolcreaterole", True), "NOCREATEROLE": ("rolcreaterole", False),
+    "INHERIT": ("rolinherit", True), "NOINHERIT": ("rolinherit", False),
+    "REPLICATION": ("rolreplication", True), "NOREPLICATION": ("rolreplication", False),
+    "BYPASSRLS": ("rolbypassrls", True), "NOBYPASSRLS": ("rolbypassrls", False),
+}
+COLUMNS = ("rolcanlogin", "rolsuper", "rolcreatedb", "rolcreaterole", "rolinherit",
+           "rolreplication", "rolbypassrls", "rolconnlimit")
+ATTRIBUTES_SQL = f"SELECT {', '.join(COLUMNS)} FROM pg_roles WHERE rolname = current_user"
+# bp_health's memberships: [granted role, grantor] per row.
+MEMBERSHIPS_SQL = ("SELECT r.rolname, g.rolname FROM pg_auth_members m "
+                   "JOIN pg_roles r ON r.oid = m.roleid JOIN pg_roles u ON u.oid = m.member "
+                   f"JOIN pg_roles g ON g.oid = m.grantor WHERE u.rolname = '{ROLE}' "
+                   "ORDER BY 1, 2")
+# Every statement logger a superuser session can turn off, and the value SHOW must then
+# answer; the step sends no role statement unless all of them read back as set.
+LOGGING_OFF = (("log_statement", "none"), ("log_min_error_statement", "panic"),
+               ("log_min_duration_statement", "-1"), ("log_min_duration_sample", "-1"),
+               ("log_statement_sample_rate", "0"), ("log_transaction_sample_rate", "0"),
+               ("log_duration", "off"))
+# The same for loadable modules, set only when the server has them (their settings do
+# not exist otherwise).
+OPTIONAL_LOGGING_OFF = (("auto_explain.log_min_duration", "-1"),
+                        ("pg_stat_statements.track_utility", "off"))
+OPTIONAL_SQL = ("SELECT name FROM pg_settings WHERE name IN ("
+                + ", ".join(f"'{n}'" for n, _ in OPTIONAL_LOGGING_OFF) + ") ORDER BY 1")
+TIMEOUT_S = 10
+BASE64URL = re.compile(r"[A-Za-z0-9_-]+")
+SCRAM_ITERATIONS = 4096
+VERIFIER = re.compile(r"SCRAM-SHA-256\$[0-9]+:[A-Za-z0-9+/=]+\$[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+")
+
+
+def say(text: str) -> None:
+    print(f"{PROG}: {text}", file=sys.stderr)
+
+
+def expected_attributes(clause: str = CLAUSE) -> dict[str, object]:
+    """The pg_roles values CLAUSE sets, in COLUMNS order; ValueError for a token this
+    table does not know or a column CLAUSE leaves unset."""
+    words = clause.split()
+    found: dict[str, object] = {}
+    i = 0
+    while i < len(words):
+        if words[i:i + 2] == ["CONNECTION", "LIMIT"] and i + 2 < len(words) \
+                and re.fullmatch(r"-?[0-9]+", words[i + 2]):
+            found["rolconnlimit"] = int(words[i + 2])
+            i += 3
+            continue
+        if words[i] not in KEYWORDS:
+            raise ValueError(f"CLAUSE has a token the check does not know: {words[i]}")
+        column, value = KEYWORDS[words[i]]
+        found[column] = value
+        i += 1
+    missing = [c for c in COLUMNS if c not in found]
+    if missing:
+        raise ValueError(f"CLAUSE leaves {', '.join(missing)} unset")
+    return {c: found[c] for c in COLUMNS}
+
+
+def quote_ident(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def scram_verifier(password: str, salt: bytes | None = None,
+                   iterations: int = SCRAM_ITERATIONS) -> str:
+    """Postgres's stored form of a SCRAM-SHA-256 password (RFC 5802 and 7677):
+    SCRAM-SHA-256$<iterations>:<salt>$<StoredKey>:<ServerKey>, base64. A base64url
+    password is printable ASCII, which SASLprep leaves unchanged."""
+    if not BASE64URL.fullmatch(password):
+        raise ValueError("the probe password is not base64url")
+    salt = os.urandom(16) if salt is None else salt
+    salted = hashlib.pbkdf2_hmac("sha256", password.encode("ascii"), salt, iterations)
+    stored = hashlib.sha256(hmac.new(salted, b"Client Key", hashlib.sha256).digest()).digest()
+    server = hmac.new(salted, b"Server Key", hashlib.sha256).digest()
+
+    def b64(data: bytes) -> str:
+        return base64.b64encode(data).decode("ascii")
+    return f"SCRAM-SHA-256${iterations}:{b64(salt)}${b64(stored)}:{b64(server)}"
+
+
+def literal(verifier: str) -> str:
+    # Only a verifier ever goes into a statement: never a plaintext password.
+    if not VERIFIER.fullmatch(verifier):
+        raise ValueError("a role statement takes only a SCRAM-SHA-256 verifier")
+    return f"'{verifier}'"
+
+
+def create_sql(verifier: str) -> str:
+    return f"CREATE ROLE {ROLE} {CLAUSE} PASSWORD {literal(verifier)}"
+
+
+def alter_sql(verifier: str) -> str:
+    return f"ALTER ROLE {ROLE} {CLAUSE} PASSWORD {literal(verifier)}"
+
+
+def logging_left_on(conn) -> str | None:
+    """Turn off every statement logger this session can, then read each back; returns
+    the first setting that did not take effect, or None."""
+    wanted = list(LOGGING_OFF)
+    for name, value in LOGGING_OFF:
+        conn.run(f"SET {name} = '{value}'")
+    present = {row[0] for row in conn.run(OPTIONAL_SQL) or []}
+    for name, value in OPTIONAL_LOGGING_OFF:
+        if name in present:
+            conn.run(f"SET {name} = '{value}'")
+            wanted.append((name, value))
+    for name, value in wanted:
+        rows = conn.run(f"SHOW {name}")
+        shown = str(rows[0][0]).strip().lower() if rows and rows[0] else ""
+        try:
+            same = float(shown) == float(value)
+        except ValueError:
+            same = shown == value
+        if not same:
+            return name
+    return None
+
+
+def read_secret(name: str) -> tuple[int, str]:
+    try:
+        proc = subprocess.run([os.environ.get("BP_SECRET", "/opt/bp/lib/secret"), "firststart",
+                               name], input="", capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        say(f"cannot run the secret helper: {exc.__class__.__name__}")
+        return 5, ""
+    if proc.returncode != 0:
+        # The helper's stderr holds status or refusal lines only, never a value.
+        for line in proc.stderr.splitlines():
+            print(line, file=sys.stderr)
+        return proc.returncode, ""
+    return 0, proc.stdout.rstrip("\n")
+
+
+def close(conn) -> None:
+    try:
+        conn.close()
+    except (pg8000.exceptions.InterfaceError, OSError):
+        pass
+
+
+def sqlstate(exc: Exception) -> str:
+    info = exc.args[0] if exc.args and isinstance(exc.args[0], dict) else {}
+    code = str(info.get("C") or "")
+    return code if re.fullmatch(r"[0-9A-Z]{5}", code) else "unknown"
+
+
+def reconcile() -> int:
+    host, port = ENDPOINT
+    rc, superuser = read_secret("postgres-superuser")
+    if rc:
+        return rc
+    rc, probe = read_secret("postgres-bp-health")
+    if rc:
+        return rc
+    try:
+        verifier = scram_verifier(probe)
+    except ValueError as exc:
+        say(str(exc))
+        return 3
+    finally:
+        probe = ""
+    try:
+        conn = Connection(user="postgres", password=superuser, host=host, port=port,
+                          database="postgres", timeout=TIMEOUT_S,
+                          application_name="bp-firststart")
+    except pg8000.exceptions.DatabaseError as exc:
+        say(f"Postgres refused the superuser: SQLSTATE {sqlstate(exc)}")
+        return 1
+    except (pg8000.exceptions.InterfaceError, OSError) as exc:
+        say(f"cannot reach Postgres at {host}:{port}: {exc.__class__.__name__}")
+        return 1
+    finally:
+        superuser = ""
+    try:
+        left_on = logging_left_on(conn)
+        if left_on is not None:
+            say(f"statement logging is still on ({left_on}); the password was not sent")
+            return 1
+        create, alter = create_sql(verifier), alter_sql(verifier)
+        if conn.run(f"SELECT 1 FROM pg_roles WHERE rolname = '{ROLE}'"):
+            conn.run(alter)
+            done = "updated"
+        else:
+            try:
+                conn.run(create)
+                done = "created"
+            except pg8000.exceptions.DatabaseError as exc:
+                if sqlstate(exc) != "42710":  # duplicate_object: made meanwhile
+                    raise
+                conn.run(alter)
+                done = "updated"
+        # CLAUSE grants no role: take back any membership bp_health has gained, each
+        # from the role that granted it.
+        for granted, grantor in conn.run(MEMBERSHIPS_SQL) or []:
+            conn.run(f"REVOKE {quote_ident(granted)} FROM {ROLE} "
+                     f"GRANTED BY {quote_ident(grantor)}")
+    except pg8000.exceptions.DatabaseError as exc:
+        say(f"Postgres refused the role step: SQLSTATE {sqlstate(exc)}")
+        return 1
+    except (pg8000.exceptions.InterfaceError, OSError) as exc:
+        say(f"lost Postgres at {host}:{port}: {exc.__class__.__name__}")
+        return 1
+    finally:
+        create = alter = verifier = ""
+        close(conn)
+    say(f"{done} {ROLE}")
+    return 0
+
+
+def check() -> int:
+    host, port = ENDPOINT
+    rc, probe = read_secret("postgres-bp-health")
+    if rc:
+        return rc
+    try:
+        conn = Connection(user=ROLE, password=probe, host=host, port=port, database="postgres",
+                          timeout=TIMEOUT_S, application_name="bp-firststart-check")
+    except pg8000.exceptions.DatabaseError as exc:
+        say(f"{ROLE} cannot log in: SQLSTATE {sqlstate(exc)}")
+        return 1
+    except (pg8000.exceptions.InterfaceError, OSError) as exc:
+        say(f"cannot reach Postgres at {host}:{port}: {exc.__class__.__name__}")
+        return 1
+    finally:
+        probe = ""
+    try:
+        rows = conn.run(ATTRIBUTES_SQL)
+        memberships = conn.run(MEMBERSHIPS_SQL) or []
+    except (pg8000.exceptions.DatabaseError, pg8000.exceptions.InterfaceError, OSError) as exc:
+        say(f"{ROLE} logged in but cannot read its own role: {exc.__class__.__name__}")
+        return 1
+    finally:
+        close(conn)
+    if not rows:
+        say(f"{ROLE} has no pg_roles row")
+        return 1
+    got = dict(zip(COLUMNS, rows[0]))
+    drifted = [c for c, want in expected_attributes().items() if got.get(c) != want]
+    if drifted:
+        say(f"{ROLE} has drifted from its clause: {', '.join(drifted)}")
+        return 1
+    if memberships:
+        n = len(memberships)
+        say(f"{ROLE} is a member of {n} other role{'s' if n != 1 else ''}")
+        return 1
+    say(f"{ROLE} logs in and matches its clause")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    if argv not in ([], ["--check"]):
+        say("usage: pg-health-role [--check]")
+        return 2
+    return check() if argv == ["--check"] else reconcile()
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

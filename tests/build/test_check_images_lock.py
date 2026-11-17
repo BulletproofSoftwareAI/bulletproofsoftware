@@ -88,9 +88,14 @@ def test_the_variables_match_compose_yaml():
     required variable per image, with no default and nothing nested inside it."""
     text = (REPO_ROOT / "compose.yaml").read_text()
     lines = [line.strip() for line in text.splitlines() if line.strip().startswith("image: ${")]
+    # firststart (Task 2.1, spec call 1) runs the init image, so BP_INIT_IMAGE is read a
+    # second time, by the service right after init; no other variable is ever shared.
     assert lines == [f"image: ${{{var}:?{COMPOSE_MESSAGE}}}"
-                     for var in ("BP_INIT_IMAGE", "BP_PYTHON_SERVICES_IMAGE",
+                     for var in ("BP_INIT_IMAGE", "BP_INIT_IMAGE", "BP_PYTHON_SERVICES_IMAGE",
                                  "BP_WORKSPACE_IMAGE", "BP_FRONT_IMAGE")]
+    firststart = text.split("\n  firststart:\n", 1)[1].split("\n  postgres:\n", 1)[0]
+    assert f"image: ${{BP_INIT_IMAGE:?{COMPOSE_MESSAGE}}}" in firststart
+    assert "build:" not in firststart
     assert set(cil.ROLES) == {"BP_INIT_IMAGE", "BP_PYTHON_SERVICES_IMAGE", "BP_WORKSPACE_IMAGE",
                               "BP_FRONT_IMAGE"}
     for var, role in cil.ROLES.items():

@@ -35,7 +35,8 @@ sys.path.insert(0, str(GOLDEN_DIR))
 import regen  # noqa: E402
 
 REGEN = "python3 tests/unit/golden/regen.py --i-reviewed-the-diff"
-SERVICES = {"init", "postgres", "qdrant", "valkey", "python-services", "workspace", "front"}
+SERVICES = {"init", "firststart", "postgres", "qdrant", "valkey", "python-services", "workspace",
+            "front"}
 # The files `docker compose` reads on its own, next to compose.yaml, when no -f is given.
 OVERRIDE_FILES = ("compose.override.yaml", "compose.override.yml",
                   "docker-compose.override.yaml", "docker-compose.override.yml")
