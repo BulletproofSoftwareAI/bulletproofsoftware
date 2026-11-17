@@ -178,6 +178,33 @@ def test_the_navigation_marks_hidden_entries_below_820_px():
     assert "smooth" not in code and "scroll-behavior:smooth" not in CSS.replace(" ", "")
 
 
+def test_the_header_is_compact_below_820_px_with_or_without_the_navigation():
+    """Below 820 px the rail is a bar across the top. The shell is as tall as the window at
+    least, and its two rows (the bar, the page) are a grid: the bar's row takes its own
+    height and the page's row takes the rest, so a short page (sign-in, setup) does not
+    stretch the bar into an empty block. A page without the navigation list marks its rail
+    "bare" and shows the brand name there, which a page with the list has no room for; the
+    name may shorten with an ellipsis, never widen the page. The wide layout has no rule for
+    the bare rail: it is the same with and without the list."""
+    start = CSS.index("@media (max-width:820px){")
+    narrow = re.search(r"@media \(max-width:820px\)\{(.*?)\n\}", CSS, re.S).group(1)
+    wide = CSS[:start] + CSS[start + len(narrow):]
+    assert ".bare" not in wide and "grid-template-rows" not in wide
+    assert "min-height:100vh" in block(r"(?m)^\.shell")
+    shell = re.search(r"  \.shell\{([^}]*)\}", narrow).group(1)
+    assert "grid-template-columns:1fr" in shell and "grid-template-rows:auto 1fr" in shell
+    hidden, shown = "  .brand div{display:none}", "  .rail.bare .brand div{display:block;min-width:0}"
+    assert hidden in narrow and shown in narrow and narrow.index(shown) > narrow.index(hidden)
+    assert "  .rail.bare .brand{flex:1;min-width:0}" in narrow
+    assert "  .rail.bare .brand b{overflow:hidden;text-overflow:ellipsis}" in narrow
+    # The name's colours are tokens that both themes set (the contrast test has the pairs).
+    assert "color" not in block(r"(?m)^\.brand b") and "var(--ink-3)" in block(r"(?m)^\.brand span")
+    base = (TEMPLATES / "base.html").read_text()
+    assert base.count("<aside") == 1
+    assert '<aside class="rail{% if not nav %} bare{% endif %}">' in base
+    assert "<div><b>BulletproofSoftware.ai</b><span>Dashboard</span></div>" in base
+
+
 def test_the_theme_script_uses_local_storage_and_requests_nothing():
     code = re.sub(r"/\*.*?\*/|//[^\n]*", "", JS, flags=re.S)
     assert 'var KEY = "bp-theme";' in code

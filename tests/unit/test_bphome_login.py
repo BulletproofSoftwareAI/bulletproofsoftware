@@ -238,6 +238,9 @@ def test_login_page_is_the_form_and_nothing_else(site):
     assert re.findall(r"<script\b[^>]*>", page) == ['<script src="/static/theme.js">']
     assert '<link rel="stylesheet" href="/static/bphome.css">' in page
     assert "<nav" not in page and 'action="/logout"' not in page
+    # Without the navigation list the rail is marked, so a narrow window shows the brand
+    # name in it (test_bphome_look.py); a page with the list is not marked.
+    assert '<aside class="rail bare">' in page and "<b>BulletproofSoftware.ai</b>" in page
     assert not re.findall(r'<a href="(?!#main")', page), "the sign-in page links somewhere"
     assert not re.search(r"<style\b|\sstyle\s*=|\son[a-z]+\s*=", page, re.I)
     assert 'role="alert"' not in page

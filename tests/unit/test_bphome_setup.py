@@ -195,6 +195,7 @@ def test_setup_form_is_step_one(fresh):
     assert '<button type="submit" class="action">Continue</button>' in page
     assert page.count("<script") == 1 and '<script src="/static/theme.js"></script>' in page
     assert "<style" not in page and "style=" not in page and 'class="qr-code"' not in page
+    assert '<aside class="rail bare">' in page and "<nav" not in page
     # Nothing was asked of any Ollama, nothing is kept, and no model is named.
     assert fresh.stub.asked == [] and fresh.pending() == 0
     assert EMBED not in page and JUDGE not in page and "ollama pull" not in page
