@@ -36,11 +36,16 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 PLAN = REPO_ROOT / "docs" / "plan.md"
 MEASUREMENTS = REPO_ROOT / "docs" / "measurements.md"
 
-# The memory release components.lock pins (v1.1.19), and the unreleased branch whose
-# release unblocks Task 2.2 (memory's feat/stack-integration, read 2026-11-16).
-RELEASED_TAG = "v1.1.19"
-RELEASED_COMMIT = "5ad44a529fdab5c2fcbbff9bbfd0ef57390715d7"
+# The memory release components.lock pinned while the task waited (v1.1.19), and the
+# unreleased branch whose release unblocks Task 2.2 (memory's feat/stack-integration, read
+# 2026-11-16).
+WAITED_ON_COMMIT = "5ad44a529fdab5c2fcbbff9bbfd0ef57390715d7"
 INTEGRATION_HEAD = "41b548b"
+# M1 (2026-11-17): the release that carries feat/stack-integration, v1.1.20. Its tag's peeled
+# commit, read with `git ls-remote --tags .../bulletproof-memory.git 'v1.1.20*'`
+# (refs/tags/v1.1.20^{}).
+RELEASED_TAG = "v1.1.20"
+RELEASED_COMMIT = "ab84968d79b4564663e59901ccf3690882fed1d3"
 
 MEMORY_CONTAINERS = {"memory", "memory-setup", "memory-dashboard"}
 # The pieces docs/plan.md lists under Task 2.2, "Waits for the memory release", in order.
@@ -63,7 +68,9 @@ def task_2_2_text() -> str:
     return text[start:text.index("### Task 2.3:", start)]
 
 
-def test_memory_is_locked_to_its_last_release():
+def test_memory_is_locked_to_the_stack_integration_release():
+    """M1: components.lock pins v1.1.20, the release of memory's feat/stack-integration;
+    repo and containers are unchanged."""
     lock = memory_lock()
     assert (lock["tag"], lock["commit"]) == (RELEASED_TAG, RELEASED_COMMIT), \
         BUMP_MESSAGE.format(tag=RELEASED_TAG, commit=RELEASED_COMMIT)
@@ -106,7 +113,7 @@ def test_the_plan_lists_every_pending_piece_and_the_bump():
     found = re.findall(r"^- \*\*(M\d+)\b", text, re.M)
     assert found == PENDING, found
     # The bump names the branch whose release unblocks the task, and keeps the pinned one.
-    assert INTEGRATION_HEAD in text and RELEASED_COMMIT[:7] in text
+    assert INTEGRATION_HEAD in text and WAITED_ON_COMMIT[:7] in text
     assert "[components.memory]" in text
 
 
