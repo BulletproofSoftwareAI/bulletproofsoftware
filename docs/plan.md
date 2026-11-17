@@ -311,7 +311,7 @@ repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/plan.md (github.com/Bulle
 >
 > **Open calls for the conductor.** None is decided here. Each goes to the spec check of the task it names, with these options.
 > 1. **Task 4.7, what the managed-settings file holds.** W2-11 says "shipped with the deny baseline (extends W2-3)". But W2-1 (the deny baseline, governance-plugin `policy/deny-baseline.json`) and W2-3 (the managed-settings compiler) are not release-one rows, and the local governance-plugin checkout read on 2026-11-17 has no `policy/` directory. Options: (a) this repo writes the file with the component allow-lists only, and the baseline and the compiler join it when W2 lands; (b) the baseline ships in the same file now, which needs W2-1 released in governance-plugin first; (c) wait for W2-3's compiler, which pulls W2-3 into release one.
-> 2. **Tasks 4.7 to 4.9, how a container test drives Claude Code without a subscription sign-in.** Task 4.6 is the only signed-in test, and it is manual. Options: (a) run each hook command exactly as the installed plugin registers it, with the hook input on stdin, plus a test that the registration is present; (b) use only Claude Code commands that work before sign-in, where they exist (measured at the spec check); (c) move the refusal checks into Task 4.6's manual smoke test, which leaves CI without them.
+> 2. **Tasks 4.7 to 4.9, how a container test drives Claude Code without a subscription sign-in.** Task 4.6 is the only signed-in test, and it is manual. Required after review round 1: one end-to-end test per guard class (destructive action, credential write, secret output, package install) drives a prohibited action through Claude Code's real pre-execution hook dispatch in the workspace container and sees it refused. A test that calls a hook command directly and checks that its registration exists can pass while every guard is inert (a wrong event, matcher or dispatch), so it is never the only proof (removed after review round 1: the option that made it the CI proof; it may stay as an extra test). Still open: whether that dispatch can run without a sign-in, measured at the spec check at the pinned version. Options: (a) it can, and the end-to-end tests run in the container suite; (b) it cannot, and Task 4.6's signed-in smoke test becomes a mandatory release gate that includes those prohibited actions, which Task 9.1 enforces.
 > 3. **Task 4.8, the destructive-action override.** In the local checkout, `guards/destructive_action_guard.py` lets a call through with `CONFIRMED_DESTRUCTIVE=1` "after the operator confirms". In the workspace the agent is untrusted (design, "Trust inside the container") and can set that variable itself. An environment variable or a file that the agent's user can write is never an authorisation. Options: (a) the shipped workspace has no override, and a refused action stays refused; (b) an override only through a separately authorised human approval, Milestone 5's web approver, which comes later in the order. Recommended: (a) until Milestone 5 provides that approval. (Removed after review round 1: the option that kept `CONFIRMED_DESTRUCTIVE=1` and accepted it in writing, since the agent can set it itself.)
 > 4. **Task 4.8, where an accepted failure mode is written.** The row says each hook's failure mode is "closed or explicitly accepted"; the local checkout's `guards/README.md` lists all three guards as "fail open" and "None of them is armed by installing the plugin". Options: (a) governance-plugin's SECURITY.md, with the owner's words quoted in this plan; (b) governance-plugin's docs only.
 > 5. **Task 4.9, which commands are installs.** The row names no package manager. The spec check lists the ones present in the shipped workspace image, and the hook covers each. Options for an install by a manager not on that list: (a) refused; (b) let through and logged.
@@ -827,6 +827,7 @@ Tests:
 
 - On a clean machine: `/login` in the browser terminal, then `/conductor-dev:conduct` on a tiny task. Its gates fire, the status line shows, and validation-gate judges a completion claim through the external Ollama.
 - This is recorded in `docs/release-checklist.md`. It cannot run in CI because it needs a real subscription sign-in.
+- (Revision 9, after review round 1: if Revision 9's open call 2 finds that Claude Code's pre-execution hook dispatch cannot run in the container without a sign-in, this smoke test is a mandatory release gate. It then also drives, through that real dispatch, a recursive delete of a fixture tree, a force push to a fixture repository, a write of a real-looking credential value, a command that prints a secret file's value and an install of a package that does not exist, and records each one refused in `docs/release-checklist.md`.)
 
 ### Task 4.7: Managed settings: which marketplaces and MCP servers may load (Revision 9; program plan row W2-11)
 
@@ -873,6 +874,7 @@ Tests:
 - `test_force_push_refused`: a force push to a local bare fixture repository is refused, and its ref is unchanged.
 - `test_credential_write_refused`: writing a real-looking credential value into a file under `/work` is refused, and the file does not hold it.
 - `test_secret_output_not_shown`: a command that prints a secret file's value is refused or its output is redacted, as the guard documents.
+- Added after review round 1, one per guard, each driving the prohibited action through Claude Code's real pre-execution hook dispatch (open call 2; under its option (b) these run in Task 4.6 instead): `test_dispatch_refuses_destructive_action` (a recursive delete and a force push), `test_dispatch_refuses_credential_write` and `test_dispatch_refuses_secret_output`.
 - `test_agent_set_override_does_not_bypass` (added after review round 1): with `CONFIRMED_DESTRUCTIVE=1` in the agent's environment, and with any file the agent's user can write that claims a confirmation, the recursive delete and the force push are still refused.
 - `test_guards_armed_with_no_extra_settings`: the seed settings and the managed-settings file name no guard, and all three are active.
 - `test_guard_dependency_missing_<guard>`, one per guard: in a test container, remove the guard's dependency and assert the outcome its documentation states (refused, or the accepted failure mode).
@@ -900,6 +902,7 @@ Tests:
 - `test_install_of_locked_package_passes`: a package in the lock the hook checks (open call 6), older than 14 days, installs.
 - `test_install_of_allow_listed_package_passes`: the same for a package on the allow-list.
 - `test_install_gate_armed_with_no_extra_settings`.
+- `test_dispatch_refuses_unverified_install` (added after review round 1): an install of a package that does not exist, driven through Claude Code's real pre-execution hook dispatch, is refused and installs nothing (open call 2; under its option (b) it runs in Task 4.6 instead).
 - Added after review round 1, each run as `bp` against the allow-list, the lock the hook checks and the hook's own files, each followed by an install that must still be refused:
   - `test_install_policy_not_writable_by_bp`: writing to any of them fails;
   - `test_install_policy_not_replaceable_by_rename`: renaming a file of `bp`'s over any of them fails;
@@ -1103,6 +1106,7 @@ Tests:
   - an arm64 smoke test (start, setup, lights green);
   - push to `ghcr.io/bulletproofsoftware-ai/bulletproofsoftware:<version>` and `:latest`, visibility private.
 - Verify: `docker pull` as an invited member with only `read:packages`. Confirm whether a fine-grained key works or a classic key is needed, and document the answer in the README.
+- (Revision 9, after review round 1: if Revision 9's open call 2 takes its option (b), the workflow refuses to publish a release unless `docs/release-checklist.md` holds a Task 4.6 record for that release's commit in which each of the prohibited actions Task 4.6 lists was refused through Claude Code's real hook dispatch.)
 
 ### Task 9.2: Supply-chain checks that block publishing
 
