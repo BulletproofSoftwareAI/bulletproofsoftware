@@ -117,6 +117,7 @@ Environment:
 from __future__ import annotations
 
 import asyncio
+import errno
 import http.client
 import ipaddress
 import json
@@ -125,6 +126,7 @@ import os
 import re
 import signal
 import socket
+import stat
 import sys
 import time
 from pathlib import Path
@@ -292,6 +294,47 @@ def is_sigkill(returncode: int) -> bool:
     return returncode in (-signal.SIGKILL, 128 + signal.SIGKILL)
 
 
+# The most a cgroup input may hold (Task 2.11 review 1): memory.events is a few hundred
+# bytes and /proc/self/cgroup one line per hierarchy; more is not the kernel's file.
+COUNTER_READ_CAP = 64 * 1024
+
+
+class UnusableFile(ValueError):
+    """A cgroup input that is not read: a link, not a regular file, or over the cap."""
+
+
+def read_counter_file(path: Path) -> str:
+    """The text of a cgroup or proc pseudo-file, read without following a link in its last
+    component (/proc/self itself is the kernel's link and is followed), without blocking,
+    only from a regular file, and to its end up to COUNTER_READ_CAP bytes (those files
+    report size 0, so the size is never trusted). UnusableFile or OSError otherwise."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise UnusableFile("a symbolic link, not read") from None
+        raise
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise UnusableFile("not a regular file")
+        chunks: list[bytes] = []
+        size = 0
+        while True:
+            try:
+                chunk = os.read(fd, COUNTER_READ_CAP + 1 - size)
+            except BlockingIOError:
+                raise UnusableFile("would block") from None
+            if not chunk:
+                break
+            chunks.append(chunk)
+            size += len(chunk)
+            if size > COUNTER_READ_CAP:
+                raise UnusableFile(f"larger than {COUNTER_READ_CAP} bytes")
+    finally:
+        os.close(fd)
+    return b"".join(chunks).decode("utf-8", errors="replace")
+
+
 def memory_events_file(proc_cgroup: Path, mount: Path) -> tuple[Path | None, str | None]:
     """The container's cgroup v2 memory.events, from /proc/self/cgroup: (file, None), or
     (None, why) when there is none to read. The file is named even if it does not exist;
@@ -299,7 +342,9 @@ def memory_events_file(proc_cgroup: Path, mount: Path) -> tuple[Path | None, str
     reads "0::/" and the mount is the container's own cgroup; with the host's namespace
     the path is nested, and the mount may still show only the container's cgroup."""
     try:
-        text = proc_cgroup.read_text(encoding="utf-8", errors="replace")
+        text = read_counter_file(proc_cgroup)
+    except UnusableFile as exc:
+        return None, f"{proc_cgroup}: {exc}"
     except OSError as exc:
         return None, f"cannot read {proc_cgroup}: {exc.__class__.__name__}"
     unified = None
@@ -377,8 +422,7 @@ class OomWatch:
         if self.file is None:
             return None
         try:
-            count = OomCount(*parse_memory_events(
-                self.file.read_text(encoding="utf-8", errors="replace")))
+            count = OomCount(*parse_memory_events(read_counter_file(self.file)))
         except OSError as exc:
             return self._lost(f"cannot read {self.file}: {exc.__class__.__name__}")
         except ValueError as exc:
