@@ -211,6 +211,52 @@ def test_the_marketplace_allow_list_is_the_one_seeded_marketplace(settings):
     assert "blockedMarketplaces" not in settings
 
 
+SEED = "/opt/bp/claude-seed"
+
+
+def test_the_marketplace_entry_is_where_the_seed_puts_it(settings, tmp_path):
+    """Cross-check of slices S4 and S5 (added with their merge). The managed entry is exactly
+    `{"source": "directory", "path": "/opt/bp/claude-seed/marketplace"}`, and that directory is
+    the one S5's seed holds the marketplace in, by every step that places it:
+    - the image builds the seed at SEED in its builder stage, copies it to the same path in the
+      final stage, and verifies it there (images/workspace/Dockerfile);
+    - build/seed_marketplace.py writes the catalogue at DEST/marketplace/.claude-plugin/
+      marketplace.json and records "marketplace" as the marketplace's path in the manifest
+      (shown by building a seed from the S5 tests' staged trees);
+    - bp-claude-plugins adds SEED/marketplace, with SEED the same constant.
+    A seed moved by one of them and not the managed file would make Claude Code refuse the
+    Bulletproof marketplace itself (strictKnownMarketplaces admits only the listed path)."""
+    assert settings["strictKnownMarketplaces"] == [
+        {"source": "directory", "path": "/opt/bp/claude-seed/marketplace"}]
+    assert SEEDED_MARKETPLACE == f"{SEED}/marketplace"
+
+    joined = re.sub(r"\\\n", " ", dockerfile())
+    built = re.findall(r"seed_marketplace\.py build \S+ (\S+) ", joined)
+    verified = re.findall(r"seed_marketplace\.py verify (\S+) ", joined)
+    copied = re.findall(r"^COPY --from=plugins (\S+) (\S+)$", dockerfile(), re.M)
+    assert built == [SEED] and verified == [SEED], (built, verified)
+    assert (SEED, SEED) in copied, copied
+
+    import sys
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(REPO_ROOT / "build"))
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import seed_marketplace as sm
+    from test_seed_marketplace import plan, stage
+    dest = tmp_path / "claude-seed"
+    sm.build(stage(tmp_path / "src"), dest, plan())
+    assert (dest / "marketplace" / ".claude-plugin" / "marketplace.json").is_file()
+    manifest = json.loads((dest / "manifest.json").read_text())
+    assert manifest["marketplace"]["path"] == "marketplace"
+
+    import ast
+    plugins = (ROOTFS / "opt" / "bp" / "libexec" / "bp-claude-plugins").read_text()
+    consts = {t.id: n.value.value for n in ast.parse(plugins).body if isinstance(n, ast.Assign)
+              for t in n.targets if isinstance(t, ast.Name) and isinstance(n.value, ast.Constant)}
+    assert consts["SEED"] == SEED
+    assert 'os.path.join(settings.seed, "marketplace")' in plugins
+
+
 def test_the_mcp_allow_list_is_empty_and_authoritative(settings):
     """`allowedMcpServers` is present and empty: no server a user, a project or a plugin adds is
     allowed (unset would allow every server). `allowManagedMcpServersOnly` is the boolean true,
