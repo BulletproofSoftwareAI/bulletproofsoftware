@@ -25,9 +25,10 @@ PY_SERVICES = PY_ROOTFS / "opt" / "bp" / "services"
 # firststart (Task 2.1, spec call 1): the second one-shot, on the init image, running the
 # store steps (init stores).
 # Plan Revision 8: one container per service; python-services became event-router (call 9).
-# Task 2.7 added a2a-gateway's container (step B).
+# Task 2.7 added a2a-gateway's container (step B). Task 4.10 added egress, the workspace's one
+# way out (spec M4, open call 7, option a).
 SERVICES = {"init", "firststart", "postgres", "qdrant", "valkey", "event-router", "a2a-gateway",
-            "workspace", "front"}
+            "workspace", "front", "egress"}
 ONE_SHOT = {"init", "firststart"}
 STORES = {"postgres", "qdrant", "valkey"}
 OWN_ROLES = {"init", "python-services", "workspace", "front"}
@@ -58,7 +59,10 @@ VENDOR_IMAGES = {
 }
 # Vendor users, verified against the pulled images (compose.yaml "verified:" lines).
 VENDOR_USERS = {"postgres": "999:999", "qdrant": "1000:1000", "valkey": "999:1000"}
-# Which secrets directory (secret-groups service) each container mounts.
+# Which secrets directory (secret-groups service) each container mounts. egress holds no
+# credential (spec M4, section 2 table: "none (it holds no credential)"), so it has no row and
+# mounts nothing of the secrets volume (test_init_mounts_secrets_read_write_and_others_read_only_subpaths,
+# test_egress_holds_no_credential).
 SECRET_DIRS = {"postgres": "postgres", "qdrant": "qdrant", "valkey": "valkey",
                "event-router": "event-router", "a2a-gateway": "a2a-gateway",
                "workspace": "project-state", "front": "bphome", "firststart": "firststart"}
@@ -385,6 +389,9 @@ def test_stores_only_on_internal_network():
         nets = set(spec.get("networks") or {})
         if name == "front":
             assert nets == {"edge", "internal", "work"}
+        elif name == "egress":
+            # Task 4.10: the one way out besides the front door (spec M4, section 2).
+            assert nets == {"edge", "install", "agent"}
         elif name == "workspace":
             assert nets == {"work"}
         elif name == "init":
@@ -435,6 +442,107 @@ def test_stores_not_reachable_from_host_config():
         spec = services(merged())[store]
         assert not spec.get("ports") and not spec.get("expose"), store
         assert set(spec["networks"]) == {"internal"}, store
+
+
+# Task 4.10 (spec M4, section 2): the only containers on a network with a route out are the
+# front door and egress; every other network is internal. install and agent are internal and,
+# until the slices that attach claude-install (S3), the terminal (S9) and front (S9), hold
+# egress alone. Each later slice adds its member here, with its reason.
+OUTSIDE = {"front", "egress"}
+NETWORK_MEMBERS = {"install": {"egress"}, "agent": {"egress"}}
+
+
+def outside_access_violations(cfg: dict) -> list[str]:
+    """Who can reach outside the stack: only front and egress, through edge."""
+    out = []
+    nets = cfg.get("networks") or {}
+    members: dict[str, set[str]] = {key: set() for key in nets}
+    for name, spec in services(cfg).items():
+        for net in spec.get("networks") or {}:
+            members.setdefault(net, set()).add(name)
+    for net, who in sorted(members.items()):
+        if (nets.get(net) or {}).get("internal") is True:
+            continue
+        if net != "edge":
+            out.append(f"network {net} is not internal")
+        if not who <= OUTSIDE:
+            out.append(f"{sorted(who - OUTSIDE)} on {net}, a network with a route out")
+    if members.get("edge", set()) != OUTSIDE:
+        out.append(f"edge holds {sorted(members.get('edge', set()))}, expected {sorted(OUTSIDE)}")
+    for net, want in NETWORK_MEMBERS.items():
+        if (nets.get(net) or {}).get("internal") is not True:
+            out.append(f"network {net} is missing or not internal")
+        if members.get(net, set()) != want:
+            out.append(f"{net} holds {sorted(members.get(net, set()))}, expected {sorted(want)}")
+    egress = services(cfg).get("egress") or {}
+    if set(egress.get("networks") or {}) != {"edge", "install", "agent"}:
+        out.append(f"egress joins {sorted(egress.get('networks') or {})}, expected agent, edge "
+                   f"and install")
+    for name, spec in services(cfg).items():
+        if spec.get("network_mode") not in (None, "none"):
+            out.append(f"{name}: network_mode {spec.get('network_mode')}")
+    return out
+
+
+def test_only_egress_and_front_join_a_network_with_outside_access():
+    """No existing container gained a route out: edge (the one network that is not internal)
+    holds front and egress only; install and agent are internal and hold egress only; egress
+    is on no network with a store (internal) or with the exporter (work)."""
+    for cfg in (base(), merged()):
+        assert outside_access_violations(cfg) == []
+        assert not {"internal", "work"} & set(services(cfg)["egress"]["networks"])
+
+
+# The gateway's three settings, the only environment egress gets (Task 4.10): the proxy reads
+# none, so nothing in compose chooses a host, a port, a list or an upstream proxy.
+EGRESS_ENV = {"BP_SERVICE": "egress", "BP_GATEWAY_FORWARD": "8180:3128",
+              "BP_GATEWAY_ALLOW": "front,workspace,claude-install"}
+
+
+def egress_violations(cfg: dict) -> list[str]:
+    """egress holds no credential and carries no switch: no volume of any kind (so nothing
+    mounts over its allow-list), no secret group, only the gateway's three variables, no
+    resolver, host-file, entrypoint or command override, and the stack's hardening."""
+    spec = services(cfg).get("egress")
+    if spec is None:
+        return ["there is no egress service"]
+    out = []
+    if spec.get("volumes"):
+        out.append(f"egress mounts {[v.get('target') for v in spec['volumes']]}")
+    if spec.get("group_add"):
+        out.append(f"egress has groups {spec['group_add']}")
+    if (spec.get("environment") or {}) != EGRESS_ENV:
+        out.append(f"egress environment is {sorted(spec.get('environment') or {})}")
+    for key in ("extra_hosts", "dns", "dns_search", "dns_opt", "configs", "secrets", "env_file",
+                "entrypoint", "command", "ports", "expose", "sysctls", "devices", "cap_add"):
+        if spec.get(key):
+            out.append(f"egress sets {key}")
+    if spec.get("user") != "7109:7109":
+        out.append(f"egress runs as {spec.get('user')}")
+    if spec.get("tmpfs") != ["/tmp"]:
+        out.append(f"egress tmpfs is {spec.get('tmpfs')}")
+    return out
+
+
+def test_egress_holds_no_credential():
+    """Spec M4, section 2 table: egress has no secret mount, "it holds no credential"."""
+    for cfg in (base(), merged()):
+        assert egress_violations(cfg) == []
+
+
+def test_shipped_stack_has_no_enforcement_off_switch():
+    """Plan Task 4.10: enforcement can be switched off only by a test-only override, never in
+    the shipped compose file (nor in the test stack every container test starts). No service
+    mounts anything under /opt/bp, where the list lives; egress has no variable, argument or
+    resolver override (egress_violations); the proxy reads no variable and no argument."""
+    for cfg in (base(), merged()):
+        for name, spec in services(cfg).items():
+            for vol in spec.get("volumes") or []:
+                assert not str(vol.get("target", "")).startswith("/opt/bp"), (name, vol)
+        assert egress_violations(cfg) == []
+    proxy = (PY_ROOTFS / "opt" / "bp" / "libexec" / "egress-proxy").read_text()
+    code = "\n".join(line for line in proxy.splitlines() if not line.lstrip().startswith("#"))
+    assert "sys.argv" not in code and "argparse" not in code and "environ" not in code
 
 
 # --- secrets -------------------------------------------------------------------------
@@ -678,13 +786,22 @@ def test_only_the_s6_run_tmpfs_is_exec():
 # Call 2: the uid of each service container (the -python-services image's table
 # images/python-services/rootfs/opt/bp/etc/services) and the port its service binds on its
 # own loopback; the gateway relays :8180 to it and answers health on :8099.
-SERVICE_UIDS = {"event-router": "7100", "a2a-gateway": "7101"}
-LOOPBACK_PORTS = {"event-router": 8085, "a2a-gateway": 8100}
+# Task 4.10: egress is 7109, the next uid after M3's bphome 7108 (spec M4, section 2 table).
+SERVICE_UIDS = {"event-router": "7100", "a2a-gateway": "7101", "egress": "7109"}
+LOOPBACK_PORTS = {"event-router": 8085, "a2a-gateway": 8100, "egress": 3128}
 # Call 4: who may reach each service through its gateway (BP_GATEWAY_ALLOW), only what is
 # built. Every service allows front; a component task adds its callers (Task 2.7 adds
 # a2a-gateway to event-router, Task 2.4 adds event-router to its targets).
 # event-router: a2a-gateway sends its audit events there (Task 2.7, plan Revision 8, call 4).
-REACH = {"event-router": ["front", "a2a-gateway"], "a2a-gateway": ["front"]}
+# egress (Task 4.10): the terminal and the Claude Code installer (spec M4, Task 4.10), and front
+# first, as every service: front's light reads the gateway's :8099, which the same list guards,
+# and front already has its own route out on edge, so the relay gives it nothing new.
+REACH = {"event-router": ["front", "a2a-gateway"], "a2a-gateway": ["front"],
+         "egress": ["front", "workspace", "claude-install"]}
+# The networks of a service container other than internal only (Task 4.10).
+SERVICE_NETWORKS = {"egress": {"edge", "install", "agent"}}
+# Service containers that hold no credential and so mount no secrets directory (Task 4.10).
+CREDENTIAL_FREE = {"egress"}
 # One-shots that share a uid by design (Revision 7): both are the init image as 7000.
 SHARED_UID = {"init", "firststart"}
 
@@ -710,9 +827,15 @@ def test_one_service_per_container():
             assert env.get("BP_SERVICE") == name, (name, env)
             assert (PY_SERVICES / name / "run").is_file(), name
             assert spec.get("init") is True, name
-            assert [(m["target"], m.get("read_only"), (m.get("volume") or {}).get("subpath"))
-                    for m in secret_mounts(spec)] == [(f"/secrets/{name}", True, name)], name
-            assert SECRET_DIRS[name] == name
+            mounts = [(m["target"], m.get("read_only"), (m.get("volume") or {}).get("subpath"))
+                      for m in secret_mounts(spec)]
+            if name in CREDENTIAL_FREE:
+                # Stricter than one own directory: none at all, and no secret group.
+                assert mounts == [] and name not in SECRET_DIRS, name
+                assert not spec.get("group_add"), name
+            else:
+                assert mounts == [(f"/secrets/{name}", True, name)], name
+                assert SECRET_DIRS[name] == name
             seen = strings_of(spec) + [str(v.get("target", "")) for v in spec.get("volumes") or []]
             for other in names - {name}:
                 path = re.compile(rf"/(?:secrets|data|opt/bp/services)/{re.escape(other)}(?![a-z0-9-])")
@@ -758,7 +881,7 @@ def test_reachability_matches_the_design():
             assert env["BP_GATEWAY_FORWARD"] == f"8180:{LOOPBACK_PORTS[name]}", name
             assert "BP_GATEWAY_HEALTH" not in env and "BP_GATEWAY_LISTEN" not in env, name
             assert env["BP_GATEWAY_ALLOW"].split(",") == REACH[name], name
-            assert set(spec["networks"]) == {"internal"}, name
+            assert set(spec["networks"]) == SERVICE_NETWORKS.get(name, {"internal"}), name
             assert not spec.get("ports") and not spec.get("expose"), name
     assert set(REACH) == set(SERVICE_UIDS) == set(LOOPBACK_PORTS)
     gateway = (PY_ROOTFS / "opt" / "bp" / "libexec" / "stack-gateway").read_text()
@@ -893,6 +1016,8 @@ DEPENDS = {
     # service: one broken service would otherwise keep the dashboard, and its red light,
     # out of sight.
     "front": {"init": DONE, "firststart": DONE},
+    # Task 4.10: no volume, no secret, nothing init writes; it waits for nothing.
+    "egress": {},
 }
 
 
@@ -1300,6 +1425,8 @@ RULES = {
     "health": lambda cfg, raw: healthcheck_violations(cfg),
     "volumes": volume_violations,
     "state": state_mount_violations,
+    "outside": lambda cfg, raw: outside_access_violations(cfg),
+    "egress": lambda cfg, raw: egress_violations(cfg),
 }
 MUTANTS = [
     # finding 1: a literal secret in a script
@@ -1411,6 +1538,34 @@ MUTANTS = [
      "state"),
     ("front-state-root", "target: /state/firststart, read_only: true, volume: {subpath: "
                          "firststart}}", "target: /state, read_only: true}", "state"),
+    # Task 4.10: only front and egress reach outside; egress holds nothing and has no switch.
+    ("egress-health-exit-0", "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-egress\n",
+     "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-egress\n"
+     '    healthcheck: {test: ["CMD-SHELL", "exit 0"]}\n', "health"),
+    ("a2a-gateway-joins-edge", "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-a2a-gateway\n",
+     "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-a2a-gateway\n"
+     "    networks: [internal, edge]\n", "outside"),
+    ("workspace-joins-agent", "    networks: [work]\n", "    networks: [work, agent]\n", "outside"),
+    ("workspace-joins-install", "    networks: [work]\n", "    networks: [work, install]\n",
+     "outside"),
+    ("egress-joins-internal", "    networks: [edge, install, agent]\n",
+     "    networks: [edge, install, agent, internal]\n", "outside"),
+    ("agent-not-internal", "  agent:\n    internal: true\n", "  agent: {}\n", "outside"),
+    ("install-not-internal", "  install:\n    internal: true\n", "  install: {}\n", "outside"),
+    ("internal-not-internal", "  internal:\n    internal: true\n", "  internal: {}\n", "outside"),
+    ("second-open-network", "  edge: {}\n", "  edge: {}\n  wide: {}\n", "outside"),
+    ("egress-secret-mount", "    environment: {BP_SERVICE: egress,",
+     "    volumes:\n      - {type: volume, source: secrets, target: /secrets/egress, read_only: "
+     "true, volume: {subpath: firststart}}\n    environment: {BP_SERVICE: egress,", "egress"),
+    ("egress-list-mounted-over", "    environment: {BP_SERVICE: egress,",
+     "    tmpfs: [/tmp, /opt/bp/etc/egress]\n    environment: {BP_SERVICE: egress,", "egress"),
+    ("egress-extra-variable", "BP_GATEWAY_FORWARD: \"8180:3128\"",
+     "BP_GATEWAY_FORWARD: \"8180:3128\", BP_EGRESS_ENFORCE: \"0\"", "egress"),
+    ("egress-extra-hosts", "    environment: {BP_SERVICE: egress,",
+     "    extra_hosts: [\"api.anthropic.com:10.0.0.1\"]\n    environment: {BP_SERVICE: egress,",
+     "egress"),
+    ("egress-command", "    environment: {BP_SERVICE: egress,",
+     "    command: [\"--no-enforce\"]\n    environment: {BP_SERVICE: egress,", "egress"),
 ]
 
 

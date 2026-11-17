@@ -1,0 +1,117 @@
+# TEST ONLY (Task 4.10): the fixtures of tests/container/test_workspace_egress.py, merged after
+# compose.yaml and compose.test.yaml by the harness (stack_factory(extra_files=...)). A user's
+# stack never reads this file: compose reads only compose.yaml (and an override file, which is
+# never committed) unless -f names another. The proxy, its image and its allow-list are the
+# shipped ones; nothing here switches enforcement off (the control test writes its own
+# override, with a wider list, into a temporary directory).
+#
+# - egress-fixture: a network with a public-unicast subnet, 11.0.0.0/24, so the proxy's
+#   private-address rule needs no test knob (spec S0 F8: UNVERIFIED that Docker accepts it;
+#   this file is that experiment). internal: true, so nothing on it has a route out.
+# - fixture-listed (11.0.0.10) and fixture-unlisted (11.0.0.11): TCP fixtures on port 443
+#   that send one line naming themselves and close.
+# - egress joins egress-fixture, and its host file maps names the proxy will look up:
+#   api.anthropic.com (listed) -> fixture-listed; unlisted.egress-fixture.test (not listed)
+#   -> fixture-unlisted; and three listed names to addresses it must refuse: claude.ai ->
+#   10.0.0.1 (private), platform.claude.com -> 169.254.169.254 (link-local, cloud metadata),
+#   downloads.claude.ai -> 11.0.0.20, front's address on this network (a stack service at a
+#   public-looking address). claude.com -> 127.0.0.1 (loopback).
+# - front joins egress-fixture at 11.0.0.20 only to give a stack service that address.
+# - egress-client: the caller, on install only, with the alias claude-install, so egress's
+#   gateway lets it through (BP_GATEWAY_ALLOW) as it will the real installer (Task 4.1, slice
+#   S3, which replaces this alias with its own service).
+# - egress-stranger: on install only, with no allowed name: egress's gateway must close it.
+
+x-fixture: &fixture
+  image: ${BP_PYTHON_SERVICES_IMAGE:?use --env-file dev.env}
+  pull_policy: never
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  init: true
+  restart: "no"
+  tmpfs:
+    - /tmp
+
+x-destination: &destination
+  <<: *fixture
+  user: "7490:7490"
+  # Port 443 without a capability.
+  sysctls:
+    net.ipv4.ip_unprivileged_port_start: "0"
+  entrypoint:
+    - /usr/bin/python3
+    - -I
+    - -c
+    - |
+      import socket, sys
+      line = b"bp-egress-fixture: " + sys.argv[1].encode() + b"\n"
+      s = socket.socket()
+      s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+      s.bind(("0.0.0.0", 443))
+      s.listen(16)
+      while True:
+          c, _ = s.accept()
+          try:
+              c.sendall(line)
+          finally:
+              c.close()
+
+x-caller: &caller
+  <<: *fixture
+  entrypoint: ["/usr/bin/python3", "-I", "-c", "import signal; signal.pause()"]
+
+services:
+  fixture-listed:
+    <<: *destination
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-fixture-listed
+    command: ["fixture-listed"]
+    networks:
+      egress-fixture:
+        ipv4_address: 11.0.0.10
+
+  fixture-unlisted:
+    <<: *destination
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-fixture-unlisted
+    command: ["fixture-unlisted"]
+    networks:
+      egress-fixture:
+        ipv4_address: 11.0.0.11
+
+  egress-client:
+    <<: *caller
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-egress-client
+    user: "7491:7491"
+    networks:
+      install:
+        aliases: [claude-install]
+
+  egress-stranger:
+    <<: *caller
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-egress-stranger
+    user: "7492:7492"
+    networks: [install]
+
+  egress:
+    networks:
+      egress-fixture:
+        ipv4_address: 11.0.0.5
+    extra_hosts:
+      - "api.anthropic.com:11.0.0.10"
+      - "unlisted.egress-fixture.test:11.0.0.11"
+      - "claude.ai:10.0.0.1"
+      - "platform.claude.com:169.254.169.254"
+      - "downloads.claude.ai:11.0.0.20"
+      - "claude.com:127.0.0.1"
+
+  front:
+    networks:
+      egress-fixture:
+        ipv4_address: 11.0.0.20
+
+networks:
+  egress-fixture:
+    internal: true
+    ipam:
+      config:
+        - subnet: 11.0.0.0/24

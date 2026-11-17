@@ -318,7 +318,8 @@ def test_services_table_lists_every_shipped_service_with_its_own_uid():
     """Call 2: one row per service, ``<service> <uid>``, in the Python image's 7100 range,
     no uid twice, and exactly the services that ship a directory under /opt/bp/services."""
     table = services_table()
-    assert table == {"event-router": "7100", "a2a-gateway": "7101"}
+    # Task 4.10: egress, 7109 (spec M4, section 2 table: the next uid after M3's bphome 7108).
+    assert table == {"event-router": "7100", "a2a-gateway": "7101", "egress": "7109"}
     assert len(set(table.values())) == len(table)
     for name, uid in table.items():
         assert re.fullmatch(r"[a-z0-9][a-z0-9-]*", name), name
@@ -378,7 +379,12 @@ def test_scripts_are_executable_with_the_image_interpreters():
                             (RUN_BOUNDED, "#!/usr/bin/python3 -I\n"),
                             (ROUTER_RUN, "#!/bin/sh\n"),
                             (ROOTFS / "opt" / "bp" / "libexec" / "event-router-serve",
-                             "#!/opt/bp/event-router/venv/bin/python3 -I\n")):
+                             "#!/opt/bp/event-router/venv/bin/python3 -I\n"),
+                            # Task 4.10: the proxy and its check need only the image's Python.
+                            (ROOTFS / "opt" / "bp" / "libexec" / "egress-proxy",
+                             "#!/usr/bin/python3 -I\n"),
+                            (SERVICES_DIR / "egress" / "data" / "check", "#!/usr/bin/python3 -I\n"),
+                            (SERVICES_DIR / "egress" / "run", "#!/bin/sh\n")):
         assert script.read_text().startswith(shebang), script
         assert os.access(script, os.X_OK), script
 
@@ -1003,10 +1009,21 @@ def test_every_service_declares_a_relay_probe_only_it_answers():
     for name in services_table():
         probe = mod.read_probe(SERVICES_DIR / name / "data" / "probe")
         assert probe.path.startswith("/"), (name, probe)
-        assert probe.statuses and all(200 <= s < 300 for s in probe.statuses), (name, probe)
         assert probe.contains and probe.contains.lower() not in {"ok", "status", "health"}, \
             (name, probe)
+        if name in REFUSING_PROBES:
+            continue
+        assert probe.statuses and all(200 <= s < 300 for s in probe.statuses), (name, probe)
     assert mod.read_probe(ROUTER_PROBE) == mod.Probe("/health", (200,), "taxonomy_loaded")
+    # Task 4.10: egress answers every request but CONNECT with one fixed refusal and has no
+    # success answer to a GET, so its probe declares exactly that refusal, 405 and the fixed
+    # body's own words, and nothing else (tests/unit/test_egress_proxy.py pins the body).
+    for name, want in REFUSING_PROBES.items():
+        assert mod.read_probe(SERVICES_DIR / name / "data" / "probe") == want, name
+
+
+# Services whose relay probe is a fixed refusal, with the probe each must declare exactly.
+REFUSING_PROBES = {"egress": load_gateway().Probe("/", (405,), "bp-egress: refused")}
 
 
 def test_relay_probe_red_when_the_relay_s_service_is_not_there(start_gateway, tmp_path):
