@@ -17,9 +17,10 @@
 #   downloads.claude.ai -> 11.0.0.20, front's address on this network (a stack service at a
 #   public-looking address). claude.com -> 127.0.0.1 (loopback).
 # - front joins egress-fixture at 11.0.0.20 only to give a stack service that address.
-# - egress-client: the caller, on install only, with the alias claude-install, so egress's
-#   gateway lets it through (BP_GATEWAY_ALLOW) as it will the real installer (Task 4.1, slice
-#   S3, which replaces this alias with its own service).
+# - claude-install: the caller. It is the real service (Task 4.1, slice S3: the -workspace image,
+#   uid 7401, network install only, which egress's gateway lets through by name) with a pause in
+#   place of the installer, scaled back to 1 (compose.test.yaml scales it to 0), so no fixture
+#   run downloads anything.
 # - egress-stranger: on install only, with no allowed name: egress's gateway must close it.
 
 x-fixture: &fixture
@@ -78,13 +79,10 @@ services:
       egress-fixture:
         ipv4_address: 11.0.0.11
 
-  egress-client:
-    <<: *caller
-    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-egress-client
-    user: "7491:7491"
-    networks:
-      install:
-        aliases: [claude-install]
+  claude-install:
+    scale: 1
+    init: true
+    entrypoint: ["/usr/bin/python3", "-I", "-c", "import signal; signal.pause()"]
 
   egress-stranger:
     <<: *caller

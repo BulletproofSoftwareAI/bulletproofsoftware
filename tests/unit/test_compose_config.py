@@ -27,10 +27,11 @@ PY_SERVICES = PY_ROOTFS / "opt" / "bp" / "services"
 # store steps (init stores).
 # Plan Revision 8: one container per service; python-services became event-router (call 9).
 # Task 2.7 added a2a-gateway's container (step B). Task 4.10 added egress, the workspace's one
-# way out (spec M4, open call 7, option a).
+# way out (spec M4, open call 7, option a). Task 4.1 (M4 slice S3) added claude-install, the
+# Claude Code installer: a one-shot of the -workspace image (open call N2, option a).
 SERVICES = {"init", "firststart", "postgres", "qdrant", "valkey", "event-router", "a2a-gateway",
-            "workspace", "front", "egress"}
-ONE_SHOT = {"init", "firststart"}
+            "workspace", "front", "egress", "claude-install"}
+ONE_SHOT = {"init", "firststart", "claude-install"}
 STORES = {"postgres", "qdrant", "valkey"}
 OWN_ROLES = {"init", "python-services", "workspace", "front"}
 # The one container of each role image that carries its build: key (Revision 8, call 11): the
@@ -395,6 +396,9 @@ def test_stores_only_on_internal_network():
             assert nets == {"edge", "install", "agent"}
         elif name == "workspace":
             assert nets == {"work"}
+        elif name == "claude-install":
+            # Task 4.1: the installer reaches egress and nothing else (spec M4, section 2).
+            assert nets == {"install"}
         elif name == "init":
             # init generates the secrets the stores read, so it runs before them, offline.
             assert spec.get("network_mode") == "none" and not nets
@@ -446,11 +450,12 @@ def test_stores_not_reachable_from_host_config():
 
 
 # Task 4.10 (spec M4, section 2): the only containers on a network with a route out are the
-# front door and egress; every other network is internal. install and agent are internal and,
-# until the slices that attach claude-install (S3), the terminal (S9) and front (S9), hold
-# egress alone. Each later slice adds its member here, with its reason.
+# front door and egress; every other network is internal. install and agent are internal. Slice
+# S3 (Task 4.1) put claude-install on install, its only network: the installer reaches egress
+# and nothing else. agent holds egress alone until the terminal and front join it (S9). Each
+# later slice adds its member here, with its reason.
 OUTSIDE = {"front", "egress"}
-NETWORK_MEMBERS = {"install": {"egress"}, "agent": {"egress"}}
+NETWORK_MEMBERS = {"install": {"egress", "claude-install"}, "agent": {"egress"}}
 
 
 def outside_access_violations(cfg: dict, raw: dict | None = None) -> list[str]:
@@ -528,6 +533,85 @@ def egress_violations(cfg: dict) -> list[str]:
     if spec.get("tmpfs") != ["/tmp"]:
         out.append(f"egress tmpfs is {spec.get('tmpfs')}")
     return out
+
+
+# Task 4.1 (M4 slice S3): the Claude Code installer, a one-shot of the -workspace image as uid
+# 7401 (spec M4, open call N2, option a). It holds no credential and takes nothing from compose
+# but its uid, its one network, its one volume and the installer as entrypoint: no variable,
+# no command, no resolver or host-file entry, so nothing in compose chooses where it downloads
+# from, through which proxy, or what it runs (the script's destinations are constants).
+CLAUDE_INSTALL_ENTRYPOINT = ["/opt/bp/libexec/bp-claude-install"]
+CLAUDE_INSTALL_MOUNTS = [("volume", "claude-code", "/opt/claude-code", False, None)]
+CLAUDE_INSTALL_DEPENDS = {"init": "service_completed_successfully", "egress": "service_healthy"}
+
+
+def claude_install_violations(cfg: dict) -> list[str]:
+    spec = services(cfg).get("claude-install")
+    if spec is None:
+        return ["there is no claude-install service"]
+    out = []
+    workspace = services(cfg).get("workspace") or {}
+    if spec.get("image") != workspace.get("image") or "build" in spec:
+        out.append("claude-install does not run the -workspace image without a build key")
+    if spec.get("user") != "7401:7401":
+        out.append(f"claude-install runs as {spec.get('user')}")
+    if spec.get("restart") != "no":
+        out.append(f"claude-install restart is {spec.get('restart')!r}, not a one-shot")
+    if spec.get("entrypoint") != CLAUDE_INSTALL_ENTRYPOINT:
+        out.append(f"claude-install entrypoint is {spec.get('entrypoint')}")
+    if spec.get("command"):
+        out.append(f"claude-install has a command {spec.get('command')}")
+    if spec.get("environment"):
+        out.append(f"claude-install environment is {sorted(spec['environment'])}")
+    if set(spec.get("networks") or {}) != {"install"} or spec.get("network_mode"):
+        out.append(f"claude-install joins {sorted(spec.get('networks') or {})}")
+    mounts = [(v.get("type"), v.get("source"), v.get("target"), bool(v.get("read_only")),
+               (v.get("volume") or {}).get("subpath")) for v in spec.get("volumes") or []]
+    if mounts != CLAUDE_INSTALL_MOUNTS:
+        out.append(f"claude-install mounts {mounts}")
+    if spec.get("tmpfs") != ["/tmp"]:
+        out.append(f"claude-install tmpfs is {spec.get('tmpfs')}")
+    for key in ("group_add", "extra_hosts", "dns", "dns_search", "dns_opt", "configs", "secrets",
+                "env_file", "ports", "expose", "sysctls", "devices", "cap_add", "labels",
+                "healthcheck", "working_dir", "domainname", "hostname", "links",
+                "external_links"):
+        if spec.get(key):
+            out.append(f"claude-install sets {key}")
+    deps = {s: d.get("condition") for s, d in (spec.get("depends_on") or {}).items()}
+    if deps != CLAUDE_INSTALL_DEPENDS:
+        out.append(f"claude-install waits for {deps}")
+    for key, want in (("read_only", True), ("cap_drop", ["ALL"]),
+                      ("security_opt", ["no-new-privileges:true"])):
+        if spec.get(key) != want:
+            out.append(f"claude-install {key} is {spec.get(key)}")
+    return out
+
+
+def test_claude_install_is_a_credential_free_one_shot_with_constant_destinations():
+    """Spec M4, section 2 table: claude-install, uid 7401, no child under stack-gateway, no
+    secret mount ("it holds no credential"), network install. In the shipped stack it runs at
+    every `up` (a first start downloads, a later one finds the version in place); nothing waits
+    for it until the terminal (slice S9) does."""
+    for cfg in (base(), merged(), config("compose.yaml", env_file=None, **own_digest_env())):
+        assert claude_install_violations(cfg) == []
+    assert services(base())["claude-install"].get("scale") in (None, 1)
+    assert not [n for n, s in services(base()).items()
+                if "claude-install" in (s.get("depends_on") or {})]
+
+
+def test_test_stacks_never_run_the_installer():
+    """Open call 9 (a): fixtures in every container run. The test override scales
+    claude-install to 0, so no test stack downloads the 316 MiB release unless a test runs the
+    service itself (tests/container/test_claude_install.py, marked live); scale and pull_policy
+    are the only keys it changes."""
+    shipped, test = services(base())["claude-install"], services(merged())["claude-install"]
+    assert test.get("scale") == 0
+    assert test.get("pull_policy") == "never"
+    assert {k: v for k, v in test.items() if k not in ("scale", "pull_policy")} == {
+        k: v for k, v in shipped.items() if k not in ("scale", "pull_policy")}
+    for name, spec in services(merged()).items():
+        if name != "claude-install":
+            assert spec.get("scale") in (None, 1), name
 
 
 def test_egress_holds_no_credential():
@@ -948,6 +1032,25 @@ def test_volume_owners_match_each_writer():
         assert len(writers) == 1, (vol, writers)
         assert services(cfg)[writers[0]]["user"] == f"{uid}:{gid}", (vol, writers[0])
     assert owners["postgres-data"][2] == "0700", "initdb needs PGDATA at 0700"
+    # Task 4.1: the installer owns the binary's volume; the terminal (S9) will read it through
+    # group 7401 and can write none of it. 0750, not the spec's 0755: no volume root is
+    # world-accessible (the rule above).
+    assert owners["claude-code"] == ("7401", "7401", "0750")
+
+
+def test_claude_code_volume_has_one_writer_and_no_other_reader_yet():
+    """Task 4.1: claude-install writes /opt/claude-code; init mounts it read-only for the volume
+    check; no other container mounts it in this slice (the terminal, slice S9, will mount it
+    read-only). Both images pre-create the mount point with the volume's owner, so a fresh
+    volume gets 7401:7401 0750 whichever of them mounts it first."""
+    for cfg in (base(), merged()):
+        users = {n: (v["target"], bool(v.get("read_only")))
+                 for n, s in services(cfg).items() for v in s.get("volumes") or []
+                 if v.get("source") == "claude-code"}
+        assert users == {"claude-install": ("/opt/claude-code", False),
+                         "init": ("/mnt/volumes/claude-code", True)}
+    dockerfile = (REPO_ROOT / "images" / "workspace" / "Dockerfile").read_text()
+    assert re.search(r"install -d -o 7401 -g 7401 -m 0750 /opt/claude-code", dockerfile)
 
 
 def test_firststart_is_the_init_image_running_the_store_steps():
@@ -1026,6 +1129,9 @@ DEPENDS = {
     "front": {"init": DONE, "firststart": DONE},
     # Task 4.10: no volume, no secret, nothing init writes; it waits for nothing.
     "egress": {},
+    # Task 4.1: init first (it gives the empty claude-code volume its owner), and egress
+    # healthy (its one way out). Nothing waits for it in this slice.
+    "claude-install": {"init": DONE, "egress": HEALTHY},
 }
 
 
@@ -1038,6 +1144,7 @@ def test_dependencies():
     cfg = base()
     assert services(cfg)["init"]["restart"] == "no"
     assert services(cfg)["firststart"]["restart"] == "no"
+    assert services(cfg)["claude-install"]["restart"] == "no"
     # Task 2.1, spec calls 1 and 2 (Revision 8, call 7): firststart waits for init and the
     # two stores its steps use (not Valkey); its waiters are front plus the store users
     # (none among the services built so far).
@@ -1156,6 +1263,18 @@ def test_each_role_image_is_built_by_one_container_and_shared_by_the_rest():
         assert own == set(services(cfg)) - STORES, own
     assert set(role_containers(base())["init"]) == {"init", "firststart"}
     assert set(role_containers(base())["python-services"]) == set(SERVICE_UIDS)
+    assert set(role_containers(base())["workspace"]) == {"workspace", "claude-install"}
+
+
+def test_the_workspace_image_takes_the_gateway_from_python_services():
+    """Spec M4, section 1.2: the -workspace image takes stack-gateway's files from
+    images/python-services/rootfs through the named build context bpgateway, as the Node image
+    does, so there is one source."""
+    for cfg in (base(), config("compose.yaml", env_file=None, **own_digest_env())):
+        contexts = services(cfg)["workspace"]["build"]["additional_contexts"]
+        assert {k: Path(v) for k, v in contexts.items()} == {
+            "bpbuild": REPO_ROOT / "build",
+            "bpgateway": REPO_ROOT / "images" / "python-services" / "rootfs"}
 
 
 def test_release_configuration_names_every_image_by_digest():
@@ -1343,9 +1462,10 @@ def test_scripts_take_secrets_only_from_their_own_files():
 
 # --- top-level volumes ---------------------------------------------------------------
 
-# state (Task 2.1, spec call 5): the store steps' markers and log.
+# state (Task 2.1, spec call 5): the store steps' markers and log. claude-code (Task 4.1, M4
+# slice S3): the installed Claude Code, written by claude-install only.
 VOLUMES = {"secrets", "postgres-data", "qdrant-data", "valkey-data", "event-router-data",
-           "work", "state"}
+           "work", "state", "claude-code"}
 
 
 def volume_violations(cfg: dict, raw: dict) -> list[str]:
@@ -1435,6 +1555,7 @@ RULES = {
     "state": state_mount_violations,
     "outside": outside_access_violations,
     "egress": lambda cfg, raw: egress_violations(cfg),
+    "install": lambda cfg, raw: claude_install_violations(cfg),
 }
 MUTANTS = [
     # finding 1: a literal secret in a script
@@ -1574,6 +1695,32 @@ MUTANTS = [
      "egress"),
     ("egress-command", "    environment: {BP_SERVICE: egress,",
      "    command: [\"--no-enforce\"]\n    environment: {BP_SERVICE: egress,", "egress"),
+    # Task 4.1 (M4 slice S3): the installer takes nothing from compose that could move it, and
+    # reaches egress only.
+    ("claude-install-joins-internal", "    networks: [install]\n", "    networks: [install, internal]\n",
+     "install"),
+    ("claude-install-joins-edge", "    networks: [install]\n", "    networks: [install, edge]\n",
+     "outside"),
+    ("claude-install-proxy-variable", "    user: \"7401:7401\"\n",
+     "    user: \"7401:7401\"\n    environment: {HTTPS_PROXY: \"http://10.0.0.1:3128\"}\n",
+     "install"),
+    ("claude-install-extra-hosts", "    user: \"7401:7401\"\n",
+     "    user: \"7401:7401\"\n    extra_hosts: [\"egress:10.0.0.1\"]\n", "install"),
+    ("claude-install-command", "    user: \"7401:7401\"\n",
+     "    user: \"7401:7401\"\n    command: [\"--url\", \"https://example.org/claude\"]\n", "install"),
+    ("claude-install-other-entrypoint", "    entrypoint: [\"/opt/bp/libexec/bp-claude-install\"]\n",
+     "    entrypoint: [\"/bin/sh\", \"-c\", \"wget -O- https://claude.ai/install.sh | sh\"]\n",
+     "install"),
+    ("claude-install-secret-mount", "      - {type: volume, source: claude-code, target: /opt/claude-code}\n",
+     "      - {type: volume, source: claude-code, target: /opt/claude-code}\n"
+     "      - {type: volume, source: secrets, target: /secrets/firststart, read_only: true, "
+     "volume: {subpath: firststart}}\n", "install"),
+    ("claude-install-root", "    user: \"7401:7401\"\n", "    user: \"7400:7400\"\n", "install"),
+    ("claude-install-restarts", "    restart: \"no\"\n    user: \"7401:7401\"\n",
+     "    restart: unless-stopped\n    user: \"7401:7401\"\n", "install"),
+    ("claude-code-host-bind", "  claude-code: {}",
+     "  claude-code: {driver: local, driver_opts: {type: none, o: bind, device: /usr/local/bin}}",
+     "volumes"),
 ]
 
 

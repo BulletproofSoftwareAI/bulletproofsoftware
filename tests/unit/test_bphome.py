@@ -43,7 +43,14 @@ EXEMPT = {"init": "one-shot: it runs once at start and exits; it has no service 
           # Task 2.1, spec call 8. Its outcome is the first-start light below, which reads
           # the markers it writes, not the container.
           "firststart": "one-shot: it runs the store steps once at start and exits; it has no "
-                        "service to light"}
+                        "service to light",
+          # Task 4.1 (M4 slice S3): the Claude Code installer. Its outcome shows on the
+          # terminal's light (slice S9), which checks the installed version; until then
+          # `docker compose logs claude-install` says what it did.
+          "claude-install": "one-shot: it installs Claude Code once per release and exits; it has "
+                            "no service to light"}
+# One-shots nothing waits for yet, and the slice whose service will (Task 4.1: the terminal).
+UNWAITED_ONE_SHOTS = {"claude-install": "S9, the terminal"}
 # Lights that are not a container (plan Revision 8, step A): first-start is green only when
 # every store step the init image ships has its marker on the state volume, so /healthz is
 # never 200 on a half-initialised stack, even when the front container is started by hand.
@@ -169,12 +176,18 @@ def expected_lights() -> set[str]:
 
 def test_every_service_has_a_light(home):
     services = compose_services()
-    # The exemption is a rule about one-shots, not a free pass: init must be one.
+    # The exemption is a rule about one-shots, not a free pass: init must be one. A one-shot
+    # never restarts and has no health check; something waits for it to complete, except the
+    # one named in UNWAITED_ONE_SHOTS, which nothing may wait for in any other way either.
     for name in EXEMPT:
         assert services[name].get("restart") == "no", name
-        assert any(d.get("condition") == "service_completed_successfully"
-                   for s in services.values() for k, d in (s.get("depends_on") or {}).items()
-                   if k == name), name
+        assert not (services[name].get("healthcheck") or {}).get("test"), name
+        waits = [d.get("condition") for s in services.values()
+                 for k, d in (s.get("depends_on") or {}).items() if k == name]
+        if name in UNWAITED_ONE_SHOTS:
+            assert waits == [], (name, waits)
+        else:
+            assert "service_completed_successfully" in waits, name
     assert set(NAMES) == expected_lights()
     assert len(NAMES) == len(set(NAMES))
     assert not hasattr(lights_module, "COVERED_BY")

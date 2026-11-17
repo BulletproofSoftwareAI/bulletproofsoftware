@@ -9,8 +9,9 @@ egress joins edge (the one network with a route out, which only front shares), i
 agent (both internal); it holds no credential and mounts nothing.
 
 Nothing uses it yet: this slice attaches neither the terminal nor the installer (slices S3 and
-S9). So the callers here are fixtures (compose.egress-fixtures.yaml): egress-client on install
-with the alias claude-install, egress-stranger on install with no allowed name, and two
+S9). So the callers here are fixtures (compose.egress-fixtures.yaml): the real claude-install
+service (Task 4.1, slice S3: its image, uid 7401 and network install) with a pause in place of
+the installer, egress-stranger on install with no allowed name, and two
 destinations on a public-unicast test network, fixture-listed (reached as api.anthropic.com,
 a listed name) and fixture-unlisted (unlisted.egress-fixture.test). Open call 9 (a): fixtures
 in every run; the live hosts are checked once per release by the Task 4.6 proxy log.
@@ -96,7 +97,7 @@ print(json.dumps(out))
 
 
 def connect(stack, target: str, extra: str = "", payload: str = "",
-            caller: str = "egress-client") -> dict:
+            caller: str = "claude-install") -> dict:
     proc = stack.exec(caller, ["/usr/bin/python3", "-I", "-c", CONNECT_PROBE, target, extra,
                                payload])
     assert proc.returncode == 0, proc.stderr[-1000:]
@@ -261,7 +262,7 @@ def test_unlisted_address_by_ip_refused(stack_factory):
     stack = fixture_stack(stack_factory)
     for target in ("11.0.0.11:443", "11.0.0.10:443", "[::ffff:11.0.0.11]:443"):
         assert connect(stack, target)["status"] == 403, target
-    proc = stack.exec("egress-client", ["/usr/bin/python3", "-I", "-c",
+    proc = stack.exec("claude-install", ["/usr/bin/python3", "-I", "-c",
                                         "import socket; socket.create_connection(('11.0.0.11', "
                                         "443), timeout=5)"])
     assert proc.returncode != 0, "the caller reached the fixture without the proxy"
@@ -282,7 +283,7 @@ def test_alternate_dns_does_not_bypass(stack_factory):
              "        print('answered', server)\n"
              "    except OSError as exc:\n"
              "        print('no answer', server, exc.__class__.__name__)\n")
-    proc = stack.exec("egress-client", ["/usr/bin/python3", "-I", "-c", probe])
+    proc = stack.exec("claude-install", ["/usr/bin/python3", "-I", "-c", probe])
     assert proc.returncode == 0, proc.stderr
     assert "answered" not in proc.stdout, proc.stdout
 
@@ -292,11 +293,11 @@ def test_ipv6_does_not_bypass(stack_factory):
     stack = fixture_stack(stack_factory)
     for target in ("[::1]:443", "[2606:4700:4700::1111]:443", "[64:ff9b::b00:b]:443"):
         assert connect(stack, target)["status"] == 403, target
-    proc = stack.exec("egress-client", ["/usr/bin/python3", "-I", "-c",
+    proc = stack.exec("claude-install", ["/usr/bin/python3", "-I", "-c",
                                         "import socket; socket.create_connection("
                                         "('2606:4700:4700::1111', 443), timeout=5)"])
     assert proc.returncode != 0, "the caller has an IPv6 route out"
-    proc = stack.exec("egress-client", ["sh", "-c", "cat /proc/net/if_inet6 2>/dev/null || true"])
+    proc = stack.exec("claude-install", ["sh", "-c", "cat /proc/net/if_inet6 2>/dev/null || true"])
     addresses = [line.split()[0] for line in proc.stdout.splitlines() if line.strip()]
     assert set(addresses) <= {"00000000000000000000000000000001"}, addresses
 
@@ -336,10 +337,10 @@ def test_outside_name_does_not_resolve_on_an_internal_only_network(stack_factory
     """Spec S0 F6 (not measured in S0; this test is the experiment): a container on install
     only, like the installer and the terminal will be, cannot resolve an outside name, so DNS
     is no channel out. If this fails, Docker's resolver forwards outside names from an
-    internal-only network: slices S3 and S9 must then give claude-install and workspace
+    internal-only network: claude-install (this caller) and the terminal (S9) must then get
     `dns: ["127.0.0.1"]` (spec Task 4.10, DNS)."""
     stack = fixture_stack(stack_factory)
-    proc = stack.exec("egress-client", ["/usr/bin/python3", "-I", "-c",
+    proc = stack.exec("claude-install", ["/usr/bin/python3", "-I", "-c",
                                         "import socket\n"
                                         "for n in ('example.com', 'api.anthropic.com'):\n"
                                         "    try:\n"

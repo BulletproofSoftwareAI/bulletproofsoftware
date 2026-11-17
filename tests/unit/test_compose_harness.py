@@ -146,6 +146,20 @@ def test_stack_problems_running_one_shot_and_restarting_service():
     assert len(problems) == 3
 
 
+def test_a_service_scaled_to_zero_must_have_no_container():
+    """compose.test.yaml scales claude-install to 0 (Task 4.1): the stack is up without it, and
+    a container of it left running is a problem, not ignored."""
+    config = {"services": {**CONFIG["services"], "installer": {"scale": 0, "restart": "no"}},
+              "volumes": CONFIG["volumes"]}
+    rows = [_row("init", "exited"), _row("postgres", "running", "healthy"),
+            _row("front", "running")]
+    assert ch.stack_problems(config, rows) == []
+    problems = ch.stack_problems(config, rows + [_row("installer", "running")])
+    assert problems == ["p-installer-1: the config scales installer to 0, but it has a container"]
+    assert ch.stack_problems({"services": {**CONFIG["services"], "installer": {"scale": 1}},
+                              "volumes": CONFIG["volumes"]}, rows) == ["installer: no container"]
+
+
 def test_stack_problems_empty_config():
     assert ch.stack_problems({"services": {}}, []) == ["the compose config defines no services"]
 
