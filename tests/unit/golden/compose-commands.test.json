@@ -391,7 +391,8 @@
         "7006",
         "7007",
         "7008",
-        "7009"
+        "7009",
+        "7017"
       ],
       "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
       "keys": [
@@ -454,6 +455,12 @@
         },
         {
           "read_only": true,
+          "source": "memory-data",
+          "target": "/mnt/volumes/memory-data",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
           "source": "work",
           "target": "/mnt/volumes/work",
           "type": "volume"
@@ -463,6 +470,195 @@
           "source": "state",
           "target": "/mnt/volumes/state",
           "type": "volume"
+        }
+      ]
+    },
+    "memory": {
+      "build": {
+        "additional_contexts": {
+          "bpbuild": "build",
+          "bpcomponents": ".build/components",
+          "bpgateway": "images/python-services/rootfs",
+          "bpinit": "images/init/rootfs"
+        },
+        "context": "images/node-services",
+        "dockerfile": "Dockerfile"
+      },
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": null,
+      "container_name": "bulletproofsoftware-memory",
+      "depends_on": {
+        "firststart": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
+        "init": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
+        "memory-setup": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
+        "postgres": {
+          "condition": "service_healthy",
+          "required": true
+        },
+        "qdrant": {
+          "condition": "service_healthy",
+          "required": true
+        }
+      },
+      "entrypoint": null,
+      "environment": {
+        "BP_GATEWAY_ALLOW": "front",
+        "BP_GATEWAY_FORWARD": "8180:5681",
+        "BP_SERVICE": "memory"
+      },
+      "group_add": [
+        "7009"
+      ],
+      "healthcheck": {
+        "interval": "10s",
+        "retries": 6,
+        "start_period": "30s",
+        "test": [
+          "CMD",
+          "/opt/bp/bin/healthcheck"
+        ],
+        "timeout": "5s"
+      },
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-node-services:dev",
+      "init": true,
+      "keys": [
+        "build",
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "environment",
+        "group_add",
+        "healthcheck",
+        "image",
+        "init",
+        "networks",
+        "pull_policy",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "networks": {
+        "internal": null
+      },
+      "pull_policy": "never",
+      "read_only": true,
+      "restart": "unless-stopped",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7500:7500",
+      "volumes": [
+        {
+          "source": "memory-data",
+          "target": "/data/memory",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "secrets",
+          "target": "/secrets/memory",
+          "type": "volume",
+          "volume": {
+            "subpath": "memory"
+          }
+        }
+      ]
+    },
+    "memory-setup": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": null,
+      "container_name": "bulletproofsoftware-memory-setup",
+      "depends_on": {
+        "firststart": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
+        "init": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
+        "postgres": {
+          "condition": "service_healthy",
+          "required": true
+        },
+        "qdrant": {
+          "condition": "service_healthy",
+          "required": true
+        }
+      },
+      "entrypoint": [
+        "/opt/bp/libexec/memory-setup"
+      ],
+      "group_add": [
+        "7017"
+      ],
+      "healthcheck": {
+        "disable": true
+      },
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-node-services:dev",
+      "init": true,
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "group_add",
+        "healthcheck",
+        "image",
+        "init",
+        "networks",
+        "pull_policy",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "networks": {
+        "internal": null
+      },
+      "pull_policy": "never",
+      "read_only": true,
+      "restart": "no",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7502:7502",
+      "volumes": [
+        {
+          "read_only": true,
+          "source": "secrets",
+          "target": "/secrets/memory-setup",
+          "type": "volume",
+          "volume": {
+            "subpath": "memory-setup"
+          }
         }
       ]
     },
@@ -796,6 +992,9 @@
   "volumes": {
     "event-router-data": {
       "name": "bulletproofsoftware_event-router-data"
+    },
+    "memory-data": {
+      "name": "bulletproofsoftware_memory-data"
     },
     "postgres-data": {
       "name": "bulletproofsoftware_postgres-data"

@@ -17,6 +17,10 @@ services:
     pull_policy: never
   a2a-gateway:
     pull_policy: never
+  memory:
+    pull_policy: never
+  memory-setup:
+    pull_policy: never
   workspace:
     pull_policy: never
   front:

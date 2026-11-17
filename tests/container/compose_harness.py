@@ -27,8 +27,8 @@ SERVICE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 FRONT_SERVICE = "front"
 FRONT_PORT = 8080
 DEV_ENV_FILE = "dev.env"
-OWN_IMAGE_VARS = ("BP_INIT_IMAGE", "BP_PYTHON_SERVICES_IMAGE", "BP_WORKSPACE_IMAGE",
-                  "BP_FRONT_IMAGE")
+OWN_IMAGE_VARS = ("BP_INIT_IMAGE", "BP_PYTHON_SERVICES_IMAGE", "BP_NODE_SERVICES_IMAGE",
+                  "BP_WORKSPACE_IMAGE", "BP_FRONT_IMAGE")
 _ENV_LINE_RE = re.compile(r"^([A-Z][A-Z0-9_]*)=(\S+)$")
 _TAG_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
 LOOPBACK_HOSTS = ("127.0.0.1", "::1")

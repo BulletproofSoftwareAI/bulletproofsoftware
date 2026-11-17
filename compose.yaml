@@ -12,11 +12,12 @@
 # keeps it pinned. docs/base-images.md has the outputs.
 # tests/unit/test_compose_config.py pins every rule here offline.
 #
-# Our own images (init, python-services, workspace, front) have no default
-# reference. (Since plan Revision 8 they are role images: every Python service has
-# its own container, all running the one python-services image; see
-# x-python-service.) Each comes from one required variable: BP_INIT_IMAGE,
-# BP_PYTHON_SERVICES_IMAGE, BP_WORKSPACE_IMAGE and BP_FRONT_IMAGE.
+# Our own images (init, python-services, node-services, workspace, front) have no
+# default reference. (Since plan Revision 8 they are role images: every Python service
+# has its own container, all running the one python-services image, and every Node
+# service the node-services image; see x-python-service and x-node-service.) Each comes
+# from one required variable: BP_INIT_IMAGE, BP_PYTHON_SERVICES_IMAGE,
+# BP_NODE_SERVICES_IMAGE, BP_WORKSPACE_IMAGE and BP_FRONT_IMAGE.
 # - release: docker compose --env-file images.lock up -d. images.lock sets the
 #   four to digest references (name@sha256:...); build/check_images_lock.py
 #   refuses anything else.
@@ -66,6 +67,22 @@ x-python-service: &python-service
     # Asks the gateway's one verdict (child, BP_SERVICE's data/check, relay probe).
     test: ["CMD", "/opt/bp/bin/healthcheck"]
 
+# Every container of the -node-services image (Task 2.2; plan Revision 8, owner's answer
+# 3): the same stack-gateway as the Python services runs the one Node service BP_SERVICE
+# names (memory). memory-setup, the image's one-shot, replaces the entrypoint with its
+# launcher and has no health check.
+x-node-service: &node-service
+  <<: *hardening
+  image: ${BP_NODE_SERVICES_IMAGE:?use --env-file images.lock for a release or --env-file dev.env for a local build}
+  init: true
+  tmpfs:
+    - /tmp
+  networks: [internal]
+  healthcheck:
+    <<: *health
+    # Asks the gateway's one verdict (child, BP_SERVICE's data/check, relay probe) as well.
+    test: ["CMD", "/opt/bp/bin/healthcheck"]
+
 services:
   init:
     <<: *hardening
@@ -80,7 +97,7 @@ services:
     # init's uid; group_add holds every secret group (secret-groups) so it can
     # chgrp each secret to its service.
     user: "7000:7000"
-    group_add: ["7001", "7002", "7003", "7004", "7005", "7006", "7007", "7008", "7009"]
+    group_add: ["7001", "7002", "7003", "7004", "7005", "7006", "7007", "7008", "7009", "7017"]
     # init touches no service over the network: it generates the secrets the
     # stores read, so it ends before they start. The steps that talk to a store
     # run in firststart, below.
@@ -97,6 +114,7 @@ services:
       - {type: volume, source: qdrant-data, target: /mnt/volumes/qdrant-data, read_only: true}
       - {type: volume, source: valkey-data, target: /mnt/volumes/valkey-data, read_only: true}
       - {type: volume, source: event-router-data, target: /mnt/volumes/event-router-data, read_only: true}
+      - {type: volume, source: memory-data, target: /mnt/volumes/memory-data, read_only: true}
       - {type: volume, source: work, target: /mnt/volumes/work, read_only: true}
       - {type: volume, source: state, target: /mnt/volumes/state, read_only: true}
 
@@ -358,6 +376,70 @@ services:
       - {type: volume, source: secrets, target: /secrets/a2a-gateway, read_only: true, volume: {subpath: a2a-gateway}}
     depends_on: {<<: *after-init}
 
+  # memory (Task 2.2, M4) in its own container: memory v1.1.20's governance HTTP server on
+  # 127.0.0.1:5681 inside it, reached only through its gateway's relay on :8180, by front.
+  # Its launcher (/opt/bp/libexec/memory-serve) holds every setting memory reads as a
+  # constant: its credentials only as *_FILE from its own directory (its Postgres password,
+  # its governance key, init's copy of Qdrant's key), Rekor off, Ollama only through
+  # front:11434. The proof engine's database and key pair are on memory-data. It holds
+  # the role's one build: key, and waits for memory-setup, so its check (the
+  # initialiser's --check of both stores) is red until the setup has completed.
+  memory:
+    <<: *node-service
+    build:
+      context: images/node-services
+      # build/check_arch.sh and the locks; bpinit: the one secret helper and reader;
+      # bpgateway: the gateway's files, -python-services' own; bpcomponents: memory at its
+      # components.lock commit (python3 build/stage_component.py memory; git-ignored).
+      additional_contexts:
+        bpbuild: ./build
+        bpinit: ./images/init/rootfs
+        bpgateway: ./images/python-services/rootfs
+        bpcomponents: ./.build/components
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-memory
+    user: "7500:7500"
+    group_add: ["7009"]
+    environment: {BP_SERVICE: memory, BP_GATEWAY_FORWARD: "8180:5681", BP_GATEWAY_ALLOW: "front"}
+    volumes:
+      - {type: volume, source: memory-data, target: /data/memory}
+      - {type: volume, source: secrets, target: /secrets/memory, read_only: true, volume: {subpath: memory}}
+    depends_on:
+      <<: *after-init
+      postgres:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+      firststart:
+        condition: service_completed_successfully
+      memory-setup:
+        condition: service_completed_successfully
+
+  # memory-setup (Task 2.2, M6): memory's store setup, a one-shot on the Node image, as its
+  # own user (7502, the image's one-shots table) with only its own secrets directory
+  # (copies of memory's Postgres password and Qdrant's key; never the governance key).
+  # It runs bulletproof-memory-init for postgres, then qdrant, each with --check before
+  # and after, once first start made role and database memory; a run killed half-way is
+  # resumed by the next up.
+  memory-setup:
+    <<: *node-service
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-memory-setup
+    restart: "no"
+    entrypoint: ["/opt/bp/libexec/memory-setup"]
+    user: "7502:7502"
+    group_add: ["7017"]
+    # A one-shot has no health check: it exits, and memory waits for it to complete.
+    healthcheck: {disable: true}
+    volumes:
+      - {type: volume, source: secrets, target: /secrets/memory-setup, read_only: true, volume: {subpath: memory-setup}}
+    depends_on:
+      <<: *after-init
+      postgres:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+      firststart:
+        condition: service_completed_successfully
+
   workspace:
     <<: *hardening
     image: ${BP_WORKSPACE_IMAGE:?use --env-file images.lock for a release or --env-file dev.env for a local build}
@@ -461,6 +543,8 @@ volumes:
   qdrant-data: {}
   valkey-data: {}
   event-router-data: {}
+  # memory's proof engine state (Task 2.2, M4): written by memory only.
+  memory-data: {}
   work: {}
   # firststart's markers and log (Task 2.1): written by firststart only.
   state: {}

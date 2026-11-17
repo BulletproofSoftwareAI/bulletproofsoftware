@@ -164,8 +164,8 @@ Each component task adds its container's row here (call 8): the idle median and 
 |---|---|---:|---:|---|---|
 | event-router | python-services | 64.4 | 64.7 | `build/measure.py`, the stack run of step A below | measured 2026-11-16 at 682096a |
 | a2a-gateway | python-services | to measure | to measure | `build/measure.py` stack run (conductor) | to measure: added by Task 2.7 (step B). Idle, with no agent registered (none until Milestone 4) and no invocation. |
-| memory | node-services | to measure | to measure | `build/measure.py` stack run (conductor) | not built: waits for the memory release (docs/plan.md, Task 2.2, M4). The first Node container; no Node figure exists yet. |
-| memory-setup | node-services | one-shot | one-shot | `build/measure.py` stack run (conductor) | not built: waits for the memory release (Task 2.2, M6). It exits after setup, so it adds nothing idle; its peak during first start is to record. |
+| memory | node-services | to measure | to measure | `build/measure.py` stack run (conductor) | built, not yet measured (docs/plan.md, Task 2.2, M4; memory v1.1.20). The first Node container; no Node figure exists yet. Idle: the governance HTTP only, no MCP client. |
+| memory-setup | node-services | one-shot | one-shot | `build/measure.py` stack run (conductor) | built, not yet measured (Task 2.2, M6). It exits after setup, so it adds nothing idle; its peak during first start is to record. |
 | memory-dashboard | python-services | to measure | to measure | `build/measure.py` stack run (conductor) | not built: waits for the memory release (Task 2.2, M8). Budget about 65 MiB, as for each Python service, until measured. |
 
 The first figure for this row, 69.7 MiB median and 70.9 max, came from one throwaway container with `/data/event-router` on a tmpfs and no network (`docs/base-images.md`, R8-8). The stack run replaces it.

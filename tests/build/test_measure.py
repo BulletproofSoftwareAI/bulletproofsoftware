@@ -611,7 +611,8 @@ def assert_touched_only_its_own(docker: FakeDocker) -> None:
             assert call[call.index("-p") + 1] == PROJECT, call
 
 
-BUILD_SECONDS = {"init": 61.5, "event-router": 80.0, "workspace": 50.0, "front": 186.5}
+BUILD_SECONDS = {"init": 61.5, "event-router": 80.0, "memory": 120.0, "workspace": 50.0,
+                 "front": 186.5}
 
 
 def test_a_full_run_records_every_number_and_removes_what_it_built(fake, tmp_path):
@@ -665,7 +666,8 @@ def test_a_full_run_records_every_number_and_removes_what_it_built(fake, tmp_pat
     assert "| event-router | python-services | native |" in md
     assert "| memory | node-services | native |" in md
     assert "| Start to ready (s) | native | 18.0 |" in md
-    assert "| own images, total | own | | native |" in md and "| 378.0 |" in md
+    # The cold build seconds: 61.5 + 80.0 + 120.0 + 50.0 + 186.5 = 498.0 (memory added 120.0).
+    assert "| own images, total | own | | native |" in md and "| 498.0 |" in md
     # Neither output names the daemon's host, a home directory or a user.
     for text in (out_json.read_text(), md):
         assert "private-daemon-host" not in text

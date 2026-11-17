@@ -89,7 +89,7 @@ def fake_sources() -> dict[str, Fake]:
     return {"first-start": Fake(("first-start",)), "postgres": Fake(("postgres",)),
             "qdrant": Fake(("qdrant",)),
             "valkey": Fake(("valkey",)), "event-router": Fake(("event-router",)),
-            "a2a-gateway": Fake(("a2a-gateway",)),
+            "a2a-gateway": Fake(("a2a-gateway",)), "memory": Fake(("memory",)),
             "workspace": Fake(("workspace",)), "front": Fake(("front",))}
 
 
@@ -1085,5 +1085,6 @@ def test_default_sources_cover_every_light(secrets_dir):
     covered = [n for s in sources for n in s.lights]
     assert sorted(covered) == sorted(NAMES)
     assert {s.key for s in sources} == {"first-start", "postgres", "qdrant", "valkey",
-                                        "event-router", "a2a-gateway", "workspace", "front"}
+                                        "event-router", "a2a-gateway", "memory", "workspace",
+                                        "front"}
     assert set(WORDS) == {"green", "amber", "red", "checking", "stale"}
