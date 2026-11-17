@@ -121,3 +121,84 @@ def test_the_staged_file_list_is_the_server_package_only():
                      "packages/mcp-server/tsconfig.json", "packages/mcp-server/src",
                      "packages/mcp-server/db", "packages/mcp-server/LICENSE",
                      "packages/mcp-server/NOTICE"]
+
+
+# --- better-sqlite3's prebuilt binding (conductor's ruling after slice A) -----------------
+#
+# The proof engine opens SQLite through better-sqlite3, a native addon. npm ci runs no install
+# script, so no binding is built; the builder fetches the addon's own prebuilt binding from its
+# GitHub release, pinned in build/third-party.lock (size and sha256 per architecture), checks
+# that the asset is for the builder's Node ABI and for glibc, unpacks only
+# build/Release/better_sqlite3.node into node_modules/better-sqlite3 and opens an in-memory
+# database with it. No toolchain, no Node headers and no rebuild, in any stage.
+
+THIRD_PARTY = REPO / "build" / "third-party.lock"
+
+
+def code_lines(text: str) -> list[str]:
+    return [ln for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+
+
+def check_prebuilt(tmp_path, lock_text: str, arch: str, abi: str) -> subprocess.CompletedProcess:
+    lock = tmp_path / "third-party.lock"
+    lock.write_text(lock_text)
+    return subprocess.run(["sh", str(SCRIPT), "--check-prebuilt", str(lock), arch, abi],
+                          capture_output=True, text=True, timeout=30)
+
+
+def test_the_prebuilt_matches_the_builder_s_abi_and_glibc(tmp_path):
+    text = THIRD_PARTY.read_text()
+    for arch in ("arm64", "amd64"):
+        ok = check_prebuilt(tmp_path, text, arch, "147")
+        assert ok.returncode == 0, ok.stderr
+    other_abi = check_prebuilt(tmp_path, text, "arm64", "137")
+    assert other_abi.returncode == 1 and "not built for Node ABI 137" in other_abi.stderr
+    musl = check_prebuilt(tmp_path, text.replace("node-v147-linux-arm64", "node-v147-linuxmusl-arm64"),
+                          "arm64", "147")
+    assert musl.returncode == 1 and "not the glibc linux-arm64 asset" in musl.stderr
+    swapped = check_prebuilt(tmp_path, text.replace("node-v147-linux-arm64", "node-v147-linux-x64", 1),
+                             "arm64", "147")
+    assert swapped.returncode == 1
+
+
+@pytest.mark.skipif(not STAGED_LOCK.is_file(), reason="memory is not staged (build/stage_component.py memory)")
+def test_the_prebuilt_version_is_the_lock_s_better_sqlite3():
+    import json
+    locked = json.loads(STAGED_LOCK.read_text())["packages"]["node_modules/better-sqlite3"]["version"]
+    assert tomllib.loads(THIRD_PARTY.read_text())["better-sqlite3"]["version"] == locked
+
+
+def test_the_build_ties_the_prebuilt_to_the_lock_and_proves_the_binding_loads():
+    code = "\n".join(code_lines(SCRIPT.read_text()))
+    for needle in (
+        "process.versions.modules",
+        '"$B/third-party.lock" better-sqlite3',
+        "--member build/Release/better_sqlite3.node",
+        "node_modules/better-sqlite3",
+        "new Database(':memory:')",
+        '"node_modules/better-sqlite3"]["version"]',
+    ):
+        assert needle in code, needle
+    assert code.index("npm ci --ignore-scripts") < code.index("--member build/Release/better_sqlite3.node")
+
+
+def test_install_scripts_stay_off_and_no_toolchain_enters_any_stage():
+    script = code_lines(SCRIPT.read_text())
+    (ci,) = [ln for ln in script if re.search(r"\bnpm ci\b", ln)]
+    assert "--ignore-scripts" in ci
+    texts = "\n".join(script) + "\n" + "\n".join(code_lines(DOCKERFILE.read_text()))
+    for banned in (r"\bnpm rebuild\b", r"\bnode-gyp\b(?! 13)", r"\bgcc\b", r"\bg\+\+", r"\bmake\b",
+                   r"build-base", r"--nodedir", r"node-v[0-9.]+-headers", r"\bprebuild-install\b"):
+        assert not re.search(banned, texts), banned
+
+
+def test_the_final_image_checks_the_binding_is_root_owned_and_read_only():
+    runtime = stages()[1]
+    assert "/opt/bp/memory/node_modules/better-sqlite3/build/Release/better_sqlite3.node" in runtime
+    step = [s for s in re.split(r"(?m)^RUN ", runtime) if "better_sqlite3.node" in s]
+    assert step and "-user 0" in step[0] and "not writable" in step[0], step
+
+
+def test_nothing_is_downloaded_at_run_time():
+    runtime = "\n".join(code_lines(stages()[1]))
+    assert "fetch_verified" not in runtime and "curl" not in runtime and "wget" not in runtime
