@@ -8,25 +8,35 @@ in a later slice.
 
 from __future__ import annotations
 
+import ast
 import base64
+import datetime as dt
 import hmac
+import io
 import json
 import os
 import re
 import secrets
 import stat
 import sys
+import threading
+import time
+import unicodedata
 from pathlib import Path
 
+import argon2
 import pytest
+from argon2 import PasswordHasher
+from argon2.exceptions import HashingError, InvalidHashError, VerificationError
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "home"))
 
-from bphome import audit, csrf, ratelimit, sessions  # noqa: E402
+from bphome import audit, auth, csrf, ratelimit, sessions  # noqa: E402
 from bphome import store as store_module  # noqa: E402
 from bphome import totp  # noqa: E402
 from bphome.audit import Audit  # noqa: E402
+from bphome.auth import Auth  # noqa: E402
 from bphome.ratelimit import RateLimit  # noqa: E402
 from bphome.sessions import Sessions  # noqa: E402
 from bphome.store import AdminRecord, AlreadySetUp, CorruptRecord, Store, StoreError  # noqa: E402
@@ -631,7 +641,6 @@ def log_lines(store: Store) -> list[str]:
 
 
 def test_audit_line_format_goes_to_stdout_and_the_log(data, capsys):
-    import datetime as dt
     assert dt.datetime.fromtimestamp(NOW, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") == STAMP
     log = Audit(data)
     assert log.write("login-ok", "172.18.0.1", NOW) == f"{STAMP} bphome login-ok ip=172.18.0.1\n"
@@ -644,7 +653,6 @@ def test_audit_line_format_goes_to_stdout_and_the_log(data, capsys):
     assert capsys.readouterr().out == "".join(expected)
     assert mode_of(Path(data.root) / "audit.log") == 0o600
     # Another stream instead of stdout, for a caller that has one.
-    import io
     stream = io.StringIO()
     Audit(data, stream).write("logout", "172.18.0.1", NOW)
     assert stream.getvalue() == f"{STAMP} bphome logout ip=172.18.0.1\n"
@@ -1210,3 +1218,514 @@ def test_form_parser_is_strict():
         assert str(caught.value) in csrf.FORM_ERRORS, (content_type, body)
         # The reason never repeats the body: it may hold a password.
         assert "123456" not in str(caught.value) and "=" not in str(caught.value)
+
+
+# ---------------------------------------------------------------- password, enrollment, sign-in
+
+# What a person might type; plainly not a real credential.
+PASSWORD = "EXAMPLE typed passphrase 1"
+WRONG_PASSWORD = "EXAMPLE other passphrase 2"
+PLACEHOLDERS_FILE = REPO_ROOT / "images/init/rootfs/opt/bp/etc/placeholders.txt"
+
+
+class SpyHasher:
+    """argon2 at a small cost, so the tests are quick, counting every call. The code
+    under test takes it only through its constructor; its default is the production one."""
+
+    def __init__(self, delay: float = 0.0):
+        self.inner = PasswordHasher(time_cost=1, memory_cost=8, parallelism=1, hash_len=32,
+                                    salt_len=16)
+        self.hashed = 0
+        self.verified: list[str] = []
+        self.delay = delay
+        self.running = 0
+        self.most_at_once = 0
+        self._count = threading.Lock()
+
+    def _enter(self) -> None:
+        with self._count:
+            self.running += 1
+            self.most_at_once = max(self.most_at_once, self.running)
+        time.sleep(self.delay)
+
+    def _leave(self) -> None:
+        with self._count:
+            self.running -= 1
+
+    def hash(self, password):
+        self._enter()
+        try:
+            self.hashed += 1
+            return self.inner.hash(password)
+        finally:
+            self._leave()
+
+    def verify(self, hash, password):
+        self._enter()
+        try:
+            self.verified.append(hash)
+            return self.inner.verify(hash, password)
+        finally:
+            self._leave()
+
+
+class Stack:
+    """The sign-in core on one data directory, with an admin already set up at NOW."""
+
+    def __init__(self, store: Store, set_up: bool = True):
+        self.store = store
+        self.hasher = SpyHasher()
+        self.auth = Auth(store, hasher=self.hasher)
+        self.log = Audit(store)
+        self.limiter = RateLimit(store, self.log)
+        self.record = None
+        self.secret = None
+        if set_up:
+            enrollment = self.auth.begin_enrollment(PASSWORD)
+            self.secret = enrollment.totp_secret
+            # Set up two minutes before NOW, so that every code around NOW is still unused.
+            self.record = self.auth.finish_enrollment(
+                enrollment, totp.code(self.secret, STEP - 4), NOW - 120)
+            self.hasher.hashed = 0
+            self.hasher.verified.clear()
+
+    def code(self, now: float = NOW, offset: int = 0) -> str:
+        return totp.code(self.secret, totp.step_at(now) + offset)
+
+    def sign_in(self, password, code, now: float = NOW, ip: str = IP):
+        return auth.sign_in(self.auth, self.limiter, self.log, password, code, ip, now)
+
+
+@pytest.fixture
+def stack(data) -> Stack:
+    return Stack(data)
+
+
+def test_argon2_production_constants():
+    """Spec 2.3: argon2id, 3 passes, 64 MiB, 4 lanes, a 32-byte hash, a 16-byte salt (the
+    RFC 9106 second profile). Constants in code; the tests' small cost reaches the code
+    only through the hasher argument."""
+    assert (auth.TIME_COST, auth.MEMORY_COST, auth.PARALLELISM, auth.HASH_LEN, auth.SALT_LEN) \
+        == (3, 65536, 4, 32, 16)
+    hasher = auth.production_hasher()
+    assert type(hasher) is PasswordHasher
+    assert (hasher.time_cost, hasher.memory_cost, hasher.parallelism, hasher.hash_len,
+            hasher.salt_len, hasher.type) == (3, 65536, 4, 32, 16, argon2.Type.ID)
+    assert (auth.MIN_PASSWORD, auth.MAX_PASSWORD) == (12, 1024)
+
+
+def test_auth_uses_the_production_hasher_by_default(data, monkeypatch):
+    default = Auth(data)
+    enrollment = default.begin_enrollment(PASSWORD)
+    assert enrollment.password_hash.startswith("$argon2id$v=19$m=65536,t=3,p=4$")
+    salt, digest = enrollment.password_hash.split("$")[4:]
+    assert len(base64.b64decode(salt + "==")) == 16 and len(base64.b64decode(digest + "=")) == 32
+    assert PasswordHasher().verify(enrollment.password_hash, PASSWORD)
+    # With no admin record, a sign-in still costs one production verification.
+    spied = []
+    real = PasswordHasher.verify
+    monkeypatch.setattr(PasswordHasher, "verify",
+                        lambda self, h, p: (spied.append(h), real(self, h, p))[1])
+    assert default.verify(PASSWORD, "000000", NOW) is False
+    assert len(spied) == 1 and spied[0].startswith("$argon2id$v=19$m=65536,t=3,p=4$")
+
+
+def test_no_security_setting_comes_from_the_environment():
+    """Costs, lifetimes, limits and the Secure flag are constants: none of the sign-in
+    modules reads an environment variable."""
+    for name in ("auth", "totp", "sessions", "csrf", "ratelimit", "audit", "store"):
+        tree = ast.parse((REPO_ROOT / "home" / "bphome" / f"{name}.py").read_text())
+        used = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)} \
+            | {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+        assert not used & {"environ", "environb", "getenv", "getenvb", "putenv"}, name
+
+
+def test_password_rules(data):
+    spy = SpyHasher()
+    checker = Auth(data, hasher=spy)
+    spy.hashed = 0
+    accent = "e\u0301"  # two code points, one character after NFC
+    for short in ("", "x", "EXAMPLEshrt", accent * 11, " " * 11):
+        with pytest.raises(auth.PasswordTooShort) as caught:
+            checker.begin_enrollment(short)
+        assert str(caught.value) == "The password needs at least 12 characters."
+    # Characters are counted after NFC: a letter typed as a letter and an accent is one.
+    assert len(accent * 11) == 22 and len(unicodedata.normalize("NFC", accent * 11)) == 11
+    for fine in ("EXAMPLEshrt1", accent * 12, "x" * 1024, " " * 12, PASSWORD):
+        assert checker.begin_enrollment(fine).password_hash.startswith("$argon2id$")
+    assert len(accent * 1024) == 2048
+    assert checker.begin_enrollment(accent * 1024).totp_secret
+    with pytest.raises(auth.PasswordTooLong) as caught:
+        checker.begin_enrollment("x" * 1025)
+    assert str(caught.value) == "The password is longer than 1024 characters."
+    for odd in (None, 12345678901234, PASSWORD.encode(), ["EXAMPLE typed"], "EXAMPLE typed \ud800"):
+        with pytest.raises(auth.PasswordNotText) as caught:
+            checker.begin_enrollment(odd)
+        assert str(caught.value) == "The password holds characters that cannot be used."
+    for error in (auth.PasswordTooShort, auth.PasswordTooLong, auth.PasswordNotText,
+                  auth.PasswordIsPlaceholder):
+        assert issubclass(error, auth.PasswordError)
+    assert spy.hashed == 6, "a refused password was hashed"
+    assert names(data) == [], "enrollment wrote to the data directory before a code was confirmed"
+
+
+def test_placeholder_passwords_are_refused(data):
+    """The rule of images/init's lib/secret (open call 15a): a password equal to a line
+    of placeholders.txt, ignoring case and surrounding blanks, is refused; blank and #
+    lines of the list are not placeholders."""
+    lines = PLACEHOLDERS_FILE.read_text().splitlines()
+    assert "changeme-governance-key" in lines and "codehardener_dev" in lines
+    checker = Auth(data, placeholders=lines, hasher=SpyHasher())
+    for known in ("changeme-governance-key", "ChangeMe-Governance-Key", "CODEHARDENER_DEV",
+                  "  changeme-webhook-key  ", "\tdev-secret-change-in-production\r\n",
+                  "Bpm-Dev-Local-Key-Change-Me"):
+        with pytest.raises(auth.PasswordIsPlaceholder) as caught:
+            checker.begin_enrollment(known)
+        assert str(caught.value) == "That password is a known default. Choose another."
+    # Short placeholders are refused for their length, as the form says first.
+    for short in ("changeme", "ChangeMe", " password ", "admin"):
+        with pytest.raises(auth.PasswordTooShort):
+            checker.begin_enrollment(short)
+    # Close to a placeholder is not a placeholder; neither is a comment line of the list.
+    comment = next(line for line in lines if line.startswith("#") and len(line) >= 12)
+    for fine in ("changeme-governance-key2", "changeme governance key", comment, comment.lower()):
+        assert checker.begin_enrollment(fine).totp_secret
+    # List lines are trimmed and compared without case, CRLF files included.
+    own = Auth(data, placeholders=["  Correct Horse Battery \r\n", "", "   ", "# EXAMPLE comment",
+                                   "ÉXAMPLE-DÉFAUT-12"], hasher=SpyHasher())
+    for known in ("correct horse battery", "CORRECT HORSE BATTERY", " Correct Horse Battery ",
+                  "éxample-défaut-12", "ÉXAMPLE-DÉFAUT-12"):
+        with pytest.raises(auth.PasswordIsPlaceholder):
+            own.begin_enrollment(known)
+    # A list line and a password that spell an accent differently are still equal.
+    spelled = Auth(data, placeholders=["café-default-EXAMPLE"], hasher=SpyHasher())
+    for known in ("café-default-example", "café-default-example"):
+        with pytest.raises(auth.PasswordIsPlaceholder):
+            spelled.begin_enrollment(known)
+    assert own.begin_enrollment("# EXAMPLE comment").totp_secret
+    assert own.begin_enrollment(" " * 12).totp_secret  # a blank list line refuses nothing
+    # No list, no placeholder rule: the default refuses nothing.
+    assert Auth(data, hasher=SpyHasher()).begin_enrollment("changeme-governance-key").totp_secret
+
+
+def test_enrollment_confirms_a_code_before_anything_is_stored(data):
+    spy = SpyHasher()
+    setup = Auth(data, hasher=spy)
+    spy.hashed = 0
+    enrollment = setup.begin_enrollment(PASSWORD)
+    assert spy.hashed == 1 and names(data) == []
+    assert re.fullmatch(r"[A-Z2-7]{32}", enrollment.totp_secret)
+    assert enrollment.uri == totp.uri(enrollment.totp_secret)
+    assert setup.begin_enrollment(PASSWORD).totp_secret != enrollment.totp_secret
+    assert setup.begin_enrollment(PASSWORD).password_hash != enrollment.password_hash  # salted
+    shown = repr(enrollment) + str(enrollment)
+    assert enrollment.totp_secret not in shown and enrollment.password_hash not in shown
+    # A wrong code stores nothing, however often.
+    for wrong in ("", "000000x", totp.code(enrollment.totp_secret, STEP + 5), None):
+        with pytest.raises(auth.WrongCode) as caught:
+            setup.finish_enrollment(enrollment, wrong, NOW)
+        assert str(caught.value) == ("That code is not right. Check the time on your phone "
+                                     "and try again.")
+    assert names(data) == []
+    # The right code publishes the record and uses the code up.
+    good = totp.code(enrollment.totp_secret, STEP + 1)
+    record = setup.finish_enrollment(enrollment, f"{good[:3]} {good[3:]}", NOW)
+    assert names(data) == ["admin.json", "totp-last-step"]
+    assert data.read_admin() == record
+    assert mode_of(Path(data.root) / "admin.json") == 0o400
+    assert (record.password_hash, record.totp_secret) == (enrollment.password_hash,
+                                                          enrollment.totp_secret)
+    assert re.fullmatch(r"[A-Za-z0-9_-]{22}", record.admin_id)
+    assert record.created == STAMP
+    assert data.read("totp-last-step") == f"{STEP + 1}\n".encode()
+    assert setup.verify(PASSWORD, good, NOW) is False, "the setup code signed in a second time"
+    assert setup.verify(PASSWORD, totp.code(record.totp_secret, STEP + 2), NOW + 30) is True
+    # A second setup, by this or another browser, changes nothing.
+    before = (Path(data.root) / "admin.json").read_bytes()
+    other = setup.begin_enrollment(WRONG_PASSWORD)
+    with pytest.raises(AlreadySetUp):
+        setup.finish_enrollment(other, totp.code(other.totp_secret, STEP + 3), NOW + 60)
+    with pytest.raises(AlreadySetUp):
+        setup.finish_enrollment(enrollment, totp.code(enrollment.totp_secret, STEP + 3), NOW + 60)
+    assert (Path(data.root) / "admin.json").read_bytes() == before
+    assert data.read("totp-last-step") == f"{STEP + 2}\n".encode(), "the loser moved the step"
+    assert setup.verify(WRONG_PASSWORD, totp.code(other.totp_secret, STEP + 3), NOW + 60) is False
+    assert Auth(data, hasher=spy).begin_enrollment(PASSWORD).totp_secret  # still nothing on disk
+    assert names(data) == ["admin.json", "totp-last-step"]
+
+
+def test_admin_ids_differ_between_setups(tmp_path):
+    ids = set()
+    for n in range(3):
+        root = tmp_path / f"install{n}"
+        root.mkdir(mode=0o700)
+        ids.add(Stack(Store(root)).record.admin_id)
+    assert len(ids) == 3
+
+
+def test_login_requires_totp(stack):
+    check = stack.auth.verify
+    # The right password without the right code.
+    for code in ("", "000000", stack.code(offset=5), stack.code(offset=-5), stack.code()[:5],
+                 PASSWORD, None):
+        assert check(PASSWORD, code, NOW) is False, repr(code)
+    # The right code without the right password.
+    for password in (WRONG_PASSWORD, "", PASSWORD + " ", PASSWORD.upper(), PASSWORD[:-1],
+                     stack.code(), "x" * 5000, None):
+        assert check(password, stack.code(), NOW) is False, repr(password)[:40]
+    assert check(WRONG_PASSWORD, "000000", NOW) is False
+    # None of those used the code up; both together sign in, once.
+    assert stack.store.read("totp-last-step") == f"{STEP - 4}\n".encode()
+    assert check(PASSWORD, stack.code(), NOW) is True
+    assert check(PASSWORD, stack.code(), NOW) is False
+    assert check(PASSWORD, stack.code(offset=1), NOW) is True
+
+    # The same through sign_in, the order a route follows.
+    assert stack.sign_in(PASSWORD, "000000", NOW + 120).ok is False
+    assert stack.sign_in(WRONG_PASSWORD, stack.code(NOW + 120), NOW + 120).ok is False
+    assert stack.sign_in(PASSWORD, "", NOW + 120).ok is False
+    result = stack.sign_in(PASSWORD, stack.code(NOW + 120), NOW + 120)
+    assert result.ok is True and result.retry_after == 0
+
+
+def test_password_typed_with_composed_or_separate_accents_is_one_password(data):
+    spy = SpyHasher()
+    setup = Auth(data, hasher=spy)
+    typed = "mot de passe été EXAMPLE"
+    enrollment = setup.begin_enrollment(unicodedata.normalize("NFD", typed))
+    setup.finish_enrollment(enrollment, totp.code(enrollment.totp_secret, STEP), NOW)
+    for n, form in enumerate(("NFC", "NFD"), start=1):
+        code = totp.code(enrollment.totp_secret, STEP + n)
+        assert setup.verify(unicodedata.normalize(form, typed), code, NOW + 30 * n) is True, form
+    assert setup.verify(typed.replace("é", "e"), totp.code(enrollment.totp_secret, STEP + 3),
+                        NOW + 90) is False
+
+
+def test_verify_runs_both_checks(stack, monkeypatch):
+    matched = []
+    real_match = totp.match
+    monkeypatch.setattr(auth.totp, "match",
+                        lambda secret, code, now: (matched.append(secret),
+                                                   real_match(secret, code, now))[1])
+    reads = []
+    real_last = totp.last_step
+    monkeypatch.setattr(auth.totp, "last_step",
+                        lambda store: (reads.append(1), real_last(store))[1])
+    spy = stack.hasher
+
+    def counts(password, code, now=NOW) -> tuple[bool, int, int]:
+        spy.verified.clear()
+        matched.clear()
+        reads.clear()
+        answer = stack.auth.verify(password, code, now)
+        return answer, len(spy.verified), len(matched)
+
+    shapes = {
+        "wrong password, right code": (WRONG_PASSWORD, stack.code()),
+        "right password, wrong code": (PASSWORD, "000000"),
+        "right password, empty code": (PASSWORD, ""),
+        "right password, malformed code": (PASSWORD, "12345a"),
+        "right password, no code": (PASSWORD, None),
+        "both wrong": (WRONG_PASSWORD, "000000"),
+        "empty password": ("", stack.code()),
+        "no password": (None, stack.code()),
+        "password too long": ("x" * 1025, stack.code()),
+        "password that is not text": ("EXAMPLE typed \ud800", stack.code()),
+        "everything empty": ("", ""),
+    }
+    for shape, (password, code) in shapes.items():
+        assert counts(password, code) == (False, 1, 1), shape
+        # Against the real record each time, not a shortcut.
+        assert spy.verified == [stack.record.password_hash], shape
+        assert matched == [stack.secret], shape
+        # The used-step file is read every time as well, and never written.
+        assert reads == [1], shape
+        assert stack.store.read("totp-last-step") == f"{STEP - 4}\n".encode(), shape
+    # The right pair, and then the same pair again (the code is used up): both checks ran.
+    assert counts(PASSWORD, stack.code()) == (True, 1, 1)
+    assert counts(PASSWORD, stack.code()) == (False, 1, 1)
+    assert reads == [1]
+    assert counts(WRONG_PASSWORD, stack.code()) == (False, 1, 1)  # a used code, a wrong password
+    assert reads == [1]
+    # The step could not be recorded (disk full): refused, after both checks.
+    full = Auth(BrokenStore(stack.store.root), hasher=spy)
+    spy.verified.clear()
+    matched.clear()
+    assert full.verify(PASSWORD, stack.code(offset=1), NOW) is False
+    assert (len(spy.verified), len(matched)) == (1, 1)
+
+
+def test_verify_spends_a_hash_when_there_is_no_admin(data, monkeypatch):
+    matched = []
+    real_match = totp.match
+    monkeypatch.setattr(auth.totp, "match",
+                        lambda secret, code, now: (matched.append(secret),
+                                                   real_match(secret, code, now))[1])
+    spy = SpyHasher()
+    nobody = Auth(data, hasher=spy)
+    assert spy.hashed == 1, "the stand-in hash is made once, at start"
+    for password, code in ((PASSWORD, "000000"), ("", ""), (None, None), ("x" * 5000, "123456")):
+        spy.verified.clear()
+        matched.clear()
+        assert nobody.verify(password, code, NOW) is False
+        assert len(spy.verified) == 1 and len(matched) == 1
+        assert spy.verified[0].startswith("$argon2id$")
+    assert spy.hashed == 1 and names(data) == []
+    # A record that is there but cannot be read: the same, and never a sign-in.
+    working = Stack(data)
+    code = working.code()
+    os.chmod(Path(data.root) / "admin.json", 0o644)
+    with pytest.raises(CorruptRecord):
+        data.read_admin()
+    working.hasher.verified.clear()
+    matched.clear()
+    assert working.auth.verify(PASSWORD, code, NOW) is False
+    assert len(working.hasher.verified) == 1 and len(matched) == 1
+    assert working.hasher.verified[0] != working.record.password_hash
+    os.chmod(Path(data.root) / "admin.json", 0o400)
+    assert working.auth.verify(PASSWORD, code, NOW) is True
+
+
+def test_argon2_errors_are_not_passed_on(data):
+    """A library error may quote its input; what leaves auth.py is a fixed sentence."""
+    class Failing(SpyHasher):
+        fail_hash = False
+        error = None
+
+        def hash(self, password):
+            if self.fail_hash:
+                raise HashingError(f"cannot hash {password}")
+            return super().hash(password)
+
+        def verify(self, hash, password):
+            self.verified.append(hash)
+            raise self.error(f"cannot verify {password} against {hash}")
+
+    failing = Failing()
+    broken = Auth(data, hasher=failing)
+    failing.fail_hash = True
+    with pytest.raises(auth.HashFailed) as caught:
+        broken.begin_enrollment(PASSWORD)
+    assert str(caught.value) == "the password could not be hashed"
+    assert caught.value.__cause__ is None and caught.value.__suppress_context__
+    for error in (VerificationError, InvalidHashError, ValueError):
+        failing.error = error
+        failing.verified.clear()
+        assert broken.verify(PASSWORD, "000000", NOW) is False
+        assert len(failing.verified) == 1
+
+
+def test_one_hash_at_a_time(data):
+    """Spec 2.3: parallel sign-ins must not use more than one 64 MiB hash at once."""
+    slow = SpyHasher(delay=0.02)
+    busy = Auth(data, hasher=slow)
+    enrollment = busy.begin_enrollment(PASSWORD)
+    busy.finish_enrollment(enrollment, totp.code(enrollment.totp_secret, STEP), NOW)
+    calls = [lambda: busy.verify(WRONG_PASSWORD, "000000", NOW),
+             lambda: busy.begin_enrollment(PASSWORD),
+             lambda: busy.verify(PASSWORD, "000000", NOW)] * 3
+    threads = [threading.Thread(target=call) for call in calls]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+    assert len(slow.verified) == 6 and slow.hashed == 5
+    assert slow.most_at_once == 1
+
+
+def test_rate_limit_after_5_failures(stack):
+    spy = stack.hasher
+    for n in range(5):
+        result = stack.sign_in(WRONG_PASSWORD, stack.code(), NOW + n)
+        assert (result.ok, result.retry_after) == (False, 0), n
+    assert len(spy.verified) == 5
+    # The sixth attempt, with the right password and code: refused without a hash, and
+    # the code is not used up.
+    spy.verified.clear()
+    result = stack.sign_in(PASSWORD, stack.code(NOW + 5), NOW + 5)
+    assert (result.ok, result.retry_after) == (False, 895)
+    assert spy.verified == [] and spy.hashed == 0
+    assert stack.store.read("totp-last-step") == f"{STEP - 4}\n".encode()
+    # The counter is on disk: a restarted app (new objects, same directory) is locked too.
+    restarted = Stack(Store(stack.store.root), set_up=False)
+    restarted.secret = stack.secret
+    result = restarted.sign_in(PASSWORD, restarted.code(NOW + 60), NOW + 60)
+    assert (result.ok, result.retry_after) == (False, 840)
+    assert restarted.hasher.verified == []
+    assert stack.sign_in(PASSWORD, stack.code(NOW + 899), NOW + 899).retry_after == 1
+    # Another address is not locked.
+    assert stack.sign_in(WRONG_PASSWORD, "000000", NOW + 60, ip="172.18.0.9").retry_after == 0
+    # It lifts when the oldest of the five is 15 minutes old; a success clears the address.
+    result = stack.sign_in(PASSWORD, stack.code(NOW + 900), NOW + 900)
+    assert (result.ok, result.retry_after) == (True, 0)
+    assert IP not in failures_file(stack.store)
+    for n in range(4):
+        assert stack.sign_in(WRONG_PASSWORD, "000000", NOW + 901 + n).retry_after == 0
+    assert stack.limiter.locked(IP, NOW + 905) == 0, "failures from before the success counted"
+    # Every attempt left its line; the locked ones say so.
+    lines = [line.split(" ", 2)[2] for line in log_lines(stack.store)]
+    assert lines == ([f"login-failed reason=credentials ip={IP}\n"] * 5
+                     + [f"login-failed reason=rate-limited ip={IP}\n"] * 3
+                     + ["login-failed reason=credentials ip=172.18.0.9\n"]
+                     + [f"login-ok ip={IP}\n"]
+                     + [f"login-failed reason=credentials ip={IP}\n"] * 4)
+
+
+def test_audit_line_never_holds_secret_text(data, capsys):
+    stack = Stack(data, set_up=False)
+    seen: list[str] = []  # every message an error carried
+
+    def refused(error, call):
+        with pytest.raises(error) as caught:
+            call()
+        seen.append(str(caught.value) + repr(caught.value))
+
+    refused(auth.PasswordTooShort, lambda: stack.auth.begin_enrollment(PASSWORD[:11]))
+    refused(auth.PasswordTooLong, lambda: stack.auth.begin_enrollment(PASSWORD * 60))
+    listed = Auth(data, placeholders=[PASSWORD], hasher=stack.hasher)
+    refused(auth.PasswordIsPlaceholder, lambda: listed.begin_enrollment(PASSWORD))
+    enrollment = stack.auth.begin_enrollment(PASSWORD)
+    stack.secret = enrollment.totp_secret
+    wrong_code = stack.code(offset=7)
+    refused(auth.WrongCode, lambda: stack.auth.finish_enrollment(enrollment, wrong_code, NOW))
+    setup_code = stack.code()
+    record = stack.auth.finish_enrollment(enrollment, setup_code, NOW)
+    stack.log.write("setup-complete", IP, NOW)
+    refused(AlreadySetUp, lambda: stack.auth.finish_enrollment(enrollment, setup_code, NOW))
+    stack.log.write("setup-refused reason=already-done", IP, NOW)
+    # Sign-ins of every outcome; then a client that sends secrets where an address goes.
+    used = {setup_code, wrong_code}
+    for n, (password, code) in enumerate([
+            (WRONG_PASSWORD, stack.code(NOW + 30)), (PASSWORD, wrong_code),
+            (PASSWORD, stack.code(NOW + 90)), (WRONG_PASSWORD, "000000")] + [
+            (WRONG_PASSWORD, stack.code(NOW + 150))] * 5 + [(PASSWORD, stack.code(NOW + 180))]):
+        stack.sign_in(password, code, NOW + 30 + 30 * n)
+        used.add(code)
+    used.discard("000000")  # not a code of this key, and no secret
+    for smuggled in (PASSWORD, record.password_hash, record.totp_secret, setup_code,
+                     f"fe80::1%{PASSWORD}", f"::1%{setup_code}"):
+        stack.sign_in(WRONG_PASSWORD, "000000", NOW + 400, ip=smuggled)
+        refused(ValueError, lambda: stack.log.write(smuggled, IP, NOW))
+        refused(ValueError, lambda: stack.log.write(f"login-ok {smuggled}", IP, NOW))
+    out = capsys.readouterr()
+    logged = "".join(log_lines(data)) + out.out + out.err + "".join(seen)
+    events = {line.split(" ", 2)[2].rsplit(" ip=", 1)[0] for line in log_lines(data)}
+    assert events == {"setup-complete", "setup-refused reason=already-done", "login-ok",
+                      "login-failed reason=credentials", "login-failed reason=rate-limited"}
+    assert "ip=invalid\n" in logged and out.out == "".join(log_lines(data))
+    salt, digest = record.password_hash.split("$")[4:]
+    secret_text = [PASSWORD, WRONG_PASSWORD, PASSWORD[:11], record.password_hash, salt, digest,
+                   record.totp_secret, enrollment.uri]
+    for text in secret_text + sorted(used):
+        assert text and text not in logged, f"a secret of {len(text)} characters was logged"
+    for line in log_lines(data):
+        assert LINE.fullmatch(line), line
+    # Nor do the small files beside the record hold any of it.
+    assert names(data) == ["admin.json", "audit.log", "login-failures.json", "totp-last-step"]
+    for name in ("login-failures.json", "totp-last-step"):
+        content = (Path(data.root) / name).read_text()
+        for text in secret_text:
+            assert text not in content, name
+    assert repr(record).count(record.admin_id) == 1
+    assert record.password_hash not in repr(record) + repr(enrollment)
+    assert record.totp_secret not in repr(record) + repr(enrollment)

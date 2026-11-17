@@ -26,7 +26,7 @@ TEST_CLIENT = {"httpx", "httpcore", "certifi"}
 PYTEST = {"pytest", "iniconfig", "packaging", "pluggy", "pygments"}
 # Import names that differ from their distribution names.
 IMPORT_NAMES = {"jinja2": "jinja2", "fastapi": "fastapi", "starlette": "starlette",
-                "uvicorn": "uvicorn", "pg8000": "pg8000"}
+                "uvicorn": "uvicorn", "pg8000": "pg8000", "argon2": "argon2-cffi"}
 
 
 def norm(name: str) -> str:

@@ -1,0 +1,257 @@
+"""The admin's password and sign-in (Milestone 3 spec 2.3 and 2.4, Task 3.2, slice S2).
+
+Library code: nothing here is a route. There is one admin, and two things prove it is
+them: a password (argon2id) and a time-based code (totp.py).
+
+Setup is two calls, because a code must be confirmed before anything is stored (D5; the
+plan's create_admin, split):
+- begin_enrollment(password) checks the password, hashes it and makes the TOTP key. It
+  writes nothing: a setup that is abandoned or killed leaves no admin behind.
+- finish_enrollment(enrollment, code, now) checks one code against that key, publishes
+  the admin record (store.publish_admin: once, by link; AlreadySetUp when a record is
+  there) and records the code's step as used, so the setup code cannot sign in again.
+
+verify(password, code, now) is the sign-in check. It ALWAYS runs one argon2
+verification and one TOTP comparison, whatever is wrong: a wrong password, a wrong or
+malformed code, both, a password that could never be stored. So the time an answer takes
+does not say which of the two failed. With no admin record (or one that cannot be read)
+it still spends a verification, against a stand-in hash made once at start with the same
+costs, and answers False. The last used step is read on every call too. The code's step
+is used up only when everything else is right, and when it cannot be recorded the answer
+is False.
+
+argon2id through argon2-cffi, at the RFC 9106 second profile: 3 passes, 64 MiB, 4 lanes,
+a 32-byte hash and a 16-byte salt. The costs are constants in this file; no setting or
+environment variable changes them (tests pass a cheaper hasher to the constructor). One
+hash at a time, behind a lock, so parallel sign-ins cannot use more than 64 MiB.
+
+The password is NFC-normalised, so a letter typed with a combining accent is the same
+password as its composed form, and is 12 to 1024 characters long. It must not be a known
+default: equal to a line of the placeholder list the caller passes in (the image's
+placeholders.txt), ignoring case and surrounding blanks, the rule of images/init's
+lib/secret (open call 15a). Blank lines and # lines of the list are not placeholders.
+
+sign_in is the order a route follows: a locked address is answered before any hash, a
+failure is counted, a success clears the count, and each outcome leaves its audit line.
+
+Every refusal is its own exception with a fixed sentence. No message, repr or log line
+here holds a password, a code, the TOTP key or a hash; argon2's own errors are not
+passed on.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import secrets
+import threading
+import time
+import unicodedata
+from collections.abc import Iterable
+
+import argon2
+from argon2 import PasswordHasher
+from argon2.exceptions import Argon2Error
+
+from . import audit, totp
+from .audit import Audit
+from .ratelimit import RateLimit
+from .store import AdminRecord, Store, StoreError
+
+MIN_PASSWORD = 12
+MAX_PASSWORD = 1024
+TIME_COST = 3
+MEMORY_COST = 65536  # KiB: 64 MiB
+PARALLELISM = 4
+HASH_LEN = 32
+SALT_LEN = 16
+ADMIN_ID_BYTES = 16
+# The key the code is compared against when there is no admin: twenty zero bytes. No
+# code "matches" it for anyone, since without a record the answer is already no.
+_NO_SECRET = "A" * 32
+
+
+class PasswordError(ValueError):
+    """A password that setup refuses. ``message`` is the sentence for the form."""
+
+    message = "The password cannot be used."
+
+    def __init__(self) -> None:
+        super().__init__(self.message)
+
+
+class PasswordTooShort(PasswordError):
+    message = "The password needs at least 12 characters."
+
+
+class PasswordTooLong(PasswordError):
+    message = "The password is longer than 1024 characters."
+
+
+class PasswordIsPlaceholder(PasswordError):
+    message = "That password is a known default. Choose another."
+
+
+class PasswordNotText(PasswordError):
+    message = "The password holds characters that cannot be used."
+
+
+class WrongCode(Exception):
+    """The code typed at setup is not one of the new key's codes for this time."""
+
+    message = "That code is not right. Check the time on your phone and try again."
+
+    def __init__(self) -> None:
+        super().__init__(self.message)
+
+
+class HashFailed(Exception):
+    """argon2 could not hash (out of memory, as a rule). Its own text is not kept."""
+
+    def __init__(self) -> None:
+        super().__init__("the password could not be hashed")
+
+
+@dataclasses.dataclass(frozen=True)
+class Enrollment:
+    """A setup in progress, in memory only: the hash and the key the admin record will
+    hold once a code is confirmed. Neither is shown by repr."""
+
+    password_hash: str = dataclasses.field(repr=False)
+    totp_secret: str = dataclasses.field(repr=False)
+
+    @property
+    def uri(self) -> str:
+        """The otpauth address for the setup page's QR code."""
+        return totp.uri(self.totp_secret)
+
+
+@dataclasses.dataclass(frozen=True)
+class SignIn:
+    """The outcome of one sign-in attempt. ``retry_after`` is above 0 only when the
+    address was locked: seconds until it may try again; nothing was checked."""
+
+    ok: bool
+    retry_after: int = 0
+
+
+def production_hasher() -> PasswordHasher:
+    return PasswordHasher(time_cost=TIME_COST, memory_cost=MEMORY_COST, parallelism=PARALLELISM,
+                          hash_len=HASH_LEN, salt_len=SALT_LEN, type=argon2.Type.ID)
+
+
+def _normalise(password: object) -> str | None:
+    """The password in NFC; None when it is not text that can be hashed."""
+    if type(password) is not str:
+        return None
+    text = unicodedata.normalize("NFC", password)
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:  # a lone surrogate
+        return None
+    return text
+
+
+class Auth:
+    """The admin of one data directory. ``placeholders`` is the lines of the placeholder
+    list. ``hasher`` exists for tests; its default is the production one."""
+
+    def __init__(self, store: Store, placeholders: Iterable[str] = (),
+                 hasher: PasswordHasher | None = None):
+        self.store = store
+        self._hasher = production_hasher() if hasher is None else hasher
+        # Normalised as the password is, so the two are compared in one form.
+        self._placeholders = frozenset(
+            unicodedata.normalize("NFC", line).strip().lower() for line in placeholders
+            if line.strip() and not line.strip().startswith("#"))
+        self._hash_lock = threading.Lock()
+        # What verify checks against when there is no admin: the hash of a random value
+        # nobody knows, made with the same hasher so it costs what a real one costs.
+        self._stand_in = self._hash(secrets.token_urlsafe(32))
+
+    def _hash(self, text: str) -> str:
+        with self._hash_lock:
+            try:
+                return self._hasher.hash(text)
+            except Argon2Error:
+                raise HashFailed() from None
+
+    def _matches(self, password_hash: str, text: str) -> bool:
+        with self._hash_lock:
+            try:
+                return bool(self._hasher.verify(password_hash, text))
+            except (Argon2Error, ValueError):  # a mismatch, or a hash argon2 cannot read
+                return False
+
+    def begin_enrollment(self, password: str) -> Enrollment:
+        """Check and hash ``password`` and make a TOTP key. Nothing is written. Raises
+        the PasswordError that fits; the checks run in the order the form names them."""
+        text = _normalise(password)
+        if text is None:
+            raise PasswordNotText()
+        if len(text) < MIN_PASSWORD:
+            raise PasswordTooShort()
+        if len(text) > MAX_PASSWORD:
+            raise PasswordTooLong()
+        if text.strip().lower() in self._placeholders:
+            raise PasswordIsPlaceholder()
+        return Enrollment(password_hash=self._hash(text), totp_secret=totp.new_secret())
+
+    def finish_enrollment(self, enrollment: Enrollment, code: object, now: float) -> AdminRecord:
+        """Confirm ``code`` against the enrollment's key and publish the admin record.
+        WrongCode when the code is not right (nothing is written); AlreadySetUp when a
+        record exists (it is not touched); StoreError when the data directory fails. The
+        code's step is recorded after the record is published: before it, a setup that
+        loses the race would overwrite the step of the admin that won."""
+        step = totp.match(enrollment.totp_secret, code, now)
+        if step is None:
+            raise WrongCode()
+        record = AdminRecord(
+            admin_id=secrets.token_urlsafe(ADMIN_ID_BYTES),
+            created=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)),
+            password_hash=enrollment.password_hash, totp_secret=enrollment.totp_secret)
+        self.store.publish_admin(record)
+        totp.record_step(self.store, step)
+        return record
+
+    def verify(self, password: object, code: object, now: float) -> bool:
+        """True when ``password`` and ``code`` are the admin's at ``now`` and the code
+        was not used before. Both checks run on every call (see the module's text)."""
+        try:
+            record = self.store.read_admin()
+        except StoreError:  # a record that cannot be read signs nobody in
+            record = None
+        text = _normalise(password)
+        if text is not None and len(text) > MAX_PASSWORD:
+            text = None  # never stored, so never right; and not worth hashing at length
+        right_password = self._matches(record.password_hash if record else self._stand_in,
+                                       text if text is not None else "")
+        step = totp.match(record.totp_secret if record else _NO_SECRET, code, now)
+        # Read on every call, like the two checks above: whether a code was already used
+        # must not show, by the time of a file read, that the password was right.
+        try:
+            last = totp.last_step(self.store)
+        except StoreError:
+            last = None
+        if record is None or text is None or not right_password or step is None \
+                or last is None or step <= last:
+            return False
+        return totp.commit(self.store, step)
+
+
+def sign_in(auth: Auth, limiter: RateLimit, log: Audit, password: object, code: object,
+            ip: object, now: float) -> SignIn:
+    """One sign-in attempt from the address ``ip``, in the order spec 2.4 sets: while the
+    address is locked nothing is hashed and the answer is no, even for the right
+    password and code; otherwise verify decides, a failure is counted and a success
+    clears the count. Each outcome writes its audit line."""
+    wait = limiter.locked(ip, now)
+    if wait:
+        log.write(audit.LOGIN_FAILED_RATE_LIMITED, ip, now)
+        return SignIn(False, wait)
+    if auth.verify(password, code, now):
+        limiter.clear(ip, now)
+        log.write(audit.LOGIN_OK, ip, now)
+        return SignIn(True)
+    limiter.record_failure(ip, now)
+    log.write(audit.LOGIN_FAILED_CREDENTIALS, ip, now)
+    return SignIn(False)
