@@ -6,6 +6,7 @@ which needs only the docker CLI: no daemon calls, no images, no network.
 
 from __future__ import annotations
 
+import ast
 import functools
 import json
 import os
@@ -452,9 +453,14 @@ OUTSIDE = {"front", "egress"}
 NETWORK_MEMBERS = {"install": {"egress"}, "agent": {"egress"}}
 
 
-def outside_access_violations(cfg: dict) -> list[str]:
-    """Who can reach outside the stack: only front and egress, through edge."""
+def outside_access_violations(cfg: dict, raw: dict | None = None) -> list[str]:
+    """Who can reach outside the stack: only front and egress, through edge. ``raw`` (the
+    --no-interpolate model) keeps declared networks no service joins, which the resolved model
+    drops: none of them may be anything but internal either."""
     out = []
+    for net, spec in sorted(((raw or {}).get("networks") or {}).items()):
+        if net != "edge" and (spec or {}).get("internal") is not True:
+            out.append(f"declared network {net} is not internal")
     nets = cfg.get("networks") or {}
     members: dict[str, set[str]] = {key: set() for key in nets}
     for name, spec in services(cfg).items():
@@ -540,9 +546,11 @@ def test_shipped_stack_has_no_enforcement_off_switch():
             for vol in spec.get("volumes") or []:
                 assert not str(vol.get("target", "")).startswith("/opt/bp"), (name, vol)
         assert egress_violations(cfg) == []
-    proxy = (PY_ROOTFS / "opt" / "bp" / "libexec" / "egress-proxy").read_text()
-    code = "\n".join(line for line in proxy.splitlines() if not line.lstrip().startswith("#"))
-    assert "sys.argv" not in code and "argparse" not in code and "environ" not in code
+    tree = ast.parse((PY_ROOTFS / "opt" / "bp" / "libexec" / "egress-proxy").read_text())
+    used = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)} | {
+        n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+    modules = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+    assert not used & {"argv", "environ", "getenv"} and "argparse" not in modules, used
 
 
 # --- secrets -------------------------------------------------------------------------
@@ -1425,7 +1433,7 @@ RULES = {
     "health": lambda cfg, raw: healthcheck_violations(cfg),
     "volumes": volume_violations,
     "state": state_mount_violations,
-    "outside": lambda cfg, raw: outside_access_violations(cfg),
+    "outside": outside_access_violations,
     "egress": lambda cfg, raw: egress_violations(cfg),
 }
 MUTANTS = [

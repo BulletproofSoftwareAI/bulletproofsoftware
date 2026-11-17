@@ -40,6 +40,9 @@ LIGHTS: tuple[LightSpec, ...] = (
     LightSpec("a2a-gateway", "Agent gateway", "a2a-gateway",
               "Run docker compose logs a2a-gateway to see why, then docker compose up -d "
               "a2a-gateway"),
+    # egress: the workspace's one way out (Task 4.10), its own container's gateway.
+    LightSpec("egress", "Outbound proxy", "egress",
+              "Run docker compose logs egress to see why, then docker compose up -d egress"),
     LightSpec("workspace", "Workspace", "workspace",
               "Run docker compose logs workspace to see why, then docker compose up -d "
               "workspace"),

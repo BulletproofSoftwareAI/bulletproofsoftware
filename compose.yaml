@@ -358,6 +358,24 @@ services:
       - {type: volume, source: secrets, target: /secrets/a2a-gateway, read_only: true, volume: {subpath: a2a-gateway}}
     depends_on: {<<: *after-init}
 
+  # egress (Task 4.10; spec M4, open call 7, option a): the workspace's one way out, in its own
+  # container. Its gateway relays :8180 to the proxy on 127.0.0.1:3128 inside it, for front
+  # (its light reads the gateway's :8099; front already has its own route out on edge),
+  # workspace and claude-install (the terminal and the Claude Code installer, which join only
+  # internal networks: agent and install). The proxy opens CONNECT tunnels to port 443 of the
+  # names in the image's /opt/bp/etc/egress/allow and refuses everything else; its listener,
+  # list and port are constants of the image, so nothing here can move or widen them. It holds
+  # no credential: no secrets directory, no secret group, no volume. It needs nothing init
+  # writes, so it waits for nothing. Only front and egress join edge, the one network with a
+  # route out (tests/unit/test_compose_config.py, test_only_egress_and_front_join_a_network_with_outside_access).
+  # Until the slices that attach the installer and the terminal, nothing uses it.
+  egress:
+    <<: *python-service
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-egress
+    user: "7109:7109"
+    environment: {BP_SERVICE: egress, BP_GATEWAY_FORWARD: "8180:3128", BP_GATEWAY_ALLOW: "front,workspace,claude-install"}
+    networks: [edge, install, agent]
+
   workspace:
     <<: *hardening
     image: ${BP_WORKSPACE_IMAGE:?use --env-file images.lock for a release or --env-file dev.env for a local build}
@@ -453,6 +471,13 @@ networks:
     internal: true
   # The exporter's network (Task 1.8): -front and -workspace only.
   work:
+    internal: true
+  # Task 4.10 (spec M4, section 2): the installer's way to egress, and the terminal's. Both
+  # internal: a container on them reaches egress and nothing outside. egress alone joins them
+  # until claude-install (install), workspace and front (agent) are attached.
+  install:
+    internal: true
+  agent:
     internal: true
 
 volumes:

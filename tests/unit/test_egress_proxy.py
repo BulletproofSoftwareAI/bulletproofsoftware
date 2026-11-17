@@ -23,6 +23,7 @@ machine. tests/container/test_workspace_egress.py drives the shipped image.
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import http.server
 import importlib.machinery
@@ -75,6 +76,8 @@ LOG_LINE = re.compile(r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ (allowed|refused) name=
 
 
 def load_module(name: str, path: Path):
+    # No bytecode next to the script: the image build copies the rootfs as it is.
+    sys.dont_write_bytecode = True
     loader = importlib.machinery.SourceFileLoader(name, str(path))
     spec = importlib.util.spec_from_loader(name, loader)
     mod = importlib.util.module_from_spec(spec)
@@ -113,10 +116,30 @@ def test_the_proxy_reads_no_environment_variable_and_terminates_no_tls():
     text = PROXY.read_text()
     assert text.startswith("#!/usr/bin/python3 -I\n")
     assert os.access(PROXY, os.X_OK)
-    code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
-    for word in ("environ", "getenv", "putenv", "urllib", "http.client", "import ssl",
-                 "subprocess", "os.system", "exec(", "eval("):
-        assert word not in code, word
+    used, imported = code_names(text)
+    assert not used & {"environ", "environb", "getenv", "getenvb", "putenv", "unsetenv", "argv",
+                       "system", "popen", "exec", "eval", "__import__", "ssl"}, used
+    assert imported <= {"__future__", "asyncio", "ipaddress", "os", "re", "signal", "socket",
+                        "stat", "sys", "time", "typing"}, imported
+
+
+def code_names(text: str) -> tuple[set[str], set[str]]:
+    """Every name and attribute the code uses, and every module it imports (docstrings and
+    comments are not code)."""
+    tree = ast.parse(text)
+    used: set[str] = set()
+    imported: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            used.add(node.id)
+        elif isinstance(node, ast.Attribute):
+            used.add(node.attr)
+        elif isinstance(node, ast.Import):
+            imported |= {alias.name.split(".")[0] for alias in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            imported.add((node.module or "").split(".")[0])
+            used |= {alias.name for alias in node.names}
+    return used, imported
 
 
 def test_stack_names_are_compose_services(mod):
