@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block head %}
+{% if state == "first-start" %}
+<meta http-equiv="refresh" content="5">
+{% endif %}
+{% endblock %}
+{% block main %}
+<section class="panel view" data-view="/setup" data-setup="{{ state }}">
+<header><span class="dot" data-state="none" aria-hidden="true"></span><h2>First start</h2><span class="sub">{{ done }} of {{ steps|length }} steps done</span></header>
+{% if state == "first-start" %}
+<p>First start is preparing the databases. This page refreshes every 5 seconds.</p>
+{% endif %}
+<ul class="lights wide">
+{% for name, marked in steps %}
+<li class="light step" data-step="{{ name }}" data-state="{{ 'green' if marked else 'checking' }}"><span class="dot" aria-hidden="true"></span> <span class="name">{{ name }}</span> <span class="word">{{ 'Done' if marked else 'Waiting' }}</span></li>
+{% endfor %}
+{% if state == "first-start" %}
+{% for light in lights if light.name in store_lights %}
+<li class="light" data-light="{{ light.name }}" data-state="{{ light.state }}"><span class="dot" aria-hidden="true"></span> <span class="name">{{ light.label }}</span> <span class="word">{{ light.word }}</span></li>
+{% endfor %}
+{% endif %}
+</ul>
+{% if state == "first-start" %}
+<p>If nothing changes for 5 minutes, run docker compose logs firststart.</p>
+{% elif state == "corrupt" %}
+<div class="empty"><span class="word" data-state="none">Setup is closed</span><strong>{{ corrupt_line }}</strong></div>
+{% else %}
+<div class="empty"><span class="word" data-state="none">{{ word }}</span><strong>The setup form: an admin password, an authenticator code and the Ollama address.</strong><p>{{ next_line }}</p></div>
+{% endif %}
+</section>
+{% endblock %}

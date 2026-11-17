@@ -99,16 +99,18 @@ services:
       - {type: volume, source: event-router-data, target: /mnt/volumes/event-router-data, read_only: true}
       - {type: volume, source: work, target: /mnt/volumes/work, read_only: true}
       - {type: volume, source: state, target: /mnt/volumes/state, read_only: true}
+      - {type: volume, source: bphome-data, target: /mnt/volumes/bphome-data, read_only: true}
 
   # firststart (Task 2.1): the second one-shot, on the init image. `init stores`
   # runs each store step (/opt/bp/lib/firststart-stores/NN-<name>.sh) once and
   # marks it done in /state/firststart (markers and a log); a marked step is
   # skipped unless its .check fails, so a replaced store volume gets its role or
   # collection back on the next up. It runs after init and once Postgres and
-  # Qdrant are healthy; bphome, the home app (and so front, which waits for
-  # bphome), and each service that uses a store, waits for it to complete, so
-  # 8080 does not answer on a half-initialised stack. A hand `docker start` of
-  # bphome and front skips that wait (a known limit until Task 3.1).
+  # Qdrant are healthy. Only a service that uses a store waits for it to
+  # complete (none is built yet). The home app and the front door do not (Task
+  # 3.1): they start beside it, and until every store step is marked done and an
+  # admin exists the home app answers /setup, with first start's progress, and
+  # nothing else (home/bphome/gate.py), however its container was started.
   firststart:
     <<: *hardening
     image: ${BP_INIT_IMAGE:?use --env-file images.lock for a release or --env-file dev.env for a local build}
@@ -380,27 +382,32 @@ services:
     # carries them (tests/container/test_home.py).
     group_add: ["7005"]
     environment: {BP_SERVICE: bphome, BP_GATEWAY_FORWARD: "8180:8001", BP_GATEWAY_ALLOW: "front"}
-    # The first-start light (plan Revision 8, step A) reads the store steps' markers that
-    # firststart writes: the second mount is that one directory of the state volume,
-    # read-only (the root, 0700, stays out of reach; the log is 0600). /healthz is never
-    # 200 until every store step of this release is marked done, even when bphome and
-    # front are started by hand. Before first start has ever run the directory does not
-    # exist, and Docker refuses to start a container that mounts it at all (measured
-    # 2026-11-16 on front, which had this mount then: docs/base-images.md R8-9).
+    # The first-start light (plan Revision 8, step A) and the setup gate (Task 3.1) read
+    # the store steps' markers that firststart writes: the second mount is that one
+    # directory of the state volume, read-only (the root, 0700, stays out of reach; the
+    # log is 0600). /healthz is never 200, and no page but /setup answers, until every
+    # store step of this release is marked done. Docker refuses to start a container
+    # whose subpath does not exist (docs/base-images.md R8-9), and bphome now starts
+    # before firststart has run, so the init image carries the directory at init's own
+    # mount point and Docker copies it into the empty volume when init first mounts it
+    # (verified 2026-11-17: docs/base-images.md, "The gate").
+    # bphome-data (Task 3.1, Milestone 3 spec 2.3): the home app's own data, /data/bphome,
+    # root 7108:7108 mode 0700 (volume-owners). It holds the admin record, admin.json:
+    # setup is complete when it exists. Only this container mounts it read-write.
     volumes:
       - {type: volume, source: secrets, target: /secrets/bphome, read_only: true, volume: {subpath: bphome}}
       - {type: volume, source: state, target: /state/firststart, read_only: true, volume: {subpath: firststart}}
+      - {type: volume, source: bphome-data, target: /data/bphome}
     # internal: the stores and the service gateways the lights probe, and front, which the
     # front light asks. work: the project-state exporter in -workspace, and nothing else
     # (plan Revision 6, call 19).
     networks: [internal, work]
-    # The home app starts only after first start (Review Focus 1) and waits for no
-    # service (plan Revision 8, call 7): one broken service must not keep the dashboard,
-    # and that service's red light, out of sight.
-    depends_on:
-      <<: *after-init
-      firststart:
-        condition: service_completed_successfully
+    # The home app waits for init alone (Task 3.1): it answers while first start runs,
+    # so /setup can show its progress, and its own gate, not the start order, keeps
+    # every other page closed until first start and setup are done (Review Focus 1).
+    # It waits for no service (plan Revision 8, call 7): one broken service must not
+    # keep the dashboard, and that service's red light, out of sight.
+    depends_on: {<<: *after-init}
 
   workspace:
     <<: *hardening
@@ -464,8 +471,10 @@ services:
     # event-router, a2a-gateway), each through its own gateway. Not work.
     networks: [edge, internal]
     # Caddy opens the port once the home app answers, so 8080 does not show a 502 while
-    # the stack starts. bphome waits for first start, so the front door still opens only
-    # after it (Review Focus 1); it waits for no other service (plan Revision 8, call 7).
+    # the stack starts. That is before first start has finished (Task 3.1): the port
+    # answers /setup's progress page, and Caddy asks the home app before it relays
+    # anything else (the Caddyfile). It waits for no other service (plan Revision 8,
+    # call 7).
     depends_on:
       <<: *after-init
       bphome:
@@ -493,3 +502,5 @@ volumes:
   work: {}
   # firststart's markers and log (Task 2.1): written by firststart only.
   state: {}
+  # The home app's data (Task 3.1): the admin record. Written by bphome only.
+  bphome-data: {}

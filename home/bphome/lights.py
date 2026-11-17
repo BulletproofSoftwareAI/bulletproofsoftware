@@ -56,6 +56,3 @@ BY_NAME = {spec.name: spec for spec in LIGHTS}
 # Every state has its word: colour is never the only signal (plan Revision 6, call 22).
 WORDS = {"green": "Healthy", "amber": "Degraded", "red": "Down", "checking": "Checking",
          "stale": "Stale"}
-
-# What /healthz prints for a light that is not healthy.
-HEALTHZ_WORDS = {"amber": "degraded", "red": "down", "checking": "checking", "stale": "stale"}

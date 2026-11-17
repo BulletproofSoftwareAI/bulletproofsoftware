@@ -177,6 +177,10 @@ h1,h2,h3,p{margin:0}
 .light[data-state="amber"]{border-left:4px solid var(--hold)}
 .lights.wide{grid-template-columns:1fr}
 .lights.wide .light{padding:12px 14px}
+/* /setup: a first-start step keeps its place in the list, done or not */
+.light.step{grid-column:auto;order:0}
+.view > p{font-size:15px;color:var(--ink-2);max-width:62ch;margin:0 0 16px}
+.view > .lights{margin-bottom:16px}
 .lead{font-size:15px;color:var(--ink-2);max-width:62ch;margin:0 0 16px}
 
 /* a navigation view that is not in this build */

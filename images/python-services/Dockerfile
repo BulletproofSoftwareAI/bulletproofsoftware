@@ -202,6 +202,12 @@ RUN set -eu; \
       if [ -n "$writable" ]; then echo "writable by $svc ($uid): $writable" >&2; exit 1; fi; \
     done < /opt/bp/etc/services
 
+# The home app's data directory (Task 3.1; Milestone 3 spec 2.3), the mount point of the
+# bphome-data volume: its uid alone, 0700, the row in the init image's volume-owners. init
+# mounts the volume first and gives it this owner; the mount point carries it too, so the
+# app never finds a root-owned /data/bphome whichever container meets an empty volume.
+RUN mkdir -p /data/bphome && chown 7108:7108 /data/bphome && chmod 0700 /data/bphome
+
 # The image's default user is the first service's; compose gives every container its own
 # (user:, from the same table). The gateway is the entrypoint and needs BP_SERVICE.
 ENV PYTHONDONTWRITEBYTECODE=1

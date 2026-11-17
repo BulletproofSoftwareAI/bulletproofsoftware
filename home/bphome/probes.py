@@ -276,6 +276,18 @@ def _marked(marks: str, name: str) -> bool:
         return False
 
 
+def step_marks(marks: str, steps: tuple[str, ...]) -> list[tuple[str, bool]]:
+    """Each step with whether its marker is there, for the setup gate and its progress page
+    (gate.py). A marker directory that is absent or cannot be read marks nothing: not done."""
+    out = []
+    for name in steps:
+        try:
+            out.append((name, _marked(marks, name)))
+        except OSError:
+            out.append((name, False))
+    return out
+
+
 def first_start_result(marks: str, steps: tuple[str, ...]) -> Result:
     """The first-start light from the marker directory: green only when every step is
     marked done."""

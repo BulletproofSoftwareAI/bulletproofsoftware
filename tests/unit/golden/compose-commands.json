@@ -102,10 +102,6 @@
       "command": null,
       "container_name": "bulletproofsoftware-bphome",
       "depends_on": {
-        "firststart": {
-          "condition": "service_completed_successfully",
-          "required": true
-        },
         "init": {
           "condition": "service_completed_successfully",
           "required": true
@@ -182,6 +178,11 @@
           "volume": {
             "subpath": "firststart"
           }
+        },
+        {
+          "source": "bphome-data",
+          "target": "/data/bphome",
+          "type": "volume"
         }
       ]
     },
@@ -518,6 +519,12 @@
           "source": "state",
           "target": "/mnt/volumes/state",
           "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "bphome-data",
+          "target": "/mnt/volumes/bphome-data",
+          "type": "volume"
         }
       ]
     },
@@ -851,6 +858,9 @@
     }
   },
   "volumes": {
+    "bphome-data": {
+      "name": "bulletproofsoftware_bphome-data"
+    },
     "event-router-data": {
       "name": "bulletproofsoftware_event-router-data"
     },
