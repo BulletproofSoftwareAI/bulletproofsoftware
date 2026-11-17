@@ -321,11 +321,20 @@ def test_a_component_floor_holds_only_against_an_exact_lock_pin_at_or_above_it(
     "fastapi>=0.162.0 \\\n    --hash=sha256:" + "1" * 64,
     "fastapi~=0.162.0 \\\n    --hash=sha256:" + "1" * 64,
     "fastapi!=0.161.0 \\\n    --hash=sha256:" + "1" * 64,
+    # Every pin carries a SHA-256 hash, and only SHA-256 hashes.
+    "fastapi==0.162.0",
+    "fastapi==0.162.0 \\\n    --hash=md5:" + "1" * 32,
+    "fastapi==0.162.0 \\\n    --hash=sha256:" + "1" * 63,
+    "fastapi==0.162.0 \\\n    --hash=sha256:" + "1" * 64 + " \\\n    --hash=sha512:" + "2" * 128,
+    "fastapi==0.162.0 \\\n    --hash=sha256:" + "1" * 64 + " \\\n    --no-binary=:all:",
+    "fastapi==0.162.0 \\\n    --hash=sha256:" + "1" * 64 + " \\",
     "fastapi==0.162.0 ; python_version >= '3.12' \\\n    --hash=sha256:" + "1" * 64,
 ])
 def test_the_lock_must_be_exact_sha256_pins(tmp_path, locked_line):
-    """The stack's LOCKED file is never loosened: every package is "name==version" and
-    nothing else; a floor, any other operator or a marker is a malformed lock (exit 2)."""
+    """The stack's LOCKED file is never loosened: every package is "name==version" with at
+    least one --hash=sha256 option and nothing else; a floor, any other operator, a marker,
+    a pin without a SHA-256 hash, another hash or option, or a dangling continuation is a
+    malformed lock (exit 2)."""
     locked = f"{locked_line}\nuvicorn==0.54.0 \\\n    --hash=sha256:{'2' * 64}\n"
     proc = run_check(tmp_path, "uvicorn==0.54.0\nfastapi==0.162.0\n", locked, "")
     assert proc.returncode == 2, (proc.stdout, proc.stderr)
