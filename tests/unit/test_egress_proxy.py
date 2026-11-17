@@ -681,6 +681,37 @@ def test_a_busy_tunnel_is_closed_at_the_total_limit(mod):
     run(go())
 
 
+def test_an_unforeseen_failure_is_a_refusal_logged_by_its_class_only(mod):
+    """A failure the proxy did not foresee (here the resolver raises something no rule names)
+    still gets the fixed 502 and one log line naming the exception's class, never its text or
+    a traceback, which could quote what the client sent."""
+    marker = "EXAMPLE-text-that-must-not-reach-the-log"
+
+    class Broken(World):
+        async def resolve(self, name: str) -> list[str]:
+            self.lookups.append(name)
+            raise RuntimeError(marker)
+
+    async def go():
+        unhandled: list[dict] = []
+        asyncio.get_running_loop().set_exception_handler(lambda loop, ctx: unhandled.append(ctx))
+        async with Run(mod, Broken()) as r:
+            reader, writer = await asyncio.open_connection("127.0.0.1", r.port)
+            writer.write(connect_head(f"{LISTED}:443"))
+            await writer.drain()
+            answer = await asyncio.wait_for(reader.read(), 10)
+            writer.close()
+            await asyncio.sleep(0.1)
+        return answer, r.lines, unhandled
+
+    answer, lines, unhandled = run(go())
+    assert answer.startswith(b"HTTP/1.1 502 ") and answer.endswith(mod.REFUSAL_BODY), answer[:80]
+    [(decision, name, _, reason, _, _)] = parsed(lines)
+    assert (decision, name, reason) == ("refused", LISTED, "an internal error: RuntimeError")
+    assert marker not in "\n".join(lines)
+    assert unhandled == []
+
+
 # --- the real script, run as a process -----------------------------------------------------
 
 SHIPPED_LISTEN = 'LISTEN = ("127.0.0.1", 3128)\n'
