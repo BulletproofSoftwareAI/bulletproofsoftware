@@ -293,6 +293,52 @@ that stages the two components and compares the required models' names with thei
 (`models.py` says why) is still not built. Task 3.5's Ollama light does not read `ollama.json`
 yet.
 
+## Fixes after the early review of Tasks 3.0 to 3.3
+
+The review's findings 1, 3, 4 and 7 are fixed here. Findings 2 and 5 are not fixed in code:
+`SECURITY.md`, "Known limitations (Milestone 3)", records them with the points release one
+accepts.
+
+### Changed
+
+| Rule | Before | After | Why |
+|---|---|---|---|
+| `tests/unit/test_front_routes.py::test_every_request_goes_through_the_gate_in_order` | `request_body { max_size 8KB }` was the fourth statement of the site's one `route` block, so it covered every route | the statement is gone from the top; `handle @forms` (`/setup`, `/login`, `/logout`) holds it, after the method check and before the relay (`BODY_LIMIT`) | Review finding 1: the limit was written for the forms (the home app reads at most 8 KiB of one), and at the top it also cut every event, invoke and MCP request over 8 KB with a 413. `main` had no limit on the service API routes; they have none again. Not relaxed for the forms: the same statement, the same size, on the same three paths. |
+| `test_the_gate_statements_can_fail` | moved `request_header -X-Bp-*` to before `request_body {` | moves it to before `@front_health path` (the same place: the third statement) | Its anchor was the statement that moved. |
+
+### Added
+
+- `tests/unit/test_front_routes.py::test_the_body_limit_covers_the_form_paths_only`: the limit is
+  in `handle @forms` and nowhere else; neither statement that relays to a service's own gateway
+  (`route @event_router`, `route @a2a_keyed`) holds one; the reader sees a limit put back at the
+  top of the block.
+- `tests/container/test_gate.py::test_api_bodies_have_no_front_door_limit` (not run in this
+  lane): an event over 8 KiB posted to `/api/event-router/events/sync` gets event-router's own
+  answer (401 without its token, routed with it), a keyed a2a-gateway request over 8 KiB gets
+  the gateway's own refusal of a wrong key, and the same size on `/login` is still 413.
+- `tests/unit/test_bphome_setup.py::test_setup_whose_step_cannot_be_recorded_is_still_complete`
+  (review finding 3): the admin record is published and the used step's write then fails. The
+  answer is 303 `/login` with no session, not "Setup could not be saved"; the audit line is
+  `setup-complete`; the setup code and the one before it are refused at `/login` by the running
+  app; the next code signs in and records its step.
+- `test_killed_between_the_admin_record_and_the_step` (finding 3): the same disk state met by a
+  new process. Setup is over and one admin exists. The test also pins the remainder that
+  `auth.Auth.finish_enrollment` and `SECURITY.md` state: the new process accepts the setup code
+  once more, with the password, and never twice.
+- `test_step_two_gives_the_state_s_own_answer` (finding 4): the state changes while step 2 is
+  handled. A record that cannot be read answers the 503 sentence with no audit line, unfinished
+  first start the 409 with `setup-refused reason=first-start`, each byte for byte what a post of
+  step 1 gets; neither is logged as `already-done` or sent to `/login`.
+
+### Seen failing before the code
+
+Each test was written first and run against the code before its fix: three tests of
+`test_front_routes.py` failed against the old Caddyfile; the two finding 3 tests failed (the
+first on the 503 notice, which has no `Location`); `test_step_two_gives_the_state_s_own_answer`
+failed with 303 where it asks for 503. Its first draft changed the state before the post and
+passed against the old code, because the route's first look at the state already answered; the
+test now changes the state between the two looks, which is the path the finding names.
+
 ## Task 3.5: the Ollama light, and the lights that need it
 
 `home/bphome/health.py`: a collector source, `ollama`, that reads the address in `ollama.json`

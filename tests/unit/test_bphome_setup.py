@@ -34,7 +34,7 @@ import test_bphome_ollama as ol  # noqa: E402
 from bphome import admin, models, ollama, setupform, totp  # noqa: E402
 from bphome import app as home_app  # noqa: E402
 from bphome.gate import Gate  # noqa: E402
-from bphome.store import Store, parse_admin  # noqa: E402
+from bphome.store import Store, StoreError, parse_admin  # noqa: E402
 from test_bphome import secrets_dir  # noqa: E402,F401
 from test_bphome_gate import STEPS  # noqa: E402
 from test_bphome_login import (AUDIT_LINE, CSRF_COOKIE, CSRF_FIELD, IP,  # noqa: E402
@@ -760,6 +760,145 @@ def test_setup_that_cannot_be_saved_makes_no_admin(fresh):
     assert answer.status == 503 and home_app.SETUP_NOT_SAVED in text_of(answer)
     assert_no_session(answer)
     assert fresh.files() == [] and fresh.get("/").headers["location"] == "/setup"
+
+
+def step_cannot_be_recorded(monkeypatch) -> None:
+    """From here on the data directory takes every write but the used step's: what a
+    failure between the admin record's link and the step's file looks like."""
+    write = Store.write
+
+    def failing(self, name, data, mode=0o600):
+        if name == totp.LAST_STEP_FILE:
+            raise StoreError(f"cannot write {name}: the test refused it")
+        return write(self, name, data, mode)
+
+    monkeypatch.setattr(Store, "write", failing)
+
+
+def test_setup_whose_step_cannot_be_recorded_is_still_complete(fresh, monkeypatch):
+    """The admin record is published and the used code's step then cannot be written: the
+    admin exists, so the answer is not "Setup could not be saved". It is 303 /login with no
+    session, the audit line of a completed setup, and the setup code is refused at /login
+    (the app remembers its step) until a later code records a step of its own."""
+    shown, cookie, token = fresh.step1()
+    key = key_of(shown)
+    code, before = fresh.code_of(key), fresh.code_of(key, -1)
+    with monkeypatch.context() as patch:
+        step_cannot_be_recorded(patch)
+        answer = fresh.step2(cookie, token, code)
+    assert (answer.status, answer.headers["location"], answer.body) == (303, "/login", "")
+    assert_no_session(answer)
+    assert fresh.files() == ["admin.json", "audit.log", "ollama.json"]
+    assert parse_admin((fresh.data / "admin.json").read_bytes()).totp_secret == key
+    assert audit_events(fresh) == ["setup-complete"]
+    assert fresh.pending() == 0
+    get = fresh.get("/setup")
+    assert (get.status, get.headers["location"]) == (303, "/login")
+    assert fresh.get("/").headers["location"] == "/login"
+
+    # The data directory works again. Nothing on disk says the code was used; the app does.
+    fresh.secret = key
+    assert not (fresh.data / "totp-last-step").exists()
+    for used in (code, before):
+        refused = fresh.sign_in(code=used)
+        assert refused.status == 401, used
+        assert_no_session(refused)
+    assert not (fresh.data / "totp-last-step").exists()
+    fresh.clock.t += 30
+    assert fresh.sign_in().status == 303
+    assert (fresh.data / "totp-last-step").read_text() == f"{totp.step_at(fresh.clock())}\n"
+    assert audit_events(fresh) == ["setup-complete", "login-failed reason=credentials",
+                                   "login-failed reason=credentials", "login-ok"]
+
+
+def test_killed_between_the_admin_record_and_the_step(fresh, monkeypatch):
+    """The process dies after the admin record's link and before the used step is written:
+    the next start finds an admin and no step. Setup is over (303 /login, one admin, the
+    first one's key), and the password with a code signs in. What auth.finish_enrollment
+    says remains possible is pinned too: the new process cannot know the setup code was
+    used, so that one code is accepted once more, inside its window, with the password,
+    and never twice."""
+    shown, cookie, token = fresh.step1()
+    key = key_of(shown)
+    code = fresh.code_of(key)
+    with monkeypatch.context() as patch:
+        step_cannot_be_recorded(patch)
+        fresh.step2(cookie, token, code)
+    record = (fresh.data / "admin.json").read_bytes()
+    fresh.restart()  # nothing in memory survives; the disk is as the kill left it
+    assert fresh.files() == ["admin.json", "audit.log", "ollama.json"]
+    assert fresh.pending() == 0
+    for path in ("/setup", "/"):
+        answer = fresh.get(path)
+        assert answer.headers["location"] == "/login", path
+    late = fresh.step2(cookie, token, code)
+    assert (late.status, late.headers["location"]) == (303, "/login")
+    assert_no_session(late)
+    assert (fresh.data / "admin.json").read_bytes() == record
+
+    fresh.secret = key
+    assert fresh.sign_in(OTHER_PASSPHRASE, code=code).status == 401  # the password still counts
+    assert fresh.sign_in(code=code).status == 303  # the documented remainder, once
+    assert (fresh.data / "totp-last-step").read_text() == f"{totp.step_at(fresh.clock())}\n"
+    assert fresh.sign_in(code=code).status == 401
+    fresh.clock.t += 30
+    assert fresh.sign_in().status == 303
+
+
+def test_step_two_gives_the_state_s_own_answer(fresh):
+    """Step 2 with a right code, when the state changes while the post is being handled
+    (after the route's first look at it): an admin record that cannot be read answers the
+    503 sentence, unfinished first start the 409, each exactly as a post of step 1 gets
+    it, and the audit line names that reason. Neither is "setup is already done", and
+    nothing is written."""
+    step_1 = {"step": "password", "password": PASSPHRASE, "password2": PASSPHRASE,
+              "ollama": URL}
+    pending = fresh.app.state.pending
+    lookup = pending.get
+
+    def changing(damage):
+        """The state changes when step 2 looks its setup up: after the route has read the
+        state once and before it reads it again to make the admin."""
+        def get(bound, now):
+            pending.get = lookup
+            damage()
+            return lookup(bound, now)
+        pending.get = get
+
+    shown, cookie, token = fresh.step1()
+    key = key_of(shown)
+    record = fresh.data / "admin.json"
+
+    def corrupt():
+        record.write_bytes(b'{"schema":"bp-admin/1"')
+        record.chmod(0o400)
+
+    changing(corrupt)
+    answer = fresh.step2(cookie, token, fresh.code_of(key))
+    assert pending.get == lookup, "step 2 did not look its setup up"
+    assert answer.status == 503 and home_app.CORRUPT_ADMIN in text_of(answer), answer.body[-600:]
+    assert "location" not in answer.headers
+    assert_no_session(answer)
+    first = fresh.post("/setup", {"csrf": token, **step_1}, f"bp_csrf={cookie}")
+    assert (first.status, first.body) == (answer.status, answer.body)
+    assert fresh.files() == ["admin.json"] and audit_events(fresh) == []
+    record.unlink()
+
+    shown, cookie, token = fresh.step1()
+    key = key_of(shown)
+    marks = sorted(fresh.marks.iterdir())
+    assert len(marks) == len(STEPS)
+    changing(marks[-1].unlink)
+    answer = fresh.step2(cookie, token, fresh.code_of(key))
+    assert pending.get == lookup, "step 2 did not look its setup up"
+    assert (answer.status, answer.body) == (409, f"{home_app.SETUP_FIRST_START}\n")
+    assert "location" not in answer.headers
+    assert_no_session(answer)
+    first = fresh.post("/setup", {"csrf": token, **step_1}, f"bp_csrf={cookie}")
+    assert (first.status, first.body) == (answer.status, answer.body)
+    assert audit_events(fresh) == ["setup-refused reason=first-start"] * 2
+    assert fresh.files() == ["audit.log"]
+    assert "setup-refused reason=already-done" not in "".join(fresh.log_lines())
 
 
 def test_no_secret_in_argv_environment_or_logs(fresh, capfd):

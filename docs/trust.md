@@ -33,17 +33,17 @@ test that pins it.
 
 - **No client can send a header that only Caddy sets.** `request_header -X-Bp-*` is the first
   statement of the one `route` block, before any matcher or upstream
-  (`images/front/rootfs/etc/caddy/Caddyfile:78`). Caddy then sets `X-Bp-Client-Ip` itself on every
-  request it sends to the home app (`Caddyfile:104`, `:114`, `:122`, `:132`, `:142`, `:151`).
+  (`images/front/rootfs/etc/caddy/Caddyfile:85`). Caddy then sets `X-Bp-Client-Ip` itself on every
+  request it sends to the home app (`Caddyfile:107`, `:120`, `:128`, `:138`, `:148`, `:157`).
   Pinned offline by `tests/unit/test_front_routes.py::test_every_request_goes_through_the_gate_in_order`
   and `::test_caddy_sends_exactly_the_home_routes_to_bphome`. A trust header for a service
   must take a name under `X-Bp-`, so that this one statement covers it.
 - **`/auth/*` is not routable from outside.** `@auth path /auth/*` answers 404 in Caddy
-  (`Caddyfile:95-96`); the home app answers `/auth/check` and `/auth/ready` only as Caddy's
+  (`Caddyfile:98-99`); the home app answers `/auth/check` and `/auth/ready` only as Caddy's
   `forward_auth` sub-requests. Container test `tests/container/test_gate.py::test_auth_paths_not_routable`
   (not run in this lane).
 - **The home app's pages are behind the session gate.** Everything that is not matched earlier
-  goes through `forward_auth ... uri /auth/check` (`Caddyfile:140-143`), which answers 302 `/setup`
+  goes through `forward_auth ... uri /auth/check` (`Caddyfile:146-149`), which answers 302 `/setup`
   until setup is complete and 302 `/login` without a session (`home/bphome/gate.py:126-136`). The
   home app applies the same rule itself on the exact path, whatever Caddy matched
   (`gate.py:159-185`, `GateMiddleware`), so the gate does not rest on Caddy alone.
@@ -56,10 +56,10 @@ test that pins it.
 ## What does not hold, and must not be assumed
 
 - **The session gate does not cover every routed path.** These are routed without a session:
-  `/healthz` and `/static/*` (`Caddyfile:98-106`), `/setup`, `/login`, `/logout`
-  (`Caddyfile:108-116`; the home app checks each post itself), `/healthz/front` (Caddy's own
-  answer), and the two service APIs: `/api/event-router/*` (`Caddyfile:118-126`) and the keyed
-  `/api/a2a-gateway/` routes (`Caddyfile:128-138`). The two APIs ask `/auth/ready` (setup is
+  `/healthz` and `/static/*` (`Caddyfile:101-109`), `/setup`, `/login`, `/logout`
+  (`Caddyfile:111-122`; the home app checks each post itself), `/healthz/front` (Caddy's own
+  answer), and the two service APIs: `/api/event-router/*` (`Caddyfile:124-132`) and the keyed
+  `/api/a2a-gateway/` routes (`Caddyfile:134-144`). The two APIs ask `/auth/ready` (setup is
   complete), not `/auth/check`, and then rely on the service's own token or `X-API-Key`. That is
   by design for machine clients, and it means a new service must be routed under the final
   `forward_auth /auth/check` block, not copied from the API blocks, if the home login is to be

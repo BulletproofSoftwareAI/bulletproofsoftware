@@ -16,16 +16,13 @@
 #      the stack's networks: the home app's front light and the browser tests use
 #      it), with any port; anything else, a trailing dot or no Host is 421. A web
 #      page that points its own name at 127.0.0.1 (DNS rebinding) so gets nothing.
-#   3. A request body is at most 8 KB (413 above). Caddy has relayed about 8000
-#      bytes to the upstream by the time it answers 413, so an upstream must never
-#      act on a body it did not read to the end.
-#   4. /healthz/front     Caddy itself: 200 "front: ok: caddy answers", with no
+#   3. /healthz/front     Caddy itself: 200 "front: ok: caddy answers", with no
 #                         upstream. This container's own Docker health check and
 #                         the home app's front light ask it; it says nothing
 #                         about the home app. GET and HEAD only (405 otherwise).
-#   5. /auth/*            404. The home app answers /auth/check and /auth/ready
+#   4. /auth/*            404. The home app answers /auth/check and /auth/ready
 #                         only as the forward_auth requests below.
-#   6. /healthz, /static/*
+#   5. /healthz, /static/*
 #                         bphome, the home app, without asking first: the
 #                         whole stack's health (one line, no reasons) and the
 #                         stylesheet, script and fonts. GET and HEAD only (405
@@ -37,12 +34,18 @@
 #                         sign-out control (Task 3.2). The home app checks each
 #                         post itself (origin, token, an 8 KiB body that
 #                         arrived whole) and asks for the session where one is
-#                         needed. Caddy's path matcher ignores case and merges
-#                         slashes, so /SETUP or //static/x also lands in these
-#                         two blocks: the home app applies the same gate
-#                         itself, on the exact path, answers those 302, and
-#                         takes a POST on the three exact paths only.
-#   7. /api/event-router/*, the keyed /api/a2a-gateway/ routes
+#                         needed. A request body on these three paths is at
+#                         most 8 KB (413 above; request_body sits inside this
+#                         block and nowhere else). Caddy has relayed about
+#                         8000 bytes to the home app by the time it answers
+#                         413, so the home app never acts on a body it did
+#                         not read to the end. Caddy's path matcher ignores
+#                         case and merges slashes, so /SETUP or //static/x
+#                         also lands in these two blocks: the home app applies
+#                         the same gate itself, on the exact path, answers
+#                         those 302, and takes a POST on the three exact paths
+#                         only.
+#   6. /api/event-router/*, the keyed /api/a2a-gateway/ routes
 #                         first forward_auth to bphome /auth/ready: 204 once
 #                         setup is complete, else its 503 "setup is not complete"
 #                         goes to the client and nothing is relayed (so a front
@@ -54,7 +57,11 @@
 #                         themselves (agents, invoke, jobs, mcp) and only when
 #                         the request has an X-API-Key header at all (401 here
 #                         otherwise; Caddy checks presence, the gateway the value).
-#   8. everything else    forward_auth to bphome /auth/check: 204 lets the request
+#                         Caddy sets no body limit on these routes, as before
+#                         Milestone 3: an event, an invoke or an MCP request
+#                         may be larger than a form, and each service decides
+#                         what it reads.
+#   7. everything else    forward_auth to bphome /auth/check: 204 lets the request
 #                         go on; any other answer (302 /setup until setup is
 #                         complete, then 302 /login without a session) goes
 #                         to the client with its Location unchanged. The
@@ -79,10 +86,6 @@
 
 		@badhost not host localhost 127.0.0.1 ::1 front
 		respond @badhost "misdirected request" 421
-
-		request_body {
-			max_size 8KB
-		}
 
 		@front_health path /healthz/front
 		handle @front_health {
@@ -110,6 +113,9 @@
 			@other not method GET HEAD POST
 			header @other Allow "GET, HEAD, POST"
 			respond @other "method not allowed" 405
+			request_body {
+				max_size 8KB
+			}
 			reverse_proxy bphome:8180 {
 				header_up X-Bp-Client-Ip {remote_host}
 			}

@@ -86,7 +86,7 @@ from . import gate as gates
 from . import health
 from . import sessions as session_cookies
 from .audit import Audit
-from .auth import Auth, HashFailed, PasswordError, WrongCode, sign_in
+from .auth import Auth, HashFailed, PasswordError, StepNotRecorded, WrongCode, sign_in
 from .collector import Collector, ProbeError
 from .gate import (AUTH_CHECK, AUTH_READY, LOGIN_PATH, LOGOUT_PATH, SETUP_PATH, Access, Gate,
                    GateMiddleware)
@@ -533,10 +533,11 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         pending.discard(bound)
         return setup_form(interrupted=interrupted)
 
-    @app.post(SETUP_PATH, include_in_schema=False)
-    async def setup_post(request: Request) -> Response:
-        ip, now = client_ip(request), clock()
-        state = gate.state()
+    def setup_closed(state: str, ip: str | None, now: float) -> Response | None:
+        """The answer to a setup post in ``state``, with its audit line, when that state
+        takes no setup; None when it does (first start is done and there is no admin).
+        Both looks at the state give this answer: the route's first one, and step 2's own
+        just before it makes the admin."""
         if state == gates.COMPLETE:
             note(audit.SETUP_REFUSED_ALREADY_DONE, ip, now)
             return Response(status_code=303, headers={"location": LOGIN_PATH})
@@ -546,6 +547,14 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
             # A front door started by hand before first start has finished takes no setup.
             note(audit.SETUP_REFUSED_FIRST_START, ip, now)
             return PlainTextResponse(f"{SETUP_FIRST_START}\n", status_code=409)
+        return None
+
+    @app.post(SETUP_PATH, include_in_schema=False)
+    async def setup_post(request: Request) -> Response:
+        ip, now = client_ip(request), clock()
+        closed = setup_closed(gate.state(), ip, now)
+        if closed is not None:
+            return closed
         bound = gates.cookie(request.scope, csrf.COOKIE_NAME)
         try:
             form = await read_form(request, bound, SETUP_STEPS)
@@ -589,7 +598,8 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
     async def setup_code(form: dict[str, str], bound: str, ip: str | None,
                          now: float) -> Response:
         """Step 2: a right code makes the admin. ollama.json is written first and the admin
-        record last: its link is the commit, so a kill in between leaves setup open."""
+        record last: its link is the commit, so a kill in between leaves setup open. Once
+        the record is linked setup is complete, whatever fails after it."""
         entry = pending.get(bound, now)
         if entry is None:
             return setup_form(SETUP_TIMED_OUT, status=400)
@@ -599,15 +609,29 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                 if pending.wrong_code(bound):
                     return setup_form(SETUP_TIMED_OUT, status=400)
                 return code_page(bound, message=WrongCode.message, status=400)
+            # The state again, under the lock: it may have changed since the route read it.
+            # Another browser finished first (its ollama.json is not replaced), or the
+            # record or a first-start marker changed underneath: the state's own answer.
+            state = gate.state()
+            closed = setup_closed(state, ip, now)
+            if closed is not None:
+                if state == gates.COMPLETE:
+                    pending.discard(bound)
+                return closed
             try:
-                if gate.state() != gates.NO_ADMIN:
-                    # Another browser finished first: its ollama.json is not replaced.
-                    raise AlreadySetUp("the admin record already exists")
                 setupform.write_ollama(store, entry.ollama, now)
                 record = auth.finish_enrollment(entry.enrollment, form["code"], now)
             except AlreadySetUp:
                 pending.discard(bound)
                 note(audit.SETUP_REFUSED_ALREADY_DONE, ip, now)
+                return Response(status_code=303, headers={"location": LOGIN_PATH})
+            except StepNotRecorded:
+                # The admin record is published, so setup is complete and is logged as
+                # complete; only the used code's step is not on disk. No session is issued
+                # on a code whose use was not recorded: the admin signs in with the next
+                # code (auth.finish_enrollment says what the app refuses meanwhile).
+                pending.clear()
+                note(audit.SETUP_COMPLETE, ip, now)
                 return Response(status_code=303, headers={"location": LOGIN_PATH})
             except StoreError:
                 return notice(503, SETUP_TITLE, SETUP_NOT_SAVED, SETUP_PATH, "Open setup")
