@@ -602,7 +602,7 @@ def test_claude_install_is_a_credential_free_one_shot_with_constant_destinations
 def test_test_stacks_never_run_the_installer():
     """Open call 9 (a): fixtures in every container run. The test override scales
     claude-install to 0, so no test stack downloads the 316 MiB release unless a test runs the
-    service itself (tests/container/test_claude_install.py, marked live); scale and pull_policy
+    service itself (tests/container/test_workspace_claude_install.py, marked live); scale and pull_policy
     are the only keys it changes."""
     shipped, test = services(base())["claude-install"], services(merged())["claude-install"]
     assert test.get("scale") == 0

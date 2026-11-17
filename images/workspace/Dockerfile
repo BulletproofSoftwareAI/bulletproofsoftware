@@ -1,18 +1,28 @@
-# bulletproofsoftware-workspace: the workspace container (Task 1.8).
+# bulletproofsoftware-workspace: the workspace container (Task 1.8) and the Claude Code installer
+# one-shot (Task 4.1, Milestone 4 slice S3).
 #
-# Build: docker compose --env-file dev.env build workspace (compose passes the repo's
-# build/ folder as the named context "bpbuild"). By hand:
-#   docker buildx build --build-context bpbuild=build images/workspace
+# Build: docker compose --env-file dev.env build workspace (compose passes the repo's build/
+# folder as the named context "bpbuild" and images/python-services/rootfs as "bpgateway"). By hand:
+#   docker buildx build --build-context bpbuild=build \
+#     --build-context bpgateway=images/python-services/rootfs images/workspace
 #
-# In this build it runs one process, bp-project-state, the project-state exporter
-# (plan Revision 6, calls 2, 15, 16 and 19): it reads /work (the "work" volume,
-# mounted read-only) as its own user, uid 7300, and serves a small summary of the
-# newest conductor run to -front only. Milestone 4 fills this container with Claude
-# Code, the plugins and the terminal (docs/design.md, docs/dashboard.md).
+# Two containers run this image:
+# - workspace runs bp-project-state, the project-state exporter (plan Revision 6, calls 2, 15,
+#   16 and 19): it reads /work (the "work" volume, mounted read-only) as its own user, uid 7300,
+#   and serves a small summary of the newest conductor run to -front only. That is still its one
+#   process: the terminal (bp, uid 7400) and the exporter's move under stack-gateway are later
+#   slices of Milestone 4 (S9 and S8; docs/design.md, docs/dashboard.md).
+# - claude-install (compose's one-shot, uid 7401; spec M4, open call N2) runs
+#   /opt/bp/libexec/bp-claude-install, which downloads the Claude Code release pinned in
+#   /opt/bp/etc/claude-code.lock (the image's copy of components.lock [tools.claude-code])
+#   through egress and installs it into the claude-code volume at /opt/claude-code. The image
+#   itself carries no Claude Code: the build fails if any regular file named claude is in it
+#   (tests/container/test_workspace_claude_install.py checks every layer).
 #
-# Base and Python: the same steps as images/init (one Wolfi base digest and one
-# Python runtime for every role image; docs/base-images.md). The exporter and its
-# health check use the standard library only.
+# Base and Python: the same steps as images/init (one Wolfi base digest and one Python runtime
+# for every role image; docs/base-images.md), from the workspace's own apk lock,
+# build/wolfi-workspace.lock, which pins that runtime and, from later slices, the terminal's
+# tools. The exporter, its health check and the installer use the standard library only.
 FROM cgr.dev/chainguard/wolfi-base:latest@sha256:d69a74aa929a006d05880a9287fbbf89aa278d55d7239955331f239122824ba6
 
 # The architecture guard runs first: the build stops on anything but amd64 or
@@ -21,11 +31,11 @@ ARG TARGETARCH
 RUN --mount=type=bind,from=bpbuild,source=check_arch.sh,target=/tmp/bp-build/check_arch.sh \
     sh /tmp/bp-build/check_arch.sh
 
-# Python 3.14 at exactly the locked package versions; the build fails if the
+# Python 3.14 and every other package at exactly the locked versions; the build fails if the
 # installed package set differs from the lock in any way.
 RUN --mount=type=bind,from=bpbuild,source=install_wolfi_python.sh,target=/tmp/bp-build/install_wolfi_python.sh \
-    --mount=type=bind,from=bpbuild,source=wolfi-python.lock,target=/tmp/bp-build/wolfi-python.lock \
-    sh /tmp/bp-build/install_wolfi_python.sh /tmp/bp-build/wolfi-python.lock
+    --mount=type=bind,from=bpbuild,source=wolfi-workspace.lock,target=/tmp/bp-build/wolfi-workspace.lock \
+    sh /tmp/bp-build/install_wolfi_python.sh /tmp/bp-build/wolfi-workspace.lock
 
 # No package installer at runtime. Wolfi's Python carries ensurepip and its
 # bundled pip wheel (/usr/share/python-wheels, from py3-pip-wheel); they are
@@ -45,12 +55,75 @@ RUN set -eu; py=/usr/lib/python3.14; \
       -o -name '*.whl' \) -not -path '/proc/*' -not -path '/sys/*' 2>/dev/null); \
     if [ -n "$left" ]; then echo "left behind: $left" >&2; exit 1; fi
 
-# The exporter's own user. Its secret group (7006, project-state) comes from compose
-# group_add; /work is read through the volume's group (volume-owners: work 7400 7300).
+# The image's users, each uid = gid:
+# - bpstate 7300, the exporter's. Its secret group (7006, project-state) comes from compose
+#   group_add; /work is read through the volume's group (volume-owners: work 7400 7300).
+# - bp 7400, the terminal's (Milestone 4; it owns /work). Its home is the workspace-home volume
+#   of the terminal's slice (S9), so it is not created here.
+# - claude-install 7401, the installer's: it owns the claude-code volume (volume-owners:
+#   claude-code 7401 7401 0750), which the terminal will read through group 7401 only.
 RUN addgroup -S -g 7300 bpstate \
- && adduser -S -D -H -u 7300 -G bpstate -h /nonexistent -s /sbin/nologin bpstate
+ && adduser -S -D -H -u 7300 -G bpstate -h /nonexistent -s /sbin/nologin bpstate \
+ && addgroup -S -g 7400 bp \
+ && adduser -S -D -H -u 7400 -G bp -h /home/bp -s /sbin/nologin bp \
+ && addgroup -S -g 7401 claude-install \
+ && adduser -S -D -H -u 7401 -G claude-install -h /nonexistent -s /sbin/nologin claude-install
+
+# stack-gateway, its self-check and run-bounded, from the -python-services image's rootfs
+# through the named context bpgateway, so there is one source (spec M4, section 1.2; the Node
+# image does the same). Not that image's healthcheck: /opt/bp/bin/healthcheck stays the
+# exporter's until the exporter runs under the gateway (slice S8). Nothing runs them yet.
+COPY --from=bpgateway opt/bp/libexec/stack-gateway /opt/bp/libexec/stack-gateway
+COPY --from=bpgateway opt/bp/libexec/stack-gateway-check /opt/bp/libexec/stack-gateway-check
+COPY --from=bpgateway opt/bp/libexec/run-bounded /opt/bp/libexec/run-bounded
 
 COPY rootfs/ /
+
+# The claude-code volume's mount point, with the volume's owner and mode (volume-owners): a
+# fresh volume takes them from the first container that mounts it, init or claude-install.
+# /usr/local/bin/claude is the terminal's way to the installed binary; it dangles until
+# claude-install has run.
+RUN install -d -o 7401 -g 7401 -m 0750 /opt/claude-code \
+ && mkdir -p /usr/local/bin \
+ && ln -s /opt/claude-code/current/claude /usr/local/bin/claude
+
+# The pin is the image's and nobody else's: root 0644, a regular file, not a link, and the
+# installer's own reader accepts it for this architecture, so an image with a lock the
+# installer would refuse cannot be built.
+RUN set -eu; lock=/opt/bp/etc/claude-code.lock; \
+    [ -f "$lock" ] && [ ! -L "$lock" ] || { echo "$lock is not a regular file" >&2; exit 1; }; \
+    [ "$(stat -c '%u:%g:%a' "$lock")" = "0:0:644" ] || { echo "$lock is not root 0644" >&2; exit 1; }; \
+    [ "$(stat -c '%u:%g:%a' /opt/bp/libexec/bp-claude-install)" = "0:0:755" ] \
+      || { echo "bp-claude-install is not root 0755" >&2; exit 1; }; \
+    python3 -I -B -c 'import importlib.machinery as m, importlib.util as u, os, sys; \
+l = m.SourceFileLoader("bp_claude_install", "/opt/bp/libexec/bp-claude-install"); \
+c = u.module_from_spec(u.spec_from_loader("bp_claude_install", l)); \
+sys.modules["bp_claude_install"] = c; l.exec_module(c); \
+machine = {"amd64": "x86_64", "arm64": "aarch64"}[sys.argv[1]]; \
+assert os.uname().machine == machine, ("TARGETARCH", sys.argv[1], "runs on", os.uname().machine); \
+p = c.read_lock("/opt/bp/etc/claude-code.lock", machine, 0); \
+assert p.arch == sys.argv[1], p; \
+print("claude-code lock:", p.version, p.platform, p.size, "bytes, sha256", p.sha256)' "$TARGETARCH"
+
+# No Claude Code in the image: no regular file named claude anywhere, and the one entry of
+# that name is the link above. Nothing under /opt/bp or /usr is writable by the image's users
+# (not by owner, group or world), so neither the exporter, the terminal nor the installer can
+# change a program the others run.
+RUN set -eu; \
+    found=$(find / -xdev -name claude -not -path '/proc/*' -not -path '/sys/*') \
+      || { echo "the claude search failed" >&2; exit 1; }; \
+    [ "$found" = /usr/local/bin/claude ] && [ -L /usr/local/bin/claude ] \
+      && [ "$(readlink /usr/local/bin/claude)" = /opt/claude-code/current/claude ] \
+      || { echo "unexpected entries named claude: $found" >&2; exit 1; }; \
+    files=$(find / -xdev -type f -name claude -not -path '/proc/*' -not -path '/sys/*'); \
+    [ -z "$files" ] || { echo "a file named claude is in the image: $files" >&2; exit 1; }; \
+    [ -z "$(ls -A /opt/claude-code)" ] || { echo "/opt/claude-code is not empty" >&2; exit 1; }; \
+    for uid in 7300 7400 7401; do \
+      writable=$(find /opt/bp /usr -xdev \( -user "$uid" -o -perm -0002 \
+        -o \( -group "$uid" -perm -0020 \) \) ! -type l) \
+        || { echo "the ownership search failed" >&2; exit 1; }; \
+      if [ -n "$writable" ]; then echo "writable by $uid: $writable" >&2; exit 1; fi; \
+    done
 
 USER 7300:7300
 ENTRYPOINT ["/opt/bp/libexec/bp-project-state"]

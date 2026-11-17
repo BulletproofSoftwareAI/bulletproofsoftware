@@ -68,6 +68,7 @@ def load(name: str, path: Path):
     loader = importlib.machinery.SourceFileLoader(name, str(path))
     spec = importlib.util.spec_from_loader(name, loader)
     mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod  # dataclasses look their module up while the class is made
     loader.exec_module(mod)
     return mod
 
@@ -190,7 +191,7 @@ class Origin:
         self.server.daemon_threads = True
         self.server.socket = ctx.wrap_socket(self.server.socket, server_side=True)
         self.port = self.server.server_address[1]
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread = threading.Thread(target=self.server.serve_forever, args=(0.05,), daemon=True)
         self.thread.start()
 
     def close(self):
@@ -250,6 +251,10 @@ class EgressInThread:
             self.server.close()
             if hasattr(self.server, "close_clients"):
                 self.server.close_clients()
+            tasks = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
         asyncio.run_coroutine_threadsafe(stop(), self.loop).result(10)
         self.loop.call_soon_threadsafe(self.loop.stop)
@@ -430,7 +435,7 @@ def test_every_destination_and_path_is_a_constant(mod):
     assert os.access(INSTALLER, os.X_OK)
 
 
-ALLOWED_IMPORTS = {"__future__", "dataclasses", "errno", "fcntl", "hashlib", "http.client", "os",
+ALLOWED_IMPORTS = {"dataclasses", "errno", "fcntl", "hashlib", "http.client", "os",
                    "re", "secrets", "shutil", "socket", "ssl", "stat", "sys", "time", "tomllib"}
 
 
@@ -657,7 +662,7 @@ def test_a_first_install_goes_through_egress_and_lands_atomically(world, capsys)
     assert err == ""
     assert_no_body_printed(out, err)
     # The tree: the lock file for concurrent runs, the version, and current; nothing else.
-    assert world.tree() == [".bp-claude-install.lock", "current", "current/claude", "versions",
+    assert world.tree() == [".bp-claude-install.lock", "current", "versions",
                             f"versions/{VERSION}", f"versions/{VERSION}/claude"]
     for d in (world.root / "versions", world.root / "versions" / VERSION):
         assert stat.S_IMODE(os.lstat(d).st_mode) == 0o750, d
@@ -903,6 +908,7 @@ sys.dont_write_bytecode = True
 script, settings, mode = sys.argv[1], json.loads(sys.argv[2]), sys.argv[3]
 loader = importlib.machinery.SourceFileLoader("bp_claude_install_killed", script)
 mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+sys.modules[loader.name] = mod
 loader.exec_module(mod)
 real = os.replace
 def replace(src, dst, *a, **k):

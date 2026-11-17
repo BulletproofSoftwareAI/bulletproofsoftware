@@ -99,6 +99,7 @@ services:
       - {type: volume, source: event-router-data, target: /mnt/volumes/event-router-data, read_only: true}
       - {type: volume, source: work, target: /mnt/volumes/work, read_only: true}
       - {type: volume, source: state, target: /mnt/volumes/state, read_only: true}
+      - {type: volume, source: claude-code, target: /mnt/volumes/claude-code, read_only: true}
 
   # firststart (Task 2.1): the second one-shot, on the init image. `init stores`
   # runs each store step (/opt/bp/lib/firststart-stores/NN-<name>.sh) once and
@@ -381,9 +382,11 @@ services:
     image: ${BP_WORKSPACE_IMAGE:?use --env-file images.lock for a release or --env-file dev.env for a local build}
     build:
       context: images/workspace
-      # build/check_arch.sh and the Python install, as for every role image.
+      # build/check_arch.sh and the Python install, as for every role image. bpgateway:
+      # stack-gateway's files, the -python-services image's own (one source; Task 4.1).
       additional_contexts:
         bpbuild: ./build
+        bpgateway: ./images/python-services/rootfs
     container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-workspace
     # bp-project-state, the project-state exporter (Task 1.8; plan Revision 6, calls
     # 2, 15, 16 and 19), as its own user. It reads /work, read-only: the conductor's
@@ -408,6 +411,37 @@ services:
       <<: *health
       # The exporter's own authenticated summary request.
       test: ["CMD", "/opt/bp/bin/healthcheck"]
+
+  # claude-install (Task 4.1, M4 slice S3; spec M4, open call N2, option a): the one-shot that
+  # installs Claude Code at first start; no image carries it. The -workspace image as its own
+  # uid 7401, running /opt/bp/libexec/bp-claude-install: it reads the pin the image carries
+  # (/opt/bp/etc/claude-code.lock, components.lock's [tools.claude-code]), downloads that
+  # release for this architecture from downloads.claude.ai through egress:8180 (one CONNECT
+  # tunnel; install is its only network, so it has no other route), checks its size and
+  # sha256, and installs it into the claude-code volume, which nothing else writes. No
+  # Anthropic install script runs (open call N3, option a), and it never runs the binary. Its
+  # host, proxy, CA file and paths are constants of the image: nothing here (no variable, no
+  # argument, no host entry) can move them, and it holds no credential (no secrets directory,
+  # no secret group). A later start finds the version in place and makes no request. It waits
+  # for init (which gives the empty volume its owner) and for egress, its way out. Nothing
+  # waits for it yet; the terminal will (slice S9). Test stacks scale it to 0
+  # (compose.test.yaml), so no container test downloads the release unless it asks to.
+  claude-install:
+    <<: *hardening
+    image: ${BP_WORKSPACE_IMAGE:?use --env-file images.lock for a release or --env-file dev.env for a local build}
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-claude-install
+    restart: "no"
+    user: "7401:7401"
+    entrypoint: ["/opt/bp/libexec/bp-claude-install"]
+    tmpfs:
+      - /tmp
+    volumes:
+      - {type: volume, source: claude-code, target: /opt/claude-code}
+    networks: [install]
+    depends_on:
+      <<: *after-init
+      egress:
+        condition: service_healthy
 
   front:
     <<: *hardening
@@ -473,8 +507,8 @@ networks:
   work:
     internal: true
   # Task 4.10 (spec M4, section 2): the installer's way to egress, and the terminal's. Both
-  # internal: a container on them reaches egress and nothing outside. egress alone joins them
-  # until claude-install (install), workspace and front (agent) are attached.
+  # internal: a container on them reaches egress and nothing outside. install holds egress and
+  # claude-install (Task 4.1); agent holds egress alone until workspace and front are attached.
   install:
     internal: true
   agent:
@@ -489,3 +523,6 @@ volumes:
   work: {}
   # firststart's markers and log (Task 2.1): written by firststart only.
   state: {}
+  # The installed Claude Code (Task 4.1): versions/<version>/claude and the link current,
+  # written by claude-install only (7401:7401 0750, volume-owners).
+  claude-code: {}

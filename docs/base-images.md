@@ -434,6 +434,43 @@ vendor (`docs/plan.md`, "Cooldown").
 installer's size cap is therefore the lock's `size` for the architecture, and
 `check_tools_lock.MAX_BYTES` (512 MiB) bounds any pin.
 
+## The install (Task 4.1, slice S3, 2026-11-18)
+
+**The image's copy of the pin.** `images/workspace/rootfs/opt/bp/etc/claude-code.lock` (root
+0644 in the image) holds the version and each architecture's url, sha256 and size, written by
+`build/check_tools_lock.py --image-lock`; `tests/unit/test_claude_install.py` keeps it
+byte-equal to that output, so it cannot drift from `components.lock`. The image build runs the
+installer's own reader on it for its `TARGETARCH`.
+
+**The installer.** `/opt/bp/libexec/bp-claude-install` (standard library only), run by the
+`claude-install` one-shot as uid 7401 on network `install`. Its destination is a constant:
+one CONNECT tunnel through `egress:8180` to `downloads.claude.ai:443`, TLS checked against the
+image's CA bundle `/etc/ssl/certs/ca-certificates.crt` and that host name only; the lock's URL
+must equal the constant origin's path for its version and platform. It re-executes itself with
+a fixed environment first, so no variable reaches Python, OpenSSL or the resolver. Anything but
+a 200 (a redirect included) fails; the body is streamed into a 0600 temporary file, capped at the
+lock's size, and its sha256 checked before the file is made 0750 and renamed into
+`/opt/claude-code/versions/<version>/claude`; `current` is then swapped to it. A later start
+that finds the version in place makes no request. It never executes the binary. Anthropic's
+detached manifest signature is not checked at install time (the installer has no OpenPGP code
+and the manifest is not downloaded): the sha256 it checks is the one in the lock, which S1
+copied from the manifest whose signature it verified.
+
+**The workspace image's apk lock.** `build/wolfi-workspace.lock`, installed by the same
+`build/install_wolfi_python.sh`. In this slice it pins exactly `build/wolfi-python.lock`'s 36
+packages (same cutoff, versions and dates; `tests/build/test_wolfi_workspace_lock.py` keeps every
+one of them in it), so the workspace keeps the stack's one Python and glibc 2.44. Task 4.4 adds
+the terminal's tools to it. A build on arm64 on 2026-11-18 installed the 36 packages as locked.
+
+**What the binary needs (read, not run).** The ELF headers of both 2.1.317 binaries (read on
+2026-11-18 from the files S1 downloaded, with the reader in `tests/container/test_workspace_claude_install.py`)
+name the libraries `libc.so.6`, `libdl.so.2`, `libm.so.6`, `libpthread.so.0`, `librt.so.1` and the
+loader, and glibc symbol versions up to `GLIBC_2.17`. The arm64 image has the loader
+`/lib/ld-linux-aarch64.so.1` and each library (`/lib` is a link to `usr/lib`). That the binary
+starts on Wolfi's glibc 2.44 is **not verified**: nothing ran it. The live container tests
+(`test_claude_code_version_matches_lock`, `test_claude_code_glibc_need_is_met_by_the_image`)
+settle it on each architecture the suite runs on.
+
 # Known upstream items (event-router, Task 2.0)
 
 Found while wiring event-router v1.1.2 (commit `cde22489bbe70ec0f39c7068902a6b4434dae097`) behind

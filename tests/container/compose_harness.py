@@ -163,7 +163,8 @@ def stack_problems(config: dict, ps_rows: list[dict]) -> list[str]:
     """List every way the running stack differs from "all services up".
 
     Long-running services must be ``running`` and, when they have a health check,
-    ``healthy``. One-shot services must have exited with code 0.
+    ``healthy``. One-shot services must have exited with code 0. A service the config scales
+    to 0 (compose.test.yaml's claude-install, Task 4.1) must have no container at all.
     """
     services = sorted(config.get("services", {}))
     if not services:
@@ -175,6 +176,10 @@ def stack_problems(config: dict, ps_rows: list[dict]) -> list[str]:
     problems: list[str] = []
     for svc in services:
         rows = by_service.get(svc, [])
+        if config["services"][svc].get("scale") == 0:
+            problems += [f"{row.get('Name', svc)}: the config scales {svc} to 0, but it has a "
+                         f"container" for row in rows]
+            continue
         if not rows:
             problems.append(f"{svc}: no container")
             continue

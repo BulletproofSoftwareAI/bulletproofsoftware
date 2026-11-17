@@ -107,6 +107,65 @@
         }
       ]
     },
+    "claude-install": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": null,
+      "container_name": "bulletproofsoftware-claude-install",
+      "depends_on": {
+        "egress": {
+          "condition": "service_healthy",
+          "required": true
+        },
+        "init": {
+          "condition": "service_completed_successfully",
+          "required": true
+        }
+      },
+      "entrypoint": [
+        "/opt/bp/libexec/bp-claude-install"
+      ],
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-workspace:dev",
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "image",
+        "networks",
+        "pull_policy",
+        "read_only",
+        "restart",
+        "scale",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "networks": {
+        "install": null
+      },
+      "pull_policy": "never",
+      "read_only": true,
+      "restart": "no",
+      "scale": 0,
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7401:7401",
+      "volumes": [
+        {
+          "source": "claude-code",
+          "target": "/opt/claude-code",
+          "type": "volume"
+        }
+      ]
+    },
     "egress": {
       "cap_drop": [
         "ALL"
@@ -529,6 +588,12 @@
           "source": "state",
           "target": "/mnt/volumes/state",
           "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "claude-code",
+          "target": "/mnt/volumes/claude-code",
+          "type": "volume"
         }
       ]
     },
@@ -777,7 +842,8 @@
     "workspace": {
       "build": {
         "additional_contexts": {
-          "bpbuild": "build"
+          "bpbuild": "build",
+          "bpgateway": "images/python-services/rootfs"
         },
         "context": "images/workspace",
         "dockerfile": "Dockerfile"
@@ -860,6 +926,9 @@
     }
   },
   "volumes": {
+    "claude-code": {
+      "name": "bulletproofsoftware_claude-code"
+    },
     "event-router-data": {
       "name": "bulletproofsoftware_event-router-data"
     },

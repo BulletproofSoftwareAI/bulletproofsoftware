@@ -6,7 +6,7 @@ without touching the other role images. It must still carry the stack's one Pyth
 every pin of build/wolfi-python.lock is in it at the same version and build date, under the
 same cutoff, and every line follows the same cooldown rules (tests/build/test_wolfi_python_lock.py).
 In this slice it adds nothing: Claude Code's binary needs only glibc, which the Python runtime
-already pins (its exact need is measured by tests/container/test_claude_install.py).
+already pins (its exact need is measured by tests/container/test_workspace_claude_install.py).
 """
 
 from __future__ import annotations

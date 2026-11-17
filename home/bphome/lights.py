@@ -2,7 +2,8 @@
 
 Every long-running compose service has a light, and since plan Revision 8 every service
 runs in its own container, so there is no s6 bundle to expand and no light covers another.
-The one-shots init and firststart have none (tests/unit/test_bphome.py states that rule).
+The one-shots init, firststart and claude-install have none (tests/unit/test_bphome.py states
+that rule).
 One light is not a container: first-start, green only when every store step the init
 image ships has its marker on the state volume (plan Revision 8, step A), so the stack is
 never reported healthy while first start is unfinished.
