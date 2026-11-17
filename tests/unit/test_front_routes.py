@@ -2,10 +2,11 @@
 slice S1: Caddy and the home app are two containers; Task 3.1: the setup-only gate).
 
 Caddy runs every request through one ordered "route" block (Milestone 3 spec 2.2): it
-removes X-Bp-* headers, refuses a Host that is not this stack's, caps the body, answers
-/healthz/front itself and /auth/* with 404, relays the open paths to the home app, asks the
-home app's /auth/ready before relaying a service API path and its /auth/check before
-anything else, and only then relays the home routes or answers 404. The order is the rule,
+removes X-Bp-* headers, refuses a Host that is not this stack's, answers /healthz/front
+itself and /auth/* with 404, relays the open paths to the home app (the three form paths
+with a body of at most 8 KB), asks the home app's /auth/ready before relaying a service
+API path and its /auth/check before anything else, and only then relays the home routes or
+answers 404. The order is the rule,
 so these tests pin the block statement by statement. tests/container/test_gate.py and
 test_home.py check the same through the running stack.
 """
@@ -32,6 +33,8 @@ TO_HOME = ["reverse_proxy bphome:8180 {", "header_up X-Bp-Client-Ip {remote_host
 # Task 3.2: the three form paths also take a POST, and nothing else does.
 FORMS = ["@other not method GET HEAD POST", 'header @other Allow "GET, HEAD, POST"',
          'respond @other "method not allowed" 405']
+# The body limit of the three form paths. No other statement has one.
+BODY_LIMIT = ["request_body {", "max_size 8KB", "}"]
 KEYED = ("/api/a2a-gateway/api/v1/agents /api/a2a-gateway/api/v1/agents/*/invoke "
          "/api/a2a-gateway/api/v1/jobs/* /api/a2a-gateway/mcp")
 
@@ -72,7 +75,6 @@ def test_every_request_goes_through_the_gate_in_order():
         ("request_header -X-Bp-*", []),
         ("@badhost not host localhost 127.0.0.1 ::1 front", []),
         ('respond @badhost "misdirected request" 421', []),
-        ("request_body {", ["max_size 8KB"]),
         ("@front_health path /healthz/front", []),
         ("handle @front_health {", [*READ_ONLY, 'respond "front: ok: caddy answers" 200']),
         ("@auth path /auth/*", []),
@@ -80,7 +82,7 @@ def test_every_request_goes_through_the_gate_in_order():
         ("@open path /healthz /static/*", []),
         ("handle @open {", [*READ_ONLY, *TO_HOME]),
         ("@forms path /setup /login /logout", []),
-        ("handle @forms {", [*FORMS, *TO_HOME]),
+        ("handle @forms {", [*FORMS, *BODY_LIMIT, *TO_HOME]),
         ("@event_router path /api/event-router/*", []),
         ("route @event_router {", [*ask("/auth/ready"), "uri strip_prefix /api/event-router",
                                    "reverse_proxy event-router:8180"]),
@@ -123,6 +125,38 @@ def test_the_open_paths_are_the_gate_s_own():
     assert (home_gate.AUTH_CHECK, home_gate.AUTH_READY) == ("/auth/check", "/auth/ready")
     for path in ("/healthz/home", "/healthz/front", "/auth/check", "/auth/ready"):
         assert path not in opened and path not in home, path
+
+
+def test_the_body_limit_covers_the_form_paths_only():
+    """The 8 KB request_body limit is the form paths' own (/setup, /login, /logout: the home
+    app reads at most 8 KiB of a form, csrf.py). It sits inside "handle @forms", before the
+    relay, and nowhere else: the service API routes had no limit before Milestone 3, and an
+    event, an invoke or an MCP request larger than 8 KB must reach its service as before
+    (tests/container/test_gate.py::test_api_bodies_have_no_front_door_limit)."""
+    rows = statements()
+    limited = [first for first, inner in rows
+               if first.startswith("request_body") or "request_body {" in inner]
+    assert limited == ["handle @forms {"], limited
+    forms = dict(rows)["handle @forms {"]
+    assert forms == [*FORMS, *BODY_LIMIT, *TO_HOME]
+    assert forms.index("request_body {") < forms.index("reverse_proxy bphome:8180 {")
+    code = code_of(CADDYFILE.read_text())
+    assert code.count("request_body") == 1 and code.count("max_size") == 1, code
+    # Every statement that relays to a service's own gateway is free of the limit.
+    api = [(first, inner) for first, inner in rows
+           if any(line.startswith("reverse_proxy ") and "bphome" not in line for line in inner)]
+    assert [first for first, _ in api] == ["route @event_router {", "route @a2a_keyed {"]
+    for first, inner in api:
+        assert not any("request_body" in line or "max_size" in line for line in inner), first
+    # The reader can fail: the limit back at the top of the block is a statement of its own.
+    text = CADDYFILE.read_text()
+    block = "\t\t\trequest_body {\n\t\t\t\tmax_size 8KB\n\t\t\t}\n"
+    assert text.count(block) == 1
+    site_wide = text.replace(block, "", 1).replace(
+        "\t\t@front_health path", "\t\trequest_body {\n\t\t\tmax_size 8KB\n\t\t}\n\n"
+        "\t\t@front_health path", 1)
+    assert ("request_body {", ["max_size 8KB"]) in statements(site_wide)
+    assert dict(statements(site_wide))["handle @forms {"] == [*FORMS, *TO_HOME]
 
 
 def test_caddy_sends_exactly_the_home_routes_to_bphome():
@@ -184,7 +218,7 @@ def test_the_gate_statements_can_fail():
     relay without the question, changes its result."""
     text = CADDYFILE.read_text()
     moved = text.replace("\t\trequest_header -X-Bp-*\n\n", "", 1).replace(
-        "\t\trequest_body {", "\t\trequest_header -X-Bp-*\n\n\t\trequest_body {", 1)
+        "\t\t@front_health path", "\t\trequest_header -X-Bp-*\n\n\t\t@front_health path", 1)
     assert moved != text and statements(moved) != statements()
     assert [first for first, _ in statements(moved)].index("request_header -X-Bp-*") == 2
     open_api = text.replace("\t\t\tforward_auth bphome:8180 {\n\t\t\t\turi /auth/ready\n"

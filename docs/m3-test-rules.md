@@ -292,3 +292,27 @@ answers 503 with its one sentence; `bphome-admin reset` is the repair. The spec'
 that stages the two components and compares the required models' names with their files
 (`models.py` says why) is still not built. Task 3.5's Ollama light does not read `ollama.json`
 yet.
+
+## Fixes after the early review of Tasks 3.0 to 3.3
+
+The review's findings 1, 3, 4 and 7 are fixed here. Findings 2 and 5 are not fixed in code:
+`SECURITY.md`, "Known limitations (Milestone 3)", records them with the points release one
+accepts.
+
+### Changed
+
+| Rule | Before | After | Why |
+|---|---|---|---|
+| `tests/unit/test_front_routes.py::test_every_request_goes_through_the_gate_in_order` | `request_body { max_size 8KB }` was the fourth statement of the site's one `route` block, so it covered every route | the statement is gone from the top; `handle @forms` (`/setup`, `/login`, `/logout`) holds it, after the method check and before the relay (`BODY_LIMIT`) | Review finding 1: the limit was written for the forms (the home app reads at most 8 KiB of one), and at the top it also cut every event, invoke and MCP request over 8 KB with a 413. `main` had no limit on the service API routes; they have none again. Not relaxed for the forms: the same statement, the same size, on the same three paths. |
+| `test_the_gate_statements_can_fail` | moved `request_header -X-Bp-*` to before `request_body {` | moves it to before `@front_health path` (the same place: the third statement) | Its anchor was the statement that moved. |
+
+### Added
+
+- `tests/unit/test_front_routes.py::test_the_body_limit_covers_the_form_paths_only`: the limit is
+  in `handle @forms` and nowhere else; neither statement that relays to a service's own gateway
+  (`route @event_router`, `route @a2a_keyed`) holds one; the reader sees a limit put back at the
+  top of the block.
+- `tests/container/test_gate.py::test_api_bodies_have_no_front_door_limit` (not run in this
+  lane): an event over 8 KiB posted to `/api/event-router/events/sync` gets event-router's own
+  answer (401 without its token, routed with it), a keyed a2a-gateway request over 8 KiB gets
+  the gateway's own refusal of a wrong key, and the same size on `/login` is still 413.

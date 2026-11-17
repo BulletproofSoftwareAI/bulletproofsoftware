@@ -182,6 +182,43 @@ def test_api_paths_closed_until_setup(stack):
     assert token not in stack.logs(), "the event-router token appears in the stack's logs"
 
 
+def test_api_bodies_have_no_front_door_limit(stack):
+    """Caddy's 8 KB body limit is the three form paths' own (the Caddyfile, "handle @forms").
+    A request to a service API route with a body over 8 KiB gets that service's own answer,
+    as before Milestone 3, never Caddy's 413: event-router refuses it without its token
+    (401, as it refuses a small one) and routes it with the token; a2a-gateway answers a
+    wrong key itself. The same size on a form path is still 413."""
+    stack.wait_healthy()
+    token = router_token(stack)
+    cid = f"bp-test-{uuid.uuid4().hex}"
+    big = json.dumps({"category": "session", "type": "start", "source": "bp-test",
+                      "payload": {"session_id": "bp-test", "working_directory": "/work",
+                                  "note": "a" * 9000},
+                      "correlation_id": cid}).encode()
+    assert len(big) > 8192 > len(event(cid))
+    path = "/api/event-router/events/sync"
+    assert stack.request("POST", path, JSON, event(cid))[0] == 401
+    status, body = stack.request("POST", path, JSON, big)
+    assert status == 401, (status, body[:300])
+    status, body = stack.request("POST", path, {**JSON, "Authorization": f"Bearer {token}"}, big)
+    assert status != 413, "Caddy's form limit covers the event-router route"
+    assert status == 200 and json.loads(body)["status"] == "routed", (status, body[:300])
+    # The keyed a2a-gateway route: the gateway's own refusal of a key that is not its key,
+    # the same for a small body and a large one.
+    wrong = {**JSON, "X-API-Key": "k" * 43}
+    small = stack.request("POST", "/api/a2a-gateway/mcp", wrong, b"{}")
+    large = stack.request("POST", "/api/a2a-gateway/mcp", wrong,
+                          json.dumps({"note": "a" * 9000}).encode())
+    assert small[0] in (401, 403), small
+    assert large[0] == small[0], (small, large[0], large[1][:300])
+    # The limit is still there for a form: the same size on /login is Caddy's 413.
+    status, _, _ = stack.raw("POST", "/login",
+                             {"Content-Type": "application/x-www-form-urlencoded"},
+                             body=b"pad=" + b"a" * 9000)
+    assert status == 413, status
+    assert token not in stack.logs(), "the event-router token appears in the stack's logs"
+
+
 def test_unknown_host_refused(stack):
     """Spec 2.2 and open call 9: a request whose Host is not localhost, 127.0.0.1, ::1 or
     front (any port, any case) is 421 before anything else, so a web page that points its
