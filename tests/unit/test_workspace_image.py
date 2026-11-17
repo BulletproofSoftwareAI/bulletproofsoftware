@@ -49,10 +49,16 @@ def runs() -> list[str]:
 
 
 def test_the_image_installs_from_its_own_lock():
-    assert len([r for r in runs() if "install_wolfi_python.sh" in r]) == 1
-    step = next(r for r in runs() if "install_wolfi_python.sh" in r)
-    assert "source=wolfi-workspace.lock" in step
-    assert step.endswith("sh /tmp/bp-build/install_wolfi_python.sh /tmp/bp-build/wolfi-workspace.lock")
+    """One install per stage, each from the workspace's own lock: the final stage, and since
+    Task 4.2 (M4 slice S5) the builder stage "plugins" that makes the plugin seed and
+    governance's venv (docs/m4-test-rules.md, slice S5)."""
+    froms = [rest for word, rest in instructions() if word == "FROM"]
+    assert len(froms) == 2 and froms[0].endswith(" AS plugins"), froms
+    steps = [r for r in runs() if "install_wolfi_python.sh" in r]
+    assert len(steps) == len(froms) == 2
+    for step in steps:
+        assert "source=wolfi-workspace.lock" in step
+        assert step.endswith("sh /tmp/bp-build/install_wolfi_python.sh /tmp/bp-build/wolfi-workspace.lock")
     assert not [rest for _, rest in instructions() if "wolfi-python.lock" in rest]
 
 
