@@ -386,6 +386,15 @@ def parse_memory_events(text: str) -> tuple[int, int]:
     return seen["oom_kill"], seen.get("oom_group_kill", 0)
 
 
+class OomClaims(NamedTuple):
+    """What the gateway's checks have claimed so far (Task 2.11 review 1): the oom_kill and
+    oom_group_kill rises seen while a check ran, and the check intervals the counter could
+    not measure (unknown, or it went down, at either end)."""
+    kills: int
+    group_kills: int
+    unmeasured: int
+
+
 class OomCount(NamedTuple):
     kills: int        # oom_kill: processes of the cgroup the kernel killed
     group_kills: int  # oom_group_kill: times it killed the whole group (memory.oom.group)
@@ -397,15 +406,18 @@ def utc(t: float) -> str:
 
 class OomWatch:
     """The container's OOM kill counter, from its cgroup v2 memory.events. It only counts:
-    memory.events never names the process the kernel killed. ``claimed`` counts the kills
-    the gateway's own checks took, so a check's kill is not taken for the service's."""
+    memory.events never names the process the kernel killed. The checks' claims (claims())
+    hold every rise seen while one of the gateway's own checks ran, and the check intervals
+    it could not measure, so no kill from a check's interval is taken for the service's."""
 
     def __init__(self, proc_cgroup: str = PROC_SELF_CGROUP, mount: str = CGROUP_MOUNT):
         self.file, self.unknown = memory_events_file(Path(proc_cgroup), Path(mount))
         self.at_start: OomCount | None = None  # the first good read
         self.current: OomCount | None = None   # the last good read
         self.last_rise_at: float | None = None  # wall-clock time a rise was last seen
-        self.claimed = 0
+        self.claimed = 0        # oom_kill rises the checks claimed
+        self.claimed_group = 0  # oom_group_kill rises the checks claimed
+        self.unmeasured = 0     # check intervals with an unknown or reset counter
         self.started = False
         self.refresh()
         self.started = True
@@ -442,21 +454,41 @@ class OomWatch:
         self.unknown = None
         return count
 
+    def claims(self) -> OomClaims:
+        return OomClaims(self.claimed, self.claimed_group, self.unmeasured)
+
+    def claim_interval(self, before: OomCount | None) -> None:
+        """A check ran since ``before``: claim the counter's whole rise since then (oom_kill
+        and oom_group_kill alike), whichever process of the container took it. When the
+        interval cannot be measured (unknown at either end; a counter that went down reads
+        as unknown), count it as unmeasured: rose() then attributes nothing to memory for a
+        service run that spans it."""
+        after = self.refresh()
+        if before is None or after is None:
+            self.unmeasured += 1
+            return
+        self.claimed += max(0, after.kills - before.kills)
+        self.claimed_group += max(0, after.group_kills - before.group_kills)
+
     def kills_since_start(self) -> int | None:
         if self.current is None or self.at_start is None:
             return None
         return self.current.kills - self.at_start.kills
 
-    async def rose(self, before: OomCount | None, claimed_before: int) -> bool | None:
+    async def rose(self, before: OomCount | None, since: OomClaims) -> bool | None:
         """Whether the counter rose since ``before`` by more than the checks claimed since
-        ``claimed_before``; waits up to OOM_SETTLE_S for a rise. None while unknown."""
+        ``since`` (each counter on its own); waits up to OOM_SETTLE_S for a rise. None while
+        unknown; False once a check interval since ``since`` could not be measured."""
         deadline = time.monotonic() + OOM_SETTLE_S
         while True:
             now = self.refresh()
             if now is None or before is None:
                 return None
-            if ((now.kills - before.kills) - (self.claimed - claimed_before) > 0
-                    or now.group_kills > before.group_kills):
+            if self.unmeasured != since.unmeasured:
+                return False
+            if ((now.kills - before.kills) - (self.claimed - since.kills) > 0
+                    or (now.group_kills - before.group_kills)
+                    - (self.claimed_group - since.group_kills) > 0):
                 return True
             if time.monotonic() >= deadline:
                 return False
@@ -706,7 +738,7 @@ class Child:
         # then, and the runs that ended out of memory (kept until the gateway restarts).
         self.watch = watch
         self.oom_start: OomCount | None = None
-        self.claimed_start = 0
+        self.claimed_start = OomClaims(0, 0, 0)
         self.oom_exits = 0
         self.last_oom_at: float | None = None
         self.score_logged = False
@@ -763,7 +795,7 @@ class Child:
     async def start(self) -> None:
         if self.watch is not None:
             self.oom_start = self.watch.refresh()
-            self.claimed_start = self.watch.claimed
+            self.claimed_start = self.watch.claims()
         try:
             # Its own session and process group, so a stop or a restart reaches every
             # process the service started that stays in it.
@@ -954,19 +986,25 @@ class Gateway:
                     "reason": f"{name}: no executable health check at {check}"}
         watch = self.child.watch if self.child is not None else None
         before = watch.refresh() if watch is not None else None
-        claimed = watch.claimed if watch is not None else 0
+        since = watch.claims() if watch is not None else None
+        oom = False
         try:
             code, out = await run_bounded([str(check)], self.service_timeout, self.reaper)
+            # A check the kernel killed for memory is the check's kill, not the service's.
+            if watch is not None and code is not None and is_sigkill(code):
+                oom = bool(await watch.rose(before, since))
         except OSError as exc:
             return {"name": name, "state": "red",
                     "reason": f"{name}: cannot run {check}: {exc.__class__.__name__}"}
+        finally:
+            # Every rise while the check ran is claimed, however many kills its process
+            # tree took (Task 2.11 review 1), so none of them is taken for the service's.
+            if watch is not None:
+                watch.claim_interval(before)
         if code is None:
             return {"name": name, "state": "red",
                     "reason": f"{name}: check timed out after {self.service_timeout:g}s"}
-        # A check the kernel killed for memory is the check's kill, not the service's: it
-        # is claimed, so the service's run does not count it (Task 2.11).
-        if watch is not None and is_sigkill(code) and await watch.rose(before, claimed):
-            watch.claimed += 1
+        if oom:
             how = describe_exit(code)
             how = f"was {how}" if code < 0 else how
             return {"name": name, "state": "red",
