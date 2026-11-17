@@ -622,7 +622,8 @@ def mode(path: Path) -> int:
 
 
 def test_stores_markers_are_readable_by_the_front_door_and_nothing_else_is(stores):
-    """Plan Revision 8, step A: -front mounts the marker directory read-only (a subpath of the
+    """Plan Revision 8, step A: the home app's container (bphome since Milestone 3, slice S1)
+    mounts the marker directory read-only (a subpath of the
     state volume, whose root stays 0700) and lights first start from the markers, so the
     directory is 0755 and each marker 0644. The log, temporary files and check results keep
     the runner's umask 077."""

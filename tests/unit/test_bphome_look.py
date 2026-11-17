@@ -5,7 +5,8 @@
 - Text contrast is at least 4.5:1 for every text and background pair the stylesheet uses,
   in both themes.
 - The stylesheet loads nothing but the self-hosted fonts, and the fonts it names are the
-  files the front image fetches (build/third-party.lock, images/front/Dockerfile).
+  files the home app's image fetches (build/third-party.lock,
+  images/python-services/Dockerfile: bphome is a service of that image since Milestone 3).
 - Focus is visible; reduced motion is respected; the font stacks fall back to system fonts.
 - The theme script keeps the choice in localStorage, never a cookie, and requests nothing.
 - Pages carry exactly one script element, the theme file, and one button, the theme switch.
@@ -21,7 +22,7 @@ STATIC = REPO_ROOT / "home" / "bphome" / "static"
 CSS = (STATIC / "bphome.css").read_text()
 JS = (STATIC / "theme.js").read_text()
 TEMPLATES = REPO_ROOT / "home" / "bphome" / "templates"
-DOCKERFILE = (REPO_ROOT / "images" / "front" / "Dockerfile").read_text()
+DOCKERFILE = (REPO_ROOT / "images" / "python-services" / "Dockerfile").read_text()
 
 # Text colour on background colour, per theme: every pair the stylesheet sets for text.
 TEXT_PAIRS = [
