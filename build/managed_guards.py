@@ -1,0 +1,360 @@
+#!/usr/bin/env python3
+"""Install and check the workspace image's root-owned guard copies (Task 4.8, M4 slice S6).
+
+Claude Code's managed settings arm governance's three PreToolUse guards (destructive-action,
+credential-write, secret-output) from copies outside the plugin tree, launched through
+/opt/bp/libexec/bp-guard-run (spec open call N4, option a). The copies are taken at build time
+from the governance component that build/stage_component.py staged at its components.lock
+commit; nothing of governance is copied into this repository.
+
+Usage:
+  managed_guards.py install STAGED ROOT PLAN
+      In the image's final stage, as root. STAGED is the staged governance component
+      (STAGED/COMMIT, STAGED/guards/...). Refuses unless STAGED/COMMIT is the governance commit
+      of PLAN (build/components/claude-seed.json, kept equal to components.lock by
+      tests/unit/test_seed_marketplace.py) and each of FILES is a regular file with one link in
+      STAGED/guards. Then creates ROOT/opt/bp/guards (absent before), mode 0755, and copies
+      FILES into it, mode 0644.
+
+  managed_guards.py verify STAGED ROOT PLAN [--owner UID]
+      In the image's final stage, after the rootfs and the managed settings are in place (ROOT is
+      "/"; the owner is root, 0, unless given). Refuses unless:
+      - STAGED/COMMIT is PLAN's governance commit;
+      - every directory from ROOT down to opt/bp/guards and to opt/bp/libexec is a directory,
+        not a link, owned by UID, mode exactly 0755;
+      - opt/bp/guards holds exactly FILES, each a regular file with one link, owned by UID, mode
+        exactly 0644, whose SHA-256 equals the staged file's and the plugin seed's copy
+        (opt/bp/claude-seed/marketplace/plugins/governance/guards/<file>);
+      - opt/bp/libexec/bp-guard-run is a regular file with one link, owned by UID, mode exactly
+        0755, whose constants name the interpreter /usr/bin/python3, the directory
+        /opt/bp/guards, and guards that are all among FILES;
+      - etc/claude-code/managed-settings.json registers each of the launcher's guards exactly
+        once, under PreToolUse, with the matcher governance's guards/README.md documents for it,
+        the one constant command COMMAND, a timeout longer than the launcher's own limit, and
+        "onFailure": "block", and registers no other hook.
+      So none of the image's users (7300, 7400, 7401) can change a guard, the launcher or the
+      directories they are in, a guard copy is byte for byte governance's at the locked commit,
+      and the managed file starts exactly the launcher on exactly the shipped guards.
+
+Exit codes: 0 done; 1 refused; 2 usage, an unreadable file or a malformed plan.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+import sys
+from pathlib import Path
+
+# governance--v0.3.6 guards/: the three guards the managed settings arm, the secret-output
+# guard's redactor (it falls open without it) and the masking module the destructive-action
+# guard imports.
+FILES = ("credential_write_guard.py", "destructive_action_guard.py", "redact-secrets.py",
+         "secret_output_guard.py", "text_masking.py")
+GUARD_DIR = "/opt/bp/guards"
+LAUNCHER = "/opt/bp/libexec/bp-guard-run"
+PYTHON = "/usr/bin/python3"
+MANAGED = "/etc/claude-code/managed-settings.json"
+SEED_GUARDS = "/opt/bp/claude-seed/marketplace/plugins/governance/guards"
+COMPONENT = "governance"
+EVENT = "PreToolUse"
+COMMAND = ("/usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I -S -B "
+           + LAUNCHER + " {name}")
+HOOK_KEYS = {"type", "command", "timeout", "onFailure"}
+DIR_MODE = 0o755
+FILE_MODE = 0o644
+LAUNCHER_MODE = 0o755
+MAX_JSON_BYTES = 1024 * 1024
+COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
+
+
+class UsageError(Exception):
+    """Exit 2."""
+
+
+class GuardError(Exception):
+    """Exit 1."""
+
+
+def sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 16), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def at(root: Path, image_path: str) -> Path:
+    return root / image_path.lstrip("/")
+
+
+def load_plan(path: Path) -> str:
+    """PLAN's governance commit."""
+    try:
+        plan = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        raise UsageError(f"cannot read the plan {path}: {exc}") from None
+    rows = [p for p in plan.get("plugins", []) if isinstance(p, dict)
+            and p.get("component") == COMPONENT] if isinstance(plan, dict) else []
+    if len(rows) != 1 or not COMMIT_RE.match(str(rows[0].get("commit", ""))):
+        raise UsageError(f"the plan {path} has no single {COMPONENT} entry with a commit")
+    return rows[0]["commit"]
+
+
+def check_staged(staged: Path, commit: str) -> None:
+    try:
+        got = (staged / "COMMIT").read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        raise GuardError(f"{staged} is not a staged component: {exc.strerror}") from None
+    if got != commit:
+        raise GuardError(f"the staged {COMPONENT} is at commit {got[:12]}, the lock's is "
+                         f"{commit[:12]}")
+    for name in FILES:
+        p = staged / "guards" / name
+        try:
+            st = os.lstat(p)
+        except OSError:
+            raise GuardError(f"the staged {COMPONENT} has no guards/{name}") from None
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            raise GuardError(f"the staged guards/{name} is not a regular file with one link")
+
+
+def install(staged: Path, root: Path, plan: Path) -> None:
+    check_staged(staged, load_plan(plan))
+    dest = at(root, GUARD_DIR)
+    if os.path.lexists(dest):
+        raise GuardError(f"{dest} exists already")
+    dest.mkdir(mode=DIR_MODE)
+    os.chmod(dest, DIR_MODE)
+    for name in FILES:
+        shutil.copyfile(staged / "guards" / name, dest / name, follow_symlinks=False)
+        os.chmod(dest / name, FILE_MODE)
+
+
+def check_node(path: Path, owner: int, kind: str, mode: int, bad: list) -> bool:
+    try:
+        st = os.lstat(path)
+    except OSError:
+        bad.append(f"{path} is missing")
+        return False
+    if stat.S_ISLNK(st.st_mode):
+        bad.append(f"{path} is a symbolic link")
+        return False
+    is_kind = stat.S_ISDIR(st.st_mode) if kind == "dir" else stat.S_ISREG(st.st_mode)
+    if not is_kind:
+        bad.append(f"{path} is not a {'directory' if kind == 'dir' else 'regular file'}")
+        return False
+    if st.st_uid != owner:
+        bad.append(f"{path} is owned by uid {st.st_uid}, not {owner}")
+    if stat.S_IMODE(st.st_mode) != mode:
+        bad.append(f"{path} has mode {stat.S_IMODE(st.st_mode):04o}, not {mode:04o}")
+    if kind == "file" and st.st_nlink != 1:
+        bad.append(f"{path} has {st.st_nlink} hard links")
+    return True
+
+
+def check_chain(root: Path, image_dir: str, owner: int, bad: list) -> None:
+    """ROOT and every directory below it down to image_dir."""
+    node = root
+    check_node(node, owner, "dir", DIR_MODE, bad)
+    for part in Path(image_dir.lstrip("/")).parts:
+        node = node / part
+        if not check_node(node, owner, "dir", DIR_MODE, bad):
+            return
+
+
+def launcher_constants(path: Path) -> dict:
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, SyntaxError) as exc:
+        raise GuardError(f"cannot read the launcher {path}: {exc}") from None
+    out = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 \
+                and isinstance(node.targets[0], ast.Name):
+            try:
+                out[node.targets[0].id] = ast.literal_eval(node.value)
+            except ValueError:
+                continue
+    return out
+
+
+_CELL_SPLIT = re.compile(r"(?<!\\)\|")
+
+
+def documented_matchers(readme: Path) -> dict:
+    """guards/README.md's table: guard file -> (event, matcher), for the rows whose second
+    cell is one `Event` / `matcher` pair."""
+    try:
+        text = readme.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise GuardError(f"cannot read {readme}: {exc}") from None
+    out = {}
+    for line in text.splitlines():
+        if not line.startswith("| `"):
+            continue
+        cells = [c.strip() for c in _CELL_SPLIT.split(line)[1:-1]]
+        if len(cells) < 2:
+            continue
+        first = re.match(r"`([^`]+)`", cells[0])
+        pair = re.fullmatch(r"`(\w+)` / `([^`]*)`", cells[1])
+        if first and pair:
+            matcher = pair.group(2).replace("\\|", "|")
+            out[first.group(1)] = (pair.group(1), "" if matcher == '""' else matcher)
+    return out
+
+
+def read_managed(path: Path) -> dict:
+    def pairs(items):
+        keys = [k for k, _ in items]
+        if len(keys) != len(set(keys)):
+            raise ValueError("duplicate keys")
+        return dict(items)
+
+    try:
+        raw = path.read_bytes()
+        if len(raw) > MAX_JSON_BYTES:
+            raise ValueError("too large")
+        doc = json.loads(raw.decode("utf-8"), object_pairs_hook=pairs)
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        raise GuardError(f"cannot read the managed settings {path}: {exc}") from None
+    if not isinstance(doc, dict):
+        raise GuardError(f"the managed settings {path} are not one JSON object")
+    return doc
+
+
+def check_registration(managed: dict, guards: dict, launcher_limit: float,
+                       documented: dict) -> list:
+    bad = []
+    hooks = managed.get("hooks")
+    if not isinstance(hooks, dict) or set(hooks) != {EVENT}:
+        return [f"the managed hooks are not exactly one {EVENT} list: {sorted(hooks or {})}"]
+    entries = hooks[EVENT]
+    if not isinstance(entries, list):
+        return [f"the managed {EVENT} hooks are not a list"]
+    seen = []
+    for i, entry in enumerate(entries):
+        if not isinstance(entry, dict) or set(entry) != {"matcher", "hooks"} \
+                or not isinstance(entry["hooks"], list) or len(entry["hooks"]) != 1:
+            bad.append(f"{EVENT}[{i}] is not one matcher with one hook")
+            continue
+        hook = entry["hooks"][0]
+        if not isinstance(hook, dict) or set(hook) != HOOK_KEYS:
+            bad.append(f"{EVENT}[{i}] does not have exactly the keys {sorted(HOOK_KEYS)}")
+            continue
+        name = next((n for n in guards if hook["command"] == COMMAND.format(name=n)), None)
+        if name is None:
+            bad.append(f"{EVENT}[{i}] does not run the launcher on a shipped guard: "
+                       f"{hook['command']!r}")
+            continue
+        seen.append(name)
+        if hook["type"] != "command":
+            bad.append(f"{name}: type is {hook['type']!r}, not 'command'")
+        if hook["onFailure"] != "block":
+            bad.append(f"{name}: onFailure is {hook['onFailure']!r}, not 'block'")
+        if not isinstance(hook["timeout"], int) or isinstance(hook["timeout"], bool) \
+                or hook["timeout"] <= launcher_limit:
+            bad.append(f"{name}: timeout {hook['timeout']!r} is not a whole number of seconds "
+                       f"above the launcher's own limit ({launcher_limit:g})")
+        doc = documented.get(guards[name])
+        if doc is None:
+            bad.append(f"{name}: guards/README.md documents no event and matcher for "
+                       f"{guards[name]}")
+        elif doc != (EVENT, entry["matcher"]):
+            bad.append(f"{name}: registered as {EVENT} / {entry['matcher']!r}, documented as "
+                       f"{doc[0]} / {doc[1]!r}")
+    if sorted(seen) != sorted(guards):
+        bad.append(f"the managed file registers {sorted(seen)}, the launcher ships "
+                   f"{sorted(guards)} (each exactly once)")
+    return bad
+
+
+def verify(staged: Path, root: Path, plan: Path, owner: int = 0) -> list:
+    commit = load_plan(plan)
+    check_staged(staged, commit)
+    bad: list = []
+    check_chain(root, GUARD_DIR, owner, bad)
+    check_chain(root, os.path.dirname(LAUNCHER), owner, bad)
+    guard_dir = at(root, GUARD_DIR)
+    if guard_dir.is_dir() and not guard_dir.is_symlink():
+        held = sorted(os.listdir(guard_dir))
+        if held != sorted(FILES):
+            bad.append(f"{guard_dir} holds {held}, not exactly {sorted(FILES)}")
+    for name in FILES:
+        copy = guard_dir / name
+        if not check_node(copy, owner, "file", FILE_MODE, bad):
+            continue
+        want = sha256(staged / "guards" / name)
+        if sha256(copy) != want:
+            bad.append(f"{copy} differs from the staged guards/{name} (sha256 {want[:16]})")
+        seed = at(root, SEED_GUARDS) / name
+        if not seed.is_file() or seed.is_symlink() or sha256(seed) != want:
+            bad.append(f"the plugin seed's guards/{name} is not the staged file")
+    launcher = at(root, LAUNCHER)
+    if check_node(launcher, owner, "file", LAUNCHER_MODE, bad):
+        consts = launcher_constants(launcher)
+        guards = consts.get("GUARDS")
+        if consts.get("PYTHON") != PYTHON:
+            bad.append(f"the launcher's interpreter is {consts.get('PYTHON')!r}, not {PYTHON}")
+        if consts.get("GUARD_DIR") != GUARD_DIR:
+            bad.append(f"the launcher's guard directory is {consts.get('GUARD_DIR')!r}")
+        if consts.get("OWNER_UID") != 0:
+            bad.append("the launcher does not require root-owned guards")
+        if not isinstance(guards, dict) or not guards \
+                or not set(guards.values()) <= set(FILES):
+            bad.append(f"the launcher's guards {guards!r} are not among {list(FILES)}")
+        else:
+            limit = float(consts.get("TIMEOUT_S", 0)) + 2 * float(consts.get("REAP_S", 0))
+            bad += check_registration(read_managed(at(root, MANAGED)), guards, limit,
+                                      documented_matchers(staged / "guards" / "README.md"))
+    return bad
+
+
+def main(argv: list | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], allow_abbrev=False)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    for cmd in ("install", "verify"):
+        p = sub.add_parser(cmd, allow_abbrev=False)
+        p.add_argument("staged", type=Path)
+        p.add_argument("root", type=Path)
+        p.add_argument("plan", type=Path)
+        if cmd == "verify":
+            p.add_argument("--owner", type=int, default=0)
+    try:
+        args = ap.parse_args(argv)
+    except SystemExit as exc:
+        return 0 if exc.code == 0 else 2
+    try:
+        if args.cmd == "install":
+            install(args.staged, args.root, args.plan)
+            print(f"managed_guards: {len(FILES)} files from {args.staged} into "
+                  f"{at(args.root, GUARD_DIR)}")
+            return 0
+        bad = verify(args.staged, args.root, args.plan, args.owner)
+    except UsageError as exc:
+        print(f"managed_guards: error: {exc}", file=sys.stderr)
+        return 2
+    except GuardError as exc:
+        print(f"managed_guards: refused: {exc}", file=sys.stderr)
+        return 1
+    except OSError as exc:
+        print(f"managed_guards: error: {exc}", file=sys.stderr)
+        return 2
+    if bad:
+        print("managed_guards: refused: " + "; ".join(bad[:20])
+              + (f"; and {len(bad) - 20} more" if len(bad) > 20 else ""), file=sys.stderr)
+        return 1
+    print(f"managed_guards: {at(args.root, GUARD_DIR)} holds {', '.join(FILES)}, each the "
+          f"staged {COMPONENT} file, owned by uid {args.owner}, read-only; the launcher and the "
+          "managed hooks agree")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

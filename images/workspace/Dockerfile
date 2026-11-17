@@ -216,6 +216,30 @@ assert isinstance(d, dict) and d, "the managed file is not a JSON object"' "$f";
       [ -z "$w" ] || { echo "uid $uid can change $w" >&2; exit 1; }; \
     done
 
+# --- Task 4.8 (M4 slice S6): governance's guards, armed from the managed settings -------------
+# /opt/bp/guards: root-owned copies of governance's three PreToolUse guards
+# (destructive_action_guard.py, credential_write_guard.py, secret_output_guard.py) and the two
+# files they load beside them (redact-secrets.py, text_masking.py), taken here from the staged
+# component at its components.lock commit (never a copy kept in this repo), outside the plugin
+# tree. The managed file above starts each through /opt/bp/libexec/bp-guard-run (rootfs) with one
+# constant command and "onFailure": "block"; the launcher clears the environment, uses a constant
+# interpreter and turns any failure of a guard into a refusal (spec open call N4, option a).
+# build/managed_guards.py install refuses a staged commit that is not the lock's; verify refuses
+# a copy whose SHA-256 differs from the staged file or the seed's, an extra or missing file, a
+# guard, launcher or directory up to / that is not root's with the exact mode (0644, 0755, 0755)
+# or is a link, a launcher whose constants name another interpreter, directory or guard, and a
+# managed hook list that does not start exactly the launcher's guards with the matcher
+# governance's guards/README.md documents for each.
+RUN --mount=type=bind,from=bpcomponents,source=governance,target=/tmp/bp-governance \
+    --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
+    set -eu; \
+    chown 0:0 /opt/bp/libexec/bp-guard-run; chmod 0755 /opt/bp/libexec/bp-guard-run; \
+    python3 -I -B /tmp/bp-build/managed_guards.py install /tmp/bp-governance / \
+      /tmp/bp-build/components/claude-seed.json; \
+    python3 -I -B /tmp/bp-build/managed_guards.py verify /tmp/bp-governance / \
+      /tmp/bp-build/components/claude-seed.json
+# --- end of Task 4.8's block ------------------------------------------------------------------
+
 # No Claude Code in the image: no regular file named claude anywhere, and the one entry of
 # that name is the link above. Nothing under /opt/bp or /usr is writable by the image's users
 # (not by owner, group or world), so neither the exporter, the terminal nor the installer can

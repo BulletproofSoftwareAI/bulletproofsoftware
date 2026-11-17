@@ -531,3 +531,185 @@ the file list would mean restaging governance from GitHub, which this slice does
 At `198b715`, against the merge: the new test fails and the 17 others pass. One
 `docker buildx build` of the merged image (tag `bp-m4s6-merge-probe:1`, arm64) stopped at S4's
 step with "another Claude Code settings source:" and the four paths. No image was produced.
+
+## Slice S6: Task 4.8, the guards armed from managed settings (2026-11-18)
+
+Open calls relied on: N4 (a) root-owned guard copies, registered in the managed file, launched
+with a cleared environment, as well as the plugin's own registration; 3 (a) no destructive-action
+override in the shipped workspace; 4 (a) the workspace accepts no failure mode, because
+`bp-guard-run` closes them all; 2 (c) what needs a model turn goes to Task 4.6's record; 10 (a)
+only what ships is registered.
+
+### What the locked governance tag holds
+
+The spec had this marked UNREAD. `governance--v0.3.6` (commit `bb6a65dc`, as staged) has the
+three guards the plan names, in `guards/`, with their documented event and matcher
+(`guards/README.md`):
+
+| Guard | Event / matcher | Reads | Answers | Needs at run time |
+|---|---|---|---|---|
+| `destructive_action_guard.py` | PreToolUse / `""` | hook JSON on stdin. Env: `CLAUDE_CONFIRMED_DESTRUCTIVE` (override for non-Bash tools), `CLAUDE_REMEMBER_CHILD`, `CLAUDE_REMEMBER_PARENT_SESSION`, `CLAUDE_SESSION_ID`. Writes `$HOME/.claude/state/memory-forget-review.jsonl` only when `CLAUDE_REMEMBER_CHILD` is set. | deny JSON, or nothing (allow) | Python 3.9+ stdlib (`json os re shlex sys datetime pathlib`); `text_masking.py` beside it (a local fallback if it is missing) |
+| `credential_write_guard.py` | PreToolUse / `Write\|Edit\|MultiEdit\|NotebookEdit` | hook JSON only | deny or allow JSON | stdlib (`json math re sys`) |
+| `secret_output_guard.py` | PreToolUse / `Bash` | hook JSON only | deny JSON, allow JSON with `updatedInput` (the command piped through the redactor), or nothing | stdlib (`json os re sys`); `redact-secrets.py` beside it (without it, the guard lets everything through). Its rewrite runs `{ cmd; } 2>&1 \| python3 /opt/bp/guards/redact-secrets.py ; exit "${PIPESTATUS[0]}"`, which needs **bash** and a **python3** on the Bash tool's PATH |
+| `redact-secrets.py` | (run by the rewrite) | stdin. Its literal values come from `$HOME/.claude/*.env`-style globs, `./.env`, and an optional `redact-globs.txt` beside it | the redacted stream | stdlib (`glob os re sys`) |
+| `text_masking.py` | (module) | nothing | nothing | stdlib (`re`) |
+
+All three guards always exit 0 and catch every exception themselves, so a failure is a silent
+allow. None needs jq, a third-party module, or anything bp can write. The Bash override of the
+destructive-action guard is not a variable: the literal `CONFIRMED_DESTRUCTIVE=1` anywhere in
+the command makes it allow.
+
+### What it adds
+
+- `/opt/bp/guards/` in the image: the five files, root 0644 in a root 0755 directory, copied at
+  build time from the staged component (`bpcomponents`, `governance/guards/<file>`) by
+  `build/managed_guards.py install`. No copy is kept in this repository. `managed_guards.py
+  verify` then checks the copies: the staged COMMIT is the lock's, and each copy's SHA-256 equals
+  the staged file's and the plugin seed's copy. The directory holds exactly the five files. Every
+  directory from `/` down, every guard and the launcher are root's, with the exact mode, not
+  links, and have one name each. The launcher's constants name `/usr/bin/python3`,
+  `/opt/bp/guards` and only these guards. The managed file registers exactly the launcher's
+  guards, each with the README's matcher. One Dockerfile block, marked, after S4's step.
+- `/opt/bp/libexec/bp-guard-run` (stdlib). Its one argument is a guard name from a constant table.
+  Anything else is a refusal. It refuses hook input that is not one JSON object, and refuses a
+  Bash command carrying `CONFIRMED_DESTRUCTIVE=1` for the destructive-action guard. It checks
+  that the guard and its directory are root's and writable by no one else. It runs `python3 -I -S
+  -B -X utf8 -c <constant runner> <guard>` with exactly `PATH=/usr/bin:/bin LANG=C.UTF-8`, cwd `/`,
+  the input bytes unchanged, a 20-second limit and its own process group. The runner calls the
+  guard's `main()` without the guard's own catch-all, so a crash is exit 1. Relayed: exit 0 with
+  nothing, or exit 0 with one JSON object, byte for byte. Everything else is exit 2 with one fixed
+  line on stderr.
+- The managed file: `hooks.PreToolUse` with one entry per guard, each `{"type": "command",
+  "command": "/usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I -S -B
+  /opt/bp/libexec/bp-guard-run <name>", "timeout": 30, "onFailure": "block"}`. In `env`:
+  `PATH=/usr/local/bin:/usr/bin:/bin`, and the empty values `LD_PRELOAD`, `LD_LIBRARY_PATH`,
+  `LD_AUDIT`, `BASH_ENV`, `ENV`, `SHELLOPTS`, `PS4`, `PYTHONPATH`.
+- `docs/release-checklist.md`: the Task 4.6 record format, with rows G1 to G7 for the guards.
+
+### Decisions the owner may want to overrule
+
+- **`allowManagedHooksOnly` is not set.** The facts file confirms the key. But under it only
+  managed hooks, and hooks of plugins that managed settings force-enable, run. The six plugins
+  are installed by bp at user scope, and the facts file does not confirm `enabledPlugins`
+  force-enabling. So the plugins' own hooks (context-guard, conductor, validation-gate,
+  governance) would stop, and the status line would narrow to managed settings. The cost: bp can
+  add its own hooks. It cannot remove the managed ones (claim 2), and a deny wins over an allow.
+  Not documented: what runs when a user hook's `updatedInput` rewrites a call that a managed
+  guard passed. That is row G7 of Task 4.6.
+- **Shell form, not exec form.** The facts file confirms `command` hooks. The hooks page also
+  has `args` (exec form, no shell), but the facts file does not, so it is not used. The shell's
+  inputs are pinned in managed `env` instead. Not documented: whether Claude Code finds `sh`
+  through `PATH`, which is why `PATH` is pinned.
+- **The override token is refused by the launcher.** This is the one rule the launcher adds on
+  top of the guards. Without it, the agent disarms the managed destructive guard by writing
+  `CONFIRMED_DESTRUCTIVE=1` into its own command (`test_the_real_destructive_guard_is_disarmed_by_its_token_outside_the_launcher`).
+  The plugin half (S14) is to remove the override in governance itself.
+- **A guard's "allow" is relayed.** The credential-write guard answers `permissionDecision:
+  "allow"` for every Write, Edit, MultiEdit and NotebookEdit it passes. The secret-output guard
+  answers "allow" with a rewritten command. Under Claude Code's rules, "allow" skips the
+  permission prompt (deny and ask rules still apply). Arming these guards therefore
+  auto-approves those calls in the workspace. The brief says an allow passes through, so the
+  launcher does not change the guard's answer. Governance's release could answer with no
+  decision instead.
+- **"Prints nothing" is not a refusal.** The spec's `test_guard_failure_is_a_refusal` counts a
+  guard that prints nothing as a failure. At v0.3.6, two of the three guards allow by printing
+  nothing, so the case is replaced: a crash (made visible by the runner), garbage output, any
+  other exit status, a signal, a timeout and a missing file are refusals.
+- **`test_guards_armed_with_no_extra_settings` changed meaning** (N4). It now checks that the
+  shipped image, with no user or project settings, arms the three guards from the managed file,
+  and that each registered command is a working guard. The plugin-alone half (W2-13) becomes
+  `test_plugin_alone_arms_guards` with S14.
+
+### Rules changed
+
+- `tests/unit/test_managed_settings.py` (S4's), extended, not loosened. `EXPECTED` gains `hooks`
+  and the `env` pins, and the exact-bytes test covers them. `LATER` is gone:
+  `allowManagedHooksOnly` moves to `NOT_SET` (absent, with its reason in
+  `test_the_hooks_lock_is_not_set`), and `disableAllHooks` stays in `NEVER`. `key_paths` treats
+  `hooks` like `env`: its keys are event names, and they are pinned by
+  `test_the_guards_are_registered_exactly`. `test_hooks_are_left_for_slice_s6` is replaced by
+  that test and four others.
+
+### Added
+
+- `tests/unit/test_guard_run.py` covers the following:
+  - The constants.
+  - Silence, an allow and a deny pass through. The stdin bytes arrive unchanged.
+  - With a hostile environment, in process and as a real process (with a PYTHONPATH of planted
+    modules), the guard sees only `PATH` and `LANG`, and no mark is left.
+  - No argument or variable can swap the script or the interpreter. The table and the
+    substitutions are checked exactly once.
+  - Each of these is a refusal: a missing guard or directory, a guard writable by others, a
+    link, the wrong owner, a crash behind the guard's own catch-all (with the control that alone
+    it allows), a timeout (its child is killed too), a signal, any exit status but 0, a guard's
+    exit 2 with its reason, non-JSON or oversized output, an interpreter that cannot start,
+    non-JSON or oversized input, and a real process with no input.
+  - The override token.
+  - The real locked guards decide through the launcher (when governance is staged).
+- `tests/unit/test_managed_guards_build.py`:
+  - install copies exactly the five files, and refuses another commit, a linked or missing
+    staged file, and an existing directory;
+  - verify passes on a correct tree and on the real staged component;
+  - verify refuses a copy that differs from the staged file or the seed's, and a staged file
+    changed after install;
+  - verify refuses 18 ways bp could change a guard, the launcher or a directory (modes 0664,
+    0646 and 0755 on a guard; 0775, 0777 and 1777 on the guard directory; writable `/opt`,
+    `/opt/bp` and `libexec`; a launcher at 0775, 0757 or setuid; an extra or missing file;
+    links; a hard link), plus another owner;
+  - verify refuses a launcher whose interpreter, directory, owner or table points elsewhere;
+  - verify refuses 15 broken managed hook lists (onFailure continue or missing, a variable
+    interpreter, the plugin's guard path, no `env -i`, a short or boolean timeout, a wrong or
+    narrowed matcher, a guard missing or registered twice, another event, no hooks, `async`, two
+    hooks in one entry), and a README that documents another matcher;
+  - the CLI and its exit codes; the Dockerfile step (bpcomponents, its order, no repository
+    copy).
+- `tests/unit/test_managed_settings.py`: `test_the_hooks_lock_is_not_set`,
+  `test_the_guards_are_registered_exactly`, `test_every_hook_fails_closed` (and the lock's
+  version is at least 2.1.295), `test_each_command_is_a_constant_with_no_variable`,
+  `test_the_registrations_are_the_launchers_guards`, `test_the_hook_timeout_outlasts_the_launchers_own`,
+  and the `env` pins in `test_env_pins_updates_telemetry_and_the_proxy`.
+- `tests/container/test_workspace_guards.py` (not run by this builder):
+  - `test_guards_owner_mode_and_content_in_the_container`;
+  - `test_bp_cannot_modify_or_replace_a_guard_the_launcher_or_the_settings` (three users, 26
+    attempts, root filesystem writable);
+  - `test_the_managed_command_answers_as_bp_with_a_hostile_environment` (10 cases);
+  - `test_guards_armed_with_no_extra_settings` (its docstring says how its meaning changed);
+  - `test_guard_failure_is_a_refusal` (crash, garbage, exit 1, hang, missing guard, missing
+    launcher);
+  - `test_the_secret_rewrite_runs_and_redacts`. This one is an explicit `xfail` until bash is
+    in the image (S9).
+
+### Residuals (stated, not caught by any test)
+
+- **Pattern guards can be routed around.** A command written to a file and then run
+  (`bash x.sh`) is not seen by the destructive-action guard's patterns. The hard boundaries are
+  bp's uid, the read-only image and volumes, and the networks. The guards are a second line.
+- **`/secrets/workspace` is not covered by the secret-output guard at v0.3.6.** `cat
+  /secrets/workspace/<file>`, `head` and `base64` of it get no decision (run through the launcher
+  on 2026-11-18): the guard's patterns are case-sensitive and name `.env`, keys and upper-case
+  `TOKEN`, not this path. Nothing is there yet (S10). This is row G4 of Task 4.6.
+- **The redactor runs as bp.** The rewrite pipes the output through `python3` found on the Bash
+  tool's PATH, so bp's own shell decides which python3 that is. The redaction is a transparency
+  measure, not a boundary against bp.
+- **Real dispatch is unproven offline.** Claude Code calling these hooks, `onFailure: "block"`
+  at 2.1.317, and the managed `env` reaching the hook's shell are Task 4.6 rows G1 to G7.
+
+### What later slices must change
+
+- S7 (seed settings) must not add a hook with a command the managed file already has, and must
+  keep `GOVERNANCE_PYTHON` out of anything the managed guards read (they read nothing).
+- S9 (terminal) must ship **bash** (the secret-output rewrite uses `PIPESTATUS`) and keep
+  `python3` at `/usr/bin/python3` on the Bash tool's PATH. When bash arrives,
+  `test_the_secret_rewrite_runs_and_redacts` must pass, no longer xfail. S9 must also run this
+  module's tests against the real compose service.
+- S10 (tokens) must make G4 pass for `/secrets/workspace`, through governance's release or a
+  control of its own. A root-owned `redact-globs.txt` beside the redactor would add only
+  `KEY=value` literals, not raw token files.
+- S12 (memory) must add the memory MCP's write tool to the credential-write matcher if
+  governance's guard covers it (`MEMORY_TOOLS` names `mcp__claude-memory__memory_store`). The
+  README's matcher, which `managed_guards.py` enforces, does not include it.
+- S13 (install gate) adds its guard to `bp-guard-run`'s `GUARDS`, to `managed_guards.FILES`, to
+  `GUARD_HOOKS` in `test_managed_settings.py`, and to the managed file, each with
+  `"onFailure": "block"`.
+- S14 (governance bump) changes `FILES` if the guard files change. The build then fails until
+  this repo agrees. S14 also adds `test_plugin_alone_arms_guards`.
