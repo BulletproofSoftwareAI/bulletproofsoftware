@@ -3,7 +3,10 @@
 # the container's entrypoint (plan Revision 8, call 1; Milestone 3, slice S1).
 # Its collector reads the probe credentials in /secrets/bphome (read-only, group
 # 7005) at every probe, and the first-start markers in /state/firststart (read-only).
-# It keeps no state on disk. See /opt/bp/libexec/bphome-serve.
+# What it keeps on disk is in /data/bphome, the bphome-data volume (read-write, its
+# own uid, 0700): the admin record, the Ollama address, the last used sign-in step,
+# the failed sign-in counts and the audit log. Sessions and a setup in progress are in
+# memory only. See /opt/bp/libexec/bphome-serve.
 exec 2>&1
 BP_HOME_SECRETS=/secrets/bphome
 PYTHONDONTWRITEBYTECODE=1
