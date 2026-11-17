@@ -887,9 +887,9 @@ Tests:
 - Modify: `components.lock` (the governance release)
 - Create: `tests/container/test_workspace_install_gate.py`
 
-- **In `bulletproof-governance-plugin`** (new work: no hook or guard in the local checkout read on 2026-11-17 checks a registry or a cooldown): a pre-execution hook on package-install commands. It refuses the install unless the package exists in its registry, the version was published at least 14 days earlier, and the package is in the project's lock file or on an allow-list. It logs every registry miss. Armed by installing the plugin, as in Task 4.8, and released with a new tag (the owner merges and releases).
+- **In `bulletproof-governance-plugin`** (new work: no hook or guard in the local checkout read on 2026-11-17 checks a registry or a cooldown): a pre-execution hook on package-install commands. It refuses the install unless the package exists in its registry, the version was published at least 14 days earlier, and the package is in the project's lock file or on an allow-list. It logs every registry miss. It fails closed: when the registry, the lock or the allow-list, or the hook's own interpreter is unavailable, or the package's existence or publication age cannot be verified, the install is refused. Armed by installing the plugin, as in Task 4.8, and released with a new tag (the owner merges and releases).
 - **In this repo:** `components.lock` moves to that release, and the hook is armed in the shipped workspace with no extra settings. Which commands count as installs is open call 5; where the allow-list lives is open call 6. The hook's registry lookups go only to hosts on Task 4.10's list.
-- A hook failure (registry unreachable, interpreter missing) follows Task 4.8's rule: closed, or accepted in writing.
+- A hook failure is a refusal (removed after review round 1: the line that let a hook failure follow Task 4.8's "closed, or accepted in writing"; no unverifiable install is ever accepted). The spec check measures what Claude Code's dispatch does at the pinned version when a hook command cannot start, and the design refuses the install in that case too.
 
 **Tests** (in the workspace container, as `bp`; fixtures or live registries is open call 9):
 - `test_install_of_missing_package_refused_and_logged`: the install is refused, and the log has the registry miss.
@@ -897,7 +897,7 @@ Tests:
 - `test_install_of_locked_package_passes`: a package in the project's lock file, older than 14 days, installs.
 - `test_install_of_allow_listed_package_passes`: the same for a package on the allow-list.
 - `test_install_gate_armed_with_no_extra_settings`.
-- `test_install_gate_registry_unreachable`: the outcome the hook documents.
+- `test_unverifiable_install_installs_nothing` (replaces `test_install_gate_registry_unreachable` after review round 1): with, in turn, the registry unreachable, the registry answering without a publication date, the lock unreadable, the allow-list unreadable and the hook's interpreter missing, an install of a package that would otherwise pass is refused, and the environment's installed packages and its files are unchanged.
 
 - [ ] **Step 1:** In the governance repo, write the hook's failing tests, implement, release; the owner merges and releases.
 - [ ] **Step 2:** In this repo, write the failing container tests above. Expected: FAIL.
