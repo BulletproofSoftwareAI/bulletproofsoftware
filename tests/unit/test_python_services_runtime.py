@@ -2004,6 +2004,59 @@ def test_an_unknown_counter_is_reported_never_a_crash(start_gateway, tmp_path, r
     assert gw.proc.poll() is None
 
 
+def once(tmp_path: Path, then: str) -> str:
+    """A check that does ``then`` on its first run only, and passes on every later one."""
+    mark = tmp_path / "check-ran"
+    return f'if [ ! -e {mark} ]; then : > {mark}; {then}; fi; echo "svc: ok: fine"'
+
+
+def plain_kill_of_the_service(gw) -> dict:
+    """SIGKILL the service from outside (no OOM) and return its entry once it restarted."""
+    pid = int(re.search(r"started svc \(pid (\d+)\)", gw.stderr()).group(1))
+    os.kill(pid, signal.SIGKILL)
+    wait_until(lambda: "svc killed by signal 9 (SIGKILL); restart 1 in 1 s" in gw.stderr()
+               or "svc out of memory (killed by signal 9 (SIGKILL))" in gw.stderr(), timeout_s=30)
+    return services_report(gw)[1]["services"][0]
+
+
+def test_a_check_that_takes_several_oom_kills_claims_them_all(start_gateway, tmp_path, router):
+    """Task 2.11 review 1, finding 2: a check whose process tree is OOM-killed twice claims
+    both kills, so a later plain SIGKILL of the service in the same run is not "out of
+    memory"."""
+    cg = FakeCgroup(tmp_path / "cg")
+    gw, _ = oom_gateway(start_gateway, tmp_path, router, cg,
+                        check=once(tmp_path, f"{cg.bump}; {cg.bump}; kill -9 $$"))
+    status, report = services_report(gw)
+    entry = report["services"][0]
+    assert entry["reason"].startswith("svc: its check was killed by signal 9 (SIGKILL): out of "
+                                      "memory; note: out of memory 2 times since"), entry
+    entry = plain_kill_of_the_service(gw)
+    assert entry["last_exit"] == "killed by signal 9 (SIGKILL)", entry
+    assert (entry["oom"]["kills"], entry["oom"]["service_kills"]) == (2, 0), entry
+
+
+@pytest.mark.parametrize("case", ["unknown during the check", "went down during the check"])
+def test_a_check_interval_the_counter_cannot_measure_attributes_nothing(start_gateway, tmp_path,
+                                                                        router, case):
+    """Finding 2, the conservative side: while a check ran, the counter rose and then was
+    unreadable (or went down, a reset), so the check's share cannot be told. No kill of the
+    service run that spans that check is then attributed to memory, even after the counter
+    reads again with the rise."""
+    start = 0 if case == "unknown during the check" else 2
+    cg = FakeCgroup(tmp_path / "cg", events=EVENTS.format(kill=start))
+    tmp = cg.events.with_name(".check.tmp")
+    bad = "oom_kill many" if case == "unknown during the check" else f"oom_kill {start - 1}"
+    spoil = f"{cg.bump}; printf '{bad}\\n' > {tmp}; mv {tmp} {cg.events}; sleep 1.2"
+    gw, _ = oom_gateway(start_gateway, tmp_path, router, cg, check=once(tmp_path, spoil))
+    services_report(gw)
+    assert "out-of-memory counter: unknown: " in gw.stderr(), gw.stderr()
+    cg.write(EVENTS.format(kill=start + 1))  # readable again, holding the check's rise
+    wait_until(lambda: "readable again" in gw.stderr(), timeout_s=10)
+    entry = plain_kill_of_the_service(gw)
+    assert entry["last_exit"] == "killed by signal 9 (SIGKILL)", entry
+    assert entry["oom"]["service_kills"] == 0, entry
+
+
 COUNTER_READ_CAP = 64 * 1024
 
 
