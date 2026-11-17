@@ -158,9 +158,12 @@ class World:
                                               plan=str(self.plan_file)))
         self.node.chmod(0o755)
         self.helper = tmp_path / "secret"
-        self.helper.write_text(f"#!/bin/sh\nBP_SECRETS_DIR='{self.root}' "
+        self.helper_log = tmp_path / "helper.log"  # each read's service and name, no value
+        self.helper.write_text(f"#!/bin/sh\necho \"$*\" >> '{self.helper_log}'\n"
+                               f"BP_SECRETS_DIR='{self.root}' "
                                f"BP_PLACEHOLDERS='{PLACEHOLDERS}' exec '{INIT_SECRET}' \"$@\"\n")
         self.helper.chmod(0o755)
+        self.pause_log = tmp_path / "pauses.log"
 
     def plan(self, plan: dict) -> None:
         self.plan_file.write_text(json.dumps(plan))
@@ -173,6 +176,16 @@ class World:
             for name in ADDED_INSIDE_THE_FAKE:
                 call["env"].pop(name, None)
         return calls
+
+    def reads(self) -> list[str]:
+        """The reader's invocations, in order: `<service> <name>`."""
+        return self.helper_log.read_text().splitlines() if self.helper_log.exists() else []
+
+    def pauses(self) -> list[float]:
+        """The pauses a setup copy asked for, in seconds, in order (none was slept)."""
+        if not self.pause_log.exists():
+            return []
+        return [float(s) for s in self.pause_log.read_text().split()]
 
     def copy(self, script: Path, secrets_line: str, port: int | None = None) -> Path:
         text = script.read_text()
@@ -202,14 +215,58 @@ def world(tmp_path):
     return World(tmp_path)
 
 
-def setup_world(world: World, **kw) -> Path:
+# memory-setup's pause between attempts and the clock of a step's time limit: a setup copy
+# replaces both, so no test sleeps. Each pause asked for is logged and moves the copy's clock
+# on by as much, as a real pause would.
+SHIPPED_PAUSE = "PAUSE = time.sleep\n"
+SHIPPED_CLOCK = "CLOCK = time.monotonic\n"
+SHIPPED_CHECK_TIMEOUT = "CHECK_TIMEOUT_S = 120\n"
+FAKE_PAUSE = '''_PAUSED = []
+
+
+def PAUSE(seconds):
+    _PAUSED.append(seconds)
+    with open({log!r}, "a") as f:
+        f.write(f"{{seconds}}\\n")
+'''
+FAKE_CLOCK = "def CLOCK():\n    return time.monotonic() + sum(_PAUSED)\n"
+ATTEMPTS = 5
+PAUSES_S = (2, 4, 8, 16)
+RETRY_LINE = re.compile(r"^memory-setup: .* \(attempt \d+ of \d+\); .*$", re.M)
+
+
+def setup_world(world: World, check_timeout: int | None = None, **kw) -> Path:
     write_secrets(world.root, "memory-setup", {"memory-pg-password": PG_PASSWORD,
                                                "qdrant-api-key": QDRANT_KEY}, **kw)
-    return world.copy(SETUP, SETUP_SECRETS)
+    script = world.copy(SETUP, SETUP_SECRETS)
+    text = script.read_text()
+    for line in (SHIPPED_PAUSE, SHIPPED_CLOCK, SHIPPED_CHECK_TIMEOUT):
+        assert text.count(line) == 1, f"memory-setup: the constant line {line!r} moved"
+    text = text.replace(SHIPPED_PAUSE, FAKE_PAUSE.format(log=str(world.pause_log)))
+    text = text.replace(SHIPPED_CLOCK, FAKE_CLOCK)
+    if check_timeout is not None:
+        text = text.replace(SHIPPED_CHECK_TIMEOUT, f"CHECK_TIMEOUT_S = {check_timeout}\n")
+    script.write_text(text)
+    return script
 
 
 def steps(calls: list[dict]) -> list[str]:
     return [" ".join(c["argv"][2:]) for c in calls]
+
+
+def setup_env(world: World, store: str) -> dict[str, str]:
+    """What memory-setup gives each initialiser run for `store`: constants and one file."""
+    own = world.root / "memory-setup"
+    if store == "postgres":
+        return {**STORE_ENV, "CLAUDE_MEMORY_PG_PASSWORD_FILE": str(own / "memory-pg-password"),
+                "BPM_REQUIRED_VARS": "CLAUDE_MEMORY_PG_PASSWORD CLAUDE_MEMORY_PG_USER "
+                                     "CLAUDE_MEMORY_PG_DB"}
+    return {**STORE_ENV, "QDRANT_API_KEY_FILE": str(own / "qdrant-api-key"),
+            "BPM_REQUIRED_VARS": "QDRANT_API_KEY"}
+
+
+def retry_lines(proc: subprocess.CompletedProcess) -> list[str]:
+    return RETRY_LINE.findall(proc.stdout + proc.stderr)
 
 
 def no_value_in(*texts: str) -> None:
@@ -248,24 +305,166 @@ def test_setup_skips_a_store_that_is_already_complete(world):
     assert "memory-setup: postgres: already set up" in proc.stdout
 
 
-@pytest.mark.parametrize("plan, want_steps, rc", [
-    ({"postgres --check": [[1, "", 0]], "postgres": [[3, "", 0]]},
-     ["postgres --check", "postgres"], 3),
-    ({"postgres --check": [[2, "", 0]]}, ["postgres --check"], 2),
-    ({"postgres --check": [[3, "", 0]]}, ["postgres --check"], 3),
+@pytest.mark.parametrize("plan, want_steps, rc, last", [
+    ({"postgres --check": [[2, "", 0]]}, ["postgres --check"], 2,
+     "postgres: the check before the run exited 2; nothing was applied"),
+    ({"postgres --check": [[4, "", 0]]}, ["postgres --check"], 4,
+     "postgres: the check before the run exited 4; nothing was applied"),
+    ({"postgres --check": [[0, "", 0]], "qdrant --check": [[137, "", 0]]},
+     ["postgres --check", "qdrant --check"], 137,
+     "qdrant: the check before the run exited 137; nothing was applied"),
+    ({"postgres --check": [[1, "", 0]], "postgres": [[1, "", 0]]},
+     ["postgres --check", "postgres"], 1, "postgres: the initialiser exited 1"),
+    ({"postgres --check": [[1, "", 0]], "postgres": [[2, "", 0]]},
+     ["postgres --check", "postgres"], 2, "postgres: the initialiser exited 2"),
+    ({"postgres --check": [[1, "", 0]], "postgres": [[4, "", 0]]},
+     ["postgres --check", "postgres"], 4, "postgres: the initialiser exited 4"),
     ({"postgres --check": [[1, "", 0], [1, "postgres: missing table memory.x", 0]]},
-     ["postgres --check", "postgres", "postgres --check"], 1),
+     ["postgres --check", "postgres", "postgres --check"], 1,
+     "postgres: still incomplete after the run (the check exited 1)"),
+    ({"postgres --check": [[1, "", 0], [2, "", 0]]},
+     ["postgres --check", "postgres", "postgres --check"], 2,
+     "postgres: still incomplete after the run (the check exited 2)"),
     ({"postgres --check": [[0, "", 0]], "qdrant --check": [[1, "", 0], [1, "", 0]]},
-     ["postgres --check", "qdrant --check", "qdrant", "qdrant --check"], 1),
+     ["postgres --check", "qdrant --check", "qdrant", "qdrant --check"], 1,
+     "qdrant: still incomplete after the run (the check exited 1)"),
 ])
-def test_setup_stops_at_the_first_store_that_fails(world, plan, want_steps, rc):
+def test_setup_stops_at_the_first_store_that_fails(world, plan, want_steps, rc, last):
+    """Any status but the initialiser's 3 (a store error) is final at once: a refusal (2),
+    a check that still finds something missing (1), an unknown status; no retry, no pause."""
     script = setup_world(world)
     world.plan(plan)
     proc = world.run(script)
     assert proc.returncode == rc, proc.stdout + proc.stderr
     assert steps(world.calls()) == want_steps
     assert "done" not in proc.stdout
-    assert proc.stderr.strip().splitlines()[-1].startswith("memory-setup: ")
+    assert proc.stderr.strip().splitlines()[-1] == f"memory-setup: {last}"
+    assert world.pauses() == []
+    assert retry_lines(proc) == []
+
+
+# One store error (the initialiser's exit 3) on one step, then a clean answer: the step is
+# run again after the first pause, and the store's other steps run as they would have.
+@pytest.mark.parametrize("plan, want_steps, label", [
+    ({"postgres --check": [[3, "", 0], [0, "", 0]]},
+     ["postgres --check", "postgres --check", "qdrant --check"],
+     "postgres: the check before the run"),
+    ({"postgres --check": [[3, "", 0], [1, "", 0], [0, "", 0]]},
+     ["postgres --check", "postgres --check", "postgres", "postgres --check", "qdrant --check"],
+     "postgres: the check before the run"),
+    ({"postgres --check": [[1, "", 0], [0, "", 0]], "postgres": [[3, "", 0], [0, "", 0]]},
+     ["postgres --check", "postgres", "postgres", "postgres --check", "qdrant --check"],
+     "postgres: the run"),
+    ({"postgres --check": [[1, "", 0], [3, "", 0], [0, "", 0]]},
+     ["postgres --check", "postgres", "postgres --check", "postgres --check", "qdrant --check"],
+     "postgres: the check after the run"),
+    ({"qdrant --check": [[1, "", 0], [0, "", 0]], "qdrant": [[3, "", 0], [0, "", 0]]},
+     ["postgres --check", "qdrant --check", "qdrant", "qdrant", "qdrant --check"],
+     "qdrant: the run"),
+])
+def test_setup_retries_a_store_error_once_then_completes(world, plan, want_steps, label):
+    script = setup_world(world)
+    world.plan(plan)
+    proc = world.run(script, HOSTILE)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert steps(world.calls()) == want_steps
+    assert retry_lines(proc) == [
+        f"memory-setup: {label} exited 3 (attempt 1 of {ATTEMPTS}); trying again in 2 s"]
+    assert world.pauses() == [2]
+    assert "memory-setup: done: postgres and qdrant are set up" in proc.stdout
+    # Each secret is read once, before any store; a retry reads none again and gets the same
+    # constants and the same one file, never a value.
+    assert world.reads() == ["memory-setup memory-pg-password", "memory-setup qdrant-api-key"]
+    for call in world.calls():
+        store = call["argv"][2]
+        assert call["env"] == setup_env(world, store), call["argv"]
+        assert call["argv"][:2] == [str(world.node), INIT_JS] and call["stdin_devnull"]
+    no_value_in(proc.stdout, proc.stderr, world.log.read_text().replace(str(world.root), ""))
+
+
+# A store error on every attempt: exactly ATTEMPTS runs of that step, the pauses between
+# them, then exit 3 with the message a single failure gave before.
+@pytest.mark.parametrize("plan, before, step, label, last", [
+    ({"postgres --check": [[3, "", 0]]}, [], "postgres --check",
+     "postgres: the check before the run",
+     "postgres: the check before the run exited 3; nothing was applied"),
+    ({"postgres --check": [[1, "", 0]], "postgres": [[3, "", 0]]}, ["postgres --check"],
+     "postgres", "postgres: the run", "postgres: the initialiser exited 3"),
+    ({"postgres --check": [[1, "", 0], [3, "", 0]]}, ["postgres --check", "postgres"],
+     "postgres --check", "postgres: the check after the run",
+     "postgres: still incomplete after the run (the check exited 3)"),
+    ({"qdrant --check": [[3, "", 0]]}, ["postgres --check"], "qdrant --check",
+     "qdrant: the check before the run",
+     "qdrant: the check before the run exited 3; nothing was applied"),
+])
+def test_setup_gives_up_with_exit_3_after_every_attempt_failed(world, plan, before, step,
+                                                               label, last):
+    script = setup_world(world)
+    world.plan(plan)
+    proc = world.run(script, HOSTILE)
+    assert proc.returncode == 3, proc.stdout + proc.stderr
+    assert steps(world.calls()) == before + [step] * ATTEMPTS
+    assert world.pauses() == list(PAUSES_S)
+    assert retry_lines(proc) == [
+        f"memory-setup: {label} exited 3 (attempt {n} of {ATTEMPTS}); trying again in {s} s"
+        for n, s in enumerate(PAUSES_S, start=1)]
+    assert proc.stderr.strip().splitlines()[-1] == f"memory-setup: {last}"
+    assert "done" not in proc.stdout
+    assert world.reads() == ["memory-setup memory-pg-password", "memory-setup qdrant-api-key"]
+    no_value_in(proc.stdout, proc.stderr, world.log.read_text().replace(str(world.root), ""))
+
+
+def test_setup_retries_only_within_the_step_s_time_limit(world):
+    """The pauses come out of the step's own time limit, never added to it: with 10 s, the
+    third pause (8 s, after 2 + 4) would end past it, so the third failure is the last."""
+    script = setup_world(world, check_timeout=10)
+    world.plan({"postgres --check": [[3, "", 0]]})
+    proc = world.run(script)
+    assert proc.returncode == 3, proc.stdout + proc.stderr
+    assert steps(world.calls()) == ["postgres --check"] * 3
+    assert world.pauses() == [2, 4]
+    assert retry_lines(proc)[-1] == (
+        f"memory-setup: postgres: the check before the run exited 3 (attempt 3 of {ATTEMPTS}); "
+        "no time is left in this step to try again")
+    assert proc.stderr.strip().splitlines()[-1] == (
+        "memory-setup: postgres: the check before the run exited 3; nothing was applied")
+
+
+def test_setup_does_not_retry_a_step_that_ran_out_of_time(world):
+    script = setup_world(world, check_timeout=1)
+    world.plan({"postgres --check": [[0, "", 5]]})
+    proc = world.run(script)
+    assert proc.returncode == 3, proc.stdout + proc.stderr
+    assert steps(world.calls()) == ["postgres --check"]
+    assert "memory-setup: postgres: the initialiser did not finish in time" in proc.stderr
+    assert world.pauses() == [] and retry_lines(proc) == []
+
+
+def test_setup_does_not_retry_an_initialiser_it_cannot_run(world):
+    script = setup_world(world)
+    world.node.unlink()
+    proc = world.run(script)
+    assert proc.returncode == 3, proc.stdout + proc.stderr
+    assert "memory-setup: postgres: cannot run the initialiser: FileNotFoundError" in proc.stderr
+    assert world.pauses() == [] and retry_lines(proc) == []
+
+
+def test_setup_retry_constants_are_fixed_in_the_launcher():
+    """5 attempts, 2-4-8-16 s apart: 30 s of pauses, a quarter of a check's 120 s limit.
+    Constants, never a variable (owner ruling); the existing scan proves no variable is read."""
+    import ast
+    values = {}
+    for node in ast.parse(SETUP.read_text()).body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and \
+                isinstance(node.targets[0], ast.Name):
+            try:
+                values[node.targets[0].id] = ast.literal_eval(node.value)
+            except ValueError:
+                pass
+    assert values["ATTEMPTS"] == ATTEMPTS
+    assert values["PAUSES_S"] == PAUSES_S
+    assert len(values["PAUSES_S"]) == values["ATTEMPTS"] - 1
+    assert sum(values["PAUSES_S"]) * 4 <= values["CHECK_TIMEOUT_S"] <= values["APPLY_TIMEOUT_S"]
 
 
 def test_setup_gives_node_only_constants_and_one_credential_file_per_store(world):

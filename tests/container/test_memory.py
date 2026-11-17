@@ -300,6 +300,38 @@ def test_memory_stays_red_until_a_killed_setup_has_completed(stack):
     wait_for(lambda: stack.http("/healthz")[0] == 200, 120, "/healthz to be 200 again")
 
 
+def test_memory_setup_retries_a_store_that_fails_for_a_moment(stack):
+    """A store error is retried, not fatal: with qdrant paused (it accepts the connection and
+    never answers), the initialiser's Qdrant check runs out of its own 15 s request limit and
+    exits 3; memory-setup logs one line per retry and, once qdrant is unpaused, completes with
+    exit 0 and no credential in its log."""
+    stack.wait_healthy()
+    before = stack.logs("memory-setup")
+    first_retry = ("memory-setup: qdrant: the check before the run exited 3 (attempt 1 of 5); "
+                   "trying again in 2 s")
+    assert first_retry not in before, before[-2000:]
+    stack.compose("pause", "qdrant", check=True, timeout_s=60)
+    try:
+        # Plain docker start: compose would wait for qdrant's health first.
+        subprocess.run(["docker", "start", inspect(stack, "memory-setup", "{{.Id}}")],
+                       capture_output=True, text=True, timeout=60, check=True)
+        wait_for(lambda: first_retry in stack.logs("memory-setup"), 90,
+                 "memory-setup's first retry")
+    finally:
+        stack.compose("unpause", "qdrant", check=True, timeout_s=60)
+    assert stack.wait_exited("memory-setup", timeout_s=180) == 0, stack.logs("memory-setup")
+    after = stack.logs("memory-setup")
+    # Counted, not sliced: the log holds the first start's run too.
+    for line in ("memory-setup: postgres: already set up", "memory-setup: qdrant: already set up",
+                 "memory-setup: done: postgres and qdrant are set up"):
+        assert after.count(line) == before.count(line) + 1, (line, after[-3000:])
+    assert after.count(first_retry) >= 1, after[-3000:]
+    for value in (read_secret(stack, "memory-setup", "memory-pg-password"),
+                  read_secret(stack, "memory-setup", "qdrant-api-key")):
+        assert value not in after, "a credential is in memory-setup's log"
+    stack.wait_healthy()
+
+
 PLACEHOLDER = "changeme"
 # Writes one value into memory's directory as init would leave it (0440, group 7009),
 # from init's image, which owns /secrets; the value comes on stdin.
