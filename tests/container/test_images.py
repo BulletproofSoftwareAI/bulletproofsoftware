@@ -392,11 +392,15 @@ def test_long_running_roles_start_their_supervisor_or_server():
                                    "caddyfile"], entrypoint="/usr/bin/caddy",
                      env={"HOME": "/tmp", "XDG_CONFIG_HOME": "/tmp/c", "XDG_DATA_HOME": "/tmp/d"})
     assert proc.returncode == 0 and "Valid configuration" in proc.stdout + proc.stderr, proc
-    # Nothing of s6, and nothing of the home app, is left in -front.
+    # Nothing of s6, and nothing of the home app, is left in -front. The one `venv` that
+    # stays is the standard library's own module of that name, part of the base's Python
+    # (found by the first container run of this test, 2026-11-17): it is no virtual
+    # environment, so exactly that path is excepted and any other `venv` still fails.
     proc = run_image(image, user, ["-c",
                                    "find / -xdev \\( -name 's6*' -o -name 'execline*' -o -name "
                                    "'bphome*' -o -name 'venv' -o -name '*.woff2' \\) "
-                                   "-not -path '/proc/*' 2>/dev/null; "
+                                   "-not -path '/proc/*' -not -path '/usr/lib/python3.14/venv' "
+                                   "2>/dev/null; "
                                    "for p in /init /package /command /etc/s6-overlay /run/service "
                                    "/opt/bp/libexec /opt/bp/home /opt/bp/bphome /opt/bp/services; "
                                    "do test -e $p && echo present $p; done; echo end"])
