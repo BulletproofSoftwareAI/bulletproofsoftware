@@ -154,9 +154,20 @@ def test_managed_settings_not_writable_by_the_image_users(user):
     assert lines[-3:] == ["0:0:755", "0:0:644", "managed-settings.json"], proc.stdout
 
 
+def known_seed_files() -> list[str]:
+    """The paths the image build's settings-source search lets through (its `known=` list)."""
+    text = re.sub(r"\\\n", " ", (REPO_ROOT / "images" / "workspace" / "Dockerfile").read_text())
+    m = re.search(r'seedp=(\S+); +known="([^"]*)"', text)
+    assert m, "the Dockerfile's settings-source search has no known= list"
+    paths = [p.replace("$seedp", m.group(1)) for p in m.group(2).split()]
+    assert len(paths) == 4 and all(p.startswith("/opt/bp/claude-seed/") for p in paths), paths
+    return paths
+
+
 def test_no_other_claude_code_settings_source_in_the_image():
     """The image holds one Claude Code settings file, the managed one: no managed-settings.d/,
-    no managed-mcp.json, no .claude directory, .claude.json or .mcp.json anywhere, no
+    no managed-mcp.json, no .claude directory, .claude.json or .mcp.json anywhere (but the
+    plugin seed's four known files, which the build names), no
     settings.json or settings.local.json in the user and project places, and no Claude Code,
     Anthropic or proxy variable in the image's environment (a shell's environment would be
     overridden by managed env, but nothing should be there). Searched as root so no directory
@@ -170,7 +181,11 @@ def test_no_other_claude_code_settings_source_in_the_image():
     proc = run_image(image, "0:0", script)
     assert proc.returncode == 0, proc.stderr
     found, user_files, environment = proc.stdout.split("---\n")
-    assert found.split() == [MANAGED_PATH], found
+    # Besides the managed file, exactly the plugin seed's known files that the image build's own
+    # search names (an MCP declaration of context-guard and three governance test fixtures; see
+    # docs/m4-test-rules.md, "Merge of S4 and S5"). Read from the build step, so the two lists
+    # cannot drift apart.
+    assert sorted(found.split()) == sorted([MANAGED_PATH, *known_seed_files()]), found
     assert user_files.split() == [], user_files
     names = {line.split("=", 1)[0] for line in environment.splitlines() if "=" in line}
     leaked = {n for n in names if n.upper().startswith(("CLAUDE", "ANTHROPIC", "DISABLE_"))

@@ -502,6 +502,11 @@ the file list would mean restaging governance from GitHub, which this slice does
   `test_the_settings_search_excepts_exactly_the_known_seed_files` (`tests/unit/test_managed_settings.py`):
   the list equals `KNOWN_SEED_FILES`, and each entry is a plugin-root MCP declaration or a
   `managed-settings*.json` under `tests/fixtures`.
+- **The container test `test_no_other_claude_code_settings_source_in_the_image`**
+  (`tests/container/test_workspace_managed_settings.py`, not run by this builder) expected the
+  image-wide search to find the managed file alone. It now expects the managed file plus exactly
+  the build step's `known=` list, read from the Dockerfile so the two cannot drift apart. Without
+  this it fails on the merged image for the same four files.
 
 ### Added
 
