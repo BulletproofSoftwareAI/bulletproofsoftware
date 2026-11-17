@@ -48,6 +48,11 @@ LIGHTS: tuple[LightSpec, ...] = (
     LightSpec("metrics-engine", "Metrics engine", "metrics-engine",
               "Run docker compose logs metrics-engine to see why, then docker compose up -d "
               "metrics-engine"),
+    # Task 2.3: bpcd's own check (the ledger readable, the summary gate on, timestamping off)
+    # through compliance's own container's gateway.
+    LightSpec("compliance", "Compliance", "compliance",
+              "Run docker compose logs compliance to see why, then docker compose up -d "
+              "compliance"),
     LightSpec("docs-portal", "Documentation portal", "docs-portal",
               "Run docker compose logs docs-portal to see why, then docker compose up -d "
               "docs-portal"),

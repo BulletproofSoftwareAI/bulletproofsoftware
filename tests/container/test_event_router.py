@@ -38,8 +38,9 @@ SERVICE = "event-router"
 UID = "7100"
 # One light per long-running container, plus first-start (plan Revision 8, step A); Task 2.7
 # added a2a-gateway's, Task 2.5 metrics-engine's, Task 2.10 docs-portal's, Task 2.8
-# runtime-security's, Task 2.2 memory's and memory-dashboard's: 8 + 3 + 2 = 13.
-LIGHTS = 13
+# runtime-security's, Task 2.3 compliance's, Task 2.2 memory's and memory-dashboard's:
+# 8 + 3 + 1 + 2 = 14.
+LIGHTS = 14
 
 
 def router_token(stack) -> str:

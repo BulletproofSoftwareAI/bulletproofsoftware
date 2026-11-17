@@ -97,6 +97,89 @@
         }
       ]
     },
+    "compliance": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": null,
+      "container_name": "bulletproofsoftware-compliance",
+      "depends_on": {
+        "init": {
+          "condition": "service_completed_successfully",
+          "required": true
+        }
+      },
+      "entrypoint": null,
+      "environment": {
+        "BP_GATEWAY_ALLOW": "front",
+        "BP_GATEWAY_FORWARD": "8180:8740",
+        "BP_SERVICE": "compliance"
+      },
+      "group_add": [
+        "7011"
+      ],
+      "healthcheck": {
+        "interval": "10s",
+        "retries": 6,
+        "start_period": "30s",
+        "test": [
+          "CMD",
+          "/opt/bp/bin/healthcheck"
+        ],
+        "timeout": "5s"
+      },
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-python-services:dev",
+      "init": true,
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "environment",
+        "group_add",
+        "healthcheck",
+        "image",
+        "init",
+        "networks",
+        "pull_policy",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "networks": {
+        "internal": null
+      },
+      "pull_policy": "never",
+      "read_only": true,
+      "restart": "unless-stopped",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7104:7104",
+      "volumes": [
+        {
+          "source": "compliance-data",
+          "target": "/data/compliance",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "secrets",
+          "target": "/secrets/compliance",
+          "type": "volume",
+          "volume": {
+            "subpath": "compliance"
+          }
+        }
+      ]
+    },
     "docs-portal": {
       "cap_drop": [
         "ALL"
@@ -482,6 +565,7 @@
         "7008",
         "7009",
         "7010",
+        "7011",
         "7012",
         "7013",
         "7015",
@@ -574,6 +658,12 @@
           "read_only": true,
           "source": "runtime-security-data",
           "target": "/mnt/volumes/runtime-security-data",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "compliance-data",
+          "target": "/mnt/volumes/compliance-data",
           "type": "volume"
         }
       ]
@@ -1359,6 +1449,9 @@
     }
   },
   "volumes": {
+    "compliance-data": {
+      "name": "bulletproofsoftware_compliance-data"
+    },
     "event-router-data": {
       "name": "bulletproofsoftware_event-router-data"
     },

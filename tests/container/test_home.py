@@ -31,7 +31,7 @@ S6_SVC = "/command/s6-svc"
 # Plan Revision 8: one light per long-running container (the python-services light is gone),
 # plus first-start, which reads the store steps' markers (step A).
 LIGHT_NAMES = ["first-start", "postgres", "qdrant", "valkey", "event-router", "a2a-gateway",
-               "runtime-security", "metrics-engine", "docs-portal",
+               "runtime-security", "metrics-engine", "compliance", "docs-portal",
                "memory", "memory-dashboard", "workspace", "front"]
 # Lights whose own check uses a store (Task 2.2, M7: memory runs the initialiser's --check for
 # both stores; M8: memory-dashboard's check needs its /health to see both connected), so
@@ -223,7 +223,7 @@ def test_light_red_when_service_stopped(stack):
         assert signal_service(stack, "event-router", "CONT")
     wait_light(stack, "event-router", "Healthy")
     wait_all_healthy(stack)
-    assert stack.http("/healthz") == (200, "healthz: ok: 13 of 13 services healthy\n")
+    assert stack.http("/healthz") == (200, "healthz: ok: 14 of 14 services healthy\n")
 
 
 def test_panel_isolated_when_source_down(stack):
@@ -236,7 +236,8 @@ def test_panel_isolated_when_source_down(stack):
     covers = {"postgres": ["postgres"], "qdrant": ["qdrant"], "valkey": ["valkey"],
               "event-router": ["event-router"], "a2a-gateway": ["a2a-gateway"],
               "runtime-security": ["runtime-security"],
-              "metrics-engine": ["metrics-engine"], "docs-portal": ["docs-portal"],
+              "metrics-engine": ["metrics-engine"], "compliance": ["compliance"],
+              "docs-portal": ["docs-portal"],
               "memory": ["memory"], "memory-dashboard": ["memory-dashboard"],
               "workspace": ["workspace"]}
     for service, names in covers.items():

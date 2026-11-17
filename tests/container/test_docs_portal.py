@@ -43,9 +43,9 @@ UID = "7105"
 # Its secret group (secret-groups) and the work group (volume-owners: work 7400:7300 0750).
 GROUPS = {"7015", "7300"}
 # One light per long-running container, plus first-start (plan Revision 8, step A); Task 2.10
-# added docs-portal's (with 2.7's a2a-gateway, 2.5's metrics-engine, 2.8's runtime-security: 11;
-# with Task 2.2's memory and memory-dashboard: 13).
-LIGHTS = 13
+# added docs-portal's (with 2.7's a2a-gateway, 2.5's metrics-engine, 2.8's runtime-security,
+# 2.3's compliance and Task 2.2's memory and memory-dashboard: 8 + 3 + 1 + 2 = 14).
+LIGHTS = 14
 README = b"# Demo project\n\nHello from **the work folder**.\n"
 GUIDE = b"# Guide\n\n<script>alert(1)</script>\n\n[click](javascript:alert(1))\n"
 SEED = "set -eu; mkdir -p /work/demo-project/docs; cat > /work/demo-project/{name}"

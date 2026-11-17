@@ -16,7 +16,7 @@
 # First-party components are exempt from the 14-day cooldown (owner, 2026-11-08); third-party
 # bases and tools are not. codehardener ships as its own stack (Q4) and .github is not a component.
 # Refs read from the remote with git ls-remote on 2026-11-14; process-knowledge-mcp's
-# again on 2026-11-17 (v1.0.5).
+# again on 2026-11-17 (v1.0.5), and compliance's on 2026-11-17 (v0.1.0.dev11).
 
 [components.a2a-gateway]
 # main 75ad8b1f6a19 is ahead of the tag
@@ -34,12 +34,15 @@ commit = "cc5bf48d30d2f02c0a071bc29fffb60d010dae96"
 containers = ["node-services"]
 
 [components.compliance]
-# main b719afa7fc5c is ahead of the tag. Its only tags are .dev pre-releases; this is the latest one.
+# main is at the tag commit (2026-11-17). Its only tags are .dev pre-releases; v0.1.0.dev11 is
+# the latest, released for Task 2.3 (unattended resumable init from files, /readyz, the
+# read-only summary credential).
 # bpcd runs in python-services; bpc and its MCP server run in workspace for the plugin.
 repo = "BulletproofSoftwareAI/bulletproof-compliance"
-tag = "v0.1.0.dev10"
-commit = "6226b681bbda439ebfb5640f2f0af29d278adadb"
+tag = "v0.1.0.dev11"
+commit = "ff7c5f316434c0a7c34143e712509486ec6217cd"
 containers = ["python-services", "workspace"]
+build = "build/components/compliance.sh"
 
 [components.conductor-dev]
 # main is at the tag commit

@@ -277,10 +277,10 @@ def test_the_role_dockerfiles_parse():
 
 # Every component with a build/components/NAME.files listing (Task 2.7 added a2a-gateway,
 # Task 2.5 metrics-engine, Task 2.10 docs-portal, Task 2.8 runtime-security, Task 2.2
-# memory: 5 + 1 = 6). Each is staged at its lock commit; the one under test gets ``commit``
-# and ``skip``.
-STAGED_NAMES = ["a2a-gateway", "docs-portal", "event-router", "memory", "metrics-engine",
-                "runtime-security"]
+# memory, Task 2.3 compliance: 5 + 1 + 1 = 7). Each is staged at its lock commit; the one
+# under test gets ``commit`` and ``skip``.
+STAGED_NAMES = ["a2a-gateway", "compliance", "docs-portal", "event-router", "memory",
+                "metrics-engine", "runtime-security"]
 STAGED = tuple(STAGED_NAMES)
 
 

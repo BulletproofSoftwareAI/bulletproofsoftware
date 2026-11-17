@@ -98,7 +98,7 @@ services:
     # chgrp each secret to its service.
     user: "7000:7000"
     group_add: ["7001", "7002", "7003", "7004", "7005", "7006", "7007", "7008", "7009", "7010",
-                "7012", "7013", "7015", "7017"]
+                "7011", "7012", "7013", "7015", "7017"]
     # init touches no service over the network: it generates the secrets the
     # stores read, so it ends before they start. The steps that talk to a store
     # run in firststart, below.
@@ -120,6 +120,7 @@ services:
       - {type: volume, source: work, target: /mnt/volumes/work, read_only: true}
       - {type: volume, source: state, target: /mnt/volumes/state, read_only: true}
       - {type: volume, source: runtime-security-data, target: /mnt/volumes/runtime-security-data, read_only: true}
+      - {type: volume, source: compliance-data, target: /mnt/volumes/compliance-data, read_only: true}
 
   # firststart (Task 2.1): the second one-shot, on the init image. `init stores`
   # runs each store step (/opt/bp/lib/firststart-stores/NN-<name>.sh) once and
@@ -351,7 +352,8 @@ services:
       # bpinit: the one copy of the secret helper and placeholder list.
       # bpcomponents: component sources staged at their components.lock commits
       # (python3 build/stage_component.py event-router, then metrics-engine, then
-      # python3 build/stage_component.py docs-portal; git-ignored).
+      # python3 build/stage_component.py docs-portal, then
+      # python3 build/stage_component.py compliance; git-ignored).
       additional_contexts:
         bpbuild: ./build
         bpinit: ./images/init/rootfs
@@ -412,6 +414,25 @@ services:
       - {type: volume, source: metrics-engine-data, target: /data/metrics-engine}
       - {type: volume, source: secrets, target: /secrets/metrics-engine, read_only: true, volume: {subpath: metrics-engine}}
     depends_on: {<<: *after-init, event-router: {condition: service_healthy}}
+
+  # compliance (Task 2.3) in its own container (plan Revision 8): bulletproof-compliance's
+  # server, bpcd, on 127.0.0.1:8740 inside it, reached only through its gateway's relay on
+  # :8180, by front (Caddy's /api/compliance/ routes). Its ledger, keys and documents are on
+  # compliance-data; its secrets directory holds its own admin password, TOTP secret and the
+  # two bpcd tokens init derived (ingest bpci_, read-only summary bpcr_), copied nowhere.
+  # Nothing here chooses where it sends a credential: its address, data directory and
+  # secret paths are constants of its service files. Timestamping is off and no GitHub
+  # token is given, so it makes no outbound request (owner ruling 2026-11-17).
+  compliance:
+    <<: *python-service
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-compliance
+    user: "7104:7104"
+    group_add: ["7011"]
+    environment: {BP_SERVICE: compliance, BP_GATEWAY_FORWARD: "8180:8740", BP_GATEWAY_ALLOW: "front"}
+    volumes:
+      - {type: volume, source: compliance-data, target: /data/compliance}
+      - {type: volume, source: secrets, target: /secrets/compliance, read_only: true, volume: {subpath: compliance}}
+    depends_on: {<<: *after-init}
 
   # docs-portal (Task 2.10) in its own container (plan Revision 8): the documentation
   # portal on 127.0.0.1:8094 inside it, reached only through its gateway's relay on :8180,
@@ -642,3 +663,5 @@ volumes:
   state: {}
   # runtime-security's SQLite databases and reports (Task 2.8).
   runtime-security-data: {}
+  # compliance's bpcd: its ledger, keys and documents, and the origin file (Task 2.3).
+  compliance-data: {}

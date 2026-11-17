@@ -32,6 +32,7 @@ SECRET = ROOTFS / "lib" / "secret"
 STEP = ROOTFS / "lib" / "firststart" / "10-secrets.sh"
 SHARED_STEP = ROOTFS / "lib" / "firststart" / "20-shared-secrets.sh"
 TOKEN_STEP = ROOTFS / "lib" / "firststart" / "30-qdrant-token.sh"
+PREFIX_STEP = ROOTFS / "lib" / "firststart" / "15-prefixed-secrets.sh"
 QDRANT_TOKEN = ROOTFS / "lib" / "qdrant-token"
 RUNNER = ROOTFS / "bin" / "init"
 STORE_STEPS = ROOTFS / "lib" / "firststart-stores"
@@ -92,6 +93,8 @@ class Env:
         self.shared.write_text("# service name to-service\n")
         self.derived = tmp / "derived-secrets"
         self.derived.write_text("# service name\n")
+        self.prefixed = tmp / "prefixed-secrets"
+        self.prefixed.write_text("# service name from-name prefix\n")
         self.extra: dict[str, str] = {}
         # What a wrapper's test copy runs (WRAPPERS): the script per helper name, and the
         # interpreter per wrapper (the PG wrappers keep the shipped venv path by default).
@@ -105,7 +108,8 @@ class Env:
         env.update(BP_SECRETS_DIR=str(self.root), BP_SECRET_GROUPS=str(self.groups),
                    BP_PLACEHOLDERS=str(PLACEHOLDERS), BP_SECRETS_LIST=str(self.list),
                    BP_SECRET=str(SECRET), BP_SHARED_SECRETS=str(self.shared),
-                   BP_DERIVED_SECRETS=str(self.derived), BP_PYTHON=sys.executable)
+                   BP_DERIVED_SECRETS=str(self.derived), BP_PYTHON=sys.executable,
+                   BP_PREFIXED_SECRETS=str(self.prefixed))
         env.update(self.extra)
         return env
 
@@ -289,7 +293,8 @@ def test_runner_runs_the_real_steps(env, tmp_path):
     assert (env.root / "bphome" / "postgres-superuser").read_text() == \
         (env.root / "postgres" / "superuser").read_text()
     assert (env.root / "bphome" / "qdrant-token").is_file()
-    assert proc.stderr.splitlines()[-1] == "init: first start complete (4 steps)"
+    # Task 2.3 added 15-prefixed-secrets.sh (an empty table here: nothing to store).
+    assert proc.stderr.splitlines()[-1] == "init: first start complete (5 steps)"
     health = env.run(HEALTH)
     assert (health.returncode, health.stdout) == (0, "healthcheck: ok: 4 secrets in place\n")
 
@@ -581,7 +586,10 @@ def test_shipped_tables_name_the_bphome_credentials():
                                       ["memory-dashboard", "read-token", "bphome"]]
     assert ["metrics-engine", "api-token"] in rows("secrets")
     assert ["project-state", "token"] in rows("secrets")
-    assert rows("derived-secrets") == [[service, "qdrant-token"] for service, _ in TOKENS]
+    # The Qdrant tokens step 30 derives (bphome's, Task 2.2 memory-dashboard's), then the two
+    # tokens step 15 derives from compliance's seeds (Task 2.3, prefixed-secrets).
+    assert rows("derived-secrets") == [[service, "qdrant-token"] for service, _ in TOKENS] + [
+        ["compliance", "ingest-token"], ["compliance", "summary-token"]]
     assert ["postgres", "bp-health"] in rows("secrets") and ["valkey", "health"] in rows("secrets")
     script = QDRANT_TOKEN.read_text()
     assert script.startswith("#!/usr/bin/python3 -I\n") and os.access(QDRANT_TOKEN, os.X_OK)
@@ -590,8 +598,9 @@ def test_shipped_tables_name_the_bphome_credentials():
         (service, json.dumps(claims)) for service, claims in TOKENS]
 
 
-@pytest.mark.parametrize("script", [RUNNER, HEALTH, STEP, SHARED_STEP, TOKEN_STEP, QDRANT_STEP,
-                                    QDRANT_CHECK, PG_STEP, PG_CHECK], ids=lambda p: p.name)
+@pytest.mark.parametrize("script", [RUNNER, HEALTH, STEP, SHARED_STEP, TOKEN_STEP, PREFIX_STEP,
+                                    QDRANT_STEP, QDRANT_CHECK, PG_STEP, PG_CHECK],
+                         ids=lambda p: p.name)
 def test_init_shell_scripts_are_posix_sh_and_clean_under_shellcheck(script):
     assert script.read_text().startswith("#!/bin/sh\n")
     assert os.access(script, os.X_OK)
@@ -1855,3 +1864,135 @@ def test_a_shipped_wrapper_ignores_variables_that_name_code(env, script):
                           text=True, timeout=60)
     assert not ran.exists(), "a variable chose the code the step ran"
     assert proc.returncode == 2, (proc.returncode, proc.stderr)
+
+
+# --- 15-prefixed-secrets.sh (Task 2.3) ------------------------------------------------
+#
+# A service that reads a token in its own format, "<prefix>_<43 base64url characters>"
+# (bpcd: bpci_ ingest, bpcr_ read-only summary), gets it from a generated seed in its own
+# directory: the step stores <service>/<name> as "<prefix>_" and the seed, with the same
+# group, mode and keep or replace rules as every derived secret (secret --put).
+
+
+def prefixed_env(env: Env) -> None:
+    env.groups.write_text(env.groups.read_text() + f"compliance {env.gid}\n")
+    env.list.write_text("compliance ingest-seed\ncompliance summary-seed\n")
+    env.prefixed.write_text("# service name from-name prefix\n"
+                            "compliance ingest-token ingest-seed bpci\n"
+                            "  compliance summary-token summary-seed bpcr  \n")
+    assert env.run(STEP).returncode == 0
+
+
+def test_prefixed_step_stores_prefix_and_seed_and_a_rerun_keeps_it(env):
+    prefixed_env(env)
+    proc = env.run(PREFIX_STEP)
+    assert (proc.returncode, proc.stdout) == (0, ""), proc.stderr
+    assert proc.stderr.splitlines() == ["secret: stored compliance/ingest-token",
+                                        "secret: stored compliance/summary-token"]
+    for name, seed, prefix in (("ingest-token", "ingest-seed", "bpci"),
+                               ("summary-token", "summary-seed", "bpcr")):
+        value = (env.root / "compliance" / seed).read_text()
+        path = env.root / "compliance" / name
+        token = path.read_text()
+        # bpcd's token file format: the prefix, "_" and 43 base64url characters, no newline.
+        assert token == f"{prefix}_{value}" and re.fullmatch(rf"{prefix}_[A-Za-z0-9_-]{{43}}", token)
+        assert (stat.S_IMODE(path.stat().st_mode), path.stat().st_gid) == (0o440, env.gid)
+        assert value not in proc.stderr and token not in proc.stderr
+    again = env.run(PREFIX_STEP)
+    assert again.stderr.splitlines() == ["secret: kept compliance/ingest-token",
+                                         "secret: kept compliance/summary-token"]
+    # A rotated seed gives a new token on the next start.
+    seed = env.root / "compliance" / "ingest-seed"
+    seed.chmod(0o640)
+    seed.write_text("S" * 43)
+    seed.chmod(0o440)
+    rotated = env.run(PREFIX_STEP)
+    assert rotated.stderr.splitlines()[0] == "secret: replaced compliance/ingest-token"
+    assert (env.root / "compliance" / "ingest-token").read_text() == "bpci_" + "S" * 43
+
+
+def test_prefixed_step_runs_in_order_with_the_real_steps_and_the_healthcheck_checks_it(env):
+    """The runner runs it after 10-secrets.sh (which makes the seeds) and before
+    20-shared-secrets.sh (which may copy a token); the init healthcheck checks each token
+    as a derived secret (derived-secrets)."""
+    prefixed_env(env)
+    env.derived.write_text("compliance ingest-token\ncompliance summary-token\n")
+    names = sorted(p.name for p in (ROOTFS / "lib" / "firststart").iterdir())
+    assert names.index("10-secrets.sh") < names.index(PREFIX_STEP.name) < names.index(
+        "20-shared-secrets.sh")
+    for step in (STEP, PREFIX_STEP, SHARED_STEP):
+        assert env.run(step).returncode == 0, step.name
+    ok = env.run(HEALTH)
+    assert (ok.returncode, ok.stdout) == (0, "healthcheck: ok: 4 secrets in place\n"), ok.stderr
+    (env.root / "compliance" / "summary-token").unlink()
+    proc = env.run(HEALTH)
+    assert proc.returncode == 1 and "compliance/summary-token is not usable" in proc.stdout
+
+
+def test_prefixed_step_accepts_an_empty_table(env):
+    proc = env.run(PREFIX_STEP)
+    assert (proc.returncode, proc.stdout, proc.stderr) == (0, "", "")
+
+
+@pytest.mark.parametrize("content, code, message", [
+    (None, 2, "prefixed-secrets table {table} is missing"),
+    ("compliance ingest-token ingest-seed\n", 2, "malformed line 1"),
+    ("compliance ingest-token ingest-seed bpci extra\n", 2, "malformed line 1"),
+    ("compliance ingest-token ingest-seed BPCI\n", 2, "malformed line 1"),
+    ("compliance ingest-token ingest-seed bp_ci\n", 2, "malformed line 1"),
+    ("compliance ingest-token ingest-token bpci\n", 2, "malformed line 1"),
+    ("compliance ingest-token ingest-seed bpci\ncompliance x\n", 2, "malformed line 2"),
+    ("compliance ingest-token absent-seed bpci\n", 4, "secret compliance/absent-seed is absent"),
+], ids=["missing", "three-fields", "five-fields", "upper-prefix", "prefix-underscore",
+        "name-is-seed", "second-line-bad", "absent-seed"])
+def test_prefixed_step_refuses_a_bad_row_or_an_absent_seed(env, content, code, message):
+    """A malformed table is refused whole, before any token is stored."""
+    prefixed_env(env)
+    if content is None:
+        env.prefixed.unlink()
+    else:
+        env.prefixed.write_text(content)
+    proc = env.run(PREFIX_STEP)
+    assert proc.returncode == code, proc.stderr
+    assert message.format(table=env.prefixed) in proc.stderr
+    assert not (env.root / "compliance" / "ingest-token").exists()
+
+
+def test_prefixed_step_refuses_a_placeholder_or_linked_seed(env):
+    prefixed_env(env)
+    seed = env.root / "compliance" / "ingest-seed"
+    seed.chmod(0o640)
+    seed.write_text("changeme")
+    proc = env.run(PREFIX_STEP)
+    assert proc.returncode == 3 and "placeholder secret refused: compliance/ingest-seed" in proc.stderr
+    assert not (env.root / "compliance" / "ingest-token").exists()
+    seed.unlink()
+    seed.symlink_to(env.root / "compliance" / "summary-seed")
+    proc = env.run(PREFIX_STEP)
+    assert proc.returncode == 5, proc.stderr
+    assert not (env.root / "compliance" / "ingest-token").exists()
+
+
+def test_prefixed_step_hands_the_seed_to_the_helper_by_stdin_only():
+    """The seed is read into a shell variable and piped to secret --put by printf, a shell
+    builtin: neither the seed nor the token reaches an argv or the environment. The table
+    is read on its own descriptor, so the helper's stdin is never the table."""
+    text = PREFIX_STEP.read_text()
+    assert 'seed=$("$SECRET" "$1" "$3" </dev/null)' in text
+    assert "printf '%s_%s\\n' \"$4\" \"$seed\" | \"$SECRET\" --put \"$1\" \"$2\"" in text
+    assert "export seed" not in text and "env " not in text
+    assert text.count('done 3< "$TABLE"') == 2
+
+
+def test_shipped_prefixed_table_names_bpcd_s_two_tokens():
+    """Task 2.3: bpcd's token files carry its own prefixes (bpci_ an ingest token for the
+    default project, bpcr_ the read-only summary token), each derived from a generated seed
+    in compliance's own directory, and each is a derived secret the healthcheck checks."""
+    def rows(name: str) -> list[list[str]]:
+        return [line.split() for line in (ROOTFS / "etc" / name).read_text().splitlines()
+                if line.strip() and not line.lstrip().startswith("#")]
+    assert rows("prefixed-secrets") == [["compliance", "ingest-token", "ingest-seed", "bpci"],
+                                        ["compliance", "summary-token", "summary-seed", "bpcr"]]
+    for service, name, seed, _ in rows("prefixed-secrets"):
+        assert [service, seed] in rows("secrets")
+        assert [service, name] in rows("derived-secrets")

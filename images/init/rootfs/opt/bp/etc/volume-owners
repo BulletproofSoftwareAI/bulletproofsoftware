@@ -24,3 +24,4 @@ state 7000 7000 0700
 # runtime-security's SQLite databases and reports (Task 2.8), written by its own
 # container as its uid (plan Revision 8, call 2).
 runtime-security-data 7102 7102 0750
+compliance-data 7104 7104 0750

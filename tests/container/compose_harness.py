@@ -60,6 +60,10 @@ SERVICE_COMMANDS: dict[str, str] = {
     # memory-dashboard-serve execs uvicorn in the venv's python (Task 2.2, M8).
     "memory-dashboard": ("/opt/bp/memory-dashboard/venv/bin/python3 -I -B -m uvicorn "
                          "--app-dir /opt/bp/memory-dashboard/app"),
+    # bpcd runs as its module (run execs it so); compliance-init's bpcd commands share the
+    # prefix up to the subcommand, so "serve" is part of it.
+    "compliance": ("/opt/bp/compliance/venv/bin/python3 -I -m bpc.server.cli --data-dir "
+                   "/data/compliance/bpcd serve"),
 }
 SERVICE_SIGNALS = ("STOP", "CONT", "KILL", "TERM")
 
