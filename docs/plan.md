@@ -769,6 +769,8 @@ For each of the bpcd portal, the memory dashboard, the economics dashboard, docs
 - `test_<svc>_reachable_after_home_login_without_second_login`;
 - `test_<svc>_rejects_forged_header_from_outside`: a request carrying the trust header from outside Caddy is refused.
 
+> **Note, 2026-11-17.** `docs/trust.md` exists as a record: none of the three release-one services is in the stack yet, so no trust is built and each row reads "to decide when the service lands", with the reason. It also lists what already holds (Caddy removes `X-Bp-*`, `/auth/*` is not routable, the home app's pages are behind the session gate) and what does not (the two service APIs are routed without a session).
+
 ### Task 3.5: Health lights
 
 - `bphome.health.collect() -> list[Light]`, where each `Light` has `name`, `state` (green, amber or red) and `reason`. It runs every `data/check` with a 5 s timeout. Ollama gets its own light.
