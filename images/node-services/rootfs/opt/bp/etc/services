@@ -6,5 +6,5 @@
 # tests/unit/test_compose_config.py pins the two equal and every uid distinct. The 7500
 # range is this image's; no uid here may equal a secret group (7001-7016) or a
 # -python-services uid (7100 range).
-# Rows are added by each component task (step B of Revision 8), in this order:
-# memory (the governance HTTP, Task 2.2) 7500, agent-economics (Task 2.6) 7501.
+# Rows are added by each component task (step B of Revision 8): memory (the governance
+# HTTP, Task 2.2) 7500. 7501 is allocated to a later Node service (plan Revision 8, call 2).

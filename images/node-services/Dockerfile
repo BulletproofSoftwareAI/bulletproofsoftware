@@ -1,5 +1,5 @@
 # bulletproofsoftware-node-services: the role image of every Node service container
-# (agent-economics first, Task 2.6; memory's governance HTTP, Task 2.2). As in
+# (memory's governance HTTP and its store setup, Task 2.2). As in
 # -python-services (plan Revision 8), each service runs in its own container, all started from
 # this one image: compose names the service (BP_SERVICE) and its uid, and stack-gateway, the
 # entrypoint, runs that one service as its child. No supervisor; compose gives every container
@@ -15,8 +15,8 @@
 # Build: stage the component sources, then build (compose passes the named contexts
 # "bpbuild" = build/, "bpinit" = images/init/rootfs, "bpgateway" =
 # images/python-services/rootfs, "bpcomponents" = .build/components):
-#   python3 build/stage_component.py agent-economics
-#   docker compose --env-file dev.env build agent-economics
+#   python3 build/stage_component.py memory
+#   docker compose --env-file dev.env build memory
 #
 # Base: the stack's one base, Wolfi, pinned by digest. npm is a build tool: it is installed in
 # the builder stage only (build/wolfi-npm.lock), where each component's own package-lock.json is
@@ -126,9 +126,9 @@ RUN set -eu; \
       if [ -n "$writable" ]; then echo "writable by $svc ($uid): $writable" >&2; exit 1; fi; \
     done < /opt/bp/etc/services
 
-# The image's default user is its builder container's (agent-economics, Task 2.6); compose
-# gives every container its own (user:, from the same table). The gateway needs BP_SERVICE.
+# The image's default user is its builder container's (memory, Task 2.2); compose gives every
+# container its own (user:, from the same table). The gateway needs BP_SERVICE.
 ENV PYTHONDONTWRITEBYTECODE=1
-USER 7501:7501
+USER 7500:7500
 ENTRYPOINT ["/opt/bp/libexec/stack-gateway"]
 CMD []
