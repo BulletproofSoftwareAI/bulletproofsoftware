@@ -520,6 +520,13 @@ services:
     # never carries them (tests/container/test_home.py). Task 2.2 (M11) adds the
     # copy of memory-dashboard's read-only token, for the Memory panel.
     group_add: ["7005"]
+    # The user's Ollama (Task 2.2, M10; owner ruling: the stack's only outbound path):
+    # front's ollama-relay carries exactly this address, for memory and memory-dashboard
+    # only (they reach it as http://front:11434); nothing is published for it. http:// or
+    # https://, a host and a port. Empty, the default, the relay is off. Set it in the file
+    # given to --env-file until Task 3.3's setup page writes it.
+    environment:
+      BP_OLLAMA_URL: ${BP_OLLAMA_URL:-}
     ports:
       - "127.0.0.1:${BP_FRONT_PORT:-8080}:8080"
     # s6-overlay runs Caddy and bphome as 7200 (plan Revision 6, call 3) and keeps

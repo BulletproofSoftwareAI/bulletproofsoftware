@@ -190,8 +190,10 @@ RUN addgroup -S -g 7200 bpfront \
 
 # s6-overlay; Caddy (with its licence and Go's, whose standard library it
 # contains); bphome's venv (no pip) and app; then the Caddyfile, the s6-rc
-# services (caddy, bphome), bphome's launcher and the health check, which asks
-# GET /healthz/front on 127.0.0.1:8080 (Caddy, then bphome).
+# services (caddy, bphome, and since Task 2.2 ollama-relay, the stack's one way
+# out to the user's Ollama; standard library only), bphome's launcher and the
+# health check, which asks GET /healthz/front on 127.0.0.1:8080 (Caddy, then
+# bphome). The relay is not part of that check: it is off by default.
 COPY --from=home-builder /s6root/ /
 COPY --from=builder /caddy/caddy /usr/bin/caddy
 COPY --from=builder /caddy/LICENSE /usr/share/licenses/caddy/LICENSE
@@ -215,7 +217,8 @@ RUN --mount=type=tmpfs,target=/tmp/v \
 # Nothing the services run is writable by their user, and still no pip anywhere
 # (the venv and s6-overlay are checked by the same name pattern).
 RUN set -eu; \
-    for f in /init /command/s6-svscan /opt/bp/home/venv/bin/python3 /opt/bp/libexec/bphome-serve; do \
+    for f in /init /command/s6-svscan /opt/bp/home/venv/bin/python3 /opt/bp/libexec/bphome-serve \
+             /opt/bp/libexec/ollama-relay /etc/s6-overlay/s6-rc.d/ollama-relay/run; do \
       [ -x "$f" ] || { echo "missing or not executable: $f" >&2; exit 1; }; \
     done; \
     left=$(find / -xdev \( -name pip -o -name 'pip[0-9]*' -o -name 'pip-*' -o -name 'setuptools*' \
@@ -227,8 +230,8 @@ RUN set -eu; \
       || { echo "the ownership search failed" >&2; exit 1; }; \
     if [ -n "$writable" ]; then echo "writable by the service user: $writable" >&2; exit 1; fi
 
-# s6-overlay runs as this non-root user and supervises Caddy and bphome, which
-# share it (plan Revision 6, call 3); compose gives /run as a tmpfs owned by it.
+# s6-overlay runs as this non-root user and supervises Caddy, bphome and the
+# Ollama relay, which share it (plan Revision 6, call 3); compose gives /run as a tmpfs owned by it.
 # A service that cannot start stops the container (stage 2 failure: exit).
 # Caddy keeps nothing on disk here: no admin API, no autosave, no certificates;
 # whatever it still creates goes to the /tmp tmpfs (its run script sets HOME and

@@ -244,14 +244,18 @@ def stack():
 
 
 def raw(port: int, data: bytes, timeout: float = 5) -> bytes:
+    """Everything the relay answers; a reset (closed with the request unread) is no answer."""
     with socket.create_connection(("127.0.0.1", port), timeout=timeout) as s:
-        s.sendall(data)
         out = b""
-        while True:
-            chunk = s.recv(65536)
-            if not chunk:
-                return out
-            out += chunk
+        try:
+            s.sendall(data)
+            while True:
+                chunk = s.recv(65536)
+                if not chunk:
+                    return out
+                out += chunk
+        except ConnectionResetError:
+            return out
 
 
 def post(path: str, body: bytes, extra: str = "") -> bytes:

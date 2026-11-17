@@ -283,6 +283,9 @@
         }
       },
       "entrypoint": null,
+      "environment": {
+        "BP_OLLAMA_URL": ""
+      },
       "group_add": [
         "7005"
       ],
@@ -304,6 +307,7 @@
         "container_name",
         "depends_on",
         "entrypoint",
+        "environment",
         "group_add",
         "healthcheck",
         "image",

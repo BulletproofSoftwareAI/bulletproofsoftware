@@ -1,0 +1,368 @@
+#!/usr/bin/python3 -I
+"""ollama-relay: the stack's one way out, to the user's Ollama (Task 2.2, M10; owner ruling).
+
+Every own container but front is on the internal network only, and Ollama is the user's,
+outside the stack. front, also on the edge network, relays exactly one address: the
+operator's BP_OLLAMA_URL. Inside the stack it is http://front:11434, the constant OLLAMA_URL
+of memory's and memory-dashboard's launchers. Empty (the default) or refused, the relay is
+off: nothing listens, the process stays up (s6 does not restart it in a loop) and one line
+says why.
+
+The setting. Only this process reads it, from s6-overlay's copy of the container environment
+(SETTING, a constant path; the run script starts this script with an empty environment, and
+s6 gives caddy and bphome no copy of the container environment either). It must be
+http:// or https://, a host and a port, nothing else: no user name or password, no path but
+"/", no query or fragment. The host may not be a name of the stack (STACK_NAMES, compose's
+services), localhost, a loopback, unspecified, multicast or link-local address (cloud
+metadata answers on link-local). No refusal repeats the value. Task 3.3's setup page will
+write it.
+
+The callers. A connection is served only when it comes from an address that memory or
+memory-dashboard (ALLOW, Revision 8's compose names) resolves to at that moment; anyone else
+is closed with no answer and one log line.
+
+The requests. One request per connection, HTTP/1.x, only Ollama's API routes memory and
+its dashboard use (ROUTES), with a Content-Length body of at most MAX_BODY (no chunked
+request). The relay sends the upstream a new request: the route, the upstream's Host, the
+body and only the headers in FORWARDED_HEADERS, so no Authorization, Cookie, API key or
+proxy credential ever leaves the stack, whatever a caller sends. The answer is passed back
+unchanged, streamed as it comes (a model's first token can take minutes: IDLE_TIMEOUT_S),
+and the connection is closed after it. Upstream addresses are resolved for each connection;
+one that a stack name resolves to, or that the address rules refuse, is never dialled. An
+https upstream is verified against the image's CA bundle. A refused route is 403, a request
+the relay will not read 400, 411 or 413, an unreachable Ollama 502, each with a fixed body.
+
+Nothing here reads a secret: the home app's credentials directory is never opened.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import ipaddress
+import json
+import os
+import re
+import signal
+import socket
+import ssl
+import sys
+import urllib.parse
+from typing import NamedTuple
+
+SETTING = "/run/s6/container_environment/BP_OLLAMA_URL"
+LISTEN = ("0.0.0.0", 11434)
+ALLOW = ("memory", "memory-dashboard")
+# Every compose service of the stack (tests/unit/test_front_ollama_relay.py keeps it equal to
+# compose.yaml's), so the relay can never become a way from memory to another part of it.
+STACK_NAMES = frozenset({"init", "firststart", "postgres", "qdrant", "valkey", "event-router",
+                         "a2a-gateway", "memory", "memory-setup", "memory-dashboard",
+                         "workspace", "front"})
+ROUTES = frozenset({("GET", "/api/tags"), ("GET", "/api/version"), ("POST", "/api/show"),
+                    ("POST", "/api/embed"), ("POST", "/api/embeddings"),
+                    ("POST", "/api/generate")})
+FORWARDED_HEADERS = ("content-type", "accept")
+CONNECTIONS = 32
+MAX_HEAD = 16 * 1024
+MAX_BODY = 8 * 1024 * 1024
+MAX_URL = 256
+HEAD_TIMEOUT_S = 30
+CONNECT_TIMEOUT_S = 2
+RESOLVE_TIMEOUT_S = 2
+IDLE_TIMEOUT_S = 900
+HOSTNAME = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*")
+NETLOC_CHARS = re.compile(r"[A-Za-z0-9.:\[\]-]*")
+FIX = "the relay forwards only Ollama's API"
+
+
+def log(msg: str) -> None:
+    print(f"ollama-relay: {msg}", file=sys.stderr, flush=True)
+
+
+class Upstream(NamedTuple):
+    scheme: str
+    host: str
+    port: int
+    url: str
+    host_header: str
+
+
+def forbidden_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> str | None:
+    """Why an address can never be the upstream, or None."""
+    mapped = getattr(ip, "ipv4_mapped", None)
+    if mapped is not None:
+        ip = mapped
+    if ip.is_loopback:
+        return "a loopback address, front's own"
+    if ip.is_link_local:
+        return "a link-local address"
+    if ip.is_unspecified or ip.is_multicast:
+        return "not a host"
+    return None
+
+
+def parse_url(value: str) -> Upstream:
+    """BP_OLLAMA_URL as an Upstream; ValueError says why it is refused, never repeating it."""
+    text = value.strip()
+    if not text:
+        raise ValueError("no Ollama address is set (BP_OLLAMA_URL is empty)")
+    if len(text) > MAX_URL:
+        raise ValueError(f"BP_OLLAMA_URL is too long (more than {MAX_URL} characters)")
+    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in text):
+        raise ValueError("BP_OLLAMA_URL holds a control character")
+    parts = urllib.parse.urlsplit(text)
+    scheme = parts.scheme.lower()
+    if scheme not in ("http", "https") or not text.lower().startswith(f"{scheme}://"):
+        raise ValueError("BP_OLLAMA_URL must start with http:// or https://")
+    if "@" in parts.netloc:
+        raise ValueError("BP_OLLAMA_URL must not carry a user name or password")
+    if parts.path not in ("", "/") or parts.query or parts.fragment or text.endswith(("?", "#")):
+        raise ValueError("BP_OLLAMA_URL must be http(s)://HOST[:PORT], with no path, query or "
+                         "fragment")
+    netloc = parts.netloc
+    if not NETLOC_CHARS.fullmatch(netloc):
+        raise ValueError("BP_OLLAMA_URL has a host that is neither a name nor an address")
+    m = re.fullmatch(r"(\[[^\]]*\]|[^:\[\]]*)(?::([^:]*))?", netloc)
+    if not m or not m.group(1):
+        raise ValueError("BP_OLLAMA_URL has a host that is neither a name nor an address")
+    raw_host, raw_port = m.group(1), m.group(2)
+    if raw_port:
+        if not raw_port.isdigit() or not 1 <= int(raw_port) <= 65535:
+            raise ValueError("BP_OLLAMA_URL has a port outside 1-65535")
+        port = int(raw_port)
+    elif raw_port == "" and netloc.endswith(":"):
+        raise ValueError("BP_OLLAMA_URL has a port outside 1-65535")
+    else:
+        port = 443 if scheme == "https" else 80
+    host = raw_host.lower()
+    ip = None
+    if host.startswith("["):
+        try:
+            ip = ipaddress.IPv6Address(host[1:-1])
+        except ValueError:
+            raise ValueError("BP_OLLAMA_URL has a host that is neither a name nor an address") from None
+        host = str(ip)
+    else:
+        try:
+            ip = ipaddress.IPv4Address(host)
+        except ValueError:
+            if len(host) > 253 or not HOSTNAME.fullmatch(host):
+                raise ValueError("BP_OLLAMA_URL has a host that is neither a name nor an "
+                                 "address") from None
+    if host == "localhost" or host.endswith(".localhost") or (ip is not None and ip.is_loopback):
+        raise ValueError(f"BP_OLLAMA_URL names {host}, front's own loopback, not an external Ollama")
+    if ip is not None:
+        why = forbidden_ip(ip)
+        if why is not None:
+            what = "which is not a host" if why == "not a host" else why
+            raise ValueError(f"BP_OLLAMA_URL names {host}, {what}, not an Ollama")
+    if host in STACK_NAMES:
+        raise ValueError(f"BP_OLLAMA_URL names {host}, a service inside the stack, not an "
+                         "external Ollama")
+    shown = f"[{host}]" if isinstance(ip, ipaddress.IPv6Address) else host
+    default = 443 if scheme == "https" else 80
+    return Upstream(scheme, host, port, f"{scheme}://{shown}:{port}",
+                    shown if port == default else f"{shown}:{port}")
+
+
+def answer(status: int, reason: str, message: str) -> bytes:
+    body = json.dumps({"error": message}).encode()
+    return (f"HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\n"
+            f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n").encode() + body
+
+
+def address(text: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    try:
+        ip = ipaddress.ip_address(text.split("%", 1)[0])
+    except ValueError:
+        return None
+    mapped = getattr(ip, "ipv4_mapped", None)
+    return mapped if mapped is not None else ip
+
+
+class Relay:
+    def __init__(self, upstream: Upstream, allow: tuple[str, ...] = ALLOW,
+                 stack: frozenset[str] = STACK_NAMES):
+        self.upstream = upstream
+        self.upstream_port = upstream.port
+        self.allow = allow
+        self.stack = stack
+        self.slots = asyncio.Semaphore(CONNECTIONS)
+
+    async def addresses(self, name: str, port: int = 0) -> set[str]:
+        """The addresses ``name`` resolves to now (Docker's DNS for a compose name)."""
+        loop = asyncio.get_running_loop()
+        try:
+            infos = await asyncio.wait_for(
+                loop.getaddrinfo(name, port or None, type=socket.SOCK_STREAM), RESOLVE_TIMEOUT_S)
+        except (OSError, asyncio.TimeoutError, UnicodeError):
+            return set()
+        return {info[4][0] for info in infos}
+
+    def forbidden(self, ip) -> str | None:
+        return forbidden_ip(ip)
+
+    async def resolved(self, names) -> set:
+        found = await asyncio.gather(*(self.addresses(n) for n in names))
+        return {ip for group in found for ip in map(address, group) if ip is not None}
+
+    async def peer_allowed(self, peer: str) -> bool:
+        ip = address(peer)
+        return ip is not None and ip in await self.resolved(self.allow)
+
+    async def target(self):
+        """The upstream address to dial now, or None: one the rules allow and no stack name
+        resolves to."""
+        candidates = [address(a) for a in await self.addresses(self.upstream.host,
+                                                               self.upstream_port)]
+        inside = await self.resolved(self.stack)
+        for ip in candidates:
+            if ip is not None and ip not in inside and self.forbidden(ip) is None:
+                return ip
+        return None
+
+    async def dial(self):
+        ip = await self.target()
+        if ip is None:
+            raise OSError("no address the relay may dial")
+        tls = None
+        if self.upstream.scheme == "https":
+            tls = ssl.create_default_context()
+            tls.minimum_version = ssl.TLSVersion.TLSv1_2
+        return await asyncio.wait_for(
+            asyncio.open_connection(str(ip), self.upstream_port, ssl=tls,
+                                    server_hostname=self.upstream.host if tls else None),
+            CONNECT_TIMEOUT_S)
+
+    async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        async with self.slots:
+            try:
+                await self.serve(reader, writer)
+            except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError,
+                    asyncio.LimitOverrunError, ssl.SSLError):
+                pass
+            finally:
+                writer.close()
+
+    async def serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        peer = (writer.get_extra_info("peername") or ("",))[0]
+        if not await self.peer_allowed(peer):
+            log(f"refused a connection from {peer} (not {' or '.join(self.allow)})")
+            return
+        try:
+            head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), HEAD_TIMEOUT_S)
+        except asyncio.LimitOverrunError:
+            writer.write(answer(400, "Bad Request", "the request head is too large"))
+            await writer.drain()
+            return
+        except asyncio.IncompleteReadError:
+            return
+        if len(head) > MAX_HEAD:
+            writer.write(answer(400, "Bad Request", "the request head is too large"))
+            await writer.drain()
+            return
+        lines = head[:-4].decode("latin-1").split("\r\n")
+        request = lines[0].split(" ")
+        if len(request) != 3 or request[2] not in ("HTTP/1.1", "HTTP/1.0"):
+            writer.write(answer(400, "Bad Request", "not an HTTP/1.x request"))
+            await writer.drain()
+            return
+        method, path, _ = request
+        headers: dict[str, list[str]] = {}
+        for line in lines[1:]:
+            name, sep, value = line.partition(":")
+            if not sep or not name or name != name.strip() or " " in name:
+                writer.write(answer(400, "Bad Request", "a malformed header"))
+                await writer.drain()
+                return
+            headers.setdefault(name.lower(), []).append(value.strip())
+        if (method, path) not in ROUTES:
+            writer.write(answer(403, "Forbidden", FIX))
+            await writer.drain()
+            return
+        if "transfer-encoding" in headers:
+            writer.write(answer(411, "Length Required", "send the body with Content-Length"))
+            await writer.drain()
+            return
+        lengths = set(headers.get("content-length", ["0"]))
+        if len(lengths) != 1 or not next(iter(lengths)).isdigit():
+            writer.write(answer(400, "Bad Request", "a malformed Content-Length"))
+            await writer.drain()
+            return
+        length = int(next(iter(lengths)))
+        if length > MAX_BODY:
+            writer.write(answer(413, "Content Too Large", "the request body is too large"))
+            await writer.drain()
+            return
+        body = await asyncio.wait_for(reader.readexactly(length), HEAD_TIMEOUT_S) if length else b""
+        try:
+            up_reader, up_writer = await self.dial()
+        except (OSError, asyncio.TimeoutError, ssl.SSLError) as exc:
+            log(f"Ollama at {self.upstream.url} is not reachable: {exc.__class__.__name__}")
+            writer.write(answer(502, "Bad Gateway", "Ollama is not reachable through the relay"))
+            await writer.drain()
+            return
+        try:
+            out = [f"{method} {path} HTTP/1.1", f"Host: {self.upstream.host_header}"]
+            for name in FORWARDED_HEADERS:
+                for value in headers.get(name, [])[:1]:
+                    out.append(f"{name.title()}: {value}")
+            if method == "POST" or length:
+                out.append(f"Content-Length: {length}")
+            out += ["Connection: close", "User-Agent: bp-ollama-relay", "", ""]
+            up_writer.write("\r\n".join(out).encode("latin-1") + body)
+            await up_writer.drain()
+            while True:
+                data = await asyncio.wait_for(up_reader.read(65536), IDLE_TIMEOUT_S)
+                if not data:
+                    break
+                writer.write(data)
+                await writer.drain()
+        finally:
+            up_writer.close()
+
+
+def read_setting(path: str) -> str:
+    """The setting's text from s6's copy of the container environment; absent is empty."""
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except FileNotFoundError:
+        return ""
+    with os.fdopen(fd, "rb") as fh:
+        data = fh.read(MAX_URL * 4 + 1)
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return "\x00"
+
+
+async def amain() -> int:
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(sig, stop.set)
+    try:
+        upstream = parse_url(read_setting(SETTING))
+    except (ValueError, OSError) as exc:
+        reason = str(exc) if isinstance(exc, ValueError) else f"cannot read the setting: {exc.__class__.__name__}"
+        log(f"off: {reason}; nothing listens on :{LISTEN[1]}. Set BP_OLLAMA_URL to your Ollama "
+            "(http://HOST:PORT) in the --env-file, then docker compose up -d front")
+        await stop.wait()
+        return 0
+    relay = Relay(upstream)
+    server = await asyncio.start_server(relay.handle, LISTEN[0], LISTEN[1], limit=MAX_HEAD,
+                                        reuse_address=True)
+    log(f"on: relaying {upstream.url} on :{LISTEN[1]} for {' and '.join(ALLOW)}")
+    try:
+        await stop.wait()
+    finally:
+        server.close()
+        await server.wait_closed()
+    return 0
+
+
+def main() -> int:
+    return asyncio.run(amain())
+
+
+if __name__ == "__main__":
+    sys.exit(main())
