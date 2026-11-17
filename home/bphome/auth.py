@@ -10,6 +10,8 @@ plan's create_admin, split):
 - finish_enrollment(enrollment, code, now) checks one code against that key, publishes
   the admin record (store.publish_admin: once, by link; AlreadySetUp when a record is
   there) and records the code's step as used, so the setup code cannot sign in again.
+  When the step cannot be written after the record was published it raises
+  StepNotRecorded, and the method's own text says what is refused then and what is not.
 
 verify(password, code, now) is the sign-in check. It ALWAYS runs one argon2
 verification and one TOTP comparison, whatever is wrong: a wrong password, a wrong or
@@ -104,6 +106,11 @@ class WrongCode(Exception):
         super().__init__(self.message)
 
 
+class StepNotRecorded(StoreError):
+    """The admin record was published, and the step of the code that confirmed it could
+    not be written afterwards. Setup is complete; see Auth.finish_enrollment."""
+
+
 class HashFailed(Exception):
     """argon2 could not hash (out of memory, as a rule). Its own text is not kept."""
 
@@ -164,6 +171,9 @@ class Auth:
             unicodedata.normalize("NFC", line).strip().lower() for line in placeholders
             if line.strip() and not line.strip().startswith("#"))
         self._hash_lock = threading.Lock()
+        # The step of a setup code whose use could not be written (finish_enrollment);
+        # -1, totp.last_step's "none", when there is no such step.
+        self._unrecorded_step = -1
         # What verify checks against when there is no admin: the hash of a random value
         # nobody knows, made with the same hasher so it costs what a real one costs.
         self._stand_in = self._hash(secrets.token_urlsafe(32))
@@ -208,7 +218,19 @@ class Auth:
         WrongCode when the code is not right (nothing is written); AlreadySetUp when a
         record exists (it is not touched); StoreError when the data directory fails. The
         code's step is recorded after the record is published: before it, a setup that
-        loses the race would overwrite the step of the admin that won."""
+        loses the race would overwrite the step of the admin that won.
+
+        StepNotRecorded when the record was published and the step then could not be
+        written. The admin exists; the caller must not report a setup that failed. This
+        object then remembers the step, and verify refuses the setup code and every
+        earlier one for as long as this process lives, until a later code records a step
+        of its own. What remains possible: nothing on disk says the setup code was used,
+        so if the process ends first (or was killed between the two writes, which raises
+        nothing), the next process accepts that one code once more at sign-in. That
+        needs the admin's password as well, and it ends with the code's own window (one
+        step after the code's 30 seconds, so within 60 seconds of them) or with the
+        first accepted sign-in, which records a step. Closing it needs the step inside
+        the admin record, which is a new record format."""
         step = totp.match(enrollment.totp_secret, code, now)
         if step is None:
             raise WrongCode()
@@ -217,7 +239,11 @@ class Auth:
             created=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)),
             password_hash=enrollment.password_hash, totp_secret=enrollment.totp_secret)
         self.store.publish_admin(record)
-        totp.record_step(self.store, step)
+        try:
+            totp.record_step(self.store, step)
+        except StoreError as exc:
+            self._unrecorded_step = step
+            raise StepNotRecorded(exc.reason) from None
         return record
 
     def verify(self, password: object, code: object, now: float) -> bool:
@@ -240,7 +266,7 @@ class Auth:
         except StoreError:
             last = None
         if record is None or text is None or not right_password or step is None \
-                or last is None or step <= last:
+                or last is None or step <= max(last, self._unrecorded_step):
             return False
         return totp.commit(self.store, step)
 

@@ -316,3 +316,25 @@ accepts.
   lane): an event over 8 KiB posted to `/api/event-router/events/sync` gets event-router's own
   answer (401 without its token, routed with it), a keyed a2a-gateway request over 8 KiB gets
   the gateway's own refusal of a wrong key, and the same size on `/login` is still 413.
+- `tests/unit/test_bphome_setup.py::test_setup_whose_step_cannot_be_recorded_is_still_complete`
+  (review finding 3): the admin record is published and the used step's write then fails. The
+  answer is 303 `/login` with no session, not "Setup could not be saved"; the audit line is
+  `setup-complete`; the setup code and the one before it are refused at `/login` by the running
+  app; the next code signs in and records its step.
+- `test_killed_between_the_admin_record_and_the_step` (finding 3): the same disk state met by a
+  new process. Setup is over and one admin exists. The test also pins the remainder that
+  `auth.Auth.finish_enrollment` and `SECURITY.md` state: the new process accepts the setup code
+  once more, with the password, and never twice.
+- `test_step_two_gives_the_state_s_own_answer` (finding 4): the state changes while step 2 is
+  handled. A record that cannot be read answers the 503 sentence with no audit line, unfinished
+  first start the 409 with `setup-refused reason=first-start`, each byte for byte what a post of
+  step 1 gets; neither is logged as `already-done` or sent to `/login`.
+
+### Seen failing before the code
+
+Each test was written first and run against the code before its fix: three tests of
+`test_front_routes.py` failed against the old Caddyfile; the two finding 3 tests failed (the
+first on the 503 notice, which has no `Location`); `test_step_two_gives_the_state_s_own_answer`
+failed with 303 where it asks for 503. Its first draft changed the state before the post and
+passed against the old code, because the route's first look at the state already answered; the
+test now changes the state between the two looks, which is the path the finding names.
