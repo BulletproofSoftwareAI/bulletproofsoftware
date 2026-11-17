@@ -15,7 +15,11 @@ permissions:
   contents: read
 jobs:
   offline:
-    runs-on: ubuntu-latest
+    # Where it runs (the owner's ruling, 2026-11-18): on his self-hosted runner when the repository
+    # variable BP_RUNNER_LINUX_SUDO names one, GitHub-hosted otherwise. A pull request from a fork
+    # always runs GitHub-hosted, so fork code never reaches his machine, and the job has no `if:`,
+    # so the required check is never skipped. tests/build/test_ci_workflow.py pins this line.
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork) && 'ubuntu-latest' || vars.BP_RUNNER_LINUX_SUDO || 'ubuntu-latest' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
