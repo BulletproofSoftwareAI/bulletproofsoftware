@@ -24,7 +24,23 @@ import json
 
 import pytest
 
+from compose_harness import REPO_ROOT
+
 pytestmark = pytest.mark.container
+
+
+def secrets_in_place() -> str:
+    """The init healthcheck's line when every secret is in place. It counts one file per
+    row of init's three tables: secrets (generated), shared-secrets (copies) and
+    derived-secrets. Read from the tables, so a milestone that adds a row (Milestone 3:
+    "bphome session-key", the 17th) does not leave a stale number here; the rows
+    themselves are pinned by tests/unit/test_compose_config.py."""
+    etc = REPO_ROOT / "images" / "init" / "rootfs" / "opt" / "bp" / "etc"
+    rows = [line for table in ("secrets", "shared-secrets", "derived-secrets")
+            for line in (etc / table).read_text().splitlines()
+            if line.strip() and not line.strip().startswith("#")]
+    assert len(rows) >= 17, len(rows)
+    return f"healthcheck: ok: {len(rows)} secrets in place\n"
 
 SECRET = "/opt/bp/lib/secret"
 
@@ -265,7 +281,7 @@ def test_shared_secret_copies_match(stack):
         # Task 2.7, plan Revision 8 call 5: a2a-gateway's copy for its audit sink.
         "event-router/token a2a-gateway/event-router-token same"]
     health = stack.run("init", [], entrypoint="/opt/bp/bin/healthcheck")
-    assert (health.returncode, health.stdout) == (0, "healthcheck: ok: 16 secrets in place\n"), health
+    assert (health.returncode, health.stdout) == (0, secrets_in_place()), health
     # firststart sees only its own directory, with its own group (it is a one-shot, so a
     # throwaway container of the service is listed).
     listing = stack.run("firststart", ["-c", "ls /secrets; echo --; ls /secrets/firststart; "
@@ -308,4 +324,4 @@ def test_shared_secret_copies_match(stack):
     assert [part.split() for part in listing.stdout.split("--\n")] == [
         ["project-state"], ["token"], ["7300", "7006"]], listing.stdout
     health = stack.run("init", [], entrypoint="/opt/bp/bin/healthcheck")
-    assert (health.returncode, health.stdout) == (0, "healthcheck: ok: 16 secrets in place\n"), health
+    assert (health.returncode, health.stdout) == (0, secrets_in_place()), health
