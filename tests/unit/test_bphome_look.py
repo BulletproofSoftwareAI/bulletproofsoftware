@@ -9,7 +9,8 @@
   images/python-services/Dockerfile: bphome is a service of that image since Milestone 3).
 - Focus is visible; reduced motion is respected; the font stacks fall back to system fonts.
 - The theme script keeps the choice in localStorage, never a cookie, and requests nothing.
-- Pages carry exactly one script element, the theme file, and one button, the theme switch.
+- The templates carry exactly one script element, the theme file, and exactly the forms and
+  buttons named in test_templates_carry_one_script_file_and_only_the_named_forms.
 """
 
 from __future__ import annotations
@@ -189,12 +190,46 @@ def test_the_theme_script_uses_local_storage_and_requests_nothing():
     assert "button.hidden = false" in JS
 
 
-def test_templates_carry_one_script_file_and_one_button():
+# Every form in the templates, by file, with its buttons (Task 3.2: before it there was no
+# form and one button, the theme switch). A form or a button added anywhere fails here.
+FORMS = {
+    "base.html": [('<form method="post" action="/logout" class="signout">',
+                   ['<button type="submit" class="theme">'])],
+    "login.html": [('<form method="post" action="/login" class="form">',
+                    ['<button type="submit" class="action">'])],
+}
+THEME_BUTTON = '<button type="button" id="theme" class="theme" hidden>'
+
+
+def test_templates_carry_one_script_file_and_only_the_named_forms():
     base = (TEMPLATES / "base.html").read_text()
     allt = "".join(p.read_text() for p in TEMPLATES.glob("*.html"))
     assert re.findall(r"<script\b[^>]*>", allt) == ['<script src="/static/theme.js">']
-    assert re.findall(r"<button\b[^>]*>", allt) == [
-        '<button type="button" id="theme" class="theme" hidden>']
+    found = {}
+    buttons_in_forms = 0
+    for path in sorted(TEMPLATES.glob("*.html")):
+        text = path.read_text()
+        forms = re.findall(r"(<form\b[^>]*>)(.*?)</form>", text, re.S)
+        if forms:
+            found[path.name] = [(tag, re.findall(r"<button\b[^>]*>", body)) for tag, body in forms]
+            buttons_in_forms += sum(len(buttons) for _, buttons in found[path.name])
+        assert text.count("<form") == len(forms), path.name
+        for tag, body in forms:
+            # Each form posts to this origin, carries its token, and labels what it asks.
+            assert re.fullmatch(r'<form method="post" action="/(setup|login|logout)" class="[a-z]+">',
+                                tag), tag
+            assert body.count('<input type="hidden" name="csrf" value="{{') == 1, (path.name, tag)
+            for field in re.findall(r"<input\b[^>]*>", body):
+                if 'type="hidden"' in field:
+                    continue
+                ident = re.search(r' id="([a-z0-9-]+)"', field)
+                assert ident and f'<label for="{ident.group(1)}">' in body, (path.name, field)
+                assert " autocomplete=" in field, (path.name, field)
+    assert found == FORMS
+    # The only button outside a form is the theme switch.
+    assert sorted(re.findall(r"<button\b[^>]*>", allt)) == sorted(
+        [THEME_BUTTON] + [b for forms in FORMS.values() for _, buttons in forms for b in buttons])
+    assert len(re.findall(r"<button\b", allt)) == buttons_in_forms + 1
     assert '<link rel="stylesheet" href="/static/bphome.css">' in base
     head = base[:base.index("</head>")]
     assert '<script src="/static/theme.js"></script>' in head

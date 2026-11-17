@@ -366,16 +366,49 @@ def test_every_seedable_volume_is_seeded_as_its_owner():
     assert ch.SEED_VOLUMES["bphome-data"] == ("/data/bphome", "7108:7108")
 
 
-def test_the_test_admin_record_is_the_home_app_s_own_format():
+def test_the_test_admin_record_is_the_home_app_s_own_format(tmp_path):
     """Task 3.1: complete_setup seeds the admin record the home app's own serialiser writes
     and its own parser accepts, as the app's uid, mode 0400, from stdin (never an argv), and
-    leaves a record that is already there alone. Its password field is well-formed and the
-    hash of nothing: no test signs in before Task 3.2."""
-    from bphome import store
+    leaves a record that is already there alone. Task 3.2: the admin is a real one, made
+    per stack: a random password hashed by the app's own code at a small, explicit cost,
+    which the app's production hasher verifies, and a TOTP key whose codes, computed by the
+    harness's own RFC 6238 lines, are the app's."""
+    from argon2 import PasswordHasher
 
-    data = ch.TEST_ADMIN.to_json()
-    assert store.parse_admin(data) == ch.TEST_ADMIN
-    assert ch.TEST_ADMIN.password_hash == "$argon2id$v=19$m=65536,t=3,p=4$" + "A" * 22 + "$" + "A" * 43
+    from bphome import auth, store, totp
+
+    admin, other = ch.new_admin(), ch.new_admin()
+    data = admin.record.to_json()
+    assert store.parse_admin(data) == admin.record
+    assert admin.record.password_hash.startswith("$argon2id$v=19$m=8,t=1,p=1$")
+    assert ch.TEST_HASH_COST == {"time_cost": 1, "memory_cost": 8, "parallelism": 1,
+                                 "hash_len": 32, "salt_len": 16}
+    assert (admin.password, admin.record.admin_id, admin.record.totp_secret) != (
+        other.password, other.record.admin_id, other.record.totp_secret)
+    assert len(admin.password) >= 24
+    assert admin.password not in repr(admin) and admin.record.totp_secret not in repr(admin)
+    assert "argon2id" not in repr(admin)
+    # The running app, with its production hasher, signs this admin in.
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(mode=0o700)
+    app_store = store.Store(data_dir)
+    app_store.publish_admin(admin.record)
+    app_auth = auth.Auth(app_store)
+    now = 1_800_000_000.0
+    step = int(now // 30)
+    assert ch.totp_code(admin.record.totp_secret, step) == totp.code(admin.record.totp_secret, step)
+    assert app_auth.verify(admin.password, ch.totp_code(admin.record.totp_secret, step), now)
+    assert not app_auth.verify(other.password, ch.totp_code(admin.record.totp_secret, step + 1),
+                               now + 30)
+    assert PasswordHasher().verify(admin.record.password_hash, admin.password)
+    # RFC 6238, appendix B (SHA-1, the 20-byte ASCII seed, truncated to 6 digits).
+    seed = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+    assert [ch.totp_code(seed, t // 30) for t in (59, 1111111109, 1234567890, 20000000000)] == [
+        "287082", "081804", "005924", "353130"]
+    assert ch.cookie_from([("Content-Type", "text/html"),
+                           ("Set-Cookie", "bp_csrf=abc; HttpOnly; Path=/"),
+                           ("set-cookie", "bp_session=x.y; HttpOnly")], "bp_session") == "x.y"
+    assert ch.cookie_from([("Set-Cookie", "bp_csrf=abc; HttpOnly")], "bp_session") is None
     assert (store.ADMIN_FILE, store.ADMIN_MODE) == ("admin.json", 0o400)
     assert ch.SEED_ADMIN == ("set -eu; cd /data/bphome; [ ! -e admin.json ] || exit 0; umask 0377; "
                              "cat > .seed-admin; chmod 0400 .seed-admin; mv .seed-admin admin.json")
@@ -402,13 +435,19 @@ def test_complete_setup_and_wait_healthy(monkeypatch):
     monkeypatch.setattr(stack, "http", lambda path: (calls.append(path), answers[path].pop(0))[1])
     monkeypatch.setattr(stack, "seed", lambda volume, script, data=None: calls.append(
         ("seed", volume, script, data)))
+    monkeypatch.setattr(stack, "login", lambda: calls.append("login"))
     stack.wait_healthy(interval_s=0, setup=False)
     assert calls == ["/healthz", "/healthz"]
+    assert stack.admin is None
     answers["/healthz"] = [(200, "healthz: ok")]
     calls.clear()
     stack.wait_healthy(interval_s=0)
-    assert calls == ["/healthz", ("seed", "bphome-data", ch.SEED_ADMIN, ch.TEST_ADMIN.to_json()),
-                     "/", "/"]
+    assert calls == ["/healthz", ("seed", "bphome-data", ch.SEED_ADMIN,
+                                  stack.admin.record.to_json()), "login", "/", "/"]
+    # The same admin is seeded again, never a second one.
+    first = stack.admin
+    stack.complete_setup()
+    assert stack.admin is first and calls[-1][3] == first.record.to_json()
     answers["/healthz"], answers["/"] = [(200, "healthz: ok")], [(302, "")] * 3
     with pytest.raises(ch.HarnessError, match="GET / did not return 200"):
         stack.wait_healthy(timeout_s=0, interval_s=0)
@@ -448,6 +487,7 @@ def test_fetch_and_raw_do_not_follow_a_redirect():
         stack._front = ("127.0.0.1", server.server_address[1])
         status, headers, body = stack.fetch("GET", "/system")
         assert (status, dict(headers).get("Location"), body) == (302, "/setup", "")
+        assert stack.origin() == f"http://127.0.0.1:{server.server_address[1]}"
         assert stack.http("/setup") == (200, "setup")
         for target in ("//system", "/%2Fsystem", "/static/../system", "/SYSTEM"):
             status, headers, body = stack.raw("GET", target, {"Host": "rebind.example"})

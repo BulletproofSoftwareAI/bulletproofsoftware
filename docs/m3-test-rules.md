@@ -151,3 +151,62 @@ No sign-in, session, cookie, POST route or CSRF (Task 3.2); no setup form (Task 
 says "Not installed in this build" for it); no reset command (the sentence on `/setup` for a
 record that cannot be read names it; nothing else does). After setup `/setup` answers 303 `/`,
 not the spec's `/login`, until `/login` exists.
+
+## Task 3.2 (spec slice S4's sign-in half and the session half of S5): sign-in
+
+Once setup is complete every page needs a session. `GET /login` serves the sign-in form (the
+admin password and a 6-digit code), `POST /login` checks both and answers one sentence for
+every wrong mix, `POST /logout` ends the session. The session key is a new generated secret,
+`bphome session-key`. The library of slice S2 (`auth`, `totp`, `sessions`, `csrf`, `ratelimit`,
+`audit`, `store`) is wired to these routes; `tests/unit/test_bphome_auth.py` is unchanged.
+
+### Changed
+
+| Rule | Before | After | Why |
+|---|---|---|---|
+| `tests/unit/test_bphome.py::test_home_is_read_only`, `app.ReadOnly` | every path answers GET and HEAD only | the same, and a POST on exactly `/setup`, `/login`, `/logout` (`app.FORM_METHODS`, by the exact path; `/logout` takes POST only); `/LOGIN`, `/login/`, `//login` and every other path still answer 405 | Spec 2.2 (b), deviation D14: sign-in needs a form. The exception is three exact paths, pinned as a table. |
+| `CSP` (`test_bphome.py`, `tests/container/test_browser.py`) | `form-action 'none'` | `form-action 'self'` | D14: the forms post to this origin. A form that posts anywhere else is still blocked. |
+| `test_pages_have_no_inline_script_style_form_or_action` | no `<form>`, no `<input>`, one button (the theme switch) | exactly one form, the sign-out control in the rail (`<form method="post" action="/logout" class="signout">`, one hidden `csrf` input, the button "Sign out"), then the theme switch | Spec 2.3 "Logout". Everything else in the test is unchanged (no inline script or style, no other tag). |
+| `tests/unit/test_bphome_look.py::test_templates_carry_one_script_file_and_one_button` | one script, one button in all templates | renamed `..._and_only_the_named_forms`: a table `FORMS` names every form by template with its buttons (`base.html`: sign-out; `login.html`: "Sign in"); each form posts to `/setup`, `/login` or `/logout`, carries one `csrf` field, and every visible input has a label and an `autocomplete` attribute; the only button outside a form is the theme switch | The brief's rule: the allowed forms and buttons are named exactly, so an added one fails. |
+| The `home` fixture, `World` (`test_bphome_gate.py`), `rendered_pages` (`test_no_private_mockup_strings.py`) | a client without a cookie read every page | the client carries a session issued by the app's own table (`session_of`, `signed_in`), and the app gets a cheap argon2 hasher through `create_app(hasher=...)`; `rendered_pages` also reads `/login`, asks without following redirects, and fails if a page it scans is the sign-in form | Without a session every page is 302 `/login`; the test client follows redirects, so these tests would have read the sign-in page and passed on it. |
+| `test_bphome_gate.py::test_setup_complete_opens_the_routes` | routes 200 after setup; `/setup` 303 `/` | renamed `test_setup_complete_unlocks_routes` (the plan's name): 200 with a session, 302 `/login` without one or with a forged cookie, for every route and odd spelling; `/auth/check` 204 with a session, 302 `/login` without; `/auth/ready` 204 either way; `/setup` 303 `/login` | Spec S5. `/auth/ready` guards the service API, which has its own tokens, so it asks for setup, not for a session. |
+| `test_all_paths_redirect_to_setup_before_complete` (offline and `tests/container/test_gate.py`) | every write method 405 | the same, except `POST /login`, which is 403 "This form expired..." without this origin's token and signs nobody in; `/logout` is 405 for GET and 302 `/setup` for a POST | `/login` is open so that it can be reached without a session. Before setup its GET is 302 `/setup` and its POST answers as for a wrong password (no oracle for "is there an admin"). |
+| `test_auth_answers_never_depend_on_request_headers` | the gate's one Location is `SETUP_PATH`; `session_allows` exists | every `redirect` in `gate.py` returns `SETUP_PATH`, `LOGIN_PATH` or `None` (read from the syntax tree); every `location` in `app.py` is one of four constants; no form field is called `next` | Two redirects now. Spec review focus "Open redirect". |
+| `tests/unit/test_front_routes.py` | `@open` was `/healthz /static/* /setup`, GET and HEAD; 5 requests to `bphome:8180` | `@open` is `/healthz /static/*`; a new `@forms` block, `/setup /login /logout`, passes GET, HEAD and POST and is the only statement that names POST; 6 requests | Brief: Caddy passes POST on those three paths only. `/logout` is relayed without `forward_auth` first: the home app's own gate asks for the session there (measuring whether `forward_auth` leaves a POST body for the next handler needs a running Caddy). |
+| `test_compose_config.py::test_bphome_holds_only_probe_credentials` | no generated secret for `bphome` | renamed `test_bphome_holds_only_its_credentials`: exactly one, `bphome session-key`, copied to nobody | Spec 2.3 "Session key". |
+| `compose_harness.TEST_ADMIN`, `Stack.complete_setup` | a fixed record whose hash is the hash of nothing | `new_admin()`: per stack, a random password hashed by `auth.Auth` with a small argon2 cost passed explicitly (`TEST_HASH_COST`), and a TOTP key; `Stack.login()` signs in through the real `POST /login` with a code from the harness's own RFC 6238 lines (`totp_code`, checked against the RFC's vectors) | Tests must sign in. The cost is written in the hash, so the running app's production hasher verifies it. |
+| `Stack.http`, `request`, `fetch` | sent no cookie | send the session cookie of `login()` by default; `session=False` sends none; `raw` sends none unless `session=True` | Every existing container test reads a page after `wait_healthy`, which now also signs in. |
+| `tests/container/test_browser.py`, `browser_probe.py` | no cookie; `ctx.cookies()` empty | the session cookie goes into the browser container as a file (`session.json`), never an argument; the only cookie afterwards is `bp_session`, HttpOnly | The pages need a session; the theme is still never a cookie. |
+| `tests/container/test_home.py`, `test_probe_credentials.py` | `/secrets/bphome` lists four files | five, with `session-key` | The new secret. |
+
+### Added
+
+- `tests/unit/test_bphome_login.py` (requests go straight to the ASGI app): `test_login_requires_totp`,
+  `test_rate_limit_after_5_failures`, `test_session_expires_after_12h`, `test_failed_login_logged`,
+  `test_cookie_attributes`, `test_logout_ends_session`, `test_restart_ends_sessions`,
+  `test_csrf_refused_cross_origin` (26 refused shapes), `test_forged_client_ip_header_ignored`,
+  `test_home_enforces_sessions_without_caddy`, `test_no_secret_in_argv_environment_or_logs`, and
+  `test_login_page_is_the_form_and_nothing_else`,
+  `test_login_before_setup_goes_to_setup_and_tells_nothing`,
+  `test_sign_in_always_lands_on_the_overview`, `test_form_body_is_read_whole_or_not_at_all`,
+  `test_session_key_is_read_at_start_or_the_app_does_not_start`,
+  `test_leftover_temp_files_are_swept_once_at_start`.
+- `tests/unit/test_bphome_gate.py::test_api_paths_closed_until_setup`: the offline half of the
+  container test of that name (the home app's `/auth/ready` in every state, and the Caddyfile's
+  API routes asking it first).
+- `tests/container/test_login.py` (not run in this lane): the same names through Caddy, plus
+  `test_setup_complete_unlocks_routes` and `test_bphome_holds_only_its_credentials`.
+
+### Seen failing before the code
+
+The offline tests were written with the code, not before it, in one working tree. What was seen
+to fail: with the session check not yet used by the tests, `test_bphome.py` failed at its first
+page (302); `test_no_private_mockup_strings.py` passed while reading the sign-in page in place
+of every page, which is why it now refuses that; the sign-in tests found two mistakes of their
+own (a reused code) by failing.
+
+### Not in this task
+
+The setup form and the admin command (Task 3.3): until then an admin exists only when a test
+seeds one. `/setup` with an admin record that cannot be read still answers 503 with its one
+sentence (Task 3.1's choice, kept).

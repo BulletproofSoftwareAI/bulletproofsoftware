@@ -547,13 +547,16 @@ def test_secrets_table_covers_every_secret_group():
     assert set(SECRET_DIRS.values()) <= groups
 
 
-def test_bphome_holds_only_probe_credentials():
+def test_bphome_holds_only_its_credentials():
     """Plan Revision 6, calls 1 and 8: bphome's directory holds the copies of the two
     probe-only store passwords, the derived read-only Qdrant token and (Task 1.8) the
-    copy of the project-state exporter's token, and no generated secret of its own;
-    each copy's source stays in its owner's own directory. Milestone 3, slice S1: only
-    bphome's container has the group; front, Caddy, holds no secret at all."""
-    assert [r for r in read_table("secrets") if r[0] == "bphome"] == []
+    copy of the project-state exporter's token; each copy's source stays in its owner's
+    own directory. Task 3.2 (Milestone 3 spec 2.3): and one generated secret of its own,
+    the session key, which is copied to nobody. Milestone 3, slice S1: only bphome's
+    container has the group; front, Caddy, holds no secret at all."""
+    assert [r for r in read_table("secrets") if r[0] == "bphome"] == [["bphome", "session-key"]]
+    assert [r for r in read_table("shared-secrets") if r[0] == "bphome"] == []
+    assert not [r for r in read_table("shared-secrets") if "session-key" in r]
     assert sorted(tuple(r) for r in read_table("shared-secrets") if r[2] == "bphome") == [
         ("postgres", "bp-health", "bphome"), ("project-state", "token", "bphome"),
         ("valkey", "health", "bphome")]

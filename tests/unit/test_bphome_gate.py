@@ -31,8 +31,8 @@ from bphome.collector import Collector, Result, Source  # noqa: E402
 from bphome.gate import Gate  # noqa: E402
 from bphome.secrets import SecretStore  # noqa: E402
 from bphome.store import Store  # noqa: E402
-from test_bphome import (Clock, WRITE_METHODS, example_admin, fake_sources,  # noqa: E402
-                         mark_steps, secrets_dir)  # noqa: F401
+from test_bphome import (Clock, WRITE_METHODS, cheap_hasher, example_admin,  # noqa: E402
+                         fake_sources, mark_steps, secrets_dir, session_of)  # noqa: F401
 
 STEPS = probes.FIRSTSTART_STEPS
 OPEN = ("/setup", "/healthz", "/healthz/home")
@@ -46,6 +46,7 @@ ODD_PATHS = ("/no-such-page", "//system", "/SYSTEM", "/System", "/%2Fsystem", "/
              "/Static/bphome.css", "/STATIC/bphome.css", "/SETUP", "/Setup", "/setup/",
              "/setup/x", "/setup/../system", "//setup", "/HEALTHZ", "/healthz/", "/healthz/front",
              "/healthz/home/", "/auth", "/auth/", "/auth/check/", "/auth/other", "/login",
+             "/LOGIN", "/login/", "/logout/", "/LOGOUT",
              "/api/event-router/health", "/..", "/.", "/%00", "/system%00", "/system;x")
 
 
@@ -77,7 +78,7 @@ def call(app, method: str, raw: str, headers: dict[str, str] | None = None
 class World:
     """The app with fake sources, its data directory and its marker directory."""
 
-    def __init__(self, tmp_path: Path, secrets: Path):
+    def __init__(self, tmp_path: Path, secrets: Path, **app_args):
         self.data = tmp_path / "data"
         self.data.mkdir(mode=0o700)
         self.marks = tmp_path / "marks"
@@ -88,7 +89,8 @@ class World:
                                    SecretStore(secrets), clock=self.clock)
         self.gate = Gate(Store(self.data), str(self.marks), STEPS)
         self.app = home_app.create_app(self.collector, clock=self.clock, start_collector=False,
-                                       gate=self.gate)
+                                       gate=self.gate,
+                                       **{"hasher": cheap_hasher(), **app_args})
 
     def admin(self) -> None:
         Store(self.data).publish_admin(example_admin())
@@ -101,6 +103,11 @@ class World:
 
     def get(self, path: str, headers: dict[str, str] | None = None):
         return call(self.app, "GET", path, headers)
+
+    def session(self) -> dict[str, str]:
+        """The Cookie header of a signed-in browser (Task 3.2): a session of the example
+        admin from the app's own table. test_bphome_login.py signs in through the form."""
+        return {"Cookie": f"bp_session={session_of(self.app, self.clock)}"}
 
 
 @pytest.fixture
@@ -142,8 +149,20 @@ def test_all_paths_redirect_to_setup_before_complete(world, admin, done):
                 assert_sent_to_setup(answer, (method, path, headers))
         for method in WRITE_METHODS:
             status, headers, body = call(world.app, method, path, forged)
-            assert (status, headers.get("allow")) == (405, "GET, HEAD"), (method, path, status)
+            if (method, path) == ("POST", "/login"):
+                # Task 3.2: the one closed-stack path that takes a post. Without this
+                # origin's token it is refused, and it never signs anybody in.
+                assert status == 403 and home_app.FORM_EXPIRED in body, (status, body[:200])
+                assert "set-cookie" not in headers and "data-light" not in body
+                continue
+            allow = "GET, HEAD, POST" if path == "/login" else "GET, HEAD"
+            assert (status, headers.get("allow")) == (405, allow), (method, path, status)
             assert not any(mark in body.lower() for mark in PAGE_MARKS), (method, path)
+    # /logout takes a post only, and a post without a session is sent to setup like the rest.
+    for method in ("GET", "HEAD", "PUT", "DELETE"):
+        status, headers, _ = call(world.app, method, "/logout", forged)
+        assert (status, headers.get("allow")) == (405, "POST"), method
+    assert_sent_to_setup(call(world.app, "POST", "/logout", forged), "POST /logout")
     # The four open answers stay open, and none of them is a page of the dashboard.
     assert world.get("/setup")[0] == 200
     assert world.get("/healthz")[0] in (200, 503)
@@ -159,35 +178,107 @@ def test_all_paths_redirect_to_setup_before_complete(world, admin, done):
     assert "location" not in headers
 
 
-def test_setup_complete_opens_the_routes(world):
-    """The other half, so the test above cannot pass on an app that redirects always: with a
-    record and every step marked, the routes answer, /auth/check and /auth/ready say 204 and
-    /setup is over (303 to /, until the sign-in page of the next task exists)."""
+def assert_sent_to_login(answer: tuple[int, dict[str, str], str], what) -> None:
+    status, headers, body = answer
+    assert status == 302, (what, status, body[:200])
+    assert headers.get("location") == "/login", (what, headers)
+    assert body == "", (what, body[:200])
+    assert "set-cookie" not in headers, what
+    assert headers.get("cache-control") == "no-store", what
+
+
+def test_setup_complete_unlocks_routes(world):
+    """The other half, so the test above cannot pass on an app that redirects always (spec
+    S5, plan.md:674). With a record and every step marked: every route is 200 with a
+    session and 302 /login without one; /auth/check says 204 with a session and 302 /login
+    without; /auth/ready says 204 either way (the service API has its own tokens); /setup is
+    over, 303 /login."""
     world.admin()
     world.steps(*STEPS)
     world.round()
+    session = world.session()
+    forged = {"X-Forwarded-Uri": "/setup", "X-Forwarded-Method": "POST"}
+    gated = [p for p in home_app.ROUTES if p not in OPEN]
     for path in home_app.ROUTES:
-        status, headers, body = world.get(path)
+        status, headers, body = world.get(path, session)
         assert status == 200 and body, (path, status)
-        assert "location" not in headers, path
+        assert "location" not in headers and "set-cookie" not in headers, path
+    for path in (*gated, *(p for p in ODD_PATHS if p != "/login"), "/system?next=/static/x"):
+        for method in ("GET", "HEAD"):
+            for headers in (None, forged, {"Cookie": "bp_session=anything"},
+                            {"X-Bp-Client-Ip": "127.0.0.1", "X-Forwarded-Uri": "/static/x"}):
+                answer = call(world.app, method, path, headers)
+                if path.startswith("/static//"):
+                    continue  # the static mount tidies a doubled slash; the gate does not
+                assert_sent_to_login(answer, (method, path, headers))
+    for headers in (session, {**session, **forged}):
+        status, got, body = call(world.app, "GET", "/auth/check", headers)
+        assert (status, body) == (204, ""), (status, body)
+        assert "location" not in got and "set-cookie" not in got
+    for headers in (None, forged):
+        assert_sent_to_login(call(world.app, "GET", "/auth/check", headers), headers)
+        status, got, body = call(world.app, "GET", "/auth/ready", headers)
+        assert (status, body) == (204, ""), (status, body)
+        assert "location" not in got and "set-cookie" not in got
     for path in ("/auth/check", "/auth/ready"):
-        for headers in (None, {"X-Forwarded-Uri": "/setup", "X-Forwarded-Method": "POST"}):
-            status, got, body = call(world.app, "GET", path, headers)
-            assert (status, body) == (204, ""), (path, status, body)
-            assert "location" not in got and "set-cookie" not in got
-        assert call(world.app, "POST", path)[0] == 405
-    status, headers, body = world.get("/setup")
-    assert (status, headers.get("location"), body) == (303, "/", "")
-    # Unknown paths are the app's plain 404 again, and odd spellings never become a page.
+        assert call(world.app, "POST", path, session)[0] == 405
+    for headers in (None, session):
+        status, got, body = world.get("/setup", headers)
+        assert (status, got.get("location"), body) == (303, "/login", "")
+    # With a session, unknown paths are the app's plain 404 again, and odd spellings never
+    # become a page.
     for path in ODD_PATHS:
-        status, _, body = world.get(path)
+        if path == "/login":
+            continue
+        status, _, body = world.get(path, session)
         # (The static mount tidies a doubled slash itself and serves the stylesheet.)
         assert status == 404 or (status == 200 and path.startswith("/static/")), (path, status)
         assert "<html" not in body.lower(), path
-    # Taking a marker or the record away closes the app again at once: nothing is cached.
+    # Taking a marker or the record away closes the app again at once: nothing is cached,
+    # and the session opens nothing.
     os.unlink(world.marks / f"{STEPS[0]}.done")
-    assert_sent_to_setup(world.get("/system"), "a marker went away")
+    assert_sent_to_setup(world.get("/system", session), "a marker went away")
     assert world.get("/auth/ready")[0] == 503
+    assert_sent_to_setup(world.get("/auth/check", session), "a marker went away")
+
+
+def test_api_paths_closed_until_setup(world):
+    """Spec open call 16, the offline half of tests/container/test_gate.py's test of this
+    name: the service API routes are closed until setup is complete. Caddy asks the home
+    app's /auth/ready before it relays /api/event-router/* or a keyed a2a-gateway route
+    (the first statement of each block), and /auth/ready answers 503 in every state short
+    of complete, whatever the request carries, and 204 once it is: with or without a
+    session, because those routes have their own tokens."""
+    from test_front_routes import ask, statements
+
+    rows = dict(statements())
+    for block in ("route @event_router {", "route @a2a_keyed {"):
+        assert rows[block][:4] == ask("/auth/ready"), block
+        assert rows[block][-1].startswith("reverse_proxy "), block
+    carried = {"Authorization": "Bearer EXAMPLE-token", "X-API-Key": "EXAMPLE-key",
+               "X-Router-Token": "EXAMPLE-token", "Cookie": "bp_session=anything"}
+    closed = (503, "setup is not complete\n")
+    for admin, done in NOT_COMPLETE:
+        for path in ("admin.json",):
+            if (world.data / path).exists():
+                os.unlink(world.data / path)
+        for name in STEPS:
+            if (world.marks / f"{name}.done").exists():
+                os.unlink(world.marks / f"{name}.done")
+        if admin:
+            world.admin()
+        world.steps(*done)
+        for headers in (None, carried):
+            status, got, body = world.get("/auth/ready", headers)
+            assert (status, body) == closed, (admin, done, status)
+            assert "location" not in got and "set-cookie" not in got
+    (world.data / "admin.json").chmod(0o644)  # a record that cannot be read: still closed
+    world.steps(*STEPS)
+    assert world.get("/auth/ready")[:1] == (503,)
+    (world.data / "admin.json").chmod(0o400)
+    for headers in (None, carried, world.session()):
+        status, got, body = world.get("/auth/ready", headers)
+        assert (status, body) == (204, ""), (headers is None, status)
 
 
 def test_the_default_gate_is_the_real_data_directory_and_markers(secrets_dir):  # noqa: F811
@@ -372,9 +463,24 @@ def test_auth_answers_never_depend_on_request_headers():
         lower = code.lower()
         assert "x-forwarded" not in lower and "forwarded_" not in lower, name
     gate_code = (REPO_ROOT / "home" / "bphome" / "gate.py").read_text()
-    assert re.findall(r'\(b"location", ([^,]+)\),', gate_code) == ["SETUP_PATH.encode()"]
-    # The one place the sign-in check of the next task goes.
-    assert callable(gate_module.session_allows)
+    assert re.findall(r'\(b"location", ([^,]+)\),', gate_code) == ["location.encode()"]
+    # Every place a redirect can come from returns a constant (or None): no "next", nothing
+    # taken from the request (Task 3.2, spec review focus "Open redirect").
+    import ast
+    tree = ast.parse(gate_code)
+    returned = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef) and node.name == "redirect":
+            for sub in ast.walk(node):
+                if isinstance(sub, ast.Return):
+                    returned.add(ast.unparse(sub.value))
+    assert returned == {"None", "SETUP_PATH", "LOGIN_PATH", "self.access.redirect(scope)"}
+    assert (gate_module.SETUP_PATH, gate_module.LOGIN_PATH) == ("/setup", "/login")
+    app_code = (REPO_ROOT / "home" / "bphome" / "app.py").read_text()
+    locations = set(re.findall(r'"location": ([A-Za-z_.]+)', app_code))
+    assert locations == {"location", "SETUP_PATH", "LOGIN_PATH", "AFTER_SIGN_IN"}, locations
+    assert home_app.AFTER_SIGN_IN == "/"
+    assert "next" not in re.findall(r'form\["([a-z0-9_]+)"\]', app_code)
 
 
 def test_healthz_from_outside_is_one_line(world):
@@ -390,4 +496,4 @@ def test_healthz_from_outside_is_one_line(world):
     status, _, body = world.get("/healthz")
     assert status == 503
     assert body == "healthz: 7 of 9 services healthy; not healthy: first-start, valkey\n"
-    assert "PONG" in world.get("/system")[2]
+    assert "PONG" in world.get("/system", world.session())[2]

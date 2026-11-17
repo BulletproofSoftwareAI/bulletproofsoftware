@@ -48,6 +48,14 @@ This output comes from `tests/container/test_event_router.py::test_up_prints_one
 
 `http://localhost:8080` answers as soon as the home app is up, before the databases are ready. Until setup is complete every address there sends the browser to `/setup`. While first start runs, that page is headed "Setting up BPS.ai", lists each first-start step with "Done" or "Waiting" and the Postgres and Qdrant lights, and reloads itself every 5 seconds. If nothing changes for 5 minutes, run `docker compose logs firststart`. When every step is done the page is headed "Set up BPS.ai". The setup form (admin password, authenticator, Ollama address) is not in this build yet, so the page says "Not installed in this build" and the dashboard stays closed. `/healthz` answers throughout, with one line: how many services are healthy and the names of those that are not. The service API routes under `/api/` answer 503 "setup is not complete" until then.
 
+### Signing in
+
+Once setup is complete, every page asks for a session: without one the browser is sent to `/login`. The form asks for the admin password and the 6-digit code from your authenticator app. A wrong password, a wrong code or both give the same sentence, "That password or code is not right." After 5 failed sign-ins inside 15 minutes the page answers "Too many failed sign-ins. Try again in N minutes." for every attempt, right or wrong, until the oldest of the five is 15 minutes old. Every program on this computer reaches the front door from the same address, so this is one limit for the whole install. A session lasts 12 hours. "Sign out", at the foot of the navigation, ends it at once.
+
+Each sign-in, failed sign-in and sign-out leaves one line in `docker compose logs bphome` and in `audit.log` on the `bphome-data` volume: the time, what happened and the client address. No line holds a password or a code.
+
+What a restart does: `docker compose restart bphome` (or `down` and `up` without `-v`) signs everyone out; the admin, the failed sign-in count and the audit log stay. `docker compose down -v` removes everything, and setup starts again.
+
 `docker compose up -d` no longer waits for `firststart`: it returns once the front door is up, while first start may still be running. `docker compose ps -a` shows `firststart` as exited with code 0 when it is done. The sample output above was recorded on 2026-11-16, before this change: its two last lines (`firststart Waiting`, `Exited`) come from that wait and have not been recorded again.
 
 The offline tests run with `python -m pytest -m "not container"`. The container tests (`-m container`) start their own `bp-test-*` stacks from the `:dev` images.

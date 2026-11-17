@@ -5,8 +5,8 @@ answers the setup page, /healthz, the static files and Caddy's own /healthz/fron
 nothing else: every other path is 302 /setup, the service API is 503, an unknown Host is
 421 and /auth/* is 404. The home app decides the same way when Caddy is not in between.
 These tests start the stack without completing setup (``wait_healthy(setup=False)``), ask,
-then complete it the way every other test does (``complete_setup``: there is no setup form
-before Task 3.3) and ask again. tests/unit/test_bphome_gate.py and test_front_routes.py pin
+then complete it the way every other test does (``complete_setup`` and, since Task 3.2,
+``login``: a page needs a session) and ask again. tests/unit/test_bphome_gate.py and test_front_routes.py pin
 the same rules offline.
 """
 
@@ -40,6 +40,8 @@ FORGED = {"X-Forwarded-Uri": "/static/x", "X-Forwarded-Method": "GET",
 
 
 def wait_open(stack, timeout_s: float = 60) -> None:
+    """Sign in (Task 3.2) and wait until the overview answers the session."""
+    stack.login()
     deadline = time.monotonic() + timeout_s
     while stack.http("/")[0] != 200:
         if time.monotonic() >= deadline:
@@ -64,9 +66,14 @@ def test_all_paths_redirect_to_setup_before_complete(stack):
                 assert "set-cookie" not in got, target
         for method in WRITE_METHODS:
             status, got, body = stack.raw(method, target, FORGED)
+            if (method, target) == ("POST", "/login"):
+                # Task 3.2: the sign-in form's own path takes a post; without this
+                # origin's token it is refused and signs nobody in.
+                assert status == 403 and "set-cookie" not in got, (status, got)
+                continue
             assert status in (302, 405), (method, target, status)
             assert got.get("location") == "/setup" if status == 302 else \
-                got.get("allow") == "GET, HEAD", (method, target, got)
+                got.get("allow") in ("GET, HEAD", "GET, HEAD, POST"), (method, target, got)
             assert "<html" not in body.lower(), (method, target)
     # What stays open: the setup page (first start is done, nobody has set the stack up, so
     # it is the form's empty state), the one-line health, the static files, Caddy's own check.
@@ -86,14 +93,19 @@ def test_all_paths_redirect_to_setup_before_complete(stack):
     for path in pages:
         status, headers, body = stack.fetch("GET", path)
         assert status == 200 and "<html" in body.lower(), (path, status)
-    # Setup is over: /setup sends the browser on (to /, until Task 3.2 adds /login).
+    # Setup is over: /setup sends the browser on to the sign-in page.
     status, headers, body = stack.fetch("GET", "/setup")
-    assert (status, dict(headers).get("Location"), body) == (303, "/", "")
-    # The odd spellings are no way around anything now either: each is a 404. (//system
-    # may be the System page itself, which this set-up stack serves: Caddy's matcher takes
-    # it for /system, and the spelling it relays was not measured.)
+    assert (status, dict(headers).get("Location"), body) == (303, "/login", "")
+    # The odd spellings are no way around anything now either. Without a session each is
+    # 302 /login (Task 3.2); with one each is a 404. (//system may be the System page
+    # itself, which this set-up stack serves to a session: Caddy's matcher takes it for
+    # /system, and the spelling it relays was not measured. /login is the open form.)
     for target in ODD:
+        if target == "/login":
+            continue
         status, got, body = stack.raw("GET", target)
+        assert (status, got.get("location"), body) == (302, "/login", ""), (target, status)
+        status, got, body = stack.raw("GET", target, session=True)
         if target == "//system":
             assert status in (200, 404), status
         else:
@@ -145,6 +157,7 @@ def test_api_paths_closed_until_setup(stack):
     assert stack.request("GET", "/api/a2a-gateway/api/v1/agents", {"X-API-Key": "k" * 43}) == closed
     assert stack.http("/api/a2a-gateway/api/v1/agents") == closed
     # Nothing reached event-router: its routing log has no such event once it is open.
+    # (The service API needs setup to be complete, not a session: its own token is its key.)
     stack.complete_setup()
     wait_open(stack)
     status, body = stack.request("GET", f"/api/event-router/events?correlation_id={cid}",
@@ -219,7 +232,8 @@ def test_home_enforces_the_gate_without_caddy(stack):
     """Spec 2.2, "Bypass resistance" (a): the gate is the home app's own. A request from the
     front container straight to bphome:8180, with no Caddy matcher in between, gets the same
     302 /setup for a page, for the spellings Caddy treats as open (/SETUP, /Static/...) and
-    for /auth/check, and 503 from /auth/ready; after setup the page answers."""
+    for /auth/check, and 503 from /auth/ready; after setup the same requests, which carry no
+    session, are sent to /login (test_login.py asks again with the session)."""
     stack.wait_healthy(setup=False)
     closed = ("/system", "/", "/SETUP", "/Static/bphome.css", "//system", "/static/../system",
               "/no-such-page", "/auth/check")
@@ -229,6 +243,7 @@ def test_home_enforces_the_gate_without_caddy(stack):
     assert direct(stack, ("/setup",))[0][1] == 200
     stack.complete_setup()
     wait_open(stack)
-    for target, status, location, body in direct(stack, ("/system", "/auth/check", "/auth/ready")):
-        assert status == (200 if target == "/system" else 204) and location is None, (target, status)
-    assert direct(stack, ("/SETUP",))[0][1] == 404
+    for target, status, location, body in direct(stack, ("/system", "/auth/check", "/SETUP")):
+        assert (status, location, body) == (302, "/login", ""), (target, status, location)
+    assert direct(stack, ("/auth/ready",))[0][1:3] == [204, None]
+    assert direct(stack, ("/setup",))[0][1:3] == [303, "/login"]

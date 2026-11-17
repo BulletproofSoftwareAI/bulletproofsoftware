@@ -9,23 +9,32 @@ drives the real ``docker compose`` CLI.
 
 from __future__ import annotations
 
+import dataclasses
+import hashlib
+import hmac
 import http.client
 import json
 import os
 import re
+import secrets
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
+
+from argon2 import PasswordHasher
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 # The home app's own serialiser of the admin record (complete_setup): the record a test
 # seeds is written by the code that reads it, so the two cannot drift.
 sys.path.insert(0, str(REPO_ROOT / "home"))
-from bphome.store import ADMIN_FILE, ADMIN_MODE, AdminRecord, parse_admin  # noqa: E402
+from bphome.auth import Auth  # noqa: E402
+from bphome.store import ADMIN_FILE, ADMIN_MODE, AdminRecord, Store, parse_admin  # noqa: E402
 
 COMPOSE_FILES: tuple[str, ...] = ("compose.yaml", "compose.test.yaml")
 PROJECT_PREFIX = "bp-test-"
@@ -53,14 +62,17 @@ WORK_SEED_USER = "7400:7300"
 SEED_VOLUMES: dict[str, tuple[str, str]] = {"work": ("/work", WORK_SEED_USER),
                                             "state": ("/state", "7000:7000"),
                                             "bphome-data": ("/data/bphome", "7108:7108")}
-# The admin record a test stack is set up with (Task 3.1). Sign-in arrives with Task 3.2:
-# until then no test signs in, so the password field is a well-formed argon2id string that
-# is the hash of no password (salt and hash of zero bytes), and the TOTP key is 20 zero
-# bytes in base32. Neither is a credential of anything.
-TEST_ADMIN = AdminRecord(
-    admin_id="bp-test-admin-00000000", created="2026-11-17T00:00:00Z",
-    password_hash="$argon2id$v=19$m=65536,t=3,p=4$" + "A" * 22 + "$" + "A" * 43,
-    totp_secret="A" * 32)
+# The admin a test stack is set up with (Tasks 3.1 and 3.2) is a real one, made per stack
+# by new_admin(): a random password, hashed by the home app's own code (auth.Auth) with
+# argon2 at this small cost, passed explicitly, and a TOTP key from the same call. The
+# cost is written into the hash, so the running app, whose own cost is the production one,
+# verifies it as it stands; hashing at 64 MiB for every test stack would prove nothing more.
+TEST_HASH_COST = {"time_cost": 1, "memory_cost": 8, "parallelism": 1, "hash_len": 32,
+                  "salt_len": 16}
+SESSION_COOKIE = "bp_session"
+CSRF_COOKIE = "bp_csrf"
+FORM_TYPE = "application/x-www-form-urlencoded"
+_CSRF_FIELD = re.compile(r'<input type="hidden" name="csrf" value="([A-Za-z0-9_-]{43})">')
 # Runs in the seed container as the home app's uid, with the record on stdin: written
 # beside its name with the record's mode, then renamed, so the app never reads half of it;
 # a record that is already there is left alone (it is written once).
@@ -83,6 +95,48 @@ SERVICE_SIGNALS = ("STOP", "CONT", "KILL", "TERM")
 
 class HarnessError(AssertionError):
     """The stack did not behave as a test expects; the message carries the evidence."""
+
+
+@dataclasses.dataclass(frozen=True)
+class StackAdmin:
+    """A test stack's admin: the record that is seeded and the password that signs in. The
+    password and the record's hash and key stay out of repr, so a failing assertion that
+    prints a Stack shows none of them."""
+
+    record: AdminRecord = dataclasses.field(repr=False)
+    password: str = dataclasses.field(repr=False)
+
+
+def new_admin() -> StackAdmin:
+    """A real admin for one test stack (see TEST_HASH_COST)."""
+    password = secrets.token_urlsafe(18)
+    with tempfile.TemporaryDirectory() as scratch:
+        enrollment = Auth(Store(scratch), hasher=PasswordHasher(**TEST_HASH_COST)
+                          ).begin_enrollment(password)
+    record = AdminRecord(admin_id=secrets.token_urlsafe(16),
+                         created=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                         password_hash=enrollment.password_hash,
+                         totp_secret=enrollment.totp_secret)
+    return StackAdmin(record, password)
+
+
+def totp_code(key: str, step: int) -> str:
+    """The 6-digit code of the base32 ``key`` for one 30 s step: RFC 6238 with HMAC-SHA1,
+    written out here so the tests do not check the app's codes with the app's own code."""
+    import base64
+
+    raw = base64.b32decode(key + "=" * (-len(key) % 8))
+    digest = hmac.new(raw, step.to_bytes(8, "big"), hashlib.sha1).digest()
+    offset = digest[-1] & 0x0F
+    return f"{(int.from_bytes(digest[offset:offset + 4], 'big') & 0x7FFFFFFF) % 1_000_000:06d}"
+
+
+def cookie_from(headers: list[tuple[str, str]], name: str) -> str | None:
+    """The value a response's Set-Cookie gives the cookie ``name``, or None."""
+    for key, value in headers:
+        if key.lower() == "set-cookie" and value.startswith(f"{name}="):
+            return value.split(";", 1)[0][len(name) + 1:]
+    return None
 
 
 def signal_command(service: str, sig: str) -> list[str]:
@@ -375,6 +429,11 @@ class Stack:
         self.files = [root / f for f in COMPOSE_FILES] + [Path(p) for p in extra_files]
         self.env = compose_env(dict(os.environ if env is None else env), tag, project)
         self._front: tuple[str, int] | None = None
+        # Sign-in (Task 3.2): the admin complete_setup seeds, the session login() got, and
+        # the last TOTP step a sign-in used (a code works once).
+        self.admin: StackAdmin | None = None
+        self.session: str | None = None
+        self._last_step = -1
 
     # command plumbing
 
@@ -507,31 +566,42 @@ class Stack:
             self._front = parse_port_output(proc.stdout)
         return self._front
 
-    def http(self, path: str, timeout_s: float = 10) -> tuple[int, str]:
+    def http(self, path: str, timeout_s: float = 10, session: bool = True) -> tuple[int, str]:
         """GET ``path`` on the front door; returns ``(status, body)`` for any HTTP status."""
-        return self.request("GET", path, timeout_s=timeout_s)
+        return self.request("GET", path, timeout_s=timeout_s, session=session)
 
     def request(self, method: str, path: str, headers: dict[str, str] | None = None,
-                body: bytes | None = None, timeout_s: float = 10) -> tuple[int, str]:
+                body: bytes | None = None, timeout_s: float = 10,
+                session: bool = True) -> tuple[int, str]:
         """Send ``method path`` to the front door; returns ``(status, body)`` for any status.
 
         Header values (tokens) never appear in an error message: only the method
         and URL do.
         """
-        status, _, text = self.fetch(method, path, headers, body, timeout_s)
+        status, _, text = self.fetch(method, path, headers, body, timeout_s, session)
         return status, text
 
+    def _with_session(self, headers: dict[str, str] | None, session: bool) -> dict[str, str]:
+        """``headers`` plus the stack's session cookie (Task 3.2), when there is one, the
+        caller wants it and sends no Cookie of its own."""
+        out = dict(headers or {})
+        if session and self.session and not any(k.lower() == "cookie" for k in out):
+            out["Cookie"] = f"{SESSION_COOKIE}={self.session}"
+        return out
+
     def fetch(self, method: str, path: str, headers: dict[str, str] | None = None,
-              body: bytes | None = None,
-              timeout_s: float = 10) -> tuple[int, list[tuple[str, str]], str]:
+              body: bytes | None = None, timeout_s: float = 10,
+              session: bool = True) -> tuple[int, list[tuple[str, str]], str]:
         """Like ``request``, and also returns the response headers, in order. A redirect
-        is returned as it is (its status and its Location header), not followed."""
+        is returned as it is (its status and its Location header), not followed. The
+        session cookie of ``login`` is sent by default; ``session=False`` sends none."""
         if method not in ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"):
             raise ValueError(f"unsupported method {method!r}")
         host, port = self.front()
         url = front_url(host, port, path)
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
-        req = urllib.request.Request(url, data=body, method=method, headers=dict(headers or {}))
+        req = urllib.request.Request(url, data=body, method=method,
+                                     headers=self._with_session(headers, session))
         try:
             with opener.open(req, timeout=timeout_s) as resp:
                 return (resp.status, list(resp.headers.items()),
@@ -544,17 +614,19 @@ class Stack:
             raise HarnessError(f"{method} {url} failed: {reason}") from exc
 
     def raw(self, method: str, target: str, headers: dict[str, str] | None = None,
-            timeout_s: float = 10) -> tuple[int, dict[str, str], str]:
+            timeout_s: float = 10, session: bool = False,
+            body: bytes | None = None) -> tuple[int, dict[str, str], str]:
         """One request to the front door with the request target exactly as written
         (``//system``, ``/%2Fsystem``, ``/static/../system``: ``fetch`` refuses or tidies
         some of these) and, when ``headers`` names one, the test's own Host. Returns
-        ``(status, headers by lower-case name, body)``; nothing is followed."""
+        ``(status, headers by lower-case name, body)``; nothing is followed. No session
+        cookie is sent unless ``session`` is true: these are the gate's own tests."""
         if not target.startswith("/") or any(c in target for c in " \r\n"):
             raise ValueError(f"not a request target: {target!r}")
         host, port = self.front()
         conn = http.client.HTTPConnection(host, port, timeout=timeout_s)
         try:
-            conn.request(method, target, headers=dict(headers or {}))
+            conn.request(method, target, body=body, headers=self._with_session(headers, session))
             resp = conn.getresponse()
             return (resp.status, {k.lower(): v for k, v in resp.getheaders()},
                     resp.read().decode("utf-8", "replace"))
@@ -564,19 +636,83 @@ class Stack:
             conn.close()
 
     def complete_setup(self) -> None:
-        """Make setup complete (Task 3.1): write ``TEST_ADMIN`` as the home app's admin
-        record into bphome-data, through a seed container running as the app's uid. The
-        bytes are the app's own serialiser's, checked with its own parser, and go in on
-        stdin. The stack must be up (the volume exists); a record already there is kept."""
-        data = TEST_ADMIN.to_json()
-        if parse_admin(data) != TEST_ADMIN:
+        """Make setup complete (Task 3.1): write this stack's admin (``new_admin``, made on
+        the first call) as the home app's admin record into bphome-data, through a seed
+        container running as the app's uid. The bytes are the app's own serialiser's,
+        checked with its own parser, and go in on stdin, never in an argv. The stack must
+        be up (the volume exists); a record already there is kept."""
+        if self.admin is None:
+            self.admin = new_admin()
+        data = self.admin.record.to_json()
+        if parse_admin(data) != self.admin.record:
             raise HarnessError("the test admin record does not read back as written")
         self.seed("bphome-data", SEED_ADMIN, data)
+
+    def origin(self) -> str:
+        """The front door's origin as a browser on this host names it (the Origin header
+        of a form post)."""
+        host, port = self.front()
+        return front_url(host, port, "/")[:-1]
+
+    def form(self, path: str, timeout_s: float = 10) -> tuple[str, str]:
+        """GET a page with a form, without a session: (its bp_csrf cookie, its token)."""
+        status, headers, page = self.fetch("GET", path, timeout_s=timeout_s, session=False)
+        cookie, token = cookie_from(headers, CSRF_COOKIE), _CSRF_FIELD.search(page)
+        if status != 200 or cookie is None or token is None:
+            raise HarnessError(f"GET {path} gave no form (HTTP {status}): {page.strip()[:300]}")
+        return cookie, token.group(1)
+
+    def post_form(self, path: str, fields: dict[str, str], cookie: str | None,
+                  headers: dict[str, str] | None = None, timeout_s: float = 30,
+                  ) -> tuple[int, list[tuple[str, str]], str]:
+        """POST a URL-encoded form to the front door as a browser on this origin would:
+        Origin, Content-Type and the Cookie header ``cookie``. ``headers`` override."""
+        sent = {"Content-Type": FORM_TYPE, "Origin": self.origin()}
+        if cookie is not None:
+            sent["Cookie"] = cookie
+        sent.update(headers or {})
+        return self.fetch("POST", path, sent, urllib.parse.urlencode(fields).encode(),
+                          timeout_s, session=False)
+
+    def next_code(self, key: str | None = None) -> str:
+        """A code of the admin's TOTP key that was not used by this stack yet: for the
+        current step, or the one after it (the app accepts one step either way). When the
+        next unused step is further ahead than that, this waits for the clock."""
+        key = key if key is not None else self._admin().record.totp_secret
+        step = max(int(time.time() // 30), self._last_step + 1)
+        while step > int(time.time() // 30) + 1:
+            time.sleep(1)
+        self._last_step = step
+        return totp_code(key, step)
+
+    def _admin(self) -> StackAdmin:
+        if self.admin is None:
+            raise HarnessError("the stack has no admin yet: complete_setup() comes first")
+        return self.admin
+
+    def login(self, timeout_s: float = 30) -> str:
+        """Sign in through the real POST /login (Task 3.2): the admin's password and a code
+        computed here. Returns the session cookie's value and keeps it: ``http``,
+        ``request`` and ``fetch`` send it from now on. The message of a failure holds the
+        status and the page's own sentence, never the password or the code."""
+        admin = self._admin()
+        cookie, token = self.form("/login")
+        status, headers, page = self.post_form(
+            "/login", {"csrf": token, "password": admin.password, "code": self.next_code()},
+            f"{CSRF_COOKIE}={cookie}", timeout_s=timeout_s)
+        value = cookie_from(headers, SESSION_COOKIE)
+        if status != 303 or dict(headers).get("Location") != "/" or not value:
+            said = re.search(r'role="alert">([^<]*)<|<strong>([^<]*)</strong>', page)
+            raise HarnessError(f"sign-in answered HTTP {status}: "
+                               f"{(said.group(1) or said.group(2)) if said else 'no sentence'}")
+        self.session = value
+        return value
 
     def wait_healthy(self, timeout_s: float = 300, interval_s: float = 2,
                      setup: bool = True) -> None:
         """Poll until ``GET /healthz`` returns 200 and Docker reports the whole stack up;
-        then, unless ``setup`` is false, complete setup and wait until ``GET /`` is 200.
+        then, unless ``setup`` is false, complete setup, sign in and wait until ``GET /``
+        is 200 with the session.
 
         /healthz is the whole stack's answer from the home app's collector (plan
         Revision 6, call 9), but Docker marks a container healthy only after its
@@ -587,7 +723,9 @@ class Stack:
         Task 3.1: the home app serves its pages only once setup is complete, so a test
         that reads a page needs an admin record; ``complete_setup`` writes one after the
         stack is healthy (first start is then done), and ``/`` answering 200 shows the
-        gate has opened. A test about the gate itself passes ``setup=False``. The home
+        gate has opened. Task 3.2: a page also needs a session, so ``login`` signs in
+        through the real form and every later ``http``/``request``/``fetch`` carries the
+        cookie. A test about the gate itself passes ``setup=False``. The home
         app's own light is amber during its first collector round (about 10 s), so
         /healthz is not 200 right after start: the poll allows for it, as before.
         """
@@ -614,6 +752,7 @@ class Stack:
         if not setup:
             return
         self.complete_setup()
+        self.login()
         while True:
             try:
                 status, body = self.http("/")

@@ -281,7 +281,7 @@ def test_shared_secret_copies_match(stack):
     dirs, files, groups = (part.split() for part in listing.stdout.split("--\n"))
     assert dirs == ["bphome"], listing.stdout
     assert files == ["postgres-bp-health", "project-state-token", "qdrant-token",
-                     "valkey-health"], listing.stdout
+                     "session-key", "valkey-health"], listing.stdout
     assert groups == ["7108", "7005"], listing.stdout
     # front, Caddy alone, has no secrets directory at all and only its own group.
     listing = stack.exec("front", ["sh", "-c", "ls -d /secrets 2>/dev/null; echo --; id -G"])

@@ -29,6 +29,9 @@ HEALTHCHECK = FRONT / "opt" / "bp" / "bin" / "healthcheck"
 READ_ONLY = ["@write not method GET HEAD", 'header @write Allow "GET, HEAD"',
              'respond @write "method not allowed" 405']
 TO_HOME = ["reverse_proxy bphome:8180 {", "header_up X-Bp-Client-Ip {remote_host}", "}"]
+# Task 3.2: the three form paths also take a POST, and nothing else does.
+FORMS = ["@other not method GET HEAD POST", 'header @other Allow "GET, HEAD, POST"',
+         'respond @other "method not allowed" 405']
 KEYED = ("/api/a2a-gateway/api/v1/agents /api/a2a-gateway/api/v1/agents/*/invoke "
          "/api/a2a-gateway/api/v1/jobs/* /api/a2a-gateway/mcp")
 
@@ -64,6 +67,7 @@ def test_every_request_goes_through_the_gate_in_order():
     """Milestone 3 spec 2.2, "Caddy, in order": the whole site is one route block and these
     are its statements. Anything added, removed or moved fails here."""
     home = " ".join(p for p in home_app.FRONT_ROUTES if p not in home_gate.OPEN_PATHS)
+    assert "/login" not in home and "/logout" not in home
     assert statements() == [
         ("request_header -X-Bp-*", []),
         ("@badhost not host localhost 127.0.0.1 ::1 front", []),
@@ -73,8 +77,10 @@ def test_every_request_goes_through_the_gate_in_order():
         ("handle @front_health {", [*READ_ONLY, 'respond "front: ok: caddy answers" 200']),
         ("@auth path /auth/*", []),
         ('respond @auth "Not found" 404', []),
-        ("@open path /healthz /static/* /setup", []),
+        ("@open path /healthz /static/*", []),
         ("handle @open {", [*READ_ONLY, *TO_HOME]),
+        ("@forms path /setup /login /logout", []),
+        ("handle @forms {", [*FORMS, *TO_HOME]),
         ("@event_router path /api/event-router/*", []),
         ("route @event_router {", [*ask("/auth/ready"), "uri strip_prefix /api/event-router",
                                    "reverse_proxy event-router:8180"]),
@@ -92,13 +98,25 @@ def test_every_request_goes_through_the_gate_in_order():
 
 def test_the_open_paths_are_the_gate_s_own():
     """What Caddy relays without asking is what the home app's gate leaves open, and nothing
-    else: /setup, /healthz and the static files. The app's own check, /healthz/home, is open
-    in the app (its container asks it) and not routed here; /auth/* is never relayed as a
-    client's request."""
+    else: /healthz and the static files (GET and HEAD), and /setup and /login (Task 3.2:
+    these also take a POST). /logout is relayed with them, because a POST passes on exactly
+    the app's three form paths; the app itself asks for the session there. The app's own
+    check, /healthz/home, is open in the app (its container asks it) and not routed here;
+    /auth/* is never relayed as a client's request."""
     rows = dict(statements())
-    opened = next(first for first in rows if first.startswith("@open path ")).split()[2:]
-    assert set(opened) == (set(home_gate.OPEN_PATHS) - {home_app.HEALTH_ROUTE}) | {"/static/*"}
+    read_only = next(first for first in rows if first.startswith("@open path ")).split()[2:]
+    forms = next(first for first in rows if first.startswith("@forms path ")).split()[2:]
+    opened = read_only + forms
+    assert set(forms) == set(home_gate.FORM_PATHS) == set(home_app.FORM_METHODS)
+    assert set(opened) - {"/logout"} == (
+        set(home_gate.OPEN_PATHS) - {home_app.HEALTH_ROUTE}) | {"/static/*"}
+    assert "/logout" not in home_gate.OPEN_PATHS, "sign-out needs the session it ends"
     assert home_gate.STATIC_PREFIX == "/static/"
+    # POST passes in one block only; every other block that reaches the home app is GET
+    # and HEAD.
+    assert rows["handle @forms {"][:3] == FORMS
+    posts = [first for first, inner in statements() if any("POST" in line for line in inner)]
+    assert posts == ["handle @forms {"]
     home = next(first for first in rows if first.startswith("@home path ")).split()[2:]
     assert set(home) == set(home_app.FRONT_ROUTES) - {"/healthz"}
     assert not set(home) & set(opened)
@@ -121,11 +139,11 @@ def test_caddy_sends_exactly_the_home_routes_to_bphome():
     assert set(re.findall(r"forward_auth (\S+)", code)) == {"bphome:8180"}
     to_home = re.findall(r"(?:reverse_proxy|forward_auth) bphome:8180 \{\n(.*?)\n\t+\}(?=\n)",
                          code, re.S)
-    assert len(to_home) == code.count("bphome:8180") == 5, to_home
+    assert len(to_home) == code.count("bphome:8180") == 6, to_home
     for block in to_home:
         assert "header_up X-Bp-Client-Ip {remote_host}" in block, block
     assert code.index("request_header -X-Bp-*") < code.index("bphome:8180")
-    assert code.count("X-Bp-") == 6
+    assert code.count("X-Bp-") == 7
     assert not re.search(r"^\s*log\b", text, re.M), "an access log would hold request headers"
     assert "copy_headers" not in code and "trusted_proxies" not in code
 

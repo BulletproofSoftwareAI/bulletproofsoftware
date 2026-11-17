@@ -188,6 +188,19 @@ h1,h2,h3,p{margin:0}
 .view .empty{min-height:240px;font-size:15px}
 .view .empty strong{display:block;color:var(--ink);font-size:18px;margin-bottom:6px}
 
+/* forms: sign-in, setup and the sign-out control in the rail */
+.entry{max-width:520px}
+.entry > p{font-size:15px;color:var(--ink-2);margin:0 0 16px;overflow-wrap:anywhere}
+.form{display:flex;flex-direction:column;gap:16px;align-items:flex-start}
+.field{display:flex;flex-direction:column;gap:6px;width:100%}
+.field label{font-size:14px;font-weight:600;color:var(--ink)}
+.field input{font:inherit;color:var(--ink);background:var(--surface);border:1px solid var(--ink-3);border-radius:8px;padding:9px 11px;width:100%;min-width:0}
+.hint{font-size:13px;color:var(--ink-3)}
+.action{background:var(--blue-deep);color:var(--paper);font-weight:600;border-radius:8px;padding:10px 18px}
+.action:hover{filter:brightness(1.08)}
+.alert{font-size:14.5px;font-weight:600;color:var(--fail);background:var(--fail-wash);border-left:4px solid var(--fail);border-radius:8px;padding:10px 12px;margin:0 0 16px}
+.signout{margin:0}
+
 @media (max-width:1100px){
   .panel.band{grid-template-columns:1fr}
   .band .rule{display:none}

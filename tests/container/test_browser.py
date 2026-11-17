@@ -39,7 +39,7 @@ pytestmark = pytest.mark.container
 # before 2026-11-14 is 2026-10-31), pinned by its manifest-list digest.
 PLAYWRIGHT_IMAGE = "mcr.microsoft.com/playwright/python:v1.64.1-noble@sha256:330d401ae23c905896a0c26c66c36fc971b621519e7b11b435a8328d7bf6e031"
 BASE = "http://front:8080"
-CSP = "default-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'"
+CSP = "default-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'"
 WORDS = {"green": "Healthy", "amber": "Degraded", "red": "Down", "checking": "Checking",
          "stale": "Stale"}
 LIGHT_PAPER = "rgb(248, 250, 252)"
@@ -68,11 +68,16 @@ def page_paths() -> list[str]:
     return [p for p in paths if not p.endswith("*") and not p.startswith("/healthz")]
 
 
-def inputs() -> bytes:
+def inputs(session: str | None = None) -> bytes:
+    """The files streamed into the browser container. Task 3.2: the stack's session cookie
+    goes in as a file beside the probe (session.json), never as an argument: an argv is
+    readable by every process of the host."""
+    files = [(name, path.read_bytes()) for path, name in (
+        (PROBE, "browser_probe.py"), (REQUIREMENTS, "requirements-browser.txt"))]
+    files.append(("session.json", json.dumps({"bp_session": session}).encode()))
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w") as tar:
-        for path, name in ((PROBE, "browser_probe.py"), (REQUIREMENTS, "requirements-browser.txt")):
-            data = path.read_bytes()
+        for name, data in files:
             info = tarfile.TarInfo(name)
             info.size, info.mode = len(data), 0o644
             tar.addfile(info, io.BytesIO(data))
@@ -91,7 +96,8 @@ def run_browser(stack, mode: str, arg, timeout_s: float = 900) -> dict:
            "--network", network, "--read-only", "--tmpfs", "/tmp:exec,size=1g",
            "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true", "--user", "pwuser",
            "-e", "HOME=/tmp", PLAYWRIGHT_IMAGE, "sh", "-c", script, mode, BASE, json.dumps(arg)]
-    proc = subprocess.run(cmd, input=inputs(), capture_output=True, timeout=timeout_s)
+    proc = subprocess.run(cmd, input=inputs(stack.session), capture_output=True,
+                          timeout=timeout_s)
     if proc.returncode != 0:
         raise HarnessError(f"the browser container exited {proc.returncode}:\n"
                            f"{proc.stderr.decode('utf-8', 'replace')[-3000:]}")
@@ -194,7 +200,10 @@ def test_the_page_in_a_browser(stack):
     assert theme["after_reload"] == ["dark", DARK_PAPER, "Light theme"], theme
     assert theme["back_to_light"] == ["light", LIGHT_PAPER], theme
     assert theme["dark_system"] == [DARK_PAPER, "Light theme"], theme
-    assert out["cookies"] == [], out["cookies"]
+    # The theme is never a cookie: the only one is the session the test brought (Task 3.2),
+    # which no script of the page can read.
+    assert [(c["name"], c["httpOnly"]) for c in out["cookies"]] == [("bp_session", True)], \
+        [c["name"] for c in out["cookies"]]
 
 
 def inside(box, bar, start: float, end: float) -> bool:

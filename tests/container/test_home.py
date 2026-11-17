@@ -466,7 +466,7 @@ def test_no_service_token_in_browser(stack_factory):
     wait_all_healthy(stack)
     listing = stack.exec("bphome", ["ls", "/secrets/bphome"])
     assert listing.stdout.split() == ["postgres-bp-health", "project-state-token", "qdrant-token",
-                                      "valkey-health"], listing.stdout
+                                      "session-key", "valkey-health"], listing.stdout
     values = dict(seeded)
     for name in ("postgres-bp-health", "valkey-health", "qdrant-token", "project-state-token"):
         proc = stack.run("init", ["bphome", name], entrypoint=SECRET)

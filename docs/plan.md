@@ -659,6 +659,14 @@ Package `home/bphome`, run as user `bphome` on `127.0.0.1:8001`. Caddy sends `/`
 
 ### Task 3.2: Admin account and login with TOTP
 
+> **Note, 2026-11-17 (as built).** The admin is one write-once record,
+> `/data/bphome/admin.json`, not `/data/home/users.json`. `create_admin` is two calls,
+> `begin_enrollment` and `finish_enrollment`, so a code is confirmed before anything is stored;
+> `verify` also takes the time. Sessions are a signed id in a cookie plus a table in memory: a
+> restart of `bphome` signs everyone out. `Secure` is never set in this release (plain HTTP on
+> 127.0.0.1; Task 3.7 is out). The POST routes, the form checks and CSP `form-action 'self'`
+> arrive here, not in Milestone 5. Rules and reasons: `docs/m3-test-rules.md`, "Task 3.2".
+
 - `bphome.auth`:
   - `create_admin(password: str) -> totp_secret: str` (argon2id hash stored in `/data/home/users.json`);
   - `verify(password: str, code: str) -> bool`;

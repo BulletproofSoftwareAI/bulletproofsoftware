@@ -21,6 +21,11 @@ A form post is accepted only when three things hold; the routes of a later slice
    with strict_parsing and at most 8 fields, each at most once and named. There is no
    multipart parser in the image, on purpose (no python-multipart).
 
+read_body reads a form's body whole or not at all: Content-Length must be there, once, a
+plain number of at most 8 KiB, and exactly that many bytes must arrive. Caddy relays the
+start of a body it then refuses as too large (docs/base-images.md, "The gate"), so a body
+that ends short is never parsed.
+
 No message here repeats a header, a body or a token.
 """
 
@@ -55,6 +60,46 @@ _CHECKED = ("host", "origin", "sec-fetch-site")
 
 class FormError(Exception):
     """A form body that is refused; the message is one of FORM_ERRORS."""
+
+
+class BodyRefused(Exception):
+    """A form body that is not read: ``status`` is 413 when it is declared too large, 400
+    when its length is not declared plainly or it ended short."""
+
+    def __init__(self, status: int):
+        super().__init__("the form body is refused")
+        self.status = status
+
+
+_LENGTH = re.compile(rb"[0-9]{1,5}")
+
+
+async def read_body(headers: Iterable[tuple[bytes, bytes]], receive) -> bytes:
+    """The whole request body, at most MAX_BODY bytes. ``headers`` are the ASGI scope's
+    pairs and ``receive`` its channel. BodyRefused before anything is read when the length
+    is not declared once as a plain number or is too large, and after reading when the
+    bytes that arrived are not exactly that many."""
+    pairs = list(headers)
+    lengths = [value for name, value in pairs if name.lower() == b"content-length"]
+    chunked = any(name.lower() == b"transfer-encoding" for name, _ in pairs)
+    if chunked or len(lengths) != 1 or not _LENGTH.fullmatch(lengths[0]):
+        raise BodyRefused(400)
+    length = int(lengths[0])
+    if length > MAX_BODY:
+        raise BodyRefused(413)
+    body = b""
+    while True:
+        message = await receive()
+        if message["type"] != "http.request":  # the client went away: the body ended short
+            raise BodyRefused(400)
+        body += message.get("body", b"")
+        if len(body) > length:
+            raise BodyRefused(400)
+        if not message.get("more_body", False):
+            break
+    if len(body) != length:
+        raise BodyRefused(400)
+    return body
 
 
 def new_cookie() -> str:

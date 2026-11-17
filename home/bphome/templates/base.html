@@ -27,6 +27,9 @@
 </nav>
 {% endif %}
 <div class="rail-foot">
+{% if sign_out %}
+<form method="post" action="/logout" class="signout"><input type="hidden" name="csrf" value="{{ sign_out }}"><button type="submit" class="theme">Sign out</button></form>
+{% endif %}
 <button type="button" id="theme" class="theme" hidden>Dark theme</button>
 </div>
 </aside>

@@ -25,6 +25,7 @@ import urllib.parse
 from pathlib import Path
 
 import pytest
+from argon2 import PasswordHasher
 from fastapi.testclient import TestClient
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -134,6 +135,25 @@ def open_gate(tmp_path: Path) -> Gate:
     return Gate(Store(data), str(marks))
 
 
+def cheap_hasher() -> PasswordHasher:
+    """argon2 at a small cost, so that building an app is quick. The app takes it only
+    through create_app's argument; its default is the production hasher (auth.py)."""
+    return PasswordHasher(time_cost=1, memory_cost=8, parallelism=1, hash_len=32, salt_len=16)
+
+
+def session_of(app, clock) -> str:
+    """A bp_session value of the example admin, issued by the app's own session table.
+    Sign-in itself (the form, the password, the code) is tested in test_bphome_login.py."""
+    return app.state.sessions.issue(example_admin().admin_id, clock())
+
+
+def signed_in(app, clock) -> TestClient:
+    """A test client that carries a session (Task 3.2: every page needs one)."""
+    client = TestClient(app)
+    client.cookies.set("bp_session", session_of(app, clock))
+    return client
+
+
 def secret_values(d: Path) -> list[str]:
     return [p.read_text().strip() for p in d.iterdir()]
 
@@ -159,8 +179,8 @@ def home(secrets_dir, tmp_path):
     collector = Collector(sources, SecretStore(secrets_dir), clock=clock)
     collector.project = project
     app = home_app.create_app(collector, clock=clock, start_collector=False, project=project,
-                              gate=open_gate(tmp_path))
-    return TestClient(app), collector, clock, fakes
+                              gate=open_gate(tmp_path), hasher=cheap_hasher())
+    return signed_in(app, clock), collector, clock, fakes
 
 
 def run_round(collector: Collector) -> None:
@@ -486,6 +506,22 @@ def test_home_is_read_only(home):
         assert get.content and head.content == b"", path
         assert "set-cookie" not in get.headers and "set-cookie" not in head.headers, path
         assert get.headers["cache-control"] == "no-store", path
+    # Task 3.2 (spec 2.2 b): a form post is taken on exactly three paths, by the exact
+    # path; every other method there, and a post on any other spelling, is still 405.
+    assert home_app.FORM_METHODS == {"/setup": ("GET", "HEAD", "POST"),
+                                     "/login": ("GET", "HEAD", "POST"), "/logout": ("POST",)}
+    for path, allowed in home_app.FORM_METHODS.items():
+        for method in ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"):
+            r = client.request(method, path)
+            if method in allowed:
+                assert r.status_code != 405 or path == "/setup", (method, path)
+            else:
+                assert r.status_code == 405, (method, path, r.status_code)
+                assert r.headers["allow"] == ", ".join(allowed), (method, path)
+    for path in ("/LOGIN", "/Login", "/login/", "//login", "/login/x", "/SETUP", "/setup/",
+                 "/LOGOUT", "/logout/", "/", "/system", "/auth/check"):
+        r = client.post(path)
+        assert (r.status_code, r.headers["allow"]) == (405, "GET, HEAD"), path
     # No API documentation, no schema.
     for path in ("/docs/", "/redoc", "/openapi.json", "/docs/oauth2-redirect"):
         assert client.get(path).status_code == 404, path
@@ -494,12 +530,18 @@ def test_home_is_read_only(home):
 
 THEME_SCRIPT = '<script src="/static/theme.js"></script>'
 THEME_BUTTON = '<button type="button" id="theme" class="theme" hidden>'
+# Task 3.2: the one form on a signed-in page is the sign-out control in the rail, with its
+# token and its button; nothing else posts.
+SIGN_OUT_FORM = '<form method="post" action="/logout" class="signout">'
+SIGN_OUT_BUTTON = '<button type="submit" class="theme">'
+CSRF_FIELD = r'<input type="hidden" name="csrf" value="[A-Za-z0-9_-]{43}">'
 
 
 def test_pages_have_no_inline_script_style_form_or_action(home):
     """The strict content security policy (Revision 6, call 12) allows no inline script or
-    style. The one script is the theme file and the one button the theme switch (call 21);
-    call 22: no action buttons, no search box, no version line."""
+    style. The one script is the theme file; the buttons are the theme switch (call 21) and
+    sign-out, whose form is the only form (Task 3.2); call 22: no other action button, no
+    search box, no version line."""
     client, collector, _, _ = home
     run_round(collector)
     for path in home_app.ROUTES:
@@ -512,10 +554,13 @@ def test_pages_have_no_inline_script_style_form_or_action(home):
         assert "<style" not in lower, path
         assert not re.search(r"\sstyle\s*=", lower), path
         assert not re.search(r"\son[a-z]+\s*=", lower), path
-        assert re.findall(r"<button\b[^>]*>", html) == [THEME_BUTTON], path
+        assert re.findall(r"<button\b[^>]*>", html) == [SIGN_OUT_BUTTON, THEME_BUTTON], path
+        assert re.findall(r"<form\b[^>]*>", html) == [SIGN_OUT_FORM], path
+        inputs = re.findall(r"<input\b[^>]*>", html)
+        assert len(inputs) == 1 and re.fullmatch(CSRF_FIELD, inputs[0]), (path, inputs)
+        assert f"{SIGN_OUT_FORM}{inputs[0]}{SIGN_OUT_BUTTON}Sign out</button></form>" in html
         assert '<link rel="stylesheet" href="/static/bphome.css">' in html, path
-        for tag in ("<form", "<input", "<textarea", "<select", "<iframe", "<object", "<embed",
-                    "<base"):
+        for tag in ("<textarea", "<select", "<iframe", "<object", "<embed", "<base"):
             assert tag not in lower, (path, tag)
         assert "version" not in lower, path
         assert "<!doctype html>" in lower and '<html lang="en">' in lower
@@ -560,7 +605,9 @@ def test_every_other_panel_tells_the_truth(home):
     assert numbers <= allowed | {"0"}, numbers - allowed
 
 
-CSP = "default-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'"
+# form-action is 'self' since Task 3.2 (spec D14): the sign-in, setup and sign-out forms post
+# to this origin; a form that posts anywhere else is still blocked by the browser.
+CSP = "default-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'"
 
 
 def test_every_response_carries_the_strict_csp(home):
@@ -569,14 +616,15 @@ def test_every_response_carries_the_strict_csp(home):
     run_round(collector)
     seen = 0
     for path in (*home_app.ROUTES, "/static/bphome.css", "/static/theme.js", "/nowhere",
-                 "/static/nothing.css"):
+                 "/static/nothing.css", "/login", "/logout", "/setup", "/auth/check"):
         for method in ("GET", "HEAD", "POST"):
             r = client.request(method, path)
             assert r.headers.get("content-security-policy") == CSP, (method, path, r.status_code)
             assert r.headers["x-content-type-options"] == "nosniff", (method, path)
             assert r.headers["referrer-policy"] == "no-referrer", (method, path)
+            assert r.headers["cache-control"] == "no-store", (method, path)
             seen += 1
-    assert seen == 3 * (len(home_app.ROUTES) + 4)
+    assert seen == 3 * (len(home_app.ROUTES) + 8)
 
 
 def test_static_files_are_served_read_only(home):

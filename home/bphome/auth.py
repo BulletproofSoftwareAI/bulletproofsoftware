@@ -182,9 +182,10 @@ class Auth:
             except (Argon2Error, ValueError):  # a mismatch, or a hash argon2 cannot read
                 return False
 
-    def begin_enrollment(self, password: str) -> Enrollment:
-        """Check and hash ``password`` and make a TOTP key. Nothing is written. Raises
-        the PasswordError that fits; the checks run in the order the form names them."""
+    def check_password(self, password: object) -> str:
+        """``password`` in the form it is hashed in (NFC), when setup may use it. Raises
+        the PasswordError that fits; the checks run in the order the form names them.
+        Nothing is hashed: the setup form asks this before it spends anything else."""
         text = _normalise(password)
         if text is None:
             raise PasswordNotText()
@@ -194,6 +195,12 @@ class Auth:
             raise PasswordTooLong()
         if text.strip().lower() in self._placeholders:
             raise PasswordIsPlaceholder()
+        return text
+
+    def begin_enrollment(self, password: str) -> Enrollment:
+        """Check and hash ``password`` and make a TOTP key. Nothing is written. Raises
+        the PasswordError that fits (check_password)."""
+        text = self.check_password(password)
         return Enrollment(password_hash=self._hash(text), totp_secret=totp.new_secret())
 
     def finish_enrollment(self, enrollment: Enrollment, code: object, now: float) -> AdminRecord:

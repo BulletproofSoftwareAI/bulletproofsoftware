@@ -132,8 +132,13 @@ def test_bphome_is_built_into_the_python_services_image():
             'fetch_verified.py /tmp/bp-build/third-party.lock plex-sans "$TARGETARCH"',
             'fetch_verified.py /tmp/bp-build/third-party.lock plex-sans-condensed "$TARGETARCH"',
             "SIL OPEN FONT LICENSE Version 1.1", "expected 5 fonts",
-            "import bphome.app, fastapi, jinja2, pg8000, uvicorn"):
+            "import argon2, cffi, bphome.app, fastapi, jinja2, pg8000, uvicorn"):
         assert needle in builder, needle
+    # Task 3.2: sign-in's native wheels are imported and used once, in the builder and again
+    # in the runtime stage (another base layer could lack what they load).
+    for stage in (builder, runtime):
+        assert stage.count("import argon2, cffi, bphome.app") == 1
+        assert stage.count("assert h.verify(h.hash('import check'), 'import check')") == 1
     for needle in ("COPY --from=builder /opt/bp/bphome /opt/bp/bphome",
                    "COPY --from=builder /fonts/licenses/ /usr/share/licenses/",
                    "/opt/bp/bphome/venv/bin/python3", "/opt/bp/libexec/bphome-serve"):

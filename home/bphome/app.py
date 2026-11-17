@@ -1,6 +1,7 @@
 """The home app: the overview at /, the System view, the navigation views, /healthz
-and /healthz/home (plan Revision 6, calls 6, 9, 11, 18 and 22; Milestone 3, slice S1), and
-since Task 3.1 the setup-only gate: /setup, /auth/check and /auth/ready (gate.py).
+and /healthz/home (plan Revision 6, calls 6, 9, 11, 18 and 22; Milestone 3, slice S1), the
+setup-only gate of Task 3.1 (/setup, /auth/check and /auth/ready; gate.py) and, since Task
+3.2, sign-in: /login and /logout, and a session for every page.
 
 Every page renders from the collector's cache and never waits on a source. A
 light with no result yet reads "Checking"; a result older than 30 s reads "Stale"
@@ -8,8 +9,10 @@ with its last-good time, never its old word. The current-project band (Task 1.8)
 renders the project-state exporter's summary from the same cache, under the same
 30 s rule (project.py). Every other panel and navigation view says truthfully that
 it is not installed (or, for Activity, not connected) in this build. Every route answers GET and HEAD
-only; any other method gets 405 before routing. Pages carry no script, no style
-and no form, and every value from a source is escaped by Jinja2's autoescape.
+only, and any other method gets 405 before routing, except that exactly /setup, /login and
+/logout also take a form post. Pages carry no script and no style of their own, the only
+forms are the sign-in form and the sign-out control in the rail, and every value from a
+source is escaped by Jinja2's autoescape.
 
 /healthz is the whole stack: 200 only when every light is green and fresh. It is open
 (Caddy relays it without asking, and the gate lets it through before setup), so it is one
@@ -28,6 +31,19 @@ start's progress, then (in this build) the truthful empty state of the setup for
 /auth/check and /auth/ready give Caddy's forward_auth the same decision; Caddy answers 404
 for /auth/* from outside.
 
+Once setup is complete every page needs a session (Milestone 3 spec 2.3 and 2.4): the
+bp_session cookie, checked by the same middleware on the exact path, and without one the
+answer is 302 /login. POST /login takes the password and a 6-digit code and answers one
+sentence for every wrong mix of the two; five failures in 15 minutes from one address lock
+that address out before any hash is run; a success always lands on / (there is no "next"
+address to redirect to). Each form is served with a new bp_csrf cookie and a token bound to
+it; a post must carry the token, come from this origin and be a URL-encoded body of at most
+8 KiB that arrived whole (csrf.py). The client address is the one Caddy reports in
+X-Bp-Client-Ip, after removing any copy a client sent; a request that carries it twice or
+not at all shares the bucket "invalid". The session key is read once at start (serve) and
+the app does not start without it. Sessions live in this process's memory: a restart signs
+everyone out.
+
 The look (S3, calls 12, 13, 14, 21): one stylesheet and the theme script under
 /static (fonts there too, in the image), and the strict content security policy
 on every response, so nothing on the page loads from outside the stack.
@@ -37,10 +53,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import math
 import os
+import secrets as random
+import sys
 import time
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Callable
+from typing import Callable, TextIO
 
 import jinja2
 from fastapi import FastAPI, Request
@@ -48,11 +68,19 @@ from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.staticfiles import StaticFiles
 
+from . import audit, csrf
 from . import gate as gates
-from .collector import Collector
-from .gate import AUTH_CHECK, AUTH_READY, SETUP_PATH, Gate, GateMiddleware, session_allows
+from . import sessions as session_cookies
+from .audit import Audit
+from .auth import Auth, sign_in
+from .collector import Collector, ProbeError
+from .gate import (AUTH_CHECK, AUTH_READY, LOGIN_PATH, LOGOUT_PATH, SETUP_PATH, Access, Gate,
+                   GateMiddleware)
 from .lights import BY_NAME, LIGHTS, WORDS
 from .project import ProjectCache, band_view
+from .ratelimit import RateLimit
+from .sessions import Sessions
+from .store import StoreError
 
 STALE_AFTER_S = 30
 # The collector that refreshes the lights runs in this app, in bphome's container.
@@ -61,7 +89,11 @@ STALE_FIX = ("This light has not been refreshed. Run docker compose logs bphome,
 HOST = "127.0.0.1"
 PORT = 8001
 ALLOWED = ("GET", "HEAD")
-CSP = "default-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'"
+# The methods of the three form paths (gate.FORM_PATHS); every other path is ALLOWED.
+FORM_METHODS = {SETUP_PATH: ("GET", "HEAD", "POST"), LOGIN_PATH: ("GET", "HEAD", "POST"),
+                LOGOUT_PATH: ("POST",)}
+# form-action 'self' since Task 3.2 (spec D14): the forms post to this origin, nowhere else.
+CSP = "default-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'"
 STATIC_DIR = Path(__file__).with_name("static")
 COMMON_HEADERS = [(b"cache-control", b"no-store"), (b"x-content-type-options", b"nosniff"),
                   (b"referrer-policy", b"no-referrer"),
@@ -144,9 +176,24 @@ SETUP_STORE_LIGHTS = ("postgres", "qdrant")
 SETUP_NEXT = ("This build does not include it yet. When it does, it opens on this page once "
               "first start is done.")
 CORRUPT_ADMIN = "The admin record cannot be read. Run the reset command in the README."
-# Where /setup sends a browser once setup is complete. The spec's answer is /login, which
-# Task 3.2 adds; until then it is the overview.
-AFTER_SETUP = "/"
+
+# Sign-in (Milestone 3 spec 2.3 and 2.4). The sentences are the spec's, word for word.
+LOGIN_TITLE = "Sign in"
+WRONG_SIGN_IN = "That password or code is not right."
+LOCKED_OUT = "Too many failed sign-ins. Try again in {minutes} minutes."
+FORM_EXPIRED = "This form expired. Reload the page and try again."
+FORM_TOO_LARGE = "That form is too large."
+FORM_CUT_SHORT = "The form did not arrive whole. Reload the page and try again."
+SIGN_IN_UNAVAILABLE = ("Sign-in is not available: the home app cannot write its data "
+                       "directory. Run docker compose logs bphome.")
+# Where a successful sign-in lands: always here (open call 19), never an address a request
+# names.
+AFTER_SIGN_IN = "/"
+# The header Caddy sets to the peer address, after removing every X-Bp-* header a client
+# sent (the Caddyfile); only front reaches this app, through its gateway.
+CLIENT_IP_HEADER = "x-bp-client-ip"
+# The session key's file under /secrets/bphome (images/init's etc/secrets).
+KEY_FILE = "session-key"
 
 _TEMPLATES = jinja2.Environment(
     loader=jinja2.FileSystemLoader(Path(__file__).with_name("templates")),
@@ -182,8 +229,25 @@ def view(collector: Collector, now: float) -> list[dict]:
     return out
 
 
+class FormRefused(Exception):
+    """A form post that is not acted on. ``kind`` is "csrf" (the origin or the token) or
+    "malformed" (the body or its fields); ``status`` and ``line`` are the answer."""
+
+    def __init__(self, kind: str, status: int = 403, line: str = FORM_EXPIRED):
+        super().__init__(kind)
+        self.kind, self.status, self.line = kind, status, line
+
+
+def client_ip(request: Request) -> str | None:
+    """The address Caddy reported, as sent; None unless the header is there exactly once.
+    audit.client_ip re-prints it (or says "invalid") before it is logged or counted."""
+    values = request.headers.getlist(CLIENT_IP_HEADER)
+    return values[0] if len(values) == 1 else None
+
+
 class ReadOnly:
-    """GET and HEAD only, on every path, before routing (plan Revision 6, call 11);
+    """GET and HEAD only, on every path, before routing (plan Revision 6, call 11), and a
+    form post on exactly /setup, /login and /logout, by the exact path (FORM_METHODS);
     the common headers on every response; no body on HEAD."""
 
     def __init__(self, app):
@@ -194,10 +258,12 @@ class ReadOnly:
             await self.app(scope, receive, send)
             return
         method = scope["method"]
-        if method not in ALLOWED:
+        allowed = FORM_METHODS.get(scope["path"], ALLOWED)
+        if method not in allowed:
             body = b"method not allowed\n"
             await send({"type": "http.response.start", "status": 405, "headers": [
-                (b"content-type", b"text/plain; charset=utf-8"), (b"allow", b"GET, HEAD"),
+                (b"content-type", b"text/plain; charset=utf-8"),
+                (b"allow", ", ".join(allowed).encode()),
                 (b"content-length", str(len(body)).encode()), *COMMON_HEADERS]})
             await send({"type": "http.response.body", "body": body})
             return
@@ -217,10 +283,34 @@ class ReadOnly:
 
 def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                start_collector: bool = True, project: ProjectCache | None = None,
-               gate: Gate | None = None) -> FastAPI:
+               gate: Gate | None = None, session_key: bytes | None = None,
+               placeholders: Iterable[str] = (), hasher=None,
+               audit_stream: TextIO | None = None) -> FastAPI:
+    """The app. ``session_key`` signs sessions and form tokens: serve() passes the stack's
+    own; without one a random key is made for this process, which is as good while it runs
+    (sessions do not outlive the process anyway). ``placeholders`` are the lines of the
+    placeholder list and ``hasher`` argon2 at another cost: tests pass a cheap one, and the
+    default is the production hasher (auth.py)."""
     project = project if project is not None else ProjectCache()
     # The real data directory and markers unless a test names others: never "no gate".
     gate = gate if gate is not None else Gate()
+    store = gate.store
+    # Once, before anything here writes: a temp file a killed write left is removed.
+    try:
+        store.sweep()
+    except StoreError as exc:
+        # No data directory (yet): every read then says "no admin" or "cannot be read" and
+        # every write fails, so nothing opens; the line says why in the container's log.
+        print(f"bphome: {exc.reason}", file=sys.stderr)
+    key = session_key if session_key is not None else random.token_bytes(32)
+    sessions = Sessions(key)
+    access = Access(gate, sessions, clock)
+    log = Audit(store, audit_stream)
+    limiter = RateLimit(store, log)
+    auth = Auth(store, placeholders, hasher)
+    # One sign-in at a time is checked (auth.py hashes one at a time anyway): the others
+    # wait here, not in threads of their own.
+    one_sign_in = asyncio.Semaphore(1)
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -237,16 +327,22 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None,
                   swagger_ui_oauth2_redirect_url=None, redirect_slashes=False, lifespan=lifespan)
     app.state.collector_task = None
+    app.state.sessions = sessions
+    app.state.auth = auth
     # Added first, so it runs inside ReadOnly: a write method is 405 before the gate, and
     # the gate's own redirect carries the common headers.
-    app.add_middleware(GateMiddleware, gate=gate, static_dir=STATIC_DIR)
+    app.add_middleware(GateMiddleware, access=access, static_dir=STATIC_DIR)
     app.add_middleware(ReadOnly)
     # The stylesheet, the theme script and (in the image) the fonts; no directory listing,
     # no link followed out of the folder.
     app.mount("/static", StaticFiles(directory=STATIC_DIR, follow_symlink=False), name="static")
 
     def page(template: str, current: str, title: str, nav=NAV, status: int = 200,
-             **extra) -> HTMLResponse:
+             request: Request | None = None, **extra) -> HTMLResponse:
+        # The sign-out control: only on a page served to a session, with a token bound to
+        # that session's id.
+        session = access.session(request.scope) if request is not None else None
+        extra.setdefault("sign_out", csrf.token(key, session[0]) if session else None)
         lights = view(collector, clock())
         healthy = sum(1 for light in lights if light["state"] == "green")
         states = {light["state"] for light in lights}
@@ -264,21 +360,65 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
             return fn
         return register
 
+    def form_page(template: str, path: str, title: str, status: int = 200,
+                  **extra) -> HTMLResponse:
+        """A page with a form, served with a new bp_csrf cookie and the token bound to it:
+        never a cookie the request brought, which another local port could have planted
+        (csrf.py)."""
+        value = csrf.new_cookie()
+        response = page(template, path, title, nav=(), status=status,
+                        csrf=csrf.token(key, value), **extra)
+        response.raw_headers.append((b"set-cookie", csrf.set_cookie(value).encode()))
+        return response
+
+    def notice(status: int, title: str, line: str, link: str, link_label: str) -> HTMLResponse:
+        return page("notice.html", link, title, nav=(), status=status, line=line, link=link,
+                    link_label=link_label)
+
+    async def read_form(request: Request, bound: str | None,
+                        fields: frozenset[str]) -> dict[str, str]:
+        """The fields of a form post, when it comes from this origin, arrived whole, is
+        exactly ``fields`` and carries the token of ``bound`` (the bp_csrf cookie, or the
+        session id for the sign-out control). FormRefused otherwise; nothing is acted on."""
+        if not csrf.check_origin(request.headers.items()):
+            raise FormRefused("csrf")
+        try:
+            body = await csrf.read_body(request.scope["headers"], request.receive)
+        except csrf.BodyRefused as refused:
+            raise FormRefused("malformed", refused.status, FORM_TOO_LARGE if refused.status == 413
+                              else FORM_CUT_SHORT) from None
+        types = request.headers.getlist("content-type")
+        try:
+            form = csrf.parse_form(types[0] if len(types) == 1 else None, body)
+        except csrf.FormError:
+            raise FormRefused("malformed") from None
+        if not csrf.check_token(key, bound, form.get("csrf")):
+            raise FormRefused("csrf")
+        if set(form) != fields:
+            raise FormRefused("malformed")
+        return form
+
+    def note(event: str, ip: str | None, now: float) -> None:
+        """An audit line for a refusal. The line reaches the container's log first; when
+        the file cannot be appended to, the refusal still stands."""
+        with contextlib.suppress(StoreError):
+            log.write(event, ip, now)
+
     @route("/")
-    async def overview() -> HTMLResponse:
+    async def overview(request: Request) -> HTMLResponse:
         band = band_view(collector.entries.get("workspace"), project, clock(), when,
                          BY_NAME["workspace"].fix)
-        return page("overview.html", "/", "Overview", panels=PANELS, opens=OPENS, band=band,
-                    band_empty=BAND_EMPTY)
+        return page("overview.html", "/", "Overview", request=request, panels=PANELS,
+                    opens=OPENS, band=band, band_empty=BAND_EMPTY)
 
     @route("/system")
-    async def system() -> HTMLResponse:
-        return page("system.html", "/system", "System")
+    async def system(request: Request) -> HTMLResponse:
+        return page("system.html", "/system", "System", request=request)
 
     def absent_view(path: str, label: str):
-        async def absent() -> HTMLResponse:
-            return page("absent.html", path, label, word=NOT_INSTALLED, holds=ABSENT[path],
-                        next_line=ABSENT_NEXT)
+        async def absent(request: Request) -> HTMLResponse:
+            return page("absent.html", path, label, request=request, word=NOT_INSTALLED,
+                        holds=ABSENT[path], next_line=ABSENT_NEXT)
         absent.__name__ = f"absent_{label.lower().replace(' ', '_')}"
         return absent
 
@@ -303,8 +443,7 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
     async def setup() -> Response:
         state = gate.state()
         if state == gates.COMPLETE:
-            # The spec's answer is 303 /login; /login arrives with Task 3.2 (AFTER_SETUP).
-            return Response(status_code=303, headers={"location": AFTER_SETUP})
+            return Response(status_code=303, headers={"location": LOGIN_PATH})
         steps = gate.step_marks()
         # No navigation on this page: every link in it would only come back here.
         return page("setup.html", SETUP_PATH,
@@ -314,15 +453,75 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                     store_lights=SETUP_STORE_LIGHTS, word=NOT_INSTALLED, next_line=SETUP_NEXT,
                     corrupt_line=CORRUPT_ADMIN)
 
+    @route(LOGIN_PATH)
+    async def login_form() -> Response:
+        if not gate.complete():
+            # Nobody can sign in yet (no admin, or first start still runs): setup first.
+            return Response(status_code=302, headers={"location": SETUP_PATH})
+        return form_page("login.html", LOGIN_PATH, LOGIN_TITLE, message=None)
+
+    @app.post(LOGIN_PATH, include_in_schema=False)
+    async def login(request: Request) -> Response:
+        """One attempt. The answer does not depend on whether setup is complete: with no
+        admin the same checks run against a stand-in and fail (auth.verify), so this route
+        does not say whether there is an admin."""
+        ip, now = client_ip(request), clock()
+        try:
+            form = await read_form(request, gates.cookie(request.scope, csrf.COOKIE_NAME),
+                                   frozenset({"csrf", "password", "code"}))
+        except FormRefused as refused:
+            note(audit.LOGIN_FAILED_CSRF if refused.kind == "csrf"
+                 else audit.LOGIN_FAILED_MALFORMED, ip, now)
+            return notice(refused.status, LOGIN_TITLE, refused.line, LOGIN_PATH,
+                          "Open the sign-in page")
+        try:
+            async with one_sign_in:
+                # In a thread: a hash takes a noticeable part of a second and must not
+                # stop the lights. Locked out, nothing is hashed (auth.sign_in).
+                result = await asyncio.to_thread(sign_in, auth, limiter, log, form["password"],
+                                                 form["code"], ip, now)
+        except StoreError:
+            # The failure could not be counted or logged: nobody is signed in.
+            return notice(503, LOGIN_TITLE, SIGN_IN_UNAVAILABLE, LOGIN_PATH,
+                          "Open the sign-in page")
+        if result.retry_after:
+            minutes = math.ceil(result.retry_after / 60)
+            response = form_page("login.html", LOGIN_PATH, LOGIN_TITLE, status=429,
+                                 message=LOCKED_OUT.format(minutes=minutes))
+            response.headers["retry-after"] = str(result.retry_after)
+            return response
+        admin = gate.status()[1] if result.ok else None
+        if admin is None:
+            return form_page("login.html", LOGIN_PATH, LOGIN_TITLE, status=401,
+                             message=WRONG_SIGN_IN)
+        value = sessions.issue(admin.admin_id, now)
+        return Response(status_code=303, headers={
+            "location": AFTER_SIGN_IN, "set-cookie": session_cookies.set_cookie(value)})
+
+    @app.post(LOGOUT_PATH, include_in_schema=False)
+    async def logout(request: Request) -> Response:
+        session = access.session(request.scope)
+        if session is None:  # the gate has answered this already; never trust one check
+            return Response(status_code=302, headers={"location": LOGIN_PATH})
+        try:
+            await read_form(request, session[0], frozenset({"csrf"}))
+        except FormRefused as refused:
+            return notice(refused.status, "Sign out", refused.line, "/", "Back to the overview")
+        sessions.end(gates.cookie(request.scope, session_cookies.COOKIE_NAME))
+        note(audit.LOGOUT, client_ip(request), clock())
+        return Response(status_code=303, headers={
+            "location": LOGIN_PATH, "set-cookie": session_cookies.clear_cookie()})
+
     # Caddy's forward_auth asks these two before it relays a request (the Caddyfile); it
     # answers 404 itself for /auth/* from outside. Neither reads anything of the request
-    # that a client chooses: the decision is the gate's state (and, from Task 3.2 on, the
-    # session cookie in session_allows), and each Location is a constant.
+    # that a client chooses but the session cookie: the decision is the gate's state and
+    # the session table (gate.Access), and each Location is a constant.
     @route(AUTH_CHECK)
     async def auth_check(request: Request) -> Response:
-        if gate.complete() and session_allows(request.scope):
+        location = access.redirect(request.scope)
+        if location is None:
             return Response(status_code=204)
-        return Response(status_code=302, headers={"location": SETUP_PATH})
+        return Response(status_code=302, headers={"location": location})
 
     @route(AUTH_READY)
     async def auth_ready() -> Response:
@@ -364,8 +563,21 @@ def serve() -> int:
     from .secrets import SecretStore
 
     store = SecretStore(os.environ.get("BP_HOME_SECRETS", "/secrets/bphome"))
+    # The session key, once, before anything is served (Milestone 3 spec 2.3): absent or
+    # refused by the reader, the app does not start, and the gateway's light is red with
+    # this line in the container's log. The reason names the file, never its content.
+    try:
+        key = store.read(KEY_FILE).encode("ascii")
+        if len(key) < session_cookies.MIN_KEY_BYTES:
+            raise ProbeError(f"the credential {KEY_FILE} is shorter than "
+                             f"{session_cookies.MIN_KEY_BYTES} characters")
+    except ProbeError as exc:
+        print(f"bphome: {exc}; the home app does not start without its session key",
+              file=sys.stderr)
+        return 1
     project = ProjectCache()
     collector = Collector(default_sources(store, project), store)
-    uvicorn.run(create_app(collector, project=project), host=HOST, port=PORT, workers=1, proxy_headers=False,
+    app = create_app(collector, project=project, session_key=key)
+    uvicorn.run(app, host=HOST, port=PORT, workers=1, proxy_headers=False,
                 server_header=False, access_log=False, log_level="info", lifespan="on")
     return 0

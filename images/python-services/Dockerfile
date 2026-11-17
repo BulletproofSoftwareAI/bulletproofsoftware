@@ -97,12 +97,17 @@ RUN --mount=type=bind,from=bpbuild,source=fetch_verified.py,target=/tmp/bp-build
       [ "$(head -c 4 "$f")" = wOF2 ] || { echo "not a WOFF2 file: $f" >&2; exit 1; }; \
     done; \
     [ "$(ls /opt/bp/bphome/app/bphome/static/fonts | wc -l)" -eq 5 ] || { echo "expected 5 fonts" >&2; exit 1; }
-# The app is byte-compiled and must import with the venv's Python.
+# The app is byte-compiled and must import with the venv's Python. Sign-in (Task 3.2)
+# needs argon2-cffi, whose bindings are a native wheel over cffi: both are imported and one
+# small hash is made and verified, so a wheel that installs but cannot load fails here.
 RUN set -eu; py=/opt/bp/bphome/venv/bin/python3; \
     "$py" -I -m compileall -q /opt/bp/bphome/app /opt/bp/bphome/venv/lib >/dev/null; \
     cd / && "$py" -I -c "import sys; sys.path.insert(0, '/opt/bp/bphome/app'); \
-import bphome.app, fastapi, jinja2, pg8000, uvicorn; \
-print('builder: bphome imports; fastapi', fastapi.__version__, '; pg8000', pg8000.__version__)"
+import argon2, cffi, bphome.app, fastapi, jinja2, pg8000, uvicorn; \
+h = argon2.PasswordHasher(time_cost=1, memory_cost=8, parallelism=1); \
+assert h.verify(h.hash('import check'), 'import check'); \
+print('builder: bphome imports; fastapi', fastapi.__version__, '; pg8000', pg8000.__version__, \
+'; cffi', cffi.__version__, '; argon2 hashes')"
 
 # --- runtime -------------------------------------------------------------------
 FROM cgr.dev/chainguard/wolfi-base:latest@sha256:d69a74aa929a006d05880a9287fbbf89aa278d55d7239955331f239122824ba6
@@ -194,6 +199,11 @@ RUN set -eu; \
       -o -name '*.whl' \) -not -path '/proc/*' -not -path '/sys/*') \
       || { echo "the pip search failed" >&2; exit 1; }; \
     if [ -n "$left" ]; then echo "left behind: $left" >&2; exit 1; fi; \
+    cd / && /opt/bp/bphome/venv/bin/python3 -I -B -c "import sys; \
+sys.path.insert(0, '/opt/bp/bphome/app'); import argon2, cffi, bphome.app; \
+h = argon2.PasswordHasher(time_cost=1, memory_cost=8, parallelism=1); \
+assert h.verify(h.hash('import check'), 'import check'); \
+print('runtime: bphome imports; argon2 hashes')"; \
     while read -r svc uid rest; do \
       case $svc in '' | '#'*) continue ;; esac; \
       writable=$(find /opt/bp -xdev \( -user "$uid" -o -perm -0002 \
