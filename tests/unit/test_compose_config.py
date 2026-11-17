@@ -25,8 +25,9 @@ PY_SERVICES = PY_ROOTFS / "opt" / "bp" / "services"
 # firststart (Task 2.1, spec call 1): the second one-shot, on the init image, running the
 # store steps (init stores).
 # Plan Revision 8: one container per service; python-services became event-router (call 9).
-SERVICES = {"init", "firststart", "postgres", "qdrant", "valkey", "event-router", "workspace",
-            "front"}
+# Task 2.7 added a2a-gateway's container (step B).
+SERVICES = {"init", "firststart", "postgres", "qdrant", "valkey", "event-router", "a2a-gateway",
+            "workspace", "front"}
 ONE_SHOT = {"init", "firststart"}
 STORES = {"postgres", "qdrant", "valkey"}
 OWN_ROLES = {"init", "python-services", "workspace", "front"}
@@ -59,8 +60,8 @@ VENDOR_IMAGES = {
 VENDOR_USERS = {"postgres": "999:999", "qdrant": "1000:1000", "valkey": "999:1000"}
 # Which secrets directory (secret-groups service) each container mounts.
 SECRET_DIRS = {"postgres": "postgres", "qdrant": "qdrant", "valkey": "valkey",
-               "event-router": "event-router", "workspace": "project-state",
-               "front": "bphome", "firststart": "firststart"}
+               "event-router": "event-router", "a2a-gateway": "a2a-gateway",
+               "workspace": "project-state", "front": "bphome", "firststart": "firststart"}
 # The work volume (Task 1.8): the conductor's runs, written by the terminal's user bp
 # from Milestone 4 on, read in this build only by the exporter in -workspace.
 WORK_OWNER = ("7400", "7300", "0750")
@@ -553,6 +554,39 @@ def test_the_exporter_token_is_generated_once_and_copied_to_bphome():
     assert [v["target"] for v in secret_mounts(spec)] == ["/secrets/project-state"]
 
 
+def test_the_a2a_gateway_key_is_generated_in_its_own_directory_only():
+    """Task 2.7: init generates the gateway's API key in a2a-gateway's own directory, with its
+    own group; a2a-gateway's container (plan Revision 8) mounts only that directory and adds
+    only that group; no other container gets a copy of the key (the home app's light reads
+    the gateway's check through its own stack-gateway, never the key)."""
+    assert [r for r in read_table("secrets") if r[0] == "a2a-gateway"] == [["a2a-gateway", "api-key"]]
+    assert [r for r in read_table("shared-secrets") if r[0] == "a2a-gateway"] == []
+    assert dict(read_table("secret-groups"))["a2a-gateway"] == "7008"
+    spec = services(base())["a2a-gateway"]
+    assert spec["group_add"] == ["7008"] and spec["user"] == "7101:7101"
+    assert [v["target"] for v in secret_mounts(spec)] == ["/secrets/a2a-gateway"]
+    assert "7008" in services(base())["init"]["group_add"]
+
+
+def test_the_audit_token_is_copied_from_event_router_to_a2a_gateway():
+    """Plan Revision 8, call 5: a2a-gateway sends its audit events to event-router with
+    event-router's token. The token stays generated in event-router's own directory; init
+    copies it into a2a-gateway's (a2a-gateway/event-router-token), the only copy that goes
+    there, so a2a-gateway still mounts only its own directory and has only its own group.
+    event-router's gateway lets a2a-gateway through (REACH)."""
+    assert ["event-router", "token"] in read_table("secrets")
+    assert [r for r in read_table("shared-secrets") if r[2] == "a2a-gateway"] == [
+        ["event-router", "token", "a2a-gateway"]]
+    assert [r for r in read_table("shared-secrets") if r[0] == "event-router"] == [
+        ["event-router", "token", "a2a-gateway"]]
+    spec = services(base())["a2a-gateway"]
+    assert spec["group_add"] == [dict(read_table("secret-groups"))["a2a-gateway"]]
+    assert dict(read_table("secret-groups"))["event-router"] not in spec["group_add"]
+    assert [v["target"] for v in secret_mounts(spec)] == ["/secrets/a2a-gateway"]
+    allow = services(base())["event-router"]["environment"]["BP_GATEWAY_ALLOW"].split(",")
+    assert "a2a-gateway" in allow
+
+
 def test_postgres_initdb_uses_scram_for_every_connection():
     """initdb's default is trust, which put "127.0.0.1/32 trust" ahead of the SCRAM line
     and let the health check pass with any password (found 2026-11-08)."""
@@ -644,12 +678,13 @@ def test_only_the_s6_run_tmpfs_is_exec():
 # Call 2: the uid of each service container (the -python-services image's table
 # images/python-services/rootfs/opt/bp/etc/services) and the port its service binds on its
 # own loopback; the gateway relays :8180 to it and answers health on :8099.
-SERVICE_UIDS = {"event-router": "7100"}
-LOOPBACK_PORTS = {"event-router": 8085}
+SERVICE_UIDS = {"event-router": "7100", "a2a-gateway": "7101"}
+LOOPBACK_PORTS = {"event-router": 8085, "a2a-gateway": 8100}
 # Call 4: who may reach each service through its gateway (BP_GATEWAY_ALLOW), only what is
 # built. Every service allows front; a component task adds its callers (Task 2.7 adds
 # a2a-gateway to event-router, Task 2.4 adds event-router to its targets).
-REACH = {"event-router": ["front"]}
+# event-router: a2a-gateway sends its audit events there (Task 2.7, plan Revision 8, call 4).
+REACH = {"event-router": ["front", "a2a-gateway"], "a2a-gateway": ["front"]}
 # One-shots that share a uid by design (Revision 7): both are the init image as 7000.
 SHARED_UID = {"init", "firststart"}
 
@@ -848,6 +883,9 @@ DEPENDS = {
     "valkey": {"init": DONE},
     # SQLite on its own volume, nothing else at start.
     "event-router": {"init": DONE},
+    # No volume, and it calls nothing at start: its audit events go to event-router per
+    # invocation (Task 2.7), so it does not wait for it.
+    "a2a-gateway": {"init": DONE},
     # The exporter needs nothing but its token; -front does not wait for it (the band
     # says so while it is down).
     "workspace": {"init": DONE},
@@ -1344,6 +1382,9 @@ MUTANTS = [
     ("event-router-health-disabled", "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-event-router\n",
      "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-event-router\n"
      "    healthcheck: {disable: true}\n", "health"),
+    ("a2a-gateway-health-exit-0", "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-a2a-gateway\n",
+     "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-a2a-gateway\n"
+     '    healthcheck: {test: ["CMD-SHELL", "exit 0"]}\n', "health"),
     ("python-service-anchor-health-exit-0",
      "    # Asks the gateway's one verdict (child, BP_SERVICE's data/check, relay probe).\n"
      '    test: ["CMD", "/opt/bp/bin/healthcheck"]', '    test: ["CMD-SHELL", "exit 0"]', "health"),
