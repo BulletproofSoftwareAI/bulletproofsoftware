@@ -19,6 +19,15 @@ bash"):
 So a run killed at any point is resumed by the next `up`, and memory, whose data/check runs
 the same --check for both stores, stays red until this has completed.
 
+Retry: a step whose initialiser exits 3 (a store failed or is unreachable: on a loaded
+machine, often only for a moment; the stores were healthy before this started) is run again,
+up to ATTEMPTS times in all, after PAUSES_S between them, and only within the step's own time
+limit (CHECK_TIMEOUT_S, APPLY_TIMEOUT_S), which covers every attempt and pause. That is safe
+because every step is: --check only reads, and the apply skips what exists and commits or
+rolls back each file whole. Any other status, a step that runs out of time, and an
+initialiser that cannot be started are final at once. Each retry is one line: the store, the
+step, the attempt and the status. The secrets are read once, before any store.
+
 Credentials: each is read first through /opt/bp/lib/secret (the stack's one reader and its
 placeholder list; it must also be one base64url key), then handed to the initialiser only as
 <NAME>_FILE, the path the reader checked: never a value in an argv, an environment or a log.
@@ -34,7 +43,8 @@ with PATH alone, so no BP_* variable chooses its root, its placeholder list or i
 Output: this launcher's own lines and the initialiser's, which name objects and exit codes,
 never a backend's text or a credential. Exit status: 0 both stores set up; 1 a secret is not
 usable, or a store is still incomplete after its apply; otherwise the initialiser's own (2 a
-configuration refusal, 3 a store failed or is unreachable; safe to retry).
+configuration refusal, 3 a store failed or is unreachable on every attempt, a step ran out of
+time, or the initialiser could not be started).
 """
 
 from __future__ import annotations
@@ -42,6 +52,7 @@ from __future__ import annotations
 import re
 import subprocess
 import sys
+import time
 
 HELPER = "/opt/bp/lib/secret"
 NODE = "/usr/bin/node"
@@ -69,6 +80,15 @@ STORES = {
 }
 CHECK_TIMEOUT_S = 120
 APPLY_TIMEOUT_S = 900
+# A step whose initialiser exits 3 runs at most ATTEMPTS times, PAUSES_S apart: 30 s of
+# pauses, a quarter of a check's limit, so four quick failures (the initialiser's own limits
+# are 10 s to connect to Postgres, 15 s per Qdrant request) still fit inside it.
+STORE_ERROR = 3
+ATTEMPTS = 5
+PAUSES_S = (2, 4, 8, 16)
+# The pause between attempts and the clock of a step's time limit.
+PAUSE = time.sleep
+CLOCK = time.monotonic
 
 
 def say(msg: str) -> None:
@@ -103,17 +123,40 @@ def store_env(store: str) -> dict[str, str]:
     return {**BASE_ENV, f"{variable}_FILE": f"{SECRETS}/{secret}", "BPM_REQUIRED_VARS": required}
 
 
-def initialise(store: str, check: bool) -> int:
+def run_initialiser(store: str, check: bool, timeout: float) -> int | None:
+    """The initialiser's exit status; None when it did not finish within `timeout` or could
+    not be started (reported here, never retried)."""
     argv = [NODE, INIT, store] + (["--check"] if check else [])
     try:
         return subprocess.run(argv, stdin=subprocess.DEVNULL, env=store_env(store),
-                              timeout=CHECK_TIMEOUT_S if check else APPLY_TIMEOUT_S).returncode
+                              timeout=timeout).returncode
     except subprocess.TimeoutExpired:
         fail(f"{store}: the initialiser did not finish in time")
-        return 3
+        return None
     except OSError as exc:
         fail(f"{store}: cannot run the initialiser: {exc.__class__.__name__}")
-        return 3
+        return None
+
+
+def initialise(store: str, check: bool, step: str) -> int:
+    """One step (`step` names it in a retry line): its status, after up to ATTEMPTS runs
+    when the initialiser exits STORE_ERROR, all within the step's one time limit."""
+    deadline = CLOCK() + (CHECK_TIMEOUT_S if check else APPLY_TIMEOUT_S)
+    attempt = 1
+    while True:
+        rc = run_initialiser(store, check, deadline - CLOCK())
+        if rc is None:
+            return STORE_ERROR
+        if rc != STORE_ERROR or attempt == ATTEMPTS:
+            return rc
+        pause = PAUSES_S[attempt - 1]
+        tried = f"{store}: {step} exited {rc} (attempt {attempt} of {ATTEMPTS})"
+        if CLOCK() + pause >= deadline:
+            fail(f"{tried}; no time is left in this step to try again")
+            return rc
+        fail(f"{tried}; trying again in {pause} s")
+        PAUSE(pause)
+        attempt += 1
 
 
 def main() -> int:
@@ -121,7 +164,7 @@ def main() -> int:
         if not usable(secret):
             return 1
     for store in STORES:
-        rc = initialise(store, check=True)
+        rc = initialise(store, check=True, step="the check before the run")
         if rc == 0:
             say(f"{store}: already set up")
             continue
@@ -129,11 +172,11 @@ def main() -> int:
             fail(f"{store}: the check before the run exited {rc}; nothing was applied")
             return rc
         say(f"{store}: setting up")
-        rc = initialise(store, check=False)
+        rc = initialise(store, check=False, step="the run")
         if rc != 0:
             fail(f"{store}: the initialiser exited {rc}")
             return rc
-        rc = initialise(store, check=True)
+        rc = initialise(store, check=True, step="the check after the run")
         if rc != 0:
             fail(f"{store}: still incomplete after the run (the check exited {rc})")
             return rc

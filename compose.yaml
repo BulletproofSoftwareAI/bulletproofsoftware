@@ -495,7 +495,8 @@ services:
   # (copies of memory's Postgres password and Qdrant's key; never the governance key).
   # It runs bulletproof-memory-init for postgres, then qdrant, each with --check before
   # and after, once first start made role and database memory; a run killed half-way is
-  # resumed by the next up.
+  # resumed by the next up. A store error (the initialiser's exit 3) is retried inside the
+  # launcher, a few times within each step's time limit, so restart stays "no".
   memory-setup:
     <<: *node-service
     container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-memory-setup
