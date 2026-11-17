@@ -489,6 +489,56 @@ def test_logout_ends_session(site):
         assert (answer.status, answer.headers.get("allow")) == (405, "POST")
 
 
+def test_signed_in_admin_is_sent_home_from_the_open_forms(site):
+    """Someone who is signed in has nothing to do on the sign-in form or on /setup (which is
+    over): GET and HEAD of /login, and any request to /setup, with a live session of the
+    current admin, are 303 to the constant "/", with no body and no cookie. Nothing of the
+    request chooses the address. Without such a session the answers are as before: /login is
+    the form, /setup is 303 /login. A POST to /login is an attempt like any other."""
+    session = site.session()
+    for method in ("GET", "HEAD"):
+        for path in ("/login", "/setup", "/login?next=//elsewhere.example/",
+                     "/setup?next=/system"):
+            answer = ask(site.app, method, path, [("Cookie", session)])
+            assert (answer.status, answer.headers.get("location"), answer.body) == (
+                303, "/", ""), (method, path, answer.status)
+            assert answer.cookies() == [], (method, path)
+    home = site.get("/", session)
+    assert home.status == 200 and "location" not in home.headers  # no loop
+    # A post to /setup with the session: still refused, still logged, and sent home too.
+    posted = site.post("/setup", {"csrf": "x", "step": "password"}, session)
+    assert (posted.status, posted.headers.get("location"), posted.body) == (303, "/", "")
+    assert posted.cookies() == []
+    assert site.log_lines()[-1].endswith(f" bphome setup-refused reason=already-done ip={IP}\n")
+
+    # No session, or one that is not live: exactly the answers of before.
+    value = session.split("=", 1)[1]
+    spoiled = value[:-1] + ("A" if value[-1] != "A" else "B")
+    for cookie in (None, "bp_session=anything", f"bp_session={spoiled}",
+                   f"{session}; {session}", f"bp_csrf={value}"):
+        form = site.get("/login", cookie)
+        assert form.status == 200 and 'action="/login"' in form.body, cookie and cookie[:24]
+        assert "location" not in form.headers
+        over = site.get("/setup", cookie)
+        assert (over.status, over.headers.get("location"), over.body) == (303, "/login", "")
+        posted = site.post("/setup", {"csrf": "x", "step": "password"}, cookie)
+        assert (posted.status, posted.headers.get("location")) == (303, "/login")
+    # A post to /login with a session is still one attempt: a wrong password is 401.
+    cookie, token = site.form()
+    wrong = site.post("/login", {"csrf": token, "password": OTHER_PASSPHRASE,
+                                 "code": site.code()}, f"{session}; bp_csrf={cookie}")
+    assert wrong.status == 401 and "location" not in wrong.headers
+    # Signed out, or 12 hours on, the session sends nobody anywhere.
+    other = site.session()
+    token = CSRF_FIELD.search(site.get("/", other).body).group(1)
+    assert site.post("/logout", {"csrf": token}, other).status == 303
+    assert site.get("/login", other).status == 200
+    assert site.get("/setup", other).headers.get("location") == "/login"
+    site.clock.t += 12 * 3600
+    assert site.get("/login", session).status == 200
+    assert site.get("/setup", session).headers.get("location") == "/login"
+
+
 def test_restart_ends_sessions(site):
     """Spec 2.6 and D9: the session table is memory only. A new process on the same data
     directory, with the same session key, accepts no cookie of the old one; the admin, the

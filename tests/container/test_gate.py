@@ -99,9 +99,12 @@ def test_all_paths_redirect_to_setup_before_complete(stack):
     for path in pages:
         status, headers, body = stack.fetch("GET", path)
         assert status == 200 and "<html" in body.lower(), (path, status)
-    # Setup is over: /setup sends the browser on to the sign-in page.
-    status, headers, body = stack.fetch("GET", "/setup")
+    # Setup is over: /setup sends the browser on to the sign-in page, or to the overview
+    # when it carries the session.
+    status, headers, body = stack.fetch("GET", "/setup", session=False)
     assert (status, dict(headers).get("Location"), body) == (303, "/login", "")
+    status, headers, body = stack.fetch("GET", "/setup")
+    assert (status, dict(headers).get("Location"), body) == (303, "/", "")
     # The odd spellings are no way around anything now either. Without a session each is
     # 302 /login (Task 3.2); with one each is a 404. (//system may be the System page
     # itself, which this set-up stack serves to a session: Caddy's matcher takes it for

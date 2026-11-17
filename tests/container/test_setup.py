@@ -173,9 +173,9 @@ def test_setup_twice_keeps_first_admin(stub_stack):
     status, headers, body = stack.setup_step2(cookie, token, stack.next_code(early_key))
     assert (status, dict(headers).get("Location"), body) == (303, "/login", "")
     assert cookie_from(headers, SESSION_COOKIE) is None
-    for session in (True, False):
+    for session, location in ((True, "/"), (False, "/login")):
         status, headers, body = stack.fetch("GET", "/setup", session=session)
-        assert (status, dict(headers).get("Location"), body) == (303, "/login", "")
+        assert (status, dict(headers).get("Location"), body) == (303, location, "")
     status, headers, body = stack.post_form(
         "/setup", {"csrf": token, "step": "password", "password": other, "password2": other,
                    "ollama": OLLAMA_STUB_URL}, f"bp_csrf={cookie}")

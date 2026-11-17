@@ -93,7 +93,8 @@ def test_login_requires_totp(stack):
 
 def test_setup_complete_unlocks_routes(stack):
     """Spec S5 (plan.md:674): after setup every page is 200 with the session and 302 /login
-    without one, /setup is over (303 /login), and the sign-in page itself is open."""
+    without one, /setup is over (303 /login; 303 / with the session), and the sign-in page
+    itself is open (303 / with the session)."""
     stack.wait_healthy()
     pages = [p for p in home_routes() if p != "/healthz"]
     for path in pages:
@@ -103,11 +104,15 @@ def test_setup_complete_unlocks_routes(stack):
         assert (status, dict(headers).get("Location"), body) == (302, "/login", ""), (path, status)
         status, headers, body = stack.fetch("GET", path, {"Cookie": "bp_session=anything"})
         assert (status, dict(headers).get("Location")) == (302, "/login"), (path, status)
-    for session in (True, False):
+    # /setup is over and the sign-in form is for someone who is not signed in: with the
+    # session both send the browser to the overview.
+    for session, location in ((True, "/"), (False, "/login")):
         status, headers, body = stack.fetch("GET", "/setup", session=session)
-        assert (status, dict(headers).get("Location"), body) == (303, "/login", "")
+        assert (status, dict(headers).get("Location"), body) == (303, location, "")
     status, body = stack.http("/login", session=False)
     assert status == 200 and 'action="/login"' in body
+    status, headers, body = stack.fetch("GET", "/login")
+    assert (status, dict(headers).get("Location"), body) == (303, "/", "")
     for target in ("/no-such-page", "//system", "/SYSTEM", "/%2Fsystem", "/static/../system"):
         status, got, body = stack.raw("GET", target)
         assert (status, got.get("location"), body) == (302, "/login", ""), (target, status)

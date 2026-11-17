@@ -46,7 +46,8 @@ bp_session cookie, checked by the same middleware on the exact path, and without
 answer is 302 /login. POST /login takes the password and a 6-digit code and answers one
 sentence for every wrong mix of the two; five failures in 15 minutes from one address lock
 that address out before any hash is run; a success always lands on / (there is no "next"
-address to redirect to). Each form is served with a new bp_csrf cookie and a token bound to
+address to redirect to). A request that already carries a live session gets 303 / from GET
+/login and from /setup, which is over, instead of the sign-in form. Each form is served with a new bp_csrf cookie and a token bound to
 it; a post must carry the token, come from this origin and be a URL-encoded body of at most
 8 KiB that arrived whole (csrf.py). The client address is the one Caddy reports in
 X-Bp-Client-Ip, after removing any copy a client sent; a request that carries it twice or
@@ -525,11 +526,19 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                     steps=steps, done=sum(1 for _, marked in steps if marked),
                     store_lights=SETUP_STORE_LIGHTS, corrupt_line=CORRUPT_ADMIN)
 
+    def setup_over(request: Request) -> Response:
+        """The answer on /setup once setup is complete: the sign-in page, or the overview
+        for a request that carries a live session of the admin (the sign-in page would only
+        ask them to sign in again). Both addresses are constants."""
+        if access.session(request.scope) is not None:
+            return Response(status_code=303, headers={"location": AFTER_SIGN_IN})
+        return Response(status_code=303, headers={"location": LOGIN_PATH})
+
     @route(SETUP_PATH)
     async def setup(request: Request) -> Response:
         state = gate.state()
         if state == gates.COMPLETE:
-            return Response(status_code=303, headers={"location": LOGIN_PATH})
+            return setup_over(request)
         if state != gates.NO_ADMIN:
             return setup_state_page(state)
         # A setup between its steps, met again by a plain GET (a reload, the back button):
@@ -540,14 +549,15 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         pending.discard(bound)
         return setup_form(interrupted=interrupted)
 
-    def setup_closed(state: str, ip: str | None, now: float) -> Response | None:
+    def setup_closed(state: str, request: Request, ip: str | None,
+                     now: float) -> Response | None:
         """The answer to a setup post in ``state``, with its audit line, when that state
         takes no setup; None when it does (first start is done and there is no admin).
         Both looks at the state give this answer: the route's first one, and step 2's own
         just before it makes the admin."""
         if state == gates.COMPLETE:
             note(audit.SETUP_REFUSED_ALREADY_DONE, ip, now)
-            return Response(status_code=303, headers={"location": LOGIN_PATH})
+            return setup_over(request)
         if state == gates.CORRUPT:
             return setup_state_page(state)
         if state == gates.FIRST_START:
@@ -559,7 +569,7 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
     @app.post(SETUP_PATH, include_in_schema=False)
     async def setup_post(request: Request) -> Response:
         ip, now = client_ip(request), clock()
-        closed = setup_closed(gate.state(), ip, now)
+        closed = setup_closed(gate.state(), request, ip, now)
         if closed is not None:
             return closed
         bound = gates.cookie(request.scope, csrf.COOKIE_NAME)
@@ -573,7 +583,7 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
             return Response(status_code=303, headers={"location": SETUP_PATH})
         if form["step"] == "password":
             return await setup_password(form, bound, now)
-        return await setup_code(form, bound, ip, now)
+        return await setup_code(request, form, bound, ip, now)
 
     async def setup_password(form: dict[str, str], bound: str, now: float) -> Response:
         """Step 1: the checks in the order the form names them, then the Ollama check; on
@@ -602,8 +612,8 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         pending.put(bound, enrollment, answer, now)
         return code_page(bound, pending.get(bound, now))
 
-    async def setup_code(form: dict[str, str], bound: str, ip: str | None,
-                         now: float) -> Response:
+    async def setup_code(request: Request, form: dict[str, str], bound: str,
+                         ip: str | None, now: float) -> Response:
         """Step 2: a right code makes the admin. ollama.json is written first and the admin
         record last: its link is the commit, so a kill in between leaves setup open. Once
         the record is linked setup is complete, whatever fails after it."""
@@ -620,7 +630,7 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
             # Another browser finished first (its ollama.json is not replaced), or the
             # record or a first-start marker changed underneath: the state's own answer.
             state = gate.state()
-            closed = setup_closed(state, ip, now)
+            closed = setup_closed(state, request, ip, now)
             if closed is not None:
                 if state == gates.COMPLETE:
                     pending.discard(bound)
@@ -651,10 +661,13 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
             "location": AFTER_SIGN_IN, "set-cookie": session_cookies.set_cookie(value)})
 
     @route(LOGIN_PATH)
-    async def login_form() -> Response:
+    async def login_form(request: Request) -> Response:
         if not gate.complete():
             # Nobody can sign in yet (no admin, or first start still runs): setup first.
             return Response(status_code=302, headers={"location": SETUP_PATH})
+        if access.session(request.scope) is not None:
+            # Signed in already: the form would only ask again.
+            return Response(status_code=303, headers={"location": AFTER_SIGN_IN})
         return form_page("login.html", LOGIN_PATH, LOGIN_TITLE, message=None)
 
     @app.post(LOGIN_PATH, include_in_schema=False)

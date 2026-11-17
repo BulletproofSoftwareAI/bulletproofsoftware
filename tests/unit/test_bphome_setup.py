@@ -441,8 +441,11 @@ def test_setup_through_the_form_makes_the_admin_and_signs_in(fresh):
         assert fresh.get(path, f"bp_session={session}").status == 200, path
         without = fresh.get(path)
         assert (without.status, without.headers["location"]) == (302, "/login"), path
-    # /setup is over, for GET and for any POST.
+    # /setup is over, for GET and for any POST: the overview for the admin who is signed in,
+    # the sign-in page for anyone else.
     again = fresh.get("/setup", f"bp_session={session}")
+    assert (again.status, again.headers["location"], again.body) == (303, "/", "")
+    again = fresh.get("/setup")
     assert (again.status, again.headers["location"], again.body) == (303, "/login", "")
     posted = fresh.step2(cookie, token, code)
     assert (posted.status, posted.headers["location"]) == (303, "/login")

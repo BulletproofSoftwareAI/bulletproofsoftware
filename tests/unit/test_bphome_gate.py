@@ -234,9 +234,10 @@ def test_setup_complete_unlocks_routes(world):
         assert "location" not in got and "set-cookie" not in got
     for path in ("/auth/check", "/auth/ready"):
         assert call(world.app, "POST", path, session)[0] == 405
-    for headers in (None, session):
+    # /setup is over: the sign-in page without a session, the overview with one.
+    for headers, location in ((None, "/login"), (session, "/")):
         status, got, body = world.get("/setup", headers)
-        assert (status, got.get("location"), body) == (303, "/login", "")
+        assert (status, got.get("location"), body) == (303, location, "")
     # With a session, unknown paths are the app's plain 404 again, and odd spellings never
     # become a page.
     for path in ODD_PATHS:
