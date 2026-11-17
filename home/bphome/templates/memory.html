@@ -1,0 +1,47 @@
+{# The Memory panel (Task 2.2, M11): counts, kinds and titles from memory's dashboard, or
+   truthfully why none are shown. Titles and labels are untrusted text: autoescaped, never a
+   link, class or request. #}
+<section class="panel {{ span }}" data-panel="memory" data-state="{{ mem.state }}">
+<header><span class="dot" data-state="{{ mem.dot }}" aria-hidden="true"></span><h2>{{ heading }}</h2><a class="open" href="{{ opens['memory'] }}" aria-label="Open {{ heading }}">Open</a></header>
+<p class="mem-state"><span class="word" data-state="{{ mem.state }}">{{ mem.word }}</span></p>
+{% if mem.state == "live" %}
+<p class="counts">{{ mem.totals|join(" · ") }}</p>
+<ul class="tiers" aria-label="Memories by tier">
+{% for label, n in mem.tiers %}
+<li>{{ label }} {{ n }}</li>
+{% endfor %}
+</ul>
+<h3>Newest memories</h3>
+{% if mem.recent %}
+<ul class="recents">
+{% for line in mem.recent %}
+<li class="recent">{{ line }}</li>
+{% endfor %}
+</ul>
+{% else %}
+<p>No memory stored yet.</p>
+{% endif %}
+<h3>Recent decisions</h3>
+{% if mem.decisions %}
+<ul class="decisions">
+{% for title in mem.decisions %}
+<li class="decision">{{ title }}</li>
+{% endfor %}
+</ul>
+<p class="cap">{{ mem.decisions_total }}</p>
+{% else %}
+<p>No decision recorded yet.</p>
+{% endif %}
+{% elif mem.state in ("down", "stale") %}
+<p>{{ mem.line }}</p>
+<p class="cap">Last good answer: {{ mem.last_good }}</p>
+<p class="fix">{{ mem.fix }}</p>
+{% else %}
+<p>Asking the memory dashboard for its totals.</p>
+{% endif %}
+<ul class="notes">
+{% for note in mem.notes %}
+<li class="note" data-state="{{ note.state }}">{{ note.text }}</li>
+{% endfor %}
+</ul>
+</section>

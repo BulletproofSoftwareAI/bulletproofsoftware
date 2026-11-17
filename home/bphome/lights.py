@@ -51,6 +51,12 @@ LIGHTS: tuple[LightSpec, ...] = (
     LightSpec("docs-portal", "Documentation portal", "docs-portal",
               "Run docker compose logs docs-portal to see why, then docker compose up -d "
               "docs-portal"),
+    LightSpec("memory", "Memory", "memory",
+              "Run docker compose logs memory-setup and docker compose logs memory to see why, "
+              "then docker compose up -d memory"),
+    LightSpec("memory-dashboard", "Memory dashboard", "memory-dashboard",
+              "Run docker compose logs memory-dashboard to see why, then docker compose up -d "
+              "memory-dashboard"),
     LightSpec("workspace", "Workspace", "workspace",
               "Run docker compose logs workspace to see why, then docker compose up -d "
               "workspace"),

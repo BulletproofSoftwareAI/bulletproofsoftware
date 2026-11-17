@@ -14,6 +14,7 @@
 #   python3 build/stage_component.py runtime-security
 #   python3 build/stage_component.py metrics-engine
 #   python3 build/stage_component.py docs-portal
+#   python3 build/stage_component.py memory
 #   docker compose --env-file dev.env build event-router
 # By hand:
 #   docker buildx build --build-context bpbuild=build \
@@ -78,6 +79,15 @@ RUN --mount=type=bind,from=bpcomponents,source=docs-portal,target=/tmp/bp-src/do
     --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
     sh /tmp/bp-build/components/docs-portal.sh /tmp/bp-src/docs-portal /opt/bp/docs-portal \
       "$DOCS_PORTAL_COMMIT" /tmp/bp-build
+# memory's dashboard (Task 2.2, M8), from memory's staging at the components.lock commit
+# (tests/build/test_memory_dashboard_build.py ties this pin to the lock; memory-dashboard.sh
+# refuses any other staged commit). Its venv is hash-pinned in
+# build/components/memory-dashboard.requirements.txt.
+ARG MEMORY_COMMIT=ab84968d79b4564663e59901ccf3690882fed1d3
+RUN --mount=type=bind,from=bpcomponents,source=memory,target=/tmp/bp-src/memory \
+    --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
+    sh /tmp/bp-build/components/memory-dashboard.sh /tmp/bp-src/memory /opt/bp/memory-dashboard \
+      "$MEMORY_COMMIT" /tmp/bp-build
 
 # --- runtime -------------------------------------------------------------------
 FROM cgr.dev/chainguard/wolfi-base:latest@sha256:d69a74aa929a006d05880a9287fbbf89aa278d55d7239955331f239122824ba6
@@ -127,15 +137,16 @@ RUN set -eu; python3 -I -c 'import os; [os.utime(d, ns=(os.stat(d).st_mtime_ns /
     python3 -I -c 'import os, sys; bad = [d for d, _, _ in os.walk("/usr/share/fonts") if os.stat(d).st_mtime_ns % 10**9]; sys.exit("font directories with a fractional mtime: %s" % bad if bad else 0)'; \
     python3 -I -c 'import os, subprocess, sys; os.setgroups([]); os.setgid(65534); os.setuid(65534); r = subprocess.run(["fc-list"], capture_output=True, text=True, env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent"}); ok = r.returncode == 0 and not r.stderr and "Liberation Sans" in r.stdout; sys.exit(0 if ok else "fontconfig as an unprivileged user: exit %d, stderr %r" % (r.returncode, r.stderr[:300]))'
 
-# event-router, a2a-gateway, runtime-security, metrics-engine and docs-portal (each its
-# own venv, without pip), and the shared secret helper with its reader (secretfile.py,
-# which the helper runs for every read; step A review 4) and its placeholder list (the
-# one copy lives in the init image's rootfs).
+# event-router, a2a-gateway, runtime-security, metrics-engine, docs-portal and
+# memory-dashboard (each its own venv, without pip), and the shared secret helper with
+# its reader (secretfile.py, which the helper runs for every read; step A review 4) and
+# its placeholder list (the one copy lives in the init image's rootfs).
 COPY --from=builder /opt/bp/event-router /opt/bp/event-router
 COPY --from=builder /opt/bp/a2a-gateway /opt/bp/a2a-gateway
 COPY --from=builder /opt/bp/runtime-security /opt/bp/runtime-security
 COPY --from=builder /opt/bp/metrics-engine /opt/bp/metrics-engine
 COPY --from=builder /opt/bp/docs-portal /opt/bp/docs-portal
+COPY --from=builder /opt/bp/memory-dashboard /opt/bp/memory-dashboard
 COPY --from=bpinit opt/bp/lib/secret /opt/bp/lib/secret
 COPY --from=bpinit opt/bp/lib/secretfile.py /opt/bp/lib/secretfile.py
 COPY --from=bpinit opt/bp/etc/placeholders.txt /opt/bp/etc/placeholders.txt
@@ -182,7 +193,8 @@ RUN set -eu; \
              /opt/bp/lib/secret /opt/bp/lib/secretfile.py \
              /opt/bp/event-router/venv/bin/python3 /opt/bp/a2a-gateway/venv/bin/python3 \
              /opt/bp/runtime-security/venv/bin/python3 \
-             /opt/bp/metrics-engine/venv/bin/python3 /opt/bp/docs-portal/venv/bin/python3; do \
+             /opt/bp/metrics-engine/venv/bin/python3 /opt/bp/docs-portal/venv/bin/python3 \
+             /opt/bp/memory-dashboard/venv/bin/python3; do \
       [ -x "$f" ] || { echo "missing or not executable: $f" >&2; exit 1; }; \
     done; \
     left=$(find / -xdev \( -name pip -o -name 'pip[0-9]*' -o -name 'pip-*' -o -name setuptools \

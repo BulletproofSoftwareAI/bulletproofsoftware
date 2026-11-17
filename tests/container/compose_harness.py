@@ -27,8 +27,8 @@ SERVICE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 FRONT_SERVICE = "front"
 FRONT_PORT = 8080
 DEV_ENV_FILE = "dev.env"
-OWN_IMAGE_VARS = ("BP_INIT_IMAGE", "BP_PYTHON_SERVICES_IMAGE", "BP_WORKSPACE_IMAGE",
-                  "BP_FRONT_IMAGE")
+OWN_IMAGE_VARS = ("BP_INIT_IMAGE", "BP_PYTHON_SERVICES_IMAGE", "BP_NODE_SERVICES_IMAGE",
+                  "BP_WORKSPACE_IMAGE", "BP_FRONT_IMAGE")
 _ENV_LINE_RE = re.compile(r"^([A-Z][A-Z0-9_]*)=(\S+)$")
 _TAG_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
 LOOPBACK_HOSTS = ("127.0.0.1", "::1")
@@ -57,6 +57,9 @@ SERVICE_COMMANDS: dict[str, str] = {
                          "/opt/bp/libexec/runtime-security-serve"),
     "metrics-engine": "/opt/bp/metrics-engine/venv/bin/python3 -I /opt/bp/libexec/metrics-engine-serve",
     "docs-portal": "/opt/bp/docs-portal/venv/bin/python3 -I /opt/bp/libexec/docs-portal-serve",
+    # memory-dashboard-serve execs uvicorn in the venv's python (Task 2.2, M8).
+    "memory-dashboard": ("/opt/bp/memory-dashboard/venv/bin/python3 -I -B -m uvicorn "
+                         "--app-dir /opt/bp/memory-dashboard/app"),
 }
 SERVICE_SIGNALS = ("STOP", "CONT", "KILL", "TERM")
 

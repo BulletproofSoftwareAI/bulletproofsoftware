@@ -7,7 +7,7 @@
 # The first LOCKFILE is build/wolfi-python.lock, the runtime every role image
 # carries. A role that needs more packages names its own lock after it
 # (-python-services: build/wolfi-weasyprint.lock, WeasyPrint's Pango and fonts,
-# Task 2.10). Each lock follows every rule below on its own, under its own
+# Task 2.10; -node-services: build/wolfi-node.lock, Node 26, Task 2.2). Each lock follows every rule below on its own, under its own
 # cutoff; a package may be pinned in only one of them, python-3.14 among them,
 # and the installed set must be exactly their union.
 #
@@ -38,7 +38,8 @@
 # if the index files changed during the install. It fails unless `apk info -v`
 # lists exactly the locked set: a package the lock does not name, or one at
 # another version, stops the build. Finally `python3 --version` must report the
-# locked Python 3.14. The index files `apk update` cached are removed.
+# locked Python 3.14 and, when a lock pins nodejs-26, `node --version` the locked
+# Node 26. The index files `apk update` cached are removed.
 #
 # Environment: BP_APK (default apk) names the apk binary and BP_APK_INDEX_DIR
 # (default /var/cache/apk) where `apk update` leaves APKINDEX.*.tar.gz; tests
@@ -114,6 +115,7 @@ pins=
 want=
 checks=
 python_pin=
+node_pin=
 count=0
 rebuilds=0
 # One pass per lock; `set --` below reuses the positional parameters, which the
@@ -195,6 +197,9 @@ while IFS= read -r line || [ -n "$line" ]; do
   esac
   if [ "$name" = python-3.14 ]; then
     python_pin=$version
+  fi
+  if [ "$name" = nodejs-26 ]; then
+    node_pin=$version
   fi
   pins="$pins $pin"
   want="$want$name-$version$NL"
@@ -311,4 +316,11 @@ pyver=$(python3 --version 2>&1) || die 1 "python3 does not run: $pyver"
 upstream=${python_pin%%_*}
 upstream=${upstream%%-r*}
 [ "$pyver" = "Python $upstream" ] || die 1 "python3 reports '$pyver', lock pins $upstream"
-printf '%s: %s packages installed as locked; %s\n' "$PROG" "$count" "$pyver"
+runtimes=$pyver
+if [ -n "$node_pin" ]; then
+  nodever=$(node --version 2>&1) || die 1 "node does not run: $nodever"
+  upstream=${node_pin%%-r*}
+  [ "$nodever" = "v$upstream" ] || die 1 "node reports '$nodever', lock pins $upstream"
+  runtimes="$runtimes, node $nodever"
+fi
+printf '%s: %s packages installed as locked; %s\n' "$PROG" "$count" "$runtimes"

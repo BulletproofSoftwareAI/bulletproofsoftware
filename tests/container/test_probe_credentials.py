@@ -280,7 +280,20 @@ def test_shared_secret_copies_match(stack):
         "event-router/token a2a-gateway/event-router-token same",
         # Task 2.5, plan Revision 8 call 5: the pull from event-router, and the panel's copy.
         "event-router/token metrics-engine/event-router-token same",
-        "metrics-engine/api-token bphome/metrics-engine-api-token same"]
+        "metrics-engine/api-token bphome/metrics-engine-api-token same",
+        # Task 2.2, M5: memory's Postgres password for step 30-memory-postgres.
+        "memory/pg-password firststart/memory-pg-password same",
+        # Task 2.2, M4 and M6: memory's copy of Qdrant's key; the setup's two copies.
+        "qdrant/api-key memory/qdrant-api-key same",
+        "memory/pg-password memory-setup/memory-pg-password same",
+        "qdrant/api-key memory-setup/qdrant-api-key same",
+        # Task 2.2, M8 and M11: the dashboard's copy of memory's Postgres password; bphome's
+        # copy of the dashboard's read token.
+        "memory/pg-password memory-dashboard/memory-pg-password same",
+        "memory-dashboard/read-token bphome/memory-dashboard-read-token same"]
+    # The rows in etc/secrets (16) plus the rows in etc/shared-secrets (15) plus the derived
+    # tokens (2): 33 (Task 2.5, 2.8 and 2.10 added 4 secrets and 2 copies; Task 2.2 slices A
+    # and B added 4 secrets, 6 copies and memory-dashboard's Qdrant token).
     health = stack.run("init", [], entrypoint="/opt/bp/bin/healthcheck")
     assert (health.returncode, health.stdout) == (0, IN_PLACE), health
     # firststart sees only its own directory, with its own group (it is a one-shot, so a
@@ -289,7 +302,8 @@ def test_shared_secret_copies_match(stack):
                                              "echo --; id -G"], entrypoint="/bin/sh")
     assert listing.returncode == 0, listing.stderr
     assert [part.split() for part in listing.stdout.split("--\n")] == [
-        ["firststart"], ["postgres-bp-health", "postgres-superuser", "qdrant-api-key"],
+        ["firststart"], ["memory-pg-password", "postgres-bp-health", "postgres-superuser",
+                         "qdrant-api-key"],
         ["7000", "7007"]], listing.stdout
 
     listing = stack.exec("front", ["sh", "-c", "ls /secrets; echo --; ls /secrets/bphome; "
@@ -297,8 +311,10 @@ def test_shared_secret_copies_match(stack):
     assert listing.returncode == 0, listing.stderr
     dirs, files, groups = (part.split() for part in listing.stdout.split("--\n"))
     assert dirs == ["bphome"], listing.stdout
-    # Task 2.5: the copy of metrics-engine's API token, for the System view's outcomes panel.
-    assert files == ["metrics-engine-api-token", "postgres-bp-health", "project-state-token",
+    # Task 2.5: the copy of metrics-engine's API token, for the System view's outcomes panel;
+    # Task 2.2, M11: the copy of memory-dashboard's read token, for the Memory panel.
+    assert files == ["memory-dashboard-read-token", "metrics-engine-api-token",
+                     "postgres-bp-health", "project-state-token",
                      "qdrant-token", "valkey-health"], listing.stdout
     assert groups == ["7200", "7005"], listing.stdout
 
@@ -316,6 +332,7 @@ def test_shared_secret_copies_match(stack):
     assert "secret: kept bphome/postgres-bp-health" in rerun.stderr
     assert "secret: kept bphome/qdrant-token" in rerun.stderr
     assert "secret: kept bphome/project-state-token" in rerun.stderr
+    assert "secret: kept bphome/memory-dashboard-read-token" in rerun.stderr
     # -workspace sees only its own directory, with its own group.
     listing = stack.exec("workspace", ["sh", "-c", "ls /secrets; echo --; ls /secrets/project-state; "
                                                    "echo --; id -G"])

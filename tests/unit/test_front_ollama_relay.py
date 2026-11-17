@@ -1,0 +1,479 @@
+"""The front door's Ollama relay (Task 2.2, M10), offline.
+
+Owner ruling: in release one the only outbound traffic is to Ollama, at the one address the
+operator sets (BP_OLLAMA_URL, empty and off by default). /opt/bp/libexec/ollama-relay, a third
+s6-rc longrun in -front next to caddy and bphome (the image still runs s6-overlay as uid 7200;
+no data/check under s6-rc.d, as for the other two), carries it:
+- the address: http or https, a host and a port, nothing else (no user name or password,
+  path, query or fragment); never a name of the stack, front's own loopback, a link-local
+  or multicast address, nor, at each connection, an address any stack name resolves to;
+- callers: exactly the containers that call Ollama, memory and memory-dashboard (Revision 8
+  compose names), by the addresses their names resolve to; anyone else gets no answer;
+- requests: only Ollama's API routes memory and its dashboard use, one request per
+  connection, forwarded with an allow-list of headers (so no credential header ever leaves)
+  and the upstream's Host; the answer streams back unchanged;
+- nothing but the relay reads the setting, from s6's copy of the container environment (a
+  constant path); the run script starts it with an empty environment; every other value
+  (listen port, callers, routes) is a constant.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import http.client
+import http.server
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+FRONT = REPO / "images" / "front"
+RELAY = FRONT / "rootfs" / "opt" / "bp" / "libexec" / "ollama-relay"
+S6 = FRONT / "rootfs" / "etc" / "s6-overlay"
+RUN = S6 / "s6-rc.d" / "ollama-relay" / "run"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_compose_config import base, services  # noqa: E402
+
+SHIPPED_SETTING = 'SETTING = "/run/s6/container_environment/BP_OLLAMA_URL"\n'
+SHIPPED_LISTEN = 'LISTEN = ("0.0.0.0", 11434)\n'
+
+
+def load():
+    loader = importlib.machinery.SourceFileLoader("ollama_relay", str(RELAY))
+    spec = importlib.util.spec_from_loader("ollama_relay", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+try:
+    relay_mod = load()
+except FileNotFoundError:  # before M10's commit: every test below fails on its own
+    relay_mod = None
+
+
+# --- the address ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("value, want", [
+    ("http://ollama.example:11434", ("http", "ollama.example", 11434)),
+    ("  http://ollama.example:11434/  \n", ("http", "ollama.example", 11434)),
+    ("https://ollama.example", ("https", "ollama.example", 443)),
+    ("http://ollama.example", ("http", "ollama.example", 80)),
+    ("HTTP://Ollama.Example:11434", ("http", "ollama.example", 11434)),
+    ("http://192.168.1.20:11434", ("http", "192.168.1.20", 11434)),
+    ("http://[2001:db8::1]:11434", ("http", "2001:db8::1", 11434)),
+    ("http://host.docker.internal:11434", ("http", "host.docker.internal", 11434)),
+])
+def test_the_address_is_a_scheme_a_host_and_a_port(value, want):
+    up = relay_mod.parse_url(value)
+    assert (up.scheme, up.host, up.port) == want
+
+
+@pytest.mark.parametrize("value, reason", [
+    ("", "no Ollama address is set"),
+    ("   ", "no Ollama address is set"),
+    ("ftp://ollama.example", "must start with http:// or https://"),
+    ("ollama.example:11434", "must start with http:// or https://"),
+    ("http://admin:hunter2hunter2@ollama.example:11434", "user name or password"),
+    ("http://hunter2hunter2@ollama.example", "user name or password"),
+    ("http://ollama.example:11434/api", "no path, query or fragment"),
+    ("http://ollama.example:11434/?x=1", "no path, query or fragment"),
+    ("http://ollama.example:11434/#f", "no path, query or fragment"),
+    ("http://ollama.example:11434;x", "neither a name nor an address"),
+    ("http://ollama .example", "neither a name nor an address"),
+    ("http://ollama.example:0", "port outside 1-65535"),
+    ("http://ollama.example:99999", "port outside 1-65535"),
+    ("http://ollama.example:port", "port outside 1-65535"),
+    ("http://localhost:11434", "front's own loopback"),
+    ("http://127.0.0.1:11434", "front's own loopback"),
+    ("http://127.8.0.1:11434", "front's own loopback"),
+    ("http://[::1]:11434", "front's own loopback"),
+    ("http://0.0.0.0:11434", "not a host"),
+    ("http://224.0.0.1:11434", "not a host"),
+    ("http://169.254.169.254", "link-local"),
+    ("http://[fe80::1]:11434", "link-local"),
+    ("http://memory:11434", "a service inside the stack"),
+    ("http://memory-dashboard:8180", "a service inside the stack"),
+    ("http://front:11434", "a service inside the stack"),
+    ("http://qdrant:6333", "a service inside the stack"),
+    ("http://" + "a" * 300 + ".example", "too long"),
+])
+def test_anything_else_is_refused_with_a_reason_that_never_repeats_a_password(value, reason):
+    with pytest.raises(ValueError) as exc:
+        relay_mod.parse_url(value)
+    assert reason in str(exc.value)
+    assert "hunter2" not in str(exc.value)
+
+
+def test_the_stack_names_are_revision_8_s_compose_services():
+    """Every compose service (and so every container name the relay could be pointed at)
+    is refused as an upstream; the list is pinned to compose, so a new service joins it."""
+    assert relay_mod.STACK_NAMES == frozenset(services(base()))
+
+
+def test_the_callers_are_exactly_the_containers_that_call_ollama():
+    assert relay_mod.ALLOW == ("memory", "memory-dashboard")
+    assert relay_mod.LISTEN == ("0.0.0.0", 11434)
+    # Both callers' launchers send Ollama requests to this relay, a constant of each.
+    want = f'"OLLAMA_URL": "http://front:{relay_mod.LISTEN[1]}"'
+    for launcher in (REPO / "images" / "node-services" / "rootfs" / "opt" / "bp" / "libexec" / "memory-serve",
+                     REPO / "images" / "python-services" / "rootfs" / "opt" / "bp" / "libexec"
+                     / "memory-dashboard-serve"):
+        assert want in launcher.read_text(), launcher
+    assert '"OLLAMA_HOST": "http://front:11434"' in (
+        REPO / "images" / "node-services" / "rootfs" / "opt" / "bp" / "libexec" / "memory-serve").read_text()
+
+
+def test_only_ollama_s_api_routes_that_memory_uses_are_forwarded():
+    assert relay_mod.ROUTES == frozenset({
+        ("GET", "/api/tags"), ("GET", "/api/version"), ("POST", "/api/show"),
+        ("POST", "/api/embed"), ("POST", "/api/embeddings"), ("POST", "/api/generate")})
+    assert relay_mod.FORWARDED_HEADERS == ("content-type", "accept")
+
+
+# --- the relay, in process ----------------------------------------------------------------
+
+
+class Upstream(http.server.BaseHTTPRequestHandler):
+    """A stand-in for Ollama: records each request; /api/generate streams three lines."""
+    protocol_version = "HTTP/1.1"
+    seen: list = []
+
+    def log_message(self, *a):
+        pass
+
+    def _record(self):
+        n = int(self.headers.get("content-length") or 0)
+        body = self.rfile.read(n) if n else b""
+        Upstream.seen.append({"method": self.command, "path": self.path,
+                              "headers": {k.lower(): v for k, v in self.headers.items()},
+                              "body": body})
+
+    def do_GET(self):
+        self._record()
+        self.send_json(200, {"models": [{"name": "nomic-embed-text"}]})
+
+    def do_POST(self):
+        self._record()
+        if self.path == "/api/generate":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-ndjson")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            for i in range(3):
+                line = json.dumps({"response": f"part {i}", "done": i == 2}).encode() + b"\n"
+                self.wfile.write(f"{len(line):x}\r\n".encode() + line + b"\r\n")
+                self.wfile.flush()
+                time.sleep(0.05)
+            self.wfile.write(b"0\r\n\r\n")
+            return
+        self.send_json(200, {"embedding": [0.25, 0.5, 0.75]})
+
+    def send_json(self, status, doc):
+        data = json.dumps(doc).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(data)
+
+
+class V6Server(http.server.ThreadingHTTPServer):
+    """The stand-in listens on ::1, so its address is not the caller's (127.0.0.1), which is
+    memory's in the name table: the relay refuses an upstream at any stack name's address."""
+    address_family = socket.AF_INET6
+
+
+def names_relay():
+    """The shipped relay with a name table instead of Docker's DNS, and front's own loopback
+    allowed as an upstream (the stand-in listens there)."""
+
+    class NamesRelay(relay_mod.Relay):
+        names: dict = {}
+
+        async def addresses(self, name: str, port: int = 0) -> set[str]:
+            return set(self.names.get(name, ()))
+
+        def forbidden(self, ip) -> str | None:
+            return None if ip.is_loopback else super().forbidden(ip)
+
+    return NamesRelay
+
+
+@pytest.fixture
+def stack():
+    Upstream.seen = []
+    up = V6Server(("::1", 0), Upstream)
+    threading.Thread(target=up.serve_forever, daemon=True).start()
+    loop = asyncio.new_event_loop()
+    upstream = relay_mod.parse_url("http://ollama.example:11434")
+    relay = names_relay()(upstream)
+    relay.names = {"memory": {"127.0.0.1"}, "memory-dashboard": {"10.9.9.9"},
+                   "ollama.example": {"::1"}}
+    relay.upstream_port = up.server_address[1]
+    ready = threading.Event()
+    holder = {}
+
+    async def start():
+        holder["server"] = await asyncio.start_server(relay.handle, "127.0.0.1", 0)
+        ready.set()
+
+    thread = threading.Thread(target=lambda: (loop.run_until_complete(start()), loop.run_forever()),
+                              daemon=True)
+    thread.start()
+    ready.wait(5)
+    port = holder["server"].sockets[0].getsockname()[1]
+    yield relay, port
+    loop.call_soon_threadsafe(loop.stop)
+    thread.join(5)
+    up.shutdown()
+    up.server_close()
+
+
+def raw(port: int, data: bytes, timeout: float = 5) -> bytes:
+    """Everything the relay answers; a reset (closed with the request unread) is no answer."""
+    with socket.create_connection(("127.0.0.1", port), timeout=timeout) as s:
+        out = b""
+        try:
+            s.sendall(data)
+            while True:
+                chunk = s.recv(65536)
+                if not chunk:
+                    return out
+                out += chunk
+        except ConnectionResetError:
+            return out
+
+
+def post(path: str, body: bytes, extra: str = "") -> bytes:
+    return (f"POST {path} HTTP/1.1\r\nHost: front:11434\r\nContent-Type: application/json\r\n"
+            f"Content-Length: {len(body)}\r\n{extra}\r\n").encode() + body
+
+
+def test_an_allowed_caller_s_request_reaches_ollama_without_any_credential_header(stack):
+    relay, port = stack
+    body = json.dumps({"model": "nomic-embed-text", "prompt": "hello"}).encode()
+    out = raw(port, post("/api/embeddings", body,
+                         "Authorization: Bearer hunter2hunter2\r\nCookie: session=hunter2\r\n"
+                         "X-Api-Key: hunter2hunter2\r\napi-key: hunter2hunter2\r\n"
+                         "Proxy-Authorization: Basic aHVudGVyMg==\r\nAccept: application/json\r\n"))
+    assert out.startswith(b"HTTP/1.1 200 "), out[:200]
+    assert out.endswith(json.dumps({"embedding": [0.25, 0.5, 0.75]}).encode())
+    (req,) = Upstream.seen
+    assert (req["method"], req["path"], req["body"]) == ("POST", "/api/embeddings", body)
+    assert req["headers"]["host"] == "ollama.example:11434"
+    assert set(req["headers"]) == {"host", "content-type", "accept", "content-length",
+                                   "connection", "user-agent"}
+    assert "hunter2" not in json.dumps(req["headers"])
+
+
+def test_a_streamed_answer_passes_through_unchanged(stack):
+    relay, port = stack
+    body = json.dumps({"model": "m", "prompt": "p"}).encode()
+    out = raw(port, post("/api/generate", body))
+    head, _, rest = out.partition(b"\r\n\r\n")
+    assert b"Transfer-Encoding: chunked" in head
+    assert rest.count(b'"response"') == 3 and rest.endswith(b"0\r\n\r\n")
+
+
+def test_a_caller_that_is_not_memory_or_its_dashboard_gets_no_answer(stack):
+    relay, port = stack
+    relay.names = {**relay.names, "memory": {"10.9.9.8"}}
+    out = raw(port, b"GET /api/tags HTTP/1.1\r\nHost: front\r\n\r\n")
+    assert out == b""
+    assert Upstream.seen == []
+
+
+@pytest.mark.parametrize("request_line", [
+    b"POST /api/pull HTTP/1.1", b"DELETE /api/delete HTTP/1.1", b"POST /api/create HTTP/1.1",
+    b"POST /api/push HTTP/1.1", b"GET /api/generate HTTP/1.1", b"GET / HTTP/1.1",
+    b"GET /api/tags?x=1 HTTP/1.1", b"GET http://evil.example/api/tags HTTP/1.1",
+    b"CONNECT evil.example:443 HTTP/1.1", b"GET /api/../api/tags HTTP/1.1",
+])
+def test_any_other_route_is_refused_and_nothing_reaches_ollama(stack, request_line):
+    relay, port = stack
+    out = raw(port, request_line + b"\r\nHost: front\r\nContent-Length: 0\r\n\r\n")
+    assert out.startswith(b"HTTP/1.1 403 "), out[:200]
+    assert b"the relay forwards only Ollama's API" in out
+    assert Upstream.seen == []
+
+
+@pytest.mark.parametrize("head", [
+    b"POST /api/embed HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n",
+    b"POST /api/embed HTTP/1.1\r\nContent-Length: 999999999\r\n\r\n",
+    b"POST /api/embed HTTP/1.1\r\nContent-Length: 2\r\nContent-Length: 3\r\n\r\nab",
+    b"garbage\r\n\r\n",
+])
+def test_a_malformed_or_oversized_request_is_refused(stack, head):
+    relay, port = stack
+    out = raw(port, head)
+    assert re.match(rb"HTTP/1\.1 (400|411|413) ", out), out[:200]
+    assert Upstream.seen == []
+
+
+def test_an_unreachable_ollama_is_a_fixed_502_quickly(stack):
+    relay, port = stack
+    s = socket.socket(socket.AF_INET6)
+    s.bind(("::1", 0))
+    relay.upstream_port = s.getsockname()[1]
+    s.close()
+    started = time.monotonic()
+    out = raw(port, b"GET /api/tags HTTP/1.1\r\nHost: front\r\n\r\n")
+    assert out.startswith(b"HTTP/1.1 502 ") and b"Ollama is not reachable through the relay" in out
+    assert time.monotonic() - started < relay_mod.CONNECT_TIMEOUT_S + 1
+
+
+def test_an_upstream_that_resolves_into_the_stack_is_never_dialled(stack):
+    """A name can be re-pointed after start: at each connection the relay refuses an upstream
+    address that any stack name resolves to (here: memory's), and dials nothing."""
+    relay, port = stack
+    relay.names = {**relay.names, "ollama.example": {"10.9.9.9"}, "qdrant": {"10.9.9.9"}}
+    out = raw(port, b"GET /api/tags HTTP/1.1\r\nHost: front\r\n\r\n")
+    assert out.startswith(b"HTTP/1.1 502 ")
+    assert Upstream.seen == []
+
+
+@pytest.mark.parametrize("ip, refused", [
+    ("127.0.0.1", "loopback"), ("::1", "loopback"), ("169.254.169.254", "link-local"),
+    ("fe80::1", "link-local"), ("0.0.0.0", "not a host"), ("224.0.0.1", "not a host"),
+    ("10.0.0.5", None), ("192.168.1.20", None), ("2001:db8::1", None),
+])
+def test_the_upstream_address_rules(ip, refused):
+    import ipaddress
+    got = relay_mod.Relay.forbidden(relay_mod.Relay.__new__(relay_mod.Relay), ipaddress.ip_address(ip))
+    assert (got is None) if refused is None else (refused in got), (ip, got)
+
+
+# --- the process ------------------------------------------------------------------------
+
+
+def free_port() -> int:
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+def run_copy(tmp_path: Path, setting: str | None, port: int) -> subprocess.Popen:
+    text = RELAY.read_text()
+    assert text.count(SHIPPED_SETTING) == 1 and text.count(SHIPPED_LISTEN) == 1
+    path = tmp_path / "BP_OLLAMA_URL"
+    if setting is not None:
+        path.write_text(setting)
+    text = text.replace(SHIPPED_SETTING, f"SETTING = {str(path)!r}\n")
+    text = text.replace(SHIPPED_LISTEN, f'LISTEN = ("127.0.0.1", {port})\n')
+    copy = tmp_path / "ollama-relay"
+    copy.write_text(text)
+    return subprocess.Popen([sys.executable, "-I", str(copy)], stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True, env={"PATH": "/usr/bin:/bin"})
+
+
+def wait_line(proc: subprocess.Popen, timeout: float = 10) -> str:
+    out = []
+
+    def reader():
+        out.append(proc.stdout.readline())
+
+    t = threading.Thread(target=reader, daemon=True)
+    t.start()
+    t.join(timeout)
+    return out[0] if out else ""
+
+
+@pytest.mark.parametrize("setting, reason", [
+    (None, "no Ollama address is set"),
+    ("", "no Ollama address is set"),
+    ("http://admin:hunter2hunter2@ollama.example:11434\n", "user name or password"),
+    ("http://memory:11434", "a service inside the stack"),
+])
+def test_off_by_default_and_on_a_refused_address_nothing_listens(tmp_path, setting, reason):
+    port = free_port()
+    proc = run_copy(tmp_path, setting, port)
+    try:
+        line = wait_line(proc)
+        assert line.startswith("ollama-relay: off: ") and reason in line, line
+        assert "hunter2" not in line
+        with pytest.raises(OSError):
+            socket.create_connection(("127.0.0.1", port), timeout=1).close()
+        assert proc.poll() is None, "the relay must stay up (s6 would restart it in a loop)"
+    finally:
+        proc.terminate()
+        proc.wait(10)
+
+
+def test_on_it_listens_and_says_where_it_relays(tmp_path):
+    port = free_port()
+    proc = run_copy(tmp_path, "https://ollama.example:11434\n", port)
+    try:
+        line = wait_line(proc)
+        assert line == (f"ollama-relay: on: relaying https://ollama.example:11434 on :{port} for "
+                        "memory and memory-dashboard\n"), line
+        socket.create_connection(("127.0.0.1", port), timeout=2).close()
+    finally:
+        proc.terminate()
+        proc.wait(10)
+
+
+# --- the image and compose ---------------------------------------------------------------
+
+
+def env_reads(text: str) -> list[str]:
+    return sorted(set(re.findall(r"os\.environ(?:\.get\(\s*|\[\s*)[\"']([A-Z0-9_]+)[\"']", text)))
+
+
+def test_the_relay_reads_no_variable_and_its_run_script_passes_none():
+    text = RELAY.read_text()
+    assert text.startswith("#!/usr/bin/python3 -I\n") and os.access(RELAY, os.X_OK)
+    assert env_reads(text) == [] and "getenv" not in text and "os.environ" not in text
+    assert "/secrets" not in text
+    run = RUN.read_text()
+    assert run.startswith("#!/bin/sh\n") and os.access(RUN, os.X_OK)
+    code = [ln for ln in run.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+    assert code == ["exec 2>&1", "exec /usr/bin/env -i PATH=/usr/bin:/bin /opt/bp/libexec/ollama-relay"]
+    proc = subprocess.run(["shellcheck", "-s", "sh", str(RUN)], capture_output=True, text=True,
+                          timeout=60)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_the_relay_is_a_third_s6_longrun_beside_caddy_and_bphome():
+    d = S6 / "s6-rc.d" / "ollama-relay"
+    assert sorted(p.relative_to(d).as_posix() for p in d.rglob("*") if p.is_file()) == [
+        "dependencies.d/base", "run", "type"]
+    assert (d / "type").read_text() == "longrun\n"
+    assert (S6 / "user-bundles.d" / "user" / "contents.d" / "ollama-relay").is_file()
+    dockerfile = re.sub(r"\\\n", " ", (FRONT / "Dockerfile").read_text())
+    (check,) = [ln for ln in dockerfile.splitlines() if ln.startswith("RUN ") and "missing or not executable" in ln]
+    assert "/opt/bp/libexec/ollama-relay" in check and "/etc/s6-overlay/s6-rc.d/ollama-relay/run" in check
+
+
+def test_compose_gives_the_setting_to_front_only_empty_by_default_and_publishes_nothing_for_it():
+    cfg = base()
+    for name, spec in services(cfg).items():
+        env = spec.get("environment") or {}
+        if name == "front":
+            assert env == {"BP_OLLAMA_URL": ""}, env
+        else:
+            assert "BP_OLLAMA_URL" not in env, name
+    assert [p["target"] for p in services(cfg)["front"]["ports"]] == [8080]
+    text = (REPO / "compose.yaml").read_text()
+    assert "      BP_OLLAMA_URL: ${BP_OLLAMA_URL:-}\n" in text
+
+
+def test_the_readme_says_where_the_ollama_address_is_set():
+    text = (REPO / "README.md").read_text()
+    section = text[text.index("## Known limitations"):text.index("## Development")]
+    assert "BP_OLLAMA_URL" in section and "--env-file" in section and "settings page" in section

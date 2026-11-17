@@ -3,8 +3,8 @@
 #
 # It needs the repository secret BP_COMPONENT_READ_TOKEN: a read-only token for the private
 # component repos (today bulletproof-a2a-gateway, bulletproof-docs-portal,
-# bulletproof-event-router, bulletproof-metrics-engine and bulletproof-runtime-security).
-# The token reaches
+# bulletproof-event-router, bulletproof-memory (Task 2.2), bulletproof-metrics-engine and
+# bulletproof-runtime-security). The token reaches
 # git only as the BP_GIT_TOKEN environment variable of the two steps that need it;
 # build/fetch_components.py hands it to git through GIT_CONFIG_* variables, never on a command
 # line, and nothing writes it to a file.
@@ -51,6 +51,7 @@ jobs:
           python -I build/stage_component.py event-router
           python -I build/stage_component.py metrics-engine
           python -I build/stage_component.py runtime-security
+          python -I build/stage_component.py memory
       - name: Tool versions
         run: |
           uname -m

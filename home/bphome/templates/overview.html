@@ -3,7 +3,9 @@
 {% include "band.html" %}
 <div class="grid">
 {% for key, heading, word, line, span in panels %}
-{% if key in live %}
+{% if key == "memory" and mem %}
+{% include "memory.html" %}
+{% elif key in live %}
 {# A live panel: its service's light from the cache, in full, then what is still to come. #}
 {% set light = lights|selectattr("name", "equalto", live[key])|first %}
 <section class="panel {{ span }}" data-panel="{{ key }}">

@@ -275,7 +275,7 @@ FIRSTSTART_MARKS = "/state/firststart"
 # pins the two equal). First start is complete for this image version only when each has
 # its marker, so an image that adds a step reads red until first start has run it.
 FIRSTSTART_STEPS: tuple[str, ...] = ("postgres-health-role", "qdrant-health-collection",
-                                     "process-knowledge-collection")
+                                     "memory-postgres", "process-knowledge-collection")
 
 
 def _marked(marks: str, name: str) -> bool:
@@ -335,10 +335,12 @@ def front_source(store, host: str = "127.0.0.1", port: int = 8080) -> Source:
     return Source("front", ("front",), probe)
 
 
-def default_sources(store, project, outcomes=None) -> list[Source]:
+def default_sources(store, project, outcomes=None, memory=None) -> list[Source]:
     """One source per light: the stores', the exporter's and the front door's own probes, and
     a gateway source for every other light, each service container by its compose name;
-    then the System view's task-outcomes panel (outcomes.py), which is not a light."""
+    then the System view's task-outcomes panel (outcomes.py), which is not a light; with
+    ``memory`` (a MemoryCache), the Memory panel's source too (Task 2.2, M11), which has no
+    light either."""
     from .outcomes import OutcomesCache, outcomes_source
     from .project import workspace_source
     outcomes = outcomes if outcomes is not None else OutcomesCache()
@@ -355,4 +357,7 @@ def default_sources(store, project, outcomes=None) -> list[Source]:
             host, port = gateway_target(spec.name)
             sources.append(gateway_source(store, spec.name, host, port))
     sources.append(outcomes_source(store, outcomes))
+    if memory is not None:
+        from .memory import memory_source
+        sources.append(memory_source(store, memory))
     return sources

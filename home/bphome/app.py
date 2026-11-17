@@ -39,6 +39,8 @@ from starlette.staticfiles import StaticFiles
 
 from .collector import Collector
 from .lights import BY_NAME, HEALTHZ_WORDS, LIGHTS, WORDS
+from .memory import MemoryCache
+from .memory import panel_view as memory_panel_view
 from .outcomes import KEY as OUTCOMES_KEY
 from .outcomes import OutcomesCache, panel_view
 from .project import ProjectCache, band_view
@@ -197,7 +199,10 @@ class ReadOnly:
 
 def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                start_collector: bool = True, project: ProjectCache | None = None,
-               outcomes: OutcomesCache | None = None) -> FastAPI:
+               outcomes: OutcomesCache | None = None,
+               memory: MemoryCache | None = None) -> FastAPI:
+    """``memory``: the Memory panel's cache (Task 2.2, M11), filled by its source; None keeps
+    the panel "Not installed in this build"."""
     project = project if project is not None else ProjectCache()
     outcomes = outcomes if outcomes is not None else OutcomesCache()
 
@@ -243,8 +248,9 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
     async def overview() -> HTMLResponse:
         band = band_view(collector.entries.get("workspace"), project, clock(), when,
                          BY_NAME["workspace"].fix)
+        mem = memory_panel_view(memory, clock(), when) if memory is not None else None
         return page("overview.html", "/", "Overview", panels=PANELS, opens=OPENS, band=band,
-                    band_empty=BAND_EMPTY, live=LIVE_PANELS)
+                    band_empty=BAND_EMPTY, live=LIVE_PANELS, mem=mem)
 
     @route("/system")
     async def system() -> HTMLResponse:
@@ -312,8 +318,10 @@ def serve() -> int:
     store = SecretStore(os.environ.get("BP_HOME_SECRETS", "/secrets/bphome"))
     project = ProjectCache()
     outcomes = OutcomesCache()
-    collector = Collector(default_sources(store, project, outcomes), store)
-    uvicorn.run(create_app(collector, project=project, outcomes=outcomes), host=HOST, port=PORT,
-                workers=1, proxy_headers=False,
+    memory_cache = MemoryCache()
+    collector = Collector(default_sources(store, project, outcomes=outcomes, memory=memory_cache),
+                          store)
+    uvicorn.run(create_app(collector, project=project, outcomes=outcomes, memory=memory_cache),
+                host=HOST, port=PORT, workers=1, proxy_headers=False,
                 server_header=False, access_log=False, log_level="info", lifespan="on")
     return 0

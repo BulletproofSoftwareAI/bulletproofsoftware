@@ -37,8 +37,10 @@ EXEMPT = {"browser"}
 # single-version check can never pass vacuously).
 # -workspace carries Python only in this build (Task 1.8: the exporter); Node arrives
 # with Claude Code in Milestone 4, and this entry gains it then.
-REQUIRED = {"python-services": {"python"}, "front": {"python"}, "node-services": {"node"},
-            "workspace": {"python"}}
+# -node-services carries the stack's one Python too, for the gateway (plan Revision 8, owner's
+# answer 3; Task 2.2, M2).
+REQUIRED = {"python-services": {"python"}, "front": {"python"},
+            "node-services": {"python", "node"}, "workspace": {"python"}}
 PY_VERSION = re.compile(r"Python 3\.14\.\d+")
 NODE_VERSION = re.compile(r"v26\.\d+\.\d+")
 FIND_RUNTIMES = r"""
@@ -65,7 +67,7 @@ def role_builders() -> dict[str, str]:
             role = Path(spec["build"]["context"]).name
             assert role not in out, f"{role} is built by {out[role]} and {name}"
             out[role] = name
-    assert {"init", "python-services", "workspace", "front"} <= set(out), out
+    assert {"init", "python-services", "node-services", "workspace", "front"} <= set(out), out
     return out
 
 
@@ -376,6 +378,7 @@ def test_long_running_roles_start_their_supervisor_or_server():
     PID 1 through compose's init: true); the placeholder start scripts are gone."""
     images = own_images()
     want = {"python-services": '["/opt/bp/libexec/stack-gateway"]', "front": '["/init"]',
+            "node-services": '["/opt/bp/libexec/stack-gateway"]',
             "workspace": '["/opt/bp/libexec/bp-project-state"]'}
     for role, entrypoint in want.items():
         image, user = images[role]
@@ -391,11 +394,13 @@ def test_long_running_roles_start_their_supervisor_or_server():
     assert proc.returncode == 0 and "Valid configuration" in proc.stdout + proc.stderr, proc
     proc = run_image(image, user, ["-c", "ls /etc/s6-overlay/user-bundles.d/user/contents.d; "
                                          "tail -n 1 /etc/s6-overlay/s6-rc.d/caddy/run; "
-                                         "tail -n 1 /etc/s6-overlay/s6-rc.d/bphome/run"])
+                                         "tail -n 1 /etc/s6-overlay/s6-rc.d/bphome/run; "
+                                         "tail -n 1 /etc/s6-overlay/s6-rc.d/ollama-relay/run"])
     assert proc.stdout.split("\n") == [
-        "bphome", "caddy",
+        "bphome", "caddy", "ollama-relay",
         "exec /usr/bin/caddy run --config /etc/caddy/Caddyfile --adapter caddyfile",
-        "exec /opt/bp/libexec/bphome-serve", ""], proc.stdout
+        "exec /opt/bp/libexec/bphome-serve",
+        "exec /usr/bin/env -i PATH=/usr/bin:/bin /opt/bp/libexec/ollama-relay", ""], proc.stdout
 
 
 def test_pinned_third_party_versions_are_what_ships():
@@ -478,7 +483,7 @@ def test_build_refuses_unknown_arch():
     is the first step and fails closed: the platform is arm64 (the base resolves)
     and TARGETARCH is forced to riscv64, so only check_arch.sh can stop it.
     """
-    for role in ("init", "python-services", "workspace", "front"):
+    for role in ("init", "python-services", "node-services", "workspace", "front"):
         proc = build_for(role, "linux/riscv64")
         out = proc.stdout + proc.stderr
         assert proc.returncode != 0, f"{role} built for riscv64"

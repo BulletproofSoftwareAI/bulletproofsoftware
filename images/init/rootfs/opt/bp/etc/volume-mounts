@@ -7,6 +7,7 @@
 /mnt/volumes/valkey-data
 /mnt/volumes/event-router-data
 /mnt/volumes/metrics-engine-data
+/mnt/volumes/memory-data
 /mnt/volumes/work
 /mnt/volumes/state
 /mnt/volumes/runtime-security-data

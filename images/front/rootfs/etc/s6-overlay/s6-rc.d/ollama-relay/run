@@ -1,0 +1,8 @@
+#!/bin/sh
+# ollama-relay (s6-rc longrun): relays the user's Ollama to memory and memory-dashboard on
+# :11434 (Task 2.2, M10; owner ruling: the stack's only outbound path). It starts with an
+# empty environment: the relay reads its one setting, BP_OLLAMA_URL, itself, from s6's copy
+# of the container environment (a constant path), and nothing else. Empty or absent, the
+# relay is off and says so. See /opt/bp/libexec/ollama-relay.
+exec 2>&1
+exec /usr/bin/env -i PATH=/usr/bin:/bin /opt/bp/libexec/ollama-relay

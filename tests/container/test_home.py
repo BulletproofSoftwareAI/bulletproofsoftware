@@ -32,7 +32,11 @@ S6_SVC = "/command/s6-svc"
 # plus first-start, which reads the store steps' markers (step A).
 LIGHT_NAMES = ["first-start", "postgres", "qdrant", "valkey", "event-router", "a2a-gateway",
                "runtime-security", "metrics-engine", "docs-portal",
-               "workspace", "front"]
+               "memory", "memory-dashboard", "workspace", "front"]
+# Lights whose own check uses a store (Task 2.2, M7: memory runs the initialiser's --check for
+# both stores; M8: memory-dashboard's check needs its /health to see both connected), so
+# they go red with their own reason while that store is stopped.
+USES_STORE = {"postgres": ["memory", "memory-dashboard"], "qdrant": ["memory", "memory-dashboard"]}
 WRITE_METHODS = ("POST", "PUT", "PATCH", "DELETE", "OPTIONS")
 LIGHT = re.compile(r'<li class="light" data-light="([a-z0-9-]+)" data-state="([a-z]+)">(.*?)</li>',
                    re.S)
@@ -138,7 +142,10 @@ def test_front_runs_caddy_and_bphome_under_s6_as_7200(stack):
     procs = stack.exec("front", ["ps", "-o", "user,args"]).stdout
     assert "/usr/bin/caddy run --config /etc/caddy/Caddyfile" in procs, procs
     assert "/opt/bp/libexec/bphome-serve" in procs, procs
-    for svc in ("caddy", "bphome"):
+    # Task 2.2, M10: the Ollama relay is front's third longrun (off by default: it runs and
+    # listens on nothing, so the listener check below is unchanged).
+    assert "/opt/bp/libexec/ollama-relay" in procs, procs
+    for svc in ("caddy", "bphome", "ollama-relay"):
         stat = stack.exec("front", ["/command/s6-svstat", f"/run/service/{svc}"])
         assert stat.returncode == 0 and stat.stdout.startswith("up "), (svc, stat.stdout)
     # bphome listens on loopback only (port 8001 = 1F41 in /proc/net/tcp*; state 0A
@@ -216,7 +223,7 @@ def test_light_red_when_service_stopped(stack):
         assert signal_service(stack, "event-router", "CONT")
     wait_light(stack, "event-router", "Healthy")
     wait_all_healthy(stack)
-    assert stack.http("/healthz") == (200, "healthz: ok: 11 of 11 services healthy\n")
+    assert stack.http("/healthz") == (200, "healthz: ok: 13 of 13 services healthy\n")
 
 
 def test_panel_isolated_when_source_down(stack):
@@ -230,6 +237,7 @@ def test_panel_isolated_when_source_down(stack):
               "event-router": ["event-router"], "a2a-gateway": ["a2a-gateway"],
               "runtime-security": ["runtime-security"],
               "metrics-engine": ["metrics-engine"], "docs-portal": ["docs-portal"],
+              "memory": ["memory"], "memory-dashboard": ["memory-dashboard"],
               "workspace": ["workspace"]}
     for service, names in covers.items():
         stack.compose("stop", service, check=True, timeout_s=120)
@@ -249,9 +257,15 @@ def test_panel_isolated_when_source_down(stack):
             for name in dependents:
                 light = wait_light(stack, name, "Degraded")[name]
                 assert f"{service} is not reachable" in light["reason"], (service, name, light)
-            if dependents:
+            # A stopped store turns the lights whose own check uses it Down, with their own
+            # reason (Task 2.2).
+            store_users = USES_STORE.get(service, [])
+            for name in store_users:
+                light = wait_light(stack, name, "Down")[name]
+                assert light["reason"].startswith(f"{name}: "), (service, light)
+            if dependents or store_users:
                 _, lights = page_lights(stack)
-            for name in set(LIGHT_NAMES) - set(names) - set(dependents):
+            for name in set(LIGHT_NAMES) - set(names) - set(dependents) - set(store_users):
                 assert lights[name]["word"] == "Healthy", (service, name, lights[name])
         finally:
             stack.compose("start", service, check=True, timeout_s=300)
