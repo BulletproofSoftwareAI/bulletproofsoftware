@@ -324,6 +324,14 @@ def test_setup_lists_missing_models_with_pull_command(fresh):
     assert "ollama pull" not in page and "Run this on the machine" not in page
     assert f"<p>Ollama at {URL}: 2 models found.</p>" in page
 
+    # The count reads as a person says it: one model is "1 model", not "1 models".
+    answer, page = lines(JUDGE)
+    assert f"<p>Ollama at {URL}: 1 model found.</p>" in page and "1 models" not in page
+    for count, said in ((0, "0 models found."), (1, "1 model found."), (2, "2 models found."),
+                        (11, "11 models found.")):
+        told = setupform.OllamaReport(URL, tuple(f"m{i}:1b" for i in range(count)), ())
+        assert told.found_line == f"Ollama at {URL}: {said}", count
+
     # An Ollama with no model at all: both lines, in the table's order, and no list.
     answer, page = lines()
     assert f"<p>Ollama at {URL}: 0 models found.</p>" in page
@@ -1018,7 +1026,7 @@ def test_admin_ollama_url_runs_the_same_check(fresh):
     stub.payload = ol.http(200, ol.tags(EMBED))
     code, out, err = run_admin(fresh, ["ollama-url"], f"{URL}/\r\n")
     assert (code, err) == (0, "") and out.splitlines()[:4] == [
-        f"Ollama at {URL}: 1 models found.", EMBED,
+        f"Ollama at {URL}: 1 model found.", EMBED,
         "Run this on the machine that runs Ollama:", f"ollama pull {JUDGE}"]
     assert json.loads(document.read_text())["checked"] == "2027-01-15T09:00:00Z"
     assert json.loads(document.read_text())["models"] == [EMBED]

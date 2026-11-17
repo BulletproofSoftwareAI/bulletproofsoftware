@@ -438,3 +438,15 @@ had not been run since.
 ### Seen
 
 The four tests, run in the container on the three commits before this note: `4 passed`.
+
+## Polish after the first screenshots (branch `task/m3-polish`)
+
+Four small faults seen on the screenshots of 2026-11-17. Each row is a rule that changed with
+its fix; each was seen failing before the fix. The container tests named here were updated in
+step and were not run.
+
+### Changed
+
+| Rule | Before | After | Why |
+|---|---|---|---|
+| `tests/unit/test_bphome_setup.py::test_setup_lists_missing_models_with_pull_command`, `::test_admin_ollama_url_runs_the_same_check`; `tests/container/test_setup.py`, `FOUND` | one model found reads "1 models found." (Task 3.3, "Choices the spec leaves open": the sentence word for word) | "1 model found."; 0 and every other count keep "models" ("0 models found.", "2 models found."); `OllamaReport.found_line` is pinned for 0, 1, 2 and 11 | The page and `bphome-admin ollama-url` said "1 models found." to anyone whose Ollama has one model. The sentence is still the spec's, with the noun in the number the count asks for; the word is chosen in `setupform.py` from the count alone, with no model name in it. That choice of Task 3.3 is replaced by this row. |

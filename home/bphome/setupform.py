@@ -136,7 +136,8 @@ class OllamaReport:
 
     @property
     def found_line(self) -> str:
-        return f"Ollama at {self.url}: {len(self.names)} models found."
+        count = len(self.names)
+        return f"Ollama at {self.url}: {count} {'model' if count == 1 else 'models'} found."
 
     def lines(self) -> list[str]:
         out = [self.found_line, *self.names]

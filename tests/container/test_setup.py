@@ -40,7 +40,8 @@ KNOWN_DEFAULT = "That password is a known default. Choose another."
 DIFFER = "The two passwords differ."
 TIMED_OUT = "Setup timed out. Start again."
 WRONG_CODE = "That code is not right. Check the time on your phone and try again."
-FOUND = f"Ollama at {OLLAMA_STUB_URL}: {len(OLLAMA_STUB_MODELS)} models found."
+FOUND = (f"Ollama at {OLLAMA_STUB_URL}: {len(OLLAMA_STUB_MODELS)} "
+         f"{'model' if len(OLLAMA_STUB_MODELS) == 1 else 'models'} found.")
 PULL = "Run this on the machine that runs Ollama:"
 
 
