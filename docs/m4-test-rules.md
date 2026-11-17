@@ -84,7 +84,8 @@ entry for entry.
   address it checked, everything else gets the one fixed body before any lookup, a forbidden
   or stack-service answer is refused, unresolvable or unreachable is 502 or 504, the log holds
   no header and no tunnel byte, malformed names log as `-`, repeated refusals are counted, the
-  tunnel cap and the head, idle and total limits; the real script as a process: hostile proxy
+  tunnel cap and the head, idle and total limits, an unforeseen exception answered with the
+  fixed 502 and logged by its class only (52b0d28, failing, then 7a915b8); the real script as a process: hostile proxy
   variables and planted modules change nothing, a bad list stops it (exit 2), SIGTERM ends it;
   the service's `run`, `data/check` (green against the real proxy, red against an impostor,
   nothing listening or a bad list) and relay probe; the image build's list check.
