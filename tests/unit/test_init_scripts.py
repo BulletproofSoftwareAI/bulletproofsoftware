@@ -559,7 +559,9 @@ def test_shipped_tables_name_the_bphome_credentials():
                                       ["metrics-engine", "api-token", "bphome"]]
     assert ["metrics-engine", "api-token"] in rows("secrets")
     assert ["project-state", "token"] in rows("secrets")
-    assert rows("derived-secrets") == [["bphome", "qdrant-token"]]
+    assert rows("derived-secrets") == [["bphome", "qdrant-token"],
+                                       ["compliance", "ingest-token"],
+                                       ["compliance", "summary-token"]]
     assert ["postgres", "bp-health"] in rows("secrets") and ["valkey", "health"] in rows("secrets")
     script = QDRANT_TOKEN.read_text()
     assert script.startswith("#!/usr/bin/python3 -I\n") and os.access(QDRANT_TOKEN, os.X_OK)
@@ -1952,7 +1954,15 @@ def test_prefixed_step_hands_the_seed_to_the_helper_by_stdin_only():
     assert text.count('done 3< "$TABLE"') == 2
 
 
-def test_shipped_prefixed_table_exists_and_is_empty_until_a_service_needs_it():
-    rows = [line.split() for line in (ROOTFS / "etc" / "prefixed-secrets").read_text().splitlines()
-            if line.strip() and not line.lstrip().startswith("#")]
-    assert rows == []
+def test_shipped_prefixed_table_names_bpcd_s_two_tokens():
+    """Task 2.3: bpcd's token files carry its own prefixes (bpci_ an ingest token for the
+    default project, bpcr_ the read-only summary token), each derived from a generated seed
+    in compliance's own directory, and each is a derived secret the healthcheck checks."""
+    def rows(name: str) -> list[list[str]]:
+        return [line.split() for line in (ROOTFS / "etc" / name).read_text().splitlines()
+                if line.strip() and not line.lstrip().startswith("#")]
+    assert rows("prefixed-secrets") == [["compliance", "ingest-token", "ingest-seed", "bpci"],
+                                        ["compliance", "summary-token", "summary-seed", "bpcr"]]
+    for service, name, seed, _ in rows("prefixed-secrets"):
+        assert [service, seed] in rows("secrets")
+        assert [service, name] in rows("derived-secrets")

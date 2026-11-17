@@ -88,6 +88,7 @@ def fake_sources() -> dict[str, Fake]:
             "a2a-gateway": Fake(("a2a-gateway",)),
             "runtime-security": Fake(("runtime-security",)),
             "metrics-engine": Fake(("metrics-engine",)),
+            "compliance": Fake(("compliance",)),
             "docs-portal": Fake(("docs-portal",)),
             "workspace": Fake(("workspace",)), "front": Fake(("front",))}
 
@@ -200,7 +201,7 @@ def test_checking_before_the_first_result(home):
     assert {v["state"] for v in lights.values()} == {"checking"}
     assert {v["word"] for v in lights.values()} == {"Checking"}
     page = client.get("/").text
-    assert "0 of 11 healthy" in page
+    assert "0 of 12 healthy" in page
 
 
 def test_no_stale_as_live(home):
@@ -220,7 +221,7 @@ def test_no_stale_as_live(home):
         assert "no result for 31 s" in light["reason"], light
         assert home_app.when(good_at) in light["body"], light
         assert "Healthy" not in light["body"]
-    assert "0 of 11 healthy" in page
+    assert "0 of 12 healthy" in page
     assert client.get("/healthz").status_code == 503
 
 
@@ -313,7 +314,7 @@ def test_amber_reads_degraded(home):
     run_round(collector)
     page = client.get("/").text
     assert lights_of(page)["valkey"]["word"] == "Degraded"
-    assert "10 of 11 healthy" in page
+    assert "11 of 12 healthy" in page
 
 
 # --- /healthz and /healthz/front (call 9) ------------------------------------------------
@@ -324,13 +325,13 @@ def test_healthz_is_the_whole_stack_and_healthz_front_is_the_front(home):
     # Before the first round: nothing is known, so the stack is not green.
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text.splitlines()[0] == "healthz: 0 of 11 services healthy; not healthy: " + \
+    assert r.text.splitlines()[0] == "healthz: 0 of 12 services healthy; not healthy: " + \
         ", ".join(NAMES)
     collector.round_started_at = clock.t
     assert client.get("/healthz/front").status_code == 200
     run_round(collector)
     r = client.get("/healthz")
-    assert (r.status_code, r.text) == (200, "healthz: ok: 11 of 11 services healthy\n")
+    assert (r.status_code, r.text) == (200, "healthz: ok: 12 of 12 services healthy\n")
     assert r.headers["content-type"].startswith("text/plain")
     fakes["valkey"].answer = {"valkey": Result("red", "valkey: PING did not answer PONG")}
     fakes["event-router"].answer = {"event-router": Result(
@@ -343,7 +344,7 @@ def test_healthz_is_the_whole_stack_and_healthz_front_is_the_front(home):
     run_round(collector)
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text == ("healthz: 9 of 11 services healthy; not healthy: valkey, event-router\n"
+    assert r.text == ("healthz: 10 of 12 services healthy; not healthy: valkey, event-router\n"
                       "valkey: down: valkey: PING did not answer PONG\n"
                       "event-router: down: event-router: not running: exited with code 1; "
                       "restarted 3 times; next start in 8 s\n")
@@ -370,7 +371,7 @@ def test_healthz_is_not_200_until_first_start_is_complete(home):
     run_round(collector)
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text == ("healthz: 10 of 11 services healthy; not healthy: first-start\n"
+    assert r.text == ("healthz: 11 of 12 services healthy; not healthy: first-start\n"
                       "first-start: down: first-start: not complete: 1 of 2 store steps done; "
                       "not done: qdrant-health-collection\n")
     light = lights_of(client.get("/system").text)["first-start"]
@@ -503,12 +504,13 @@ def test_every_other_panel_tells_the_truth(home):
         in panels["activity"]
     assert '<span class="word" data-state="empty">No run yet</span>' in panels["project"]
     assert home_app.BAND_EMPTY in panels["project"]
-    # The Documentation panel and view are live (test_bphome_docs.py).
-    for name in ("needs-you", "memory", "codehardener", "compliance", "economics"):
+    # The Documentation and Compliance panels and views are live (test_bphome_docs.py,
+    # test_bphome_compliance.py).
+    for name in ("needs-you", "memory", "codehardener", "economics"):
         assert '<span class="word" data-state="none">Not installed in this build</span>' \
             in panels[name], name
     for path, label in home_app.NAV:
-        if path in ("/", "/system", "/docs"):
+        if path in ("/", "/system", "/docs", "/compliance"):
             continue
         view = client.get(path)
         assert view.status_code == 200, path
@@ -1072,8 +1074,8 @@ def test_default_sources_cover_every_light(secrets_dir):
     assert sorted(covered) == sorted(NAMES)
     assert {s.key for s in sources} == {"first-start", "postgres", "qdrant", "valkey",
                                         "event-router", "a2a-gateway", "runtime-security",
-                                        "metrics-engine", "docs-portal", "workspace", "front",
-                                        "metrics-outcomes"}
+                                        "metrics-engine", "compliance", "docs-portal",
+                                        "workspace", "front", "metrics-outcomes"}
     assert set(WORDS) == {"green", "amber", "red", "checking", "stale"}
 
 
@@ -1160,7 +1162,7 @@ def test_home_shows_runtime_security(home):
     assert lights["event-router"]["word"] == "Healthy"
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text.splitlines()[0] == ("healthz: 10 of 11 services healthy; not healthy: "
+    assert r.text.splitlines()[0] == ("healthz: 11 of 12 services healthy; not healthy: "
                                       "runtime-security")
     assert "runtime-security: down: runtime-security: the admin token is not set" in r.text
     # Its own container's gateway, by its compose name, fills it (plan Revision 8, call 6).

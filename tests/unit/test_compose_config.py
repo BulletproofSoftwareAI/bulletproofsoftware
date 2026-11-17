@@ -26,9 +26,10 @@ PY_SERVICES = PY_ROOTFS / "opt" / "bp" / "services"
 # store steps (init stores).
 # Plan Revision 8: one container per service; python-services became event-router (call 9).
 # Task 2.7 added a2a-gateway's container, Task 2.5 metrics-engine's, Task 2.10
-# docs-portal's, Task 2.8 runtime-security's (step B).
+# docs-portal's, Task 2.8 runtime-security's, Task 2.3 compliance's (step B).
 SERVICES = {"init", "firststart", "postgres", "qdrant", "valkey", "event-router", "a2a-gateway",
-            "runtime-security", "metrics-engine", "docs-portal", "workspace", "front"}
+            "runtime-security", "metrics-engine", "compliance", "docs-portal", "workspace",
+            "front"}
 ONE_SHOT = {"init", "firststart"}
 STORES = {"postgres", "qdrant", "valkey"}
 OWN_ROLES = {"init", "python-services", "workspace", "front"}
@@ -63,8 +64,8 @@ VENDOR_USERS = {"postgres": "999:999", "qdrant": "1000:1000", "valkey": "999:100
 SECRET_DIRS = {"postgres": "postgres", "qdrant": "qdrant", "valkey": "valkey",
                "event-router": "event-router", "a2a-gateway": "a2a-gateway",
                "runtime-security": "runtime-security",
-               "metrics-engine": "metrics-engine", "docs-portal": "docs-portal",
-               "workspace": "project-state", "front": "bphome", "firststart": "firststart"}
+               "metrics-engine": "metrics-engine", "compliance": "compliance",
+               "docs-portal": "docs-portal", "workspace": "project-state", "front": "bphome", "firststart": "firststart"}
 # The work volume (Task 1.8): the conductor's runs, written by the terminal's user bp
 # from Milestone 4 on. Read, read-only, by the exporter in -workspace and by docs-portal,
 # whose DOCS_ROOT it is (plan Task 2.10; owner ruling 2026-11-15: "Docs portal may read
@@ -550,7 +551,8 @@ def test_bphome_holds_only_probe_credentials():
     assert sorted(tuple(r) for r in read_table("shared-secrets") if r[2] == "bphome") == [
         ("metrics-engine", "api-token", "bphome"), ("postgres", "bp-health", "bphome"),
         ("project-state", "token", "bphome"), ("valkey", "health", "bphome")]
-    assert [tuple(r) for r in read_table("derived-secrets")] == [("bphome", "qdrant-token")]
+    assert [tuple(r) for r in read_table("derived-secrets")
+            if r[0] == "bphome"] == [("bphome", "qdrant-token")]
     assert dict(read_table("secret-groups"))["bphome"] == "7005"
     assert services(base())["front"]["group_add"] == ["7005"]
 
@@ -709,6 +711,69 @@ def test_docs_portal_token_is_its_own_and_reaches_no_other_container():
     assert "7015" in services(base())["init"]["group_add"]
 
 
+def test_compliance_secrets_stay_in_its_own_directory():
+    """Task 2.3: init writes bpcd's secrets in compliance's own directory (group 7011, the
+    step A spec's allocation): the admin password and TOTP secret and two seeds (generated),
+    and the two token files bpcd reads, derived from the seeds with bpcd's prefixes (bpci_
+    ingest, bpcr_ read-only summary; prefixed-secrets). The compliance container (plan
+    Revision 8) mounts that one directory, read-only, with only that group. Nothing is
+    copied in or out: the home app's panel shows the light and holds no summary token in
+    this build, and who else gets the TOTP secret (its QR) is Milestone 3's. Each later
+    reader is one shared-secrets row."""
+    assert sorted(r[1] for r in read_table("secrets") if r[0] == "compliance") == [
+        "admin-password", "ingest-seed", "summary-seed", "totp-secret"]
+    assert sorted(r[1] for r in read_table("derived-secrets") if r[0] == "compliance") == [
+        "ingest-token", "summary-token"]
+    assert [tuple(r) for r in read_table("prefixed-secrets")] == [
+        ("compliance", "ingest-token", "ingest-seed", "bpci"),
+        ("compliance", "summary-token", "summary-seed", "bpcr")]
+    assert [r for r in read_table("shared-secrets") if "compliance" in (r[0], r[2])] == []
+    assert dict(read_table("secret-groups"))["compliance"] == "7011"
+    for cfg in (base(), merged()):
+        spec = services(cfg)["compliance"]
+        assert spec["user"] == "7104:7104" and spec["group_add"] == ["7011"]
+        assert [(v["target"], v.get("read_only"), (v.get("volume") or {}).get("subpath"))
+                for v in secret_mounts(spec)] == [("/secrets/compliance", True, "compliance")]
+        assert "7011" in services(cfg)["init"]["group_add"]
+
+
+def test_compliance_data_is_its_own_volume():
+    """Task 2.3 (plan Revision 8, call 2): bpcd's ledger, keys and documents live on the
+    compliance-data volume at /data/compliance (bpcd's own data directory is its bpcd/,
+    which bpcd init makes 0700), written only by the compliance container (7104, the
+    services table's uid), read-only in init for the volume check."""
+    users = {}
+    for name, spec in services(base()).items():
+        for vol in spec.get("volumes") or []:
+            if vol.get("source") == "compliance-data":
+                users[name] = (vol["target"], bool(vol.get("read_only")))
+    assert users == {"compliance": ("/data/compliance", False),
+                     "init": ("/mnt/volumes/compliance-data", True)}
+    owners = {r[0]: tuple(r[1:]) for r in read_table("volume-owners")}
+    assert owners["compliance-data"] == ("7104", "7104", "0750")
+    assert ["/mnt/volumes/compliance-data"] in read_table("volume-mounts")
+
+
+def test_nothing_in_compose_chooses_where_compliance_sends_a_credential():
+    """Owner rulings (2026-11-17) for compliance: its check, its setup and bpcd itself name
+    their address, their data directory and every secret path as constants in the image's
+    scripts. Compose carries none of them, and nothing that would turn on an outbound
+    integration (a GitHub token): the container's environment is exactly its gateway's three
+    variables in the release, the dev and the test configuration, with such variables set in
+    the shell that runs compose, and no env_file."""
+    expected = {"BP_SERVICE": "compliance", "BP_GATEWAY_FORWARD": "8180:8740",
+                "BP_GATEWAY_ALLOW": "front"}
+    shell = {name: "http://127.0.0.1:9" for name in (
+        "BP_BPCD_URL", "BP_BPCD", "BPCD_DATA_DIR", "BPC_GITHUB_TOKEN", "BP_COMPLIANCE_DATA",
+        "BP_COMPLIANCE_SECRETS", "HTTP_PROXY", "https_proxy", "ALL_PROXY")}
+    for cfg in (base(), merged(), config("compose.yaml", env_file=None, **own_digest_env()),
+                config("compose.yaml", **shell),
+                config("compose.yaml", "compose.test.yaml", **shell)):
+        spec = services(cfg)["compliance"]
+        assert spec["environment"] == expected, spec["environment"]
+        assert not spec.get("env_file")
+
+
 def test_postgres_initdb_uses_scram_for_every_connection():
     """initdb's default is trust, which put "127.0.0.1/32 trust" ahead of the SCRAM line
     and let the health check pass with any password (found 2026-11-08)."""
@@ -801,9 +866,9 @@ def test_only_the_s6_run_tmpfs_is_exec():
 # images/python-services/rootfs/opt/bp/etc/services) and the port its service binds on its
 # own loopback; the gateway relays :8180 to it and answers health on :8099.
 SERVICE_UIDS = {"event-router": "7100", "a2a-gateway": "7101", "runtime-security": "7102",
-                "metrics-engine": "7103", "docs-portal": "7105"}
+                "metrics-engine": "7103", "compliance": "7104", "docs-portal": "7105"}
 LOOPBACK_PORTS = {"event-router": 8085, "a2a-gateway": 8100, "runtime-security": 8093,
-                  "metrics-engine": 8086, "docs-portal": 8094}
+                  "metrics-engine": 8086, "compliance": 8740, "docs-portal": 8094}
 # Call 4: who may reach each service through its gateway (BP_GATEWAY_ALLOW), only what is
 # built. Every service allows front; a component task adds its callers (Task 2.7 adds
 # a2a-gateway to event-router, Task 2.4 adds event-router to its targets).
@@ -813,9 +878,10 @@ LOOPBACK_PORTS = {"event-router": 8085, "a2a-gateway": 8100, "runtime-security":
 # /api/metrics-engine/* and the System view's outcomes panel); Task 2.4 adds event-router.
 # runtime-security (Task 2.8): front only, until Task 2.4 adds event-router.
 # docs-portal: front only (Task 2.10; Caddy's /api/docs-portal/*).
+# compliance: front only (Task 2.3; Caddy's /api/compliance/readyz and /v1/summary).
 REACH = {"event-router": ["front", "a2a-gateway", "metrics-engine"], "a2a-gateway": ["front"],
          "runtime-security": ["front"], "metrics-engine": ["front"],
-         "docs-portal": ["front"]}
+         "compliance": ["front"], "docs-portal": ["front"]}
 # One-shots that share a uid by design (Revision 7): both are the init image as 7000.
 SHARED_UID = {"init", "firststart"}
 
@@ -1033,6 +1099,9 @@ DEPENDS = {
     # SQLite on its own volume; its pull ingest calls event-router at once (app/main.py
     # lifespan starts the sync loop), so it waits for it to be healthy (call 7). No store.
     "metrics-engine": {"init": DONE, "event-router": HEALTHY},
+    # bpcd (Task 2.3): SQLite and keys on its own volume, no store; its setup runs in its
+    # own run, from its own secret files, so it waits for init only.
+    "compliance": {"init": DONE},
     # No state and no store: it reads /work and its token, nothing else at start.
     "docs-portal": {"init": DONE},
     # The exporter needs nothing but its token; -front does not wait for it (the band
@@ -1361,8 +1430,9 @@ def test_scripts_take_secrets_only_from_their_own_files():
 
 # state (Task 2.1, spec call 5): the store steps' markers and log.
 # runtime-security-data (Task 2.8): its SQLite databases and reports.
+# compliance-data (Task 2.3): bpcd's ledger, keys and documents.
 VOLUMES = {"secrets", "postgres-data", "qdrant-data", "valkey-data", "event-router-data",
-           "metrics-engine-data", "work", "state", "runtime-security-data"}
+           "metrics-engine-data", "work", "state", "runtime-security-data", "compliance-data"}
 
 
 def volume_violations(cfg: dict, raw: dict) -> list[str]:
@@ -1550,6 +1620,12 @@ MUTANTS = [
      "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-metrics-engine\n",
      "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-metrics-engine\n"
      '    healthcheck: {test: ["CMD-SHELL", "exit 0"]}\n', "health"),
+    ("compliance-health-exit-0", "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-compliance\n",
+     "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-compliance\n"
+     '    healthcheck: {test: ["CMD-SHELL", "exit 0"]}\n', "health"),
+    ("compliance-data-driver-bind", "  compliance-data: {}",
+     "  compliance-data: {driver: local, driver_opts: {type: none, o: bind, device: /etc}}",
+     "volumes"),
     ("docs-portal-health-exit-0", "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-docs-portal\n",
      "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-docs-portal\n"
      '    healthcheck: {test: ["CMD-SHELL", "exit 0"]}\n', "health"),

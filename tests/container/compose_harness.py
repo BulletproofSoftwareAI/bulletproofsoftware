@@ -57,6 +57,10 @@ SERVICE_COMMANDS: dict[str, str] = {
                          "/opt/bp/libexec/runtime-security-serve"),
     "metrics-engine": "/opt/bp/metrics-engine/venv/bin/python3 -I /opt/bp/libexec/metrics-engine-serve",
     "docs-portal": "/opt/bp/docs-portal/venv/bin/python3 -I /opt/bp/libexec/docs-portal-serve",
+    # bpcd runs as its module (run execs it so); compliance-init's bpcd commands share the
+    # prefix up to the subcommand, so "serve" is part of it.
+    "compliance": ("/opt/bp/compliance/venv/bin/python3 -I -m bpc.server.cli --data-dir "
+                   "/data/compliance/bpcd serve"),
 }
 SERVICE_SIGNALS = ("STOP", "CONT", "KILL", "TERM")
 
