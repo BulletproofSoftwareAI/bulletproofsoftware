@@ -97,10 +97,9 @@ def test_no_memory_container_is_wired_before_the_release():
     assert re.findall(r"^memory\S*", (node / "etc" / "services").read_text(), re.M) == ["memory"]
     assert re.findall(r"^memory\S*", (node / "etc" / "oneshots").read_text(), re.M) == [
         "memory-setup"]
-    py_services = REPO_ROOT / "images" / "python-services" / "rootfs" / "opt" / "bp" / "services"
-    assert not (py_services / "memory-dashboard").exists()
-    table = (py_services.parent / "etc" / "services").read_text()
-    assert not re.search(r"^memory", table, re.M), table
+    # Slice B, M8: the dashboard's runtime pieces are in the Python image (row 7106,
+    # /opt/bp/services/memory-dashboard), pinned by tests/unit/test_memory_dashboard_runtime.py
+    # and test_python_services_runtime.py; it is not in compose until its rows are.
     # M5 and slice A: memory's and memory-setup's groups, memory's Postgres password and
     # governance key, and the copies the setup, memory and firststart's step read; no secret
     # of the dashboard yet.
