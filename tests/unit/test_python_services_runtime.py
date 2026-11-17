@@ -242,6 +242,71 @@ def test_router_check_and_launcher_have_one_fixed_endpoint():
     assert "host=ENDPOINT[0], port=ENDPOINT[1]" in serve
 
 
+ROUTER_CONFIG = ROOTFS / "opt" / "bp" / "event-router" / "config"
+# The handlers event-router v1.1.3 runs without a network call (app/main.py _dispatch_direct).
+LOCAL_ACTIONS = {"log_event", "broadcast_ws"}
+# Every key through which a v1.1.3 handler reaches out or writes elsewhere: a webhook's
+# address (`url`, `endpoint`, or `url_env`, which reads ANY environment variable), a
+# registry `target` (N8N_BASE_URL/webhook/<target>), and a conductor handler's state file.
+REACHING_KEYS = ("url", "endpoint", "url_env", "target", "target_directory", "field")
+
+
+def routing_violations(text: str) -> list[str]:
+    """What in a routing-rules.yaml would make event-router send or write anything beyond its
+    own log and websocket. A text check over the lines that are not comments (the tests have no
+    YAML parser, and the shipped file is plain block style); YAML anchors, aliases, merge keys
+    and tags are refused outright, since they could carry a handler past it."""
+    body = "\n".join(line.split(" #", 1)[0] for line in text.splitlines()
+                     if not line.lstrip().startswith("#"))
+    out = []
+    if re.search(r"<<|![A-Za-z!]|&[A-Za-z]|(?<![\"'.\w])\*[A-Za-z]", body):
+        out.append("an anchor, alias, merge key or tag")
+    for key in REACHING_KEYS:
+        if re.search(rf"(?<![\w-]){key}\s*:", body):
+            out.append(f"a handler key {key!r}")
+    types = re.findall(r"(?<![\w-])type\s*:\s*[\"']?([\w-]*)", body)
+    actions = re.findall(r"(?<![\w-])action\s*:\s*[\"']?([\w-]*)", body)
+    out += [f"a {kind!r} handler" for kind in types if kind != "direct"]
+    out += [f"the action {act!r}" for act in actions if act not in LOCAL_ACTIONS]
+    if not types or len(types) != len(actions):
+        out.append(f"{len(types)} handler types for {len(actions)} actions")
+    return out
+
+
+def test_routing_rules_reach_no_other_service():
+    """Task 2.4 (2026-11-17) and Revision 9, open call 11 (a): no bridge is wired. event-router
+    v1.1.3 posts a webhook with no header at all, so a webhook could never carry a target's
+    token, and `url_env` would let the environment choose where events go. The shipped rules
+    use only the direct handlers (log_event, broadcast_ws): nothing goes to metrics-engine,
+    runtime-security or agent-economics, nothing fills the DLQ for a consumer that does not
+    ship, and the run script hands the app no bridge variable."""
+    rules = (ROUTER_CONFIG / "routing-rules.yaml").read_text()
+    assert routing_violations(rules) == []
+    assert "economics" not in rules.lower().split("routes:", 1)[1]
+    registry = (ROUTER_CONFIG / "workflow-registry.yaml").read_text()
+    assert re.search(r"^workflows:\s*\{\}\s*$", registry, re.M), "the registry names a workflow"
+    run = ROUTER_RUN.read_text()
+    assert re.findall(r"^export (.*)$", run, re.M) == [
+        "EVENTS_DIR DLQ_PATH EVENT_ARCHIVE_DIR PYTHONDONTWRITEBYTECODE"], run
+
+
+@pytest.mark.parametrize("handler, needle", [
+    ("      - type: webhook\n        url: http://metrics-engine:8180/api/events/ingest\n",
+     "'webhook'"),
+    ("      - type: webhook\n        url_env: ECONOMICS_EVENTS_URL\n", "'url_env'"),
+    ("      - {type: n8n_webhook, target: wf}\n", "'target'"),
+    ("      - type: conductor\n        action: set\n        target_directory: /work\n",
+     "'conductor'"),
+    ("      - type: direct\n        action: send_email\n", "'send_email'"),
+    ("      - type: direct\n", "1 handler types for 0 actions"),
+    ("      - &h {type: direct, action: log_event}\n      - *h\n", "anchor, alias"),
+])
+def test_routing_rule_check_catches_a_reaching_handler(handler, needle):
+    """Negative controls for routing_violations: each shape that reaches out is caught."""
+    text = ("version: \"1.0\"\nroutes:\n  - event: \"cost.*\"\n    handlers:\n" + handler)
+    assert any(needle in v for v in routing_violations(text)), routing_violations(text)
+
+
 INIT_SECRET = IMAGE.parent / "init" / "rootfs" / "opt" / "bp" / "lib" / "secret"
 PLACEHOLDERS = IMAGE.parent / "init" / "rootfs" / "opt" / "bp" / "etc" / "placeholders.txt"
 

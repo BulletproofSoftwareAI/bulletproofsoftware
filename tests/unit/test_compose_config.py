@@ -693,6 +693,64 @@ def test_nothing_in_compose_chooses_where_metrics_engine_sends_a_credential():
         assert not spec.get("env_file")
 
 
+# Task 2.4 (2026-11-17): no bridge is wired in release one. event-router v1.1.3's router
+# posts webhooks with no header at all (app/main.py _dispatch_webhook), and its bridge
+# daemon (runtime/bridge-daemon.py, not staged) sends runtime-security no token and takes
+# metrics-engine's backfill secret and URL only from its environment; the owner's rules
+# forbid both, so the fix belongs in the component. Until a release can send each target
+# its own token from a file, to a constant address, event-router's container is given no
+# bridge setting: these are every variable through which the component's router, bridge
+# or hook would reach metrics-engine, runtime-security or agent-economics (Revision 9,
+# open call 11, option (a): ECONOMICS_EVENTS_URL stays unset).
+EVENT_ROUTER_ENV = {"BP_SERVICE": "event-router", "BP_GATEWAY_FORWARD": "8180:8085",
+                    "BP_GATEWAY_ALLOW": "front,a2a-gateway,metrics-engine"}
+BRIDGE_VARIABLES = ("METRICS_ENGINE_BASE_URL", "METRICS_BACKFILL_HMAC_SECRET",
+                    "METRICS_BACKFILL_ENABLED", "RUNTIME_SECURITY_URL", "ECONOMICS_EVENTS_URL",
+                    "ECONOMICS_TOKEN_PATH", "ECONOMICS_DSN", "EVENT_ROUTER_BASE_URL",
+                    "DATA_PLANE_DSN", "N8N_BASE_URL", "CONDUCTOR_STATE_DIR")
+
+
+def bridge_violations(cfg: dict, raw: dict | None = None) -> list[str]:
+    """event-router's environment is exactly its gateway's three variables, with no env_file,
+    and no container's environment names a bridge variable. Names only, never values."""
+    out = []
+    spec = services(cfg)["event-router"]
+    env = spec.get("environment") or {}
+    if env != EVENT_ROUTER_ENV:
+        out.append(f"event-router: environment holds {sorted(env)}, expected exactly "
+                   f"{sorted(EVENT_ROUTER_ENV)}")
+    if spec.get("env_file"):
+        out.append("event-router: reads an env_file")
+    for name, other in services(cfg).items():
+        for key in sorted(set(other.get("environment") or {}) & set(BRIDGE_VARIABLES)):
+            out.append(f"{name}: sets the bridge variable {key}")
+    return out
+
+
+def test_no_bridge_setting_reaches_event_router():
+    """Task 2.4, Revision 9 open call 11 (a): in the release, the dev and the test
+    configuration, and with every bridge variable set in the shell that runs compose,
+    event-router's container gets only its gateway's variables and no container gets a
+    bridge variable."""
+    shell = {name: "http://127.0.0.1:9" for name in BRIDGE_VARIABLES}
+    for cfg in (base(), merged(), config("compose.yaml", env_file=None, **own_digest_env()),
+                config("compose.yaml", **shell),
+                config("compose.yaml", "compose.test.yaml", **shell)):
+        assert bridge_violations(cfg) == []
+
+
+def test_no_target_token_is_copied_to_event_router():
+    """Task 2.4: no bridge is wired, so no `<target> <token-name> event-router` row exists:
+    event-router's directory holds its own token and nothing copied in, and neither target
+    lets event-router through its gateway (REACH). A copy nothing reads would only be one
+    more place a target's credential can leak from."""
+    assert [r for r in read_table("secrets") if r[0] == "event-router"] == [["event-router", "token"]]
+    assert [r for r in read_table("shared-secrets") if r[2] == "event-router"] == []
+    assert [r for r in read_table("derived-secrets") if r[0] == "event-router"] == []
+    for target in ("metrics-engine", "runtime-security"):
+        assert "event-router" not in REACH[target], target
+
+
 def test_docs_portal_token_is_its_own_and_reaches_no_other_container():
     """Task 2.10: init generates docs-portal's token in its own directory (group 7015);
     docs-portal's container (plan Revision 8) mounts only that directory, read-only. Nothing
@@ -812,6 +870,8 @@ LOOPBACK_PORTS = {"event-router": 8085, "a2a-gateway": 8100, "runtime-security":
 # its copy of event-router's token). metrics-engine: front only (Caddy's
 # /api/metrics-engine/* and the System view's outcomes panel); Task 2.4 adds event-router.
 # runtime-security (Task 2.8): front only, until Task 2.4 adds event-router.
+# Task 2.4 is blocked on the component (2026-11-17, BRIDGE_VARIABLES above): event-router
+# v1.1.3 cannot send either target a token from a file, so neither lets it through yet.
 # docs-portal: front only (Task 2.10; Caddy's /api/docs-portal/*).
 REACH = {"event-router": ["front", "a2a-gateway", "metrics-engine"], "a2a-gateway": ["front"],
          "runtime-security": ["front"], "metrics-engine": ["front"],
@@ -1450,6 +1510,7 @@ RULES = {
     "health": lambda cfg, raw: healthcheck_violations(cfg),
     "volumes": volume_violations,
     "state": state_mount_violations,
+    "bridge": bridge_violations,
 }
 MUTANTS = [
     # finding 1: a literal secret in a script
@@ -1579,6 +1640,22 @@ MUTANTS = [
      "state"),
     ("front-state-root", "target: /state/firststart, read_only: true, volume: {subpath: "
                          "firststart}}", "target: /state, read_only: true}", "state"),
+    # Task 2.4: no bridge setting reaches event-router, nor any container (open call 11 (a)).
+    ("event-router-metrics-bridge-url", 'BP_GATEWAY_ALLOW: "front,a2a-gateway,metrics-engine"}',
+     'BP_GATEWAY_ALLOW: "front,a2a-gateway,metrics-engine", '
+     "METRICS_ENGINE_BASE_URL: http://metrics-engine:8180}", "bridge"),
+    ("event-router-runtime-security-url-from-shell",
+     'BP_GATEWAY_ALLOW: "front,a2a-gateway,metrics-engine"}',
+     'BP_GATEWAY_ALLOW: "front,a2a-gateway,metrics-engine", '
+     'RUNTIME_SECURITY_URL: "${RUNTIME_SECURITY_URL:-}"}', "bridge"),
+    # The mutated file is written to a scratch directory, so the env file is named absolutely.
+    ("event-router-env-file", "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-event-router\n",
+     "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-event-router\n"
+     f"    env_file: [{json.dumps(str(REPO_ROOT / DEV_ENV))}]\n", "bridge"),
+    ("metrics-engine-economics-url",
+     'BP_GATEWAY_FORWARD: "8180:8086", BP_GATEWAY_ALLOW: "front"}',
+     'BP_GATEWAY_FORWARD: "8180:8086", BP_GATEWAY_ALLOW: "front", '
+     "ECONOMICS_EVENTS_URL: http://127.0.0.1:8097/economics/events}", "bridge"),
 ]
 
 
