@@ -1,0 +1,142 @@
+"""Cross-site request forgery checks and the form parser for /setup, /login and /logout
+(Milestone 3 spec 2.3, "CSRF").
+
+A form post is accepted only when three things hold; the routes of a later slice answer
+403 "This form expired. Reload the page and try again." when any fails:
+
+1. The token. When a form is served, the browser gets a pre-session cookie bp_csrf (32
+   random bytes; HttpOnly; SameSite=Strict; Path=/; no Max-Age, so it ends with the
+   browser session), and the form carries a hidden field
+   csrf = HMAC-SHA256(session key, "bp-csrf/1|<cookie>"). A signed-in form (sign-out) is
+   bound to the session id in the same way. Another site can neither read the cookie nor
+   compute the token, and the token is compared with hmac.compare_digest. Serve a new
+   cookie with each form rather than reusing one a request brought: a cookie is shared by
+   every port on a host name, so a page on another local port can plant one.
+2. The origin. The request must carry Origin equal to "http://" + its Host header (Caddy
+   has already limited Host to the stack's own names), or, when it carries no Origin at
+   all, Sec-Fetch-Site: same-origin. A wrong Origin is never rescued by another header,
+   and a header that arrives twice is refused.
+3. The body. Content-Type must be application/x-www-form-urlencoded (a charset=utf-8
+   parameter is allowed), the body at most 8 KiB of ASCII, parsed by urllib.parse.parse_qs
+   with strict_parsing and at most 8 fields, each at most once and named. There is no
+   multipart parser in the image, on purpose (no python-multipart).
+
+No message here repeats a header, a body or a token.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import re
+import secrets
+import urllib.parse
+from collections.abc import Iterable, Mapping
+
+from . import sessions
+
+COOKIE_NAME = "bp_csrf"
+COOKIE_BYTES = 32
+MAX_BODY = 8192
+MAX_FIELDS = 8
+FORM_TYPE = "application/x-www-form-urlencoded"
+
+WRONG_TYPE = "the form is not URL-encoded"
+TOO_LARGE = "the form is larger than 8 KiB"
+MALFORMED = "the form is malformed"
+REPEATED = "a form field is sent more than once"
+FORM_ERRORS = frozenset({WRONG_TYPE, TOO_LARGE, MALFORMED, REPEATED})
+
+_BOUND = re.compile(r"[A-Za-z0-9_-]{43}")  # a bp_csrf cookie or a session id: 32 bytes
+_HOST = re.compile(r"[A-Za-z0-9.\-]+(:[0-9]{1,5})?|\[[0-9A-Fa-f:.]+\](:[0-9]{1,5})?")
+_CHECKED = ("host", "origin", "sec-fetch-site")
+
+
+class FormError(Exception):
+    """A form body that is refused; the message is one of FORM_ERRORS."""
+
+
+def new_cookie() -> str:
+    """A new bp_csrf value: 32 random bytes as base64url."""
+    return secrets.token_urlsafe(COOKIE_BYTES)
+
+
+def set_cookie(value: str) -> str:
+    """The Set-Cookie header value for the pre-session cookie."""
+    if type(value) is not str or not _BOUND.fullmatch(value):
+        raise ValueError("not a CSRF cookie value")
+    return (f"{COOKIE_NAME}={value}; HttpOnly; SameSite=Strict; Path=/"
+            + ("; Secure" if sessions.COOKIE_SECURE else ""))
+
+
+def token(key: bytes, bound: str) -> str:
+    """The form's hidden field for the bp_csrf cookie value, or the session id, ``bound``."""
+    if type(key) is not bytes or len(key) < sessions.MIN_KEY_BYTES:
+        raise ValueError("the session key must be at least 32 bytes")
+    if type(bound) is not str or not _BOUND.fullmatch(bound):
+        raise ValueError("not a CSRF cookie value or a session id")
+    digest = hmac.new(key, f"bp-csrf/1|{bound}".encode("ascii"), hashlib.sha256).digest()
+    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+
+
+def check_token(key: bytes, bound: object, submitted: object) -> bool:
+    """True when ``submitted`` (the form's csrf field) is the token of ``bound`` (the
+    request's bp_csrf cookie, or the session id for a signed-in form). A missing or
+    malformed cookie has no valid token."""
+    try:
+        expected = token(key, bound)  # type: ignore[arg-type]
+    except ValueError:
+        return False
+    if type(submitted) is not str:
+        return False
+    return hmac.compare_digest(expected.encode("ascii"), submitted.encode("utf-8", "replace"))
+
+
+def check_origin(headers: Mapping[str, str] | Iterable[tuple[str, str]]) -> bool:
+    """True when the request's headers say it comes from this origin (rule 2 above).
+    ``headers`` is a mapping or the (name, value) pairs as received; names in any case."""
+    pairs = headers.items() if isinstance(headers, Mapping) else headers
+    seen: dict[str, object] = {}
+    for name, value in pairs:
+        name = str(name).lower()
+        if name in _CHECKED:
+            if name in seen:
+                return False
+            seen[name] = value
+    host = seen.get("host")
+    if type(host) is not str or not _HOST.fullmatch(host):
+        return False
+    if "origin" in seen:
+        return seen["origin"] == f"http://{host}"
+    return seen.get("sec-fetch-site") == "same-origin"
+
+
+def _is_form(content_type: object) -> bool:
+    if type(content_type) is not str:
+        return False
+    media, _, parameter = content_type.partition(";")
+    if media.strip().lower() != FORM_TYPE:
+        return False
+    return parameter.strip().lower().replace(" ", "") in ("", "charset=utf-8")
+
+
+def parse_form(content_type: object, body: object) -> dict[str, str]:
+    """The fields of a URL-encoded form body, each name once; FormError otherwise."""
+    if not _is_form(content_type):
+        raise FormError(WRONG_TYPE)
+    if type(body) is not bytes:
+        raise FormError(MALFORMED)
+    if len(body) > MAX_BODY:
+        raise FormError(TOO_LARGE)
+    try:
+        fields = urllib.parse.parse_qs(body.decode("ascii"), keep_blank_values=True,
+                                       strict_parsing=True, encoding="utf-8", errors="strict",
+                                       max_num_fields=MAX_FIELDS)
+    except ValueError:  # too many fields, a field without "=", bytes that are not UTF-8
+        raise FormError(MALFORMED) from None
+    if "" in fields:
+        raise FormError(MALFORMED)
+    if any(len(values) != 1 for values in fields.values()):
+        raise FormError(REPEATED)
+    return {name: values[0] for name, values in fields.items()}

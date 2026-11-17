@@ -23,11 +23,12 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "home"))
 
-from bphome import audit, ratelimit  # noqa: E402
+from bphome import audit, csrf, ratelimit, sessions  # noqa: E402
 from bphome import store as store_module  # noqa: E402
 from bphome import totp  # noqa: E402
 from bphome.audit import Audit  # noqa: E402
 from bphome.ratelimit import RateLimit  # noqa: E402
+from bphome.sessions import Sessions  # noqa: E402
 from bphome.store import AdminRecord, AlreadySetUp, CorruptRecord, Store, StoreError  # noqa: E402
 
 NOW = 1_800_000_000.0
@@ -486,7 +487,8 @@ def test_totp_matches_rfc6238_vectors():
         assert totp.code(RFC_KEY, when // 30) == published[-6:], when
         assert totp.match(RFC_KEY, published[-6:], when) == when // 30
         assert totp.match(RFC_KEY, published[:6], when) is None  # the wrong end of the number
-    assert totp.code(RFC_KEY, 1) == "287082"  # 59 s is step 1: the counter is 8 bytes, big end first
+    # 59 s is step 1: the counter is 8 bytes, big end first.
+    assert totp.code(RFC_KEY, 1) == "287082"
     assert totp.step_at(29.999) == 0 and totp.step_at(30) == 1 and totp.step_at(59.999) == 1
     assert (totp.DIGITS, totp.PERIOD, totp.ALGORITHM, totp.WINDOW) == (6, 30, "SHA1", 1)
 
@@ -597,8 +599,8 @@ def test_totp_secret_and_uri(monkeypatch):
         assert len(base64.b32decode(secret)) == 20
     assert totp.uri(EXAMPLE_KEY) == ("otpauth://totp/BPS.ai:admin?secret=" + EXAMPLE_KEY
                                      + "&issuer=BPS.ai&algorithm=SHA1&digits=6&period=30")
-    for bad in ("", EXAMPLE_KEY.lower(), EXAMPLE_KEY[:-1], EXAMPLE_KEY + "A", EXAMPLE_KEY[:-1] + "=",
-                EXAMPLE_KEY[:-1] + "1", None):
+    for bad in ("", EXAMPLE_KEY.lower(), EXAMPLE_KEY[:-1], EXAMPLE_KEY + "A",
+                EXAMPLE_KEY[:-1] + "=", EXAMPLE_KEY[:-1] + "1", None):
         for call in (lambda: totp.code(bad, STEP), lambda: totp.uri(bad),
                      lambda: totp.match(bad, "000000", NOW)):
             with pytest.raises(ValueError) as caught:
@@ -680,9 +682,11 @@ def test_audit_reprints_the_address_or_says_invalid(data, capsys):
     # Anything that is not exactly one address, in any way, prints as "invalid": no text a
     # client chose reaches the line. A scoped address carries free text after the %.
     for bad in ("", " ", "localhost", "front", " 127.0.0.1", "127.0.0.1 ", "127.0.0.1\n",
-                "127.0.0.1\n2027-01-15T08:00:00Z bphome login-ok ip=10.0.0.1", "127.1", "0177.0.0.1",
+                "127.0.0.1\n2027-01-15T08:00:00Z bphome login-ok ip=10.0.0.1", "127.1",
+                "0177.0.0.1",
                 "999.1.1.1", "1.2.3.4/32", "1.2.3.4:8080", "[::1]", "fe80::1%eth0",
-                "fe80::1%x login-ok ip=10.0.0.1", "fe80::1%a\nb", "EXAMPLE-typed-text", None, 2130706433,
+                "fe80::1%x login-ok ip=10.0.0.1", "fe80::1%a\nb", "EXAMPLE-typed-text", None,
+                2130706433,
                 b"\x7f\x00\x00\x01", ["127.0.0.1"]):
         assert audit.client_ip(bad) == "invalid", repr(bad)
         assert log.write("login-ok", bad, NOW) == f"{STAMP} bphome login-ok ip=invalid\n", repr(bad)
@@ -869,3 +873,340 @@ def test_rate_limit_failure_that_cannot_be_recorded_is_an_error(data):
     broken = BrokenStore(data.root)
     with pytest.raises(StoreError):
         RateLimit(broken, Audit(broken)).record_failure(IP, NOW)
+
+
+# ---------------------------------------------------------------- sessions
+
+# Shaped like init's generated secrets (43 base64url characters), and plainly not one.
+SESSION_KEY = b"EXAMPLE-session-key-" + b"x" * 23
+OTHER_KEY = b"EXAMPLE-another-key-" + b"y" * 23
+ADMIN = "EXAMPLE-admin-id-22chr"
+OTHER_ADMIN = "EXAMPLE-other-id-22chr"
+COOKIE = re.compile(r"[A-Za-z0-9_-]{43}\.[A-Za-z0-9_-]{43}")
+HOUR = 3600
+
+
+def b64url(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+
+def mac(key: bytes, text: str) -> str:
+    return b64url(hmac.new(key, text.encode(), "sha256").digest())
+
+
+def flipped(text: str, at: int) -> str:
+    """``text`` with one character changed."""
+    return text[:at] + ("A" if text[at] != "A" else "B") + text[at + 1:]
+
+
+def test_session_cookie_is_a_random_id_and_its_signature(monkeypatch):
+    asked = []
+    real = secrets.token_urlsafe
+    monkeypatch.setattr(sessions.secrets, "token_urlsafe", lambda n: (asked.append(n), real(n))[1])
+    table = Sessions(SESSION_KEY)
+    first, second = table.issue(ADMIN, NOW), table.issue(ADMIN, NOW)
+    assert asked == [32, 32]
+    assert COOKIE.fullmatch(first) and COOKIE.fullmatch(second)
+    sid, sig = first.split(".")
+    assert sid != second.split(".")[0]
+    assert len(base64.urlsafe_b64decode(sid + "=")) == 32
+    # Spec 2.3: HMAC-SHA256 over the id, the admin and the expiry, with the session key.
+    assert sig == mac(SESSION_KEY, f"bp-session/1|{sid}|{ADMIN}|{int(NOW) + 43200}")
+    assert table.check(first, ADMIN, NOW) == sid
+    assert table.check(second, ADMIN, NOW) == second.split(".")[0]
+    for key in (b"", b"short", SESSION_KEY[:31], SESSION_KEY.decode(), None):
+        with pytest.raises(ValueError) as caught:
+            Sessions(key)
+        assert str(caught.value) == "the session key must be at least 32 bytes"
+    for admin in ("", "short", ADMIN + "x", "EXAMPLE|admin|id|22chr", None):
+        with pytest.raises(ValueError):
+            table.issue(admin, NOW)
+
+
+def test_session_expires_after_12h():
+    assert sessions.LIFETIME == 12 * HOUR == 43200
+    table = Sessions(SESSION_KEY)
+    cookie = table.issue(ADMIN, NOW)
+    assert table.check(cookie, ADMIN, NOW)
+    assert table.check(cookie, ADMIN, NOW + 6 * HOUR)
+    assert table.check(cookie, ADMIN, NOW + 12 * HOUR - 1)  # 11:59:59
+    # Using a session does not extend it: the expiry is 12 hours from sign-in.
+    assert table.check(cookie, ADMIN, NOW + 12 * HOUR) is None  # 12:00:00
+    assert table.check(cookie, ADMIN, NOW + 12 * HOUR + 1) is None
+    assert table.check(cookie, ADMIN, NOW + 400 * HOUR) is None
+    # Another session, checked for the first time long after it ended.
+    late = table.issue(ADMIN, NOW)
+    assert table.check(late, ADMIN, NOW + 13 * HOUR) is None
+    # An ended session stays ended even if the clock is set back.
+    assert table.check(late, ADMIN, NOW + 1) is None
+    assert len(table) == 0
+
+
+def test_session_signature_and_table_both_required():
+    table = Sessions(SESSION_KEY)
+    cookie = table.issue(ADMIN, NOW)
+    sid, sig = cookie.split(".")
+    assert table.check(cookie, ADMIN, NOW) == sid
+    # A known id with a wrong signature, changed anywhere.
+    for at in (0, 21, 42):
+        assert table.check(f"{sid}.{flipped(sig, at)}", ADMIN, NOW) is None
+    assert table.check(f"{sid}.{mac(OTHER_KEY, f'bp-session/1|{sid}|{ADMIN}|{int(NOW) + 43200}')}",
+                       ADMIN, NOW) is None
+    # A right signature for an id this process never issued (the key leaked, or the app
+    # restarted): a table with the same key signs it, ours does not know it.
+    elsewhere = Sessions(SESSION_KEY).issue(ADMIN, NOW)
+    assert table.check(elsewhere, ADMIN, NOW) is None
+    unknown = b64url(b"\x01" * 32)
+    forged = f"{unknown}.{mac(SESSION_KEY, f'bp-session/1|{unknown}|{ADMIN}|{int(NOW) + 43200}')}"
+    assert table.check(forged, ADMIN, NOW) is None
+    # A signature over a later expiry or another admin does not match the table's entry.
+    later = mac(SESSION_KEY, f"bp-session/1|{sid}|{ADMIN}|{int(NOW) + 86400}")
+    assert table.check(f"{sid}.{later}", ADMIN, NOW) is None
+    another = mac(SESSION_KEY, f"bp-session/1|{sid}|{OTHER_ADMIN}|{int(NOW) + 43200}")
+    assert table.check(f"{sid}.{another}", OTHER_ADMIN, NOW) is None
+    # The session of an admin that is not the current record's (a reset), or no record.
+    assert table.check(cookie, OTHER_ADMIN, NOW) is None
+    assert table.check(cookie, None, NOW) is None
+    assert table.check(cookie, "", NOW) is None
+    # Not a cookie of ours at all.
+    for bad in ("", ".", sid, sig, f"{sid}.", f".{sig}", f"{sid}.{sig}.", f"{sid}.{sig}.{sig}",
+                f"{sid}{sig}", f" {cookie}", f"{cookie} ", f"{cookie}\n", f"{sid}.{sig[:-1]}",
+                f"{sid}.{sig}=", cookie.encode(), None, 0, [cookie]):
+        assert table.check(bad, ADMIN, NOW) is None, repr(bad)
+    # None of that ended the real session.
+    assert table.check(cookie, ADMIN, NOW) == sid
+
+
+def test_session_compares_the_signature_in_constant_time(monkeypatch):
+    calls = []
+    real = hmac.compare_digest
+    monkeypatch.setattr(sessions.hmac, "compare_digest",
+                        lambda a, b: (calls.append(1), real(a, b))[1])
+    table = Sessions(SESSION_KEY)
+    cookie = table.issue(ADMIN, NOW)
+    sid, sig = cookie.split(".")
+    unknown = b64url(b"\x02" * 32)
+    # Once for a known id and once for an unknown one: the work does not say which.
+    for value in (cookie, f"{sid}.{flipped(sig, 5)}", f"{unknown}.{sig}"):
+        calls.clear()
+        table.check(value, ADMIN, NOW)
+        assert calls == [1], value
+
+
+def test_at_most_16_sessions_oldest_dropped():
+    assert sessions.MAX_SESSIONS == 16
+    table = Sessions(SESSION_KEY)
+    cookies = [table.issue(ADMIN, NOW + n) for n in range(16)]
+    assert all(table.check(c, ADMIN, NOW + 20) for c in cookies) and len(table) == 16
+    cookies.append(table.issue(ADMIN, NOW + 16))
+    assert len(table) == 16
+    assert table.check(cookies[0], ADMIN, NOW + 20) is None, "the oldest session was kept"
+    assert all(table.check(c, ADMIN, NOW + 20) for c in cookies[1:])
+    cookies.append(table.issue(ADMIN, NOW + 17))
+    assert table.check(cookies[1], ADMIN, NOW + 20) is None
+    assert all(table.check(c, ADMIN, NOW + 20) for c in cookies[2:]) and len(table) == 16
+    # Sessions that have expired are the ones that make room: no live one is dropped for them.
+    fresh = Sessions(SESSION_KEY)
+    old = [fresh.issue(ADMIN, NOW) for _ in range(15)]
+    live = fresh.issue(ADMIN, NOW + 11 * HOUR)
+    newer = [fresh.issue(ADMIN, NOW + 12 * HOUR + n) for n in range(15)]
+    assert len(fresh) == 16
+    assert all(fresh.check(c, ADMIN, NOW + 12 * HOUR + 20) for c in [live] + newer)
+    assert not any(fresh.check(c, ADMIN, NOW + 12 * HOUR + 20) for c in old)
+
+
+def test_ending_a_session():
+    table = Sessions(SESSION_KEY)
+    mine, other = table.issue(ADMIN, NOW), table.issue(ADMIN, NOW)
+    sid, sig = mine.split(".")
+    table.end(f"{sid}.{flipped(sig, 3)}")  # knowing an id is not enough to end its session
+    table.end("")
+    table.end(None)
+    assert table.check(mine, ADMIN, NOW) and len(table) == 2
+    table.end(mine)
+    assert table.check(mine, ADMIN, NOW) is None
+    assert table.check(other, ADMIN, NOW) and len(table) == 1
+    table.end(mine)  # twice is harmless
+
+
+def test_cookie_attributes():
+    """Spec 2.3 and D8: HttpOnly, SameSite=Strict, Path=/, Max-Age=43200; no Domain (so
+    the cookie is host-only) and no Secure, because release one serves plain HTTP on
+    127.0.0.1. Secure is a constant in code, not a setting."""
+    assert sessions.COOKIE_SECURE is False
+    assert sessions.COOKIE_NAME == "bp_session"
+    cookie = Sessions(SESSION_KEY).issue(ADMIN, NOW)
+    header = sessions.set_cookie(cookie)
+    assert header == f"bp_session={cookie}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200"
+    assert sessions.clear_cookie() == "bp_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"
+    for text in (header, sessions.clear_cookie(), csrf.set_cookie(csrf.new_cookie())):
+        assert "secure" not in text.lower() and "domain" not in text.lower()
+    for bad in ("", "value; Domain=example.com", "a.b", cookie + "; Secure",
+                cookie + "\r\nSet-Cookie: x=y", None, cookie.encode()):
+        with pytest.raises(ValueError) as caught:
+            sessions.set_cookie(bad)
+        assert str(caught.value) == "not a session cookie value"
+
+
+# ---------------------------------------------------------------- CSRF and forms
+
+FORM = "application/x-www-form-urlencoded"
+
+
+def test_csrf_token_bound_to_cookie_and_origin(monkeypatch):
+    # The pre-session cookie: 32 random bytes; HttpOnly, SameSite=Strict, Path=/, no Max-Age.
+    asked = []
+    real = secrets.token_urlsafe
+    monkeypatch.setattr(csrf.secrets, "token_urlsafe", lambda n: (asked.append(n), real(n))[1])
+    cookie, other = csrf.new_cookie(), csrf.new_cookie()
+    assert asked == [32, 32] and cookie != other
+    assert re.fullmatch(r"[A-Za-z0-9_-]{43}", cookie)
+    assert csrf.COOKIE_NAME == "bp_csrf"
+    assert csrf.set_cookie(cookie) == f"bp_csrf={cookie}; HttpOnly; SameSite=Strict; Path=/"
+    with pytest.raises(ValueError):
+        csrf.set_cookie(cookie + "; Domain=example.com")
+
+    # The token is HMAC-SHA256(session key, "bp-csrf/1|<cookie>"): bound to this cookie
+    # and this key, and nothing else passes.
+    token = csrf.token(SESSION_KEY, cookie)
+    assert token == mac(SESSION_KEY, f"bp-csrf/1|{cookie}")
+    assert csrf.check_token(SESSION_KEY, cookie, token) is True
+    assert csrf.check_token(SESSION_KEY, other, token) is False
+    assert csrf.check_token(OTHER_KEY, cookie, token) is False
+    assert csrf.check_token(SESSION_KEY, cookie, csrf.token(SESSION_KEY, other)) is False
+    assert csrf.check_token(SESSION_KEY, cookie, csrf.token(OTHER_KEY, cookie)) is False
+    for at in (0, 20, 42):
+        assert csrf.check_token(SESSION_KEY, cookie, flipped(token, at)) is False
+    for bad in ("", token[:-1], token + "A", f" {token}", cookie, "é" * 43, token.encode(),
+                None, 0):
+        assert csrf.check_token(SESSION_KEY, cookie, bad) is False, repr(bad)
+    # No cookie, or one that is not ours, has no valid token at all.
+    for absent in (None, "", "short", cookie + "x", cookie.encode(), "é" * 43):
+        assert csrf.check_token(SESSION_KEY, absent, token) is False
+        assert csrf.check_token(SESSION_KEY, absent, "") is False
+        assert csrf.check_token(SESSION_KEY, absent, absent) is False
+        with pytest.raises(ValueError):
+            csrf.token(SESSION_KEY, absent)
+    with pytest.raises(ValueError):
+        csrf.token(b"short", cookie)
+    assert csrf.check_token(b"short", cookie, token) is False
+
+    # Signed in, the token is bound to the session id the same way (sign-out).
+    table = Sessions(SESSION_KEY)
+    sid = table.check(table.issue(ADMIN, NOW), ADMIN, NOW)
+    signed_in = csrf.token(SESSION_KEY, sid)
+    assert signed_in == mac(SESSION_KEY, f"bp-csrf/1|{sid}")
+    assert csrf.check_token(SESSION_KEY, sid, signed_in) is True
+    assert csrf.check_token(SESSION_KEY, sid, token) is False
+    assert csrf.check_token(SESSION_KEY, cookie, signed_in) is False
+
+    # Constant-time comparison, once per check.
+    calls = []
+    compare = hmac.compare_digest
+    monkeypatch.setattr(csrf.hmac, "compare_digest",
+                        lambda a, b: (calls.append(1), compare(a, b))[1])
+    assert csrf.check_token(SESSION_KEY, cookie, token) is True
+    assert csrf.check_token(SESSION_KEY, cookie, flipped(token, 0)) is False
+    assert calls == [1, 1]
+
+    # The origin: Origin must be exactly http:// + Host; without Origin, the browser must
+    # say the request is same-origin.
+    ok = csrf.check_origin
+    assert ok({"Host": "localhost:8080", "Origin": "http://localhost:8080"}) is True
+    assert ok({"host": "127.0.0.1:8080", "origin": "http://127.0.0.1:8080"}) is True
+    assert ok({"HOST": "[::1]:8080", "ORIGIN": "http://[::1]:8080"}) is True
+    assert ok({"Host": "front:8080", "Origin": "http://front:8080"}) is True
+    assert ok({"Host": "localhost", "Origin": "http://localhost"}) is True
+    assert ok({"Host": "localhost:8080", "Sec-Fetch-Site": "same-origin"}) is True
+    # A matching Origin is enough, whatever else is sent.
+    assert ok({"Host": "localhost:8080", "Origin": "http://localhost:8080",
+               "Sec-Fetch-Site": "same-origin", "Referer": "http://localhost:8080/login"}) is True
+    refused = [
+        {},
+        {"Host": "localhost:8080"},
+        {"Origin": "http://localhost:8080"},
+        {"Sec-Fetch-Site": "same-origin"},
+        {"Host": "", "Origin": "http://"},
+        {"Host": "localhost:8080", "Origin": "http://evil.example"},
+        {"Host": "localhost:8080", "Origin": "http://localhost:8081"},
+        {"Host": "localhost:8080", "Origin": "http://localhost"},
+        {"Host": "localhost:8080", "Origin": "https://localhost:8080"},
+        {"Host": "localhost:8080", "Origin": "http://localhost:8080/"},
+        {"Host": "localhost:8080", "Origin": "http://LOCALHOST:8080"},
+        {"Host": "localhost:8080", "Origin": "http://localhost:8080.evil.example"},
+        {"Host": "localhost:8080", "Origin": "http://localhost:8080 "},
+        {"Host": "localhost:8080", "Origin": "null"},
+        {"Host": "localhost:8080", "Origin": ""},
+        # A wrong Origin is not rescued by Sec-Fetch-Site.
+        {"Host": "localhost:8080", "Origin": "http://evil.example",
+         "Sec-Fetch-Site": "same-origin"},
+        {"Host": "localhost:8080", "Origin": "null", "Sec-Fetch-Site": "same-origin"},
+        {"Host": "localhost:8080", "Sec-Fetch-Site": "same-site"},
+        {"Host": "localhost:8080", "Sec-Fetch-Site": "cross-site"},
+        {"Host": "localhost:8080", "Sec-Fetch-Site": "none"},
+        {"Host": "localhost:8080", "Sec-Fetch-Site": "Same-Origin"},
+        {"Host": "localhost:8080", "Sec-Fetch-Site": "same-origin, cross-site"},
+        {"Host": "localhost:8080", "Sec-Fetch-Site": ""},
+        {"Host": "localhost:8080", "Referer": "http://localhost:8080/login"},
+        # A Host that could not be a host: nothing is equal to it.
+        {"Host": "localhost:8080/x", "Origin": "http://localhost:8080/x"},
+        {"Host": "user@localhost:8080", "Origin": "http://user@localhost:8080"},
+        {"Host": "local host", "Origin": "http://local host"},
+        {"Host": "localhost:8080", "Origin": None},
+        {"Host": None, "Sec-Fetch-Site": "same-origin"},
+    ]
+    for headers in refused:
+        assert ok(headers) is False, headers
+    # A header sent twice (pairs, as a server hands them over) is refused, not guessed at.
+    assert ok([("host", "localhost:8080"), ("origin", "http://localhost:8080")]) is True
+    assert ok([("host", "localhost:8080"), ("origin", "http://evil.example"),
+               ("origin", "http://localhost:8080")]) is False
+    assert ok([("host", "localhost:8080"), ("origin", "http://localhost:8080"),
+               ("Origin", "http://evil.example")]) is False
+    assert ok([("host", "evil.example"), ("host", "localhost:8080"),
+               ("origin", "http://localhost:8080")]) is False
+    assert ok([("host", "localhost:8080"), ("sec-fetch-site", "cross-site"),
+               ("sec-fetch-site", "same-origin")]) is False
+
+
+def test_form_parser_is_strict():
+    parse = csrf.parse_form
+    assert parse(FORM, b"password=EXAMPLE+typed+text&code=123456&csrf=abc") == {
+        "password": "EXAMPLE typed text", "code": "123456", "csrf": "abc"}
+    assert parse("Application/X-WWW-Form-Urlencoded", b"a=1") == {"a": "1"}
+    assert parse(FORM + "; charset=UTF-8", b"a=1") == {"a": "1"}
+    assert parse(FORM + ";charset=utf-8", b"a=1") == {"a": "1"}
+    assert parse(FORM, b"") == {}
+    assert parse(FORM, b"a=") == {"a": ""}  # an empty field is a field
+    assert parse(FORM, b"a=%C3%A9%26%3D+%2B") == {"a": "é&= +"}
+    eight = b"&".join(b"f%d=v" % n for n in range(8))
+    assert parse(FORM, eight) == {f"f{n}": "v" for n in range(8)}
+    assert parse(FORM, b"a=" + b"x" * (8192 - 2)) == {"a": "x" * 8190}
+    assert csrf.MAX_BODY == 8192 and csrf.MAX_FIELDS == 8
+
+    refused = [
+        # Only a URL-encoded form: python-multipart is not installed, and JSON or text
+        # posted by a script is not a form.
+        (None, b"a=1"), ("", b"a=1"), ("multipart/form-data; boundary=x", b"a=1"),
+        ("application/json", b"a=1"), ("text/plain", b"a=1"), (FORM + "x", b"a=1"),
+        ("x" + FORM, b"a=1"), (FORM + ", text/plain", b"a=1"), (FORM + "; charset=latin-1", b"a=1"),
+        (FORM + "; charset=utf-8; boundary=x", b"a=1"), (FORM + "; boundary=x", b"a=1"),
+        (FORM.encode(), b"a=1"),
+        # Each field at most once: a second copy is refused, not picked from.
+        (FORM, b"code=123456&code=654321"), (FORM, b"a=1&b=2&a=1"),
+        # More than 8 fields, more than 8 KiB.
+        (FORM, b"&".join(b"f%d=v" % n for n in range(9))),
+        (FORM, b"a=" + b"x" * (8192 - 1)),
+        # Not well-formed: strict parsing refuses what the default would skip.
+        (FORM, b"a"), (FORM, b"a=1&"), (FORM, b"&a=1"), (FORM, b"a=1&&b=2"), (FORM, b"a=1&b"),
+        (FORM, b"=1"), (FORM, b"a=1;b=2&a=3"),
+        # Not ASCII on the wire, or not UTF-8 once decoded.
+        (FORM, "a=é".encode()), (FORM, b"a=%FF"), (FORM, b"a=\xff"), (FORM, b"%FF=1"),
+        (FORM, "a=1"), (FORM, None), (FORM, bytearray(b"a=1")),
+    ]
+    for content_type, body in refused:
+        with pytest.raises(csrf.FormError) as caught:
+            parse(content_type, body)
+        assert str(caught.value) in csrf.FORM_ERRORS, (content_type, body)
+        # The reason never repeats the body: it may hold a password.
+        assert "123456" not in str(caught.value) and "=" not in str(caught.value)
