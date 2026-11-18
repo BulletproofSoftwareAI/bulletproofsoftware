@@ -63,6 +63,17 @@ The finding numbers here are the full review's own, not the early review's above
 - Why accepted: it needs the removed admin's password and code at the moment the owner resets, and gives no session that opens anything.
 - What would close it: a lock both processes take (a lock file in the data directory held by the reset and by the step's write), or the admin id inside the step file, which is a new file format.
 
+### From the Low findings the reviews left open
+
+Findings that were looked at again and left as they are, each for the reason given.
+
+**A setup that loses to another process has already replaced `ollama.json`.**
+
+- File: `home/bphome/app.py`, `setup_code`; `home/bphome/setupform.py`, `write_ollama`.
+- The limit: step 2 of setup writes `ollama.json` and then publishes the admin record, whose link is what completes setup. Inside the one process the app runs as, a setup that loses a race never reaches that write: the state is looked at again under the step's lock, nothing is awaited from there to the link, and the winner drops every other setup in progress (`tests/unit/test_bphome_setup.py::test_the_browser_that_loses_the_race_leaves_the_winner_s_ollama_address`). Only a record that something outside the process publishes between that look and the link, two statements apart, makes the link refuse (`AlreadySetUp`) after `ollama.json` was written. The stored Ollama address is then the losing setup's, and the admin is the other one's. What an attacker needs: to write `admin.json` into the data volume at that moment, which already makes them the admin. What they gain beyond that: nothing; the address passed the same check, and the owner sets it again with `bphome-admin ollama-url`.
+- Why accepted: the order is the specification's (Milestone 3, 2.5: "write `ollama.json`, then `finish_enrollment` (the `link` is the commit)"), and it is what makes a setup killed at any point start again cleanly: before the link nothing on disk names an admin, and an admin that exists has a stored address. Writing the address after the record would leave an admin without one when the app is killed in between. Putting the old file back when the link refuses is not sound either: the losing setup cannot tell whether the file it read before its own write was the winner's.
+- What would close it: the address inside the admin record, so that one link publishes both. That is a new record format.
+
 ### Accepted for release one
 
 **Cookies carry no `Secure` attribute.**

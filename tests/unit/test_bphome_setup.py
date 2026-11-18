@@ -850,6 +850,62 @@ def test_two_browsers_race_one_admin(fresh):
     assert fresh.get("/", f"bp_session={answers[winner].cookie(SESSION_COOKIE)}").status == 200
 
 
+def test_the_browser_that_loses_the_race_leaves_the_winner_s_ollama_address(fresh, monkeypatch):
+    """Two browsers, each with an Ollama address of its own, post their right codes
+    together, in either order. ollama.json is written before the admin record (spec 2.5:
+    the record's link is the commit), so a browser that loses must not get as far as
+    writing it. In one process it never does: from step 2's look at the state under its
+    lock to the link nothing is awaited, and the winner drops every setup in progress
+    before it gives way. So ollama.json is written once, with the winner's address. (A
+    record that another process publishes between that look and the link is the case
+    SECURITY.md records: the app is one process.)
+
+    Both posts are past the route's first look at the state before either finishes: each
+    gives way once while its body is read, as a real request does."""
+    read_body, waiting = csrf.read_body, []
+
+    async def giving_way(headers, receive):
+        body = await read_body(headers, receive)
+        waiting.append(1)
+        await asyncio.sleep(0)
+        return body
+
+    monkeypatch.setattr(csrf, "read_body", giving_way)
+    seen: list[tuple[int, str]] = []
+    write_ollama = setupform.write_ollama
+    monkeypatch.setattr(setupform, "write_ollama", lambda store, answer, now: (
+        seen.append((len(waiting), answer.url)), write_ollama(store, answer, now))[1])
+    addresses = [URL, "http://ollama.example:11435"]
+    for won in (0, 1):  # the browser whose post is handled first
+        browsers = []
+        for password, address in zip((PASSPHRASE, OTHER_PASSPHRASE), addresses):
+            shown, cookie, token = fresh.step1(password, address=address)
+            browsers.append((key_of(shown), cookie, token))
+        assert fresh.pending() == 2 and "ollama.json" not in fresh.files()
+
+        async def together(order=(won, 1 - won), browsers=browsers):
+            return await asyncio.gather(*(
+                fresh.posting("/setup", fresh.code_fields(browsers[i][2],
+                                                          fresh.code_of(browsers[i][0])),
+                              f"bp_csrf={browsers[i][1]}") for i in order))
+
+        waiting.clear()
+        seen.clear()
+        first, second = asyncio.run(together())
+        # One write of ollama.json, the winner's, made when both posts had been read.
+        assert seen == [(2, addresses[won])], seen
+        assert (first.status, first.headers["location"]) == (303, "/")
+        assert first.cookie(SESSION_COOKIE)
+        assert second.headers.get("location") != "/" and browsers[1 - won][0] not in second.body
+        assert_no_session(second)
+        assert parse_admin((fresh.data / "admin.json").read_bytes()).totp_secret == browsers[won][0]
+        assert json.loads((fresh.data / "ollama.json").read_text())["url"] == addresses[won]
+        assert fresh.pending() == 0
+        for name in fresh.files():
+            (fresh.data / name).unlink()
+        fresh.restart()
+
+
 def test_a_setup_that_loses_at_the_record_gets_the_one_answer_of_a_finished_setup(fresh):
     """Review of the page fixes, finding 1: "setup is over" has one answer, whichever look
     at the state finds it. Here the admin record appears after step 2's own look at the
