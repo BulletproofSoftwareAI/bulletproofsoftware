@@ -127,19 +127,26 @@ digest and verify the signature before the release is drafted.
   signs the image. Set BP_COSIGN_MODE to `keyless`, BP_COSIGN_IDENTITY to the identity the
   certificate will carry and BP_COSIGN_ISSUER to its issuer. A user verifies with
   `cosign verify --certificate-identity <identity> --certificate-oidc-issuer <issuer>
-  <image>@<digest>`. For: nothing to store or lose. Against: the signing event goes to a public
-  log; whether that entry reveals the private repository's name is not confirmed.
+  <image>@<digest>`. For: nothing to store or lose. Against: **your identity is published.**
+  The certificate carries the identity you signed in with (your e-mail address, for a personal
+  sign-in), and both the certificate and the signing event go to public, permanent logs
+  (Sigstore's Rekor transparency log and Fulcio's certificate log) that anyone can search.
+  Whether that entry also reveals the private repository's name is not confirmed.
 
 With either choice cosign writes to the public transparency log by default; the script passes no
 option that changes that.
 
 ## After the script
 
-1. Open the draft release on GitHub, read `notes.md` and `licences.md`, press "Publish release".
+1. Do not press "Publish release" yet if `notes.md` says the container suite ran on arm64 only.
+   From this Mac, amd64, the platform of most servers, got only the emulated smoke test; run the
+   full `tests/container` suite once on an amd64 machine against these images first (for example
+   the hosted `Measure`-style run of `docs/measurements.md`, when GitHub minutes exist).
+2. Open the draft release on GitHub, read `notes.md` and `licences.md`, press "Publish release".
    That creates the tag `v<version>`; the script never creates or pushes a tag.
-2. On GitHub, Packages: confirm each of the four packages is private (GitHub's default for a
+3. On GitHub, Packages: confirm each of the four packages is private (GitHub's default for a
    first publish) and that invited members can read it.
-3. Task 9.1's check, by hand, once: `docker pull` as an invited member whose key has only
+4. Task 9.1's check, by hand, once: `docker pull` as an invited member whose key has only
    `read:packages`.
 
 ## What the script never does
@@ -196,6 +203,28 @@ The plan is silent or contradicts itself on these; each choice is the one that p
     merge, so it is left for you to ask for.
 13. **Versions are `X.Y.Z` only**; no pre-release suffix.
 
+## Known limits
+
+Found by the first independent review (2026-11-18) and left as they are; each is a gap, not a
+way to publish by accident.
+
+- **What the scans read.** Every scan reads the regular files of `docker export` and, for
+  personal data, the path names. The image configuration (environment, labels, build history)
+  and where a symbolic link points are not scanned for placeholders, personal data or secrets.
+- **The credential strip is a list.** Variables whose names contain TOKEN, PASSWORD, SECRET,
+  CREDENTIAL, PRIVATE_KEY, API_KEY or AUTH_CONFIG are removed; others still reach docker,
+  trivy, syft and pytest, for example `GIT_CONFIG_VALUE_<n>` (which can carry an
+  authorization header), names ending in `_PAT` or `_PASS`, and URLs with a user and password
+  in them. Start the script from a shell that holds no such variable.
+- **Repository secrets reach any tag.** In `release.yml` both secrets are repository-wide:
+  anyone with write access can push a tag `v*` on a commit whose `release.yml` was edited, and
+  that run can read them (the file as written cannot publish). Recommended for the owner: move
+  both secrets into a GitHub `environment: release` with required reviewers, and add a tag
+  ruleset that limits who may create `v*` tags. Not done in this change.
+- **`docker login` through a credential helper.** The publish step checks for a stored login
+  under `auths` in Docker's config only; a login kept only under `credHelpers` makes it refuse.
+  That fails closed.
+
 ## Not yet proven
 
 Everything above was tested offline, with stand-ins for docker, trivy, gitleaks, syft, cosign
@@ -211,6 +240,17 @@ built and no registry was reached. Open until the first real run:
   both platforms;
 - that the registry serves the same digest the build recorded (the script checks, and stops
   before signing if not);
+- that, in the containerd image store, `docker tag <name>@<digest> <name>:<version>` re-points a
+  tag at a multi-platform image and `docker image inspect --format '{{.Id}}'` prints that
+  image's index digest, the one the build recorded; if `.Id` is something else, the tests and
+  publish steps stop (they never push an unchecked image);
+- whether Docker Desktop writes an `auths` entry for ghcr.io on `docker login`, and the exact
+  `DriverStatus` text it prints for the containerd store (preflight looks for
+  `io.containerd.snapshotter`);
+- that `SYFT_CHECK_FOR_APP_UPDATE=false` turns syft's update check off (the review named it;
+  syft's command reference read on 2026-11-18 does not mention it);
+- how many false positives the placeholder rules give on real images (a whole line `password`
+  in a word list, a key such as `auth_backend: memory`); each stops the run and names the file;
 - what the four scans say about the real images: trivy's operating-system detection on an
   exported filesystem, gitleaks findings in vendored packages, placeholder words in real files,
   your patterns' format (one regular expression per line is assumed);
