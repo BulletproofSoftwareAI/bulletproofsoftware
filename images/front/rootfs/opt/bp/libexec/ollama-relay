@@ -84,6 +84,7 @@ HEADER_LINE_BYTES = re.compile(rb"[\t\x20-\x7e\x80-\xff]*")
 _TOKEN = r"[!#$%&'*+.^_`|~0-9A-Za-z-]+"
 _PARAMS = rf"(?:[ \t]*;[ \t]*{_TOKEN}=(?:{_TOKEN}|\"(?:[\t !#-\[\]-~]|\\[\t -~])*\"))*"
 _MEDIA = rf"{_TOKEN}/{_TOKEN}{_PARAMS}"
+CONTENT_LENGTH = re.compile(r"[0-9]{1,10}")
 MEDIA_GRAMMAR = {"content-type": re.compile(_MEDIA),
                  "accept": re.compile(rf"{_MEDIA}(?:[ \t]*,[ \t]*{_MEDIA})*")}
 FIX = "the relay forwards only Ollama's API"
@@ -308,7 +309,9 @@ class Relay:
             await writer.drain()
             return
         lengths = set(headers.get("content-length", ["0"]))
-        if len(lengths) != 1 or not next(iter(lengths)).isdigit():
+        # ASCII digits only, and few enough that int() can neither refuse them nor take long
+        # (str.isdigit() also takes "²", which int() refuses with a ValueError).
+        if len(lengths) != 1 or not CONTENT_LENGTH.fullmatch(next(iter(lengths))):
             writer.write(answer(400, "Bad Request", "a malformed Content-Length"))
             await writer.drain()
             return
