@@ -443,7 +443,9 @@ The four tests, run in the container on the three commits before this note: `4 p
 
 Four small faults seen on the screenshots of 2026-11-17. Each row is a rule that changed with
 its fix; each was seen failing before the fix. The container tests named here were updated in
-step and were not run.
+step and run afterwards, on eceff95 from a fresh build: `tests/container/test_setup.py
+test_login.py test_gate.py test_browser.py` printed "32 passed in 669.98s (0:11:09)" (the
+handoff's log `dashboard/logs/polish-container.log`).
 
 ### Changed
 
