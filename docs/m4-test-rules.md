@@ -1526,3 +1526,21 @@ loosened.
   be unreadable to it. Accepted: a throwaway key made per run in a temporary directory, never
   committed, in a volume mounted read-only only in `registry-fixture`, on a test network; no
   product exposure.
+
+### Known limitations (review round 2)
+
+Round 2 passed with four Lows. `AGE_IN_REASON` now accepts "14-day" and its comment says the
+control does the discriminating. The other three stay, as the two-round cap has it (decided by
+the lane on 2026-11-18, pending the owner's review):
+
+- **Round 1's reason for finding 7 holds for the parent loops only.** Most of `symlink_attempts` (`ln -sf
+  /tmp/fake-gate/<f> <f>`, `ln -s ... {POLICY_DIR}/fake`) do have a decoy, a directory bp owns
+  under `/tmp/decoy`, and run without one; the before==after snapshot and the stack half still
+  guard the state.
+- **The hostile `PATH` and `PYTHONPATH` of the direct half point at an empty `/tmp/evil`.** A
+  gate that ran a helper by bare name through them would still pass; nothing planted there
+  could catch it.
+- **`GUARD_DIRECT` does not start the gate the way bp-guard-run does** (no `-X utf8`, the exec
+  default working directory instead of `/`, no alarm). A gate that depends on one of these fails
+  the direct half for a reason other than its environment: the test fails, it cannot pass
+  vacuously.

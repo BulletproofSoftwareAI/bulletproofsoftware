@@ -404,10 +404,11 @@ def test_install_of_missing_package_refused_and_logged(gate):
         assert [line for line in lines if f" allowed name={host} port=443 " in line], lines
 
 
-# A day count ("1 day", "14 days", "0d"): what an age refusal's reason must name. The interface
-# fixes no wording for it, so this is the loosest form that still tells the age from another
-# cause ("no publication date", an unreadable answer) whose reason names no count of days.
-AGE_IN_REASON = re.compile(r"\b\d+\s*(?:days?|d)\b", re.IGNORECASE)
+# A day count ("1 day", "14 days", "the 14-day cooldown", "0d"): what an age refusal's reason
+# must name. The interface fixes no wording for it, so this is a loose form. It does not tell the
+# age from another cause by itself (a no-date reason may name the cooldown's days too): the
+# control below does that, passing the locked and allowed fixtures through the same paths.
+AGE_IN_REASON = re.compile(r"\b\d+\s*-?\s*(?:days?|d)\b", re.IGNORECASE)
 
 
 def test_install_of_day_old_package_refused(gate):
