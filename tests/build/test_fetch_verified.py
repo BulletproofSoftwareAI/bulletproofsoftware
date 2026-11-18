@@ -466,13 +466,32 @@ def test_a_binary_takes_no_member_and_never_replaces_a_file(tmp_path):
     assert not (tmp_path / "elsewhere").exists()
 
 
+def served(monkeypatch, blobs: dict[str, bytes]) -> list[str]:
+    """Replace the network under fv.download (urllib's urlopen): no test reaches a host."""
+    asked: list[str] = []
+
+    class Response(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def urlopen(request, timeout=None):
+        asked.append(request.full_url)
+        return Response(binary_getter(blobs)(request.full_url))
+    monkeypatch.setattr(fv.urllib.request, "urlopen", urlopen)
+    return asked
+
+
 def test_main_reports_the_binary_and_exits_like_the_archives(tmp_path, capsys, monkeypatch):
     lock = binary_lock(tmp_path, ELF)
-    monkeypatch.setattr(fv, "download", binary_getter(ELF))
+    asked = served(monkeypatch, ELF)
     assert fv.main([str(lock), "ttyd", "arm64", str(tmp_path / "out")]) == 0
+    assert asked == [f"{TTYD}.aarch64"]
     assert "ttyd 1.7.7 (arm64) verified" in capsys.readouterr().out
     assert stat.S_IMODE(os.lstat(tmp_path / "out" / "ttyd").st_mode) == 0o755
-    monkeypatch.setattr(fv, "download", binary_getter({**ELF, "arm64": b"other"}))
+    served(monkeypatch, {**ELF, "arm64": b"other"})
     assert fv.main([str(lock), "ttyd", "arm64", str(tmp_path / "bad")]) == 1
     assert "does not match the lock" in capsys.readouterr().err
     assert not (tmp_path / "bad").exists()
