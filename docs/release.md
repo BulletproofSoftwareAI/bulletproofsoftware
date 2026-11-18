@@ -60,11 +60,11 @@ starting `release.sh:` and a non-zero exit status; the steps after it do not run
 | gitleaks | `==> gitleaks over each exported filesystem` | `gitleaks dir --redact` on each. | yes |
 | placeholders | `==> Placeholder scan: no placeholders.txt value outside that file` | Every value of `images/init/rootfs/opt/bp/etc/placeholders.txt`; the list's own installed copy is allowed only when it is byte-for-byte the list. | yes |
 | personal | `==> Personal-data scan (patterns from outside this repository)` | Your patterns against file contents and path names. Prints counts only, never a pattern or a match. | yes |
-| sbom | `==> SBOM per image and platform (syft, SPDX)` | Eight SPDX files; fails on one with no package. | yes |
+| sbom | `==> SBOM per image and platform (syft, SPDX)` | Eight SPDX files, each named `bulletproofsoftware-<role>` with paths relative to the image (`--source-name`, `--base-path`), never after the folder it was scanned in; fails on one with no package. | yes |
 | licences | `==> Licence inventory from the SBOMs` | Writes `licences.md`; the first table is everything not known to be permissive, for you to read. It lists, it does not judge: a non-permissive licence does not stop the run. | on an empty SBOM |
 | tests | `==> Container suite and smoke test, on this release's images` | All of `tests/container` on this machine's architecture, then the smoke test (start, setup, lights green) on the other architecture under emulation. | yes |
 | guard | `==> Release guard: the login tests exist, ran and passed` | `test_login_requires_totp` and `test_all_paths_redirect_to_setup_before_complete` exist, ran in that suite and passed (plan Revision 4). | yes |
-| manifest | `==> Release files: images.lock, compose.yaml and its checksum, SBOMs, notes` | Writes `.build/release/<version>/release/`: `images.lock` (digests only, checked by `build/check_images_lock.py`), `compose.yaml`, `compose.yaml.sha256`, the SBOMs, `licences.md`, `notes.md`, `SHA256SUMS`. | yes |
+| manifest | `==> Release files: images.lock, compose.yaml and its checksum, SBOMs, notes` | Writes `.build/release/<version>/release/`: `images.lock` (digests only, checked by `build/check_images_lock.py`), `compose.yaml`, `compose.yaml.sha256`, the SBOMs, `licences.md`, `notes.md`, `SHA256SUMS`. Then it reads every one of those files and stops if one holds a path of this machine (the checkout, the work folder, your home folder) or a match of your personal-data patterns; it prints only the file's name. | yes |
 | publish | `==> Publish plan ...` or `==> Publishing v1.0.0 ...` | Last. Dry run by default. With both switches: push the four images by version tag, read each digest back from the registry and compare it with `images.lock`, sign each image by digest, verify each signature, create a **draft** GitHub release with the release files. | yes |
 
 Any step can be run alone by name, for example `sh build/release.sh --version 1.0.0 --patterns
@@ -196,6 +196,11 @@ built and no registry was reached. Open until the first real run:
   exported filesystem, gitleaks findings in vendored packages, placeholder words in real files,
   your patterns' format (one regular expression per line is assumed);
 - whether `syft scan dir:` lists installed packages as fully as a scan of the image;
+- syft's real output: no SBOM from the real syft has been seen. `--source-name`,
+  `--source-version` and `--base-path` are taken from syft's own command reference
+  (oss.anchore.com, read 2026-11-18); whether they keep every local path out of the SPDX
+  document (its name, namespace and root package) is unproven, and the manifest step's scan of
+  the release files for local paths is what stops a release if they do not;
 - the exact output of `syft --version` and `cosign version` (neither tool was installed), and
   every cosign and `gh release create --draft` call against the real services;
 - the container suite and the smoke test with `DOCKER_DEFAULT_PLATFORM` set to the emulated

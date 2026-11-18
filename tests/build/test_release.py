@@ -140,7 +140,14 @@ esac
 SYFT = r'''
 case "$1" in
   --version) echo "syft 1.20.0";;
-  scan) for a in "$@"; do case $a in spdx-json=*) cp "$STUB/sbom.json" "${a#spdx-json=}";; esac; done;;
+  scan) d=
+    for a in "$@"; do case $a in dir:*) d=${a#dir:};; esac; done
+    for a in "$@"; do case $a in spdx-json=*)
+      if [ -f "$STUB/syft-names-the-path" ]; then
+        # What syft does without a source name: it names the document after the scanned path.
+        sed "s|\"spdxVersion\"|\"name\": \"$d\", \"spdxVersion\"|" "$STUB/sbom.json" > "${a#spdx-json=}"
+      else cp "$STUB/sbom.json" "${a#spdx-json=}"; fi;;
+    esac; done;;
   *) exit 64;;
 esac
 '''
@@ -906,6 +913,44 @@ def test_a_lock_that_was_edited_after_the_checks_is_refused(checked):
     lock.write_text(lock.read_text().replace(DIGEST["front"], "sha256:" + "b" * 64))
     proc = publish_run(checked, "publish")
     assert proc.returncode == 1 and "images.lock" in proc.stderr and published(checked) == []
+
+
+# --- the release files carry no local path and no personal data (finding 2) -----------------
+
+def test_the_sbom_is_named_after_the_image_not_the_path_it_was_scanned_at(world):
+    assert run(world, "all").returncode == 0
+    scans = [a for t, a in calls(world) if t == "syft" and a.startswith("scan")]
+    assert len(scans) == 8
+    for role in ROLES:
+        for arch in ARCHES:
+            rootfs = world.work / "rootfs" / role / arch
+            out = world.work / "sbom" / f"sbom-{role}-{arch}.spdx.json"
+            assert (f"scan dir:{rootfs} --base-path {rootfs} --source-name bulletproofsoftware-{role} "
+                    f"--source-version {VERSION} --output spdx-json={out}") in scans, scans
+
+
+def test_a_local_path_in_a_release_file_blocks_the_release(world):
+    (world.stub / "syft-names-the-path").touch()
+    proc = publish_run(world)
+    assert_blocked(world, proc, "local path")
+    assert "sbom-init-amd64.spdx.json" in proc.stderr
+    assert not (world.work / "passed" / "manifest").exists()
+
+
+def test_personal_data_in_a_release_file_blocks_the_release(world):
+    # The images are clean, but a package name the SBOM reports matches a pattern.
+    doc = json.loads(sbom())
+    doc["packages"][1]["name"] = "private-host-" + "77"
+    (world.stub / "sbom.json").write_text(json.dumps(doc))
+    proc = publish_run(world)
+    assert_blocked(world, proc, "personal-data")
+    assert "private-host-77" not in proc.stdout + proc.stderr
+    assert not (world.work / "passed" / "manifest").exists()
+
+
+def test_the_manifest_step_needs_the_personal_data_patterns(checked):
+    proc = run(checked, "manifest", patterns=False)
+    assert proc.returncode == 1 and "personal-data scan needs its patterns" in proc.stderr
 
 
 # --- only the checked images are tested and pushed (review round 1, finding 1) ----------------

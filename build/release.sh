@@ -328,7 +328,7 @@ step_preflight() {
     say "Preflight for v$version at commit $commit"
     check_tree
     case " $run_steps " in
-        *" personal "*) check_patterns ;;
+        *" personal "* | *" manifest "*) check_patterns ;;
     esac
     need_tool python3 "$MIN_PYTHON" python3 --version
     need_tool docker "$MIN_DOCKER" docker --version
@@ -522,17 +522,22 @@ personal_one() {
     personal_hits=$((personal_hits + _inside + _named))
 }
 
-step_personal() {
-    begin_check personal "Personal-data scan (patterns from outside this repository)"
+# load_personal_patterns: the patterns, without blank and comment lines, in $tmpdir/personal.
+load_personal_patterns() {
     check_patterns
     need_tmpdir
-    # Neither a pattern nor a matched text is ever printed: counts, and file names in a list.
     grep -v '^[[:space:]]*$' "$patterns" | grep -v '^[[:space:]]*#' >"$tmpdir/personal" || true
     [ -s "$tmpdir/personal" ] || die "The personal-data patterns file holds no pattern."
     _status=0
     grep -qE -f "$tmpdir/personal" </dev/null 2>/dev/null || _status=$?
     [ "$_status" -le 1 ] ||
         die "A line of the personal-data patterns file is not a valid extended regular expression."
+}
+
+step_personal() {
+    begin_check personal "Personal-data scan (patterns from outside this repository)"
+    # Neither a pattern nor a matched text is ever printed: counts, and file names in a list.
+    load_personal_patterns
     note "$(wc -l <"$tmpdir/personal" | tr -d ' ') pattern(s)"
     mkdir -p "$work/personal"
     personal_hits=0
@@ -544,7 +549,9 @@ step_personal() {
 
 sbom_one() {
     _sbom=$work/sbom/sbom-$1-$2.spdx.json
-    syft scan "dir:$3" --output "spdx-json=$_sbom" ||
+    # Named after the image, with paths relative to the export: never the path it lies at here.
+    syft scan "dir:$3" --base-path "$3" --source-name "bulletproofsoftware-$1" \
+        --source-version "$version" --output "spdx-json=$_sbom" ||
         die "The SBOM of $1 ($2) could not be made; nothing was published."
     _summary=$(py sbom-check "$_sbom") ||
         die "The SBOM of $1 ($2) lists no package; nothing was published."
@@ -655,8 +662,40 @@ step_manifest() {
     } >"$_out/notes.md"
     py sums "$_out" >"$work/SHA256SUMS.new"
     mv "$work/SHA256SUMS.new" "$_out/SHA256SUMS"
+    release_files_are_clean "$_out"
     note "$_out"
     pass_check manifest
+}
+
+# release_files_are_clean DIR: no file to be published holds a path of this machine (the
+# checkout, the work directory, the home directory) or a match of the personal-data patterns.
+# Only the names of the release files are printed, never a path or a match.
+release_files_are_clean() {
+    load_personal_patterns
+    : >"$tmpdir/local-paths"
+    for _path in "$root" "$work" "${HOME-}"; do
+        case $_path in
+            '' | /) continue ;;
+        esac
+        printf '%s\n' "$_path" >>"$tmpdir/local-paths"
+    done
+    files_matching -F "$tmpdir/local-paths" "$1" >"$tmpdir/hits" ||
+        die "The release files could not be read; nothing was published."
+    if [ -s "$tmpdir/hits" ]; then
+        while IFS= read -r _hit; do
+            warn "a local path of this machine is in ${_hit#"$1"/}"
+        done <"$tmpdir/hits"
+        die "A release file holds a local path of this machine (listed above); nothing was published."
+    fi
+    files_matching -E "$tmpdir/personal" "$1" >"$tmpdir/hits" ||
+        die "The release files could not be read; nothing was published."
+    if [ -s "$tmpdir/hits" ]; then
+        while IFS= read -r _hit; do
+            warn "a personal-data match is in ${_hit#"$1"/}"
+        done <"$tmpdir/hits"
+        die "The personal-data scan found a match in a release file (listed above); nothing was published."
+    fi
+    note "release files: no local path, no personal-data match"
 }
 
 # verify_release_files: the files about to be published are the ones the manifest step wrote.
