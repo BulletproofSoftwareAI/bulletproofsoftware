@@ -191,3 +191,35 @@ def test_final_stage_removes_pip_and_checks_it(role):
     # The leftover search excludes nothing by name.
     assert not re.findall(r"!\s+-name", step), role
     assert "check_arch.sh" in runs[0], f"{role}: the arch guard must stay the first RUN"
+
+
+def test_every_verified_fetch_names_a_lock_entry_and_the_builds_architecture():
+    """Every build/fetch_verified.py call, in any role: run with `python3 -I` from the bind-mounted
+    build context, on build/third-party.lock, for an entry that lock has, for the build's own
+    architecture variable, never in the final stage's last word (the fetcher is a build tool:
+    it is bind-mounted, not copied), and nothing is piped into a shell."""
+    import tomllib
+    entries = set(tomllib.loads((REPO_ROOT / "build" / "third-party.lock").read_text()))
+    call = re.compile(r"(\S+) (\S+) /tmp/bp-build/fetch_verified\.py (\S+) (\S+) (\S+) (\S+)")
+    used = set()
+    for role in ROLES:
+        for stage in stages(role):
+            for word, rest in stage:
+                if "fetch_verified" not in rest:
+                    continue
+                assert word == "RUN", (role, word)
+                assert "source=fetch_verified.py,target=/tmp/bp-build/fetch_verified.py" in rest, role
+                assert "source=third-party.lock,target=/tmp/bp-build/third-party.lock" in rest, role
+                calls = call.findall(rest)
+                assert len(calls) == rest.count("fetch_verified.py /"), (role, rest)
+                for python, flag, lock, name, arch, dest in calls:
+                    assert (python, flag, lock) == ("python3", "-I", "/tmp/bp-build/third-party.lock"), role
+                    assert name in entries, (role, name)
+                    assert arch in ('"$TARGETARCH"', '"$BUILDARCH"'), (role, arch)
+                    assert dest.startswith("/") and "$" not in dest, (role, dest)
+                    used.add(name)
+                assert not re.search(r"\|\s*(?:sh|bash|python3?)\b", rest), role
+            assert not [rest for word, rest in stage if word == "COPY" and "fetch_verified" in rest]
+    # Every entry of the lock is fetched by some image, except s6-overlay (no image carries it
+    # since Milestone 3, slice S1; the lock still lists it).
+    assert used == entries - {"s6-overlay"}, (used, entries)
