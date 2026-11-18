@@ -111,6 +111,8 @@ strip_credentials() {
                 if (k ~ /^[A-Za-z_][A-Za-z0-9_]*$/ &&
                     toupper(k) ~ /TOKEN|PASSWORD|PASSWD|SECRET|CREDENTIAL|PRIVATE_KEY|API_KEY|AUTH_CONFIG/)
                     print k
+                else if (k ~ /^(TRIVY|GITLEAKS|SYFT)_/)
+                    print k
         }' </dev/null); do
         unset "$_name"
     done
@@ -282,6 +284,11 @@ check_patterns() {
 need_tmpdir() {
     if [ -z "$tmpdir" ]; then
         tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/bp-release.XXXXXX")
+        # Where the scanners run: an empty folder, an empty home and an empty ignore file, so
+        # no trivy.yaml, .trivyignore, .gitleaksignore or .syft.yaml is picked up from the
+        # checkout, an image or the home folder.
+        mkdir "$tmpdir/empty" "$tmpdir/scanner-home"
+        : >"$tmpdir/trivyignore"
     fi
 }
 
@@ -441,8 +448,9 @@ step_export() {
 
 risk_one() {
     _report=$work/risk/$1-$2.json
-    trivy rootfs --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --no-progress \
-        --format json --output "$_report" "$3" ||
+    (cd "$tmpdir/empty" && trivy rootfs --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
+        --ignorefile "$tmpdir/trivyignore" --skip-version-check --no-progress \
+        --format json --output "$_report" "$3") ||
         die "image-risk: trivy could not scan $1 ($2); nothing was published."
     note "$1 ($2):"
     py trivy-verdict "$_report" ||
@@ -451,6 +459,7 @@ risk_one() {
 
 step_risk() {
     begin_check risk "image-risk: no fixable HIGH or CRITICAL (trivy)"
+    need_tmpdir
     mkdir -p "$work/risk"
     for_each_rootfs risk_one
     pass_check risk
@@ -458,13 +467,18 @@ step_risk() {
 
 gitleaks_one() {
     note "$1 ($2)"
-    gitleaks dir --no-banner --redact --exit-code 1 --report-format json \
-        --report-path "$work/gitleaks/$1-$2.json" "$3" ||
+    # gitleaks would read a .gitleaks.toml at the root of what it scans: the image's own.
+    [ ! -e "$3/.gitleaks.toml" ] ||
+        die "The image $1 ($2) holds a gitleaks configuration at its root, which would decide its own scan; nothing was published."
+    (cd "$tmpdir/empty" && gitleaks dir --no-banner --redact --exit-code 1 --ignore-gitleaks-allow \
+        --gitleaks-ignore-path "$tmpdir/empty" --report-format json \
+        --report-path "$work/gitleaks/$1-$2.json" "$3") ||
         die "gitleaks found a secret in $1 ($2), or could not scan it; nothing was published."
 }
 
 step_gitleaks() {
     begin_check gitleaks "gitleaks over each exported filesystem"
+    need_tmpdir
     mkdir -p "$work/gitleaks"
     for_each_rootfs gitleaks_one
     pass_check gitleaks
@@ -591,8 +605,10 @@ step_personal() {
 sbom_one() {
     _sbom=$work/sbom/sbom-$1-$2.spdx.json
     # Named after the image, with paths relative to the export: never the path it lies at here.
-    syft scan "dir:$3" --base-path "$3" --source-name "bulletproofsoftware-$1" \
-        --source-version "$version" --output "spdx-json=$_sbom" ||
+    (cd "$tmpdir/empty" && HOME=$tmpdir/scanner-home XDG_CONFIG_HOME=$tmpdir/scanner-home \
+        SYFT_CHECK_FOR_APP_UPDATE=false syft scan "dir:$3" --base-path "$3" \
+        --source-name "bulletproofsoftware-$1" --source-version "$version" \
+        --output "spdx-json=$_sbom") ||
         die "The SBOM of $1 ($2) could not be made; nothing was published."
     _summary=$(py sbom-check "$_sbom") ||
         die "The SBOM of $1 ($2) lists no package; nothing was published."
@@ -601,6 +617,7 @@ sbom_one() {
 
 step_sbom() {
     begin_check sbom "SBOM per image and platform (syft, SPDX)"
+    need_tmpdir
     rm -rf "$work/sbom"
     mkdir -p "$work/sbom"
     for_each_rootfs sbom_one

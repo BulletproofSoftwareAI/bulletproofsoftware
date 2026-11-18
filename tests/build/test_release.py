@@ -59,7 +59,8 @@ def stub(path: Path, body: str, name: str | None = None) -> None:
     record = ""
     if name:
         record = (f'printf "%s\\t%s\\n" "{name}" "$*" >> "$STUB/calls.log"\n'
-                  f'env > "$STUB/env-{name}-$$.log"\n')
+                  f'env > "$STUB/env-{name}-$$.log"\n'
+                  f'printf "%s %s\\n" "${{1-}}" "$(pwd -P)" > "$STUB/cwd-{name}-$$.log"\n')
     path.write_text("#!/bin/sh\n" + record + body, encoding="utf-8")
     path.chmod(0o755)
 
@@ -1011,6 +1012,49 @@ def test_personal_data_in_a_release_file_blocks_the_release(world):
 def test_the_manifest_step_needs_the_personal_data_patterns(checked):
     proc = run(checked, "manifest", patterns=False)
     assert proc.returncode == 1 and "personal-data scan needs its patterns" in proc.stderr
+
+
+# --- the scanners read no configuration chosen by the environment or the image (finding 7) ----
+
+SCANNER_SETTINGS = {"TRIVY_IGNOREFILE": "/x/ignore-all", "TRIVY_SEVERITY": "LOW",
+                    "GITLEAKS_CONFIG": "/x/allow-all.toml", "GITLEAKS_CONFIG_TOML": "[allowlist]",
+                    "SYFT_EXCLUDE": "./usr/**", "SYFT_CHECK_FOR_APP_UPDATE": "true"}
+
+
+def test_the_scanners_get_no_setting_from_the_environment_and_no_cwd_config(world):
+    proc = run(world, "all", env=SCANNER_SETTINGS)
+    assert proc.returncode == 0, proc.stderr
+    for tool in ("trivy", "gitleaks", "syft"):
+        envs = [p.read_text() for p in world.stub.glob(f"env-{tool}-*.log")]
+        cwds = {line.split(" ", 1)[1] for p in world.stub.glob(f"cwd-{tool}-*.log")
+                for line in p.read_text().splitlines()
+                if line.split(" ", 1)[0] in ("rootfs", "dir", "scan")}
+        assert envs and cwds, tool
+        for text in envs:
+            for name, value in SCANNER_SETTINGS.items():
+                if name != "SYFT_CHECK_FOR_APP_UPDATE":
+                    assert f"{name}=" not in text, (tool, name)
+        # An empty folder of its own, never the checkout or an exported image.
+        for cwd in cwds:
+            assert not cwd.startswith(str(world.repo)) and Path(cwd).name == "empty", (tool, cwd)
+            assert not any(Path(cwd).iterdir()) if Path(cwd).exists() else True
+    for path in world.stub.glob("env-syft-*.log"):
+        if (world.stub / path.name.replace("env-", "cwd-")).read_text().split()[0] != "scan":
+            continue
+        text = path.read_text()
+        assert "SYFT_CHECK_FOR_APP_UPDATE=false\n" in text
+        assert f"HOME={world.home}\n" not in text
+    scans = [a for t, a in calls(world) if t == "trivy" and a.startswith("rootfs")]
+    assert scans and all("--ignorefile " in a and "--skip-version-check" in a for a in scans)
+    leaks = [a for t, a in calls(world) if t == "gitleaks" and a.startswith("dir")]
+    assert leaks and all("--ignore-gitleaks-allow" in a and "--gitleaks-ignore-path " in a
+                         for a in leaks)
+
+
+def test_a_gitleaks_config_inside_an_image_stops_the_scan(world):
+    replant(world, "front", {".gitleaks.toml": b"[allowlist]\npaths = ['.*']\n"})
+    proc = publish_run(world)
+    assert_blocked(world, proc, "gitleaks configuration")
 
 
 # --- private files: no access for others, no group write, no link (finding 4) -----------------

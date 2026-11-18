@@ -151,6 +151,11 @@ option that changes that.
   first tool starts; three are handed on, each to one tool: BP_GIT_TOKEN to the component fetch,
   the cosign password variable to `cosign sign`, GH_TOKEN to `gh`.
 - It never prints a personal-data pattern or the text it matched.
+- It never lets the environment, the checkout or an image configure a scanner: every
+  `TRIVY_*`, `GITLEAKS_*` and `SYFT_*` variable is removed; trivy, gitleaks and syft run in an
+  empty folder with an empty ignore file (trivy), no `gitleaks:allow` comments honoured and no
+  ignore file (gitleaks), an empty home folder and no update check (syft); an image that holds a
+  `.gitleaks.toml` at its root stops the run.
 - It never writes into the tracked tree: everything goes under `.build/release/<version>/`.
 
 ## Decided by the builder, owner to confirm
