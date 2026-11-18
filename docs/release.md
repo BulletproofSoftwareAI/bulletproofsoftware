@@ -162,7 +162,7 @@ option that changes that.
   `TRIVY_*`, `GITLEAKS_*` and `SYFT_*` variable is removed; trivy, gitleaks and syft run in an
   empty folder with an empty ignore file (trivy), no `gitleaks:allow` comments honoured and no
   ignore file (gitleaks), an empty home folder and no update check (syft); an image that holds a
-  `.gitleaks.toml` at its root stops the run.
+  `.gitleaks.toml` or a `.gitleaksignore` at its root (a file or a link) stops the run.
 - It never writes into the tracked tree: everything goes under `.build/release/<version>/`.
 
 ## Decided by the builder, owner to confirm

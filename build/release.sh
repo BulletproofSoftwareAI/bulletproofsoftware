@@ -472,9 +472,13 @@ step_risk() {
 
 gitleaks_one() {
     note "$1 ($2)"
-    # gitleaks would read a .gitleaks.toml at the root of what it scans: the image's own.
-    [ ! -e "$3/.gitleaks.toml" ] ||
-        die "The image $1 ($2) holds a gitleaks configuration at its root, which would decide its own scan; nothing was published."
+    # gitleaks would read a .gitleaks.toml and a .gitleaksignore at the root of what it scans:
+    # the image's own. Either, as a file or as a link (even a dangling one), stops the run.
+    for _own in .gitleaks.toml .gitleaksignore; do
+        if [ -e "$3/$_own" ] || [ -L "$3/$_own" ]; then
+            die "The image $1 ($2) holds a gitleaks configuration ($_own) at its root, which would decide its own scan; nothing was published."
+        fi
+    done
     (cd "$tmpdir/empty" && gitleaks dir --no-banner --redact --exit-code 1 --ignore-gitleaks-allow \
         --gitleaks-ignore-path "$tmpdir/empty" --report-format json \
         --report-path "$work/gitleaks/$1-$2.json" "$3") ||

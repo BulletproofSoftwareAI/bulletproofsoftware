@@ -1108,6 +1108,21 @@ def test_a_gitleaks_config_inside_an_image_stops_the_scan(world):
     assert_blocked(world, proc, "gitleaks configuration")
 
 
+def test_a_gitleaks_ignore_file_inside_an_image_stops_the_scan(world):
+    # Review round 2, finding 4: gitleaks also reads <scan root>/.gitleaksignore.
+    replant(world, "init", {".gitleaksignore": b"0123abcd:etc/app.conf:generic-api-key:3\n"})
+    proc = publish_run(world)
+    assert_blocked(world, proc, "gitleaks configuration")
+
+
+@pytest.mark.parametrize("name", [".gitleaksignore", ".gitleaks.toml"])
+def test_a_gitleaks_file_that_is_a_dangling_link_stops_the_scan(checked, name):
+    (checked.work / "rootfs" / "workspace" / "arm64" / name).symlink_to("/nonexistent/x")
+    proc = run(checked, "gitleaks")
+    assert proc.returncode == 1 and "gitleaks configuration" in proc.stderr
+    assert "workspace (arm64)" in proc.stderr
+
+
 # --- private files: no access for others, no group write, no link (finding 4) -----------------
 
 @pytest.mark.parametrize("mode", [0o644, 0o604, 0o602, 0o601, 0o620, 0o660, 0o666])
