@@ -87,11 +87,12 @@ PROGRAMS: dict[str, object] = {
     f"{NODE}/libexec/memory-serve": BUILDS_ENV,
     f"{NODE}/libexec/memory-setup": BUILDS_ENV,
     f"{NODE}/services/memory/data/check": BUILDS_ENV,
-    # front: Caddy relays callers' credentials to the services by name; the home app probes
-    f"{FRONT}/etc/s6-overlay/s6-rc.d/caddy/run": CLEARS,
+    # The home app, in bphome's own container since Milestone 3 (slice S1): it probes the
+    # stores and services by name. front's Caddy has no program file of its own any more
+    # (its entrypoint is the binary): test_caddy_s_resolver_cannot_read_the_variables.
     HOME_APP: CLEARS,
     "home/bphome/probes.py": via(HOME_APP, "its sources run in the home app's process"),
-    f"{FRONT}/etc/s6-overlay/s6-rc.d/bphome/run": via(HOME_APP, "it execs the home app"),
+    f"{PY}/services/bphome/run": via(GATEWAY, "it execs the home app's launcher"),
     # workspace
     f"{WORKSPACE}/bin/healthcheck": LOOPBACK,
     f"{WORKSPACE}/libexec/bp-project-state": SENDS_NONE,
@@ -108,7 +109,24 @@ PROGRAMS: dict[str, object] = {
     "home/bphome/secretfile.py": LOCAL,
     "home/bphome/secrets.py": via(HOME_APP, "it runs in the home app's process"),
     "images/front/rootfs/opt/bp/bin/healthcheck": NO_CREDENTIAL,
-    "images/front/rootfs/opt/bp/libexec/bphome-serve": via(HOME_APP, "it starts the home app"),
+    f"{PY}/libexec/bphome-serve": via(HOME_APP, "it starts the home app"),
+    # Milestone 3's home app modules (sign-in, setup, the Ollama check and light).
+    "home/bphome/admin.py": NO_CREDENTIAL,
+    "home/bphome/audit.py": NO_CREDENTIAL,
+    "home/bphome/auth.py": LOCAL,
+    "home/bphome/csrf.py": NO_CREDENTIAL,
+    "home/bphome/gate.py": NO_CREDENTIAL,
+    "home/bphome/health.py": via(HOME_APP, "it runs in the home app's process"),
+    "home/bphome/models.py": NO_CREDENTIAL,
+    "home/bphome/ollama.py": NO_CREDENTIAL,
+    "home/bphome/ratelimit.py": LOCAL,
+    "home/bphome/sessions.py": NO_CREDENTIAL,
+    "home/bphome/setupform.py": NO_CREDENTIAL,
+    "home/bphome/store.py": LOCAL,
+    "home/bphome/totp.py": LOCAL,
+    # bphome-admin is run by hand (docker compose exec); it sends no credential anywhere.
+    f"{PY}/libexec/bphome-admin": NO_CREDENTIAL,
+    f"{PY}/services/bphome/data/check": NO_CREDENTIAL,
     "images/front/rootfs/opt/bp/libexec/ollama-relay": NO_CREDENTIAL,
     f"{INIT}/bin/healthcheck": LOCAL,
     **{f"{INIT}/lib/firststart-stores/{step}.{kind}": via(f"{INIT}/bin/init", "an init step")
@@ -531,9 +549,35 @@ def test_the_home_app_clears_the_resolver_before_its_sources_run(tmp_path, monke
         import uvicorn
     finally:
         sys.path.remove(str(REPO / "home"))
+    from bphome import setupform
     seen = []
     monkeypatch.setattr(uvicorn, "run", lambda *a, **k: seen.append(left()))
-    monkeypatch.setenv("BP_HOME_SECRETS", str(tmp_path))
+    # What Milestone 3's serve() reads before it starts: its session key (0400, as init
+    # writes it) and the placeholder list.
+    (tmp_path / "secrets").mkdir()
+    key = tmp_path / "secrets" / "session-key"
+    key.write_text(KEY)
+    key.chmod(0o400)
+    listed = tmp_path / "placeholders.txt"
+    listed.write_text("EXAMPLE-placeholder-line\n")
+    monkeypatch.setattr(setupform, "PLACEHOLDERS_FILE", str(listed))
+    monkeypatch.setenv("BP_HOME_SECRETS", str(tmp_path / "secrets"))
     plant(monkeypatch)
     assert home_app.serve() == 0
     assert seen == [[]]
+
+
+def test_caddy_s_resolver_cannot_read_the_variables():
+    """Milestone 3 made Caddy front's entrypoint, with no run script to clear the variables in.
+    Caddy is a Go binary built with CGO_ENABLED=0, which the image's build checks in Caddy's
+    own build info, so it has Go's resolver only. Go reads LOCALDOMAIN, RES_OPTIONS and
+    HOSTALIASES just to prefer the cgo resolver (src/net/conf.go, read in Go 1.27.0; the
+    image pins Go 1.26.10), which this build does not have, and never RESOLV_HOST_CONF
+    (glibc's). So no variable can turn the names Caddy relays credentials to into another
+    host; the entrypoint is the binary itself, with no shell between."""
+    text = (REPO / "images" / "front" / "Dockerfile").read_text()
+    assert "CGO_ENABLED=0 GOOS=linux" in text
+    assert "'^\tbuild\tCGO_ENABLED=0$'" in text
+    assert ('ENTRYPOINT ["/usr/bin/caddy", "run", "--config", "/etc/caddy/Caddyfile", '
+            '"--adapter", "caddyfile"]') in text
+    assert "ENV " in text and not any(name in text for name in RESOLVER)
