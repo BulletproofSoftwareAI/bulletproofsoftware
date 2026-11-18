@@ -249,11 +249,45 @@ class World:
     addresses (or an exception, or "hang"), ``routes`` a public address to a local fixture's
     port (or an exception, or "hang")."""
 
-    def __init__(self, answers: dict | None = None, routes: dict | None = None):
+    def __init__(self, answers: dict | None = None, routes: dict | None = None,
+                 own=(), ptr: dict | None = None, on_network: dict | None = None):
         self.answers = dict(answers or {})
         self.routes = dict(routes or {})
+        # egress's own addresses, as the kernel gives them: (interface, network, address or
+        # None), or the exception reading the tables raises. None of them by default.
+        self.own = own
+        # The embedded resolver: reverse answers by address, and "<name>.<network>" answers
+        # (a list, an exception, or "hang"); a name not in the map does not exist.
+        self.ptr = dict(ptr or {})
+        self.on_network = dict(on_network or {})
         self.lookups: list[str] = []
+        self.network_lookups: list[str] = []
         self.dials: list[tuple[str, int]] = []
+        self.mod = None
+
+    def interfaces(self) -> list:
+        if isinstance(self.own, BaseException):
+            raise self.own
+        return [self.mod.Own(iface, ipaddress.ip_network(net),
+                             ipaddress.ip_address(addr) if addr else None)
+                for iface, net, addr in self.own]
+
+    async def answer_of(self, table: dict, key: str):
+        answer = table.get(key)
+        if answer is None:
+            raise self.mod.NoSuchName(key)
+        if isinstance(answer, BaseException):
+            raise answer
+        if answer == "hang":
+            await asyncio.sleep(3600)
+        return list(answer)
+
+    async def reverse(self, address: str) -> list[str]:
+        return await self.answer_of(self.ptr, address)
+
+    async def network_lookup(self, name: str, version: int) -> list[str]:
+        self.network_lookups.append(name)
+        return await self.answer_of(self.on_network, name)
 
     async def resolve(self, name: str) -> list[str]:
         self.lookups.append(name)
@@ -315,8 +349,11 @@ class Run:
     def __init__(self, mod, world: World, allow=frozenset(PINNED), **limits):
         self.lines: list[str] = []
         self.world = world
+        world.mod = mod
         self.proxy = mod.Proxy(frozenset(allow), resolve=world.resolve, connect=world.connect,
-                               log=self.lines.append, **limits)
+                               interfaces=world.interfaces, reverse=world.reverse,
+                               network_lookup=world.network_lookup, log=self.lines.append,
+                               **limits)
         self.server: asyncio.AbstractServer | None = None
         self.port = 0
 
@@ -515,6 +552,393 @@ def test_a_listed_name_that_resolves_to_a_stack_service_is_refused(mod):
         [(_, _, _, reason, _, _)] = parsed(r.lines)
         assert "stack service" in reason, reason
     run(go())
+
+
+# --- egress's own networks (m4 diagnosis B; decided 2026-11-18, docs/m4-test-rules.md) -----
+#
+# Measured in egress on a fixture stack (project bp-test-48004c09719e): Docker's resolver
+# answers "front" with front's address on edge only, "front.<project>_egress-fixture" with
+# 11.0.0.20; the embedded resolver's reverse answer for each of egress's own addresses is
+# "<container>.<project>_<network>."; the C library's reverse lookup gives the container's
+# host name from /etc/hosts instead ("322073c07d95"). The worlds below are that stack.
+
+P = "bp-test-48004c09719e"
+EDGE, FIXTURE = f"{P}_edge", f"{P}_egress-fixture"
+OWN = [("eth3", "10.231.156.32/27", "10.231.156.34"), ("eth0", "11.0.0.0/24", "11.0.0.5")]
+PTR = {"10.231.156.34": [f"{P}-egress.{EDGE}."], "11.0.0.5": [f"{P}-egress.{FIXTURE}."]}
+ON_NETWORK = {f"egress.{EDGE}": ["10.231.156.34"], f"egress.{FIXTURE}": ["11.0.0.5"],
+              f"front.{EDGE}": ["10.231.156.35"], f"front.{FIXTURE}": ["11.0.0.20"]}
+BARE = {"front": ["10.231.156.35"], "egress": ["10.231.156.34"]}
+FIXTURE_LISTED = "11.0.0.10"     # fixture-listed: on egress-fixture, no stack service
+FRONT_SECOND = "11.0.0.20"       # front's address on egress-fixture, its second network
+
+
+def fixture_world(listed: list[str], ptr=None, on_network=None, own=None, routes=None):
+    return World({**BARE, LISTED: listed}, routes or {},
+                 own=OWN if own is None else own, ptr=PTR if ptr is None else ptr,
+                 on_network=ON_NETWORK if on_network is None else on_network)
+
+
+def own_network_lines(lines: list[str]) -> list[str]:
+    """The proxy's notes on an own network it cannot name (not request lines)."""
+    return [line for line in lines if re.search(r"Z own network \S+ on \S+ cannot be named ", line)]
+
+
+def request_lines(lines: list[str]) -> list[tuple]:
+    notes = own_network_lines(lines)
+    return parsed([line for line in lines if line not in notes])
+
+
+def test_a_stack_service_s_address_on_a_second_network_is_refused(mod):
+    """front's address on egress-fixture is not among the bare names' answers (front ->
+    its edge address): it is found as front.<project>_egress-fixture and refused (403)."""
+    async def go():
+        world = fixture_world([FRONT_SECOND], routes={FRONT_SECOND: 1})
+        async with Run(mod, world) as r:
+            _, _, status, _, body = await r.ask(connect_head(f"{LISTED}:443"))
+        assert (status, body) == (403, mod.REFUSAL_BODY)
+        assert world.dials == []
+        [(decision, _, _, reason, _, _)] = request_lines(r.lines)
+        assert decision == "refused" and FRONT_SECOND in reason and "stack service" in reason
+        assert own_network_lines(r.lines) == []
+        # Every stack name on every own network, and the bare names as before.
+        assert set(world.network_lookups) == {f"{n}.{net}" for n in mod.STACK_NAMES
+                                              for net in (EDGE, FIXTURE)}
+        assert set(world.lookups) == {LISTED} | set(mod.STACK_NAMES)
+    run(go())
+
+
+def test_a_neighbour_on_an_own_network_that_is_no_stack_service_still_tunnels(mod):
+    """The control, as the container suite's positive controls: fixture-listed sits on
+    egress-fixture, a network egress joins, and is no stack service: it is dialled."""
+    async def go():
+        dest, dport, _ = await destination()
+        world = fixture_world([FIXTURE_LISTED], routes={FIXTURE_LISTED: dport})
+        try:
+            async with Run(mod, world) as r:
+                reader, writer, status, _, _ = await r.ask(connect_head(f"{LISTED}:443"))
+                assert status == 200
+                assert await asyncio.wait_for(reader.readexactly(len(HELLO)), 5) == HELLO
+                writer.close()
+        finally:
+            await closed(dest)
+        assert world.dials == [(FIXTURE_LISTED, 443)]
+        assert own_network_lines(r.lines) == []
+    run(go())
+
+
+UNNAMED = {
+    "no-reverse-answer": {"11.0.0.5": None},
+    "libc-host-name": {"11.0.0.5": ["322073c07d95"]},
+    "reverse-times-out": {"11.0.0.5": "hang"},
+    "reverse-fails": {"11.0.0.5": OSError(101, "Network is unreachable")},
+    "not-docker-form": {"11.0.0.5": ["-x.bad name."]},
+    "self-check-fails": {"11.0.0.5": [f"{P}-egress.{P}_other."]},
+}
+
+
+@pytest.mark.parametrize("ptr", list(UNNAMED.values()), ids=list(UNNAMED))
+def test_an_own_network_that_cannot_be_named_is_refused_whole(mod, ptr):
+    """Fail closed: when egress-fixture's name cannot be learned (no reverse answer, the C
+    library's host-name form, a time limit, a failure, another shape, or a name whose
+    egress.<network> is not egress's address), every address in 11.0.0.0/24 is refused, even
+    one that is no stack service, and one line names the interface. Elsewhere (PUBLIC) the
+    proxy still tunnels."""
+    table = {k: v for k, v in {**PTR, **ptr}.items() if v is not None}
+
+    async def go():
+        dest, dport, _ = await destination()
+        world = fixture_world([FIXTURE_LISTED], ptr=table,
+                              routes={FIXTURE_LISTED: dport, PUBLIC: dport})
+        try:
+            async with Run(mod, world) as r:
+                _, _, status, _, body = await r.ask(connect_head(f"{LISTED}:443"))
+                world.answers[LISTED] = [PUBLIC]
+                reader, writer, second, _, _ = await r.ask(connect_head(f"{LISTED}:443"))
+                writer.close()
+        finally:
+            await closed(dest)
+        assert (status, body) == (403, mod.REFUSAL_BODY)
+        assert second == 200
+        assert world.dials == [(PUBLIC, 443)]
+        first = request_lines(r.lines)[0]
+        assert first[0] == "refused" and "11.0.0.0/24 (eth0)" in first[3], first
+        notes = own_network_lines(r.lines)
+        assert len(notes) == 1 and "11.0.0.0/24 on eth0" in notes[0], r.lines
+        # The edge network was named, so its stack names were asked; egress-fixture's not.
+        assert f"front.{EDGE}" in world.network_lookups
+        assert not [n for n in world.network_lookups if n.endswith(f".{FIXTURE}")
+                    and not n.startswith("egress.")]
+        assert says_nothing_a_client_sent(notes[0])
+    run(go())
+
+
+def says_nothing_a_client_sent(line: str) -> bool:
+    """A note on an own network says nothing a client sent (no name, no header)."""
+    return LISTED not in line and "CONNECT" not in line and "Host" not in line
+
+
+@pytest.mark.parametrize("failure", ["hang", OSError(110, "Connection timed out"),
+                                     RuntimeError("an unforeseen resolver failure")],
+                         ids=["times-out", "fails", "unforeseen"])
+def test_a_network_lookup_that_fails_refuses_not_allows(mod, failure):
+    """front.<project>_egress-fixture does not answer (a time limit or a failure, not "no
+    such name"): front's second address is refused, never dialled. A failure the proxy did
+    not foresee is its fixed 502, as for every unforeseen failure."""
+    async def go():
+        world = fixture_world([FRONT_SECOND], routes={FRONT_SECOND: 1},
+                              on_network={**ON_NETWORK, f"front.{FIXTURE}": failure})
+        async with Run(mod, world) as r:
+            _, _, status, _, body = await r.ask(connect_head(f"{LISTED}:443"))
+        assert status in (403, 502) and body == mod.REFUSAL_BODY
+        assert status == (502 if isinstance(failure, RuntimeError) else 403)
+        assert world.dials == []
+    run(go())
+
+
+def test_the_unnamed_network_is_logged_once_while_it_stays_unnamed(mod):
+    async def go():
+        world = fixture_world([PUBLIC], ptr={"10.231.156.34": PTR["10.231.156.34"]},
+                              routes={PUBLIC: 1})
+        async with Run(mod, world) as r:
+            for _ in range(3):
+                await r.ask(connect_head(f"{LISTED}:443"))
+        assert len(own_network_lines(r.lines)) == 1, r.lines
+    run(go())
+
+
+@pytest.mark.parametrize("own", [FileNotFoundError(2, "No such file or directory"),
+                                 ValueError("the route table has no header")],
+                         ids=["no-table", "unreadable-table"])
+def test_egress_refuses_when_it_cannot_read_its_own_networks(mod, own):
+    """No route table, no tunnel: refused (502), nothing dialled."""
+    async def go():
+        world = fixture_world([PUBLIC], own=own, routes={PUBLIC: 1})
+        async with Run(mod, world) as r:
+            _, _, status, _, body = await r.ask(connect_head(f"{LISTED}:443"))
+        assert (status, body) == (502, mod.REFUSAL_BODY)
+        assert world.dials == []
+        [(_, _, _, reason, _, _)] = request_lines(r.lines)
+        assert "own networks" in reason and own.__class__.__name__ in reason, reason
+    run(go())
+
+
+def test_an_own_address_the_kernel_does_not_give_refuses_its_network(mod):
+    """An on-link route with no source address of egress inside it: the network is refused
+    whole (its services cannot be asked for)."""
+    async def go():
+        world = fixture_world([FIXTURE_LISTED], own=[OWN[0], ("eth0", "11.0.0.0/24", None)],
+                              routes={FIXTURE_LISTED: 1})
+        async with Run(mod, world) as r:
+            _, _, status, _, _ = await r.ask(connect_head(f"{LISTED}:443"))
+        assert status == 403 and world.dials == []
+        assert "no address" in own_network_lines(r.lines)[0]
+    run(go())
+
+
+# egress's /proc/net/route on the fixture stack, as measured (eth3 edge with the default
+# route, eth2 agent, eth1 install, eth0 egress-fixture; trailing blanks as the kernel pads).
+ROUTE_MEASURED = (
+    "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT" + " " * 55 + "\n"
+    "eth3\t00000000\t219CE70A\t0003\t0\t0\t0\t00000000\t0\t0\t0" + " " * 79 + "\n"
+    "eth2\t009CE70A\t00000000\t0001\t0\t0\t0\tE0FFFFFF\t0\t0\t0" + " " * 79 + "\n"
+    "eth3\t209CE70A\t00000000\t0001\t0\t0\t0\tE0FFFFFF\t0\t0\t0" + " " * 79 + "\n"
+    "eth1\t409CE70A\t00000000\t0001\t0\t0\t0\tE0FFFFFF\t0\t0\t0" + " " * 79 + "\n"
+    "eth0\t0000000B\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0" + " " * 79 + "\n")
+IF_INET6_MEASURED = "00000000000000000000000000000001 01 80 10 80       lo\n"
+
+
+def test_own_networks_are_the_on_link_routes_of_the_kernel_table(mod):
+    """Up, no gateway (the default route is not a network of egress's)."""
+    assert mod.parse_route_table(ROUTE_MEASURED) == [
+        ("eth2", ipaddress.ip_network("10.231.156.0/27")),
+        ("eth3", ipaddress.ip_network("10.231.156.32/27")),
+        ("eth1", ipaddress.ip_network("10.231.156.64/27")),
+        ("eth0", ipaddress.ip_network("11.0.0.0/24"))]
+    assert mod.parse_address_table_v6(IF_INET6_MEASURED) == []
+    line = "20010db8000000010000000000000005 0c 40 00 80     eth1\n"
+    assert mod.parse_address_table_v6(IF_INET6_MEASURED + line) == [
+        mod.Own("eth1", ipaddress.ip_network("2001:db8:0:1::/64"),
+                ipaddress.ip_address("2001:db8:0:1::5"))]
+
+
+@pytest.mark.parametrize("text", [
+    "",
+    "Iface\tDestination\n" "eth0\tnothex\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n",
+    "Iface\tDestination\tGateway\n" "eth0\t0000E70A\n",
+    "Iface\tDestination\tGateway\n" "eth0\t0000E70A\t00000000\t0001\t0\t0\t0\t00FF00FF\t0\t0\t0\n",
+    "Iface\tDestination\tGateway\n" "eth0\tnothex!!\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n",
+], ids=["empty", "no-header", "short-line", "non-contiguous-mask", "not-hex"])
+def test_a_route_table_that_cannot_be_read_is_an_error(mod, text):
+    """ValueError (the request is then refused), never a shorter list of networks."""
+    with pytest.raises(ValueError):
+        mod.parse_route_table(text)
+
+
+def test_a_reverse_answer_names_a_network_only_in_docker_s_form(mod):
+    assert mod.network_candidates(f"{P}-egress.{P}_agent.") == [f"{P}_agent"]
+    # Dots are allowed in both parts: every split is a candidate, the SELF_NAME check picks.
+    assert mod.network_candidates("my.egress.net.x") == ["egress.net.x", "net.x", "x"]
+    for bad in ("322073c07d95", "", ".", "-a.b", "a..", "a.b c", "ä.b", "a/b.c"):
+        assert mod.network_candidates(bad) == [], bad
+
+
+def dns_reply(ident: int, qname: str, qtype: int, records=(), flags: int = 0x8180,
+              qd: int = 1) -> bytes:
+    def wire(name: str) -> bytes:
+        return b"".join(bytes([len(x)]) + x.encode() for x in name.rstrip(".").split(".")) + b"\0"
+    out = b"".join(v.to_bytes(2, "big") for v in (ident, flags, qd, len(records), 0, 0))
+    out += wire(qname) + qtype.to_bytes(2, "big") + b"\0\1"
+    for rtype, rdata in records:
+        out += b"\xc0\x0c" + rtype.to_bytes(2, "big") + b"\0\1" + (600).to_bytes(4, "big")
+        out += len(rdata).to_bytes(2, "big") + rdata
+    return out
+
+
+def ptr_rdata(name: str) -> bytes:
+    return b"".join(bytes([len(x)]) + x.encode() for x in name.rstrip(".").split(".")) + b"\0"
+
+
+REV = "5.0.0.11.in-addr.arpa"
+
+
+def test_dns_answers_reads_the_embedded_resolver_s_reply(mod):
+    ptr = f"{P}-egress.{FIXTURE}."
+    reply = dns_reply(7, REV, 12, [(12, ptr_rdata(ptr))])
+    assert mod.dns_answers(reply, 7, REV, 12) == [ptr]
+    a = dns_reply(9, f"front.{FIXTURE}", 1, [(1, bytes([11, 0, 0, 20])), (5, b"\0")])
+    assert mod.dns_answers(a, 9, f"front.{FIXTURE}", 1) == ["11.0.0.20"]
+    assert mod.dns_answers(dns_reply(9, "x.y", 1), 9, "x.y", 1) == []
+    with pytest.raises(mod.NoSuchName):
+        mod.dns_answers(dns_reply(9, "x.y", 1, flags=0x8183), 9, "x.y", 1)
+
+
+@pytest.mark.parametrize("reply", [
+    dns_reply(7, REV, 12, flags=0x8182),                   # SERVFAIL
+    dns_reply(7, REV, 12, flags=0x8380),                   # truncated
+    dns_reply(8, REV, 12),                                 # another query's identifier
+    dns_reply(7, REV, 12, flags=0x0100),                   # a query, not a reply
+    dns_reply(7, "6.0.0.11.in-addr.arpa", 12),             # another question
+    dns_reply(7, REV, 1),                                  # another type
+    dns_reply(7, REV, 12, qd=0),
+    dns_reply(7, REV, 12, [(12, b"\xc0\xff")]),            # a pointer out of the reply
+    dns_reply(7, REV, 12, [(12, b"\x05ab")]),              # a cut label
+    dns_reply(7, REV, 12, [(12, b"\xc0\x0c")])[:-1],        # a cut record
+    b"\0\7\x81",
+], ids=["servfail", "truncated", "other-id", "not-a-reply", "other-question", "other-type",
+        "no-question", "bad-pointer", "cut-label", "cut-record", "short"])
+def test_dns_answers_refuses_anything_but_a_plain_answer(mod, reply):
+    with pytest.raises(mod.DnsFailure):
+        mod.dns_answers(reply, 7, REV, 12)
+
+
+def test_dns_answers_survives_a_pointer_loop(mod):
+    reply = dns_reply(7, REV, 12, [(12, b"\x01a\xc0\x00")])
+    loop = reply[:12] + b"\xc0\x0c" + reply[12:]
+    with pytest.raises(mod.DnsFailure):
+        mod.dns_name(b"\xc0\x00", 0)
+    with pytest.raises(mod.DnsFailure):
+        mod.dns_answers(loop, 7, REV, 12)
+
+
+class FakeResolver:
+    """A UDP resolver on loopback: answers each query with ``reply(query)``, after first
+    sending one datagram with another identifier."""
+
+    def __init__(self, reply):
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.settimeout(0.2)
+        self.address = self.sock.getsockname()
+        self.reply = reply
+        self.queries: list[bytes] = []
+        self.running = True
+        self.thread = threading.Thread(target=self.loop, daemon=True)
+        self.thread.start()
+
+    def loop(self):
+        while self.running:
+            try:
+                data, peer = self.sock.recvfrom(4096)
+            except OSError:
+                continue
+            self.queries.append(data)
+            ident = int.from_bytes(data[:2], "big")
+            self.sock.sendto(((ident + 1) % 65536).to_bytes(2, "big") + b"\x81\x80" + b"\0" * 8, peer)
+            answer = self.reply(data)
+            if answer is not None:
+                self.sock.sendto(answer, peer)
+
+    def close(self):
+        self.running = False
+        self.thread.join(5)
+        self.sock.close()
+
+
+def test_the_reverse_lookup_asks_the_embedded_resolver_directly(mod, monkeypatch):
+    """system_reverse asks EMBEDDED_DNS (never the C library, which answers from /etc/hosts)
+    for the address's reverse name; a datagram with another identifier is ignored."""
+    ptr = f"{P}-egress.{FIXTURE}."
+
+    def reply(query: bytes) -> bytes:
+        ident = int.from_bytes(query[:2], "big")
+        return dns_reply(ident, REV, 12, [(12, ptr_rdata(ptr))])
+
+    server = FakeResolver(reply)
+    monkeypatch.setattr(mod, "EMBEDDED_DNS", server.address)
+    try:
+        got = asyncio.run(asyncio.wait_for(mod.system_reverse("11.0.0.5"), 5))
+    finally:
+        server.close()
+    assert got == [ptr]
+    [query] = server.queries
+    assert query[2:4] == b"\x01\x00" and b"\x015\x010\x010\x0211\x07in-addr\x04arpa\0" in query
+
+
+def test_a_network_lookup_asks_a_or_aaaa_of_the_embedded_resolver(mod, monkeypatch):
+    def reply(query: bytes) -> bytes | None:
+        ident = int.from_bytes(query[:2], "big")
+        qtype = int.from_bytes(query[-4:-2], "big")
+        if qtype == 1:
+            return dns_reply(ident, f"front.{FIXTURE}", 1, [(1, bytes([11, 0, 0, 20]))])
+        return dns_reply(ident, f"front.{FIXTURE}", 28, flags=0x8183)
+
+    server = FakeResolver(reply)
+    monkeypatch.setattr(mod, "EMBEDDED_DNS", server.address)
+    try:
+        got = asyncio.run(asyncio.wait_for(mod.system_network_lookup(f"front.{FIXTURE}", 4), 5))
+        with pytest.raises(mod.NoSuchName):
+            asyncio.run(asyncio.wait_for(mod.system_network_lookup(f"front.{FIXTURE}", 6), 5))
+    finally:
+        server.close()
+    assert got == ["11.0.0.20"]
+
+
+def test_a_resolver_that_never_answers_is_a_time_limit_not_an_answer(mod, monkeypatch):
+    server = FakeResolver(lambda query: None)
+    monkeypatch.setattr(mod, "EMBEDDED_DNS", server.address)
+    try:
+        with pytest.raises(asyncio.TimeoutError):
+            asyncio.run(asyncio.wait_for(mod.system_reverse("11.0.0.5"), 0.5))
+    finally:
+        server.close()
+
+
+def test_the_shipped_proxy_learns_its_networks_from_the_kernel_and_docker_s_resolver(mod):
+    """Constants only: the kernel's tables, Docker's embedded resolver, its own compose name.
+    The process uses these defaults (amain builds Proxy(allow) with nothing else)."""
+    assert mod.ROUTE_TABLE == "/proc/net/route"
+    assert mod.ADDRESS_TABLE_V6 == "/proc/net/if_inet6"
+    assert mod.EMBEDDED_DNS == ("127.0.0.11", 53)
+    assert mod.SELF_NAME == "egress" and mod.SELF_NAME in mod.STACK_NAMES
+    proxy = mod.Proxy(frozenset())
+    assert proxy.interfaces is mod.system_interfaces
+    assert proxy.reverse is mod.system_reverse
+    assert proxy.network_lookup is mod.system_network_lookup
+    amain = ast.get_source_segment(PROXY.read_text(), next(
+        n for n in ast.parse(PROXY.read_text()).body
+        if isinstance(n, ast.AsyncFunctionDef) and n.name == "amain"))
+    assert "proxy = Proxy(allow)\n" in amain
 
 
 @pytest.mark.parametrize("answer, route, status, needle", [

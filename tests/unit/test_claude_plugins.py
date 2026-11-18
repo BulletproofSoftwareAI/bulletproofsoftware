@@ -36,6 +36,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import seed_marketplace as sm  # noqa: E402
 from test_seed_marketplace import plan, stage  # noqa: E402
 
+# What Claude Code 2.1.317 printed in the -workspace image with no network (captured
+# 2026-11-18, docs/m4-test-rules.md), byte for byte.
+CAPTURED = Path(__file__).resolve().parent / "fixtures" / "claude-2.1.317"
 NAMES = ["conductor-kernel", "conductor-dev", "context-guard", "governance",
          "bulletproof-orchestrator", "validation-gate"]
 CLAUDE_ENV = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": "/home/bp",
@@ -69,30 +72,35 @@ elif args[:2] == ["plugin", "install"]:
 else:
     key = " ".join(args[:2])
 time.sleep(ctl.get("sleep", {}).get(key, 0))
+COMMAND = {"marketplace add": "marketplace-add"}.get(key, key.split(" ")[0])
+def compact(obj):
+    return json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
 if key in ctl.get("fail", {}):
     rc, message = ctl["fail"][key]
-    print(json.dumps({"command": key, "outcome": "failed", "message": message}))
-    print("fake claude: " + message, file=sys.stderr)
+    print(compact({"command": COMMAND, "outcome": "failed", "message": message,
+                   "failureCode": "test"}))
+    print("\u2718 " + message, file=sys.stderr)
     sys.exit(rc)
 if key == "marketplace add":
     if not any(m["path"] == args[3] for m in state["markets"]):
         state["markets"].append({"name": "bulletproof", "source": "directory", "path": args[3],
                                  "installLocation": args[3]})
     save("state.json", state)
-    print("Adding marketplace...")
-    print(json.dumps({"command": "marketplace-add", "outcome": ctl.get("add_outcome", "ok"),
-                      "marketplace": "bulletproof", "message": "Successfully added marketplace"}))
+    out = compact({"command": "marketplace-add", "outcome": ctl.get("add_outcome", "ok"),
+                   "marketplace": "bulletproof",
+                   "message": "Successfully added marketplace: bulletproof (declared in user settings)"})
 elif key == "marketplace list":
-    print(json.dumps(ctl.get("markets", state["markets"])))
+    out = json.dumps(ctl.get("markets", state["markets"]), indent=2)
 elif key.startswith("install "):
     if args[2] not in state["installed"]:
         state["installed"].append(args[2])
     save("state.json", state)
-    print(json.dumps({"command": "install", "outcome": "ok", "pluginId": args[2],
-                      "message": "Successfully installed plugin: " + args[2]}))
+    out = compact({"command": "install", "outcome": "ok", "plugin": args[2], "pluginId": args[2],
+                   "scope": "user",
+                   "message": "Successfully installed plugin: " + args[2] + " (scope: user)"})
 elif key == "plugin list":
     market = state["markets"][0]["path"]
-    out = []
+    entries = []
     for pid in state["installed"]:
         name = pid.split("@")[0]
         folder = os.path.join(market, "plugins", name)
@@ -104,13 +112,29 @@ elif key == "plugin list":
         entry.update(ctl.get("patch", {}).get(name, {}))
         for drop in ctl.get("drop", {}).get(name, []):
             entry.pop(drop, None)
-        out.append(entry)
-    out += ctl.get("extra_entries", [])
-    out = [e for e in out if e["id"].split("@")[0] not in ctl.get("hide", [])]
-    print(json.dumps(out))
+        entries.append(entry)
+    entries += ctl.get("extra_entries", [])
+    entries = [e for e in entries if e["id"].split("@")[0] not in ctl.get("hide", [])]
+    out = json.dumps(entries, indent=2)
 else:
     print("fake claude: unknown command " + " ".join(args), file=sys.stderr)
     sys.exit(1)
+# Claude Code 2.1.317's own words (tests/unit/fixtures/claude-2.1.317), the seed's path and
+# the plugin asked for put in; or a test's raw stdout.
+if key in ctl.get("replay", {}):
+    with open(ctl["replay"][key]) as f:
+        text = f.read().replace("/opt/bp/claude-seed", ctl["seed"])
+    if key.startswith("install "):
+        text = text.replace("conductor-kernel@bulletproof", args[2])
+    sys.stdout.write(text)
+elif key in ctl.get("stdout", {}):
+    sys.stdout.write(ctl["stdout"][key])
+else:
+    print(out)
+if key in ctl.get("replay_stderr", {}):
+    with open(ctl["replay_stderr"][key]) as f:
+        sys.stderr.write(f.read())
+sys.exit(ctl.get("exit", {}).get(key, 0))
 '''
 
 
@@ -378,6 +402,105 @@ def test_claude_code_messages_are_one_flat_line(mod, world, capsys):
     err = capsys.readouterr().err
     assert "\x1b" not in err and "\x07" not in err
     assert err.count("\n") == 1 and err.rstrip().endswith("...")
+
+
+# --- Claude Code 2.1.317's own answers (captured) --------------------------------------------
+
+
+def captured(name: str) -> str:
+    return (CAPTURED / name).read_text()
+
+
+def test_the_captured_answers_are_one_json_document_each(mod):
+    """2.1.317 prints each --json answer as the whole of stdout: one line for add and install,
+    an indented array for the lists, whose last line alone ("]") is no JSON (what S5's
+    last-line reading stopped at)."""
+    for name in ("marketplace-add.stdout", "marketplace-add-again.stdout", "install.stdout",
+                 "install-again.stdout", "install-failed.stdout",
+                 "marketplace-add-failed.stdout"):
+        text = captured(name)
+        assert text.count("\n") == 1 and text.endswith("}\n"), name
+        assert isinstance(mod.json_output(text), dict), name
+    assert mod.json_output(captured("marketplace-add.stdout"))["command"] == "marketplace-add"
+    assert mod.json_output(captured("install.stdout"))["pluginId"] == "conductor-kernel@bulletproof"
+    failed = mod.json_output(captured("install-failed.stdout"))
+    assert (failed["outcome"], failed["failureCode"]) == ("failed", "not_found")
+    assert mod.json_output(captured("marketplace-list-none.stdout")) == []
+    [market] = mod.json_output(captured("marketplace-list.stdout"))
+    assert market == {"name": "bulletproof", "source": "directory",
+                      "path": "/opt/bp/claude-seed/marketplace",
+                      "installLocation": "/opt/bp/claude-seed/marketplace"}
+    plugins = mod.json_output(captured("plugin-list.stdout"))
+    assert sorted(e["id"] for e in plugins) == sorted(f"{n}@bulletproof" for n in NAMES)
+    assert all(e["scope"] == "user" and e["enabled"] is True and e["readFromFolder"]
+               .startswith("/opt/bp/claude-seed/marketplace/plugins/") for e in plugins)
+    for name in ("marketplace-list.stdout", "plugin-list.stdout"):
+        assert captured(name).rstrip().splitlines()[-1] == "]"
+
+
+@pytest.mark.parametrize("again", [False, True], ids=["first-start", "next-start"])
+def test_a_run_on_the_captured_answers_succeeds(mod, world, capsys, again):
+    """The fake replays 2.1.317's own add, marketplace list and install answers (the seed's
+    path and the plugin's id put in); a repeat start's "already on disk" and "already
+    installed" answers pass as well."""
+    world.control(seed=str(world.seed), replay={
+        "marketplace add": str(CAPTURED / ("marketplace-add-again.stdout" if again
+                                           else "marketplace-add.stdout")),
+        "marketplace list": str(CAPTURED / "marketplace-list.stdout"),
+        **{f"install {n}@bulletproof": str(CAPTURED / ("install-again.stdout" if again
+                                                       else "install.stdout"))
+           for n in NAMES}})
+    assert mod.run(settings(mod, world)) == 0, capsys.readouterr()
+    assert world.argvs() == expected_argvs(world)
+    assert capsys.readouterr().out.splitlines()[-1] == (
+        "bp-claude-plugins: 6 plugins installed at their locked versions, offline")
+
+
+def test_a_captured_failure_is_reported_in_claude_code_s_words(mod, world, capsys):
+    world.control(seed=str(world.seed),
+                  replay={"install governance@bulletproof": str(CAPTURED / "install-failed.stdout")},
+                  replay_stderr={"install governance@bulletproof":
+                                 str(CAPTURED / "install-failed.stderr")},
+                  exit={"install governance@bulletproof": 1})
+    assert mod.run(settings(mod, world)) == 1
+    err = capsys.readouterr().err
+    assert "installing governance@bulletproof failed (exit 1): Plugin \"nonexistent-zz\" not " \
+           "found in marketplace" in err, err
+    assert world.argvs() == expected_argvs(world)[:6]
+
+
+OK_ADD = captured("marketplace-add.stdout")
+ODD_SHAPES = {
+    "add-progress-line-first": ("marketplace add", "Adding marketplace...\n" + OK_ADD, 1,
+                                "unknown shape"),
+    "add-nothing": ("marketplace add", "", 1, "unknown shape: nothing"),
+    "add-text-after": ("marketplace add", OK_ADD + "done\n", 1, "unknown shape"),
+    "add-another-command": ("marketplace add", OK_ADD.replace("marketplace-add", "install"), 1,
+                            "unknown shape"),
+    "add-no-outcome": ("marketplace add", '{"command":"marketplace-add"}\n', 1, "unknown shape"),
+    "add-a-list": ("marketplace add", "[]\n", 1, "unknown shape"),
+    "install-another-plugin": ("install conductor-kernel@bulletproof",
+                               captured("install.stdout").replace("conductor-kernel", "governance"),
+                               3, "unknown shape"),
+    "list-last-line-only": ("marketplace list", 'Listing...\n[{"name": "bulletproof"}]\n', 2,
+                            "printed no JSON list"),
+    "list-an-object": ("marketplace list", "{}\n", 2, "printed no JSON list"),
+    "list-of-strings": ("marketplace list", '["bulletproof"]\n', 2, "printed no JSON list"),
+    "list-cut-short": ("marketplace list", "[\n  {\n", 2, "printed no JSON list"),
+    "plugins-two-documents": ("plugin list", "[]\n[]\n", 9, "printed no JSON list"),
+}
+
+
+@pytest.mark.parametrize("key, stdout, runs, needle", list(ODD_SHAPES.values()),
+                         ids=list(ODD_SHAPES))
+def test_an_answer_of_an_unknown_shape_is_refused(mod, world, capsys, key, stdout, runs, needle):
+    """Strict reading: an answer that is not exactly the pinned version's shape stops the
+    install there (exit 1), with what Claude Code printed shown on one line."""
+    world.control(stdout={key: stdout})
+    assert mod.run(settings(mod, world)) == 1
+    err = capsys.readouterr().err
+    assert needle in err and err.count("\n") == 1, err
+    assert world.argvs() == expected_argvs(world)[:runs]
 
 
 # --- what got installed --------------------------------------------------------------------
