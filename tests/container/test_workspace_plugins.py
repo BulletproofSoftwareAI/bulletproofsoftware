@@ -154,8 +154,14 @@ def test_governance_venv_imports_offline_and_is_found_without_a_variable():
     prefix, yaml_version, _numpy = proc.stdout.split()
     assert prefix in ("/usr/local/governance-venv", "/opt/bp/governance/venv"), proc.stdout
     assert yaml_version == "6.0.3", proc.stdout
+    # Every name pip and setuptools install (the package, its dist-info, the bin/pip* scripts,
+    # pkg_resources, _distutils_hack and its .pth); not 'pip*', which also matches pydantic's
+    # own pydantic/experimental/pipeline.py and its bytecode.
+    installers = ("-name pip -o -name 'pip-*' -o -name pip3 -o -name 'pip3.*' "
+                  "-o -name setuptools -o -name 'setuptools-*' -o -name pkg_resources "
+                  "-o -name _distutils_hack -o -name distutils-precedence.pth")
     proc = terminal(image, ["/bin/sh", "-c",
-                            "find /opt/bp/governance \\( -name 'pip*' -o -name 'setuptools*' \\) "
+                            f"find /opt/bp/governance \\( {installers} \\) "
                             "-print; find /opt/bp/governance ! -type l \\( ! -user 0 -o -perm -0002 "
                             "-o -perm -0020 \\) -print; readlink /usr/local/governance-venv"])
     assert proc.returncode == 0, proc.stderr
@@ -182,7 +188,7 @@ def claude_code():
     try:
         stack.up()
         stack.wait_healthy()
-        run = stack.run("claude-install", [], timeout_s=1800)
+        run = stack.run("claude-install", [], timeout_s=1800, aliases=True)
         assert run.returncode == 0, run.stdout + run.stderr
         yield stack
     finally:
