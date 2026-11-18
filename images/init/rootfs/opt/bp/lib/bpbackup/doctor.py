@@ -25,6 +25,8 @@ from __future__ import annotations
 import subprocess
 from typing import Callable
 
+from .layout import COMPOSE
+
 VOLUME_CHECK = "/opt/bp/lib/firststart/00-volume-check.sh"
 VOLUME_LIST = "/opt/bp/etc/volume-mounts"
 # The backups volume, where the tools mount it (init does not: review finding 3).
@@ -42,7 +44,7 @@ CGROUP_FILES = {
 }
 # cgroup v1 states "no limit" as a number near 2^63.
 V1_UNLIMITED = 1 << 60
-STATUS_LINE = "docker compose exec -T bphome /opt/bp/libexec/bp status"
+STATUS_LINE = f"{COMPOSE} exec -T bphome /opt/bp/libexec/bp status"
 
 
 def _read(path: str) -> str | None:

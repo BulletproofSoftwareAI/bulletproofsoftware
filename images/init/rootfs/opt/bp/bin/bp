@@ -12,7 +12,8 @@ The owner never calls it directly; each use is one compose command:
 
 docs/backup.md says what each prints. The code is /opt/bp/lib/bpbackup (cli.py lists every
 subcommand and the exit codes); the rows it works through are /opt/bp/etc/backup-table.
-`bp status` is the home app's: docker compose exec -T bphome /opt/bp/libexec/bp status.
+`bp status` is the home app's:
+docker compose --env-file images.lock exec -T bphome /opt/bp/libexec/bp status.
 """
 
 from __future__ import annotations

@@ -162,7 +162,8 @@ def test_anything_but_status_is_the_usage(home, argv):
     _client, collector, clock, fakes = home
     code, lines, err = bp_status(collector, clock, argv=argv)
     assert code == 2 and lines == [] and err.startswith("usage: bp status\n")
-    assert "docker compose --profile tools run --rm backup | restore | doctor" in err
+    assert ("docker compose --env-file images.lock --profile tools run --rm backup | restore "
+            "| doctor") in err
     assert sum(fake.calls for fake in fakes.values()) == 0
 
 
@@ -265,7 +266,7 @@ def test_doctor_prints_each_check_and_what_it_cannot_check(tmp_path):
         "\n"
         "Ollama:\n"
         "  not checked: doctor has no network. The Ollama check is the ollama line of:\n"
-        "    docker compose exec -T bphome /opt/bp/libexec/bp status\n")
+        "    docker compose --env-file images.lock exec -T bphome /opt/bp/libexec/bp status\n")
 
 
 def test_doctor_warns_about_a_bind_mount_and_too_little_memory(tmp_path):

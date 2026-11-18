@@ -2,11 +2,16 @@
 
 What the owner runs (README, docs/backup.md), each a compose one-shot of the tools profile:
 
-  backup          docker compose --profile tools run --rm backup
-  restore         BP_RESTORE_FILE=<archive> docker compose --profile tools run --rm restore
-                  docker compose --profile tools run --rm restore-stores
-  archives        docker compose --profile tools run --rm -T archive list | get <a> | put <a>
-  doctor          docker compose --profile tools run --rm doctor
+  backup    docker compose --env-file images.lock --profile tools run --rm backup
+  restore   BP_RESTORE_FILE=<archive> docker compose --env-file images.lock --profile tools
+              run --rm restore
+            docker compose --env-file images.lock --profile tools run --rm restore-stores
+  archives  docker compose --env-file images.lock --profile tools run --rm -T archive
+              list | get <a> | put <a>
+  doctor    docker compose --env-file images.lock --profile tools run --rm doctor
+
+Every command it prints for the owner is built on layout.COMPOSE and layout.TOOLS, so it
+can be typed as it stands (review 1, finding 8).
 
 and what those one-shots and the ones they depend on run:
 
@@ -24,7 +29,8 @@ and what those one-shots and the ones they depend on run:
   bp version
 
 bp status is not here: the lights and their collector live in the home app, so it runs in
-bphome's container (docker compose exec -T bphome /opt/bp/libexec/bp status).
+bphome's container (docker compose --env-file images.lock exec -T bphome
+/opt/bp/libexec/bp status).
 
 Environment, read only where named: BP_RESTORE_FILE (restore begin: the archive's file
 name); BP_BACKUP_NAME and BP_BACKUP_SKIP=1 (backup begin: an unattended run's archive name,
@@ -46,17 +52,17 @@ from dataclasses import dataclass, field
 from typing import BinaryIO, Callable, Mapping, TextIO
 
 from . import archive, doctor, files, qdrant, restore, table
-from .layout import BACKUPS, USAGE, VERSION_FILE, BpError, read_version, utc_text, volume_path
+from .layout import (BACKUPS, COMPOSE, TOOLS, USAGE, VERSION_FILE, BpError, read_version,
+                     utc_text, volume_path)
 from .table import FILE_KINDS
 
 PROG = "bp"
-ENV_FILE_HINT = "docker compose --env-file images.lock"
 USAGE_TEXT = (
     "usage: bp backup [begin] | export <service> | restore [begin | stores] | "
     "import <service> | import-store <service> | archive list | archive get <name> | "
     "archive put <name> | doctor | version")
 STATUS_HINT = ("bp status runs in the home app's container, where the lights are: "
-               "docker compose exec -T bphome /opt/bp/libexec/bp status")
+               + doctor.STATUS_LINE)
 SECRET_NOTE = ("the archive holds every secret of this install and is not encrypted; it is "
                "in the backups volume, which no service mounts. A copy taken out of the "
                "volume is yours to protect")
@@ -172,9 +178,9 @@ def _backup(ctx: Context, say) -> int:
 def _restore_begin(ctx: Context, say) -> int:
     name = ctx.env.get("BP_RESTORE_FILE") or ""
     if not name:
-        raise BpError("name the archive to restore: BP_RESTORE_FILE=<archive> docker compose "
-                      "--profile tools run --rm restore (bp archive list shows the archives "
-                      "in the backups volume)", USAGE)
+        raise BpError(f"name the archive to restore: BP_RESTORE_FILE=<archive> {TOOLS} run "
+                      f"--rm restore ({TOOLS} run --rm -T archive list shows the archives in "
+                      f"the backups volume)", USAGE)
     rows = table.load(ctx.table)
     record, continued = restore.begin(ctx.backups, name, read_version(ctx.version_file), rows)
     manifest = record["manifest"]
@@ -200,7 +206,7 @@ def _restore(ctx: Context, say) -> int:
     say(f"sha256 {done['sha256']}")
     say(f"restored: {_rows_text(done['files'])}")
     say(f"fresh, and loaded next: {_rows_text(done['stores'])}")
-    say(f"next: {ENV_FILE_HINT} --profile tools run --rm restore-stores")
+    say(f"next: {TOOLS} run --rm restore-stores")
     return 0
 
 
@@ -214,7 +220,7 @@ def _restore_stores(ctx: Context, say) -> int:
     done = restore.finish_stores(ctx.backups, table.load(ctx.table))
     say(f"loaded: {_rows_text(done['stores'])}")
     say(f"the restore of {done['archive']} is complete; start the stack: "
-        f"{ENV_FILE_HINT} up -d")
+        f"{COMPOSE} up -d")
     return 0
 
 
@@ -229,16 +235,18 @@ def _archive(ctx: Context, args: list[str], say) -> int:
     if len(args) == 2 and args[0] == "get":
         out = ctx.binary_out if ctx.binary_out is not None else sys.stdout.buffer
         if getattr(out, "isatty", lambda: False)():
-            raise BpError("an archive is not written to a terminal: redirect the output to a "
-                          "file, and pass -T to docker compose run", USAGE)
+            raise BpError(f"an archive is not written to a terminal: redirect the output to "
+                          f"a file, with -T: {TOOLS} run --rm -T archive get <name> > <name>",
+                          USAGE)
         size = archive.get(ctx.backups, args[1], out)
         say(f"sent {args[1]} ({size} bytes)")
         return 0
     if len(args) == 2 and args[0] == "put":
         source = ctx.stdin if ctx.stdin is not None else sys.stdin.buffer
         if getattr(source, "isatty", lambda: False)():
-            raise BpError("an archive is read from standard input: redirect a file into the "
-                          "command, and pass -T to docker compose run", USAGE)
+            raise BpError(f"an archive is read from standard input: redirect a file into the "
+                          f"command, with -T: {TOOLS} run --rm -T archive put <name> < <name>",
+                          USAGE)
         size, digest = archive.put(ctx.backups, args[1], source)
         say(f"stored {args[1]} ({size} bytes) in the backups volume")
         say(f"sha256 {digest}")

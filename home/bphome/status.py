@@ -1,6 +1,6 @@
 """bp status: every light, as the home page shows it, on a terminal (plan Task 8.2).
 
-    docker compose exec -T bphome /opt/bp/libexec/bp status
+    docker compose --env-file images.lock exec -T bphome /opt/bp/libexec/bp status
 
 It runs in the home app's container, as its own user, because the lights live here: the
 table (lights.LIGHTS), their sources (probes.default_sources) and the page's view of them
@@ -38,8 +38,8 @@ from .health import Light
 
 NAME = "bp"
 USAGE = (f"usage: {NAME} status\n"
-         f"       (backup, restore and doctor are compose one-shots: docker compose --profile "
-         f"tools run --rm backup | restore | doctor)")
+         f"       (backup, restore and doctor are compose one-shots: docker compose "
+         f"--env-file images.lock --profile tools run --rm backup | restore | doctor)")
 
 
 def line(light: Light) -> str:

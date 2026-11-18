@@ -1146,3 +1146,59 @@ def test_what_the_owner_is_shown_is_printed_by_the_command_he_runs(site, fresh):
     guide = (be.REPO_ROOT / "docs" / "backup.md").read_text()
     restore_block = guide[guide.index("bp restore: bp-1.4.0-"):]
     assert restore_block.splitlines()[1].strip() == "bp restore: sha256 6f1c...e2a9"
+
+
+# Every file of Task 8.2 whose strings reach the owner: the init image's bp and its library,
+# and bp status in the home app.
+HINT_SOURCES = sorted((be.BP_ROOT / "lib" / "bpbackup").glob("*.py")) + [
+    be.BP_ROOT / "bin" / "bp", be.REPO_ROOT / "home" / "bphome" / "status.py"]
+ENV_FILE = " --env-file images.lock"
+
+
+def compose_hints(path) -> list[tuple[int, str]]:
+    """(line, problem) for each compose command in a string of ``path`` the owner could not
+    type as it stands: compose without the env file (BP_INIT_IMAGE:? then stops it), or
+    `run` and `logs` of a one-shot without the tools profile. A string built on
+    layout.COMPOSE must not go on with run or logs: that is layout.TOOLS."""
+    import ast
+    problems = []
+    for node in ast.walk(ast.parse(path.read_text())):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            text = node.value
+            at = text.find("docker compose")
+            while at >= 0:
+                rest = text[at + len("docker compose"):]
+                if not rest.startswith(ENV_FILE):
+                    problems.append((node.lineno, "no --env-file: " + text[at:at + 60]))
+                elif rest[len(ENV_FILE):].lstrip().startswith(("run ", "logs ")):
+                    problems.append((node.lineno, "no --profile tools: " + text[at:at + 60]))
+                at = text.find("docker compose", at + 1)
+        if isinstance(node, ast.JoinedStr):
+            for left, right in zip(node.values, node.values[1:]):
+                name = getattr(left, "value", None)
+                name = getattr(name, "id", None) or getattr(name, "attr", None)
+                if isinstance(left, ast.FormattedValue) and name in ("COMPOSE", "ENV_FILE_HINT") \
+                        and isinstance(right, ast.Constant) \
+                        and str(right.value).lstrip().startswith(("run ", "logs ")):
+                    problems.append((node.lineno, f"{name} then {right.value[:30]!r}"))
+    return problems
+
+
+@pytest.mark.parametrize("path", HINT_SOURCES, ids=[p.name for p in HINT_SOURCES])
+def test_every_compose_command_the_code_prints_can_be_typed(path):
+    """Review 1, finding 8: a hint the owner copies must work as it is."""
+    assert compose_hints(path) == []
+
+
+def test_the_three_hints_of_finding_8_are_commands(site, fresh, tmp_path):
+    from bpbackup import doctor
+    assert doctor.STATUS_LINE == f"{layout.COMPOSE} exec -T bphome /opt/bp/libexec/bp status"
+    code, out = fresh.bp("restore", "begin")
+    assert code == 2 and (f"BP_RESTORE_FILE=<archive> {layout.TOOLS} run --rm restore "
+                          f"({layout.TOOLS} run --rm -T archive list shows the archives") \
+        in out, out
+    (fresh.volume("home-data") / "kept.txt").write_text("already here\n")
+    name = site.backup()
+    site.copy_archive_to(fresh, name)
+    results = fresh.phase_one(name)
+    assert f"({layout.TOOLS} logs restore-home)" in results["init"][1], results["init"]

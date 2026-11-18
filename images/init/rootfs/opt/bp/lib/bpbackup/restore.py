@@ -45,7 +45,8 @@ import time
 from typing import Callable
 
 from . import archive, files, qdrant
-from .layout import RESTORE, WAITED, BpError, Refused, is_temporary, remove_tree, write_atomic
+from .layout import (RESTORE, TOOLS, WAITED, BpError, Refused, is_temporary, remove_tree,
+                     write_atomic)
 from .table import FILE_KINDS, STORE_KINDS, Row
 
 FRESH, REFUSED_MARK, DONE = ".fresh", ".refused", ".done"
@@ -128,7 +129,7 @@ def _wait_for_all(backups: str, row: Row, rows: list[Row], wait_s: float,
         refused = [r.service for r in saved if _has(backups, r.service + REFUSED_MARK)]
         if refused:
             raise Refused(f"nothing was written to {row.target}: the restore was refused for "
-                          f"{', '.join(refused)} (docker compose logs restore-{refused[0]})")
+                          f"{', '.join(refused)} ({TOOLS} logs restore-{refused[0]})")
         if all(_has(backups, r.service + FRESH) or _has(backups, r.service + DONE)
                for r in saved):
             return

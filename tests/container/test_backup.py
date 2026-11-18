@@ -600,7 +600,8 @@ def test_archives_are_out_of_reach_of_every_service_and_doctor_reports(stack):
     assert re.search(r"Docker offers [0-9.]+ GiB of memory; the design needs 8 GB", out), out
     assert re.search(r"this container's memory limit: (none set|[0-9]+)\n", out), out
     assert re.search(r"this container's pids limit: (none set|[0-9]+)\n", out), out
-    assert "docker compose exec -T bphome /opt/bp/libexec/bp status" in out
+    assert "docker compose --env-file images.lock exec -T bphome /opt/bp/libexec/bp status" \
+        in out
     assert (doctor.returncode == 1) == ("WARNING" in out), out
     # Doctor can read none of the volumes it mounts.
     reads = subprocess.run(
