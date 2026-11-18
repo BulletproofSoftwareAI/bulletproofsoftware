@@ -52,8 +52,8 @@ from dataclasses import dataclass, field
 from typing import BinaryIO, Callable, Mapping, TextIO
 
 from . import archive, doctor, files, qdrant, restore, table
-from .layout import (BACKUPS, COMPOSE, TOOLS, USAGE, VERSION_FILE, BpError, read_version,
-                     utc_text, volume_path)
+from .layout import (BACKUPS, COMPOSE, TOOLS, USAGE, VERSION_FILE, BpError, part_modes,
+                     read_version, utc_text, volume_path)
 from .table import FILE_KINDS
 
 PROG = "bp"
@@ -137,10 +137,10 @@ def _export(ctx: Context, service: str, say) -> int:
     if row.kind == "pg-dump":
         raise BpError(f"{service} (pg-dump) is saved by its own one-shot on the Postgres "
                       f"image (compose.yaml, backup-{service}), not by bp export", USAGE)
-    part = archive.new_part(ctx.backups, service)
+    part = archive.new_part(ctx.backups, service, row.target)
     if row.kind in FILE_KINDS:
         counts = files.export(ctx.volume(row.target), part, sqlite=row.kind == "sqlite",
-                              service=service)
+                              service=service, file_mode=part_modes(row.target)[1])
         extra = (f", {counts['sqlite_databases']} SQLite "
                  f"{'database' if counts['sqlite_databases'] == 1 else 'databases'} through "
                  f"SQLite's backup" if row.kind == "sqlite" else "")

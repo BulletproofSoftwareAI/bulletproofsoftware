@@ -33,10 +33,10 @@ import os
 import stat
 
 from . import strictar
-from .layout import (ARCHIVE_NAME, CHUNK, COMPLETE, MODE_ARCHIVE, MODE_PART, PART_FILE, RESTORE,
+from .layout import (ARCHIVE_NAME, CHUNK, COMPLETE, MODE_ARCHIVE, PART_FILE, RESTORE,
                      RUN_NAME, STAGING, SUFFIX, UTC_TEXT, BpError, Refused, is_temporary,
                      make_dir, open_regular, real_dir, remove_tree, utc_stamp, utc_text,
-                     version_key, write_atomic)
+                     part_modes, version_key, write_atomic)
 from .strictar import FILE, Member
 from .table import NAME, Row
 
@@ -121,11 +121,12 @@ def part_dir(backups: str, service: str, folder: str = STAGING) -> str:
     return os.path.join(backups, folder, service)
 
 
-def new_part(backups: str, service: str) -> str:
-    """This exporter's own, empty part folder (an older one of its own is replaced)."""
+def new_part(backups: str, service: str, target: str) -> str:
+    """This exporter's own, empty part folder (an older one of its own is replaced), with
+    the folder mode of the row's target (layout.part_modes)."""
     path = part_dir(backups, service)
     remove_tree(path)
-    make_dir(path)
+    make_dir(path, part_modes(target)[0])
     return path
 
 
@@ -551,8 +552,10 @@ def _unpack_stream(capped: _Capped, backups: str, version: str, rows: list[Row])
                     + (manifest["_count"] + 4) * 2 * strictar.BLOCK)
     restore = os.path.join(backups, RESTORE)
     make_dir(restore)
+    # check_rows made each row's target the table's, so the secrets part is known here.
+    modes = {row["service"]: part_modes(row["target"]) for row in manifest["rows"]}
     for row in manifest["rows"]:
-        make_dir(os.path.join(restore, row["service"]))
+        make_dir(os.path.join(restore, row["service"]), modes[row["service"]][0])
     position = 0
     for member, data in members:
         if position >= len(expected):
@@ -576,7 +579,7 @@ def _unpack_stream(capped: _Capped, backups: str, version: str, rows: list[Row])
                 digest.update(chunk)
                 out.write(chunk)
             out.flush()
-            os.fchmod(out.fileno(), MODE_PART)
+            os.fchmod(out.fileno(), modes[service][1])
             os.fsync(out.fileno())
         if digest.hexdigest() != entry["sha256"]:
             raise Refused(f"the archive's {service}/{entry['name']} does not have the SHA-256 "

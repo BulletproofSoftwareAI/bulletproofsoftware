@@ -255,10 +255,12 @@ class _Exporter:
 
 
 def export(volume: str, part: str, sqlite: bool = False,
-           uid: int | None = None, service: str | None = None) -> dict:
+           uid: int | None = None, service: str | None = None,
+           file_mode: int = MODE_PART) -> dict:
     """Save the volume mounted at ``volume`` as ``part``/files.tar (and meta.json), then
-    mark the part complete. ``part`` exists and is this exporter's own. Returns the counts.
-    BpError names what could not be saved; nothing is marked complete then."""
+    mark the part complete; each file is ``file_mode`` (layout.part_modes). ``part`` exists
+    and is this exporter's own. Returns the counts. BpError names what could not be saved;
+    nothing is marked complete then."""
     uid = os.geteuid() if uid is None else uid
     try:
         root_fd = os.open(volume, DIR_FLAGS)
@@ -277,7 +279,7 @@ def export(volume: str, part: str, sqlite: bool = False,
                 raise BpError("cannot save " + volume + ": " + "; ".join(work.problems))
             writer.close()
             out.flush()
-            os.fchmod(out.fileno(), MODE_PART)
+            os.fchmod(out.fileno(), file_mode)
             os.fsync(out.fileno())
         os.replace(tmp, os.path.join(part, TAR))
     except BaseException:
@@ -291,8 +293,8 @@ def export(volume: str, part: str, sqlite: bool = False,
     counts = {"entries": work.entries, "bytes": work.bytes, "sqlite_databases": work.databases,
               "root": {"mode": stat.S_IMODE(root.st_mode), "uid": root.st_uid,
                        "gid": root.st_gid}}
-    write_atomic(part, META, (json.dumps(counts, sort_keys=True) + "\n").encode())
-    write_atomic(part, COMPLETE, b"")
+    write_atomic(part, META, (json.dumps(counts, sort_keys=True) + "\n").encode(), file_mode)
+    write_atomic(part, COMPLETE, b"", file_mode)
     return counts
 
 

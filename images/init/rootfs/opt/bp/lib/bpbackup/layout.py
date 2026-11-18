@@ -31,6 +31,12 @@ VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
 # and new entries keep that group. A part file: its writer, and the group to read.
 MODE_DIR = 0o2770
 MODE_PART = 0o640
+# The secrets part (the row whose target is secrets: init's) is written and read by uid
+# 7000 alone, in backup and in restore, so it is kept from the tools' group: no other
+# one-shot can read, replace or remove it (review 1, finding 10).
+PRIVATE_TARGET = "secrets"
+MODE_PRIVATE_DIR = 0o700
+MODE_PRIVATE_PART = 0o600
 MODE_ARCHIVE = 0o600
 COMPLETE = "complete"
 CHUNK = 1024 * 1024
@@ -111,10 +117,17 @@ def real_dir(path: str, what: str) -> None:
         raise BpError(f"{what} {path} is not a directory")
 
 
-def make_dir(path: str) -> None:
-    """A folder of the backups volume, MODE_DIR whatever the umask."""
+def part_modes(target: str) -> tuple[int, int]:
+    """(folder mode, file mode) of the part of the row whose target is ``target``."""
+    if target == PRIVATE_TARGET:
+        return MODE_PRIVATE_DIR, MODE_PRIVATE_PART
+    return MODE_DIR, MODE_PART
+
+
+def make_dir(path: str, mode: int = MODE_DIR) -> None:
+    """A folder of the backups volume, ``mode`` (MODE_DIR) whatever the umask."""
     os.mkdir(path, 0o700)
-    os.chmod(path, MODE_DIR)
+    os.chmod(path, mode)
 
 
 def remove_tree(path: str) -> bool:

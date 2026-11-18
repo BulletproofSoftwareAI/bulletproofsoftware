@@ -83,17 +83,39 @@ def test_archive_name_mode_layout_and_manifest(site):
         in site.log.getvalue()
 
 
-def test_parts_are_0640_in_a_setgid_folder_while_a_run_is_open(site):
+def test_parts_are_0640_in_a_setgid_folder_while_a_run_is_open(site, fresh):
+    """Every part but the secrets part is 0640 in a 2770 folder: the tools' group reads
+    it. The secrets part (init's, target secrets) is uid 7000's alone, 0600 in a 0700
+    folder, while it is saved and while it is restored: only 7000 writes and reads it, so
+    no other one-shot can read, replace or remove it (review 1, finding 10)."""
     assert site.bp("backup", "begin")[0] == 0
     staging = site.backups / layout.STAGING
     assert mode(staging) == 0o2770
     for service in ("init", "events", "home", "qdrant"):
         assert site.bp("export", service)[0] == 0
         part = staging / service
-        assert mode(part) == 0o2770, service
+        private = service == "init"
+        assert mode(part) == (0o700 if private else 0o2770), service
         names = sorted(p.name for p in part.iterdir())
         assert "complete" in names and not [n for n in names if n.startswith(".")], names
-        assert {mode(p) for p in part.iterdir()} == {0o640}, service
+        assert {mode(p) for p in part.iterdir()} == {0o600 if private else 0o640}, service
+    for service in ("events", "home", "qdrant"):
+        assert site.bp("export", service)[0] == 0
+    site.postgres_part()
+    code, out = site.bp("backup")
+    assert code == 0, out
+    name = next(p.name for p in site.backups.iterdir() if p.name.endswith(".tar.zst"))
+    site.copy_archive_to(fresh, name)
+    code, out = fresh.bp("restore", "begin", env={"BP_RESTORE_FILE": name})
+    assert code == 0, out
+    unpacked = fresh.backups / layout.RESTORE
+    for part in unpacked.iterdir():
+        if not part.is_dir():
+            continue
+        private = part.name == "init"
+        assert mode(part) == (0o700 if private else 0o2770), part.name
+        assert {mode(p) for p in part.iterdir()} == {0o600 if private else 0o640}, part.name
+    assert (unpacked / "init").is_dir()
 
 
 def test_the_sqlite_database_is_one_consistent_copy_of_a_live_writer(site, tmp_path):

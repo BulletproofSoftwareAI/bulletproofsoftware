@@ -23,6 +23,8 @@ No container of the stack can read every volume, none runs as root, and none can
 
 What is saved is one table in the init image, `images/init/rootfs/opt/bp/etc/backup-table`: one row per service that keeps data and one row per volume. `bp` holds no service name of its own. A compose volume or a service without a row fails the offline suite (`tests/unit/test_backup_table.py`).
 
+While a run is open its parts are in `.staging` (backup) or `.restore` (restore) of the same volume: 0640 with group 7020, except the part that holds every secret, which is 0600 in a folder only user 7000 can open.
+
 The archives live in the named volume `backups`. Its root belongs to user 7000 and group 7020 with mode 2770, and every archive is mode 0600, owned by user 7000. Only the one-shots of the `tools` profile mount the volume, and only they carry group 7020. No other service mounts it. That includes `init` and `firststart`: they run as user 7000 on every start, and with the volume mounted they could read every archive. `doctor` makes the bind-mount check of the volume instead.
 
 ## What is in an archive
