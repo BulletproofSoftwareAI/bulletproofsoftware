@@ -369,6 +369,10 @@ MANAGED_BREAKS = {
     "async": (lambda d: _first_hook(d).update({"async": True}), "does not have exactly"),
     "two-hooks-in-entry": (lambda d: d["hooks"]["PreToolUse"][0]["hooks"].append(
         dict(_first_hook(d))), "is not one matcher with one hook"),
+    # (S6 review) hooks of a type sorted() cannot take: a refusal, not a traceback.
+    "hooks-a-number": (lambda d: d.update(hooks=5), "not exactly one PreToolUse list: 5"),
+    "hooks-a-list-of-objects": (lambda d: d.update(hooks=[{"a": 1}, {"b": 2}]),
+                                "not exactly one PreToolUse list"),
 }
 
 
