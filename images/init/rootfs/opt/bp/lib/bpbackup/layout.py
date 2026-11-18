@@ -96,6 +96,10 @@ def utc_text(now: float) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
 
 
+# What utc_text writes, and the only `created` a restore prints (review 1, finding 6).
+UTC_TEXT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+
+
 def real_dir(path: str, what: str) -> None:
     """BpError unless ``path`` is a directory and not a link."""
     try:

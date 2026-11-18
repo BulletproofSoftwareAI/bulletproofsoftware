@@ -34,9 +34,9 @@ import stat
 
 from . import strictar
 from .layout import (ARCHIVE_NAME, CHUNK, COMPLETE, MODE_ARCHIVE, MODE_PART, PART_FILE, RESTORE,
-                     RUN_NAME, STAGING, SUFFIX, BpError, Refused, is_temporary, make_dir,
-                     open_regular, real_dir, remove_tree, utc_stamp, utc_text, version_key,
-                     write_atomic)
+                     RUN_NAME, STAGING, SUFFIX, UTC_TEXT, BpError, Refused, is_temporary,
+                     make_dir, open_regular, real_dir, remove_tree, utc_stamp, utc_text,
+                     version_key, write_atomic)
 from .strictar import FILE, Member
 from .table import NAME, Row
 
@@ -405,6 +405,11 @@ def check_manifest(manifest: object, version: str) -> dict:
     if newer:
         raise Refused(f"the archive was written by version {theirs}, which is newer than this "
                       f"image ({version}); restore it with that version or a later one")
+    # bp restore prints it: only the form utc_text writes, never the maker's own text.
+    created = manifest.get("created")
+    if type(created) is not str or not UTC_TEXT.fullmatch(created):
+        raise Refused("the archive's manifest names no creation time in the form "
+                      "2026-11-18T11:06:40Z")
     rows = manifest.get("rows")
     if type(rows) is not list:
         raise Refused("the archive's manifest lists no rows")
