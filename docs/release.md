@@ -184,10 +184,11 @@ option that changes that.
 ## If a run fails after it pushed
 
 The script stops at the first problem. Before the first push nothing has left this Mac: fix the
-cause and run it again. After a push it ends with one line naming every tag it pushed
-(`already pushed: ghcr.io/...-init:1.0.0 ...`), and nothing more was signed or drafted. Those
-tags must go before the next attempt, because the next run would push the same version again
-over them, and a user could pull them meanwhile.
+cause and run it again. After a push, every stop (a later push, the registry check, a
+signature, its verification, the draft) ends with one line naming every tag it pushed
+(`already pushed: ghcr.io/...-init:1.0.0 ...`), every image it signed (`Already signed: ...`),
+and whether a draft release may exist. Those must go before the next attempt, because the next
+run would push the same version again over them, and a user could pull them meanwhile.
 
 - **Delete each pushed tag.** The images go to `ghcr.io/bulletproofsoftware-ai/`, the
   namespace of the GitHub **user** account `bulletproofsoftware-ai` (not of the organisation

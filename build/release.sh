@@ -869,6 +869,7 @@ signing_config() {
 push_images() {
     pin_tags "before the push"
     pushed_tags=
+    signed_refs=
     for _role in $ROLES; do
         say "Pushing ${REGISTRY}$_role:$version"
         if ! tag_names_checked "$_role"; then
@@ -884,9 +885,26 @@ push_images() {
     done
 }
 
-# die_after_push WHAT: stop once tags are on ghcr.io. Say which, and that they must go.
+# die_after_push WHAT [draft]: stop once tags are on ghcr.io. Say which tags, which images are
+# signed (each signature is a version tagged sha256-<digest>.sig in the same package), whether
+# a draft release may exist, and that all of it must go. Every stop after the first push comes
+# through here.
 die_after_push() {
-    die "$1; already pushed:$pushed_tags. Nothing was signed and no release was drafted. Delete those tags on ghcr.io before running this again (docs/release.md, 'If a run fails after it pushed')."
+    _what="$1; already pushed:$pushed_tags."
+    if [ -n "$signed_refs" ]; then
+        _what="$_what Already signed:$signed_refs."
+    else
+        _what="$_what Nothing was signed."
+    fi
+    if [ "${2-}" = draft ]; then
+        _what="$_what A draft release v$version may have been made part of the way: delete it on GitHub."
+    else
+        _what="$_what No release was drafted."
+    fi
+    if [ -n "$signed_refs" ]; then
+        die "$_what Delete those tags and their signatures' .sig versions on ghcr.io before running this again (docs/release.md, 'If a run fails after it pushed')."
+    fi
+    die "$_what Delete those tags on ghcr.io before running this again (docs/release.md, 'If a run fails after it pushed')."
 }
 
 # verify_registry_digests: what the registry now serves under each tag is the manifest list
@@ -907,11 +925,12 @@ sign_images() {
         say "Signing ${REGISTRY}$_role@$(digest_of "$_role")"
         if [ "$BP_COSIGN_MODE" = key ]; then
             run_cosign sign --yes --key "$BP_COSIGN_KEY" "${REGISTRY}$_role@$(digest_of "$_role")" ||
-                die "cosign could not sign $_role; no release was drafted."
+                die_after_push "cosign could not sign $_role (perhaps part of the way)"
         else
             run_cosign sign --yes "${REGISTRY}$_role@$(digest_of "$_role")" ||
-                die "cosign could not sign $_role; no release was drafted."
+                die_after_push "cosign could not sign $_role (perhaps part of the way)"
         fi
+        signed_refs="$signed_refs ${REGISTRY}$_role@$(digest_of "$_role")"
     done
 }
 
@@ -920,12 +939,12 @@ verify_signatures() {
         if [ "$BP_COSIGN_MODE" = key ]; then
             run_cosign verify --key "$BP_COSIGN_PUBLIC_KEY" \
                 "${REGISTRY}$_role@$(digest_of "$_role")" >/dev/null ||
-                die "The signature of $_role does not verify; no release was drafted."
+                die_after_push "The signature of $_role does not verify"
         else
             run_cosign verify --certificate-identity "$BP_COSIGN_IDENTITY" \
                 --certificate-oidc-issuer "$BP_COSIGN_ISSUER" \
                 "${REGISTRY}$_role@$(digest_of "$_role")" >/dev/null ||
-                die "The signature of $_role does not verify; no release was drafted."
+                die_after_push "The signature of $_role does not verify"
         fi
         note "$_role: signature verified"
     done
@@ -952,7 +971,7 @@ draft_release() {
     fi
     run_gh release create "v$version" --repo "$GH_REPO" --draft --target "$commit" \
         --title "v$version" --notes-file "$_out/notes.md" "$@" ||
-        die "The draft release could not be created; the images are pushed and signed."
+        die_after_push "The draft release could not be created" draft
 }
 
 step_publish() {

@@ -167,7 +167,12 @@ esac
 COSIGN = r'''
 case "$1" in
   version) echo "GitVersion:    v2.4.1";;
-  sign|verify) exit "$(cat "$STUB/cosign-exit")";;
+  sign|verify)
+    # $STUB/cosign-fails-on names a role whose signing fails while the others succeed.
+    if [ "$1" = sign ] && [ -s "$STUB/cosign-fails-on" ]; then
+      case "$*" in *"bulletproofsoftware-$(cat "$STUB/cosign-fails-on")@"*) exit 1;; esac
+    fi
+    exit "$(cat "$STUB/cosign-exit")";;
   *) exit 64;;
 esac
 '''
@@ -178,7 +183,7 @@ case "$1" in
   auth) [ "$2" = status ] && exit "$(cat "$STUB/gh-auth-exit")"; exit 64;;
   api) [ "$(cat "$STUB/gh-api-exit")" = 0 ] || { echo "HTTP 502" >&2; exit "$(cat "$STUB/gh-api-exit")"; }
     cat "$STUB/releases";;
-  release) :;;
+  release) [ "$2" = create ] && exit "$(cat "$STUB/gh-create-exit")"; :;;
   *) exit 64;;
 esac
 '''
@@ -304,7 +309,8 @@ def make_world(tmp_path):
     passing = {name: "pass" for name in GUARDS}
     (stubdir / "junit.xml").write_text(junit(passing))
     (stubdir / "junit-smoke.xml").write_text(junit({"test_lights_all_green_after_setup": "pass"}))
-    for name in ("trivy-exit", "gitleaks-exit", "cosign-exit", "gh-auth-exit", "pytest-exit"):
+    for name in ("trivy-exit", "gitleaks-exit", "cosign-exit", "gh-auth-exit", "pytest-exit",
+                 "gh-create-exit"):
         (stubdir / name).write_text("0\n")
     (stubdir / "gh-api-exit").write_text("0\n")
     (stubdir / "releases").write_text("v0.9.0\n")  # the tag names of the releases, drafts included
@@ -974,6 +980,46 @@ def test_a_registry_digest_that_differs_from_the_lock_stops_before_signing(check
     assert proc.returncode == 1 and "front" in proc.stderr and "registry" in proc.stderr
     assert not any(t in ("cosign", "gh") and a.startswith(("sign", "release create"))
                    for t, a in calls(checked))
+
+
+ALL_TAGS = " ".join(f"{NAME}{r}:{VERSION}" for r in ROLES)
+
+
+def signed(roles) -> str:
+    return " ".join(f"{NAME}{r}@{DIGEST[r]}" for r in roles)
+
+
+def test_a_signing_failure_names_the_pushed_tags_and_the_signatures_made(checked):
+    # Review of the follow-up, finding 5: init and python-services are signed, workspace fails.
+    (checked.stub / "cosign-fails-on").write_text("workspace")
+    proc = publish_run(checked, "publish")
+    assert proc.returncode == 1 and "cosign could not sign workspace" in proc.stderr
+    assert f"already pushed: {ALL_TAGS}." in proc.stderr
+    assert f"Already signed: {signed(['init', 'python-services'])}" in proc.stderr
+    assert "No release was drafted" in proc.stderr and "Delete those tags and their" in proc.stderr
+
+
+def test_a_signature_that_fails_to_verify_names_the_pushed_tags_and_every_signature(checked):
+    (checked.stub / "cosign-exit").write_text("0\n")
+    stub_verify_fails = checked.stub / "cosign-fails-on"
+    stub_verify_fails.unlink(missing_ok=True)
+    # Signing succeeds; then every verify fails.
+    (checked.bin / "cosign").unlink()
+    stub(checked.bin / "cosign", 'case "$1" in version) echo "v2.4.1";; sign) exit 0;; '
+                                 'verify) exit 1;; *) exit 64;; esac\n', "cosign")
+    proc = publish_run(checked, "publish")
+    assert proc.returncode == 1 and "does not verify" in proc.stderr
+    assert f"already pushed: {ALL_TAGS}." in proc.stderr
+    assert f"Already signed: {signed(ROLES)}" in proc.stderr
+
+
+def test_a_draft_that_fails_says_it_may_exist_half_made(checked):
+    (checked.stub / "gh-create-exit").write_text("1\n")
+    proc = publish_run(checked, "publish")
+    assert proc.returncode == 1 and "draft release could not be created" in proc.stderr
+    assert f"already pushed: {ALL_TAGS}." in proc.stderr
+    assert f"Already signed: {signed(ROLES)}" in proc.stderr
+    assert f"draft release v{VERSION} may have been made part of the way" in proc.stderr
 
 
 def test_a_signature_that_does_not_verify_stops_before_the_release(checked):
