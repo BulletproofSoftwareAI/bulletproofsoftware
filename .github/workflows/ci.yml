@@ -15,14 +15,27 @@ permissions:
   contents: read
 jobs:
   offline:
-    runs-on: ubuntu-latest
+    # Where it runs (the owner's ruling, 2026-11-18): on his self-hosted runner when the repository
+    # variable BP_RUNNER_LINUX_SUDO names one, GitHub-hosted otherwise. Only a push, or a pull
+    # request whose head repository is positively this repository, may use the variable; a fork,
+    # any other head repository and a deleted (null) one fail closed to GitHub-hosted, so outside
+    # code never reaches his machine. The job has no condition key, so the required check is never
+    # skipped. tests/build/test_ci_workflow.py pins this line and evaluates it.
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.BP_RUNNER_LINUX_SUDO || 'ubuntu-latest' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           # The one Python the images ship (build/wolfi-python.lock).
           python-version: '3.14'
+      - name: Docker client and Compose, when the runner has none
+        # The owner's runner image ships no docker client; the goldens need `docker compose config`
+        # (no daemon). Exact pins, checked by SHA-256; a no-op where docker compose already works.
+        run: |
+          sh build/ci_docker_cli.sh
       - name: Tool versions
         # The compose goldens and the shellcheck tests depend on these; a missing tool fails here.
         run: |
@@ -39,5 +52,7 @@ jobs:
           git ls-files -z '*.py' | xargs -0 python -m compileall -q
       - name: Tests
         # Blocking: the offline suite needs no services, so a failure is a real failure.
+        # ci_two_groups.sh only gives the job's user the second group that the group-enforcement
+        # tests demand (the owner's runner user has one); with two groups it is a plain exec.
         run: |
-          python -m pytest -q -m "not container"
+          sh build/ci_two_groups.sh python -m pytest -q -m "not container"
