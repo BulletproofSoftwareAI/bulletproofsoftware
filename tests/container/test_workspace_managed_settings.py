@@ -209,7 +209,7 @@ def installed():
     try:
         stack.up()
         stack.wait_healthy()
-        run = stack.run("claude-install", [], timeout_s=1800)
+        run = stack.run("claude-install", [], timeout_s=1800, aliases=True)
         assert run.returncode == 0, run.stdout + run.stderr
         yield stack
     finally:

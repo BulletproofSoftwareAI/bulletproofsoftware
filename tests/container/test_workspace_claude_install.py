@@ -137,13 +137,14 @@ def test_claude_code_not_in_image_layers(tmp_path):
 @pytest.fixture(scope="module")
 def installed():
     """The test stack, healthy, then one run of the real installer (the claude-install service,
-    one-off, as compose runs it: its user, network, volume and entrypoint); yields the stack and
-    the run's output. Torn down with its volumes."""
+    one-off, as compose runs it: its user, network, volume and entrypoint, and its name on the
+    install network, which egress's gateway admits it by: --use-aliases, as `up` gives it);
+    yields the stack and the run's output. Torn down with its volumes."""
     stack = Stack(new_project_name())
     try:
         stack.up()
         stack.wait_healthy()
-        run = stack.run(SERVICE, [], timeout_s=1800)
+        run = stack.run(SERVICE, [], timeout_s=1800, aliases=True)
         yield stack, run
     finally:
         stack.down()
@@ -290,7 +291,7 @@ def test_claude_install_second_start_makes_no_request(installed):
     stack, run = installed
     assert run.returncode == 0, run.stderr
     before = egress_lines(stack)
-    again = stack.run(SERVICE, [], timeout_s=600)
+    again = stack.run(SERVICE, [], timeout_s=600, aliases=True)
     assert again.returncode == 0, again.stdout + again.stderr
     assert "already installed" in again.stdout, again.stdout
     assert egress_lines(stack) == before

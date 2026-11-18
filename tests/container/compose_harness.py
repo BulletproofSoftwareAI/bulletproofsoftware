@@ -738,15 +738,22 @@ class Stack:
 
     def run(self, service: str, cmd: list[str], user: str | None = None,
             entrypoint: str | None = None, timeout_s: float = 300,
-            stdin: str | None = None) -> subprocess.CompletedProcess:
+            stdin: str | None = None, aliases: bool = False) -> subprocess.CompletedProcess:
         """Run ``cmd`` in a new, removed-after container of ``service`` (no dependencies).
-        ``stdin`` is fed to it, as for ``compose`` (seeding a value without an argv)."""
+        ``stdin`` is fed to it, as for ``compose`` (seeding a value without an argv).
+
+        ``aliases``: the container holds the service's name on its networks
+        (``--use-aliases``), as the container ``up`` starts does. Without it, `compose run`
+        gives none, so a gateway that admits a peer by its compose name (egress's
+        BP_GATEWAY_ALLOW lists claude-install) cannot resolve it and closes the connection."""
         self._check_service(service)
         args = ["run", "--rm", "--no-deps", "-T"]
         if user is not None:
             args += ["-u", user]
         if entrypoint is not None:
             args += ["--entrypoint", entrypoint]
+        if aliases:
+            args.append("--use-aliases")
         return self.compose(*args, service, *cmd, timeout_s=timeout_s, stdin=stdin)
 
     def seed(self, volume: str, script: str, data: bytes | None = None,
