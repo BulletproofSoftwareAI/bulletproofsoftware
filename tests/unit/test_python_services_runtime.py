@@ -1992,6 +1992,13 @@ def test_the_last_oom_stays_as_a_note_after_a_restart_that_holds(start_gateway, 
                   check="echo 'svc: ok: fine'", probe=True)
     gw = start_gateway("svc", services, target=port, BP_GATEWAY_STABLE_RUN="1",
                        script=gateway_reading(tmp_path, cg))
+    # No request before the first run's exit is classified: with BP_GATEWAY_SETTLE=0 a
+    # request runs the check at once, and a check that starts before the fake's bump and
+    # ends before its `kill -9` claims the rise, as the gateway must for any rise seen while
+    # a check ran (Task 2.11 review 1). The fake leaves that gap (the bump's Python exits,
+    # then the shell kills itself); the kernel raises oom_kill in the call that sends the
+    # SIGKILL. The Linux runner lost this race on 2026-11-18.
+    wait_until(lambda: "; restart 1 in " in gw.stderr(), timeout_s=20)
 
     def green():
         status, report = services_report(gw)
