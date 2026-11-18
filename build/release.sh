@@ -534,11 +534,22 @@ step_placeholders() {
             # where it stands as a value: a whole line; the value of a secret-like key
             # (pass, pw, secret, token, key, auth, cred, in any case), quoted and followed by
             # anything, or unquoted and followed by a space, ;, #, & or the line's end; or the
-            # whole text of an element with such a name. Not as a quoted word in code or an
-            # HTML attribute such as type="password", which this repo's own home app ships.
-            printf '^["%s]?%s["%s]?[[:space:]]*$\n' "$_quote" "$_value" "$_quote" \
-                >>"$tmpdir/placeholders.value"
+            # whole text of an element with such a name. Also: the password of a URL
+            # (://user:VALUE@), the last field of a line of five or more fields split by
+            # colons (a .pgpass line), and VALUE after requirepass, Bearer, Basic, SECRET_KEY
+            # or a --flag with a secret-like name, separated by spaces. Not as a quoted word in
+            # code or an HTML attribute such as type="password", which this repo's own home
+            # app ships.
             {
+                printf '^[[:space:]]*["%s]?%s["%s]?[[:space:]]*$\n' "$_quote" "$_value" "$_quote"
+                printf '://[^/@:[:space:]]*:%s@\n' "$_value"
+                printf '^([^:]*:){4,}["%s]?%s["%s]?[[:space:]]*$\n' "$_quote" "$_value" "$_quote"
+            } >>"$tmpdir/placeholders.value"
+            {
+                printf '(SECRET_KEY|requirepass|bearer|basic)[[:space:]]+["%s]?%s([^A-Za-z0-9_-]|$)\n' \
+                    "$_quote" "$_value"
+                printf -- '--[A-Za-z0-9_.-]*%s[[:space:]]+["%s]?%s([^A-Za-z0-9_-]|$)\n' "$SECRET_KEY" \
+                    "$_quote" "$_value"
                 printf '%s["%s]?[[:space:]]*[=:][[:space:]]*["%s]%s["%s]\n' "$SECRET_KEY" \
                     "$_quote" "$_quote" "$_value" "$_quote"
                 printf '%s["%s]?[[:space:]]*[=:][[:space:]]*%s([[:space:];#&]|$)\n' "$SECRET_KEY" \

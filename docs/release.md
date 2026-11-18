@@ -181,15 +181,26 @@ The plan is silent or contradicts itself on these; each choice is the one that p
    BP_SCRUB_PATTERNS, which this change does not create. Without it that job fails.
 6. **Placeholder matching**: a value of 12 characters or more is searched for anywhere. The
    short generic ones (`admin`, `password`, `memory`, `changeme`) count where they stand as a
-   value: a whole line; the value of a key that looks like a secret (containing pass, pw,
-   secret, token, key, auth or cred, in any case), quoted, or unquoted and followed by a space,
-   `;`, `#`, `&` or the end of the line; or the whole text of an XML element with such a name.
+   value: a whole line, indented or not; the value of a key that looks like a secret
+   (containing pass, pw, secret, token, key, auth or cred, in any case), quoted, or unquoted
+   and followed by a space, `;`, `#`, `&` or the end of the line; the whole text of an XML
+   element with such a name; the password of a URL (`://user:VALUE@`); the last field of a line
+   with four or more colons (a `.pgpass` line); and the word after `requirepass`, `Bearer`,
+   `Basic`, `SECRET_KEY` or a `--flag` with a secret-like name, separated by spaces.
    That catches `{"password": "changeme",`, `{"pw":"admin"}`, `pass: changeme  # default`,
-   `<password>changeme</password>` and `--password=admin --x`. They do not count as any quoted
+   `<password>changeme</password>`, `--password=admin --x`, `--password changeme`,
+   `postgresql://bp:changeme@db:5432/bp`, `db:5432:*:bp:changeme`, `requirepass changeme`,
+   `Authorization: Bearer memory` and an indented `  changeme`. They do not count as any quoted
    word, or after any `=` or `:`: this repo's own home app, which ships in an image, holds
    `type="password"`, `ACCOUNT = "admin"` and `password=password` (a variable), and those
    rules would stop every release. A test runs the scan over the repo's own `home/` and
    `images/` and must find nothing.
+   **Still not caught**, by that choice: a short placeholder as the value of a key that does
+   not look like a secret (`x = changeme`, `user: admin`, `DB_USER=admin`, `mode = admin`);
+   inside a JSON or YAML list (`["changeme"]`, `- changeme`); as a positional argument
+   (`createuser bp changeme`); after a header or keyword not named above (`X-Api-Key: memory`
+   is caught by its key, `Digest changeme` is not); and a short placeholder in a binary file
+   unless one of these shapes appears in it. The long placeholders are caught anywhere.
 7. **image-risk scans the exported filesystem** (`trivy rootfs`), not `trivy image`, so each
    platform is scanned for certain and the scan needs no daemon.
 8. **The licence inventory lists, it does not block.**

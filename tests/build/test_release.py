@@ -643,6 +643,18 @@ def plant_in_export(world, text: str) -> None:
     "DB_PASSWORD='memory'; export DB_PASSWORD\n",
     "conn = connect(user='bp', password='password')\n",
     "<secretKey>admin</secretKey>\n",
+    # Review round 2, finding 1: the six forms that passed the round-1 rules.
+    "DATABASE_URL=postgresql://bp:changeme@db:5432/bp\n",   # a password in a URL
+    "db:5432:*:bp:changeme\n",                              # a .pgpass line
+    "requirepass changeme\n",                               # valkey/redis configuration
+    "exec app --password changeme --x\n",                   # --flag VALUE
+    "Authorization: Bearer memory\n",                       # an HTTP header
+    "  changeme\n",                                         # an indented YAML value
+    # and a few neighbours of those forms
+    "SECRET_KEY admin\n",
+    "Authorization: Basic changeme\n",
+    "redis://:admin@valkey:6379/0\n",
+    "\tpassword\n",
 ])
 def test_a_short_placeholder_set_as_a_secret_mid_line_blocks(checked, line):
     plant_in_export(checked, line)
@@ -665,6 +677,12 @@ def test_a_short_placeholder_set_as_a_secret_mid_line_blocks(checked, line):
     "key: changemeplease\n",
     'token = "memory-cache"\n',
     "The admin sets a password; memory is cheap.\n",
+    "https://admin.example.org:8443/path\n",                 # a host, not a password in a URL
+    "postgresql://bp:changemeplease@db/bp\n",
+    "a:b:c:d:administrator\n",
+    "--password-file /run/secrets/pw\n",
+    "Bearer memorystore\n",
+    "  - admin_tools\n",
 ])
 def test_a_short_placeholder_word_that_is_not_a_secret_value_passes(checked, line):
     plant_in_export(checked, line)
