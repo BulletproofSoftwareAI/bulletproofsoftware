@@ -357,9 +357,27 @@ def _descend(root_fd: int, parts: list[bytes], member: Member) -> int:
     return fd
 
 
-def scan(tar_path: str, uid: int | None = None, max_members: int = MAX_MEMBERS) -> dict:
+def _default_gid(root_fd: int) -> int:
+    """The group a new entry of the volume gets: the root's when it is setgid, else ours."""
+    info = os.fstat(root_fd)
+    return info.st_gid if info.st_mode & stat.S_ISGID else os.getegid()
+
+
+def restorable_groups(volume: str) -> set[int]:
+    """The groups restore_into can give an entry of ``volume``: the one a new entry gets,
+    and every group this process is in (fchown to any other is refused)."""
+    root_fd = os.open(volume, DIR_FLAGS)
+    try:
+        return {_default_gid(root_fd), os.getegid(), *os.getgroups()}
+    finally:
+        os.close(root_fd)
+
+
+def scan(tar_path: str, uid: int | None = None, max_members: int = MAX_MEMBERS,
+         groups: set[int] | None = None) -> dict:
     """Read a files part from end to end and write nothing: every member is one strictar
-    accepts, is owned by ``uid`` (this process's), and sits in a folder the tar created
+    accepts, is owned by ``uid`` (this process's), has a group of ``groups`` when they are
+    given (restorable_groups: review 1, finding 13), and sits in a folder the tar created
     before it, never below a link; no folder comes twice and no name is both a folder and a
     link. Returns the counts. A restore scans every part before any volume is written, so
     an archive that is refused changes nothing. (A regular file named twice is not found
@@ -372,6 +390,9 @@ def scan(tar_path: str, uid: int | None = None, max_members: int = MAX_MEMBERS) 
     with os.fdopen(open_regular(tar_path), "rb") as source:
         for member, _data in strictar.read(source, max_members, links=True):
             _check_member(member, uid)
+            if groups is not None and member.gid not in groups:
+                raise Refused(f"the archive gives {member.shown} the group {member.gid}; this "
+                              f"restore is not in that group and cannot give it")
             parent = member.name.rpartition(b"/")[0]
             if parent and parent not in folders:
                 raise Refused(f"the archive puts {member.shown} in a folder it does not hold")
@@ -402,8 +423,7 @@ def restore_into(volume: str, tar_path: str, uid: int | None = None,
     uid = os.geteuid() if uid is None else uid
     source_fd = open_regular(tar_path)
     root_fd = os.open(volume, DIR_FLAGS)
-    default_gid = os.fstat(root_fd).st_gid if os.fstat(root_fd).st_mode & stat.S_ISGID \
-        else os.getegid()
+    default_gid = _default_gid(root_fd)
     folders: list[Member] = []
     count = size = 0
     try:

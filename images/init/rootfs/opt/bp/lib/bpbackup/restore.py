@@ -195,7 +195,10 @@ def _check_fresh(backups: str, row: Row, volume: str, record: dict, uid: int | N
         if not files.is_plain_part(os.listdir(folder)):
             raise Refused(f"the archive's part for {row.service} is not a files part "
                           f"({files.TAR} and {files.META})")
-        files.scan(os.path.join(folder, files.TAR), uid)
+        # Every group too, before the barrier: a group this one-shot is not in would
+        # otherwise be refused only while the volume is written (review 1, finding 13).
+        files.scan(os.path.join(folder, files.TAR), uid,
+                   groups=files.restorable_groups(volume))
 
 
 def import_row(backups: str, row: Row, volume: str, rows: list[Row],

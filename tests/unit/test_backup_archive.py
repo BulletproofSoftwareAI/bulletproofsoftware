@@ -570,10 +570,12 @@ def test_a_link_in_place_of_the_archive_is_refused(fresh, tmp_path):
     assert code == 3 and "there is no archive named linked.tar.zst" in out
 
 
-def files_part(entries: list, uid: int | None = None) -> dict[str, bytes]:
+def files_part(entries: list, uid: int | None = None,
+               gid: int | None = None) -> dict[str, bytes]:
     """A files part made by hand: {"files.tar": ..., "meta.json": ...}. ``entries`` are
     tarfile.TarInfo objects or (name, bytes) pairs, owned by this process unless told."""
     uid = os.geteuid() if uid is None else uid
+    gid = os.getegid() if gid is None else gid
     plain = io.BytesIO()
     with tarfile.open(fileobj=plain, mode="w", format=tarfile.GNU_FORMAT) as tar:
         for entry in entries:
@@ -583,10 +585,14 @@ def files_part(entries: list, uid: int | None = None) -> dict[str, bytes]:
                 data = entry[1]
             else:
                 info, data = entry, b""
-            info.uid, info.gid = uid, os.getegid()
+            info.uid, info.gid = uid, gid
             info.mode = info.mode or 0o600
             tar.addfile(info, io.BytesIO(data) if info.isreg() else None)
     return {"files.tar": plain.getvalue(), "meta.json": b"{}\n"}
+
+
+# A group this process is not in.
+OTHER_GID = max([os.getegid(), *os.getgroups()]) + 4242
 
 
 def folder(name: str) -> tarfile.TarInfo:
@@ -617,6 +623,10 @@ def folder(name: str) -> tarfile.TarInfo:
     (files_part([folder("d"), folder("d")]), "holds the folder d twice"),
     (files_part([("x", b"1")], uid=0), "for uid 0; this restore runs as uid"),
     (files_part([(files.IN_PROGRESS, b"1")]), f"holds a file named {files.IN_PROGRESS}"),
+    # Review 1, finding 13: a group this restore is not in is refused here, before any
+    # volume is written, not when the file is written.
+    (files_part([folder("d"), ("d/x", b"1")], gid=OTHER_GID),
+     f"gives d the group {OTHER_GID}; this restore is not in that group"),
     ({"files.tar": b"not a tar" * 100, "meta.json": b"{}"}, "a header with a malformed number"),
     ({"files.tar": no_end(files_part([("x", b"1")])["files.tar"]), "meta.json": b"{}"},
      "ends without its end mark"),
@@ -628,7 +638,7 @@ def folder(name: str) -> tarfile.TarInfo:
         "folder-then-link", "hard-link",
         "character-device",
         "block-device", "fifo", "missing-folder", "folder-twice", "another-uid",
-        "the-in-progress-flag", "not-a-tar", "cut-short", "no-meta", "an-extra-file"])
+        "the-in-progress-flag", "a-group-it-is-not-in", "not-a-tar", "cut-short", "no-meta", "an-extra-file"])
 def test_a_hostile_files_part_is_refused_before_any_volume_is_written(fresh, part, said):
     """The archive's own hashes are right (whoever made it made the manifest too), so the
     part reaches the row's one-shot. It reads the part from end to end before it marks its

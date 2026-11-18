@@ -201,6 +201,7 @@ Compose names the one-shot that stopped; its reason is in its log, for example `
 |---|---|
 | `the volume bphome-data is not fresh: it holds 2 entries (admin.json, audit.log). Restore only goes into fresh volumes; nothing was changed` | The install has data. No volume was written. |
 | `nothing was written to secrets: the restore was refused for bphome (docker compose --env-file images.lock --profile tools logs restore-bphome)` | Another target was not fresh, so this one was left alone too. |
+| `the archive gives myproject/notes.txt the group 7500; this restore is not in that group and cannot give it` | A file in the archive has a group the row's one-shot is not in, for example a file in `work` whose group is not 7300. It is found before any volume is written, and nothing was written. |
 | `... was written by version 1.4.1, which is newer than this image (1.4.0)` | An archive from a newer release is never restored into an older one. |
 | `... does not have the SHA-256 its manifest states`, `holds a symbolic link`, `an absolute name`, `'.' or '..' component`, `more members than its manifest lists`, `names no creation time in the form 2026-11-18T11:06:40Z` | The archive is damaged or was not made by `bp backup`. Nothing was unpacked. The manifest's version and time are printed only in the forms `bp backup` writes, so an archive cannot put text of its own on your terminal. |
 | `restore-stores-postgres: the database app is not fresh (it holds 3 tables, views, indexes or sequences) ... nothing was loaded` | Step 2 found data in a store. |
