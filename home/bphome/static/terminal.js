@@ -1,0 +1,128 @@
+/* terminal.js: the Terminal page's screen (Task 4.4, Milestone 4 slice S9).
+ *
+ * The page, this script and xterm.js are the home app's own files: the browser never gets a
+ * page or a script from the workspace container, whose every byte the agent controls. The
+ * one thing the page takes from there is the terminal's byte stream, over the one WebSocket
+ * Caddy relays, /terminal/ws, after the login gate and an exact Origin check, to ttyd in the
+ * workspace container. Loaded from the page's <head> as a file, after xterm.js and its fit
+ * addon (the content security policy allows no inline script).
+ *
+ * ttyd's protocol, as measured on 1.7.7 (docs/base-images.md, "ttyd (Task 4.4)"):
+ *   - subprotocol "tty"; nothing starts until the first message, the JSON
+ *     {"AuthToken": "", "columns": c, "rows": r} (ttyd runs without credentials: the gate in
+ *     front of it is the login);
+ *   - to the server, the first byte is the type: "0" input, "1" a resize (JSON columns and
+ *     rows); "2" and "3" (pause, resume) are not sent, they changed nothing on 1.7.7;
+ *   - from the server, binary frames: "0" output, "1" the window title, "2" preferences.
+ * Output goes to term.write only, the title to textContent only, and the preferences are
+ * never applied: nothing the socket sends is evaluated or inserted as markup.
+ * When the socket closes, one plain line says so with a Reconnect button. There is no
+ * automatic retry, and the button cannot start a new connection sooner than RETRY_MS after
+ * the last one. Clipboard and scrollback are xterm.js's defaults.
+ */
+(function () {
+  "use strict";
+  var SOCKET_PATH = "/terminal/ws";
+  var RETRY_MS = 5000;
+
+  var screen = document.getElementById("terminal-screen");
+  var title = document.getElementById("terminal-title");
+  var closed = document.getElementById("terminal-closed");
+  var again = document.getElementById("terminal-reconnect");
+  if (!screen || !title || !closed || !again || typeof window.Terminal !== "function" ||
+      !window.FitAddon || typeof window.FitAddon.FitAddon !== "function") {
+    return;
+  }
+
+  var encoder = new TextEncoder();
+  var decoder = new TextDecoder();
+  var term = new window.Terminal({ cursorBlink: true });
+  var fit = new window.FitAddon.FitAddon();
+  term.loadAddon(fit);
+  term.open(screen);
+
+  var socket = null;
+  var lastAttempt = 0;
+
+  function send(type, bytes) {
+    if (socket === null || socket.readyState !== window.WebSocket.OPEN) {
+      return;
+    }
+    var message = new Uint8Array(bytes.length + 1);
+    message[0] = type.charCodeAt(0);
+    message.set(bytes, 1);
+    socket.send(message);
+  }
+
+  function refit() {
+    try {
+      fit.fit();
+    } catch (err) {
+      // not laid out yet (a hidden or zero-sized screen): the next resize fits it
+    }
+  }
+
+  term.onData(function (data) {
+    send("0", encoder.encode(data));
+  });
+  term.onBinary(function (data) {
+    var bytes = new Uint8Array(data.length);
+    for (var i = 0; i < data.length; i += 1) {
+      bytes[i] = data.charCodeAt(i) & 255;
+    }
+    send("0", bytes);
+  });
+  term.onResize(function (size) {
+    send("1", encoder.encode(JSON.stringify({ columns: size.cols, rows: size.rows })));
+  });
+
+  function connect() {
+    lastAttempt = Date.now();
+    closed.hidden = true;
+    again.disabled = true;
+    var ws = new window.WebSocket("ws://" + window.location.host + SOCKET_PATH, ["tty"]);
+    ws.binaryType = "arraybuffer";
+    socket = ws;
+    ws.onopen = function () {
+      refit();
+      ws.send(JSON.stringify({ AuthToken: "", columns: term.cols, rows: term.rows }));
+      term.focus();
+    };
+    ws.onmessage = function (event) {
+      if (!(event.data instanceof ArrayBuffer) || event.data.byteLength === 0) {
+        return;
+      }
+      var data = new Uint8Array(event.data);
+      if (data[0] === 0x30) {
+        term.write(data.subarray(1));
+      } else if (data[0] === 0x31) {
+        title.textContent = decoder.decode(data.subarray(1));
+      }
+      // 0x32, the server's preferences, and anything else: ignored
+    };
+    ws.onclose = function () {
+      if (socket !== ws) {
+        return;
+      }
+      socket = null;
+      closed.hidden = false;
+      var wait = Math.max(0, RETRY_MS - (Date.now() - lastAttempt));
+      window.setTimeout(function () {
+        again.disabled = false;
+      }, wait);
+    };
+  }
+
+  again.addEventListener("click", function () {
+    if (socket === null && Date.now() - lastAttempt >= RETRY_MS) {
+      connect();
+    }
+  });
+  if (typeof window.ResizeObserver === "function") {
+    new window.ResizeObserver(refit).observe(screen);
+  } else {
+    window.addEventListener("resize", refit);
+  }
+  refit();
+  connect();
+}());

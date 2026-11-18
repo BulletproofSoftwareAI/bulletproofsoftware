@@ -253,12 +253,20 @@ FORMS = {
                          ['<button type="submit" class="theme">'])],
 }
 THEME_BUTTON = '<button type="button" id="theme" class="theme" hidden>'
+RECONNECT_BUTTON = '<button type="button" class="action" id="terminal-reconnect">'
 
 
 def test_templates_carry_one_script_file_and_only_the_named_forms():
     base = (TEMPLATES / "base.html").read_text()
     allt = "".join(p.read_text() for p in TEMPLATES.glob("*.html"))
-    assert re.findall(r"<script\b[^>]*>", allt) == ['<script src="/static/theme.js">']
+    # The theme script in base.html; the Terminal page (M4 slice S9) adds xterm.js, its fit
+    # addon and its own script, every one a file of /static, deferred, and nothing inline.
+    assert re.findall(r"<script\b[^>]*>", base) == ['<script src="/static/theme.js">']
+    assert re.findall(r"<script\b[^>]*>", allt) == [
+        '<script src="/static/theme.js">', '<script src="/static/xterm/xterm.js" defer>',
+        '<script src="/static/xterm/addon-fit.js" defer>', '<script src="/static/terminal.js" defer>']
+    assert len(re.findall(r"<script\b", allt)) == len(re.findall(r"</script>", allt)) == 4
+    assert not re.search(r"<script\b[^>]*>[^<]", allt), "an inline script"
     found = {}
     buttons_in_forms = 0
     for path in sorted(TEMPLATES.glob("*.html")):
@@ -280,10 +288,13 @@ def test_templates_carry_one_script_file_and_only_the_named_forms():
                 assert ident and f'<label for="{ident.group(1)}">' in body, (path.name, field)
                 assert " autocomplete=" in field, (path.name, field)
     assert found == FORMS
-    # The only button outside a form is the theme switch.
+    # The only buttons outside a form are the theme switch and, on the Terminal page (M4 slice
+    # S9), Reconnect, which opens the page's one socket again and posts nothing.
     assert sorted(re.findall(r"<button\b[^>]*>", allt)) == sorted(
-        [THEME_BUTTON] + [b for forms in FORMS.values() for _, buttons in forms for b in buttons])
-    assert len(re.findall(r"<button\b", allt)) == buttons_in_forms + 1
+        [THEME_BUTTON, RECONNECT_BUTTON]
+        + [b for forms in FORMS.values() for _, buttons in forms for b in buttons])
+    assert len(re.findall(r"<button\b", allt)) == buttons_in_forms + 2
+    assert RECONNECT_BUTTON in (TEMPLATES / "terminal.html").read_text()
     assert '<link rel="stylesheet" href="/static/bphome.css">' in base
     head = base[:base.index("</head>")]
     assert '<script src="/static/theme.js"></script>' in head

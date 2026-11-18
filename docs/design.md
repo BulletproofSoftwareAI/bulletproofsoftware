@@ -269,6 +269,7 @@ Facts come from the 2026-11-07 read of all 18 repos' main branches. Runtime beha
   - process-knowledge-mcp;
   - the event-router token file the hooks read (`~/.claude/state/event-router-token`).
 - **Terminal:** the browser terminal (ttyd or equivalent, *builder's choice*) runs a tmux session as an unprivileged user `bp`, starting in `/work`. `/work` is a directory on the volume where users clone their own projects.
+  - As built (Milestone 4, slice S9): ttyd 1.7.7 in the `workspace` container, under stack-gateway, on its loopback only, started by `services/workspace/run` with a constant argv and environment after the Claude Code version check, the seed settings and the plugin install. The page, its script and xterm.js are the home app's own (`/terminal`); Caddy relays one path to the container, the socket `/terminal/ws`, after the login gate and an exact Origin check, without the browser's cookies. No page or file the browser runs comes from the container the agent controls (this departs from spec M4's open call N11, option a; docs/m4-test-rules.md). Projects go into `/work` by `tar` through `docker compose exec -T -u 7400 workspace` (README, "The terminal").
 - **Sign-in:** the user signs in with `/login` in the terminal, using their own Claude subscription. The image holds no Anthropic credential of any kind and never uses an API key.
 
 ## External Ollama

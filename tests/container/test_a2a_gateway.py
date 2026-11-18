@@ -37,7 +37,7 @@ import uuid
 
 import pytest
 
-from compose_harness import HarnessError, signal_service
+from compose_harness import HarnessError, healthz_answer, signal_service
 
 pytestmark = pytest.mark.container
 
@@ -461,8 +461,7 @@ def test_home_shows_a2a_gateway(stack):
         assert re.search(r'data-light="event-router" data-state="green"', html), "event-router"
         # One line, the light's name and no reason (Milestone 3 spec, open call 10).
         status, text = stack.http("/healthz")
-        assert (status, text) == (503, "healthz: 9 of 10 services healthy; not healthy: "
-                                       "a2a-gateway\n"), text
+        assert (status, text) == healthz_answer(11, ("a2a-gateway",)), text
     finally:
         assert signal_service(stack, SERVICE, "CONT")
     wait_light_state(stack, "green")

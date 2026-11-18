@@ -101,6 +101,8 @@ services:
       - {type: volume, source: state, target: /mnt/volumes/state, read_only: true}
       - {type: volume, source: claude-code, target: /mnt/volumes/claude-code, read_only: true}
       - {type: volume, source: bphome-data, target: /mnt/volumes/bphome-data, read_only: true}
+      - {type: volume, source: claude-config, target: /mnt/volumes/claude-config, read_only: true}
+      - {type: volume, source: workspace-home, target: /mnt/volumes/workspace-home, read_only: true}
 
   # firststart (Task 2.1): the second one-shot, on the init image. `init stores`
   # runs each store step (/opt/bp/lib/firststart-stores/NN-<name>.sh) once and
@@ -379,7 +381,7 @@ services:
   # no credential: no secrets directory, no secret group, no volume. It needs nothing init
   # writes, so it waits for nothing. Only front, bphome and egress join edge, the one network with a
   # route out (tests/unit/test_compose_config.py, test_only_egress_and_front_join_a_network_with_outside_access).
-  # Until the slices that attach the installer and the terminal, nothing uses it.
+  # claude-install (slice S3) and the terminal (slice S9) use it.
   egress:
     <<: *python-service
     container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-egress
@@ -423,8 +425,10 @@ services:
     # nothing else (plan Revision 6, call 19). edge (Task 3.3, Milestone 3 spec 2.5): the one network
     # with a way out, for the setup form's Ollama check and nothing else; internal and
     # work have none. The check refuses loopback, link-local and this stack's own
-    # services (home/bphome/ollama.py). bphome publishes no port on it.
-    networks: [edge, internal, work]
+    # services (home/bphome/ollama.py). bphome publishes no port on it. agent (Task 4.4, M4
+    # slice S9): the terminal's network, for the light "Terminal", which reads workspace:8099;
+    # bphome's own gateway still lets in front alone, so the terminal reaches nothing of it.
+    networks: [edge, internal, work, agent]
     # The address the setup form suggests, http://host.docker.internal:11434: Docker
     # Desktop knows the name by itself; on Linux this line gives it the host's gateway
     # address (spec F6).
@@ -446,10 +450,9 @@ services:
   # only allow list: bphome, the home app's container, the exporter's one caller (the band
   # asks project-state:8180 with the token; the light "Project state" reads :8099). Every
   # request still needs the token, the gateway's relay probe and the service's own check
-  # included. There is no service named workspace until slice S9 adds the terminal under that
-  # name; this one carries the role's build key meanwhile, and claude-install runs the same
-  # role. A development stack started before this slice still has the old workspace container:
-  # --remove-orphans removes it.
+  # included. This one carries the role's build key; claude-install and, since slice S9, the
+  # terminal (workspace, below) run the same image without one (slice S9 kept the key here:
+  # the image's default user is this service's, docs/m4-test-rules.md).
   project-state:
     <<: *hardening
     image: ${BP_WORKSPACE_IMAGE:?use --env-file images.lock for a release or --env-file dev.env for a local build}
@@ -501,9 +504,10 @@ services:
   # host, proxy, CA file and paths are constants of the image: nothing here (no variable, no
   # argument, no host entry) can move them, and it holds no credential (no secrets directory,
   # no secret group). A later start finds the version in place and makes no request. It waits
-  # for init (which gives the empty volume its owner) and for egress, its way out. Nothing
-  # waits for it yet; the terminal will (slice S9). Test stacks scale it to 0
-  # (compose.test.yaml), so no container test downloads the release unless it asks to.
+  # for init (which gives the empty volume its owner) and for egress, its way out. The
+  # terminal (workspace) waits for it to complete (slice S9). Test stacks scale it to 0
+  # (compose.test.yaml), so no container test downloads the release unless it asks to; Compose
+  # does not wait for a dependency scaled to 0 (measured on v5.7.0, docs/m4-test-rules.md).
   claude-install:
     <<: *hardening
     image: ${BP_WORKSPACE_IMAGE:?use --env-file images.lock for a release or --env-file dev.env for a local build}
@@ -520,6 +524,46 @@ services:
       <<: *after-init
       egress:
         condition: service_healthy
+
+  # workspace (Task 4.4, M4 slice S9): the browser terminal. The -workspace image as bp, uid
+  # 7400, under stack-gateway like every service (plan Revision 8): the gateway starts
+  # /opt/bp/services/workspace/run as its one child, which checks Claude Code against the
+  # image's lock, runs bp-claude-seed and bp-claude-plugins, then execs ttyd on
+  # 127.0.0.1:7681 with a constant argv and environment (tmux new -A -s main in /work). The
+  # gateway relays :8180 to ttyd for front and bphome only: Caddy sends it /terminal/ws and
+  # nothing else (the page, its script and xterm.js are the home app's own files), and bphome
+  # reads :8099 for the light "Terminal". The gateway's three settings are the whole
+  # environment: HOME, CLAUDE_CONFIG_DIR, PATH, TERM, LANG and SHELL are the run script's
+  # constants. No secrets directory and no secret group: 7401 is claude-install's group, so bp
+  # can read the installed Claude Code and write none of it. /work read-write (bp owns it;
+  # project-state reads it); claude-config (/data/claude, Claude Code's own directory, the
+  # sign-in included) and workspace-home (/home/bp) are bp's alone, 7400:7400 0700
+  # (volume-owners). agent is its only network: egress, its one way out, and front and
+  # bphome, which reach it. It waits for init and for claude-install to complete.
+  workspace:
+    <<: *hardening
+    image: ${BP_WORKSPACE_IMAGE:?use --env-file images.lock for a release or --env-file dev.env for a local build}
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-workspace
+    user: "7400:7400"
+    group_add: ["7401"]
+    init: true
+    tmpfs:
+      - /tmp
+    environment: {BP_SERVICE: workspace, BP_GATEWAY_FORWARD: "8180:7681", BP_GATEWAY_ALLOW: "front,bphome"}
+    volumes:
+      - {type: volume, source: work, target: /work}
+      - {type: volume, source: claude-code, target: /opt/claude-code, read_only: true}
+      - {type: volume, source: claude-config, target: /data/claude}
+      - {type: volume, source: workspace-home, target: /home/bp}
+    networks: [agent]
+    depends_on:
+      <<: *after-init
+      claude-install:
+        condition: service_completed_successfully
+    healthcheck:
+      <<: *health
+      # The gateway's one verdict on the terminal (child, data/check, relay probe).
+      test: ["CMD", "/opt/bp/bin/healthcheck"]
 
   front:
     <<: *hardening
@@ -544,8 +588,9 @@ services:
     tmpfs:
       - /tmp
     # edge: the published port. internal: the containers Caddy relays to (bphome,
-    # event-router, a2a-gateway), each through its own gateway. Not work.
-    networks: [edge, internal]
+    # event-router, a2a-gateway), each through its own gateway. agent (slice S9): the
+    # terminal's relay, for /terminal/ws. Not work.
+    networks: [edge, internal, agent]
     # Caddy opens the port once the home app answers, so 8080 does not show a 502 while
     # the stack starts. That is before first start has finished (Task 3.1): the port
     # answers /setup's progress page, and Caddy asks the home app before it relays
@@ -570,7 +615,8 @@ networks:
     internal: true
   # Task 4.10 (spec M4, section 2): the installer's way to egress, and the terminal's. Both
   # internal: a container on them reaches egress and nothing outside. install holds egress and
-  # claude-install (Task 4.1); agent holds egress alone until workspace and front are attached.
+  # claude-install (Task 4.1); agent holds egress, the terminal (workspace) and the two halves
+  # of the front door that reach it, front and bphome (slice S9).
   install:
     internal: true
   agent:
@@ -590,3 +636,7 @@ volumes:
   claude-code: {}
   # The home app's data (Task 3.1): the admin record. Written by bphome only.
   bphome-data: {}
+  # The terminal's (slice S9): Claude Code's configuration directory, CLAUDE_CONFIG_DIR, with
+  # the sign-in, and bp's home. Written by workspace only (7400:7400 0700, volume-owners).
+  claude-config: {}
+  workspace-home: {}

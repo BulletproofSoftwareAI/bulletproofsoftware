@@ -1578,3 +1578,175 @@ the probe; running the probe itself in a networked container is still to do (bel
   `test_workspace_plugins.py`, `test_workspace_claude_install.py`, and the probe of
   `test_plugin_install_offline` in a container with a network (the negative control).
 
+
+## Slice S9: Task 4.4, the browser terminal (lane 4, 2026-11-18)
+
+Base `6a38a3e`. Tests first (`3ad4d70`), then the service (`b4fb41b`) and the front door and
+home app (`f929902`). What it adds:
+
+- The compose service `workspace`: the `-workspace` image as bp, `user: "7400:7400"`,
+  `group_add: ["7401"]` (claude-install's group, to read the installed binary), `init: true`,
+  `tmpfs: [/tmp]`, network `agent` only, no secrets directory. Its environment is exactly
+  `BP_SERVICE: workspace`, `BP_GATEWAY_FORWARD: "8180:7681"`, `BP_GATEWAY_ALLOW: "front,bphome"`.
+  Volumes: `work` read-write at `/work`, `claude-code` read-only at `/opt/claude-code`, and two
+  new ones, `claude-config` at `/data/claude` (`CLAUDE_CONFIG_DIR`, the sign-in included) and
+  `workspace-home` at `/home/bp`, each `7400 7400 0700` in `volume-owners`, with a
+  `volume-mounts` row, init's read-only mount and the image's mount point. It waits for init and
+  for `claude-install` to complete. `front` and `bphome` join `agent`.
+- `images/workspace/rootfs/opt/bp/services/workspace/{run,data/check,data/probe}`:
+  - `run` (sh, as bp, no network of its own): a uid or gid other than 7400 stops the terminal;
+    `data/check --start` checks Claude Code against `/opt/bp/etc/claude-code.lock`; then
+    `bp-claude-seed`, then `bp-claude-plugins` (skipped without Claude Code), each with
+    `env -i PATH=/usr/bin:/bin LANG=C.UTF-8`; then `exec /usr/bin/env -i HOME=/home/bp
+    CLAUDE_CONFIG_DIR=/data/claude PATH=/usr/local/bin:/usr/bin:/bin TERM=xterm-256color
+    LANG=C.UTF-8 SHELL=/bin/bash /opt/bp/libexec/ttyd -i 127.0.0.1 -p 7681 -b /terminal -W -O
+    -m 2 -w /work tmux new -A -s main`. Each step's result is written to `/tmp/bp-workspace`
+    (made fresh, bp's, 0700) for the check.
+  - `data/check`: the light (order, first match wins): red for a wrong user, a missing or
+    foreign start record, a recorded stop, a wrong Claude Code or one changed since the start
+    (another inode, size, mtime or ctime); amber while the start runs; red when ttyd does not
+    answer `GET /terminal/token` on loopback (amber for its first 5 s); amber without Claude
+    Code, after a seed or plugins failure (its first stderr line), and when not signed in
+    ("Claude Code is not signed in: open the terminal and run /login", from an `lstat` of
+    `/data/claude/.credentials.json`, never a read); green otherwise.
+  - `data/probe`: `GET /terminal/token`, 200, `{"token": ""}` (ttyd's own body).
+- Caddy: `route @terminal_ws` for exactly `/terminal/ws`, before the last question (header
+  item 7; "everything else" is 8). Measured: docs/base-images.md, "The terminal route".
+- The home app: `/terminal` is its own page (`templates/terminal.html`, `static/terminal.js`,
+  xterm.js 6.0.0 and its fit addon from `/static/xterm/`), under `TERMINAL_CSP` (CSP plus
+  `style-src 'self' 'unsafe-inline'`), and no longer an "absent" view. The light "Terminal"
+  (`workspace`, from its gateway) is after "Front door": 12 lights on the page, 11 in
+  `/healthz`. `STACK_NAMES` in `egress-proxy` and `home/bphome/ollama.py` gain `workspace`.
+- The image pre-makes `/data/claude` and `/home/bp`, its build check lists the new `run` and
+  `data/check`, and its "nothing named claude" check exempts exactly `/data/claude`, which it
+  requires to be bp's empty 0700 directory. `bp-claude-seed`'s docstring says amber, not red.
+
+### Decisions where the spec left a choice
+
+- **No page is served from the workspace container.** The page, its script and xterm.js are
+  the home app's; Caddy relays the socket alone. This departs from spec M4's open call N11
+  (a), which had the terminal's own page: bp controls every byte that container serves, and a
+  page from there would run in the dashboard's origin. The lane's design; the owner may
+  overrule.
+- **The build key stays on `project-state`.** The image's `USER` stays 7300 (the exporter's)
+  and compose gives the terminal 7400, as S8 recommended; moving the key would change the
+  image's default user for the exporter.
+- **Which failures stop the terminal:** a wrong uid or gid, and a Claude Code that is not the
+  locked release (or a lock the installer's reader refuses). The script does not exit then: the
+  gateway would show its own "not running: exited with code 1" and lose the reason, so it
+  records the reason in `/tmp/bp-workspace/stopped` and waits; the light is red with it, and
+  `docker compose restart workspace` starts it again.
+- **Amber and the terminal still starts:** no Claude Code (a test stack, which scales
+  `claude-install` to 0; the shipped stack waits for the install), a seed or plugins failure,
+  and not signed in. The user can see and repair each from the terminal.
+- **`-m 2`**, measured: two clients share the one tmux session, a third socket is closed. One
+  tab plus a reload's overlap.
+- **Claude Code is hashed once per start, not per check.** The start's check hashes the 316 MiB
+  binary (it runs outside the gateway's 4 s limit); the periodic check compares the file's
+  identity (device, inode, size, mtime, ctime) with the start's record. The volume is written by
+  claude-install only (7401, mode 0750), so bp cannot change it in place.
+- **The relay probe is `/terminal/token`**, whose small body only ttyd answers; Caddy never
+  relays it.
+- **Reconnect is a button, at most once per 5 s**, not an automatic retry; a reload also
+  reconnects.
+- **The light's place:** after "Front door", before the user's Ollama.
+
+### Rules changed
+
+| Rule | Before | After | Why |
+|---|---|---|---|
+| `SERVICES` (`test_compose_config.py`, `test_compose_golden.py`); goldens | no `workspace` | `workspace`; both goldens regenerated (additive: the service, `claude-config` and `workspace-home`, init's two mounts, `agent` on front and bphome) | The terminal. |
+| `NETWORK_MEMBERS["agent"]` | `{egress}` | `{egress, workspace, front, bphome}` | Caddy relays the socket (front), the home app reads the light (bphome). Still internal; mutants `front-leaves-agent`, `project-state-joins-agent`, `workspace-joins-edge`. |
+| `test_stores_only_on_internal_network`; `SERVICE_NETWORKS["bphome"]` | front `{edge, internal}`, bphome `{edge, internal, work}` | front adds `agent`, bphome adds `agent`; a `workspace` branch: exactly `{agent}` | As above. bphome's gateway still lets in front alone. |
+| `test_work_is_read_only_and_never_reaches_front` | no writer; project-state and init read-only | renamed `test_work_is_written_by_the_terminal_only_and_never_reaches_front`; `workspace` read-write is the one writer | bp writes `/work` (spec). Neither half of the front door mounts it. |
+| `test_volume_owners_match_each_writer` (`work`) | `writers == []` | `writers == ["workspace"]`, its uid the owner's (7400), the readers' gid the group (7300) | The owner row was already bp's; now its writer exists. The two new volumes must be `7400 7400 0700`. |
+| `test_claude_code_volume_has_one_writer_and_no_other_reader_yet` | readers: init only | renamed `..._one_writer_and_one_reader`: workspace read-only, with `group_add == ["7401"]` | The terminal reads Claude Code through the installer's group. |
+| `test_secret_groups_reach_only_their_owner_and_init` | `group_add` is exactly the service's secret group | minus `READ_GROUPS = {"workspace": {"7401"}}`, which must hold no secret group | 7401 is a volume's group, not a secret's. |
+| `DEPENDS`; `test_claude_install_..._constant_destinations`; `test_bphome.py` `UNWAITED_ONE_SHOTS` | nothing waits for claude-install | `workspace: {init, claude-install}` (completed); exactly `workspace` waits for it; `UNWAITED_ONE_SHOTS` empty, and every wait for a one-shot is "completed" | The spec's order. |
+| `VOLUMES`; `role_containers`; `test_each_role_image_...` | nine volumes; `-workspace` runs in `{project-state, claude-install}` | eleven; `{project-state, claude-install, workspace}` | As above. |
+| Mutant `bphome-data-on-front` | anchored on `networks: [edge, internal]` | on `networks: [edge, internal, agent]` | front's line changed; the anchor matches once. |
+| `test_front_routes.py`: the statement list, relays, counts | no terminal route; 6 `bphome:8180`, 7 `X-Bp-`, 2 `Cookie` | `@terminal_ws` and its route (`TERMINAL`, every line pinned); 7, 8; `header_up -Cookie` 3 times, `Cookie` 4 (with `header -Set-Cookie`); the workspace relay also drops `Authorization` | The one new route. Every relay to a container other than bphome must drop `Cookie` (now a loop, not a count). |
+| `test_workspace_image.py::test_the_terminal_server_does_not_run_yet` | no service directory names ttyd | replaced by `test_the_terminal_server_runs_only_as_the_workspace_service`: still no ENTRYPOINT, CMD, ENV or EXPOSE names it, and the workspace `run` is the one rootfs file that starts it | Requested by "Terminal tools pinned". |
+| `test_workspace_image.py::test_the_build_checks_every_service_directory` | services `[project-state]` | `[project-state, workspace]`; the build list includes both new files | The new service. |
+| `test_bphome*.py` light counts | 11 on the page, 10 in `/healthz` | 12 and 11; `fake_sources` gains `workspace`; `test_default_sources_cover_every_light`; the order ends `bphome, front, workspace, ollama`; S8's `"workspace" not in NAMES` becomes the Terminal light's own assertions | The new light. |
+| `test_pages_have_no_inline_script_style_form_or_action`; `test_templates_carry_one_script_file_...` (`test_bphome_look.py`) | one script (theme.js) and two buttons on every page; one button outside a form | `/terminal` also has `xterm.js`, `addon-fit.js`, `terminal.js` (all `/static`, `defer`, none inline) and Reconnect; two buttons outside forms | The page. Still no inline script, style or handler anywhere. |
+| `test_every_response_carries_the_strict_csp` | one policy everywhere | `PAGE_CSP` for GET and HEAD of `/terminal`; every other path and method (a 405 POST included) keeps CSP | Measured need (docs/base-images.md, "The Terminal page's policy"). |
+| `test_every_other_panel_tells_the_truth` | every navigation view is "not installed" | `/terminal` is left out (it is built) | `tests/unit/test_workspace_terminal.py` covers it. |
+| `tests/build/test_check_images_lock.py` | `BP_WORKSPACE_IMAGE` read twice | three times | The terminal's container. |
+| Container harness: `stack_problems`, `wait_healthy` | every long-running container healthy; `/healthz` 200 | in a stack that scales claude-install to 0 (`expected_amber`), `workspace` must be running and starting or unhealthy (healthy is a problem), `/healthz` must be exactly "N-1 of N ...; not healthy: workspace", and its gateway must report it amber "workspace: Claude Code is not installed (" | Amber by design (the brief); stricter than excusing it: any other light not green, or the terminal green without Claude Code, still fails. |
+| Container `/healthz` and light assertions (`test_home`, `test_lights`, `test_event_router`, `test_first_start`, `test_gate`, `test_a2a_gateway`, `test_browser`, `test_login`) | 200 "ok: 10 of 10", 503 "9 of 10 ...: X" | `healthz_answer(11, (X,))`: the same light named, then `workspace`; whole-stack checks use `healthz_problem`; `wait_all_healthy` wants the terminal Degraded with that reason; `test_browser` wants `TERMINAL_CSP` on `/terminal` | As above. `HEALTHY_LIGHTS` (all but the terminal) must read Healthy where `LIGHT_NAMES` did. |
+| `test_workspace_guards.py::test_the_secret_rewrite_runs_and_redacts` | xfail without bash | bash and python3 must be in the image | bash is in the lock ("Terminal tools pinned"). |
+
+### Added
+
+- `workspace_violations` and `terminal_volume_violations` in `RULES`, with 34 mutants (an extra
+  variable of four kinds, the relay moved, another peer allowed, another service, a secrets or
+  state mount, Claude Code writable, a secret group, no 7401, another uid, joining internal,
+  work or edge, an alias, a published port, a host entry, a resolver, ttyd as entrypoint, a
+  command, no init, an exec tmpfs, no wait for claude-install, another or a disabled health
+  check, `claude-config` on bphome, read-only or bound to the host, init writing
+  `workspace-home`, front leaving agent, project-state joining it). The `S9` test commit's
+  message says 36: it is 34. Tests `test_the_terminal_runs_under_the_gateway_as_bp_with_constant_destinations`
+  and `test_the_terminal_volumes_are_bp_s_alone_and_both_images_premake_them`.
+- `tests/unit/test_workspace_terminal.py` (39): `run` against fakes (the order, the exact ttyd
+  argv and environment, cwd, a fresh state directory, no Claude Code, a wrong Claude Code and a
+  wrong uid or gid holding with the reason, a seed and a plugins failure, no variable read and
+  no `-I`, `-a`, `-c`, `-t`, `-H`, `-u`, `-g`, `-S`, `-B`); `data/check` against a fake install
+  and lock read by the installer's own reader, and a fake ttyd (each light, the identity record,
+  the binary's mode untouched, the credentials never opened, another listener refused, no
+  variable read); `data/probe` through the gateway's reader; `terminal.js` and `terminal.html`
+  static rules (no markup sink, one same-origin socket with `tty`, no other URL, no inline
+  script or handler); the page and its policy through the app.
+- `test_front_routes.py::test_no_route_relays_a_page_or_a_static_file_from_workspace` and
+  `::test_the_terminal_route_s_checks_can_fail`.
+- `test_workspace_image.py::test_the_terminal_s_mount_points_are_bp_s_and_empty`.
+- `test_compose_harness.py`: three tests of the expected amber terminal.
+- `tests/container/test_terminal.py` (8, **not run**): `test_terminal_requires_login`,
+  `test_terminal_runs_as_bp_in_work`, `test_terminal_websocket_refuses_foreign_origin`,
+  `test_terminal_reachable_only_through_front`, `test_terminal_relay_gets_no_cookie`,
+  `test_terminal_page_loads_nothing_outside`, `test_workspace_runs_one_child_under_the_gateway`
+  (also: the real service's seed step merged the seed into bp's settings) and
+  `test_workspace_reaches_front_only_as_an_unauthenticated_client`.
+
+### Measured, not by a test
+
+- Caddy 2.11.7's route behaviour and the CSP in Chromium 156: docs/base-images.md, "The
+  terminal route" and "The Terminal page's policy".
+- Compose v5.7.0 does not wait for a dependency scaled to 0 (same section).
+
+### Residuals (SECURITY.md, "Milestone 4: the terminal")
+
+- The light is bp's own report (the check runs as bp); it gates nothing.
+- The workspace container reaches `front:8080` as an unauthenticated client, with a failed
+  sign-in limit of its own address.
+- `/terminal` allows inline styles.
+- Not measured: whether Claude Code needs an exec-able `/tmp` (the tmpfs is `noexec`), and the
+  whole terminal in a real stack (the container tests above).
+
+### What later slices must change
+
+- Task 4.5 (tokens): `/secrets/workspace` is a new secrets mount; `workspace_violations` pins
+  "no secrets directory" and `READ_GROUPS`, and the mutant `workspace-secret-mount` must then
+  mount a directory other than the terminal's own.
+- The Ghostty trial (docs/dashboard.md): another screen changes `terminal.js`, the static
+  rules in `test_workspace_terminal.py` and, if it needs `wasm-unsafe-eval`, `TERMINAL_CSP` and
+  its tests.
+- The managed settings, approvals and the egress list are unchanged here.
+- `tests/container/test_workspace_settings.py` and `test_workspace_plugins.py` still drive the
+  two programs in throwaway containers; the real service's seed step is now checked by
+  `test_workspace_runs_one_child_under_the_gateway`. A live test that installs Claude Code and
+  sees the plugins step "ok" in the real service is left to the next container run.
+- The first container run must look at `/healthz`'s new 503 in every test stack (expected) and
+  at the eight new tests; none has run.
+
+### Seen failing before the code
+
+At `3ad4d70` (tests only) against the base code, over the 16 offline files the slice touches or
+guards: 99 failed, 23 errors, 662 passed. The errors are `test_workspace_terminal.py`'s
+fixtures (no `data/check`); its other 16 failed for the same reason. `test_compose_config.py`
+52 (no service, 34 mutant anchors missing, the network, volume and dependency rules),
+`test_bphome*` 19 (counts, the light, the page), `test_front_routes.py` 6, `test_workspace_image.py`
+3, `test_compose_golden.py`, `test_compose_harness.py` and `test_check_images_lock.py` 1 each.
+`test_bphome_ollama.py` and `test_egress_proxy.py` passed before and after: they pin
+`STACK_NAMES` to compose's services, and began to bind when compose gained `workspace`.
+No image was built, no stack was started and no container test was run.

@@ -80,6 +80,22 @@ An amber Ollama light means one of these:
 
 The light turns "Healthy" again within about 10 seconds of the fix, without a restart. When a service that needs Ollama is part of the stack, its light is amber with the same line for as long as the Ollama light is, unless that service is down itself, which stays "Down" with its own reason.
 
+### The terminal
+
+"Terminal" in the navigation opens a terminal in the browser tab: a tmux session named `main`, as the user `bp`, in `/work`, inside the `bulletproofsoftware-workspace` container, where Claude Code is installed. Its page is the home app's own and needs the same sign-in; only the terminal's byte stream comes from the workspace container. If the tab loses its connection, the page says "The terminal is not connected." with a Reconnect button; the tmux session keeps running, and Reconnect (or a reload) attaches to it again.
+
+The System panel's "Terminal" light is "Degraded" until Claude Code is signed in, with the line "Claude Code is not signed in: open the terminal and run /login". Run `claude`, then `/login`, and sign in with your own Claude subscription; the light turns "Healthy" within about 10 seconds. The sign-in stays on the `claude-config` volume across restarts. The light is "Down" when the terminal does not start, with the reason: the Claude Code the volume holds is not the release this image pins (run `docker compose --env-file images.lock up -d claude-install`, then `docker compose --env-file images.lock restart workspace`), or the container runs as another user. A failure to merge the seed settings or to install the Bulletproof plugins is "Degraded" with that program's own line, and the terminal still opens so you can see and fix it.
+
+To put a project into `/work`, stream it in with tar (nothing on your machine is mounted into the stack). From the folder that holds the project:
+
+```
+tar -c myproject | docker compose --env-file images.lock exec -T -u 7400 workspace tar -x -C /work
+```
+
+`-u 7400` writes the files as `bp`, the terminal's user, who owns `/work`. `git clone` in the terminal does not work in this release: the workspace container reaches the internet only through `bulletproofsoftware-egress`, whose allow-list holds Claude Code's and Anthropic's own hosts and no git host.
+
+Since Milestone 4, slice S9 (2026-11-18) `bulletproofsoftware-workspace` is the terminal again. A development stack started between slices S8 and S9 has no such container, and `up -d` creates it; one started before slice S8 still has the exporter's old `workspace` container, and `up -d` replaces it with the terminal.
+
 ### Changing the Ollama address, and a lost authenticator
 
 There is no settings page in this release. Two commands run in the home app's container; both read what they need from standard input, never from the command line. Use the same `--env-file` as for `up` (`images.lock` for a release, `dev.env` for a local build).

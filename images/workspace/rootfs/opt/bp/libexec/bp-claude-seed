@@ -5,7 +5,7 @@ slice S7).
 Who and when: bp, uid 7400, at every start of the terminal, after the Claude Code version check
 and before bp-claude-plugins and ttyd (services/workspace/run, slice S9; nothing runs it before
 then). Before the plugins, so the data directories are set before any plugin runs: governance
-does not move an existing data directory (its README). The terminal light goes red with this
+does not move an existing data directory (its README). The terminal light goes amber with this
 program's stderr line when it exits non-zero.
 
 What: SOURCE (/opt/bp/claude-seed/settings.json, root's, read-only) into TARGET

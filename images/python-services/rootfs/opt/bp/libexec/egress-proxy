@@ -77,11 +77,11 @@ PORT = 443
 # Every compose service of the stack (tests/unit/test_egress_proxy.py keeps it equal to
 # compose.yaml's), as front's Ollama relay does: an answer equal to an address one of these
 # names resolves to is refused, even when Docker's address pool is public.
-# Milestone 4, slice S8: the exporter's container is project-state; no service is named
-# workspace until slice S9 adds the terminal (which must add the name here again).
+# Milestone 4, slice S8: the exporter's container is project-state; slice S9 added the
+# terminal's, workspace.
 STACK_NAMES = frozenset({"init", "firststart", "postgres", "qdrant", "valkey", "event-router",
                          "a2a-gateway", "bphome", "project-state", "front", "egress",
-                         "claude-install"})
+                         "claude-install", "workspace"})
 # This service's own compose name: SELF_NAME.<network> must resolve to egress's own address
 # on that network before a network name learned from a reverse answer is used.
 SELF_NAME = "egress"
