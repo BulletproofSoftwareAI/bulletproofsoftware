@@ -12,6 +12,7 @@ import ast
 import base64
 import datetime as dt
 import hmac
+import inspect
 import io
 import json
 import os
@@ -548,50 +549,79 @@ def test_totp_compares_every_step_in_constant_time(monkeypatch):
         assert [a for a, _ in calls] == expected, repr(text)
 
 
+def use_up(store: Store, text: object, now: float) -> bool:
+    """A typed code used up as sign-in does it (Auth.verify_admin): the step it matches,
+    then the commit for the admin it was checked for, here the example record's."""
+    step = totp.match(EXAMPLE_KEY, text, now)
+    return step is not None and totp.commit(store, step, example_record().admin_id)
+
+
+def test_a_step_is_never_used_up_without_naming_its_admin(data):
+    """Review of the sign-in fix, Low 2: totp.commit had an unbound mode (no admin id: the
+    record was not looked at) and totp.accept used it. Nothing in the app called either
+    that way, and a later sign-in path that did would have brought the audit's finding
+    back without a sound. The id is required, None is nobody's id, and accept is gone."""
+    data.publish_admin(example_record())
+    with pytest.raises(TypeError):
+        totp.commit(data, STEP)
+    assert totp.commit(data, STEP, None) is False
+    assert totp.commit(data, STEP, "") is False
+    assert data.read("totp-last-step") is None
+    assert not hasattr(totp, "accept")
+    assert inspect.signature(totp.commit).parameters["admin_id"].default is inspect.Parameter.empty
+    # The one caller is sign-in, and it names the record it checked.
+    code = "".join(path.read_text() for path in sorted((REPO_ROOT / "home/bphome").glob("*.py")))
+    assert re.findall(r"totp\.commit\((.*?)\)", code) == ["self.store, step, record.admin_id"]
+    assert re.findall(r"(?<![.\w])commit\(", code) == ["commit("]  # its definition only
+    assert totp.commit(data, STEP, example_record().admin_id) is True
+
+
 def test_totp_replay_refused(data):
     now_code = totp.code(EXAMPLE_KEY, STEP)
+    data.publish_admin(example_record())
     assert data.read("totp-last-step") is None
-    assert totp.accept(data, EXAMPLE_KEY, now_code, NOW) is True
+    assert use_up(data,now_code, NOW) is True
     assert data.read("totp-last-step") == f"{STEP}\n".encode()
     assert mode_of(Path(data.root) / "totp-last-step") == 0o600
     # The same code again: refused, also by a new process on the same directory, and also
     # 30 seconds later when it is still inside the window.
-    assert totp.accept(data, EXAMPLE_KEY, now_code, NOW) is False
-    assert totp.accept(Store(data.root), EXAMPLE_KEY, now_code, NOW + 1) is False
-    assert totp.accept(data, EXAMPLE_KEY, now_code, NOW + 30) is False
+    assert use_up(data,now_code, NOW) is False
+    assert use_up(Store(data.root), now_code, NOW + 1) is False
+    assert use_up(data,now_code, NOW + 30) is False
     # A later step, then an earlier one that is still in the window.
-    assert totp.accept(data, EXAMPLE_KEY, totp.code(EXAMPLE_KEY, STEP + 1), NOW) is True
-    assert totp.accept(data, EXAMPLE_KEY, now_code, NOW) is False
-    assert totp.accept(data, EXAMPLE_KEY, totp.code(EXAMPLE_KEY, STEP - 1), NOW) is False
+    assert use_up(data,totp.code(EXAMPLE_KEY, STEP + 1), NOW) is True
+    assert use_up(data,now_code, NOW) is False
+    assert use_up(data,totp.code(EXAMPLE_KEY, STEP - 1), NOW) is False
     assert data.read("totp-last-step") == f"{STEP + 1}\n".encode()
     # A wrong code changes nothing; the next step's code is accepted when its time comes.
-    assert totp.accept(data, EXAMPLE_KEY, totp.code(EXAMPLE_KEY, STEP + 9), NOW) is False
+    assert use_up(data,totp.code(EXAMPLE_KEY, STEP + 9), NOW) is False
     assert data.read("totp-last-step") == f"{STEP + 1}\n".encode()
-    assert totp.accept(data, EXAMPLE_KEY, totp.code(EXAMPLE_KEY, STEP + 2), NOW + 60) is True
+    assert use_up(data,totp.code(EXAMPLE_KEY, STEP + 2), NOW + 60) is True
 
 
 def test_totp_step_is_written_before_success_and_a_failed_write_refuses(data, monkeypatch):
     good = totp.code(EXAMPLE_KEY, STEP)
+    data.publish_admin(example_record())
     broken = BrokenStore(data.root)
-    assert totp.accept(broken, EXAMPLE_KEY, good, NOW) is False
+    assert use_up(broken, good, NOW) is False
     assert data.read("totp-last-step") is None
     # A last step that cannot be read or is not a number refuses too: which codes were
     # used is unknown.
     for content in (b"", b"\n", b"abc\n", b"-1\n", b"12 34\n", f"{STEP - 5}".encode(),
                     f"{STEP - 5}\n\n".encode(), f"{STEP - 5}.0\n".encode(), b"9" * 16 + b"\n"):
         put(data, "totp-last-step", content)
-        assert totp.accept(data, EXAMPLE_KEY, good, NOW) is False, content
+        assert use_up(data,good, NOW) is False, content
         assert data.read("totp-last-step") == content
     put(data, "totp-last-step", f"{STEP - 5}\n".encode(), 0o644)
-    assert totp.accept(data, EXAMPLE_KEY, good, NOW) is False
+    assert use_up(data,good, NOW) is False
     os.unlink(Path(data.root) / "totp-last-step")
     put(data, "totp-last-step", f"{STEP - 5}\n".encode())
-    # The write happens inside accept, before it answers.
+    # The write happens inside commit, before it answers.
     order = []
     real_write = Store.write
     monkeypatch.setattr(Store, "write", lambda self, *a, **k: (order.append("write"),
                                                                real_write(self, *a, **k))[1])
-    assert totp.accept(data, EXAMPLE_KEY, good, NOW) is True
+    assert use_up(data,good, NOW) is True
     order.append("answered")
     assert order == ["write", "answered"]
     assert data.read("totp-last-step") == f"{STEP}\n".encode()
