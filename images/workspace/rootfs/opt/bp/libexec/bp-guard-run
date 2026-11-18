@@ -24,11 +24,13 @@ What it does, for one hook call:
      cannot reach it because its environment is cleared);
   3. checks that the guard is a regular file in a directory, both root's and writable by
      nobody else;
-  4. runs `PYTHON -I -S -B -X utf8 -c RUNNER <guard>` with exactly GUARD_ENV as its
+  4. runs `PYTHON -I -S -B -X utf8 -c RUNNER <guard> ALARM_S` with exactly GUARD_ENV as its
      environment, "/" as its working directory, the input bytes unchanged on stdin, in its own
-     process group, killed after TIMEOUT_S. RUNNER loads the guard as a module and calls its
-     main() without the guard's own `if __name__ == "__main__"` catch-all, so an exception in a
-     guard is an exit 1 here instead of the silent allow it is when the guard runs alone;
+     process group, killed after TIMEOUT_S. RUNNER first sets an alarm of ALARM_S seconds, so
+     the guard ends itself if Claude Code kills this program before it can. It then loads the
+     guard as a module and calls its main() without the guard's own `if __name__ ==
+     "__main__"` catch-all, so an exception in a guard is an exit 1 here instead of the silent
+     allow it is when the guard runs alone;
   5. relays the guard's answer: exit 0 with nothing on stdout is "no decision" (two of the
      three guards allow that way); exit 0 with one JSON object on stdout is relayed byte for
      byte (a deny, or an allow, or the secret-output guard's rewritten command). Anything else
@@ -50,6 +52,7 @@ text_masking.py beside it.
 
 import dataclasses
 import json
+import math
 import os
 import signal
 import stat
@@ -71,12 +74,22 @@ GUARD_ENV = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
 REFUSED_OVERRIDES = {"destructive-action": "CONFIRMED_DESTRUCTIVE=1"}
 TIMEOUT_S = 20.0
 REAP_S = 2.0
+# The guard's own limit, in whole seconds: this program's limit on it with both reaping waits,
+# rounded up (and below the managed hook timeout, 30). It ends the guard if Claude Code kills
+# this program first, since nothing else would: the guard is in its own process group.
+ALARM_S = math.ceil(TIMEOUT_S + 2 * REAP_S)
 MAX_INPUT_BYTES = 16 * 1024 * 1024
 MAX_OUTPUT_BYTES = 1024 * 1024
 MAX_REASON_CHARS = 2000
 BLOCK = 2
+# argv: [-c, <guard>, <alarm seconds>]; the alarm is taken off before the guard loads, so the
+# guard sees [-c, <guard>]. SIGALRM's default action is restored first, so an ignored SIGALRM
+# inherited from the caller cannot disarm it. Governance's guards set no signal handler and
+# start no process.
 RUNNER = (
-    "import importlib.util, sys\n"
+    "import importlib.util, signal, sys\n"
+    "signal.signal(signal.SIGALRM, signal.SIG_DFL)\n"
+    "signal.alarm(int(sys.argv.pop(2)))\n"
     "spec = importlib.util.spec_from_file_location('bp_guard', sys.argv[1])\n"
     "module = importlib.util.module_from_spec(spec)\n"
     "sys.modules['bp_guard'] = module\n"
@@ -93,6 +106,7 @@ class Settings:
     guard_dir: str = GUARD_DIR
     owner: int = OWNER_UID
     timeout: float = TIMEOUT_S
+    alarm: int = ALARM_S
 
 
 @dataclasses.dataclass(frozen=True)
@@ -189,7 +203,8 @@ def run(argv: list, data: bytes, settings: Settings = Settings()) -> Answer:
                             "read-only")
     try:
         proc = subprocess.Popen(
-            [settings.python, "-I", "-S", "-B", "-X", "utf8", "-c", RUNNER, guard],
+            [settings.python, "-I", "-S", "-B", "-X", "utf8", "-c", RUNNER, guard,
+             str(int(settings.alarm))],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             env=dict(GUARD_ENV), cwd="/", close_fds=True, start_new_session=True)
     except OSError:

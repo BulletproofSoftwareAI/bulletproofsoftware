@@ -576,7 +576,11 @@ the command makes it allow.
   that the guard and its directory are root's and writable by no one else. It runs `python3 -I -S
   -B -X utf8 -c <constant runner> <guard>` with exactly `PATH=/usr/bin:/bin LANG=C.UTF-8`, cwd `/`,
   the input bytes unchanged, a 20-second limit and its own process group. The runner calls the
-  guard's `main()` without the guard's own catch-all, so a crash is exit 1. Relayed: exit 0 with
+  guard's `main()` without the guard's own catch-all, so a crash is exit 1. (S6 review) The
+  runner first restores SIGALRM's default action and sets `signal.alarm(ALARM_S)`, `ALARM_S =
+  ceil(TIMEOUT_S + 2 * REAP_S)` = 24 seconds, below the hook timeout of 30: if Claude Code kills
+  the launcher, the guard, alone in its process group, still ends within 24 seconds. The alarm
+  does not pass to a forked child; governance's guards start none. Relayed: exit 0 with
   nothing, or exit 0 with one JSON object, byte for byte. Everything else is exit 2 with one fixed
   line on stderr.
 - The managed file: `hooks.PreToolUse` with one entry per guard, each `{"type": "command",
@@ -673,6 +677,10 @@ the command makes it allow.
     non-JSON or oversized input, and a real process with no input. (S6 review) Output or input
     holding `NaN`, `Infinity` or `-Infinity`, which Python's json reads and JSON does not, is
     non-JSON (`parse_constant`).
+  - (S6 review) The runner's alarm: its value and order, a hanging guard ended by it (in process,
+    with the launcher's limit at 30 s), the same with SIGALRM ignored by the caller, and, as a
+    real process, a guard whose launcher was SIGKILLed gone within its alarm (2 s in the test
+    copy; without the alarm it sleeps 60 s).
   - The override token.
   - The real locked guards decide through the launcher (when governance is staged).
 - `tests/unit/test_managed_guards_build.py`:
