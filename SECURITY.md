@@ -117,3 +117,17 @@ Two findings were looked at again and left as they are, each for the reason give
 - The limit: to check the Ollama address, the `bphome` container is on `edge`, the stack's only network with a way out, and sends one `GET <address>/api/tags` on three occasions: when step 1 of setup is posted, for the address typed there; when `bphome-admin ollama-url` runs, for the address it is given; and, since the Ollama light (Task 3.5), on every collector round for the address that is stored, about every 10 seconds (`INTERVAL_S`) for as long as the container runs. The stored address is written only by step 2 of setup, with a right code, and by `bphome-admin ollama-url`; without one the light sends nothing. Each time it is the same check: it refuses reserved and stack addresses, follows no redirect and reads at most 1 MiB in 5 seconds. Nothing else in the home app opens an outbound connection, but the network would allow it.
 - Why accepted: setup must refuse an Ollama that does not answer, the light must say when the Ollama the stack depends on stops answering, and the check has to run from inside the stack to see what the stack will see.
 - What would close it: an egress rule that lets `bphome` reach only the configured address, or a separate checker container that alone is on `edge`.
+
+## Known limitations (release pipeline, Milestone 9)
+
+From the second and last independent review of `build/release.sh` (pull request 46, 2026-11-18). None is High; by the review rules each is recorded here and fixed in a follow-up pull request, not in this one. Nothing has been published with this script, and each item below must be fixed or accepted by the owner before the first release.
+
+- **Medium. Some short placeholder forms pass the placeholder scan** (`build/release.sh`, the short-placeholder rules). Still passing: a password inside a URL (`postgresql://bp:changeme@db:5432/bp`), a `.pgpass` line (`db:5432:*:bp:changeme`), `requirepass changeme`, `--password changeme`, `Authorization: Bearer memory`, and an indented YAML value on its own line. The `.pgpass` form and `x = changeme` were caught by the first version of the rule, so this is a regression of the narrowing that keeps the home app's own `type="password"` and `ACCOUNT = "admin"` from blocking every release.
+- **Low.** A patterns file or key file named through a linked folder followed by `..` is accepted, because the path is resolved by text, not by following the link.
+- **Low.** A second build of the same version between the last tag check and `docker push` pushes an unchecked image under the version tag. The registry check then stops the signing, but the tag stays on ghcr.io and must be deleted by hand. Run one release at a time.
+- **Low.** gitleaks also reads a `.gitleaksignore` at the scan root; only `.gitleaks.toml` is refused.
+- **Low.** Any failure of `gh release view` counts as "no release yet", and whether it finds an unpublished draft is not proven.
+- **Low.** The `--work` folder's owner and mode are not checked; anyone who can write an existing work folder can rewrite the pass records.
+- **Low.** One test assertion cannot fail (`tests/build/test_release.py`, the scanners' empty working folder).
+- **Low.** `docs/release.md` gives no command for the full amd64 run before publishing, and no path after a failure once the draft, tags and signatures exist.
+- **Low.** The provenance attestations buildx adds to each pushed index are not scanned.
