@@ -26,17 +26,21 @@ version than this image is refused: this image does not know what that version s
 from __future__ import annotations
 
 import compression.zstd as zstd
+import contextlib
+import fcntl
 import hashlib
 import io
 import json
 import os
 import stat
+import time
+from typing import Iterator
 
 from . import strictar
 from .layout import (ARCHIVE_NAME, CHUNK, COMPLETE, MODE_ARCHIVE, PART_FILE, RESTORE,
                      RUN_NAME, STAGING, SUFFIX, UTC_TEXT, BpError, Refused, is_temporary,
-                     make_dir, open_regular, real_dir, remove_tree, utc_stamp, utc_text,
-                     part_modes, version_key, write_atomic)
+                     make_dir, open_regular, part_modes, real_dir, remove_tree, utc_stamp,
+                     utc_text, version_key, write_atomic)
 from .strictar import FILE, Member
 from .table import NAME, Row
 
@@ -56,6 +60,11 @@ MAX_TOTAL = 1024 ** 4
 HEADER_ROOM = 4 * strictar.BLOCK
 # Members of an archive: the manifest and every part file of every row.
 MAX_MEMBERS = 1_000_000
+# A run whose parts were written this recently is taken to be running, and a second
+# backup is refused (review 1, finding 11). Every exporter writes its part as it goes and
+# compose starts the next one-shot within seconds; one that writes nothing for a while (a
+# Qdrant snapshot being made) holds the run's lock instead (hold_run).
+FRESH_S = 120
 
 
 # --- a backup run -----------------------------------------------------------------------
@@ -74,6 +83,50 @@ def clear_leftovers(backups: str) -> list[str]:
     return removed
 
 
+def _running(backups: str) -> str | None:
+    """Why the run in .staging looks alive, or None: one of its one-shots holds the run's
+    lock (hold_run), or something of it was written in the last FRESH_S seconds."""
+    staging = os.path.join(backups, STAGING)
+    try:
+        fd = os.open(os.path.join(staging, RUN), os.O_RDONLY | os.O_NOFOLLOW
+                     | getattr(os, "O_CLOEXEC", 0))
+    except OSError:
+        fd = None
+    if fd is not None:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return "one of its one-shots is at work"
+        finally:
+            os.close(fd)
+    newest = None
+    for folder, dirs, names in os.walk(staging):
+        for name in [folder, *(os.path.join(folder, n) for n in dirs + names)]:
+            try:
+                mtime = os.lstat(name).st_mtime
+            except OSError:
+                continue
+            newest = mtime if newest is None else max(newest, mtime)
+    if newest is None:
+        return None
+    ago = time.time() - newest
+    if ago < FRESH_S:
+        return f"its parts were written {max(0, int(ago))} s ago"
+    return None
+
+
+@contextlib.contextmanager
+def hold_run(backups: str) -> Iterator[None]:
+    """The open run's lock, shared, for as long as an exporter or the assembler works on
+    it: a backup begun meanwhile sees it and is refused (begin)."""
+    fd = open_regular(os.path.join(backups, STAGING, RUN))
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH)
+        yield
+    finally:
+        os.close(fd)
+
+
 def begin(backups: str, version: str, now: float, name: str | None = None,
           skip: bool = False) -> dict:
     """Open a backup run: clear the leftovers of a killed one and make the parts folder
@@ -85,6 +138,11 @@ def begin(backups: str, version: str, now: float, name: str | None = None,
     if not RUN_NAME.fullmatch(name) or not ARCHIVE_NAME.fullmatch(name + SUFFIX):
         raise BpError("the backup's name may hold letters, digits, '.', '_', '+' and '-' only",
                       2)
+    running = _running(backups)
+    if running:
+        raise Refused(f"another backup is running: {running}. Wait for it to end; a run that "
+                      f"was killed is cleared by the next backup once nothing of it was "
+                      f"written for {FRESH_S} s")
     removed = clear_leftovers(backups)
     staging = os.path.join(backups, STAGING)
     make_dir(staging)

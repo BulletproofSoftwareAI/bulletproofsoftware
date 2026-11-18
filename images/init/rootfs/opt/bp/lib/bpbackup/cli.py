@@ -137,17 +137,21 @@ def _export(ctx: Context, service: str, say) -> int:
     if row.kind == "pg-dump":
         raise BpError(f"{service} (pg-dump) is saved by its own one-shot on the Postgres "
                       f"image (compose.yaml, backup-{service}), not by bp export", USAGE)
-    part = archive.new_part(ctx.backups, service, row.target)
+    with archive.hold_run(ctx.backups):
+        part = archive.new_part(ctx.backups, service, row.target)
+        if row.kind in FILE_KINDS:
+            counts = files.export(ctx.volume(row.target), part, sqlite=row.kind == "sqlite",
+                                  service=service, file_mode=part_modes(row.target)[1])
+        else:
+            counts = qdrant.export(ctx.client(), part,
+                                   lambda text: say(f"{service}: {text}"))
     if row.kind in FILE_KINDS:
-        counts = files.export(ctx.volume(row.target), part, sqlite=row.kind == "sqlite",
-                              service=service, file_mode=part_modes(row.target)[1])
         extra = (f", {counts['sqlite_databases']} SQLite "
                  f"{'database' if counts['sqlite_databases'] == 1 else 'databases'} through "
                  f"SQLite's backup" if row.kind == "sqlite" else "")
         say(f"{service}: saved {row.target} ({counts['entries']} files and folders, "
             f"{counts['bytes']} bytes{extra})")
     else:
-        counts = qdrant.export(ctx.client(), part, lambda text: say(f"{service}: {text}"))
         say(f"{service}: saved {counts['collections']} "
             f"{'collection' if counts['collections'] == 1 else 'collections'} "
             f"({counts['bytes']} bytes)")
@@ -164,7 +168,8 @@ def _backup(ctx: Context, say) -> int:
         archive.clear_leftovers(ctx.backups)
         say(f"{run['name']}: nothing to do; no archive was written")
         return 0
-    made = archive.assemble(ctx.backups, rows)
+    with archive.hold_run(ctx.backups):
+        made = archive.assemble(ctx.backups, rows)
     say(f"wrote {made['name']} ({made['size']} bytes) to the backups volume")
     say(f"sha256 {made['sha256']}")
     say(f"saved: {_rows_text([r for r in rows if r.saved])}")

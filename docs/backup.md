@@ -93,11 +93,19 @@ For a FIFO in `work` the line there is, for example:
 bp export: cannot save /mnt/volumes/work: myproject/.cache/pipe is not a regular file, a folder or a symbolic link
 ```
 
-A backup that was killed leaves a folder `.staging` and perhaps an unfinished file in the volume. The next backup removes them and says so:
+A backup that was killed leaves a folder `.staging` and perhaps an unfinished file in the volume. The next backup removes them and says so, once nothing in `.staging` has been written for 120 seconds and no one-shot of the old run is at work:
 
 ```
 bp backup: removed what an earlier, unfinished backup left: .staging
 ```
+
+Until then the old run is taken to be still running, and a second backup is refused before it changes anything, so the parts of two runs are never mixed in one archive. Compose names `backup-begin` as the one-shot that failed; its log (`docker compose --env-file images.lock --profile tools logs backup-begin`) says:
+
+```
+bp backup: another backup is running: its parts were written 12 s ago. Wait for it to end; a run that was killed is cleared by the next backup once nothing of it was written for 120 s
+```
+
+A Postgres database that accepts no connections (`datallowconn` is false) cannot be dumped. The backup stops and says how many there are, rather than leave them out without a word; let each accept connections or drop it, then back up again. Template databases are not saved.
 
 An archive is never overwritten.
 

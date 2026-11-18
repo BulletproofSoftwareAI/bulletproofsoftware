@@ -224,6 +224,7 @@ name=${0##*/}
 case "$name" in
   psql)
     case "$*" in
+      *"FROM pg_database WHERE NOT datallowconn"*) cat "$BP_STUB_DIR/closed" ;;
       *"FROM pg_database WHERE datallowconn"*) cat "$BP_STUB_DIR/databases" ;;
       *"FROM pg_database WHERE datname"*) cat "$BP_STUB_DIR/exists" ;;
       *"FROM pg_class"*) cat "$BP_STUB_DIR/relations" ;;
@@ -256,7 +257,7 @@ class PgSite:
         for tool in ("psql", "pg_dump", "pg_restore"):
             (self.bin / tool).write_text(STUB)
             (self.bin / tool).chmod(0o755)
-        self.answer(databases="app\npostgres\n", exists="0\n", relations="0\n")
+        self.answer(databases="app\npostgres\n", exists="0\n", relations="0\n", closed="0\n")
 
     def answer(self, **files: str) -> None:
         for name, text in files.items():
@@ -377,6 +378,25 @@ def test_backup_postgres_refuses_a_database_name_it_cannot_hold(pg, names):
     assert proc.returncode == 1 and "nothing was saved" in proc.stderr
     assert not [c for c in pg.children() if c["name"] == "pg_dump"]
     assert not (staging / "postgres" / "complete").exists()
+
+
+def test_backup_postgres_refuses_a_database_that_takes_no_connections(pg):
+    """Review 1, finding 11: pg_dump cannot save a database whose datallowconn is false,
+    and the list of databases leaves it out. The backup no longer goes on without it in
+    silence: it stops, says how many there are and what to do, and saves nothing."""
+    staging = pg.open_run()
+    pg.answer(closed="2\n")
+    proc = pg.run("backup-postgres")
+    assert proc.returncode == 1, proc.stderr
+    assert ("backup-postgres: databases that do not accept connections (datallowconn is "
+            "false): 2; none can be dumped, so nothing was saved. Let each accept "
+            "connections (ALTER DATABASE <name> ALLOW_CONNECTIONS true) or drop it, then run "
+            "the backup again") in proc.stderr, proc.stderr
+    assert not [c for c in pg.children() if c["name"] == "pg_dump"]
+    assert not (staging / "postgres" / "complete").exists()
+    asked = [c["argv"][-1] for c in pg.children() if c["name"] == "psql"]
+    assert asked[0] == ("SELECT count(*) FROM pg_database WHERE NOT datallowconn AND NOT "
+                        "datistemplate"), asked
 
 
 def test_backup_postgres_refuses_a_superuser_file_that_is_not_one_token(pg):

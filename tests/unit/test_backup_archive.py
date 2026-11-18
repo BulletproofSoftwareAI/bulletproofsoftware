@@ -16,6 +16,7 @@ import os
 import stat
 import subprocess
 import tarfile
+import time
 
 import pytest
 
@@ -220,6 +221,8 @@ def test_a_killed_run_s_leftovers_are_removed_by_the_next_run(site):
     (staging / "events" / ".sqlite.tmp.4242").write_bytes(b"y" * 1000)
     unfinished = site.backups / ".bp-1.4.0-20261117T000000Z.tar.zst.tmp.4242"
     unfinished.write_bytes(b"z" * 1000)
+    # Killed a while ago: a run written within FRESH_S is taken to be running (finding 11).
+    age(staging)
     earlier = site.backups / "bp-1.3.0-20261101T000000Z.tar.zst"
     earlier.write_bytes(b"an earlier, finished archive")
     name = site.backup()
@@ -1143,6 +1146,7 @@ def test_what_the_owner_is_shown_is_printed_by_the_command_he_runs(site, fresh):
     unfinished.write_bytes(b"z")
     hostile = site.backups / ".x\x1b[2J.tmp.1"
     hostile.write_bytes(b"z")
+    age(site.backups / layout.STAGING)
     assert site.bp("backup", "begin")[0] == 0
     for row in site.rows:
         if row.saved and row.kind != "pg-dump":
@@ -1224,3 +1228,64 @@ def test_the_three_hints_of_finding_8_are_commands(site, fresh, tmp_path):
     site.copy_archive_to(fresh, name)
     results = fresh.phase_one(name)
     assert f"({layout.TOOLS} logs restore-home)" in results["init"][1], results["init"]
+
+
+def age(path, seconds: float = 3600) -> None:
+    """Make everything at and below ``path`` look last written ``seconds`` ago: a run that
+    was killed that long ago."""
+    then = time.time() - seconds
+    for folder, dirs, names in os.walk(path):
+        for name in dirs + names:
+            os.utime(os.path.join(folder, name), (then, then), follow_symlinks=False)
+    os.utime(path, (then, then))
+
+
+def test_a_second_backup_is_refused_while_a_run_is_fresh(site):
+    """Review 1, finding 11: backup begin removes what an earlier run left, so a second
+    backup started while one runs would mix the parts of two runs. It is refused while a
+    one-shot of the open run holds the run's lock, or anything of the run was written in
+    the last FRESH_S seconds; nothing of the open run is touched. A run that was killed is
+    cleared once it is that old."""
+    assert site.bp("backup", "begin")[0] == 0
+    assert site.bp("export", "home")[0] == 0
+    staging = site.backups / layout.STAGING
+    before = tree(staging)
+    code, out = site.bp("backup", "begin")
+    assert code == 3, out
+    assert (f"another backup is running: its parts were written 0 s ago. Wait for it to "
+            f"end; a run that was killed is cleared by the next backup once nothing of it "
+            f"was written for {archive.FRESH_S} s") in out, out
+    assert tree(staging) == before
+    # An exporter at work holds the run's lock, however long it has written nothing.
+    age(staging)
+    import fcntl
+    with open(staging / "run", "rb") as held:
+        fcntl.flock(held.fileno(), fcntl.LOCK_SH)
+        code, out = site.bp("backup", "begin")
+        assert code == 3 and "another backup is running: one of its one-shots is at work" \
+            in out, out
+    assert tree(staging) == before
+    # Killed long ago and nobody at work: cleared, and said.
+    code, out = site.bp("backup", "begin")
+    assert code == 0, out
+    assert "removed what an earlier, unfinished backup left: .staging" in out
+
+
+def test_the_exporters_and_the_assembler_hold_the_run_s_lock(site, monkeypatch):
+    import fcntl
+    seen = []
+    real = files.export
+
+    def probing(*args, **kwargs):
+        with open(site.backups / layout.STAGING / "run", "rb") as probe:
+            try:
+                fcntl.flock(probe.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                seen.append("free")
+            except BlockingIOError:
+                seen.append("held")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(be.cli.files, "export", probing)
+    assert site.bp("backup", "begin")[0] == 0
+    assert site.bp("export", "home")[0] == 0
+    assert seen == ["held"]
