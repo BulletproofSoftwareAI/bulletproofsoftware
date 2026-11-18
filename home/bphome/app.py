@@ -121,6 +121,19 @@ REFERRER_POLICY = "same-origin"
 COMMON_HEADERS = [(b"cache-control", b"no-store"), (b"x-content-type-options", b"nosniff"),
                   (b"referrer-policy", REFERRER_POLICY.encode()),
                   (b"content-security-policy", CSP.encode())]
+# The Terminal page (Task 4.4, M4 slice S9): this app's own page, script and xterm.js; only
+# its WebSocket, /terminal/ws, goes to the workspace container (the Caddyfile). Its policy is
+# CSP with one relaxation, style-src 'unsafe-inline', on this exact path and no other:
+# xterm.js 6.0.0 styles the screen with a <style> element and style attributes it builds
+# itself, and under CSP alone Chromium refused all 17 (10 style-src-elem, 7 style-src-attr),
+# so the screen lost its colours and its text was not visible (measured 2026-11-18,
+# docs/base-images.md, "The Terminal page's policy"). Scripts stay 'self' only, and the
+# same-origin socket needs no connect-src: default-src 'self' admits it (measured).
+TERMINAL_PATH = "/terminal"
+TERMINAL_CSP = ("default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'self'; "
+                "base-uri 'none'; form-action 'self'")
+# The policy per exact path, where it differs from CSP.
+PAGE_CSP = {TERMINAL_PATH: TERMINAL_CSP}
 
 NAV: tuple[tuple[str, str], ...] = (
     ("/", "Overview"), ("/project", "Project"), ("/memory", "Memory"),
@@ -139,7 +152,6 @@ ABSENT = {
     "/docs": "The documentation portal: every project's documents, and search.",
     "/economics": "Agent economics: the value figure, its trend and any anomalies.",
     "/approvals": "Governance approvals and sign-offs that wait on you.",
-    "/terminal": "A terminal into the workspace, in this browser tab.",
 }
 ABSENT_NEXT = ("This build does not include it yet. When it does, it opens on this page, "
                "inside this frame, with the same navigation.")
@@ -315,12 +327,16 @@ class ReadOnly:
             await send({"type": "http.response.body", "body": body})
             return
         names = {name for name, _ in COMMON_HEADERS}
+        common = COMMON_HEADERS
+        if scope["path"] in PAGE_CSP:
+            common = [(k, v) for k, v in COMMON_HEADERS if k != b"content-security-policy"]
+            common.append((b"content-security-policy", PAGE_CSP[scope["path"]].encode()))
 
         async def send_with_headers(message):
             if message["type"] == "http.response.start":
                 headers = [(k, v) for k, v in message.get("headers", [])
                            if k.lower() not in names]
-                message = {**message, "headers": headers + COMMON_HEADERS}
+                message = {**message, "headers": headers + common}
             elif message["type"] == "http.response.body" and method == "HEAD":
                 message = {**message, "body": b""}
             await send(message)
@@ -507,8 +523,14 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         return absent
 
     for path, label in NAV:
-        if path not in ("/", "/system"):
+        if path not in ("/", "/system", TERMINAL_PATH):
             route(path)(absent_view(path, label))
+
+    @route(TERMINAL_PATH)
+    async def terminal(request: Request) -> HTMLResponse:
+        # Task 4.4: the screen is this app's own files (terminal.html, terminal.js, xterm.js);
+        # only its WebSocket, /terminal/ws, goes to the workspace container (the Caddyfile).
+        return page("terminal.html", TERMINAL_PATH, "Terminal", request=request)
 
     @route("/healthz")
     async def healthz() -> PlainTextResponse:
