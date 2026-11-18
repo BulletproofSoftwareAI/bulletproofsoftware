@@ -3,7 +3,7 @@
 <section class="panel entry" data-view="/setup" data-setup="{{ 'interrupted' if interrupted else 'password' }}">
 {% if interrupted %}
 <header><span class="dot" data-state="none" aria-hidden="true"></span><h2>{{ interrupted_line }}</h2></header>
-<p>The page with the authenticator code is shown once. Start again to get a new one.</p>
+<p>{{ interrupted_next }}</p>
 <form method="post" action="/setup" class="form">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <input type="hidden" name="step" value="restart">

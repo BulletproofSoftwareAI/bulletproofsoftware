@@ -55,6 +55,12 @@ DIFFER = "The two passwords differ."
 TIMED_OUT = "Setup timed out. Start again."
 WRONG_CODE = "That code is not right. Check the time on your phone and try again."
 INTERRUPTED = "Setup was interrupted."
+INTERRUPTED_NEXT = ("The page with the authenticator code is shown once. Start again to get "
+                    "a new one.")
+# A setup that a GET of /setup met and kept: it is not over, and the page must not say so.
+STILL_OPEN = "Setup is still open."
+STILL_OPEN_NEXT = ("Finish it on the page where you started it. Start again only if that "
+                   "page is lost.")
 STEP_1 = 'data-setup="password"'
 STEP_2 = 'data-setup="code"'
 # What a browser sends with a reload, the back button or an address typed in: a top-level
@@ -578,6 +584,8 @@ def test_totp_secret_shown_once(fresh):
     reload = ask(fresh.app, "GET", "/setup", [("Cookie", f"bp_csrf={cookie}"), *NAVIGATION])
     assert reload.status == 200 and 'data-setup="interrupted"' in reload.body
     assert f"<h2>{INTERRUPTED}</h2>" in reload.body
+    assert f"<p>{INTERRUPTED_NEXT}</p>" in reload.body
+    assert STILL_OPEN not in reload.body and STILL_OPEN_NEXT not in reload.body
     assert '<button type="submit" class="action">Start again</button>' in reload.body
     assert reload.body.count("<form ") == 1 and "<input id=" not in reload.body
     assert_absent(reload, "the reload")
@@ -620,8 +628,11 @@ def test_only_a_deliberate_restart_drops_a_setup_in_progress(fresh):
     Sec-Fetch-Site: same-origin or none), and by nothing else. Any other GET or HEAD with
     its bp_csrf cookie (an image, a frame, a fetch or a window opened by a page on another
     local port, which the cookie reaches; a client that sends no Sec-Fetch header) leaves
-    it as it is: the answer says the setup was interrupted, sets no cookie, so the token of
-    the page with the code stays good, and carries "Start again" for that same cookie."""
+    it as it is: the answer sets no cookie, so the token of the page with the code stays
+    good, and carries "Start again" for that same cookie. It says what is true of a setup
+    that was kept (review Low 2): it is still open on the page where it was started, and
+    "Start again" is for a page that was lost. The sentences of a setup that ended
+    ("Setup was interrupted.", "... Start again to get a new one.") are not on it."""
     kept = [
         [],
         [("Sec-Fetch-Mode", "no-cors"), ("Sec-Fetch-Dest", "image"),
@@ -668,7 +679,11 @@ def test_only_a_deliberate_restart_drops_a_setup_in_progress(fresh):
             assert 'class="qr-code"' not in answer.body, (method, headers)
             if method == "GET":
                 assert 'data-setup="interrupted"' in answer.body, headers
-                assert f"<h2>{INTERRUPTED}</h2>" in answer.body, headers
+                assert f"<h2>{STILL_OPEN}</h2>" in answer.body, headers
+                assert f"<p>{STILL_OPEN_NEXT}</p>" in answer.body, headers
+                assert INTERRUPTED not in answer.body, headers
+                assert "interrupted." not in answer.body, headers
+                assert INTERRUPTED_NEXT not in answer.body, headers
                 assert answer.body.count("<form ") == 1 and "<input id=" not in answer.body
                 # The one form is "Start again" for the cookie the request brought.
                 assert CSRF_FIELD.search(answer.body).group(1) == token, headers
@@ -689,6 +704,7 @@ def test_start_again_and_a_reload_drop_a_setup_in_progress(fresh):
     key = key_of(shown)
     shown_again = fresh.get("/setup", f"bp_csrf={cookie}")  # no Sec-Fetch header at all
     assert 'data-setup="interrupted"' in shown_again.body and fresh.pending() == 1
+    assert STILL_OPEN in shown_again.body and INTERRUPTED not in shown_again.body
     restart = fresh.post("/setup", {"csrf": CSRF_FIELD.search(shown_again.body).group(1),
                                     "step": "restart"}, f"bp_csrf={cookie}")
     assert (restart.status, restart.headers["location"], restart.body) == (303, "/setup", "")
@@ -704,6 +720,7 @@ def test_start_again_and_a_reload_drop_a_setup_in_progress(fresh):
         reload = ask(fresh.app, "GET", "/setup", [
             ("Cookie", f"bp_csrf={cookie}"), *NAVIGATION[:2], ("Sec-Fetch-Site", site)])
         assert reload.status == 200 and 'data-setup="interrupted"' in reload.body, site
+        assert f"<h2>{INTERRUPTED}</h2>" in reload.body and STILL_OPEN not in reload.body, site
         assert fresh.pending() == 0, site
         assert reload.cookie(CSRF_COOKIE) not in (None, cookie), site
         assert_step_1(fresh.step2(cookie, token, fresh.code_of(key)), TIMED_OUT)
@@ -831,6 +848,62 @@ def test_two_browsers_race_one_admin(fresh):
     assert fresh.pending() == 0
     # The loser's session never existed; the winner's opens the pages.
     assert fresh.get("/", f"bp_session={answers[winner].cookie(SESSION_COOKIE)}").status == 200
+
+
+def test_the_browser_that_loses_the_race_leaves_the_winner_s_ollama_address(fresh, monkeypatch):
+    """Two browsers, each with an Ollama address of its own, post their right codes
+    together, in either order. ollama.json is written before the admin record (spec 2.5:
+    the record's link is the commit), so a browser that loses must not get as far as
+    writing it. In one process it never does: from step 2's look at the state under its
+    lock to the link nothing is awaited, and the winner drops every setup in progress
+    before it gives way. So ollama.json is written once, with the winner's address. (A
+    record that another process publishes between that look and the link is the case
+    SECURITY.md records: the app is one process.)
+
+    Both posts are past the route's first look at the state before either finishes: each
+    gives way once while its body is read, as a real request does."""
+    read_body, waiting = csrf.read_body, []
+
+    async def giving_way(headers, receive):
+        body = await read_body(headers, receive)
+        waiting.append(1)
+        await asyncio.sleep(0)
+        return body
+
+    monkeypatch.setattr(csrf, "read_body", giving_way)
+    seen: list[tuple[int, str]] = []
+    write_ollama = setupform.write_ollama
+    monkeypatch.setattr(setupform, "write_ollama", lambda store, answer, now: (
+        seen.append((len(waiting), answer.url)), write_ollama(store, answer, now))[1])
+    addresses = [URL, "http://ollama.example:11435"]
+    for won in (0, 1):  # the browser whose post is handled first
+        browsers = []
+        for password, address in zip((PASSPHRASE, OTHER_PASSPHRASE), addresses):
+            shown, cookie, token = fresh.step1(password, address=address)
+            browsers.append((key_of(shown), cookie, token))
+        assert fresh.pending() == 2 and "ollama.json" not in fresh.files()
+
+        async def together(order=(won, 1 - won), browsers=browsers):
+            return await asyncio.gather(*(
+                fresh.posting("/setup", fresh.code_fields(browsers[i][2],
+                                                          fresh.code_of(browsers[i][0])),
+                              f"bp_csrf={browsers[i][1]}") for i in order))
+
+        waiting.clear()
+        seen.clear()
+        first, second = asyncio.run(together())
+        # One write of ollama.json, the winner's, made when both posts had been read.
+        assert seen == [(2, addresses[won])], seen
+        assert (first.status, first.headers["location"]) == (303, "/")
+        assert first.cookie(SESSION_COOKIE)
+        assert second.headers.get("location") != "/" and browsers[1 - won][0] not in second.body
+        assert_no_session(second)
+        assert parse_admin((fresh.data / "admin.json").read_bytes()).totp_secret == browsers[won][0]
+        assert json.loads((fresh.data / "ollama.json").read_text())["url"] == addresses[won]
+        assert fresh.pending() == 0
+        for name in fresh.files():
+            (fresh.data / name).unlink()
+        fresh.restart()
 
 
 def test_a_setup_that_loses_at_the_record_gets_the_one_answer_of_a_finished_setup(fresh):
