@@ -23,9 +23,13 @@ is closed with no answer and one log line.
 
 The requests. One request per connection, HTTP/1.x, only Ollama's API routes memory and
 its dashboard use (ROUTES), with a Content-Length body of at most MAX_BODY (no chunked
-request). The relay sends the upstream a new request: the route, the upstream's Host, the
-body and only the headers in FORWARDED_HEADERS, so no Authorization, Cookie, API key or
-proxy credential ever leaves the stack, whatever a caller sends. The answer is passed back
+request). A head holding a control byte (any below 0x20 but its CRLF line ends and HTAB
+inside a header line, or DEL) is refused whole, before anything is dialled: a bare LF in
+one value would otherwise end a line for Ollama and carry a second request. The relay sends
+the upstream a new request: the route, the upstream's Host, the body and only the headers
+in FORWARDED_HEADERS, each held to the media-type grammar (MEDIA_GRAMMAR), so no
+Authorization, Cookie, API key or proxy credential ever leaves the stack, whatever a caller
+sends. The answer is passed back
 unchanged, streamed as it comes (a model's first token can take minutes: IDLE_TIMEOUT_S),
 and the connection is closed after it. Upstream addresses are resolved for each connection;
 one that a stack name resolves to, or that the address rules refuse, is never dialled. An
@@ -72,6 +76,16 @@ RESOLVE_TIMEOUT_S = 2
 IDLE_TIMEOUT_S = 900
 HOSTNAME = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*")
 NETLOC_CHARS = re.compile(r"[A-Za-z0-9.:\[\]-]*")
+# A head's lines, split on CRLF only: the request line is visible ASCII and spaces; a
+# header line may also hold HTAB (and bytes from 0x80). No other byte below 0x20, no DEL.
+REQUEST_LINE_BYTES = re.compile(rb"[\x20-\x7e]*")
+HEADER_LINE_BYTES = re.compile(rb"[\t\x20-\x7e\x80-\xff]*")
+# RFC 9110's media type (8.3.1) and Accept's media ranges with parameters (12.5.1), ASCII.
+_TOKEN = r"[!#$%&'*+.^_`|~0-9A-Za-z-]+"
+_PARAMS = rf"(?:[ \t]*;[ \t]*{_TOKEN}=(?:{_TOKEN}|\"(?:[\t !#-\[\]-~]|\\[\t -~])*\"))*"
+_MEDIA = rf"{_TOKEN}/{_TOKEN}{_PARAMS}"
+MEDIA_GRAMMAR = {"content-type": re.compile(_MEDIA),
+                 "accept": re.compile(rf"{_MEDIA}(?:[ \t]*,[ \t]*{_MEDIA})*")}
 FIX = "the relay forwards only Ollama's API"
 
 
@@ -261,7 +275,16 @@ class Relay:
             writer.write(answer(400, "Bad Request", "the request head is too large"))
             await writer.drain()
             return
-        lines = head[:-4].decode("latin-1").split("\r\n")
+        # Split on CRLF only, so a bare LF, a bare CR or a NUL stays inside its line, where
+        # it is refused: a server that ends a line at LF (Ollama's Go net/http) would read a
+        # second request out of one value.
+        raw_lines = head[:-4].split(b"\r\n")
+        if not REQUEST_LINE_BYTES.fullmatch(raw_lines[0]) or not all(
+                HEADER_LINE_BYTES.fullmatch(line) for line in raw_lines[1:]):
+            writer.write(answer(400, "Bad Request", "a control character in the request head"))
+            await writer.drain()
+            return
+        lines = [line.decode("latin-1") for line in raw_lines]
         request = lines[0].split(" ")
         if len(request) != 3 or request[2] not in ("HTTP/1.1", "HTTP/1.0"):
             writer.write(answer(400, "Bad Request", "not an HTTP/1.x request"))
@@ -275,7 +298,7 @@ class Relay:
                 writer.write(answer(400, "Bad Request", "a malformed header"))
                 await writer.drain()
                 return
-            headers.setdefault(name.lower(), []).append(value.strip())
+            headers.setdefault(name.lower(), []).append(value.strip(" \t"))
         if (method, path) not in ROUTES:
             writer.write(answer(403, "Forbidden", FIX))
             await writer.drain()
@@ -287,6 +310,11 @@ class Relay:
         lengths = set(headers.get("content-length", ["0"]))
         if len(lengths) != 1 or not next(iter(lengths)).isdigit():
             writer.write(answer(400, "Bad Request", "a malformed Content-Length"))
+            await writer.drain()
+            return
+        if not all(MEDIA_GRAMMAR[name].fullmatch(value)
+                   for name in FORWARDED_HEADERS for value in headers.get(name, [])):
+            writer.write(answer(400, "Bad Request", "a malformed Content-Type or Accept"))
             await writer.drain()
             return
         length = int(next(iter(lengths)))
