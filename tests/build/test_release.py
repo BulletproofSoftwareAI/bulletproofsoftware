@@ -1302,6 +1302,54 @@ def test_a_work_folder_that_is_a_link_is_refused(checked):
     assert proc.returncode == 1 and "work folder" in proc.stderr and published(checked) == []
 
 
+def test_a_work_folder_reached_through_a_linked_parent_is_refused(checked):
+    # Review of the follow-up, finding 7: only the leaf was checked.
+    real = checked.tmp / "real-parent"
+    checked.work.parent.rename(real)
+    checked.work.parent.symlink_to(real, target_is_directory=True)
+    proc = publish_run(checked, "publish")
+    assert proc.returncode == 1 and "reached through a link" in proc.stderr
+    assert published(checked) == []
+
+
+@pytest.mark.parametrize("mode, refused", [(0o777, True), (0o1777, False), (0o755, False)])
+def test_a_parent_others_can_write_without_the_sticky_bit_is_refused(world, mode, refused):
+    parent = world.tmp / "shared"
+    parent.mkdir()
+    parent.chmod(mode)
+    try:
+        proc = run(world, "--work", str(parent / "work"), "preflight")
+    finally:
+        parent.chmod(0o755)
+    if refused:
+        assert proc.returncode == 1 and "above the work folder" in proc.stderr
+    else:
+        assert proc.returncode == 0, proc.stderr
+
+
+needs_macos_acl = pytest.mark.skipif(sys.platform != "darwin",
+                                     reason="ACLs are set here with macOS chmod +a")
+
+
+def add_acl(path: Path, entry: str) -> None:
+    subprocess.run(["/bin/chmod", "+a", entry, str(path)], check=True)
+
+
+@needs_macos_acl
+def test_a_work_folder_with_an_acl_is_refused(checked):
+    add_acl(checked.work / "passed", "everyone allow write,add_file")
+    proc = publish_run(checked, "publish")
+    assert proc.returncode == 1 and "access control list" in proc.stderr
+    assert published(checked) == []
+
+
+@needs_macos_acl
+def test_a_patterns_file_with_an_acl_is_refused(world):
+    add_acl(world.patterns, "everyone allow write")
+    proc = run(world, "all")
+    assert proc.returncode == 1 and "access control list" in proc.stderr
+
+
 def test_a_new_work_folder_is_made_private(world):
     work = world.tmp / "fresh-work"
     assert run(world, "--work", str(work), "preflight", "components", "build").returncode == 0

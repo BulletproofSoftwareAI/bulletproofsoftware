@@ -88,9 +88,12 @@ below).
 records under `.build/release/<version>/` (or `--work`) are plain checksums: whoever can write
 there could point the record at another image in the local store and recompute every pass, and
 the publish step would then push and sign that image. So the script refuses, before any step,
-a work folder that is a link, or that, with its folders and files two levels down, belongs to
-another user or gives write permission to the group or to others. The folders it makes itself
-are private. Your user account, and anything running as you, are trusted.
+a work folder that is a link or is reached through one (its `pwd -P` path must be the path you
+gave), that has a folder above it others can write without the sticky bit (there another user
+could rename it away and put their own in its place; `/tmp`, which has the sticky bit, is
+accepted), or that, with its folders and files two levels down, belongs to another user, gives
+write permission to the group or to others, or carries an access control list. The folders it
+makes itself are private. Your user account, and anything running as you, are trusted.
 
 On a Mac the full suite runs natively on arm64 and only the smoke test runs on amd64, emulated.
 The plan asks for the full suite on amd64 (Task 9.1); that is not met from this machine and
@@ -117,7 +120,8 @@ something is missing; it never creates or asks for any of it.
    expression per line, blank lines and `#` lines ignored. Pass it with `--patterns FILE` or name
    it in the environment variable BP_SCRUB_PATTERNS. There is no default path, and a file inside
    the repository is refused. It must be private (`chmod 600`; its group may read it, no one else
-   may read it, only you may change it) and named by its real path (no link, no `.` or `..` folder in it); the
+   may read it, only you may change it, and it has no access control list) and named by its real
+   path (no link, no `.` or `..` folder in it); the
    same holds for the signing key files of the key-pair choice below.
 7. **A Python with the test requirements** for the container suite. If `python3` is not that
    Python, name it in BP_RELEASE_PYTHON.

@@ -278,6 +278,26 @@ check_private_file() {
         die "$1 cannot be read."
     [ -z "$_open" ] ||
         die "$1 can be read or changed by other users; make it private with chmod 600."
+    # shellcheck disable=SC2012  # one named file; only the ACL markers are read, never the name
+    _acl=$(ls "$(acl_ls_flags)" -- "$2" | acl_lines) || die "$1 cannot be read."
+    [ -z "$_acl" ] ||
+        die "$1 has an access control list that may let other users read or change it; remove it (chmod -N on macOS)."
+}
+
+# acl_ls_flags: the ls flags that show access control lists. On Linux ls puts a "+" after
+# the mode; macOS shows "@" there when the file also has extended attributes, so there the
+# entries themselves are listed with -e, each on its own line as " 0: group:everyone allow write".
+acl_ls_flags() {
+    if [ "$(uname -s)" = Darwin ]; then
+        printf '%s\n' -lde
+    else
+        printf '%s\n' -ld
+    fi
+}
+
+# acl_lines: from that ls output on stdin, print the lines that show an access control list.
+acl_lines() {
+    awk '/^ [0-9]+: / || substr($1, 11, 1) == "+"'
 }
 
 # check_patterns: the personal-data patterns are a readable file outside this repository.
@@ -302,14 +322,32 @@ check_patterns() {
 # user and give no write permission to the group or to others. A folder the script makes is
 # private already (umask 077).
 check_work() {
+    # No folder above it that others can write without the sticky bit: there, another user
+    # could rename the work folder away and put one of their own in its place.
+    _above=$work
+    while [ "$_above" != / ] && [ -n "$_above" ]; do
+        _above=$(dirname -- "$_above")
+        [ -e "$_above" ] || continue
+        _open=$(find "$_above" -prune -perm -0002 ! -perm -1000 -print) ||
+            die "The folders above the work folder $work could not be read."
+        [ -z "$_open" ] ||
+            die "The folder $_above, above the work folder, can be changed by other users (no sticky bit); use a --work folder under one only you can change."
+    done
     [ -e "$work" ] || [ -L "$work" ] || return 0
     [ ! -L "$work" ] && [ -d "$work" ] ||
         die "The work folder $work is a link or not a folder; name a private folder of your own."
+    _physical=$(CDPATH='' cd -- "$work" && pwd -P) || die "The work folder $work could not be read."
+    [ "$_physical" = "$work" ] ||
+        die "The work folder $work is reached through a link (its real path is $_physical); name it by its real path."
     _uid=$(id -u) || die "id could not name this user."
     _open=$(find "$work" -maxdepth 2 \( ! -user "$_uid" -o -perm -0020 -o -perm -0002 \) -print) ||
         die "The work folder $work could not be read."
     [ -z "$_open" ] ||
         die "The work folder $work, or something in it, belongs to or can be changed by other users; use a folder only you can change (chmod -R go-w, or a new --work folder)."
+    _acl=$(find "$work" -maxdepth 2 -exec ls "$(acl_ls_flags)" {} + | acl_lines) ||
+        die "The work folder $work could not be read."
+    [ -z "$_acl" ] ||
+        die "The work folder $work, or something in it, has an access control list that may let other users change it; remove it (chmod -R -N on macOS)."
 }
 
 need_tmpdir() {
@@ -1077,6 +1115,12 @@ case $work in
     /*) ;;
     *) work=$start_dir/$work ;;
 esac
+while :; do
+    case $work in
+        ?*/) work=${work%/} ;;
+        *) break ;;
+    esac
+done
 check_work
 state=
 
