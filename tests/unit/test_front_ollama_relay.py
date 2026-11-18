@@ -231,6 +231,10 @@ def stack():
     relay.names = {"memory": {"127.0.0.1"}, "memory-dashboard": {"10.9.9.9"},
                    "ollama.example": {"::1"}}
     relay.upstream_port = up.server_address[1]
+    # What asyncio would log as "Unhandled exception in client_connected_cb" (a traceback).
+    relay.loop_errors = []
+    loop.set_exception_handler(lambda _loop, ctx: relay.loop_errors.append(
+        (ctx.get("message"), repr(ctx.get("exception")))))
     ready = threading.Event()
     holder = {}
 
@@ -434,6 +438,35 @@ def test_a_content_type_or_accept_that_is_not_a_media_type_is_a_400(stack, name,
     assert out.startswith(b"HTTP/1.1 400 "), out[:200]
     assert b"a malformed Content-Type or Accept" in out
     assert Upstream.seen == [] and Upstream.connections == 0
+
+
+@pytest.mark.parametrize("length", [
+    b"\xb2", b"\xb9\xb2", b"5" * 4301, b"9" * 5000, b"1" * 11, b"00000000001", b"+5", b"-1",
+    b"5 5", b"0x10", b"", b"\xa05",
+], ids=["superscript-two", "superscripts", "int-limit", "huge", "eleven-digits",
+        "eleven-with-zeros", "plus", "minus", "inner-space", "hex", "empty", "nbsp"])
+def test_a_content_length_that_is_not_one_to_ten_ascii_digits_is_a_400(stack, length):
+    """Finding 2 of the t22c review: str.isdigit() took "²" (latin-1 0xB2), and int() then
+    raised ValueError, as it does past 4300 digits; nothing caught it, so asyncio logged a
+    traceback with the caller's input and the caller got no answer. Only 1 to 10 ASCII
+    digits are a length; anything else is a 400, nothing is dialled and nothing escapes."""
+    relay, port = stack
+    out = raw(port, b"POST /api/embed HTTP/1.1\r\nHost: front\r\nContent-Type: application/json\r\n"
+                    b"Content-Length: " + length + b"\r\n\r\n")
+    assert out.startswith(b"HTTP/1.1 400 "), out[:200]
+    assert b"a malformed Content-Length" in out
+    assert Upstream.seen == [] and Upstream.connections == 0
+    assert relay.loop_errors == []
+
+
+def test_ten_digits_are_a_length_and_past_the_limit_a_413(stack):
+    relay, port = stack
+    out = raw(port, b"POST /api/embed HTTP/1.1\r\nHost: front\r\nContent-Length: 0000000002\r\n\r\nab")
+    assert out.startswith(b"HTTP/1.1 200 "), out[:200]
+    assert Upstream.seen[0]["body"] == b"ab"
+    out = raw(port, b"POST /api/embed HTTP/1.1\r\nHost: front\r\nContent-Length: 9999999999\r\n\r\n")
+    assert out.startswith(b"HTTP/1.1 413 "), out[:200]
+    assert len(Upstream.seen) == 1 and relay.loop_errors == []
 
 
 def test_an_unreachable_ollama_is_a_fixed_502_quickly(stack):
