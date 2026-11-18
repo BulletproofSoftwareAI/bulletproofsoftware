@@ -8,7 +8,8 @@ uid, because no container can write every volume. They agree through small mark 
   <service>.fresh     the row's volume was found fresh (empty) and its part was read
                       from end to end and accepted
   <service>.refused   it was not; the reason is in that one-shot's output
-  <service>.done      the row's data is back
+  <service>.done      the row's data is back (a file row's carries the archive's SHA-256)
+  <service>@<name>.loading  phase two: "loading <name> of <sha256>", before the load
   <service>@<name>.done   phase two: one database or collection of the row is loaded
   files.done          phase one is complete
 
@@ -27,9 +28,13 @@ Phase two (the restore-stores service; compose starts init, the stores and first
 it). ``import_store`` loads Qdrant's snapshots (qdrant.restore); the Postgres one-shot in
 compose.yaml loads the dumps. ``finish_stores`` ends the restore and removes .restore.
 
-A restore that was killed is run again with the same archive: rows that are done are
-skipped, and a volume this restore was writing (it holds the in-progress flag with this
-archive's hash) is emptied and written again. Anything else in a volume is never touched.
+A restore that was killed is run again with the same archive and the same commands. Each
+mark is written before the step it ends is undone: a file row's volume holds the
+in-progress flag (with the archive's hash) while it is written, the row's done mark is
+written next, and the flag is removed last. So on the next run a row that is done is
+skipped (and a flag it left is removed), and a volume this restore was writing is emptied
+and written again. In phase two a database or collection with this archive's loading mark
+is loaded again. Anything else in a volume is never touched.
 """
 
 from __future__ import annotations
@@ -135,18 +140,46 @@ def _wait_for_all(backups: str, row: Row, rows: list[Row], wait_s: float,
         sleep(POLL_S)
 
 
+def _own_flag(volume: str, record: dict) -> bool | None:
+    """Whether the volume's in-progress flag names this archive; None when there is none."""
+    try:
+        with os.fdopen(os.open(os.path.join(volume, files.IN_PROGRESS),
+                               os.O_RDONLY | os.O_NOFOLLOW), "rb") as f:
+            return f.read(200).decode("ascii", "replace").strip() == record["sha256"]
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return False
+
+
+def _check_done(backups: str, row: Row, record: dict) -> None:
+    try:
+        with os.fdopen(archive.open_regular(_mark(backups, row.service + DONE)), "rb") as f:
+            mark = json.loads(f.read(65536).decode("ascii"))
+    except (BpError, ValueError, UnicodeDecodeError):
+        mark = None
+    if type(mark) is not dict or mark.get("sha256") != record["sha256"]:
+        raise Refused(f"{row.service}{DONE} names another archive than the one being restored; "
+                      f"nothing was written to {row.target}")
+
+
+def _remove_own_flag(volume: str, record: dict) -> None:
+    """A row that is done may still hold its flag (killed after the mark): it goes."""
+    ours = _own_flag(volume, record)
+    if ours is None:
+        return
+    if not ours:
+        raise Refused(f"the volume at {volume} holds the flag of another restore; nothing "
+                      f"was changed")
+    os.unlink(os.path.join(volume, files.IN_PROGRESS))
+
+
 def _check_fresh(backups: str, row: Row, volume: str, record: dict, uid: int | None) -> None:
     """Refused unless the row's volume is empty (or holds only this restore's own
     half-written content, which is removed) and, for a file row, its part is acceptable."""
     names = files.entries(volume)
     if files.IN_PROGRESS in names and row.kind in FILE_KINDS:
-        try:
-            with os.fdopen(os.open(os.path.join(volume, files.IN_PROGRESS),
-                                   os.O_RDONLY | os.O_NOFOLLOW), "rb") as f:
-                ours = f.read(200).decode("ascii", "replace").strip() == record["sha256"]
-        except OSError:
-            ours = False
-        if ours:
+        if _own_flag(volume, record):
             files.empty_volume(volume)
             names = files.entries(volume)
     if names:
@@ -174,6 +207,9 @@ def import_row(backups: str, row: Row, volume: str, rows: list[Row],
     if not row.saved:
         raise BpError(f"{row.service} is not saved (kind none); there is nothing to restore", 2)
     if _has(backups, row.service + DONE):
+        if row.kind in FILE_KINDS:
+            _check_done(backups, row, record)
+            _remove_own_flag(volume, record)
         say(f"{row.service}: already restored by an earlier run of this restore; skipped")
         return "skipped"
     if row.kind in STORE_KINDS and _has(backups, row.service + FRESH):
@@ -204,9 +240,11 @@ def import_row(backups: str, row: Row, volume: str, rows: list[Row],
         os.fsync(f.fileno())
     counts = files.restore_into(
         volume, os.path.join(archive.part_dir(backups, row.service, RESTORE), files.TAR), uid)
-    os.unlink(flag)
     os.sync()
-    _set(backups, row.service + DONE, counts)
+    # The mark before the flag goes: killed between the two, the next run finds both and
+    # knows the row is done; killed before the mark, it finds the flag and starts again.
+    _set(backups, row.service + DONE, {**counts, "sha256": record["sha256"]})
+    os.unlink(flag)
     say(f"{row.service}: restored {row.target} ({counts['entries']} files and folders, "
         f"{counts['bytes']} bytes)")
     return "restored"
@@ -257,8 +295,9 @@ def import_store(backups: str, row: Row, say: Callable[[str], None],
         return "restored"
     counts = qdrant.restore(make_client(), archive.part_dir(backups, row.service, RESTORE),
                             lambda text: say(f"{row.service}: {text}"),
-                            os.path.join(backups, RESTORE), row.service + TARGET_MARK)
-    _set(backups, row.service + DONE, counts)
+                            os.path.join(backups, RESTORE), row.service + TARGET_MARK,
+                            record["sha256"])
+    _set(backups, row.service + DONE, {**counts, "sha256": record["sha256"]})
     say(f"{row.service}: loaded {counts['loaded']} of {counts['collections']} "
         f"{'collection' if counts['collections'] == 1 else 'collections'}")
     return "restored"

@@ -14,6 +14,7 @@ were started.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -312,6 +313,8 @@ class PgSite:
         (restore / "postgres" / "databases").write_text("".join(f"{n}\n" for n in databases))
         (restore / "files.done").write_text("")
         (restore / "postgres.fresh").write_text("")
+        # What archive.unpack writes beside the parts: the archive's SHA-256 alone.
+        (restore / "archive.sha256").write_text(hashlib.sha256(b"an archive").hexdigest() + "\n")
         return restore
 
 
@@ -510,3 +513,57 @@ def test_a_part_file_named_like_a_mark_is_loaded_not_skipped(pg):
     assert [argv[argv.index("-d") + 1] for argv in loads] == ["app", "postgres"]
     assert (restore / "postgres@app.done").is_file()
     assert (restore / "postgres@postgres.done").is_file()
+
+
+def relations_per_database(site: "PgSite", answers: dict[str, str]) -> None:
+    """The psql stand-in answers the freshness query per database (``-d <db>``)."""
+    cases = " ".join(f'*" -d {db} "*) echo {n} ;;' for db, n in answers.items())
+    (site.bin / "psql").write_text(STUB.replace(
+        '*"FROM pg_class"*) cat "$BP_STUB_DIR/relations" ;;',
+        f'*"FROM pg_class"*) case " $* " in {cases} *) echo 0 ;; esac ;;'))
+
+
+def test_restore_stores_postgres_loads_again_a_database_a_killed_run_was_loading(pg):
+    """Review finding 2, phase two: "loading <db> of <sha>" is written before each load. A
+    run killed after pg_restore committed but before the done mark leaves that mark; the
+    next run does not call that database "not fresh": it removes that one database, which
+    this restore made or loaded, and loads it again. Every other database is still checked."""
+    restore = pg.unpacked({"app": b"PGDMP app", "postgres": b"PGDMP postgres"})
+    sha = (restore / "archive.sha256").read_text().strip()
+    assert len(sha) == 64
+    (restore / "postgres@app.loading").write_text(f"loading app of {sha}\n")
+    pg.answer(exists="1\n")
+    relations_per_database(pg, {"app": "4", "postgres": "2"})
+    proc = pg.run("restore-stores-postgres")
+    assert proc.returncode == 3 and "the database postgres is not fresh" in proc.stderr
+    assert "the database app is not fresh" not in proc.stderr
+    assert not [c for c in pg.children() if c["name"] == "pg_restore"]
+    relations_per_database(pg, {"app": "4"})
+    proc = pg.run("restore-stores-postgres")
+    assert proc.returncode == 0, proc.stderr
+    sql = [c["argv"][-1] for c in pg.children() if c["name"] == "psql"]
+    assert sql.count('DROP DATABASE IF EXISTS "app" WITH (FORCE)') == 1, sql
+    assert [s for s in sql if s.startswith("DROP")] == ['DROP DATABASE IF EXISTS "app" WITH (FORCE)']
+    # Every query that is not about one database goes to template1, which a restore never
+    # removes, so a run killed between the two steps can still be run again.
+    for child in pg.children():
+        if child["name"] == "psql" and "FROM pg_class" not in child["argv"][-1]:
+            assert child["argv"][child["argv"].index("-d") + 1] == "template1", child["argv"]
+    loads = [c["argv"] for c in pg.children() if c["name"] == "pg_restore"]
+    assert [argv[argv.index("-d") + 1] for argv in loads] == ["app", "postgres"]
+    assert ("dropped the database app, which a killed run of this restore was loading, to "
+            "load it again") in proc.stderr
+    assert (restore / "postgres@app.done").is_file() and (restore / "postgres.done").is_file()
+    assert not (restore / "postgres@app.loading").exists()
+    assert_no_secret(pg, proc)
+
+
+def test_restore_stores_postgres_refuses_a_loading_mark_of_another_archive(pg):
+    restore = pg.unpacked({"app": b"PGDMP app"})
+    (restore / "postgres@app.loading").write_text("loading app of " + "0" * 64 + "\n")
+    pg.answer(exists="1\n")
+    proc = pg.run("restore-stores-postgres")
+    assert proc.returncode == 3, proc.stderr
+    assert "the database app was being loaded by a restore of another archive" in proc.stderr
+    assert not [c for c in pg.children() if c["name"] == "pg_restore"]
+    assert not [c for c in pg.children() if c["argv"][-1].startswith("DROP")]

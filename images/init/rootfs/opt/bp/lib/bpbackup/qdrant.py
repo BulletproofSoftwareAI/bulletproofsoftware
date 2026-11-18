@@ -28,7 +28,8 @@ import subprocess
 import urllib.parse
 from typing import Callable
 
-from .layout import CHUNK, COMPLETE, MODE_PART, BpError, Refused, is_temporary, write_atomic
+from .layout import (CHUNK, COMPLETE, MODE_PART, BpError, Refused, is_temporary, open_regular,
+                     write_atomic)
 
 ENDPOINT = ("qdrant", 6333)
 SOURCE = ("firststart", "qdrant-api-key")
@@ -40,6 +41,7 @@ MAX_JSON = 4 * 1024 * 1024
 INDEX = "collections"
 SUFFIX = ".snapshot"
 DONE_SUFFIX = ".done"
+LOADING_SUFFIX = ".loading"
 # A collection name bp can hold as a file name and send in a URL path.
 COLLECTION = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,120}")
 SNAPSHOT_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,250}")
@@ -275,26 +277,51 @@ def points(client: Client, collection: str) -> int | None:
     return count
 
 
+def _loading_line(collection: str, sha256: str) -> str:
+    return f"loading {collection} of {sha256}\n"
+
+
 def restore(client: Client, part: str, say: Callable[[str], None], marks: str,
-            prefix: str) -> dict:
-    """Load every snapshot of ``part`` into Qdrant. A collection already loaded by an
-    earlier, interrupted run of this restore is skipped: its mark is ``marks``/<prefix>
-    <collection>.done, outside the part, so no file of the archive can stand for one. Every
-    other collection must be absent or empty, checked for all before the first upload."""
+            prefix: str, sha256: str) -> dict:
+    """Load every snapshot of ``part`` into Qdrant. The marks are ``marks``/<prefix>
+    <collection>.loading and .done, outside the part, so no file of the archive can stand for
+    one. Before an upload "loading <collection> of <archive sha256>" is written, after it the
+    collection is marked done.
+
+    A run killed and run again: a collection marked done is skipped. One this restore was
+    loading is not checked for points and is uploaded again: Qdrant's recovery from a
+    snapshot replaces the collection whole, and it was absent or empty when this restore
+    began. A loading mark of another archive is refused. Every other collection must be
+    absent or empty, checked for all before the first upload."""
     names = part_collections(part)
     todo = [n for n in names
             if not os.path.lexists(os.path.join(marks, prefix + n + DONE_SUFFIX))]
+    again = []
     for collection in todo:
+        loading = os.path.join(marks, prefix + collection + LOADING_SUFFIX)
+        if os.path.lexists(loading):
+            with os.fdopen(open_regular(loading), "rb") as f:
+                said = f.read(512)
+            if said != _loading_line(collection, sha256).encode():
+                raise Refused(f"the Qdrant collection {collection} was being loaded by a "
+                              f"restore of another archive; nothing was loaded")
+            again.append(collection)
+            continue
         count = points(client, collection)
         if count:
             raise Refused(f"the Qdrant collection {collection} already holds {count} points; "
                           f"restore only goes into a fresh store, and nothing was loaded")
     for collection in todo:
+        if collection in again:
+            say(f"loading {collection} again: a killed run of this restore was loading it")
+        write_atomic(marks, prefix + collection + LOADING_SUFFIX,
+                     _loading_line(collection, sha256).encode())
         status, answer = client.upload(
             f"/collections/{_quoted(collection)}/snapshots/upload?priority=snapshot&wait=true",
             os.path.join(part, collection + SUFFIX))
         if status != 200 or answer.get("result") is not True:
             raise BpError(f"loading the snapshot of {collection} answered {status}")
         write_atomic(marks, prefix + collection + DONE_SUFFIX, b"")
+        os.unlink(os.path.join(marks, prefix + collection + LOADING_SUFFIX))
         say(f"loaded the collection {collection}")
     return {"collections": len(names), "loaded": len(todo)}

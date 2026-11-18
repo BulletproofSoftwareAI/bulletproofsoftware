@@ -45,6 +45,9 @@ MANIFEST = "manifest.json"
 RUN = "run"
 SKIP = "skip"
 VERIFIED = "verified"
+# The archive's SHA-256 alone, for the Postgres one-shot's shell script (a dot: never a
+# service's part folder).
+SHA_FILE = "archive.sha256"
 MAX_MANIFEST = 4 * 1024 * 1024
 MAX_PART_FILES = 10_000
 # What a restore accepts in total, uncompressed: a guard against an archive that claims
@@ -486,6 +489,7 @@ def unpack(backups: str, name: str, version: str, rows: list[Row]) -> dict:
         raise
     record = {"archive": name, "sha256": archive_digest.hexdigest(),
               "manifest": {k: v for k, v in manifest.items() if not k.startswith("_")}}
+    write_atomic(restore, SHA_FILE, (record["sha256"] + "\n").encode())
     write_atomic(restore, VERIFIED, (json.dumps(record, sort_keys=True) + "\n").encode())
     return record
 

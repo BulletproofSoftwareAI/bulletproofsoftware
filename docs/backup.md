@@ -190,7 +190,7 @@ Compose names the one-shot that stopped; its reason is in its log, for example `
 | `... does not have the SHA-256 its manifest states`, `holds a symbolic link`, `an absolute name`, `'.' or '..' component`, `more members than its manifest lists` | The archive is damaged or was not made by `bp backup`. Nothing was unpacked. |
 | `restore-stores-postgres: the database app is not fresh (it holds 3 tables, views, indexes or sequences) ... nothing was loaded` | Step 2 found data in a store. |
 
-A restore that was killed is run again with the same command. Rows that were finished are skipped and say so; a volume that was half written by this same archive is emptied and written again.
+A restore that was killed is run again with the same command, step 1 or step 2, whichever was running. Rows that were finished are skipped (their one-shot's log says so); a volume that was half written by this same archive is emptied and written again. In step 2, a database that was being loaded when the run was killed is removed and loaded again, and a Qdrant collection that was being loaded is loaded again; both were empty or absent when the restore began, so only what this restore put there is replaced. A database or collection that a restore of another archive was loading is refused.
 
 ## See every light: `bp status`
 

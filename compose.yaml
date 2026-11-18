@@ -818,9 +818,14 @@ services:
   # restore-stores-postgres is backup-postgres's counterpart, with the same pgpass file.
   # Every database of the archive must be absent or without a table, a view, an index or
   # a sequence of its own, checked for all before the first pg_restore; each pg_restore is
-  # one transaction, and a database that is loaded is marked (.restore/postgres@<db>.done,
-  # outside the part's folder, so no file of the archive can stand for a mark), so a killed
-  # run is run again.
+  # one transaction. Before each load "loading <db> of <archive sha256>" is written
+  # (.restore/postgres@<db>.loading), and after it the database is marked done
+  # (postgres@<db>.done), both outside the part's folder, so no file of the archive can
+  # stand for a mark. A killed run is run again with the same command: a database marked
+  # done is skipped; one this restore was loading is not checked for freshness but dropped
+  # and loaded again (it was absent or empty when this restore began, so only what this
+  # restore put there is dropped); a loading mark of another archive is refused. Queries
+  # that are not about one database go to template1, which a restore never drops.
   restore-stores-postgres:
     <<: *hardening
     profiles: [tools]
@@ -840,6 +845,10 @@ services:
         exit 2; fi &&
         if test -f $$r/postgres.done; then exit 0; fi &&
         if ! test -d $$r/postgres; then : > $$r/postgres.done; exit 0; fi &&
+        sha=$$(cat $$r/archive.sha256) &&
+        if ! printf '%s\n' "$$sha" | grep -Eqx '[0-9a-f]{64}'; then
+        echo "restore-stores-postgres: the record of the restore cannot be used; run the restore service again" >&2;
+        exit 3; fi &&
         umask 077 &&
         printf 'postgres:5432:*:postgres:%s\n' "$$(cat /secrets/postgres/superuser)" > /tmp/pgpass &&
         grep -Eqx 'postgres:5432:\*:postgres:[A-Za-z0-9_-]+' /tmp/pgpass &&
@@ -853,7 +862,12 @@ services:
         if ! test -f $$r/postgres/$$db.dump; then
         echo "restore-stores-postgres: the archive has no dump of $$db; nothing was loaded" >&2;
         exit 3; fi;
-        n=$$(psql -h postgres -U postgres -d postgres -w -XAtq -v ON_ERROR_STOP=1
+        if test -f $$r/postgres@$$db.loading; then
+        if test "$$(cat $$r/postgres@$$db.loading)" != "loading $$db of $$sha"; then
+        echo "restore-stores-postgres: the database $$db was being loaded by a restore of another archive; nothing was loaded" >&2;
+        exit 3; fi;
+        continue; fi;
+        n=$$(psql -h postgres -U postgres -d template1 -w -XAtq -v ON_ERROR_STOP=1
         -c "SELECT count(*) FROM pg_database WHERE datname = '$$db'") || exit 1;
         if test "$$n" = 0; then continue; fi;
         n=$$(psql -h postgres -U postgres -d $$db -w -XAtq -v ON_ERROR_STOP=1
@@ -864,15 +878,21 @@ services:
         done < $$r/postgres/databases &&
         while read -r db; do
         if test -f $$r/postgres@$$db.done; then continue; fi;
-        n=$$(psql -h postgres -U postgres -d postgres -w -XAtq -v ON_ERROR_STOP=1
+        again=; if test -f $$r/postgres@$$db.loading; then again=1; fi;
+        printf 'loading %s of %s\n' "$$db" "$$sha" > $$r/postgres@$$db.loading || exit 1;
+        if test -n "$$again"; then
+        psql -h postgres -U postgres -d template1 -w -Xq -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS \"$$db\" WITH (FORCE)" || exit 1;
+        echo "restore-stores-postgres: dropped the database $$db, which a killed run of this restore was loading, to load it again" >&2; fi;
+        n=$$(psql -h postgres -U postgres -d template1 -w -XAtq -v ON_ERROR_STOP=1
         -c "SELECT count(*) FROM pg_database WHERE datname = '$$db'") || exit 1;
         if test "$$n" = 0; then
-        psql -h postgres -U postgres -d postgres -w -Xq -v ON_ERROR_STOP=1 -c "CREATE DATABASE $$db" || exit 1; fi;
+        psql -h postgres -U postgres -d template1 -w -Xq -v ON_ERROR_STOP=1 -c "CREATE DATABASE $$db" || exit 1; fi;
         pg_restore -h postgres -U postgres -w -d $$db --exit-on-error --single-transaction $$r/postgres/$$db.dump &&
         : > $$r/postgres@$$db.done &&
+        rm -f $$r/postgres@$$db.loading &&
         echo "restore-stores-postgres: loaded the database $$db" >&2 || exit 1;
         done < $$r/postgres/databases &&
-        : > $$r/postgres.done
+        printf '%s\n' "$$sha" > $$r/postgres.done
     tmpfs:
       - /tmp
     volumes:

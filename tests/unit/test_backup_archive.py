@@ -688,7 +688,7 @@ def test_restore_marks_are_as_restore_py_says(site, fresh):
     results = fresh.phase_one(name)
     assert all(code == 0 for code, _ in results.values())
     marks = sorted(p.name for p in (fresh.backups / layout.RESTORE).iterdir() if p.is_file())
-    assert marks == ["events.done", "events.fresh", "home.done", "home.fresh", "init.done",
+    assert marks == ["archive.sha256", "events.done", "events.fresh", "home.done", "home.fresh", "init.done",
                      "init.fresh", "postgres.fresh", "qdrant.fresh", "verified"]
     code, out = fresh.bp("restore")
     assert code == 0
@@ -896,3 +896,107 @@ def test_a_part_file_named_like_a_qdrant_mark_does_not_skip_the_collection(site,
     (fresh.backups / "crafted.tar.zst").write_bytes(data)
     fresh.restore("crafted.tar.zst")
     assert fresh.qdrant.collections == site.qdrant.collections
+
+
+def test_a_restore_killed_after_a_volume_was_written_is_run_again(site, fresh, monkeypatch):
+    """Finding 2, file rows: killed after every file is back but before the row's done mark
+    is written, the volume still holds this restore's flag, so the next run empties it and
+    writes it again instead of finding it "not fresh"."""
+    name = site.backup()
+    site.copy_archive_to(fresh, name)
+    real = restore._set
+    killed = []
+
+    def dies_before_the_mark(backups, mark, data=None):
+        if mark == "home.done" and not killed:
+            killed.append(mark)
+            raise KeyboardInterrupt
+        return real(backups, mark, data)
+
+    monkeypatch.setattr(restore, "_set", dies_before_the_mark)
+    with pytest.raises(KeyboardInterrupt):
+        fresh.restore(name)
+    assert killed and (fresh.volume("home-data") / files.IN_PROGRESS).is_file()
+    fresh.restore(name)
+    assert tree(fresh.volume("home-data")) == tree(site.volume("home-data"))
+
+
+def test_a_restore_killed_after_its_done_mark_skips_the_row_and_removes_the_flag(
+        site, fresh, monkeypatch):
+    """Finding 2: the done mark, which carries the archive's SHA-256, is written before the
+    flag is removed; flag and mark together mean done, and the next run removes the flag."""
+    name = site.backup()
+    site.copy_archive_to(fresh, name)
+    real = os.unlink
+    killed = []
+
+    def dies_before_the_flag_goes(path, *args, **kwargs):
+        if str(path).endswith(files.IN_PROGRESS) and "home-data" in str(path) and not killed:
+            killed.append(path)
+            raise KeyboardInterrupt
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", dies_before_the_flag_goes)
+    with pytest.raises(KeyboardInterrupt):
+        fresh.restore(name)
+    assert killed, "the flag was not removed after the mark"
+    mark = json.loads((fresh.backups / layout.RESTORE / "home.done").read_text())
+    record = archive.read_verified(str(fresh.backups))
+    assert mark["sha256"] == record["sha256"]
+    fresh.log.truncate(0)
+    fresh.restore(name)
+    assert ("home: already restored by an earlier run of this restore; skipped"
+            in fresh.log.getvalue())
+    assert tree(fresh.volume("home-data")) == tree(site.volume("home-data"))
+
+
+def test_a_done_mark_of_another_archive_is_not_trusted(site, fresh):
+    name = site.backup()
+    site.copy_archive_to(fresh, name)
+    assert fresh.bp("restore", "begin", env={"BP_RESTORE_FILE": name})[0] == 0
+    (fresh.backups / layout.RESTORE / "home.done").write_text(
+        '{"sha256": "' + "0" * 64 + '"}\n')
+    code, out = fresh.bp("import", "home", wait_s=0.5)
+    assert code == 3 and "home.done names another archive" in out, out
+    assert list(fresh.volume("home-data").iterdir()) == []
+
+
+def test_a_restore_killed_while_a_collection_was_loading_loads_it_again(site, fresh,
+                                                                        monkeypatch):
+    """Finding 2, phase two: "loading <collection> of <sha>" is recorded before the upload.
+    Killed after Qdrant took the snapshot but before the done mark, the next run accepts
+    that state for that one collection and uploads it again (Qdrant's snapshot recovery
+    replaces the collection whole)."""
+    name = site.backup()
+    site.copy_archive_to(fresh, name)
+    results = fresh.phase_one(name)
+    assert all(code == 0 for code, _ in results.values()), results
+    assert fresh.bp("restore")[0] == 0
+    real = be.qdrant.write_atomic
+    killed = []
+
+    def dies_before_the_mark(directory, mark, data, *args, **kwargs):
+        if mark == "qdrant@notes.done" and not killed:
+            killed.append(mark)
+            raise KeyboardInterrupt
+        return real(directory, mark, data, *args, **kwargs)
+
+    monkeypatch.setattr(be.qdrant, "write_atomic", dies_before_the_mark)
+    with pytest.raises(KeyboardInterrupt):
+        fresh.bp("import-store", "qdrant")
+    assert fresh.qdrant.collections["notes"] == site.qdrant.collections["notes"]
+    sha = archive.read_verified(str(fresh.backups))["sha256"]
+    loading = fresh.backups / layout.RESTORE / "qdrant@notes.loading"
+    assert loading.read_text() == f"loading notes of {sha}\n"
+    code, out = fresh.bp("import-store", "qdrant")
+    assert code == 0, out
+    assert "loading notes again: a killed run of this restore was loading it" in out
+    assert fresh.qdrant.collections == site.qdrant.collections
+    # A loading mark that names another archive is refused, and nothing is loaded.
+    (fresh.backups / layout.RESTORE / "qdrant.done").unlink()
+    (fresh.backups / layout.RESTORE / "qdrant@notes.done").unlink()
+    loading.write_text("loading notes of " + "0" * 64 + "\n")
+    uploads = len([r for r in fresh.qdrant.requests if "upload" in r[1]])
+    code, out = fresh.bp("import-store", "qdrant")
+    assert code == 3 and "was being loaded by a restore of another archive" in out, out
+    assert len([r for r in fresh.qdrant.requests if "upload" in r[1]]) == uploads
