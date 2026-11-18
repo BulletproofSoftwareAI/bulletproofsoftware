@@ -685,10 +685,11 @@ the command makes it allow.
   - verify refuses a launcher whose interpreter, directory, owner or table points elsewhere,
     and (S6 review) one whose `TIMEOUT_S` or `REAP_S` is missing, not a number or not above 0
     (8 cases; before, both missing gave a limit of 0 that any hook timeout passed);
-  - verify refuses 15 broken managed hook lists (onFailure continue or missing, a variable
+  - verify refuses 17 broken managed hook lists (onFailure continue or missing, a variable
     interpreter, the plugin's guard path, no `env -i`, a short or boolean timeout, a wrong or
     narrowed matcher, a guard missing or registered twice, another event, no hooks, `async`, two
-    hooks in one entry), and a README that documents another matcher;
+    hooks in one entry, and (S6 review) `hooks` a number or a list of objects, which ended in a
+    TypeError before), and a README that documents another matcher;
   - (S6 review) verify refuses 8 managed `env` blocks that leave the hook's shell open
     (`CLAUDE_CODE_SHELL_PREFIX` missing or a wrapper, `CLAUDE_CODE_SHELL` set, `SHELL` missing,
     `LD_PRELOAD` missing, `PATH` widened, no `env`, `env` not an object);

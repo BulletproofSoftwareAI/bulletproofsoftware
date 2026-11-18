@@ -260,7 +260,9 @@ def check_registration(managed: dict, guards: dict, launcher_limit: float,
     bad = []
     hooks = managed.get("hooks")
     if not isinstance(hooks, dict) or set(hooks) != {EVENT}:
-        return [f"the managed hooks are not exactly one {EVENT} list: {sorted(hooks or {})}"]
+        # A dict's keys are JSON strings, so they sort; anything else is shown, cut short.
+        shown = sorted(hooks) if isinstance(hooks, dict) else repr(hooks)[:200]
+        return [f"the managed hooks are not exactly one {EVENT} list: {shown}"]
     entries = hooks[EVENT]
     if not isinstance(entries, list):
         return [f"the managed {EVENT} hooks are not a list"]
