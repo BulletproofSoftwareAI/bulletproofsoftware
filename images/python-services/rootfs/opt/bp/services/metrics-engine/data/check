@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import math
 import os
 import re
 import subprocess
@@ -49,19 +50,49 @@ OUTCOMES = "/api/outcomes?period=24h"
 RESOLVER = ("LOCALDOMAIN", "RES_OPTIONS", "HOSTALIASES", "RESOLV_HOST_CONF")
 
 
-# What the check prints of its service's answers, which also get a credential from it
-# (whole-branch review, finding 4): a number, or a word of at most 32 characters (every
-# credential of the stack has 43 or more), never an exception's text or a longer value.
-WORD = re.compile(r"[A-Za-z0-9._+/:-]{1,32}")
+# What the check prints of its service's answers, which come after the service was sent a
+# credential (whole-branch review, finding 4; whole-branch review 2, findings 1, 2 and 7): never the
+# peer's own text. A number prints only below LIMIT (else "many", or "invalid" when it is
+# negative or not finite); a word only when it is one of the values the component defines
+# (else "unknown");
+# a version only in the grammar of the pinned components' versions (digits and dots, an
+# optional PEP 440 pre-release suffix such as compliance's v0.1.0.dev11), 16 characters at
+# most, the one word of a line the peer chooses; so no answer, in one run or many, can hand the
+# credential back.
+LIMIT = 10 ** 9
+VERSION = re.compile(r"[0-9]{1,4}(?:\.[0-9]{1,4}){0,3}(?:(?:\.dev|a|b|rc)[0-9]{1,3})?")
+VERSION_MAX = 16
+# GET /health's status values in the stack's components (.build/components/): "healthy"
+# a2a-gateway src/main.py:327; "ok" docs-portal app.py:621, event-router app/main.py:889,
+# runtime-security app/main.py:308, metrics-engine app/main.py:219; "ok" or "degraded"
+# memory's dashboard packages/dashboard/app/main.py:723.
+STATUSES = ("ok", "healthy", "degraded")
+# GET /health's service values: a2a-gateway src/main.py:328, runtime-security
+# app/main.py:309, metrics-engine app/main.py:220 (the others' /health has no service).
+SERVICES = ("a2a-gateway", "runtime-security", "metrics-engine")
 
 
-def shown(value: object, quote: bool = True) -> str:
-    """``value`` as a reason may print it: a number, None, or a short word; else a mark."""
-    if value is None or isinstance(value, (bool, int, float)):
+def shown(value: object, allowed: tuple[str, ...] = (), quote: bool = True) -> str:
+    """``value`` as a line may print it: None, a bool, a number below LIMIT, or a string of
+    ``allowed``; anything else is a fixed word."""
+    if value is None or isinstance(value, bool):
         return repr(value)
-    if isinstance(value, str) and WORD.fullmatch(value):
+    if isinstance(value, int):
+        return str(value) if 0 <= value < LIMIT else "many" if value > 0 else "invalid"
+    if isinstance(value, float):
+        if not math.isfinite(value) or value < 0:
+            return "invalid"
+        return f"{value:.3g}" if value < LIMIT else "many"
+    if isinstance(value, str) and value in allowed:
         return repr(value) if quote else value
-    return "(a value not shown)"
+    return "unknown"
+
+
+def version_shown(value: object) -> str:
+    """A version as the ok line prints it: in VERSION's grammar, or "unknown"."""
+    if isinstance(value, str) and len(value) <= VERSION_MAX and VERSION.fullmatch(value):
+        return value
+    return "unknown"
 
 
 class Broken(Exception):
@@ -110,10 +141,10 @@ def check_service(timeout: float) -> tuple[str, int]:
     except ValueError:
         raise Broken("GET /health did not answer JSON") from None
     if health.get("status") != "ok":
-        raise Broken(f"GET /health reports status {shown(health.get('status'))}")
+        raise Broken(f"GET /health reports status {shown(health.get('status'), STATUSES)}")
     if health.get("service") != "metrics-engine":
         raise Broken(f"GET /health is not metrics-engine's "
-                     f"(service {shown(health.get('service'))})")
+                     f"(service {shown(health.get('service'), SERVICES)})")
 
     try:
         status, _ = request(me, OUTCOMES)
@@ -141,7 +172,7 @@ def check_service(timeout: float) -> tuple[str, int]:
             raise TypeError
     except (ValueError, KeyError, TypeError):
         raise Broken("GET /api/outcomes did not return the outcome metrics") from None
-    return shown(health.get("version"), quote=False), total
+    return version_shown(health.get("version")), total
 
 
 def check_pull(timeout: float) -> str | None:
@@ -179,8 +210,9 @@ def main() -> int:
     if degraded:
         print(f"metrics-engine: degraded: version {version} serves its outcomes but {degraded}")
         return 2
-    print(f"metrics-engine: ok: version {version}, token enforced, outcomes readable ({total} "
-          f"task{'' if total == 1 else 's'} finished in 24 h), pulling from event-router")
+    print(f"metrics-engine: ok: version {version}, token enforced, outcomes readable "
+          f"({shown(total)} task{'' if total == 1 else 's'} finished in 24 h), pulling from "
+          "event-router")
     return 0
 
 

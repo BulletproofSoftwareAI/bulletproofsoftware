@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import math
 import os
 import re
 import subprocess
@@ -35,19 +36,34 @@ ENDPOINT = ("127.0.0.1", 8094)
 PROJECTS = re.compile(rb"<h2>Projects \((\d+)\)</h2>")
 
 
-# What the check prints of its service's answers, which also get a credential from it
-# (whole-branch review, finding 4): a number, or a word of at most 32 characters (every
-# credential of the stack has 43 or more), never an exception's text or a longer value.
-WORD = re.compile(r"[A-Za-z0-9._+/:-]{1,32}")
+# What the check prints of its service's answers, which come after the service was sent a
+# credential (whole-branch review, finding 4; whole-branch review 2, findings 1, 2 and 7): never the
+# peer's own text. A number prints only below LIMIT (else "many", or "invalid" when it is
+# negative or not finite); a word only when it is one of the values the component defines
+# (else "unknown"); so no answer, in one run or many, can hand the
+# credential back.
+LIMIT = 10 ** 9
+# GET /health's status values in the stack's components (.build/components/): "healthy"
+# a2a-gateway src/main.py:327; "ok" docs-portal app.py:621, event-router app/main.py:889,
+# runtime-security app/main.py:308, metrics-engine app/main.py:219; "ok" or "degraded"
+# memory's dashboard packages/dashboard/app/main.py:723.
+STATUSES = ("ok", "healthy", "degraded")
 
 
-def shown(value: object, quote: bool = True) -> str:
-    """``value`` as a reason may print it: a number, None, or a short word; else a mark."""
-    if value is None or isinstance(value, (bool, int, float)):
+def shown(value: object, allowed: tuple[str, ...] = (), quote: bool = True) -> str:
+    """``value`` as a line may print it: None, a bool, a number below LIMIT, or a string of
+    ``allowed``; anything else is a fixed word."""
+    if value is None or isinstance(value, bool):
         return repr(value)
-    if isinstance(value, str) and WORD.fullmatch(value):
+    if isinstance(value, int):
+        return str(value) if 0 <= value < LIMIT else "many" if value > 0 else "invalid"
+    if isinstance(value, float):
+        if not math.isfinite(value) or value < 0:
+            return "invalid"
+        return f"{value:.3g}" if value < LIMIT else "many"
+    if isinstance(value, str) and value in allowed:
         return repr(value) if quote else value
-    return "(a value not shown)"
+    return "unknown"
 
 
 def fail(reason: str) -> int:
@@ -85,7 +101,7 @@ def main() -> int:
         return fail("GET /healthz did not answer JSON")
     if not isinstance(health, dict) or health.get("status") != "ok":
         status_value = health.get("status") if isinstance(health, dict) else None
-        return fail(f"GET /healthz reports status {shown(status_value)}")
+        return fail(f"GET /healthz reports status {shown(status_value, STATUSES)}")
 
     try:
         status, _, _ = request(target, "/")
@@ -117,8 +133,11 @@ def main() -> int:
     found = PROJECTS.search(body) if ctype.startswith("text/html") else None
     if not found:
         return fail("GET / did not answer the project list")
-    n = int(found.group(1))
-    print(f"docs-portal: ok: token enforced; {n} project{'' if n == 1 else 's'} with "
+    # Digits only, but as many as the peer likes: a count of 10 or more digits is
+    # "many" (it is never converted, so no length limit of int() can stop the check).
+    digits = found.group(1)
+    n = int(digits) if len(digits) < len(str(LIMIT)) else LIMIT
+    print(f"docs-portal: ok: token enforced; {shown(n)} project{'' if n == 1 else 's'} with "
           f"documentation in /work")
     return 0
 

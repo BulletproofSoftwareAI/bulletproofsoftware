@@ -13,14 +13,15 @@
 #      renamed, so a kill leaves no half value). Once bpcd is set up, a missing origin file
 #      is refused, never made again: the origin is the ledger's identity. An existing one is
 #      read only as a regular file of this uid, no link, no group or other write bit, no
-#      bit for others, at most ORIGIN_MAX bytes (READ_ORIGIN); anything else is exit 2;
+#      bit for others, at most ORIGIN_MAX bytes (READ_ORIGIN); anything else is exit 2,
+#      with a line that names the rule it breaks (never what the file holds);
 #   3. the ingest token's record, $DATA/ingest-token.sha256: the SHA-256 of the bpci_ file
 #      (bpcd's own token_hash), owner only, never the token. Before bpcd is set up (no
 #      bpcd.json, so no token is registered yet) it is written for the current file (new
 #      temporary file, synced, renamed). Once bpcd is set up it must exist, be well formed
 #      and hold the current file's digest, or this script stops before bpcd runs: a missing
 #      or malformed record is exit 2, another token exit 6. bulletproof-compliance
-#      v0.1.0.dev11 cannot revoke an ingest token (no CLI command; t23 review, finding 1),
+#      v0.1.0.dev11 cannot revoke an ingest token (no CLI command; whole-branch review 2, finding 1),
 #      so registering a rotated token would leave the old one valid: rotating the
 #      compliance ingest seed is not supported in release one. The summary token has no
 #      such record: bpcd registers nothing for it and reads summary_token_file at each
@@ -97,31 +98,42 @@ done
 # The origin record is read only by READ_ORIGIN (whole-branch review, finding 5): opened
 # without following a link and without blocking (a FIFO), then trusted only as a regular
 # file of this uid with no group or other write bit and no bit for others, of at most
-# ORIGIN_MAX bytes, read from that one descriptor. Its exit: 0 and the contents on stdout,
-# 10 absent or empty, 11 anything else, 13 an I/O error. No single quote in it: one sh word.
+# ORIGIN_MAX bytes, read from that one descriptor. Its exit: 0 and the contents on stdout;
+# 10 absent; 12 empty; 13 an I/O error while reading; and one code per rule broken
+# (whole-branch review 2, finding 5), so the line says what to fix: 20 a symbolic link, 21 not a regular
+# file, 22 another owner (stdout: the file's uid and this process's), 23 a group write bit
+# or a bit for others (stdout: the mode in octal), 24 more than ORIGIN_MAX bytes, 25 cannot
+# be opened. Never the contents unless the file passed. No single quote: one sh word.
 READ_ORIGIN='
-import os, stat, sys
+import errno, os, stat, sys
 path, limit = sys.argv[1], int(sys.argv[2])
 try:
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
 except FileNotFoundError:
     sys.exit(10)
-except OSError:
-    sys.exit(11)
+except OSError as exc:
+    sys.exit(20 if exc.errno == errno.ELOOP else 25)
 try:
     st = os.fstat(fd)
-    if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o027 \
-            or st.st_size > limit:
-        sys.exit(11)
+    if not stat.S_ISREG(st.st_mode):
+        sys.exit(21)
+    if st.st_uid != os.getuid():
+        sys.stdout.write("%d %d" % (st.st_uid, os.getuid()))
+        sys.exit(22)
+    if st.st_mode & 0o027:
+        sys.stdout.write("%04o" % stat.S_IMODE(st.st_mode))
+        sys.exit(23)
+    if st.st_size > limit:
+        sys.exit(24)
     data = os.read(fd, limit + 1)
 except OSError:
     sys.exit(13)
 finally:
     os.close(fd)
 if len(data) > limit:
-    sys.exit(11)
+    sys.exit(24)
 if not data:
-    sys.exit(10)
+    sys.exit(12)
 sys.stdout.write(data.decode("ascii", "replace"))
 '
 
@@ -129,22 +141,30 @@ read_origin() {
   "$PY" -I -c "$READ_ORIGIN" "$ORIGIN_FILE" "$ORIGIN_MAX" </dev/null
 }
 
-# One line, never the file's contents: 11 is a refused file, anything else an I/O error.
+# One line per rule the reader found broken, never the file's contents ($origin holds only
+# the two uids for 22 and the mode for 23); anything else is an I/O error.
 origin_refused() {
-  if [ "$1" -eq 11 ]; then
-    die 2 "$ORIGIN_FILE is not a regular file of this service's own with no group or other write bit and no bit for others, of at most $ORIGIN_MAX bytes: restore it from a backup of the volume"
-  fi
+  case $1 in
+    20) die 2 "$ORIGIN_FILE is a symbolic link, not the file itself: restore it from a backup of the volume" ;;
+    21) die 2 "$ORIGIN_FILE is not a regular file (a directory, FIFO or device): restore it from a backup of the volume" ;;
+    22) die 2 "$ORIGIN_FILE is owned by uid ${origin% *}, not this service's uid ${origin#* }: chown ${origin#* } $ORIGIN_FILE" ;;
+    23) die 2 "$ORIGIN_FILE has mode $origin, which lets its group write or others in: chmod 600 $ORIGIN_FILE" ;;
+    24) die 2 "$ORIGIN_FILE is larger than $ORIGIN_MAX bytes: restore it from a backup of the volume" ;;
+    25) die 2 "$ORIGIN_FILE cannot be opened by this service's uid: check its permissions" ;;
+  esac
   die 5 "cannot read $ORIGIN_FILE"
 }
 
 origin=$(read_origin)
 rc=$?
-if [ "$rc" -ne 0 ] && [ "$rc" -ne 10 ]; then
+if [ "$rc" -ne 0 ] && [ "$rc" -ne 10 ] && [ "$rc" -ne 12 ]; then
   origin_refused "$rc"
 fi
-if [ "$rc" -eq 10 ]; then
+if [ "$rc" -eq 10 ] || [ "$rc" -eq 12 ]; then
   if [ -e "$DIR/bpcd.json" ]; then
-    die 2 "$ORIGIN_FILE is missing, but $DIR is set up: restore the file from a backup of the volume (bpcd.json there holds the origin); a new origin would be another ledger's"
+    lost=missing
+    [ "$rc" -eq 12 ] && lost=empty
+    die 2 "$ORIGIN_FILE is $lost, but $DIR is set up: restore the file from a backup of the volume (bpcd.json there holds the origin); a new origin would be another ledger's"
   fi
   # A new value in a new file, synced, then renamed over the name; leftovers of a killed
   # run go first. No single quote in the code below: it is one sh word.
@@ -171,7 +191,7 @@ finally:
 ' "$ORIGIN_FILE" "$ORIGIN_HOST" </dev/null || die 5 "cannot write $ORIGIN_FILE"
   origin=$(read_origin)
   rc=$?
-  if [ "$rc" -eq 10 ]; then
+  if [ "$rc" -eq 10 ] || [ "$rc" -eq 12 ]; then
     die 5 "cannot read $ORIGIN_FILE"
   elif [ "$rc" -ne 0 ]; then
     origin_refused "$rc"
