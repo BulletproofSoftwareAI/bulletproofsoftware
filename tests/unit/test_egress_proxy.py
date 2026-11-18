@@ -249,19 +249,11 @@ class World:
     addresses (or an exception, or "hang"), ``routes`` a public address to a local fixture's
     port (or an exception, or "hang")."""
 
-    def __init__(self, answers: dict | None = None, routes: dict | None = None,
-                 links: list[str] | BaseException = ()):
+    def __init__(self, answers: dict | None = None, routes: dict | None = None):
         self.answers = dict(answers or {})
         self.routes = dict(routes or {})
-        # egress's own networks, as its route table would give them (or the error reading it).
-        self.links = links
         self.lookups: list[str] = []
         self.dials: list[tuple[str, int]] = []
-
-    def networks(self) -> list:
-        if isinstance(self.links, BaseException):
-            raise self.links
-        return [ipaddress.ip_network(n) for n in self.links]
 
     async def resolve(self, name: str) -> list[str]:
         self.lookups.append(name)
@@ -324,7 +316,7 @@ class Run:
         self.lines: list[str] = []
         self.world = world
         self.proxy = mod.Proxy(frozenset(allow), resolve=world.resolve, connect=world.connect,
-                               networks=world.networks, log=self.lines.append, **limits)
+                               log=self.lines.append, **limits)
         self.server: asyncio.AbstractServer | None = None
         self.port = 0
 
@@ -523,110 +515,6 @@ def test_a_listed_name_that_resolves_to_a_stack_service_is_refused(mod):
         [(_, _, _, reason, _, _)] = parsed(r.lines)
         assert "stack service" in reason, reason
     run(go())
-
-
-def test_a_listed_name_on_one_of_egress_own_networks_is_refused(mod):
-    """Docker's resolver answers a compose name with its address on ONE network it shares
-    with the asker, so a stack service's address on another shared network (front on edge and
-    on egress-fixture, in the container test; front on edge and agent after S9), or the
-    network's gateway (the Docker host), is not among STACK_NAMES' answers. Every address on
-    a network egress is attached to is refused: a neighbour on a bridge is never the internet,
-    whatever its address class."""
-    async def go():
-        world = World({LISTED: [PUBLIC], "front": ["11.0.0.20"]}, {PUBLIC: 1},
-                      links=["11.0.0.0/24", "93.184.215.0/24"])
-        async with Run(mod, world) as r:
-            _, _, status, _, body = await r.ask(connect_head(f"{LISTED}:443"))
-        assert (status, body) == (403, mod.REFUSAL_BODY)
-        assert world.dials == []
-        [(decision, _, _, reason, _, _)] = parsed(r.lines)
-        assert decision == "refused" and PUBLIC in reason and "93.184.215.0/24" in reason, reason
-        assert "stack service" in reason and "own networks" in reason, reason
-    run(go())
-
-
-def test_an_address_outside_egress_own_networks_still_tunnels(mod):
-    """The control: the same global answer, with egress's networks elsewhere, is dialled."""
-    async def go():
-        dest, dport, _ = await destination()
-        world = World({LISTED: [PUBLIC]}, {PUBLIC: dport}, links=["11.0.0.0/24", "10.231.0.0/27"])
-        try:
-            async with Run(mod, world) as r:
-                reader, writer, status, _, _ = await r.ask(connect_head(f"{LISTED}:443"))
-                assert status == 200
-                assert await asyncio.wait_for(reader.readexactly(len(HELLO)), 5) == HELLO
-                writer.close()
-        finally:
-            await closed(dest)
-        assert world.dials == [(PUBLIC, 443)]
-    run(go())
-
-
-def test_egress_refuses_when_it_cannot_read_its_own_networks(mod):
-    """No route table, no tunnel: the check fails closed (502), nothing is dialled."""
-    async def go():
-        world = World({LISTED: [PUBLIC]}, {PUBLIC: 1},
-                      links=FileNotFoundError(2, "No such file or directory"))
-        async with Run(mod, world) as r:
-            _, _, status, _, body = await r.ask(connect_head(f"{LISTED}:443"))
-        assert (status, body) == (502, mod.REFUSAL_BODY)
-        assert world.dials == []
-        [(_, _, _, reason, _, _)] = parsed(r.lines)
-        assert "own networks" in reason and "FileNotFoundError" in reason, reason
-    run(go())
-
-
-# A container's /proc/net/route (host byte order, as the kernel prints it on little-endian
-# machines) and /proc/net/ipv6_route: a default route via a gateway, two on-link networks,
-# a route via a gateway that is not on-link, and a route that is down.
-ROUTE_V4 = (
-    "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n"
-    "eth0\t00000000\t0100E70A\t0003\t0\t0\t0\t00000000\t0\t0\t0\n"
-    "eth0\t0000E70A\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n"
-    "eth1\t0000000B\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n"
-    "eth1\t0000A8C0\t0100000B\t0003\t0\t0\t0\t0000FFFF\t0\t0\t0\n"
-    "eth2\t000010AC\t00000000\t0000\t0\t0\t0\t0000FFFF\t0\t0\t0\n"
-)
-Z = "0" * 32
-ROUTE_V6 = (
-    f"20010db8000000010000000000000000 40 {Z} 00 {Z} 00000100 00000001 00000000 00000001     eth0\n"
-    f"00000000000000000000000000000000 00 {Z} 00 20010db8000000010000000000000001 00000400 "
-    f"00000001 00000000 00000003     eth0\n"
-    f"20010db8000000020000000000000000 40 {Z} 00 20010db8000000010000000000000001 00000400 "
-    f"00000001 00000000 00000003     eth0\n"
-    f"00000000000000000000000000000000 00 {Z} 00 {Z} ffffffff 00000001 00000000 00200200       lo\n"
-)
-
-
-def test_egress_own_networks_are_the_on_link_routes(mod):
-    """Only routes that are up, have no gateway and are not the default: the networks egress
-    reaches without a router, so every container on them and their gateway."""
-    assert mod.parse_routes(ROUTE_V4, ROUTE_V6) == [
-        ipaddress.ip_network("10.231.0.0/24"), ipaddress.ip_network("11.0.0.0/24"),
-        ipaddress.ip_network("2001:db8:0:1::/64")]
-    assert mod.parse_routes(ROUTE_V4, "") == [
-        ipaddress.ip_network("10.231.0.0/24"), ipaddress.ip_network("11.0.0.0/24")]
-
-
-@pytest.mark.parametrize("v4, v6", [
-    ("Iface\tDestination\n" "eth0\tnothex\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n", ""),
-    ("Iface\tDestination\n" "eth0\t0000E70A\n", ""),
-    ("Iface\tDestination\n" "eth0\t0000E70A\t00000000\t0001\t0\t0\t0\t00FF00FF\t0\t0\t0\n", ""),
-    (ROUTE_V4, "20010db8 40\n"),
-    ("", ""),
-])
-def test_a_route_table_that_cannot_be_read_is_an_error(mod, v4, v6):
-    """A line it cannot read, a non-contiguous mask or no header: ValueError (the request is
-    then refused as for an unreadable table), never a narrower set of networks."""
-    with pytest.raises(ValueError):
-        mod.parse_routes(v4, v6)
-
-
-def test_the_shipped_reader_uses_the_kernel_tables(mod):
-    """The default reads the kernel's own tables, constants; the IPv6 one may be absent (a
-    kernel without IPv6 has no IPv6 network)."""
-    assert mod.ROUTE_TABLES == ("/proc/net/route", "/proc/net/ipv6_route")
-    assert mod.Proxy(frozenset()).networks is mod.system_networks
 
 
 @pytest.mark.parametrize("answer, route, status, needle", [

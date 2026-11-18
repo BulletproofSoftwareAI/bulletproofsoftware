@@ -223,8 +223,7 @@ class EgressInThread:
             return await asyncio.open_connection("127.0.0.1", origin_port)
 
         self.proxy = proxy_mod.Proxy(frozenset(allow), resolve=resolve, connect=connect,
-                                     stack_names=frozenset(), networks=lambda: [],
-                                     log=self.lines.append)
+                                     stack_names=frozenset(), log=self.lines.append)
         self.loop = asyncio.new_event_loop()
         started = threading.Event()
         self.port = 0
