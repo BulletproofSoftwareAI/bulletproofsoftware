@@ -953,6 +953,55 @@ def test_the_manifest_step_needs_the_personal_data_patterns(checked):
     assert proc.returncode == 1 and "personal-data scan needs its patterns" in proc.stderr
 
 
+# --- the files published are the files checked (finding 3) -------------------------------------
+
+def rewrite_sums(world) -> str:
+    """What someone who edits a release file also does: write SHA256SUMS to match."""
+    out = world.work / "release"
+    lines = [f"{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.name}"
+             for f in sorted(out.iterdir()) if f.is_file() and f.name != "SHA256SUMS"]
+    (out / "SHA256SUMS").write_text("\n".join(lines) + "\n")
+    return hashlib.sha256((out / "SHA256SUMS").read_bytes()).hexdigest()
+
+
+def test_an_edited_release_file_with_rewritten_sums_is_refused(checked):
+    notes = checked.work / "release" / "notes.md"
+    notes.write_text(notes.read_text() + "edited\n")
+    rewrite_sums(checked)
+    proc = publish_run(checked, "publish")
+    assert proc.returncode == 1 and "changed after the checks" in proc.stderr
+    assert published(checked) == []
+
+
+def test_an_added_release_file_with_rewritten_sums_is_refused(checked):
+    extra = checked.work / "release" / "sbom-extra-amd64.spdx.json"
+    extra.write_text(sbom())
+    rewrite_sums(checked)
+    proc = publish_run(checked, "publish")
+    assert proc.returncode == 1 and "changed after the checks" in proc.stderr
+    assert published(checked) == []
+
+
+def test_a_compose_file_that_is_not_the_commits_is_refused_even_with_a_forged_record(checked):
+    compose = checked.work / "release" / "compose.yaml"
+    compose.write_text(compose.read_text() + "# edited\n")
+    record = checked.work / "passed" / "manifest"
+    record.write_text(record.read_text().split()[0] + " " + rewrite_sums(checked) + "\n")
+    proc = publish_run(checked, "publish")
+    assert proc.returncode == 1 and "is not the commit's compose.yaml" in proc.stderr
+    assert published(checked) == []
+
+
+def test_exactly_the_checked_files_are_uploaded(checked):
+    assert publish_run(checked, "publish").returncode == 0
+    args = [a for t, a in calls(checked) if t == "gh" and a.startswith("release create")][0]
+    out = checked.work / "release"
+    listed = [ln.split("  ", 1)[1] for ln in (out / "SHA256SUMS").read_text().splitlines()]
+    assets = args.split(f"--notes-file {out}/notes.md ", 1)[1].split()
+    assert assets == [str(out / n) for n in listed] + [str(out / "SHA256SUMS"),
+                                                       str(checked.work / "signing" / "cosign.pub")]
+
+
 # --- only the checked images are tested and pushed (review round 1, finding 1) ----------------
 
 CHECKED_PUSHES = [f"{role} {DIGEST[role]}" for role in ROLES]

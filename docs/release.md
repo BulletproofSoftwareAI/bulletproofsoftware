@@ -69,9 +69,14 @@ starting `release.sh:` and a non-zero exit status; the steps after it do not run
 
 Any step can be run alone by name, for example `sh build/release.sh --version 1.0.0 --patterns
 <file> placeholders`. Running a step alone never weakens the publish step: each check that passes
-leaves a record bound to the commit and to the digests of the images just built, a new build
-voids all of them, and `publish` refuses unless every record is present and the release files are
-unchanged since the manifest step.
+leaves a record bound to the commit, the version and the digests of the images just built, a new
+build voids all of them, and `publish` refuses unless every record is present and the release
+files are unchanged since the manifest step: the manifest record holds the checksum of
+`SHA256SUMS`, `SHA256SUMS` must still list exactly the files in the folder with their checksums,
+`compose.yaml` must be the commit's own, and only the files `SHA256SUMS` lists are uploaded.
+Before the tests and before the push every tag `<image>:<version>` is pointed back at the
+checked image by its digest, so another build of the same version cannot change what is tested
+or pushed.
 
 On a Mac the full suite runs natively on arm64 and only the smoke test runs on amd64, emulated.
 The plan asks for the full suite on amd64 (Task 9.1); that is not met from this machine and

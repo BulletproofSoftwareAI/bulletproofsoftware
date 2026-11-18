@@ -281,13 +281,16 @@ begin_check() {
     say "$2"
 }
 
+# pass_check NAME [EXTRA]: the record of a passed check: the state, then EXTRA if given.
 pass_check() {
-    printf '%s\n' "$state" >"$work/passed/$1"
+    printf '%s\n' "$state${2:+ $2}" >"$work/passed/$1"
     note "$1: passed"
 }
 
 require_check() {
-    if [ ! -f "$work/passed/$1" ] || [ "$(cat "$work/passed/$1")" != "$state" ]; then
+    _record=
+    if [ -f "$work/passed/$1" ]; then _record=$(cat "$work/passed/$1"); fi
+    if [ "${_record%% *}" != "$state" ]; then
         die "The check '$1' has not passed for this commit and these images; run it (or 'all') first."
     fi
 }
@@ -637,7 +640,8 @@ step_manifest() {
     write_lock "$_out/images.lock"
     python3 -I build/check_images_lock.py "$_out/images.lock" ||
         die "images.lock does not name every own image by digest; nothing was published."
-    cp compose.yaml "$_out/compose.yaml"
+    git show "$commit:compose.yaml" >"$_out/compose.yaml" ||
+        die "compose.yaml could not be read from commit $commit."
     _sum=$(py sha256 "$_out/compose.yaml")
     printf '%s  compose.yaml\n' "$_sum" >"$_out/compose.yaml.sha256"
     cp "$work/sbom"/sbom-*.spdx.json "$_out/"
@@ -664,7 +668,8 @@ step_manifest() {
     mv "$work/SHA256SUMS.new" "$_out/SHA256SUMS"
     release_files_are_clean "$_out"
     note "$_out"
-    pass_check manifest
+    # The record holds the checksum of SHA256SUMS: the list, and so every file, is fixed here.
+    pass_check manifest "$(py sha256 "$_out/SHA256SUMS")"
 }
 
 # release_files_are_clean DIR: no file to be published holds a path of this machine (the
@@ -705,9 +710,16 @@ verify_release_files() {
     write_lock "$tmpdir/images.lock"
     cmp -s "$tmpdir/images.lock" "$_out/images.lock" ||
         die "images.lock in $_out is not the lock of the images that were checked; run the manifest step again."
+    _record=$(cat "$work/passed/manifest")
+    [ -f "$_out/SHA256SUMS" ] && [ "$(py sha256 "$_out/SHA256SUMS")" = "${_record#* }" ] ||
+        die "A release file in $_out changed after the checks; run the manifest step again."
     py sums "$_out" >"$tmpdir/SHA256SUMS"
     cmp -s "$tmpdir/SHA256SUMS" "$_out/SHA256SUMS" ||
         die "A release file in $_out changed after the checks; run the manifest step again."
+    git show "$commit:compose.yaml" >"$tmpdir/compose.yaml" ||
+        die "compose.yaml could not be read from commit $commit."
+    cmp -s "$tmpdir/compose.yaml" "$_out/compose.yaml" ||
+        die "compose.yaml in $_out is not the commit's compose.yaml; run the manifest step again."
 }
 
 # signing_config: the owner's choice between a key pair and keyless signing. Until he has made
@@ -790,8 +802,15 @@ verify_signatures() {
 # v<version> appears when the owner publishes the draft on GitHub.
 draft_release() {
     _out=$work/release
-    set -- "$_out/compose.yaml" "$_out/compose.yaml.sha256" "$_out/images.lock" \
-        "$_out/licences.md" "$_out/SHA256SUMS" "$_out"/sbom-*.spdx.json
+    # Exactly the files SHA256SUMS lists, which verify_release_files has just checked.
+    set --
+    while read -r _sum _file; do
+        case $_file in
+            '' | *[!A-Za-z0-9._-]*) die "SHA256SUMS names a file that cannot be uploaded; run the manifest step again." ;;
+        esac
+        set -- "$@" "$_out/$_file"
+    done <"$_out/SHA256SUMS"
+    set -- "$@" "$_out/SHA256SUMS"
     if [ "$BP_COSIGN_MODE" = key ]; then
         # Beside the release files, not among them: they stay as the manifest step wrote them.
         mkdir -p "$work/signing"
