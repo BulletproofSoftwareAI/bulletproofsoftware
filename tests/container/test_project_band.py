@@ -177,9 +177,10 @@ def test_band_shows_latest_run(stack):
     # workflow_initiator holds free text, not a status: not a gate, and no chip for it.
     assert "workflow_initiator" not in body and "Text 325" not in body
     state, reason = light(stack, "project-state")
-    # The light is the gateway's one verdict: the exporter's own check, then the relay probe.
-    assert state == "green" and "project-state: ok: the exporter read /work" in reason, reason
-    assert "reaches project-state (GET /v1/summary: HTTP 401" in reason, reason
+    # The light is the gateway's one verdict (child, the exporter's own check, relay probe);
+    # green, its reason is the check's line.
+    assert state == "green", reason
+    assert "project-state: ok: the exporter read /work (a current run, 0 skipped)" in reason, reason
 
     # The older run becomes the newest: the band follows within a collector round or two.
     seed(stack, [file_entry(f"older/{STATE}", {"project_name": "an older run"}, time.time())])

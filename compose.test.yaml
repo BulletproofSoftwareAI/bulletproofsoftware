@@ -21,7 +21,7 @@ services:
     pull_policy: never
   egress:
     pull_policy: never
-  workspace:
+  project-state:
     pull_policy: never
   # Scaled to 0: no test stack downloads the 316 MiB Claude Code release (spec M4, open call 9,
   # option a: fixtures in every run). tests/container/test_workspace_claude_install.py runs the service

@@ -744,6 +744,98 @@
         }
       ]
     },
+    "project-state": {
+      "build": {
+        "additional_contexts": {
+          "bpbuild": "build",
+          "bpcomponents": ".build/components",
+          "bpgateway": "images/python-services/rootfs"
+        },
+        "context": "images/workspace",
+        "dockerfile": "Dockerfile"
+      },
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": null,
+      "container_name": "bulletproofsoftware-project-state",
+      "depends_on": {
+        "init": {
+          "condition": "service_completed_successfully",
+          "required": true
+        }
+      },
+      "entrypoint": null,
+      "environment": {
+        "BP_GATEWAY_ALLOW": "bphome",
+        "BP_GATEWAY_FORWARD": "8180:8300",
+        "BP_SERVICE": "project-state"
+      },
+      "group_add": [
+        "7006"
+      ],
+      "healthcheck": {
+        "interval": "10s",
+        "retries": 6,
+        "start_period": "30s",
+        "test": [
+          "CMD",
+          "/opt/bp/bin/healthcheck"
+        ],
+        "timeout": "5s"
+      },
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-workspace:dev",
+      "init": true,
+      "keys": [
+        "build",
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "environment",
+        "group_add",
+        "healthcheck",
+        "image",
+        "init",
+        "networks",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "networks": {
+        "work": null
+      },
+      "read_only": true,
+      "restart": "unless-stopped",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7300:7300",
+      "volumes": [
+        {
+          "read_only": true,
+          "source": "work",
+          "target": "/work",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "secrets",
+          "target": "/secrets/project-state",
+          "type": "volume",
+          "volume": {
+            "subpath": "project-state"
+          }
+        }
+      ]
+    },
     "qdrant": {
       "cap_drop": [
         "ALL"
@@ -897,94 +989,6 @@
           "type": "volume",
           "volume": {
             "subpath": "valkey"
-          }
-        }
-      ]
-    },
-    "workspace": {
-      "build": {
-        "additional_contexts": {
-          "bpbuild": "build",
-          "bpcomponents": ".build/components",
-          "bpgateway": "images/python-services/rootfs"
-        },
-        "context": "images/workspace",
-        "dockerfile": "Dockerfile"
-      },
-      "cap_drop": [
-        "ALL"
-      ],
-      "command": null,
-      "container_name": "bulletproofsoftware-workspace",
-      "depends_on": {
-        "init": {
-          "condition": "service_completed_successfully",
-          "required": true
-        }
-      },
-      "entrypoint": null,
-      "environment": {
-        "BP_STATE_ALLOW": "bphome"
-      },
-      "group_add": [
-        "7006"
-      ],
-      "healthcheck": {
-        "interval": "10s",
-        "retries": 6,
-        "start_period": "30s",
-        "test": [
-          "CMD",
-          "/opt/bp/bin/healthcheck"
-        ],
-        "timeout": "5s"
-      },
-      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-workspace:dev",
-      "keys": [
-        "build",
-        "cap_drop",
-        "command",
-        "container_name",
-        "depends_on",
-        "entrypoint",
-        "environment",
-        "group_add",
-        "healthcheck",
-        "image",
-        "networks",
-        "read_only",
-        "restart",
-        "security_opt",
-        "tmpfs",
-        "user",
-        "volumes"
-      ],
-      "networks": {
-        "work": null
-      },
-      "read_only": true,
-      "restart": "unless-stopped",
-      "security_opt": [
-        "no-new-privileges:true"
-      ],
-      "tmpfs": [
-        "/tmp"
-      ],
-      "user": "7300:7300",
-      "volumes": [
-        {
-          "read_only": true,
-          "source": "work",
-          "target": "/work",
-          "type": "volume"
-        },
-        {
-          "read_only": true,
-          "source": "secrets",
-          "target": "/secrets/project-state",
-          "type": "volume",
-          "volume": {
-            "subpath": "project-state"
           }
         }
       ]

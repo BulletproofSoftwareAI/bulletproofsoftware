@@ -337,6 +337,12 @@ def test_panel_isolated_when_source_down(home):
         run_round(collector)
         lights = lights_of(client.get("/").text)
         for name in fake.lights:
+            if name == BAND_ENTRY:
+                # The band's own source (M4 slice S8) is no light: with it down the band
+                # says so (tests/unit/test_bphome_band.py) and every light is unchanged,
+                # which the loop below checks for all of NAMES.
+                assert name not in lights and name not in NAMES
+                continue
             assert lights[name]["word"] == "Down", (key, lights[name])
             assert lights[name]["reason"].startswith(f"{name}: not reachable"), lights[name]
             assert f"Last good: {home_app.when(good_at)}" in lights[name]["body"]
