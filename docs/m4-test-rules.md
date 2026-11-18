@@ -856,3 +856,88 @@ test of that commit failed for a reason of its own: its regex read the fixture's
 `"7490:7490"` user field as a host mapping. The fix commit narrows the regex to dotted quads.
 The same commit makes the second-object test release its block through `forget_address()`.
 Clearing the registry directly had leaked a temporary directory.
+
+## The first full container run on the S6 head (m4 diagnosis, 2026-11-18)
+
+`10 failed, 117 passed, 1 xfailed, 13 errors` on `dc9f7b8`. Four causes, none of them the
+m4net addressing.
+
+### A: the one-off installer was refused by egress's gateway (test fault, harness)
+
+Every `live` fixture runs the installer as `stack.run("claude-install")`, that is `docker
+compose run`, which gives its container no service alias unless `--use-aliases` is passed.
+egress's gateway admits a peer by resolving the names in `BP_GATEWAY_ALLOW`
+(`stack-gateway`, `allowed()`), found no `claude-install`, and closed the connection; the
+installer read an empty answer and said "egress answered something that is not HTTP".
+Measured on a fixture stack: the same CONNECT from a `compose run` container got no answer, and
+egress logged "stack-gateway: refused a connection from 10.231.137.69 (allowed: front,
+workspace, claude-install and loopback)". With `--use-aliases` it got the proxy's 403. A
+user's stack starts the installer with `up`, which holds the alias. `Stack.run` gains
+`aliases=False`; the four installer runs pass `aliases=True`. The rule that only the named
+callers reach egress is unchanged: the failure is that rule working.
+
+### B: a stack service's second address is dialled (product fault, open: needs a decision)
+
+Docker's embedded resolver answers a container name with its address on one network it shares
+with the asker, not every address. Measured on a fixture stack (egress's resolver):
+`front` -> `10.231.137.35` (edge) only, `front.<project>_egress-fixture` -> `11.0.0.20`,
+`downloads.claude.ai` -> `11.0.0.20`. So the stack-service rule, which resolves `STACK_NAMES`,
+missed front's fixture address, and egress dialled it: "cannot connect to
+downloads.claude.ai: 11.0.0.20: ConnectionRefusedError" (502, where the test wants 403). In
+the shipped stack no service shares two networks with egress yet; front does from S9 (edge
+and agent). The test is right and is left as it is, failing in the container suite.
+
+Two fixes, each with a cost, so none is committed:
+- Refuse every answer on one of egress's own networks (the on-link routes of
+  `/proc/net/route` and `/proc/net/ipv6_route`). It is stricter, and it covers the network's
+  gateway (the Docker host) too. It was built and unit-tested here. With it, the target test's
+  front case passed, but `test_unlisted_fixture_reachable_with_enforcement_off`,
+  `test_unlisted_fixture_refused_with_enforcement_on` and
+  `test_egress_log_holds_no_tunnel_content` failed (403): the spec's fixture "internet"
+  (11.0.0.10/.11) sits on egress-fixture, a network egress joins. Docker cannot route egress to
+  an off-link fixture without a capability or a route in egress. So the fixture design changes,
+  and the tunnel positives rest on the live download alone.
+- Resolve each stack name on every network egress joins (`<name>.<network>`, which the
+  measurement shows Docker answers). egress would have to learn its own network names with no
+  variable (a PTR of its own address, for example). Neither the form nor the PTR format is in
+  the facts file.
+
+### C: three event-router tests assumed the stack before Milestone 4 (test fault)
+
+- `LIGHTS = 8` in `tests/container/test_event_router.py`: S2 added egress's light and changed
+  `test_home.py` and `test_project_band.py` to 9, not this file. Now 9.
+- `test_up_prints_one_line_per_container_and_names_the_orphan` required a line for every
+  service of the config. `compose.test.yaml` scales claude-install to 0 (S3), so it has no
+  container and no line. The test now requires a line for every service with a container,
+  that claude-install is the only one scaled to 0, and that `up` names no container for it.
+
+### D: the venv's "no pip" search matched pydantic (test fault)
+
+`find -name 'pip*'` matched `pydantic/experimental/pipeline.py` and its bytecode, which the
+image build compiled (root's, 0644; nothing writes bytecode at run time, the venv is not
+writable). The search now names every file pip and setuptools install (`pip`, `pip-*`,
+`pip3`, `pip3.*`, `setuptools`, `setuptools-*`, `pkg_resources`, `_distutils_hack`,
+`distutils-precedence.pth`): every pip name still, and setuptools' two helper packages
+besides.
+
+### Reruns (targeted, after the fixes)
+
+- A: `tests/container/test_workspace_claude_install.py` 6 passed (the live download through
+  egress); `test_workspace_managed_settings.py` and `test_workspace_plugins.py` 18 passed and
+  3 failed (below).
+- B: of the egress fixture tests, `test_egress_refuses_private_and_stack_destinations` fails as
+  before, and the three positive controls pass.
+- C: the three event-router tests pass. D: passes.
+
+### Found once A's fixture ran (not fixed here)
+
+- `test_plugin_install_offline`: `os.listdir("/sys/class/net")` in a `--network none` container
+  on this Mac's Docker Desktop kernel lists `bonding_masters` and the kernel's fallback tunnel
+  devices (`erspan0`, `gre0`, `gretap0`, `ip6_vti0`, `ip6gre0`, ...), not `["lo"]`. That is an
+  environment fault of the probe: the honest check is that no interface but `lo` is up and no
+  route exists.
+- `test_plugin_install_offline`, `test_six_plugins_installed`,
+  `test_plugin_tamper_and_reinstall_experiment`: `bp-claude-plugins` stops at "listing the
+  marketplaces printed no JSON list". Claude Code 2.1.317's marketplace listing does not print
+  what S5 expected (S0 facts: NOT DOCUMENTED). This is a product finding for S5's owner, and
+  what it printed has not been captured yet.
