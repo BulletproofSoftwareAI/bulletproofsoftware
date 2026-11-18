@@ -1,0 +1,272 @@
+"""bp restore: an archive into fresh volumes, in two phases, changing nothing unless every
+target is fresh.
+
+Restore runs as one one-shot per saved row of the backup table, each as its volume's own
+uid, because no container can write every volume. They agree through small mark files in
+<backups>/.restore, beside the unpacked parts:
+
+  <service>.fresh     the row's volume was found fresh (empty) and its part was read
+                      from end to end and accepted
+  <service>.refused   it was not; the reason is in that one-shot's output
+  <service>.done      the row's data is back
+  files.done          phase one is complete
+
+Phase one (the restore service; before init and the stores start, since the stores read
+their secrets when they first initialise). ``begin`` checks and unpacks the archive
+(archive.unpack). Then every row's one-shot runs ``import_row``: it checks its own volume,
+writes its mark, and waits until every saved row is marked. Only when all are fresh does any
+of them write; one refusal and none writes. The file rows (kinds files and sqlite) then put
+their files back. The store rows (pg-dump, qdrant-snapshot) only check here that the store's
+raw volume is empty: their data goes in through the store itself, in phase two.
+
+Phase two (the restore-stores service; compose starts init, the stores and first start for
+it). ``import_store`` loads Qdrant's snapshots (qdrant.restore); the Postgres one-shot in
+compose.yaml loads the dumps. ``finish_stores`` ends the restore and removes .restore.
+
+A restore that was killed is run again with the same archive: rows that are done are
+skipped, and a volume this restore was writing (it holds the in-progress flag with this
+archive's hash) is emptied and written again. Anything else in a volume is never touched.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+from typing import Callable
+
+from . import archive, files, qdrant
+from .layout import RESTORE, WAITED, BpError, Refused, is_temporary, remove_tree, write_atomic
+from .table import FILE_KINDS, STORE_KINDS, Row
+
+FRESH, REFUSED_MARK, DONE = ".fresh", ".refused", ".done"
+PHASE_ONE = "files.done"
+WAIT_S = 600.0
+POLL_S = 0.2
+
+
+def _mark(backups: str, name: str) -> str:
+    return os.path.join(backups, RESTORE, name)
+
+
+def _has(backups: str, name: str) -> bool:
+    return os.path.lexists(_mark(backups, name))
+
+
+def _set(backups: str, name: str, data: dict | None = None) -> None:
+    write_atomic(os.path.join(backups, RESTORE), name,
+                 (json.dumps(data or {}, sort_keys=True) + "\n").encode())
+
+
+def _manifest_row(record: dict, service: str) -> dict | None:
+    for row in record["manifest"].get("rows") or []:
+        if row.get("service") == service:
+            return row
+    return None
+
+
+def _parts_intact(backups: str, record: dict) -> bool:
+    """Every unpacked part file still has the size and SHA-256 of the manifest."""
+    try:
+        for row in record["manifest"]["rows"]:
+            folder = archive.part_dir(backups, row["service"], RESTORE)
+            for entry in row["files"]:
+                path = os.path.join(folder, entry["name"])
+                if os.lstat(path).st_size != entry["size"] \
+                        or archive._hash_file(path, entry["size"]) != entry["sha256"]:
+                    return False
+    except (OSError, BpError, KeyError, TypeError):
+        return False
+    return True
+
+
+def begin(backups: str, name: str, version: str, rows: list[Row]) -> tuple[dict, bool]:
+    """Open the restore of the archive ``name``: (its record, whether an earlier run of
+    the same restore is being continued). A restore of the same archive (same SHA-256)
+    whose unpacked parts are intact is continued; anything else in .restore is removed and
+    the archive is checked and unpacked anew."""
+    path = archive.archive_path(backups, name)
+    try:
+        previous = archive.read_verified(backups)
+    except BpError:
+        previous = None
+    if previous is not None and previous.get("archive") == name:
+        try:
+            same = archive._hash_file(path, os.lstat(path).st_size) == previous["sha256"]
+        except (OSError, BpError):
+            same = False
+        if same and archive.check_manifest(dict(previous["manifest"]), version) \
+                and _parts_intact(backups, previous):
+            archive.check_rows(previous["manifest"], rows)
+            folder = os.path.join(backups, RESTORE)
+            for entry in os.listdir(folder):
+                # Marks of a phase one that did not complete say nothing any more.
+                stale = entry.endswith(REFUSED_MARK) or (
+                    entry.endswith(FRESH) and not _has(backups, PHASE_ONE))
+                if stale or (is_temporary(entry) and ".tmp." in entry):
+                    remove_tree(os.path.join(folder, entry))
+            return previous, True
+    return archive.unpack(backups, name, version, rows), False
+
+
+def _wait_for_all(backups: str, row: Row, rows: list[Row], wait_s: float,
+                  clock: Callable[[], float], sleep: Callable[[float], None]) -> None:
+    deadline = clock() + wait_s
+    saved = [r for r in rows if r.saved]
+    while True:
+        refused = [r.service for r in saved if _has(backups, r.service + REFUSED_MARK)]
+        if refused:
+            raise Refused(f"nothing was written to {row.target}: the restore was refused for "
+                          f"{', '.join(refused)} (docker compose logs restore-{refused[0]})")
+        if all(_has(backups, r.service + FRESH) or _has(backups, r.service + DONE)
+               for r in saved):
+            return
+        if clock() >= deadline:
+            missing = [r.service for r in saved if not (_has(backups, r.service + FRESH)
+                                                        or _has(backups, r.service + DONE))]
+            raise BpError(f"nothing was written to {row.target}: after {wait_s:g} s these "
+                          f"rows had not checked their volume: {', '.join(missing)}", WAITED)
+        sleep(POLL_S)
+
+
+def _check_fresh(backups: str, row: Row, volume: str, record: dict, uid: int | None) -> None:
+    """Refused unless the row's volume is empty (or holds only this restore's own
+    half-written content, which is removed) and, for a file row, its part is acceptable."""
+    names = files.entries(volume)
+    if files.IN_PROGRESS in names and row.kind in FILE_KINDS:
+        try:
+            with os.fdopen(os.open(os.path.join(volume, files.IN_PROGRESS),
+                                   os.O_RDONLY | os.O_NOFOLLOW), "rb") as f:
+                ours = f.read(200).decode("ascii", "replace").strip() == record["sha256"]
+        except OSError:
+            ours = False
+        if ours:
+            files.empty_volume(volume)
+            names = files.entries(volume)
+    if names:
+        shown = ", ".join(repr(n)[1:-1][:60] for n in names[:3])
+        raise Refused(f"the volume {row.target} is not fresh: it holds {len(names)} "
+                      f"{'entry' if len(names) == 1 else 'entries'} ({shown}"
+                      f"{', ...' if len(names) > 3 else ''}). Restore only goes into fresh "
+                      f"volumes; nothing was changed")
+    part = _manifest_row(record, row.service)
+    if part is not None and row.kind in FILE_KINDS:
+        folder = archive.part_dir(backups, row.service, RESTORE)
+        if not files.is_plain_part(os.listdir(folder)):
+            raise Refused(f"the archive's part for {row.service} is not a files part "
+                          f"({files.TAR} and {files.META})")
+        files.scan(os.path.join(folder, files.TAR), uid)
+
+
+def import_row(backups: str, row: Row, volume: str, rows: list[Row],
+               say: Callable[[str], None], uid: int | None = None, wait_s: float = WAIT_S,
+               clock: Callable[[], float] = time.monotonic,
+               sleep: Callable[[float], None] = time.sleep) -> str:
+    """Phase one for one row, run as the row's own uid with its volume at ``volume``.
+    Returns what happened: "skipped", "checked" (a store row) or "restored"."""
+    record = archive.read_verified(backups)
+    if not row.saved:
+        raise BpError(f"{row.service} is not saved (kind none); there is nothing to restore", 2)
+    if _has(backups, row.service + DONE):
+        say(f"{row.service}: already restored by an earlier run of this restore; skipped")
+        return "skipped"
+    if row.kind in STORE_KINDS and _has(backups, row.service + FRESH):
+        say(f"{row.service}: {row.target} was checked by an earlier run of this restore")
+        return "skipped"
+    try:
+        _check_fresh(backups, row, volume, record, uid)
+    except Refused:
+        _set(backups, row.service + REFUSED_MARK)
+        raise
+    _set(backups, row.service + FRESH)
+    say(f"{row.service}: {row.target} is fresh; waiting for the other targets")
+    _wait_for_all(backups, row, rows, wait_s, clock, sleep)
+    if row.kind in STORE_KINDS:
+        say(f"{row.service}: {row.target} is fresh; its data goes in through the store "
+            f"(restore-stores)")
+        return "checked"
+    part = _manifest_row(record, row.service)
+    if part is None:
+        _set(backups, row.service + DONE, {"entries": 0, "bytes": 0})
+        say(f"{row.service}: the archive holds nothing for {row.target}; it stays empty")
+        return "restored"
+    flag = os.path.join(volume, files.IN_PROGRESS)
+    fd = os.open(flag, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w", encoding="ascii") as f:
+        f.write(record["sha256"] + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+    counts = files.restore_into(
+        volume, os.path.join(archive.part_dir(backups, row.service, RESTORE), files.TAR), uid)
+    os.unlink(flag)
+    os.sync()
+    _set(backups, row.service + DONE, counts)
+    say(f"{row.service}: restored {row.target} ({counts['entries']} files and folders, "
+        f"{counts['bytes']} bytes)")
+    return "restored"
+
+
+def finish_files(backups: str, rows: list[Row]) -> dict:
+    """The end of phase one: every file row is done and every store row is fresh. Marks
+    the phase complete and returns {"archive", "version", "created", "files", "stores"}."""
+    record = archive.read_verified(backups)
+    file_rows = [r for r in rows if r.kind in FILE_KINDS]
+    store_rows = [r for r in rows if r.kind in STORE_KINDS]
+    missing = [r.service for r in file_rows if not _has(backups, r.service + DONE)] \
+        + [r.service for r in store_rows
+           if not (_has(backups, r.service + FRESH) or _has(backups, r.service + DONE))]
+    if missing:
+        raise BpError(f"the restore is not complete for: {', '.join(missing)}")
+    _set(backups, PHASE_ONE)
+    manifest = record["manifest"]
+    return {"archive": record["archive"], "version": manifest.get("version"),
+            "created": manifest.get("created"), "files": file_rows, "stores": store_rows}
+
+
+def _phase_two(backups: str, row: Row) -> dict | None:
+    """The record when the row's store data is still to load; None when it is done."""
+    record = archive.read_verified(backups)
+    if row.kind not in STORE_KINDS:
+        raise BpError(f"{row.service} is not a store row; its files go back in phase one", 2)
+    if not _has(backups, PHASE_ONE) or not _has(backups, row.service + FRESH):
+        raise BpError("phase one of the restore is not complete: run the restore service "
+                      "first", 2)
+    return None if _has(backups, row.service + DONE) else record
+
+
+def import_store(backups: str, row: Row, say: Callable[[str], None],
+                 make_client: Callable[[], qdrant.Client]) -> str:
+    """Phase two for a store row this image loads itself (qdrant-snapshot). ``make_client``
+    is called only when there is something to load."""
+    record = _phase_two(backups, row)
+    if record is None:
+        say(f"{row.service}: already loaded by an earlier run of this restore; skipped")
+        return "skipped"
+    if row.kind != "qdrant-snapshot":
+        raise BpError(f"{row.service} ({row.kind}) is loaded by its own one-shot in "
+                      f"compose.yaml, not by bp import-store", 2)
+    if _manifest_row(record, row.service) is None:
+        _set(backups, row.service + DONE, {"collections": 0})
+        say(f"{row.service}: the archive holds nothing for it")
+        return "restored"
+    counts = qdrant.restore(make_client(), archive.part_dir(backups, row.service, RESTORE),
+                            lambda text: say(f"{row.service}: {text}"))
+    _set(backups, row.service + DONE, counts)
+    say(f"{row.service}: loaded {counts['loaded']} of {counts['collections']} "
+        f"{'collection' if counts['collections'] == 1 else 'collections'}")
+    return "restored"
+
+
+def finish_stores(backups: str, rows: list[Row]) -> dict:
+    """The end of phase two: every store row is done. Removes .restore and returns
+    {"archive", "stores"}."""
+    record = archive.read_verified(backups)
+    store_rows = [r for r in rows if r.kind in STORE_KINDS]
+    if not _has(backups, PHASE_ONE):
+        raise BpError("phase one of the restore is not complete: run the restore service "
+                      "first", 2)
+    missing = [r.service for r in store_rows if not _has(backups, r.service + DONE)]
+    if missing:
+        raise BpError(f"the restore is not complete for: {', '.join(missing)}")
+    remove_tree(os.path.join(backups, RESTORE))
+    return {"archive": record["archive"], "stores": store_rows}

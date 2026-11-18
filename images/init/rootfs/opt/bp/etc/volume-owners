@@ -21,3 +21,8 @@ state 7000 7000 0700
 # /data/bphome (Task 3.1; Milestone 3 spec 2.3): the home app's data, the admin record
 # first of all, as the home app's uid; nothing else reads it.
 bphome-data 7108 7108 0700
+# /backups (Task 8.2): the archives of bp backup and, while a backup or a restore runs,
+# its parts. init's uid owns it; the group is 7020, the tools' group, which only the tools
+# profile's one-shots carry (compose.yaml), and the setgid bit gives every part that group
+# whichever uid wrote it. No long-running service mounts it.
+backups 7000 7020 2770

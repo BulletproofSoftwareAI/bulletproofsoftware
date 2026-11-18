@@ -1,0 +1,42 @@
+# What `bp backup` saves and `bp restore` puts back: "<service> <kind> <target>".
+# One row per service that keeps data, and one row per volume (pinned by
+# tests/unit/test_backup_table.py: a compose volume or long-running service with no
+# row fails the offline suite, as a service without a light does). bp reads this
+# table and holds no service name of its own (lib/bpbackup).
+#
+# <target> is the volume the row covers, or "-" for a service that keeps nothing.
+# <kind> is how it is saved:
+#   files            every regular file and folder of the volume, read by the
+#                    volume's own uid. A link or a special file stops the backup.
+#   sqlite           as files, but each SQLite database is copied through SQLite's
+#                    online backup, never as raw bytes under a live writer; its
+#                    -wal, -shm and -journal files are left out.
+#   pg-dump          one pg_dump (custom format) per database, over the network,
+#                    by a one-shot on the pinned Postgres image (compose.yaml).
+#   qdrant-snapshot  one snapshot per collection through Qdrant's API, fetched
+#                    and deleted one at a time.
+#   none <reason>    not in the archive; the reason is printed by bp backup and
+#                    written into the archive's manifest.
+#
+# A new service: one row here, and its backup-<service> and restore-<service>
+# one-shots in compose.yaml (three or four lines each, from the x-bp-tool anchor)
+# when it brings a volume. docs/backup.md lists the rows still to come.
+
+# Every secret of the stack: /secrets, written by init (uid 7000).
+init          files            secrets
+# Every database, as the superuser. The raw data directory is not copied.
+postgres      pg-dump          postgres-data
+# Every collection. The raw storage directory is not copied.
+qdrant        qdrant-snapshot  qdrant-data
+valkey        none             valkey-data  nothing built so far keeps data in Valkey that a restore needs; which service will is not settled (docs/backup.md)
+# dlq.sqlite and archives/.
+event-router  sqlite           event-router-data
+# The admin record, the Ollama address, the audit log, the sign-in counters.
+bphome        files            bphome-data
+# The user's projects, /work.
+workspace     files            work
+firststart    none             state        first start runs again on the restored stores and its steps are safe to repeat; the archive's manifest records the version
+a2a-gateway   none             -            keeps nothing on disk (jobs are in memory)
+front         none             -            Caddy alone: no volume and no secret
+# The archives themselves; an archive never holds another archive.
+backup        none             backups      the archives live here

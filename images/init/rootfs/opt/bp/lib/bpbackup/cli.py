@@ -1,0 +1,280 @@
+"""The command line of /opt/bp/bin/bp in the init image (plan Task 8.2).
+
+What the owner runs (README, docs/backup.md), each a compose one-shot of the tools profile:
+
+  backup          docker compose --profile tools run --rm backup
+  restore         BP_RESTORE_FILE=<archive> docker compose --profile tools run --rm restore
+                  docker compose --profile tools run --rm restore-stores
+  archives        docker compose --profile tools run --rm -T archive list | get <a> | put <a>
+  doctor          docker compose --profile tools run --rm doctor
+
+and what those one-shots and the ones they depend on run:
+
+  bp backup begin          open a backup run in the backups volume (backup-begin)
+  bp export <service>      save one row of the backup table as its part (backup-<service>)
+  bp backup                make the archive from the parts and remove them (backup)
+  bp restore begin         check and unpack the archive BP_RESTORE_FILE names (restore-begin)
+  bp import <service>      phase one for one row: check its volume is fresh, wait for the
+                           others, put its files back (restore-<service>)
+  bp restore               end of phase one (restore)
+  bp import-store <service>  phase two for a store row this image loads (restore-stores-qdrant)
+  bp restore stores        end of phase two (restore-stores)
+  bp archive list | get <name> | put <name>
+  bp doctor
+  bp version
+
+bp status is not here: the lights and their collector live in the home app, so it runs in
+bphome's container (docker compose exec -T bphome /opt/bp/libexec/bp status).
+
+Environment, read only where named: BP_RESTORE_FILE (restore begin: the archive's file
+name); BP_BACKUP_NAME and BP_BACKUP_SKIP=1 (backup begin: an unattended run's archive name,
+and a run with nothing to do; Task 8.1 uses both). No value that is secret is read from the
+environment or the command line, and none is printed.
+
+Exit codes: 0 done; 1 failed; 2 not called as the usage says, or out of order; 3 refused
+(a target that is not fresh, an archive that is not trusted, a newer version): nothing was
+changed; 4 gave up waiting for the other restore one-shots; the secret helper's own code
+when it refuses Qdrant's key.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import time
+from dataclasses import dataclass, field
+from typing import BinaryIO, Callable, Mapping, TextIO
+
+from . import archive, doctor, files, qdrant, restore, table
+from .layout import BACKUPS, USAGE, VERSION_FILE, BpError, read_version, utc_text, volume_path
+from .table import FILE_KINDS
+
+PROG = "bp"
+ENV_FILE_HINT = "docker compose --env-file images.lock"
+USAGE_TEXT = (
+    "usage: bp backup [begin] | export <service> | restore [begin | stores] | "
+    "import <service> | import-store <service> | archive list | archive get <name> | "
+    "archive put <name> | doctor | version")
+STATUS_HINT = ("bp status runs in the home app's container, where the lights are: "
+               "docker compose exec -T bphome /opt/bp/libexec/bp status")
+SECRET_NOTE = ("the archive holds every secret of this install and is not encrypted; it is "
+               "in the backups volume, which no service mounts. A copy taken out of the "
+               "volume is yours to protect")
+
+
+@dataclass
+class Context:
+    """Where bp reads and writes. The defaults are the image's; the offline tests pass
+    their own folders, clock and Qdrant client."""
+
+    backups: str = BACKUPS
+    table: str = table.TABLE
+    version_file: str = VERSION_FILE
+    volume: Callable[[str], str] = volume_path
+    env: Mapping[str, str] = field(default_factory=lambda: os.environ)
+    stdout: TextIO = field(default_factory=lambda: sys.stdout)
+    stderr: TextIO = field(default_factory=lambda: sys.stderr)
+    stdin: BinaryIO | None = None
+    binary_out: BinaryIO | None = None
+    clock: Callable[[], float] = time.time
+    qdrant_client: Callable[[], qdrant.Client] | None = None
+    volume_check: str = doctor.VOLUME_CHECK
+    wait_s: float = restore.WAIT_S
+
+    def client(self) -> qdrant.Client:
+        if self.qdrant_client is not None:
+            return self.qdrant_client()
+        return qdrant.Client(qdrant.read_key())
+
+
+def _rows_text(rows) -> str:
+    return ", ".join(f"{r.service} ({r.target})" for r in rows) or "none"
+
+
+def _backup_begin(ctx: Context, say) -> int:
+    rows = table.load(ctx.table)
+    version = read_version(ctx.version_file)
+    run = archive.begin(ctx.backups, version, ctx.clock(),
+                        ctx.env.get("BP_BACKUP_NAME") or None,
+                        ctx.env.get("BP_BACKUP_SKIP") == "1")
+    for name in run["removed"]:
+        say(f"removed what an earlier, unfinished backup left: {name}")
+    if run["skip"]:
+        say(f"{run['name']}: nothing to do (this run was opened with nothing to save)")
+        return 0
+    say(f"started {run['name']} (version {version}); to save: "
+        f"{_rows_text([r for r in rows if r.saved])}")
+    return 0
+
+
+def _export(ctx: Context, service: str, say) -> int:
+    rows = table.load(ctx.table)
+    row = table.row_for(rows, service)
+    if not row.saved:
+        raise BpError(f"{service} is not saved (kind none: {row.reason})", USAGE)
+    archive.read_run(ctx.backups)
+    if archive.skipped(ctx.backups):
+        say(f"{service}: nothing to do")
+        return 0
+    if row.kind == "pg-dump":
+        raise BpError(f"{service} (pg-dump) is saved by its own one-shot on the Postgres "
+                      f"image (compose.yaml, backup-{service}), not by bp export", USAGE)
+    part = archive.new_part(ctx.backups, service)
+    if row.kind in FILE_KINDS:
+        counts = files.export(ctx.volume(row.target), part, sqlite=row.kind == "sqlite")
+        extra = (f", {counts['sqlite_databases']} SQLite "
+                 f"{'database' if counts['sqlite_databases'] == 1 else 'databases'} through "
+                 f"SQLite's backup" if row.kind == "sqlite" else "")
+        say(f"{service}: saved {row.target} ({counts['entries']} files and folders, "
+            f"{counts['bytes']} bytes{extra})")
+    else:
+        counts = qdrant.export(ctx.client(), part, lambda text: say(f"{service}: {text}"))
+        say(f"{service}: saved {counts['collections']} "
+            f"{'collection' if counts['collections'] == 1 else 'collections'} "
+            f"({counts['bytes']} bytes)")
+    return 0
+
+
+def _backup(ctx: Context, say) -> int:
+    rows = table.load(ctx.table)
+    run = archive.read_run(ctx.backups)
+    if archive.skipped(ctx.backups):
+        archive.clear_leftovers(ctx.backups)
+        say(f"{run['name']}: nothing to do; no archive was written")
+        return 0
+    made = archive.assemble(ctx.backups, rows)
+    say(f"wrote {made['name']} ({made['size']} bytes) to the backups volume")
+    say(f"sha256 {made['sha256']}")
+    say(f"saved: {_rows_text([r for r in rows if r.saved])}")
+    for row in rows:
+        if not row.saved and row.target != table.NO_TARGET:
+            say(f"not saved: {row.service} ({row.target}): {row.reason}")
+    say(SECRET_NOTE)
+    return 0
+
+
+def _restore_begin(ctx: Context, say) -> int:
+    name = ctx.env.get("BP_RESTORE_FILE") or ""
+    if not name:
+        raise BpError("name the archive to restore: BP_RESTORE_FILE=<archive> docker compose "
+                      "--profile tools run --rm restore (bp archive list shows the archives "
+                      "in the backups volume)", USAGE)
+    rows = table.load(ctx.table)
+    record, continued = restore.begin(ctx.backups, name, read_version(ctx.version_file), rows)
+    manifest = record["manifest"]
+    count = sum(len(row["files"]) for row in manifest["rows"])
+    say(f"{'continuing with' if continued else 'accepted'} {name}: written by version "
+        f"{manifest.get('version')} at {manifest.get('created')}, {count} part files, every "
+        f"SHA-256 as its manifest states")
+    say(f"sha256 {record['sha256']}")
+    return 0
+
+
+def _import(ctx: Context, service: str, say) -> int:
+    rows = table.load(ctx.table)
+    row = table.row_for(rows, service)
+    restore.import_row(ctx.backups, row, ctx.volume(row.target), rows, say, wait_s=ctx.wait_s)
+    return 0
+
+
+def _restore(ctx: Context, say) -> int:
+    done = restore.finish_files(ctx.backups, table.load(ctx.table))
+    say(f"{done['archive']} (version {done['version']}, written {done['created']})")
+    say(f"restored: {_rows_text(done['files'])}")
+    say(f"fresh, and loaded next: {_rows_text(done['stores'])}")
+    say(f"next: {ENV_FILE_HINT} --profile tools run --rm restore-stores")
+    return 0
+
+
+def _import_store(ctx: Context, service: str, say) -> int:
+    rows = table.load(ctx.table)
+    restore.import_store(ctx.backups, table.row_for(rows, service), say, ctx.client)
+    return 0
+
+
+def _restore_stores(ctx: Context, say) -> int:
+    done = restore.finish_stores(ctx.backups, table.load(ctx.table))
+    say(f"loaded: {_rows_text(done['stores'])}")
+    say(f"the restore of {done['archive']} is complete; start the stack: "
+        f"{ENV_FILE_HINT} up -d")
+    return 0
+
+
+def _archive(ctx: Context, args: list[str], say) -> int:
+    if args == ["list"]:
+        found = archive.list_archives(ctx.backups)
+        for name, size, mtime in found:
+            print(f"{name}  {size} bytes  {utc_text(mtime)}", file=ctx.stdout)
+        if not found:
+            say("no archive in the backups volume")
+        return 0
+    if len(args) == 2 and args[0] == "get":
+        out = ctx.binary_out if ctx.binary_out is not None else sys.stdout.buffer
+        if getattr(out, "isatty", lambda: False)():
+            raise BpError("an archive is not written to a terminal: redirect the output to a "
+                          "file, and pass -T to docker compose run", USAGE)
+        size = archive.get(ctx.backups, args[1], out)
+        say(f"sent {args[1]} ({size} bytes)")
+        return 0
+    if len(args) == 2 and args[0] == "put":
+        source = ctx.stdin if ctx.stdin is not None else sys.stdin.buffer
+        if getattr(source, "isatty", lambda: False)():
+            raise BpError("an archive is read from standard input: redirect a file into the "
+                          "command, and pass -T to docker compose run", USAGE)
+        size, digest = archive.put(ctx.backups, args[1], source)
+        say(f"stored {args[1]} ({size} bytes) in the backups volume")
+        say(f"sha256 {digest}")
+        return 0
+    raise BpError("usage: bp archive list | get <name> | put <name>", USAGE)
+
+
+def main(argv: list[str], ctx: Context | None = None) -> int:
+    ctx = ctx or Context()
+    args = argv[1:]
+    command = " ".join(args[:1]) or "?"
+
+    def say(text: str) -> None:
+        print(f"{PROG} {command}: {text}", file=ctx.stderr, flush=True)
+
+    os.umask(0o027)
+    try:
+        if args == ["backup", "begin"]:
+            return _backup_begin(ctx, say)
+        if args == ["backup"]:
+            return _backup(ctx, say)
+        if len(args) == 2 and args[0] == "export":
+            return _export(ctx, args[1], say)
+        if args == ["restore", "begin"]:
+            return _restore_begin(ctx, say)
+        if args == ["restore"]:
+            return _restore(ctx, say)
+        if args == ["restore", "stores"]:
+            return _restore_stores(ctx, say)
+        if len(args) == 2 and args[0] == "import":
+            return _import(ctx, args[1], say)
+        if len(args) == 2 and args[0] == "import-store":
+            return _import_store(ctx, args[1], say)
+        if args[:1] == ["archive"]:
+            return _archive(ctx, args[1:], say)
+        if args == ["doctor"]:
+            return doctor.run(lambda line: print(line, file=ctx.stdout, flush=True),
+                              read_version(ctx.version_file), ctx.volume_check)
+        if args == ["version"]:
+            print(read_version(ctx.version_file), file=ctx.stdout)
+            return 0
+        if args == ["status"]:
+            print(f"{PROG}: {STATUS_HINT}", file=ctx.stderr)
+            return USAGE
+        # Arguments are never repeated in a message.
+        print(USAGE_TEXT, file=ctx.stderr)
+        return USAGE
+    except table.TableError as exc:
+        say(f"the backup table cannot be used: {exc}")
+        return USAGE
+    except BpError as exc:
+        say(str(exc))
+        return exc.code
+    except OSError as exc:
+        say(f"failed: {exc.strerror or exc.__class__.__name__}"
+            + (f" ({exc.filename})" if isinstance(exc.filename, str) else ""))
+        return 1

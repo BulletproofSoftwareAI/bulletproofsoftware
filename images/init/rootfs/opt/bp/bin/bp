@@ -1,0 +1,30 @@
+#!/usr/bin/python3 -I
+"""bp: backup, restore and doctor for the bulletproofsoftware stack (plan Task 8.2).
+
+The entrypoint of the tools profile's one-shots in compose.yaml, all on the init image.
+The owner never calls it directly; each use is one compose command:
+
+    docker compose --env-file images.lock --profile tools run --rm backup
+    BP_RESTORE_FILE=<archive> docker compose --env-file images.lock --profile tools run --rm restore
+    docker compose --env-file images.lock --profile tools run --rm restore-stores
+    docker compose --env-file images.lock --profile tools run --rm -T archive list
+    docker compose --env-file images.lock --profile tools run --rm doctor
+
+docs/backup.md says what each prints. The code is /opt/bp/lib/bpbackup (cli.py lists every
+subcommand and the exit codes); the rows it works through are /opt/bp/etc/backup-table.
+`bp status` is the home app's: docker compose exec -T bphome /opt/bp/libexec/bp status.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))),
+                                "lib"))
+
+from bpbackup.cli import main  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
