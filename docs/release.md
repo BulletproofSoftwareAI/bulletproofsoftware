@@ -167,10 +167,17 @@ The plan is silent or contradicts itself on these; each choice is the one that p
    it runs after you publish a draft; it has no way to push.
 5. **Hosted personal-data patterns**: `release.yml` reads them from a repository secret named
    BP_SCRUB_PATTERNS, which this change does not create. Without it that job fails.
-6. **Placeholder matching**: a value of 12 characters or more is searched for anywhere; the
-   short generic ones (`admin`, `password`, `memory`, `changeme`) only where they stand as a
-   whole value (a whole line, or after `=` or `:` at the end of a line), because as plain words
-   they are in every operating system.
+6. **Placeholder matching**: a value of 12 characters or more is searched for anywhere. The
+   short generic ones (`admin`, `password`, `memory`, `changeme`) count where they stand as a
+   value: a whole line; the value of a key that looks like a secret (containing pass, pw,
+   secret, token, key, auth or cred, in any case), quoted, or unquoted and followed by a space,
+   `;`, `#`, `&` or the end of the line; or the whole text of an XML element with such a name.
+   That catches `{"password": "changeme",`, `{"pw":"admin"}`, `pass: changeme  # default`,
+   `<password>changeme</password>` and `--password=admin --x`. They do not count as any quoted
+   word, or after any `=` or `:`: this repo's own home app, which ships in an image, holds
+   `type="password"`, `ACCOUNT = "admin"` and `password=password` (a variable), and those
+   rules would stop every release. A test runs the scan over the repo's own `home/` and
+   `images/` and must find nothing.
 7. **image-risk scans the exported filesystem** (`trivy rootfs`), not `trivy image`, so each
    platform is scanned for certain and the scan needs no daemon.
 8. **The licence inventory lists, it does not block.**

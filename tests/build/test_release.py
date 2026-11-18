@@ -590,8 +590,8 @@ def test_an_image_store_without_manifest_lists_is_refused(world):
 @pytest.mark.parametrize("planted", [
     b"token: changeme-governance-key\n",                       # a long value, anywhere in a line
     b"x" * 40 + b"dev-secret-change-in-production" + b"y" * 9,  # inside a binary blob
-    b"mode = admin\n",                                         # a generic word as a whole value
-    b'setting: "changeme"\n',
+    b"admin_password = admin\n",                               # a generic word as a secret's value
+    b'secret: "changeme"\n',
     b"password\n",                                             # a generic word as a whole line
 ])
 @pytest.mark.parametrize("arch", [None, "amd64"])
@@ -601,6 +601,63 @@ def test_pipeline_blocks_on_planted_placeholder(world, planted, arch):
     assert_blocked(world, proc, "placeholder")
     assert "python-services" in proc.stderr and "srv/app/config" in proc.stderr
     assert not (world.work / "passed" / "placeholders").exists()
+
+
+def plant_in_export(world, text: str) -> None:
+    """A file in one exported filesystem of the checked world, as if the image held it."""
+    target = world.work / "rootfs" / "front" / "amd64" / "srv" / "app" / "settings"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text)
+
+
+# Review round 1, finding 5: a short placeholder set as a value, where the value does not end
+# the line. Each of these is a configuration that ships the placeholder as a secret.
+@pytest.mark.parametrize("line", [
+    '{"password": "changeme",\n',                   # a trailing comma
+    '{"pw":"admin","u":1}\n',                       # minified JSON
+    "pass: changeme  # default\n",                  # a trailing comment
+    "<password>changeme</password>\n",              # an XML element
+    "exec app --password=admin --x\n",              # a --flag=value
+    "DB_PASSWORD='memory'; export DB_PASSWORD\n",
+    "conn = connect(user='bp', password='password')\n",
+    "<secretKey>admin</secretKey>\n",
+])
+def test_a_short_placeholder_set_as_a_secret_mid_line_blocks(checked, line):
+    plant_in_export(checked, line)
+    proc = run(checked, "placeholders")
+    assert proc.returncode == 1 and "placeholder value in front (amd64): srv/app/settings" \
+        in proc.stderr
+
+
+# Look-alikes that are not a placeholder secret, several of them from this repo's own home app,
+# which ships in an image: they must pass, or no release could ever be cut.
+@pytest.mark.parametrize("line", [
+    '<input id="password" name="password" type="password" autocomplete="current-password">\n',
+    '<label for="password">Admin password</label>\n',
+    'ACCOUNT = "admin"\n',
+    'ADMIN_FILE = "admin.json"\n',
+    'conn = Connection(user="bp_health", password=password, host=host, port=port,\n',
+    'if form["step"] == "password":\n',
+    "mode=administrator\n",
+    "mode = admin\n",                               # a role, not a secret
+    "key: changemeplease\n",
+    'token = "memory-cache"\n',
+    "The admin sets a password; memory is cheap.\n",
+])
+def test_a_short_placeholder_word_that_is_not_a_secret_value_passes(checked, line):
+    plant_in_export(checked, line)
+    proc = run(checked, "placeholders")
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_the_placeholder_scan_passes_on_this_repos_own_image_sources(checked):
+    # Everything the repo puts into its images, planted as one export: no false positive.
+    root = checked.work / "rootfs" / "front" / "amd64" / "srv" / "repo"
+    for tree in ("home", "images"):
+        shutil.copytree(ROOT / tree, root / tree, ignore=shutil.ignore_patterns(
+            "placeholders.txt", "__pycache__"))
+    proc = run(checked, "placeholders")
+    assert proc.returncode == 0, proc.stderr
 
 
 def test_a_changed_copy_of_the_placeholder_list_is_not_excused(world):

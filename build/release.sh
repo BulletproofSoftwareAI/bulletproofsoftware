@@ -60,6 +60,8 @@ ROOTFS_FLOOR=10
 # A placeholder at least this long is searched for anywhere; a shorter one (admin, password,
 # memory, changeme) only where it stands as a whole value.
 PLACEHOLDER_LONG=12
+# A key that holds a secret, for the short placeholders: matched without regard to case.
+SECRET_KEY='(pass|pw|pwd|secret|token|key|auth|cred)[A-Za-z0-9_.-]*'
 
 # Pinned minimum versions. docker: the first engine whose default image store keeps manifest
 # lists. buildx, trivy, gitleaks, gh: the versions whose options this script was checked
@@ -478,6 +480,10 @@ placeholders_one() {
         files_matching -E "$tmpdir/placeholders.value" "$3" >>"$tmpdir/hits" ||
             die "The placeholder scan could not read $1 ($2); nothing was published."
     fi
+    if [ -s "$tmpdir/placeholders.keyed" ]; then
+        files_matching -iE "$tmpdir/placeholders.keyed" "$3" >>"$tmpdir/hits" ||
+            die "The placeholder scan could not read $1 ($2); nothing was published."
+    fi
     sort -u "$tmpdir/hits" >"$tmpdir/hits.sorted"
     while IFS= read -r _hit; do
         _rel=${_hit#"$3"/}
@@ -496,6 +502,7 @@ step_placeholders() {
     need_tmpdir
     : >"$tmpdir/placeholders.fixed"
     : >"$tmpdir/placeholders.value"
+    : >"$tmpdir/placeholders.keyed"
     _quote="'"
     _values=0
     while IFS= read -r _line; do
@@ -509,8 +516,22 @@ step_placeholders() {
         if [ "${#_value}" -ge "$PLACEHOLDER_LONG" ]; then
             printf '%s\n' "$_value" >>"$tmpdir/placeholders.fixed"
         else
-            printf '(^|[=:][[:space:]]*)["%s]?%s["%s]?[[:space:]]*$\n' "$_quote" "$_value" "$_quote" \
+            # A short one is a common word (admin, password, memory, changeme), so it counts
+            # where it stands as a value: a whole line; the value of a secret-like key
+            # (pass, pw, secret, token, key, auth, cred, in any case), quoted and followed by
+            # anything, or unquoted and followed by a space, ;, #, & or the line's end; or the
+            # whole text of an element with such a name. Not as a quoted word in code or an
+            # HTML attribute such as type="password", which this repo's own home app ships.
+            printf '^["%s]?%s["%s]?[[:space:]]*$\n' "$_quote" "$_value" "$_quote" \
                 >>"$tmpdir/placeholders.value"
+            {
+                printf '%s["%s]?[[:space:]]*[=:][[:space:]]*["%s]%s["%s]\n' "$SECRET_KEY" \
+                    "$_quote" "$_quote" "$_value" "$_quote"
+                printf '%s["%s]?[[:space:]]*[=:][[:space:]]*%s([[:space:];#&]|$)\n' "$SECRET_KEY" \
+                    "$_quote" "$_value"
+                printf '<[A-Za-z0-9_.:-]*%s[^>]*>[[:space:]]*%s[[:space:]]*</\n' "$SECRET_KEY" \
+                    "$_value"
+            } >>"$tmpdir/placeholders.keyed"
         fi
     done <"$root/$PLACEHOLDER_LIST"
     [ "$_values" -gt 0 ] || die "$PLACEHOLDER_LIST holds no values; nothing was scanned for."
