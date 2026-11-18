@@ -582,7 +582,9 @@ services:
   # superuser's value goes from its file into a 0600 pgpass file on tmpfs (printf is a
   # shell builtin) and is checked there to be base64url, so it never reaches an argv or the
   # environment; pg_dump and psql read PGPASSFILE and are told never to prompt (-w). A
-  # database name is used only after it matched [A-Za-z_][A-Za-z0-9_]*.
+  # database name is used only after it matched [a-z_][a-z0-9_]* (lowercase: Postgres folds an
+  # unquoted name, so a name with a capital could not be named back), and is created as a
+  # quoted identifier (a reserved word such as select is a valid name).
   # verified (2026-11-18, docker run of IMAGE with no network and --add-host
   # postgres:127.0.0.1: initdb, then this script and restore-stores-postgres's): two
   # databases, their tables and a pgvector column come back with the same rows - pinned by
@@ -612,8 +614,8 @@ services:
         psql -h postgres -U postgres -d postgres -w -XAtq -v ON_ERROR_STOP=1
         -c "SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate ORDER BY datname"
         > $$s/postgres/.databases.tmp &&
-        if grep -Evqx '[A-Za-z_][A-Za-z0-9_]{0,62}' $$s/postgres/.databases.tmp; then
-        echo "backup-postgres: a database has a name bp cannot hold as a file name (letters, digits, _); nothing was saved" >&2;
+        if grep -Evqx '[a-z_][a-z0-9_]{0,62}' $$s/postgres/.databases.tmp; then
+        echo "backup-postgres: a database has a name bp does not save (lowercase letters, digits and _ only); nothing was saved" >&2;
         exit 1; fi &&
         while read -r db; do
         pg_dump -h postgres -U postgres -w -Fc -f $$s/postgres/.$$db.dump.tmp $$db &&
@@ -854,7 +856,7 @@ services:
         grep -Eqx 'postgres:5432:\*:postgres:[A-Za-z0-9_-]+' /tmp/pgpass &&
         export PGPASSFILE=/tmp/pgpass PGCONNECT_TIMEOUT=30 &&
         umask 027 &&
-        if ! test -f $$r/postgres/databases || grep -Evqx '[A-Za-z_][A-Za-z0-9_]{0,62}' $$r/postgres/databases; then
+        if ! test -f $$r/postgres/databases || grep -Evqx '[a-z_][a-z0-9_]{0,62}' $$r/postgres/databases; then
         echo "restore-stores-postgres: the list of databases in the archive is not usable; nothing was loaded" >&2;
         exit 3; fi &&
         while read -r db; do
@@ -886,7 +888,7 @@ services:
         n=$$(psql -h postgres -U postgres -d template1 -w -XAtq -v ON_ERROR_STOP=1
         -c "SELECT count(*) FROM pg_database WHERE datname = '$$db'") || exit 1;
         if test "$$n" = 0; then
-        psql -h postgres -U postgres -d template1 -w -Xq -v ON_ERROR_STOP=1 -c "CREATE DATABASE $$db" || exit 1; fi;
+        psql -h postgres -U postgres -d template1 -w -Xq -v ON_ERROR_STOP=1 -c "CREATE DATABASE \"$$db\"" || exit 1; fi;
         pg_restore -h postgres -U postgres -w -d $$db --exit-on-error --single-transaction $$r/postgres/$$db.dump &&
         : > $$r/postgres@$$db.done &&
         rm -f $$r/postgres@$$db.loading &&

@@ -413,7 +413,7 @@ def test_restore_stores_postgres_creates_a_database_that_is_missing(pg):
     proc = pg.run("restore-stores-postgres")  # the stand-in answers 0: no such database
     assert proc.returncode == 0, proc.stderr
     created = [c["argv"][-1] for c in pg.children() if "CREATE DATABASE" in c["argv"][-1]]
-    assert created == ["CREATE DATABASE app"]
+    assert created == ['CREATE DATABASE "app"']
     assert_no_secret(pg, proc)
 
 
@@ -556,6 +556,26 @@ def test_restore_stores_postgres_loads_again_a_database_a_killed_run_was_loading
     assert (restore / "postgres@app.done").is_file() and (restore / "postgres.done").is_file()
     assert not (restore / "postgres@app.loading").exists()
     assert_no_secret(pg, proc)
+
+
+def test_database_names_are_lowercase_and_created_as_quoted_identifiers(pg):
+    """Review finding 5: a name with a capital letter is refused on both sides (unquoted,
+    Postgres would fold it, and pg_restore -d would name another database), and a name that
+    is a reserved word is created as a quoted identifier."""
+    pg.open_run()
+    pg.answer(databases="MyDb\npostgres\n")
+    proc = pg.run("backup-postgres")
+    assert proc.returncode == 1 and "nothing was saved" in proc.stderr
+    assert not [c for c in pg.children() if c["name"] == "pg_dump"]
+    restore = pg.unpacked({"select": b"PGDMP select"})
+    (restore / "postgres" / "databases").write_text("MyDb\n")
+    proc = pg.run("restore-stores-postgres")
+    assert proc.returncode == 3 and "the list of databases in the archive is not usable" in proc.stderr
+    (restore / "postgres" / "databases").write_text("select\n")
+    proc = pg.run("restore-stores-postgres")  # the stand-in answers 0: no such database
+    assert proc.returncode == 0, proc.stderr
+    created = [c["argv"][-1] for c in pg.children() if c["argv"][-1].startswith("CREATE")]
+    assert created == ['CREATE DATABASE "select"'], created
 
 
 def test_restore_stores_postgres_refuses_a_loading_mark_of_another_archive(pg):
