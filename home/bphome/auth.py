@@ -37,8 +37,10 @@ default: equal to a line of the placeholder list the caller passes in (the image
 placeholders.txt), ignoring case and surrounding blanks, the rule of images/init's
 lib/secret (open call 15a). Blank lines and # lines of the list are not placeholders.
 
-sign_in is the order a route follows: a locked address is answered before any hash, a
-failure is counted, a success clears the count, and each outcome leaves its audit line.
+sign_in is the order a route follows: a locked address is answered before any hash and a
+failure is counted, each with its audit line. A right password and code are ended by the
+route, which looks at the record once more: accept_sign_in (the count is cleared, login-ok) where
+it issues the session, refuse_sign_in (a counted failure, like any other) when it issues none.
 
 Every refusal is its own exception with a fixed sentence. No message, repr or log line
 here holds a password, a code, the TOTP key or a hash; argon2's own errors are not
@@ -290,17 +292,36 @@ def sign_in(auth: Auth, limiter: RateLimit, log: Audit, password: object, code: 
             ip: object, now: float) -> SignIn:
     """One sign-in attempt from the address ``ip``, in the order spec 2.4 sets: while the
     address is locked nothing is hashed and the answer is no, even for the right
-    password and code; otherwise verify decides, a failure is counted and a success
-    clears the count. Each outcome writes its audit line."""
+    password and code; otherwise verify decides, and a failure is counted and written
+    here (refuse_sign_in).
+
+    A right password and code are not a sign-in yet. The result then names the admin
+    (``ok``, ``admin_id``) and nothing is counted, cleared or written: the caller looks
+    at the admin record once more and ends the attempt itself, with ``accept_sign_in`` where
+    it issues the session, or with ``refuse_sign_in`` when that record is no longer the
+    current one. So login-ok is the line of an attempt that got a session, and of no
+    other."""
     wait = limiter.locked(ip, now)
     if wait:
         log.write(audit.LOGIN_FAILED_RATE_LIMITED, ip, now)
         return SignIn(False, wait)
     admin_id = auth.verify_admin(password, code, now)
     if admin_id is not None:
-        limiter.clear(ip, now)
-        log.write(audit.LOGIN_OK, ip, now)
         return SignIn(True, admin_id=admin_id)
+    return refuse_sign_in(limiter, log, ip, now)
+
+
+def accept_sign_in(limiter: RateLimit, log: Audit, ip: object, now: float) -> None:
+    """The end of an attempt that signs in: the address's count is cleared and login-ok is
+    written. The caller issues the session only after this returned (StoreError when the
+    count or the line cannot be written: nobody is signed in)."""
+    limiter.clear(ip, now)
+    log.write(audit.LOGIN_OK, ip, now)
+
+
+def refuse_sign_in(limiter: RateLimit, log: Audit, ip: object, now: float) -> SignIn:
+    """The end of an attempt that signs nobody in, whatever was wrong: one failure counted
+    for the address and the one audit line."""
     limiter.record_failure(ip, now)
     log.write(audit.LOGIN_FAILED_CREDENTIALS, ip, now)
     return SignIn(False)

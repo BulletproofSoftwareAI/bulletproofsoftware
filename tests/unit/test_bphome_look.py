@@ -193,8 +193,14 @@ def test_the_header_is_compact_below_820_px_with_or_without_the_navigation():
 
     narrow, wide = split(CSS)
     # "wide" is the stylesheet without the whole 820 px block, its first line and its
-    # closing brace included.
-    assert len(wide) + len("@media (max-width:820px){") + len(narrow) + len("\n}") == len(CSS)
+    # closing brace included. The block is found a second time here, by plain search and
+    # not by split's pattern, so a cut at the wrong place does not agree with it.
+    opening = "@media (max-width:820px){"
+    assert CSS.count(opening) == 1
+    start = CSS.index(opening)
+    end = CSS.index("\n}", start) + len("\n}")
+    assert narrow == CSS[start + len(opening):end - len("\n}")]
+    assert wide == CSS[:start] + CSS[end:]
     assert "max-width:820px" not in wide and narrow not in wide
     assert ".bare" not in wide and "grid-template-rows" not in wide
     # The reader can fail: either rule at the top level, before or after the block, is seen.
