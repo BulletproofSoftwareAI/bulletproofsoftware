@@ -47,7 +47,7 @@ CHECKS = ("risk", "gitleaks", "placeholders", "personal", "sbom", "licences", "t
           "manifest")
 REAL_TOOLS = ("sh", "find", "grep", "tar", "rm", "mkdir", "cat", "awk", "sed", "cmp", "chmod",
               "head", "wc", "tr", "cp", "mv", "uname", "dirname", "basename", "sort", "env",
-              "mktemp")
+              "mktemp", "ls")
 
 # Words that must never follow these tools in a default run.
 PUBLISHING = [("docker", "push"), ("docker", "login"), ("cosign", "sign"), ("cosign", "verify"),
@@ -63,7 +63,9 @@ def stub(path: Path, body: str, name: str | None = None) -> None:
     if name:
         record = (f'printf "%s\\t%s\\n" "{name}" "$*" >> "$STUB/calls.log"\n'
                   f'env > "$STUB/env-{name}-$$.log"\n'
-                  f'printf "%s %s\\n" "${{1-}}" "$(pwd -P)" > "$STUB/cwd-{name}-$$.log"\n')
+                  f'printf "%s %s\\n" "${{1-}}" "$(pwd -P)" > "$STUB/cwd-{name}-$$.log"\n'
+                  # What the folder it runs in holds, while it runs.
+                  f'ls -A . > "$STUB/ls-{name}-$$.log"\n')
     path.write_text("#!/bin/sh\n" + record + body, encoding="utf-8")
     path.chmod(0o755)
 
@@ -1055,10 +1057,11 @@ def test_the_scanners_get_no_setting_from_the_environment_and_no_cwd_config(worl
     assert proc.returncode == 0, proc.stderr
     for tool in ("trivy", "gitleaks", "syft"):
         envs = [p.read_text() for p in world.stub.glob(f"env-{tool}-*.log")]
-        cwds = {line.split(" ", 1)[1] for p in world.stub.glob(f"cwd-{tool}-*.log")
-                for line in p.read_text().splitlines()
-                if line.split(" ", 1)[0] in ("rootfs", "dir", "scan")}
-        assert envs and cwds, tool
+        scan_logs = [p for p in world.stub.glob(f"cwd-{tool}-*.log")
+                     if p.read_text().split(" ", 1)[0] in ("rootfs", "dir", "scan")]
+        cwds = {p.read_text().split(" ", 1)[1].strip() for p in scan_logs}
+        listings = [(world.stub / p.name.replace("cwd-", "ls-")).read_text() for p in scan_logs]
+        assert envs and cwds and len(listings) == 8, tool
         for text in envs:
             for name, value in SCANNER_SETTINGS.items():
                 if name != "SYFT_CHECK_FOR_APP_UPDATE":
@@ -1066,7 +1069,8 @@ def test_the_scanners_get_no_setting_from_the_environment_and_no_cwd_config(worl
         # An empty folder of its own, never the checkout or an exported image.
         for cwd in cwds:
             assert not cwd.startswith(str(world.repo)) and Path(cwd).name == "empty", (tool, cwd)
-            assert not any(Path(cwd).iterdir()) if Path(cwd).exists() else True
+        # It was empty while each scan ran (the folder is gone once the script exits).
+        assert listings == [""] * 8, (tool, listings)
     for path in world.stub.glob("env-syft-*.log"):
         if (world.stub / path.name.replace("env-", "cwd-")).read_text().split()[0] != "scan":
             continue
