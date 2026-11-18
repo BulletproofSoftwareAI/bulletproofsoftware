@@ -34,6 +34,9 @@ MODE_PART = 0o640
 MODE_ARCHIVE = 0o600
 COMPLETE = "complete"
 CHUNK = 1024 * 1024
+# How every command bp prints begins: the owner's own command line (docs/backup.md).
+COMPOSE = "docker compose --env-file images.lock"
+TOOLS = f"{COMPOSE} --profile tools"
 
 OK, FAILED, USAGE, REFUSED, WAITED = 0, 1, 2, 3, 4
 

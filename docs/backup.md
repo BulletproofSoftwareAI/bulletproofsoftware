@@ -34,7 +34,7 @@ An archive is named `bp-<version>-<UTC time>.tar.zst`, for example `bp-1.4.0-202
 | `init` | the `secrets` volume: every secret of the stack | every file and folder, read by user 7000 |
 | `postgres` | every database that takes connections | one `pg_dump` in custom format per database, over the internal network, from a one-shot on the pinned Postgres image |
 | `qdrant` | every collection | one snapshot per collection through Qdrant's API, fetched and deleted one at a time |
-| `event-router` | the `event-router-data` volume: `dlq.sqlite` and `archives/` | files; each SQLite database goes through SQLite's online backup, so a running router is safe |
+| `event-router` | the `event-router-data` volume: `dlq.sqlite` and `archives/` | files; each SQLite database goes through SQLite's online backup, so a running router is safe. If SQLite cannot open the database read-only and a `-wal`, `-shm` or `-journal` file is beside it, the backup stops and names the file: a read without SQLite's locks could save a torn copy |
 | `bphome` | the `bphome-data` volume: the admin record, the Ollama address, the audit log, the sign-in counters | every file and folder, read by user 7108 |
 | `workspace` | the `work` volume: your projects | every file and folder, read by user 7400 |
 

@@ -121,7 +121,8 @@ def _export(ctx: Context, service: str, say) -> int:
                       f"image (compose.yaml, backup-{service}), not by bp export", USAGE)
     part = archive.new_part(ctx.backups, service)
     if row.kind in FILE_KINDS:
-        counts = files.export(ctx.volume(row.target), part, sqlite=row.kind == "sqlite")
+        counts = files.export(ctx.volume(row.target), part, sqlite=row.kind == "sqlite",
+                              service=service)
         extra = (f", {counts['sqlite_databases']} SQLite "
                  f"{'database' if counts['sqlite_databases'] == 1 else 'databases'} through "
                  f"SQLite's backup" if row.kind == "sqlite" else "")

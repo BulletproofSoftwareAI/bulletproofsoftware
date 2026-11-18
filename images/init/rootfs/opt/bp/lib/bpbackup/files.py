@@ -28,8 +28,8 @@ import urllib.parse
 from typing import BinaryIO
 
 from . import strictar
-from .layout import (CHUNK, COMPLETE, MODE_PART, BpError, Refused, is_temporary, open_regular,
-                     write_atomic)
+from .layout import (CHUNK, COMPLETE, COMPOSE, MODE_PART, BpError, Refused, is_temporary,
+                     open_regular, write_atomic)
 from .strictar import DIR, FILE, Member
 
 TAR = "files.tar"
@@ -61,22 +61,40 @@ def _is_sqlite(dir_fd: int, name: bytes) -> bool:
         os.close(fd)
 
 
-def sqlite_copy(source: str, dest: str) -> None:
+def _beside(source: str) -> str | None:
+    """The first of the database's -wal, -shm and -journal files that exists, or None."""
+    for side in SQLITE_SIDECARS:
+        try:
+            os.lstat(source + side)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            pass
+        return source + side
+    return None
+
+
+def sqlite_copy(source: str, dest: str, service: str | None = None) -> None:
     """One consistent copy of the SQLite database ``source`` at ``dest``, through the
-    online backup API. The source is opened read-only; a database with no pending log on a
-    read-only volume, which SQLite cannot open that way, is opened as immutable instead."""
+    online backup API. The source is opened read-only. When SQLite cannot open it that way
+    (on a read-only volume it may not), it is opened as immutable, which takes no lock and
+    reads no journal, and only when none of its -wal, -shm and -journal files exists: then
+    no writer has it open and none left a journal behind. Otherwise the backup stops and
+    says what to do; ``service`` is the one that writes the volume."""
     quoted = urllib.parse.quote(source)
-    wal = source + "-wal"
     last: Exception | None = None
     for option in ("mode=ro", "mode=ro&immutable=1"):
         if "immutable" in option:
-            try:
-                if os.stat(wal).st_size > 0:
-                    break  # a log with content: an immutable read would miss it
-            except FileNotFoundError:
-                pass
-            except OSError:
-                break
+            side = _beside(source)
+            if side is not None:
+                who = service or "<the service that writes it>"
+                raise BpError(
+                    f"cannot copy the SQLite database {source}: SQLite cannot open it "
+                    f"read-only here ({last.__class__.__name__ if last else 'refused'}), and "
+                    f"{os.path.basename(side)} is beside it, so a writer has it open or did "
+                    f"not close it cleanly and a copy without SQLite's locks could be torn. "
+                    f"Stop the service: {COMPOSE} stop {who}, run the backup again, then "
+                    f"{COMPOSE} start {who}")
         src = dst = None
         try:
             src = sqlite3.connect(f"file:{quoted}?{option}", uri=True, timeout=30)
@@ -103,8 +121,9 @@ def sqlite_copy(source: str, dest: str) -> None:
 
 class _Exporter:
     def __init__(self, root: str, writer: strictar.Writer, sqlite: bool, scratch: str,
-                 uid: int):
+                 uid: int, service: str | None = None):
         self.root = root
+        self.service = service
         self.writer = writer
         self.sqlite = sqlite
         self.scratch = scratch
@@ -191,7 +210,7 @@ class _Exporter:
                 os.unlink(leftover)
             except FileNotFoundError:
                 pass
-        sqlite_copy(os.path.join(self.root, os.fsdecode(path)), copy)
+        sqlite_copy(os.path.join(self.root, os.fsdecode(path)), copy, self.service)
         try:
             size = os.stat(copy).st_size
             member = Member(member.name, FILE, member.mode, member.uid, member.gid, size,
@@ -212,7 +231,7 @@ class _Exporter:
 
 
 def export(volume: str, part: str, sqlite: bool = False,
-           uid: int | None = None) -> dict:
+           uid: int | None = None, service: str | None = None) -> dict:
     """Save the volume mounted at ``volume`` as ``part``/files.tar (and meta.json), then
     mark the part complete. ``part`` exists and is this exporter's own. Returns the counts.
     BpError names what could not be saved; nothing is marked complete then."""
@@ -228,7 +247,7 @@ def export(volume: str, part: str, sqlite: bool = False,
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "wb") as out:
             writer = strictar.Writer(out)
-            work = _Exporter(volume, writer, sqlite, part, uid)
+            work = _Exporter(volume, writer, sqlite, part, uid, service)
             work.walk(root_fd, b"")
             if work.problems:
                 raise BpError("cannot save " + volume + ": " + "; ".join(work.problems))

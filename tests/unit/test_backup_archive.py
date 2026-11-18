@@ -829,3 +829,46 @@ def test_versions_compare_as_semantic_versions():
     for bad in ("1.2", "v1.2.3", "1.2.3.4", "01.2.3", "1.2.3-", "", "latest"):
         with pytest.raises(ValueError):
             layout.version_key(bad)
+
+
+# --- review round 1 ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("sidecar", ["-wal", "-shm", "-journal"])
+def test_sqlite_is_read_without_locks_only_with_no_log_or_lock_file_beside_it(
+        tmp_path, monkeypatch, sidecar):
+    """Finding 1: when SQLite cannot open the database read-only (as on a read-only volume
+    it may not), a read without locks (immutable=1) is the copy only if no -wal, -shm or
+    -journal file is beside it, whatever its size. Otherwise the backup stops and says
+    which file and what to do: such a read would ignore a writer and a hot journal."""
+    import sqlite3
+    db = tmp_path / "dlq.sqlite"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE t (v)")
+    conn.execute("INSERT INTO t VALUES (1)")
+    conn.commit()
+    conn.close()
+    real = sqlite3.connect
+    opened: list[str] = []
+
+    def connect(target, *args, **kwargs):
+        if isinstance(target, str) and target.startswith("file:"):
+            opened.append(target.split("?", 1)[1])
+            if "immutable" not in target:
+                raise sqlite3.OperationalError("unable to open database file")
+        return real(target, *args, **kwargs)
+
+    monkeypatch.setattr(files.sqlite3, "connect", connect)
+    files.sqlite_copy(str(db), str(tmp_path / "copy-1"))
+    assert opened == ["mode=ro", "mode=ro&immutable=1"]
+    assert (tmp_path / "copy-1").stat().st_size > 0
+    (tmp_path / f"dlq.sqlite{sidecar}").write_bytes(b"")
+    opened.clear()
+    with pytest.raises(layout.BpError) as raised:
+        files.sqlite_copy(str(db), str(tmp_path / "copy-2"), service="event-router")
+    assert opened == ["mode=ro"], "a read without locks was made beside a log or lock file"
+    said = str(raised.value)
+    assert f"dlq.sqlite{sidecar} is beside it" in said, said
+    assert ("docker compose --env-file images.lock stop event-router, run the backup again, "
+            "then docker compose --env-file images.lock start event-router") in said, said
+    assert not (tmp_path / "copy-2").exists()
