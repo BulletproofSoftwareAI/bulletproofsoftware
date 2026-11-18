@@ -700,6 +700,10 @@ def test_a_short_placeholder_set_as_a_secret_mid_line_blocks(checked, line):
     "Bearer memorystore\n",
     "  - admin_tools\n",
     "valkey password\n",                      # init's secrets table: a service and a name
+    # Review of the follow-up, finding 6: Bearer and Basic count only in an Authorization header.
+    "A basic memory cache for small sites.\n",
+    "Send it as Bearer memory, then retry.\n",
+    "BASIC ADMIN GUIDE\n",
     'return f"ALTER ROLE {ROLE} {CLAUSE} PASSWORD {literal(verifier)}"\n',  # pg-health-role
 ])
 def test_a_short_placeholder_word_that_is_not_a_secret_value_passes(checked, line):

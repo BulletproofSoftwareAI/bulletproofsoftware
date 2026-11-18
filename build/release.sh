@@ -580,9 +580,13 @@ step_placeholders() {
                 printf '^[[:space:]]*["%s]?%s["%s]?[[:space:]]*$\n' "$_quote" "$_value" "$_quote"
                 printf '://[^/@:[:space:]]*:%s@\n' "$_value"
                 printf '^([^:]*:){4,}["%s]?%s["%s]?[[:space:]]*$\n' "$_quote" "$_value" "$_quote"
+                # Bearer and Basic only as the scheme of an Authorization header, in the case
+                # the header uses: not the words of prose ("a basic memory cache").
+                printf '([Aa]uthorization|AUTHORIZATION)["%s]?[[:space:]]*[=:][[:space:]]*["%s]?(Bearer|Basic)[[:space:]]+%s([^A-Za-z0-9_-]|$)\n' \
+                    "$_quote" "$_quote" "$_value"
             } >>"$tmpdir/placeholders.value"
             {
-                printf '(SECRET_KEY|requirepass|bearer|basic)[[:space:]]+["%s]?%s([^A-Za-z0-9_-]|$)\n' \
+                printf '(SECRET_KEY|requirepass)[[:space:]]+["%s]?%s([^A-Za-z0-9_-]|$)\n' \
                     "$_quote" "$_value"
                 printf -- '--[A-Za-z0-9_.-]*%s[[:space:]]+["%s]?%s([^A-Za-z0-9_-]|$)\n' "$SECRET_KEY" \
                     "$_quote" "$_value"

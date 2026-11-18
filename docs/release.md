@@ -245,8 +245,8 @@ The plan is silent or contradicts itself on these; each choice is the one that p
    (containing pass, pw, secret, token, key, auth or cred, in any case), quoted, or unquoted
    and followed by a space, `;`, `#`, `&` or the end of the line; the whole text of an XML
    element with such a name; the password of a URL (`://user:VALUE@`); the last field of a line
-   with four or more colons (a `.pgpass` line); the word after `requirepass`, `Bearer`,
-   `Basic`, `SECRET_KEY` or a `--flag` with a secret-like name, separated by spaces; and the
+   with four or more colons (a `.pgpass` line); the word after `Bearer` or `Basic` (in that case) as the scheme of an `Authorization` header; the word after `requirepass`,
+   `SECRET_KEY` or a `--flag` with a secret-like name, separated by spaces; and the
    word after one of the whole words `password`, `passwd`, `pass`, `pwd`, `secret`, `token`,
    `auth`, `masterauth` or `requirepass` (any case), separated by spaces.
    That catches `{"password": "changeme",`, `{"pw":"admin"}`, `pass: changeme  # default`,
