@@ -872,3 +872,27 @@ def test_sqlite_is_read_without_locks_only_with_no_log_or_lock_file_beside_it(
     assert ("docker compose --env-file images.lock stop event-router, run the backup again, "
             "then docker compose --env-file images.lock start event-router") in said, said
     assert not (tmp_path / "copy-2").exists()
+
+
+def with_extra_part_file(path, service: str, name: str, data: bytes) -> bytes:
+    """The archive at ``path`` with one more file in ``service``'s part, its manifest
+    entry included: an archive bp would accept, as a crafted one could be."""
+    manifest, members = read_archive(path)
+    for row in manifest["rows"]:
+        if row["service"] == service:
+            row["files"].append({"name": name, "size": len(data),
+                                 "sha256": hashlib.sha256(data).hexdigest()})
+    ordered = [(f"parts/{r['service']}/{f['name']}") for r in manifest["rows"] for f in r["files"]]
+    contents = {n: d for n, _m, d in members[1:]}
+    contents[f"parts/{service}/{name}"] = data
+    return packed([(n, contents[n]) for n in ordered], manifest)
+
+
+def test_a_part_file_named_like_a_qdrant_mark_does_not_skip_the_collection(site, fresh):
+    """Finding 4: a part file notes.snapshot.done is only a file of the archive; the
+    collection notes is loaded all the same, and the restore's own marks are elsewhere."""
+    name = site.backup()
+    data = with_extra_part_file(site.backups / name, "qdrant", "notes.snapshot.done", b"")
+    (fresh.backups / "crafted.tar.zst").write_bytes(data)
+    fresh.restore("crafted.tar.zst")
+    assert fresh.qdrant.collections == site.qdrant.collections

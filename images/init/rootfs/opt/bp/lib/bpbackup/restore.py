@@ -9,7 +9,11 @@ uid, because no container can write every volume. They agree through small mark 
                       from end to end and accepted
   <service>.refused   it was not; the reason is in that one-shot's output
   <service>.done      the row's data is back
+  <service>@<name>.done   phase two: one database or collection of the row is loaded
   files.done          phase one is complete
+
+The marks are never in a part's own folder, so no file of the archive can stand for one
+(a service name has no "@").
 
 Phase one (the restore service; before init and the stores start, since the stores read
 their secrets when they first initialise). ``begin`` checks and unpacks the archive
@@ -41,6 +45,8 @@ from .table import FILE_KINDS, STORE_KINDS, Row
 
 FRESH, REFUSED_MARK, DONE = ".fresh", ".refused", ".done"
 PHASE_ONE = "files.done"
+# Between a row's service and one of its databases or collections in a mark's name.
+TARGET_MARK = "@"
 WAIT_S = 600.0
 POLL_S = 0.2
 
@@ -250,7 +256,8 @@ def import_store(backups: str, row: Row, say: Callable[[str], None],
         say(f"{row.service}: the archive holds nothing for it")
         return "restored"
     counts = qdrant.restore(make_client(), archive.part_dir(backups, row.service, RESTORE),
-                            lambda text: say(f"{row.service}: {text}"))
+                            lambda text: say(f"{row.service}: {text}"),
+                            os.path.join(backups, RESTORE), row.service + TARGET_MARK)
     _set(backups, row.service + DONE, counts)
     say(f"{row.service}: loaded {counts['loaded']} of {counts['collections']} "
         f"{'collection' if counts['collections'] == 1 else 'collections'}")

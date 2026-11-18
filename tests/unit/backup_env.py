@@ -351,7 +351,7 @@ class Site:
         loaded = {}
         for name in (restore / "postgres" / "databases").read_text().split():
             loaded[name] = (restore / "postgres" / f"{name}.dump").read_bytes()
-            (restore / "postgres" / f"{name}.dump.done").write_bytes(b"")
+            (restore / f"postgres@{name}.done").write_bytes(b"")
         (restore / "postgres.done").write_bytes(b"")
         self.loaded_dumps = loaded
         return loaded

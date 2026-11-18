@@ -818,7 +818,9 @@ services:
   # restore-stores-postgres is backup-postgres's counterpart, with the same pgpass file.
   # Every database of the archive must be absent or without a table, a view, an index or
   # a sequence of its own, checked for all before the first pg_restore; each pg_restore is
-  # one transaction, and a database that is loaded is marked, so a killed run is run again.
+  # one transaction, and a database that is loaded is marked (.restore/postgres@<db>.done,
+  # outside the part's folder, so no file of the archive can stand for a mark), so a killed
+  # run is run again.
   restore-stores-postgres:
     <<: *hardening
     profiles: [tools]
@@ -847,7 +849,7 @@ services:
         echo "restore-stores-postgres: the list of databases in the archive is not usable; nothing was loaded" >&2;
         exit 3; fi &&
         while read -r db; do
-        if test -f $$r/postgres/$$db.dump.done; then continue; fi;
+        if test -f $$r/postgres@$$db.done; then continue; fi;
         if ! test -f $$r/postgres/$$db.dump; then
         echo "restore-stores-postgres: the archive has no dump of $$db; nothing was loaded" >&2;
         exit 3; fi;
@@ -861,13 +863,13 @@ services:
         exit 3; fi;
         done < $$r/postgres/databases &&
         while read -r db; do
-        if test -f $$r/postgres/$$db.dump.done; then continue; fi;
+        if test -f $$r/postgres@$$db.done; then continue; fi;
         n=$$(psql -h postgres -U postgres -d postgres -w -XAtq -v ON_ERROR_STOP=1
         -c "SELECT count(*) FROM pg_database WHERE datname = '$$db'") || exit 1;
         if test "$$n" = 0; then
         psql -h postgres -U postgres -d postgres -w -Xq -v ON_ERROR_STOP=1 -c "CREATE DATABASE $$db" || exit 1; fi;
         pg_restore -h postgres -U postgres -w -d $$db --exit-on-error --single-transaction $$r/postgres/$$db.dump &&
-        : > $$r/postgres/$$db.dump.done &&
+        : > $$r/postgres@$$db.done &&
         echo "restore-stores-postgres: loaded the database $$db" >&2 || exit 1;
         done < $$r/postgres/databases &&
         : > $$r/postgres.done

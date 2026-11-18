@@ -275,12 +275,15 @@ def points(client: Client, collection: str) -> int | None:
     return count
 
 
-def restore(client: Client, part: str, say: Callable[[str], None]) -> dict:
+def restore(client: Client, part: str, say: Callable[[str], None], marks: str,
+            prefix: str) -> dict:
     """Load every snapshot of ``part`` into Qdrant. A collection already loaded by an
-    earlier, interrupted run of this restore (its .done mark is in the part) is skipped;
-    every other one must be absent or empty, checked for all before the first upload."""
+    earlier, interrupted run of this restore is skipped: its mark is ``marks``/<prefix>
+    <collection>.done, outside the part, so no file of the archive can stand for one. Every
+    other collection must be absent or empty, checked for all before the first upload."""
     names = part_collections(part)
-    todo = [n for n in names if not os.path.exists(os.path.join(part, n + SUFFIX + DONE_SUFFIX))]
+    todo = [n for n in names
+            if not os.path.lexists(os.path.join(marks, prefix + n + DONE_SUFFIX))]
     for collection in todo:
         count = points(client, collection)
         if count:
@@ -292,6 +295,6 @@ def restore(client: Client, part: str, say: Callable[[str], None]) -> dict:
             os.path.join(part, collection + SUFFIX))
         if status != 200 or answer.get("result") is not True:
             raise BpError(f"loading the snapshot of {collection} answered {status}")
-        write_atomic(part, collection + SUFFIX + DONE_SUFFIX, b"")
+        write_atomic(marks, prefix + collection + DONE_SUFFIX, b"")
         say(f"loaded the collection {collection}")
     return {"collections": len(names), "loaded": len(todo)}

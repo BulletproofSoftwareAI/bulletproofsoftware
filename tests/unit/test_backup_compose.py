@@ -398,7 +398,7 @@ def test_restore_stores_postgres_loads_each_dump_once(pg):
     for argv in loads:
         assert "--exit-on-error" in argv and "--single-transaction" in argv
     assert (restore / "postgres.done").is_file()
-    assert (restore / "postgres" / "app.dump.done").is_file()
+    assert (restore / "postgres@app.done").is_file()
     assert not [c for c in pg.children() if "CREATE DATABASE" in " ".join(c["argv"])]
     # Run again: it is done, and no child is started.
     proc = pg.run("restore-stores-postgres")
@@ -423,13 +423,13 @@ def test_restore_stores_postgres_refuses_a_store_that_is_not_fresh_before_any_lo
         in proc.stderr and "nothing was loaded" in proc.stderr
     assert not [c for c in pg.children() if c["name"] == "pg_restore"]
     assert not (restore / "postgres.done").exists()
-    assert not list((restore / "postgres").glob("*.done"))
+    assert not list(restore.glob("postgres@*.done"))
 
 
 def test_restore_stores_postgres_continues_a_killed_run(pg):
     restore = pg.unpacked({"app": b"PGDMP app", "postgres": b"PGDMP postgres"})
     pg.answer(exists="1\n")
-    (restore / "postgres" / "app.dump.done").write_text("")  # loaded before the kill
+    (restore / "postgres@app.done").write_text("")  # loaded before the kill
     # app now holds its tables; the stand-in answers "not fresh" for every database, so a
     # second look at app would refuse the run.
     pg.answer(relations="5\n")
@@ -451,7 +451,7 @@ def test_restore_stores_postgres_stops_when_a_load_fails(pg):
     assert proc.returncode == 1
     assert len([c for c in pg.children() if c["name"] == "pg_restore"]) == 1
     assert not (restore / "postgres.done").exists()
-    assert not list((restore / "postgres").glob("*.done"))
+    assert not list(restore.glob("postgres@*.done"))
 
 
 @pytest.mark.parametrize("names, said", [
@@ -496,3 +496,17 @@ def test_the_postgres_scripts_are_pinned_to_the_store_s_image_and_documented():
             assert client in ("psql", "pg_dump", "pg_restore")
         assert len(re.findall(r"\b(?:psql|pg_dump|pg_restore) -h postgres -U postgres\b", script)) \
             == len(re.findall(r"\b(?:psql|pg_dump|pg_restore) ", script)), name
+
+
+def test_a_part_file_named_like_a_mark_is_loaded_not_skipped(pg):
+    """Review finding 4: the marks of a restore are not in the part folders, so a part
+    file of the archive named <db>.dump.done is only a file, and the database is loaded."""
+    restore = pg.unpacked({"app": b"PGDMP app", "postgres": b"PGDMP postgres"})
+    (restore / "postgres" / "app.dump.done").write_text("")
+    pg.answer(exists="1\n")
+    proc = pg.run("restore-stores-postgres")
+    assert proc.returncode == 0, proc.stderr
+    loads = [c["argv"] for c in pg.children() if c["name"] == "pg_restore"]
+    assert [argv[argv.index("-d") + 1] for argv in loads] == ["app", "postgres"]
+    assert (restore / "postgres@app.done").is_file()
+    assert (restore / "postgres@postgres.done").is_file()
