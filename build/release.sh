@@ -948,8 +948,13 @@ step_publish() {
     run_gh auth status --hostname github.com >/dev/null 2>&1 ||
         die "gh has no login for github.com; sign gh in yourself (docs/release.md, 'Before the first release'), then run this again."
     # A release of this version, draft or not, may be one an earlier run left half-made: never
-    # make a second one beside it.
-    if run_gh release view "v$version" --repo "$GH_REPO" >/dev/null 2>&1; then
+    # make a second one beside it. Every release is listed, drafts included (a draft has no tag
+    # yet, only the name it will get); any error of the listing stops the run, so a failure is
+    # never read as "no release yet".
+    need_tmpdir
+    run_gh api --paginate "repos/$GH_REPO/releases" --jq '.[].tag_name' >"$tmpdir/releases" ||
+        die "gh could not list the releases of $GH_REPO, so a release v$version may already exist; nothing was pushed. Run this again when GitHub answers."
+    if grep -Fqx "v$version" "$tmpdir/releases"; then
         die "A release v$version already exists on $GH_REPO (perhaps a draft an earlier run left half-made); delete it on GitHub or choose the next version, then run this again."
     fi
     push_images

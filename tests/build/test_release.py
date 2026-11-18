@@ -55,7 +55,8 @@ PUBLISHING = [("docker", "push"), ("docker", "login"), ("cosign", "sign"), ("cos
               ("docker", "buildx imagetools")]
 # gh may only report its version and its login, and look a release up; any other gh call
 # (a release made, changed or uploaded to, a login) counts as publishing.
-GH_READ_ONLY = ("--version", "auth status", "release view")
+RELEASES_API = "api --paginate repos/BulletproofSoftwareAI/bulletproofsoftware/releases"
+GH_READ_ONLY = ("--version", "auth status", RELEASES_API)
 
 
 def stub(path: Path, body: str, name: str | None = None) -> None:
@@ -175,7 +176,9 @@ GH = r'''
 case "$1" in
   --version) echo "gh version 2.103.3 (2026-10-26)";;
   auth) [ "$2" = status ] && exit "$(cat "$STUB/gh-auth-exit")"; exit 64;;
-  release) [ "$2" = view ] && exit "$(cat "$STUB/gh-view-exit")"; :;;
+  api) [ "$(cat "$STUB/gh-api-exit")" = 0 ] || { echo "HTTP 502" >&2; exit "$(cat "$STUB/gh-api-exit")"; }
+    cat "$STUB/releases";;
+  release) :;;
   *) exit 64;;
 esac
 '''
@@ -303,7 +306,8 @@ def make_world(tmp_path):
     (stubdir / "junit-smoke.xml").write_text(junit({"test_lights_all_green_after_setup": "pass"}))
     for name in ("trivy-exit", "gitleaks-exit", "cosign-exit", "gh-auth-exit", "pytest-exit"):
         (stubdir / name).write_text("0\n")
-    (stubdir / "gh-view-exit").write_text("1\n")  # no release of this version exists yet
+    (stubdir / "gh-api-exit").write_text("0\n")
+    (stubdir / "releases").write_text("v0.9.0\n")  # the tag names of the releases, drafts included
     (stubdir / "calls.log").touch()
     (home / ".docker" / "config.json").write_text(json.dumps(
         {"auths": {"ghcr.io": {}}, "credsStore": "osxkeychain"}))
@@ -1250,12 +1254,28 @@ def test_exactly_the_checked_files_are_uploaded(checked):
 
 def test_a_release_that_already_exists_stops_before_any_push(checked):
     # Review round 1, finding 10: a second draft for the same version after a failure part-way.
-    (checked.stub / "gh-view-exit").write_text("0\n")
+    # Review round 2, finding 5: the releases are listed, drafts included (a draft has no tag
+    # until it is published, so it is found by the name it will get).
+    (checked.stub / "releases").write_text(f"v0.9.0\nv{VERSION}\n")
     proc = publish_run(checked, "publish")
     assert proc.returncode == 1 and f"release v{VERSION} already exists" in proc.stderr
     assert pushed(checked) == [] and published(checked) == []
-    views = [a for t, a in calls(checked) if t == "gh" and a.startswith("release view")]
-    assert views == [f"release view v{VERSION} --repo BulletproofSoftwareAI/bulletproofsoftware"]
+    lookups = [a for t, a in calls(checked) if t == "gh" and a.startswith("api")]
+    assert lookups == [f"{RELEASES_API} --jq .[].tag_name"]
+
+
+@pytest.mark.parametrize("status", [1, 4])
+def test_a_release_list_that_fails_stops_before_any_push(checked, status):
+    # Review round 2, finding 5: an error is never read as "no release yet".
+    (checked.stub / "gh-api-exit").write_text(f"{status}\n")
+    proc = publish_run(checked, "publish")
+    assert proc.returncode == 1 and "could not list the releases" in proc.stderr
+    assert pushed(checked) == [] and published(checked) == []
+
+
+def test_a_release_list_without_this_version_lets_the_publish_go_on(checked):
+    (checked.stub / "releases").write_text(f"v0.9.0\nv{VERSION}.1\nv1.2.30\n")
+    assert publish_run(checked, "publish").returncode == 0
 
 
 # --- only the checked images are tested and pushed (review round 1, finding 1) ----------------

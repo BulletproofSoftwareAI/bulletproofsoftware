@@ -298,6 +298,9 @@ built and no registry was reached. Open until the first real run:
   the release files for local paths is what stops a release if they do not;
 - the exact output of `syft --version` and `cosign version` (neither tool was installed), and
   every cosign and `gh release create --draft` call against the real services;
+- the draft lookup: that `gh api --paginate repos/<repo>/releases --jq '.[].tag_name'` lists
+  unpublished drafts, with the tag name they will get, for the owner's key, so that a draft an
+  earlier run left behind stops the next run. It has only run against a stand-in;
 - the container suite and the smoke test with `DOCKER_DEFAULT_PLATFORM` set to the emulated
   platform;
 - `release.yml` on a real runner: hosted jobs are refused today, and a hosted runner needs
