@@ -84,6 +84,14 @@ pushes catches it and stops before anything is signed, but the tag is already on
 script says which tags it pushed, and they must be deleted ("If a run fails after it pushed",
 below).
 
+**The work folder is trusted because only you can change it.** The build record and the pass
+records under `.build/release/<version>/` (or `--work`) are plain checksums: whoever can write
+there could point the record at another image in the local store and recompute every pass, and
+the publish step would then push and sign that image. So the script refuses, before any step,
+a work folder that is a link, or that, with its folders and files two levels down, belongs to
+another user or gives write permission to the group or to others. The folders it makes itself
+are private. Your user account, and anything running as you, are trusted.
+
 On a Mac the full suite runs natively on arm64 and only the smoke test runs on amd64, emulated.
 The plan asks for the full suite on amd64 (Task 9.1); that is not met from this machine and
 `notes.md` says which ran where. On an amd64 runner the same script does what the plan says.

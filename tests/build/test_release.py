@@ -47,7 +47,7 @@ CHECKS = ("risk", "gitleaks", "placeholders", "personal", "sbom", "licences", "t
           "manifest")
 REAL_TOOLS = ("sh", "find", "grep", "tar", "rm", "mkdir", "cat", "awk", "sed", "cmp", "chmod",
               "head", "wc", "tr", "cp", "mv", "uname", "dirname", "basename", "sort", "env",
-              "mktemp", "ls")
+              "mktemp", "ls", "id")
 
 # Words that must never follow these tools in a default run.
 PUBLISHING = [("docker", "push"), ("docker", "login"), ("cosign", "sign"), ("cosign", "verify"),
@@ -1201,6 +1201,48 @@ def test_a_signing_key_file_reached_through_a_link_is_refused(checked):
     link.symlink_to(checked.keys / "release.key")
     proc = publish_run(checked, "publish", env={"BP_COSIGN_KEY": str(link)})
     assert proc.returncode == 1 and "link" in proc.stderr and published(checked) == []
+
+
+# --- the work folder: only its owner may change it (review round 2, finding 6) -----------------
+
+@pytest.mark.parametrize("where", ["", "passed", "build", "release"])
+@pytest.mark.parametrize("mode", [0o770, 0o707, 0o777])
+def test_a_work_folder_others_can_change_is_refused(checked, where, mode):
+    (checked.work / where).chmod(mode)
+    try:
+        proc = publish_run(checked, "publish")
+    finally:
+        (checked.work / where).chmod(0o700)
+    assert proc.returncode == 1 and "work folder" in proc.stderr and "other users" in proc.stderr
+    assert published(checked) == []
+
+
+def test_a_record_file_others_can_change_is_refused(checked):
+    (checked.work / "passed" / "manifest").chmod(0o666)
+    proc = publish_run(checked, "publish")
+    assert proc.returncode == 1 and "work folder" in proc.stderr and published(checked) == []
+
+
+def test_a_work_folder_owned_by_another_user_is_refused(checked):
+    # As the script sees it when another user owns the folder: id -u names someone else.
+    (checked.bin / "id").unlink()  # a link to the real id: never write through it
+    stub(checked.bin / "id", 'case "$1" in -u) echo 4242;; *) exit 64;; esac\n')
+    proc = publish_run(checked, "publish")
+    assert proc.returncode == 1 and "work folder" in proc.stderr and published(checked) == []
+
+
+def test_a_work_folder_that_is_a_link_is_refused(checked):
+    real = checked.tmp / "elsewhere"
+    checked.work.rename(real)
+    checked.work.symlink_to(real, target_is_directory=True)
+    proc = publish_run(checked, "publish")
+    assert proc.returncode == 1 and "work folder" in proc.stderr and published(checked) == []
+
+
+def test_a_new_work_folder_is_made_private(world):
+    work = world.tmp / "fresh-work"
+    assert run(world, "--work", str(work), "preflight", "components", "build").returncode == 0
+    assert (work.stat().st_mode & 0o077) == 0 and ((work / "build").stat().st_mode & 0o077) == 0
 
 
 # --- the files published are the files checked (finding 3) -------------------------------------

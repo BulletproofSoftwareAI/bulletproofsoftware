@@ -292,6 +292,23 @@ check_patterns() {
     esac
 }
 
+# check_work: the work folder holds the build record and the pass records, which are plain
+# checksums anyone could recompute. They are trusted only because no one but this user can
+# change the folder: it must not be a link, and it, its folders and its files down to the
+# records (two levels; the exported images below are scanned, not trusted) must belong to this
+# user and give no write permission to the group or to others. A folder the script makes is
+# private already (umask 077).
+check_work() {
+    [ -e "$work" ] || [ -L "$work" ] || return 0
+    [ ! -L "$work" ] && [ -d "$work" ] ||
+        die "The work folder $work is a link or not a folder; name a private folder of your own."
+    _uid=$(id -u) || die "id could not name this user."
+    _open=$(find "$work" -maxdepth 2 \( ! -user "$_uid" -o -perm -0020 -o -perm -0002 \) -print) ||
+        die "The work folder $work could not be read."
+    [ -z "$_open" ] ||
+        die "The work folder $work, or something in it, belongs to or can be changed by other users; use a folder only you can change (chmod -R go-w, or a new --work folder)."
+}
+
 need_tmpdir() {
     if [ -z "$tmpdir" ]; then
         tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/bp-release.XXXXXX")
@@ -1024,6 +1041,7 @@ case $work in
     /*) ;;
     *) work=$start_dir/$work ;;
 esac
+check_work
 state=
 
 for _step in $run_steps; do
