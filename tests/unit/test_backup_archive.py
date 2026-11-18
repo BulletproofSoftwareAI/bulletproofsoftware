@@ -1289,3 +1289,16 @@ def test_the_exporters_and_the_assembler_hold_the_run_s_lock(site, monkeypatch):
     assert site.bp("backup", "begin")[0] == 0
     assert site.bp("export", "home")[0] == 0
     assert seen == ["held"]
+
+
+def test_the_guide_says_to_restore_only_archives_you_made():
+    """Review 1, finding 12: SECURITY.md says what a crafted archive can do; the owner's
+    guide must say it too, where he reads how to restore."""
+    guide = (be.REPO_ROOT / "docs" / "backup.md").read_text()
+    restore_section = guide[guide.index("## Restore\n"):guide.index("### When restore refuses")]
+    assert "**Restore only an archive you made yourself.**" in restore_section
+    for why in ("shows that the archive is whole, not who made it",
+                "runs SQL as the database superuser",
+                "a program in the Postgres container",
+                "Qdrant parses the snapshots"):
+        assert why in restore_section, why

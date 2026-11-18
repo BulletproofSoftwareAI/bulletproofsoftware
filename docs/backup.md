@@ -148,6 +148,8 @@ The copy on the host holds every secret of the install. Protect it as you would 
 
 Restore works on an install whose volumes are all empty: a new machine, or this one after its volumes were removed. Every target is checked first. If one holds anything, nothing is written anywhere.
 
+**Restore only an archive you made yourself.** Use one that `backup` wrote on an install of yours and that has not been out of your hands since. Its SHA-256 shows that the archive is whole, not who made it. Whoever made the archive chooses everything the restored install holds: its secrets, its admin account, its data. It can also do more than that. The Postgres dumps are loaded as the database superuser, so a crafted dump runs SQL as the database superuser. Through that it can start a program in the Postgres container, as that container's user. Qdrant parses the snapshots. Compare the `sha256` line `restore` prints with the one your backup printed (`SECURITY.md`, "Backup and restore").
+
 To restore onto the machine that made the backup, first copy the archive out (above). Then remove the install's volumes. This deletes every volume, the `backups` volume and its archives included:
 
 ```sh
