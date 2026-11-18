@@ -227,7 +227,9 @@ def test_a_rotated_ingest_seed_is_refused_and_bpcd_does_not_serve(stack):
             entry = (gateway_report(stack).get("services") or [{}])[0]
         except ValueError:
             entry = {}
-        if entry.get("last_exit") == "exited with code 6" and entry.get("restarts", 0) >= 1:
+        # Red while it waits in backoff (a retry's own short run reads amber "starting").
+        if (entry.get("state"), entry.get("last_exit")) == ("red", "exited with code 6") \
+                and entry.get("restarts", 0) >= 1:
             break
         time.sleep(3)
     assert entry.get("state") == "red" and entry.get("last_exit") == "exited with code 6", entry
@@ -237,9 +239,15 @@ def test_a_rotated_ingest_seed_is_refused_and_bpcd_does_not_serve(stack):
     assert "bpci_" not in logs and "bpcr_" not in logs
     probe = stack.exec(SERVICE, [PY, "-I", "-c", LISTENING])
     assert probe.stdout.strip() == "ConnectionRefusedError", probe
-    page = stack.http("/system")[1]
-    m = LIGHT.search(page)
-    assert m and m.group(1) == "red" and "exited with code 6" in m.group(2), page[:2000]
+    deadline = time.monotonic() + 90
+    light = None
+    while time.monotonic() < deadline:
+        light = LIGHT.search(stack.http("/system")[1])
+        if light and light.group(1) == "red" and "exited with code 6" in light.group(2):
+            break
+        time.sleep(3)
+    assert light and light.group(1) == "red" and "exited with code 6" in light.group(2), \
+        light and light.groups()
 
 
 def test_compliance_runs_as_its_own_user_with_only_its_own_secrets(stack):
