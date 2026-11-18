@@ -60,8 +60,14 @@ APPROVAL_DENY = "approval-deny"
 APPROVAL_REFUSED_CSRF = "approval-refused reason=csrf"
 APPROVAL_REFUSED_MALFORMED = "approval-refused reason=malformed"
 APPROVAL_REFUSED_STALE = "approval-refused reason=not-waiting"
+APPROVAL_REFUSED_CHANGED = "approval-refused reason=changed"
+APPROVAL_REFUSED_NOT_SAVED = "approval-refused reason=not-saved"
+# A decision whose line was written and which then could not be saved: this line follows
+# it, naming the same request and admin, so the log never shows a decision that was not
+# made without saying so.
+APPROVAL_NOT_SAVED = "approval-not-saved"
 # The events whose line names the request and the approver (write(..., rid=, by=)).
-DECISIONS = frozenset({APPROVAL_APPROVE, APPROVAL_DENY})
+DECISIONS = frozenset({APPROVAL_APPROVE, APPROVAL_DENY, APPROVAL_NOT_SAVED})
 _REQUEST_ID = re.compile(r"[0-9a-f]{32}")
 _ADMIN_ID = re.compile(r"[A-Za-z0-9_-]{22}")
 
@@ -70,7 +76,8 @@ EVENTS = frozenset({
     LOGIN_FAILED_MALFORMED, LOGOUT, SETUP_COMPLETE, SETUP_REFUSED_ALREADY_DONE,
     SETUP_REFUSED_FIRST_START, SETUP_REFUSED_CSRF, SETUP_REFUSED_CODE, OLLAMA_URL_SET,
     LOGIN_FAILURES_RESET, ADMIN_RESET, APPROVAL_APPROVE, APPROVAL_DENY, APPROVAL_REFUSED_CSRF,
-    APPROVAL_REFUSED_MALFORMED, APPROVAL_REFUSED_STALE})
+    APPROVAL_REFUSED_MALFORMED, APPROVAL_REFUSED_STALE, APPROVAL_REFUSED_CHANGED,
+    APPROVAL_REFUSED_NOT_SAVED, APPROVAL_NOT_SAVED})
 
 
 def client_ip(text: object) -> str:

@@ -196,7 +196,9 @@ def test_untrusted_files_cannot_hold_the_listing(box, dirs):
     requests, _ = dirs
     requests.mkdir(parents=True)
     os.mkfifo(requests / ("a" * 32 + ".json"))
-    (requests / ("b" * 32 + ".json")).symlink_to("/etc/hosts")
+    # A link to a valid request for its own id, elsewhere: listed only if links were followed.
+    put_request(requests.parent / "elsewhere", "b" * 32)
+    (requests / ("b" * 32 + ".json")).symlink_to(requests.parent / "elsewhere" / ("b" * 32 + ".json"))
     (requests / ("c" * 32 + ".json")).mkdir()
     put_request(requests)
     done = {}
@@ -205,6 +207,17 @@ def test_untrusted_files_cannot_hold_the_listing(box, dirs):
     worker.join(5)
     assert not worker.is_alive(), "the listing blocked"
     assert [r.id for r in done["r"]] == [RID]
+
+
+def test_listing_reads_a_bounded_number_of_bytes(box, dirs, monkeypatch):
+    a, _ = box
+    requests, _ = dirs
+    for n in range(6):
+        put_request(requests, f"{n:032x}", summary="x" * 1500)
+    size = len((requests / f"{0:032x}.json").read_bytes())
+    # Room for three files and ten bytes: the fourth does not fit and nothing after it is read.
+    monkeypatch.setattr(approvals, "MAX_LISTING_BYTES", size * 3 + 10)
+    assert len(a.pending()) == 3, "a listing read past its byte budget"
 
 
 def test_listing_is_bounded(box, dirs, monkeypatch):
@@ -274,9 +287,60 @@ def test_no_decision_without_its_audit_line(box, dirs):
 
     def fail():
         raise OSError("the audit log cannot be written")
-    with pytest.raises(OSError):
+    with pytest.raises(DecisionRefused) as refused:
         a.decide(RID, True, ADMIN, record=fail)
+    assert refused.value.kind == "not-saved" and refused.value.recorded is False
     assert os.listdir(decisions) == [], "the decision took effect without its audit line"
+
+
+def test_request_the_hook_stopped_waiting_on_is_not_decided(box, dirs):
+    a, _ = box
+    requests, decisions = dirs
+    put_request(requests)
+    (requests / f"{RID}.result.json").write_text("{}")
+    with pytest.raises(DecisionRefused, match="no longer waiting") as refused:
+        a.decide(RID, True, ADMIN)
+    assert refused.value.kind == "not-waiting" and os.listdir(decisions) == []
+
+
+def test_publish_that_fails_after_the_audit_line_says_so(site, dirs, monkeypatch):
+    """The decision's line was written, then the rename failed: the log says it was not
+    saved, the page says so with 503, and no decision is left."""
+    client, _clock, stream, data_dir = site
+    requests, decisions = dirs
+    put_request(requests)
+    page = client.get("/approvals").text
+
+    def broken(*_a, **_k):
+        raise OSError("read-only file system")
+    monkeypatch.setattr(approvals.os, "rename", broken)
+    r = post_decision(client, RID, "approve", page=page)
+    assert r.status_code == 503 and "could not be saved" in r.text
+    log = (data_dir / "audit.log").read_text()
+    assert f"approval-approve id={RID} by={ADMIN}" in log
+    assert f"approval-not-saved id={RID} by={ADMIN}" in log
+    assert log.index("approval-approve") < log.index("approval-not-saved")
+    assert os.listdir(decisions) == []
+
+
+def test_each_refusal_is_logged_with_its_reason(site, dirs):
+    client, _clock, stream, _data = site
+    requests, decisions = dirs
+    put_request(requests)
+    page = client.get("/approvals").text
+    put_request(requests, summary="rewritten")
+    assert post_decision(client, RID, "approve", page=page).status_code == 409
+    assert "approval-refused reason=changed" in stream.getvalue()
+    assert post_decision(client, RID, "approve", page=page, sha="zz").status_code == 400
+    assert "approval-refused reason=malformed" in stream.getvalue()
+    decisions.chmod(0o500)
+    try:
+        fresh = client.get("/approvals").text
+        assert post_decision(client, RID, "approve", page=fresh).status_code == 503
+    finally:
+        decisions.chmod(0o750)
+    assert "approval-refused reason=not-saved" in stream.getvalue()
+    assert os.listdir(decisions) == []
 
 
 def test_expired_request_is_not_decided(box, dirs):
@@ -363,6 +427,24 @@ def test_event_stream_needs_a_session(site):
     assert r.status_code == 302 and r.headers["location"] == "/login"
 
 
+def test_the_routes_ask_for_the_session_themselves(site, dirs, monkeypatch):
+    """Behind a gate that lets everything pass, the routes still refuse a request without a
+    session (never trust one check)."""
+    from bphome import gate as gate_module
+    client = site[0]
+    put_request(dirs[0])
+    token = CSRF.search(client.get("/approvals").text).group(1)
+    monkeypatch.setattr(gate_module.GateMiddleware, "redirect", lambda self, scope: None)
+    other = TestClient(client.app, base_url=ORIGIN)
+    r = other.get("/approvals/events", follow_redirects=False)
+    assert r.status_code == 302 and r.headers["location"] == "/login"
+    r = other.post("/approvals/decide", data={"csrf": token, "id": RID, "sha": "0" * 64,
+                                              "decision": "approve"},
+                   headers={"origin": ORIGIN}, follow_redirects=False)
+    assert r.status_code == 302 and r.headers["location"] == "/login"
+    assert os.listdir(dirs[1]) == []
+
+
 def test_live_list_script_builds_text_never_markup():
     js = (Path(home_app.STATIC_DIR) / "approvals.js").read_text()
     code = re.sub(r"/\*.*?\*/|//[^\n]*", "", js, flags=re.S)
@@ -384,6 +466,7 @@ def test_the_volume_is_written_by_the_home_app_only():
     dockerfile = (root / "images/python-services/Dockerfile").read_text()
     assert ("RUN mkdir -p /data/approvals/decisions && chown 7108:7108 /data/approvals/decisions "
             "\\\n && chmod 0750 /data/approvals/decisions\n") in dockerfile
-    assert approvals.DECISIONS_DIR == "/data/approvals/decisions"
-    assert approvals.REQUESTS_DIR == "/data/approvals/requests"
-    assert "environ" not in Path(approvals.__file__).read_text()
+    source = Path(approvals.__file__).read_text()   # conftest.py moves the constants in tests
+    assert 'DECISIONS_DIR = "/data/approvals/decisions"' in source
+    assert 'REQUESTS_DIR = "/data/approvals/requests"' in source
+    assert "environ" not in source

@@ -36,7 +36,7 @@
 #                         is needed, as for sign-out). The home app checks each
 #                         post itself (origin, token, an 8 KiB body that
 #                         arrived whole) and asks for the session where one is
-#                         needed. A request body on these three paths is at
+#                         needed. A request body on these four paths is at
 #                         most 8 KB (413 above; request_body sits inside this
 #                         block and nowhere else). Caddy has relayed about
 #                         8000 bytes to the home app by the time it answers

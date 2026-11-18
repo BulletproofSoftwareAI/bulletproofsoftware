@@ -199,6 +199,11 @@ RETRY_MS = 3000
 APPROVALS_TITLE = "Approvals"
 DECISION_NOT_SAVED = ("The decision could not be recorded: the home app cannot write its data "
                       "directory. Nothing was decided. Run docker compose logs bphome.")
+# The audit reason of each refusal by approvals.decide (DecisionRefused.kind).
+REFUSAL_EVENTS = {"malformed": audit.APPROVAL_REFUSED_MALFORMED,
+                  "not-waiting": audit.APPROVAL_REFUSED_STALE,
+                  "changed": audit.APPROVAL_REFUSED_CHANGED,
+                  "not-saved": audit.APPROVAL_REFUSED_NOT_SAVED}
 NOT_A_DECISION = "That is not an approval or a denial."
 # The routes Caddy sends to this app (tests/unit/test_front_routes.py pins its matcher to
 # these), and every route the app answers.
@@ -312,7 +317,8 @@ def client_ip(request: Request) -> str | None:
 
 class ReadOnly:
     """GET and HEAD only, on every path, before routing (plan Revision 6, call 11), and a
-    form post on exactly /setup, /login and /logout, by the exact path (FORM_METHODS);
+    form post on exactly /setup, /login, /logout and (Task 5.2) /approvals/decide, by the
+    exact path (FORM_METHODS);
     the common headers on every response; no body on HEAD."""
 
     def __init__(self, app):
@@ -595,8 +601,15 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
             await asyncio.to_thread(approvals.decide, form["id"], approve, session[1],
                                     form["sha"], record)
         except DecisionRefused as refused:
-            note(audit.APPROVAL_REFUSED_STALE, ip, now)
-            return await approvals_page(request, message=refused.line, status=409)
+            if refused.recorded:
+                # The decision's own line is in the log: say that it was not saved.
+                with contextlib.suppress(StoreError, ValueError):
+                    log.write(audit.APPROVAL_NOT_SAVED, ip, now, rid=form["id"], by=session[1])
+            else:
+                note(REFUSAL_EVENTS.get(refused.kind, audit.APPROVAL_REFUSED_STALE), ip, now)
+            status = 503 if refused.kind == "not-saved" else 400 if refused.kind == "malformed" \
+                else 409
+            return await approvals_page(request, message=refused.line, status=status)
         except StoreError:
             return await approvals_page(request, message=DECISION_NOT_SAVED, status=503)
         return Response(status_code=303, headers={"location": APPROVALS_PATH})

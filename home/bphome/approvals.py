@@ -46,6 +46,9 @@ MAX_LISTED = 50
 # The directory entries looked at in one listing: a directory the agent filled with names
 # cannot make a listing take long.
 MAX_SCANNED = 2000
+# The request bytes read in one listing: a directory full of large valid requests cannot
+# make each listing (every page load, every STREAM_POLL_S per open stream) read much.
+MAX_LISTING_BYTES = 4 * 1024 * 1024
 SUMMARY_CHARS = 2000
 _ID = re.compile(r"[0-9a-f]{32}")
 _SHA = re.compile(r"[0-9a-f]{64}")
@@ -54,11 +57,20 @@ _ISO = "%Y-%m-%dT%H:%M:%SZ"
 
 
 class DecisionRefused(Exception):
-    """decide() did not write a decision. ``line`` says why, in words for the page."""
+    """decide() did not publish a decision. ``line`` says why, in words for the page;
+    ``kind`` says why for the audit line: "malformed" (not a request id, approver or hash),
+    "not-waiting" (expired, answered, or the hook stopped waiting), "changed" (the request
+    is not the one shown), "not-saved" (the decisions directory could not be written).
+    ``recorded`` is True when the audit line of the decision had been written before the
+    decision failed to be published: the caller writes a line that says so."""
 
-    def __init__(self, line: str):
+    def __init__(self, line: str, kind: str = "not-waiting", recorded: bool = False):
         super().__init__(line)
-        self.line = line
+        self.line, self.kind, self.recorded = line, kind, recorded
+
+
+NOT_SAVED = ("The decision could not be saved: the home app cannot write the approvals "
+             "directory. Nothing was decided. Run docker compose logs bphome.")
 
 
 @dataclass(frozen=True)
@@ -139,11 +151,13 @@ def _parse(rid: str, data: bytes, now: float) -> Request | None:
 class Approvals:
     """The two directories. Tests pass their own; the app uses the stack's."""
 
-    def __init__(self, requests_dir: str | os.PathLike = REQUESTS_DIR,
-                 decisions_dir: str | os.PathLike = DECISIONS_DIR,
+    def __init__(self, requests_dir: str | os.PathLike | None = None,
+                 decisions_dir: str | os.PathLike | None = None,
                  clock: Callable[[], float] = time.time):
-        self.requests_dir = str(requests_dir)
-        self.decisions_dir = str(decisions_dir)
+        # The module's constants, read now (tests/unit/conftest.py points them at a test
+        # directory, so no test reads or sweeps a host's /data/approvals).
+        self.requests_dir = str(requests_dir if requests_dir is not None else REQUESTS_DIR)
+        self.decisions_dir = str(decisions_dir if decisions_dir is not None else DECISIONS_DIR)
         self.clock = clock
         self._lock = threading.Lock()
 
@@ -152,6 +166,15 @@ class Approvals:
     def _decided(self, rid: str) -> bool:
         try:
             os.lstat(os.path.join(self.decisions_dir, f"{rid}.json"))
+        except OSError:
+            return False
+        return True
+
+    @staticmethod
+    def _finished(dfd: int, rid: str) -> bool:
+        """The hook writes requests/<id>.result.json when it stops waiting."""
+        try:
+            os.lstat(f"{rid}.result.json", dir_fd=dfd)
         except OSError:
             return False
         return True
@@ -171,16 +194,20 @@ class Approvals:
                     if n >= MAX_SCANNED:
                         break
                     names.append(entry.name)
-            present = set(names)
-            out = []
+            out, budget = [], MAX_LISTING_BYTES
             for name in sorted(names):
                 rid = name[:-5] if name.endswith(".json") else ""
-                if not valid_id(rid) or f"{rid}.result.json" in present or self._decided(rid):
+                if not valid_id(rid) or self._finished(dfd, rid) or self._decided(rid):
                     continue
-                data = _read_regular(dfd, name, MAX_REQUEST_BYTES)
-                request = _parse(rid, data, now) if data is not None else None
+                data = _read_regular(dfd, name, min(MAX_REQUEST_BYTES, budget))
+                if data is None:
+                    continue
+                budget -= len(data)
+                request = _parse(rid, data, now)
                 if request is not None:
                     out.append(request)
+                if budget <= 0:
+                    break
         finally:
             os.close(dfd)
         out.sort(key=lambda r: (r.created, r.id))
@@ -194,6 +221,8 @@ class Approvals:
         if dfd is None:
             return None
         try:
+            if self._finished(dfd, rid):
+                return None
             data = _read_regular(dfd, f"{rid}.json", MAX_REQUEST_BYTES)
         finally:
             os.close(dfd)
@@ -212,11 +241,12 @@ class Approvals:
         and the exception goes on, so no decision takes effect without its audit line.
         DecisionRefused when there is nothing to decide."""
         if not valid_id(id):
-            raise DecisionRefused("That is not a request.")
+            raise DecisionRefused("That is not a request.", "malformed")
         if not isinstance(by, str) or not _BY.fullmatch(by):
-            raise DecisionRefused("The approver is not known.")
-        if shown_sha256 is not None and not _SHA.fullmatch(shown_sha256):
-            raise DecisionRefused("That is not a request.")
+            raise DecisionRefused("The approver is not known.", "malformed")
+        if shown_sha256 is not None and (not isinstance(shown_sha256, str)
+                                         or not _SHA.fullmatch(shown_sha256)):
+            raise DecisionRefused("That is not a request.", "malformed")
         with self._lock:
             request = self.request(id)
             if request is None:
@@ -224,7 +254,7 @@ class Approvals:
                                       "was answered.")
             if shown_sha256 is not None and request.request_sha256 != shown_sha256:
                 raise DecisionRefused("This request changed after it was shown. Reload the "
-                                      "page and read it again.")
+                                      "page and read it again.", "changed")
             final = os.path.join(self.decisions_dir, f"{id}.json")
             if self._decided(id):
                 raise DecisionRefused("This request has been answered already.")
@@ -237,24 +267,27 @@ class Approvals:
                 fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                              DECISION_MODE)
             except OSError as exc:
-                raise DecisionRefused("The decision could not be saved: the home app cannot "
-                                      "write the approvals directory. Run docker compose logs "
-                                      "bphome.") from exc
+                raise DecisionRefused(NOT_SAVED, "not-saved") from exc
+            recorded = False
             try:
                 try:
                     os.fchmod(fd, DECISION_MODE)   # whatever the umask took away
-                    os.write(fd, data)
+                    if os.write(fd, data) != len(data):
+                        raise OSError("short write")
                     os.fsync(fd)
                 finally:
                     os.close(fd)
                 if record is not None:
                     record()
+                    recorded = True
                 os.rename(tmp, final)
-            except BaseException:
+            except BaseException as exc:
                 try:
                     os.unlink(tmp)
                 except OSError:
                     pass
+                if isinstance(exc, OSError):
+                    raise DecisionRefused(NOT_SAVED, "not-saved", recorded) from exc
                 raise
             try:
                 dfd = os.open(self.decisions_dir, os.O_RDONLY | os.O_DIRECTORY)
