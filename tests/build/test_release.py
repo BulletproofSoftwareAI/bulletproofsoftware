@@ -667,6 +667,10 @@ def plant_in_export(world, text: str) -> None:
     "Authorization: Basic changeme\n",
     "redis://:admin@valkey:6379/0\n",
     "\tpassword\n",
+    # Review of the follow-up, finding 1: a secret-like key, a space, then the value.
+    "ALTER ROLE bp LOGIN PASSWORD 'changeme';\n",          # SQL
+    "machine db.example login bp password changeme\n",     # .netrc
+    "masterauth changeme\n",                               # valkey replication
 ])
 def test_a_short_placeholder_set_as_a_secret_mid_line_blocks(checked, line):
     plant_in_export(checked, line)
@@ -695,6 +699,8 @@ def test_a_short_placeholder_set_as_a_secret_mid_line_blocks(checked, line):
     "--password-file /run/secrets/pw\n",
     "Bearer memorystore\n",
     "  - admin_tools\n",
+    "valkey password\n",                      # init's secrets table: a service and a name
+    'return f"ALTER ROLE {ROLE} {CLAUSE} PASSWORD {literal(verifier)}"\n',  # pg-health-role
 ])
 def test_a_short_placeholder_word_that_is_not_a_secret_value_passes(checked, line):
     plant_in_export(checked, line)

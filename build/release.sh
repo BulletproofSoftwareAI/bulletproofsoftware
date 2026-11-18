@@ -586,6 +586,12 @@ step_placeholders() {
                     "$_quote" "$_value"
                 printf -- '--[A-Za-z0-9_.-]*%s[[:space:]]+["%s]?%s([^A-Za-z0-9_-]|$)\n' "$SECRET_KEY" \
                     "$_quote" "$_value"
+                # A secret keyword as a whole word, spaces, then the value: SQL (PASSWORD 'x'),
+                # .netrc (password x), valkey (masterauth x, requirepass x). Only these whole
+                # words, not every secret-like stem: init's own secrets table has the line
+                # "valkey password", where "key" is part of a name.
+                printf '(^|[^A-Za-z0-9_])(password|passwd|pass|pwd|secret|token|auth|masterauth|requirepass)[[:space:]]+["%s]?%s["%s]?([^A-Za-z0-9_-]|$)\n' \
+                    "$_quote" "$_value" "$_quote"
                 printf '%s["%s]?[[:space:]]*[=:][[:space:]]*["%s]%s["%s]\n' "$SECRET_KEY" \
                     "$_quote" "$_quote" "$_value" "$_quote"
                 printf '%s["%s]?[[:space:]]*[=:][[:space:]]*%s([[:space:];#&]|$)\n' "$SECRET_KEY" \

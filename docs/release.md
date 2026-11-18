@@ -245,12 +245,17 @@ The plan is silent or contradicts itself on these; each choice is the one that p
    (containing pass, pw, secret, token, key, auth or cred, in any case), quoted, or unquoted
    and followed by a space, `;`, `#`, `&` or the end of the line; the whole text of an XML
    element with such a name; the password of a URL (`://user:VALUE@`); the last field of a line
-   with four or more colons (a `.pgpass` line); and the word after `requirepass`, `Bearer`,
-   `Basic`, `SECRET_KEY` or a `--flag` with a secret-like name, separated by spaces.
+   with four or more colons (a `.pgpass` line); the word after `requirepass`, `Bearer`,
+   `Basic`, `SECRET_KEY` or a `--flag` with a secret-like name, separated by spaces; and the
+   word after one of the whole words `password`, `passwd`, `pass`, `pwd`, `secret`, `token`,
+   `auth`, `masterauth` or `requirepass` (any case), separated by spaces.
    That catches `{"password": "changeme",`, `{"pw":"admin"}`, `pass: changeme  # default`,
    `<password>changeme</password>`, `--password=admin --x`, `--password changeme`,
    `postgresql://bp:changeme@db:5432/bp`, `db:5432:*:bp:changeme`, `requirepass changeme`,
-   `Authorization: Bearer memory` and an indented `  changeme`. They do not count as any quoted
+   `Authorization: Bearer memory`, an indented `  changeme`, SQL's
+   `ALTER ROLE bp PASSWORD 'changeme'`, the `.netrc` form `password changeme` and valkey's
+   `masterauth changeme`. The space-separated form needs one of those whole words, not any
+   secret-like stem, because init's own secrets table has the line `valkey password`. They do not count as any quoted
    word, or after any `=` or `:`: this repo's own home app, which ships in an image, holds
    `type="password"`, `ACCOUNT = "admin"` and `password=password` (a variable), and those
    rules would stop every release. A test runs the scan over the repo's own `home/` and
@@ -259,7 +264,8 @@ The plan is silent or contradicts itself on these; each choice is the one that p
    not look like a secret (`x = changeme`, `user: admin`, `DB_USER=admin`, `mode = admin`);
    inside a JSON or YAML list (`["changeme"]`, `- changeme`); as a positional argument
    (`createuser bp changeme`); after a header or keyword not named above (`X-Api-Key: memory`
-   is caught by its key, `Digest changeme` is not); and a short placeholder in a binary file
+   is caught by its key, `Digest changeme` is not); after a space-separated key that is not one
+   of the whole words above (`api_key changeme`, `credential admin`); and a short placeholder in a binary file
    unless one of these shapes appears in it. The long placeholders are caught anywhere.
 7. **image-risk scans the exported filesystem** (`trivy rootfs`), not `trivy image`, so each
    platform is scanned for certain and the scan needs no daemon.
