@@ -876,7 +876,7 @@ user's stack starts the installer with `up`, which holds the alias. `Stack.run` 
 `aliases=False`; the four installer runs pass `aliases=True`. The rule that only the named
 callers reach egress is unchanged: the failure is that rule working.
 
-### B: a stack service's second address is dialled (product fault, open: needs a decision)
+### B: a stack service's second address is dialled (product fault; decided and fixed below)
 
 Docker's embedded resolver answers a container name with its address on one network it shares
 with the asker, not every address. Measured on a fixture stack (egress's resolver):
@@ -901,6 +901,8 @@ Two fixes, each with a cost, so none is committed:
   measurement shows Docker answers). egress would have to learn its own network names with no
   variable (a PTR of its own address, for example). Neither the form nor the PTR format is in
   the facts file.
+
+The second option was chosen and built: see "Diagnosis B decided" below.
 
 ### C: three event-router tests assumed the stack before Milestone 4 (test fault)
 
@@ -935,9 +937,193 @@ besides.
   on this Mac's Docker Desktop kernel lists `bonding_masters` and the kernel's fallback tunnel
   devices (`erspan0`, `gre0`, `gretap0`, `ip6_vti0`, `ip6gre0`, ...), not `["lo"]`. That is an
   environment fault of the probe: the honest check is that no interface but `lo` is up and no
-  route exists.
+  route exists. Fixed below ("The offline probe").
 - `test_plugin_install_offline`, `test_six_plugins_installed`,
   `test_plugin_tamper_and_reinstall_experiment`: `bp-claude-plugins` stops at "listing the
-  marketplaces printed no JSON list". Claude Code 2.1.317's marketplace listing does not print
-  what S5 expected (S0 facts: NOT DOCUMENTED). This is a product finding for S5's owner, and
-  what it printed has not been captured yet.
+  marketplaces printed no JSON list". What Claude Code 2.1.317 prints is now measured, and
+  `bp-claude-plugins` reads it: "S5 finding: what Claude Code 2.1.317 prints" below.
+
+## Diagnosis B decided, S5's plugin answers measured, the offline probe (2026-11-18)
+
+### Diagnosis B: egress refuses a stack service on every network it joins
+
+**Decision made autonomously on 2026-11-18 by the conductor on the owner's behalf, pending
+the owner's review:** the diagnosis's second option (resolve every stack name on every
+network egress joins), hardened to fail closed.
+
+Measured in egress on a fixture stack (`bp-test-48004c09719e`; the harness's
+`stack.exec("egress", ["/usr/bin/python3", "-I", "-c", PROBE])`, the probe reading the
+kernel's tables, sending raw DNS queries to 127.0.0.11:53 and calling the C library):
+- `/proc/net/route`: on-link /27s `10.231.156.0` (eth2, agent), `.32` (eth3, edge, which also
+  holds the default route via `.33`) and `.64` (eth1, install), and `11.0.0.0/24` (eth0,
+  egress-fixture). `/proc/net/if_inet6`: `::1` on lo only. `/etc/resolv.conf`:
+  `nameserver 127.0.0.11`, `options ndots:0`. The kernel's source address towards each
+  network (a UDP connect, `getsockname`): `.2`, `.34`, `.67`, `11.0.0.5`.
+- PTR of `5.0.0.11.in-addr.arpa`, asked of 127.0.0.11: rcode 0, one answer, TTL 600,
+  `bp-test-48004c09719e-egress.bp-test-48004c09719e_egress-fixture.`; the other three
+  addresses the same, ending `_agent.`, `_edge.`, `_install.`. The form is
+  `<container name>.<project>_<network>.`
+- The C library's reverse lookup (`socket.gethostbyaddr`, `socket.getnameinfo` with
+  `NI_NAMEREQD`) answers every own address with the container's host name, `322073c07d95`,
+  from /etc/hosts. It cannot name a network.
+- `front.<project>_egress-fixture` -> `11.0.0.20`, `front.<project>_edge` -> `10.231.156.35`,
+  `egress.<project>_<each>` -> egress's own address there, `claude-install.<project>_install`
+  -> `10.231.156.68`; every other `<stack name>.<network>` is NXDOMAIN (rcode 3) in 2 to 7 ms
+  when asked directly. Through the C library each missing name took 0.5 to 1.5 s
+  (`gaierror -2`). Bare names: `front` -> `10.231.156.35` (edge only); `postgres`,
+  `workspace` `gaierror -2`.
+
+What the proxy now does for every request that passes the address-class rules (its docstring,
+"Stack addresses"):
+1. its own addresses, from the kernel only: the on-link routes of `/proc/net/route` (up, no
+   gateway) with the kernel's source address, and the global addresses of
+   `/proc/net/if_inet6`. No variable and no Docker API;
+2. each address's network name: the PTR answer of `EMBEDDED_DNS` (127.0.0.11, asked over UDP
+   by the proxy itself), read as `<container>.<network>.`. Docker's names may hold dots, so
+   every split is a candidate, and the one for which `egress.<network>` answers this very
+   address is taken;
+3. every name of `STACK_NAMES` asked on every named network (A, or AAAA for an IPv6 network),
+   and bare as before. Every answer is refused with 403 ("an address of a stack service");
+4. fail closed: a network it cannot name is refused whole. That covers no PTR, NXDOMAIN, a time
+   limit, another form, no match for `egress.<network>`, and no own address in the route's
+   network. So is a network where a stack-name lookup fails or times out (NXDOMAIN is not a
+   failure). The 403 says "on egress's own network <net> (<iface>), whose stack services it
+   cannot name". While a network stays unnamed, the log holds one line for it, with no request
+   content: `<time> own network <net> on <iface> cannot be named (<why>): every address in it
+   is refused`. Kernel tables that cannot be read refuse the request (502, nothing dialled).
+   A bare name's failure stays ignored: its answer is the service's address on a network
+   egress shares, which step 3 asks as well.
+It is learned again for every such request, as the bare names were. The cost is 4 PTR, 4
+`egress.<network>` and 44 stack-name queries to 127.0.0.11, a few milliseconds.
+
+The owner may want to overrule:
+- the trust in `SELF_NAME = "egress"`, the compose service name, to check a learned name;
+- that an unnamed network refuses only its own subnet: destinations off egress's networks are
+  judged as before.
+
+Not covered: no Docker network with IPv6 was measured. The AAAA path and `/proc/net/if_inet6`
+are unit-tested only. The PTR form for a `container_name` that holds dots was not measured;
+the split candidates cover it.
+
+### S5 finding: what Claude Code 2.1.317 prints
+
+Measured on 2026-11-18, replacing the S5 guess. The claude-code volume of a test stack was
+filled by the claude-install one-shot: 2.1.317 linux-arm64, sha256 `563a0d60ad0c223d...` as
+locked. Then the -workspace image ran with `docker run --rm --network none`, as bp (7400,
+group 7401), with empty tmpfs `/data/claude` and `/home/bp`, the environment of
+`bp-claude-plugins` (`PATH`, `LANG`, `HOME`, `CLAUDE_CONFIG_DIR`,
+`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`), stdin closed and cwd `/`. stderr was empty
+unless shown.
+- `claude --version`: exit 0, `2.1.317 (Claude Code)`.
+- `claude plugin marketplace list --json`, before any add: exit 0, `[]`.
+- `claude plugin marketplace add /opt/bp/claude-seed/marketplace --scope user --json`: exit 0,
+  one line, `{"command":"marketplace-add","outcome":"ok","marketplace":"bulletproof",
+  "message":"Successfully added marketplace: bulletproof (declared in user settings)"}`.
+  Again: the same, with the message `Marketplace 'bulletproof' already on disk — declared in
+  user settings`.
+- `claude plugin marketplace list --json`, after it: exit 0, an indented array:
+  ```
+  [
+    {
+      "name": "bulletproof",
+      "source": "directory",
+      "path": "/opt/bp/claude-seed/marketplace",
+      "installLocation": "/opt/bp/claude-seed/marketplace"
+    }
+  ]
+  ```
+  S5 parsed the last non-empty line, `]`, which is no JSON: "printed no JSON list".
+- `claude plugin install <name>@bulletproof --scope user --json`, for each of the six: exit 0,
+  one line, `{"command":"install","outcome":"ok","plugin":"<id>","pluginId":"<id>",
+  "scope":"user","message":"Successfully installed plugin: <id> (scope: user)"}`. Again:
+  outcome ok, with `installedVersion`, `availableVersion` and the message
+  `Plugin "<id>" is already installed (scope: user) — it loads in place from
+  /opt/bp/claude-seed/marketplace/plugins/<name>, ...`.
+- `claude plugin list --json`: exit 0, an indented array of the six. Each entry has `id`,
+  `version`, `scope: user`, `enabled: true`, an `installPath` under
+  `/data/claude/plugins/cache/bulletproof/`, `readFromFolder` (the seed's directory),
+  `folderVersion`, `installedAt`, `lastUpdated` and `projectEnabled: false`. All six load in
+  place from the seed.
+- Failures: `plugin install nonexistent-zz@bulletproof` exits 1 with
+  `{"command":"install","outcome":"failed",...,"failureCode":"not_found"}` and stderr
+  `✘ Failed to install plugin ...`. `plugin marketplace add /nonexistent-zz` exits 1,
+  `"failureCode":"invalid_source"`, stderr `✘ Path does not exist: /nonexistent-zz`.
+- `claude plugin marketplace list` without `--json` also shows the built-in
+  `anthropic-plugin-directory`, "blocked by your organization" (the managed settings).
+  `--json` does not list it.
+Nothing printed is a credential, and no file under /secrets was read. The answers are in
+`tests/unit/fixtures/claude-2.1.317/`, byte for byte (each list fixture's seed path as
+printed).
+
+`bp-claude-plugins` now reads the whole of stdout as one JSON document. For add and install
+it must be that command's "ok" object, and for an install the pluginId asked for. For the
+lists it must be an array of objects. Anything else is exit 1: "printed an answer of an
+unknown shape" or "printed no JSON list". The container module's own two readers of
+`plugin list --json` (`test_six_plugins_installed` and the tamper experiment) also took the
+last line. They now take the whole stdout. The experiment's `claude()` keeps 2000
+characters, and the list is 2.8 kB, so it reads the list on its own.
+
+### The offline probe (test fault, environment)
+
+Measured in a `--network none` container of the -workspace image (`/sys/class/net/*/flags`,
+`operstate`):
+- `lo`: flags `0x9`, operstate `unknown`;
+- `erspan0` and `gretap0`: `0x1002`;
+- `gre0`, `ip6_vti0`, `ip6gre0`, `ip6tnl0`, `ip_vti0`, `sit0` and `tunl0`: `0x80`, all `down`;
+- `bonding_masters`: a file, not an interface.
+
+`/proc/net/route` holds its header only. `/proc/net/ipv6_route` holds three routes, all on
+`lo`, and `/proc/net/if_inet6` holds `::1` only.
+
+`test_plugin_install_offline` now requires that `lo` is present, that no other interface has
+`IFF_UP` (an interface whose flags cannot be read counts as up), that there is no IPv4 route,
+and that no IPv6 route is off `lo`. The docstring says why. A container with a network has
+an up `eth0` (egress's measured `eth0` to `eth3` carry routes in `/proc/net/route`) and fails
+the probe; running the probe itself in a networked container is still to do (below).
+
+### Rules changed
+
+- `tests/unit/test_egress_proxy.py`: the fake world gains egress's own addresses, the reverse
+  answers and the per-network answers. `tests/unit/test_claude_install.py`'s in-process
+  egress gets an empty interface table, so it judges addresses as before.
+- `tests/unit/test_claude_plugins.py`: the fake claude prints 2.1.317's shapes, not the
+  documented guess. Add has no progress line, the lists are indented, and a failure is an
+  object plus a `✘` stderr line.
+- `tests/container/test_workspace_plugins.py`: the offline probe, and the two list readers.
+
+### Added
+
+- `tests/unit/test_egress_proxy.py`, 17 tests (39 cases):
+  - a second network's address is refused, and its control, a non-service neighbour on the
+    same network, tunnels;
+  - six ways a network goes unnamed, each refusing the whole subnet while a public address
+    still tunnels;
+  - a per-network lookup that times out or fails is refused, and an unforeseen failure is the
+    fixed 502;
+  - the note is logged once, unreadable tables are refused, and an own route without an own
+    address is refused;
+  - the route and IPv6 table parsers, including the measured tables and five unreadable ones;
+  - the PTR form's candidates;
+  - the DNS reply reader: answers, NXDOMAIN, eleven malformed replies and a pointer loop;
+  - the UDP client against a local resolver, with a datagram of another identifier ignored,
+    and a resolver that never answers is a time limit;
+  - the shipped defaults are the kernel, the embedded resolver and `egress`.
+- `tests/unit/test_claude_plugins.py`, 4 tests (16 cases): every fixture is one JSON document
+  of its shape, a run on the replayed answers succeeds (first start and next start), a
+  replayed failure is reported in Claude Code's words, and twelve odd shapes are refused.
+
+### Runs, and what is not run yet
+
+- The measurements above: two throwaway probe tests through the harness (never committed), on
+  images built from this branch, `2 passed` and `1 passed`, each stack torn down by the
+  harness.
+- Offline suite at `076463f` plus the container-test change: `2476 passed, 2 skipped, 141
+  deselected, 2 warnings in 370.08s`.
+- Not run yet: the conductor took the suite slot back for pull request #39 at 16:37, while
+  `tests/container/test_workspace_egress.py` was running (stopped by SIGINT after `1
+  passed`, the harness tore its stack down). These still need a run on this branch:
+  `test_workspace_egress.py` (the target
+  `test_egress_refuses_private_and_stack_destinations` and the three positive controls),
+  `test_workspace_plugins.py`, `test_workspace_claude_install.py`, and the probe of
+  `test_plugin_install_offline` in a container with a network (the negative control).
+
