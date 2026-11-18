@@ -768,6 +768,75 @@ it. Without an init it would linger as a zombie, as R8-2 shows for any orphan.
   pin's content is only as fixed as the index that serves it. Adding the index's `C:` checksum
   per package and architecture would pin the content itself.
 
+## The terminal route (Task 4.4, slice S9, 2026-11-18)
+
+Measured on the front image's Caddy (`v2.11.7`, the binary copied out of `front:lane4`) in a
+throwaway `bp-lane4-probe-*` container of the `-workspace:lane4` image (`--network none`,
+`--read-only`, `--user 7400:7400`), with two loopback stand-ins for the upstreams: a recorder for `bphome:8180` that answers
+`/auth/check` 204 for one session cookie and 302 `/login` otherwise, and real ttyd 1.7.7
+(`-i 127.0.0.1 -p 7681 -b /terminal -W -O -m 2 -w /tmp/work sh`) for `workspace:8180`. The route
+measured is the committed one (`images/front/rootfs/etc/caddy/Caddyfile`, `route @terminal_ws`),
+line for line, with the upstream names replaced by the stand-ins' loopback ports; `caddy validate` of the committed file says "Valid
+configuration".
+
+Caddy facts the route rests on:
+
+- `forward_auth` works on an upgrade request: the sub-request reaches the recorder (it saw
+  `Connection` and `Upgrade`), and after its 204 Caddy goes on to the 101.
+- The `header` matcher takes placeholders: `not header Origin http://{http.request.hostport}`.
+  Its value is compared case-sensitively; two values on one line are "malformed header
+  matcher: expected field", and repeated lines for one field are OR'd.
+- The `path` matcher ignores case and merges slashes. `{http.request.uri.path}` is decoded
+  (`%77s` reads `ws`) and keeps `//`, `/./`, `x/../` and case. `rewrite * /terminal/ws` keeps the
+  query (none can reach it: the expression refuses one).
+- `header_up -Cookie` and `header_up -Authorization` remove them from the relayed upgrade (seen
+  at the recorder). `header_down -Set-Cookie` does **not** remove `Set-Cookie` from a 101;
+  `header -Set-Cookie` in the route does.
+
+Answers of the route (with a session unless said):
+
+| Request | Answer |
+|---|---|
+| upgrade, same origin (also Firefox's `Connection: keep-alive, Upgrade`, and `upgrade` in lower case) | 101, `Sec-WebSocket-Protocol: tty`; ttyd's title, preferences `{ }` and output frames follow; a resize to 91x27 took |
+| no session | 302 `/login` |
+| `Origin` foreign, `https://` of the same host, a port suffix (`:8080.evil.example`), another port, `null`, missing, upper-case host, with a path | 403 |
+| no upgrade | 404 |
+| HEAD or POST | 405 `Allow: GET` (POST without a session: 302) |
+| `?x=1`, `/TERMINAL/WS`, `//terminal/ws`, `/terminal//ws`, `/terminal/./ws`, `/terminal/x/../ws`, `/terminal/ws/`, `/terminal/`, `/terminal/token`, `/terminal/index.html` | 404 |
+| `/terminal/ws?` and `/terminal/%77s` | pass; ttyd gets `/terminal/ws` (the rewrite) |
+| `/terminal` | the home app's page |
+| a Host that is not the stack's | 421 |
+
+The relayed request carried no `Cookie` and no `Authorization`, and a `Set-Cookie` the stand-in
+added to its 101 did not reach the client.
+
+**Compose and a dependency scaled to 0.** `workspace` waits for `claude-install` to complete,
+and test stacks scale `claude-install` to 0. Measured with Docker Compose v5.7.0 and a throwaway
+project (`bp-lane4-probe-scale0`: service `second` waits with `service_completed_successfully`
+for `first`, `scale: 0`, both `network_mode: none`): `up` created and ran `second` at once and
+exited 0; `down -v` left nothing.
+
+## The Terminal page's policy (Task 4.4, slice S9, 2026-11-18)
+
+Measured in Playwright 1.64.1's headless Chromium 156 against the home app itself (FastAPI's
+TestClient behind a loopback server, a signed-in session, the three xterm files of
+`build/third-party.lock` in `/static/xterm/`) and a stand-in for `/terminal/ws` that speaks
+ttyd's protocol: it sends a title holding `<b>`, preferences holding an `<img onerror>`, and
+output with a red SGR, a 24-bit green and a `<script>` text.
+
+| Policy | Violations | Screen |
+|---|---|---|
+| the app's CSP (`default-src 'self'; ...`) | 17: 10 `style-src-elem`, 7 `style-src-attr`, all from xterm.js | no colours; the text is not visible (screenshot) |
+| CSP with `style-src 'self' 'unsafe-inline'` | 0 | red `rgb(204, 0, 0)`, the 24-bit green `rgb(0, 200, 0)` |
+
+Under both, the same-origin `ws://` socket was allowed by `default-src 'self'` (no
+`connect-src` needed), the title stayed text (no child element), the preferences were not
+applied (no `<img>` in the page), the `<script>` text was printed, no request left the origin,
+and at 400 px nothing scrolled sideways. After the stand-in closed the socket, the page showed
+"The terminal is not connected." with Reconnect disabled, enabled 5 s later; a click opened one
+new socket. So `/terminal`, and only it, has the second policy (`home/bphome/app.py`,
+`TERMINAL_CSP`).
+
 ## Gemini review of Task 1.5 round 2 (2026-11-09): three LOW findings, fixed
 
 The Gemini review of `68a1291..f2710ef` gave PASS_WITH_FINDINGS, with three LOW findings and no

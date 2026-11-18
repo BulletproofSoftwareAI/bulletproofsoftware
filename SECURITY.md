@@ -117,3 +117,35 @@ Two findings were looked at again and left as they are, each for the reason give
 - The limit: to check the Ollama address, the `bphome` container is on `edge`, the stack's only network with a way out, and sends one `GET <address>/api/tags` on three occasions: when step 1 of setup is posted, for the address typed there; when `bphome-admin ollama-url` runs, for the address it is given; and, since the Ollama light (Task 3.5), on every collector round for the address that is stored, about every 10 seconds (`INTERVAL_S`) for as long as the container runs. The stored address is written only by step 2 of setup, with a right code, and by `bphome-admin ollama-url`; without one the light sends nothing. Each time it is the same check: it refuses reserved and stack addresses, follows no redirect and reads at most 1 MiB in 5 seconds. Nothing else in the home app opens an outbound connection, but the network would allow it.
 - Why accepted: setup must refuse an Ollama that does not answer, the light must say when the Ollama the stack depends on stops answering, and the check has to run from inside the stack to see what the stack will see.
 - What would close it: an egress rule that lets `bphome` reach only the configured address, or a separate checker container that alone is on `edge`.
+
+## Known limitations (Milestone 4: the terminal, slice S9)
+
+The terminal runs Claude Code as `bp` in `bulletproofsoftware-workspace`, and the agent there is treated as untrusted (docs/design.md). These are what the terminal's slice leaves open; [docs/m4-test-rules.md](docs/m4-test-rules.md) ("Slice S9") has the tests.
+
+**The Terminal light is the terminal's own report.**
+
+- File: `images/workspace/rootfs/opt/bp/services/workspace/data/check`, `run`; `home/bphome/lights.py` (`workspace`).
+- The limit: the gateway runs the check as the container's user, `bp`, who is also the terminal's user. Whatever runs in the terminal can change what the check reads (the start record in `/tmp/bp-workspace`, the sign-in file) or stop ttyd, so it can make the light say green, amber or red.
+- Why accepted: the light tells the owner what is wrong; it controls nothing. No gate, approval or decision reads it, and `/healthz` only counts it.
+- What would close it: a check run by a second uid that `bp` cannot signal or write for (a second container, or a gateway that drops to another uid for its check).
+
+**The agent can try the admin's password from inside the stack, with a sign-in limit of its own.**
+
+- File: `compose.yaml` (`workspace` and `front` on `agent`); `images/front/rootfs/etc/caddy/Caddyfile` (`X-Bp-Client-Ip {remote_host}`); `home/bphome/ratelimit.py`.
+- The limit: the workspace container reaches `front:8080` like any client, without a session (`tests/container/test_terminal.py::test_workspace_reaches_front_only_as_an_unauthenticated_client`). Caddy names its container address as the client, so its failed sign-ins lock that address and not the owner's: five guesses every 15 minutes, against a password and a TOTP code.
+- Why accepted: front must be on `agent` to relay the terminal's socket, the TOTP code is needed besides the password, and the lock still bounds guessing.
+- What would close it: a listener of Caddy's on `agent` that serves `/terminal/ws`'s relay only, or a front container for the terminal alone.
+
+**`/terminal` allows inline styles.**
+
+- File: `home/bphome/app.py` (`TERMINAL_CSP`, `PAGE_CSP`).
+- The limit: the Terminal page's policy adds `style-src 'self' 'unsafe-inline'`; every other response keeps the strict policy. xterm.js 6.0.0 styles the screen with a `<style>` element and style attributes it builds itself; Chromium 156 refused all 17 under the strict policy and the text was not visible (docs/base-images.md, "The Terminal page's policy").
+- Why accepted: scripts stay `'self'` only. Nothing the socket sends is inserted as markup: output goes to xterm.js's renderer, the title to `textContent`, and ttyd's preferences are ignored (`home/bphome/static/terminal.js`). xterm.js builds its colours from numbers it parsed, not from the socket's text.
+- What would close it: an xterm.js release that styles through the CSS object model only, or style hashes for a fixed set of rules.
+
+**The terminal reaches the internet through egress.**
+
+- File: `compose.yaml` (`workspace` on `agent`, egress's `BP_GATEWAY_ALLOW`).
+- The limit: anything run in the terminal can open tunnels to the names on egress's allow-list (`images/python-services/rootfs/opt/bp/etc/egress/allow`: Claude Code's and Anthropic's hosts), with whatever `/work` holds.
+- Why accepted: Claude Code needs those hosts; the list is egress's (Task 4.10), not the terminal's.
+- What would close it: per-destination rules in egress, out of this slice.
