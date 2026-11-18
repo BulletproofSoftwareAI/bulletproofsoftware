@@ -148,8 +148,9 @@ try:
     send(s, b"0stty size\n")
     text = b"".join(p[1:] for op, p in frames(s, b"", 2.0) if op == 2 and p[:1] == b"0").decode("utf-8", "replace")
     out["resized"] = "26 91" in text
-    out["listen"] = [line.split()[1] for line in open("/proc/net/tcp").read().splitlines()[1:]
-                     if line.split()[3] == "0A"]
+    # IPv4 and IPv6 both: a listener on :: or ::1 shows only in tcp6.
+    out["listen"] = [line.split()[1] for table in ("/proc/net/tcp", "/proc/net/tcp6")
+                     for line in open(table).read().splitlines()[1:] if line.split()[3] == "0A"]
     out["uids"] = sorted({os.stat(f"/proc/{p}").st_uid for p in os.listdir("/proc") if p.isdigit()})
     s.close()
 finally:
@@ -184,7 +185,8 @@ def test_ttyd_is_the_locked_binary_and_roots():
 
 def test_the_terminal_tools_run_as_bp_at_the_locked_versions():
     pins = lock_versions()
-    script = ("set -e; export HOME=/tmp; cd /tmp; bash --version | head -n 1; tmux -V; git --version; "
+    # SHELL as the run script sets it: bp's passwd shell is nologin, which tmux would otherwise use.
+    script = ("set -e; export HOME=/tmp SHELL=/bin/bash; cd /tmp; bash --version | head -n 1; tmux -V; git --version; "
               "jq --version; git init -q -b main r; cd r; git config user.email bp@example.invalid; "
               "git config user.name bp; echo one > f; git add f; git commit -q -m one; "
               "git clone -q /tmp/r /tmp/c; git -C /tmp/c log --oneline | wc -l; "
@@ -207,7 +209,8 @@ def test_no_optional_git_helper_package_and_one_tls_library():
     """What the lock leaves out is not in the image either: apk's database lists exactly the
     lock (the build checks that); here, the files that would betray another source."""
     proc = run_image(workspace(), BP, ["-c", "ls /usr/lib/libssl.so.* /usr/lib/libcrypto.so.* | sort; "
-                                              "command -v ssh curl perl ttyd git-daemon || true"])
+                                              "command -v ssh curl perl ttyd || true; "
+                                              "ls /usr/libexec/git-core/git-daemon 2>/dev/null || true"])
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.split() == ["/usr/lib/libcrypto.so.4", "/usr/lib/libssl.so.4"], proc.stdout
 

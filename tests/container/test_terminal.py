@@ -193,14 +193,20 @@ def test_terminal_reachable_only_through_front(stack):
     ports = {int(m.group(2), 16): m.group(1) for m in
              re.finditer(r"^\s*\d+: ([0-9A-F]+):([0-9A-F]{4}) [0-9A-F]+:0000 0A ", listen, re.M)}
     assert ports.get(7681) == "0100007F", ports  # 127.0.0.1 only
+    # The whole reply is read (to the close, at most 64 KiB): ttyd's headers alone fill the
+    # first hundred bytes, so a shorter read could not tell a relayed reply from a refusal.
     probe = ("import socket, sys\ntry:\n    s = socket.create_connection(('workspace', 8180), timeout=5)\n"
-             "    s.sendall(b'GET /terminal/token HTTP/1.0\\r\\n\\r\\n'); print(s.recv(100) or b'closed')\n"
+             "    s.sendall(b'GET /terminal/token HTTP/1.0\\r\\n\\r\\n'); data = b''\n"
+             "    while len(data) < 65536:\n        part = s.recv(65536)\n"
+             "        if not part:\n            break\n        data += part\n"
+             "    print(data.decode('latin-1') if data else 'closed')\n"
              "except OSError as e:\n    print('refused', e.__class__.__name__)\n")
     for other in ("egress", "project-state", "event-router", "a2a-gateway"):
-        proc = stack.exec(other, ["python3", "-I", "-c", probe])
-        assert "token" not in proc.stdout, (other, proc.stdout)
-    proc = stack.exec("bphome", ["python3", "-I", "-c", probe])
-    assert '{"token": ""}' in proc.stdout, proc.stdout
+        out = stack.exec(other, ["python3", "-I", "-c", probe]).stdout.strip()
+        assert out == "closed" or out.startswith("refused "), (other, out)
+    out = stack.exec("bphome", ["python3", "-I", "-c", probe]).stdout
+    assert out.startswith("HTTP/1.") and " 200 " in out.split("\r\n", 1)[0] + " ", out
+    assert out.split("\r\n\r\n", 1)[1].strip() == '{"token": ""}', out
     ps = stack.compose("port", SERVICE, "8180", timeout_s=60)
     assert ps.returncode != 0 or not ps.stdout.strip(), ps.stdout
 
@@ -261,7 +267,11 @@ def test_workspace_runs_one_child_under_the_gateway(stack):
     assert {uid for _, uid, _, _ in rows} == {"7400"}, rows
     gateway = [r for r in rows if "/opt/bp/libexec/stack-gateway" in r[3]]
     assert len(gateway) == 1, rows
-    children = [r for r in rows if r[2] == gateway[0][0] and "data/check" not in r[3]]
+    # The gateway is a child subreaper: a tmux server some earlier test started (ttyd's session
+    # detaches it) is re-parented to it, so tmux rows are left out and the test does not depend
+    # on test order.
+    children = [r for r in rows if r[2] == gateway[0][0] and "data/check" not in r[3]
+                and not r[3].startswith("tmux ")]
     assert [c[3].strip() for c in children] == [TTYD_LINE], rows
     entry = verdict(stack)
     assert entry["state"] == "amber" and entry["reason"].startswith(EXPECTED_AMBER[SERVICE]), entry
