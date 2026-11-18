@@ -4,8 +4,9 @@ Run in the doctor one-shot: the init image, with every stack volume mounted read
 init mounts them, a uid that can read none of them, and no network. It prints:
 
   1. the bind-mount check, lib/firststart/00-volume-check.sh, unchanged: one line per
-     volume. It is complete only where every volume is mounted, which is this container
-     and init's;
+     volume. It is complete only where every volume is mounted, which is this container:
+     init's list (etc/volume-mounts) and the backups volume at /backups, which init does
+     not mount;
   2. the memory Docker offers (MemTotal of /proc/meminfo, the Docker VM's on Docker
      Desktop) against the design's figure, 8 GB of Docker memory (docs/design.md,
      "Runs ... within 8 GB of Docker memory");
@@ -25,6 +26,9 @@ import subprocess
 from typing import Callable
 
 VOLUME_CHECK = "/opt/bp/lib/firststart/00-volume-check.sh"
+VOLUME_LIST = "/opt/bp/etc/volume-mounts"
+# The backups volume, where the tools mount it (init does not: review finding 3).
+BACKUPS_MOUNT = "/backups"
 MEMINFO = "/proc/meminfo"
 # docs/design.md: "within 8 GB of Docker memory". A Docker Desktop set to 8 GB reports a
 # little less than 8 GiB as MemTotal (the VM's kernel keeps some), so the comparison allows
@@ -83,13 +87,21 @@ def run(out: Callable[[str], None], version: str, volume_check: str = VOLUME_CHE
     out(f"bp doctor (version {version})")
     out("")
     out("Volumes (a host folder instead of a named volume corrupts SQLite databases):")
-    try:
-        proc = subprocess.run(["/bin/sh", volume_check], stdin=subprocess.DEVNULL,
-                              capture_output=True, text=True, timeout=60)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        out(f"  not checked: the volume check could not be run ({exc.__class__.__name__})")
+    listed = [line.strip() for line in (read(VOLUME_LIST) or "").splitlines()
+              if line.strip() and not line.lstrip().startswith("#")]
+    proc = None
+    if not listed:
+        out(f"  not checked: the list of volumes {VOLUME_LIST} cannot be read")
         code = 2
     else:
+        try:
+            proc = subprocess.run(["/bin/sh", volume_check, *listed, BACKUPS_MOUNT],
+                                  stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                  timeout=60)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            out(f"  not checked: the volume check could not be run ({exc.__class__.__name__})")
+            code = 2
+    if proc is not None:
         lines = [line for line in (proc.stdout + proc.stderr).splitlines() if line.strip()]
         for line in lines:
             out(f"  {line}")

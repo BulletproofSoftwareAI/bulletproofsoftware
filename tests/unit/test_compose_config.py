@@ -820,7 +820,9 @@ def test_qdrant_writable_tmpfs_carry_its_user():
 def test_init_mounts_every_volume_and_only_secrets_writable():
     cfg = base()
     mounts = {v["source"]: v for v in services(cfg)["init"]["volumes"] if v["type"] == "volume"}
-    assert set(mounts) == set(cfg["volumes"])
+    # Task 8.2, review finding 3: every volume but the backups volume. init runs as 7000, the
+    # owner of every archive, on every start, so it must not mount it; doctor checks it.
+    assert set(mounts) == set(cfg["volumes"]) - {"backups"}
     for name, vol in mounts.items():
         assert bool(vol.get("read_only")) is (name != "secrets"), name
 
@@ -928,7 +930,9 @@ def test_volume_owners_match_each_writer():
     rows = read_table("volume-owners")
     assert all(len(r) == 4 for r in rows), rows
     owners = {vol: (uid, gid, mode) for vol, uid, gid, mode in rows}
-    assert set(owners) == set(cfg["volumes"])
+    # Task 8.2, review finding 3: no service `up` starts mounts the backups volume, so
+    # compose leaves it out of this model; the tools profile's model has it.
+    assert set(owners) == set(cfg["volumes"]) | {"backups"} == set(tools()["volumes"])
     for vol, (uid, gid, mode) in owners.items():
         if vol == "backups":
             # Task 8.2: the one root with a setgid bit, so that every part a tool writes
@@ -950,10 +954,11 @@ def test_volume_owners_match_each_writer():
             assert [services(cfg)[r]["user"].split(":")[1] for r in readers] == [gid]
             continue
         if vol == "backups":
-            # Without the tools profile nothing writes it, and only init mounts it.
+            # Without the tools profile nothing writes it and nothing mounts it, init
+            # included (review finding 3).
             assert writers == [], (vol, writers)
             assert [n for n, s in services(cfg).items()
-                    if any(v.get("source") == vol for v in s.get("volumes") or [])] == ["init"]
+                    if any(v.get("source") == vol for v in s.get("volumes") or [])] == []
             continue
         assert len(writers) == 1, (vol, writers)
         assert services(cfg)[writers[0]]["user"] == f"{uid}:{gid}", (vol, writers[0])

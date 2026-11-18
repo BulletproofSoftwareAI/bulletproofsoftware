@@ -119,8 +119,9 @@ def test_the_test_override_never_pulls_a_tool_on_an_own_image():
 
 def test_the_tools_group_is_carried_by_the_tools_alone():
     """7020 is the backups volume's group (volume-owners). No service of the stack has it,
-    as a primary or an added group, and none mounts the volume: only init does, read-only,
-    for the bind-mount check, and init is not in the group either."""
+    as a primary or an added group, and none mounts the volume, init included (review
+    finding 3: init runs as 7000, the archives' owner, on every start; it does not mount the
+    volume, and doctor makes the bind-mount check of it)."""
     owners = {vol: (uid, gid, mode) for vol, uid, gid, mode in read_table("volume-owners")}
     assert owners["backups"] == ("7000", BACKUP_GID, "2770")
     taken = {gid for _svc, gid in read_table("secret-groups")}
@@ -130,17 +131,12 @@ def test_the_tools_group_is_carried_by_the_tools_alone():
         assert BACKUP_GID not in spec["user"].split(":"), name
         assert DOCTOR_USER.split(":")[0] not in spec["user"].split(":"), name
         mounts = [v for v in spec.get("volumes") or [] if v.get("source") == "backups"]
-        if name == "init":
-            assert [(m["target"], m.get("read_only")) for m in mounts] == [
-                ("/mnt/volumes/backups", True)]
-        else:
-            assert mounts == [], f"{name} mounts the backups volume"
+        assert mounts == [], f"{name} mounts the backups volume"
     for name, spec in tool_services().items():
         mounts = [v for v in spec.get("volumes") or [] if v.get("source") == "backups"]
         if name == "doctor":
             assert spec["user"] == DOCTOR_USER and not spec.get("group_add"), spec
-            assert [(m["target"], m.get("read_only")) for m in mounts] == [
-                ("/mnt/volumes/backups", True)]
+            assert [(m["target"], m.get("read_only")) for m in mounts] == [("/backups", True)]
             continue
         assert BACKUP_GID in spec["group_add"], name
         assert [(m["target"], bool(m.get("read_only"))) for m in mounts] == [("/backups", False)], name
@@ -153,11 +149,13 @@ def test_the_tools_group_is_carried_by_the_tools_alone():
 
 
 def test_doctor_mounts_every_volume_read_only_as_init_does():
+    """Doctor mounts what init mounts, where init mounts it, and the backups volume at the
+    tools' /backups, which init does not mount (review finding 3)."""
     cfg = tools()
     doctor = services(cfg)["doctor"]
     init = services(cfg)["init"]
     assert {(v["source"], v["target"]) for v in doctor["volumes"]} == {
-        (v["source"], v["target"]) for v in init["volumes"]}
+        (v["source"], v["target"]) for v in init["volumes"]} | {("backups", "/backups")}
     assert {v["source"] for v in doctor["volumes"]} == set(cfg["volumes"])
     assert all(v.get("read_only") is True for v in doctor["volumes"]), doctor["volumes"]
     assert doctor.get("network_mode") == "none" and not doctor.get("depends_on")

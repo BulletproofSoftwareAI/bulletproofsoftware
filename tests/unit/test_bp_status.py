@@ -195,18 +195,40 @@ def test_the_launcher_is_in_the_image_and_runs_status_only():
 GIB = 1024 ** 3
 
 
+# Init's list of volumes, as etc/volume-mounts gives it (doctor adds /backups).
+LISTED = "# a comment\n/secrets\n/mnt/volumes/postgres-data\n"
+
+
 def reader(mem_kb: int | None = 16 * 1024 * 1024, **files: str):
-    table = dict(files)
+    table = {doctor.VOLUME_LIST: LISTED, **files}
     if mem_kb is not None:
         table[doctor.MEMINFO] = f"MemFree: 1 kB\nMemTotal:       {mem_kb} kB\nSwapTotal: 0 kB\n"
     return lambda path: table.get(path)
 
 
 def volume_check(tmp_path, lines: list[str], code: int = 0) -> str:
+    """A stand-in for the volume check: prints ``lines`` and keeps its arguments in
+    <tmp_path>/args, one per line."""
     script = tmp_path / "volume-check.sh"
     body = "".join(f"printf '%s\\n' {line!r}\n" for line in lines)
-    script.write_text(f"#!/bin/sh\n{body}exit {code}\n")
+    script.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$@\" > {tmp_path / 'args'}\n"
+                      f"{body}exit {code}\n")
     return str(script)
+
+
+def test_doctor_checks_init_s_volumes_and_the_backups_volume(tmp_path):
+    """Review finding 3: init does not mount the backups volume, so doctor checks it at the
+    tools' /backups, after the volumes of init's list."""
+    code, _out = run_doctor(tmp_path, NAMED, reader())
+    assert code == 0
+    assert (tmp_path / "args").read_text().split() == [
+        "/secrets", "/mnt/volumes/postgres-data", "/backups"]
+    assert doctor.VOLUME_LIST == "/opt/bp/etc/volume-mounts"
+    shipped = (backup_env.BP_ROOT / "etc" / "volume-mounts").read_text()
+    assert "/backups" not in shipped.split() and "/mnt/volumes/backups" not in shipped.split()
+    code, out = run_doctor(tmp_path, NAMED, reader(**{doctor.VOLUME_LIST: "# nothing\n"}))
+    assert code == 2
+    assert "  not checked: the list of volumes /opt/bp/etc/volume-mounts cannot be read\n" in out
 
 
 def run_doctor(tmp_path, lines, read, code: int = 0) -> tuple[int, str]:

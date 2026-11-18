@@ -123,7 +123,10 @@ services:
     # init mounts every stack volume: secrets read-write (it writes them), the
     # rest read-only for 00-volume-check.sh (volume-mounts). Its image pre-creates
     # each mount point with the owner in volume-owners, so the first mount of an
-    # empty volume copies the store's ownership into it.
+    # empty volume copies the store's ownership into it. The one exception is the
+    # backups volume (Task 8.2): init runs as 7000, the owner of every archive, on every
+    # start, so it does not mount it. Only the tools profile does, at /backups, which the
+    # image pre-creates the same way; doctor makes the bind-mount check of it.
     volumes:
       - {type: volume, source: secrets, target: /secrets}
       - {type: volume, source: postgres-data, target: /mnt/volumes/postgres-data, read_only: true}
@@ -133,7 +136,6 @@ services:
       - {type: volume, source: work, target: /mnt/volumes/work, read_only: true}
       - {type: volume, source: state, target: /mnt/volumes/state, read_only: true}
       - {type: volume, source: bphome-data, target: /mnt/volumes/bphome-data, read_only: true}
-      - {type: volume, source: backups, target: /mnt/volumes/backups, read_only: true}
 
   # firststart (Task 2.1): the second one-shot, on the init image. `init stores`
   # runs each store step (/opt/bp/lib/firststart-stores/NN-<name>.sh) once and
@@ -544,8 +546,8 @@ services:
   # (tests/unit/test_backup_table.py pins the two together).
   #
   # The backups volume, /backups: root 7000:7020 mode 2770 (volume-owners). 7020 is the
-  # tools' group: only services of this profile carry it, and only they (and init, read-
-  # only, for the volume check) mount the volume; no long-running service does. During a
+  # tools' group: only services of this profile carry it, and only they mount the volume;
+  # no other service does, init included (it runs as 7000, the archives' owner). During a
   # run the one-shots share /backups/.staging (backup) or /backups/.restore (restore):
   # SECURITY.md, "Backup and restore".
   #
@@ -952,7 +954,8 @@ services:
       - {type: volume, source: backups, target: /backups}
 
   # `docker compose --profile tools run --rm doctor`: the bind-mount check (complete only
-  # where every volume is mounted, so doctor mounts them all, read-only, as init does), the
+  # where every volume is mounted, so doctor mounts them all, read-only, as init does, and
+  # the backups volume at the tools' /backups), the
   # memory Docker offers, this container's own limits, and where the Ollama check is. Its
   # uid owns nothing and is in no group, so it can read none of the volumes it mounts.
   doctor:
@@ -969,7 +972,7 @@ services:
       - {type: volume, source: work, read_only: true, target: /mnt/volumes/work}
       - {type: volume, source: state, read_only: true, target: /mnt/volumes/state}
       - {type: volume, source: bphome-data, read_only: true, target: /mnt/volumes/bphome-data}
-      - {type: volume, source: backups, read_only: true, target: /mnt/volumes/backups}
+      - {type: volume, source: backups, read_only: true, target: /backups}
 
 networks:
   edge: {}

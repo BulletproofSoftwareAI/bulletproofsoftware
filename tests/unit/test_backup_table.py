@@ -104,7 +104,8 @@ def test_every_volume_and_every_service_has_a_row():
     """A new volume or service with no row fails here, as a service without a light does."""
     cfg, everything = base(), tools()
     by_target = {r.target: r for r in rows() if r.target != table.NO_TARGET}
-    assert set(by_target) == set(cfg["volumes"]), (
+    # The tools profile's model: no service `up` starts mounts the backups volume.
+    assert set(by_target) == set(everything["volumes"]), (
         "every compose volume needs one row in etc/backup-table: saved, or `none` with why")
     assert set(by_target) == {vol for vol, *_ in read_table("volume-owners")}
     named = {r.service for r in rows()}
@@ -232,4 +233,6 @@ def test_volume_paths_are_init_s_mount_points():
     assert layout.BACKUPS == "/backups"
     # It is only ever given a target of the table, which the parser has checked.
     points = {line[0] for line in read_table("volume-mounts")}
-    assert {layout.volume_path(r.target) for r in rows() if r.target != table.NO_TARGET} == points
+    # The backups volume's row is not saved and init does not mount it (review finding 3).
+    assert {layout.volume_path(r.target) for r in rows()
+            if r.target not in (table.NO_TARGET, "backups")} == points

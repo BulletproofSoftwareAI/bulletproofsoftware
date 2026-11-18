@@ -523,10 +523,12 @@ def test_status_matches_home_lights(stack):
 
 
 def test_archives_are_out_of_reach_of_every_service_and_doctor_reports(stack):
-    """After a backup: the archive is 0600 and init's; no long-running service mounts the
+    """After a backup: the archive is 0600 and uid 7000's; no long-running service mounts the
     backups volume or carries the tools' group, and none could read the volume or the
-    archive with the user and groups it runs as if it were mounted. Then bp doctor, with
-    every volume named."""
+    archive with the user and groups it runs as if it were mounted. The two one-shots of
+    every start, init and firststart, run as 7000 themselves, so they are kept away by not
+    mounting the volume at all (review finding 3): their containers have no such mount and
+    neither carries the tools' group. Then bp doctor, with every volume named."""
     stack.wait_healthy()
     name = backup(stack)
     config = stack.config()
@@ -556,6 +558,15 @@ def test_archives_are_out_of_reach_of_every_service_and_doctor_reports(stack):
             capture_output=True, text=True, timeout=120)
         assert probe.stdout.split() == ["0"], (service, probe.stdout)
         assert probe.stderr.count("Permission denied") == 2, (service, probe.stderr)
+    for service in ("init", "firststart"):
+        assert service in config["services"], service
+        mounts = json.loads(inspect(stack, service, "{{json .Mounts}}"))
+        assert mounts, (service, "no mount at all: not the container that ran")
+        assert not [m for m in mounts if "backups" in str(m.get("Name", ""))
+                    or "backups" in str(m.get("Destination", ""))], (service, mounts)
+        added = [str(g) for g in config["services"][service].get("group_add") or []]
+        assert BACKUP_GID not in added, (service, added)
+        assert BACKUP_GID not in config["services"][service]["user"].split(":"), service
     # The tools' own containers are gone or exited; none is left running.
     assert not [r for r in stack.ps() if r.get("Service") in stack.tool_services()
                 and r.get("State") == "running"]
@@ -566,8 +577,9 @@ def test_archives_are_out_of_reach_of_every_service_and_doctor_reports(stack):
     assert out.startswith(f"bp doctor (version {stack.env['BP_VERSION']})\n"), out
     volumes = out.split("Volumes", 1)[1].split("Memory:", 1)[0]
     assert "  volume-check: /secrets is a named volume\n" in volumes, volumes
+    assert "  volume-check: /backups is a named volume\n" in volumes, volumes
     for volume in ("postgres-data", "qdrant-data", "valkey-data", "event-router-data",
-                   "work", "state", "bphome-data", "backups"):
+                   "work", "state", "bphome-data"):
         assert f"  volume-check: /mnt/volumes/{volume} is a named volume\n" in volumes, volumes
     assert "WARNING" not in volumes and "not checked" not in volumes, volumes
     assert re.search(r"Docker offers [0-9.]+ GiB of memory; the design needs 8 GB", out), out

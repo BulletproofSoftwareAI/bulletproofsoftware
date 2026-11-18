@@ -905,7 +905,7 @@
         {
           "read_only": true,
           "source": "backups",
-          "target": "/mnt/volumes/backups",
+          "target": "/backups",
           "type": "volume"
         }
       ]
@@ -1264,12 +1264,6 @@
           "read_only": true,
           "source": "bphome-data",
           "target": "/mnt/volumes/bphome-data",
-          "type": "volume"
-        },
-        {
-          "read_only": true,
-          "source": "backups",
-          "target": "/mnt/volumes/backups",
           "type": "volume"
         }
       ]

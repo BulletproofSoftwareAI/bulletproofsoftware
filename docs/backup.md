@@ -23,7 +23,7 @@ No container of the stack can read every volume, none runs as root, and none can
 
 What is saved is one table in the init image, `images/init/rootfs/opt/bp/etc/backup-table`: one row per service that keeps data and one row per volume. `bp` holds no service name of its own. A compose volume or a service without a row fails the offline suite (`tests/unit/test_backup_table.py`).
 
-The archives live in the named volume `backups`. Its root belongs to user 7000 and group 7020 with mode 2770. Only the one-shots of the `tools` profile carry group 7020 and mount the volume read-write. No long-running service mounts it. `init` mounts it read-only for the bind-mount check and is not in the group.
+The archives live in the named volume `backups`. Its root belongs to user 7000 and group 7020 with mode 2770, and every archive is mode 0600, owned by user 7000. Only the one-shots of the `tools` profile mount the volume, and only they carry group 7020. No other service mounts it. That includes `init` and `firststart`: they run as user 7000 on every start, and with the volume mounted they could read every archive. `doctor` makes the bind-mount check of the volume instead.
 
 ## What is in an archive
 
@@ -273,4 +273,6 @@ Each rule changed because Task 8.2 changed what it describes. None was relaxed f
 | `tests/container/compose_harness.py` | `parse_dev_env` accepted image lines only | it accepts one `BP_VERSION` line; `compose_env` always sets `BP_VERSION` | a build without the version fails |
 | same | `stack_problems` reported every container that is not in the model | exited containers of named tool services are not a problem of the stack; one that still runs is. `down` names the `tools` profile after a stack ran a tool | a run of a tool leaves the exited one-shots it depended on |
 | `tests/unit/test_bphome_ollama.py` | `STACK_NAMES` (the names an Ollama address may not be) is every service of `compose.yaml` | every service except the one-shots of the `tools` profile | they listen on no port, and only four join the internal network, for the length of one run; adding 21 names would add 21 lookups to every check |
+| `tests/unit/test_compose_config.py` | `test_init_mounts_every_volume_and_only_secrets_writable`: init mounts every volume | every volume but `backups`; `test_volume_owners_match_each_writer` compares `volume-owners` with the tools profile's model, the one that has `backups` | review finding 3: init runs as 7000, the owner of every archive, on every start; `doctor` checks the volume at `/backups` |
+| `tests/container/test_images.py` | every `volume-owners` row's mount point is `/secrets` or `/mnt/volumes/<volume>` | `backups`'s is `/backups` | the same: the volume's only mount point is the tools' |
 | `tests/unit/test_backup_compose.py` (new) | hardening, secret mounts and secret groups are stated for the services `up` starts | the same rules are applied to the tools; `SECRET_MOUNTS` names the seven tools that mount secrets and how | `backup-init` and `restore-init` handle the whole `secrets` volume; the Postgres and Qdrant one-shots read the one credential they need; `doctor` mounts it read-only and can read none of it |

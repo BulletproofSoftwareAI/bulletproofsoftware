@@ -89,7 +89,10 @@ COPY --from=stores-builder /opt/bp/venv /opt/bp/venv
 # Pre-create every volume's mount point with the owner and mode in
 # volume-owners: init is the first container to mount each empty volume, so
 # Docker copies this ownership into it. The build fails if the table and
-# volume-mounts disagree, or if a row is malformed.
+# volume-mounts disagree, or if a row is malformed. The backups volume (Task 8.2) is
+# the exception: init does not mount it (it would read every archive), so its mount
+# point is the tools' /backups, which an empty volume takes its owner from in the same
+# way, and it is not in volume-mounts, init's list.
 RUN set -eu; \
     owners=/opt/bp/etc/volume-owners; mounts=/opt/bp/etc/volume-mounts; made=; \
     while read -r vol uid gid mode extra; do \
@@ -98,9 +101,10 @@ RUN set -eu; \
         case $field in ''|*[!0-9]*) echo "volume-owners: malformed row for $vol" >&2; exit 1 ;; esac; \
       done; \
       if [ -n "${extra:-}" ]; then echo "volume-owners: extra field in row for $vol" >&2; exit 1; fi; \
-      if [ "$vol" = secrets ]; then dir=/secrets; else dir=/mnt/volumes/$vol; fi; \
+      if [ "$vol" = secrets ]; then dir=/secrets; elif [ "$vol" = backups ]; then dir=/backups; \
+      else dir=/mnt/volumes/$vol; fi; \
       mkdir -p "$dir"; chown "$uid:$gid" "$dir"; chmod "$mode" "$dir"; \
-      made="$made $dir"; \
+      if [ "$vol" != backups ]; then made="$made $dir"; fi; \
     done < "$owners"; \
     want=$(grep -v '^[[:space:]]*#' "$mounts" | grep -v '^[[:space:]]*$' | sort | tr '\n' ' '); \
     have=$(printf '%s\n' $made | grep . | sort | tr '\n' ' '); \
@@ -123,11 +127,6 @@ RUN mkdir -p /state && chown 7000:7000 /state && chmod 0700 /state
 # "The gate"). A volume that already has content is left as it is.
 RUN mkdir /mnt/volumes/state/firststart && chown 7000:7000 /mnt/volumes/state/firststart \
  && chmod 0755 /mnt/volumes/state/firststart
-
-# The tools profile's one-shots mount the backups volume at /backups (Task 8.2). As for
-# /state: a mount point the image lacks is root 0755, and an empty volume takes its owner
-# from the first container that mounts it, so /backups carries volume-owners' row too.
-RUN mkdir -p /backups && chown 7000:7020 /backups && chmod 2770 /backups
 
 # The version (plan Task 8.2, decision 10): one file in every own image, from the one build
 # argument BP_VERSION. Its development value is in dev.env; a release build passes the
