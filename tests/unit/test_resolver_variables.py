@@ -1,0 +1,446 @@
+"""No resolver variable chooses where a credential goes (whole-branch review, findings 1-3).
+
+The images are Wolfi (glibc), whose resolver honours LOCALDOMAIN (search domains),
+RES_OPTIONS (options such as ndots), HOSTALIASES (a file of host aliases) and
+RESOLV_HOST_CONF (another host.conf). Any of them in a program's environment can turn a
+constant compose name (postgres, qdrant, event-router) into another host, so a program
+that sends a credential to a name must clear them before its first lookup, and a child it
+starts must not get them. Three programs already did (a2a-gateway-serve drops them;
+memory-serve and memory-dashboard-serve give their child an environment built from
+constants only); this extends the same rule, with one list, RESOLVER, to every program.
+
+  - the table: every program in the tree that reads a credential and opens a connection or
+    starts a child is in PROGRAMS with the way it keeps the variables out, and each way is
+    checked on the file (a new program fails here until it is classified);
+  - one behaviour test per program changed here: the variables are set, and they are gone
+    when the program connects, and in its children's environment.
+"""
+
+from __future__ import annotations
+
+import ast
+import importlib.machinery
+import importlib.util
+import os
+import re
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+# The one list, in the order a2a-gateway-serve has always held it.
+RESOLVER = ("LOCALDOMAIN", "RES_OPTIONS", "HOSTALIASES", "RESOLV_HOST_CONF")
+UNSET = "unset " + " ".join(RESOLVER)
+PLANTED = {"LOCALDOMAIN": "evil.example", "RES_OPTIONS": "ndots:9",
+           "HOSTALIASES": "/tmp/aliases", "RESOLV_HOST_CONF": "/tmp/host.conf"}
+KEY = "k" * 43
+
+INIT = "images/init/rootfs/opt/bp"
+PY = "images/python-services/rootfs/opt/bp"
+NODE = "images/node-services/rootfs/opt/bp"
+FRONT = "images/front/rootfs"
+WORKSPACE = "images/workspace/rootfs/opt/bp"
+GATEWAY = f"{PY}/libexec/stack-gateway"
+HOME_APP = "home/bphome/app.py"
+
+CLEARS = "clears the variables itself"
+BUILDS_ENV = "gives every child an environment built from constants; connects to 127.0.0.1 only"
+LOOPBACK = "connects to the numeric 127.0.0.1 only; its one child is the secret reader"
+SENDS_NONE = "sends no credential: it listens, or derives values locally"
+
+
+def via(parent: str, why: str) -> tuple[str, str, str]:
+    """Started only by ``parent``, which clears the variables, and connects to no name with
+    a credential itself (``why``)."""
+    return ("via", parent, why)
+
+
+PROGRAMS: dict[str, object] = {
+    # first start (init image): the entrypoint, for every step and check, and each helper
+    f"{INIT}/bin/init": CLEARS,
+    f"{INIT}/lib/memory-postgres": CLEARS,
+    f"{INIT}/lib/pg-health-role": CLEARS,
+    f"{INIT}/lib/qdrant-collection": CLEARS,
+    f"{INIT}/lib/process-knowledge-collection": CLEARS,
+    f"{INIT}/lib/qdrant-token": SENDS_NONE,
+    # the service images: the gateway, for every service and check it starts
+    GATEWAY: CLEARS,
+    f"{PY}/libexec/a2a-gateway-serve": CLEARS,
+    f"{PY}/libexec/metrics-engine-serve": CLEARS,
+    f"{PY}/services/metrics-engine/data/check": CLEARS,
+    f"{PY}/libexec/memory-dashboard-serve": BUILDS_ENV,
+    f"{PY}/libexec/docs-portal-serve": via(GATEWAY, "docs-portal fetches nothing"),
+    f"{PY}/libexec/event-router-serve": via(GATEWAY, "the stack's rules dispatch nowhere"),
+    f"{PY}/libexec/runtime-security-serve": via(GATEWAY, "the audit forwarder is off"),
+    f"{PY}/services/a2a-gateway/data/check": LOOPBACK,
+    f"{PY}/services/compliance/data/check": LOOPBACK,
+    f"{PY}/services/docs-portal/data/check": LOOPBACK,
+    f"{PY}/services/event-router/data/check": LOOPBACK,
+    f"{PY}/services/memory-dashboard/data/check": LOOPBACK,
+    f"{PY}/services/runtime-security/data/check": LOOPBACK,
+    f"{NODE}/libexec/memory-serve": BUILDS_ENV,
+    f"{NODE}/libexec/memory-setup": BUILDS_ENV,
+    f"{NODE}/services/memory/data/check": BUILDS_ENV,
+    # front: Caddy relays callers' credentials to the services by name; the home app probes
+    f"{FRONT}/etc/s6-overlay/s6-rc.d/caddy/run": CLEARS,
+    HOME_APP: CLEARS,
+    "home/bphome/probes.py": via(HOME_APP, "its sources run in the home app's process"),
+    f"{FRONT}/etc/s6-overlay/s6-rc.d/bphome/run": via(HOME_APP, "it execs the home app"),
+    # workspace
+    f"{WORKSPACE}/bin/healthcheck": LOOPBACK,
+    f"{WORKSPACE}/libexec/bp-project-state": SENDS_NONE,
+}
+
+CREDENTIAL = re.compile(r"/opt/bp/lib/secret|BP_SECRET\b|/secrets/|store\.read\(|SecretStore\(")
+NETWORK = re.compile(r"HTTPConnection\(|\bConnection\(|open_connection\(|getaddrinfo\("
+                     r"|create_connection\(|/dev/tcp/|subprocess\.(?:run|Popen)\("
+                     r"|create_subprocess_exec\(|^\s*exec\s|os\.exec", re.M)
+CONNECTS = ("HTTPConnection", "Connection", "open_connection", "create_connection")
+READER_NAMES = {"helper", "HELPER", "SECRET"}
+
+
+def code_lines(text: str) -> str:
+    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+
+
+def found_programs() -> list[str]:
+    """Every file of the images' root file systems and the home app that reads a
+    credential and opens a connection or starts a child."""
+    files = list(REPO.glob("images/*/rootfs/**/*")) + list(REPO.glob("home/bphome/*.py"))
+    out = []
+    for path in sorted(p for p in files if p.is_file()):
+        try:
+            code = code_lines(path.read_text())
+        except UnicodeDecodeError:
+            continue
+        if CREDENTIAL.search(code) and NETWORK.search(code):
+            out.append(path.relative_to(REPO).as_posix())
+    return out
+
+
+def is_python(text: str) -> bool:
+    return text.startswith("#!") and "python" in text.splitlines()[0] or not text.startswith("#!")
+
+
+def module_resolver(tree: ast.Module) -> object:
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "RESOLVER"
+                                                for t in node.targets):
+            return ast.literal_eval(node.value)
+    return None
+
+
+def calls(tree: ast.AST, names: tuple[str, ...]) -> list[ast.Call]:
+    out = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            f = node.func
+            name = f.attr if isinstance(f, ast.Attribute) else f.id if isinstance(f, ast.Name) \
+                else None
+            if name in names:
+                out.append(node)
+    return out
+
+
+SPAWNS = {("subprocess", "run"), ("subprocess", "Popen"), ("os", "execve"),
+          ("asyncio", "create_subprocess_exec")}
+
+
+def spawns(tree: ast.AST) -> list[ast.Call]:
+    """Every call that starts a process: subprocess.run/Popen, os.execve and asyncio's
+    create_subprocess_exec."""
+    return [c for c in calls(tree, ("run", "Popen", "execve", "create_subprocess_exec"))
+            if isinstance(c.func, ast.Attribute) and isinstance(c.func.value, ast.Name)
+            and (c.func.value.id, c.func.attr) in SPAWNS]
+
+
+def is_reader(call: ast.Call) -> bool:
+    """A call that starts the secret reader: [helper|HELPER|SECRET|os.environ.get(...), ...]."""
+    if not call.args or not isinstance(call.args[0], ast.List) or not call.args[0].elts:
+        return False
+    first = call.args[0].elts[0]
+    return (isinstance(first, ast.Name) and first.id in READER_NAMES) or (
+        isinstance(first, ast.Call) and ast.unparse(first).startswith("os.environ.get('BP_SECRET'"))
+
+
+def loopback_only(tree: ast.Module) -> list[str]:
+    """What breaks "every connection goes to the numeric 127.0.0.1": a module constant that
+    names another host with a port, or a connection to anything but such a constant."""
+    problems = []
+    loopback = set()
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Tuple) \
+                and len(node.value.elts) == 2 and all(isinstance(e, ast.Constant)
+                                                      for e in node.value.elts):
+            host, port = (e.value for e in node.value.elts)
+            if isinstance(host, str) and isinstance(port, int):
+                names = [t.id for t in node.targets if isinstance(t, ast.Name)]
+                if host == "127.0.0.1":
+                    loopback.update(names)
+                else:
+                    problems.append(f"{names} = {host}:{port}")
+    for call in calls(tree, CONNECTS):
+        text = ast.unparse(call)
+        if not any(f"*{n}" in text for n in loopback) and not re.search(r"\(host, port", text):
+            problems.append(text)
+    return problems
+
+
+@pytest.mark.parametrize("path", found_programs())
+def test_every_program_that_sends_a_credential_is_classified(path):
+    """A program that reads a credential and connects, or starts a child, must say here how
+    the resolver's variables are kept from that connection."""
+    assert path in PROGRAMS, (f"{path} reads a credential and connects or starts a child: "
+                              f"clear {', '.join(RESOLVER)} before its first lookup (RESOLVER) "
+                              f"and add it to PROGRAMS")
+
+
+@pytest.mark.parametrize("path, how", sorted(PROGRAMS.items(), key=lambda kv: kv[0]),
+                         ids=sorted(PROGRAMS))
+def test_each_program_keeps_the_resolver_variables_out_as_classified(path, how):
+    text = (REPO / path).read_text()
+    if how == CLEARS:
+        if is_python(text):
+            tree = ast.parse(text)
+            assert module_resolver(tree) == RESOLVER, f"{path}: RESOLVER is not the one list"
+            assert "in RESOLVER" in text, f"{path}: RESOLVER is defined but never cleared"
+        else:
+            lines = text.splitlines()
+            assert UNSET in lines, f"{path}: no `{UNSET}` line"
+            first = next(i for i, line in enumerate(lines)
+                         if line.startswith(("exec ", "case ", "for ", "if ", "while ")))
+            assert lines.index(UNSET) < first, f"{path}: the unset comes after the first command"
+    elif how == BUILDS_ENV:
+        tree = ast.parse(text)
+        for call in spawns(tree):
+            given = [k.value for k in call.keywords if k.arg == "env"] + (
+                call.args[2:3] if isinstance(call.func, ast.Attribute)
+                and call.func.attr == "execve" else [])
+            assert given, f"{path}: {ast.unparse(call)} passes its own environment on"
+            assert "os.environ" not in ast.unparse(given[0]), (path, ast.unparse(call))
+        assert loopback_only(tree) == [], path
+    elif how == LOOPBACK:
+        tree = ast.parse(text)
+        assert loopback_only(tree) == [], path
+        others = [ast.unparse(c) for c in spawns(tree) if not is_reader(c)]
+        assert others == [], f"{path}: a child other than the secret reader: {others}"
+    elif how == SENDS_NONE:
+        tree = ast.parse(text)
+        sends = [ast.unparse(c) for c in calls(tree, CONNECTS)]
+        assert sends == [], f"{path} connects: {sends}"
+        assert all(is_reader(c) for c in spawns(tree)), path
+    else:
+        kind, parent, why = how
+        assert kind == "via" and PROGRAMS[parent] == CLEARS and why, (path, how)
+        if parent == GATEWAY:
+            service = Path(path).name.removesuffix("-serve")
+            run = (REPO / PY / "services" / service / "run").read_text().splitlines()
+            assert f"exec /opt/bp/libexec/{Path(path).name}" in run, path
+
+
+def test_the_one_list_is_a2a_gateway_s_with_the_host_conf_variable():
+    """The list the three earlier programs used, plus RESOLV_HOST_CONF (glibc's host.conf
+    override); every Python copy above is pinned equal to it."""
+    a2a = ast.parse((REPO / PY / "libexec" / "a2a-gateway-serve").read_text())
+    assert module_resolver(a2a) == RESOLVER
+
+
+# --- behaviour --------------------------------------------------------------------------
+
+
+def load(path: str, name: str):
+    loader = importlib.machinery.SourceFileLoader(name, str(REPO / path))
+    spec = importlib.util.spec_from_loader(name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+def left() -> list[str]:
+    """The resolver variables in this process's environment now."""
+    return sorted(n for n in RESOLVER if n in os.environ)
+
+
+def plant(monkeypatch) -> None:
+    for name, value in PLANTED.items():
+        monkeypatch.setenv(name, value)
+
+
+def recording_helper(tmp_path: Path, value: str = KEY) -> tuple[Path, Path]:
+    """A secret reader stand-in that answers ``value`` for every name and appends its own
+    environment's names to a file."""
+    seen = tmp_path / "helper-env"
+    helper = tmp_path / "secret"
+    helper.write_text(f"#!/bin/sh\nenv | sed 's/=.*//' >> '{seen}'\nprintf '%s\\n' '{value}'\n")
+    helper.chmod(0o755)
+    return helper, seen
+
+
+def names_in(path: Path) -> list[str]:
+    assert path.exists(), "the child never ran"
+    return sorted(set(path.read_text().split()) & set(RESOLVER))
+
+
+@pytest.mark.parametrize("path, argv", [
+    (f"{INIT}/lib/memory-postgres", []), (f"{INIT}/lib/memory-postgres", ["--check"]),
+    (f"{INIT}/lib/pg-health-role", []), (f"{INIT}/lib/pg-health-role", ["--check"])],
+    ids=["memory-postgres", "memory-postgres-check", "pg-health-role", "pg-health-role-check"])
+def test_the_postgres_steps_clear_the_resolver_before_they_connect(tmp_path, monkeypatch, path,
+                                                                    argv):
+    """Finding 1: the superuser's and the roles' passwords go to the name postgres; with
+    every resolver variable set, none is left when pg8000 is asked to connect, and the
+    secret reader never had them."""
+    import pg8000.exceptions
+    module = load(path, f"resolver_{Path(path).name.replace('-', '_')}")
+    seen = []
+
+    class Recorder:
+        def __init__(self, **kwargs):
+            seen.append((kwargs["host"], left()))
+            raise pg8000.exceptions.InterfaceError("refused")
+
+    monkeypatch.setattr(module, "Connection", Recorder)
+    helper, child = recording_helper(tmp_path)
+    monkeypatch.setenv("BP_SECRET", str(helper))
+    plant(monkeypatch)
+    assert module.main(argv) == 1
+    assert seen == [("postgres", [])]
+    assert names_in(child) == []
+
+
+class RefusingConnection:
+    """http.client.HTTPConnection's stand-in: records the host and the resolver variables
+    left at the moment of the connection, then is refused."""
+    seen: list = []
+
+    def __init__(self, host, port=None, timeout=None):
+        RefusingConnection.seen.append((host, left()))
+
+    def request(self, *args, **kwargs):
+        raise ConnectionRefusedError(111, "Connection refused")
+
+    def close(self):
+        pass
+
+
+@pytest.mark.parametrize("path, argv, host", [
+    (f"{INIT}/lib/qdrant-collection", [], "qdrant"),
+    (f"{INIT}/lib/qdrant-collection", ["--check"], "qdrant"),
+    (f"{INIT}/lib/process-knowledge-collection", ["ensure"], "qdrant"),
+    (f"{INIT}/lib/process-knowledge-collection", ["check"], "qdrant")],
+    ids=["qdrant-collection", "qdrant-collection-check", "process-knowledge-ensure",
+         "process-knowledge-check"])
+def test_the_qdrant_steps_clear_the_resolver_before_they_connect(tmp_path, monkeypatch, path,
+                                                                  argv, host):
+    """Finding 3: Qdrant's API key goes to the name qdrant; no resolver variable is left
+    when the request is made, nor in the secret reader's environment."""
+    import http.client
+    module = load(path, f"resolver_{Path(path).name.replace('-', '_')}")
+    RefusingConnection.seen = []
+    monkeypatch.setattr(http.client, "HTTPConnection", RefusingConnection)
+    helper, child = recording_helper(tmp_path)
+    monkeypatch.setenv("BP_SECRET", str(helper))
+    plant(monkeypatch)
+    assert module.main(argv) == 1
+    assert RefusingConnection.seen == [(host, [])]
+    assert names_in(child) == []
+
+
+def test_metrics_engine_serve_clears_the_resolver_before_the_app_and_its_helper(tmp_path):
+    """Finding 2: prepare() is where the launcher builds the app's environment (the app's
+    pull sends its copy of the router token to event-router); the resolver variables leave
+    it as the proxies do, before the secret reader is started."""
+    module = load(f"{PY}/libexec/metrics-engine-serve", "resolver_metrics_engine_serve")
+    helper, child = recording_helper(tmp_path)
+    env = {"PATH": os.environ["PATH"], "BP_SECRET": str(helper), **PLANTED}
+    assert module.prepare(env) == 0
+    assert sorted(set(env) & set(RESOLVER)) == []
+    assert names_in(child) == []
+
+
+def test_the_metrics_engine_check_clears_the_resolver_before_it_connects(tmp_path, monkeypatch):
+    """The check sends metrics-engine's copy of the router token to event-router:8180, a
+    name: nothing of the resolver's is left at its first connection."""
+    import http.client
+    module = load(f"{PY}/services/metrics-engine/data/check", "resolver_metrics_check")
+    RefusingConnection.seen = []
+    monkeypatch.setattr(http.client, "HTTPConnection", RefusingConnection)
+    helper, _ = recording_helper(tmp_path)
+    monkeypatch.setenv("BP_SECRET", str(helper))
+    plant(monkeypatch)
+    assert module.main() == 1
+    assert RefusingConnection.seen and all(names == [] for _, names in RefusingConnection.seen)
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def test_the_gateway_starts_its_service_without_the_resolver_variables(tmp_path):
+    """stack-gateway passes its environment to the service's run and to every data/check, so
+    it clears the variables at its start: no child of the gateway can get them (in addition
+    to each launcher that sends a credential to a name clearing them itself)."""
+    services = tmp_path / "services"
+    (services / "svc" / "data").mkdir(parents=True)
+    facts = tmp_path / "facts"
+    run = services / "svc" / "run"
+    run.write_text(f"#!/bin/sh\nenv | sed 's/=.*//' > '{facts}.tmp'\nmv '{facts}.tmp' '{facts}'\n"
+                   "exec sleep 600\n")
+    run.chmod(0o755)
+    relay, health = free_port(), free_port()
+    env = {"PATH": os.environ["PATH"], "BP_SERVICE": "svc", "BP_SERVICES_DIR": str(services),
+           "BP_GATEWAY_FORWARD": f"{relay}:{free_port()}", "BP_GATEWAY_HEALTH": str(health),
+           "BP_GATEWAY_LISTEN": "127.0.0.1", "BP_GATEWAY_ALLOW": "front.invalid",
+           "BP_GATEWAY_SETTLE": "0", **PLANTED}
+    proc = subprocess.Popen([sys.executable, "-I", str(REPO / GATEWAY)], env=env,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        deadline = time.monotonic() + 15
+        while not facts.exists() and time.monotonic() < deadline and proc.poll() is None:
+            time.sleep(0.05)
+        assert names_in(facts) == []
+        assert "BP_SERVICE" in facts.read_text().split()
+    finally:
+        proc.terminate()
+        assert proc.wait(timeout=20) == 0
+
+
+@pytest.mark.parametrize("shell", ["/bin/sh", "/bin/dash"])
+def test_init_runs_its_steps_without_the_resolver_variables(tmp_path, shell):
+    """The init image's entrypoint runs every first-start step and, under `stores`, every
+    store step and check: none gets the variables, whatever the container was given."""
+    if not Path(shell).exists():
+        pytest.skip(f"{shell} is not installed")
+    steps = tmp_path / "steps"
+    steps.mkdir()
+    facts = tmp_path / "facts"
+    (steps / "00-env.sh").write_text(f"#!/bin/sh\nenv | sed 's/=.*//' > '{facts}'\n")
+    proc = subprocess.run([shell, str(REPO / INIT / "bin" / "init")],
+                          env={"PATH": os.environ["PATH"], "BP_FIRSTSTART_DIR": str(steps),
+                               **PLANTED}, capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    assert names_in(facts) == []
+
+
+def test_the_home_app_clears_the_resolver_before_its_sources_run(tmp_path, monkeypatch):
+    """The home app's collector sends the probe credentials to postgres, qdrant, valkey,
+    workspace, metrics-engine and memory-dashboard, all names: serve() clears the variables
+    before it builds the sources and starts the server."""
+    sys.path.insert(0, str(REPO / "home"))
+    try:
+        from bphome import app as home_app
+        import uvicorn
+    finally:
+        sys.path.remove(str(REPO / "home"))
+    seen = []
+    monkeypatch.setattr(uvicorn, "run", lambda *a, **k: seen.append(left()))
+    monkeypatch.setenv("BP_HOME_SECRETS", str(tmp_path))
+    plant(monkeypatch)
+    assert home_app.serve() == 0
+    assert seen == [[]]

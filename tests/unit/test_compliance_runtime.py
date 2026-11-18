@@ -340,6 +340,79 @@ def test_a_lost_origin_after_the_setup_is_refused_not_replaced(init_env):
     assert not (e["data"] / "origin").exists() and not e["log"].exists()
 
 
+# --- the origin record (whole-branch review, finding 5) ------------------------------------
+#
+# The origin is the ledger's identity, so an existing origin file is trusted only as a
+# regular file of compliance's own uid with no group or other write bit and no bit for
+# others, of at most ORIGIN_MAX bytes, opened without following a link and without blocking
+# (a FIFO), and read from that one descriptor. Anything else stops compliance-init before
+# bpcd runs: exit 2, one line that never repeats what the file holds, the file left as it is.
+
+ORIGIN_MAX = 64
+
+
+def origin_refused(e: dict) -> str:
+    return (f"compliance-init: {e['data'] / 'origin'} is not a regular file of this service's "
+            "own with no group or other write bit and no bit for others, of at most "
+            f"{ORIGIN_MAX} bytes: restore it from a backup of the volume")
+
+
+def shape(path: Path) -> tuple:
+    st = path.lstat()
+    return (stat.S_IFMT(st.st_mode), stat.S_IMODE(st.st_mode),
+            path.read_bytes() if stat.S_ISREG(st.st_mode) else None)
+
+
+@pytest.mark.parametrize("set_up_first", [False, True], ids=["first-start", "set-up"])
+@pytest.mark.parametrize("damage", ["link", "fifo", "directory", "group-write", "others-read",
+                                    "others-write", "oversize"])
+def test_an_origin_file_that_is_not_compliance_s_own_regular_file_is_refused(init_env, damage,
+                                                                             set_up_first):
+    e = init_env
+    good = "bulletproofsoftware.local/" + "5" * 32 + "\n"
+    if set_up_first:
+        assert run_init(e).returncode == 0
+        set_up(e)
+        e["log"].unlink()
+    path = e["data"] / "origin"
+    if path.exists():
+        path.unlink()
+    if damage == "link":
+        real = e["tmp"] / "elsewhere-origin"
+        real.write_text(good)
+        real.chmod(0o600)
+        path.symlink_to(real)
+    elif damage == "fifo":
+        os.mkfifo(path, 0o600)
+    elif damage == "directory":
+        path.mkdir(mode=0o700)
+    else:
+        path.write_text(good if damage != "oversize" else good + "#" * ORIGIN_MAX)
+        path.chmod({"group-write": 0o620, "others-read": 0o604, "others-write": 0o602,
+                    "oversize": 0o600}[damage])
+    before = shape(path)
+    proc = run_init(e)
+    assert proc.returncode == 2, (proc.returncode, proc.stderr)
+    assert proc.stderr.splitlines() == [origin_refused(e)]
+    assert "5" * 32 not in proc.stdout + proc.stderr
+    assert not e["log"].exists(), "bpcd ran on an origin it should not trust"
+    assert shape(path) == before, "the origin file was changed"
+
+
+def test_an_origin_file_its_group_may_read_is_kept(init_env):
+    """The rule is the review's: no group or other write bit and no bit for others; a group
+    read bit (no secret is in the origin) is accepted."""
+    e = init_env
+    assert run_init(e).returncode == 0
+    path = e["data"] / "origin"
+    origin = path.read_text()
+    path.chmod(0o640)
+    e["log"].unlink()
+    proc = run_init(e)
+    assert proc.returncode == 0, proc.stderr
+    assert path.read_text() == origin
+
+
 # --- the registered ingest token (t23 review, finding 1) ------------------------------------
 #
 # bulletproof-compliance v0.1.0.dev11 has no command that revokes an ingest token (`bpcd
@@ -490,6 +563,29 @@ def test_a_malformed_record_on_a_set_up_directory_is_refused_not_recorded_again(
     assert not e["log"].exists()
     assert (path.is_symlink(), path.is_dir(), None if path.is_dir() else path.read_bytes(),
             stat.S_IMODE(path.lstat().st_mode)) == snapshot, "the record was written again"
+    no_credential_in(e, proc)
+
+
+@pytest.mark.parametrize("damage", ["fifo", "oversize"])
+def test_a_record_that_is_a_fifo_or_oversize_is_refused_without_blocking(init_env, damage):
+    """Finding 5's rule on the token record too: opened non-blocking (a FIFO is refused, not
+    waited on) and read to a bound (a record longer than one digest line is malformed)."""
+    e = init_env
+    assert run_init(e).returncode == 0
+    set_up(e)
+    path = e["data"] / RECORD
+    digest = path.read_text().strip()
+    path.unlink()
+    if damage == "fifo":
+        os.mkfifo(path, 0o600)
+    else:
+        path.write_text(digest + "\n" + "0" * 4096)
+        path.chmod(0o600)
+    e["log"].unlink()
+    proc = run_init(e)
+    assert proc.returncode == 2, proc.stderr
+    assert proc.stderr.splitlines() == [record_malformed(e)]
+    assert not e["log"].exists()
     no_credential_in(e, proc)
 
 

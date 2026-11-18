@@ -402,7 +402,7 @@ def test_check_and_launcher_have_one_fixed_endpoint():
 FAKE_MAIN = '''
 import json, os
 AUDIT_URL_AT_IMPORT = os.environ.get("A2A_AUDIT_EVENT_ROUTER_URL")
-RESOLVER = ("HOSTALIASES", "LOCALDOMAIN", "RES_OPTIONS")
+RESOLVER = ("HOSTALIASES", "LOCALDOMAIN", "RES_OPTIONS", "RESOLV_HOST_CONF")
 
 async def audit():
     import httpx
@@ -555,8 +555,8 @@ def test_launcher_sends_the_audit_token_only_to_its_fixed_sink(fake_app, secret_
     the event-router token (init's copy) to the sink. Every variable that could have chosen
     where that POST goes points at a mimic: the old sink URL, the proxies httpx honours by
     default (any *_proxy, either case; the component's client keeps trust_env), the resolver's
-    own (LOCALDOMAIN, RES_OPTIONS, HOSTALIASES), and the launcher's old address and app root.
-    The app still loads from APP_ROOT, listens only on ENDPOINT, imports the sink as the
+    own (LOCALDOMAIN, RES_OPTIONS, HOSTALIASES, RESOLV_HOST_CONF), and the launcher's old
+    address and app root. The app still loads from APP_ROOT, listens only on ENDPOINT, imports the sink as the
     constant http://event-router:8180/events, sees none of those variables, and its POST
     reaches the mimic not once (offline, event-router does not resolve, so the POST fails)."""
     m, seen = mimic_sink
@@ -571,7 +571,8 @@ def test_launcher_sends_the_audit_token_only_to_its_fixed_sink(fake_app, secret_
     proxy = f"http://127.0.0.1:{m}"
     routing = {"HTTP_PROXY": proxy, "http_proxy": proxy, "HTTPS_PROXY": proxy,
                "https_proxy": proxy, "ALL_PROXY": proxy, "all_proxy": proxy,
-               "LOCALDOMAIN": "invalid", "RES_OPTIONS": "ndots:5", "HOSTALIASES": str(hosts)}
+               "LOCALDOMAIN": "invalid", "RES_OPTIONS": "ndots:5", "HOSTALIASES": str(hosts),
+               "RESOLV_HOST_CONF": str(hosts)}
     proc = start_serve(fake_app, secret_helper(), port, {
         "A2A_AUDIT_EVENT_ROUTER_URL": f"http://127.0.0.1:{m}/events",
         "BP_A2A_GATEWAY_URL": f"http://127.0.0.1:{m}", "BP_A2A_GATEWAY_HOST": "0.0.0.0",
