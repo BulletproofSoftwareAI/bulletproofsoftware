@@ -87,7 +87,8 @@ from . import gate as gates
 from . import health
 from . import sessions as session_cookies
 from .audit import Audit
-from .auth import Auth, HashFailed, PasswordError, StepNotRecorded, WrongCode, sign_in
+from .auth import (Auth, HashFailed, PasswordError, StepNotRecorded, WrongCode,
+                   accept_sign_in, refuse_sign_in, sign_in)
 from .collector import Collector, ProbeError
 from .gate import (AUTH_CHECK, AUTH_READY, LOGIN_PATH, LOGOUT_PATH, SETUP_PATH, Access, Gate,
                    GateMiddleware)
@@ -716,8 +717,24 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                 # stop the lights. Locked out, nothing is hashed (auth.sign_in).
                 result = await asyncio.to_thread(sign_in, auth, limiter, log, form["password"],
                                                  form["code"], ip, now)
+            # The session is for the admin whose password and code were checked, and only
+            # while that record is still the current one: a record reset or replaced since
+            # (bphome-admin reset, a new setup) signs nobody in, and that attempt is a
+            # failed sign-in like any other: counted, logged as one, with the one answer.
+            # login-ok is written, and the address's count cleared, only here, where the
+            # session is issued. Nothing is awaited from this look at the record to the
+            # session, so no setup of this process comes in between.
+            value = None
+            if result.ok:
+                admin = gate.status()[1]
+                if admin is not None and result.admin_id is not None \
+                        and admin.admin_id == result.admin_id:
+                    accept_sign_in(limiter, log, ip, now)
+                    value = sessions.issue(result.admin_id, now)
+                else:
+                    result = refuse_sign_in(limiter, log, ip, now)
         except StoreError:
-            # The failure could not be counted or logged: nobody is signed in.
+            # The attempt could not be counted or logged: nobody is signed in.
             return notice(503, LOGIN_TITLE, SIGN_IN_UNAVAILABLE, LOGIN_PATH,
                           "Open the sign-in page")
         if result.retry_after:
@@ -726,14 +743,9 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                                  message=LOCKED_OUT.format(minutes=minutes))
             response.headers["retry-after"] = str(result.retry_after)
             return response
-        # The session is for the admin whose password and code were checked, and only
-        # while that record is still the current one: a record reset or replaced since
-        # (bphome-admin reset, a new setup) signs nobody in, with the one answer.
-        admin = gate.status()[1] if result.ok else None
-        if admin is None or result.admin_id is None or admin.admin_id != result.admin_id:
+        if value is None:
             return form_page("login.html", LOGIN_PATH, LOGIN_TITLE, status=401,
                              message=WRONG_SIGN_IN)
-        value = sessions.issue(result.admin_id, now)
         return Response(status_code=303, headers={
             "location": AFTER_SIGN_IN, "set-cookie": session_cookies.set_cookie(value)})
 

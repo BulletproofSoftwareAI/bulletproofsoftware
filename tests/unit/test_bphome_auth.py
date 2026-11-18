@@ -1294,7 +1294,13 @@ class Stack:
         return totp.code(self.secret, totp.step_at(now) + offset)
 
     def sign_in(self, password, code, now: float = NOW, ip: str = IP):
-        return auth.sign_in(self.auth, self.limiter, self.log, password, code, ip, now)
+        """One whole attempt, as POST /login makes it: auth.sign_in, and for a right
+        password and code the route's own end of it, with the record still this admin's
+        (the session is the route's; tests/unit/test_bphome_login.py has the other end)."""
+        result = auth.sign_in(self.auth, self.limiter, self.log, password, code, ip, now)
+        if result.ok:
+            auth.accept_sign_in(self.limiter, self.log, ip, now)
+        return result
 
 
 @pytest.fixture
