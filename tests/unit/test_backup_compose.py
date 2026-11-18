@@ -1,0 +1,498 @@
+"""The tools profile of compose.yaml (plan Task 8.2): bp backup, bp restore, bp doctor.
+
+tests/unit/test_compose_config.py states the stack's rules on the services `docker compose
+up` starts. The one-shots of the tools profile are not among them, so the same rules are
+applied to them here, on the model with the profile enabled; where a tool needs something
+no service has (another service's secrets directory, a volume of another service), the
+exception is a named row of a table in this file or in test_compose_config.py
+(VOLUME_WRITER_EXCEPTIONS), with its reason, and anything outside the table fails.
+
+The two one-shots on the Postgres image are shell scripts in compose.yaml; the last tests
+run them here against stand-ins for psql, pg_dump and pg_restore that record how they
+were started.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import backup_env  # noqa: E402
+from test_compose_config import (BACKUP_GID, REPO_ROOT, SECRETISH, VENDOR_IMAGES,  # noqa: E402
+                                 base, config, entry_strings, read_table, services,
+                                 strings_of, tmpfs_paths, tools, volume_writer_violations)
+from test_compose_golden import TOOL_SERVICES  # noqa: E402
+
+DOCTOR_USER = "7021:7021"
+POSTGRES_TOOLS = {"backup-postgres", "restore-stores-postgres"}
+NETWORKED = POSTGRES_TOOLS | {"backup-qdrant", "restore-stores-qdrant"}
+# The tools that mount secrets, and exactly how: (target, read-only, subpath). Every other
+# tool mounts none. Each row is an exception to "a service mounts only its own secrets
+# directory" (test_init_mounts_secrets_read_write_and_others_read_only_subpaths), with why.
+SECRET_MOUNTS = {
+    # The saved row itself: /secrets is init's volume, read whole by init's uid.
+    "backup-init": ("/secrets", True, None),
+    # And written back whole, before init and the stores first start.
+    "restore-init": ("/secrets", False, None),
+    # pg_dump and pg_restore run as the superuser, whose password is in postgres' directory.
+    "backup-postgres": ("/secrets/postgres", True, "postgres"),
+    "restore-stores-postgres": ("/secrets/postgres", True, "postgres"),
+    # Snapshots need Qdrant's API key; firststart's copy is the one a client of the store
+    # already holds (the firststart service reads the same file).
+    "backup-qdrant": ("/secrets/firststart", True, "firststart"),
+    "restore-stores-qdrant": ("/secrets/firststart", True, "firststart"),
+    # The bind-mount check reads the mount table, not the volume: doctor's uid is in no
+    # group and can read no file of it (tests/container/test_backup.py).
+    "doctor": ("/secrets", True, None),
+}
+
+
+def tool_services(cfg: dict | None = None) -> dict[str, dict]:
+    cfg = cfg or tools()
+    return {name: spec for name, spec in services(cfg).items() if name in TOOL_SERVICES}
+
+
+def test_the_tools_are_behind_the_profile_and_never_started_by_up():
+    assert not set(services(base())) & TOOL_SERVICES
+    assert set(tool_services()) == TOOL_SERVICES
+    for name, spec in tool_services().items():
+        assert spec["profiles"] == ["tools"], name
+        assert spec["restart"] == "no", name
+        assert not spec.get("healthcheck"), name
+        assert not spec.get("ports") and not spec.get("expose"), name
+    # No service of the stack waits for a tool, so `up` never pulls one in.
+    for name, spec in services(base()).items():
+        assert not set(spec.get("depends_on") or {}) & TOOL_SERVICES, name
+
+
+@pytest.mark.parametrize("files", [("compose.yaml",), ("compose.yaml", "compose.test.yaml")])
+def test_every_tool_is_hardened(files):
+    """test_every_service_is_hardened and test_no_host_mounts_or_docker_socket, on the tools."""
+    cfg = config(*files, COMPOSE_PROFILES="tools")
+    assert set(tool_services(cfg)) == TOOL_SERVICES
+    for name, spec in tool_services(cfg).items():
+        assert not spec.get("privileged"), name
+        assert not spec.get("cap_add"), name
+        assert not spec.get("devices"), name
+        assert not spec.get("env_file"), name
+        assert spec.get("cap_drop") == ["ALL"], name
+        assert spec.get("security_opt") == ["no-new-privileges:true"], name
+        assert spec.get("read_only") is True, name
+        for key in ("pid", "ipc", "uts", "userns_mode", "cgroup"):
+            assert spec.get(key) in (None, ""), (name, key)
+        assert re.fullmatch(r"[1-9][0-9]*:[1-9][0-9]*", spec.get("user", "")), name
+        assert not spec.get("labels") and not spec.get("secrets"), name
+        for vol in spec.get("volumes") or []:
+            assert vol["type"] in ("volume", "tmpfs"), (name, vol)
+        assert "docker.sock" not in json.dumps(spec), name
+        # /tmp is the only writable place outside the volumes, and it is not exec.
+        assert tmpfs_paths(spec) == {"/tmp"}, name
+        assert not [t for t in spec.get("tmpfs") or [] if "exec" in str(t).split(":")[-1].split(",")
+                    and "noexec" not in str(t)], name
+        if name in NETWORKED:
+            assert set(spec["networks"]) == {"internal"} and not spec.get("network_mode"), name
+        else:
+            assert spec.get("network_mode") == "none" and not spec.get("networks"), name
+
+
+def test_the_test_override_never_pulls_a_tool_on_an_own_image():
+    merged = config("compose.yaml", "compose.test.yaml", COMPOSE_PROFILES="tools")
+    init_image = services(merged)["init"]["image"]
+    for name, spec in tool_services(merged).items():
+        if name in POSTGRES_TOOLS:
+            assert spec["image"] == VENDOR_IMAGES["postgres"], name
+            assert spec.get("pull_policy") in (None, "missing"), name
+        else:
+            assert spec["image"] == init_image, name
+            assert spec.get("pull_policy") == "never", name
+    assert services(tools())["backup-postgres"]["image"] == services(base())["postgres"]["image"]
+
+
+def test_the_tools_group_is_carried_by_the_tools_alone():
+    """7020 is the backups volume's group (volume-owners). No service of the stack has it,
+    as a primary or an added group, and none mounts the volume: only init does, read-only,
+    for the bind-mount check, and init is not in the group either."""
+    owners = {vol: (uid, gid, mode) for vol, uid, gid, mode in read_table("volume-owners")}
+    assert owners["backups"] == ("7000", BACKUP_GID, "2770")
+    taken = {gid for _svc, gid in read_table("secret-groups")}
+    assert BACKUP_GID not in taken and DOCTOR_USER.split(":")[0] not in taken
+    for name, spec in services(base()).items():
+        assert BACKUP_GID not in (spec.get("group_add") or []), name
+        assert BACKUP_GID not in spec["user"].split(":"), name
+        assert DOCTOR_USER.split(":")[0] not in spec["user"].split(":"), name
+        mounts = [v for v in spec.get("volumes") or [] if v.get("source") == "backups"]
+        if name == "init":
+            assert [(m["target"], m.get("read_only")) for m in mounts] == [
+                ("/mnt/volumes/backups", True)]
+        else:
+            assert mounts == [], f"{name} mounts the backups volume"
+    for name, spec in tool_services().items():
+        mounts = [v for v in spec.get("volumes") or [] if v.get("source") == "backups"]
+        if name == "doctor":
+            assert spec["user"] == DOCTOR_USER and not spec.get("group_add"), spec
+            assert [(m["target"], m.get("read_only")) for m in mounts] == [
+                ("/mnt/volumes/backups", True)]
+            continue
+        assert BACKUP_GID in spec["group_add"], name
+        assert [(m["target"], bool(m.get("read_only"))) for m in mounts] == [("/backups", False)], name
+        assert spec["user"].split(":")[0] != "0", name
+    assert volume_writer_violations(tools()) == []
+    # No uid or gid of a tool is one another lane has taken (7009-7019; plan Task 8.2 note).
+    for name, spec in tool_services().items():
+        ids = set(spec["user"].split(":")) | set(spec.get("group_add") or [])
+        assert not [i for i in ids if 7009 <= int(i) <= 7019], (name, ids)
+
+
+def test_doctor_mounts_every_volume_read_only_as_init_does():
+    cfg = tools()
+    doctor = services(cfg)["doctor"]
+    init = services(cfg)["init"]
+    assert {(v["source"], v["target"]) for v in doctor["volumes"]} == {
+        (v["source"], v["target"]) for v in init["volumes"]}
+    assert {v["source"] for v in doctor["volumes"]} == set(cfg["volumes"])
+    assert all(v.get("read_only") is True for v in doctor["volumes"]), doctor["volumes"]
+    assert doctor.get("network_mode") == "none" and not doctor.get("depends_on")
+    # Its uid and gid own no volume and are no secret group.
+    for _vol, uid, gid, _mode in read_table("volume-owners"):
+        assert "7021" not in (uid, gid)
+
+
+def test_the_secret_mounts_of_the_tools_are_the_named_ones():
+    groups = dict(read_table("secret-groups"))
+    for name, spec in tool_services().items():
+        mounts = [(m["target"], bool(m.get("read_only")), (m.get("volume") or {}).get("subpath"))
+                  for m in spec.get("volumes") or [] if m.get("source") == "secrets"]
+        assert mounts == ([SECRET_MOUNTS[name]] if name in SECRET_MOUNTS else []), name
+        added = set(spec.get("group_add") or []) - {BACKUP_GID}
+        if name == "restore-init":
+            # It gives every secret back its group, so it has every group init has: a
+            # secret group added to secret-groups must be added here too.
+            assert added == set(groups.values()), sorted(set(groups.values()) - added)
+            assert spec["group_add"] == services(base())["init"]["group_add"] + [BACKUP_GID]
+        elif name in SECRET_MOUNTS and SECRET_MOUNTS[name][2]:
+            assert added == {groups[SECRET_MOUNTS[name][2]]}, name
+        else:
+            # backup-init reads /secrets as its owner (uid 7000) and needs no group; no
+            # other tool has a secret group.
+            assert added == set(), (name, added)
+    assert set(SECRET_MOUNTS) <= TOOL_SERVICES
+
+
+def test_no_secret_is_in_a_tool_s_environment_or_argv():
+    """test_no_secret_value_in_env_argv_or_labels, on the tools: no secret-ish variable,
+    and a /secrets path only in the two Postgres scripts, where the one file is read by a
+    shell builtin into a file on tmpfs."""
+    read = 'printf \'postgres:5432:*:postgres:%s\\n\' "$$(cat /secrets/postgres/superuser)" > /tmp/pgpass'
+    for name, spec in tool_services().items():
+        for key in spec.get("environment") or {}:
+            assert not SECRETISH.search(key), (name, key)
+        texts = strings_of(spec)
+        with_path = [t for t in texts if "/secrets/" in t and t not in (
+            "/secrets/postgres", "/secrets/firststart")]
+        if name in POSTGRES_TOOLS:
+            script = spec["entrypoint"][2]
+            assert with_path == [script], name
+            assert script.count("/secrets/") == 1 and read in script, name
+            assert "/tmp" in tmpfs_paths(spec)
+        else:
+            assert with_path == [], (name, with_path)
+        for text in entry_strings(spec):
+            assert "`" not in text, name
+            assert not re.search(r"(?i)PGPASSWORD|--password|password=", text), name
+
+
+# --- the two Postgres scripts, run against stand-ins -------------------------------------
+
+
+STUB = r'''#!/bin/sh
+# Stands in for psql, pg_dump and pg_restore: records how it was started, then answers.
+name=${0##*/}
+{
+  printf 'CHILD %s\n' "$name"
+  for a in "$@"; do printf 'ARG %s\n' "$a"; done
+  env | sed 's/^/ENV /'
+  if [ -n "${PGPASSFILE:-}" ]; then printf 'PASSFILE-MODE %s\n' "$(ls -l "$PGPASSFILE" | cut -c1-10)"; fi
+  printf 'END\n'
+} >> "$BP_STUB_LOG"
+case "$name" in
+  psql)
+    case "$*" in
+      *"FROM pg_database WHERE datallowconn"*) cat "$BP_STUB_DIR/databases" ;;
+      *"FROM pg_database WHERE datname"*) cat "$BP_STUB_DIR/exists" ;;
+      *"FROM pg_class"*) cat "$BP_STUB_DIR/relations" ;;
+      *"CREATE DATABASE"*) : ;;
+    esac ;;
+  pg_dump)
+    prev=
+    for a in "$@"; do
+      if [ "$prev" = -f ]; then printf 'PGDMP dump of %s' "${a##*/}" > "$a"; fi
+      prev=$a
+    done ;;
+  pg_restore) if [ -e "$BP_STUB_DIR/restore-fails" ]; then exit 1; fi ;;
+esac
+'''
+
+
+class PgSite:
+    """The two scripts of compose.yaml with their three fixed paths moved under a
+    temporary folder, and psql, pg_dump and pg_restore replaced by STUB on the PATH."""
+
+    def __init__(self, root: Path):
+        self.root = root
+        self.backups = root / "backups"
+        self.backups.mkdir()
+        self.bin = root / "bin"
+        self.bin.mkdir()
+        self.log = root / "children.log"
+        self.value = backup_env.stand_in("pg-superuser")
+        (root / "superuser").write_text(self.value + "\n")
+        for tool in ("psql", "pg_dump", "pg_restore"):
+            (self.bin / tool).write_text(STUB)
+            (self.bin / tool).chmod(0o755)
+        self.answer(databases="app\npostgres\n", exists="0\n", relations="0\n")
+
+    def answer(self, **files: str) -> None:
+        for name, text in files.items():
+            (self.root / name).write_text(text)
+
+    def script(self, service: str) -> str:
+        entrypoint = services(tools())[service]["entrypoint"]
+        assert entrypoint[:2] == ["/bin/sh", "-c"] and len(entrypoint) == 3, entrypoint
+        text = entrypoint[2].replace("$$", "$")
+        for fixed, here in (("/backups/", f"{self.backups}/"),
+                            ("/secrets/postgres/superuser", str(self.root / "superuser")),
+                            ("/tmp/pgpass", str(self.root / "pgpass"))):
+            assert fixed in text, (service, fixed)
+            text = text.replace(fixed, here)
+        assert "/backups" not in text.replace(str(self.backups), "") and "/secrets" not in text
+        return text
+
+    def run(self, service: str) -> subprocess.CompletedProcess:
+        self.log.write_text("")
+        return subprocess.run(
+            ["/bin/sh", "-c", self.script(service)], capture_output=True, text=True, timeout=60,
+            env={"PATH": f"{self.bin}:/usr/bin:/bin", "BP_STUB_LOG": str(self.log),
+                 "BP_STUB_DIR": str(self.root), "HOME": str(self.root)})
+
+    def children(self) -> list[dict]:
+        out, current = [], None
+        for line in self.log.read_text().splitlines():
+            if line.startswith("CHILD "):
+                current = {"name": line[6:], "argv": [], "env": {}, "passfile_mode": None}
+            elif line.startswith("ARG "):
+                current["argv"].append(line[4:])
+            elif line.startswith("ENV "):
+                key, _, value = line[4:].partition("=")
+                current["env"][key] = value
+            elif line.startswith("PASSFILE-MODE "):
+                current["passfile_mode"] = line[14:]
+            elif line == "END":
+                out.append(current)
+        return out
+
+    def open_run(self) -> Path:
+        staging = self.backups / ".staging"
+        staging.mkdir()
+        (staging / "run").write_text("{}")
+        return staging
+
+    def unpacked(self, databases: dict[str, bytes]) -> Path:
+        restore = self.backups / ".restore"
+        (restore / "postgres").mkdir(parents=True)
+        for name, dump in databases.items():
+            (restore / "postgres" / f"{name}.dump").write_bytes(dump)
+        (restore / "postgres" / "databases").write_text("".join(f"{n}\n" for n in databases))
+        (restore / "files.done").write_text("")
+        (restore / "postgres.fresh").write_text("")
+        return restore
+
+
+@pytest.fixture
+def pg(tmp_path) -> PgSite:
+    return PgSite(tmp_path)
+
+
+def assert_no_secret(site: PgSite, proc: subprocess.CompletedProcess) -> None:
+    """How each child was started: the superuser's value is in no argv and no environment;
+    each is told never to prompt and finds the 0600 pgpass file through PGPASSFILE."""
+    children = site.children()
+    assert children, "no child was started"
+    for child in children:
+        assert site.value not in " ".join(child["argv"]), child["name"]
+        assert not [k for k, v in child["env"].items() if site.value in v], child["name"]
+        assert "PGPASSWORD" not in child["env"], child["name"]
+        assert child["env"]["PGPASSFILE"] == str(site.root / "pgpass"), child["name"]
+        assert child["passfile_mode"] == "-rw-------", child
+        assert "-w" in child["argv"] and "-W" not in child["argv"], child
+        assert child["argv"][child["argv"].index("-h") + 1] == "postgres", child
+        assert child["argv"][child["argv"].index("-U") + 1] == "postgres", child
+    assert site.value not in proc.stdout + proc.stderr
+    assert (site.root / "pgpass").read_text() == f"postgres:5432:*:postgres:{site.value}\n"
+
+
+def test_backup_postgres_dumps_every_database_and_no_secret_reaches_a_child(pg):
+    staging = pg.open_run()
+    proc = pg.run("backup-postgres")
+    assert proc.returncode == 0, proc.stderr
+    part = staging / "postgres"
+    assert sorted(p.name for p in part.iterdir()) == ["app.dump", "complete", "databases",
+                                                      "postgres.dump"]
+    assert (part / "databases").read_text() == "app\npostgres\n"
+    assert (part / "app.dump").read_text() == "PGDMP dump of .app.dump.tmp"
+    assert os.stat(part).st_mode & 0o7777 == 0o2770
+    assert {os.stat(p).st_mode & 0o777 for p in part.iterdir()} == {0o640}
+    assert_no_secret(pg, proc)
+    dumps = [c["argv"] for c in pg.children() if c["name"] == "pg_dump"]
+    assert [argv[-1] for argv in dumps] == ["app", "postgres"]
+    assert all("-Fc" in argv for argv in dumps)
+    assert "backup-postgres: saved the database app" in proc.stderr
+
+
+def test_backup_postgres_stops_without_an_open_run_and_skips_an_empty_one(pg):
+    proc = pg.run("backup-postgres")
+    assert proc.returncode == 2 and "no backup run is open" in proc.stderr
+    assert pg.children() == []
+    staging = pg.open_run()
+    (staging / "skip").write_text("")
+    proc = pg.run("backup-postgres")
+    assert proc.returncode == 0 and pg.children() == []
+    assert not (staging / "postgres").exists()
+
+
+@pytest.mark.parametrize("names", ["app\nbad name\n", "app\n../x\n", "app\nx;y\n", "1app\n",
+                                   "app\n$(id)\n", "a" * 64 + "\n"])
+def test_backup_postgres_refuses_a_database_name_it_cannot_hold(pg, names):
+    staging = pg.open_run()
+    pg.answer(databases=names)
+    proc = pg.run("backup-postgres")
+    assert proc.returncode == 1 and "nothing was saved" in proc.stderr
+    assert not [c for c in pg.children() if c["name"] == "pg_dump"]
+    assert not (staging / "postgres" / "complete").exists()
+
+
+def test_backup_postgres_refuses_a_superuser_file_that_is_not_one_token(pg):
+    pg.open_run()
+    (pg.root / "superuser").write_text("two words\n")
+    proc = pg.run("backup-postgres")
+    assert proc.returncode != 0 and pg.children() == []
+
+
+def test_restore_stores_postgres_loads_each_dump_once(pg):
+    restore = pg.unpacked({"app": b"PGDMP app", "postgres": b"PGDMP postgres"})
+    pg.answer(exists="1\n")
+    proc = pg.run("restore-stores-postgres")
+    assert proc.returncode == 0, proc.stderr
+    assert_no_secret(pg, proc)
+    loads = [c["argv"] for c in pg.children() if c["name"] == "pg_restore"]
+    assert [(argv[argv.index("-d") + 1], argv[-1]) for argv in loads] == [
+        ("app", str(restore / "postgres" / "app.dump")),
+        ("postgres", str(restore / "postgres" / "postgres.dump"))]
+    for argv in loads:
+        assert "--exit-on-error" in argv and "--single-transaction" in argv
+    assert (restore / "postgres.done").is_file()
+    assert (restore / "postgres" / "app.dump.done").is_file()
+    assert not [c for c in pg.children() if "CREATE DATABASE" in " ".join(c["argv"])]
+    # Run again: it is done, and no child is started.
+    proc = pg.run("restore-stores-postgres")
+    assert proc.returncode == 0 and pg.children() == []
+
+
+def test_restore_stores_postgres_creates_a_database_that_is_missing(pg):
+    pg.unpacked({"app": b"PGDMP app"})
+    proc = pg.run("restore-stores-postgres")  # the stand-in answers 0: no such database
+    assert proc.returncode == 0, proc.stderr
+    created = [c["argv"][-1] for c in pg.children() if "CREATE DATABASE" in c["argv"][-1]]
+    assert created == ["CREATE DATABASE app"]
+    assert_no_secret(pg, proc)
+
+
+def test_restore_stores_postgres_refuses_a_store_that_is_not_fresh_before_any_load(pg):
+    restore = pg.unpacked({"app": b"PGDMP app", "postgres": b"PGDMP postgres"})
+    pg.answer(exists="1\n", relations="3\n")
+    proc = pg.run("restore-stores-postgres")
+    assert proc.returncode == 3, proc.stderr
+    assert "the database app is not fresh (it holds 3 tables, views, indexes or sequences)" \
+        in proc.stderr and "nothing was loaded" in proc.stderr
+    assert not [c for c in pg.children() if c["name"] == "pg_restore"]
+    assert not (restore / "postgres.done").exists()
+    assert not list((restore / "postgres").glob("*.done"))
+
+
+def test_restore_stores_postgres_continues_a_killed_run(pg):
+    restore = pg.unpacked({"app": b"PGDMP app", "postgres": b"PGDMP postgres"})
+    pg.answer(exists="1\n")
+    (restore / "postgres" / "app.dump.done").write_text("")  # loaded before the kill
+    # app now holds its tables; the stand-in answers "not fresh" for every database, so a
+    # second look at app would refuse the run.
+    pg.answer(relations="5\n")
+    proc = pg.run("restore-stores-postgres")
+    assert proc.returncode == 3 and "the database postgres is not fresh" in proc.stderr
+    pg.answer(relations="0\n")
+    proc = pg.run("restore-stores-postgres")
+    assert proc.returncode == 0, proc.stderr
+    loads = [c["argv"] for c in pg.children() if c["name"] == "pg_restore"]
+    assert [argv[argv.index("-d") + 1] for argv in loads] == ["postgres"]
+    assert (restore / "postgres.done").is_file()
+
+
+def test_restore_stores_postgres_stops_when_a_load_fails(pg):
+    restore = pg.unpacked({"app": b"PGDMP app", "postgres": b"PGDMP postgres"})
+    pg.answer(exists="1\n")
+    (pg.root / "restore-fails").write_text("")
+    proc = pg.run("restore-stores-postgres")
+    assert proc.returncode == 1
+    assert len([c for c in pg.children() if c["name"] == "pg_restore"]) == 1
+    assert not (restore / "postgres.done").exists()
+    assert not list((restore / "postgres").glob("*.done"))
+
+
+@pytest.mark.parametrize("names, said", [
+    ("app\nx y\n", "the list of databases in the archive is not usable"),
+    ("app\n../../etc\n", "the list of databases in the archive is not usable"),
+    ("app\nx'; DROP DATABASE app; --\n", "the list of databases in the archive is not usable"),
+    ("app\nmissing\n", "the archive has no dump of missing"),
+])
+def test_restore_stores_postgres_refuses_a_list_it_cannot_trust(pg, names, said):
+    restore = pg.unpacked({"app": b"PGDMP app"})
+    (restore / "postgres" / "databases").write_text(names)
+    pg.answer(exists="1\n")
+    proc = pg.run("restore-stores-postgres")
+    assert proc.returncode == 3 and said in proc.stderr and "nothing was loaded" in proc.stderr
+    assert not [c for c in pg.children() if c["name"] == "pg_restore"]
+    assert not [c for c in pg.children() if "DROP" in " ".join(c["argv"])]
+
+
+def test_restore_stores_postgres_waits_for_phase_one(pg):
+    proc = pg.run("restore-stores-postgres")
+    assert proc.returncode == 2 and "phase one of the restore is not complete" in proc.stderr
+    assert pg.children() == []
+    # Nothing for Postgres in the archive: marked done, and no child is started.
+    restore = pg.backups / ".restore"
+    restore.mkdir()
+    (restore / "files.done").write_text("")
+    (restore / "postgres.fresh").write_text("")
+    proc = pg.run("restore-stores-postgres")
+    assert proc.returncode == 0 and pg.children() == []
+    assert (restore / "postgres.done").is_file()
+
+
+def test_the_postgres_scripts_are_pinned_to_the_store_s_image_and_documented():
+    text = (REPO_ROOT / "compose.yaml").read_text()
+    assert text.count(f"image: {VENDOR_IMAGES['postgres']}") == 3
+    for name in POSTGRES_TOOLS:
+        spec = services(tools())[name]
+        assert spec["user"] == services(base())["postgres"]["user"], name
+        script = spec["entrypoint"][2]
+        assert "set -x" not in script and "PGPASSWORD" not in script, name
+        for client in re.findall(r"\b(psql|pg_dump|pg_restore) ", script):
+            assert client in ("psql", "pg_dump", "pg_restore")
+        assert len(re.findall(r"\b(?:psql|pg_dump|pg_restore) -h postgres -U postgres\b", script)) \
+            == len(re.findall(r"\b(?:psql|pg_dump|pg_restore) ", script)), name
