@@ -64,8 +64,14 @@ def stub(path: Path, body: str, name: str | None = None) -> None:
     path.chmod(0o755)
 
 
+# The local image store, as files: $STUB/images/<digest> is an image the store holds, and
+# $STUB/tags/<role> holds the digest that the tag <name>-<role>:<version> names. A bake adds
+# its images and points the tags at them; `docker tag` re-points a tag only from an image the
+# store holds by digest; `docker create` finds an image by digest or fails; `docker push`
+# records which digest the pushed tag named, in $STUB/pushed.log.
 DOCKER = r'''
 role_of() { printf '%s\n' "$1" | sed 's/.*bulletproofsoftware-\([a-z-]*\)[:@].*/\1/'; }
+digest_in() { case $1 in *@sha256:*) printf '%s\n' "${1#*@}";; *) exit 65;; esac; }
 case "$1" in
   --version) cat "$STUB/docker-version";;
   info) cat "$STUB/docker-info";;
@@ -74,20 +80,41 @@ case "$1" in
       version) echo "github.com/docker/buildx v0.38.1 0dbe87f";;
       bake) f=; prev=
         for a in "$@"; do [ "$prev" = --metadata-file ] && f=$a; prev=$a; done
-        cp "$STUB/metadata.json" "$f";;
+        cp "$STUB/metadata.json" "$f"
+        python3 -c 'import json, sys
+for t, v in json.load(open(sys.argv[1])).items():
+    print(t, v.get("containerimage.digest", "-"))' "$STUB/metadata.json" |
+        while read -r t d; do
+          [ "$d" = - ] && continue
+          case $t in event-router) r=python-services;; *) r=$t;; esac
+          : > "$STUB/images/$d"; printf '%s\n' "$d" > "$STUB/tags/$r"
+        done;;
       imagetools) for a in "$@"; do ref=$a; done
         cat "$STUB/registry-$(role_of "$ref").json";;
       *) exit 64;;
     esac;;
+  image) [ "$2" = inspect ] || exit 64
+    for a in "$@"; do ref=$a; done
+    case $ref in *@*) exit 65;; esac
+    [ -f "$STUB/tags/$(role_of "$ref")" ] || exit 1
+    cat "$STUB/tags/$(role_of "$ref")";;
+  tag) d=$(digest_in "$2") || exit 65
+    [ -f "$STUB/images/$d" ] || { echo "No such image: $2" >&2; exit 1; }
+    [ -f "$STUB/tag-is-broken" ] && exit 0
+    printf '%s\n' "$d" > "$STUB/tags/$(role_of "$3")";;
   create) ref=; arch=
     for a in "$@"; do
       case $a in *bulletproofsoftware-*) ref=$a;; linux/*) arch=${a#linux/};; esac
     done
+    d=$(digest_in "$ref") || exit 65
+    [ -f "$STUB/images/$d" ] || { echo "No such image: $ref" >&2; exit 1; }
     echo "cid-$(role_of "$ref")-$arch";;
   export) name=${4#cid-}
     if [ -f "$STUB/rootfs-$name.tar" ]; then cp "$STUB/rootfs-$name.tar" "$3"
     else cp "$STUB/rootfs-${name%-*}.tar" "$3"; fi;;
-  rm|push|login) :;;
+  push) case $2 in *@*) exit 65;; esac
+    printf '%s %s\n' "$(role_of "$2")" "$(cat "$STUB/tags/$(role_of "$2")")" >> "$STUB/pushed.log";;
+  rm|login) :;;
   *) exit 64;;
 esac
 '''
@@ -139,6 +166,11 @@ PYTHON = r'''
 if [ "${1-}" = -m ] && [ "${2-}" = pytest ]; then
   printf "%s\t%s\n" "pytest" "$*" >> "$STUB/calls.log"
   env > "$STUB/env-pytest-$$.log"
+  # What the tags named while the tests ran; and, when asked, another build moving one.
+  for r in init python-services workspace front; do
+    printf '%s %s\n' "$r" "$(cat "$STUB/tags/$r")" >> "$STUB/tested.log"
+  done
+  if [ -f "$STUB/pytest-moves-a-tag" ]; then cat "$STUB/pytest-moves-a-tag" > "$STUB/tags/front"; fi
   src=junit.xml
   for a in "$@"; do case $a in *test_lights*) src=junit-smoke.xml;; esac; done
   for a in "$@"; do case $a in --junitxml=*) cp "$STUB/$src" "${a#--junitxml=}";; esac; done
@@ -209,7 +241,8 @@ def git(repo: Path, *args: str) -> str:
 def make_world(tmp_path):
     repo, stubdir, bindir, home = (tmp_path / n for n in ("repo", "stub", "bin", "home"))
     for d in (repo / "build" / "components", repo / "tests" / "container", stubdir, bindir,
-              home / ".docker", PLACEHOLDERS_IN(repo).parent):
+              home / ".docker", PLACEHOLDERS_IN(repo).parent, stubdir / "images",
+              stubdir / "tags"):
         d.mkdir(parents=True)
     for rel in ("build/release.sh", "build/release_lib.py", "build/check_images_lock.py",
                 "compose.yaml", ".gitignore"):
@@ -289,6 +322,7 @@ def checked_template(tmp_path_factory):
     for log in template.stub.glob("env-*.log"):
         log.unlink()
     (template.stub / "calls.log").write_text("")
+    (template.stub / "tested.log").unlink()
     return template
 
 
@@ -324,6 +358,19 @@ def publish_run(world, *steps, env=None):
     """A run that is allowed to publish: both the flag and the confirmation, signing set up."""
     return run(world, "--publish", "--confirm-publish", f"v{VERSION}", *(steps or ("all",)),
                env={**signing(world), **(env or {})})
+
+
+def pushed(world) -> list[str]:
+    """`role digest` for every push: the digest the pushed tag named at that moment."""
+    log = world.stub / "pushed.log"
+    return log.read_text().splitlines() if log.exists() else []
+
+
+def another_image(world, role: str, digest: str = "sha256:" + "c" * 64) -> str:
+    """What another bake of the same version does: a new image, and the tag moved to it."""
+    (world.stub / "images" / digest).touch()
+    (world.stub / "tags" / role).write_text(digest + "\n")
+    return digest
 
 
 def calls(world) -> list[tuple[str, str]]:
@@ -859,6 +906,63 @@ def test_a_lock_that_was_edited_after_the_checks_is_refused(checked):
     lock.write_text(lock.read_text().replace(DIGEST["front"], "sha256:" + "b" * 64))
     proc = publish_run(checked, "publish")
     assert proc.returncode == 1 and "images.lock" in proc.stderr and published(checked) == []
+
+
+# --- only the checked images are tested and pushed (review round 1, finding 1) ----------------
+
+CHECKED_PUSHES = [f"{role} {DIGEST[role]}" for role in ROLES]
+
+
+def test_publish_pushes_the_checked_digests(checked):
+    assert publish_run(checked, "publish").returncode == 0
+    assert pushed(checked) == CHECKED_PUSHES
+
+
+def test_a_tag_moved_after_the_checks_is_pointed_back_before_the_push(checked):
+    # Another bake of the same version after the checks: the tag now names other images.
+    other = another_image(checked, "front")
+    proc = publish_run(checked, "publish")
+    assert proc.returncode == 0, proc.stderr
+    assert pushed(checked) == CHECKED_PUSHES and other not in "".join(pushed(checked))
+
+
+def test_a_tag_that_cannot_be_pointed_back_stops_before_any_push(checked):
+    another_image(checked, "front")
+    (checked.stub / "tag-is-broken").touch()
+    proc = publish_run(checked, "publish")
+    assert proc.returncode == 1 and "does not name the checked image" in proc.stderr
+    assert pushed(checked) == [] and published(checked) == []
+
+
+def test_a_checked_image_gone_from_the_store_stops_before_any_push(checked):
+    (checked.stub / "images" / DIGEST["workspace"]).unlink()
+    proc = publish_run(checked, "publish")
+    assert proc.returncode == 1 and "no longer in the local image store" in proc.stderr
+    assert pushed(checked) == [] and published(checked) == []
+
+
+def test_the_tests_run_on_the_checked_images_even_after_a_tag_moved(checked):
+    another_image(checked, "front")
+    proc = run(checked, "tests")
+    assert proc.returncode == 0, proc.stderr
+    seen = (checked.stub / "tested.log").read_text().splitlines()
+    assert seen == CHECKED_PUSHES * 2  # two pytest runs: the suite and the smoke test
+
+
+def test_a_tag_moved_while_the_tests_ran_voids_the_tests(checked):
+    (checked.stub / "pytest-moves-a-tag").write_text("sha256:" + "d" * 64 + "\n")
+    proc = run(checked, "tests")
+    assert proc.returncode == 1 and "moved while the tests ran" in proc.stderr
+    assert not (checked.work / "passed" / "tests").exists()
+
+
+def test_the_pass_records_are_bound_to_the_version(checked):
+    # The same work directory, the same commit and images, another version: nothing passed.
+    other = "1.2.4"
+    proc = run(checked, "--work", str(checked.work), "--publish", "--confirm-publish",
+               f"v{other}", "publish", version=other, env=signing(checked))
+    assert proc.returncode == 1 and "has not passed" in proc.stderr
+    assert published(checked) == []
 
 
 # --- credentials ------------------------------------------------------------------------------

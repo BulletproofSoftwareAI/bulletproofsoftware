@@ -170,6 +170,24 @@ with_images() {
 
 digest_of() { awk -v role="$1" '$1 == role { print $2 }' "$work/build/digests"; }
 
+# tag_is_checked ROLE WHEN: the local tag <name>:<version> names the checked image of ROLE.
+tag_is_checked() {
+    _named=$(docker image inspect --format '{{.Id}}' "${REGISTRY}$1:$version" 2>/dev/null) || _named=
+    [ "$_named" = "$(digest_of "$1")" ] ||
+        die "The tag ${REGISTRY}$1:$version does not name the checked image $(digest_of "$1") $2; nothing was pushed."
+}
+
+# pin_tags WHEN: point every role's tag <name>:<version> back at the image that was checked,
+# from that image by digest, and prove it. Another build of the same version moves the tags;
+# this undoes that, or stops when the checked image is gone.
+pin_tags() {
+    for _role in $ROLES; do
+        docker tag "${REGISTRY}$_role@$(digest_of "$_role")" "${REGISTRY}$_role:$version" ||
+            die "The checked image of $_role, $(digest_of "$_role"), is no longer in the local image store; build and check again."
+        tag_is_checked "$_role" "$1"
+    done
+}
+
 native_arch() {
     case $(uname -m) in
         arm64 | aarch64) echo arm64 ;;
@@ -252,7 +270,7 @@ load_state() {
     [ -s "$work/build/digests" ] ||
         die "There is no build record in $work; run the build step first."
     if [ -z "$state" ]; then
-        state=$(py state "$commit" "$work/build/digests")
+        state=$(py state "$commit" "$version" "$work/build/digests")
     fi
 }
 
@@ -558,6 +576,7 @@ step_tests() {
     _python=${BP_RELEASE_PYTHON:-python3}
     rm -rf "$work/tests"
     mkdir -p "$work/tests"
+    pin_tags "before the tests"
     note "the full tests/container suite on linux/$_native (native)"
     with_images "$_python" -m pytest -q -m container tests/container -p no:cacheprovider \
         "--junitxml=$work/tests/container.xml" ||
@@ -568,6 +587,9 @@ step_tests() {
         die "The smoke test failed on linux/$_other (emulated); nothing was published."
     py junit-passed "$work/tests/smoke.xml" "${SMOKE_TEST##*::}" >&2 ||
         die "The smoke test did not run and pass on linux/$_other (emulated); nothing was published."
+    for _role in $ROLES; do
+        tag_is_checked "$_role" "any more: it moved while the tests ran, so they did not test it"
+    done
     printf '%s\n' "- Container suite (tests/container, all of it): linux/$_native (native)" \
         "- Smoke test (start, setup, lights green): linux/$_other (emulated)" >"$work/tests/platforms"
     pass_check tests
@@ -671,9 +693,13 @@ signing_config() {
     esac
 }
 
+# push_images: only the checked images. Every tag is pointed back at its checked image first,
+# and checked again right before its own push.
 push_images() {
+    pin_tags "before the push"
     for _role in $ROLES; do
         say "Pushing ${REGISTRY}$_role:$version"
+        tag_is_checked "$_role" "right before its push"
         docker push "${REGISTRY}$_role:$version" ||
             die "The push of $_role failed; nothing was signed and no release was drafted."
     done

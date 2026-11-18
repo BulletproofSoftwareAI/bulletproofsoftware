@@ -4,7 +4,8 @@
 Usage:
   release_lib.py digests METADATA ROLE=TARGET...   print "ROLE sha256:..." per role, from the
                                                    file `docker buildx bake --metadata-file` wrote
-  release_lib.py state COMMIT DIGESTS              print one hash that names a commit and its images
+  release_lib.py state COMMIT VERSION DIGESTS      print one hash that names a commit, a version
+                                                   and the images built for it
   release_lib.py sha256 FILE                       print the file's SHA-256
   release_lib.py sums DIR                          print "SHA-256  name" for every file in DIR
                                                    except SHA256SUMS itself, sorted by name
@@ -82,13 +83,13 @@ def sha256_file(path: str) -> str:
 
 
 def cmd_state(args: list[str]) -> int:
-    if len(args) != 2:
-        raise InputError("state needs COMMIT and DIGESTS")
+    if len(args) != 3:
+        raise InputError("state needs COMMIT, VERSION and DIGESTS")
     try:
-        body = Path(args[1]).read_bytes()
+        body = Path(args[2]).read_bytes()
     except OSError as exc:
-        raise InputError(f"cannot read {args[1]}: {exc}") from None
-    print(hashlib.sha256(args[0].encode() + b"\n" + body).hexdigest())
+        raise InputError(f"cannot read {args[2]}: {exc}") from None
+    print(hashlib.sha256(f"{args[0]}\n{args[1]}\n".encode() + body).hexdigest())
     return 0
 
 
