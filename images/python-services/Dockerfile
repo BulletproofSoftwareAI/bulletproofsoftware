@@ -105,6 +105,39 @@ RUN --mount=type=bind,from=bpbuild,source=fetch_verified.py,target=/tmp/bp-build
       [ "$(head -c 4 "$f")" = wOF2 ] || { echo "not a WOFF2 file: $f" >&2; exit 1; }; \
     done; \
     [ "$(ls /opt/bp/bphome/app/bphome/static/fonts | wc -l)" -eq 5 ] || { echo "expected 5 fonts" >&2; exit 1; }
+
+# The Terminal page's screen (Task 4.4, "Terminal tools pinned"): xterm.js 6.0.0 and its fit
+# addon 0.11.0, MIT, from their npm registry tarballs, each checked against its SHA-256 in
+# build/third-party.lock before anything is extracted. The browser never gets a page from the
+# workspace container, so the screen is the home app's own static files: only lib/xterm.js,
+# css/xterm.css and lib/addon-fit.js, unmodified, go to static/xterm/ (served as
+# /static/xterm/xterm.js, /static/xterm/xterm.css and /static/xterm/addon-fit.js), and each
+# package's licence to /usr/share/licenses/<entry>/ (through /fonts/licenses, the folder the
+# runtime stage copies there). No source map, ES module build or other member is taken. The
+# page that loads them is slice S9's.
+RUN --mount=type=bind,from=bpbuild,source=fetch_verified.py,target=/tmp/bp-build/fetch_verified.py \
+    --mount=type=bind,from=bpbuild,source=third-party.lock,target=/tmp/bp-build/third-party.lock \
+    set -eu; S=/opt/bp/bphome/app/bphome/static/xterm; \
+    python3 -I /tmp/bp-build/fetch_verified.py /tmp/bp-build/third-party.lock xterm "$TARGETARCH" /tmp/xterm/xterm \
+      --member package/LICENSE --member package/lib/xterm.js --member package/css/xterm.css; \
+    python3 -I /tmp/bp-build/fetch_verified.py /tmp/bp-build/third-party.lock xterm-addon-fit "$TARGETARCH" /tmp/xterm/xterm-addon-fit \
+      --member package/LICENSE --member package/lib/addon-fit.js; \
+    mkdir "$S"; \
+    cp /tmp/xterm/xterm/package/lib/xterm.js "$S/xterm.js"; \
+    cp /tmp/xterm/xterm/package/css/xterm.css "$S/xterm.css"; \
+    cp /tmp/xterm/xterm-addon-fit/package/lib/addon-fit.js "$S/addon-fit.js"; \
+    chmod 0644 "$S"/*; chmod 0755 "$S"; \
+    for pkg in xterm xterm-addon-fit; do \
+      grep -q '^Permission is hereby granted, free of charge, to any person obtaining a copy$' "/tmp/xterm/$pkg/package/LICENSE" \
+        || { echo "$pkg: the licence is not the MIT text" >&2; exit 1; }; \
+      mkdir -p "/fonts/licenses/$pkg"; \
+      cp "/tmp/xterm/$pkg/package/LICENSE" "/fonts/licenses/$pkg/LICENSE"; \
+    done; \
+    [ "$(ls -A "$S" | tr '\n' ' ')" = "addon-fit.js xterm.css xterm.js " ] \
+      || { echo "static/xterm does not hold exactly the three files" >&2; exit 1; }; \
+    for f in xterm.js xterm.css addon-fit.js; do \
+      [ -s "$S/$f" ] || { echo "empty: $S/$f" >&2; exit 1; }; \
+    done
 # The app is byte-compiled and must import with the venv's Python. Sign-in (Task 3.2)
 # needs argon2-cffi, whose bindings are a native wheel over cffi: both are imported and one
 # small hash is made and verified, so a wheel that installs but cannot load fails here.
@@ -152,8 +185,8 @@ RUN set -eu; py=/usr/lib/python3.14; \
       -o -name '*.whl' \) -not -path '/proc/*' -not -path '/sys/*' 2>/dev/null); \
     if [ -n "$left" ]; then echo "left behind: $left" >&2; exit 1; fi
 
-# event-router, a2a-gateway and bphome (venvs without pip; bphome's app with its fonts,
-# and the fonts' licences), and the shared secret helper with its
+# event-router, a2a-gateway and bphome (venvs without pip; bphome's app with its fonts and
+# the Terminal page's xterm.js files, and the licences of both), and the shared secret helper with its
 # reader (secretfile.py, which the helper runs for every read; step A review 4) and its
 # placeholder list (the one copy lives in the init image's rootfs).
 COPY --from=builder /opt/bp/event-router /opt/bp/event-router

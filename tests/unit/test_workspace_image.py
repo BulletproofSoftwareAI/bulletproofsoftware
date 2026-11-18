@@ -55,9 +55,11 @@ def test_the_image_installs_from_its_own_lock():
     Task 4.2 (M4 slice S5) the builder stage "plugins" that makes the plugin seed and
     governance's venv (docs/m4-test-rules.md, slice S5)."""
     froms = [rest for word, rest in instructions() if word == "FROM"]
-    assert len(froms) == 2 and froms[0].endswith(" AS plugins"), froms
+    # Since Task 4.4 ("Terminal tools pinned") a third stage, "ttyd", fetches the terminal server.
+    assert len(froms) == 3 and froms[0].endswith(" AS plugins") and froms[1].endswith(" AS ttyd"), froms
+    assert " AS " not in froms[2]
     steps = [r for r in runs() if "install_wolfi_python.sh" in r]
-    assert len(steps) == len(froms) == 2
+    assert len(steps) == len(froms) == 3
     for step in steps:
         assert "source=wolfi-workspace.lock" in step
         assert step.endswith("sh /tmp/bp-build/install_wolfi_python.sh /tmp/bp-build/wolfi-workspace.lock")
@@ -119,6 +121,91 @@ def test_the_build_refuses_a_claude_file_and_anything_the_users_can_write():
         assert uid in owner, uid
     assert "-perm -0002" in owner and "-perm -0020" in owner
     assert "/opt/bp" in owner and "/usr" in owner
+
+
+def stage(name: str) -> list[tuple[str, str]]:
+    """The instructions of the builder stage NAME (from its FROM to the next)."""
+    out: list[tuple[str, str]] = []
+    inside = False
+    for word, rest in instructions():
+        if word == "FROM":
+            inside = rest.endswith(f" AS {name}")
+        if inside:
+            out.append((word, rest))
+    assert out, f"no stage {name}"
+    return out
+
+
+def final_stage() -> list[tuple[str, str]]:
+    ins = instructions()
+    last = max(i for i, (word, _) in enumerate(ins) if word == "FROM")
+    return ins[last:]
+
+
+def third_party() -> dict:
+    import tomllib
+    return tomllib.loads((REPO_ROOT / "build" / "third-party.lock").read_text())
+
+
+def test_ttyd_is_fetched_verified_in_its_own_builder_stage():
+    """Task 4.4 (spec M4 open call N12, option b): the stage "ttyd" downloads the pinned static
+    binary for the build's TARGETARCH with build/fetch_verified.py, which checks its SHA-256
+    against build/third-party.lock before it writes /opt/bp/libexec/ttyd, 0755. Nothing else in
+    the Dockerfile downloads it: no curl, wget or ADD, and no URL of the project."""
+    steps = [rest for word, rest in stage("ttyd") if word == "RUN"]
+    assert len(steps) == 3, steps  # the arch guard, the locked Python, the fetch
+    fetch = steps[2]
+    assert "--mount=type=bind,from=bpbuild,source=fetch_verified.py,target=/tmp/bp-build/fetch_verified.py" in fetch
+    assert "--mount=type=bind,from=bpbuild,source=third-party.lock,target=/tmp/bp-build/third-party.lock" in fetch
+    assert fetch.endswith('python3 -I /tmp/bp-build/fetch_verified.py /tmp/bp-build/third-party.lock '
+                          'ttyd "$TARGETARCH" /opt/bp/libexec')
+    assert "--member" not in fetch and "chmod" not in fetch
+    assert [w for w, _ in stage("ttyd")] == ["FROM", "ARG", "RUN", "RUN", "RUN"]
+    text = dockerfile()
+    assert len(re.findall(r"fetch_verified\.py /tmp/bp-build/third-party\.lock", text)) == 1
+    code = "\n".join(rest for _, rest in instructions())
+    assert not re.search(r"\b(?:curl|wget)\b|https?://|tsl0922", code), "a second way to fetch"
+    assert set(third_party()["ttyd"]["files"]) == {"amd64", "arm64"}
+
+
+def test_ttyd_is_copied_into_the_final_stage_as_roots_and_checked():
+    """One COPY --from=ttyd, to /opt/bp/libexec/ttyd, before the build's "nothing under /opt/bp
+    is writable by 7300, 7400 or 7401" check, so that check covers it; and a build step that
+    refuses anything but a regular root 0755 file whose --version is the locked version."""
+    final = final_stage()
+    copies = [(i, rest) for i, (word, rest) in enumerate(final) if word == "COPY" and "--from=ttyd" in rest]
+    assert [rest for _, rest in copies] == ["--from=ttyd /opt/bp/libexec/ttyd /opt/bp/libexec/ttyd"]
+    assert not [rest for word, rest in instructions() if word == "COPY" and "ttyd" in rest
+                and "--from=ttyd" not in rest]
+    owner = next(i for i, (word, rest) in enumerate(final) if word == "RUN" and "writable by" in rest)
+    checks = [(i, rest) for i, (word, rest) in enumerate(final)
+              if word == "RUN" and "t=/opt/bp/libexec/ttyd;" in rest and '"$t" --version' in rest]
+    assert len(checks) == 1, checks
+    at, check = checks[0]
+    assert copies[0][0] < at < owner, "the COPY, then its check, then the ownership check"
+    # rootfs/ is copied before it: a file of that name in the repo would be replaced, and there
+    # is none.
+    rootfs = next(i for i, (word, rest) in enumerate(final) if word == "COPY" and rest == "rootfs/ /")
+    assert rootfs < copies[0][0]
+    assert not (IMAGE / "rootfs" / "opt" / "bp" / "libexec" / "ttyd").exists()
+    version = third_party()["ttyd"]["version"]
+    assert version == "1.7.7"
+    for needle in ("set -eu;", '[ -f "$t" ] && [ ! -L "$t" ]', "\"$(stat -c '%u:%g:%a' \"$t\")\" = \"0:0:755\"",
+                   f'"ttyd version {version}-"*) ;;', "exit 1"):
+        assert needle in check, needle
+    # The four apk tools must be there too, or the build stops.
+    assert "for tool in bash tmux git jq; do" in check and 'command -v "$tool"' in check
+    # The version in the Dockerfile is the lock's and no other.
+    assert set(re.findall(r"ttyd version ([0-9][0-9.]*)", dockerfile())) == {version}
+
+
+def test_the_terminal_server_does_not_run_yet():
+    """This slice ships the binary only: no service directory, no ENTRYPOINT or CMD naming it
+    (slice S9 starts it under stack-gateway)."""
+    for word, rest in instructions():
+        if word in ("ENTRYPOINT", "CMD", "ENV", "EXPOSE"):
+            assert "ttyd" not in rest and "7681" not in rest, (word, rest)
+    assert not [p for p in (IMAGE / "rootfs").rglob("*") if p.is_file() and b"ttyd" in p.name.encode()]
 
 
 def test_the_entrypoint_is_the_gateway_as_the_exporter_s_user():

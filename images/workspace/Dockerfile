@@ -27,8 +27,9 @@
 #
 # Base and Python: the same steps as images/init (one Wolfi base digest and one Python runtime
 # for every role image; docs/base-images.md), from the workspace's own apk lock,
-# build/wolfi-workspace.lock, which pins that runtime and, from later slices, the terminal's
-# tools. The exporter, its health check and the installer use the standard library only.
+# build/wolfi-workspace.lock, which pins that runtime and, since Task 4.4, the terminal's
+# tools (bash, tmux, git, jq). The exporter, its health check and the installer use the
+# standard library only.
 
 # --- Task 4.2 (M4 slice S5): the plugin seed and governance's venv, built here --------------
 # Stage the components first (git-ignored .build/components, the named context "bpcomponents"):
@@ -60,6 +61,26 @@ RUN --mount=type=bind,from=bpcomponents,target=/tmp/bp-src \
  && sh /tmp/bp-build/components/governance.sh /tmp/bp-src/governance /opt/bp/governance \
       "$GOVERNANCE_COMMIT" /tmp/bp-build
 # --- end of Task 4.2's builder stage ----------------------------------------------------------
+
+# --- Task 4.4 ("Terminal tools pinned"): ttyd, the browser terminal's server ------------------
+# Wolfi packages no ttyd, so the image takes the project's own static release binary (spec M4,
+# open call N12, option b): build/fetch_verified.py downloads the file build/third-party.lock
+# pins for TARGETARCH, refuses it unless its SHA-256 is the lock's, and only then writes it as
+# /opt/bp/libexec/ttyd, mode 0755. Nothing is unpacked, piped to a shell or run in this stage.
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:d69a74aa929a006d05880a9287fbbf89aa278d55d7239955331f239122824ba6 AS ttyd
+
+ARG TARGETARCH
+RUN --mount=type=bind,from=bpbuild,source=check_arch.sh,target=/tmp/bp-build/check_arch.sh \
+    sh /tmp/bp-build/check_arch.sh
+
+RUN --mount=type=bind,from=bpbuild,source=install_wolfi_python.sh,target=/tmp/bp-build/install_wolfi_python.sh \
+    --mount=type=bind,from=bpbuild,source=wolfi-workspace.lock,target=/tmp/bp-build/wolfi-workspace.lock \
+    sh /tmp/bp-build/install_wolfi_python.sh /tmp/bp-build/wolfi-workspace.lock
+
+RUN --mount=type=bind,from=bpbuild,source=fetch_verified.py,target=/tmp/bp-build/fetch_verified.py \
+    --mount=type=bind,from=bpbuild,source=third-party.lock,target=/tmp/bp-build/third-party.lock \
+    python3 -I /tmp/bp-build/fetch_verified.py /tmp/bp-build/third-party.lock ttyd "$TARGETARCH" /opt/bp/libexec
+# --- end of Task 4.4's builder stage ----------------------------------------------------------
 
 FROM cgr.dev/chainguard/wolfi-base:latest@sha256:d69a74aa929a006d05880a9287fbbf89aa278d55d7239955331f239122824ba6
 
@@ -306,6 +327,29 @@ s = c.read_seed(c.Settings()); \
 print("claude seed settings:", ", ".join(sorted(s)))' \
       || { echo "bp-claude-seed refuses the image's seed" >&2; exit 1; }
 # --- end of Task 4.3's block ------------------------------------------------------------------
+
+# --- Task 4.4 ("Terminal tools pinned"): ttyd ---------------------------------------------------
+# The verified binary from the stage "ttyd" above, as /opt/bp/libexec/ttyd: root's, 0755, a
+# regular file (the check below; the ownership check at the end of this file covers it too, so
+# neither the exporter, the terminal's bp nor the installer can change it). It must run on this
+# image and report the locked version (tests/unit/test_workspace_image.py ties the version here
+# to build/third-party.lock). Nothing starts it yet: slice S9 runs it under stack-gateway, as bp,
+# on 127.0.0.1:7681 (the measured options and protocol: docs/base-images.md, "ttyd (Task 4.4)").
+# bash, tmux, git and jq come from the apk lock.
+COPY --from=ttyd /opt/bp/libexec/ttyd /opt/bp/libexec/ttyd
+RUN set -eu; t=/opt/bp/libexec/ttyd; \
+    [ -f "$t" ] && [ ! -L "$t" ] && [ "$(stat -c '%u:%g:%a' "$t")" = "0:0:755" ] \
+      || { echo "$t is not a regular root 0755 file" >&2; exit 1; }; \
+    v=$("$t" --version) || { echo "$t does not run on this image" >&2; exit 1; }; \
+    case $v in \
+      "ttyd version 1.7.7-"*) ;; \
+      *) echo "unexpected ttyd: $v" >&2; exit 1 ;; \
+    esac; \
+    for tool in bash tmux git jq; do \
+      command -v "$tool" >/dev/null || { echo "$tool is not in the image" >&2; exit 1; }; \
+    done; \
+    echo "terminal tools: $v; $(bash --version | head -n 1); $(tmux -V); $(git --version); $(jq --version)"
+# --- end of Task 4.4's block ------------------------------------------------------------------
 
 # No Claude Code in the image: no regular file named claude anywhere, and the one entry of
 # that name is the link above. Nothing under /opt/bp or /usr is writable by the image's users
