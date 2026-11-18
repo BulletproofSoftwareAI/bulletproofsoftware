@@ -1107,3 +1107,42 @@ def test_a_restore_killed_while_a_collection_was_loading_loads_it_again(site, fr
     code, out = fresh.bp("import-store", "qdrant")
     assert code == 3 and "was being loaded by a restore of another archive" in out, out
     assert len([r for r in fresh.qdrant.requests if "upload" in r[1]]) == uploads
+
+
+def test_what_the_owner_is_shown_is_printed_by_the_command_he_runs(site, fresh):
+    """Review 1, finding 7: `docker compose run` shows the named service's output and not
+    its dependencies'. So the leftovers a backup removed are said by `bp backup` (the
+    backup service), not only by backup-begin, and the archive's SHA-256 by `bp restore`
+    (the restore service), not only by restore-begin. A leftover's name is shown with its
+    control characters escaped."""
+    assert site.bp("backup", "begin")[0] == 0
+    assert site.bp("export", "home")[0] == 0
+    unfinished = site.backups / ".bp-1.4.0-20261117T000000Z.tar.zst.tmp.4242"
+    unfinished.write_bytes(b"z")
+    hostile = site.backups / ".x\x1b[2J.tmp.1"
+    hostile.write_bytes(b"z")
+    assert site.bp("backup", "begin")[0] == 0
+    for row in site.rows:
+        if row.saved and row.kind != "pg-dump":
+            assert site.bp("export", row.service)[0] == 0
+    site.postgres_part()
+    code, out = site.bp("backup")
+    assert code == 0, out
+    assert "bp backup: removed what an earlier, unfinished backup left: .staging\n" in out
+    assert f"bp backup: removed what an earlier, unfinished backup left: {unfinished.name}\n" \
+        in out
+    assert "bp backup: removed what an earlier, unfinished backup left: .x\\x1b[2J.tmp.1\n" \
+        in out
+    assert "\x1b" not in out
+    name = next(p.name for p in site.backups.iterdir() if p.name.endswith(".tar.zst"))
+    site.copy_archive_to(fresh, name)
+    results = fresh.phase_one(name)
+    assert all(code == 0 for code, _ in results.values()), results
+    code, out = fresh.bp("restore")
+    assert code == 0, out
+    sha = hashlib.sha256((fresh.backups / name).read_bytes()).hexdigest()
+    assert f"bp restore: sha256 {sha}\n" in out
+    # And the guide shows both where the owner reads them.
+    guide = (be.REPO_ROOT / "docs" / "backup.md").read_text()
+    restore_block = guide[guide.index("bp restore: bp-1.4.0-"):]
+    assert restore_block.splitlines()[1].strip() == "bp restore: sha256 6f1c...e2a9"

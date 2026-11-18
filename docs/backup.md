@@ -156,6 +156,7 @@ Then:
 
    ```
    bp restore: bp-1.4.0-20261118T110640Z.tar.zst (version 1.4.0, written 2026-11-18T11:06:40Z)
+   bp restore: sha256 6f1c...e2a9
    bp restore: restored: init (secrets), event-router (event-router-data), bphome (bphome-data), workspace (work)
    bp restore: fresh, and loaded next: postgres (postgres-data), qdrant (qdrant-data)
    bp restore: next: docker compose --env-file images.lock --profile tools run --rm restore-stores

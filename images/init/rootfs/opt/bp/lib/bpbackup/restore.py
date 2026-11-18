@@ -252,7 +252,8 @@ def import_row(backups: str, row: Row, volume: str, rows: list[Row],
 
 def finish_files(backups: str, rows: list[Row]) -> dict:
     """The end of phase one: every file row is done and every store row is fresh. Marks
-    the phase complete and returns {"archive", "version", "created", "files", "stores"}."""
+    the phase complete and returns {"archive", "sha256", "version", "created", "files",
+    "stores"}."""
     record = archive.read_verified(backups)
     file_rows = [r for r in rows if r.kind in FILE_KINDS]
     store_rows = [r for r in rows if r.kind in STORE_KINDS]
@@ -263,7 +264,8 @@ def finish_files(backups: str, rows: list[Row]) -> dict:
         raise BpError(f"the restore is not complete for: {', '.join(missing)}")
     _set(backups, PHASE_ONE)
     manifest = record["manifest"]
-    return {"archive": record["archive"], "version": manifest.get("version"),
+    return {"archive": record["archive"], "sha256": record["sha256"],
+            "version": manifest.get("version"),
             "created": manifest.get("created"), "files": file_rows, "stores": store_rows}
 
 

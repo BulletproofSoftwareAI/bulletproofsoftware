@@ -386,6 +386,8 @@ def _roundtrip(a, stack_factory, measure_files, router_rows, journal_mode, holde
             "bphome (bphome-data), workspace (work)") in text, text
     assert "bp restore: fresh, and loaded next: postgres (postgres-data), qdrant (qdrant-data)" \
         in text
+    # Printed by the restore service itself, which compose run shows (review 1, finding 7).
+    assert f"bp restore: sha256 {digest}\n" in text, text
     assert "--profile tools run --rm restore-stores" in text
     running = [r.get("Service") for r in b.ps() if r.get("State") == "running"]
     assert running == [], f"phase one started {running}"

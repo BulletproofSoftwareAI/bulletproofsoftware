@@ -596,6 +596,8 @@ def read_verified(backups: str) -> dict:
         raise BpError("no restore is open in the backups volume: start it with the restore "
                       "service, which checks and unpacks the archive first", 2) from None
     if type(record) is not dict or type(record.get("manifest")) is not dict \
-            or not isinstance(record.get("sha256"), str):
+            or not isinstance(record.get("sha256"), str) \
+            or len(record["sha256"]) != 64 \
+            or any(c not in "0123456789abcdef" for c in record["sha256"]):
         raise BpError("the record of the restore cannot be used; start the restore again", 2)
     return record

@@ -91,14 +91,26 @@ def _rows_text(rows) -> str:
     return ", ".join(f"{r.service} ({r.target})" for r in rows) or "none"
 
 
+def _plain(name: str) -> str:
+    """A file name of the backups volume as it can be printed: control characters and
+    anything not ASCII escaped, so a name cannot drive the owner's terminal."""
+    return name.encode("unicode_escape", "backslashreplace").decode("ascii")
+
+
+def _say_removed(run: dict, say) -> None:
+    removed = run.get("removed")
+    for name in removed if type(removed) is list else []:
+        if isinstance(name, str):
+            say(f"removed what an earlier, unfinished backup left: {_plain(name)}")
+
+
 def _backup_begin(ctx: Context, say) -> int:
     rows = table.load(ctx.table)
     version = read_version(ctx.version_file)
     run = archive.begin(ctx.backups, version, ctx.clock(),
                         ctx.env.get("BP_BACKUP_NAME") or None,
                         ctx.env.get("BP_BACKUP_SKIP") == "1")
-    for name in run["removed"]:
-        say(f"removed what an earlier, unfinished backup left: {name}")
+    _say_removed(run, say)
     if run["skip"]:
         say(f"{run['name']}: nothing to do (this run was opened with nothing to save)")
         return 0
@@ -139,6 +151,9 @@ def _export(ctx: Context, service: str, say) -> int:
 def _backup(ctx: Context, say) -> int:
     rows = table.load(ctx.table)
     run = archive.read_run(ctx.backups)
+    # Said again here: `docker compose run backup` shows this service's lines and not
+    # backup-begin's (review 1, finding 7).
+    _say_removed(run, say)
     if archive.skipped(ctx.backups):
         archive.clear_leftovers(ctx.backups)
         say(f"{run['name']}: nothing to do; no archive was written")
@@ -181,6 +196,8 @@ def _import(ctx: Context, service: str, say) -> int:
 def _restore(ctx: Context, say) -> int:
     done = restore.finish_files(ctx.backups, table.load(ctx.table))
     say(f"{done['archive']} (version {done['version']}, written {done['created']})")
+    # restore-begin printed it too, but compose run does not show a dependency's lines.
+    say(f"sha256 {done['sha256']}")
     say(f"restored: {_rows_text(done['files'])}")
     say(f"fresh, and loaded next: {_rows_text(done['stores'])}")
     say(f"next: {ENV_FILE_HINT} --profile tools run --rm restore-stores")
