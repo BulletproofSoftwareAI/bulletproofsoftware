@@ -37,8 +37,12 @@ CHECKOUT = ["      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af67
 
 TESTS_STEP = ["      - name: Tests",
               "        # Blocking: the offline suite needs no services, so a failure is a real failure.",
+              "        # ci_two_groups.sh only gives the job's user the second group that the "
+              "group-enforcement",
+              "        # tests demand (the owner's runner user has one); with two groups it is a "
+              "plain exec.",
               "        run: |",
-              '          python -m pytest -q -m "not container"']
+              '          sh build/ci_two_groups.sh python -m pytest -q -m "not container"']
 
 # A key that could skip the job or a step, or let a failure pass: plain, single- or
 # double-quoted, in block or flow style. Not anchored to an indentation on purpose.

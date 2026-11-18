@@ -176,3 +176,70 @@ def test_the_script_is_not_marked_executable_and_is_run_through_sh():
     # The workflow calls `sh build/ci_docker_cli.sh`; nothing depends on the file's mode.
     assert "sh build/ci_docker_cli.sh" in CI.read_text(encoding="utf-8")
     assert os.access(SCRIPT, os.R_OK)
+
+
+# --- build/ci_two_groups.sh ------------------------------------------------------------------
+
+TWO = ROOT / "build" / "ci_two_groups.sh"
+
+
+def two_code() -> str:
+    return "\n".join(ln for ln in TWO.read_text(encoding="utf-8").splitlines()
+                     if not ln.lstrip().startswith("#"))
+
+
+def test_two_groups_shellcheck_passes():
+    proc = subprocess.run(["shellcheck", "-s", "sh", str(TWO)], capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_two_groups_is_a_plain_exec_when_the_user_already_has_two(tmp_path):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    stub(bindir / "id", 'case "$1" in -G) echo "1001 27";; -un) echo runner;; esac\n')
+    stub(bindir / "sudo", "echo sudo-was-called >&2; exit 97\n")
+    (bindir / "wc").symlink_to(shutil.which("wc"))
+    stub(bindir / "probe", 'echo "ran:$#:$1:$2"\n')
+    proc = subprocess.run(["/bin/sh", str(TWO), "probe", "a b", "c"], env={"PATH": str(bindir)},
+                          capture_output=True, text=True, timeout=30)
+    assert (proc.returncode, proc.stdout.strip()) == (0, "ran:2:a b:c"), proc.stderr
+    assert "sudo-was-called" not in proc.stderr
+
+
+def test_two_groups_adds_one_group_and_reruns_as_the_same_user(tmp_path):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    log = tmp_path / "sudo.log"
+    stub(bindir / "id", 'case "$1" in -G) echo 1001;; -un) echo runner;; esac\n')
+    stub(bindir / "sudo", f'printf "%s\\n" "$*" >> "{log}"\n')
+    (bindir / "wc").symlink_to(shutil.which("wc"))
+    proc = subprocess.run(["/bin/sh", str(TWO), "probe", "a b"],
+                          env={"PATH": str(bindir), "LD_LIBRARY_PATH": "/x/lib"},
+                          capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    calls = log.read_text().splitlines()
+    assert calls[:3] == ["-n true", "-n groupadd -f bp-ci-second",
+                         "-n usermod -a -G bp-ci-second runner"]
+    assert len(calls) == 4
+    assert calls[3].startswith(f"-n -E -u runner env PATH={bindir} LD_LIBRARY_PATH=/x/lib sh -c ")
+    assert calls[3].endswith(" ci_two_groups probe a b")
+
+
+def test_two_groups_fails_without_sudo_and_never_runs_the_command_with_one_group(tmp_path):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    stub(bindir / "id", 'case "$1" in -G) echo 1001;; -un) echo runner;; esac\n')
+    stub(bindir / "sudo", "exit 1\n")
+    (bindir / "wc").symlink_to(shutil.which("wc"))
+    stub(bindir / "probe", "echo probe-ran\n")
+    proc = subprocess.run(["/bin/sh", str(TWO), "probe"], env={"PATH": str(bindir)},
+                          capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 1 and "probe-ran" not in proc.stdout
+    assert "one group and no passwordless sudo" in proc.stderr
+
+
+def test_two_groups_changes_nothing_else():
+    text = two_code()
+    assert re.findall(r"sudo -n (\S+)", text) == ["true", "groupadd", "usermod", "-E"]
+    assert "root" not in text and "chmod" not in text and "curl" not in text
+    assert 'exec "$@"' in text and "still one group" in text
