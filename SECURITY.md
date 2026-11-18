@@ -54,6 +54,15 @@ The finding numbers here are the full review's own, not the early review's above
 - What would settle it: in a running stack, compare for `bphome` and `front` the addresses that `docker inspect` lists under each network with what `socket.getaddrinfo` returns inside the `bphome` container for that service's name and for `socket.gethostname()`. The sets are equal, or the difference is the gap.
 - What would close it: the same as for the lookup above, refusing every address inside the container's own subnets, read from its network interfaces (for example `/proc/net/fib_trie`). The code is unchanged until the measurement is made.
 
+### From the audit of the sign-in code
+
+**A reset is not atomic with a sign-in that is in flight.** (The remainder of the audit's one finding; the finding itself is fixed.)
+
+- File: `home/bphome/totp.py`, `commit`; `home/bphome/app.py`, `POST /login`; `home/bphome/admin.py`, `reset`.
+- The limit: a sign-in is accepted for the admin record it verified and only while that record is the current one: the record is read again under the lock that writes the used step, and once more before the session is issued. `bphome-admin reset` is another process, and no lock of the app holds it back. When it removes the record after that locked read, for an attempt with the removed admin's right password and code, the attempt is still logged `login-ok`, the address's failed count is cleared, and the removed admin's step can be written to `totp-last-step` after the reset removed that file. No session comes of it: the route's own look finds no admin, or another one, and gives the answer of a failed sign-in, and a session names its admin in any case. The step that was left is replaced by the next setup's own step. Only if that write fails as well (`StepNotRecorded`, above) does it stay, and then the new admin's codes up to that step are refused, which ends within about a minute.
+- Why accepted: it needs the removed admin's password and code at the moment the owner resets, gives no session, and the audit line is true of the record that was current when the code was checked.
+- What would close it: a lock both processes take (a lock file in the data directory held by the reset and by the step's write), or the admin id inside the step file, which is a new file format.
+
 ### Accepted for release one
 
 **Cookies carry no `Secure` attribute.**
