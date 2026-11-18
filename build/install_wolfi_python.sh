@@ -295,7 +295,9 @@ cp "$INDEX_DIR"/APKINDEX.*.tar.gz "$tmp/index-copy/" || die 1 "cannot copy the c
 "$APK" add --cache-max-age 525600 $pins || die 1 "apk add failed"
 same=yes
 for f in "$INDEX_DIR"/APKINDEX.*.tar.gz; do
-  [ -f "$f" ] && [ -f "$tmp/index-copy/${f##*/}" ] && cmp -s "$f" "$tmp/index-copy/${f##*/}" || same=no
+  if ! { [ -f "$f" ] && [ -f "$tmp/index-copy/${f##*/}" ] && cmp -s "$f" "$tmp/index-copy/${f##*/}"; }; then
+    same=no
+  fi
 done
 for f in "$tmp/index-copy"/APKINDEX.*.tar.gz; do
   [ -f "$INDEX_DIR/${f##*/}" ] || same=no

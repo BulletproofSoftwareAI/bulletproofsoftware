@@ -90,7 +90,9 @@ cd "$WORK"
 npm_config_update_notifier=false npm_config_fund=false npm_config_audit=false \
   npm ci --ignore-scripts --no-audit --no-fund
 ./node_modules/.bin/tsc -p tsconfig.json
-[ -f dist/index.js ] && [ -f dist/store-init.js ] || die "the build made no dist/index.js or dist/store-init.js"
+if ! { [ -f dist/index.js ] && [ -f dist/store-init.js ]; }; then
+  die "the build made no dist/index.js or dist/store-init.js"
+fi
 npm_config_update_notifier=false npm prune --omit=dev --ignore-scripts --no-audit --no-fund
 for dev in typescript vitest tsx fast-check; do
   [ ! -e "node_modules/$dev" ] || die "a development package survived the prune: $dev"
