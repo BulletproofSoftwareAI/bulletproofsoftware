@@ -176,10 +176,12 @@ option that changes that.
    The first line exports the four image variables, each `ghcr.io/...@sha256:<digest>`, which
    the container tests use instead of the `:dev` images. The second names the release's init
    image for the BusyBox scripts test, which otherwise looks for the `:dev` init image and fails
-   on a machine that has none. The third fetches the images and the stores. The run's last line must have the shape `<N> passed, <M> warnings in <S>s
-   (<H:MM:SS>)`, with no `failed` and no `error` in it; on arm64 the suite took about 1 h 17 min,
-   on amd64 its time is not measured. With any `failed` or `error`, do not publish: follow "If a
-   run fails after it pushed". None of this has been run yet against pushed images.
+   on a machine that has none. The third fetches the images and the stores. Read the run's last
+   line: it must say how many passed and have no `failed` and no `error` in it. Its other words
+   change with what ran (`skipped`, `warnings` and the time may or may not be there), so look for
+   those two words rather than for a set form. On arm64 the suite took about 1 h 17 min; on amd64
+   its time is not measured. With any `failed` or `error`, do not publish: follow "If a run fails
+   after it pushed". None of this has been run yet against pushed images.
 2. Open the draft release on GitHub, read `notes.md` and `licences.md`, press "Publish release".
    That creates the tag `v<version>`; the script never creates or pushes a tag.
 3. On GitHub, Packages: confirm each of the four packages is private (GitHub's default for a

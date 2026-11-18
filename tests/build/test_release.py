@@ -1662,8 +1662,10 @@ def test_the_guide_gives_the_full_amd64_run_on_the_released_digests():
                  "docker compose --env-file images.lock pull",
                  "python -m pytest -q -m container tests/container -p no:cacheprovider"):
         assert line in after, line
-    # The last line's shape, good and bad.
-    assert "`<N> passed, <M> warnings in <S>s" in after and "no `failed`" in after
+    # PR 48, finding 11: pytest's last line changes with what ran (skipped, deselected, xfailed,
+    # no warnings), so the guide asks for what must be absent from it, not for a fixed shape.
+    assert "no `failed` and no `error`" in after
+    assert "shape" not in after and "<N> passed" not in after
 
 
 def test_the_guide_says_what_to_remove_after_a_failure_once_the_draft_exists():
