@@ -99,3 +99,49 @@ The finding numbers here are the full review's own, not the early review's above
 - The limit: to check the Ollama address, the `bphome` container is on `edge`, the stack's only network with a way out, and sends one `GET <address>/api/tags` on three occasions: when step 1 of setup is posted, for the address typed there; when `bphome-admin ollama-url` runs, for the address it is given; and, since the Ollama light (Task 3.5), on every collector round for the address that is stored, about every 10 seconds (`INTERVAL_S`) for as long as the container runs. The stored address is written only by step 2 of setup, with a right code, and by `bphome-admin ollama-url`; without one the light sends nothing. Each time it is the same check: it refuses reserved and stack addresses, follows no redirect and reads at most 1 MiB in 5 seconds. Nothing else in the home app opens an outbound connection, but the network would allow it.
 - Why accepted: setup must refuse an Ollama that does not answer, the light must say when the Ollama the stack depends on stops answering, and the check has to run from inside the stack to see what the stack will see.
 - What would close it: an egress rule that lets `bphome` reach only the configured address, or a separate checker container that alone is on `edge`.
+
+## Backup and restore (Task 8.2)
+
+The commands are in [docs/backup.md](docs/backup.md). The choices behind these entries were made on 2026-11-18 and are pending the owner's review (`docs/plan.md`, the note under Task 8.2). Each entry says what the limit is, where it lives, why it is accepted and what would close it.
+
+**An archive holds every secret of the install.** (Owner to confirm.)
+
+- File: `images/init/rootfs/opt/bp/etc/backup-table`, the `init` row; `images/init/rootfs/opt/bp/lib/bpbackup/archive.py`.
+- The limit: `bp backup` saves the whole `secrets` volume, as the plan says: the Postgres superuser's password, Qdrant's key, the session key, every service token. It also holds the admin record with the password hash and the authenticator key, every database, and the user's projects. Whoever can read one archive can restore the install somewhere else and sign in to it.
+- Why accepted: a restore that did not bring the secrets back could not open the restored stores, and the plan lists `/data/secrets` in the archive. In the stack the archive is mode 0600, owned by user 7000, in the `backups` volume, whose root is 7000:7020 mode 2770. No long-running service mounts that volume or carries group 7020 (`tests/unit/test_backup_compose.py`).
+- What would close it: nothing closes it for the archive itself; encryption (next entry) limits who can use a copy.
+
+**An archive is not encrypted.** (Owner to confirm.)
+
+- File: `images/init/rootfs/opt/bp/lib/bpbackup/archive.py`.
+- The limit: the archive is a plain zstd-compressed tar. `archive get` writes it to a file on the host with the permissions of the shell that ran the command. From then on it is protected only by what the owner does with that file. Anyone who can run `docker` on the host can also read the `backups` volume directly, as they can read every other volume.
+- Why accepted: there is no key management in release one, and a passphrase typed into a container would have to travel through an argv, an environment variable or a terminal that `docker compose run` does not offer safely. `bp backup` prints the limit every time it writes an archive.
+- What would close it: encryption to a public key the owner supplies (the private key never enters the stack), or to a passphrase read from a file the owner mounts.
+
+**During a backup or a restore, the one-shots share one staging folder.**
+
+- File: `compose.yaml`, the tools profile; `images/init/rootfs/opt/bp/lib/bpbackup/layout.py` (`MODE_DIR`, `MODE_PART`).
+- The limit: the stack's rule is that a container reads only its own secrets directory and its own volume. While `backup` runs, each exporter writes its part into `/backups/.staging`, and every part is mode 0640 with group 7020. While `restore` runs, the unpacked parts are in `/backups/.restore` in the same way. Every one-shot of the `tools` profile carries group 7020. So for the length of a run, the one-shot that runs as the home app's user could read the part that holds every secret, and so on for each pair. The one-shots are the init image running `/opt/bp/bin/bp` (two are the pinned Postgres image running a script written in `compose.yaml`); none runs a service's code, none has a published port, and all but the four that talk to a store have no network. The parts are removed when the archive is written, and a killed run's leftovers are removed by the next run; until then they stay in the volume.
+- Why accepted: no container may be root and none may start another, so the parts must meet in a place every exporter can write and the assembler can read. A folder per exporter with its own group would need one new group per service and would still let the assembler read everything.
+- What would close it: an assembler that pulls each part over a socket, or one group per exporter.
+
+**The tools mount more than a service does.**
+
+- File: `compose.yaml`, the tools profile; `tests/unit/test_backup_compose.py` (`SECRET_MOUNTS`); `tests/unit/test_compose_config.py` (`VOLUME_WRITER_EXCEPTIONS`).
+- The limit: these one-shots, and only these, go beyond "a container mounts only its own secrets directory and writes only its own volume". `backup-init` mounts the whole `secrets` volume read-only and `restore-init` mounts it read-write, both as user 7000 (init's own user). `backup-postgres` and `restore-stores-postgres` mount Postgres's secrets directory, as Postgres's user, to connect as the superuser. `backup-qdrant` and `restore-stores-qdrant` mount first start's copy of Qdrant's key, as first start's user. `restore-event-router`, `restore-bphome` and `restore-workspace` mount that service's volume read-write, as that volume's own user. `doctor` mounts every volume read-only as a user that can read none of them. Each is a named row in a test table with its reason; a tool outside the table, or a row for a service that is not a profile-gated one-shot, fails the offline suite.
+- Why accepted: these are the mounts backup and restore consist of. Each tool has the user of the data it handles and no more.
+- What would close it: nothing is planned.
+
+**The Postgres superuser's password is written to a file on tmpfs in two one-shots.**
+
+- File: `compose.yaml`, `backup-postgres` and `restore-stores-postgres`.
+- The limit: `pg_dump`, `pg_restore` and `psql` need the superuser. The script copies the password from its file into `/tmp/pgpass` (mode 0600, tmpfs, gone when the container exits) with the shell's own `printf`, checks its shape there, and points the clients at it with `PGPASSFILE`. The path is in the environment; the value is in no argv and no environment variable (`tests/unit/test_backup_compose.py` runs both scripts against stand-ins that record how each client was started).
+- Why accepted: it is the same technique the `postgres` service already uses for its first-start step.
+- What would close it: a backup role with only the rights `pg_dump` needs. A restore still needs the superuser.
+
+**A restore trusts what the archive's manifest says about itself, after checking it.**
+
+- File: `images/init/rootfs/opt/bp/lib/bpbackup/archive.py`, `strictar.py`, `files.py`, `restore.py`.
+- The limit: an archive is read as hostile. Absolute names, `.` and `..`, links, devices, FIFOs, pax headers, members the manifest does not list, a wrong size or SHA-256, too many members, too many bytes, and a newer version are all refused before anything is unpacked, and every target must be empty before any is written (`tests/unit/test_backup_archive.py`). But the hashes are inside the archive, so they show that it is intact, not who made it. Someone who can put a crafted archive into the `backups` volume, and have the owner restore it into an empty install, chooses that install's secrets, admin record and data. The dumps are loaded by `pg_restore` as the superuser and the snapshots by Qdrant: a crafted dump can run SQL as the superuser, and a crafted snapshot is parsed by Qdrant.
+- Why accepted: the same person could write the volumes directly; a restore is as trusted as the archive's source. `archive put` prints the archive's SHA-256 (and `restore-begin` writes it to its log), which the owner can compare with the line the backup printed.
+- What would close it: a signature over the manifest, checked against a key that is not in the archive.

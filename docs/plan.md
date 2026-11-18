@@ -1108,6 +1108,21 @@ Tests:
   - `test_backup_restore_into_fresh_volume_roundtrip`;
   - `test_status_matches_home_lights`.
 
+> **Note, 2026-11-18: how Task 8.2 was built.** The plan gives no recommended option for the choices below. They were **made autonomously on 2026-11-18, pending Marc's review**. `docs/backup.md` is the owner's guide; `SECURITY.md`, "Backup and restore", lists what is accepted.
+>
+> 1. **Where `bp` lives.** `/opt/bp/bin/bp` in the init image runs backup, restore, the archive commands and doctor. `bp status` is `/opt/bp/libexec/bp` in the python-services image, because the lights live in the home app. The owner runs each with one `docker compose` command; every tool is a one-shot behind the compose profile `tools`, which `docker compose up -d` never starts.
+> 2. **Where the archive goes.** A new named volume `backups` (the plan's `/data/backups`): root 7000:7020, mode 2770. Group 7020, "backup", is new; only the tools carry it. (7009 was the first choice; 7009 to 7017 are taken by pull request 39.) The archive is `bp-<version>-<utc>.tar.zst`, mode 0600, user 7000. zstd is Python 3.14's own `compression.zstd`: no new package.
+> 3. **One row per service.** `images/init/rootfs/opt/bp/etc/backup-table`, `<service> <kind> <target>`. A compose volume or service without a row fails the offline suite.
+> 4. **Methods.** Postgres: `pg_dump` per database from a one-shot on the pinned Postgres image, with a pgpass file on tmpfs. Qdrant: a snapshot per collection, one at a time. SQLite: the online backup. Files: a tar by the owner's user; a link, a special file or a file of another user stops the backup.
+> 5. **Scope.** Saved: `secrets`, every Postgres database, every Qdrant collection, `event-router-data`, `bphome-data`, `work`. The plan's line above names `/data/home` and `/data/claude`; on main these are `bphome-data` and nothing yet (Claude Code is a follow-up row). `work` is saved because "backup covers every volume" and losing the user's projects is the worse error. Not saved, each with its reason in the table: `valkey-data` (**Needs Marc**), `state`, the raw store folders. Follow-up rows: metrics-engine, runtime-security, compliance, memory, Claude Code.
+> 6. **Archive protection.** No encryption in this release (**Needs Marc**).
+> 7. **Restore.** Only into fresh volumes; the archive is read as hostile; a newer version is refused. It is two commands: `restore` puts the secrets and the file volumes back before anything has started, `restore-stores` starts init, the stores and first start and loads the dumps and snapshots. This differs from the first sketch in one point: the file volumes go back in the first command, with the secrets, not after the stores, so that every target is checked for freshness before any is written. The one-writer rule is not loosened: each tool that writes a volume is a named exception row.
+> 8. **`bp status`** prints `health.collect`, the page's own view, as `<name>: <colour> (<reason>)`; exit 0 when all are green.
+> 9. **`bp doctor`** prints the bind-mount check, Docker's memory against the design's 8 GB (it warns below 7.2 GiB, a choice made here), its own cgroup limits, and where to read the Ollama light. What it cannot check it says.
+> 10. **Version.** One build argument `BP_VERSION`, written to `/opt/bp/etc/version` in every own image; `dev.env` sets `0.0.0-dev`. A build without it fails. Task 8.1 and the release pipeline use the same file and argument.
+>
+> **Open for Marc:** a symbolic link in `work` stops the backup (item 4), and project folders often hold links; whether to save links as links is his call. Postgres roles are not in a dump; the stack's own are made again from the restored secrets.
+
 ---
 
 ### Task 8.3: Update banner and release flow (the owner, 2026-11-07: "Great")

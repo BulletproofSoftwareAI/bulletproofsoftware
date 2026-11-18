@@ -103,3 +103,56 @@ Do not add `-u`: the command refuses to run as another user than the home app's 
 `docker compose up -d` no longer waits for `firststart`: it returns once the front door is up, while first start may still be running. `docker compose ps -a` shows `firststart` as exited with code 0 when it is done. The sample output above was recorded on 2026-11-16, before this change: its two last lines (`firststart Waiting`, `Exited`) come from that wait and have not been recorded again.
 
 The offline tests run with `python -m pytest -m "not container"`. The container tests (`-m container`) start their own `bp-test-*` stacks from the `:dev` images.
+
+## Backup, restore, status and doctor
+
+Four commands (plan Task 8.2). [docs/backup.md](docs/backup.md) has each one in full: what is in an archive, what is not and why, every line you see, and what a refusal means. A development checkout uses `--env-file dev.env` in place of `--env-file images.lock`.
+
+Back up the running stack. The archive, `bp-<version>-<UTC time>.tar.zst`, goes into the `backups` volume:
+
+```sh
+docker compose --env-file images.lock --profile tools run --rm backup
+```
+
+```
+bp backup: wrote bp-1.4.0-20261118T110640Z.tar.zst (48211 bytes) to the backups volume
+```
+
+The archive holds every secret of the install and is not encrypted ([SECURITY.md](SECURITY.md), "Backup and restore"). A project folder that holds a symbolic link stops the backup; the command names the link.
+
+Copy an archive out of the volume, or into the volume of another install:
+
+```sh
+docker compose --env-file images.lock --profile tools run --rm -T archive get bp-1.4.0-20261118T110640Z.tar.zst > bp-1.4.0-20261118T110640Z.tar.zst
+docker compose --env-file images.lock --profile tools run --rm -T archive put bp-1.4.0-20261118T110640Z.tar.zst < bp-1.4.0-20261118T110640Z.tar.zst
+```
+
+Restore into an install whose volumes are empty, in two commands, then start the stack. A volume that holds anything is refused and nothing is changed:
+
+```sh
+BP_RESTORE_FILE=bp-1.4.0-20261118T110640Z.tar.zst docker compose --env-file images.lock --profile tools run --rm restore
+docker compose --env-file images.lock --profile tools run --rm restore-stores
+docker compose --env-file images.lock up -d
+```
+
+The last line of the second command is:
+
+```
+bp restore: the restore of bp-1.4.0-20261118T110640Z.tar.zst is complete; start the stack: docker compose --env-file images.lock up -d
+```
+
+Print every light of the home page, one per line as `<name>: <colour> (<reason>)`:
+
+```sh
+docker compose --env-file images.lock exec -T bphome /opt/bp/libexec/bp status
+```
+
+```
+postgres: green (ok: bp_health logged in and ran SELECT 1)
+```
+
+Check the volumes, the memory Docker offers and this container's limits:
+
+```sh
+docker compose --env-file images.lock --profile tools run --rm doctor
+```
