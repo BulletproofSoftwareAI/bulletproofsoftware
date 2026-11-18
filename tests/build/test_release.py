@@ -1668,6 +1668,17 @@ def test_the_guide_gives_the_full_amd64_run_on_the_released_digests():
     assert "shape" not in after and "<N> passed" not in after
 
 
+def test_the_push_race_limit_says_it_is_detected_and_how_it_could_be_closed():
+    # PR 48, finding 4: the race is not beyond this script; it is detected before signing and
+    # could be closed with a run-only tag and imagetools create, not done in the first release.
+    text = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
+    limit = text.split("**A second build of the same version", 1)[1].split("\n- ", 1)[0]
+    assert "cannot be removed" not in limit
+    for words in ("before anything is signed", "a tag only this run uses",
+                  "`docker buildx imagetools create`", "not done in the first release"):
+        assert words in limit, words
+
+
 def test_the_guide_says_what_to_remove_after_a_failure_once_the_draft_exists():
     text = DOC.read_text(encoding="utf-8")
     section = text.split("## If a run fails after it pushed", 1)[1].split("\n## ", 1)[0]
