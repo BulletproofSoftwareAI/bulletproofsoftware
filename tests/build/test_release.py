@@ -1516,3 +1516,18 @@ def test_the_guide_says_what_to_remove_after_a_failure_once_the_draft_exists():
     section = text.split("## If a run fails after it pushed", 1)[1].split("\n## ", 1)[0]
     for word in ("draft", "signature", ".sig", "Rekor", "tag"):
         assert word in section, word
+
+
+def test_the_guides_package_commands_name_the_registry_the_script_pushes_to():
+    # Review of the follow-up, finding 3: ghcr.io/<owner>/ is the owner's own login, here a
+    # user account; the deletion commands must address that same owner's packages.
+    registry = re.search(r"^REGISTRY=(\S+)$", SCRIPT.read_text(), re.M).group(1)
+    host, owner, prefix = registry.split("/")
+    assert host == "ghcr.io" and prefix == "bulletproofsoftware-"
+    text = DOC.read_text(encoding="utf-8")
+    paths = re.findall(r"/(users/[^/\s`]+|user|orgs/[^/\s`]+)/packages/container/([^/\s`]+)", text)
+    assert paths, "the guide names no package path"
+    for account, package in paths:
+        assert account in (f"users/{owner}", "user"), account
+        assert package.startswith(prefix), package
+    assert f"github.com/{owner}?tab=packages" in text

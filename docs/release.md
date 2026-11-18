@@ -189,15 +189,24 @@ cause and run it again. After a push it ends with one line naming every tag it p
 tags must go before the next attempt, because the next run would push the same version again
 over them, and a user could pull them meanwhile.
 
-- **Delete each pushed tag.** On GitHub, open the organisation's Packages, open the package (for
-  example `bulletproofsoftware-init`), find the version tagged `1.0.0` and delete that version.
-  The same with the GitHub CLI, using a key that also has the `delete:packages` scope: list the
-  versions with `gh api /orgs/BulletproofSoftwareAI/packages/container/bulletproofsoftware-init/versions`,
-  take the `id` of the one whose `metadata.container.tags` holds `1.0.0`, and send a DELETE
-  request for `/orgs/BulletproofSoftwareAI/packages/container/bulletproofsoftware-init/versions/<id>`
-  with `gh api --method`. Neither way has been tried yet, and the menu names on GitHub's page
-  are not checked. Deleting the tagged version leaves the per-platform manifests behind as
-  untagged versions; they can be deleted the same way or left.
+- **Delete each pushed tag.** The images go to `ghcr.io/bulletproofsoftware-ai/`, the
+  namespace of the GitHub **user** account `bulletproofsoftware-ai` (not of the organisation
+  `BulletproofSoftwareAI`, which holds the repository; which of the two should own the packages
+  is yours to decide, and changing it changes `REGISTRY` in `build/release.sh` and every image
+  name). So the packages are on that user's page, `github.com/bulletproofsoftware-ai?tab=packages`:
+  signed in as that user, open the package (for example `bulletproofsoftware-init`), find the
+  version tagged `1.0.0` and delete that version.
+  The same with the GitHub CLI, signed in as that user with a key that has the `read:packages`
+  and `delete:packages` scopes: list the versions with
+  `gh api --paginate /user/packages/container/bulletproofsoftware-init/versions`, take the `id` of
+  the one whose `metadata.container.tags` holds `1.0.0`, and send a DELETE request for
+  `/user/packages/container/bulletproofsoftware-init/versions/<id>` with `gh api --method`.
+  (From another account, the paths are `/users/bulletproofsoftware-ai/packages/container/bulletproofsoftware-<role>/versions`
+  and `/users/bulletproofsoftware-ai/packages/container/bulletproofsoftware-<role>/versions/<id>`, and that account
+  needs admin rights on the package.) These four endpoints and the two scopes are as GitHub's
+  REST reference for packages states them (read 2026-11-18); neither way has been tried yet,
+  and the menu names on GitHub's page are not checked. Deleting the tagged version leaves the
+  per-platform manifests behind as untagged versions; they can be deleted the same way or left.
 - **When the run got further**, as far as the signatures or the draft, or when the amd64 run
   above failed after it: also
   - delete the **draft release** on GitHub (Releases, the draft `v1.0.0`, its delete button);
