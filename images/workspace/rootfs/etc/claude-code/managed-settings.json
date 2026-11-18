@@ -22,6 +22,7 @@
     "HTTP_PROXY": "http://egress:8180",
     "http_proxy": "http://egress:8180",
     "PATH": "/usr/local/bin:/usr/bin:/bin",
+    "SHELL": "/bin/sh",
     "LD_PRELOAD": "",
     "LD_LIBRARY_PATH": "",
     "LD_AUDIT": "",
@@ -29,6 +30,8 @@
     "ENV": "",
     "SHELLOPTS": "",
     "PS4": "",
+    "CLAUDE_CODE_SHELL_PREFIX": "",
+    "CLAUDE_CODE_SHELL": "",
     "PYTHONPATH": ""
   },
   "hooks": {

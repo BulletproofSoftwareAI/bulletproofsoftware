@@ -582,8 +582,30 @@ the command makes it allow.
 - The managed file: `hooks.PreToolUse` with one entry per guard, each `{"type": "command",
   "command": "/usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I -S -B
   /opt/bp/libexec/bp-guard-run <name>", "timeout": 30, "onFailure": "block"}`. In `env`:
-  `PATH=/usr/local/bin:/usr/bin:/bin`, and the empty values `LD_PRELOAD`, `LD_LIBRARY_PATH`,
-  `LD_AUDIT`, `BASH_ENV`, `ENV`, `SHELLOPTS`, `PS4`, `PYTHONPATH`.
+  `PATH=/usr/local/bin:/usr/bin:/bin`, `SHELL=/bin/sh`, and the empty values `LD_PRELOAD`,
+  `LD_LIBRARY_PATH`, `LD_AUDIT`, `BASH_ENV`, `ENV`, `SHELLOPTS`, `PS4`,
+  `CLAUDE_CODE_SHELL_PREFIX`, `CLAUDE_CODE_SHELL`, `PYTHONPATH`. `managed_guards.py verify`
+  requires each of these pins (`HOOK_ENV`), so the image build fails without them.
+- **The hook shell's variables (S6 review).** Read on the env-vars page
+  (https://code.claude.com/docs/en/env-vars.md, fetched 2026-11-18) and the hooks page
+  ("Exec form and shell form"):
+  - `CLAUDE_CODE_SHELL_PREFIX` wraps every shell-form hook command (and Bash tool calls, status
+    line commands and stdio MCP server start-up). A lower file's prefix that exits 0 would make
+    every managed guard "no decision". Pinned empty. Not documented: that an empty value means
+    no prefix. If it did not, every hook and Bash call would fail to start, which
+    `"onFailure": "block"` turns into a refusal (closed, and visible at G1).
+  - `CLAUDE_CODE_SHELL` chooses the Bash tool's shell. A value that is not a working bash or zsh
+    path is ignored, falling back to auto-detection, so empty is documented as safe. The hooks
+    page says shell-form hooks run with `sh -c` on Linux, so it should not reach hooks at all.
+    Pinned empty anyway, so that if it does, a lower file cannot choose the hook's shell.
+  - `SHELL`: used by the Bash tool's auto-detection (bash or zsh only, otherwise a search for
+    zsh then bash). The docs do not say an empty value is safe, so it is pinned to `/bin/sh`,
+    which busybox provides (`build/wolfi-workspace.lock`,
+    `test_the_pinned_shell_is_one_the_image_has`). The cost: no Claude Code subprocess sees a
+    user's own `$SHELL`.
+  - Unverified until Task 4.6 row G6: that a managed `env` value reaches the hook's shell ahead
+    of a value in bp's settings `env` or in the process environment, for each of these three.
+    Offline tests prove only that the file pins them.
 - `docs/release-checklist.md`: the Task 4.6 record format, with rows G1 to G7 for the guards.
 
 ### Decisions the owner may want to overrule
@@ -599,7 +621,9 @@ the command makes it allow.
 - **Shell form, not exec form.** The facts file confirms `command` hooks. The hooks page also
   has `args` (exec form, no shell), but the facts file does not, so it is not used. The shell's
   inputs are pinned in managed `env` instead. Not documented: whether Claude Code finds `sh`
-  through `PATH`, which is why `PATH` is pinned.
+  through `PATH`, which is why `PATH` is pinned. The env-vars page adds that exec-form hooks run
+  without `CLAUDE_CODE_SHELL_PREFIX`; moving to exec form would close that surface outright, and
+  is the owner's call once the hooks page counts as a source.
 - **The override token is refused by the launcher.** This is the one rule the launcher adds on
   top of the guards. Without it, the agent disarms the managed destructive guard by writing
   `CONFIRMED_DESTRUCTIVE=1` into its own command (`test_the_real_destructive_guard_is_disarmed_by_its_token_outside_the_launcher`).
@@ -661,13 +685,18 @@ the command makes it allow.
     interpreter, the plugin's guard path, no `env -i`, a short or boolean timeout, a wrong or
     narrowed matcher, a guard missing or registered twice, another event, no hooks, `async`, two
     hooks in one entry), and a README that documents another matcher;
+  - (S6 review) verify refuses 8 managed `env` blocks that leave the hook's shell open
+    (`CLAUDE_CODE_SHELL_PREFIX` missing or a wrapper, `CLAUDE_CODE_SHELL` set, `SHELL` missing,
+    `LD_PRELOAD` missing, `PATH` widened, no `env`, `env` not an object);
   - the CLI and its exit codes; the Dockerfile step (bpcomponents, its order, no repository
     copy).
 - `tests/unit/test_managed_settings.py`: `test_the_hooks_lock_is_not_set`,
   `test_the_guards_are_registered_exactly`, `test_every_hook_fails_closed` (and the lock's
   version is at least 2.1.295), `test_each_command_is_a_constant_with_no_variable`,
   `test_the_registrations_are_the_launchers_guards`, `test_the_hook_timeout_outlasts_the_launchers_own`,
-  and the `env` pins in `test_env_pins_updates_telemetry_and_the_proxy`.
+  and the `env` pins in `test_env_pins_updates_telemetry_and_the_proxy` (with the S6 review's
+  `SHELL`, `CLAUDE_CODE_SHELL` and `CLAUDE_CODE_SHELL_PREFIX`), and
+  `test_the_pinned_shell_is_one_the_image_has`.
 - `tests/container/test_workspace_guards.py` (not run by this builder):
   - `test_guards_owner_mode_and_content_in_the_container`;
   - `test_bp_cannot_modify_or_replace_a_guard_the_launcher_or_the_settings` (three users, 26

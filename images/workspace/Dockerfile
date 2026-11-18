@@ -229,7 +229,8 @@ assert isinstance(d, dict) and d, "the managed file is not a JSON object"' "$f";
 # guard, launcher or directory up to / that is not root's with the exact mode (0644, 0755, 0755)
 # or is a link, a launcher whose constants name another interpreter, directory or guard, and a
 # managed hook list that does not start exactly the launcher's guards with the matcher
-# governance's guards/README.md documents for each.
+# governance's guards/README.md documents for each, and a managed env that does not pin the
+# hooks' shell variables (PATH, SHELL, CLAUDE_CODE_SHELL, CLAUDE_CODE_SHELL_PREFIX, the loader's).
 RUN --mount=type=bind,from=bpcomponents,source=governance,target=/tmp/bp-governance \
     --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
     set -eu; \

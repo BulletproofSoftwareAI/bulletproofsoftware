@@ -31,7 +31,10 @@ Usage:
       - etc/claude-code/managed-settings.json registers each of the launcher's guards exactly
         once, under PreToolUse, with the matcher governance's guards/README.md documents for it,
         the one constant command COMMAND, a timeout longer than the launcher's own limit, and
-        "onFailure": "block", and registers no other hook.
+        "onFailure": "block", and registers no other hook;
+      - the managed `env` pins each variable of HOOK_ENV to its value (the hook shell's PATH,
+        SHELL, CLAUDE_CODE_SHELL and CLAUDE_CODE_SHELL_PREFIX, and the loader and shell
+        start-up variables), so no lower settings file can choose, wrap or load the hooks' shell.
       So none of the image's users (7300, 7400, 7401) can change a guard, the launcher or the
       directories they are in, a guard copy is byte for byte governance's at the locked commit,
       and the managed file starts exactly the launcher on exactly the shipped guards.
@@ -67,6 +70,16 @@ EVENT = "PreToolUse"
 COMMAND = ("/usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I -S -B "
            + LAUNCHER + " {name}")
 HOOK_KEYS = {"type", "command", "timeout", "onFailure"}
+# What a managed hook command meets before `env -i` clears it, pinned in the managed `env`
+# (which overrides the same variable from the shell and from every lower settings file): the
+# shell's PATH, SHELL and CLAUDE_CODE_SHELL (both pinned so neither can choose a shell), the
+# wrapper CLAUDE_CODE_SHELL_PREFIX (it wraps every shell-form hook command; env-vars page), and
+# what could load code into that shell or into /usr/bin/env.
+HOOK_ENV = {
+    "PATH": "/usr/local/bin:/usr/bin:/bin", "SHELL": "/bin/sh", "LD_PRELOAD": "",
+    "LD_LIBRARY_PATH": "", "LD_AUDIT": "", "BASH_ENV": "", "ENV": "", "SHELLOPTS": "", "PS4": "",
+    "CLAUDE_CODE_SHELL_PREFIX": "", "CLAUDE_CODE_SHELL": "", "PYTHONPATH": "",
+}
 DIR_MODE = 0o755
 FILE_MODE = 0o644
 LAUNCHER_MODE = 0o755
@@ -229,6 +242,14 @@ def read_managed(path: Path) -> dict:
     return doc
 
 
+def check_env(managed: dict) -> list:
+    env = managed.get("env")
+    if not isinstance(env, dict):
+        return ["the managed env is not one object, so nothing pins the hooks' shell"]
+    return [f"the managed env does not pin {name} to {value!r} (it has {env.get(name)!r})"
+            for name, value in HOOK_ENV.items() if env.get(name) != value]
+
+
 def check_registration(managed: dict, guards: dict, launcher_limit: float,
                        documented: dict) -> list:
     bad = []
@@ -310,8 +331,10 @@ def verify(staged: Path, root: Path, plan: Path, owner: int = 0) -> list:
                 or not set(guards.values()) <= set(FILES):
             bad.append(f"the launcher's guards {guards!r} are not among {list(FILES)}")
         else:
+            managed = read_managed(at(root, MANAGED))
+            bad += check_env(managed)
             limit = float(consts.get("TIMEOUT_S", 0)) + 2 * float(consts.get("REAP_S", 0))
-            bad += check_registration(read_managed(at(root, MANAGED)), guards, limit,
+            bad += check_registration(managed, guards, limit,
                                       documented_matchers(staged / "guards" / "README.md"))
     return bad
 
