@@ -253,15 +253,17 @@ def test_totp_secret_shown_once(stub_stack):
     """The key is on the one answer to step 1: a reload says the setup was interrupted and
     drops it, a wrong code's page does not hold it, and after setup no page, no log and no
     process's command line or environment does. Only a browser's own navigation drops the
-    setup (the review's finding 5): the same GET without the Sec-Fetch headers of one says
-    the same, shows no key, sets no cookie and leaves the setup as it is."""
+    setup (the review's finding 5): the same GET without the Sec-Fetch headers of one shows
+    no key, sets no cookie, leaves the setup as it is and says so ("Setup is still open.",
+    not "Setup was interrupted.")."""
     stack = stub_stack
     status, page, cookie, token = stack.setup_step1(secrets.token_urlsafe(18))
     dropped = stack.key_on(page)
     assert status == 200 and dropped and 'class="qr-code"' in page
     jar = {"Cookie": f"bp_csrf={cookie}"}
     status, headers, kept = stack.fetch("GET", "/setup", jar, session=False)
-    assert status == 200 and "Setup was interrupted." in kept and "Start again" in kept
+    assert status == 200 and "Setup is still open." in kept and "Start again" in kept
+    assert "Start again only if that page is lost." in kept and "interrupted." not in kept
     assert stack.key_on(kept) is None and 'class="qr-code"' not in kept
     assert not any(name.lower() == "set-cookie" for name, _ in headers), \
         "a GET that is no navigation set a cookie"
@@ -269,6 +271,7 @@ def test_totp_secret_shown_once(stub_stack):
         "GET", "/setup", {**jar, "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document",
                           "Sec-Fetch-Site": "same-origin"}, session=False)
     assert status == 200 and "Setup was interrupted." in reload and "Start again" in reload
+    assert "Start again to get a new one." in reload and "still open" not in reload
     assert stack.key_on(reload) is None and 'class="qr-code"' not in reload
     status, headers, body = stack.setup_step2(cookie, token, stack.next_code(dropped))
     assert (status, said(body)) == (400, TIMED_OUT)

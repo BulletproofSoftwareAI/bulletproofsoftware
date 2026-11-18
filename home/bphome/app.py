@@ -90,7 +90,8 @@ from . import gate as gates
 from . import health
 from . import sessions as session_cookies
 from .audit import Audit
-from .auth import Auth, HashFailed, PasswordError, StepNotRecorded, WrongCode, sign_in
+from .auth import (Auth, HashFailed, PasswordError, StepNotRecorded, WrongCode,
+                   accept_sign_in, refuse_sign_in, sign_in)
 from .collector import Collector, ProbeError
 from .gate import (AUTH_CHECK, AUTH_READY, LOGIN_PATH, LOGOUT_PATH, SETUP_PATH, Access, Gate,
                    GateMiddleware)
@@ -237,7 +238,14 @@ OLLAMA_HINT = ("The address your Ollama answers on, for example "
                "http://host.docker.internal:11434")
 PASSWORDS_DIFFER = "The two passwords differ."
 SETUP_TIMED_OUT = "Setup timed out. Start again."
+# A setup that ended between its steps: the heading, and what to do next.
 SETUP_INTERRUPTED = "Setup was interrupted."
+SETUP_INTERRUPTED_NEXT = ("The page with the authenticator code is shown once. Start again to "
+                          "get a new one.")
+# A setup that a GET of /setup met and kept: it has not ended, so the page does not say so.
+SETUP_STILL_OPEN = "Setup is still open."
+SETUP_STILL_OPEN_NEXT = ("Finish it on the page where you started it. Start again only if "
+                         "that page is lost.")
 SETUP_NOT_SAVED = ("Setup could not be saved: the home app cannot write its data directory. "
                    "Run docker compose logs bphome.")
 HASH_FAILED = ("The password could not be hashed. Try again; if it happens again, run docker "
@@ -463,7 +471,8 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         a password."""
         return form_page("setup_form.html", SETUP_PATH, SETUP_TITLE, status=status,
                          message=message, address=address, interrupted=interrupted,
-                         interrupted_line=SETUP_INTERRUPTED, password_hint=PASSWORD_HINT,
+                         interrupted_line=SETUP_INTERRUPTED,
+                         interrupted_next=SETUP_INTERRUPTED_NEXT, password_hint=PASSWORD_HINT,
                          ollama_hint=OLLAMA_HINT)
 
     def code_page(bound: str, shown: setupform.Pending | None = None,
@@ -587,10 +596,11 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         if pending.get(bound, clock()) is None:
             return setup_form()
         # A setup between its steps, met again by a GET. Its key was shown once and is not
-        # shown again; the page says the setup was interrupted and offers "Start again".
+        # shown again; the page offers "Start again" and says which of the two happened.
         if request.method == "GET" and csrf.is_navigation(request.headers.items()):
             # The browser's own navigation (a reload, the back button, the address typed
-            # in): the setup is dropped here, and the button leads to a new form.
+            # in): the setup is dropped here, the page says it was interrupted, and the
+            # button leads to a new form.
             pending.discard(bound)
             return setup_form(interrupted=True)
         # Anything else that carries the cookie leaves the setup alone: an image, a frame
@@ -598,10 +608,13 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         # host), or a client that sends no Sec-Fetch header. No new cookie either, which
         # would spoil the token of the page with the code. "Start again" is bound to the
         # cookie the setup is kept under, as that page's own is; it drops the setup, and
-        # an untouched setup ends by itself (setupform.PENDING_S).
+        # an untouched setup ends by itself (setupform.PENDING_S). The setup has not ended,
+        # so the page says it is still open where it was started, not that it was
+        # interrupted.
         return page("setup_form.html", SETUP_PATH, SETUP_TITLE, nav=(),
                     csrf=csrf.token(key, bound), interrupted=True,
-                    interrupted_line=SETUP_INTERRUPTED)
+                    interrupted_line=SETUP_STILL_OPEN,
+                    interrupted_next=SETUP_STILL_OPEN_NEXT)
 
     def setup_closed(state: str, request: Request, ip: str | None,
                      now: float) -> Response | None:
@@ -746,8 +759,24 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                 # stop the lights. Locked out, nothing is hashed (auth.sign_in).
                 result = await asyncio.to_thread(sign_in, auth, limiter, log, form["password"],
                                                  form["code"], ip, now)
+            # The session is for the admin whose password and code were checked, and only
+            # while that record is still the current one: a record reset or replaced since
+            # (bphome-admin reset, a new setup) signs nobody in, and that attempt is a
+            # failed sign-in like any other: counted, logged as one, with the one answer.
+            # login-ok is written, and the address's count cleared, only here, where the
+            # session is issued. Nothing is awaited from this look at the record to the
+            # session, so no setup of this process comes in between.
+            value = None
+            if result.ok:
+                admin = gate.status()[1]
+                if admin is not None and result.admin_id is not None \
+                        and admin.admin_id == result.admin_id:
+                    accept_sign_in(limiter, log, ip, now)
+                    value = sessions.issue(result.admin_id, now)
+                else:
+                    result = refuse_sign_in(limiter, log, ip, now)
         except StoreError:
-            # The failure could not be counted or logged: nobody is signed in.
+            # The attempt could not be counted or logged: nobody is signed in.
             return notice(503, LOGIN_TITLE, SIGN_IN_UNAVAILABLE, LOGIN_PATH,
                           "Open the sign-in page")
         if result.retry_after:
@@ -756,14 +785,9 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                                  message=LOCKED_OUT.format(minutes=minutes))
             response.headers["retry-after"] = str(result.retry_after)
             return response
-        # The session is for the admin whose password and code were checked, and only
-        # while that record is still the current one: a record reset or replaced since
-        # (bphome-admin reset, a new setup) signs nobody in, with the one answer.
-        admin = gate.status()[1] if result.ok else None
-        if admin is None or result.admin_id is None or admin.admin_id != result.admin_id:
+        if value is None:
             return form_page("login.html", LOGIN_PATH, LOGIN_TITLE, status=401,
                              message=WRONG_SIGN_IN)
-        value = sessions.issue(result.admin_id, now)
         return Response(status_code=303, headers={
             "location": AFTER_SIGN_IN, "set-cookie": session_cookies.set_cookie(value)})
 

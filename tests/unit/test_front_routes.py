@@ -276,13 +276,31 @@ def test_no_service_is_sent_the_browser_s_cookie():
     # forward_auth question, not in a relay to the home app.
     n = len(SERVICE_ROUTES)
     assert code.count("Cookie") == n and code.count("header_up -Cookie") == n, code
-    assert not any("Cookie" in line for first, inner in rows if "bphome" in " ".join(inner)
-                   and not first.startswith("route @") for line in inner)
+
+    def cookie_lines_to_home(rows: list[tuple[str, list[str]]]) -> list[str]:
+        """The lines that name Cookie in a statement that asks or relays to the home app.
+        The service routes are left to the loop below: their question to the home app is
+        their first four lines, and their own relay is where the header is removed."""
+        return [line for first, inner in rows if "bphome" in " ".join([first, *inner])
+                and not first.startswith("route @") for line in [first, *inner]
+                if "Cookie" in line]
+
+    assert cookie_lines_to_home(rows) == []
     for first, inner in rows:
         if first.startswith("route @"):
             assert "Cookie" not in " ".join(inner[:4]), first
     # The reader can fail: a relay that passes the cookie on is another statement list.
     text = CADDYFILE.read_text()
+    # So can the line above. The question every other request is asked, /auth/check, is a
+    # statement at the top level: "bphome" is in its first line, not inside its braces.
+    check = "\t\tforward_auth bphome:8180 {\n\t\t\turi /auth/check\n"
+    assert text.count(check) == 1
+    assert cookie_lines_to_home(statements(text.replace(
+        check, check + "\t\t\theader_up -Cookie\n", 1))) == ["header_up -Cookie"]
+    relay = "\t\t\treverse_proxy bphome:8180 {\n"
+    assert text.count(relay) == 3
+    assert cookie_lines_to_home(statements(text.replace(
+        relay, relay + "\t\t\t\theader_up -Cookie\n"))) == ["header_up -Cookie"] * 3
     passing = text.replace("reverse_proxy event-router:8180 {\n\t\t\t\theader_up -Cookie\n"
                            "\t\t\t}\n", "reverse_proxy event-router:8180\n", 1)
     assert passing != text
