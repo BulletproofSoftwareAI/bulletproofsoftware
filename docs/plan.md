@@ -741,6 +741,18 @@ Revision 7's calls are this task's spec; this text summarises them.
     nothing listens. compose passes `BP_OLLAMA_URL: ${BP_OLLAMA_URL:-}` to front only; the
     README says, in one sentence, to set it in the `--env-file` (no settings page,
     Revision 9). The relay has no light: its state is its log line.
+  - As built after the merge of Milestone 3 (2026-11-18; decision made autonomously on
+    2026-11-18, pending the owner's review; docs/design.md, "The Ollama relay after
+    Milestone 3"): Milestone 3 made `-front` Caddy alone, so the relay is the one service of
+    its own container, `-ollama-relay` (the `-python-services` image, uid 7109, no secret,
+    no volume, `edge` and `internal`). It reads `BP_OLLAMA_URL` from its environment once and
+    empties it; it binds `127.0.0.1:11434` and serves loopback peers only, behind its
+    gateway (`BP_GATEWAY_FORWARD 8180:11434`, `BP_GATEWAY_ALLOW bphome,memory,memory-dashboard`).
+    Off, it still listens: `GET /relay/status` answers "ollama-relay: off" and every other
+    request 503, and it dials nothing. memory's and memory-dashboard's launchers use
+    `http://ollama-relay:8180`. It has a light now, "Ollama relay" (green on or off), so the
+    stack has 16 lights and the page 17 with the Ollama light. `STACK_NAMES`, here and in
+    `home/bphome/ollama.py`, name every compose service, `bphome` and `ollama-relay` included.
 - **M11 The Memory panel and the "off" lines.**
   - The old branch's 9b6c57f and 407caa6 (`home/bphome/memory.py`): `GET /api/stats`, `/api/recent` and `/api/decisions` on `memory-dashboard:8180` with the read token. Search stays out, because bphome is GET-only.
   - Rekor publication shows as an amber "off" line (owner ruling), and the Memgraph probe as off. Until Task 3.5 maps amber, both are green with their text, per the shared allocations.
@@ -754,6 +766,10 @@ Revision 7's calls are this task's spec; this text summarises them.
 - **M12 Lights.** One `LightSpec` each for `memory` and `memory-dashboard` (call 6), with `test_home_shows_memory` and `test_home_shows_memory_dashboard`. The light counts in `test_event_router.py`, `test_home.py`, `test_images.py` and `test_project_band.py` move by two.
   - As built (2026-11-17): "Memory dashboard", from its gateway; 10 lights. `test_images.py`
     gains front's third longrun, `ollama-relay`, rather than a light.
+  - As built after the merge of Milestone 3 (2026-11-18): front has no s6 and no relay; the
+    relay's own container has the light "Ollama relay" (M10's as-built note above). With
+    bphome's, the stack has 16 lights, and the page 17 with the Ollama light, which /healthz
+    does not count. memory's light follows the Ollama light (`lights.NEEDS`, Milestone 3).
 - **M13 Compose rules and goldens.**
   - `test_compose_config.py`: `SERVICES`, `SECRET_DIRS`, `SERVICE_UIDS`, `LOOPBACK_PORTS`, `REACH`, `DEPENDS`, `VOLUMES`, and one mutant per block. The goldens are regenerated.
   - `tests/container/test_probe_credentials.py::test_shared_secret_copies_match`: one expected line per `shared-secrets` row, in file order. Both "healthcheck: ok: N secrets in place" counts become the rows in `etc/secrets` plus the rows in `etc/shared-secrets` plus 1.
