@@ -667,7 +667,9 @@ the command makes it allow.
     link, the wrong owner, a crash behind the guard's own catch-all (with the control that alone
     it allows), a timeout (its child is killed too), a signal, any exit status but 0, a guard's
     exit 2 with its reason, non-JSON or oversized output, an interpreter that cannot start,
-    non-JSON or oversized input, and a real process with no input.
+    non-JSON or oversized input, and a real process with no input. (S6 review) Output or input
+    holding `NaN`, `Infinity` or `-Infinity`, which Python's json reads and JSON does not, is
+    non-JSON (`parse_constant`).
   - The override token.
   - The real locked guards decide through the launcher (when governance is staged).
 - `tests/unit/test_managed_guards_build.py`:

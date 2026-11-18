@@ -107,10 +107,15 @@ def refuse(name: str, reason: str) -> Answer:
     return Answer(BLOCK, b"", f"{PROG}: {label}: blocked: {reason}\n")
 
 
+def not_json(name: str) -> None:
+    """json's NaN, Infinity and -Infinity are not JSON (Claude Code's parser refuses them)."""
+    raise ValueError(f"{name} is not JSON")
+
+
 def one_json_object(data: bytes) -> object:
     """The parsed object, or None if data is not exactly one UTF-8 JSON object."""
     try:
-        value = json.loads(data.decode("utf-8"))
+        value = json.loads(data.decode("utf-8"), parse_constant=not_json)
     except (UnicodeDecodeError, ValueError, RecursionError):
         return None
     return value if isinstance(value, dict) else None
