@@ -186,10 +186,21 @@ def test_the_header_is_compact_below_820_px_with_or_without_the_navigation():
     "bare" and shows the brand name there, which a page with the list has no room for; the
     name may shorten with an ellipsis, never widen the page. The wide layout has no rule for
     the bare rail: it is the same with and without the list."""
-    start = CSS.index("@media (max-width:820px){")
-    narrow = re.search(r"@media \(max-width:820px\)\{(.*?)\n\}", CSS, re.S).group(1)
-    wide = CSS[:start] + CSS[start + len(narrow):]
+    def split(css: str) -> tuple[str, str]:
+        """(the rules inside the 820 px block, the stylesheet without that block)."""
+        found = re.search(r"@media \(max-width:820px\)\{(.*?)\n\}", css, re.S)
+        return found.group(1), css[:found.start()] + css[found.end():]
+
+    narrow, wide = split(CSS)
+    # "wide" is the stylesheet without the whole 820 px block, its first line and its
+    # closing brace included.
+    assert len(wide) + len("@media (max-width:820px){") + len(narrow) + len("\n}") == len(CSS)
+    assert "max-width:820px" not in wide and narrow not in wide
     assert ".bare" not in wide and "grid-template-rows" not in wide
+    # The reader can fail: either rule at the top level, before or after the block, is seen.
+    for rule in (".rail.bare .brand div{display:block}\n", ".shell{grid-template-rows:auto 1fr}\n"):
+        for spoiled in (rule + CSS, CSS + rule):
+            assert split(spoiled)[0] == narrow and rule in split(spoiled)[1], rule
     assert "min-height:100vh" in block(r"(?m)^\.shell")
     shell = re.search(r"  \.shell\{([^}]*)\}", narrow).group(1)
     assert "grid-template-columns:1fr" in shell and "grid-template-rows:auto 1fr" in shell
