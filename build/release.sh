@@ -566,8 +566,11 @@ personal_one() {
         printf '%s\n' "${_hit#"$3"/}" >>"$_list"
     done <"$tmpdir/hits"
     _inside=$(wc -l <"$_list" | tr -d ' ')
+    # find's own status, not a pipeline's: a listing that failed part-way scanned too little.
+    (CDPATH='' cd -- "$3" && find .) >"$tmpdir/names" ||
+        die "The personal-data scan could not read the path names of $1 ($2); nothing was published."
     # grep -c exits 1 when it counted none; anything above that is grep failing.
-    _named=$( (CDPATH='' cd -- "$3" && find .) | grep -cE -f "$tmpdir/personal") ||
+    _named=$(grep -cE -f "$tmpdir/personal" "$tmpdir/names") ||
         [ "$?" -eq 1 ] ||
         die "The personal-data scan could not read the path names of $1 ($2); nothing was published."
     note "$1 ($2): $_inside file(s) with a match, $_named path name(s) with a match"

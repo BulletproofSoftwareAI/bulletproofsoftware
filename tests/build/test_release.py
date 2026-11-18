@@ -738,6 +738,16 @@ def test_personal_data_patterns_inside_the_repo_are_refused(world):
     assert "scrub" not in code().replace("BP_SCRUB_PATTERNS", "").lower()  # no default path
 
 
+def test_a_path_name_listing_that_fails_part_way_stops_the_personal_data_scan(checked):
+    # Review round 1, finding 9: find lists some names, then fails (an unreadable folder).
+    (checked.bin / "find").unlink()
+    stub(checked.bin / "find", f'"{shutil.which("find")}" "$@"\n'
+                               '[ "${1-}" = . ] && exit 3\nexit 0\n')
+    proc = run(checked, "personal")
+    assert proc.returncode == 1 and "could not read the path names" in proc.stderr
+    assert not (checked.work / "passed" / "personal").exists()
+
+
 def test_pipeline_blocks_on_an_sbom_without_packages(world):
     (world.stub / "sbom.json").write_text(sbom(packages=0))
     proc = publish_run(world)
