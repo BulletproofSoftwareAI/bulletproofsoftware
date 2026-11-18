@@ -277,8 +277,11 @@ imports `bphome.setupform` instead.
   did not parse is not shown again (it may hold a credential), and a password never is.
 - The fifth wrong code ends the setup in progress with "Setup timed out. Start again."
 - A setup in progress is found by the `bp_csrf` cookie step 1 was posted with, and step 2 is
-  bound to that cookie (no new one is set), so a reload of `/setup` in that browser drops it;
-  another browser's `GET /setup` does not.
+  bound to that cookie (no new one is set). In that browser "Start again", or the browser's own
+  same-origin navigation to `/setup` (a reload, the back button, the address typed in), drops
+  it; any other `GET` with that cookie keeps it, and another browser's `GET /setup` does not
+  touch it. The rule is the `csrf.is_navigation` row of "Low findings of the two reviews"
+  below, which replaced "a reload of `/setup` in that browser drops it".
 - `reset` writes its audit line before it removes anything, and removes nothing when the line
   cannot be written. Both commands refuse to run as another user than the data directory's
   owner. The audit line a command writes is also the last line it prints.
