@@ -232,6 +232,25 @@ def test_the_light_runs_the_setup_check_itself():
         assert f"import {name}" not in source and f"from {name}" not in source, name
 
 
+def test_security_md_names_the_light_s_request_and_its_interval():
+    """Review finding 3: SECURITY.md asks the owner to accept the home app's outbound
+    request, so it says when the request goes out. Since this task that is also every
+    collector round, for the stored address: the entry names the light, the interval and
+    the constant it is read from, and the two older sentences that said "only at setup or
+    through bphome-admin" are gone."""
+    text = (Path(__file__).resolve().parents[2] / "SECURITY.md").read_text()
+    start = text.index("**The home app makes one kind of outbound request")
+    end = text.find("\n**", start + 1)
+    entry = text[start:end if end != -1 else len(text)]
+    assert collector_module.INTERVAL_S == 10.0
+    assert Collector([], None).interval == collector_module.INTERVAL_S
+    assert f"every {collector_module.INTERVAL_S:g} seconds" in entry, entry
+    assert "`INTERVAL_S`" in entry and "`home/bphome/collector.py`" in entry, entry
+    assert "`home/bphome/health.py`" in entry and "`ollama_source`" in entry, entry
+    assert "at setup and when `bphome-admin ollama-url` runs. The check" not in text
+    assert "it runs only before setup or through `bphome-admin`" not in text
+
+
 @pytest.mark.parametrize("url,category", [
     ("http://127.0.0.1:11434", "loopback"), ("http://[::1]:11434", "loopback"),
     ("http://169.254.169.254", "link-local"), ("http://0.0.0.0:11434", "unspecified"),

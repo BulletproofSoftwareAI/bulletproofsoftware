@@ -19,7 +19,7 @@ Each entry says what the limit is, where it lives, why release one accepts it an
 
 - File: `home/bphome/ollama.py`, the stack lookups in `check`.
 - The limit: the check refuses an address that belongs to a container of this stack. It learns those addresses by resolving the stack's service names, and waits at most 1 second for each. A name that has not resolved by then adds nothing to the refused set, so a literal address of a stack container can pass while Docker's resolver is slow.
-- Why accepted: the check returns only a status and the names of models, it follows no redirect, and it runs only before setup or through `bphome-admin`, which needs a shell in the container.
+- Why accepted: the check returns only a status and the names of models, and it follows no redirect. The address it asks is chosen only in the setup form, before an admin exists, or through `bphome-admin`, which needs a shell in the container; the Ollama light then asks the stored address again on every collector round.
 - What would close it: refusing every address inside the container's own subnets, read from its network interfaces. The Python standard library cannot list them, so this needs a locked package or a helper.
 
 **After a kill between the admin record and the used step, the setup code is accepted once more.** (The remainder of review finding 3.)
@@ -61,7 +61,7 @@ Each entry says what the limit is, where it lives, why release one accepts it an
 
 **The home app makes one kind of outbound request: to the configured Ollama address.** (Owner to confirm.)
 
-- File: `home/bphome/ollama.py`; `compose.yaml`, `bphome` on the `edge` network.
-- The limit: to check the Ollama address the admin types, the `bphome` container is on `edge`, the stack's only network with a way out, and sends one `GET <address>/api/tags` at setup and when `bphome-admin ollama-url` runs. The check refuses reserved and stack addresses, follows no redirect and reads at most 1 MiB in 5 seconds. Nothing else in the home app opens an outbound connection, but the network would allow it.
-- Why accepted: setup must refuse an Ollama that does not answer, and the check has to run from inside the stack to see what the stack will see.
+- File: `home/bphome/ollama.py`; `home/bphome/health.py`, `ollama_source`; `home/bphome/collector.py`, `INTERVAL_S`; `compose.yaml`, `bphome` on the `edge` network.
+- The limit: to check the Ollama address, the `bphome` container is on `edge`, the stack's only network with a way out, and sends one `GET <address>/api/tags` on three occasions: when step 1 of setup is posted, for the address typed there; when `bphome-admin ollama-url` runs, for the address it is given; and, since the Ollama light (Task 3.5), on every collector round for the address that is stored, about every 10 seconds (`INTERVAL_S`) for as long as the container runs. The stored address is written only by step 2 of setup, with a right code, and by `bphome-admin ollama-url`; without one the light sends nothing. Each time it is the same check: it refuses reserved and stack addresses, follows no redirect and reads at most 1 MiB in 5 seconds. Nothing else in the home app opens an outbound connection, but the network would allow it.
+- Why accepted: setup must refuse an Ollama that does not answer, the light must say when the Ollama the stack depends on stops answering, and the check has to run from inside the stack to see what the stack will see.
 - What would close it: an egress rule that lets `bphome` reach only the configured address, or a separate checker container that alone is on `edge`.
