@@ -39,6 +39,17 @@ REGEN = "python3 tests/unit/golden/regen.py --i-reviewed-the-diff"
 # added a2a-gateway's container; Milestone 3, slice S1, bphome's (the home app left front).
 SERVICES = {"init", "firststart", "postgres", "qdrant", "valkey", "event-router", "a2a-gateway",
             "bphome", "workspace", "front"}
+# Task 8.2: the tools profile's one-shots (bp backup, bp restore, the archives, bp doctor).
+# They are profiled, so `docker compose up` never starts one, and each is pinned in full
+# like every other service. tests/unit/test_backup_compose.py pins the set to the backup
+# table and applies the hardening rules to it.
+TOOL_SERVICES = {
+    "backup-begin", "backup-init", "backup-postgres", "backup-qdrant", "backup-event-router",
+    "backup-bphome", "backup-workspace", "backup",
+    "restore-begin", "restore-init", "restore-postgres", "restore-qdrant",
+    "restore-event-router", "restore-bphome", "restore-workspace", "restore",
+    "restore-stores-postgres", "restore-stores-qdrant", "restore-stores",
+    "archive", "doctor"}
 # The files `docker compose` reads on its own, next to compose.yaml, when no -f is given.
 OVERRIDE_FILES = ("compose.override.yaml", "compose.override.yml",
                   "docker-compose.override.yaml", "docker-compose.override.yml")
@@ -101,8 +112,10 @@ def test_goldens_cover_every_service_and_no_host_path():
         text = (GOLDEN_DIR / name).read_text()
         assert not [p for p in paths if p in text], name
         data = json.loads(text)
-        # Exactly the seven services: a profiled extra one, once pinned, fails here.
-        assert set(data["services"]) == SERVICES, name
+        # Exactly these services: a profiled extra one, once pinned, fails here.
+        assert set(data["services"]) == SERVICES | TOOL_SERVICES, name
+        assert {k for k, v in data["services"].items() if v.get("profiles")} == TOOL_SERVICES
+        assert all(data["services"][k]["profiles"] == ["tools"] for k in TOOL_SERVICES), name
         assert {k: v["build"]["context"] for k, v in data["services"].items() if "build" in v} == {
             "init": "images/init", "event-router": "images/python-services",
             "workspace": "images/workspace", "front": "images/front"}, name
@@ -195,6 +208,8 @@ PY_TEST = ("    # Asks the gateway's one verdict (child, BP_SERVICE's data/check
 QDRANT_GROUPS = '    group_add: ["7002"]\n'
 VALKEY_USER = '    user: "999:1000"\n'
 FRONT_BUILD = "      context: images/front\n"
+FRONT_ARGS = ("      args: *build-args\n"
+              "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-front\n")
 FRONT_CONTEXTS = ("      context: images/front\n"
                   "      # build/check_arch.sh, the architecture guard every Dockerfile runs first.\n"
                   "      additional_contexts:\n        bpbuild: ./build\n")
@@ -221,7 +236,11 @@ GOLDEN_MUTANTS = [
      '    test: ["CMD", "/opt/bp/bin/healthcheck", "--token", "hunter2hunter2"]'),
     # Fields the first projection reduced to a key name, or left out of the model.
     ("build-dockerfile", FRONT_BUILD, FRONT_BUILD + "      dockerfile: Dockerfile.evil\n"),
-    ("build-args", FRONT_BUILD, FRONT_BUILD + "      args: {BASE: evil/img}\n"),
+    # Task 8.2 (decision 10): every own image now has one build argument, BP_VERSION, so
+    # the mutant adds a second one to it instead of a first args: key (a second args: key
+    # in the same block is a YAML error, not a mutant).
+    ("build-args", FRONT_ARGS, FRONT_ARGS.replace("*build-args",
+                                                  "{BP_VERSION: 0.0.0-dev, BASE: evil/img}")),
     ("build-privileged", FRONT_BUILD, FRONT_BUILD + "      privileged: true\n"),
     ("build-additional-context-repointed", FRONT_CONTEXTS,
      FRONT_CONTEXTS.replace("bpbuild: ./build", "bpbuild: ./tests")),

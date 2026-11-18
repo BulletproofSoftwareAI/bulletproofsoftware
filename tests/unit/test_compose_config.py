@@ -832,6 +832,97 @@ def test_volume_mounts_file_matches_init():
     assert set(listed) == targets
 
 
+# Task 8.2 (bp backup, bp restore): the one-writer rule below is unchanged for every service.
+# The rows here are its only exceptions, one per service, each a one-shot behind the
+# compose profile "tools" (never started by `docker compose up`) with the one volume it may
+# write besides that volume's own service, and why. A service that is not in this table, or
+# a row whose service is not profile-gated, still breaks the rule; a row nothing uses fails
+# too. The backups volume has no service of its own: only rows of this table write it.
+TOOLS_PROFILE = "tools"
+# The tools' group (volume-owners: backups 7000 7020 2770); only tools carry it.
+BACKUP_GID = "7020"
+_PART = "writes its part of a backup into the backups volume, as the uid that owns the data"
+_MARK = ("reads its part of a restore from the backups volume and writes its mark there (the "
+         "volume it restores is its own row)")
+VOLUME_WRITER_EXCEPTIONS: dict[str, list[tuple[str, str]]] = {
+    # bp restore: the only containers besides a volume's own service that write it, each as
+    # that volume's own uid, and only after every target was found fresh.
+    "restore-init": [("secrets", "bp restore puts /secrets back before init and the stores "
+                                 "first start (the stores read their secrets at initdb)"),
+                     ("backups", _MARK)],
+    "restore-event-router": [("event-router-data", "bp restore puts the router's database "
+                                                   "and archives back, as uid 7100"),
+                             ("backups", _MARK)],
+    "restore-bphome": [("bphome-data", "bp restore puts the home app's data back, as uid 7108"),
+                       ("backups", _MARK)],
+    "restore-workspace": [("work", "bp restore puts the user's projects back, as /work's "
+                                   "owner 7400"),
+                          ("backups", _MARK)],
+    # The backups volume: the archives and, during a run, the parts.
+    "backup-begin": [("backups", "opens a backup run: clears a killed run's leftovers")],
+    "backup-init": [("backups", _PART)],
+    "backup-postgres": [("backups", _PART)],
+    "backup-qdrant": [("backups", _PART)],
+    "backup-event-router": [("backups", _PART)],
+    "backup-bphome": [("backups", _PART)],
+    "backup-workspace": [("backups", _PART)],
+    "backup": [("backups", "writes the archive from the parts and removes them")],
+    "restore-begin": [("backups", "unpacks the checked archive into the backups volume")],
+    "restore-postgres": [("backups", _MARK)],
+    "restore-qdrant": [("backups", _MARK)],
+    "restore": [("backups", "marks phase one of a restore complete")],
+    "restore-stores-postgres": [("backups", "marks each database it has loaded")],
+    "restore-stores-qdrant": [("backups", "marks each collection it has loaded")],
+    "restore-stores": [("backups", "removes the unpacked parts when the restore is complete")],
+    "archive": [("backups", "bp archive put stores an archive the owner copies in")],
+}
+# Volumes with no long-running writer: /work (the terminal's user, Milestone 4) and the
+# backups volume (tools only).
+NO_SERVICE_WRITER = {"work", "backups"}
+
+
+def tools() -> dict:
+    """The model with the tools profile enabled: every service, the one-shots of bp
+    backup, bp restore and bp doctor included."""
+    return config("compose.yaml", COMPOSE_PROFILES=TOOLS_PROFILE)
+
+
+def volume_writer_violations(cfg: dict, raw: dict | None = None) -> list[str]:
+    """One writer per volume: the service whose uid:gid volume-owners names. The only
+    other writers are the rows of VOLUME_WRITER_EXCEPTIONS, each profile-gated and a
+    one-shot. Holds on any model (default profile or tools)."""
+    out = []
+    owners = {vol: (uid, gid, mode) for vol, uid, gid, mode in read_table("volume-owners")}
+    for vol in sorted(cfg.get("volumes") or {}):
+        if vol not in owners:
+            out.append(f"{vol}: no row in volume-owners")
+            continue
+        uid, gid, _mode = owners[vol]
+        writers = [n for n, sp in services(cfg).items()
+                   if any(v.get("source") == vol and not v.get("read_only")
+                          for v in sp.get("volumes") or [])]
+        regular = []
+        for name in writers:
+            spec = services(cfg)[name]
+            if vol in [v for v, _why in VOLUME_WRITER_EXCEPTIONS.get(name, [])]:
+                if spec.get("profiles") != [TOOLS_PROFILE]:
+                    out.append(f"{name} writes {vol} as an exception but is not behind the "
+                               f"{TOOLS_PROFILE} profile")
+                if spec.get("restart") != "no":
+                    out.append(f"{name} writes {vol} as an exception but is not a one-shot")
+            else:
+                regular.append(name)
+        if vol in NO_SERVICE_WRITER:
+            if regular:
+                out.append(f"{vol} is written by {regular}; no service may write it")
+        elif len(regular) != 1:
+            out.append(f"{vol} has {len(regular)} writers besides the named exceptions: "
+                       f"{regular}")
+        elif services(cfg)[regular[0]]["user"] != f"{uid}:{gid}":
+            out.append(f"{vol}: its writer {regular[0]} is not {uid}:{gid}")
+    return out
+
+
 def test_volume_owners_match_each_writer():
     cfg = base()
     rows = read_table("volume-owners")
@@ -839,7 +930,12 @@ def test_volume_owners_match_each_writer():
     owners = {vol: (uid, gid, mode) for vol, uid, gid, mode in rows}
     assert set(owners) == set(cfg["volumes"])
     for vol, (uid, gid, mode) in owners.items():
-        assert re.fullmatch(r"0[0-7]{3}", mode), (vol, mode)
+        if vol == "backups":
+            # Task 8.2: the one root with a setgid bit, so that every part a tool writes
+            # there, whichever uid it runs as, carries the tools' group.
+            assert (uid, gid, mode) == ("7000", BACKUP_GID, "2770")
+        else:
+            assert re.fullmatch(r"0[0-7]{3}", mode), (vol, mode)
         assert int(mode, 8) & 0o007 == 0, f"{vol} is world-accessible"
         writers = [n for n, s in services(cfg).items()
                    if any(v.get("source") == vol and not v.get("read_only")
@@ -853,9 +949,30 @@ def test_volume_owners_match_each_writer():
                        and any(v.get("source") == vol for v in s.get("volumes") or [])]
             assert [services(cfg)[r]["user"].split(":")[1] for r in readers] == [gid]
             continue
+        if vol == "backups":
+            # Without the tools profile nothing writes it, and only init mounts it.
+            assert writers == [], (vol, writers)
+            assert [n for n, s in services(cfg).items()
+                    if any(v.get("source") == vol for v in s.get("volumes") or [])] == ["init"]
+            continue
         assert len(writers) == 1, (vol, writers)
         assert services(cfg)[writers[0]]["user"] == f"{uid}:{gid}", (vol, writers[0])
     assert owners["postgres-data"][2] == "0700", "initdb needs PGDATA at 0700"
+    # The same rule as violations, on both models: with the tools profile the only extra
+    # writers are the named rows, and every row is in use.
+    assert volume_writer_violations(cfg) == []
+    assert volume_writer_violations(tools()) == []
+    used = {(n, v.get("source")) for n, sp in services(tools()).items()
+            for v in sp.get("volumes") or [] if not v.get("read_only")}
+    for name, rows_ in VOLUME_WRITER_EXCEPTIONS.items():
+        assert name in services(tools()) and name not in services(cfg), name
+        for vol, why in rows_:
+            assert (name, vol) in used, f"the exception {name} -> {vol} is not in use"
+            assert why.strip(), (name, vol)
+        # An excepted writer of a service's volume runs as that volume's own uid:gid.
+        for vol, _why in rows_:
+            if vol != "backups":
+                assert services(tools())[name]["user"] == ":".join(owners[vol][:2]), name
 
 
 def test_firststart_is_the_init_image_running_the_store_steps():
@@ -1081,8 +1198,29 @@ def test_no_env_file_is_read_by_default():
 
 
 def test_dev_env_names_exactly_the_three_local_dev_images():
+    # Task 8.2 (decision 10): and one variable that is not an image, the version a
+    # development build of every own image carries (the build argument BP_VERSION).
     assert parse_env_file(REPO_ROOT / DEV_ENV) == {
-        var: OWN_IMAGE.format(role=role, tag=DEV_TAG) for role, var in OWN_IMAGE_VARS.items()}
+        **{var: OWN_IMAGE.format(role=role, tag=DEV_TAG) for role, var in OWN_IMAGE_VARS.items()},
+        "BP_VERSION": "0.0.0-dev"}
+
+
+def test_every_own_image_is_built_with_the_one_version():
+    """Task 8.2 (decision 10): each own image's build takes exactly one argument,
+    BP_VERSION, from the one variable; dev.env gives it for a local build, and a build
+    without it fails in the Dockerfile (an empty value is never a default version)."""
+    dev = config("compose.yaml", env_file=DEV_ENV)
+    bare = config("compose.yaml", env_file=None, **own_digest_env())
+    for role, builder in ROLE_BUILDER.items():
+        assert services(dev)[builder]["build"]["args"] == {"BP_VERSION": "0.0.0-dev"}, role
+        assert services(bare)[builder]["build"]["args"] == {"BP_VERSION": ""}, role
+        dockerfile = (REPO_ROOT / "images" / role / "Dockerfile").read_text()
+        assert dockerfile.count("\nARG BP_VERSION\n") == 1, role
+        assert "> /opt/bp/etc/version" in dockerfile, role
+        assert 'echo "BP_VERSION must be x.y.z or x.y.z-tag' in dockerfile, role
+    text = (REPO_ROOT / "compose.yaml").read_text()
+    assert text.count("BP_VERSION: ${BP_VERSION:-}") == 1
+    assert text.count("args: *build-args") == len(ROLE_BUILDER)
 
 
 def test_dev_checkout_uses_the_local_dev_tag_and_build_contexts():
@@ -1306,8 +1444,9 @@ def test_scripts_take_secrets_only_from_their_own_files():
 
 # state (Task 2.1, spec call 5): the store steps' markers and log. bphome-data (Task 3.1,
 # Milestone 3 spec 2.3): the home app's data, the admin record.
+# backups (Task 8.2): the archives of bp backup; mounted by the tools profile's one-shots.
 VOLUMES = {"secrets", "postgres-data", "qdrant-data", "valkey-data", "event-router-data",
-           "work", "state", "bphome-data"}
+           "work", "state", "bphome-data", "backups"}
 
 
 def volume_violations(cfg: dict, raw: dict) -> list[str]:
@@ -1399,6 +1538,7 @@ RULES = {
     "volumes": volume_violations,
     "state": state_mount_violations,
     "bphome-data": bphome_data_violations,
+    "writers": volume_writer_violations,
 }
 MUTANTS = [
     # finding 1: a literal secret in a script
@@ -1525,6 +1665,21 @@ MUTANTS = [
      "target: /data/bphome, read_only: true}\n", "bphome-data"),
     ("bphome-data-undeclared-extra", "  bphome-data: {}", "  bphome-data: {}\n  bphome-data2: {}",
      "volumes"),
+    # Task 8.2: a tool is an exception to the one-writer rule only behind the tools profile
+    # and only as a one-shot; and no service outside the named rows writes the backups
+    # volume. (The archive tool is the one with no dependency on another tool, so it is the
+    # one that can leave the profile and still be a valid compose file.)
+    ("archive-tool-outside-the-profile",
+     "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-archive\n",
+     "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-archive\n"
+     "    profiles: []\n", "writers"),
+    ("archive-tool-restarts",
+     "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-archive\n",
+     "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-archive\n"
+     "    profiles: []\n    restart: unless-stopped\n", "writers"),
+    ("backups-written-by-a-service", "    networks: [edge, internal]\n",
+     "    networks: [edge, internal]\n    volumes:\n      - {type: volume, source: backups, "
+     "target: /backups}\n", "writers"),
 ]
 
 

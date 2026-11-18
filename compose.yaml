@@ -31,6 +31,12 @@
 
 name: bulletproofsoftware
 
+# The one version of a build (plan Task 8.2, decision 10): every own image writes it to
+# /opt/bp/etc/version. dev.env has the development value and a release build sets its own;
+# a build without one fails in the Dockerfile. Starting the stack needs no value here.
+x-build-args: &build-args
+  BP_VERSION: ${BP_VERSION:-}
+
 x-hardening: &hardening
   read_only: true
   cap_drop: [ALL]
@@ -66,6 +72,32 @@ x-python-service: &python-service
     # Asks the gateway's one verdict (child, BP_SERVICE's data/check, relay probe).
     test: ["CMD", "/opt/bp/bin/healthcheck"]
 
+# A one-shot of the tools profile (Task 8.2; the block "the tools profile" below): the init
+# image running /opt/bp/bin/bp. A block adds its uid, its groups, its command and its
+# volumes. x-bp-tool, with no network, is what nearly all of them are; the two that talk to
+# Qdrant merge x-bp-tool-base and join the internal network; the two on the Postgres image
+# are written out in full.
+x-bp-tool-base: &bp-tool-base
+  <<: *hardening
+  image: ${BP_INIT_IMAGE:?use --env-file images.lock for a release or --env-file dev.env for a local build}
+  profiles: [tools]
+  restart: "no"
+  entrypoint: ["/opt/bp/bin/bp"]
+  tmpfs:
+    - /tmp
+
+x-bp-tool: &bp-tool
+  <<: *bp-tool-base
+  network_mode: none
+
+x-after-backup-begin: &after-backup-begin
+  backup-begin:
+    condition: service_completed_successfully
+
+x-after-restore-begin: &after-restore-begin
+  restore-begin:
+    condition: service_completed_successfully
+
 services:
   init:
     <<: *hardening
@@ -75,6 +107,7 @@ services:
       # build/check_arch.sh, the architecture guard every Dockerfile runs first.
       additional_contexts:
         bpbuild: ./build
+      args: *build-args
     container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-init
     restart: "no"
     # init's uid; group_add holds every secret group (secret-groups) so it can
@@ -100,6 +133,7 @@ services:
       - {type: volume, source: work, target: /mnt/volumes/work, read_only: true}
       - {type: volume, source: state, target: /mnt/volumes/state, read_only: true}
       - {type: volume, source: bphome-data, target: /mnt/volumes/bphome-data, read_only: true}
+      - {type: volume, source: backups, target: /mnt/volumes/backups, read_only: true}
 
   # firststart (Task 2.1): the second one-shot, on the init image. `init stores`
   # runs each store step (/opt/bp/lib/firststart-stores/NN-<name>.sh) once and
@@ -342,6 +376,7 @@ services:
         bpinit: ./images/init/rootfs
         bpcomponents: ./.build/components
         bphome: ./home
+      args: *build-args
     container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-event-router
     user: "7100:7100"
     group_add: ["7004"]
@@ -424,6 +459,7 @@ services:
       # build/check_arch.sh and the Python install, as for every role image.
       additional_contexts:
         bpbuild: ./build
+      args: *build-args
     container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-workspace
     # bp-project-state, the project-state exporter (Task 1.8; plan Revision 6, calls
     # 2, 15, 16 and 19), as its own user. It reads /work, read-only: the conductor's
@@ -460,6 +496,7 @@ services:
       # build/check_arch.sh, the architecture guard every Dockerfile runs first.
       additional_contexts:
         bpbuild: ./build
+      args: *build-args
     container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-front
     # Caddy alone since Milestone 3 (slice S1): the home app runs in bphome's container.
     # So this container holds no secret (no secret group, no mount of the secrets
@@ -492,6 +529,424 @@ services:
       # container's own job. /healthz stays the whole stack's answer.
       test: ["CMD", "/opt/bp/bin/healthcheck"]
 
+  # --- the tools profile: bp backup, bp restore, bp doctor (Task 8.2) -----------------
+  #
+  # Every service below has `profiles: [tools]`, so `docker compose up -d` never starts
+  # one. The owner starts five of them, each with `docker compose --profile tools run
+  # --rm <service>`: backup, restore, restore-stores, archive and doctor. The others are
+  # the one-shots those depend on. docs/backup.md has every command and what it prints.
+  #
+  # Why so many: no container can read every volume (bphome-data is 7108 0700,
+  # event-router-data 7100 0750, postgres-data 999 0700), none may be root, and none can
+  # start another. So each volume's owner saves and restores its own data, as a one-shot
+  # with that owner's uid, and compose chains them. Each backup-<service> and
+  # restore-<service> is one row of the init image's etc/backup-table
+  # (tests/unit/test_backup_table.py pins the two together).
+  #
+  # The backups volume, /backups: root 7000:7020 mode 2770 (volume-owners). 7020 is the
+  # tools' group: only services of this profile carry it, and only they (and init, read-
+  # only, for the volume check) mount the volume; no long-running service does. During a
+  # run the one-shots share /backups/.staging (backup) or /backups/.restore (restore):
+  # SECURITY.md, "Backup and restore".
+  #
+  # In these blocks read_only is written before target: the mutation tests of
+  # tests/unit/test_compose_config.py anchor on init's own mount lines above, which must
+  # stay unique in this file.
+
+  # Opens a backup run: removes what a killed backup left and makes /backups/.staging.
+  backup-begin:
+    <<: *bp-tool
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-backup-begin
+    user: "7000:7000"
+    group_add: ["7020"]
+    command: ["backup", "begin"]
+    volumes:
+      - {type: volume, source: backups, target: /backups}
+
+  # /secrets, every secret of the stack, read as init's uid, which owns every file.
+  backup-init:
+    <<: *bp-tool
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-backup-init
+    user: "7000:7000"
+    group_add: ["7020"]
+    command: ["export", "init"]
+    volumes:
+      - {type: volume, source: backups, target: /backups}
+      - {type: volume, source: secrets, read_only: true, target: /secrets}
+    depends_on: {<<: *after-backup-begin}
+
+  # One pg_dump (custom format) per database, as the superuser, over the internal network,
+  # from the pinned Postgres image (it has pg_dump; the init image has not). The image has
+  # no Python, so this is the one exporter that is a shell script here and not `bp export`.
+  # It mounts postgres' own secrets directory, with postgres' uid and group. The
+  # superuser's value goes from its file into a 0600 pgpass file on tmpfs (printf is a
+  # shell builtin) and is checked there to be base64url, so it never reaches an argv or the
+  # environment; pg_dump and psql read PGPASSFILE and are told never to prompt (-w). A
+  # database name is used only after it matched [A-Za-z_][A-Za-z0-9_]*.
+  # verified (2026-11-18, docker run of IMAGE with no network and --add-host
+  # postgres:127.0.0.1: initdb, then this script and restore-stores-postgres's): two
+  # databases, their tables and a pgvector column come back with the same rows - pinned by
+  # test_backup_restore_into_fresh_volume_roundtrip.
+  backup-postgres:
+    <<: *hardening
+    profiles: [tools]
+    restart: "no"
+    image: pgvector/pgvector:0.8.6-pg16-trixie@sha256:c8483555ce48101872f888c1df8a895ff689d6c7c7a5f7ac266475f9dfe89e0b
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-backup-postgres
+    user: "999:999"
+    group_add: ["7001", "7020"]
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >-
+        umask 077 &&
+        s=/backups/.staging &&
+        if ! test -f $$s/run; then echo "backup-postgres: no backup run is open" >&2; exit 2; fi &&
+        if test -e $$s/skip; then exit 0; fi &&
+        printf 'postgres:5432:*:postgres:%s\n' "$$(cat /secrets/postgres/superuser)" > /tmp/pgpass &&
+        grep -Eqx 'postgres:5432:\*:postgres:[A-Za-z0-9_-]+' /tmp/pgpass &&
+        export PGPASSFILE=/tmp/pgpass PGCONNECT_TIMEOUT=30 &&
+        umask 027 &&
+        mkdir $$s/postgres &&
+        chmod 2770 $$s/postgres &&
+        psql -h postgres -U postgres -d postgres -w -XAtq -v ON_ERROR_STOP=1
+        -c "SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate ORDER BY datname"
+        > $$s/postgres/.databases.tmp &&
+        if grep -Evqx '[A-Za-z_][A-Za-z0-9_]{0,62}' $$s/postgres/.databases.tmp; then
+        echo "backup-postgres: a database has a name bp cannot hold as a file name (letters, digits, _); nothing was saved" >&2;
+        exit 1; fi &&
+        while read -r db; do
+        pg_dump -h postgres -U postgres -w -Fc -f $$s/postgres/.$$db.dump.tmp $$db &&
+        mv $$s/postgres/.$$db.dump.tmp $$s/postgres/$$db.dump &&
+        echo "backup-postgres: saved the database $$db" >&2 || exit 1;
+        done < $$s/postgres/.databases.tmp &&
+        mv $$s/postgres/.databases.tmp $$s/postgres/databases &&
+        : > $$s/postgres/complete
+    tmpfs:
+      - /tmp
+    volumes:
+      - {type: volume, source: backups, target: /backups}
+      - {type: volume, source: secrets, read_only: true, target: /secrets/postgres, volume: {subpath: postgres}}
+    networks: [internal]
+    depends_on:
+      <<: *after-backup-begin
+      postgres:
+        condition: service_healthy
+
+  # One snapshot per collection through Qdrant's API, fetched and deleted one at a time
+  # (Qdrant's snapshot folder is a tmpfs charged to its memory). Like firststart: init's
+  # uid, firststart's secrets directory (its copy of Qdrant's key), the internal network.
+  backup-qdrant:
+    <<: *bp-tool-base
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-backup-qdrant
+    user: "7000:7000"
+    group_add: ["7007", "7020"]
+    command: ["export", "qdrant"]
+    volumes:
+      - {type: volume, source: backups, target: /backups}
+      - {type: volume, source: secrets, read_only: true, target: /secrets/firststart, volume: {subpath: firststart}}
+    networks: [internal]
+    depends_on:
+      <<: *after-backup-begin
+      qdrant:
+        condition: service_healthy
+
+  # event-router's volume as its own uid: dlq.sqlite through SQLite's online backup (the
+  # router may be writing), archives/ as files.
+  backup-event-router:
+    <<: *bp-tool
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-backup-event-router
+    user: "7100:7100"
+    group_add: ["7020"]
+    command: ["export", "event-router"]
+    volumes:
+      - {type: volume, source: backups, target: /backups}
+      - {type: volume, source: event-router-data, read_only: true, target: /mnt/volumes/event-router-data}
+    depends_on: {<<: *after-backup-begin}
+
+  # The home app's data as its own uid: the admin record, the Ollama address, the audit log.
+  backup-bphome:
+    <<: *bp-tool
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-backup-bphome
+    user: "7108:7108"
+    group_add: ["7020"]
+    command: ["export", "bphome"]
+    volumes:
+      - {type: volume, source: backups, target: /backups}
+      - {type: volume, source: bphome-data, read_only: true, target: /mnt/volumes/bphome-data}
+    depends_on: {<<: *after-backup-begin}
+
+  # /work, the user's projects, as its owner (the terminal's user bp, 7400; volume-owners).
+  backup-workspace:
+    <<: *bp-tool
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-backup-workspace
+    user: "7400:7300"
+    group_add: ["7020"]
+    command: ["export", "workspace"]
+    volumes:
+      - {type: volume, source: backups, target: /backups}
+      - {type: volume, source: work, read_only: true, target: /mnt/volumes/work}
+    depends_on: {<<: *after-backup-begin}
+
+  # `docker compose --profile tools run --rm backup`: once every part above is complete,
+  # writes /backups/bp-<version>-<UTC>.tar.zst (0600, uid 7000) and removes the parts.
+  backup:
+    <<: *bp-tool
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-backup
+    user: "7000:7000"
+    group_add: ["7020"]
+    command: ["backup"]
+    volumes:
+      - {type: volume, source: backups, target: /backups}
+    depends_on:
+      backup-init: {condition: service_completed_successfully}
+      backup-postgres: {condition: service_completed_successfully}
+      backup-qdrant: {condition: service_completed_successfully}
+      backup-event-router: {condition: service_completed_successfully}
+      backup-bphome: {condition: service_completed_successfully}
+      backup-workspace: {condition: service_completed_successfully}
+
+  # Restore, phase one (before init and the stores start: the stores read their secrets
+  # when they first initialise). restore-begin checks the archive BP_RESTORE_FILE names
+  # (a file name in the backups volume) and unpacks its parts into /backups/.restore; a
+  # hostile, damaged or newer archive is refused there and nothing else runs.
+  restore-begin:
+    <<: *bp-tool
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-restore-begin
+    user: "7000:7000"
+    group_add: ["7020"]
+    command: ["restore", "begin"]
+    environment: {BP_RESTORE_FILE: "${BP_RESTORE_FILE:-}"}
+    volumes:
+      - {type: volume, source: backups, target: /backups}
+
+  # One restore-<service> per saved row, each as its volume's uid with the volume at init's
+  # own mount point (so an empty volume takes the owner volume-owners gives it). Each
+  # checks that its volume is fresh, and none writes until all have (lib/bpbackup/
+  # restore.py). These are the only containers besides a volume's own service that mount
+  # it read-write (docs/backup.md, "Test rules that changed").
+  # restore-init writes /secrets, so it carries init's uid and every secret group, to give
+  # each file back its group.
+  restore-init:
+    <<: *bp-tool
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-restore-init
+    user: "7000:7000"
+    group_add: ["7001", "7002", "7003", "7004", "7005", "7006", "7007", "7008", "7020"]
+    command: ["import", "init"]
+    volumes:
+      - {type: volume, source: backups, target: /backups}
+      - {type: volume, source: secrets, target: /secrets}
+    depends_on: {<<: *after-restore-begin}
+
+  # The two store rows only check here that the store's raw volume is empty (read-only, as
+  # the store's uid); their data goes in through the store, in phase two.
+  restore-postgres:
+    <<: *bp-tool
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-restore-postgres
+    user: "999:999"
+    group_add: ["7020"]
+    command: ["import", "postgres"]
+    volumes:
+      - {type: volume, source: backups, target: /backups}
+      - {type: volume, source: postgres-data, read_only: true, target: /mnt/volumes/postgres-data}
+    depends_on: {<<: *after-restore-begin}
+
+  restore-qdrant:
+    <<: *bp-tool
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-restore-qdrant
+    user: "1000:1000"
+    group_add: ["7020"]
+    command: ["import", "qdrant"]
+    volumes:
+      - {type: volume, source: backups, target: /backups}
+      - {type: volume, source: qdrant-data, read_only: true, target: /mnt/volumes/qdrant-data}
+    depends_on: {<<: *after-restore-begin}
+
+  restore-event-router:
+    <<: *bp-tool
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-restore-event-router
+    user: "7100:7100"
+    group_add: ["7020"]
+    command: ["import", "event-router"]
+    volumes:
+      - {type: volume, source: backups, target: /backups}
+      - {type: volume, source: event-router-data, target: /mnt/volumes/event-router-data}
+    depends_on: {<<: *after-restore-begin}
+
+  restore-bphome:
+    <<: *bp-tool
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-restore-bphome
+    user: "7108:7108"
+    group_add: ["7020"]
+    command: ["import", "bphome"]
+    volumes:
+      - {type: volume, source: backups, target: /backups}
+      - {type: volume, source: bphome-data, target: /mnt/volumes/bphome-data}
+    depends_on: {<<: *after-restore-begin}
+
+  restore-workspace:
+    <<: *bp-tool
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-restore-workspace
+    user: "7400:7300"
+    group_add: ["7020"]
+    command: ["import", "workspace"]
+    volumes:
+      - {type: volume, source: backups, target: /backups}
+      - {type: volume, source: work, target: /mnt/volumes/work}
+    depends_on: {<<: *after-restore-begin}
+
+  # `BP_RESTORE_FILE=<archive> docker compose --profile tools run --rm restore`: the end
+  # of phase one. It prints what was restored and the next command.
+  restore:
+    <<: *bp-tool
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-restore
+    user: "7000:7000"
+    group_add: ["7020"]
+    command: ["restore"]
+    volumes:
+      - {type: volume, source: backups, target: /backups}
+    depends_on:
+      restore-init: {condition: service_completed_successfully}
+      restore-postgres: {condition: service_completed_successfully}
+      restore-qdrant: {condition: service_completed_successfully}
+      restore-event-router: {condition: service_completed_successfully}
+      restore-bphome: {condition: service_completed_successfully}
+      restore-workspace: {condition: service_completed_successfully}
+
+  # Restore, phase two: compose starts init (on the restored secrets), the stores and
+  # first start for these, and then the dumps and snapshots go in over the internal network.
+  # restore-stores-postgres is backup-postgres's counterpart, with the same pgpass file.
+  # Every database of the archive must be absent or without a table, a view, an index or
+  # a sequence of its own, checked for all before the first pg_restore; each pg_restore is
+  # one transaction, and a database that is loaded is marked, so a killed run is run again.
+  restore-stores-postgres:
+    <<: *hardening
+    profiles: [tools]
+    restart: "no"
+    image: pgvector/pgvector:0.8.6-pg16-trixie@sha256:c8483555ce48101872f888c1df8a895ff689d6c7c7a5f7ac266475f9dfe89e0b
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-restore-stores-postgres
+    user: "999:999"
+    group_add: ["7001", "7020"]
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >-
+        umask 027 &&
+        r=/backups/.restore &&
+        if ! test -f $$r/files.done || ! test -f $$r/postgres.fresh; then
+        echo "restore-stores-postgres: phase one of the restore is not complete; run the restore service first" >&2;
+        exit 2; fi &&
+        if test -f $$r/postgres.done; then exit 0; fi &&
+        if ! test -d $$r/postgres; then : > $$r/postgres.done; exit 0; fi &&
+        umask 077 &&
+        printf 'postgres:5432:*:postgres:%s\n' "$$(cat /secrets/postgres/superuser)" > /tmp/pgpass &&
+        grep -Eqx 'postgres:5432:\*:postgres:[A-Za-z0-9_-]+' /tmp/pgpass &&
+        export PGPASSFILE=/tmp/pgpass PGCONNECT_TIMEOUT=30 &&
+        umask 027 &&
+        if ! test -f $$r/postgres/databases || grep -Evqx '[A-Za-z_][A-Za-z0-9_]{0,62}' $$r/postgres/databases; then
+        echo "restore-stores-postgres: the list of databases in the archive is not usable; nothing was loaded" >&2;
+        exit 3; fi &&
+        while read -r db; do
+        if test -f $$r/postgres/$$db.dump.done; then continue; fi;
+        if ! test -f $$r/postgres/$$db.dump; then
+        echo "restore-stores-postgres: the archive has no dump of $$db; nothing was loaded" >&2;
+        exit 3; fi;
+        n=$$(psql -h postgres -U postgres -d postgres -w -XAtq -v ON_ERROR_STOP=1
+        -c "SELECT count(*) FROM pg_database WHERE datname = '$$db'") || exit 1;
+        if test "$$n" = 0; then continue; fi;
+        n=$$(psql -h postgres -U postgres -d $$db -w -XAtq -v ON_ERROR_STOP=1
+        -c "SELECT count(*) FROM pg_class c JOIN pg_namespace s ON s.oid = c.relnamespace WHERE s.nspname <> 'information_schema' AND s.nspname !~ '^pg_'") || exit 1;
+        if test "$$n" != 0; then
+        echo "restore-stores-postgres: the database $$db is not fresh (it holds $$n tables, views, indexes or sequences); restore only goes into a fresh store, and nothing was loaded" >&2;
+        exit 3; fi;
+        done < $$r/postgres/databases &&
+        while read -r db; do
+        if test -f $$r/postgres/$$db.dump.done; then continue; fi;
+        n=$$(psql -h postgres -U postgres -d postgres -w -XAtq -v ON_ERROR_STOP=1
+        -c "SELECT count(*) FROM pg_database WHERE datname = '$$db'") || exit 1;
+        if test "$$n" = 0; then
+        psql -h postgres -U postgres -d postgres -w -Xq -v ON_ERROR_STOP=1 -c "CREATE DATABASE $$db" || exit 1; fi;
+        pg_restore -h postgres -U postgres -w -d $$db --exit-on-error --single-transaction $$r/postgres/$$db.dump &&
+        : > $$r/postgres/$$db.dump.done &&
+        echo "restore-stores-postgres: loaded the database $$db" >&2 || exit 1;
+        done < $$r/postgres/databases &&
+        : > $$r/postgres.done
+    tmpfs:
+      - /tmp
+    volumes:
+      - {type: volume, source: backups, target: /backups}
+      - {type: volume, source: secrets, read_only: true, target: /secrets/postgres, volume: {subpath: postgres}}
+    networks: [internal]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      firststart:
+        condition: service_completed_successfully
+
+  # Qdrant's snapshots, uploaded one at a time with Qdrant's key (firststart's copy).
+  restore-stores-qdrant:
+    <<: *bp-tool-base
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-restore-stores-qdrant
+    user: "7000:7000"
+    group_add: ["7007", "7020"]
+    command: ["import-store", "qdrant"]
+    volumes:
+      - {type: volume, source: backups, target: /backups}
+      - {type: volume, source: secrets, read_only: true, target: /secrets/firststart, volume: {subpath: firststart}}
+    networks: [internal]
+    depends_on:
+      qdrant:
+        condition: service_healthy
+      firststart:
+        condition: service_completed_successfully
+
+  # `docker compose --profile tools run --rm restore-stores`: the end of phase two. It
+  # removes /backups/.restore and says to start the stack.
+  restore-stores:
+    <<: *bp-tool
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-restore-stores
+    user: "7000:7000"
+    group_add: ["7020"]
+    command: ["restore", "stores"]
+    volumes:
+      - {type: volume, source: backups, target: /backups}
+    depends_on:
+      restore-stores-postgres: {condition: service_completed_successfully}
+      restore-stores-qdrant: {condition: service_completed_successfully}
+
+  # `docker compose --profile tools run --rm -T archive list | get <name> | put <name>`:
+  # the archives in the backups volume; get writes one to standard output, put stores
+  # standard input as one (0600, never over an existing name). No dependency, no network.
+  archive:
+    <<: *bp-tool
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-archive
+    user: "7000:7000"
+    group_add: ["7020"]
+    entrypoint: ["/opt/bp/bin/bp", "archive"]
+    command: ["list"]
+    volumes:
+      - {type: volume, source: backups, target: /backups}
+
+  # `docker compose --profile tools run --rm doctor`: the bind-mount check (complete only
+  # where every volume is mounted, so doctor mounts them all, read-only, as init does), the
+  # memory Docker offers, this container's own limits, and where the Ollama check is. Its
+  # uid owns nothing and is in no group, so it can read none of the volumes it mounts.
+  doctor:
+    <<: *bp-tool
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-doctor
+    user: "7021:7021"
+    command: ["doctor"]
+    volumes:
+      - {type: volume, source: secrets, read_only: true, target: /secrets}
+      - {type: volume, source: postgres-data, read_only: true, target: /mnt/volumes/postgres-data}
+      - {type: volume, source: qdrant-data, read_only: true, target: /mnt/volumes/qdrant-data}
+      - {type: volume, source: valkey-data, read_only: true, target: /mnt/volumes/valkey-data}
+      - {type: volume, source: event-router-data, read_only: true, target: /mnt/volumes/event-router-data}
+      - {type: volume, source: work, read_only: true, target: /mnt/volumes/work}
+      - {type: volume, source: state, read_only: true, target: /mnt/volumes/state}
+      - {type: volume, source: bphome-data, read_only: true, target: /mnt/volumes/bphome-data}
+      - {type: volume, source: backups, read_only: true, target: /mnt/volumes/backups}
+
 networks:
   edge: {}
   internal:
@@ -511,3 +966,7 @@ volumes:
   state: {}
   # The home app's data (Task 3.1): the admin record. Written by bphome only.
   bphome-data: {}
+  # The archives of bp backup (Task 8.2), and the parts of a backup or a restore while it
+  # runs. Mounted by the tools profile's one-shots only (and by init, read-only, for the
+  # volume check); no long-running service mounts it.
+  backups: {}

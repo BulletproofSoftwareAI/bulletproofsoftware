@@ -92,9 +92,14 @@ def test_the_variables_match_compose_yaml():
     # second time, by the service right after init. Plan Revision 8: the -python-services
     # image is read once, in the x-python-service anchor (before the services) that every
     # Python service container merges. No other variable is ever shared.
+    # Task 8.2: the tools profile's one-shots (bp backup, restore, doctor) run the init
+    # image too, read once more in the x-bp-tool-base anchor (before the services) that
+    # every one of them merges.
     assert lines == [f"image: ${{{var}:?{COMPOSE_MESSAGE}}}"
                      for var in ("BP_PYTHON_SERVICES_IMAGE", "BP_INIT_IMAGE", "BP_INIT_IMAGE",
-                                 "BP_WORKSPACE_IMAGE", "BP_FRONT_IMAGE")]
+                                 "BP_INIT_IMAGE", "BP_WORKSPACE_IMAGE", "BP_FRONT_IMAGE")]
+    tools = text.split("\nx-bp-tool-base: &bp-tool-base\n", 1)[1].split("\nx-bp-tool:", 1)[0]
+    assert f"image: ${{BP_INIT_IMAGE:?{COMPOSE_MESSAGE}}}" in tools and "build:" not in tools
     firststart = text.split("\n  firststart:\n", 1)[1].split("\n  postgres:\n", 1)[0]
     assert f"image: ${{BP_INIT_IMAGE:?{COMPOSE_MESSAGE}}}" in firststart
     assert "build:" not in firststart
@@ -108,6 +113,14 @@ def test_the_variables_match_compose_yaml():
             # The role's one build: is its first container's, which merges the anchor.
             block = text.split("\n  event-router:\n", 1)[1].split("\n  workspace:\n", 1)[0]
             assert "    <<: *python-service\n" in block and f"context: images/{role}\n" in block
+            assert text.count(f"context: images/{role}\n") == 1
+            continue
+        if var == "BP_INIT_IMAGE":
+            # Task 8.2: the variable is read first in the x-bp-tool-base anchor, which
+            # has no build: (asserted above). The role's one build: is init's own block.
+            block = text.split("\n  init:\n", 1)[1].split("\n  firststart:\n", 1)[0]
+            assert f"image: ${{{var}:?{COMPOSE_MESSAGE}}}" in block
+            assert f"context: images/{role}\n" in block
             assert text.count(f"context: images/{role}\n") == 1
             continue
         block = text.split(f"image: ${{{var}:?", 1)[1].split("image:", 1)[0]

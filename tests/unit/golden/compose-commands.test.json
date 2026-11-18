@@ -97,6 +97,622 @@
         }
       ]
     },
+    "archive": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": [
+        "list"
+      ],
+      "container_name": "bulletproofsoftware-archive",
+      "entrypoint": [
+        "/opt/bp/bin/bp",
+        "archive"
+      ],
+      "group_add": [
+        "7020"
+      ],
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "entrypoint",
+        "group_add",
+        "image",
+        "network_mode",
+        "profiles",
+        "pull_policy",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "network_mode": "none",
+      "profiles": [
+        "tools"
+      ],
+      "pull_policy": "never",
+      "read_only": true,
+      "restart": "no",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7000:7000",
+      "volumes": [
+        {
+          "source": "backups",
+          "target": "/backups",
+          "type": "volume"
+        }
+      ]
+    },
+    "backup": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": [
+        "backup"
+      ],
+      "container_name": "bulletproofsoftware-backup",
+      "depends_on": {
+        "backup-bphome": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
+        "backup-event-router": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
+        "backup-init": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
+        "backup-postgres": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
+        "backup-qdrant": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
+        "backup-workspace": {
+          "condition": "service_completed_successfully",
+          "required": true
+        }
+      },
+      "entrypoint": [
+        "/opt/bp/bin/bp"
+      ],
+      "group_add": [
+        "7020"
+      ],
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "group_add",
+        "image",
+        "network_mode",
+        "profiles",
+        "pull_policy",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "network_mode": "none",
+      "profiles": [
+        "tools"
+      ],
+      "pull_policy": "never",
+      "read_only": true,
+      "restart": "no",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7000:7000",
+      "volumes": [
+        {
+          "source": "backups",
+          "target": "/backups",
+          "type": "volume"
+        }
+      ]
+    },
+    "backup-begin": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": [
+        "backup",
+        "begin"
+      ],
+      "container_name": "bulletproofsoftware-backup-begin",
+      "entrypoint": [
+        "/opt/bp/bin/bp"
+      ],
+      "group_add": [
+        "7020"
+      ],
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "entrypoint",
+        "group_add",
+        "image",
+        "network_mode",
+        "profiles",
+        "pull_policy",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "network_mode": "none",
+      "profiles": [
+        "tools"
+      ],
+      "pull_policy": "never",
+      "read_only": true,
+      "restart": "no",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7000:7000",
+      "volumes": [
+        {
+          "source": "backups",
+          "target": "/backups",
+          "type": "volume"
+        }
+      ]
+    },
+    "backup-bphome": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": [
+        "export",
+        "bphome"
+      ],
+      "container_name": "bulletproofsoftware-backup-bphome",
+      "depends_on": {
+        "backup-begin": {
+          "condition": "service_completed_successfully",
+          "required": true
+        }
+      },
+      "entrypoint": [
+        "/opt/bp/bin/bp"
+      ],
+      "group_add": [
+        "7020"
+      ],
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "group_add",
+        "image",
+        "network_mode",
+        "profiles",
+        "pull_policy",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "network_mode": "none",
+      "profiles": [
+        "tools"
+      ],
+      "pull_policy": "never",
+      "read_only": true,
+      "restart": "no",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7108:7108",
+      "volumes": [
+        {
+          "source": "backups",
+          "target": "/backups",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "bphome-data",
+          "target": "/mnt/volumes/bphome-data",
+          "type": "volume"
+        }
+      ]
+    },
+    "backup-event-router": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": [
+        "export",
+        "event-router"
+      ],
+      "container_name": "bulletproofsoftware-backup-event-router",
+      "depends_on": {
+        "backup-begin": {
+          "condition": "service_completed_successfully",
+          "required": true
+        }
+      },
+      "entrypoint": [
+        "/opt/bp/bin/bp"
+      ],
+      "group_add": [
+        "7020"
+      ],
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "group_add",
+        "image",
+        "network_mode",
+        "profiles",
+        "pull_policy",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "network_mode": "none",
+      "profiles": [
+        "tools"
+      ],
+      "pull_policy": "never",
+      "read_only": true,
+      "restart": "no",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7100:7100",
+      "volumes": [
+        {
+          "source": "backups",
+          "target": "/backups",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "event-router-data",
+          "target": "/mnt/volumes/event-router-data",
+          "type": "volume"
+        }
+      ]
+    },
+    "backup-init": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": [
+        "export",
+        "init"
+      ],
+      "container_name": "bulletproofsoftware-backup-init",
+      "depends_on": {
+        "backup-begin": {
+          "condition": "service_completed_successfully",
+          "required": true
+        }
+      },
+      "entrypoint": [
+        "/opt/bp/bin/bp"
+      ],
+      "group_add": [
+        "7020"
+      ],
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "group_add",
+        "image",
+        "network_mode",
+        "profiles",
+        "pull_policy",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "network_mode": "none",
+      "profiles": [
+        "tools"
+      ],
+      "pull_policy": "never",
+      "read_only": true,
+      "restart": "no",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7000:7000",
+      "volumes": [
+        {
+          "source": "backups",
+          "target": "/backups",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "secrets",
+          "target": "/secrets",
+          "type": "volume"
+        }
+      ]
+    },
+    "backup-postgres": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": null,
+      "container_name": "bulletproofsoftware-backup-postgres",
+      "depends_on": {
+        "backup-begin": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
+        "postgres": {
+          "condition": "service_healthy",
+          "required": true
+        }
+      },
+      "entrypoint": [
+        "/bin/sh",
+        "-c",
+        "umask 077 && s=/backups/.staging && if ! test -f $$s/run; then echo \"backup-postgres: no backup run is open\" >&2; exit 2; fi && if test -e $$s/skip; then exit 0; fi && printf 'postgres:5432:*:postgres:%s\\n' \"$$(cat /secrets/postgres/superuser)\" > /tmp/pgpass && grep -Eqx 'postgres:5432:\\*:postgres:[A-Za-z0-9_-]+' /tmp/pgpass && export PGPASSFILE=/tmp/pgpass PGCONNECT_TIMEOUT=30 && umask 027 && mkdir $$s/postgres && chmod 2770 $$s/postgres && psql -h postgres -U postgres -d postgres -w -XAtq -v ON_ERROR_STOP=1 -c \"SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate ORDER BY datname\" > $$s/postgres/.databases.tmp && if grep -Evqx '[A-Za-z_][A-Za-z0-9_]{0,62}' $$s/postgres/.databases.tmp; then echo \"backup-postgres: a database has a name bp cannot hold as a file name (letters, digits, _); nothing was saved\" >&2; exit 1; fi && while read -r db; do pg_dump -h postgres -U postgres -w -Fc -f $$s/postgres/.$$db.dump.tmp $$db && mv $$s/postgres/.$$db.dump.tmp $$s/postgres/$$db.dump && echo \"backup-postgres: saved the database $$db\" >&2 || exit 1; done < $$s/postgres/.databases.tmp && mv $$s/postgres/.databases.tmp $$s/postgres/databases && : > $$s/postgres/complete"
+      ],
+      "group_add": [
+        "7001",
+        "7020"
+      ],
+      "image": "pgvector/pgvector:0.8.6-pg16-trixie@sha256:c8483555ce48101872f888c1df8a895ff689d6c7c7a5f7ac266475f9dfe89e0b",
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "group_add",
+        "image",
+        "networks",
+        "profiles",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "networks": {
+        "internal": null
+      },
+      "profiles": [
+        "tools"
+      ],
+      "read_only": true,
+      "restart": "no",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "999:999",
+      "volumes": [
+        {
+          "source": "backups",
+          "target": "/backups",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "secrets",
+          "target": "/secrets/postgres",
+          "type": "volume",
+          "volume": {
+            "subpath": "postgres"
+          }
+        }
+      ]
+    },
+    "backup-qdrant": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": [
+        "export",
+        "qdrant"
+      ],
+      "container_name": "bulletproofsoftware-backup-qdrant",
+      "depends_on": {
+        "backup-begin": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
+        "qdrant": {
+          "condition": "service_healthy",
+          "required": true
+        }
+      },
+      "entrypoint": [
+        "/opt/bp/bin/bp"
+      ],
+      "group_add": [
+        "7007",
+        "7020"
+      ],
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "group_add",
+        "image",
+        "networks",
+        "profiles",
+        "pull_policy",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "networks": {
+        "internal": null
+      },
+      "profiles": [
+        "tools"
+      ],
+      "pull_policy": "never",
+      "read_only": true,
+      "restart": "no",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7000:7000",
+      "volumes": [
+        {
+          "source": "backups",
+          "target": "/backups",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "secrets",
+          "target": "/secrets/firststart",
+          "type": "volume",
+          "volume": {
+            "subpath": "firststart"
+          }
+        }
+      ]
+    },
+    "backup-workspace": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": [
+        "export",
+        "workspace"
+      ],
+      "container_name": "bulletproofsoftware-backup-workspace",
+      "depends_on": {
+        "backup-begin": {
+          "condition": "service_completed_successfully",
+          "required": true
+        }
+      },
+      "entrypoint": [
+        "/opt/bp/bin/bp"
+      ],
+      "group_add": [
+        "7020"
+      ],
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "group_add",
+        "image",
+        "network_mode",
+        "profiles",
+        "pull_policy",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "network_mode": "none",
+      "profiles": [
+        "tools"
+      ],
+      "pull_policy": "never",
+      "read_only": true,
+      "restart": "no",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7400:7300",
+      "volumes": [
+        {
+          "source": "backups",
+          "target": "/backups",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "work",
+          "target": "/mnt/volumes/work",
+          "type": "volume"
+        }
+      ]
+    },
     "bphome": {
       "cap_drop": [
         "ALL"
@@ -195,6 +811,105 @@
         }
       ]
     },
+    "doctor": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": [
+        "doctor"
+      ],
+      "container_name": "bulletproofsoftware-doctor",
+      "entrypoint": [
+        "/opt/bp/bin/bp"
+      ],
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "entrypoint",
+        "image",
+        "network_mode",
+        "profiles",
+        "pull_policy",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "network_mode": "none",
+      "profiles": [
+        "tools"
+      ],
+      "pull_policy": "never",
+      "read_only": true,
+      "restart": "no",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7021:7021",
+      "volumes": [
+        {
+          "read_only": true,
+          "source": "secrets",
+          "target": "/secrets",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "postgres-data",
+          "target": "/mnt/volumes/postgres-data",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "qdrant-data",
+          "target": "/mnt/volumes/qdrant-data",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "valkey-data",
+          "target": "/mnt/volumes/valkey-data",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "event-router-data",
+          "target": "/mnt/volumes/event-router-data",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "work",
+          "target": "/mnt/volumes/work",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "state",
+          "target": "/mnt/volumes/state",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "bphome-data",
+          "target": "/mnt/volumes/bphome-data",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "backups",
+          "target": "/mnt/volumes/backups",
+          "type": "volume"
+        }
+      ]
+    },
     "event-router": {
       "build": {
         "additional_contexts": {
@@ -202,6 +917,9 @@
           "bpcomponents": ".build/components",
           "bphome": "home",
           "bpinit": "images/init/rootfs"
+        },
+        "args": {
+          "BP_VERSION": "0.0.0-dev"
         },
         "context": "images/python-services",
         "dockerfile": "Dockerfile"
@@ -368,6 +1086,9 @@
         "additional_contexts": {
           "bpbuild": "build"
         },
+        "args": {
+          "BP_VERSION": "0.0.0-dev"
+        },
         "context": "images/front",
         "dockerfile": "Dockerfile"
       },
@@ -445,6 +1166,9 @@
       "build": {
         "additional_contexts": {
           "bpbuild": "build"
+        },
+        "args": {
+          "BP_VERSION": "0.0.0-dev"
         },
         "context": "images/init",
         "dockerfile": "Dockerfile"
@@ -540,6 +1264,12 @@
           "read_only": true,
           "source": "bphome-data",
           "target": "/mnt/volumes/bphome-data",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "backups",
+          "target": "/mnt/volumes/backups",
           "type": "volume"
         }
       ]
@@ -708,6 +1438,777 @@
         }
       ]
     },
+    "restore": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": [
+        "restore"
+      ],
+      "container_name": "bulletproofsoftware-restore",
+      "depends_on": {
+        "restore-bphome": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
+        "restore-event-router": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
+        "restore-init": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
+        "restore-postgres": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
+        "restore-qdrant": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
+        "restore-workspace": {
+          "condition": "service_completed_successfully",
+          "required": true
+        }
+      },
+      "entrypoint": [
+        "/opt/bp/bin/bp"
+      ],
+      "group_add": [
+        "7020"
+      ],
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "group_add",
+        "image",
+        "network_mode",
+        "profiles",
+        "pull_policy",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "network_mode": "none",
+      "profiles": [
+        "tools"
+      ],
+      "pull_policy": "never",
+      "read_only": true,
+      "restart": "no",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7000:7000",
+      "volumes": [
+        {
+          "source": "backups",
+          "target": "/backups",
+          "type": "volume"
+        }
+      ]
+    },
+    "restore-begin": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": [
+        "restore",
+        "begin"
+      ],
+      "container_name": "bulletproofsoftware-restore-begin",
+      "entrypoint": [
+        "/opt/bp/bin/bp"
+      ],
+      "environment": {
+        "BP_RESTORE_FILE": ""
+      },
+      "group_add": [
+        "7020"
+      ],
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "entrypoint",
+        "environment",
+        "group_add",
+        "image",
+        "network_mode",
+        "profiles",
+        "pull_policy",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "network_mode": "none",
+      "profiles": [
+        "tools"
+      ],
+      "pull_policy": "never",
+      "read_only": true,
+      "restart": "no",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7000:7000",
+      "volumes": [
+        {
+          "source": "backups",
+          "target": "/backups",
+          "type": "volume"
+        }
+      ]
+    },
+    "restore-bphome": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": [
+        "import",
+        "bphome"
+      ],
+      "container_name": "bulletproofsoftware-restore-bphome",
+      "depends_on": {
+        "restore-begin": {
+          "condition": "service_completed_successfully",
+          "required": true
+        }
+      },
+      "entrypoint": [
+        "/opt/bp/bin/bp"
+      ],
+      "group_add": [
+        "7020"
+      ],
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "group_add",
+        "image",
+        "network_mode",
+        "profiles",
+        "pull_policy",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "network_mode": "none",
+      "profiles": [
+        "tools"
+      ],
+      "pull_policy": "never",
+      "read_only": true,
+      "restart": "no",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7108:7108",
+      "volumes": [
+        {
+          "source": "backups",
+          "target": "/backups",
+          "type": "volume"
+        },
+        {
+          "source": "bphome-data",
+          "target": "/mnt/volumes/bphome-data",
+          "type": "volume"
+        }
+      ]
+    },
+    "restore-event-router": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": [
+        "import",
+        "event-router"
+      ],
+      "container_name": "bulletproofsoftware-restore-event-router",
+      "depends_on": {
+        "restore-begin": {
+          "condition": "service_completed_successfully",
+          "required": true
+        }
+      },
+      "entrypoint": [
+        "/opt/bp/bin/bp"
+      ],
+      "group_add": [
+        "7020"
+      ],
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "group_add",
+        "image",
+        "network_mode",
+        "profiles",
+        "pull_policy",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "network_mode": "none",
+      "profiles": [
+        "tools"
+      ],
+      "pull_policy": "never",
+      "read_only": true,
+      "restart": "no",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7100:7100",
+      "volumes": [
+        {
+          "source": "backups",
+          "target": "/backups",
+          "type": "volume"
+        },
+        {
+          "source": "event-router-data",
+          "target": "/mnt/volumes/event-router-data",
+          "type": "volume"
+        }
+      ]
+    },
+    "restore-init": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": [
+        "import",
+        "init"
+      ],
+      "container_name": "bulletproofsoftware-restore-init",
+      "depends_on": {
+        "restore-begin": {
+          "condition": "service_completed_successfully",
+          "required": true
+        }
+      },
+      "entrypoint": [
+        "/opt/bp/bin/bp"
+      ],
+      "group_add": [
+        "7001",
+        "7002",
+        "7003",
+        "7004",
+        "7005",
+        "7006",
+        "7007",
+        "7008",
+        "7020"
+      ],
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "group_add",
+        "image",
+        "network_mode",
+        "profiles",
+        "pull_policy",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "network_mode": "none",
+      "profiles": [
+        "tools"
+      ],
+      "pull_policy": "never",
+      "read_only": true,
+      "restart": "no",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7000:7000",
+      "volumes": [
+        {
+          "source": "backups",
+          "target": "/backups",
+          "type": "volume"
+        },
+        {
+          "source": "secrets",
+          "target": "/secrets",
+          "type": "volume"
+        }
+      ]
+    },
+    "restore-postgres": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": [
+        "import",
+        "postgres"
+      ],
+      "container_name": "bulletproofsoftware-restore-postgres",
+      "depends_on": {
+        "restore-begin": {
+          "condition": "service_completed_successfully",
+          "required": true
+        }
+      },
+      "entrypoint": [
+        "/opt/bp/bin/bp"
+      ],
+      "group_add": [
+        "7020"
+      ],
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "group_add",
+        "image",
+        "network_mode",
+        "profiles",
+        "pull_policy",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "network_mode": "none",
+      "profiles": [
+        "tools"
+      ],
+      "pull_policy": "never",
+      "read_only": true,
+      "restart": "no",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "999:999",
+      "volumes": [
+        {
+          "source": "backups",
+          "target": "/backups",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "postgres-data",
+          "target": "/mnt/volumes/postgres-data",
+          "type": "volume"
+        }
+      ]
+    },
+    "restore-qdrant": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": [
+        "import",
+        "qdrant"
+      ],
+      "container_name": "bulletproofsoftware-restore-qdrant",
+      "depends_on": {
+        "restore-begin": {
+          "condition": "service_completed_successfully",
+          "required": true
+        }
+      },
+      "entrypoint": [
+        "/opt/bp/bin/bp"
+      ],
+      "group_add": [
+        "7020"
+      ],
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "group_add",
+        "image",
+        "network_mode",
+        "profiles",
+        "pull_policy",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "network_mode": "none",
+      "profiles": [
+        "tools"
+      ],
+      "pull_policy": "never",
+      "read_only": true,
+      "restart": "no",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "1000:1000",
+      "volumes": [
+        {
+          "source": "backups",
+          "target": "/backups",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "qdrant-data",
+          "target": "/mnt/volumes/qdrant-data",
+          "type": "volume"
+        }
+      ]
+    },
+    "restore-stores": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": [
+        "restore",
+        "stores"
+      ],
+      "container_name": "bulletproofsoftware-restore-stores",
+      "depends_on": {
+        "restore-stores-postgres": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
+        "restore-stores-qdrant": {
+          "condition": "service_completed_successfully",
+          "required": true
+        }
+      },
+      "entrypoint": [
+        "/opt/bp/bin/bp"
+      ],
+      "group_add": [
+        "7020"
+      ],
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "group_add",
+        "image",
+        "network_mode",
+        "profiles",
+        "pull_policy",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "network_mode": "none",
+      "profiles": [
+        "tools"
+      ],
+      "pull_policy": "never",
+      "read_only": true,
+      "restart": "no",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7000:7000",
+      "volumes": [
+        {
+          "source": "backups",
+          "target": "/backups",
+          "type": "volume"
+        }
+      ]
+    },
+    "restore-stores-postgres": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": null,
+      "container_name": "bulletproofsoftware-restore-stores-postgres",
+      "depends_on": {
+        "firststart": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
+        "postgres": {
+          "condition": "service_healthy",
+          "required": true
+        }
+      },
+      "entrypoint": [
+        "/bin/sh",
+        "-c",
+        "umask 027 && r=/backups/.restore && if ! test -f $$r/files.done || ! test -f $$r/postgres.fresh; then echo \"restore-stores-postgres: phase one of the restore is not complete; run the restore service first\" >&2; exit 2; fi && if test -f $$r/postgres.done; then exit 0; fi && if ! test -d $$r/postgres; then : > $$r/postgres.done; exit 0; fi && umask 077 && printf 'postgres:5432:*:postgres:%s\\n' \"$$(cat /secrets/postgres/superuser)\" > /tmp/pgpass && grep -Eqx 'postgres:5432:\\*:postgres:[A-Za-z0-9_-]+' /tmp/pgpass && export PGPASSFILE=/tmp/pgpass PGCONNECT_TIMEOUT=30 && umask 027 && if ! test -f $$r/postgres/databases || grep -Evqx '[A-Za-z_][A-Za-z0-9_]{0,62}' $$r/postgres/databases; then echo \"restore-stores-postgres: the list of databases in the archive is not usable; nothing was loaded\" >&2; exit 3; fi && while read -r db; do if test -f $$r/postgres/$$db.dump.done; then continue; fi; if ! test -f $$r/postgres/$$db.dump; then echo \"restore-stores-postgres: the archive has no dump of $$db; nothing was loaded\" >&2; exit 3; fi; n=$$(psql -h postgres -U postgres -d postgres -w -XAtq -v ON_ERROR_STOP=1 -c \"SELECT count(*) FROM pg_database WHERE datname = '$$db'\") || exit 1; if test \"$$n\" = 0; then continue; fi; n=$$(psql -h postgres -U postgres -d $$db -w -XAtq -v ON_ERROR_STOP=1 -c \"SELECT count(*) FROM pg_class c JOIN pg_namespace s ON s.oid = c.relnamespace WHERE s.nspname <> 'information_schema' AND s.nspname !~ '^pg_'\") || exit 1; if test \"$$n\" != 0; then echo \"restore-stores-postgres: the database $$db is not fresh (it holds $$n tables, views, indexes or sequences); restore only goes into a fresh store, and nothing was loaded\" >&2; exit 3; fi; done < $$r/postgres/databases && while read -r db; do if test -f $$r/postgres/$$db.dump.done; then continue; fi; n=$$(psql -h postgres -U postgres -d postgres -w -XAtq -v ON_ERROR_STOP=1 -c \"SELECT count(*) FROM pg_database WHERE datname = '$$db'\") || exit 1; if test \"$$n\" = 0; then psql -h postgres -U postgres -d postgres -w -Xq -v ON_ERROR_STOP=1 -c \"CREATE DATABASE $$db\" || exit 1; fi; pg_restore -h postgres -U postgres -w -d $$db --exit-on-error --single-transaction $$r/postgres/$$db.dump && : > $$r/postgres/$$db.dump.done && echo \"restore-stores-postgres: loaded the database $$db\" >&2 || exit 1; done < $$r/postgres/databases && : > $$r/postgres.done"
+      ],
+      "group_add": [
+        "7001",
+        "7020"
+      ],
+      "image": "pgvector/pgvector:0.8.6-pg16-trixie@sha256:c8483555ce48101872f888c1df8a895ff689d6c7c7a5f7ac266475f9dfe89e0b",
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "group_add",
+        "image",
+        "networks",
+        "profiles",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "networks": {
+        "internal": null
+      },
+      "profiles": [
+        "tools"
+      ],
+      "read_only": true,
+      "restart": "no",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "999:999",
+      "volumes": [
+        {
+          "source": "backups",
+          "target": "/backups",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "secrets",
+          "target": "/secrets/postgres",
+          "type": "volume",
+          "volume": {
+            "subpath": "postgres"
+          }
+        }
+      ]
+    },
+    "restore-stores-qdrant": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": [
+        "import-store",
+        "qdrant"
+      ],
+      "container_name": "bulletproofsoftware-restore-stores-qdrant",
+      "depends_on": {
+        "firststart": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
+        "qdrant": {
+          "condition": "service_healthy",
+          "required": true
+        }
+      },
+      "entrypoint": [
+        "/opt/bp/bin/bp"
+      ],
+      "group_add": [
+        "7007",
+        "7020"
+      ],
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "group_add",
+        "image",
+        "networks",
+        "profiles",
+        "pull_policy",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "networks": {
+        "internal": null
+      },
+      "profiles": [
+        "tools"
+      ],
+      "pull_policy": "never",
+      "read_only": true,
+      "restart": "no",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7000:7000",
+      "volumes": [
+        {
+          "source": "backups",
+          "target": "/backups",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "secrets",
+          "target": "/secrets/firststart",
+          "type": "volume",
+          "volume": {
+            "subpath": "firststart"
+          }
+        }
+      ]
+    },
+    "restore-workspace": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": [
+        "import",
+        "workspace"
+      ],
+      "container_name": "bulletproofsoftware-restore-workspace",
+      "depends_on": {
+        "restore-begin": {
+          "condition": "service_completed_successfully",
+          "required": true
+        }
+      },
+      "entrypoint": [
+        "/opt/bp/bin/bp"
+      ],
+      "group_add": [
+        "7020"
+      ],
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "group_add",
+        "image",
+        "network_mode",
+        "profiles",
+        "pull_policy",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "network_mode": "none",
+      "profiles": [
+        "tools"
+      ],
+      "pull_policy": "never",
+      "read_only": true,
+      "restart": "no",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7400:7300",
+      "volumes": [
+        {
+          "source": "backups",
+          "target": "/backups",
+          "type": "volume"
+        },
+        {
+          "source": "work",
+          "target": "/mnt/volumes/work",
+          "type": "volume"
+        }
+      ]
+    },
     "valkey": {
       "cap_drop": [
         "ALL"
@@ -790,6 +2291,9 @@
       "build": {
         "additional_contexts": {
           "bpbuild": "build"
+        },
+        "args": {
+          "BP_VERSION": "0.0.0-dev"
         },
         "context": "images/workspace",
         "dockerfile": "Dockerfile"
@@ -876,6 +2380,9 @@
     }
   },
   "volumes": {
+    "backups": {
+      "name": "bulletproofsoftware_backups"
+    },
     "bphome-data": {
       "name": "bulletproofsoftware_bphome-data"
     },
