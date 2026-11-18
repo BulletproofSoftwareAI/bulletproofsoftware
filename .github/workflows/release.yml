@@ -1,0 +1,63 @@
+# The release pipeline of docs/plan.md Tasks 9.1 and 9.2, on a tag `v*`. It runs the SAME script
+# the owner runs on his Mac, build/release.sh, with every step: build of the four role images for
+# linux/amd64 and linux/arm64, the checks that block publishing, the release files.
+#
+# This workflow CANNOT publish. By the owner's ruling of 2026-11-18 a release is built and
+# published from his Mac (docs/release.md); here the script is called without `--publish` and
+# without `--confirm-publish`, so its last step is the dry run that prints what would be pushed
+# and where. The job's token may only read the repository, no step signs any tool in to a
+# registry, and no signing material is named. tests/build/test_release_workflow.py pins all of it.
+#
+# The tag `v<version>` appears when the owner publishes the draft release the script made; this
+# workflow then rebuilds and re-checks that commit as an independent second run.
+#
+# It runs GitHub-hosted only, never on the owner's self-hosted runner (which offers no Docker
+# inside jobs), and its first step fails anywhere but in this repository, so a tag pushed to a
+# fork builds nothing. Hosted jobs are refused for the organisation today (billing), and a hosted
+# runner does not carry trivy, gitleaks, syft or cosign: until both are solved the run stops at
+# the script's preflight. docs/release.md, "Not yet proven", lists what is left.
+#
+# Secrets, each reaching one step as an environment variable and never a command line:
+# - BP_COMPONENT_READ_TOKEN: the read-only token for the private component repos (as in
+#   measure.yml). The script hands it to the component fetch alone.
+# - BP_SCRUB_PATTERNS: the owner's personal-data patterns, which are kept outside this
+#   repository. Not created by this change; without it the personal-data scan refuses to run and
+#   the job fails.
+name: Release
+on:
+  push: { tags: ['v*'] }
+permissions:
+  contents: read
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - name: Refuse to run outside this repository
+        run: |
+          test "$GITHUB_REPOSITORY" = "BulletproofSoftwareAI/bulletproofsoftware"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          # The script checks that the tagged commit is a commit of origin/main.
+          fetch-depth: 0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          # The one Python the images ship (build/wolfi-python.lock).
+          python-version: '3.14'
+      - name: Install dependencies
+        # Exact pins, each past the 14-day cooldown; the container suite runs under them.
+        run: |
+          python -m pip install -r requirements-dev.txt
+      - name: Personal-data patterns, to a file outside the checkout
+        env:
+          PATTERNS_TEXT: ${{ secrets.BP_SCRUB_PATTERNS }}
+        run: |
+          umask 077
+          printf '%s\n' "$PATTERNS_TEXT" > "$RUNNER_TEMP/personal-data-patterns"
+      - name: Build, check, and print what would be published (a dry run)
+        env:
+          BP_GIT_TOKEN: ${{ secrets.BP_COMPONENT_READ_TOKEN }}
+          BP_SCRUB_PATTERNS: ${{ runner.temp }}/personal-data-patterns
+        run: |
+          sh build/release.sh --version "${GITHUB_REF_NAME#v}" all

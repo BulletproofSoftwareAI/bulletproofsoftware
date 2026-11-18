@@ -1114,6 +1114,8 @@ Tests:
 
 (Revision 9: the release flow stays in release one; the banner and its four tests are deferred to release two.)
 
+(Note, 2026-11-18, as built: a release is cut by the owner from his Mac with `build/release.sh`, which ends at a **draft** GitHub release; the tag `vX.Y.Z` appears when he publishes the draft. A push to main still runs the tests only (`tests/build/test_release_workflow.py`). Not built, decided by the builder, owner to confirm: the bot pull request from each component repo (it needs a workflow in those repos) and the weekly rebuild that cuts a patch release by itself (the plan names three different triggers for it, no runner can build images today, and nothing may release before the owner's first release). Details: [release.md](release.md).)
+
 **Release flow:**
 - Users see only **releases**: a tag `vX.Y.Z` on `bulletproofsoftware`. A push to main runs the tests only.
 - Each component repo's release triggers a bot PR on `bulletproofsoftware` that bumps `components.lock`.
@@ -1136,6 +1138,8 @@ Tests:
 
 ### Task 9.1: Multi-arch build and private publish
 
+(Note, 2026-11-18, as built: by the owner's ruling of that day, "Build and publish from Mac", the images are built for both platforms and published from his Mac by `build/release.sh`, not by CI on a tag. `.github/workflows/release.yml` still fires on a tag `v*` and calls the same script, but cannot publish: it is the dry run. What differs from the text below: on a Mac the full `tests/container` suite runs on arm64 and the smoke test on amd64 under emulation, the reverse of the two bullets; the push is to one image per role (Revision 2), by version tag only, with no `:latest`; the pull check as an invited member waits for the first release, and the key question is answered from GitHub's documentation (classic only), not yet by a pull; the release-checklist gate of the last bullet is not built while Revision 9's open call 2 is open. Decided by the builder, owner to confirm: no `:latest`, a draft release instead of a tag, and the rest of the list in [release.md](release.md).)
+
 - `.github/workflows/release.yml` runs on a tag `v*`:
   - buildx for amd64 and arm64;
   - component fetch with a read-only org key held as an Actions secret;
@@ -1146,6 +1150,8 @@ Tests:
 - (Revision 9, after review round 1: if Revision 9's open call 2 takes its option (b), the workflow refuses to publish a release unless `docs/release-checklist.md` holds a Task 4.6 record for that release's commit in which each of the prohibited actions Task 4.6 lists was refused through Claude Code's real hook dispatch.)
 
 ### Task 9.2: Supply-chain checks that block publishing
+
+(Note, 2026-11-18, as built: every check below is a step of `build/release.sh` that ends the run before the publish step, and the publish step refuses unless each one passed for the commit and the images being published. `test_pipeline_blocks_on_planted_placeholder` runs offline in `tests/build/test_release.py` against stand-in tools and a planted value in an exported filesystem, not on a throwaway branch: no runner can build images today. What differs from the text below, decided by the builder, owner to confirm: image-risk and the SBOM read the exported filesystem of each platform (`trivy rootfs`, `syft scan dir:`); the short generic placeholders (`admin`, `password`, `memory`, `changeme`) count only where they stand as a whole value; the licence inventory lists and does not block; cosign signing has both forms, key pair and keyless, and stops with one sentence until the owner has chosen. None of it has run against a real image yet: [release.md](release.md), "Not yet proven".)
 
 - image-risk: no fixable HIGH or CRITICAL.
 - gitleaks over the exported image filesystem.

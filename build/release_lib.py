@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+"""The JSON and XML reading that build/release.sh needs. Standard library only; run with -I.
+
+Usage:
+  release_lib.py digests METADATA ROLE=TARGET...   print "ROLE sha256:..." per role, from the
+                                                   file `docker buildx bake --metadata-file` wrote
+  release_lib.py state COMMIT DIGESTS              print one hash that names a commit and its images
+  release_lib.py sha256 FILE                       print the file's SHA-256
+  release_lib.py sums DIR                          print "SHA-256  name" for every file in DIR
+                                                   except SHA256SUMS itself, sorted by name
+  release_lib.py trivy-verdict REPORT              0 when an operating system was detected and
+                                                   there is no finding; else 1, findings printed
+  release_lib.py sbom-check SBOM                   0 when the SPDX document lists a package
+  release_lib.py licences OUT SBOM...              write the licence inventory (Markdown) to OUT
+  release_lib.py junit-passed REPORT TEST...       0 when every named test ran and passed
+  release_lib.py manifest-digest                   print the digest of the manifest JSON on stdin
+  release_lib.py docker-login REGISTRY             0 when docker's config names a stored login
+
+Nothing here prints a credential: `docker-login` reads only the names of the registries in
+docker's config file and prints nothing. Exit codes: 0 yes; 1 no; 2 usage or unreadable input.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+
+# SPDX identifiers treated as permissive. Anything else, an unknown identifier or no licence at
+# all is listed for the owner: the list errs towards showing him more.
+PERMISSIVE = frozenset("""
+0BSD Apache-2.0 BSD-1-Clause BSD-2-Clause BSD-2-Clause-Patent BSD-3-Clause BSD-3-Clause-Clear
+BSD-4-Clause BlueOak-1.0.0 BSL-1.0 CC0-1.0 HPND ISC MIT MIT-0 MIT-CMU NCSA OpenSSL PSF-2.0
+PostgreSQL Python-2.0 Unicode-3.0 Unicode-DFS-2016 Unlicense Zlib bzip2-1.0.6 curl
+""".split())
+
+
+class InputError(Exception):
+    """The input cannot be read as what the command expects (exit 2)."""
+
+
+def load_json(path: str):
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise InputError(f"cannot read {path} as JSON: {exc}") from None
+
+
+def cmd_digests(args: list[str]) -> int:
+    if len(args) < 2:
+        raise InputError("digests needs METADATA and at least one ROLE=TARGET")
+    meta = load_json(args[0])
+    if not isinstance(meta, dict):
+        raise InputError(f"{args[0]}: not a bake metadata object")
+    lines = []
+    for pair in args[1:]:
+        role, sep, target = pair.partition("=")
+        if not sep:
+            raise InputError(f"{pair!r} is not ROLE=TARGET")
+        entry = meta.get(target)
+        digest = entry.get("containerimage.digest") if isinstance(entry, dict) else None
+        if not isinstance(digest, str) or not DIGEST.fullmatch(digest):
+            print(f"error: the build recorded no image digest for {role} (target {target})",
+                  file=sys.stderr)
+            return 1
+        lines.append(f"{role} {digest}")
+    print("\n".join(lines))
+    return 0
+
+
+def sha256_file(path: str) -> str:
+    try:
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    except OSError as exc:
+        raise InputError(f"cannot read {path}: {exc}") from None
+
+
+def cmd_state(args: list[str]) -> int:
+    if len(args) != 2:
+        raise InputError("state needs COMMIT and DIGESTS")
+    try:
+        body = Path(args[1]).read_bytes()
+    except OSError as exc:
+        raise InputError(f"cannot read {args[1]}: {exc}") from None
+    print(hashlib.sha256(args[0].encode() + b"\n" + body).hexdigest())
+    return 0
+
+
+def cmd_sha256(args: list[str]) -> int:
+    if len(args) != 1:
+        raise InputError("sha256 needs FILE")
+    print(sha256_file(args[0]))
+    return 0
+
+
+def cmd_sums(args: list[str]) -> int:
+    if len(args) != 1:
+        raise InputError("sums needs DIR")
+    try:
+        files = sorted(p for p in Path(args[0]).iterdir()
+                       if p.is_file() and p.name != "SHA256SUMS")
+    except OSError as exc:
+        raise InputError(f"cannot list {args[0]}: {exc}") from None
+    for path in files:
+        print(f"{sha256_file(str(path))}  {path.name}")
+    return 0
+
+
+def cmd_trivy_verdict(args: list[str]) -> int:
+    if len(args) != 1:
+        raise InputError("trivy-verdict needs REPORT")
+    report = load_json(args[0])
+    if not isinstance(report, dict):
+        raise InputError(f"{args[0]}: not a trivy report")
+    meta = report.get("Metadata")
+    os_info = meta.get("OS") if isinstance(meta, dict) else None
+    family = os_info.get("Family") if isinstance(os_info, dict) else None
+    if not family:
+        print("no operating system was detected, so no package was checked")
+        return 1
+    found = 0
+    for result in report.get("Results") or []:
+        for vuln in (result.get("Vulnerabilities") or []) if isinstance(result, dict) else []:
+            found += 1
+            print(f"{vuln.get('Severity', '?')} {vuln.get('VulnerabilityID', '?')} "
+                  f"{vuln.get('PkgName', '?')} {vuln.get('InstalledVersion', '?')} "
+                  f"(fixed in {vuln.get('FixedVersion', '?')})")
+    print(f"operating system {family}: {found} fixable HIGH or CRITICAL finding(s)")
+    return 1 if found else 0
+
+
+def spdx_packages(path: str) -> list[dict]:
+    doc = load_json(path)
+    packages = doc.get("packages") if isinstance(doc, dict) else None
+    if not isinstance(packages, list):
+        raise InputError(f"{path}: not an SPDX document with a package list")
+    # syft adds one entry for the scanned directory itself; it is not a package.
+    return [p for p in packages if isinstance(p, dict)
+            and not str(p.get("SPDXID", "")).startswith("SPDXRef-DocumentRoot")]
+
+
+def cmd_sbom_check(args: list[str]) -> int:
+    if len(args) != 1:
+        raise InputError("sbom-check needs SBOM")
+    count = len(spdx_packages(args[0]))
+    print(f"{count} package(s)")
+    return 0 if count else 1
+
+
+def licence_of(package: dict) -> str:
+    for key in ("licenseConcluded", "licenseDeclared"):
+        value = package.get(key)
+        if isinstance(value, str) and value and value != "NOASSERTION":
+            return value
+    return "NOASSERTION"
+
+
+def is_permissive(expression: str) -> bool:
+    words = [w for w in re.split(r"[\s()]+", expression) if w]
+    ids = [w for w in words if w not in ("AND", "OR")]
+    return bool(ids) and "WITH" not in ids and all(w in PERMISSIVE for w in ids)
+
+
+def cmd_licences(args: list[str]) -> int:
+    if len(args) < 2:
+        raise InputError("licences needs OUT and at least one SBOM")
+    rows: dict[tuple[str, str, str], set[str]] = {}
+    for path in args[1:]:
+        source = Path(path).name.removesuffix(".spdx.json").removeprefix("sbom-")
+        for package in spdx_packages(path):
+            key = (str(package.get("name", "?")), str(package.get("versionInfo", "")),
+                   licence_of(package))
+            rows.setdefault(key, set()).add(source)
+    if not rows:
+        print("error: the SBOMs list no package", file=sys.stderr)
+        return 1
+
+    def table(items) -> list[str]:
+        out = ["| Package | Version | Licence | Images |", "|---|---|---|---|"]
+        out += [f"| {n} | {v} | {lic} | {', '.join(sorted(src))} |"
+                for (n, v, lic), src in sorted(items)]
+        return out
+
+    flagged = [(k, v) for k, v in rows.items() if not is_permissive(k[2])]
+    text = ["# Licence inventory", "",
+            "Made by build/release.sh from the release's SBOMs (one per role image and platform).",
+            "", "## Not permissive, or not known: for the owner to read", ""]
+    text += table(flagged) if flagged else ["None."]
+    text += ["", "## Every package", ""] + table(rows.items()) + [""]
+    try:
+        Path(args[0]).write_text("\n".join(text), encoding="utf-8")
+    except OSError as exc:
+        raise InputError(f"cannot write {args[0]}: {exc}") from None
+    print(f"{len(rows)} package(s), {len(flagged)} not permissive or not known")
+    return 0
+
+
+def cmd_junit_passed(args: list[str]) -> int:
+    if len(args) < 2:
+        raise InputError("junit-passed needs REPORT and at least one TEST")
+    try:
+        raw = Path(args[0]).read_bytes()
+        # pytest writes no document type; one here means the file is not pytest's report, and
+        # refusing it keeps entity expansion away from the standard-library parser.
+        if b"<!DOCTYPE" in raw or b"<!ENTITY" in raw:
+            raise InputError(f"{args[0]}: a JUnit report with a document type is refused")
+        root = ET.fromstring(raw)
+    except (OSError, ET.ParseError) as exc:
+        raise InputError(f"cannot read {args[0]} as a JUnit report: {exc}") from None
+    results: dict[str, list[bool]] = {}
+    for case in root.iter("testcase"):
+        name = str(case.get("name", "")).split("[", 1)[0]
+        passed = not any(child.tag in ("failure", "error", "skipped") for child in case)
+        results.setdefault(name, []).append(passed)
+    status = 0
+    for name in args[1:]:
+        if name not in results:
+            print(f"{name}: did not run")
+            status = 1
+        elif not all(results[name]):
+            print(f"{name}: failed, errored or was skipped")
+            status = 1
+    return status
+
+
+def cmd_manifest_digest(args: list[str]) -> int:
+    if args:
+        raise InputError("manifest-digest takes no argument")
+    try:
+        doc = json.loads(sys.stdin.read())
+    except ValueError as exc:
+        raise InputError(f"stdin is not JSON: {exc}") from None
+    digest = doc.get("digest") if isinstance(doc, dict) else None
+    if not isinstance(digest, str) or not DIGEST.fullmatch(digest):
+        raise InputError("the manifest has no sha256 digest")
+    print(digest)
+    return 0
+
+
+def cmd_docker_login(args: list[str]) -> int:
+    if len(args) != 1:
+        raise InputError("docker-login needs REGISTRY")
+    base = os.environ.get("DOCKER_CONFIG") or str(Path.home() / ".docker")
+    try:
+        config = json.loads((Path(base) / "config.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return 1
+    auths = config.get("auths") if isinstance(config, dict) else None
+    if not isinstance(auths, dict):
+        return 1
+    names = {re.sub(r"^https?://", "", str(name)).split("/", 1)[0] for name in auths}
+    return 0 if args[0] in names else 1
+
+
+COMMANDS = {"digests": cmd_digests, "state": cmd_state, "sha256": cmd_sha256,
+            "sums": cmd_sums,
+            "trivy-verdict": cmd_trivy_verdict, "sbom-check": cmd_sbom_check,
+            "licences": cmd_licences, "junit-passed": cmd_junit_passed,
+            "manifest-digest": cmd_manifest_digest, "docker-login": cmd_docker_login}
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    if not args or args[0] not in COMMANDS:
+        print(__doc__.split("\n\n")[1], file=sys.stderr)
+        return 2
+    try:
+        return COMMANDS[args[0]](args[1:])
+    except InputError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

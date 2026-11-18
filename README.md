@@ -103,3 +103,13 @@ Do not add `-u`: the command refuses to run as another user than the home app's 
 `docker compose up -d` no longer waits for `firststart`: it returns once the front door is up, while first start may still be running. `docker compose ps -a` shows `firststart` as exited with code 0 when it is done. The sample output above was recorded on 2026-11-16, before this change: its two last lines (`firststart Waiting`, `Exited`) come from that wait and have not been recorded again.
 
 The offline tests run with `python -m pytest -m "not container"`. The container tests (`-m container`) start their own `bp-test-*` stacks from the `:dev` images.
+
+## Releasing
+
+A release is cut by the owner from his Mac with one script. It builds the four role images for linux/amd64 and linux/arm64, runs every check that blocks publishing, and publishes nothing unless it is told twice:
+
+```sh
+sh build/release.sh --version 1.0.0 --patterns /path/outside/the/repo/patterns all
+```
+
+That is the dry run: it ends by printing what it would push and where. What to set up first, what each step prints, the two switches that publish, and what has not yet been proven against a real build are in [docs/release.md](docs/release.md).

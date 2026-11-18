@@ -1,0 +1,204 @@
+# Releasing
+
+For the owner. A release is cut from his Mac with one script, `build/release.sh` (his ruling of
+2026-11-18: "Build and publish from Mac"). The script does every step of docs/plan.md Tasks 9.1
+and 9.2 in order, stops at the first check that fails, and **publishes nothing unless it is told
+twice**. `.github/workflows/release.yml` calls the same script and cannot publish.
+
+No release has been cut yet. Nothing in this document has been run against a real build or a
+real registry; "Not yet proven" at the end lists exactly what that leaves open.
+
+## The two commands
+
+First the dry run. It builds, checks everything and prints what it would publish:
+
+```sh
+sh build/release.sh --version 1.0.0 --patterns /path/outside/the/repo/patterns all
+```
+
+It ends with these lines and exit status 0, and has pushed nothing:
+
+```
+==> Publish plan for v1.0.0 (commit <40 hex>)
+    would push ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:1.0.0  sha256:<64 hex>  (linux/amd64 linux/arm64)
+    ... one "would push" line and one "would sign" line per image: init, python-services, workspace, front
+    would create the DRAFT release v1.0.0 on BulletproofSoftwareAI/bulletproofsoftware at <commit>, with the files in <repo>/.build/release/1.0.0/release
+==> Dry run: nothing was pushed, signed or uploaded.
+    To publish, run this again with: --publish --confirm-publish v1.0.0
+```
+
+Then, to publish what the dry run checked, the `publish` step alone with both the flag and the
+confirmation that names the version (the build and the checks are not repeated; the step refuses
+unless every one of them passed for this commit and these images):
+
+```sh
+sh build/release.sh --version 1.0.0 --publish --confirm-publish v1.0.0 publish
+```
+
+It ends with:
+
+```
+==> Published: the images are pushed and signed, and a DRAFT release v1.0.0 is waiting.
+    Open it on GitHub and press 'Publish release'; that creates the tag v1.0.0.
+```
+
+`--publish` without `--confirm-publish`, or the other way round, is a dry run. A confirmation
+that is not exactly `v<version>` stops the script before it runs anything (exit status 2).
+
+## What you see, step by step
+
+Each step prints one `==>` line, then indented detail. A failure is one line on standard error
+starting `release.sh:` and a non-zero exit status; the steps after it do not run.
+
+| Step | The line it prints | What it does | Blocks |
+|---|---|---|---|
+| preflight | `==> Preflight for v1.0.0 at commit ...` | Clean working tree; HEAD is a commit of `origin/main`; the version is `X.Y.Z`; no tag `v1.0.0` on another commit; every tool at its minimum version; Docker uses the containerd image store. | yes |
+| components | `==> Staging the component sources at their components.lock commits` | `build/stage_component.py` for each component that is built from source. | yes |
+| build | `==> Building the role images for linux/amd64 linux/arm64 (nothing is pushed)` | One `docker buildx bake` over `compose.yaml`: init, python-services, workspace, front, both platforms, loaded into the local image store. Prints each image's digest. | yes |
+| export | `==> Exporting each image's filesystem, per platform` | Eight filesystems under `.build/release/<version>/rootfs/`. | yes |
+| risk | `==> image-risk: no fixable HIGH or CRITICAL (trivy)` | `trivy rootfs --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed` on each; also fails when trivy detected no operating system. | yes |
+| gitleaks | `==> gitleaks over each exported filesystem` | `gitleaks dir --redact` on each. | yes |
+| placeholders | `==> Placeholder scan: no placeholders.txt value outside that file` | Every value of `images/init/rootfs/opt/bp/etc/placeholders.txt`; the list's own installed copy is allowed only when it is byte-for-byte the list. | yes |
+| personal | `==> Personal-data scan (patterns from outside this repository)` | Your patterns against file contents and path names. Prints counts only, never a pattern or a match. | yes |
+| sbom | `==> SBOM per image and platform (syft, SPDX)` | Eight SPDX files; fails on one with no package. | yes |
+| licences | `==> Licence inventory from the SBOMs` | Writes `licences.md`; the first table is everything not known to be permissive, for you to read. It lists, it does not judge: a non-permissive licence does not stop the run. | on an empty SBOM |
+| tests | `==> Container suite and smoke test, on this release's images` | All of `tests/container` on this machine's architecture, then the smoke test (start, setup, lights green) on the other architecture under emulation. | yes |
+| guard | `==> Release guard: the login tests exist, ran and passed` | `test_login_requires_totp` and `test_all_paths_redirect_to_setup_before_complete` exist, ran in that suite and passed (plan Revision 4). | yes |
+| manifest | `==> Release files: images.lock, compose.yaml and its checksum, SBOMs, notes` | Writes `.build/release/<version>/release/`: `images.lock` (digests only, checked by `build/check_images_lock.py`), `compose.yaml`, `compose.yaml.sha256`, the SBOMs, `licences.md`, `notes.md`, `SHA256SUMS`. | yes |
+| publish | `==> Publish plan ...` or `==> Publishing v1.0.0 ...` | Last. Dry run by default. With both switches: push the four images by version tag, read each digest back from the registry and compare it with `images.lock`, sign each image by digest, verify each signature, create a **draft** GitHub release with the release files. | yes |
+
+Any step can be run alone by name, for example `sh build/release.sh --version 1.0.0 --patterns
+<file> placeholders`. Running a step alone never weakens the publish step: each check that passes
+leaves a record bound to the commit and to the digests of the images just built, a new build
+voids all of them, and `publish` refuses unless every record is present and the release files are
+unchanged since the manifest step.
+
+On a Mac the full suite runs natively on arm64 and only the smoke test runs on amd64, emulated.
+The plan asks for the full suite on amd64 (Task 9.1); that is not met from this machine and
+`notes.md` says which ran where. On an amd64 runner the same script does what the plan says.
+
+## Before the first release
+
+You set these up yourself. The script reads what is there and stops with one sentence when
+something is missing; it never creates or asks for any of it.
+
+1. **Tools**, at or above: Docker 29.0.0 with buildx 0.38.1, trivy 0.69.1, gitleaks 8.30.1,
+   syft 1.0.0, cosign 2.0.0, gh 2.103.3, Python 3.11. On 2026-11-18 this Mac had no syft and no
+   cosign; preflight says so by name.
+2. **Docker's image store**: Docker Desktop, Settings, General, "Use containerd for pulling and
+   storing images" switched on. A two-platform image cannot be kept without it.
+3. **A registry login.** Create a classic GitHub key (GitHub, Settings, Developer settings,
+   Personal access tokens, Tokens (classic)) with the `write:packages` scope, then run
+   `docker login ghcr.io` yourself and paste the key when it asks for the password. GitHub's
+   container registry accepts only classic keys; a fine-grained key does not work. The script
+   checks only that Docker's config names a stored login for ghcr.io, never its content.
+4. **A GitHub CLI login**: `gh auth login`, for the draft release.
+5. **Read access to the private component repos**, as for a development build.
+6. **The personal-data patterns**, in a file outside this repository: one extended regular
+   expression per line, blank lines and `#` lines ignored. Pass it with `--patterns FILE` or name
+   it in the environment variable BP_SCRUB_PATTERNS. There is no default path, and a file inside
+   the repository is refused.
+7. **A Python with the test requirements** for the container suite. If `python3` is not that
+   Python, name it in BP_RELEASE_PYTHON.
+8. **The signing choice**, next section.
+
+## Signing: owner decides
+
+The plan says "cosign signing" and not how. Until you choose, the publish step stops, before the
+first push, with: `release.sh: Signing is not configured: ...`. Both choices sign each image by
+digest and verify the signature before the release is drafted.
+
+- **Key pair.** You create the pair once with cosign and keep the private key and its password.
+  Set BP_COSIGN_MODE to `key`, BP_COSIGN_KEY to the private key's file (or a key-service
+  address such as `awskms://...`), and BP_COSIGN_PUBLIC_KEY to the public key's file. cosign asks
+  for the key's password on the terminal. The public key is attached to the release as
+  `cosign.pub`, and a user verifies with `cosign verify --key cosign.pub <image>@<digest>`.
+  For: no outside service decides who you are. Against: a key to keep safe and, one day, replace.
+  With a key service, its access must come from that service's own configuration files: the
+  script removes credential variables from the environment, the service's included.
+- **Keyless.** No key to keep: cosign opens a browser, you sign in, and a short-lived certificate
+  signs the image. Set BP_COSIGN_MODE to `keyless`, BP_COSIGN_IDENTITY to the identity the
+  certificate will carry and BP_COSIGN_ISSUER to its issuer. A user verifies with
+  `cosign verify --certificate-identity <identity> --certificate-oidc-issuer <issuer>
+  <image>@<digest>`. For: nothing to store or lose. Against: the signing event goes to a public
+  log; whether that entry reveals the private repository's name is not confirmed.
+
+With either choice cosign writes to the public transparency log by default; the script passes no
+option that changes that.
+
+## After the script
+
+1. Open the draft release on GitHub, read `notes.md` and `licences.md`, press "Publish release".
+   That creates the tag `v<version>`; the script never creates or pushes a tag.
+2. On GitHub, Packages: confirm each of the four packages is private (GitHub's default for a
+   first publish) and that invited members can read it.
+3. Task 9.1's check, by hand, once: `docker pull` as an invited member whose key has only
+   `read:packages`.
+
+## What the script never does
+
+- It never publishes without both `--publish` and `--confirm-publish v<version>`.
+- It never creates a key, never runs a login command, never creates or pushes a tag, and never
+  pushes a `latest` tag.
+- It never prints a credential. Credentials found in its environment are removed before the
+  first tool starts; three are handed on, each to one tool: BP_GIT_TOKEN to the component fetch,
+  the cosign password variable to `cosign sign`, GH_TOKEN to `gh`.
+- It never prints a personal-data pattern or the text it matched.
+- It never writes into the tracked tree: everything goes under `.build/release/<version>/`.
+
+## Decided by the builder, owner to confirm
+
+The plan is silent or contradicts itself on these; each choice is the one that publishes least.
+
+1. **Image names**: one image per role, `bulletproofsoftware-<role>` (Revision 2 and
+   `build/check_images_lock.py`), not Task 9.1's single `bulletproofsoftware` image.
+2. **No `:latest`.** Task 9.1 names it; the design says an install never follows a tag. Only the
+   version tag is pushed, and installs use the digests in `images.lock`.
+3. **A draft release, not a tag.** The script stops at a draft; publishing it, which creates the
+   tag, stays your act.
+4. **`release.yml` verifies, it does not publish.** It fires on a tag `v*` as Task 9.1 says, so
+   it runs after you publish a draft; it has no way to push.
+5. **Hosted personal-data patterns**: `release.yml` reads them from a repository secret named
+   BP_SCRUB_PATTERNS, which this change does not create. Without it that job fails.
+6. **Placeholder matching**: a value of 12 characters or more is searched for anywhere; the
+   short generic ones (`admin`, `password`, `memory`, `changeme`) only where they stand as a
+   whole value (a whole line, or after `=` or `:` at the end of a line), because as plain words
+   they are in every operating system.
+7. **image-risk scans the exported filesystem** (`trivy rootfs`), not `trivy image`, so each
+   platform is scanned for certain and the scan needs no daemon.
+8. **The licence inventory lists, it does not block.**
+9. **No automatic patch release.** Task 8.3's weekly rebuild is not built: the plan gives three
+   different triggers for it, nothing may release before your first release, and no runner can
+   build images today.
+10. **No component bot pull request.** It needs a workflow in each component repo.
+11. **No release-checklist gate** (Task 9.1's last bullet): it depends on Revision 9's open
+    call 2, which is not decided.
+12. **No Dependabot file** (Revision 2's "dependency bots"): adding one starts pull requests on
+    merge, so it is left for you to ask for.
+13. **Versions are `X.Y.Z` only**; no pre-release suffix.
+
+## Not yet proven
+
+Everything above was tested offline, with stand-ins for docker, trivy, gitleaks, syft, cosign
+and gh (`tests/build/test_release.py`, `tests/build/test_release_workflow.py`). No image was
+built and no registry was reached. Open until the first real run:
+
+- that `docker buildx bake --file compose.yaml` builds all four images for both platforms on
+  this Mac (only `--print` was run), how long the emulated amd64 half takes, and whether the
+  workspace image builds under emulation at all;
+- that the metadata file's `containerimage.digest` is the manifest-list digest, that
+  `docker create --platform ... <name>@<digest>` finds it in the local store, that
+  `docker export` plus `tar` unpacks cleanly as a normal user, and that `docker push` sends
+  both platforms;
+- that the registry serves the same digest the build recorded (the script checks, and stops
+  before signing if not);
+- what the four scans say about the real images: trivy's operating-system detection on an
+  exported filesystem, gitleaks findings in vendored packages, placeholder words in real files,
+  your patterns' format (one regular expression per line is assumed);
+- whether `syft scan dir:` lists installed packages as fully as a scan of the image;
+- the exact output of `syft --version` and `cosign version` (neither tool was installed), and
+  every cosign and `gh release create --draft` call against the real services;
+- the container suite and the smoke test with `DOCKER_DEFAULT_PLATFORM` set to the emulated
+  platform;
+- `release.yml` on a real runner: hosted jobs are refused today, and a hosted runner needs
+  pinned installs of trivy, gitleaks, syft and cosign added before preflight can pass there.

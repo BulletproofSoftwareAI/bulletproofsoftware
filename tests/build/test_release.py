@@ -1,0 +1,940 @@
+"""build/release.sh: the release pipeline of docs/plan.md Tasks 9.1 and 9.2, run by a person.
+
+The owner's ruling of 2026-11-18: release images are built and published from his Mac, behind
+the same checks as the plan's pipeline. This file proves, offline and with no Docker daemon:
+
+- the default run publishes nothing: no push, no signature, no login, no upload;
+- the publish step is unreachable without both `--publish` and `--confirm-publish v<version>`,
+  and without every check having passed for the very images being published;
+- every blocking check of Task 9.2 (and Task 9.1's test and release guards) ends the run
+  non-zero on a planted fault, before anything could be published;
+- no credential reaches an argv, a log line, or the environment of a tool that does not need it.
+
+Nothing here builds an image, starts a container or reaches a registry. `docker`, `trivy`,
+`gitleaks`, `syft`, `cosign` and `gh` are recording stand-ins on a private PATH, and the
+pipeline runs against a throwaway copy of the repo's release files in a temporary git
+repository. What the stand-ins cannot show is listed in docs/release.md, "Not yet proven".
+"""
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / "build" / "release.sh"
+LIB = ROOT / "build" / "release_lib.py"
+PLACEHOLDERS = ROOT / "images" / "init" / "rootfs" / "opt" / "bp" / "etc" / "placeholders.txt"
+
+VERSION = "1.2.3"
+NAME = "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-"
+ROLES = {"init": "init", "python-services": "event-router", "workspace": "workspace",
+         "front": "front"}
+ARCHES = ("amd64", "arm64")
+DIGEST = {role: "sha256:" + hashlib.sha256(role.encode()).hexdigest() for role in ROLES}
+GUARDS = ("test_login_requires_totp", "test_all_paths_redirect_to_setup_before_complete")
+CHECKS = ("risk", "gitleaks", "placeholders", "personal", "sbom", "licences", "tests", "guard",
+          "manifest")
+REAL_TOOLS = ("sh", "find", "grep", "tar", "rm", "mkdir", "cat", "awk", "sed", "cmp", "chmod",
+              "head", "wc", "tr", "cp", "mv", "uname", "dirname", "basename", "sort", "env",
+              "mktemp")
+
+# Words that must never follow these tools in a default run.
+PUBLISHING = [("docker", "push"), ("docker", "login"), ("cosign", "sign"), ("cosign", "verify"),
+              ("cosign", "login"), ("cosign", "generate-key-pair"), ("gh", "release"),
+              ("gh", "auth login"), ("docker", "buildx imagetools")]
+
+
+def stub(path: Path, body: str, name: str | None = None) -> None:
+    record = ""
+    if name:
+        record = (f'printf "%s\\t%s\\n" "{name}" "$*" >> "$STUB/calls.log"\n'
+                  f'env > "$STUB/env-{name}-$$.log"\n')
+    path.write_text("#!/bin/sh\n" + record + body, encoding="utf-8")
+    path.chmod(0o755)
+
+
+DOCKER = r'''
+role_of() { printf '%s\n' "$1" | sed 's/.*bulletproofsoftware-\([a-z-]*\)[:@].*/\1/'; }
+case "$1" in
+  --version) cat "$STUB/docker-version";;
+  info) cat "$STUB/docker-info";;
+  buildx)
+    case "$2" in
+      version) echo "github.com/docker/buildx v0.38.1 0dbe87f";;
+      bake) f=; prev=
+        for a in "$@"; do [ "$prev" = --metadata-file ] && f=$a; prev=$a; done
+        cp "$STUB/metadata.json" "$f";;
+      imagetools) for a in "$@"; do ref=$a; done
+        cat "$STUB/registry-$(role_of "$ref").json";;
+      *) exit 64;;
+    esac;;
+  create) ref=; arch=
+    for a in "$@"; do
+      case $a in *bulletproofsoftware-*) ref=$a;; linux/*) arch=${a#linux/};; esac
+    done
+    echo "cid-$(role_of "$ref")-$arch";;
+  export) name=${4#cid-}
+    if [ -f "$STUB/rootfs-$name.tar" ]; then cp "$STUB/rootfs-$name.tar" "$3"
+    else cp "$STUB/rootfs-${name%-*}.tar" "$3"; fi;;
+  rm|push|login) :;;
+  *) exit 64;;
+esac
+'''
+
+TRIVY = r'''
+case "$1" in
+  --version) echo "Version: 0.69.1";;
+  rootfs) f=; prev=
+    for a in "$@"; do [ "$prev" = --output ] && f=$a; prev=$a; done
+    cp "$STUB/trivy.json" "$f"; exit "$(cat "$STUB/trivy-exit")";;
+  *) exit 64;;
+esac
+'''
+
+GITLEAKS = r'''
+case "$1" in
+  version) echo "8.30.1";;
+  dir) exit "$(cat "$STUB/gitleaks-exit")";;
+  *) exit 64;;
+esac
+'''
+
+SYFT = r'''
+case "$1" in
+  --version) echo "syft 1.20.0";;
+  scan) for a in "$@"; do case $a in spdx-json=*) cp "$STUB/sbom.json" "${a#spdx-json=}";; esac; done;;
+  *) exit 64;;
+esac
+'''
+
+COSIGN = r'''
+case "$1" in
+  version) echo "GitVersion:    v2.4.1";;
+  sign|verify) exit "$(cat "$STUB/cosign-exit")";;
+  *) exit 64;;
+esac
+'''
+
+GH = r'''
+case "$1" in
+  --version) echo "gh version 2.103.3 (2026-10-26)";;
+  auth) [ "$2" = status ] && exit "$(cat "$STUB/gh-auth-exit")"; exit 64;;
+  release) :;;
+  *) exit 64;;
+esac
+'''
+
+PYTHON = r'''
+if [ "${1-}" = -m ] && [ "${2-}" = pytest ]; then
+  printf "%s\t%s\n" "pytest" "$*" >> "$STUB/calls.log"
+  env > "$STUB/env-pytest-$$.log"
+  src=junit.xml
+  for a in "$@"; do case $a in *test_lights*) src=junit-smoke.xml;; esac; done
+  for a in "$@"; do case $a in --junitxml=*) cp "$STUB/$src" "${a#--junitxml=}";; esac; done
+  exit "$(cat "$STUB/pytest-exit")"
+fi
+'''
+
+STAGE = '''import os, sys
+stub = os.environ["STUB"]
+with open(os.path.join(stub, "calls.log"), "a") as fh:
+    fh.write("stage\\t" + " ".join(sys.argv[1:]) + "\\n")
+with open(os.path.join(stub, f"env-stage-{os.getpid()}.log"), "w") as fh:
+    fh.write("\\n".join(f"{k}={v}" for k, v in os.environ.items()))
+'''
+
+
+def rootfs_tar(path: Path, role: str, extra: dict[str, bytes] | None = None,
+               files: int = 12) -> None:
+    members = {"etc/os-release": b"ID=wolfi\n"}
+    members.update({f"usr/lib/f{i}": f"file {i}\n".encode() for i in range(files)})
+    if role in ("init", "python-services"):
+        members["opt/bp/etc/placeholders.txt"] = PLACEHOLDERS.read_bytes()
+    # A sentence that uses the generic words, as real files do; it must not trip the scan.
+    members["usr/share/doc/notes"] = b"The admin sets a password; memory is cheap. changeme later.\n"
+    members.update(extra or {})
+    with tarfile.open(path, "w") as tar:
+        for name, data in members.items():
+            info = tarfile.TarInfo(name)
+            info.size, info.mode = len(data), 0o644
+            tar.addfile(info, io.BytesIO(data))
+
+
+def junit(cases: dict[str, str]) -> str:
+    """cases: test name -> "pass", "fail", "error" or "skip"."""
+    child = {"pass": "", "fail": "<failure message='x'/>", "error": "<error message='x'/>",
+             "skip": "<skipped message='x'/>"}
+    body = "".join(f'<testcase classname="tests.container.t" name="{n}" time="1">{child[r]}'
+                   f"</testcase>" for n, r in cases.items())
+    return f'<?xml version="1.0"?><testsuites><testsuite name="pytest">{body}</testsuite></testsuites>'
+
+
+def trivy_report(vulns: int = 0, os_found: bool = True) -> str:
+    result: dict = {"Target": "rootfs (wolfi)", "Class": "os-pkgs", "Type": "wolfi"}
+    if vulns:
+        result["Vulnerabilities"] = [
+            {"VulnerabilityID": f"CVE-2026-{i}", "PkgName": "libexpat1", "InstalledVersion": "1",
+             "FixedVersion": "2", "Severity": "HIGH"} for i in range(vulns)]
+    meta = {"OS": {"Family": "wolfi", "Name": "20230201"}} if os_found else {}
+    return json.dumps({"SchemaVersion": 2, "Metadata": meta, "Results": [result]})
+
+
+def sbom(packages: int = 2) -> str:
+    pkgs = [{"SPDXID": "SPDXRef-DocumentRoot-Directory-x", "name": "x", "versionInfo": ""}]
+    sample = [("busybox", "1.37.0", "GPL-2.0-only"), ("requests", "2.34.0", "Apache-2.0")]
+    for name, version, licence in sample[:packages]:
+        pkgs.append({"SPDXID": f"SPDXRef-Package-{name}", "name": name, "versionInfo": version,
+                     "licenseConcluded": "NOASSERTION", "licenseDeclared": licence})
+    return json.dumps({"spdxVersion": "SPDX-2.3", "packages": pkgs})
+
+
+def git(repo: Path, *args: str) -> str:
+    proc = subprocess.run(["git", "-C", str(repo), "-c", "user.name=t",
+                           "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false",
+                           *args], capture_output=True, text=True, check=True)
+    return proc.stdout.strip()
+
+
+def make_world(tmp_path):
+    repo, stubdir, bindir, home = (tmp_path / n for n in ("repo", "stub", "bin", "home"))
+    for d in (repo / "build" / "components", repo / "tests" / "container", stubdir, bindir,
+              home / ".docker", PLACEHOLDERS_IN(repo).parent):
+        d.mkdir(parents=True)
+    for rel in ("build/release.sh", "build/release_lib.py", "build/check_images_lock.py",
+                "compose.yaml", ".gitignore"):
+        shutil.copy(ROOT / rel, repo / rel)
+    shutil.copy(PLACEHOLDERS, PLACEHOLDERS_IN(repo))
+    (repo / "build" / "stage_component.py").write_text(STAGE, encoding="utf-8")
+    for name in ("a2a-gateway", "event-router"):
+        (repo / "build" / "components" / f"{name}.files").write_text("# paths\n")
+    (repo / "tests" / "container" / "test_login.py").write_text(
+        "def test_login_requires_totp(stack):\n    pass\n")
+    (repo / "tests" / "container" / "test_gate.py").write_text(
+        "def test_all_paths_redirect_to_setup_before_complete(stack):\n    pass\n")
+    (repo / "tests" / "container" / "test_lights.py").write_text(
+        "def test_lights_all_green_after_setup(set_up_stack):\n    pass\n")
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "add", "--all")
+    git(repo, "commit", "-q", "-m", "release fixture")
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+    for name, body in (("docker", DOCKER), ("trivy", TRIVY), ("gitleaks", GITLEAKS),
+                       ("syft", SYFT), ("cosign", COSIGN), ("gh", GH)):
+        stub(bindir / name, body, name)
+    stub(bindir / "python3", PYTHON + f'exec "{sys.executable}" "$@"\n')
+    stub(bindir / "git", f'exec "{shutil.which("git")}" "$@"\n')
+    for tool in REAL_TOOLS:
+        (bindir / tool).symlink_to(shutil.which(tool))
+
+    (stubdir / "docker-version").write_text("Docker version 29.9.3, build 5457199\n")
+    (stubdir / "docker-info").write_text("[[driver-type io.containerd.snapshotter.v1]]\n")
+    (stubdir / "metadata.json").write_text(json.dumps(
+        {target: {"containerimage.digest": DIGEST[role]} for role, target in ROLES.items()}))
+    for role in ROLES:
+        (stubdir / f"registry-{role}.json").write_text(json.dumps(
+            {"mediaType": "application/vnd.oci.image.index.v1+json", "digest": DIGEST[role]}))
+        rootfs_tar(stubdir / f"rootfs-{role}.tar", role)
+    (stubdir / "trivy.json").write_text(trivy_report())
+    (stubdir / "sbom.json").write_text(sbom())
+    passing = {name: "pass" for name in GUARDS}
+    (stubdir / "junit.xml").write_text(junit(passing))
+    (stubdir / "junit-smoke.xml").write_text(junit({"test_lights_all_green_after_setup": "pass"}))
+    for name in ("trivy-exit", "gitleaks-exit", "cosign-exit", "gh-auth-exit", "pytest-exit"):
+        (stubdir / name).write_text("0\n")
+    (stubdir / "calls.log").touch()
+    (home / ".docker" / "config.json").write_text(json.dumps(
+        {"auths": {"ghcr.io": {}}, "credsStore": "osxkeychain"}))
+
+    patterns = tmp_path / "outside" / "scrub-patterns"
+    patterns.parent.mkdir()
+    patterns.write_text("# the owner's patterns live outside the repo\nprivate-host-[0-9]+\n")
+    keys = tmp_path / "outside" / "keys"
+    keys.mkdir()
+    (keys / "release.key").write_text("not a key: a stand-in file\n")
+    (keys / "release.pub").write_text("not a key: a stand-in file\n")
+    return paths(tmp_path)
+
+
+def paths(tmp_path: Path) -> SimpleNamespace:
+    return SimpleNamespace(tmp=tmp_path, repo=tmp_path / "repo", stub=tmp_path / "stub",
+                           bin=tmp_path / "bin", home=tmp_path / "home",
+                           patterns=tmp_path / "outside" / "scrub-patterns",
+                           keys=tmp_path / "outside" / "keys",
+                           work=tmp_path / "repo" / ".build" / "release" / VERSION)
+
+
+@pytest.fixture
+def world(tmp_path):
+    return make_world(tmp_path)
+
+
+@pytest.fixture(scope="module")
+def checked_template(tmp_path_factory):
+    """A world in which the default run has passed every check, and published nothing."""
+    template = make_world(tmp_path_factory.mktemp("checked"))
+    proc = run(template, "all")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert published(template) == []
+    for log in template.stub.glob("env-*.log"):
+        log.unlink()
+    (template.stub / "calls.log").write_text("")
+    return template
+
+
+@pytest.fixture
+def checked(checked_template, tmp_path):
+    """A private copy of that world, for the tests of the publish step alone."""
+    shutil.copytree(checked_template.tmp, tmp_path / "w", symlinks=True)
+    return paths(tmp_path / "w")
+
+
+def PLACEHOLDERS_IN(repo: Path) -> Path:
+    return repo / "images" / "init" / "rootfs" / "opt" / "bp" / "etc" / "placeholders.txt"
+
+
+def signing(world) -> dict[str, str]:
+    """The owner's signing choice, key-pair form: file paths only, never key material."""
+    return {"BP_COSIGN_MODE": "key", "BP_COSIGN_KEY": str(world.keys / "release.key"),
+            "BP_COSIGN_PUBLIC_KEY": str(world.keys / "release.pub")}
+
+
+def run(world, *args, env=None, shell="/bin/sh", version=VERSION, patterns=True):
+    base = {"PATH": str(world.bin), "HOME": str(world.home), "STUB": str(world.stub)}
+    cmd = [shell, str(world.repo / "build" / "release.sh")]
+    if version is not None:
+        cmd += ["--version", version]
+    if patterns:
+        cmd += ["--patterns", str(world.patterns)]
+    return subprocess.run(cmd + list(args), env={**base, **(env or {})}, cwd=world.tmp,
+                          capture_output=True, text=True, timeout=300)
+
+
+def publish_run(world, *steps, env=None):
+    """A run that is allowed to publish: both the flag and the confirmation, signing set up."""
+    return run(world, "--publish", "--confirm-publish", f"v{VERSION}", *(steps or ("all",)),
+               env={**signing(world), **(env or {})})
+
+
+def calls(world) -> list[tuple[str, str]]:
+    return [tuple(line.split("\t", 1)) for line in
+            (world.stub / "calls.log").read_text().splitlines()]
+
+
+def published(world) -> list[tuple[str, str]]:
+    """Every recorded call that pushes, signs, logs in, uploads or reads back from a registry."""
+    return [(tool, args) for tool, args in calls(world)
+            if any(tool == t and args.startswith(word) for t, word in PUBLISHING)]
+
+
+def assert_blocked(world, proc, sentence: str) -> None:
+    assert proc.returncode not in (0, 2), proc.stdout + proc.stderr
+    assert sentence in proc.stderr, proc.stderr
+    assert published(world) == [], published(world)
+    assert "Dry run" not in proc.stdout and "would push" not in proc.stdout
+
+
+def replant(world, role: str, extra: dict[str, bytes], arch: str | None = None, **kw) -> None:
+    name = f"rootfs-{role}-{arch}.tar" if arch else f"rootfs-{role}.tar"
+    rootfs_tar(world.stub / name, role, extra, **kw)
+
+
+# --- the script as text -----------------------------------------------------------------------
+
+def code() -> str:
+    return "\n".join(ln for ln in SCRIPT.read_text(encoding="utf-8").splitlines()
+                     if not ln.lstrip().startswith("#"))
+
+
+def test_shellcheck_passes():
+    proc = subprocess.run(["shellcheck", "-s", "sh", str(SCRIPT)], capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_the_script_never_logs_in_never_makes_a_key_and_never_traces():
+    text = code()
+    for banned in ("docker login", "gh auth login", "cosign login", "generate-key-pair",
+                   "set -x", "set -o xtrace", "--password", ":latest", "curl", "eval "):
+        assert banned not in text, banned
+    # The only pushes, signatures and uploads are in the functions the publish step calls.
+    assert text.count("docker push") == 1 and text.count("release create") == 1
+    assert len(re.findall(r"run_cosign sign\b", text)) == 2  # key pair or keyless
+    assert "--draft" in text
+
+
+def test_each_step_is_a_function_and_all_runs_them_in_this_order():
+    text = SCRIPT.read_text(encoding="utf-8")
+    order = ["preflight", "components", "build", "export", "risk", "gitleaks", "placeholders",
+             "personal", "sbom", "licences", "tests", "guard", "manifest", "publish"]
+    assert re.search(r'^ALL_STEPS="([a-z ]+)"$', text, re.M).group(1).split() == order
+    for step in order:
+        assert re.search(rf"^step_{step}\(\) \{{$", text, re.M), step
+    assert order[-1] == "publish"
+
+
+# --- the default run --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("shell", ["/bin/sh", "/bin/dash"])
+def test_the_default_run_publishes_nothing(world, shell):
+    proc = run(world, "all", shell=shell)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert published(world) == [], published(world)
+    tools = {tool for tool, _ in calls(world)}
+    assert {"docker", "trivy", "gitleaks", "syft", "pytest", "stage"} <= tools
+    # cosign and gh are asked for their version by preflight and for nothing else.
+    assert [a for t, a in calls(world) if t == "cosign"] == ["version"]
+    assert [a for t, a in calls(world) if t == "gh"] == ["--version"]
+    # It says exactly what it would push and where, per image, by tag and by index digest.
+    for role in ROLES:
+        assert f"would push {NAME}{role}:{VERSION}  {DIGEST[role]}" in proc.stdout
+        assert f"would sign {NAME}{role}@{DIGEST[role]}" in proc.stdout
+    assert f"would create the DRAFT release v{VERSION}" in proc.stdout
+    assert "Dry run: nothing was pushed, signed or uploaded." in proc.stdout
+    assert "latest" not in proc.stdout
+    # The outputs the plan names exist and the lock passes the repo's own check.
+    release = world.work / "release"
+    lock = release / "images.lock"
+    check = subprocess.run([sys.executable, "-I", str(ROOT / "build" / "check_images_lock.py"),
+                            str(lock)], capture_output=True, text=True)
+    assert check.returncode == 0, check.stderr
+    for role in ROLES:
+        assert f"={NAME}{role}@{DIGEST[role]}\n" in lock.read_text()
+        for arch in ARCHES:
+            assert (release / f"sbom-{role}-{arch}.spdx.json").is_file()
+    digest = hashlib.sha256((world.repo / "compose.yaml").read_bytes()).hexdigest()
+    assert (release / "compose.yaml.sha256").read_text() == f"{digest}  compose.yaml\n"
+    assert "busybox" in (release / "licences.md").read_text()
+    assert "GPL-2.0-only" in (release / "licences.md").read_text()
+    # Nothing was written into the tracked tree.
+    assert git(world.repo, "status", "--porcelain") == ""
+
+
+def test_the_build_is_one_bake_of_every_role_image_for_both_platforms(world):
+    assert run(world, "preflight", "components", "build").returncode == 0
+    bakes = [a for t, a in calls(world) if t == "docker" and a.startswith("buildx bake")]
+    assert len(bakes) == 1
+    for word in ("--file compose.yaml", "--load", "--set *.platform=linux/amd64",
+                 "--set *.platform+=linux/arm64",
+                 f"--set *.labels.org.opencontainers.image.version={VERSION}"):
+        assert word in bakes[0], word
+    assert bakes[0].endswith(" init event-router workspace front")
+    assert "--push" not in bakes[0] and "registry" not in bakes[0]
+    env = "\n".join(p.read_text() for p in world.stub.glob("env-docker-*.log"))
+    for role, var in (("init", "BP_INIT_IMAGE"), ("python-services", "BP_PYTHON_SERVICES_IMAGE"),
+                      ("workspace", "BP_WORKSPACE_IMAGE"), ("front", "BP_FRONT_IMAGE")):
+        assert f"{var}={NAME}{role}:{VERSION}\n" in env
+    assert [a for t, a in calls(world) if t == "stage"] == ["a2a-gateway", "event-router"]
+
+
+def test_the_tests_step_runs_the_suite_natively_and_the_smoke_test_emulated(world):
+    assert run(world, "all").returncode == 0
+    runs = [a for t, a in calls(world) if t == "pytest"]
+    assert len(runs) == 2
+    assert "-m container tests/container" in runs[0] and "test_lights" not in runs[0]
+    assert "tests/container/test_lights.py::test_lights_all_green_after_setup" in runs[1]
+    envs = sorted(world.stub.glob("env-pytest-*.log"), key=lambda p: p.stat().st_mtime_ns)
+    platforms = [re.findall(r"^DOCKER_DEFAULT_PLATFORM=(.*)$", p.read_text(), re.M) for p in envs]
+    native = {"arm64": "arm64", "aarch64": "arm64", "x86_64": "amd64"}[
+        subprocess.run(["uname", "-m"], capture_output=True, text=True).stdout.strip()]
+    other = "amd64" if native == "arm64" else "arm64"
+    assert sorted(platforms, key=len) == [[], [f"linux/{other}"]]
+    assert f"={NAME}init:{VERSION}\n" in envs[0].read_text()
+    notes = (world.work / "release" / "notes.md").read_text()
+    assert f"linux/{native} (native)" in notes and f"linux/{other} (emulated)" in notes
+
+
+# --- preflight --------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("version", ["", "1.2", "v1.2.3", "1.2.3-rc1", "01.2.3", "1.2.3.4",
+                                     "1.2.x", "1.2.3\n4.5.6", " 1.2.3", "latest"])
+def test_a_missing_or_malformed_version_is_refused_before_anything_runs(world, version):
+    proc = run(world, "all", version=version)
+    assert proc.returncode == 2 and "X.Y.Z" in proc.stderr
+    assert calls(world) == []
+
+
+def test_no_version_at_all_is_a_usage_error(world):
+    proc = run(world, "all", version=None)
+    assert proc.returncode == 2 and calls(world) == []
+
+
+def test_an_unknown_step_or_option_is_a_usage_error(world):
+    for args in (["everything"], ["--skip-tests", "all"], ["--skip", "risk", "all"], []):
+        proc = run(world, *args)
+        assert proc.returncode == 2, args
+    assert calls(world) == []
+
+
+def test_a_dirty_tree_is_refused(world):
+    (world.repo / "untracked.txt").write_text("x\n")
+    proc = run(world, "all")
+    assert proc.returncode == 1 and "uncommitted or untracked" in proc.stderr
+    assert not any(a.startswith("buildx bake") for _, a in calls(world))
+
+
+def test_a_commit_that_is_not_on_main_is_refused(world):
+    (world.repo / "more.txt").write_text("x\n")
+    git(world.repo, "add", "more.txt")
+    git(world.repo, "commit", "-q", "-m", "ahead of main")
+    proc = run(world, "all")
+    assert proc.returncode == 1 and "not a commit of origin/main" in proc.stderr
+    assert not any(a.startswith("buildx bake") for _, a in calls(world))
+
+
+def test_a_version_whose_tag_points_elsewhere_is_refused(world):
+    first = git(world.repo, "rev-parse", "HEAD")
+    (world.repo / "more.txt").write_text("x\n")
+    git(world.repo, "add", "more.txt")
+    git(world.repo, "commit", "-q", "-m", "next")
+    git(world.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(world.repo, "update-ref", f"refs/tags/v{VERSION}", first)
+    proc = run(world, "all")
+    assert proc.returncode == 1 and f"v{VERSION} already exists" in proc.stderr
+
+
+@pytest.mark.parametrize("tool", ["docker", "trivy", "gitleaks", "syft", "cosign", "gh"])
+def test_a_missing_tool_is_refused(world, tool):
+    (world.bin / tool).unlink()
+    proc = run(world, "all")
+    assert proc.returncode == 1 and f"{tool} is not installed" in proc.stderr
+    assert not any(a.startswith("buildx bake") for _, a in calls(world))
+
+
+def test_a_tool_older_than_its_pinned_minimum_is_refused(world):
+    (world.stub / "docker-version").write_text("Docker version 28.5.1, build 1\n")
+    proc = run(world, "all")
+    assert proc.returncode == 1 and "docker 28.5.1 is older than the minimum 29.0.0" in proc.stderr
+
+
+def test_the_pinned_minimums_are_exact(world):
+    found = dict(re.findall(r"^MIN_([A-Z0-9]+)=([0-9.]+)$", SCRIPT.read_text(), re.M))
+    assert found == {"DOCKER": "29.0.0", "BUILDX": "0.38.1", "TRIVY": "0.69.1",
+                     "GITLEAKS": "8.30.1", "SYFT": "1.0.0", "COSIGN": "2.0.0", "GH": "2.103.3",
+                     "PYTHON": "3.11.0"}
+
+
+def test_an_image_store_without_manifest_lists_is_refused(world):
+    (world.stub / "docker-info").write_text("[[Backing Filesystem extfs]]\n")
+    proc = run(world, "all")
+    assert proc.returncode == 1 and "containerd image store" in proc.stderr
+
+
+# --- Task 9.2: every check blocks on a planted fault ------------------------------------------
+
+@pytest.mark.parametrize("planted", [
+    b"token: changeme-governance-key\n",                       # a long value, anywhere in a line
+    b"x" * 40 + b"dev-secret-change-in-production" + b"y" * 9,  # inside a binary blob
+    b"mode = admin\n",                                         # a generic word as a whole value
+    b'setting: "changeme"\n',
+    b"password\n",                                             # a generic word as a whole line
+])
+@pytest.mark.parametrize("arch", [None, "amd64"])
+def test_pipeline_blocks_on_planted_placeholder(world, planted, arch):
+    replant(world, "python-services", {"srv/app/config": planted}, arch=arch)
+    proc = publish_run(world)
+    assert_blocked(world, proc, "placeholder")
+    assert "python-services" in proc.stderr and "srv/app/config" in proc.stderr
+    assert not (world.work / "passed" / "placeholders").exists()
+
+
+def test_a_changed_copy_of_the_placeholder_list_is_not_excused(world):
+    replant(world, "init", {"opt/bp/etc/placeholders.txt": b"changeme-governance-key\n"})
+    assert_blocked(world, publish_run(world), "placeholder")
+
+
+def test_the_placeholder_scan_refuses_an_empty_or_unsafe_list(world):
+    assert run(world, "preflight", "components", "build", "export").returncode == 0
+    PLACEHOLDERS_IN(world.repo).write_text("# nothing\n")
+    proc = run(world, "placeholders")
+    assert proc.returncode == 1 and "no values" in proc.stderr
+    PLACEHOLDERS_IN(world.repo).write_text("a.*b\n")
+    proc = run(world, "placeholders")
+    assert proc.returncode == 1 and "cannot be scanned for safely" in proc.stderr
+
+
+def test_pipeline_blocks_on_a_fixable_high_or_critical_finding(world):
+    (world.stub / "trivy.json").write_text(trivy_report(vulns=2))
+    proc = publish_run(world)
+    assert_blocked(world, proc, "image-risk")
+    assert "CVE-2026-0" in proc.stdout + proc.stderr
+
+
+def test_pipeline_blocks_when_the_risk_scan_saw_no_operating_system(world):
+    (world.stub / "trivy.json").write_text(trivy_report(os_found=False))
+    assert_blocked(world, publish_run(world), "image-risk")
+
+
+def test_pipeline_blocks_when_the_risk_scanner_fails(world):
+    (world.stub / "trivy-exit").write_text("3\n")
+    assert_blocked(world, publish_run(world), "image-risk")
+
+
+def test_pipeline_blocks_on_a_gitleaks_finding(world):
+    (world.stub / "gitleaks-exit").write_text("1\n")
+    assert_blocked(world, publish_run(world), "gitleaks")
+
+
+@pytest.mark.parametrize("where", ["content", "file name"])
+def test_pipeline_blocks_on_a_personal_data_match_and_prints_no_match(world, where):
+    hit = "private-host-" + "4711"
+    extra = ({"srv/app/notes": f"see {hit} for details\n".encode()} if where == "content"
+             else {f"srv/{hit}/notes": b"nothing\n"})
+    replant(world, "front", extra)
+    proc = publish_run(world)
+    assert_blocked(world, proc, "personal-data")
+    # Neither the pattern nor the matched text reaches the log; a file name that matches is
+    # itself a match, so only a count is printed for those.
+    assert hit not in proc.stdout + proc.stderr
+    assert "private-host-[0-9]+" not in proc.stdout + proc.stderr
+
+
+def test_the_personal_data_scan_refuses_to_run_without_its_patterns(world):
+    proc = run(world, "all", patterns=False)
+    assert proc.returncode == 1 and "personal-data" in proc.stderr and "outside" in proc.stderr
+    assert published(world) == [] and "Dry run" not in proc.stdout
+    world.patterns.write_text("# only a comment\n\n")
+    proc = run(world, "all")
+    assert proc.returncode == 1 and "holds no pattern" in proc.stderr
+    proc = run(world, "all", "--patterns", str(world.tmp / "outside" / "missing"), patterns=False)
+    assert proc.returncode == 1 and "cannot be read" in proc.stderr
+
+
+def test_the_personal_data_patterns_may_come_from_the_environment(world):
+    proc = run(world, "all", patterns=False, env={"BP_SCRUB_PATTERNS": str(world.patterns)})
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_personal_data_patterns_inside_the_repo_are_refused(world):
+    inside = world.repo / ".build" / "patterns"
+    inside.parent.mkdir(parents=True, exist_ok=True)
+    inside.write_text("private-host-[0-9]+\n")
+    proc = run(world, "all", "--patterns", str(inside), patterns=False)
+    assert proc.returncode == 1 and "inside this repository" in proc.stderr
+    assert "scrub" not in code().replace("BP_SCRUB_PATTERNS", "").lower()  # no default path
+
+
+def test_pipeline_blocks_on_an_sbom_without_packages(world):
+    (world.stub / "sbom.json").write_text(sbom(packages=0))
+    proc = publish_run(world)
+    assert_blocked(world, proc, "The SBOM of init (amd64) lists no package")
+    assert not (world.work / "passed" / "sbom").exists()
+
+
+def test_a_pattern_that_is_not_a_regular_expression_stops_the_scan(world):
+    world.patterns.write_text("private-host-[0-9\n")
+    proc = publish_run(world)
+    assert_blocked(world, proc, "not a valid extended regular expression")
+    assert "private-host" not in proc.stdout + proc.stderr
+
+
+def test_pipeline_blocks_on_an_export_with_no_files(world):
+    replant(world, "workspace", {}, arch="arm64", files=0)
+    proc = publish_run(world)
+    assert_blocked(world, proc, "workspace (arm64)")
+    assert "too few files" in proc.stderr
+
+
+def test_a_check_refuses_a_filesystem_that_is_not_of_the_images_just_built(world):
+    assert run(world, "all").returncode == 0
+    (world.work / "rootfs" / "front" / "amd64.digest").write_text("sha256:" + "0" * 64 + "\n")
+    for step in ("risk", "gitleaks", "placeholders", "personal", "sbom"):
+        proc = run(world, step)
+        assert proc.returncode == 1 and "front (amd64)" in proc.stderr, step
+    shutil.rmtree(world.work / "rootfs" / "init" / "arm64")
+    proc = run(world, "placeholders")
+    assert proc.returncode == 1 and "init (arm64)" in proc.stderr
+
+
+def test_pipeline_blocks_when_the_container_suite_fails(world):
+    (world.stub / "pytest-exit").write_text("1\n")
+    assert_blocked(world, publish_run(world), "container suite failed")
+
+
+@pytest.mark.parametrize("report", [
+    {GUARDS[0]: "pass"},                                    # the other guard test never ran
+    {GUARDS[0]: "pass", GUARDS[1]: "fail"},
+    {GUARDS[0]: "error", GUARDS[1]: "pass"},
+    {GUARDS[0]: "pass", GUARDS[1]: "skip"},
+    {},
+])
+def test_pipeline_blocks_while_a_release_guard_test_is_missing_or_failing(world, report):
+    (world.stub / "junit.xml").write_text(junit(report))
+    assert_blocked(world, publish_run(world), "release guard")
+
+
+def test_pipeline_blocks_when_a_release_guard_test_is_gone_from_the_tree(world):
+    (world.repo / "tests" / "container" / "test_gate.py").write_text("def test_other():\n    pass\n")
+    git(world.repo, "commit", "-q", "-am", "guard removed")
+    git(world.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    assert_blocked(world, publish_run(world), "release guard")
+
+
+def test_pipeline_blocks_when_the_smoke_test_did_not_pass(world):
+    (world.stub / "junit-smoke.xml").write_text(junit({"test_lights_all_green_after_setup": "skip"}))
+    assert_blocked(world, publish_run(world), "smoke test")
+
+
+def test_a_build_without_a_digest_for_every_role_stops_the_run(world):
+    (world.stub / "metadata.json").write_text(json.dumps(
+        {"init": {"containerimage.digest": DIGEST["init"]}}))
+    assert_blocked(world, publish_run(world), "digest")
+
+
+# --- the publish step -------------------------------------------------------------------------
+
+@pytest.mark.parametrize("args", [[], ["--publish"], ["--confirm-publish", f"v{VERSION}"]])
+def test_without_both_the_flag_and_the_confirmation_nothing_is_published(checked, args):
+    proc = run(checked, *args, "publish", env=signing(checked))
+    assert proc.returncode == 0, proc.stderr
+    assert published(checked) == []
+    assert "Dry run: nothing was pushed, signed or uploaded." in proc.stdout
+
+
+@pytest.mark.parametrize("confirm", ["1.2.3", "v1.2.4", "V1.2.3", "yes", "", "v1.2.3 "])
+def test_a_confirmation_that_does_not_name_the_version_stops_before_anything_runs(world, confirm):
+    proc = run(world, "--publish", "--confirm-publish", confirm, "all", env=signing(world))
+    assert proc.returncode == 2 and f"v{VERSION}" in proc.stderr
+    assert calls(world) == []
+
+
+def test_publish_with_both_pushes_signs_by_digest_and_drafts_the_release(world):
+    proc = publish_run(world)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    done = published(world)
+    expected = [("docker", f"push {NAME}{role}:{VERSION}") for role in ROLES]
+    expected += [("docker", "buildx imagetools inspect --format {{json .Manifest}} "
+                            f"{NAME}{role}:{VERSION}") for role in ROLES]
+    expected += [("cosign", f"sign --yes --key {world.keys / 'release.key'} {NAME}{role}@{DIGEST[role]}")
+                 for role in ROLES]
+    expected += [("cosign", f"verify --key {world.keys / 'release.pub'} {NAME}{role}@{DIGEST[role]}")
+                 for role in ROLES]
+    assert done[:-1] == expected
+    tool, args = done[-1]
+    assert tool == "gh" and args.startswith(
+        f"release create v{VERSION} --repo BulletproofSoftwareAI/bulletproofsoftware --draft "
+        f"--target {git(world.repo, 'rev-parse', 'HEAD')} --title v{VERSION} --notes-file ")
+    for asset in ("compose.yaml", "compose.yaml.sha256", "images.lock", "licences.md",
+                  "SHA256SUMS", "sbom-front-amd64.spdx.json"):
+        assert f"/release/{asset}" in args, asset
+    assert args.endswith("/signing/cosign.pub")
+    sums = (world.work / "release" / "SHA256SUMS").read_text()
+    assert len(sums.splitlines()) == 13 and "  images.lock\n" in sums
+    assert "latest" not in (world.stub / "calls.log").read_text()
+    assert "Dry run" not in proc.stdout and "DRAFT release" in proc.stdout
+    # No tag was made here: the tag appears when the owner publishes the draft.
+    assert git(world.repo, "tag", "--list") == ""
+
+
+def test_keyless_signing_names_the_identity_it_verifies(checked):
+    env = {"BP_COSIGN_MODE": "keyless", "BP_COSIGN_IDENTITY": "owner@example.invalid",
+           "BP_COSIGN_ISSUER": "https://issuer.example.invalid"}
+    proc = run(checked, "--publish", "--confirm-publish", f"v{VERSION}", "publish", env=env)
+    assert proc.returncode == 0, proc.stderr
+    signs = [a for t, a in calls(checked) if t == "cosign" and a.startswith(("sign", "verify"))]
+    assert signs[0] == f"sign --yes {NAME}init@{DIGEST['init']}"
+    assert signs[4] == ("verify --certificate-identity owner@example.invalid "
+                        f"--certificate-oidc-issuer https://issuer.example.invalid "
+                        f"{NAME}init@{DIGEST['init']}")
+
+
+@pytest.mark.parametrize("env, sentence", [
+    ({}, "Signing is not configured"),
+    ({"BP_COSIGN_MODE": "gpg"}, "Signing is not configured"),
+    ({"BP_COSIGN_MODE": "key"}, "BP_COSIGN_KEY"),
+    ({"BP_COSIGN_MODE": "key", "BP_COSIGN_KEY": "/nonexistent/release.key"}, "BP_COSIGN_KEY"),
+    ({"BP_COSIGN_MODE": "keyless"}, "BP_COSIGN_IDENTITY"),
+])
+def test_signing_fails_with_one_sentence_until_the_owner_has_chosen(checked, env, sentence):
+    proc = run(checked, "--publish", "--confirm-publish", f"v{VERSION}", "publish", env=env)
+    assert proc.returncode == 1 and sentence in proc.stderr
+    assert len([ln for ln in proc.stderr.splitlines() if ln.startswith("release.sh:")]) == 1
+    assert published(checked) == []  # checked before the first push, not after it
+
+
+def test_publish_stops_with_one_sentence_when_docker_has_no_stored_login(checked):
+    (checked.home / ".docker" / "config.json").write_text(json.dumps({"auths": {}}))
+    proc = publish_run(checked, "publish")
+    assert proc.returncode == 1 and "no stored login for ghcr.io" in proc.stderr
+    assert published(checked) == []
+    (checked.home / ".docker" / "config.json").unlink()
+    assert publish_run(checked, "publish").returncode == 1 and published(checked) == []
+
+
+def test_publish_stops_with_one_sentence_when_gh_has_no_login(checked):
+    (checked.stub / "gh-auth-exit").write_text("1\n")
+    proc = publish_run(checked, "publish")
+    assert proc.returncode == 1 and "gh has no login" in proc.stderr
+    assert [c for c in published(checked) if c[0] != "gh"] == []
+    assert not any(a.startswith("release") for t, a in calls(checked) if t == "gh")
+
+
+def test_a_registry_digest_that_differs_from_the_lock_stops_before_signing(checked):
+    (checked.stub / "registry-front.json").write_text(json.dumps({"digest": "sha256:" + "f" * 64}))
+    proc = publish_run(checked, "publish")
+    assert proc.returncode == 1 and "front" in proc.stderr and "registry" in proc.stderr
+    assert not any(t in ("cosign", "gh") and a.startswith(("sign", "release"))
+                   for t, a in calls(checked))
+
+
+def test_a_signature_that_does_not_verify_stops_before_the_release(checked):
+    (checked.stub / "cosign-exit").write_text("1\n")
+    proc = publish_run(checked, "publish")
+    assert proc.returncode == 1
+    assert not any(t == "gh" and a.startswith("release") for t, a in calls(checked))
+
+
+def test_the_publish_step_alone_is_refused_until_every_check_has_passed(world):
+    proc = publish_run(world, "publish")
+    assert proc.returncode == 1 and published(world) == []
+    assert run(world, "preflight", "components", "build", "export").returncode == 0
+    proc = publish_run(world, "publish")
+    assert proc.returncode == 1 and "has not passed" in proc.stderr and published(world) == []
+
+
+def test_publish_needs_the_pass_of_every_single_check(checked):
+    passed = checked.work / "passed"
+    assert sorted(p.name for p in passed.iterdir()) == sorted(CHECKS)
+    for missing in CHECKS:
+        kept = (passed / missing).read_text()
+        for void in (None, "0" * 64 + "\n"):
+            (passed / missing).unlink(missing_ok=True)
+            if void:
+                (passed / missing).write_text(void)
+            proc = publish_run(checked, "publish")
+            assert proc.returncode == 1 and f"'{missing}' has not passed" in proc.stderr
+            assert published(checked) == []
+        (passed / missing).write_text(kept)
+    # With every pass back, the publish step alone goes through, and a second attempt after
+    # a failure half-way finds the release files as they were checked.
+    assert publish_run(checked, "publish").returncode == 0
+    assert publish_run(checked, "publish").returncode == 0
+
+
+def test_passes_do_not_carry_over_to_another_build(checked):
+    # A rebuild, here one that yields other images: every earlier pass is void.
+    other = {t: {"containerimage.digest": "sha256:" + "a" * 64} for t in ROLES.values()}
+    (checked.stub / "metadata.json").write_text(json.dumps(other))
+    assert run(checked, "build").returncode == 0
+    assert not (checked.work / "passed").exists() and not (checked.work / "rootfs").exists()
+    proc = publish_run(checked, "publish")
+    assert proc.returncode == 1 and "has not passed" in proc.stderr and published(checked) == []
+
+
+def test_passes_do_not_carry_over_to_another_commit(checked):
+    (checked.repo / "more.txt").write_text("x\n")
+    git(checked.repo, "add", "more.txt")
+    git(checked.repo, "commit", "-q", "-m", "next")
+    git(checked.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    proc = publish_run(checked, "publish")
+    assert proc.returncode == 1 and "has not passed" in proc.stderr and published(checked) == []
+
+
+def test_publish_checks_the_tree_again(checked):
+    (checked.repo / "untracked.txt").write_text("x\n")
+    proc = publish_run(checked, "publish")
+    assert proc.returncode == 1 and "uncommitted or untracked" in proc.stderr
+    assert published(checked) == []
+
+
+def test_a_release_file_that_was_edited_after_the_checks_is_refused(checked):
+    sbom_file = checked.work / "release" / "sbom-init-amd64.spdx.json"
+    sbom_file.write_text(sbom_file.read_text() + "\n")
+    proc = publish_run(checked, "publish")
+    assert proc.returncode == 1 and "changed after the checks" in proc.stderr
+    assert published(checked) == []
+
+
+def test_a_lock_that_was_edited_after_the_checks_is_refused(checked):
+    lock = checked.work / "release" / "images.lock"
+    lock.write_text(lock.read_text().replace(DIGEST["front"], "sha256:" + "b" * 64))
+    proc = publish_run(checked, "publish")
+    assert proc.returncode == 1 and "images.lock" in proc.stderr and published(checked) == []
+
+
+# --- credentials ------------------------------------------------------------------------------
+
+NEEDED_BY = {"BP_GIT_TOKEN": {"stage"}, "GH_TOKEN": {"gh"}, "COSIGN_PASSWORD": {"cosign"}}
+NEVER = ("GITHUB_TOKEN", "MY_API_TOKEN", "REGISTRY_PASSWORD", "AWS_SECRET_ACCESS_KEY",
+         "npm_config_auth_token", "DOCKER_AUTH_CONFIG", "COSIGN_PRIVATE_KEY")
+
+
+def test_no_credential_reaches_an_argv_a_log_or_a_tool_that_does_not_need_it(world):
+    canary = {name: f"canary-{secrets.token_hex(12)}" for name in (*NEEDED_BY, *NEVER)}
+    proc = publish_run(world, env=canary)
+    assert proc.returncode == 0, proc.stderr
+    argv = (world.stub / "calls.log").read_text()
+    seen: dict[str, set[str]] = {name: set() for name in canary}
+    for path in world.stub.glob("env-*.log"):
+        tool = path.name.split("-")[1]
+        text = path.read_text()
+        for name, value in canary.items():
+            if value in text:
+                seen[name].add(tool)
+    written = "".join(p.read_text(errors="replace") for p in world.work.rglob("*") if p.is_file()
+                      and "rootfs" not in p.parts)
+    for name, value in canary.items():
+        assert value not in argv, name
+        assert value not in proc.stdout + proc.stderr, name
+        assert value not in written, name
+        assert seen[name] == NEEDED_BY.get(name, set()), (name, seen[name])
+
+
+def test_the_default_run_hands_the_registry_tools_no_credential_at_all(world):
+    canary = {name: f"canary-{secrets.token_hex(12)}" for name in (*NEEDED_BY, *NEVER)}
+    assert run(world, "all", env=canary).returncode == 0
+    for path in world.stub.glob("env-*.log"):
+        if path.name.startswith("env-stage-"):
+            continue
+        for name, value in canary.items():
+            assert value not in path.read_text(), (path.name, name)
+
+
+def test_the_key_setting_must_be_a_file_or_a_key_service_never_key_material(checked):
+    env = {**signing(checked), "BP_COSIGN_KEY": "-----BEGIN ENCRYPTED SIGSTORE PRIVATE KEY-----"}
+    proc = run(checked, "--publish", "--confirm-publish", f"v{VERSION}", "publish", env=env)
+    assert proc.returncode == 1 and "BP_COSIGN_KEY" in proc.stderr
+    assert "BEGIN" not in proc.stdout + proc.stderr and published(checked) == []
+
+
+# --- the helper -------------------------------------------------------------------------------
+
+def lib(*args, stdin: str | None = None):
+    return subprocess.run([sys.executable, "-I", str(LIB), *args], input=stdin,
+                          capture_output=True, text=True)
+
+
+@pytest.mark.parametrize("expression, permissive", [
+    ("MIT", True), ("Apache-2.0 AND BSD-3-Clause", True), ("(MIT OR Apache-2.0)", True),
+    ("GPL-2.0-only", False), ("MIT AND GPL-3.0-or-later", False), ("NOASSERTION", False),
+    ("", False), ("LGPL-2.1-or-later WITH GCC-exception-3.1", False), ("MPL-2.0", False),
+    ("LicenseRef-custom", False),
+])
+def test_the_licence_inventory_lists_everything_not_known_permissive(tmp_path, expression, permissive):
+    doc = {"packages": [{"SPDXID": "SPDXRef-Package-p", "name": "pkg", "versionInfo": "1.0",
+                         "licenseConcluded": "NOASSERTION", "licenseDeclared": expression}]}
+    (tmp_path / "s.json").write_text(json.dumps(doc))
+    proc = lib("licences", str(tmp_path / "out.md"), str(tmp_path / "s.json"))
+    assert proc.returncode == 0, proc.stderr
+    listed = (tmp_path / "out.md").read_text().split("## Every package")[0]
+    assert ("| pkg |" in listed) is (not permissive)
+
+
+def test_the_helper_refuses_what_it_cannot_read(tmp_path):
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not json")
+    for args in (["digests", str(bad), "init=init"], ["trivy-verdict", str(bad)],
+                 ["sbom-check", str(bad)], ["junit-passed", str(bad), "t"],
+                 ["licences", str(tmp_path / "o.md"), str(bad)], ["nonsense"], []):
+        assert lib(*args).returncode != 0, args
+    assert lib("manifest-digest", stdin="{}").returncode != 0
+    assert lib("manifest-digest", stdin='{"digest": "sha256:xyz"}').returncode != 0

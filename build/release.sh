@@ -1,0 +1,838 @@
+#!/bin/sh
+# release.sh: build, check and (only when told twice) publish a release of the role images.
+#
+#   sh build/release.sh --version X.Y.Z --patterns FILE all
+#   sh build/release.sh --version X.Y.Z --patterns FILE --publish --confirm-publish vX.Y.Z all
+#   sh build/release.sh --version X.Y.Z <step>...          one step, or a few, by name
+#
+# docs/plan.md Tasks 9.1 and 9.2, run by a person (the owner's ruling of 2026-11-18: releases
+# are built and published from his Mac). .github/workflows/release.yml calls this same script.
+# The owner's guide is docs/release.md.
+#
+# Steps, in the order `all` runs them. Each is the function step_<name> and can be run alone:
+#
+#   preflight     clean tree, HEAD on origin/main, tools at their pinned minimums, an image
+#                 store that keeps manifest lists
+#   components    stage the component sources at their components.lock commits
+#   build         one `docker buildx bake` of the four role images for linux/amd64 and
+#                 linux/arm64, loaded into the local image store; nothing is pushed
+#   export        each image's filesystem, per platform, into the work directory
+#   risk          image-risk: no fixable HIGH or CRITICAL (trivy)                    [blocks]
+#   gitleaks      gitleaks over each exported filesystem                              [blocks]
+#   placeholders  no placeholders.txt value outside that file                         [blocks]
+#   personal      the owner's personal-data patterns, read from outside this repo     [blocks]
+#   sbom          an SPDX SBOM per image and platform (syft)                          [blocks]
+#   licences      the licence inventory from the SBOMs, non-permissive items listed   [blocks]
+#   tests         the container suite on the host's architecture, the smoke test on
+#                 the other one under emulation                                       [blocks]
+#   guard         the release guard: the two login tests exist, ran and passed        [blocks]
+#   manifest      images.lock (digests only), compose.yaml and its checksum, notes    [blocks]
+#   publish       LAST. Without both --publish and --confirm-publish v<version> it prints
+#                 what it would push and where, and exits 0 having pushed nothing.
+#
+# A check that fails ends the run non-zero at once. Each check that passes leaves a record
+# bound to the commit and to the digests of the images just built; `publish` refuses unless
+# every record is there, so no step can be skipped on the way to a push.
+#
+# This script never creates a key, never signs any tool in to anything, and never prints a
+# credential. Credentials in its environment are removed before the first tool starts; three
+# are handed on, each to the one tool that needs it: BP_GIT_TOKEN to the component fetch,
+# COSIGN_PASSWORD to `cosign sign`, GH_TOKEN to `gh`. The personal-data patterns have no
+# default path: --patterns FILE or BP_SCRUB_PATTERNS names a file outside this repository.
+#
+# Exit codes: 0 done (a dry run included); 1 a check or a prerequisite failed; 2 usage.
+set -eu
+LC_ALL=C
+export LC_ALL
+umask 077
+
+REGISTRY=ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-
+GH_REPO=BulletproofSoftwareAI/bulletproofsoftware
+ROLES="init python-services workspace front"
+PLATFORMS="linux/amd64 linux/arm64"
+ALL_STEPS="preflight components build export risk gitleaks placeholders personal sbom licences tests guard manifest publish"
+CHECKS="risk gitleaks placeholders personal sbom licences tests guard manifest"
+PLACEHOLDER_LIST=images/init/rootfs/opt/bp/etc/placeholders.txt
+GUARD_TESTS="test_login_requires_totp test_all_paths_redirect_to_setup_before_complete"
+SMOKE_TEST=tests/container/test_lights.py::test_lights_all_green_after_setup
+# An exported image filesystem with fewer regular files than this was not exported.
+ROOTFS_FLOOR=10
+# A placeholder at least this long is searched for anywhere; a shorter one (admin, password,
+# memory, changeme) only where it stands as a whole value.
+PLACEHOLDER_LONG=12
+
+# Pinned minimum versions. docker: the first engine whose default image store keeps manifest
+# lists. buildx, trivy, gitleaks, gh: the versions whose options this script was checked
+# against on 2026-11-18. syft, cosign: the first releases with `syft scan` and `cosign sign
+# --yes`; neither was installed when this was written (docs/release.md, "Not yet proven").
+MIN_DOCKER=29.0.0
+MIN_BUILDX=0.38.1
+MIN_TRIVY=0.69.1
+MIN_GITLEAKS=8.30.1
+MIN_SYFT=1.0.0
+MIN_COSIGN=2.0.0
+MIN_GH=2.103.3
+MIN_PYTHON=3.11.0
+
+say() { printf '==> %s\n' "$*"; }
+note() { printf '    %s\n' "$*"; }
+warn() { printf '    %s\n' "$*" >&2; }
+die() { printf 'release.sh: %s\n' "$*" >&2; exit 1; }
+usage() {
+    printf '%s\n' \
+        "usage: release.sh --version X.Y.Z [--patterns FILE] [--work DIR]" \
+        "                  [--publish --confirm-publish vX.Y.Z] <step>..." \
+        "steps: all, or any of: $ALL_STEPS" >&2
+    exit 2
+}
+
+tmpdir=
+cleanup() { if [ -n "$tmpdir" ]; then rm -rf "$tmpdir"; fi; }
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# --- credentials ------------------------------------------------------------------------------
+
+# Take every credential out of the environment before any tool starts. The three this script
+# has a use for are kept in shell variables, which no child process inherits.
+git_token=
+cosign_password=
+gh_token=
+strip_credentials() {
+    git_token=${BP_GIT_TOKEN-}
+    cosign_password=${COSIGN_PASSWORD-}
+    gh_token=${GH_TOKEN-}
+    # shellcheck disable=SC2013  # awk prints variable names only: one word each
+    for _name in $(awk 'BEGIN {
+            for (k in ENVIRON)
+                if (k ~ /^[A-Za-z_][A-Za-z0-9_]*$/ &&
+                    toupper(k) ~ /TOKEN|PASSWORD|PASSWD|SECRET|CREDENTIAL|PRIVATE_KEY|API_KEY|AUTH_CONFIG/)
+                    print k
+        }' </dev/null); do
+        unset "$_name"
+    done
+    unset DOCKER_DEFAULT_PLATFORM
+}
+
+run_stage() {
+    if [ -n "$git_token" ]; then
+        BP_GIT_TOKEN=$git_token python3 -I build/stage_component.py "$@"
+    else
+        python3 -I build/stage_component.py "$@"
+    fi
+}
+
+run_cosign() {
+    if [ "$1" = sign ] && [ -n "$cosign_password" ]; then
+        COSIGN_PASSWORD=$cosign_password cosign "$@"
+    else
+        cosign "$@"
+    fi
+}
+
+run_gh() {
+    if [ -n "$gh_token" ]; then
+        GH_TOKEN=$gh_token gh "$@"
+    else
+        gh "$@"
+    fi
+}
+
+# --- helpers ----------------------------------------------------------------------------------
+
+py() { python3 -I "$root/build/release_lib.py" "$@"; }
+
+role_target() {
+    case $1 in
+        python-services) echo event-router ;;
+        *) echo "$1" ;;
+    esac
+}
+
+role_var() {
+    case $1 in
+        init) echo BP_INIT_IMAGE ;;
+        python-services) echo BP_PYTHON_SERVICES_IMAGE ;;
+        workspace) echo BP_WORKSPACE_IMAGE ;;
+        front) echo BP_FRONT_IMAGE ;;
+    esac
+}
+
+# with_images <command...>: the command, with the four own-image variables naming this
+# release's images by tag (what compose.yaml and the container harness read).
+with_images() {
+    env "BP_INIT_IMAGE=${REGISTRY}init:$version" \
+        "BP_PYTHON_SERVICES_IMAGE=${REGISTRY}python-services:$version" \
+        "BP_WORKSPACE_IMAGE=${REGISTRY}workspace:$version" \
+        "BP_FRONT_IMAGE=${REGISTRY}front:$version" "$@"
+}
+
+digest_of() { awk -v role="$1" '$1 == role { print $2 }' "$work/build/digests"; }
+
+native_arch() {
+    case $(uname -m) in
+        arm64 | aarch64) echo arm64 ;;
+        x86_64 | amd64) echo amd64 ;;
+        *) die "This machine's architecture is neither arm64 nor amd64." ;;
+    esac
+}
+
+# version_ge A B: true when version A (x.y.z) is at least B.
+version_ge() {
+    _old=$IFS
+    IFS=.
+    # shellcheck disable=SC2086  # split the two versions on the dots
+    set -- $1 $2
+    IFS=$_old
+    if [ "$1" -ne "$4" ]; then [ "$1" -gt "$4" ]; return; fi
+    if [ "$2" -ne "$5" ]; then [ "$2" -gt "$5" ]; return; fi
+    [ "$3" -ge "$6" ]
+}
+
+# need_tool NAME MINIMUM <command that prints the version...>
+need_tool() {
+    _tool=$1
+    _min=$2
+    shift 2
+    command -v "$1" >/dev/null 2>&1 ||
+        die "$_tool is not installed; install $_tool $_min or newer, then run this again."
+    _out=$("$@" 2>&1) || die "$_tool did not report its version."
+    _found=$(printf '%s\n' "$_out" | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)
+    [ -n "$_found" ] || die "$_tool did not report its version."
+    version_ge "$_found" "$_min" || die "$_tool $_found is older than the minimum $_min."
+    note "$_tool $_found (minimum $_min)"
+}
+
+check_version() {
+    case $version in
+        '' | *[!0-9.]*) return 1 ;;
+    esac
+    printf '%s\n' "$version" | grep -Eqx '(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
+}
+
+check_tree() {
+    _dirty=$(git status --porcelain) || die "git could not read the working tree."
+    [ -z "$_dirty" ] ||
+        die "The working tree has uncommitted or untracked files; commit or remove them, then run this again."
+    git rev-parse -q --verify refs/remotes/origin/main >/dev/null ||
+        die "There is no origin/main in this checkout; fetch it, then run this again."
+    git merge-base --is-ancestor "$commit" refs/remotes/origin/main ||
+        die "HEAD is not a commit of origin/main; a release is cut only from main."
+    if _tagged=$(git rev-parse -q --verify "refs/tags/v$version^{commit}" 2>/dev/null); then
+        [ "$_tagged" = "$commit" ] ||
+            die "The tag v$version already exists and points at another commit; choose the next version."
+    fi
+}
+
+# check_patterns: the personal-data patterns are a readable file outside this repository.
+check_patterns() {
+    [ -n "$patterns" ] ||
+        die "The personal-data scan needs its patterns, which are kept outside this repository; pass --patterns FILE or set BP_SCRUB_PATTERNS."
+    case $patterns in
+        /*) ;;
+        *) patterns=$start_dir/$patterns ;;
+    esac
+    if [ ! -f "$patterns" ] || [ -L "$patterns" ] || [ ! -r "$patterns" ]; then
+        die "The personal-data patterns file cannot be read (it must be a regular file, not a link)."
+    fi
+    _where=$(CDPATH='' cd -- "$(dirname -- "$patterns")" && pwd -P)
+    case $_where/ in
+        "$root"/*) die "The personal-data patterns file is inside this repository; keep it outside." ;;
+    esac
+}
+
+need_tmpdir() {
+    if [ -z "$tmpdir" ]; then
+        tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/bp-release.XXXXXX")
+    fi
+}
+
+load_state() {
+    [ -s "$work/build/digests" ] ||
+        die "There is no build record in $work; run the build step first."
+    if [ -z "$state" ]; then
+        state=$(py state "$commit" "$work/build/digests")
+    fi
+}
+
+begin_check() {
+    load_state
+    mkdir -p "$work/passed"
+    rm -f "$work/passed/$1"
+    say "$2"
+}
+
+pass_check() {
+    printf '%s\n' "$state" >"$work/passed/$1"
+    note "$1: passed"
+}
+
+require_check() {
+    if [ ! -f "$work/passed/$1" ] || [ "$(cat "$work/passed/$1")" != "$state" ]; then
+        die "The check '$1' has not passed for this commit and these images; run it (or 'all') first."
+    fi
+}
+
+check_rootfs() {
+    if [ ! -d "$3" ] || [ ! -f "$3.digest" ] || [ "$(cat "$3.digest")" != "$(digest_of "$1")" ]; then
+        die "The exported filesystem of $1 ($2) is missing or is not of the image just built; run the export step again."
+    fi
+    _count=$(find "$3" -type f | head -n "$ROOTFS_FLOOR" | wc -l | tr -d ' ')
+    [ "$_count" -ge "$ROOTFS_FLOOR" ] ||
+        die "The exported filesystem of $1 ($2) has too few files to be an image; nothing was scanned."
+}
+
+# for_each_rootfs FUNCTION: FUNCTION ROLE ARCH DIR for every role image and platform, after
+# checking that DIR is the export of the image just built and is not empty.
+for_each_rootfs() {
+    for _role in $ROLES; do
+        for _platform in $PLATFORMS; do
+            check_rootfs "$_role" "${_platform#linux/}" "$work/rootfs/$_role/${_platform#linux/}"
+            "$1" "$_role" "${_platform#linux/}" "$work/rootfs/$_role/${_platform#linux/}"
+        done
+    done
+}
+
+# files_matching -F|-E PATTERNS DIR: the regular files under DIR with a line matching one of
+# PATTERNS. Links are not followed. Fails only when grep itself fails.
+files_matching() {
+    # shellcheck disable=SC2016  # the inner script must reach sh unexpanded
+    find "$3" -type f -exec sh -c '
+        mode=$1; patterns=$2; shift 2
+        grep "$mode" -l -f "$patterns" -- "$@"
+        [ "$?" -le 1 ]' sh "$1" "$2" {} +
+}
+
+# --- steps ------------------------------------------------------------------------------------
+
+step_preflight() {
+    say "Preflight for v$version at commit $commit"
+    check_tree
+    case " $run_steps " in
+        *" personal "*) check_patterns ;;
+    esac
+    need_tool python3 "$MIN_PYTHON" python3 --version
+    need_tool docker "$MIN_DOCKER" docker --version
+    need_tool "docker buildx" "$MIN_BUILDX" docker buildx version
+    need_tool trivy "$MIN_TRIVY" trivy --version
+    need_tool gitleaks "$MIN_GITLEAKS" gitleaks version
+    need_tool syft "$MIN_SYFT" syft --version
+    need_tool cosign "$MIN_COSIGN" cosign version
+    need_tool gh "$MIN_GH" gh --version
+    _store=$(docker info --format '{{.DriverStatus}}' 2>/dev/null) ||
+        die "Docker is not running; start it, then run this again."
+    case $_store in
+        *io.containerd.snapshotter*) ;;
+        *) die "Docker is not using the containerd image store, which a two-platform image needs; turn it on in Docker's settings." ;;
+    esac
+    note "containerd image store: on"
+}
+
+step_components() {
+    say "Staging the component sources at their components.lock commits"
+    for _files in build/components/*.files; do
+        [ -f "$_files" ] || die "build/components holds no component file list."
+        _component=$(basename "$_files" .files)
+        note "$_component"
+        run_stage "$_component" || die "The component $_component could not be staged at its locked commit."
+    done
+}
+
+step_build() {
+    say "Building the role images for $PLATFORMS (nothing is pushed)"
+    mkdir -p "$work/build"
+    # A new build makes new images: every earlier export and every earlier pass is void.
+    rm -rf "$work/passed" "$work/rootfs" "$work/release"
+    rm -f "$work/build/digests" "$work/build/metadata.json"
+    set -- docker buildx bake --file compose.yaml --metadata-file "$work/build/metadata.json" --load
+    _first=1
+    for _platform in $PLATFORMS; do
+        if [ "$_first" = 1 ]; then
+            set -- "$@" --set "*.platform=$_platform"
+            _first=0
+        else
+            set -- "$@" --set "*.platform+=$_platform"
+        fi
+    done
+    set -- "$@" --set "*.labels.org.opencontainers.image.version=$version" \
+        --set "*.labels.org.opencontainers.image.revision=$commit"
+    _pairs=
+    for _role in $ROLES; do
+        set -- "$@" "$(role_target "$_role")"
+        _pairs="$_pairs $_role=$(role_target "$_role")"
+    done
+    with_images "$@" || die "The image build failed."
+    # shellcheck disable=SC2086  # one ROLE=TARGET argument per role
+    py digests "$work/build/metadata.json" $_pairs >"$work/build/digests.new" ||
+        die "The build did not record an image digest for every role; nothing can be checked."
+    mv "$work/build/digests.new" "$work/build/digests"
+    state=
+    for _role in $ROLES; do
+        note "${REGISTRY}$_role:$version  $(digest_of "$_role")"
+    done
+}
+
+step_export() {
+    load_state
+    say "Exporting each image's filesystem, per platform"
+    for _role in $ROLES; do
+        for _platform in $PLATFORMS; do
+            _arch=${_platform#linux/}
+            _dest=$work/rootfs/$_role/$_arch
+            rm -rf "$_dest" "$_dest.digest" "$_dest.tar"
+            mkdir -p "$_dest"
+            _digest=$(digest_of "$_role")
+            _cid=$(docker create --platform "$_platform" "${REGISTRY}$_role@$_digest" /bin/true) ||
+                die "The $_role image for $_platform is not in the local image store."
+            docker export --output "$_dest.tar" "$_cid" ||
+                die "The $_role ($_arch) filesystem could not be exported."
+            docker rm "$_cid" >/dev/null
+            tar -xf "$_dest.tar" -C "$_dest" ||
+                die "The $_role ($_arch) filesystem could not be unpacked."
+            rm -f "$_dest.tar"
+            chmod -R u+rwX "$_dest"
+            printf '%s\n' "$_digest" >"$_dest.digest"
+            check_rootfs "$_role" "$_arch" "$_dest"
+            note "$_role ($_arch): $_dest"
+        done
+    done
+}
+
+risk_one() {
+    _report=$work/risk/$1-$2.json
+    trivy rootfs --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --no-progress \
+        --format json --output "$_report" "$3" ||
+        die "image-risk: trivy could not scan $1 ($2); nothing was published."
+    note "$1 ($2):"
+    py trivy-verdict "$_report" ||
+        die "image-risk: $1 ($2) has a fixable HIGH or CRITICAL finding, or was not scanned; nothing was published."
+}
+
+step_risk() {
+    begin_check risk "image-risk: no fixable HIGH or CRITICAL (trivy)"
+    mkdir -p "$work/risk"
+    for_each_rootfs risk_one
+    pass_check risk
+}
+
+gitleaks_one() {
+    note "$1 ($2)"
+    gitleaks dir --no-banner --redact --exit-code 1 --report-format json \
+        --report-path "$work/gitleaks/$1-$2.json" "$3" ||
+        die "gitleaks found a secret in $1 ($2), or could not scan it; nothing was published."
+}
+
+step_gitleaks() {
+    begin_check gitleaks "gitleaks over each exported filesystem"
+    mkdir -p "$work/gitleaks"
+    for_each_rootfs gitleaks_one
+    pass_check gitleaks
+}
+
+placeholders_one() {
+    : >"$tmpdir/hits"
+    if [ -s "$tmpdir/placeholders.fixed" ]; then
+        files_matching -F "$tmpdir/placeholders.fixed" "$3" >>"$tmpdir/hits" ||
+            die "The placeholder scan could not read $1 ($2); nothing was published."
+    fi
+    if [ -s "$tmpdir/placeholders.value" ]; then
+        files_matching -E "$tmpdir/placeholders.value" "$3" >>"$tmpdir/hits" ||
+            die "The placeholder scan could not read $1 ($2); nothing was published."
+    fi
+    sort -u "$tmpdir/hits" >"$tmpdir/hits.sorted"
+    while IFS= read -r _hit; do
+        _rel=${_hit#"$3"/}
+        # The list itself is allowed where it is installed, and only when it is the list.
+        if [ "$_rel" = opt/bp/etc/placeholders.txt ] && cmp -s "$_hit" "$root/$PLACEHOLDER_LIST"; then
+            continue
+        fi
+        warn "placeholder value in $1 ($2): $_rel"
+        placeholder_hits=$((placeholder_hits + 1))
+    done <"$tmpdir/hits.sorted"
+    note "$1 ($2): scanned"
+}
+
+step_placeholders() {
+    begin_check placeholders "Placeholder scan: no placeholders.txt value outside that file"
+    need_tmpdir
+    : >"$tmpdir/placeholders.fixed"
+    : >"$tmpdir/placeholders.value"
+    _quote="'"
+    _values=0
+    while IFS= read -r _line; do
+        _value=$(printf '%s\n' "$_line" | sed 's/[[:space:]]*$//')
+        case $_value in
+            '' | '#'*) continue ;;
+            *[!A-Za-z0-9_-]*)
+                die "A line of $PLACEHOLDER_LIST cannot be scanned for safely (letters, digits, - and _ only)." ;;
+        esac
+        _values=$((_values + 1))
+        if [ "${#_value}" -ge "$PLACEHOLDER_LONG" ]; then
+            printf '%s\n' "$_value" >>"$tmpdir/placeholders.fixed"
+        else
+            printf '(^|[=:][[:space:]]*)["%s]?%s["%s]?[[:space:]]*$\n' "$_quote" "$_value" "$_quote" \
+                >>"$tmpdir/placeholders.value"
+        fi
+    done <"$root/$PLACEHOLDER_LIST"
+    [ "$_values" -gt 0 ] || die "$PLACEHOLDER_LIST holds no values; nothing was scanned for."
+    note "$_values placeholder values"
+    placeholder_hits=0
+    for_each_rootfs placeholders_one
+    [ "$placeholder_hits" -eq 0 ] ||
+        die "A known placeholder secret is in an image ($placeholder_hits file(s), listed above); nothing was published."
+    pass_check placeholders
+}
+
+personal_one() {
+    _list=$work/personal/$1-$2.files
+    files_matching -E "$tmpdir/personal" "$3" >"$tmpdir/hits" ||
+        die "The personal-data scan could not read $1 ($2); nothing was published."
+    : >"$_list"
+    while IFS= read -r _hit; do
+        printf '%s\n' "${_hit#"$3"/}" >>"$_list"
+    done <"$tmpdir/hits"
+    _inside=$(wc -l <"$_list" | tr -d ' ')
+    # grep -c exits 1 when it counted none; anything above that is grep failing.
+    _named=$( (CDPATH='' cd -- "$3" && find .) | grep -cE -f "$tmpdir/personal") ||
+        [ "$?" -eq 1 ] ||
+        die "The personal-data scan could not read the path names of $1 ($2); nothing was published."
+    note "$1 ($2): $_inside file(s) with a match, $_named path name(s) with a match"
+    if [ "$_inside" -gt 0 ]; then
+        warn "the files with a match in $1 ($2) are listed in $_list"
+    fi
+    personal_hits=$((personal_hits + _inside + _named))
+}
+
+step_personal() {
+    begin_check personal "Personal-data scan (patterns from outside this repository)"
+    check_patterns
+    need_tmpdir
+    # Neither a pattern nor a matched text is ever printed: counts, and file names in a list.
+    grep -v '^[[:space:]]*$' "$patterns" | grep -v '^[[:space:]]*#' >"$tmpdir/personal" || true
+    [ -s "$tmpdir/personal" ] || die "The personal-data patterns file holds no pattern."
+    _status=0
+    grep -qE -f "$tmpdir/personal" </dev/null 2>/dev/null || _status=$?
+    [ "$_status" -le 1 ] ||
+        die "A line of the personal-data patterns file is not a valid extended regular expression."
+    note "$(wc -l <"$tmpdir/personal" | tr -d ' ') pattern(s)"
+    mkdir -p "$work/personal"
+    personal_hits=0
+    for_each_rootfs personal_one
+    [ "$personal_hits" -eq 0 ] ||
+        die "The personal-data scan found $personal_hits match(es) in the images; nothing was published."
+    pass_check personal
+}
+
+sbom_one() {
+    _sbom=$work/sbom/sbom-$1-$2.spdx.json
+    syft scan "dir:$3" --output "spdx-json=$_sbom" ||
+        die "The SBOM of $1 ($2) could not be made; nothing was published."
+    _summary=$(py sbom-check "$_sbom") ||
+        die "The SBOM of $1 ($2) lists no package; nothing was published."
+    note "$1 ($2): $_summary"
+}
+
+step_sbom() {
+    begin_check sbom "SBOM per image and platform (syft, SPDX)"
+    rm -rf "$work/sbom"
+    mkdir -p "$work/sbom"
+    for_each_rootfs sbom_one
+    pass_check sbom
+}
+
+step_licences() {
+    begin_check licences "Licence inventory from the SBOMs"
+    require_check sbom
+    mkdir -p "$work/licences"
+    _summary=$(py licences "$work/licences/licences.md" "$work/sbom"/sbom-*.spdx.json) ||
+        die "The licence inventory could not be made from the SBOMs; nothing was published."
+    note "$_summary; for the owner to read: $work/licences/licences.md"
+    pass_check licences
+}
+
+step_tests() {
+    begin_check tests "Container suite and smoke test, on this release's images"
+    _native=$(native_arch)
+    if [ "$_native" = arm64 ]; then _other=amd64; else _other=arm64; fi
+    _python=${BP_RELEASE_PYTHON:-python3}
+    rm -rf "$work/tests"
+    mkdir -p "$work/tests"
+    note "the full tests/container suite on linux/$_native (native)"
+    with_images "$_python" -m pytest -q -m container tests/container -p no:cacheprovider \
+        "--junitxml=$work/tests/container.xml" ||
+        die "The container suite failed on linux/$_native; nothing was published."
+    note "the smoke test (start, setup, lights green) on linux/$_other (emulated)"
+    with_images env "DOCKER_DEFAULT_PLATFORM=linux/$_other" "$_python" -m pytest -q -m container \
+        "$SMOKE_TEST" -p no:cacheprovider "--junitxml=$work/tests/smoke.xml" ||
+        die "The smoke test failed on linux/$_other (emulated); nothing was published."
+    py junit-passed "$work/tests/smoke.xml" "${SMOKE_TEST##*::}" >&2 ||
+        die "The smoke test did not run and pass on linux/$_other (emulated); nothing was published."
+    printf '%s\n' "- Container suite (tests/container, all of it): linux/$_native (native)" \
+        "- Smoke test (start, setup, lights green): linux/$_other (emulated)" >"$work/tests/platforms"
+    pass_check tests
+}
+
+step_guard() {
+    begin_check guard "Release guard: the login tests exist, ran and passed"
+    require_check tests
+    _refusal="The release guard refuses to publish: $GUARD_TESTS must exist in tests/container, run and pass."
+    for _test in $GUARD_TESTS; do
+        grep -q "^def $_test(" tests/container/*.py 2>/dev/null || die "$_refusal"
+    done
+    # shellcheck disable=SC2086  # one argument per test name
+    py junit-passed "$work/tests/container.xml" $GUARD_TESTS >&2 || die "$_refusal"
+    pass_check guard
+}
+
+# write_lock FILE: the images.lock of this build, digests only.
+write_lock() {
+    {
+        printf '%s\n' "# images.lock of bulletproofsoftware v$version (commit $commit)." \
+            "# Install: docker compose --env-file images.lock up -d" \
+            "# Every own image is named by digest; a tag is never followed."
+        for _role in $ROLES; do
+            printf '%s=%s%s@%s\n' "$(role_var "$_role")" "$REGISTRY" "$_role" "$(digest_of "$_role")"
+        done
+    } >"$1"
+}
+
+step_manifest() {
+    begin_check manifest "Release files: images.lock, compose.yaml and its checksum, SBOMs, notes"
+    require_check sbom
+    require_check licences
+    require_check tests
+    _out=$work/release
+    rm -rf "$_out"
+    mkdir -p "$_out"
+    write_lock "$_out/images.lock"
+    python3 -I build/check_images_lock.py "$_out/images.lock" ||
+        die "images.lock does not name every own image by digest; nothing was published."
+    cp compose.yaml "$_out/compose.yaml"
+    _sum=$(py sha256 "$_out/compose.yaml")
+    printf '%s  compose.yaml\n' "$_sum" >"$_out/compose.yaml.sha256"
+    cp "$work/sbom"/sbom-*.spdx.json "$_out/"
+    cp "$work/licences/licences.md" "$_out/licences.md"
+    {
+        printf '%s\n' "# bulletproofsoftware v$version" "" "Commit: $commit" "" \
+            "## Install" "" \
+            "Download compose.yaml and images.lock from this release, then:" "" \
+            "    docker compose --env-file images.lock up -d" "" \
+            "## Images (linux/amd64 and linux/arm64, named by digest)" ""
+        for _role in $ROLES; do
+            printf '%s\n' "- ${REGISTRY}$_role@$(digest_of "$_role")"
+        done
+        printf '%s\n' "" "## How this release was tested" ""
+        cat "$work/tests/platforms"
+        printf '%s\n' "" "## Files" "" \
+            "- compose.yaml and compose.yaml.sha256: the stack and its checksum." \
+            "- images.lock: the images above, as the env file compose reads." \
+            "- sbom-<role>-<platform>.spdx.json: one SBOM per image and platform." \
+            "- licences.md: the licence inventory made from the SBOMs." \
+            "- SHA256SUMS: the checksum of every file above."
+    } >"$_out/notes.md"
+    py sums "$_out" >"$work/SHA256SUMS.new"
+    mv "$work/SHA256SUMS.new" "$_out/SHA256SUMS"
+    note "$_out"
+    pass_check manifest
+}
+
+# verify_release_files: the files about to be published are the ones the manifest step wrote.
+verify_release_files() {
+    _out=$work/release
+    need_tmpdir
+    write_lock "$tmpdir/images.lock"
+    cmp -s "$tmpdir/images.lock" "$_out/images.lock" ||
+        die "images.lock in $_out is not the lock of the images that were checked; run the manifest step again."
+    py sums "$_out" >"$tmpdir/SHA256SUMS"
+    cmp -s "$tmpdir/SHA256SUMS" "$_out/SHA256SUMS" ||
+        die "A release file in $_out changed after the checks; run the manifest step again."
+}
+
+# signing_config: the owner's choice between a key pair and keyless signing. Until he has made
+# it and set it, this fails with one sentence. It never creates a key.
+signing_config() {
+    case ${BP_COSIGN_MODE-} in
+        key)
+            case ${BP_COSIGN_KEY-} in
+                awskms://* | gcpkms://* | azurekms://* | hashivault://* | k8s://*) ;;
+                *) if [ -z "${BP_COSIGN_KEY-}" ] || [ ! -f "$BP_COSIGN_KEY" ] || [ ! -r "$BP_COSIGN_KEY" ]; then
+                    die "Signing with a key pair needs BP_COSIGN_KEY to name your private key's file or key service (docs/release.md, 'Signing')."
+                fi ;;
+            esac
+            if [ -z "${BP_COSIGN_PUBLIC_KEY-}" ] || [ ! -f "$BP_COSIGN_PUBLIC_KEY" ] || [ ! -r "$BP_COSIGN_PUBLIC_KEY" ]; then
+                die "Signing with a key pair needs BP_COSIGN_PUBLIC_KEY to name your public key's file (docs/release.md, 'Signing')."
+            fi ;;
+        keyless)
+            if [ -z "${BP_COSIGN_IDENTITY-}" ] || [ -z "${BP_COSIGN_ISSUER-}" ]; then
+                die "Keyless signing needs BP_COSIGN_IDENTITY and BP_COSIGN_ISSUER, the identity the signature is checked against (docs/release.md, 'Signing')."
+            fi ;;
+        *) die "Signing is not configured: the owner decides between a key pair and keyless signing, then sets BP_COSIGN_MODE to key or keyless (docs/release.md, 'Signing')." ;;
+    esac
+}
+
+push_images() {
+    for _role in $ROLES; do
+        say "Pushing ${REGISTRY}$_role:$version"
+        docker push "${REGISTRY}$_role:$version" ||
+            die "The push of $_role failed; nothing was signed and no release was drafted."
+    done
+}
+
+# verify_registry_digests: what the registry now serves under each tag is the manifest list
+# that was built and checked, digest for digest.
+verify_registry_digests() {
+    for _role in $ROLES; do
+        _served=$(docker buildx imagetools inspect --format '{{json .Manifest}}' \
+            "${REGISTRY}$_role:$version" | py manifest-digest) ||
+            die "The registry did not return a digest for $_role; nothing was signed."
+        [ "$_served" = "$(digest_of "$_role")" ] ||
+            die "The registry serves another digest for $_role than images.lock names; nothing was signed."
+        note "$_role: the registry serves $_served"
+    done
+}
+
+sign_images() {
+    for _role in $ROLES; do
+        say "Signing ${REGISTRY}$_role@$(digest_of "$_role")"
+        if [ "$BP_COSIGN_MODE" = key ]; then
+            run_cosign sign --yes --key "$BP_COSIGN_KEY" "${REGISTRY}$_role@$(digest_of "$_role")" ||
+                die "cosign could not sign $_role; no release was drafted."
+        else
+            run_cosign sign --yes "${REGISTRY}$_role@$(digest_of "$_role")" ||
+                die "cosign could not sign $_role; no release was drafted."
+        fi
+    done
+}
+
+verify_signatures() {
+    for _role in $ROLES; do
+        if [ "$BP_COSIGN_MODE" = key ]; then
+            run_cosign verify --key "$BP_COSIGN_PUBLIC_KEY" \
+                "${REGISTRY}$_role@$(digest_of "$_role")" >/dev/null ||
+                die "The signature of $_role does not verify; no release was drafted."
+        else
+            run_cosign verify --certificate-identity "$BP_COSIGN_IDENTITY" \
+                --certificate-oidc-issuer "$BP_COSIGN_ISSUER" \
+                "${REGISTRY}$_role@$(digest_of "$_role")" >/dev/null ||
+                die "The signature of $_role does not verify; no release was drafted."
+        fi
+        note "$_role: signature verified"
+    done
+}
+
+# draft_release: a DRAFT release with the release files. A draft makes no tag; the tag
+# v<version> appears when the owner publishes the draft on GitHub.
+draft_release() {
+    _out=$work/release
+    set -- "$_out/compose.yaml" "$_out/compose.yaml.sha256" "$_out/images.lock" \
+        "$_out/licences.md" "$_out/SHA256SUMS" "$_out"/sbom-*.spdx.json
+    if [ "$BP_COSIGN_MODE" = key ]; then
+        # Beside the release files, not among them: they stay as the manifest step wrote them.
+        mkdir -p "$work/signing"
+        cp "$BP_COSIGN_PUBLIC_KEY" "$work/signing/cosign.pub"
+        set -- "$@" "$work/signing/cosign.pub"
+    fi
+    run_gh release create "v$version" --repo "$GH_REPO" --draft --target "$commit" \
+        --title "v$version" --notes-file "$_out/notes.md" "$@" ||
+        die "The draft release could not be created; the images are pushed and signed."
+}
+
+step_publish() {
+    load_state
+    check_tree
+    for _check in $CHECKS; do
+        require_check "$_check"
+    done
+    verify_release_files
+    if [ "$publish" != 1 ] || [ "$confirmed" != 1 ]; then
+        say "Publish plan for v$version (commit $commit)"
+        for _role in $ROLES; do
+            note "would push ${REGISTRY}$_role:$version  $(digest_of "$_role")  ($PLATFORMS)"
+        done
+        for _role in $ROLES; do
+            note "would sign ${REGISTRY}$_role@$(digest_of "$_role")"
+        done
+        note "would create the DRAFT release v$version on $GH_REPO at $commit, with the files in $work/release"
+        say "Dry run: nothing was pushed, signed or uploaded."
+        note "To publish, run this again with: --publish --confirm-publish v$version"
+        return 0
+    fi
+    say "Publishing v$version (commit $commit)"
+    signing_config
+    py docker-login ghcr.io ||
+        die "Docker has no stored login for ghcr.io; sign docker in to ghcr.io yourself (docs/release.md, 'Before the first release'), then run this again."
+    run_gh auth status --hostname github.com >/dev/null 2>&1 ||
+        die "gh has no login for github.com; sign gh in yourself (docs/release.md, 'Before the first release'), then run this again."
+    push_images
+    verify_registry_digests
+    sign_images
+    verify_signatures
+    draft_release
+    say "Published: the images are pushed and signed, and a DRAFT release v$version is waiting."
+    note "Open it on GitHub and press 'Publish release'; that creates the tag v$version."
+}
+
+# --- main -------------------------------------------------------------------------------------
+
+strip_credentials
+
+version=
+version_given=0
+work=
+patterns=${BP_SCRUB_PATTERNS-}
+publish=0
+confirm=
+confirm_given=0
+steps=
+while [ "$#" -gt 0 ]; do
+    case $1 in
+        --version) [ "$#" -ge 2 ] || usage; version=$2; version_given=1; shift 2 ;;
+        --work) [ "$#" -ge 2 ] || usage; work=$2; shift 2 ;;
+        --patterns) [ "$#" -ge 2 ] || usage; patterns=$2; shift 2 ;;
+        --publish) publish=1; shift ;;
+        --confirm-publish) [ "$#" -ge 2 ] || usage; confirm=$2; confirm_given=1; shift 2 ;;
+        -*) usage ;;
+        *) steps="$steps $1"; shift ;;
+    esac
+done
+[ -n "$steps" ] && [ "$version_given" = 1 ] || usage
+if ! check_version; then
+    printf 'release.sh: the version must be X.Y.Z, three numbers without a leading v or zero.\n' >&2
+    exit 2
+fi
+confirmed=0
+if [ "$confirm_given" = 1 ]; then
+    if [ "$confirm" != "v$version" ]; then
+        printf 'release.sh: --confirm-publish must be exactly v%s; nothing was run.\n' "$version" >&2
+        exit 2
+    fi
+    confirmed=1
+fi
+run_steps=
+for _step in $steps; do
+    case " all $ALL_STEPS " in
+        *" $_step "*) ;;
+        *) usage ;;
+    esac
+    if [ "$_step" = all ]; then
+        run_steps="$run_steps $ALL_STEPS"
+    else
+        run_steps="$run_steps $_step"
+    fi
+done
+
+start_dir=$PWD
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
+cd "$root"
+commit=$(git rev-parse HEAD) || die "This is not a git checkout."
+case $work in
+    '') work=$root/.build/release/$version ;;
+    /*) ;;
+    *) work=$start_dir/$work ;;
+esac
+state=
+
+for _step in $run_steps; do
+    "step_$_step"
+done
