@@ -130,15 +130,15 @@ def record_step(store: Store, step: int) -> None:
         store.write(LAST_STEP_FILE, f"{step}\n".encode("ascii"))
 
 
-def commit(store: Store, step: int, admin_id: str | None = None) -> bool:
+def commit(store: Store, step: int, admin_id: str) -> bool:
     """Use up ``step``: True only when it is later than the last accepted step and has
     been written as the new one. Any failure to read or write is a refusal.
 
-    ``admin_id`` is the admin the code was checked for, and sign-in always passes it: the
-    step file is one per data directory, not one per admin record, so the record is read
-    again here, under the lock, and the step is written only while the record with that
-    id is the one there. No record, another admin's, or one that cannot be read: a
-    refusal, and nothing is written. Reading it under this lock is what makes the check
+    ``admin_id`` is the admin the code was checked for. There is no commit without one:
+    the step file is one per data directory, not one per admin record, so the record is
+    read again here, under the lock, and the step is written only while the record with
+    that id is the one there. No record, another admin's, one that cannot be read, or no
+    id at all: a refusal, and nothing is written. Reading it under this lock is what makes the check
     hold against a new setup in this process: setup writes its own step with record_step,
     under the same lock and only after its record is published, so a step written here
     for the old record is written before the new record's first step, which replaces it,
@@ -147,20 +147,12 @@ def commit(store: Store, step: int, admin_id: str | None = None) -> bool:
     step in the directory until the next setup replaces it (SECURITY.md)."""
     with _LOCK:
         try:
-            if admin_id is not None:
-                record = store.read_admin()
-                if record is None or record.admin_id != admin_id:
-                    return False
+            record = store.read_admin()
+            if record is None or record.admin_id != admin_id:
+                return False
             if step <= last_step(store):
                 return False
             store.write(LAST_STEP_FILE, f"{step}\n".encode("ascii"))
         except StoreError:
             return False
     return True
-
-
-def accept(store: Store, secret: str, text: object, now: float) -> bool:
-    """True when ``text`` is a code of ``secret`` in the window around ``now`` that was
-    not used before; it is used up before True is returned."""
-    step = match(secret, text, now)
-    return step is not None and commit(store, step)
