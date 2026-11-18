@@ -122,7 +122,9 @@ something is missing; it never creates or asks for any of it.
    the repository is refused. It must be private (`chmod 600`; its group may read it, no one else
    may read it, only you may change it, and it has no access control list) and named by its real
    path (no link, no `.` or `..` folder in it); the
-   same holds for the signing key files of the key-pair choice below.
+   same holds for the signing key files of the key-pair choice below. A relative path, for these
+   files and for `--work`, is read from the folder you start the script in, and a leading `./` is
+   dropped first.
 7. **A Python with the test requirements** for the container suite. If `python3` is not that
    Python, name it in BP_RELEASE_PYTHON.
 8. **The signing choice**, next section.

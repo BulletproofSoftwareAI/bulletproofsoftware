@@ -20,6 +20,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import re
 import secrets
 import shutil
@@ -1264,6 +1265,40 @@ def test_a_signing_key_file_reached_through_a_link_is_refused(checked):
     link.symlink_to(checked.keys / "release.key")
     proc = publish_run(checked, "publish", env={"BP_COSIGN_KEY": str(link)})
     assert proc.returncode == 1 and "link" in proc.stderr and published(checked) == []
+
+
+# --- relative paths: read from the folder the script was started in (PR 48, finding 8) --------
+
+def from_start(world, path: Path, prefix: str) -> str:
+    """PATH relative to the folder run() starts the script in, behind PREFIX."""
+    return prefix + os.path.relpath(path, world.tmp)
+
+
+@pytest.mark.parametrize("prefix", ["", "./", "././", ".//"])
+def test_a_relative_patterns_path_is_read_from_the_starting_folder(world, prefix):
+    proc = run(world, "all", "--patterns", from_start(world, world.patterns, prefix),
+               patterns=False)
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.parametrize("prefix", ["", "./", "././"])
+def test_a_relative_work_folder_is_made_in_the_starting_folder(world, prefix):
+    proc = run(world, "all", "--work", prefix + "my-work/")
+    assert proc.returncode == 0, proc.stderr
+    assert (world.tmp / "my-work" / "passed").is_dir()
+    # The second run finds the folder there and checks its real path against the path given.
+    proc = run(world, "manifest", "--work", prefix + "my-work")
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.parametrize("which", ["BP_COSIGN_KEY", "BP_COSIGN_PUBLIC_KEY"])
+@pytest.mark.parametrize("prefix", ["", "./"])
+def test_a_relative_signing_key_path_is_read_from_the_starting_folder(checked, which, prefix):
+    name = "release.key" if which == "BP_COSIGN_KEY" else "release.pub"
+    proc = publish_run(checked, "publish",
+                       env={which: from_start(checked, checked.keys / name, prefix)})
+    assert proc.returncode == 0, proc.stderr
+    assert published(checked) != []
 
 
 # --- the work folder: only its owner may change it (review round 2, finding 6) -----------------

@@ -300,14 +300,32 @@ acl_lines() {
     awk '/^ [0-9]+: / || substr($1, 11, 1) == "+"'
 }
 
+# from_start PATH: PATH made absolute. A relative path is read from the folder the script was
+# started in (it runs from the repository root), without the leading "./" that a shell's
+# completion adds: "./x" would otherwise reach the '.'-folder and real-path checks as "<start>/./x".
+from_start() {
+    _path=$1
+    case $_path in
+        /*) printf '%s\n' "$_path"; return 0 ;;
+    esac
+    while :; do
+        case $_path in
+            ./*) _path=${_path#./} ;;
+            /*) _path=${_path#/} ;;
+            *) break ;;
+        esac
+    done
+    case $_path in
+        '' | .) printf '%s\n' "$start_dir" ;;
+        *) printf '%s/%s\n' "$start_dir" "$_path" ;;
+    esac
+}
+
 # check_patterns: the personal-data patterns are a readable file outside this repository.
 check_patterns() {
     [ -n "$patterns" ] ||
         die "The personal-data scan needs its patterns, which are kept outside this repository; pass --patterns FILE or set BP_SCRUB_PATTERNS."
-    case $patterns in
-        /*) ;;
-        *) patterns=$start_dir/$patterns ;;
-    esac
+    patterns=$(from_start "$patterns")
     check_private_file "The personal-data patterns file" "$patterns"
     _where=$(CDPATH='' cd -- "$(dirname -- "$patterns")" && pwd -P)
     case $_where/ in
@@ -885,11 +903,13 @@ signing_config() {
         key)
             case ${BP_COSIGN_KEY-} in
                 awskms://* | gcpkms://* | azurekms://* | hashivault://* | k8s://*) ;;
-                *) if [ -z "${BP_COSIGN_KEY-}" ] || [ ! -e "$BP_COSIGN_KEY" ]; then
+                *) [ -z "${BP_COSIGN_KEY-}" ] || BP_COSIGN_KEY=$(from_start "$BP_COSIGN_KEY")
+                if [ -z "${BP_COSIGN_KEY-}" ] || [ ! -e "$BP_COSIGN_KEY" ]; then
                     die "Signing with a key pair needs BP_COSIGN_KEY to name your private key's file or key service (docs/release.md, 'Signing')."
                 fi
                 check_private_file "The private key's file (BP_COSIGN_KEY)" "$BP_COSIGN_KEY" ;;
             esac
+            [ -z "${BP_COSIGN_PUBLIC_KEY-}" ] || BP_COSIGN_PUBLIC_KEY=$(from_start "$BP_COSIGN_PUBLIC_KEY")
             if [ -z "${BP_COSIGN_PUBLIC_KEY-}" ] || [ ! -e "$BP_COSIGN_PUBLIC_KEY" ]; then
                 die "Signing with a key pair needs BP_COSIGN_PUBLIC_KEY to name your public key's file (docs/release.md, 'Signing')."
             fi
@@ -1112,8 +1132,7 @@ cd "$root"
 commit=$(git rev-parse HEAD) || die "This is not a git checkout."
 case $work in
     '') work=$root/.build/release/$version ;;
-    /*) ;;
-    *) work=$start_dir/$work ;;
+    *) work=$(from_start "$work") ;;
 esac
 while :; do
     case $work in
