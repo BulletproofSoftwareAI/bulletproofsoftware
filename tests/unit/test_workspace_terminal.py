@@ -312,6 +312,8 @@ def install(tmp_path, ck):
     (root / "versions" / version).mkdir(parents=True)
     binary = root / "versions" / version / "claude"
     binary.write_bytes(b"#!/bin/sh\necho fake claude\n" * 1000)
+    # The mode is set, not left to the umask: an earlier test may leave another one.
+    binary.chmod(0o644)
     (root / "current").symlink_to(f"versions/{version}")
     link = tmp_path / "usr-local-bin-claude"
     link.symlink_to(root / "current" / "claude")
