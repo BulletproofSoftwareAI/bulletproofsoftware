@@ -2446,6 +2446,15 @@ MUTANTS = [
      "read_only: true}\n", "approvals"),
     ("project-state-holds-bp-group", '    group_add: ["7006"]\n',
      '    group_add: ["7006", "7400"]\n', "approvals"),
+    # The two branches no mutant above kills alone (review 45-s10-c1, finding 3): another
+    # volume under /data/approvals, and the home app's group 7108 on a third container.
+    ("other-volume-under-approvals",
+     "      - {type: volume, source: work, target: /work, read_only: true}\n",
+     "      - {type: volume, source: work, target: /work, read_only: true}\n"
+     "      - {type: volume, source: work, target: /data/approvals/x, read_only: true}\n",
+     "approvals"),
+    ("project-state-holds-decisions-group", '    group_add: ["7006"]\n',
+     '    group_add: ["7006", "7108"]\n', "approvals"),
     ("requests-host-bind", "  approval-requests: {}",
      "  approval-requests: {driver: local, driver_opts: {type: none, o: bind, device: /root}}",
      "volumes"),

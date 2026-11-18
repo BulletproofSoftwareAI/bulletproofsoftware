@@ -224,3 +224,10 @@ The three reviews of Task 4.4 (slices S8 and S9 and the pinned terminal tools, 2
 - The limit: no quota: the agent can write requests until the Docker disk is full, and every open approvals page lists the directory (bounded per listing, Task 5.2).
 - Why accepted: the same agent can already fill `/work`; one user per install.
 - What would close it: a size-limited volume or a quota per volume.
+
+**init's healthcheck reads past an ACL marker.** (Review 45-s10-c1, Low, unconfirmed.)
+
+- File: `images/init/rootfs/opt/bp/bin/healthcheck` (the secret directories' check, and the older file check at line 77, which uses the same pattern).
+- The limit: the mode is compared after the trailing `+` (an ACL) is cut off, so a directory with an ACL that grants other users access would pass as `drwxr-x---`; the directory's owner is not compared either.
+- Why accepted: only init writes the secrets volume, and nothing in the stack sets ACLs.
+- What would close it: failing on a trailing `+` and comparing the owner with 7000, in both checks.

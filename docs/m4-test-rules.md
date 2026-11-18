@@ -1931,3 +1931,30 @@ build step, the groups, the mount points); `test_compose_golden.py` passed (comp
 unknown option with 2). No image was built, no stack was started and no container test was
 run; one throwaway `docker run --rm` (`bp-lane4-probe-cmp`, the pinned Wolfi base) measured
 `cmp -s -` and a root 0755 `/usr/local`.
+
+### Review round 1 (45-s10-c1, PASS, 5 Low)
+
+Fixed in the tests (the container file is still not run):
+
+- **Finding 1, write probes that could not fail.** `rename-over`, `rename-in` and `link` take
+  their source from the requests mount, so Linux answers EXDEV before it looks at permissions.
+  Two attempts inside the decisions mount, `rename-within` and `link-within`, now try the real
+  forgery: one request's approval moved or linked to another's id. EXDEV is accepted only for
+  the three cross-mount attempts.
+- **Finding 2, sweeps that passed on nothing.** The 7014 sweep must find `/secrets/workspace`,
+  and bphome's 7400 sweep must find `/data/approvals/requests`. bphome, as 7108, now reads a
+  request bp wrote.
+- **Finding 3, two branches of `approval_volume_violations` with no mutant of their own.** New
+  mutants `other-volume-under-approvals` (another volume under `/data/approvals`) and
+  `project-state-holds-decisions-group` (7108 on a third container), both under rule
+  `approvals`.
+
+Left as they are (two-round cap; decided by the lane on 2026-11-18, pending the owner's
+review):
+
+- **Finding 4.** The init healthcheck strips an ACL marker (`drwxr-x---+` passes as
+  `drwxr-x---`) and does not check the directory's owner. The file check at its line 77 has
+  the same pattern. Only init writes the volume. SECURITY.md lists it.
+- **Finding 5.** The `SECRETISH` loop over workspace's environment runs after the exact
+  comparison, so it never fails alone. `WORKSPACE_SECRET_GID not in {...}` compares two
+  constants. Neither weakens a rule.
