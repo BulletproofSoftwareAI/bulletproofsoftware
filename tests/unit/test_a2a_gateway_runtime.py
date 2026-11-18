@@ -901,11 +901,13 @@ def test_caddy_routes_only_the_key_checked_gateway_api_and_only_with_a_key():
         "@a2a_no_key not header X-API-Key *",
         'respond @a2a_no_key "missing X-API-Key" 401',
         "uri strip_prefix /api/a2a-gateway",
-        "reverse_proxy a2a-gateway:8180",
+        "reverse_proxy a2a-gateway:8180 {",
+        "header_up -Cookie",
+        "}",
     ], lines
     # The only statements that name the gateway's prefix or its container are this route's.
     assert [ln.strip() for ln in code.splitlines() if "a2a-gateway" in ln] == [
-        lines[0], "uri strip_prefix /api/a2a-gateway", "reverse_proxy a2a-gateway:8180"]
+        lines[0], "uri strip_prefix /api/a2a-gateway", "reverse_proxy a2a-gateway:8180 {"]
     # The route comes before the site's last question and its catch-all 404.
     assert code.index("@a2a_keyed path") < code.index("uri /auth/check") \
         < code.rindex('respond "Not found" 404')

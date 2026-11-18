@@ -57,6 +57,12 @@
 #                         themselves (agents, invoke, jobs, mcp) and only when
 #                         the request has an X-API-Key header at all (401 here
 #                         otherwise; Caddy checks presence, the gateway the value).
+#                         Both relays remove the request's Cookie header
+#                         (header_up -Cookie): bp_session and bp_csrf are the home
+#                         app's, each service has its own token or key, and no
+#                         other container is ever sent a live admin session. The
+#                         /auth/ready question before them reads nothing of the
+#                         request; every request to bphome keeps its cookies.
 #                         Caddy sets no body limit on these routes, as before
 #                         Milestone 3: an event, an invoke or an MCP request
 #                         may be larger than a form, and each service decides
@@ -128,7 +134,9 @@
 				header_up X-Bp-Client-Ip {remote_host}
 			}
 			uri strip_prefix /api/event-router
-			reverse_proxy event-router:8180
+			reverse_proxy event-router:8180 {
+				header_up -Cookie
+			}
 		}
 
 		@a2a_keyed path /api/a2a-gateway/api/v1/agents /api/a2a-gateway/api/v1/agents/*/invoke /api/a2a-gateway/api/v1/jobs/* /api/a2a-gateway/mcp
@@ -140,7 +148,9 @@
 			@a2a_no_key not header X-API-Key *
 			respond @a2a_no_key "missing X-API-Key" 401
 			uri strip_prefix /api/a2a-gateway
-			reverse_proxy a2a-gateway:8180
+			reverse_proxy a2a-gateway:8180 {
+				header_up -Cookie
+			}
 		}
 
 		forward_auth bphome:8180 {

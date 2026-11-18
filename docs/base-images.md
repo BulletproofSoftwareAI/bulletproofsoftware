@@ -655,3 +655,10 @@ on the stack (`tests/container/test_gate.py`, `test_first_start.py`).
 
 G1 to G5 were measured before the Caddyfile was written, on a candidate; G7 repeats them on the
 file as shipped.
+
+Not measured: since the review of Milestone 3 (its finding 1) the two relays to a service's own
+gateway (`event-router:8180`, `a2a-gateway:8180`) carry `header_up -Cookie`, so that neither
+service is sent `bp_session` or `bp_csrf`. G7 was measured before that line existed. It is pinned
+offline only (`tests/unit/test_front_routes.py::test_no_service_is_sent_the_browser_s_cookie`);
+no container test observes the headers an upstream receives, and the image build's
+`caddy validate` has not been run on the changed file.

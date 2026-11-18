@@ -262,12 +262,12 @@ def test_api_paths_closed_until_setup(world):
     (the first statement of each block), and /auth/ready answers 503 in every state short
     of complete, whatever the request carries, and 204 once it is: with or without a
     session, because those routes have their own tokens."""
-    from test_front_routes import ask, statements
+    from test_front_routes import ask, statements, to_service
 
     rows = dict(statements())
     for block in ("route @event_router {", "route @a2a_keyed {"):
         assert rows[block][:4] == ask("/auth/ready"), block
-        assert rows[block][-1].startswith("reverse_proxy "), block
+        assert rows[block][-3:] == to_service(rows[block][-3].split()[1]), block
     carried = {"Authorization": "Bearer EXAMPLE-token", "X-API-Key": "EXAMPLE-key",
                "X-Router-Token": "EXAMPLE-token", "Cookie": "bp_session=anything"}
     closed = (503, "setup is not complete\n")

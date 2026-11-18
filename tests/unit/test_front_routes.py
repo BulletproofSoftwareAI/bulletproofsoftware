@@ -39,6 +39,11 @@ KEYED = ("/api/a2a-gateway/api/v1/agents /api/a2a-gateway/api/v1/agents/*/invoke
          "/api/a2a-gateway/api/v1/jobs/* /api/a2a-gateway/mcp")
 
 
+def to_service(upstream: str) -> list[str]:
+    """The relay to a service's own gateway: the browser's Cookie header is not sent on."""
+    return [f"reverse_proxy {upstream} {{", "header_up -Cookie", "}"]
+
+
 def ask(uri: str) -> list[str]:
     return ["forward_auth bphome:8180 {", f"uri {uri}", "header_up X-Bp-Client-Ip {remote_host}",
             "}"]
@@ -85,12 +90,12 @@ def test_every_request_goes_through_the_gate_in_order():
         ("handle @forms {", [*FORMS, *BODY_LIMIT, *TO_HOME]),
         ("@event_router path /api/event-router/*", []),
         ("route @event_router {", [*ask("/auth/ready"), "uri strip_prefix /api/event-router",
-                                   "reverse_proxy event-router:8180"]),
+                                   *to_service("event-router:8180")]),
         (f"@a2a_keyed path {KEYED}", []),
         ("route @a2a_keyed {", [*ask("/auth/ready"), "@a2a_no_key not header X-API-Key *",
                                 'respond @a2a_no_key "missing X-API-Key" 401',
                                 "uri strip_prefix /api/a2a-gateway",
-                                "reverse_proxy a2a-gateway:8180"]),
+                                *to_service("a2a-gateway:8180")]),
         ("forward_auth bphome:8180 {", ask("/auth/check")[1:-1]),
         (f"@home path {home}", []),
         ("handle @home {", [*READ_ONLY, *TO_HOME]),
@@ -203,14 +208,54 @@ def test_each_service_api_goes_to_its_own_gateway():
     container. Task 3.1 (spec open call 16): only after the home app's /auth/ready said 204,
     so nothing is relayed before setup is complete, whatever token the request carries."""
     rows = dict(statements())
-    for name in ("route @event_router {", "route @a2a_keyed {"):
+    for name, upstream in (("route @event_router {", "event-router:8180"),
+                           ("route @a2a_keyed {", "a2a-gateway:8180")):
         inner = rows[name]
         assert inner[:4] == ask("/auth/ready"), name
-        assert inner[-1].startswith("reverse_proxy ") and "bphome" not in inner[-1], name
+        assert inner[-3:] == to_service(upstream), name
         assert sum(1 for line in inner if line.startswith("reverse_proxy ")) == 1, name
     text = CADDYFILE.read_text()
     assert "python-services" not in text
     assert "handle_path" not in code_of(text), "a route without the /auth/ready question"
+
+
+def test_no_service_is_sent_the_browser_s_cookie():
+    """Review of Milestone 3, finding 1: bp_session and bp_csrf are the home app's. The two
+    relays to a service's own gateway (event-router, the keyed a2a-gateway routes) remove
+    the request's Cookie header, so no other container ever holds a live admin session;
+    each service has its own token or key. Every request to the home app keeps the header:
+    its pages and forms read it, and so does /auth/check. /auth/ready reads nothing of the
+    request (tests/unit/test_bphome_gate.py::test_api_paths_closed_until_setup), so the
+    question in front of the two relays needs no cookie either, and Caddy asks it before
+    the relay's header_up applies."""
+    rows = statements()
+    code = code_of(CADDYFILE.read_text())
+    relays = [(first, inner[inner.index(line):]) for first, inner in rows for line in inner
+              if line.startswith("reverse_proxy ")]
+    assert [(first, block[0].split()[1]) for first, block in relays] == [
+        ("handle @open {", "bphome:8180"), ("handle @forms {", "bphome:8180"),
+        ("route @event_router {", "event-router:8180"),
+        ("route @a2a_keyed {", "a2a-gateway:8180"), ("handle @home {", "bphome:8180")]
+    for first, block in relays:
+        if "bphome" in block[0]:
+            assert block == TO_HOME, first
+        else:
+            assert block == to_service(block[0].split()[1]), first
+    # Twice, and nowhere else: not site-wide (request_header), not in a forward_auth
+    # question, not in a relay to the home app.
+    assert code.count("Cookie") == 2 and code.count("header_up -Cookie") == 2, code
+    assert not any("Cookie" in line for first, inner in rows if "bphome" in " ".join(inner)
+                   and not first.startswith("route @") for line in inner)
+    for first, inner in rows:
+        if first.startswith("route @"):
+            assert "Cookie" not in " ".join(inner[:4]), first
+    # The reader can fail: a relay that passes the cookie on is another statement list.
+    text = CADDYFILE.read_text()
+    passing = text.replace("reverse_proxy event-router:8180 {\n\t\t\t\theader_up -Cookie\n"
+                           "\t\t\t}\n", "reverse_proxy event-router:8180\n", 1)
+    assert passing != text
+    assert dict(statements(passing))["route @event_router {"][-1] == \
+        "reverse_proxy event-router:8180"
 
 
 def test_the_gate_statements_can_fail():
