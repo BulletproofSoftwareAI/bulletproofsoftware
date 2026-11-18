@@ -97,7 +97,9 @@ def test_measure_env_tags_every_own_image_with_the_run_tag_never_dev():
             "BP_NAME_PREFIX": "bulletproofsoftware"}
     env = mz.measure_env(base, TAG, PROJECT)
     dev = ch.dev_images()
-    assert env == {"PATH": "/bin", "BP_NAME_PREFIX": PROJECT,
+    # BP_VERSION (Task 8.2, decision 10): the build argument of every own image, from
+    # dev.env, because these compose calls name no env file and a build without it fails.
+    assert env == {"PATH": "/bin", "BP_NAME_PREFIX": PROJECT, "BP_VERSION": ch.dev_version(),
                    **{var: ref.rpartition(":")[0] + ":" + TAG for var, ref in dev.items()}}
     assert not any(v.endswith(":dev") for v in env.values())
 

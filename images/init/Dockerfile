@@ -124,6 +124,23 @@ RUN mkdir -p /state && chown 7000:7000 /state && chmod 0700 /state
 RUN mkdir /mnt/volumes/state/firststart && chown 7000:7000 /mnt/volumes/state/firststart \
  && chmod 0755 /mnt/volumes/state/firststart
 
+# The tools profile's one-shots mount the backups volume at /backups (Task 8.2). As for
+# /state: a mount point the image lacks is root 0755, and an empty volume takes its owner
+# from the first container that mounts it, so /backups carries volume-owners' row too.
+RUN mkdir -p /backups && chown 7000:7020 /backups && chmod 2770 /backups
+
+# The version (plan Task 8.2, decision 10): one file in every own image, from the one build
+# argument BP_VERSION. Its development value is in dev.env; a release build passes the
+# release's. bp names an archive after it and refuses to restore one written by a newer
+# version; Task 8.1 compares it with /state/version. The build fails without a version.
+ARG BP_VERSION
+RUN set -eu; \
+    printf '%s\n' "${BP_VERSION:-}" | grep -Eqx \
+      '(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?' \
+      || { echo "BP_VERSION must be x.y.z or x.y.z-tag (dev.env has the development value)" >&2; exit 1; }; \
+    mkdir -p /opt/bp/etc; printf '%s\n' "$BP_VERSION" > /opt/bp/etc/version; \
+    chmod 0644 /opt/bp/etc/version
+
 USER 7000:7000
 ENTRYPOINT ["/opt/bp/bin/init"]
 CMD []
