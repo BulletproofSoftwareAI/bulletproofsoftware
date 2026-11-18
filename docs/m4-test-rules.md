@@ -1778,3 +1778,156 @@ form paths, `/approvals/events` among the home paths, beside `/terminal` and `@t
 the python-services image's `/data/approvals/decisions` mount point, `tests/unit/conftest.py`.
 The workspace side of the approvals (the `approval-requests` volume, the workspace's read-only
 mount of the decisions, the approver config) is Task 4.5 (slice S10, below).
+
+## Slice S10: Task 4.5, bp least privilege (lane 4, 2026-11-18)
+
+Base: the merge above, `add5de9`. Tests first (`e812003`), then the code (`88f93bd`), then
+these docs. What it adds:
+
+- **`/secrets/workspace`** (spec M4 open call N13, option a; decided by the conductor, pending
+  the owner's review): the terminal's one secret mount, read-only by subpath, through the new
+  secret group `workspace 7014`, which init and the workspace hold. It **replaces** plan Task
+  4.5's `/home/bp/.config/bulletproof/tokens` mode 0600: no token is copied into `/home/bp`.
+  In release one **no token ships**, so no row of `secrets`, `shared-secrets` or
+  `derived-secrets` writes into it. A subpath must exist before Docker mounts it, so a new
+  init table, `etc/secret-dirs` (one service per line: `workspace`), a new helper form,
+  `secret --directory <service>` (group, 0750, no file; a link at the root, the directory or
+  above the root is refused), and a new every-start step, `12-secret-dirs.sh`, make the empty
+  directory; the init healthcheck checks each listed directory (a directory, no link,
+  `drwxr-x---`, its group).
+- **The approvals, the workspace side** (lane 5's CORRECTION rows, exactly): the volume
+  `approval-requests` (`volume-owners` `approval-requests 7400 7400 0750`, a `volume-mounts`
+  row, init's read-only mount, `VOLUMES`), read-write in `workspace` and read-only in `bphome`
+  at `/data/approvals/requests`; the workspace mounts `approval-decisions` read-only at
+  `/data/approvals/decisions`. `workspace` `group_add: ["7401", "7108", "7014"]`; `bphome`
+  `group_add: ["7005", "7400"]`. The `-workspace` image makes `/data/approvals` (root 0755)
+  and `/data/approvals/requests` (7400:7400 0750).
+- **The approver config**:
+  `images/workspace/rootfs/usr/local/governance-lib/governance-approver.env`, the four lines
+  `GOVERNANCE_APPROVER=web`, `GOVERNANCE_WEB_APPROVAL_DIR=/data/approvals`,
+  `GOVERNANCE_WEB_APPROVER_UIDS=7108`, `GOVERNANCE_WEB_APPROVER_GID=7400`. A new build step
+  makes it root 0644 in a root 0755 directory and fails unless `/`, `/usr`, `/usr/local` and the
+  directory are root 0755 and no link, the directory holds this file alone, and its bytes are
+  the four lines (`cmp`). Read against governance 0.3.7's `guards/web_approval.py`
+  (`config_source`, `load_config`): the root file wins whenever it exists, and must be root's
+  and neither group- nor world-writable, as must its directory.
+
+### Decisions where the spec left a choice
+
+- **gid 7014.** The brief: the first free gid that is not 7009 and not used on this branch or
+  main; on those two alone that would be 7010. Other lanes' branches already use 7009 to 7013,
+  7015 and 7017 (`origin/integrate/m2-release-one`: memory 7009, memory-dashboard 7010,
+  compliance 7011, metrics-engine 7012, runtime-security 7013, docs-portal 7015, memory-setup
+  7017), and the spec (section 2) names 7014 and 7016 as the free ones of the conductor's
+  allocation. The stricter choice, 7014, collides with no branch.
+- **An empty directory needs its own table.** Every directory so far came from a secret
+  written into it (`test_secrets_table_covers_every_secret_group`). The alternatives were a
+  placeholder file (a file that is no token, in a directory pinned empty) or the init image
+  carrying `/secrets/workspace` at its mount point (Docker copies that only into an empty
+  volume, so an existing install would never get it and the terminal would not start).
+- **The ownership check covers bp's new groups.** The brief asked whether the "nothing
+  writable by 7300, 7400, 7401" check covers `/usr/local/governance-lib`: it does (it walks
+  `/usr`) for those uids and their groups. bp now also holds 7108 and 7014, so the check also
+  refuses anything group-writable through either under `/opt/bp`, `/usr` and
+  `/etc/claude-code`. The "no other settings source" check is Claude Code's (names such as
+  `.claude`, `managed-settings*`); the approver file matches none of them, so governance-lib
+  gets its own "only this file" check instead.
+- **bphome's light, band and pages are unchanged**; the home app's approvals code is lane 5's.
+
+### Rules changed
+
+| Rule | Before | After | Why |
+|---|---|---|---|
+| `SECRET_DIRS` (`test_compose_config.py`) | no `workspace` | `"workspace": "workspace"` | The spec's Task 4.5 row. `test_init_mounts_secrets_...`, `test_secret_groups_file` and `test_no_secret_value_in_env_argv_or_labels` now bind the terminal too. |
+| `READ_GROUPS` | `{"workspace": {"7401"}}` | `{"workspace": {"7401", "7108"}, "bphome": {"7400"}}` | Lane 5's CORRECTION: each reader of an approval volume holds the writer's group. Still no secret gid among them. |
+| `workspace_violations` | `group_add == ["7401"]`; four volumes, "no secrets directory" | `WORKSPACE_GROUPS == ["7401", "7108", "7014"]`; seven volumes (`WORKSPACE_MOUNTS`: `/secrets/workspace` read-only by subpath `workspace`, the requests read-write, the decisions read-only); no variable whose name looks like a secret's (`SECRETISH`) | S9's "What later slices must change". |
+| `test_the_terminal_runs_under_the_gateway_...` | `secret_mounts(workspace) == []` | exactly `[("/secrets/workspace", True, "workspace")]` | As above. |
+| `test_claude_code_volume_has_one_writer_and_one_reader` | workspace `group_add == ["7401"]` | 7401 in it, and the list is `WORKSPACE_GROUPS` | The terminal's groups grew. |
+| `test_bphome_mounts_only_the_first_start_markers_read_only` | four mounts; `group_add == ["7005"]` | plus `approval-requests` read-only at `/data/approvals/requests`; `["7005", "7400"]` | Lane 5's interface: "whoever lands second merges the other's lines". |
+| `test_bphome_holds_only_its_credentials` | bphome `group_add == ["7005"]` | `["7005", "7400"]` (7400 is no secret group) | As above. |
+| `test_one_service_per_container` | bphome's only extra volumes: state, approval-decisions | also `approval-requests`, read-only, at its path | As above. |
+| `test_volume_owners_match_each_writer` | | also pins `approval-decisions 7108 7108 0750` and `approval-requests 7400 7400 0750` | Lane 5's rows, no setgid bit. The generic rule (one writer, its uid:gid the owner) binds the new volume. |
+| `test_secrets_table_covers_every_secret_group` | every group is written by `secrets`, `shared-secrets` or `derived-secrets` | or by `secret-dirs` (one field, a secret group, no duplicate) | The empty directory. |
+| `VOLUMES` | 12 | 13 (`approval-requests`) | As above. |
+| Mutant `workspace-secret-mount` | mounted `/secrets/workspace` (subpath firststart) | mounts `/secrets/bphome` (subpath bphome) | S9's instruction: the terminal's own directory is legitimate now. |
+| Mutants `workspace-secret-group`, `-no-claude-group`, `-no-docker-init`, `-exec-tmpfs` | anchored on `group_add: ["7401"]` | on `group_add: ["7401", "7108", "7014"]`; `-no-claude-group` drops 7401 only | The line changed; each anchor still matches once. |
+| `test_init_scripts.py` `Env`; `test_runner_runs_the_real_steps` | three tables; no `workspace` group; 4 steps | a `secret-dirs` table (`BP_SECRET_DIRS`, empty by default) and a `workspace` group; 5 steps, the directory made empty | The new step runs in every real run. |
+| `test_healthcheck_fails_on_a_missing_or_malformed_table` | shared, derived | also `dirs` | The healthcheck reads the new table. |
+| `test_shipped_tables_name_the_bphome_credentials` | | also `secret-dirs == [["workspace"]]` and `workspace 7014` | Pins the shipped rows. |
+| `tests/container/test_terminal.py::test_terminal_runs_as_bp_in_work` | `id -G` is exactly `7400,7401` | the same line, the groups compared as a set `{7400, 7401, 7108, 7014}` | The kernel sorts supplementary groups, so their order is not compose's. Not run. |
+
+### Added
+
+- `approval_volume_violations` (rule `approvals`): each approval volume mounted exactly as
+  lane 5's rows say (writer read-write, the other side read-only at the same path, init whole
+  and read-only), nothing else under `/data/approvals`, the reader groups present and held by
+  nobody else. Tests `test_the_approval_volumes_are_lane_5s_rows_and_mounts` and
+  `test_workspace_secret_directory_is_its_own_and_empty` (the offline half of
+  `test_workspace_tokens_are_scoped`: gid 7014, the one `secret-dirs` row, no row writing into
+  the directory, the mount, no tokens path, no secret variable).
+- 22 mutants: `workspace-secret-dir-of-another`, `-secret-dir-read-write`,
+  `-whole-secrets-volume`, `-no-secret-dir`, `-no-secret-group`, `-exporter-group`,
+  `-token-variable`, `-writes-decisions` (two rules), `-decisions-elsewhere`,
+  `-no-decisions`, `-requests-read-only`, `-requests-in-decisions`, `-no-decisions-group`,
+  `bphome-writes-requests`, `-no-requests`, `-no-requests-group`, `-reads-decisions-only`,
+  `init-writes-requests`, `requests-on-project-state`, `project-state-holds-bp-group`,
+  `requests-host-bind`. Each anchor matches once.
+- `test_secret.py`: 7 tests of `--directory` (made empty 0750 with its group; idempotent, files
+  kept; an unknown service; bad arguments; a linked directory refused and its target
+  untouched; a file in its place; no root), each under sh and dash.
+- `test_init_scripts.py`: `12-secret-dirs.sh` (made, idempotent, an empty table, a missing or
+  malformed table, the helper's code), the healthcheck's directory check (missing, mode, a
+  link), and the step under shellcheck.
+- `test_workspace_image.py`: `test_the_approver_config_is_exactly_lane_5s_four_lines`,
+  `test_the_build_makes_the_approver_config_root_s_and_checks_it`,
+  `test_the_ownership_check_covers_bp_s_added_groups`, `test_the_approvals_mount_points`.
+- `tests/container/test_workspace_privilege.py` (3, **not run**):
+  - `test_bp_cannot_read_other_service_secrets`: the gateway's uid, gid and groups from
+    `/proc`; `/secrets/workspace` the only secret mount, read-only; no other service's
+    `/secrets/<name>`; the stores' names do not resolve and their addresses, as bphome
+    resolves them, do not connect; a sweep of every path bp can reach whose group is 7108
+    finds only `/data/approvals/decisions` and its files, 7014 only `/secrets/workspace`, and,
+    in bphome, 7400 only `/data/approvals/requests`.
+  - `test_bp_cannot_write_approval_decisions` (pairs with Task 5.2, lane 5): with a decision
+    the home app wrote, bp's create, write, append, rename over and into, unlink, mkdir,
+    chmod, symlink and link in the decisions directory all fail with EROFS, EACCES, EPERM or
+    EXDEV; the mount is read-only, the directory 7108:7108 0750, the decision still the home
+    app's; bp reads it and writes a 0640 request of its own; no volume bphome writes is
+    mounted read-write in workspace.
+  - `test_workspace_tokens_are_scoped`: the directory is 7000:7014 0750 and empty, and no table
+    writes into it; each future token adds its scope test here.
+  - Lane 5 adds `test_approve_unblocks_hook` and `test_deny_blocks_hook` on top of this branch,
+    `task/4.5-least-privilege`.
+
+### What later slices must change
+
+- **Each token that ships to `/secrets/workspace`** adds, in the same change, its
+  `shared-secrets` row (`<service> <name> workspace`), its scope test in
+  `test_workspace_tokens_are_scoped` (the service refuses it for anything beyond its scope),
+  and a change to `test_workspace_secret_directory_is_its_own_and_empty` (which pins no row):
+  compliance's ingest token (Task 2.3, #32: `compliance ingest-token workspace`) and memory's
+  agent-scoped token (open call N5, a memory release). No event-router token (N7 a). The
+  `secret-dirs` row can then stay (harmless) or go.
+- **Task 4.9 (the install gate)**: its policy directory is
+  `/usr/local/governance-lib/install-gate` (lane 5's interface). The build's "the directory
+  holds the approver config alone" check must then allow exactly that directory, root-owned,
+  and `test_the_approver_config_is_exactly_lane_5s_four_lines` the extra entry.
+- **Lane 5** (`test_approve_unblocks_hook`, `test_deny_blocks_hook`) builds on these mounts and
+  this config; a change of a path, gid or line here changes theirs.
+- The first container run must run `test_workspace_privilege.py` and S9's `test_terminal.py`
+  (its group assertion changed), and see the init healthcheck pass with the new directory.
+- `docs/release-checklist.md` row G4 (the secret-output guard and `/secrets/workspace`) is
+  unchanged: the directory is empty, so the row still uses its `/work` file.
+
+### Seen failing before the code
+
+At `e812003` (tests only) against the merge's code, over the five offline files the slice
+touches or guards: 75 failed, 812 passed. `test_compose_config.py` 39 (16 rules: no group, no
+table row, no mount, no volume, the groups; 23 mutants: 19 new and the 4 re-anchored ones, whose anchors were not in compose.yaml yet; the other 3 new ones were killed already), `test_init_scripts.py`
+20 (no step, the healthcheck's table, the runner's count, the shipped rows, shellcheck),
+`test_secret.py` 12 (no `--directory`: usage error 2), `test_workspace_image.py` 4 (no file, no
+build step, the groups, the mount points); `test_compose_golden.py` passed (compose unchanged).
+`test_directory_refuses_bad_arguments` passed before and after (the helper already refused an
+unknown option with 2). No image was built, no stack was started and no container test was
+run; one throwaway `docker run --rm` (`bp-lane4-probe-cmp`, the pinned Wolfi base) measured
+`cmp -s -` and a root 0755 `/usr/local`.

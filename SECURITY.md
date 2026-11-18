@@ -184,3 +184,28 @@ The terminal runs Claude Code as `bp` in `bulletproofsoftware-workspace`, and th
 - The limit: anything run in the terminal can open tunnels to the names on egress's allow-list (`images/python-services/rootfs/opt/bp/etc/egress/allow`: Claude Code's and Anthropic's hosts), with whatever `/work` holds.
 - Why accepted: Claude Code needs those hosts; the list is egress's (Task 4.10), not the terminal's.
 - What would close it: per-destination rules in egress, out of this slice.
+
+## Known limitations (Milestone 4: bp least privilege, slice S10)
+
+`bp` runs the terminal and so everything the agent starts. Task 4.5 gives it exactly its own group 7400, 7401 (read the installed Claude Code), 7108 (read the governance decisions) and 7014 (its secrets directory). [docs/m4-test-rules.md](docs/m4-test-rules.md) ("Slice S10") has the tests; the container tests are written and not yet run.
+
+**Whatever is in `/secrets/workspace` is the agent's to read and to print.**
+
+- File: `compose.yaml` (`workspace`, `/secrets/workspace`); `images/init/rootfs/opt/bp/etc/secret-dirs`, `shared-secrets`.
+- The limit: the directory is `bp`'s by design, so a token copied there can be read, printed or sent through egress by anything run in the terminal. Governance's secret-output guard (v0.3.7, unchanged from v0.3.6 there) does not match that path (`docs/release-checklist.md`, row G4). In release one the directory is empty.
+- Why accepted: a token there is the agent's own, scoped to what the agent may do; nothing else is copied there.
+- What would close it: each token's scope test (`tests/container/test_workspace_privilege.py`, `test_workspace_tokens_are_scoped`), required with the row that adds it, keeps the damage to that scope; a guard rule for the path would stop the printing.
+
+**The home app reads files `bp` writes.**
+
+- File: `compose.yaml` (`bphome`, `group_add` 7400, `approval-requests` read-only); `home/bphome/approvals.py`.
+- The limit: through group 7400 the home app reads every request the agent writes, so their content is untrusted input to the home app (lane 5's parser bounds sizes, counts and nesting; SECURITY.md, Task 5.2). Group 7400 reaches nothing else in bphome's container (`test_bp_cannot_read_other_service_secrets` sweeps it).
+- Why accepted: the admin has to see the requests to decide them; read-only, and the decision is written by the home app alone.
+- What would close it: nothing planned beyond the parser's limits.
+
+**`bp` can fill the requests volume.**
+
+- File: `compose.yaml` (`approval-requests`, read-write in `workspace`).
+- The limit: no quota: the agent can write requests until the Docker disk is full, and every open approvals page lists the directory (bounded per listing, Task 5.2).
+- Why accepted: the same agent can already fill `/work`; one user per install.
+- What would close it: a size-limited volume or a quota per volume.
