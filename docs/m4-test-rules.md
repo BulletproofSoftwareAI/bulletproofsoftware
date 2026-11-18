@@ -1109,3 +1109,139 @@ which Python 3.14 reads and writes back, so it is valid JSON. Python writes it b
 though, and that output grows with the square of the depth. So the code commit adds the depth
 and size caps, with three tests: 33, 1 000 and 100 000 levels refused, 32 merged, and a rewrite
 over the cap refused. No image was built and no container was run for this slice.
+
+## Terminal tools pinned (lane 4, 2026-11-18)
+
+Task 4.4's build inputs, before the terminal itself (slice S9): the pinned third-party pieces
+the browser terminal needs, and their tests. Nothing here starts a process, adds a compose
+service, a port, a volume or a route; `compose.yaml`, its tests and goldens, `home/bphome/*.py`
+and the workspace image's `USER`, `ENTRYPOINT` and gateway `COPY` lines are untouched (slice S8
+is moving the exporter at the same time).
+
+Open calls relied on: N12 (b) ttyd's release binary through `fetch_verified.py` (Wolfi packages
+none, measured); N11 as the lane decided it, not the spec's (a): the Terminal page's screen is
+xterm.js in the home app's static files, because the browser must never get a page from the
+workspace container.
+
+What it adds:
+
+- `build/wolfi-workspace.lock`: bash, tmux, git, jq and the 17 packages they need, cooled under
+  the unchanged cutoff, no existing pin changed.
+- `build/third-party.lock`: `ttyd` 1.7.7, `xterm` 6.0.0, `xterm-addon-fit` 0.11.0.
+- `build/fetch_verified.py`: one non-archive file, the ttyd binary, and two more npm packages.
+- `images/workspace/Dockerfile`: the builder stage `ttyd`, `/opt/bp/libexec/ttyd` (root 0755)
+  and a build check of its version and of the four tools.
+- `images/python-services/Dockerfile`: `static/xterm/{xterm.js,xterm.css,addon-fit.js}` in the
+  home app, served at `/static/xterm/...`, and both MIT licences.
+
+**Where the measured facts are.** `docs/base-images.md`, "ttyd (Task 4.4, 2026-11-18)": the pin,
+the start on Wolfi as a non-root uid on a read-only root, each option's measured behaviour, the
+HTTP answers, the origin check, the WebSocket protocol; "The terminal's apk packages": the 21
+pins, how each was chosen and proven on both architectures, the git and libcurl choices; and
+"xterm.js for the Terminal page": versions, members, served paths.
+
+### Decisions the owner may want to overrule
+
+- **libldap-2.7 and cyrus-sasl-mit-libs, not apk's defaults** (libldap-2.6, the Heimdal SASL
+  build). The defaults would add OpenSSL 3.6 beside the OpenSSL 4 the runtime pins, and a second
+  Kerberos (`heimdal-libs`, `lmdb`). The chosen pair gives 21 added packages instead of 25 and
+  one TLS library.
+- **git brings libcurl and its libraries** (Kerberos, LDAP, IDN, PSL, HTTP/2 and 3): 16 of the
+  21 packages are git's. Wolfi has no git without them. The alternative is no git in release one.
+- **A third stage in the workspace image** for ttyd, not a step in the `plugins` stage: the
+  fetch does not depend on the staged components, and the stage holds nothing else.
+- **The ttyd binary's file name and mode are constants of the fetcher** (`ttyd`, 0755), and its
+  URL rule names the one project. A second release binary would need a second rule, on purpose.
+- **xterm.js 6.0.0** is the newest release that is not a pre-release (5.5.0, of 2024-04-05, is
+  the one before it). Whether 6.0.0 runs under the home app's content security policy, and
+  whether it speaks to ttyd 1.7.7 without surprises, is not verified (see base-images.md): no
+  browser ran it. S9 measures both.
+
+### Rules changed
+
+| Rule | Before | After | Why |
+|---|---|---|---|
+| `build/fetch_verified.py` `URL` (`tests/build/test_fetch_verified.py`) | archives only: GitHub release `.tar.xz`/`.tar.gz`, Go toolchain archives, the two IBM Plex npm tarballs | the same, plus `https://github.com/tsl0922/ttyd/releases/download/<N.N.N>/ttyd.<x86_64\|aarch64>` and the npm tarballs of `@xterm/xterm` and `@xterm/addon-fit` | Spec open call N12 (b) foresaw the non-archive rule. Each new branch is as narrow as the fonts': one project, own file name, plain version. `test_the_one_release_binary_is_ttyd_for_the_two_architectures` (31 URLs) and `test_the_npm_registry_is_an_origin_for_the_two_xterm_packages_too` (17) pin them. |
+| the same pattern's end | `$` (also matches before a final newline) | `\Z` | Tightened for every branch: a URL with a trailing newline is refused. No lock entry had one. |
+| `fetch_verified.load`: what an entry's files may be | both architectures (and optionally noarch), or noarch only | the same; and an entry with a release binary has exactly the two architecture files, each naming its own machine, and no archive | A binary is written as one fixed file; an archive beside it would be extracted into the same place. `test_binary_lock_rules`, `test_a_binary_entry_has_no_noarch_file`. |
+| `fetch_verified.fetch`: what is written | members extracted with tarfile's `tar` filter | the same for archives; a binary is written as `DEST/ttyd`, 0755, with `O_CREAT\|O_EXCL\|O_NOFOLLOW`, never unpacked or run, `--member` refused | The file is a program, not an archive. Verification still comes before any write (`test_a_binary_with_a_wrong_checksum_writes_nothing`). |
+| `test_fetch_verified.py::test_the_repo_lock_is_valid_and_cooled` | the lock holds exactly `s6-overlay`, `go`, `plex-sans`, `plex-sans-condensed` | those and `ttyd`, `xterm`, `xterm-addon-fit`, each with its exact URL, SHA-256, licence and dates | Three new pins. |
+| `tests/unit/test_workspace_image.py::test_the_image_installs_from_its_own_lock` | two stages (`plugins`, final), each installing from the workspace lock | three (`plugins`, `ttyd`, final), each installing from the workspace lock | The ttyd builder stage. `test_one_python_base_across_the_roles` and the arch-guard rule apply to it unchanged. |
+| `tests/build/test_wolfi_workspace_lock.py` `EXTRA` | empty: the workspace lock is exactly the Python runtime | 21 packages, each with its reason; "nothing else but EXTRA" is unchanged | S3 foresaw it ("Task 4.4 adds the terminal's tools"). Every `wolfi-python.lock` pin is still there at the same version, rule and date. |
+
+No rule was weakened: every earlier refusal of `fetch_verified.py` still has its test, and the
+workspace image's "no file named claude" and "nothing under /opt/bp or /usr writable by 7300,
+7400 or 7401" checks are unchanged and now cover ttyd and the tools.
+
+### Added
+
+- `tests/build/test_fetch_verified.py` (154 tests, 70 new). The binary: written as one file,
+  0755 under three umasks, only the build architecture downloaded; a wrong checksum or the other
+  architecture's bytes write nothing; a tarball served as the binary is written, not opened, and
+  nothing is executed (`tarfile.open`, `subprocess` and `os.exec*` are trapped); `--member`
+  refused; an existing file or link is not replaced; `main()`'s exit codes with the network
+  replaced under `urllib`; the lock rules (a version mismatch between the URL and the entry, a
+  machine under the wrong architecture, an architecture not listed, a path separator, an archive
+  beside a binary, a noarch binary, the cooldown).
+- `tests/build/test_wolfi_workspace_lock.py`: the four tools are cooled pins and every extra
+  package states its reason; `test_nothing_unwanted_came_with_the_tools` (one OpenSSL, no Heimdal,
+  no optional git subpackage, no ssh client, no `ttyd` line).
+- `tests/unit/test_workspace_image.py`: the `ttyd` stage (three RUNs: arch guard, locked Python,
+  the one fetch; no curl, wget or URL in the Dockerfile), the COPY placed before the ownership
+  check, the build check tied to the lock's version, and that nothing starts ttyd yet.
+- `tests/unit/test_dockerfiles.py::test_every_verified_fetch_names_a_lock_entry_and_the_builds_architecture`:
+  every `fetch_verified.py` call in any role image, and every lock entry fetched by some image
+  except `s6-overlay`.
+- `tests/unit/test_terminal_assets.py`: the xterm step (both packages, exactly their members,
+  fixed target names, the folder's exact content, both licences), no committed copy under
+  `home/`, and the home app's gate serving the three paths.
+- `tests/container/test_terminal_tools.py` (5 tests, **not run**: this slice's builder held no
+  container slot). The built workspace image: ttyd's SHA-256 against the lock for the machine,
+  root 0755, version; the four tools at the locked versions as bp on a read-only root; one TLS
+  library; ttyd under the design's options (the HTTP answers, the origin refusals, the `tty`
+  subprotocol, the first message, the three server frame types, input, resize, the loopback
+  listener, every process bp's). The home app's image: the three xterm files' SHA-256, root
+  0644, both licences. Its two scripts were run by hand in a throwaway container of the pinned
+  base with the lock installed and passed there.
+
+### What later slices must change
+
+- S9 (terminal): start `/opt/bp/libexec/ttyd -i 127.0.0.1 -p 7681 -b /terminal -W -O -m <n> -w
+  /work tmux new -A -s main` from `services/workspace/run` with a constant argv and a fixed
+  environment that sets `SHELL=/bin/bash` (bp's passwd shell is nologin: without it tmux starts
+  no usable shell). Never pass `-I`, `-a`, `-c` or `-t`. Caddy relays `/terminal/ws` exactly
+  (ttyd accepts any prefix of that path) and compares `Origin` itself (ttyd's `-O` ignores the
+  scheme). A refused upgrade is a closed connection, not a status: what Caddy answers the
+  browser then is S9's to measure. `data/probe`'s marker: `{"token": ""}` at `/terminal/token`, or
+  `<title>ttyd - Terminal</title>` at `/terminal/`.
+- S9: the Terminal page loads `/static/xterm/xterm.css`, `/static/xterm/xterm.js` and
+  `/static/xterm/addon-fit.js`, speaks subprotocol `tty`, sends
+  `{"AuthToken": "", "columns": c, "rows": r}` first, then `0`+input and `1`+JSON resize, reads
+  `0` output, `1` title, `2` preferences (ttyd pings every 5 s; a browser answers those itself).
+  It must measure xterm.js under the home app's content security policy first. `test_static_files_are_served_read_only`
+  and the image tests of `/static` keep passing: the folder is new, nothing else moved.
+- S9: `tests/container/test_workspace_guards.py`'s secret-output-guard test is an expected
+  failure "until bash is in the image". bash is in the lock now, so on the next container run it
+  must pass or be fixed; nobody has run it with bash yet.
+- S9 and `tests/unit/test_workspace_image.py::test_the_terminal_server_does_not_run_yet`: that
+  test goes when the service directory arrives.
+- S8 and S9 merges: `images/workspace/Dockerfile` gained a stage before the final `FROM` and a
+  block after Task 4.3's; `test_the_image_installs_from_its_own_lock` now counts three stages.
+- A re-pin of `build/wolfi-python.lock` re-pins the 21 too (same cutoff rule); tmux 3.8-r1, git
+  2.56.1 and jq 1.8.2-r5 are waiting for it.
+
+### Seen failing before the code
+
+At `ec812f3` (tests only), against `cd2a13c`: 60 failed and 148 passed over the five offline
+files. `fetch_verified` had no `BINARY` rule and its URL rule refused the ttyd and xterm URLs;
+`third-party.lock` had no such entry; `wolfi-workspace.lock` pinned none of `EXTRA`'s 21; the
+workspace Dockerfile had two stages and no ttyd; the home app's Dockerfile had no xterm step.
+`test_every_verified_fetch_names_a_lock_entry_and_the_builds_architecture` passed already and
+began to bind when the lock gained its entries (it failed until the xterm step existed).
+Two tests changed after that commit, each named in its code commit: the `main()` test replaced
+`fv.download`, which `fetch()` had already bound as a default, so it reached GitHub once (the
+real binary's SHA-256 did not match the fake's and the test failed); it now replaces `urllib`'s
+`urlopen`. And the ttyd build-check test looked for a spelling its own other assertions
+contradicted. No full image was built, no stack was started and no container test was run;
+`docker buildx build --target ttyd` of the workspace image ran for linux/arm64 and linux/amd64,
+and throwaway `docker run` containers named `bp-lane4-probe-*` measured the facts above.
