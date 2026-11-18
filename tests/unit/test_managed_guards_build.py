@@ -418,6 +418,25 @@ def test_a_managed_env_that_leaves_the_hook_shell_open_fails_the_build(staged, i
     assert refused(verify(staged, image), needle), (case, verify(staged, image))
 
 
+@pytest.mark.parametrize("old,new", [
+    ("TIMEOUT_S = 20.0\nREAP_S = 2.0\n", "WAIT = 20.0\nREAP = 2.0\n"),  # both missing
+    ("TIMEOUT_S = 20.0\n", "WAIT = 20.0\n"),
+    ("REAP_S = 2.0\n", "REAP = 2.0\n"),
+    ("TIMEOUT_S = 20.0\n", "TIMEOUT_S = 0.0\n"),
+    ("REAP_S = 2.0\n", "REAP_S = -1.0\n"),
+    ("TIMEOUT_S = 20.0\n", 'TIMEOUT_S = "20"\n'),
+    ("TIMEOUT_S = 20.0\n", "TIMEOUT_S = True\n"),
+    ("REAP_S = 2.0\n", "REAP_S = float('nan')\n"),
+])
+def test_a_launcher_without_a_positive_time_limit_fails_the_build(staged, image, old, new):
+    """(S6 review) The hook timeout is checked against the launcher's TIMEOUT_S + 2 * REAP_S. A
+    constant that is missing, not a number or not above 0 is a refusal, never a limit of 0 that
+    any timeout would pass."""
+    _launcher_text(image, old, new)
+    bad = verify(staged, image)
+    assert refused(bad, "is not a number greater than 0"), bad
+
+
 def test_a_readme_that_documents_another_matcher_fails_the_build(staged, image):
     """A governance bump that moves a guard to another matcher fails the build until this repo
     registers it the same way."""
