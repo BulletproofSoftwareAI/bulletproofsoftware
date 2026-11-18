@@ -303,6 +303,8 @@ def make_world(tmp_path):
     keys.mkdir()
     (keys / "release.key").write_text("not a key: a stand-in file\n")
     (keys / "release.pub").write_text("not a key: a stand-in file\n")
+    for private in (patterns, keys / "release.key", keys / "release.pub"):
+        private.chmod(0o600)
     return paths(tmp_path)
 
 
@@ -672,6 +674,7 @@ def test_personal_data_patterns_inside_the_repo_are_refused(world):
     inside = world.repo / ".build" / "patterns"
     inside.parent.mkdir(parents=True, exist_ok=True)
     inside.write_text("private-host-[0-9]+\n")
+    inside.chmod(0o600)
     proc = run(world, "all", "--patterns", str(inside), patterns=False)
     assert proc.returncode == 1 and "inside this repository" in proc.stderr
     assert "scrub" not in code().replace("BP_SCRUB_PATTERNS", "").lower()  # no default path
@@ -951,6 +954,52 @@ def test_personal_data_in_a_release_file_blocks_the_release(world):
 def test_the_manifest_step_needs_the_personal_data_patterns(checked):
     proc = run(checked, "manifest", patterns=False)
     assert proc.returncode == 1 and "personal-data scan needs its patterns" in proc.stderr
+
+
+# --- private files: no access for others, no group write, no link (finding 4) -----------------
+
+@pytest.mark.parametrize("mode", [0o644, 0o604, 0o602, 0o601, 0o620, 0o660, 0o666])
+def test_a_patterns_file_others_can_read_or_change_is_refused(world, mode):
+    world.patterns.chmod(mode)
+    proc = run(world, "all")
+    assert proc.returncode == 1 and "can be read or changed by other users" in proc.stderr
+    assert not any(a.startswith("buildx bake") for _, a in calls(world))
+
+
+@pytest.mark.parametrize("mode", [0o600, 0o640, 0o400])
+def test_a_patterns_file_only_its_owner_can_change_is_accepted(world, mode):
+    world.patterns.chmod(mode)
+    proc = run(world, "all")
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_a_patterns_file_reached_through_a_link_is_refused(world):
+    link = world.tmp / "outside" / "link-to-patterns"
+    link.symlink_to(world.patterns)
+    proc = run(world, "all", "--patterns", str(link), patterns=False)
+    assert proc.returncode == 1 and "link" in proc.stderr
+    linked_dir = world.tmp / "linked-dir"
+    linked_dir.symlink_to(world.patterns.parent, target_is_directory=True)
+    proc = run(world, "all", "--patterns", str(linked_dir / world.patterns.name),
+               patterns=False)
+    assert proc.returncode == 1 and "through a link" in proc.stderr
+    assert not any(a.startswith("buildx bake") for _, a in calls(world))
+
+
+@pytest.mark.parametrize("which", ["release.key", "release.pub"])
+@pytest.mark.parametrize("mode", [0o644, 0o620])
+def test_a_signing_key_file_others_can_read_or_change_is_refused(checked, which, mode):
+    (checked.keys / which).chmod(mode)
+    proc = publish_run(checked, "publish")
+    assert proc.returncode == 1 and "can be read or changed by other users" in proc.stderr
+    assert published(checked) == []
+
+
+def test_a_signing_key_file_reached_through_a_link_is_refused(checked):
+    link = checked.keys / "linked.key"
+    link.symlink_to(checked.keys / "release.key")
+    proc = publish_run(checked, "publish", env={"BP_COSIGN_KEY": str(link)})
+    assert proc.returncode == 1 and "link" in proc.stderr and published(checked) == []
 
 
 # --- the files published are the files checked (finding 3) -------------------------------------

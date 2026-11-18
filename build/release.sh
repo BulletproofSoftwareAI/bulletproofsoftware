@@ -243,6 +243,25 @@ check_tree() {
     fi
 }
 
+# check_private_file WHAT PATH: PATH is a readable regular file, neither a link nor reached
+# through one, that no other user can read or change and its group cannot change. A file
+# another user can rewrite can be swapped for one that disables a check or signs with
+# another key.
+check_private_file() {
+    if [ ! -f "$2" ] || [ -L "$2" ] || [ ! -r "$2" ]; then
+        die "$1 cannot be read (it must be a regular file, not a link)."
+    fi
+    _dir=$(dirname -- "$2")
+    _logical=$(CDPATH='' cd -- "$_dir" && pwd -L) || die "$1 cannot be read."
+    _physical=$(CDPATH='' cd -- "$_dir" && pwd -P) || die "$1 cannot be read."
+    [ "$_logical" = "$_physical" ] ||
+        die "$1 is reached through a link; name it by its real path."
+    _open=$(find "$2" -prune \( -perm -0001 -o -perm -0002 -o -perm -0004 -o -perm -0020 \) -print) ||
+        die "$1 cannot be read."
+    [ -z "$_open" ] ||
+        die "$1 can be read or changed by other users; make it private with chmod 600."
+}
+
 # check_patterns: the personal-data patterns are a readable file outside this repository.
 check_patterns() {
     [ -n "$patterns" ] ||
@@ -251,9 +270,7 @@ check_patterns() {
         /*) ;;
         *) patterns=$start_dir/$patterns ;;
     esac
-    if [ ! -f "$patterns" ] || [ -L "$patterns" ] || [ ! -r "$patterns" ]; then
-        die "The personal-data patterns file cannot be read (it must be a regular file, not a link)."
-    fi
+    check_private_file "The personal-data patterns file" "$patterns"
     _where=$(CDPATH='' cd -- "$(dirname -- "$patterns")" && pwd -P)
     case $_where/ in
         "$root"/*) die "The personal-data patterns file is inside this repository; keep it outside." ;;
@@ -729,13 +746,15 @@ signing_config() {
         key)
             case ${BP_COSIGN_KEY-} in
                 awskms://* | gcpkms://* | azurekms://* | hashivault://* | k8s://*) ;;
-                *) if [ -z "${BP_COSIGN_KEY-}" ] || [ ! -f "$BP_COSIGN_KEY" ] || [ ! -r "$BP_COSIGN_KEY" ]; then
+                *) if [ -z "${BP_COSIGN_KEY-}" ] || [ ! -e "$BP_COSIGN_KEY" ]; then
                     die "Signing with a key pair needs BP_COSIGN_KEY to name your private key's file or key service (docs/release.md, 'Signing')."
-                fi ;;
+                fi
+                check_private_file "The private key's file (BP_COSIGN_KEY)" "$BP_COSIGN_KEY" ;;
             esac
-            if [ -z "${BP_COSIGN_PUBLIC_KEY-}" ] || [ ! -f "$BP_COSIGN_PUBLIC_KEY" ] || [ ! -r "$BP_COSIGN_PUBLIC_KEY" ]; then
+            if [ -z "${BP_COSIGN_PUBLIC_KEY-}" ] || [ ! -e "$BP_COSIGN_PUBLIC_KEY" ]; then
                 die "Signing with a key pair needs BP_COSIGN_PUBLIC_KEY to name your public key's file (docs/release.md, 'Signing')."
-            fi ;;
+            fi
+            check_private_file "The public key's file (BP_COSIGN_PUBLIC_KEY)" "$BP_COSIGN_PUBLIC_KEY" ;;
         keyless)
             if [ -z "${BP_COSIGN_IDENTITY-}" ] || [ -z "${BP_COSIGN_ISSUER-}" ]; then
                 die "Keyless signing needs BP_COSIGN_IDENTITY and BP_COSIGN_ISSUER, the identity the signature is checked against (docs/release.md, 'Signing')."
