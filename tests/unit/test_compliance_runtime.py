@@ -20,6 +20,7 @@ tests/container/test_compliance.py runs the same pieces in the image.
 
 from __future__ import annotations
 
+import hashlib
 import http.server
 import json
 import os
@@ -339,6 +340,181 @@ def test_a_lost_origin_after_the_setup_is_refused_not_replaced(init_env):
     assert not (e["data"] / "origin").exists() and not e["log"].exists()
 
 
+# --- the registered ingest token (t23 review, finding 1) ------------------------------------
+#
+# bulletproof-compliance v0.1.0.dev11 has no command that revokes an ingest token (`bpcd
+# token` is mint, register and generate: cli.py:145-158; Store.revoke_ingest_token,
+# store.py:296, takes the token itself and nothing calls it), so registering a rotated token
+# would leave the old one valid forever. compliance-init records the SHA-256 of the token it
+# registers (bpcd's own token_hash, auth.py:113) on compliance-data, owner only, before the
+# first bpcd init, and once bpcd is set up refuses a token file that differs from it.
+
+RECORD = "ingest-token.sha256"
+OTHER_TOKEN = "bpci_" + "j" * 43
+ROTATED = ("compliance-init: compliance/ingest-token is not the ingest token bpcd registered "
+           "at the first start: rotating the compliance ingest seed is not supported in "
+           "release one (bpcd cannot revoke the old token, which would stay valid); put the "
+           "previous compliance/ingest-seed and compliance/ingest-token back from a backup of "
+           "the secrets volume")
+
+
+def record_missing(e: dict) -> str:
+    return (f"compliance-init: {e['data'] / RECORD} is missing, but {e['data'] / 'bpcd'} is set "
+            "up: restore the file from a backup of the volume (without it the ingest token "
+            "cannot be checked against the one bpcd registered)")
+
+
+def record_malformed(e: dict) -> str:
+    return (f"compliance-init: {e['data'] / RECORD} is not an owner-only file holding one "
+            "SHA-256 (64 lower-case hex digits): restore it from a backup of the volume")
+
+
+def set_up(e: dict) -> None:
+    """What a finished bpcd init leaves for the record step to see: bpcd.json."""
+    (e["data"] / "bpcd").mkdir(exist_ok=True)
+    (e["data"] / "bpcd" / "bpcd.json").write_text("{}")
+
+
+def replace_token(e: dict, value: str) -> None:
+    path = e["secrets"] / "ingest-token"
+    path.chmod(0o640)
+    path.write_text(value)
+    path.chmod(0o440)
+
+
+def no_credential_in(e: dict, proc: subprocess.CompletedProcess) -> None:
+    seen = proc.stdout + proc.stderr + (e["log"].read_text() if e["log"].exists() else "")
+    seen += "".join(p.read_text(errors="replace") for p in e["data"].iterdir() if p.is_file())
+    for value in (*SECRET_VALUES.values(), OTHER_TOKEN):
+        assert value not in seen
+
+
+def test_the_first_start_records_the_registered_token_s_hash_owner_only(init_env):
+    e = init_env
+    proc = run_init(e)
+    assert proc.returncode == 0, proc.stderr
+    path = e["data"] / RECORD
+    digest = hashlib.sha256(SECRET_VALUES["ingest-token"].encode()).hexdigest()
+    assert path.read_text() == digest + "\n"
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600 and path.stat().st_uid == os.getuid()
+    assert not [p for p in e["data"].iterdir() if ".tmp." in p.name]
+    no_credential_in(e, proc)
+
+
+def test_the_record_is_made_before_bpcd_init_so_a_kill_after_init_leaves_it(init_env):
+    """A first start stopped at any point after the record (here: bpcd init fails) has it
+    already, so the next start finds a set-up directory with its record."""
+    e = init_env
+    assert run_init(e, FAIL_ON="init").returncode == 7
+    assert (e["data"] / RECORD).is_file()
+
+
+def test_the_same_token_starts_again_and_changes_nothing(init_env):
+    e = init_env
+    assert run_init(e).returncode == 0
+    set_up(e)
+    before = (e["data"] / RECORD).stat()
+    e["log"].unlink()
+    proc = run_init(e)
+    assert proc.returncode == 0, proc.stderr
+    assert [c[2:4] for c in calls(e["log"])] == [["init", "--origin"], ["project", "add"],
+                                                 ["token", "register"], ["init", "--check"]]
+    after = (e["data"] / RECORD).stat()
+    assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+    no_credential_in(e, proc)
+
+
+def test_a_changed_token_on_a_set_up_directory_is_refused_before_bpcd_runs(init_env):
+    """The reviewer's case: the seed was rotated, init wrote a new bpci_ file. compliance-init
+    exits 6 with one line naming no credential; bpcd never runs, so nothing registers the
+    new token, and the record keeps the old hash."""
+    e = init_env
+    assert run_init(e).returncode == 0
+    set_up(e)
+    recorded = (e["data"] / RECORD).read_text()
+    replace_token(e, OTHER_TOKEN)
+    e["log"].unlink()
+    proc = run_init(e)
+    assert proc.returncode == 6, proc.stderr
+    assert proc.stderr.splitlines() == [ROTATED]
+    assert not e["log"].exists(), "bpcd ran with a token other than the registered one"
+    assert (e["data"] / RECORD).read_text() == recorded
+    no_credential_in(e, proc)
+    # Putting the previous token back is enough.
+    replace_token(e, SECRET_VALUES["ingest-token"])
+    assert run_init(e).returncode == 0
+
+
+def test_a_missing_record_on_a_set_up_directory_is_refused_not_recorded_again(init_env):
+    e = init_env
+    assert run_init(e).returncode == 0
+    set_up(e)
+    (e["data"] / RECORD).unlink()
+    e["log"].unlink()
+    proc = run_init(e)
+    assert proc.returncode == 2, proc.stderr
+    assert proc.stderr.splitlines() == [record_missing(e)]
+    assert not (e["data"] / RECORD).exists() and not e["log"].exists()
+    no_credential_in(e, proc)
+
+
+@pytest.mark.parametrize("damage", ["empty", "short", "upper", "two-lines", "no-newline",
+                                    "others-read", "group-read", "link", "directory"])
+def test_a_malformed_record_on_a_set_up_directory_is_refused_not_recorded_again(init_env, damage):
+    e = init_env
+    assert run_init(e).returncode == 0
+    set_up(e)
+    path = e["data"] / RECORD
+    digest = path.read_text().strip()
+    content = {"empty": "", "short": digest[:63] + "\n", "upper": digest.upper() + "\n",
+               "two-lines": digest + "\n" + digest + "\n", "no-newline": digest}.get(damage)
+    if content is not None:
+        path.write_text(content)
+    elif damage in ("others-read", "group-read"):
+        path.chmod(0o604 if damage == "others-read" else 0o640)
+    elif damage == "link":
+        real = e["tmp"] / "elsewhere"
+        real.write_text(digest + "\n")
+        real.chmod(0o600)
+        path.unlink()
+        path.symlink_to(real)
+    else:
+        path.unlink()
+        path.mkdir()
+    snapshot = (path.is_symlink(), path.is_dir(), None if path.is_dir() else path.read_bytes(),
+                stat.S_IMODE(path.lstat().st_mode))
+    e["log"].unlink()
+    proc = run_init(e)
+    assert proc.returncode == 2, proc.stderr
+    assert proc.stderr.splitlines() == [record_malformed(e)]
+    assert not e["log"].exists()
+    assert (path.is_symlink(), path.is_dir(), None if path.is_dir() else path.read_bytes(),
+            stat.S_IMODE(path.lstat().st_mode)) == snapshot, "the record was written again"
+    no_credential_in(e, proc)
+
+
+@pytest.mark.parametrize("before", ["changed-token", "missing", "malformed"])
+def test_before_bpcd_is_set_up_the_record_follows_the_token_file(init_env, before):
+    """Until bpcd.json exists no token is registered (bpcd's token register needs a finished
+    init), so a first start that stopped early, then saw another token or lost its record,
+    records the token it will register."""
+    e = init_env
+    assert run_init(e, FAIL_ON="init").returncode == 7
+    path = e["data"] / RECORD
+    if before == "changed-token":
+        replace_token(e, OTHER_TOKEN)
+    elif before == "missing":
+        path.unlink()
+    else:
+        path.write_text("x\n")
+    proc = run_init(e)
+    assert proc.returncode == 0, proc.stderr
+    token = OTHER_TOKEN if before == "changed-token" else SECRET_VALUES["ingest-token"]
+    assert path.read_text() == hashlib.sha256(token.encode()).hexdigest() + "\n"
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    no_credential_in(e, proc)
+
+
 @pytest.mark.parametrize("name", sorted(SECRET_VALUES))
 @pytest.mark.parametrize("damage, code, needle", [
     ("absent", 4, "is absent"),
@@ -393,10 +569,11 @@ def test_compliance_init_names_its_code_and_files_as_constants():
         assert f"${{{name}" not in text and f"${name}" not in text, name
     assert "unset BP_SECRETS_DIR BP_SECRET_GROUPS BP_PLACEHOLDERS BP_PYTHON\n" in text
     assert re.search(r"^ORIGIN_HOST=bulletproofsoftware\.local$", text, re.M)
-    # Every bpcd command and the origin step run the venv's Python in isolated mode.
+    # Every bpcd command, the origin step and the token record step run the venv's Python in
+    # isolated mode.
     assert '"$PY" -I -m bpc.server.cli --data-dir "$DIR" "$@"' in text
     assert not re.search(r"(?m)^[^#]*/venv/bin/bpcd", text)
-    assert sorted(re.findall(r'"\$PY" (-\S+ -\S+)', text)) == ["-I -c", "-I -m"]
+    assert sorted(re.findall(r'"\$PY" (-\S+ -\S+)', text)) == ["-I -c", "-I -c", "-I -m"]
 
 
 def test_the_shipped_compliance_init_ignores_variables_that_once_named_its_code(tmp_path):

@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import time
 import uuid
 
 import pytest
@@ -188,6 +189,57 @@ def test_compliance_comes_back_after_a_restart(stack):
     assert stack.exec(SERVICE, ["cat", "/data/compliance/origin"]).stdout.strip() == origin
     assert stack.logs(SERVICE).count("compliance-init: ok: " + origin) >= 2
     assert gateway_report(stack)["services"][0]["state"] == "green"
+
+
+# compliance-init's one line when the ingest token is not the one bpcd registered (t23 review,
+# finding 1; tests/unit/test_compliance_runtime.py pins it too).
+ROTATED = ("compliance-init: compliance/ingest-token is not the ingest token bpcd registered "
+           "at the first start: rotating the compliance ingest seed is not supported in "
+           "release one (bpcd cannot revoke the old token, which would stay valid); put the "
+           "previous compliance/ingest-seed and compliance/ingest-token back from a backup of "
+           "the secrets volume")
+# Runs in a throwaway init container: a new ingest seed, as a rotation would leave it.
+ROTATE_SEED = ("f=/secrets/compliance/ingest-seed; chmod 0640 $f && head -c 32 /dev/urandom | "
+               "base64 | tr '+/' '-_' | tr -d '=\\n' > $f && chmod 0440 $f")
+# Inside compliance: does anything serve on bpcd's port (with either token)?
+LISTENING = ("import socket\ntry:\n    socket.create_connection(('127.0.0.1', 8740), timeout=5).close()\n"
+             "    print('connected')\nexcept OSError as exc:\n    print(exc.__class__.__name__)\n")
+
+
+def test_a_rotated_ingest_seed_is_refused_and_bpcd_does_not_serve(stack):
+    """t23 review, finding 1: bpcd v0.1.0.dev11 cannot revoke an ingest token, so a rotated
+    seed must not lead to a second registered token while the old one stays valid. After a
+    rotation and init's rerun (which writes the new bpci_ file), the next start of compliance
+    is refused by compliance-init with its one line (exit 6): bpcd never serves, so neither
+    token is accepted, and the gateway and the Compliance light are red with that exit.
+    Without the refusal bpcd would register the new token and turn green: this fails."""
+    stack.wait_healthy()
+    rotate = stack.run("init", ["-c", ROTATE_SEED], entrypoint="/bin/sh")
+    assert rotate.returncode == 0, rotate.stderr
+    rerun = stack.run("init", [])
+    assert rerun.returncode == 0, rerun.stderr
+    assert "secret: replaced compliance/ingest-token" in rerun.stderr, rerun.stderr
+    stack.compose("restart", SERVICE)
+    deadline = time.monotonic() + 180
+    entry: dict = {}
+    while time.monotonic() < deadline:
+        try:  # the gateway may not answer yet while the container restarts
+            entry = (gateway_report(stack).get("services") or [{}])[0]
+        except ValueError:
+            entry = {}
+        if entry.get("last_exit") == "exited with code 6" and entry.get("restarts", 0) >= 1:
+            break
+        time.sleep(3)
+    assert entry.get("state") == "red" and entry.get("last_exit") == "exited with code 6", entry
+    assert entry["reason"].startswith("compliance: not running: exited with code 6;"), entry
+    logs = stack.logs(SERVICE)
+    assert ROTATED in logs.splitlines(), logs[-3000:]
+    assert "bpci_" not in logs and "bpcr_" not in logs
+    probe = stack.exec(SERVICE, [PY, "-I", "-c", LISTENING])
+    assert probe.stdout.strip() == "ConnectionRefusedError", probe
+    page = stack.http("/system")[1]
+    m = LIGHT.search(page)
+    assert m and m.group(1) == "red" and "exited with code 6" in m.group(2), page[:2000]
 
 
 def test_compliance_runs_as_its_own_user_with_only_its_own_secrets(stack):
