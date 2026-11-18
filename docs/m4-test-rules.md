@@ -1109,3 +1109,150 @@ which Python 3.14 reads and writes back, so it is valid JSON. Python writes it b
 though, and that output grows with the square of the depth. So the code commit adds the depth
 and size caps, with three tests: 33, 1 000 and 100 000 levels refused, 32 merged, and a rewrite
 over the cap refused. No image was built and no container was run for this slice.
+
+## Slice S8: the exporter under the gateway in project-state (lane 4, 2026-11-18)
+
+Open call relied on: N1 (a). The compose service `workspace` becomes the terminal in S9; the
+project-state exporter moves under `stack-gateway` into its own container, `project-state`.
+
+What it adds:
+
+- The compose service `project-state`: the `-workspace` image, `user: "7300:7300"`,
+  `group_add: ["7006"]`, `init: true`, `tmpfs: [/tmp]`, network `work` only, `/work` and
+  `/secrets/project-state` read-only, waiting for init. Its environment is exactly
+  `BP_SERVICE: project-state`, `BP_GATEWAY_FORWARD: "8180:8300"`, `BP_GATEWAY_ALLOW: "bphome"`.
+  It carries the `-workspace` image's `build:` key; `claude-install` runs the same image.
+- **There is no service named `workspace` after this slice.** S9 adds the terminal under that
+  name. A development stack started earlier keeps the old container until
+  `--remove-orphans` (README).
+- `images/workspace/rootfs/opt/bp/services/project-state/{run,data/check,data/probe}`, in the
+  `-python-services` image's form. The image's entrypoint is `/opt/bp/libexec/stack-gateway`,
+  and `/opt/bp/bin/healthcheck` is the gateway's own file, through `bpgateway` (S3 foresaw
+  this). The exporter's old `rootfs/opt/bp/bin/healthcheck` is gone: its logic is `data/check`.
+- The exporter binds `127.0.0.1:8300` (the constant `LISTEN`). `BP_STATE_ALLOW`, the method
+  `Exporter.allowed` and every name lookup are removed: the gateway's list is the one allow
+  list. The token check is unchanged.
+- bphome: the light `workspace` ("Workspace") is now `project-state` ("Project state"), a
+  gateway light like the others, read from `project-state:8099`. The band asks
+  `project-state:8180` and keeps its outcome under a collector entry of its own,
+  `project-band`, which is not a light. Counts are unchanged: 10 of the stack, 11 on the page.
+- `STACK_NAMES` in `images/python-services/rootfs/opt/bp/libexec/egress-proxy` and in
+  `home/bphome/ollama.py`: `workspace` out, `project-state` in (both are pinned equal to
+  compose's services).
+
+### Decisions the owner or the conductor may want to overrule
+
+- **The relay probe is the exporter's own refusal.** The gateway's probe is a GET without a
+  credential, and the brief keeps the token check on every request, so no open health path
+  was added. `data/probe` declares `path /v1/summary`, `status 401`,
+  `contains bp-project-state: token refused`, as egress's probe declares its 405. For that
+  marker the 401's body changed from `token refused` to `bp-project-state: token refused`.
+  No caller reads the body (bphome reads the status).
+- **A request with no `Authorization` header is refused and not logged.** The relay probe is
+  such a request at every verdict (Docker's check and bphome's light, each every 10 s), so
+  logging it would write about 12 lines a minute for the life of the container. A wrong token
+  is still logged (`bp-project-state: refused a request: wrong token`). The peer address left
+  the log line: every peer is now the container's own loopback.
+- **Two entries, so the light and the band can disagree.** The light is the container's
+  verdict (the exporter reads `/work` with its own token file). The band's request uses
+  bphome's copy of the token. If the two copies differ, the light is green, the band says
+  "Refused" with the token fix line, and `/healthz` stays 200, because it counts lights.
+  Before S8 the same case turned the light red. The band's reasons now start `project-band:`.
+- **`data/check` keeps the exporter's token-file variable and gains
+  `BP_CHECK_REQUEST_TIMEOUT`** (default 3 s, under the gateway's 4 s cap; the other checks use
+  1.5 s, but this answer is a fresh read of `/work`). Compose sets neither, and the rule below
+  refuses any variable but the gateway's three. Neither names a host, port, URL, interpreter
+  or script: `ENDPOINT` is a constant.
+- **egress's allow list still names `workspace`** (`BP_GATEWAY_ALLOW:
+  "bphome,workspace,claude-install"`), though no such service exists until S9. Removing it
+  would change S2's and S4's rules for one slice. Until S9 the name resolves to nothing on
+  egress's internal networks; egress also joins `edge`, where Docker's resolver may forward an
+  unknown name to the host's resolver. Not measured here.
+- **The image's default `USER` stays `7300:7300`**: `test_final_user_is_the_compose_user`
+  ties it to the service that carries the `build:` key, which is `project-state`.
+
+### Rules changed
+
+| Rule | Before | After | Why |
+|---|---|---|---|
+| `SERVICES` in `test_compose_config.py` and `test_compose_golden.py`; the golden's build-context map | `workspace` | `project-state` | The rename. Both goldens regenerated: `workspace` out; `project-state` in with `init: true` and the gateway's three variables, everything else as `workspace` had it. |
+| `ROLE_BUILDER["workspace"]`; `test_each_role_image_is_built_by_one_container_and_shared_by_the_rest`; `test_the_workspace_image_takes_the_gateway_from_python_services`; `claude_install_violations` | the `-workspace` image is built by, and compared with, `workspace` | by `project-state`; the image's containers are `{project-state, claude-install}` | The `build:` key moved with the exporter. `claude-install` keeps the same image variable. |
+| `SECRET_DIRS` | `"workspace": "project-state"` | `"project-state": "project-state"` | Same directory, same group 7006, one read-only subpath mount; the service now has the directory's name. |
+| `test_stores_only_on_internal_network` | `workspace` joins exactly `work` | `project-state` joins exactly `work` | Same rule, new name. No branch for `workspace` is left. |
+| `test_work_network_joins_only_bphome_and_workspace` | members `{bphome, workspace}` | renamed `..._and_project_state`; members `{bphome, project-state}` | Same rule. |
+| `test_the_exporter_allows_only_bphome` | `workspace`'s environment is exactly `{BP_STATE_ALLOW: bphome}` | replaced by `test_the_exporter_runs_under_the_gateway_with_only_the_gateway_s_settings` and the rule `project_state_violations` | Stricter. The one caller is still bphome, now in the gateway's list; the environment is still pinned exactly; and the rule also pins user, group, mounts, network, init, tmpfs, the image's entrypoint and check, and the absence of every key that could move a name or an address. The test also searches compose, the image's rootfs, bphome and every test for the old variable. |
+| `test_work_is_read_only_and_never_reaches_front`; `test_volume_owners_match_each_writer` (the `work` branch); `test_the_exporter_token_is_generated_once_and_copied_to_bphome`; `DEPENDS` | name `workspace` | name `project-state` | Same rules: `/work` read-only in the exporter only, its reader's group is the volume's, user 7300 with group 7006, waits for init alone. |
+| Mutants `workspace-health-cmd-true`, `workspace-joins-agent`, `workspace-joins-install` | anchored on the `workspace` block | renamed `project-state-...`, anchored on the new block | Same mutations, same rules (`health`, `outside`). |
+| `tests/unit/test_dockerfiles.py::test_role_ships_an_executable_healthcheck` | every role has `rootfs/opt/bp/bin/healthcheck` | `-workspace` has none in its rootfs and exactly one `COPY --from=bpgateway opt/bp/bin/healthcheck /opt/bp/bin/healthcheck`; the file checked is the `-python-services` one; every other role has its own and no such COPY | One source for the gateway's files (spec M4, section 1.2). |
+| `tests/unit/test_workspace_image.py::test_the_gateway_comes_from_python_services_through_bpgateway` | three files through `bpgateway`, not the healthcheck; the rootfs has its own | four files, the healthcheck included, all copied before `COPY rootfs/ /`; the rootfs has none of them | S3's "What later slices must change". |
+| `tests/unit/test_workspace_image.py::test_the_process_is_still_the_exporter` | `ENTRYPOINT ["/opt/bp/libexec/bp-project-state"]` | renamed `test_the_entrypoint_is_the_gateway_as_the_exporter_s_user`: the gateway, `CMD []`, `USER 7300:7300`, no `ENV BP_*` | Plan Revision 8. |
+| `tests/unit/test_project_state.py::test_the_allow_list_accepts_loopback_and_front_only`, `::test_a_refused_peer_gets_no_answer` | the exporter's own peer list | removed; `test_the_exporter_keeps_no_allow_list_of_its_own` in their place | The list is the gateway's, tested in `test_python_services_runtime.py::test_allow_list_accepts_loopback_and_resolved_names_only` and pinned to bphome by the compose rule. The container test still sees a stranger on `work` get no answer. |
+| `tests/unit/test_project_state.py`: `SHIPPED_LISTEN`, the exporter's variables, the health check tests | `0.0.0.0:8300`; three variables; `bin/healthcheck` printing `healthcheck: ...` | `127.0.0.1:8300`; two variables (root and token file); `services/project-state/data/check` printing `project-state: ...`, and its variables are the token file and `BP_CHECK_REQUEST_TIMEOUT` | The move. The fixed-endpoint test now tries four variables, not one. |
+| `tests/unit/test_project_state.py::test_the_summary_needs_the_token` | 401 with any body that does not hold the run | 401 with exactly `bp-project-state: token refused` | The probe's marker. |
+| `tests/unit/test_secret_file_rule.py` (two tests) | run `bin/healthcheck`; prefix `healthcheck:` | run `services/project-state/data/check`; prefix `project-state:` | The same reader rules on the same code, at its new path. |
+| `tests/unit/test_bphome.py`: `OWN_PROBES`, `test_default_sources_cover_every_light`, `test_panel_isolated_when_source_down`, `fake_sources` | `workspace` is a probe of the app's own; the sources cover exactly the lights | `project-state` is a gateway light; the sources cover the lights plus `project-band`, which must not be a light | The light is the gateway's verdict; the band needs its own entry. |
+| `tests/unit/test_bphome_band.py` | `workspace_source` asks `workspace:8300`; reasons start `workspace:`; fix line names `workspace` | `band_source` asks `project-state:8180`; reasons start `project-band:`; fix lines name `project-state`; the token-refused case leaves the light green | As above. |
+| `tests/build/test_check_images_lock.py::test_the_variables_match_compose_yaml` | the python-services block ends at `workspace:` | at `project-state:` | The next service's name. |
+
+### Added
+
+- `project_state_violations` in `RULES`, with 27 mutants: an extra variable (three kinds,
+  the old allow variable among them), the allow list widened or dropped, the relay moved,
+  another service named, a second network (internal, edge), a network alias, a published
+  port, `/work` or the secrets mount read-write, the whole secrets volume, a second secrets
+  directory, the `claude-code` volume, another user, a second group, the exporter as
+  entrypoint, a command, a host entry, no Docker init, an exec `/tmp`, another check, the
+  check disabled, a wait for bphome. One more mutant under `outside` (joins `edge`).
+- `tests/unit/test_project_state.py`: the service directory's form; the probe read with the
+  gateway's parser and answered by the real exporter; the check's four outcomes;
+  `test_a_wrong_token_is_logged_and_a_request_without_one_is_not`; and
+  `test_the_gateway_carries_the_exporter`, which starts the real `stack-gateway` with the
+  real exporter as its child (copies whose one address line names a free port) and reads the
+  verdict, the relay with and without the token, and red on every surface once the token
+  file is gone.
+- `tests/unit/test_workspace_image.py::test_the_build_checks_every_service_directory`.
+- Container tests, written and **not run** (this builder held no container slot):
+  `test_project_band.py` asks the relay, checks that `project-state:8300` is refused from
+  outside the container, that the gateway's health answers bphome, the process tree and the
+  container's environment; `test_images.py::test_workspace_healthcheck_fails_closed` covers
+  `data/check`, the gateway's healthcheck (same bytes as `-python-services`) and a gateway
+  without a service; `test_secrets.py` tries user `bp` in `project-state` too. Every other
+  test that named or exec'd in `workspace` names `project-state`.
+
+### Measured, not by a test
+
+One throwaway container (`bp-lane4-probe-s8-exporter`, `--rm`, network none, image
+`...-workspace:lane4`, with this slice's exporter, service directory and the gateway's
+healthcheck mounted read-only over it, as 7300): the Dockerfile's service check passes; the
+gateway refuses to start without `BP_SERVICE` (exit 2); with it, `healthcheck` answers
+`healthcheck: ok: project-state stack-gateway` after the 5 s settle; the listeners are
+`0.0.0.0:8180`, `0.0.0.0:8099` and `127.0.0.1:8300`; relay and exporter answer 200 with the
+token and 401 without or with a wrong one; `/healthz/services` is green with the check's
+line; with the token file removed the check is red with the reason; SIGTERM ends the gateway
+with exit 0. The image itself was not rebuilt.
+
+### What later slices must change
+
+- S9 (terminal): add `workspace` back to `SERVICES` (both files), `DEPENDS`, `compose.test.yaml`
+  (`pull_policy: never`), both `STACK_NAMES`, bphome's `LIGHTS` (then 11 of the stack, 12 on
+  the page) and the container tests' light lists. `role_containers(...)["workspace"]` becomes
+  three containers; `ROLE_BUILDER["workspace"]` can stay `project-state`, and then the image's
+  `USER` stays 7300 and compose gives `workspace` 7400. Add `services/workspace` to
+  `test_the_build_checks_every_service_directory`, whose list of service directories is
+  exact. `test_work_is_read_only_and_never_reaches_front` and the `work` branch of
+  `test_volume_owners_match_each_writer` must admit `workspace` as the one writer.
+  `project_state_violations` must not change.
+- S9 or the owner: egress's allow list names `workspace` already (see the decisions above).
+- S10: `SECRET_DIRS["workspace"] = "workspace"`; `project-state` keeps its row.
+- Task 3.5 or lane 3: the band's entry `project-band` is outside `/healthz`. If a refused
+  token should count against the stack, that is a change in `home/bphome/`.
+
+### Seen failing before the code (S8)
+
+At `5191575`, against `cd2a13c`, on the nine changed offline files that collect: 56 failed,
+7 errors, 336 passed, 1 skipped. `tests/unit/test_bphome.py` did not import (no `BAND_ENTRY`),
+which also stops every file that imports it. Two tests changed after that commit:
+`test_panel_isolated_when_source_down` walks every source and now skips the band's entry,
+which is no light; and `test_project_band.py::test_band_shows_latest_run` expected the relay
+probe's words in the light's reason, but a green entry carries the check's line only (the
+probe run above showed it).
