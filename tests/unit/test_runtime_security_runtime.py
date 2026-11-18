@@ -221,7 +221,10 @@ def test_check_reports_the_dashboard_figures(service, secret_helper, run_check, 
 @pytest.mark.parametrize("behaviour, needle", [
     ({"health_status": 500}, "GET /health answered 500"),
     ({"status": "degraded"}, "GET /health reports status 'degraded'"),
-    ({"service": "event-router"}, "GET /health is not runtime-security's (service 'event-router')"),
+    # whole-branch review 2, finding 2: a service name prints only when it is one of the
+    # stack's (event-router's /health has none)
+    ({"service": "metrics-engine"}, "GET /health is not runtime-security's (service 'metrics-engine')"),
+    ({"service": "event-router"}, "GET /health is not runtime-security's (service unknown)"),
     ({"unset": True}, "the admin token is not set: GET /api/security/dashboard answered 503"),
     ({"gate_off": True}, "the token gate is off: GET /api/security/dashboard without a token "
                          "answered 200"),

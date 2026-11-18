@@ -246,12 +246,14 @@ def swapped(field: str, value) -> list[dict]:
     (swapped("id", "reviewer2"), "the agent card and discovery list different agents"),
     (swapped("id", "builder"), "GET /.well-known/agent.json did not answer the agent card"),
     (swapped("capabilities", ["code_review"]),
-     "the agent card's 'reviewer' differs from discovery in capabilities"),
+     "the agent card's entry for discovery's agent 1 of 2 differs from discovery in "
+     "capabilities"),
     (swapped("trust_level", "elevated"),
-     "the agent card's 'reviewer' differs from discovery in trust_level"),
+     "the agent card's entry for discovery's agent 1 of 2 differs from discovery in "
+     "trust_level"),
     (swapped("endpoint", "/api/v1/agents/builder/invoke"),
-     "the agent card's 'reviewer' has endpoint '/api/v1/agents/builder/invoke', not "
-     "'/api/v1/agents/reviewer/invoke'"),
+     "the agent card's entry for discovery's agent 1 of 2 has another endpoint than "
+     "/api/v1/agents/<its id>/invoke"),
     (swapped("capabilities", "code_review"), "GET /.well-known/agent.json did not answer the agent card"),
     ([card_of(a) for a in TWO] + [card_of(agent("extra", ["x"]))],
      "the agent card and discovery list different agents"),
@@ -276,8 +278,11 @@ def test_check_red_when_discovery_lists_an_agent_twice(gateway, secret_helper, r
 
 @pytest.mark.parametrize("behaviour, needle", [
     ({"health_status": 500}, "GET /health answered 500"),
-    ({"status": "starting"}, "GET /health reports status 'starting'"),
-    ({"service": "event-router"}, "GET /health is not a2a-gateway's: service 'event-router'"),
+    ({"status": "starting"}, "GET /health reports status unknown"),
+    ({"status": "degraded"}, "GET /health reports status 'degraded'"),
+    ({"service": "metrics-engine"},
+     "GET /health is not a2a-gateway's: service 'metrics-engine'"),
+    ({"service": "event-router"}, "GET /health is not a2a-gateway's: service unknown"),
     ({"gate_off": True}, "the API key gate is off: GET /api/v1/agents without a key answered 200"),
     ({"no_keys": True}, "the gateway has no API key configured (a wrong key answered 500)"),
     ({"key": "s" * 43}, "GET /api/v1/agents with the stack's key answered 403"),

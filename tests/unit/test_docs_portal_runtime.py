@@ -148,7 +148,8 @@ def test_check_counts_one_project_in_the_singular(portal, helper):
 
 @pytest.mark.parametrize("behaviour, needle", [
     ({"health_status": 500}, "docs-portal: GET /healthz answered 500"),
-    ({"status": "starting"}, "docs-portal: GET /healthz reports status 'starting'"),
+    ({"status": "starting"}, "docs-portal: GET /healthz reports status unknown"),
+    ({"status": "degraded"}, "docs-portal: GET /healthz reports status 'degraded'"),
     ({"gate_off": True}, "docs-portal: the token gate is off: GET / without a token answered 200"),
     ({"token": "another-token-entirely-EXAMPLE"}, "docs-portal: the token was refused: GET / "
                                                   "answered 401"),

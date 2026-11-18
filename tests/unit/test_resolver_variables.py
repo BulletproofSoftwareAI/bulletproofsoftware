@@ -51,6 +51,8 @@ CLEARS = "clears the variables itself"
 BUILDS_ENV = "gives every child an environment built from constants; connects to 127.0.0.1 only"
 LOOPBACK = "connects to the numeric 127.0.0.1 only; its one child is the secret reader"
 SENDS_NONE = "sends no credential: it listens, or derives values locally"
+NO_CREDENTIAL = "reads no credential (CREDENTIAL finds none in its code)"
+LOCAL = "reads or writes credentials on this machine only: it opens no connection"
 
 
 def via(parent: str, why: str) -> tuple[str, str, str]:
@@ -93,12 +95,57 @@ PROGRAMS: dict[str, object] = {
     # workspace
     f"{WORKSPACE}/bin/healthcheck": LOOPBACK,
     f"{WORKSPACE}/libexec/bp-project-state": SENDS_NONE,
+    # Every other program of the walk below (whole-branch review 2, finding 4): classified too, so a new
+    # program fails here until someone says how it keeps the variables out.
+    "home/bphome/__init__.py": NO_CREDENTIAL,
+    "home/bphome/collector.py": NO_CREDENTIAL,
+    "home/bphome/lights.py": NO_CREDENTIAL,
+    "home/bphome/static/theme.js": NO_CREDENTIAL,
+    "home/bphome/memory.py": via(HOME_APP, "it runs in the home app's process"),
+    "home/bphome/outcomes.py": via(HOME_APP, "it runs in the home app's process"),
+    "home/bphome/project.py": via(HOME_APP, "it runs in the home app's process"),
+    "home/bphome/sanitize.py": via(HOME_APP, "it runs in the home app's process"),
+    "home/bphome/secretfile.py": LOCAL,
+    "home/bphome/secrets.py": via(HOME_APP, "it runs in the home app's process"),
+    "images/front/rootfs/opt/bp/bin/healthcheck": NO_CREDENTIAL,
+    "images/front/rootfs/opt/bp/libexec/bphome-serve": via(HOME_APP, "it starts the home app"),
+    "images/front/rootfs/opt/bp/libexec/ollama-relay": NO_CREDENTIAL,
+    f"{INIT}/bin/healthcheck": LOCAL,
+    **{f"{INIT}/lib/firststart-stores/{step}.{kind}": via(f"{INIT}/bin/init", "an init step")
+       for step in ("10-postgres-health-role", "20-qdrant-health-collection",
+                    "30-memory-postgres", "90-process-knowledge-collection")
+       for kind in ("sh", "check")},
+    **{f"{INIT}/lib/firststart/{step}.sh": via(f"{INIT}/bin/init", "an init step")
+       for step in ("00-volume-check", "10-secrets", "15-prefixed-secrets", "20-shared-secrets",
+                    "30-qdrant-token")},
+    f"{INIT}/lib/run-bounded": NO_CREDENTIAL,
+    f"{INIT}/lib/secret": LOCAL,
+    f"{INIT}/lib/secretfile.py": LOCAL,
+    f"{NODE}/services/memory/run": via(GATEWAY, "it execs memory-serve"),
+    f"{PY}/bin/healthcheck": NO_CREDENTIAL,
+    f"{PY}/libexec/compliance-init": LOCAL,
+    f"{PY}/libexec/run-bounded": NO_CREDENTIAL,
+    f"{PY}/libexec/stack-gateway-check": NO_CREDENTIAL,
+    **{f"{PY}/services/{service}/run": via(GATEWAY, "it execs the service's program")
+       for service in ("a2a-gateway", "compliance", "docs-portal", "event-router",
+                       "memory-dashboard", "metrics-engine", "runtime-security")},
+    f"{WORKSPACE}/lib/secretfile.py": LOCAL,
 }
 
-CREDENTIAL = re.compile(r"/opt/bp/lib/secret|BP_SECRET\b|/secrets/|store\.read\(|SecretStore\(")
-NETWORK = re.compile(r"HTTPConnection\(|\bConnection\(|open_connection\(|getaddrinfo\("
-                     r"|create_connection\(|/dev/tcp/|subprocess\.(?:run|Popen)\("
+CREDENTIAL = re.compile(r"/opt/bp/lib/secret|BP_SECRET\b|/secrets/|store\.read\(|SecretStore\("
+                        r"|secretfile|\b[A-Z][A-Z0-9]*_(?:TOKEN|KEY|PASSWORD)\b")
+# What opens a connection, in Python, sh and JavaScript (whole-branch review 2, finding 4).
+CONNECTION = re.compile(r"HTTPConnection\(|\bConnection\(|open_connection\(|getaddrinfo\("
+                        r"|create_connection\(|/dev/tcp/|\bsocket\.|\bfetch\(|https?\.request\("
+                        r"|\bnet\.connect|\bcurl\b|\bwget\b|urlopen\(|httpx\.|requests\.")
+NETWORK = re.compile(CONNECTION.pattern + r"|subprocess\.(?:run|Popen)\("
                      r"|create_subprocess_exec\(|^\s*exec\s|os\.exec", re.M)
+# The walk (whole-branch review 2, finding 4): every executable or script of the images' program
+# folders and of the home app is in PROGRAMS, whatever it does.
+WALKED = ("images/*/rootfs/opt/bp/libexec/**/*", "images/*/rootfs/opt/bp/lib/**/*",
+          "images/*/rootfs/opt/bp/bin/**/*", "images/*/rootfs/opt/bp/services/**/*",
+          "home/**/*")
+SCRIPT_SUFFIXES = (".py", ".sh", ".js", ".mjs", ".cjs")
 CONNECTS = ("HTTPConnection", "Connection", "open_connection", "create_connection")
 READER_NAMES = {"helper", "HELPER", "SECRET"}
 
@@ -120,6 +167,21 @@ def found_programs() -> list[str]:
         if CREDENTIAL.search(code) and NETWORK.search(code):
             out.append(path.relative_to(REPO).as_posix())
     return out
+
+
+def walked_programs() -> list[str]:
+    """Every executable or script (a #! line or a script suffix) under the images'
+    opt/bp/{libexec,lib,bin,services} and under home/."""
+    out = set()
+    for pattern in WALKED:
+        for path in REPO.glob(pattern):
+            if not path.is_file() or "__pycache__" in path.parts:
+                continue
+            with path.open("rb") as f:
+                shebang = f.read(2) == b"#!"
+            if shebang or os.access(path, os.X_OK) or path.suffix in SCRIPT_SUFFIXES:
+                out.add(path.relative_to(REPO).as_posix())
+    return sorted(out)
 
 
 def is_python(text: str) -> bool:
@@ -199,6 +261,31 @@ def test_every_program_that_sends_a_credential_is_classified(path):
                               f"and add it to PROGRAMS")
 
 
+def test_the_walk_finds_the_programs_it_should():
+    """The walk sees the programs the table started with, so an empty glob cannot pass."""
+    walked = set(walked_programs())
+    assert {GATEWAY, HOME_APP, f"{INIT}/bin/init", f"{PY}/services/compliance/data/check",
+            f"{NODE}/services/memory/data/check", f"{WORKSPACE}/bin/healthcheck"} <= walked
+    assert len(walked) >= 60, len(walked)
+
+
+@pytest.mark.parametrize("path", walked_programs())
+def test_every_program_of_the_images_and_the_home_app_is_classified(path):
+    """whole-branch review 2, finding 4: not only a program the patterns recognise. Any executable or
+    script under opt/bp/{libexec,lib,bin,services} or home/ must be in PROGRAMS, so a new
+    one fails until it is classified (and its class is then checked on the file)."""
+    assert path in PROGRAMS, (f"{path} is a program the table does not classify: add it to "
+                              f"PROGRAMS with how it keeps {', '.join(RESOLVER)} out (or "
+                              f"NO_CREDENTIAL / LOCAL)")
+
+
+@pytest.mark.parametrize("path", sorted(PROGRAMS))
+def test_every_table_entry_names_a_file_that_exists(path):
+    """whole-branch review 2, finding 4: an entry whose program is gone (renamed or deleted) fails, so
+    the table cannot keep classifying a file that no longer ships."""
+    assert (REPO / path).is_file(), f"PROGRAMS names {path}, which does not exist"
+
+
 @pytest.mark.parametrize("path, how", sorted(PROGRAMS.items(), key=lambda kv: kv[0]),
                          ids=sorted(PROGRAMS))
 def test_each_program_keeps_the_resolver_variables_out_as_classified(path, how):
@@ -228,6 +315,12 @@ def test_each_program_keeps_the_resolver_variables_out_as_classified(path, how):
         assert loopback_only(tree) == [], path
         others = [ast.unparse(c) for c in spawns(tree) if not is_reader(c)]
         assert others == [], f"{path}: a child other than the secret reader: {others}"
+    elif how == NO_CREDENTIAL:
+        found = CREDENTIAL.search(code_lines(text))
+        assert found is None, f"{path} reads a credential ({found.group(0)!r}): classify it"
+    elif how == LOCAL:
+        found = CONNECTION.search(code_lines(text))
+        assert found is None, f"{path} opens a connection ({found.group(0)!r}): classify it"
     elif how == SENDS_NONE:
         tree = ast.parse(text)
         sends = [ast.unparse(c) for c in calls(tree, CONNECTS)]
@@ -236,7 +329,7 @@ def test_each_program_keeps_the_resolver_variables_out_as_classified(path, how):
     else:
         kind, parent, why = how
         assert kind == "via" and PROGRAMS[parent] == CLEARS and why, (path, how)
-        if parent == GATEWAY:
+        if parent == GATEWAY and Path(path).name.endswith("-serve"):
             service = Path(path).name.removesuffix("-serve")
             run = (REPO / PY / "services" / service / "run").read_text().splitlines()
             assert f"exec /opt/bp/libexec/{Path(path).name}" in run, path

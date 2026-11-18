@@ -217,7 +217,10 @@ def test_check_green_only_when_everything_works(upstreams, helper, tmp_path):
 @pytest.mark.parametrize("behaviour, needle", [
     ({"health_status": 500}, "GET /health answered 500"),
     ({"status": "degraded"}, "GET /health reports status 'degraded'"),
-    ({"service": "event-router"}, "GET /health is not metrics-engine's (service 'event-router')"),
+    # whole-branch review 2, finding 2: a service name prints only when it is one of the
+    # stack's (event-router's /health has none)
+    ({"service": "runtime-security"}, "GET /health is not metrics-engine's (service 'runtime-security')"),
+    ({"service": "event-router"}, "GET /health is not metrics-engine's (service unknown)"),
     ({"gate_off": True}, "the token gate is off: GET /api/outcomes without a token answered 200"),
     ({"no_token": True}, "the service runs without its API token (GET /api/outcomes answered "
                          "503)"),

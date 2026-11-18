@@ -353,10 +353,22 @@ def test_a_lost_origin_after_the_setup_is_refused_not_replaced(init_env):
 ORIGIN_MAX = 64
 
 
-def origin_refused(e: dict) -> str:
-    return (f"compliance-init: {e['data'] / 'origin'} is not a regular file of this service's "
-            "own with no group or other write bit and no bit for others, of at most "
-            f"{ORIGIN_MAX} bytes: restore it from a backup of the volume")
+RESTORE = "restore it from a backup of the volume"
+
+
+def origin_refused(e: dict, damage: str) -> str:
+    """The one line for each rule (whole-branch review 2, finding 5): which rule failed and what to do,
+    never what the file holds."""
+    path = e["data"] / "origin"
+    mode = {"group-write": "0620", "others-read": "0604", "others-write": "0602"}.get(damage)
+    why = {
+        "link": f"is a symbolic link, not the file itself: {RESTORE}",
+        "fifo": f"is not a regular file (a directory, FIFO or device): {RESTORE}",
+        "directory": f"is not a regular file (a directory, FIFO or device): {RESTORE}",
+        "oversize": f"is larger than {ORIGIN_MAX} bytes: {RESTORE}",
+    }.get(damage) or (f"has mode {mode}, which lets its group write or others in: "
+                      f"chmod 600 {path}")
+    return f"compliance-init: {path} {why}"
 
 
 def shape(path: Path) -> tuple:
@@ -395,10 +407,53 @@ def test_an_origin_file_that_is_not_compliance_s_own_regular_file_is_refused(ini
     before = shape(path)
     proc = run_init(e)
     assert proc.returncode == 2, (proc.returncode, proc.stderr)
-    assert proc.stderr.splitlines() == [origin_refused(e)]
+    assert proc.stderr.splitlines() == [origin_refused(e, damage)]
     assert "5" * 32 not in proc.stdout + proc.stderr
     assert not e["log"].exists(), "bpcd ran on an origin it should not trust"
     assert shape(path) == before, "the origin file was changed"
+
+
+def test_an_origin_file_of_another_uid_names_both_uids_and_the_chown(init_env):
+    """whole-branch review 2, finding 5: a file of another uid (a restore as root) is its own case, and
+    the line names the file's uid, this service's uid and the chown that fixes it. A test
+    cannot chown, so the venv Python's -I -c code runs with getuid() moved by one."""
+    e = init_env
+    assert run_init(e).returncode == 0
+    e["log"].unlink()
+    path = e["data"] / "origin"
+    uid = os.getuid() + 1
+    shim = (f"import os, sys; os.getuid = lambda: {uid}; code = sys.argv.pop(1); "
+            "exec(compile(code, \"c\", \"exec\"))")
+    fake = script(e["tmp"] / "python3-other-uid",
+                  f"if [ \"$1 $2\" = '-I -c' ]; then shift 2; exec '{sys.executable}' -I -c "
+                  f"'{shim}' \"$@\"; fi\nexit 0\n")
+    init = e["tmp"] / "compliance-init-other-uid"
+    init.write_text(e["init"].read_text().replace(f"PY={e['tmp'] / 'python3'}\n",
+                                                  f"PY={fake}\n"))
+    proc = subprocess.run(["/bin/sh", str(init)], env={"PATH": os.environ["PATH"]},
+                          capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 2, proc.stderr
+    assert proc.stderr.splitlines() == [
+        f"compliance-init: {path} is owned by uid {os.getuid()}, not this service's uid {uid}: "
+        f"chown {uid} {path}"]
+    assert not e["log"].exists()
+
+
+def test_an_empty_origin_after_the_setup_is_called_empty_not_missing(init_env):
+    """whole-branch review 2, finding 5: an empty origin once bpcd is set up is reported as empty."""
+    e = init_env
+    assert run_init(e).returncode == 0
+    set_up(e)
+    e["log"].unlink()
+    (e["data"] / "origin").write_text("")
+    (e["data"] / "origin").chmod(0o600)
+    proc = run_init(e)
+    assert proc.returncode == 2
+    assert proc.stderr.splitlines() == [
+        f"compliance-init: {e['data'] / 'origin'} is empty, but {e['data'] / 'bpcd'} is set "
+        "up: restore the file from a backup of the volume (bpcd.json there holds the origin); "
+        "a new origin would be another ledger's"]
+    assert not e["log"].exists()
 
 
 def test_an_origin_file_its_group_may_read_is_kept(init_env):
@@ -415,7 +470,7 @@ def test_an_origin_file_its_group_may_read_is_kept(init_env):
     assert path.read_text() == origin
 
 
-# --- the registered ingest token (t23 review, finding 1) ------------------------------------
+# --- the registered ingest token (whole-branch review 2, finding 1) ------------------------------------
 #
 # bulletproof-compliance v0.1.0.dev11 has no command that revokes an ingest token (`bpcd
 # token` is mint, register and generate: cli.py:145-158; Store.revoke_ingest_token,
