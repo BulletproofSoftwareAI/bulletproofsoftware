@@ -653,15 +653,17 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
             except AlreadySetUp:
                 pending.discard(bound)
                 note(audit.SETUP_REFUSED_ALREADY_DONE, ip, now)
-                return Response(status_code=303, headers={"location": LOGIN_PATH})
+                return setup_over(request)
             except StepNotRecorded:
                 # The admin record is published, so setup is complete and is logged as
                 # complete; only the used code's step is not on disk. No session is issued
                 # on a code whose use was not recorded: the admin signs in with the next
-                # code (auth.finish_enrollment says what the app refuses meanwhile).
+                # code (auth.finish_enrollment says what the app refuses meanwhile). The
+                # answer is the one of a finished setup; this admin's id was made in this
+                # call, so no request can carry a session of theirs yet and it is /login.
                 pending.clear()
                 note(audit.SETUP_COMPLETE, ip, now)
-                return Response(status_code=303, headers={"location": LOGIN_PATH})
+                return setup_over(request)
             except StoreError:
                 return notice(503, SETUP_TITLE, SETUP_NOT_SAVED, SETUP_PATH, "Open setup")
             except WrongCode:

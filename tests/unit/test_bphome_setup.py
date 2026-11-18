@@ -18,6 +18,7 @@ import io
 import json
 import os
 import re
+import secrets
 import socket
 import stat
 import sys
@@ -34,7 +35,7 @@ import test_bphome_ollama as ol  # noqa: E402
 from bphome import admin, csrf, models, ollama, setupform, totp  # noqa: E402
 from bphome import app as home_app  # noqa: E402
 from bphome.gate import Gate  # noqa: E402
-from bphome.store import Store, StoreError, parse_admin  # noqa: E402
+from bphome.store import AdminRecord, Store, StoreError, parse_admin  # noqa: E402
 from test_bphome import secrets_dir  # noqa: E402,F401
 from test_bphome_gate import STEPS  # noqa: E402
 from test_bphome_login import (AUDIT_LINE, CSRF_COOKIE, CSRF_FIELD, IP,  # noqa: E402
@@ -830,6 +831,48 @@ def test_two_browsers_race_one_admin(fresh):
     assert fresh.pending() == 0
     # The loser's session never existed; the winner's opens the pages.
     assert fresh.get("/", f"bp_session={answers[winner].cookie(SESSION_COOKIE)}").status == 200
+
+
+def test_a_setup_that_loses_at_the_record_gets_the_one_answer_of_a_finished_setup(fresh):
+    """Review of the page fixes, finding 1: "setup is over" has one answer, whichever look
+    at the state finds it. Here the admin record appears after step 2's own look at the
+    state and before its link (another process made it), so the link is what refuses
+    (store.AlreadySetUp): 303 /login, and 303 / for a request that carries a live session
+    of that admin, exactly as GET /setup answers the same request. No session is issued
+    and nothing of the winner's is replaced."""
+    auth = fresh.app.state.auth
+    link = auth.finish_enrollment
+    for signed_in in (False, True):
+        shown, cookie, token = fresh.step1()
+        other = auth.begin_enrollment(OTHER_PASSPHRASE)
+        winner = AdminRecord(admin_id=secrets.token_urlsafe(16), created="2026-11-18T00:00:00Z",
+                             password_hash=other.password_hash, totp_secret=other.totp_secret)
+        jar = f"bp_csrf={cookie}"
+        if signed_in:
+            jar += f"; bp_session={fresh.app.state.sessions.issue(winner.admin_id, fresh.clock())}"
+
+        def losing(enrollment, code, now, winner=winner):
+            auth.store.publish_admin(winner)
+            return link(enrollment, code, now)
+
+        auth.finish_enrollment = losing
+        try:
+            answer = fresh.post("/setup", fresh.code_fields(token, fresh.code_of(key_of(shown))),
+                                jar)
+        finally:
+            auth.finish_enrollment = link
+        expected = "/" if signed_in else "/login"
+        assert (answer.status, answer.headers["location"], answer.body) == (303, expected, "")
+        assert_no_session(answer)
+        again = fresh.get("/setup", jar)
+        assert (again.status, again.headers["location"]) == (303, expected)
+        assert parse_admin((fresh.data / "admin.json").read_bytes()) == winner
+        assert audit_events(fresh)[-1] == "setup-refused reason=already-done"
+        assert fresh.pending() == 0
+        (fresh.data / "admin.json").unlink()
+        fresh.restart()
+        auth = fresh.app.state.auth
+        link = auth.finish_enrollment
 
 
 def test_killed_setup_restarts_cleanly(fresh):
