@@ -962,3 +962,150 @@ below changed, and nothing else did.
 | `tests/unit/test_bphome_egress.py` | `/healthz` carries the red light's reason | `/healthz` is one line of names (Milestone 3 spec, open call 10) | main's form; the reason is asserted on the System page | `/healthz` is open, so it gives no reason. |
 | `tests/container/test_workspace_egress.py` | the health and relay probes run in `front` | front has no Python and is not a caller | they run in `bphome` | The caller moved. Not run by this merge's author before the commit; the single file runs when the suite lock is free. |
 | The goldens | | | regenerated with `regen.py --i-reviewed-the-diff`: main's goldens plus egress, claude-install, the networks `agent` and `install`, the `claude-code` volume and init's mount of it | Same commit as the merge. |
+## Slice S7: Task 4.3, the seed settings (2026-11-18)
+
+Open calls relied on: 10 (a) only what ships (no compliance, memory or MCP entry), N4 (a) the
+plugin tier is advisory (the seed is bp's own file and bp may change every value in it; nothing
+that enforces a control lives there), N7 (a) no event-router token, N15 (a) the judge goes
+through front's relay, so its entry waits for #31.
+
+What it adds: `images/workspace/rootfs/opt/bp/libexec/bp-claude-seed` (stdlib, constant source
+and target, no argument, no variable read), the seed
+`images/workspace/rootfs/opt/bp/claude-seed/settings.json`, and a build step after
+`COPY rootfs/ /` that makes the seed root 0644 and the program root 0755, checks both with
+`stat`, and loads the program to read the image's seed with its own reader.
+
+**Who runs it and when.** bp, uid 7400, at every start of the terminal: after the Claude Code
+version check, before `bp-claude-plugins` and ttyd (the spec's `run`, Task 4.4). It runs before
+the plugins because governance does not move an existing data directory (its README.md:66-72).
+The uid check is the program's own: any other uid exits 2. **Not wired yet:** nothing in this
+branch starts bp. The workspace container is still the exporter (uid 7300, `ENTRYPOINT
+bp-project-state`), and there is no `services/workspace/run` and no `claude-config` volume.
+Slice S9 wires it into `run` before ttyd.
+
+### The merge rules
+
+1. A key absent from bp's `/data/claude/settings.json` is added, at any depth (objects on both
+   sides merge by key). An empty object is present and gains absent keys inside it.
+2. A key present in bp's file is never changed, at any depth, whatever its value or type: null,
+   false, `""` and `[]` are values. A list belongs to bp whole, except:
+3. a hooks list (top-level `hooks`, then `<event>`) gains a seed entry only when no entry of bp's
+   list has the same command. The entry is appended after bp's entries and holds only the
+   commands bp's list lacks. A `hooks` or `<event>` value of another shape is bp's and is left
+   alone. Only the top-level `hooks` key gets this rule.
+4. **A seed key bp deleted comes back at the next start, because it is absent.** The program
+   cannot tell a deleted key from one that was never there. To keep a seed value away, set the
+   key to a value of your own. The spec words this as "a user-deleted key stays deleted only if
+   the user set it to a value". That is the same rule, and the tests pin it.
+5. Nothing to add: nothing is written. The file keeps its bytes, inode, mode and mtime, even if
+   its mode is not 0600 (the program does not chmod a file it does not write).
+6. A write: a new temp file in the same directory, `.settings.json.bp-claude-seed.<16 hex>.tmp`,
+   `O_CREAT|O_EXCL|O_NOFOLLOW`, mode 0600 whatever the umask. It is written, fsynced and renamed
+   onto the target, then the directory is fsynced. The target is never opened for writing. A
+   temp file that a killed run left (exact name, a regular file of bp's) is removed at the next
+   start. If the target changed between the read and the rename, the temp file is removed, the
+   target is left to the other writer, and the exit is 1.
+7. Refused with exit 1 and one stderr line, the target untouched: a symbolic link (also a
+   dangling one), a directory, a FIFO (opened non-blocking) or any other file that is not
+   regular. Also refused: invalid JSON as Claude Code's parser would read it (empty, truncated,
+   a trailing comma, comments, a byte-order mark, invalid UTF-8, two values, `NaN`, `Infinity`,
+   a number beyond a double), plus a duplicate key (a rewrite would lose one); a top level that
+   is not an object; more than 1 MiB; an unreadable file; nesting deeper than 32 levels; a
+   rewrite over 4 MiB; a directory that is a link, is missing (it is not created), is not bp's
+   or is writable by group or others.
+8. Exit 2, with nothing read or written in bp's directory: an argument, another uid, or a
+   damaged seed (a link, not regular, not root's, writable by group or others, not JSON, not an
+   object, or hooks not in Claude Code's shape).
+
+### What the seed holds, and where each key comes from
+
+The plugin sources were read at their `components.lock` commits, staged in
+`wt/m4s6/.build/components/`: context-guard `fa35b396` (v3.8.3) and governance `bb6a65dc`
+(v0.3.6). Nothing was copied from them.
+
+| Key | Value | Source |
+|---|---|---|
+| `statusLine` | `{"type": "command", "command": "/opt/bp/claude-seed/marketplace/plugins/context-guard/scripts/statusline.sh"}` | context-guard `docs/INSTALL.md:45-58` (the shape, in `$CLAUDE_CONFIG_DIR/settings.json`); Anthropic's settings reference, `statusLine` (an object with `type` `"command"` and a `command` string, any settings file; the S0 copy). The path is the seed's own copy: a relative-path plugin of a local-directory marketplace loads in place (S0 facts, claim 4; the `bp-claude-plugins` docstring, S5). |
+| `env` | object of string to string | S0 facts, claim 2 (the shape) and claim 12 (settings `env` reaches every subprocess Claude Code starts). |
+| `env.CONTEXT_GUARD_STATE_DIR` | `/data/claude/context-guard/state` | context-guard `docs/CONFIGURATION.md:10`, `hooks/state_dir.sh:13-26` (the override, and its default `${CLAUDE_CONFIG_DIR}/context-guard/state`, made explicit). |
+| `env.GOVERNANCE_DATA_DIR` | `/data/claude/governance` | governance `docs/CONFIGURATION.md:26` and `:72`, `hooks/lib/data-dir.sh:12-13`, `governance/lib/paths.py:122-124` (first match wins). The name is governance's own fallback, `${CLAUDE_CONFIG_DIR}/governance` (`paths.py:18`, `data-dir.sh:28`). `README.md:66-72` says to set it outside `plugins/data/` before the first session, because an uninstall deletes that directory. |
+
+### Left out, and why (open)
+
+- validation-gate's judge (`http://front:11434` and its model) waits for the relay (#31). In the
+  spec it is validation-gate's `config.json`, not a key of `settings.json`, so it may need a
+  second target. Decide that with #31.
+- Compliance's and memory's hooks and MCP servers belong to S11 and S12. S7 adds no MCP server.
+  context-guard's own `context-budget` server stays blocked by the empty `allowedMcpServers`
+  (S4's note).
+- `GOVERNANCE_APPROVAL_DIR`, `GOVERNANCE_OBSERVED_LOG` and `GOVERNANCE_PENDING_DIR` default to
+  paths under `~/.claude/state` (governance `docs/CONFIGURATION.md:97-102`). That is `/home/bp`,
+  the workspace-home volume of S9 (N16), not `/data/claude`. The approval gate's launcher takes
+  "NOTHING" from the environment for its interpreter (`hooks/approval_gate_run.sh:8-12`).
+  Whether a seeded variable reaches the gate is not verified, so none is seeded.
+- `GOVERNANCE_PYTHON` is never seeded (S5: the link `/usr/local/governance-venv`; S6: the guards
+  read nothing). `statusLine.padding` and `refreshInterval`: no plugin source asks for them.
+- The status line cannot run until S9: `statusline.sh` is `#!/bin/bash` and forks `jq`
+  (`scripts/statusline.sh:1-5, 18`), and the image has neither yet.
+
+### Decisions the owner may want to overrule
+
+- The status line runs the root-owned seed copy, not the plugin-cache path that context-guard's
+  INSTALL.md suggests (`:61-64`). A plugin loaded in place has no cache copy, and bp cannot
+  change the seed. If S5's live test finds that Claude Code copies the plugin instead, the seed
+  path still works and is the same locked version.
+- `GOVERNANCE_DATA_DIR` is set, so governance's audit trail is not in `plugins/data/`, where an
+  uninstall would delete it. The directory also holds governance's `audit.token`
+  (`docs/CONFIGURATION.md:44`), so a variable chooses where governance keeps that file. It is a
+  directory bp owns either way, not a host, port, URL, interpreter or script, so the ruling is
+  not touched.
+- A duplicate key is refused, not read last-wins. An unchanged file is not chmodded. A change
+  during the merge aborts instead of retrying. The caps are 1 MiB in, 32 levels and 4 MiB out.
+
+### Rules changed
+
+| Rule | Before | After | Why |
+|---|---|---|---|
+| `tests/unit/test_managed_settings.py::test_nothing_else_in_the_image_defines_claude_code_settings` | no file named `settings.json` anywhere in the rootfs | the same, except exactly `/opt/bp/claude-seed/settings.json` by full path, which must exist | Foreseen by S4 (its "What later slices must change"). Claude Code never reads that path (S0 facts, claim 11), and `test_seed_sets_nothing_the_managed_file_owns` checks its content. The image build's own search (`/home`, `/root`, `/data`, `/work`) is unchanged and does not reach `/opt`. |
+| `tests/container/test_workspace_plugins.py::test_seed_in_the_image_is_roots_read_only_and_the_lock` | every regular file under `/opt/bp/claude-seed` except `manifest.json` equals the manifest | `settings.json` is also excepted, and must be a regular file there | The seed settings are not a plugin file. That test's root-ownership, no-link and no-write checks still cover it, and `test_workspace_settings.py` checks its bytes. |
+
+### Added
+
+- `tests/unit/test_claude_seed.py` (118 tests). The merge: each rule at several depths and value
+  types; the hooks rule (an absent event, the same command under another matcher, partial
+  entries, odd shapes, only the top-level `hooks`); the deleted-key rule; idempotence (bytes,
+  inode, mode, mtime); 0600 whatever the umask. The write: every open and rename traced (only
+  the temp is written, then one rename, then fsyncs of the file and the directory); a real
+  process killed before its rename leaves the target whole and one complete 0600 temp, which the
+  next start removes; stale temps (only the exact pattern, only regular files); a concurrent
+  change. Every refusal of rules 7 and 8. The program reads no environment, starts no
+  subprocess and uses the stdlib only, and a hostile environment changes nothing. The shipped
+  seed: its exact content, the status line's path (absolute, no shell syntax, in the seed's
+  context-guard), the data directories under `/data/claude`. `test_seed_settings_hold_no_secret_value`
+  and `test_seed_sets_nothing_the_managed_file_owns` (the managed top-level keys except `env` and
+  `hooks`, every pinned `env` name, the managed hook commands, and a list of weakening keys at
+  any depth) each run against planted seeds too, so neither can pass vacuously. The build step.
+- `tests/container/test_workspace_settings.py` (not run by this slice's builder; needs no Claude
+  Code and no sign-in): the image's seed and program, and context-guard's sensor root's and
+  runnable by bp; `test_statusline_configured_after_a_start`; `test_user_values_survive_a_restart`
+  (a start is a throwaway container as bp on a test volume at `/data/claude`, 7400 0700, and a
+  restart is the next one); a link refused; uids 7300 and 7401 refused.
+
+### What later slices must change
+
+- S9 (terminal): run `bp-claude-seed` in `services/workspace/run` before `bp-claude-plugins` and
+  ttyd, with the `claude-config` volume (volume-owners `7400 7400 0700`) at `/data/claude`. Show
+  its stderr line on the light when it exits non-zero. Ship bash and jq. Point
+  `test_workspace_settings.py` at the real service, restarting the service for the restart test.
+- When #31 lands: the judge entry, read from validation-gate's own files at its locked commit.
+- S10, S11, S12: token file paths only, never a value; hooks go through rule 3. Extend
+  `EXPECTED_SEED` in `test_claude_seed.py`, and keep `test_seed_sets_nothing_the_managed_file_owns`.
+
+### Seen failing before the code (S7)
+
+At `6413862`, against `dc9f7b8`: 7 failed and 107 errors, and none passed (no program, no seed).
+One test changed after that commit. The invalid-JSON list had a case of 100 000 nested lists,
+which Python 3.14 reads and writes back, so it is valid JSON. Python writes it back indented,
+though, and that output grows with the square of the depth. So the code commit adds the depth
+and size caps, with three tests: 33, 1 000 and 100 000 levels refused, 32 merged, and a rewrite
+over the cap refused. No image was built and no container was run for this slice.
