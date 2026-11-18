@@ -467,15 +467,22 @@ def test_caddy_routes_the_metrics_engine_api_through_its_relay_but_not_its_page(
     container's gateway relay, metrics-engine:8180 (plan Revision 8: the container's only
     listener on the network; compose relays it to 127.0.0.1:8086). Caddy adds and relaxes
     nothing: metrics-engine enforces its own bearer token. Its root page is the one route
-    Caddy answers itself (404): it loads Chart.js from a CDN."""
+    Caddy answers itself (404): it loads Chart.js from a CDN. Since the merge of Milestone 3
+    the route first asks the home app's /auth/ready (nothing is relayed before setup) and
+    drops the browser's Cookie, as every service route does."""
     text = CADDYFILE.read_text()
-    m = re.search(r"^\thandle_path /api/metrics-engine/\* \{\n\t\t@ui path /\n"
-                  r"\t\trespond @ui \"Not found\" 404\n"
-                  r"\t\treverse_proxy metrics-engine:8180\n\t\}$", text, re.M)
+    m = re.search(r"^\t\t@metrics_engine path /api/metrics-engine/\*\n"
+                  r"\t\troute @metrics_engine \{\n"
+                  r"\t\t\tforward_auth bphome:8180 \{\n\t\t\t\turi /auth/ready\n"
+                  r"\t\t\t\theader_up X-Bp-Client-Ip \{remote_host\}\n\t\t\t\}\n"
+                  r"\t\t\turi strip_prefix /api/metrics-engine\n"
+                  r"\t\t\t@metrics_ui path /\n"
+                  r"\t\t\trespond @metrics_ui \"Not found\" 404\n"
+                  r"\t\t\treverse_proxy metrics-engine:8180 \{\n\t\t\t\theader_up -Cookie\n"
+                  r"\t\t\t\}\n\t\t\}$", text, re.M)
     assert m, "no /api/metrics-engine/* route to metrics-engine:8180 in the Caddyfile"
-    route = text[text.index("handle_path /api/metrics-engine/*"):]
-    route = route[:route.index("\n\t}\n")]
-    assert "header" not in route and "Authorization" not in route
+    assert "Authorization" not in m.group(0)
+    assert text.count("metrics-engine:8180") == 1
 
 
 # --- the launcher --------------------------------------------------------------------

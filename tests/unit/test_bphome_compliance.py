@@ -81,9 +81,11 @@ def test_compliance_light_red_with_the_gateway_s_reason_and_its_fix(home):
     assert f'<span class="fix">Fix: {FIX}</span>' in light["body"]
     for name in set(NAMES) - {"compliance"}:
         assert lights[name]["word"] == before[name]["word"] == "Healthy", name
+    # /healthz is one line, names only (Milestone 3, open call 10); the reason is on
+    # System, asserted above.
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert f"compliance: down: {DOWN}" in r.text.splitlines()
+    assert r.text == "healthz: 14 of 15 services healthy; not healthy: compliance\n"
 
 
 def test_compliance_panel_shows_bpcd_live_and_no_figure_of_its_own(home):

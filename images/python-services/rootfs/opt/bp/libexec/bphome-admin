@@ -1,0 +1,30 @@
+#!/opt/bp/bphome/venv/bin/python3 -I
+"""bphome-admin: change the Ollama address, or reset the admin (Milestone 3 spec 2.5 and S6).
+
+Run in the home app's container, as its own user (what `docker compose exec` does):
+
+    docker compose exec -T bphome /opt/bp/libexec/bphome-admin ollama-url
+    docker compose exec -T bphome /opt/bp/libexec/bphome-admin reset
+
+ollama-url reads the address on standard input, runs the setup form's check, prints what it
+found and writes /data/bphome/ollama.json. reset reads the word "reset" on standard input
+and removes the admin record, the last used code and the failed sign-in counter: setup is
+open again and every session has ended. Both leave one line in /data/bphome/audit.log.
+
+Values are read from standard input only; the command line holds the command's name and
+nothing else. The code is /opt/bp/bphome/app/bphome/admin.py.
+
+Exit codes: 0 done; 1 could not be done (the reason is on standard error); 2 not called as
+the usage says.
+"""
+
+from __future__ import annotations
+
+import sys
+
+sys.path.insert(0, "/opt/bp/bphome/app")
+
+from bphome.admin import main  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv, sys.stdin, sys.stdout, sys.stderr))

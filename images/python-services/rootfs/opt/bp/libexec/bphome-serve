@@ -1,0 +1,26 @@
+#!/opt/bp/bphome/venv/bin/python3 -I
+"""bphome-serve: run the home app on 127.0.0.1:8001 (plan Revision 6, calls 6 and 10).
+
+Started by /opt/bp/services/bphome/run, which stack-gateway runs as the container's
+non-root user, 7108 (plan Revision 8; Milestone 3, slice S1: the home app left the
+front container and is a service of this image). The app lives in /opt/bp/bphome/app
+(bphome) and its venv, without pip, in /opt/bp/bphome/venv. It listens on loopback
+only; the container's gateway relays :8180 to it for Caddy, in the front container,
+and nothing else is let in. Its background collector polls every source every 10 s.
+
+Environment (set by the run script): BP_HOME_SECRETS, default /secrets/bphome.
+
+Exit codes: uvicorn's (the gateway restarts the service with backoff, and the health
+check reports red meanwhile).
+"""
+
+from __future__ import annotations
+
+import sys
+
+sys.path.insert(0, "/opt/bp/bphome/app")
+
+from bphome.app import serve  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(serve())

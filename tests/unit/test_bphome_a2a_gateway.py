@@ -67,7 +67,8 @@ def test_a2a_gateway_light_red_with_its_reason_and_fix_and_the_rest_unchanged(ho
         assert lights[name]["word"] == before[name]["word"] == "Healthy", name
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert f"a2a-gateway: down: {reason}" in r.text.splitlines()
+    # /healthz names the light and no reason (Milestone 3 spec, open call 10).
+    assert r.text == "healthz: 14 of 15 services healthy; not healthy: a2a-gateway\n"
 
 
 def test_a2a_gateway_light_red_while_its_gateway_restarts_it(home):

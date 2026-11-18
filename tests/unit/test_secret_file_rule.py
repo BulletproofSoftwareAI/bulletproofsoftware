@@ -330,7 +330,7 @@ def test_lib_secret_reads_through_the_reader():
     assert not [line for line in code if "cat --" in line], "lib/secret still reads with cat"
 
 
-# --- the home app (front) ------------------------------------------------------------------
+# --- the home app (bphome) -----------------------------------------------------------------
 
 
 def test_the_home_app_reads_credentials_through_the_reader(tmp_path):

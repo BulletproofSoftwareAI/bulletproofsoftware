@@ -4,7 +4,8 @@ event-router runs non-root on 127.0.0.1:8085 inside -event-router, a container o
 -python-services image. Its gateway, stack-gateway, is the entrypoint: it starts
 event-router as its one child (Docker's own init is PID 1), restarts it with backoff, and is
 the container's only listener (relay :8180, health :8099), accepting only the peers
-BP_GATEWAY_ALLOW names (front). The token comes from the secret -init wrote and the
+BP_GATEWAY_ALLOW names (front; bphome, the home app's container, for the light; and
+a2a-gateway). The token comes from the secret -init wrote and the
 database is on the event-router-data volume. -front (Caddy, :8080) routes
 /api/event-router/* to the relay; /healthz is the whole stack's answer from the home app's
 lights, which read the gateway's /healthz/services. The token is read only into this
@@ -39,8 +40,9 @@ UID = "7100"
 # One light per long-running container, plus first-start (plan Revision 8, step A); Task 2.7
 # added a2a-gateway's, Task 2.5 metrics-engine's, Task 2.10 docs-portal's, Task 2.8
 # runtime-security's, Task 2.3 compliance's, Task 2.2 memory's and memory-dashboard's:
-# 8 + 3 + 1 + 2 = 14.
-LIGHTS = 14
+# 8 + 3 + 1 + 2 = 14. Milestone 3, slice S1 added bphome's (the home app's own container):
+# 15. The user's Ollama light is not one of the stack's, and /healthz does not count it.
+LIGHTS = 15
 
 
 def router_token(stack) -> str:
@@ -118,13 +120,14 @@ def wait_for(stack, path: str, want: int, timeout_s: float = 60) -> str:
         time.sleep(2)
 
 
-SERVICES_FROM_FRONT = ("import http.client as h; c = h.HTTPConnection('event-router', 8099, "
+# Run in bphome's container, where the home app reads it (Milestone 3, slice S1).
+SERVICES_FROM_HOME = ("import http.client as h; c = h.HTTPConnection('event-router', 8099, "
                        "timeout=10); c.request('GET', '/healthz/services'); r = c.getresponse(); "
                        "print(r.status); print(r.read().decode())")
 
 
 def services_report(stack) -> tuple[int, dict]:
-    proc = stack.exec("front", ["python3", "-I", "-c", SERVICES_FROM_FRONT])
+    proc = stack.exec("bphome", ["python3", "-I", "-c", SERVICES_FROM_HOME])
     assert proc.returncode == 0, proc.stderr
     status, body = proc.stdout.split("\n", 1)
     return int(status), json.loads(body)
@@ -133,7 +136,8 @@ def services_report(stack) -> tuple[int, dict]:
 def test_front_healthz_follows_the_event_router_check(stack):
     """/healthz is the function-level check, not "the front door is up": with event-router
     frozen inside its container (SIGSTOP: it accepts and never answers, so its own check times
-    out) /healthz turns 503 with the reason from the home app's lights, and it turns back to
+    out) /healthz turns 503 and names it (one line, no reason: the route is open, Milestone 3
+    spec open call 10; the reason is on the System page), and it turns back to
     200 once event-router runs again. The gateway, the container's PID 1 child, keeps
     answering throughout."""
     stack.wait_healthy()
@@ -142,17 +146,19 @@ def test_front_healthz_follows_the_event_router_check(stack):
         body = wait_for(stack, "/healthz", 503)
         # metrics-engine pulls its events from event-router, so its own check turns amber
         # (exit 2, "degraded") a moment after event-router stops answering: two lights are
-        # not healthy, event-router down and metrics-engine degraded, and nothing else.
-        want = f"healthz: {LIGHTS - 2} of {LIGHTS} services healthy; not healthy: " \
-               "event-router, metrics-engine"
+        # not healthy, event-router down and metrics-engine degraded, and nothing else. Since
+        # Milestone 3 /healthz is one line, names only; the reasons are on the System page.
+        want = (f"healthz: {LIGHTS - 2} of {LIGHTS} services healthy; not healthy: "
+                "event-router, metrics-engine\n")
         deadline = time.monotonic() + 60
-        while (lines := body.splitlines())[0] != want:
+        while body != want:
             assert time.monotonic() < deadline, body
             time.sleep(2)
             body = wait_for(stack, "/healthz", 503)
-        assert lines[1].startswith("event-router: down: event-router: GET /health failed"), body
-        assert lines[2].startswith("metrics-engine: degraded: metrics-engine: degraded: "), body
-        assert "event-router is not reachable" in lines[2], body
+        status, page = stack.http("/system")
+        assert status == 200 and "event-router: GET /health failed" in page, page[-2000:]
+        assert "metrics-engine: degraded: metrics-engine: degraded: " in page, page[-2000:]
+        assert "event-router is not reachable" in page, page[-2000:]
         status, report = services_report(stack)
         assert status == 503 and report["services"][0]["state"] == "red", report
         assert report["services"][0]["restarts"] == 0, report
@@ -161,9 +167,10 @@ def test_front_healthz_follows_the_event_router_check(stack):
     assert wait_for(stack, "/healthz", 200) == f"healthz: ok: {LIGHTS} of {LIGHTS} services healthy\n"
 
 
-def test_healthz_services_reports_the_one_service_from_front(stack):
-    """Plan Revision 8, call 3: -front reads one entry, named after the container, from its
-    gateway, with the restart count and the last exit."""
+def test_healthz_services_reports_the_one_service_to_the_home_app(stack):
+    """Plan Revision 8, call 3: the home app (in bphome's container since Milestone 3, slice
+    S1) reads one entry, named after the container, from its gateway, with the restart
+    count and the last exit."""
     stack.wait_healthy()
     status, report = services_report(stack)
     assert status == 200, report
@@ -317,9 +324,10 @@ def test_gateway_refuses_a_container_not_in_its_allow_list(stack):
                if re.search(rf"refused a connection from {re.escape(out['ip'])} ", line)]
     assert len(refused) == 1, refused
     # a2a-gateway is allowed too: its audit events (Task 2.7, plan Revision 8, call 4);
-    # and metrics-engine: its pull of the routing log (Task 2.5, plan Revision 8, call 4).
+    # metrics-engine: its pull of the routing log (Task 2.5, plan Revision 8, call 4); and
+    # bphome, the home app's container, for the light (Milestone 3, slice S1).
     assert refused[0] == (f"stack-gateway: refused a connection from {out['ip']} (allowed: front, "
-                          f"a2a-gateway, metrics-engine and loopback)"), refused
+                          f"bphome, a2a-gateway, metrics-engine and loopback)"), refused
 
 
 def test_token_not_in_any_argv_or_environment(stack):

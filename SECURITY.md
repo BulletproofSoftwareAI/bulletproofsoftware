@@ -1,0 +1,101 @@
+# Security
+
+`bulletproofsoftware` is under construction and has no release yet. This file records what the stack's sign-in and setup do not protect against, so that nobody has to find it by reading the code. The design is in [docs/design.md](docs/design.md); the test rules of Milestone 3 are in [docs/m3-test-rules.md](docs/m3-test-rules.md).
+
+## Known limitations (Milestone 3)
+
+Each entry says what the limit is, where it lives, why release one accepts it and what would close it. Release one serves plain HTTP on `127.0.0.1:8080` only, for one admin on one machine; several entries follow from that.
+
+### From the early review of Milestone 3
+
+**The Host `front` is accepted on the published listener.** (Review finding 2, not confirmed.)
+
+- File: `images/front/rootfs/etc/caddy/Caddyfile`, the `@badhost` line.
+- The limit: Caddy's list of accepted Host names is the stack's defence against DNS rebinding, because the home app's origin check only asks that `Origin` names the same host as `Host` (`home/bphome/csrf.py`). The list holds `localhost`, `127.0.0.1`, `::1` and `front`. `front` is a single-label name. If something on the local network, or a DNS search suffix, answers that name for the browser and points it at `127.0.0.1`, a page served as `http://front:8080` could read `/setup` and post it as its own origin, and so complete setup before the owner does.
+- Why accepted: the browser tests and the home app's own front light reach Caddy by the name `front` on the stack's networks, and Caddy has one listener. The attack needs a name service on the user's network that answers `front`, and it only matters until setup is complete.
+- What would close it: a second listener that is not published, for Host `front`, with the published listener accepting `localhost`, `127.0.0.1` and `::1` only.
+
+**The Ollama check's refusal of stack addresses depends on a name lookup that may not answer in time.** (Review finding 5, not confirmed.)
+
+- File: `home/bphome/ollama.py`, the stack lookups in `check`.
+- The limit: the check refuses an address that belongs to a container of this stack. It learns those addresses by resolving the stack's service names, and waits at most 1 second for each. A name that has not resolved by then adds nothing to the refused set, so a literal address of a stack container can pass while Docker's resolver is slow.
+- Why accepted: the check returns only a status and the names of models, and it follows no redirect. The address it asks is chosen only in the setup form, before an admin exists, or through `bphome-admin`, which needs a shell in the container; the Ollama light then asks the stored address again on every collector round.
+- What would close it: refusing every address inside the container's own subnets, read from its network interfaces. The Python standard library cannot list them, so this needs a locked package or a helper.
+
+**After a kill between the admin record and the used step, the setup code is accepted once more.** (The remainder of review finding 3.)
+
+- File: `home/bphome/auth.py`, `Auth.finish_enrollment`.
+- The limit: setup publishes the admin record and then writes the step of the code that confirmed it. If the home app is killed between the two writes, or the second write fails and the app then restarts, nothing on disk says the code was used. The next process accepts that one code at sign-in, together with the admin's password, until the code's window ends (within 60 seconds of its own 30) or a sign-in records a step. When the write fails and the app keeps running, the app itself refuses the code.
+- Why accepted: it needs the admin's password and the code inside about a minute, on the machine the admin is setting up.
+- What would close it: the used step inside the admin record, so that one write publishes both. That is a new record format.
+
+### From the full review of Milestone 3
+
+The finding numbers here are the full review's own, not the early review's above.
+
+**Another service opened on the same host name receives the session cookie.** (Full review, finding 2; standard cookie behaviour, not confirmed in a browser. Owner to confirm.)
+
+- File: `home/bphome/sessions.py` (`set_cookie`), `home/bphome/csrf.py` (`set_cookie`).
+- The limit: a browser keeps cookies by host name, not by port. When the signed-in admin opens any other service under the dashboard's host name at another port (`http://localhost:<port>` after signing in at `localhost:8080`, or the same with `127.0.0.1`), the browser sends `bp_session` and `bp_csrf` to that service in the request's headers. `HttpOnly` hides a cookie from scripts, not from the server it is sent to, and `SameSite` does not tell ports apart. What an attacker needs: to be, or to have taken over, such a service, or to read its request log. What they gain: the value of `bp_session`, which alone signs in as the admin at `127.0.0.1:8080` until the admin signs out, the session's 12 hours end (`sessions.LIFETIME`) or the home app restarts. The password and the authenticator key are not exposed.
+- Why accepted: no cookie attribute limits a cookie to one port, and release one is for one user on their own machine, who chooses what else runs there. The front door itself no longer passes the cookies to the stack's own services (the Caddyfile, `header_up -Cookie`).
+- What would close it: a host name of the dashboard's own that no other local service is opened under, accepted by Caddy's Host list. A shorter session, or one that ends when idle, narrows the time and closes nothing.
+
+**Before setup is complete, step 1 of setup tells any local client whether a private address answers.** (Full review, finding 4. Owner to confirm.)
+
+- File: `home/bphome/app.py`, `setup_password`; `home/bphome/ollama.py`, the sentences of `check`.
+- The limit: until an admin exists, any client that reaches `127.0.0.1:8080` can ask `GET /setup` for a form and post step 1 with a password that passes and an address of its choice, as often as it likes: nothing counts or slows these posts, and a refused one writes no audit line. The answer is one of the check's fixed sentences, and they differ: "refused the connection", "did not answer ... within 5 seconds", "answered HTTP n", or step 2 when the address is an Ollama. Loopback, link-local, reserved and stack addresses are refused before any connection; private addresses are allowed, because the user's Ollama is usually on one. What an attacker needs: to be a process on the machine, or a page in a browser on it only if it can also meet the form's origin check, which a page on another origin cannot. What they gain: whether a host and port on the machine's private networks accepts connections and what HTTP status it answers to `GET /api/tags`, as seen from the `bphome` container, at one address per post and up to 5 seconds each. No byte of an answer is shown. It ends when setup is complete: every post to `/setup` is then answered 303 before the form is read.
+- Why accepted: a process on the machine can usually connect to the same addresses itself, the window is the time before the owner completes setup, and the sentences are what tells the owner why their own address was refused. This sits under "Setup is first come, first served" and the outbound request below.
+- What would close it: counting step 1 posts as failed sign-ins are counted (`home/bphome/ratelimit.py`), or the setup token named under "first come, first served".
+
+**Whether the Ollama check refuses every address of this stack's containers is not confirmed.** (Full review, finding 6, not confirmed by the review or since.)
+
+- File: `home/bphome/ollama.py`, `_checked_addresses`.
+- The limit: the check learns the stack's addresses by resolving each compose service name and the container's own host name (`socket.gethostname()`). `bphome` is on three networks (`edge`, `internal`, `work`) and `front` on two, so each has an address on each. If Docker's resolver, or the container's `/etc/hosts`, gives fewer addresses for a name than the container has, an address of `bphome` or `front` on another network is not in the refused set and a literal address of that kind passes the check. This is separate from the lookup that does not answer in time, above. What an attacker needs: to choose the address the check asks, which is the setup form before an admin exists or `bphome-admin` afterwards. What they gain, as far as the review found: nothing. The listeners that could be reached that way are Caddy, which answers 421 to the Host the check sends, and a gateway relay, whose allow list refuses `bphome`; and the check shows only a status and the names of models.
+- What would settle it: in a running stack, compare for `bphome` and `front` the addresses that `docker inspect` lists under each network with what `socket.getaddrinfo` returns inside the `bphome` container for that service's name and for `socket.gethostname()`. The sets are equal, or the difference is the gap.
+- What would close it: the same as for the lookup above, refusing every address inside the container's own subnets, read from its network interfaces (for example `/proc/net/fib_trie`). The code is unchanged until the measurement is made.
+
+### From the audit of the sign-in code
+
+**A reset is not atomic with a sign-in that is in flight.** (The remainder of the audit's one finding; the finding itself is fixed.)
+
+- File: `home/bphome/totp.py`, `commit`; `home/bphome/app.py`, `POST /login`; `home/bphome/admin.py`, `reset`.
+- The limit: a sign-in is accepted for the admin record it verified and only while that record is the current one: the record is read again under the lock that writes the used step, and once more before the session is issued. `bphome-admin reset` is another process, and no lock of the app holds it back. When it removes the record after that locked read, for an attempt with the removed admin's right password and code, the attempt is still logged `login-ok`, the address's failed count is cleared, and the removed admin's step can be written to `totp-last-step` after the reset removed that file. No session comes of it: the route's own look finds no admin, or another one, and gives the answer of a failed sign-in, and a session names its admin in any case. The step that was left is replaced by the next setup's own step. Only if that write fails as well (`StepNotRecorded`, above) does it stay, and then the new admin's codes up to that step are refused, which ends within about a minute.
+- Why accepted: it needs the removed admin's password and code at the moment the owner resets, gives no session, and the audit line is true of the record that was current when the code was checked.
+- What would close it: a lock both processes take (a lock file in the data directory held by the reset and by the step's write), or the admin id inside the step file, which is a new file format.
+
+### Accepted for release one
+
+**Cookies carry no `Secure` attribute.**
+
+- File: `home/bphome/sessions.py` (`COOKIE_SECURE`), `home/bphome/csrf.py`.
+- The limit: `bp_session` and `bp_csrf` are `HttpOnly; SameSite=Strict; Path=/` without `Secure`.
+- Why accepted: release one serves plain HTTP on `127.0.0.1` only, and `Secure` is for cookies that travel over HTTPS. Remote access over TLS is out of the release.
+- What would close it: HTTPS at the front door. `COOKIE_SECURE` is a constant in code, never a setting, and whoever adds TLS changes it and its test together.
+
+**Every client on the host shares one failed sign-in limit.**
+
+- File: `home/bphome/ratelimit.py`.
+- The limit: five failed sign-ins in 15 minutes lock the client's address. Docker presents every client of the published port from one address, so the limit is one per install: any local process can lock the admin out for up to 15 minutes by failing five times.
+- Why accepted: the count cannot be told apart by client behind the published port, and a shared limit still bounds guessing. The lock ends by itself when the oldest of the five failures is 15 minutes old.
+- What would close it: a front door that sees the real peer address (host networking, or a listener outside Docker).
+
+**Sessions end when the home app restarts.**
+
+- File: `home/bphome/sessions.py`.
+- The limit: the session table is in memory only. A restart of the `bphome` container, or of the app inside it, signs everyone out.
+- Why accepted: it is chosen: there is no file of live sessions to steal, and a signed cookie alone opens nothing.
+- What would close it: nothing is planned; a stored table would trade this for a file of live credentials.
+
+**Setup is first come, first served for a process on the same machine.** (Owner to confirm.)
+
+- File: `home/bphome/app.py`, the `/setup` routes.
+- The limit: until an admin exists, whoever reaches `127.0.0.1:8080` first and completes the form becomes the admin. Any process or user on the same machine can do that before the owner does. The owner would notice (their own setup is sent to `/login`, and the password they chose does not sign in), and `bphome-admin reset` reopens setup.
+- Why accepted: release one is for one user on their own machine, and the port is published on loopback only.
+- What would close it: a setup token that `init` generates and the owner reads from the container, asked for by the form.
+
+**The home app makes one kind of outbound request: to the configured Ollama address.** (Owner to confirm.)
+
+- File: `home/bphome/ollama.py`; `home/bphome/health.py`, `ollama_source`; `home/bphome/collector.py`, `INTERVAL_S`; `compose.yaml`, `bphome` on the `edge` network.
+- The limit: to check the Ollama address, the `bphome` container is on `edge`, the stack's only network with a way out, and sends one `GET <address>/api/tags` on three occasions: when step 1 of setup is posted, for the address typed there; when `bphome-admin ollama-url` runs, for the address it is given; and, since the Ollama light (Task 3.5), on every collector round for the address that is stored, about every 10 seconds (`INTERVAL_S`) for as long as the container runs. The stored address is written only by step 2 of setup, with a right code, and by `bphome-admin ollama-url`; without one the light sends nothing. Each time it is the same check: it refuses reserved and stack addresses, follows no redirect and reads at most 1 MiB in 5 seconds. Nothing else in the home app opens an outbound connection, but the network would allow it.
+- Why accepted: setup must refuse an Ollama that does not answer, the light must say when the Ollama the stack depends on stops answering, and the check has to run from inside the stack to see what the stack will see.
+- What would close it: an egress rule that lets `bphome` reach only the configured address, or a separate checker container that alone is on `edge`.

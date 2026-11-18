@@ -23,7 +23,7 @@ mounts (/secrets/<svc>) are walked like any directory.
 One file, byte for byte in three places (tests/unit/test_secret_file_rule.py pins them):
   - images/init/rootfs/opt/bp/lib/secretfile.py: next to lib/secret, which reads through
     it; the python-services image copies both from the init image;
-  - home/bphome/secretfile.py: the home app's SecretStore (front);
+  - home/bphome/secretfile.py: the home app's SecretStore (bphome);
   - images/workspace/rootfs/opt/bp/lib/secretfile.py: the exporter and its health check.
 
 Command line:

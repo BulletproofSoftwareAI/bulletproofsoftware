@@ -33,7 +33,7 @@
       },
       "entrypoint": null,
       "environment": {
-        "BP_GATEWAY_ALLOW": "front",
+        "BP_GATEWAY_ALLOW": "front,bphome",
         "BP_GATEWAY_FORWARD": "8180:8100",
         "BP_SERVICE": "a2a-gateway"
       },
@@ -97,6 +97,104 @@
         }
       ]
     },
+    "bphome": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": null,
+      "container_name": "bulletproofsoftware-bphome",
+      "depends_on": {
+        "init": {
+          "condition": "service_completed_successfully",
+          "required": true
+        }
+      },
+      "entrypoint": null,
+      "environment": {
+        "BP_GATEWAY_ALLOW": "front",
+        "BP_GATEWAY_FORWARD": "8180:8001",
+        "BP_SERVICE": "bphome"
+      },
+      "extra_hosts": [
+        "host.docker.internal=host-gateway"
+      ],
+      "group_add": [
+        "7005"
+      ],
+      "healthcheck": {
+        "interval": "10s",
+        "retries": 6,
+        "start_period": "30s",
+        "test": [
+          "CMD",
+          "/opt/bp/bin/healthcheck"
+        ],
+        "timeout": "5s"
+      },
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-python-services:dev",
+      "init": true,
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "environment",
+        "extra_hosts",
+        "group_add",
+        "healthcheck",
+        "image",
+        "init",
+        "networks",
+        "pull_policy",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "networks": {
+        "edge": null,
+        "internal": null,
+        "work": null
+      },
+      "pull_policy": "never",
+      "read_only": true,
+      "restart": "unless-stopped",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7108:7108",
+      "volumes": [
+        {
+          "read_only": true,
+          "source": "secrets",
+          "target": "/secrets/bphome",
+          "type": "volume",
+          "volume": {
+            "subpath": "bphome"
+          }
+        },
+        {
+          "read_only": true,
+          "source": "state",
+          "target": "/state/firststart",
+          "type": "volume",
+          "volume": {
+            "subpath": "firststart"
+          }
+        },
+        {
+          "source": "bphome-data",
+          "target": "/data/bphome",
+          "type": "volume"
+        }
+      ]
+    },
     "compliance": {
       "cap_drop": [
         "ALL"
@@ -111,7 +209,7 @@
       },
       "entrypoint": null,
       "environment": {
-        "BP_GATEWAY_ALLOW": "front",
+        "BP_GATEWAY_ALLOW": "front,bphome",
         "BP_GATEWAY_FORWARD": "8180:8740",
         "BP_SERVICE": "compliance"
       },
@@ -194,7 +292,7 @@
       },
       "entrypoint": null,
       "environment": {
-        "BP_GATEWAY_ALLOW": "front",
+        "BP_GATEWAY_ALLOW": "front,bphome",
         "BP_GATEWAY_FORWARD": "8180:8094",
         "BP_SERVICE": "docs-portal"
       },
@@ -270,6 +368,7 @@
         "additional_contexts": {
           "bpbuild": "build",
           "bpcomponents": ".build/components",
+          "bphome": "home",
           "bpinit": "images/init/rootfs"
         },
         "context": "images/python-services",
@@ -288,7 +387,7 @@
       },
       "entrypoint": null,
       "environment": {
-        "BP_GATEWAY_ALLOW": "front,a2a-gateway,metrics-engine",
+        "BP_GATEWAY_ALLOW": "front,bphome,a2a-gateway,metrics-engine",
         "BP_GATEWAY_FORWARD": "8180:8085",
         "BP_SERVICE": "event-router"
       },
@@ -435,8 +534,7 @@
     "front": {
       "build": {
         "additional_contexts": {
-          "bpbuild": "build",
-          "bphome": "home"
+          "bpbuild": "build"
         },
         "context": "images/front",
         "dockerfile": "Dockerfile"
@@ -447,8 +545,8 @@
       "command": null,
       "container_name": "bulletproofsoftware-front",
       "depends_on": {
-        "firststart": {
-          "condition": "service_completed_successfully",
+        "bphome": {
+          "condition": "service_healthy",
           "required": true
         },
         "init": {
@@ -457,12 +555,6 @@
         }
       },
       "entrypoint": null,
-      "environment": {
-        "BP_OLLAMA_URL": ""
-      },
-      "group_add": [
-        "7005"
-      ],
       "healthcheck": {
         "interval": "10s",
         "retries": 6,
@@ -474,6 +566,7 @@
         "timeout": "5s"
       },
       "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-front:dev",
+      "init": true,
       "keys": [
         "build",
         "cap_drop",
@@ -481,10 +574,9 @@
         "container_name",
         "depends_on",
         "entrypoint",
-        "environment",
-        "group_add",
         "healthcheck",
         "image",
+        "init",
         "networks",
         "ports",
         "pull_policy",
@@ -492,13 +584,11 @@
         "restart",
         "security_opt",
         "tmpfs",
-        "user",
-        "volumes"
+        "user"
       ],
       "networks": {
         "edge": null,
-        "internal": null,
-        "work": null
+        "internal": null
       },
       "ports": [
         {
@@ -515,30 +605,9 @@
         "no-new-privileges:true"
       ],
       "tmpfs": [
-        "/run:uid=7200,gid=7200,mode=0700,exec",
         "/tmp"
       ],
-      "user": "7200:7200",
-      "volumes": [
-        {
-          "read_only": true,
-          "source": "secrets",
-          "target": "/secrets/bphome",
-          "type": "volume",
-          "volume": {
-            "subpath": "bphome"
-          }
-        },
-        {
-          "read_only": true,
-          "source": "state",
-          "target": "/state/firststart",
-          "type": "volume",
-          "volume": {
-            "subpath": "firststart"
-          }
-        }
-      ]
+      "user": "7200:7200"
     },
     "init": {
       "build": {
@@ -665,6 +734,12 @@
           "source": "compliance-data",
           "target": "/mnt/volumes/compliance-data",
           "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "bphome-data",
+          "target": "/mnt/volumes/bphome-data",
+          "type": "volume"
         }
       ]
     },
@@ -708,7 +783,7 @@
       },
       "entrypoint": null,
       "environment": {
-        "BP_GATEWAY_ALLOW": "front",
+        "BP_GATEWAY_ALLOW": "bphome",
         "BP_GATEWAY_FORWARD": "8180:5681",
         "BP_SERVICE": "memory"
       },
@@ -808,7 +883,7 @@
       },
       "entrypoint": null,
       "environment": {
-        "BP_GATEWAY_ALLOW": "front",
+        "BP_GATEWAY_ALLOW": "bphome",
         "BP_GATEWAY_FORWARD": "8180:8092",
         "BP_SERVICE": "memory-dashboard"
       },
@@ -969,7 +1044,7 @@
       },
       "entrypoint": null,
       "environment": {
-        "BP_GATEWAY_ALLOW": "front",
+        "BP_GATEWAY_ALLOW": "front,bphome",
         "BP_GATEWAY_FORWARD": "8180:8086",
         "BP_SERVICE": "metrics-engine"
       },
@@ -1216,7 +1291,7 @@
       },
       "entrypoint": null,
       "environment": {
-        "BP_GATEWAY_ALLOW": "front",
+        "BP_GATEWAY_ALLOW": "front,bphome",
         "BP_GATEWAY_FORWARD": "8180:8093",
         "BP_SERVICE": "runtime-security"
       },
@@ -1383,6 +1458,9 @@
         }
       },
       "entrypoint": null,
+      "environment": {
+        "BP_STATE_ALLOW": "bphome"
+      },
       "group_add": [
         "7006"
       ],
@@ -1404,6 +1482,7 @@
         "container_name",
         "depends_on",
         "entrypoint",
+        "environment",
         "group_add",
         "healthcheck",
         "image",
@@ -1449,6 +1528,9 @@
     }
   },
   "volumes": {
+    "bphome-data": {
+      "name": "bulletproofsoftware_bphome-data"
+    },
     "compliance-data": {
       "name": "bulletproofsoftware_compliance-data"
     },

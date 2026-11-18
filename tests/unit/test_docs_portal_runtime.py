@@ -658,14 +658,21 @@ def test_caddy_routes_the_docs_portal_api_to_its_own_gateway():
     """/api/docs-portal/* reaches the portal with the prefix stripped, through the relay of
     docs-portal's own container (docs-portal:8180, which relays to 127.0.0.1:8094 there).
     Caddy adds and relaxes nothing: the portal enforces its own token (X-Docs-Token or a
-    bearer token), which the browser never holds."""
+    bearer token), which the browser never holds. Since the merge of Milestone 3 the route
+    first asks the home app's /auth/ready and drops the browser's Cookie, as every service
+    route does."""
     text = CADDYFILE.read_text()
-    m = re.search(r"^\thandle_path /api/docs-portal/\* \{\n\t\treverse_proxy (\S+)\n\t\}$",
-                  text, re.M)
+    m = re.search(r"^\t\t@docs_portal path /api/docs-portal/\*\n"
+                  r"\t\troute @docs_portal \{\n"
+                  r"\t\t\tforward_auth bphome:8180 \{\n\t\t\t\turi /auth/ready\n"
+                  r"\t\t\t\theader_up X-Bp-Client-Ip \{remote_host\}\n\t\t\t\}\n"
+                  r"\t\t\turi strip_prefix /api/docs-portal\n"
+                  r"\t\t\treverse_proxy (\S+) \{\n\t\t\t\theader_up -Cookie\n"
+                  r"\t\t\t\}\n\t\t\}$", text, re.M)
     assert m, "no /api/docs-portal/* route in the Caddyfile"
     assert m.group(1) == "docs-portal:8180"
-    route = text[text.index("handle_path /api/docs-portal/*"):]
-    route = route[:route.index("\n\t}\n")]
-    assert "header" not in route and "Docs-Token" not in route
+    assert "Docs-Token" not in m.group(0) and text.count("docs-portal:8180") == 1
     # /docs stays the home app's page: the portal's own pages are not routed there.
     assert "handle_path /docs" not in text and "handle /docs" not in text
+    home = re.search(r"^\t\t@home path (.+)$", text, re.M)
+    assert home and "/docs" in home.group(1).split()

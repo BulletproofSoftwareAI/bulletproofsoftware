@@ -271,6 +271,8 @@ repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/plan.md (github.com/Bulle
 > **Owner's answers (2026-11-15) to the spec's "for the owner to check":** (1) `front` keeps Caddy and bphome together on uid 7200 until Milestone 3's spec check; (2) a2a-gateway's audit sink gets a copy of event-router's token through `shared-secrets` (Task 2.7); (3) the Node role image installs the stack's one Python and runs the same gateway (Task 2.2); (4) no per-container `mem_limit` until the per-container figures are measured.
 >
 > **Step A, as built (2026-11-16).** One pull request in three slices: S1 the image (no s6, the gateway as entrypoint with its run mode, restart backoff and single-entry `/healthz/services`, the `services` uid table, the one-service health check, `init: true`); S2 compose and rules (`python-services` becomes `event-router`, the `x-python-service` anchor, the Caddy route, `front`'s dependencies, the light and probe, every test rule in the spec's call 11, the goldens and the docs below); S3 the container tests, `build/measure.py` for per-service containers, the README and the dev notes. The container suite then found that, with event-router no longer waiting for firststart, a hand `docker start` of `front` during a failed first start answered `/healthz` 200 (Revision 7, call 15 had pinned it not 200, which held before only because `python-services` waited for firststart). Fixed by mechanism: a "First start" light, green only when every store step the release's init image ships has its marker `/state/firststart/<name>.done` (call 5's markers; no second flag). `front` mounts that one directory of `state` read-only by subpath, so before first start has ever run Docker refuses to start it, and the runner makes the directory 0755 and the markers 0644 (the volume root stays 0700, the log 0600). The step names are a constant in the home app that a test pins to the init image's steps, so an upgrade that adds a step reads red until the step has run. Not chosen: probing what the steps produce (the kill lands after the Qdrant step's work and before its marker, so the collection already exists). An independent review then failed two points, both fixed. First, the gateway self-check accepted any HTTP answer through the relay, so a relay to the gateway's own health port passed. Each service now declares, in `/opt/bp/services/<svc>/data/probe`, the path, the statuses and a body marker only it answers. The check is red for anything else, and the gateway refuses a forward target that is one of its own ports. Second, a timed-out `/healthz` check could outlive its limit. Every check the gateway or `healthcheck` runs is now the leader of its own process group, which gets SIGTERM then SIGKILL at the limit, and is killed when the check exits. `healthcheck` uses Task 2.1's `run-bounded`, copied byte for byte. A third review found that a process a run detached into a new session survived its run, and that `/healthz` stayed green on it while the child crash-looped. Health is now the current child's: `/healthz`, the new `/healthz/child` and the container health check are red, and `/healthz/services` is amber, until the running child has run 5 s, or 60 s after a short run. On Linux the gateway is a child subreaper, so it ends and reaps such processes before each restart and at shutdown. It also refuses a restart while anything answers on the service's loopback port. Unlike Task 2.1's accepted residual (a one-shot store check that detaches), this covers the long-running service child. A fourth review found two more. First, `/healthz/services`, which the home app trusts for the light, ran only the service's own check, so it was green while the relay reached nothing. Every health surface now answers from one verdict in the gateway: the current child has settled, the service's check passes, and the relay probe reaches the service through the gateway's own relay. `/healthz`, `/healthz/child` and `/healthz/services` answer from it, and Docker's check asks `/healthz`. Second, no secret reader checked a file's mode, so a token others could read was used. Every secret file is now read through one reader, `secretfile.py`, shipped next to `lib/secret` and byte for byte in the home app and the workspace image. It opens with `O_NOFOLLOW`, and on that descriptor refuses anything but a regular file and any mode with a bit for others or group write (group read is allowed), before it reads. The vendor stores still read their secrets with `cat` in compose; that is listed as not moved. A fifth review found two more. First, event-router's check sent its token wherever `BP_EVENT_ROUTER_URL` pointed, so another loopback listener that mimicked `/health` and the 401 received it. The variable is gone: the check's destination is a constant, `127.0.0.1:8085`, and the launcher binds the same constant. The workspace health check and its exporter got the same treatment (`127.0.0.1:8300`, `BP_STATE_PORT` and `BP_STATE_LISTEN` gone). Every other sender in the images and the home app already had a fixed destination. Second, the reader's `O_NOFOLLOW` covered only the file's own directory, and `os.open()` followed a link in any earlier component. The reader now walks the path from `/` one directory at a time, each opened relative to its parent with `O_NOFOLLOW`, and refuses `..` and relative paths. `lib/secret`'s write forms ask the same walk of the secrets root before they act on any path. In every role image, with compose's mounts, no secret path has a link: `/secrets` is an image directory and `/secrets/<svc>` is the volume's subpath mount. Step B branches add a `data/probe` per service, and give each check and launcher a fixed destination. The test rules changed, each with its reason, are listed in `docs/rev8-step-a-test-rules.md`. The facts measured before building on them are in `docs/base-images.md` ("One container per service (plan Revision 8, step A)").
+>
+> **Milestone 3, slice S1, as built (2026-11-17).** Owner's answer (1) above is used up: `front` is Caddy alone (uid 7200, no s6) and the home app is the container `bphome`, a service of the `-python-services` image (uid 7108) behind `stack-gateway`, reached by `front` only. Where earlier revisions say the home app runs in `-front`, read `-bphome`. Spec: `_handoff/2026-11-17/installer/spec-m3-setup-login.md`, section 3; changed test rules: `docs/m3-test-rules.md`.
 
 > [!important] Revision 9 (2026-11-17): release one is the core; Code Hardener and the scheduler wait; Milestone 4 gains four tasks; read after Revision 8
 > **Owner rulings (2026-11-17).** The owner: "lets hold back on codehardener at the moment, prioritize development efforts that will allow us to release core components faster" and "I want the dashboard, memory, conductors, orchestrator, etc...". Then, through AskUserQuestion: "Core, scheduler deferred too". Not chosen: core with the scheduler kept (the recommendation); only Code Hardener out. Earlier the same day, on the ADLC review in the program plan ("Bulletproof: live up to the name", section 12): "Amend, and 4 into release one", which puts rows W2-11, W2-13, W2-15 (the hook) and W2-17 (the workspace) into Milestone 4. That section's "Release one keeps Code Hardener" ("Keep it in release one") was superseded the same evening by the ruling above (program plan, section 13). Where this revision and an earlier one differ, this one wins. "Deferred" below means release two: the task text stays, marked in place, and nothing is deleted.
@@ -861,12 +863,28 @@ Package `home/bphome`, run as user `bphome` on `127.0.0.1:8001`. Caddy sends `/`
 
 ### Task 3.1: Setup-only mode and the setup page
 
+> **Note, 2026-11-17 (as built).** "Setup complete" is the admin record
+> `/data/bphome/admin.json` on the new `bphome-data` volume plus every first-start marker, not
+> `/data/state/setup-complete` (the `state` volume has one writer, firststart). `/setup` reads
+> the markers in `/state/firststart`, not the log. `bphome` and `front` start before first start
+> has finished; the home app's own gate keeps everything but `/setup` closed, and the service
+> API routes answer 503 until setup is complete. The form is Task 3.3. Rules and reasons:
+> `docs/m3-test-rules.md`, "Task 3.1".
+
 - Until `/data/state/setup-complete` exists, Caddy routes everything to `/setup`. `/setup` shows first-start progress (reading `/data/state/firststart`), then the form.
 - Tests (home unit tests plus container tests):
   - `test_all_paths_redirect_to_setup_before_complete`;
   - `test_setup_shows_progress`.
 
 ### Task 3.2: Admin account and login with TOTP
+
+> **Note, 2026-11-17 (as built).** The admin is one write-once record,
+> `/data/bphome/admin.json`, not `/data/home/users.json`. `create_admin` is two calls,
+> `begin_enrollment` and `finish_enrollment`, so a code is confirmed before anything is stored;
+> `verify` also takes the time. Sessions are a signed id in a cookie plus a table in memory: a
+> restart of `bphome` signs everyone out. `Secure` is never set in this release (plain HTTP on
+> 127.0.0.1; Task 3.7 is out). The POST routes, the form checks and CSP `form-action 'self'`
+> arrive here, not in Milestone 5. Rules and reasons: `docs/m3-test-rules.md`, "Task 3.2".
 
 - `bphome.auth`:
   - `create_admin(password: str) -> totp_secret: str` (argon2id hash stored in `/data/home/users.json`);
@@ -880,6 +898,14 @@ Package `home/bphome`, run as user `bphome` on `127.0.0.1:8001`. Caddy sends `/`
   - `test_failed_login_logged`.
 
 ### Task 3.3: Setup form
+
+> **Note, 2026-11-17 (as built).** The form is two steps on `/setup`: the password (twice) and
+> the Ollama address, then one page that shows the new TOTP key once (a QR code drawn in the
+> app, and text) with what the Ollama has, and takes a code. There is one QR code: the home
+> app's own (Task 3.4 is not built). An Ollama that does not answer blocks setup; a missing
+> model does not. The home app's container joins `edge` for that one check. Changing the
+> address later and a lost authenticator are two commands, `bphome-admin ollama-url` and
+> `bphome-admin reset` (README). Rules and reasons: `docs/m3-test-rules.md`, "Task 3.3".
 
 The form has three inputs:
 - **Admin password:** at least 12 characters, rejected if in `placeholders.txt`.
@@ -903,12 +929,16 @@ For each of the bpcd portal, the memory dashboard, the economics dashboard, docs
 - `test_<svc>_reachable_after_home_login_without_second_login`;
 - `test_<svc>_rejects_forged_header_from_outside`: a request carrying the trust header from outside Caddy is refused.
 
+> **Note, 2026-11-17.** `docs/trust.md` exists as a record: none of the three release-one services is in the stack yet, so no trust is built and each row reads "to decide when the service lands", with the reason. It also lists what already holds (Caddy removes `X-Bp-*`, `/auth/*` is not routable, the home app's pages are behind the session gate) and what does not (the two service APIs are routed without a session).
+
 ### Task 3.5: Health lights
 
 - `bphome.health.collect() -> list[Light]`, where each `Light` has `name`, `state` (green, amber or red) and `reason`. It runs every `data/check` with a 5 s timeout. Ollama gets its own light.
 - Tests:
   - `test_lights_all_green_after_setup`;
   - `test_ollama_down_turns_amber_not_crash` (Review Focus 2): stop the stub Ollama; the memory and validation-gate lights turn amber with the fix line, and no service restarts more than once in 60 s.
+
+> **Note, 2026-11-17 (as built; `docs/m3-test-rules.md`, "Task 3.5").** What differs from the text above: (1) `bphome.health.collect()` is a thin function over the page's existing view of the collector's cache (`app.view`); the checks run in the collector that exists since Task 1.7, every 10 s, not on a call. (2) The limit of the service lights stays the collector's 4 s; only the Ollama check has 5 s, its own limit. (3) The Ollama light is never red and `/healthz` does not count it: `/healthz` is the stack's own answer, and an Ollama outage degrades. (4) memory and validation-gate are not in the stack on this branch, so the table of lights that need the Ollama (`lights.NEEDS`) has their rows and no light to turn amber yet; `test_ollama_down_turns_amber_not_crash` checks the Ollama light and every light of the table that exists. (5) The fix lines name `bphome-admin ollama-url` and `ollama pull <model>`, never a settings page (Revision 9, open call 12, option a).
 
 ### Task 3.6: Settings page
 

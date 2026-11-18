@@ -383,10 +383,12 @@ def test_services_table_lists_every_shipped_service_with_its_own_uid():
     """Call 2: one row per service, ``<service> <uid>``, in the Python image's 7100 range,
     no uid twice, and exactly the services that ship a directory under /opt/bp/services."""
     table = services_table()
-    # Task 2.2, M8: memory-dashboard 7106 (the row the header reserves for it).
+    # Task 2.2, M8: memory-dashboard 7106 (the row the header reserves for it). bphome, the
+    # home app, joined the image in Milestone 3 (slice S1) with the uid after the reserved
+    # Milestone 2 rows (7107 stays scheduler's).
     assert table == {"event-router": "7100", "a2a-gateway": "7101", "runtime-security": "7102",
                      "metrics-engine": "7103", "compliance": "7104", "docs-portal": "7105",
-                     "memory-dashboard": "7106"}
+                     "memory-dashboard": "7106", "bphome": "7108"}
     assert len(set(table.values())) == len(table)
     for name, uid in table.items():
         assert re.fullmatch(r"[a-z0-9][a-z0-9-]*", name), name
@@ -408,8 +410,8 @@ def test_each_service_ships_its_run_and_its_check():
 
 
 def test_the_image_has_no_s6():
-    """Call 1: the image drops s6-overlay; front keeps its own (tests/unit/test_dockerfiles.py
-    and tests/container/test_images.py)."""
+    """Call 1: the image drops s6-overlay. Since Milestone 3 (slice S1) front has none
+    either (tests/unit/test_front_home_split.py and tests/container/test_images.py)."""
     assert not (ROOTFS / "etc" / "s6-overlay").exists()
     text = (IMAGE / "Dockerfile").read_text()
     code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))

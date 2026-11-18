@@ -25,3 +25,6 @@ state 7000 7000 0700
 # container as its uid (plan Revision 8, call 2).
 runtime-security-data 7102 7102 0750
 compliance-data 7104 7104 0750
+# /data/bphome (Task 3.1; Milestone 3 spec 2.3): the home app's data, the admin record
+# first of all, as the home app's uid; nothing else reads it.
+bphome-data 7108 7108 0700

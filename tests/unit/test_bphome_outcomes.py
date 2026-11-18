@@ -32,7 +32,8 @@ from bphome.collector import Collector, Result, Source  # noqa: E402
 from bphome.lights import LIGHTS  # noqa: E402
 from bphome.project import ProjectCache  # noqa: E402
 from bphome.secrets import SecretStore  # noqa: E402
-from test_bphome import Clock, Fake, FakeServer, free_port, http, lights_of  # noqa: E402
+from test_bphome import (Clock, Fake, FakeServer, cheap_hasher, free_port, http,  # noqa: E402
+                         lights_of, open_gate, signed_in)
 
 TOKEN = "M" * 20 + "-metrics-api-EXAMPLE"
 
@@ -73,7 +74,7 @@ def store(tmp_path) -> SecretStore:
 
 
 @pytest.fixture
-def home(store):
+def home(store, tmp_path):
     """(client, collector, clock, fakes, cache): every light green, the outcomes source fake."""
     clock = Clock()
     cache = outcomes.OutcomesCache()
@@ -88,10 +89,13 @@ def home(store):
     fakes = {"lights": Fake(light_names), outcomes.KEY: Fake((outcomes.KEY,), fetch)}
     sources = [Source(k, f.lights, f) for k, f in fakes.items()]
     collector = Collector(sources, store, clock=clock)
+    # Milestone 3: the pages are served once setup is complete, with a session.
+    gate = open_gate(tmp_path)
     app = home_app.create_app(collector, clock=clock, start_collector=False,
-                              project=ProjectCache(), outcomes=cache)
+                              project=ProjectCache(), outcomes=cache, gate=gate,
+                              hasher=cheap_hasher())
     fakes["next"] = nxt
-    return TestClient(app), collector, clock, fakes, cache
+    return signed_in(app, clock), collector, clock, fakes, cache
 
 
 def run_round(collector: Collector) -> None:

@@ -372,12 +372,15 @@ def test_front_healthcheck_fails_closed():
 
 
 def test_long_running_roles_start_their_supervisor_or_server():
-    """-front runs s6-overlay's /init (Task 1.7, plan Revision 6, call 3), and s6 runs
-    Caddy on its Caddyfile and bphome; -python-services runs its gateway, which starts
-    BP_SERVICE's run script as its one child (plan Revision 8, call 1; docker-init is
-    PID 1 through compose's init: true); the placeholder start scripts are gone."""
+    """-front runs Caddy on its Caddyfile, and nothing else (Milestone 3, slice S1: no s6,
+    no home app); -python-services runs its gateway, which starts BP_SERVICE's run script as
+    its one child (plan Revision 8, call 1; docker-init is PID 1 through compose's
+    init: true), and bphome, the home app, is one of its services; the placeholder start
+    scripts are gone."""
     images = own_images()
-    want = {"python-services": '["/opt/bp/libexec/stack-gateway"]', "front": '["/init"]',
+    want = {"python-services": '["/opt/bp/libexec/stack-gateway"]',
+            "front": '["/usr/bin/caddy","run","--config","/etc/caddy/Caddyfile","--adapter",'
+                     '"caddyfile"]',
             "node-services": '["/opt/bp/libexec/stack-gateway"]',
             "workspace": '["/opt/bp/libexec/bp-project-state"]'}
     for role, entrypoint in want.items():
@@ -392,33 +395,41 @@ def test_long_running_roles_start_their_supervisor_or_server():
                                    "caddyfile"], entrypoint="/usr/bin/caddy",
                      env={"HOME": "/tmp", "XDG_CONFIG_HOME": "/tmp/c", "XDG_DATA_HOME": "/tmp/d"})
     assert proc.returncode == 0 and "Valid configuration" in proc.stdout + proc.stderr, proc
-    proc = run_image(image, user, ["-c", "ls /etc/s6-overlay/user-bundles.d/user/contents.d; "
-                                         "tail -n 1 /etc/s6-overlay/s6-rc.d/caddy/run; "
-                                         "tail -n 1 /etc/s6-overlay/s6-rc.d/bphome/run; "
-                                         "tail -n 1 /etc/s6-overlay/s6-rc.d/ollama-relay/run"])
+    # Nothing of s6, and nothing of the home app, is left in -front. The one `venv` that
+    # stays is the standard library's own module of that name, part of the base's Python
+    # (found by the first container run of this test, 2026-11-17): it is no virtual
+    # environment, so exactly that path is excepted and any other `venv` still fails.
+    proc = run_image(image, user, ["-c",
+                                   "find / -xdev \\( -name 's6*' -o -name 'execline*' -o -name "
+                                   "'bphome*' -o -name 'venv' -o -name '*.woff2' \\) "
+                                   "-not -path '/proc/*' -not -path '/usr/lib/python3.14/venv' "
+                                   "2>/dev/null; "
+                                   "for p in /init /package /command /etc/s6-overlay /run/service "
+                                   "/opt/bp/libexec /opt/bp/home /opt/bp/bphome /opt/bp/services; "
+                                   "do test -e $p && echo present $p; done; echo end"])
+    assert proc.stdout == "end\n", f"left in the front image:\n{proc.stdout}"
+    # The home app is a service of -python-services: its run script, launcher and venv.
+    image, user = images["python-services"]
+    proc = run_image(image, user, ["-c", "tail -n 1 /opt/bp/services/bphome/run; "
+                                         "head -n 1 /opt/bp/libexec/bphome-serve; "
+                                         "test -x /opt/bp/bphome/venv/bin/python3 && echo venv; "
+                                         "test -f /opt/bp/bphome/app/bphome/app.py && echo app"])
     assert proc.stdout.split("\n") == [
-        "bphome", "caddy", "ollama-relay",
-        "exec /usr/bin/caddy run --config /etc/caddy/Caddyfile --adapter caddyfile",
-        "exec /opt/bp/libexec/bphome-serve",
-        "exec /usr/bin/env -i PATH=/usr/bin:/bin /opt/bp/libexec/ollama-relay", ""], proc.stdout
+        "exec /opt/bp/libexec/bphome-serve", "#!/opt/bp/bphome/venv/bin/python3 -I", "venv",
+        "app", ""], proc.stdout
 
 
 def test_pinned_third_party_versions_are_what_ships():
-    """s6-overlay is the version build/third-party.lock pins (-front only since plan
-    Revision 8, step A; -python-services has no s6); Caddy is the version
-    build/caddy/go.mod pins, built from source with the locked Go and the fixed
-    modules, and the runtime image carries no Go toolchain."""
+    """Caddy is the version build/caddy/go.mod pins, built from source with the locked Go
+    and the fixed modules, and the runtime image carries no Go toolchain. The home app's
+    fonts, from build/third-party.lock, are in -python-services with it. (No image carries
+    s6-overlay since Milestone 3, slice S1; test_long_running_roles_start_their_supervisor_
+    or_server and test_python_services_image_has_no_s6_and_one_user_per_service check that.)"""
     import tomllib
     lock = tomllib.loads((REPO_ROOT / "build" / "third-party.lock").read_text())
     caddy_ver = re.search(r"^require github\.com/caddyserver/caddy/v2 v(\S+)$",
                           (REPO_ROOT / "build" / "caddy" / "go.mod").read_text(), re.M)[1]
     images = own_images()
-    # s6-overlay-[0-9]*: the overlay itself, not its s6-overlay-helpers package.
-    for role in ("front",):
-        image, user = images[role]
-        proc = run_image(image, user, ["-c", "ls -d /package/admin/s6-overlay-[0-9]*"])
-        assert proc.stdout.split() == [
-            f"/package/admin/s6-overlay-{lock['s6-overlay']['version']}"], (role, proc)
     image, user = images["front"]
     proc = run_image(image, user, ["version"], entrypoint="/usr/bin/caddy")
     assert proc.stdout.startswith(f"v{caddy_ver} "), proc.stdout
@@ -440,8 +451,9 @@ def test_pinned_third_party_versions_are_what_ships():
                                          "test -f /usr/share/licenses/go/LICENSE && echo go-license"])
     assert proc.stdout.split() == ["go-license"], proc.stdout
     # The self-hosted fonts (plan Revision 6, call 14): the five WOFF2 files the stylesheet
-    # names, each a WOFF2 file, and the SIL OFL 1.1 of both packages.
-    proc = run_image(image, user, ["-c", "cd /opt/bp/home/app/bphome/static/fonts && "
+    # names, each a WOFF2 file, and the SIL OFL 1.1 of both packages, in the home app's image.
+    image, user = images["python-services"]
+    proc = run_image(image, user, ["-c", "cd /opt/bp/bphome/app/bphome/static/fonts && "
                                          "for f in *; do printf '%s %s\\n' \"$f\" \"$(head -c 4 \"$f\")\"; done; "
                                          "head -n 9 /usr/share/licenses/ibm-plex-sans/LICENSE.txt "
                                          "/usr/share/licenses/ibm-plex-sans-condensed/LICENSE.txt "

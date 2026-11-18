@@ -31,6 +31,8 @@ services:
     pull_policy: never
   memory-dashboard:
     pull_policy: never
+  bphome:
+    pull_policy: never
   workspace:
     pull_policy: never
   front:

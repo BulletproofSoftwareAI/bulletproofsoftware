@@ -508,7 +508,7 @@ def test_the_band_carries_no_token(home, secrets_dir, tmp_path):
         mtime=clock.t)
     seed(home, scan(tmp_path))
     run_round(collector)
-    for path in ("/", "/system", "/healthz", "/healthz/front", "/project"):
+    for path in ("/", "/system", "/healthz", "/healthz/home", "/project"):
         r = client.get(path)
         assert token not in r.text and token not in json.dumps(dict(r.headers)), path
         # The token has the shape of a status word: no lowered copy of it is shown either.

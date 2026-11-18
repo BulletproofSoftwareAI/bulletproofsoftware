@@ -20,6 +20,7 @@ import http.server
 import json
 import re
 import sys
+import tempfile
 import threading
 from pathlib import Path
 
@@ -34,6 +35,7 @@ from bphome import probes  # noqa: E402
 from bphome.collector import Collector  # noqa: E402
 from bphome.project import ProjectCache  # noqa: E402
 from bphome.secrets import SecretStore  # noqa: E402
+from test_bphome import cheap_hasher, open_gate, signed_in  # noqa: E402
 
 try:
     from bphome import memory  # noqa: E402
@@ -122,9 +124,12 @@ class Panel:
         self.source = memory.memory_source(self.store, self.cache, clock=self.clock,
                                            host="127.0.0.1", port=port)
         collector = Collector([], self.store, clock=self.clock)
+        # Milestone 3: the pages are served once setup is complete, with a session.
+        gate = open_gate(Path(tempfile.mkdtemp(dir=secrets_dir.parent)))
         app = home_app.create_app(collector, clock=self.clock, start_collector=False,
-                                  project=ProjectCache(), memory=self.cache)
-        self.client = TestClient(app)
+                                  project=ProjectCache(), memory=self.cache, gate=gate,
+                                  hasher=cheap_hasher())
+        self.client = signed_in(app, self.clock)
 
     def ask(self) -> None:
         assert asyncio.run(self.source.fn()) == {}
@@ -321,10 +326,14 @@ def test_the_probe_never_raises(panel, dashboard, monkeypatch):
     assert state_of(html) == "down" and "BACKEND-TEXT" not in html
 
 
-def test_without_a_cache_the_panel_says_not_installed(secrets_dir):
+def test_without_a_cache_the_panel_says_not_installed(secrets_dir, tmp_path):
     store = SecretStore(secrets_dir)
-    app = home_app.create_app(Collector([], store), start_collector=False)
-    page = TestClient(app).get("/").text
+    clock = Clock()
+    app = home_app.create_app(Collector([], store, clock=clock), clock=clock,
+                              start_collector=False, gate=open_gate(tmp_path),
+                              hasher=cheap_hasher())
+    page = signed_in(app, clock).get("/").text
+    assert 'data-panel="memory"' in page, "not the overview"
     m = re.search(r'data-panel="memory".*?</section>', page, re.S)
     assert "Not installed in this build" in m.group(0)
 

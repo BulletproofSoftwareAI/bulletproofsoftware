@@ -85,9 +85,11 @@ def test_docs_portal_light_red_with_its_reason_and_fix_and_the_rest_unchanged(ho
     assert f'<span class="fix">Fix: {FIX}</span>' in light["body"]
     for name in set(NAMES) - {"docs-portal"}:
         assert lights[name]["word"] == before[name]["word"] == "Healthy", name
+    # /healthz is one line, names only (Milestone 3, open call 10); the reason is on
+    # System, asserted above.
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert f"docs-portal: down: {DOWN}" in r.text.splitlines()
+    assert r.text == "healthz: 14 of 15 services healthy; not healthy: docs-portal\n"
 
 
 def test_docs_panel_shows_the_portal_live(home):

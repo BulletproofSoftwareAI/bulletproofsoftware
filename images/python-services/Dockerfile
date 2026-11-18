@@ -1,6 +1,8 @@
 # bulletproofsoftware-python-services: the role image of every Python 3.14 service
 # container (event-router first, Task 1.5; a2a-gateway, Task 2.7;
-# runtime-security, Task 2.8; the rest in Milestone 2). Since plan Revision 8 each service runs in its own container, all
+# runtime-security, Task 2.8; the rest in Milestone 2; bphome, the home app, since
+# Milestone 3's slice S1, when it left the front container). Since plan Revision 8
+# each service runs in its own container, all
 # started from this one image:
 # compose names the service (BP_SERVICE) and its uid, and stack-gateway, the
 # entrypoint, runs that one service as its child. There is no supervisor in the image;
@@ -8,7 +10,8 @@
 #
 # Build: stage the component sources, then build (compose passes the named
 # contexts "bpbuild" = build/, "bpinit" = images/init/rootfs for the shared
-# secret helper, "bpcomponents" = .build/components):
+# secret helper, "bpcomponents" = .build/components, "bphome" = home/ for the home
+# app's package and its lock):
 #   python3 build/stage_component.py event-router
 #   python3 build/stage_component.py a2a-gateway
 #   python3 build/stage_component.py runtime-security
@@ -20,14 +23,16 @@
 # By hand:
 #   docker buildx build --build-context bpbuild=build \
 #     --build-context bpinit=images/init/rootfs \
-#     --build-context bpcomponents=.build/components images/python-services
+#     --build-context bpcomponents=.build/components \
+#     --build-context bphome=home images/python-services
 #
 # Base: the stack's one base, Wolfi (cgr.dev/chainguard/wolfi-base), pinned by
 # digest, with the one Python runtime installed from build/wolfi-python.lock
 # (docs/base-images.md) and, in this role only, WeasyPrint's Pango and fonts from
 # build/wolfi-weasyprint.lock (docs-portal's PDF export, Task 2.10, and compliance's
-# sealed documents, Task 2.3). Python packages
-# are pinned by version and wheel SHA-256 in build/components/*.requirements.txt.
+# sealed documents, Task 2.3). Python packages are pinned by version and wheel SHA-256
+# in build/components/*.requirements.txt and, for the home app, home/requirements.txt
+# (the same pins and hashes where the two share a package; plan Revision 6, call 10).
 
 # --- builder: the venvs; pip lives only here -----------------------------------
 FROM cgr.dev/chainguard/wolfi-base:latest@sha256:d69a74aa929a006d05880a9287fbbf89aa278d55d7239955331f239122824ba6 AS builder
@@ -100,6 +105,72 @@ RUN --mount=type=bind,from=bpcomponents,source=compliance,target=/tmp/bp-src/com
     sh /tmp/bp-build/components/compliance.sh /tmp/bp-src/compliance /opt/bp/compliance \
       "$COMPLIANCE_COMMIT" /tmp/bp-build
 
+# bphome, the home app (Task 1.7; Milestone 3, slice S1: built here, not in the front
+# image, which is Caddy alone). It is this repo's own code (home/), not a component, so
+# there is no commit to pin: the named context "bphome" is the tree being built.
+# The venv: wheels only, every one checked against its SHA-256, no dependency pip would
+# pick by itself; then pip check, then pip itself is removed. The venv holds native
+# wheels (pydantic-core, markupsafe) for TARGETARCH, which this stage runs on.
+# cffi (argon2-cffi needs it) ships cffi/setuptools_ext.py, a hook for building C extensions
+# with setuptools: nothing at run time imports it and there is no setuptools here, so the
+# file is removed and the leftover check below stays as it was (no name is excused). The
+# import check further down makes one hash, so a cffi that needed the file would fail there.
+RUN --mount=type=bind,from=bphome,source=requirements.txt,target=/tmp/bp-home/requirements.txt \
+    set -eu; \
+    python3 -I -m venv /opt/bp/bphome/venv; \
+    py=/opt/bp/bphome/venv/bin/python3; \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_INPUT=1 "$py" -I -m pip install --no-cache-dir \
+      --require-hashes --only-binary=:all: --no-deps -r /tmp/bp-home/requirements.txt; \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 "$py" -I -m pip check; \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 "$py" -I -m pip uninstall --yes pip; \
+    [ -f /opt/bp/bphome/venv/lib/python3.14/site-packages/cffi/setuptools_ext.py ] \
+      || { echo "cffi/setuptools_ext.py is not where it was: read cffi again" >&2; exit 1; }; \
+    rm -f /opt/bp/bphome/venv/lib/python3.14/site-packages/cffi/setuptools_ext.py \
+      /opt/bp/bphome/venv/lib/python3.14/site-packages/cffi/__pycache__/setuptools_ext.*.pyc; \
+    left=$(find /opt/bp/bphome/venv \( -name pip -o -name 'pip[0-9]*' -o -name 'pip-*' \
+      -o -name 'setuptools*' \) -print); \
+    [ -z "$left" ] || { echo "pip is still in the venv: $left" >&2; exit 1; }
+COPY --from=bphome bphome /opt/bp/bphome/app/bphome
+
+# The home app's fonts (plan Revision 6, call 14): IBM Plex Sans and IBM Plex Sans
+# Condensed 1.1.0, from their npm registry tarballs, each checked against its SHA-256
+# in build/third-party.lock before anything is extracted. Only the WOFF2 files the
+# stylesheet names, unmodified, go to the app's static folder, and the SIL OFL 1.1
+# licence of each package to /usr/share/licenses.
+RUN --mount=type=bind,from=bpbuild,source=fetch_verified.py,target=/tmp/bp-build/fetch_verified.py \
+    --mount=type=bind,from=bpbuild,source=third-party.lock,target=/tmp/bp-build/third-party.lock \
+    set -eu; W=package/fonts/complete/woff2; \
+    python3 -I /tmp/bp-build/fetch_verified.py /tmp/bp-build/third-party.lock plex-sans "$TARGETARCH" /tmp/fonts/plex-sans \
+      --member package/LICENSE.txt --member $W/IBMPlexSans-Regular.woff2 --member $W/IBMPlexSans-Medium.woff2 \
+      --member $W/IBMPlexSans-SemiBold.woff2 --member $W/IBMPlexSans-Bold.woff2; \
+    python3 -I /tmp/bp-build/fetch_verified.py /tmp/bp-build/third-party.lock plex-sans-condensed "$TARGETARCH" /tmp/fonts/plex-sans-condensed \
+      --member package/LICENSE.txt --member $W/IBMPlexSansCondensed-SemiBold.woff2; \
+    mkdir /opt/bp/bphome/app/bphome/static/fonts; \
+    for pkg in plex-sans plex-sans-condensed; do \
+      grep -q '^SIL OPEN FONT LICENSE Version 1.1 ' "/tmp/fonts/$pkg/package/LICENSE.txt" \
+        || { echo "$pkg: the licence is not the SIL OFL 1.1" >&2; exit 1; }; \
+      mkdir -p "/fonts/licenses/ibm-$pkg"; \
+      cp "/tmp/fonts/$pkg/package/LICENSE.txt" "/fonts/licenses/ibm-$pkg/LICENSE.txt"; \
+      cp "/tmp/fonts/$pkg/$W/"*.woff2 /opt/bp/bphome/app/bphome/static/fonts/; \
+    done; \
+    for f in /opt/bp/bphome/app/bphome/static/fonts/*.woff2; do \
+      [ "$(head -c 4 "$f")" = wOF2 ] || { echo "not a WOFF2 file: $f" >&2; exit 1; }; \
+    done; \
+    [ "$(ls /opt/bp/bphome/app/bphome/static/fonts | wc -l)" -eq 5 ] || { echo "expected 5 fonts" >&2; exit 1; }
+# The app is byte-compiled and must import with the venv's Python. Sign-in (Task 3.2)
+# needs argon2-cffi, whose bindings are a native wheel over cffi: both are imported and one
+# small hash is made and verified, so a wheel that installs but cannot load fails here.
+# The setup form (Task 3.3) draws its QR code with segno: imported, and one code is drawn.
+RUN set -eu; py=/opt/bp/bphome/venv/bin/python3; \
+    "$py" -I -m compileall -q /opt/bp/bphome/app /opt/bp/bphome/venv/lib >/dev/null; \
+    cd / && "$py" -I -c "import sys; sys.path.insert(0, '/opt/bp/bphome/app'); \
+import argon2, cffi, segno, bphome.app, bphome.admin, bphome.setupform, fastapi, jinja2, pg8000, uvicorn; \
+h = argon2.PasswordHasher(time_cost=1, memory_cost=8, parallelism=1); \
+assert h.verify(h.hash('import check'), 'import check'); \
+assert bphome.setupform.qr_svg('otpauth://totp/import:check').startswith('<svg '); \
+print('builder: bphome imports; fastapi', fastapi.__version__, '; pg8000', pg8000.__version__, \
+'; cffi', cffi.__version__, '; argon2 hashes; segno', segno.__version__, 'draws')"
+
 # --- runtime -------------------------------------------------------------------
 FROM cgr.dev/chainguard/wolfi-base:latest@sha256:d69a74aa929a006d05880a9287fbbf89aa278d55d7239955331f239122824ba6
 
@@ -148,8 +219,9 @@ RUN set -eu; python3 -I -c 'import os; [os.utime(d, ns=(os.stat(d).st_mtime_ns /
     python3 -I -c 'import os, sys; bad = [d for d, _, _ in os.walk("/usr/share/fonts") if os.stat(d).st_mtime_ns % 10**9]; sys.exit("font directories with a fractional mtime: %s" % bad if bad else 0)'; \
     python3 -I -c 'import os, subprocess, sys; os.setgroups([]); os.setgid(65534); os.setuid(65534); r = subprocess.run(["fc-list"], capture_output=True, text=True, env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent"}); ok = r.returncode == 0 and not r.stderr and "Liberation Sans" in r.stdout; sys.exit(0 if ok else "fontconfig as an unprivileged user: exit %d, stderr %r" % (r.returncode, r.stderr[:300]))'
 
-# event-router, a2a-gateway, runtime-security, metrics-engine, docs-portal, memory-dashboard
-# and compliance (each its own venv, without pip), and the shared secret helper with its
+# event-router, a2a-gateway, runtime-security, metrics-engine, docs-portal, memory-dashboard,
+# compliance and bphome (each its own venv, without pip; bphome's app with its fonts,
+# and the fonts' licences), and the shared secret helper with its
 # reader (secretfile.py, which the helper runs for every read; step A review 4) and its
 # placeholder list (the one copy lives in the init image's rootfs).
 COPY --from=builder /opt/bp/event-router /opt/bp/event-router
@@ -159,6 +231,8 @@ COPY --from=builder /opt/bp/metrics-engine /opt/bp/metrics-engine
 COPY --from=builder /opt/bp/docs-portal /opt/bp/docs-portal
 COPY --from=builder /opt/bp/memory-dashboard /opt/bp/memory-dashboard
 COPY --from=builder /opt/bp/compliance /opt/bp/compliance
+COPY --from=builder /opt/bp/bphome /opt/bp/bphome
+COPY --from=builder /fonts/licenses/ /usr/share/licenses/
 COPY --from=bpinit opt/bp/lib/secret /opt/bp/lib/secret
 COPY --from=bpinit opt/bp/lib/secretfile.py /opt/bp/lib/secretfile.py
 COPY --from=bpinit opt/bp/etc/placeholders.txt /opt/bp/etc/placeholders.txt
@@ -227,7 +301,9 @@ RUN set -eu; \
              /opt/bp/runtime-security/venv/bin/python3 \
              /opt/bp/metrics-engine/venv/bin/python3 /opt/bp/docs-portal/venv/bin/python3 \
              /opt/bp/memory-dashboard/venv/bin/python3 \
-             /opt/bp/compliance/venv/bin/python3 /opt/bp/compliance/venv/bin/bpcd; do \
+             /opt/bp/compliance/venv/bin/python3 /opt/bp/compliance/venv/bin/bpcd \
+             /opt/bp/bphome/venv/bin/python3 /opt/bp/libexec/bphome-serve \
+             /opt/bp/libexec/bphome-admin; do \
       [ -x "$f" ] || { echo "missing or not executable: $f" >&2; exit 1; }; \
     done; \
     left=$(find / -xdev \( -name pip -o -name 'pip[0-9]*' -o -name 'pip-*' -o -name setuptools \
@@ -235,6 +311,13 @@ RUN set -eu; \
       -o -name '*.whl' \) -not -path '/proc/*' -not -path '/sys/*') \
       || { echo "the pip search failed" >&2; exit 1; }; \
     if [ -n "$left" ]; then echo "left behind: $left" >&2; exit 1; fi; \
+    cd / && /opt/bp/bphome/venv/bin/python3 -I -B -c "import sys; \
+sys.path.insert(0, '/opt/bp/bphome/app'); import argon2, cffi, segno, bphome.app, bphome.admin, bphome.setupform; \
+h = argon2.PasswordHasher(time_cost=1, memory_cost=8, parallelism=1); \
+assert h.verify(h.hash('import check'), 'import check'); \
+assert bphome.setupform.qr_svg('otpauth://totp/import:check').startswith('<svg '); \
+assert bphome.setupform.read_placeholders(); \
+print('runtime: bphome imports; argon2 hashes; segno draws; the placeholder list reads')"; \
     while read -r svc uid rest; do \
       case $svc in '' | '#'*) continue ;; esac; \
       writable=$(find /opt/bp -xdev \( -user "$uid" -o -perm -0002 \
@@ -242,6 +325,12 @@ RUN set -eu; \
         || { echo "the ownership search failed" >&2; exit 1; }; \
       if [ -n "$writable" ]; then echo "writable by $svc ($uid): $writable" >&2; exit 1; fi; \
     done < /opt/bp/etc/services
+
+# The home app's data directory (Task 3.1; Milestone 3 spec 2.3), the mount point of the
+# bphome-data volume: its uid alone, 0700, the row in the init image's volume-owners. init
+# mounts the volume first and gives it this owner; the mount point carries it too, so the
+# app never finds a root-owned /data/bphome whichever container meets an empty volume.
+RUN mkdir -p /data/bphome && chown 7108:7108 /data/bphome && chmod 0700 /data/bphome
 
 # The image's default user is the first service's; compose gives every container its own
 # (user:, from the same table). The gateway is the entrypoint and needs BP_SERVICE.
