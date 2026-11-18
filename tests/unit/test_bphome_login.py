@@ -26,7 +26,9 @@ sys.path.insert(0, str(REPO_ROOT / "home"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from bphome import app as home_app  # noqa: E402
-from bphome import csrf, totp  # noqa: E402
+from bphome import admin, csrf, totp  # noqa: E402
+from bphome import auth as auth_module  # noqa: E402
+from bphome.auth import Auth  # noqa: E402
 from bphome.collector import Collector  # noqa: E402
 from bphome.secrets import SecretStore  # noqa: E402
 from bphome.sessions import Sessions  # noqa: E402
@@ -893,3 +895,137 @@ def test_leftover_temp_files_are_swept_once_at_start(tmp_path, secrets_dir):  # 
     code = (REPO_ROOT / "home" / "bphome" / "app.py").read_text()
     assert code.count("store.sweep()") == 1
     assert code.index("store.sweep()") < code.index("Sessions(key)") < code.index("Audit(store")
+
+
+# ------------------------------------------------------------------ the record changes under a sign-in
+
+
+def reset_admin(site: Site) -> None:
+    """bphome-admin reset from another process, as an owner runs it while the app is up."""
+    out, err = io.StringIO(), io.StringIO()
+    code = admin.main([admin.NAME, "reset"], io.StringIO("reset\n"), out, err,
+                      store=Store(site.data), clock=site.clock)
+    assert (code, err.getvalue()) == (0, ""), err.getvalue()
+
+
+def new_admin(site: Site) -> tuple[str, str]:
+    """A new setup finished on the site's data directory with this step's code:
+    (the new record's admin id, its TOTP key)."""
+    other = Auth(Store(site.data), hasher=cheap_hasher())
+    enrollment = other.begin_enrollment(OTHER_PASSPHRASE)
+    record = other.finish_enrollment(
+        enrollment, totp.code(enrollment.totp_secret, totp.step_at(site.clock())), site.clock())
+    return record.admin_id, enrollment.totp_secret
+
+
+def once_after(monkeypatch, module, name: str, action) -> list[int]:
+    """Run ``action`` once, right after the first call of ``module.name`` has returned: a
+    fixed point inside one request, with no thread racing another. The list is empty
+    until it ran."""
+    real, ran = getattr(module, name), []
+
+    def hooked(*args, **kwargs):
+        result = real(*args, **kwargs)
+        if not ran:
+            ran.append(1)
+            action()
+        return result
+
+    monkeypatch.setattr(module, name, hooked)
+    return ran
+
+
+def events(site: Site) -> list[str]:
+    return [text.split(" bphome ")[1].split(" ip=")[0] for text in site.log_lines()]
+
+
+def assert_failed_sign_in(site: Site, answer: Answer) -> None:
+    """The one answer of a failed sign-in, with its audit line and its counted failure."""
+    assert answer.status == 401 and "location" not in answer.headers
+    assert f'<p class="alert" role="alert">{WRONG}</p>' in answer.body
+    assert_no_session(answer)
+    assert len(site.app.state.sessions) == 0, "a session was put in the table"
+    assert site.log_lines()[-1].endswith(f" bphome login-failed reason=credentials ip={IP}\n")
+    assert site.failures() == f'{{"{IP}":[{int(site.clock())}]}}\n'
+
+
+def test_a_sign_in_is_for_the_admin_it_verified_or_for_nobody(site, monkeypatch):
+    """Audit of the sign-in code, Medium: the password and the code were checked against the
+    record read at the start, and the session was issued for whatever record was there at
+    the end. Here the record is replaced in between (bphome-admin reset, then a new setup),
+    after the old admin's password and code were found right and before the code's step is
+    used up. The old admin's code is for the next step, which is later than the step the
+    new setup recorded, so nothing but the record's identity can refuse it. The attempt is
+    a failed sign-in like any other: the one page, the one audit line, one counted
+    failure, no session; and the new admin's last step is as their setup left it, so
+    their next code still signs in."""
+    step = totp.step_at(site.clock())
+    old_code = site.code(1)
+    made: list[tuple[str, str]] = []
+
+    def replace() -> None:
+        reset_admin(site)
+        made.append(new_admin(site))
+
+    ran = once_after(monkeypatch, auth_module.totp, "match", replace)
+    answer = site.sign_in(PASSPHRASE, old_code)
+    assert ran and made, "the record was not replaced inside the attempt"
+    new_id, new_key = made[0]
+    assert new_id != site.record.admin_id and site.gate.store.read_admin().admin_id == new_id
+    assert_failed_sign_in(site, answer)
+    assert events(site) == ["admin-reset", "login-failed reason=credentials"]
+    assert (site.data / "totp-last-step").read_text() == f"{step}\n", \
+        "the old admin's step was written over the new admin's"
+    # The same page as a wrong password gets.
+    ordinary = site.sign_in("EXAMPLE wrong passphrase 3", "000000")
+    assert masked(ordinary.body) == masked(answer.body)
+    # The new admin's next code was not used up for them, and the session it gives is theirs.
+    signed = site.sign_in(OTHER_PASSPHRASE, totp.code(new_key, step + 1), ip="192.0.2.8")
+    assert signed.status == 303
+    assert site.get("/", f"bp_session={signed.cookie(SESSION_COOKIE)}").status == 200
+    assert site.app.state.sessions.check(signed.cookie(SESSION_COOKIE), site.record.admin_id,
+                                         site.clock()) is None
+
+
+def test_a_sign_in_overtaken_by_a_reset_is_a_failed_sign_in(site, monkeypatch):
+    """The same point, and a reset alone: when the right password and code are found right
+    there is no admin any more. It is a failed sign-in (it used to be logged login-ok and
+    to clear the address's count), and the removed admin's step is not written back into
+    the directory the reset emptied."""
+    ran = once_after(monkeypatch, auth_module.totp, "match", lambda: reset_admin(site))
+    answer = site.sign_in()
+    assert ran, "the reset did not run inside the attempt"
+    assert_failed_sign_in(site, answer)
+    assert events(site) == ["admin-reset", "login-failed reason=credentials"]
+    assert sorted(os.listdir(site.data)) == ["audit.log", "login-failures.json"]
+
+
+def test_the_route_issues_a_session_for_the_verified_admin_only(site, monkeypatch):
+    """The route's own look at the record, after the attempt was accepted (the code is used
+    up and login-ok is written; SECURITY.md has this remainder): the record is replaced
+    before the session is issued. No session is issued for the new admin, who typed
+    nothing, nor for the old one, who is gone; the answer is the failed sign-in's page; and
+    the new admin's step is as their setup left it."""
+    step = totp.step_at(site.clock())
+    made: list[tuple[str, str]] = []
+
+    def replace() -> None:
+        reset_admin(site)
+        made.append(new_admin(site))
+
+    ran = once_after(monkeypatch, home_app, "sign_in", replace)
+    answer = site.sign_in()
+    assert ran and made, "the record was not replaced inside the attempt"
+    assert answer.status == 401 and "location" not in answer.headers
+    assert f'<p class="alert" role="alert">{WRONG}</p>' in answer.body
+    assert_no_session(answer)
+    assert len(site.app.state.sessions) == 0, "a session was put in the table"
+    assert events(site) == ["login-ok", "admin-reset"]
+    assert (site.data / "totp-last-step").read_text() == f"{step}\n"
+    # A reset alone at that point: nobody to sign in.
+    site.clock.t += 60
+    once_after(monkeypatch, home_app, "sign_in", lambda: reset_admin(site))
+    gone = site.sign_in(OTHER_PASSPHRASE, totp.code(made[0][1], totp.step_at(site.clock())))
+    assert gone.status == 401 and WRONG in gone.body
+    assert_no_session(gone)
+    assert len(site.app.state.sessions) == 0

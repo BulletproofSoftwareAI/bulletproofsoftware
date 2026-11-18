@@ -714,11 +714,14 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                                  message=LOCKED_OUT.format(minutes=minutes))
             response.headers["retry-after"] = str(result.retry_after)
             return response
+        # The session is for the admin whose password and code were checked, and only
+        # while that record is still the current one: a record reset or replaced since
+        # (bphome-admin reset, a new setup) signs nobody in, with the one answer.
         admin = gate.status()[1] if result.ok else None
-        if admin is None:
+        if admin is None or result.admin_id is None or admin.admin_id != result.admin_id:
             return form_page("login.html", LOGIN_PATH, LOGIN_TITLE, status=401,
                              message=WRONG_SIGN_IN)
-        value = sessions.issue(admin.admin_id, now)
+        value = sessions.issue(result.admin_id, now)
         return Response(status_code=303, headers={
             "location": AFTER_SIGN_IN, "set-cookie": session_cookies.set_cookie(value)})
 

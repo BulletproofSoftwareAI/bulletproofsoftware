@@ -1730,3 +1730,34 @@ def test_audit_line_never_holds_secret_text(data, capsys):
     assert repr(record).count(record.admin_id) == 1
     assert record.password_hash not in repr(record) + repr(enrollment)
     assert record.totp_secret not in repr(record) + repr(enrollment)
+
+
+def test_a_step_is_used_up_for_one_admin_record_only(data, tmp_path):
+    """Audit of the sign-in code, Medium. The check names the admin it verified
+    (verify_admin, and sign_in's result), and the step is written only while the record
+    with that id is the one in the directory: the record is read again under the lock that
+    writes the step. Another id, no record or a record that cannot be read writes nothing."""
+    stack = Stack(data)
+    mine = stack.record.admin_id
+    before = f"{STEP - 4}\n".encode()
+    assert totp.commit(data, STEP, "EXAMPLE-admin-id-22chr") is False
+    assert data.read("totp-last-step") == before
+    os.chmod(Path(data.root) / "admin.json", 0o644)  # refused by the reader
+    assert totp.commit(data, STEP, mine) is False
+    os.chmod(Path(data.root) / "admin.json", 0o400)
+    assert data.read("totp-last-step") == before
+    assert totp.commit(data, STEP - 4, mine) is False  # a used step, as before
+    assert totp.commit(data, STEP - 3, mine) is True
+    assert data.read("totp-last-step") == f"{STEP - 3}\n".encode()
+    empty = tmp_path / "empty"
+    empty.mkdir(mode=0o700)
+    assert totp.commit(Store(empty), STEP, mine) is False
+    assert os.listdir(empty) == []
+
+    assert stack.auth.verify_admin(WRONG_PASSWORD, stack.code(), NOW) is None
+    assert stack.auth.verify_admin(PASSWORD, stack.code(), NOW) == mine
+    assert stack.auth.verify_admin(PASSWORD, stack.code(), NOW) is None  # the code is used
+    result = stack.sign_in(PASSWORD, stack.code(NOW + 30), NOW + 30)
+    assert (result.ok, result.admin_id, result.retry_after) == (True, mine, 0)
+    failed = stack.sign_in(WRONG_PASSWORD, stack.code(NOW + 60), NOW + 60)
+    assert (failed.ok, failed.admin_id) == (False, None)

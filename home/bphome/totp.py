@@ -16,7 +16,8 @@ second step.
   same code again, or an earlier code that is still in the window, is refused. The new
   step is written before success is returned, and when it cannot be written, or the
   stored step cannot be read, the answer is no: a sign-in must never succeed on a code
-  whose use was not recorded.
+  whose use was not recorded. At sign-in the step is written only while the admin record
+  the code was checked for is still the one in the directory (commit).
 
 Every time is an argument (seconds since 1970), never read here. No message holds a key
 or a code.
@@ -129,11 +130,27 @@ def record_step(store: Store, step: int) -> None:
         store.write(LAST_STEP_FILE, f"{step}\n".encode("ascii"))
 
 
-def commit(store: Store, step: int) -> bool:
+def commit(store: Store, step: int, admin_id: str | None = None) -> bool:
     """Use up ``step``: True only when it is later than the last accepted step and has
-    been written as the new one. Any failure to read or write is a refusal."""
+    been written as the new one. Any failure to read or write is a refusal.
+
+    ``admin_id`` is the admin the code was checked for, and sign-in always passes it: the
+    step file is one per data directory, not one per admin record, so the record is read
+    again here, under the lock, and the step is written only while the record with that
+    id is the one there. No record, another admin's, or one that cannot be read: a
+    refusal, and nothing is written. Reading it under this lock is what makes the check
+    hold against a new setup in this process: setup writes its own step with record_step,
+    under the same lock and only after its record is published, so a step written here
+    for the old record is written before the new record's first step, which replaces it,
+    and never after it. The reset command is another process and no lock here holds it
+    back: a reset that lands between this read and the write leaves the removed admin's
+    step in the directory until the next setup replaces it (SECURITY.md)."""
     with _LOCK:
         try:
+            if admin_id is not None:
+                record = store.read_admin()
+                if record is None or record.admin_id != admin_id:
+                    return False
             if step <= last_step(store):
                 return False
             store.write(LAST_STEP_FILE, f"{step}\n".encode("ascii"))

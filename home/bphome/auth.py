@@ -20,7 +20,11 @@ does not say which of the two failed. With no admin record (or one that cannot b
 it still spends a verification, against a stand-in hash made once at start with the same
 costs, and answers False. The last used step is read on every call too. The code's step
 is used up only when everything else is right, and when it cannot be recorded the answer
-is False.
+is False. verify_admin is the same check and names who passed it: the admin id of the
+record the password and the code were checked against. The step is used up only while
+that record is still the one in the directory (totp.commit reads it again under the lock
+that writes the step), so a record that was reset or replaced during the check signs
+nobody in, and a session is issued for that id and no other (app.py).
 
 argon2id through argon2-cffi, at the RFC 9106 second profile: 3 passes, 64 MiB, 4 lanes,
 a 32-byte hash and a 16-byte salt. The costs are constants in this file; no setting or
@@ -139,6 +143,9 @@ class SignIn:
 
     ok: bool
     retry_after: int = 0
+    # The admin whose password and code were right; None unless ``ok``. A session is
+    # issued for this id only.
+    admin_id: str | None = None
 
 
 def production_hasher() -> PasswordHasher:
@@ -249,6 +256,12 @@ class Auth:
     def verify(self, password: object, code: object, now: float) -> bool:
         """True when ``password`` and ``code`` are the admin's at ``now`` and the code
         was not used before. Both checks run on every call (see the module's text)."""
+        return self.verify_admin(password, code, now) is not None
+
+    def verify_admin(self, password: object, code: object, now: float) -> str | None:
+        """verify, naming who passed: the admin id of the record ``password`` and
+        ``code`` were checked against, or None. The id is returned only when the code's
+        step was used up while that record was still the one in the directory."""
         try:
             record = self.store.read_admin()
         except StoreError:  # a record that cannot be read signs nobody in
@@ -267,8 +280,10 @@ class Auth:
             last = None
         if record is None or text is None or not right_password or step is None \
                 or last is None or step <= max(last, self._unrecorded_step):
-            return False
-        return totp.commit(self.store, step)
+            return None
+        # For this record only: commit reads the record again under the lock that writes
+        # the step, and refuses when it is gone or is another admin's.
+        return record.admin_id if totp.commit(self.store, step, record.admin_id) else None
 
 
 def sign_in(auth: Auth, limiter: RateLimit, log: Audit, password: object, code: object,
@@ -281,10 +296,11 @@ def sign_in(auth: Auth, limiter: RateLimit, log: Audit, password: object, code: 
     if wait:
         log.write(audit.LOGIN_FAILED_RATE_LIMITED, ip, now)
         return SignIn(False, wait)
-    if auth.verify(password, code, now):
+    admin_id = auth.verify_admin(password, code, now)
+    if admin_id is not None:
         limiter.clear(ip, now)
         log.write(audit.LOGIN_OK, ip, now)
-        return SignIn(True)
+        return SignIn(True, admin_id=admin_id)
     limiter.record_failure(ip, now)
     log.write(audit.LOGIN_FAILED_CREDENTIALS, ip, now)
     return SignIn(False)
