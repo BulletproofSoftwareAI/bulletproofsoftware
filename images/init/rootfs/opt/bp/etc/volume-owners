@@ -11,16 +11,22 @@ postgres-data 999 999 0700
 qdrant-data 1000 1000 0750
 valkey-data 999 1000 0750
 event-router-data 7100 7100 0750
-# /work (Task 1.8): the terminal's user bp (7400, Milestone 4) owns it; the
-# exporter in -workspace (7300) reads it through the group. No service writes it
-# in this build.
+# /work (Task 1.8): the terminal's user bp (7400) owns it and, since Milestone 4 slice S9,
+# writes it from the workspace container; the exporter in project-state (7300) reads it
+# through the group.
 work 7400 7300 0750
 # /state (Task 2.1): firststart's markers and log, as init's uid (firststart runs
 # as it); no other service reads it.
 state 7000 7000 0700
 # /opt/claude-code (Task 4.1): the installed Claude Code, written by claude-install (7401)
-# only. 0750: the terminal (slice S9) will read it through group 7401, and nobody else can.
+# only. 0750: the terminal (workspace, slice S9) reads it through group 7401, and nobody
+# else can.
 claude-code 7401 7401 0750
 # /data/bphome (Task 3.1; Milestone 3 spec 2.3): the home app's data, the admin record
 # first of all, as the home app's uid; nothing else reads it.
 bphome-data 7108 7108 0700
+# /data/claude and /home/bp (Task 4.4, M4 slice S9): the terminal's Claude Code
+# configuration (CLAUDE_CONFIG_DIR, the sign-in included) and bp's home, written by
+# workspace (7400) only; nobody else mounts them.
+claude-config 7400 7400 0700
+workspace-home 7400 7400 0700

@@ -10,14 +10,17 @@
 #     --build-context bpgateway=images/python-services/rootfs \
 #     --build-context bpcomponents=.build/components images/workspace
 #
-# Two containers run this image:
+# Three containers run this image:
 # - project-state (Milestone 4, slice S8; spec M4, open call N1, option a) runs stack-gateway,
 #   the image's entrypoint, which starts /opt/bp/services/project-state/run as its one child:
 #   bp-project-state, the project-state exporter (plan Revision 6, calls 2, 15, 16 and 19). It
 #   reads /work (the "work" volume, mounted read-only) as its own user, uid 7300, and serves a
 #   small summary of the newest conductor run on its own loopback; the gateway relays :8180 to
 #   it for the home app's container, bphome, only, and answers the container's health on :8099.
-#   The terminal (bp, uid 7400, the compose service workspace) is slice S9.
+# - workspace (slice S9, Task 4.4), the browser terminal, as bp (uid 7400): the gateway starts
+#   /opt/bp/services/workspace/run, which checks Claude Code against the image's lock, runs
+#   bp-claude-seed and bp-claude-plugins, then execs ttyd on 127.0.0.1:7681 (tmux in /work);
+#   the gateway relays :8180 to it for front and bphome only.
 # - claude-install (compose's one-shot, uid 7401; spec M4, open call N2) runs
 #   /opt/bp/libexec/bp-claude-install, which downloads the Claude Code release pinned in
 #   /opt/bp/etc/claude-code.lock (the image's copy of components.lock [tools.claude-code])
@@ -166,17 +169,19 @@ print("governance venv: yaml", yaml.__version__, "httpx", httpx.__version__, "nu
 
 COPY rootfs/ /
 
-# The services stack-gateway can start (Milestone 4, slice S8: project-state, the exporter):
-# /opt/bp/services/<name>/{run,data/check,data/probe}, the form the -python-services image
-# uses. The build fails when the gateway, its self-check, run-bounded, the healthcheck or the
-# exporter is not a regular executable file, when a service directory lacks an executable
-# run or data/check or its relay probe, or when the gateway's own reader refuses a probe: an
-# image whose service the gateway would not start, or could never count healthy, cannot be
-# built. Which uid runs which service is compose's (project-state: 7300, the image's default).
+# The services stack-gateway can start (Milestone 4, slice S8: project-state, the exporter;
+# slice S9: workspace, the terminal): /opt/bp/services/<name>/{run,data/check,data/probe},
+# the form the -python-services image uses. The build fails when the gateway, its self-check,
+# run-bounded, the healthcheck, the exporter or either service's run is not a regular
+# executable file, when a service directory lacks an executable run or data/check or its
+# relay probe, or when the gateway's own reader refuses a probe: an image whose service the
+# gateway would not start, or could never count healthy, cannot be built. Which uid runs which
+# service is compose's (project-state: 7300, the image's default; workspace: 7400).
 RUN set -eu; \
     for f in /opt/bp/libexec/stack-gateway /opt/bp/libexec/stack-gateway-check \
              /opt/bp/libexec/run-bounded /opt/bp/bin/healthcheck \
-             /opt/bp/libexec/bp-project-state /opt/bp/services/project-state/run; do \
+             /opt/bp/libexec/bp-project-state /opt/bp/services/project-state/run \
+             /opt/bp/services/workspace/run /opt/bp/services/workspace/data/check; do \
       [ -f "$f" ] && [ ! -L "$f" ] && [ -x "$f" ] \
         || { echo "missing, a link or not executable: $f" >&2; exit 1; }; \
     done; \
@@ -206,6 +211,13 @@ sys.modules["stack_gateway"] = g; l.exec_module(g); \
 RUN install -d -o 7401 -g 7401 -m 0750 /opt/claude-code \
  && mkdir -p /usr/local/bin \
  && ln -s /opt/claude-code/current/claude /usr/local/bin/claude
+
+# The terminal's two volumes (slice S9): claude-config at /data/claude (CLAUDE_CONFIG_DIR) and
+# workspace-home at /home/bp, each with its owner and mode in volume-owners (7400:7400 0700),
+# so a fresh volume takes them whichever container mounts it first. Both stay empty here (the
+# settings search below covers /home and /data).
+RUN install -d -o 0 -g 0 -m 0755 /data \
+ && install -d -o 7400 -g 7400 -m 0700 /data/claude /home/bp
 
 # The pin is the image's and nobody else's: root 0644, a regular file, not a link, and the
 # installer's own reader accepts it for this architecture, so an image with a lock the
@@ -306,7 +318,7 @@ RUN --mount=type=bind,from=bpcomponents,source=governance,target=/tmp/bp-governa
 # --- Task 4.3 (M4 slice S7): the seed settings ------------------------------------------------
 # /opt/bp/claude-seed/settings.json (rootfs) is what /opt/bp/libexec/bp-claude-seed (rootfs)
 # merges into bp's Claude Code user settings, /data/claude/settings.json, at every start of the
-# terminal: bp runs it before bp-claude-plugins and ttyd (slice S9 wires it; nothing runs it yet).
+# terminal: bp runs it before bp-claude-plugins and ttyd (services/workspace/run, slice S9).
 # A key bp's file lacks is added; a key bp's file has is never changed. The seed is not a file
 # Claude Code reads (it reads CLAUDE_CONFIG_DIR's settings.json and the project's, S0 facts,
 # claim 11); it holds context-guard's statusLine and the governance and context-guard data
@@ -333,7 +345,7 @@ print("claude seed settings:", ", ".join(sorted(s)))' \
 # regular file (the check below; the ownership check at the end of this file covers it too, so
 # neither the exporter, the terminal's bp nor the installer can change it). It must run on this
 # image and report the locked version (tests/unit/test_workspace_image.py ties the version here
-# to build/third-party.lock). Nothing starts it yet: slice S9 runs it under stack-gateway, as bp,
+# to build/third-party.lock). Slice S9 runs it under stack-gateway, as bp (services/workspace/run),
 # on 127.0.0.1:7681 (the measured options and protocol: docs/base-images.md, "ttyd (Task 4.4)").
 # bash, tmux, git and jq come from the apk lock.
 COPY --from=ttyd /opt/bp/libexec/ttyd /opt/bp/libexec/ttyd
@@ -352,11 +364,17 @@ RUN set -eu; t=/opt/bp/libexec/ttyd; \
 # --- end of Task 4.4's block ------------------------------------------------------------------
 
 # No Claude Code in the image: no regular file named claude anywhere, and the one entry of
-# that name is the link above. Nothing under /opt/bp or /usr is writable by the image's users
-# (not by owner, group or world), so neither the exporter, the terminal nor the installer can
-# change a program the others run.
+# that name is the link above (besides /data/claude, the terminal's empty mount point, which
+# must be exactly that: a directory, bp's, 0700, empty). Nothing under /opt/bp or /usr is
+# writable by the image's users (not by owner, group or world), so neither the exporter, the
+# terminal nor the installer can change a program the others run.
 RUN set -eu; \
-    found=$(find / -xdev -name claude -not -path '/proc/*' -not -path '/sys/*') \
+    [ -d /data/claude ] && [ ! -L /data/claude ] \
+      && [ "$(stat -c '%u:%g:%a' /data/claude)" = "7400:7400:700" ] \
+      && [ -z "$(ls -A /data/claude)" ] \
+      || { echo "/data/claude is not bp's empty 0700 mount point" >&2; exit 1; }; \
+    found=$(find / -xdev -name claude -not -path '/proc/*' -not -path '/sys/*' \
+      -not -path /data/claude) \
       || { echo "the claude search failed" >&2; exit 1; }; \
     [ "$found" = /usr/local/bin/claude ] && [ -L /usr/local/bin/claude ] \
       && [ "$(readlink /usr/local/bin/claude)" = /opt/claude-code/current/claude ] \
