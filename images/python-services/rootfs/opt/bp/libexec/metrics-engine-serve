@@ -37,7 +37,10 @@ data/check uses): the component reads that address from EVENT_ROUTER_URL once, a
 (app/config.py), so this launcher sets EVENT_ROUTER_URL from ROUTER_ENDPOINT whatever it
 was given, and checks the imported Config holds it. The pull's client (httpx, trust_env
 on) would also send it through any *_proxy variable (HTTP_PROXY, http_proxy, ALL_PROXY,
-...), so every variable whose name ends in _proxy, in any case, is removed first.
+...), so every variable whose name ends in _proxy, in any case, is removed first, and so
+are the resolver's own (LOCALDOMAIN, RES_OPTIONS, HOSTALIASES, RESOLV_HOST_CONF), which
+could make the name event-router resolve to another host; the secret helper is started
+without them as well.
 
 Environment (set by the run script): SQLITE_PATH for the app; BP_SECRET (default
 /opt/bp/lib/secret); BP_SECRETS_DIR (default /secrets), for the helper.
@@ -61,6 +64,10 @@ NEVER_PASSED = ("EVENT_ROUTER_TOKEN", "EVENT_ROUTER_TOKEN_FILE", "METRICS_BACKFI
 # Never in the environment of a process this launcher starts (the secret helper).
 NEVER_TO_A_CHILD = ("METRICS_API_TOKEN",) + NEVER_PASSED
 ROUTER_TOKEN_LABEL = "its copy of event-router's token"
+# Variables that would choose where the pull's GET goes other than by its URL: the C
+# resolver's (glibc) search domains, options, host aliases and host.conf, as
+# a2a-gateway-serve's. Every *_proxy is dropped too.
+RESOLVER = ("LOCALDOMAIN", "RES_OPTIONS", "HOSTALIASES", "RESOLV_HOST_CONF")
 
 
 def fetch_secret(env: Mapping[str, str], name: str, label: str) -> tuple[str | None, str]:
@@ -110,7 +117,7 @@ def prepare(env: MutableMapping[str, str]) -> int:
     """Put the app's settings into ``env``; 0 when it may start, 1 when it must not."""
     for name in NEVER_PASSED:
         env.pop(name, None)
-    for name in [name for name in env if name.lower().endswith("_proxy")]:
+    for name in [name for name in env if name.lower().endswith("_proxy") or name in RESOLVER]:
         env.pop(name)
     env["EVENT_ROUTER_URL"] = ROUTER_URL
     token = read_secret(env, "api-token", "the API token")

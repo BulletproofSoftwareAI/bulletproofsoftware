@@ -29,11 +29,27 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import re
 import secrets
 import subprocess
 import sys
 
 ENDPOINT = ("127.0.0.1", 8100)
+
+
+# What the check prints of its service's answers, which also get a credential from it
+# (whole-branch review, finding 4): a number, or a word of at most 32 characters (every
+# credential of the stack has 43 or more), never an exception's text or a longer value.
+WORD = re.compile(r"[A-Za-z0-9._+/:-]{1,32}")
+
+
+def shown(value: object, quote: bool = True) -> str:
+    """``value`` as a reason may print it: a number, None, or a short word; else a mark."""
+    if value is None or isinstance(value, (bool, int, float)):
+        return repr(value)
+    if isinstance(value, str) and WORD.fullmatch(value):
+        return repr(value) if quote else value
+    return "(a value not shown)"
 
 
 def fail(reason: str) -> int:
@@ -94,16 +110,16 @@ def main() -> int:
     try:
         status, body = request(target, "/health")
     except (OSError, http.client.HTTPException) as exc:
-        return fail(f"GET /health failed: {exc.__class__.__name__}: {exc} (is it running?)")
+        return fail(f"GET /health failed: {exc.__class__.__name__} (is it running?)")
     if status != 200:
         return fail(f"GET /health answered {status}")
     health = as_json(body)
     if not isinstance(health, dict):
         return fail("GET /health did not answer a JSON object")
     if health.get("status") != "healthy":
-        return fail(f"GET /health reports status {health.get('status')!r}")
+        return fail(f"GET /health reports status {shown(health.get('status'))}")
     if health.get("service") != "a2a-gateway":
-        return fail(f"GET /health is not a2a-gateway's: service {health.get('service')!r}")
+        return fail(f"GET /health is not a2a-gateway's: service {shown(health.get('service'))}")
     counted = health.get("agent_count")
     if type(counted) is not int:
         return fail("GET /health has no agent count")
@@ -169,13 +185,14 @@ def main() -> int:
         public = carded[agent_id]
         for field in ("capabilities", "trust_level"):
             if public[field] != entry[field]:
-                return fail(f"the agent card's {agent_id[:64]!r} differs from discovery in {field}")
+                return fail(f"the agent card's {shown(agent_id)} differs from discovery in {field}")
         want = f"/api/v1/agents/{agent_id}/invoke"
         if public["endpoint"] != want:
-            return fail(f"the agent card's {agent_id[:64]!r} has endpoint "
-                        f"{str(public['endpoint'])[:80]!r}, not {want[:80]!r}")
+            return fail(f"the agent card's {shown(agent_id)} has endpoint "
+                        f"{shown(public['endpoint'])}, not {shown(want)}")
 
-    print(f"a2a-gateway: ok: version {health.get('version')}, API key enforced, "
+    version = shown(health.get("version"), quote=False)
+    print(f"a2a-gateway: ok: version {version}, API key enforced, "
           f"{agents(len(listed))} registered")
     return 0
 

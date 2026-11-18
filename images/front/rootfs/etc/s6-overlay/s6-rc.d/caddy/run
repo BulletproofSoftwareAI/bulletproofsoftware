@@ -3,6 +3,10 @@
 # listener (compose publishes it on 127.0.0.1). Caddy keeps nothing on disk: no
 # admin API, no autosave, no certificates; what it still creates goes to the
 # /tmp tmpfs. See /etc/caddy/Caddyfile.
+# Caddy relays callers' credentials to the services by compose name; the C resolver's own
+# variables (search domains, options, host aliases, another host.conf), which s6 does not
+# pass on by default, are removed in any case, so none can resolve a name to another host.
+unset LOCALDOMAIN RES_OPTIONS HOSTALIASES RESOLV_HOST_CONF
 exec 2>&1
 HOME=/tmp
 XDG_CONFIG_HOME=/tmp/caddy/config

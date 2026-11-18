@@ -60,9 +60,10 @@ def main() -> int:
         return say(f"GET /v1/summary failed: {exc.__class__.__name__}", 1)
     finally:
         conn.close()
+    # The status only, never the body: the exporter (or whatever answered) has the token by
+    # now, and its text could carry it into Docker's health log (whole-branch review, 4).
     if resp.status != 200:
-        return say(f"GET /v1/summary answered {resp.status}: "
-                   f"{body.decode('utf-8', 'replace').strip()[:200]}", 1)
+        return say(f"GET /v1/summary answered {resp.status}", 1)
     try:
         doc = json.loads(body)
         if doc.get("schema") != SCHEMA:
@@ -70,8 +71,9 @@ def main() -> int:
     except (ValueError, AttributeError):
         return say("GET /v1/summary did not answer a bp-project-state/1 document", 1)
     current = "a current run" if doc.get("current") else "no run yet"
-    return say(f"ok: the exporter read /work ({current}, "
-               f"{doc.get('skipped_total', 0)} skipped)", 0)
+    skipped = doc.get("skipped_total", 0)
+    skipped = skipped if isinstance(skipped, int) and not isinstance(skipped, bool) else "some"
+    return say(f"ok: the exporter read /work ({current}, {skipped} skipped)", 0)
 
 
 if __name__ == "__main__":

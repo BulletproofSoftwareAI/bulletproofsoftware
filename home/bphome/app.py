@@ -53,6 +53,10 @@ PORT = 8001
 ALLOWED = ("GET", "HEAD")
 CSP = "default-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'"
 STATIC_DIR = Path(__file__).with_name("static")
+# The C resolver's (glibc) own variables: every probe sends its credential to a compose
+# name (postgres, qdrant, valkey, workspace, metrics-engine, memory-dashboard), so serve()
+# removes them before any source is built (whole-branch review, findings 1-3).
+RESOLVER = ("LOCALDOMAIN", "RES_OPTIONS", "HOSTALIASES", "RESOLV_HOST_CONF")
 COMMON_HEADERS = [(b"cache-control", b"no-store"), (b"x-content-type-options", b"nosniff"),
                   (b"referrer-policy", b"no-referrer"),
                   (b"content-security-policy", CSP.encode())]
@@ -319,6 +323,8 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
 
 def serve() -> int:
     """Run the home app on 127.0.0.1:8001 with the live sources (bphome-serve)."""
+    for name in RESOLVER:
+        os.environ.pop(name, None)
     import uvicorn
 
     from .probes import default_sources

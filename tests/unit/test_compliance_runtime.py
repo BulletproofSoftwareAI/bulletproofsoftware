@@ -304,6 +304,7 @@ def test_a_failing_step_stops_compliance_init_with_its_exit_code(init_env, step,
 def test_compliance_init_refuses_a_malformed_origin_file(init_env, content):
     e = init_env
     (e["data"] / "origin").write_text(content)
+    (e["data"] / "origin").chmod(0o600)  # as compliance-init writes it (finding 5's rule)
     proc = run_init(e)
     assert proc.returncode == 2 and "does not hold bulletproofsoftware.local/<32 hex digits>" \
         in proc.stderr
@@ -315,6 +316,7 @@ def test_an_empty_origin_file_is_made_again_before_the_first_setup(init_env):
     that lost the data: before bpcd was ever set up, a new origin is made."""
     e = init_env
     (e["data"] / "origin").write_text("")
+    (e["data"] / "origin").chmod(0o600)  # as compliance-init writes it (finding 5's rule)
     (e["data"] / "origin.tmp.123").write_text("half")
     proc = run_init(e)
     assert proc.returncode == 0, proc.stderr
@@ -665,11 +667,11 @@ def test_compliance_init_names_its_code_and_files_as_constants():
         assert f"${{{name}" not in text and f"${name}" not in text, name
     assert "unset BP_SECRETS_DIR BP_SECRET_GROUPS BP_PLACEHOLDERS BP_PYTHON\n" in text
     assert re.search(r"^ORIGIN_HOST=bulletproofsoftware\.local$", text, re.M)
-    # Every bpcd command, the origin step and the token record step run the venv's Python in
-    # isolated mode.
+    # Every bpcd command, the origin reader, the origin step and the token record step run the
+    # venv's Python in isolated mode.
     assert '"$PY" -I -m bpc.server.cli --data-dir "$DIR" "$@"' in text
     assert not re.search(r"(?m)^[^#]*/venv/bin/bpcd", text)
-    assert sorted(re.findall(r'"\$PY" (-\S+ -\S+)', text)) == ["-I -c", "-I -c", "-I -m"]
+    assert sorted(re.findall(r'"\$PY" (-\S+ -\S+)', text)) == ["-I -c", "-I -c", "-I -c", "-I -m"]
 
 
 def test_the_shipped_compliance_init_ignores_variables_that_once_named_its_code(tmp_path):

@@ -37,12 +37,31 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import re
 import subprocess
 import sys
 
 ENDPOINT = ("127.0.0.1", 8086)
 ROUTER_ENDPOINT = ("event-router", 8180)
 OUTCOMES = "/api/outcomes?period=24h"
+# The C resolver's (glibc) own variables, which could resolve event-router to another
+# host: cleared before the first request (whole-branch review, finding 2).
+RESOLVER = ("LOCALDOMAIN", "RES_OPTIONS", "HOSTALIASES", "RESOLV_HOST_CONF")
+
+
+# What the check prints of its service's answers, which also get a credential from it
+# (whole-branch review, finding 4): a number, or a word of at most 32 characters (every
+# credential of the stack has 43 or more), never an exception's text or a longer value.
+WORD = re.compile(r"[A-Za-z0-9._+/:-]{1,32}")
+
+
+def shown(value: object, quote: bool = True) -> str:
+    """``value`` as a reason may print it: a number, None, or a short word; else a mark."""
+    if value is None or isinstance(value, (bool, int, float)):
+        return repr(value)
+    if isinstance(value, str) and WORD.fullmatch(value):
+        return repr(value) if quote else value
+    return "(a value not shown)"
 
 
 class Broken(Exception):
@@ -80,7 +99,7 @@ def check_service(timeout: float) -> tuple[str, int]:
     try:
         status, body = request(me, "/health")
     except (OSError, http.client.HTTPException) as exc:
-        raise Broken(f"GET /health failed: {exc.__class__.__name__}: {exc} (is it running?)") \
+        raise Broken(f"GET /health failed: {exc.__class__.__name__} (is it running?)") \
             from None
     if status != 200:
         raise Broken(f"GET /health answered {status}")
@@ -91,9 +110,10 @@ def check_service(timeout: float) -> tuple[str, int]:
     except ValueError:
         raise Broken("GET /health did not answer JSON") from None
     if health.get("status") != "ok":
-        raise Broken(f"GET /health reports status {health.get('status')!r}")
+        raise Broken(f"GET /health reports status {shown(health.get('status'))}")
     if health.get("service") != "metrics-engine":
-        raise Broken(f"GET /health is not metrics-engine's (service {health.get('service')!r})")
+        raise Broken(f"GET /health is not metrics-engine's "
+                     f"(service {shown(health.get('service'))})")
 
     try:
         status, _ = request(me, OUTCOMES)
@@ -121,7 +141,7 @@ def check_service(timeout: float) -> tuple[str, int]:
             raise TypeError
     except (ValueError, KeyError, TypeError):
         raise Broken("GET /api/outcomes did not return the outcome metrics") from None
-    return str(health.get("version")), total
+    return shown(health.get("version"), quote=False), total
 
 
 def check_pull(timeout: float) -> str | None:
@@ -143,6 +163,8 @@ def check_pull(timeout: float) -> str | None:
 
 
 def main() -> int:
+    for name in RESOLVER:
+        os.environ.pop(name, None)
     try:
         timeout = float(os.environ.get("BP_CHECK_REQUEST_TIMEOUT", "1.5"))
     except ValueError:

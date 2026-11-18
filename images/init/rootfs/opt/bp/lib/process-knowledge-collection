@@ -27,8 +27,12 @@ request goes only to qdrant:6333 (ENDPOINT, a constant, as in Task 2.1's store
 helpers): nothing in the environment selects where the key goes.
 
 Usage: process-knowledge-collection ensure|check
-Environment: BP_SECRET (default /opt/bp/lib/secret), the only variable read.
-Output: one line per action on stdout. Exit codes: 0 done (or, for check, as
+Environment: BP_SECRET (default /opt/bp/lib/secret), the only variable read. The
+resolver's own variables (RESOLVER) are removed first, so they choose neither where
+qdrant resolves nor anything the helper does.
+Output: one line per action on stdout; of Qdrant's answers a line holds only status
+integers, exception class names, a dimension count and Qdrant's own distance and index
+type names, never an exception's text or a value of its JSON. Exit codes: 0 done (or, for check, as
 expected); 1 not done, with the reason; 2 usage error.
 """
 
@@ -43,12 +47,22 @@ import sys
 PROG = "process-knowledge-collection"
 # Where Qdrant's key may go: the store's compose name on the internal network, nowhere else.
 ENDPOINT = ("qdrant", 6333)
+# The C resolver's (glibc) own variables, which could resolve the name qdrant to another host:
+# cleared before anything else, so neither the lookup nor the reader sees them.
+RESOLVER = ("LOCALDOMAIN", "RES_OPTIONS", "HOSTALIASES", "RESOLV_HOST_CONF")
 COLLECTION = "process_knowledge"
 PATH = f"/collections/{COLLECTION}"
 SIZE = 384
 DISTANCE = "Cosine"
 INDEXES = ("id", "domain")
 TIMEOUT_S = 30
+# What a line may say of Qdrant's answers, which come after Qdrant has the key (whole-branch
+# review, finding 4): exception class names, status integers, a dimension count, and these
+# values Qdrant defines (its Distance and PayloadSchemaType names); anything else is
+# "another", never repeated, so no answer can put the key or any text into the log.
+DISTANCES = ("Cosine", "Euclid", "Dot", "Manhattan")
+INDEX_TYPES = ("keyword", "integer", "float", "bool", "geo", "datetime", "text", "uuid")
+MAX_DIMENSIONS = 65536
 
 
 class StepError(Exception):
@@ -90,8 +104,10 @@ class Qdrant:
             resp = conn.getresponse()
             raw = resp.read(1 << 20)
         except (OSError, http.client.HTTPException) as exc:
+            # The class only: an exception's text can be the peer's (BadStatusLine holds its
+            # status line), and the peer has the key by now.
             raise StepError(f"Qdrant at {self.host}:{self.port} is not reachable: "
-                            f"{exc.__class__.__name__}: {exc}") from None
+                            f"{exc.__class__.__name__}") from None
         finally:
             conn.close()
         if resp.status in (401, 403):
@@ -112,6 +128,23 @@ class Qdrant:
         return answer["result"]
 
 
+def dimensions_shown(size: object) -> str:
+    """A vector size as a reason may say it: a count, or that it is another."""
+    if isinstance(size, int) and not isinstance(size, bool) and 0 < size <= MAX_DIMENSIONS:
+        return f"{size} dimensions"
+    return "another number of dimensions"
+
+
+def distance_shown(distance: object) -> str:
+    return distance if isinstance(distance, str) and distance in DISTANCES else "another distance"
+
+
+def index_shown(data_type: object) -> str:
+    """'a <type>' for a payload index type Qdrant defines, else 'another'."""
+    return f"a {data_type}" if isinstance(data_type, str) and data_type in INDEX_TYPES \
+        else "another"
+
+
 def vectors_of(info: dict) -> tuple[object, object]:
     vectors = ((info.get("config") or {}).get("params") or {}).get("vectors")
     if not isinstance(vectors, dict):
@@ -130,7 +163,8 @@ def index_types(info: dict) -> dict[str, object]:
 def vector_problem(info: dict) -> str | None:
     size, distance = vectors_of(info)
     if (size, distance) != (SIZE, DISTANCE):
-        return (f"{COLLECTION} exists with {size} dimensions, {distance}; the MCP server's "
+        return (f"{COLLECTION} exists with {dimensions_shown(size)}, "
+                f"{distance_shown(distance)}; the MCP server's "
                 f"model needs {SIZE}, {DISTANCE}. It is left as it is: move its points out, "
                 f"delete it in Qdrant, then run docker compose up -d")
     return None
@@ -142,7 +176,7 @@ def index_problem(info: dict) -> str | None:
         if field not in types:
             return f"{COLLECTION} has no keyword index on {field}"
         if types[field] != "keyword":
-            return f"{COLLECTION} has a {types[field]} index on {field}, not keyword"
+            return f"{COLLECTION} has {index_shown(types[field])} index on {field}, not keyword"
     return None
 
 
@@ -173,10 +207,8 @@ def ensure(q: Qdrant) -> int:
         info = q.read()
         if info is None:
             raise StepError(f"{COLLECTION} is still missing after it was created")
-    else:
-        size, distance = vectors_of(info)
-        if vector_problem(info) is None:
-            say(f"{COLLECTION} exists ({size} dimensions, {distance})")
+    elif vector_problem(info) is None:
+        say(f"{COLLECTION} exists ({SIZE} dimensions, {DISTANCE})")
     problem = vector_problem(info)
     if problem:
         say(problem)
@@ -184,7 +216,7 @@ def ensure(q: Qdrant) -> int:
     types = index_types(info)
     for field in INDEXES:
         if field in types and types[field] != "keyword":
-            say(f"{COLLECTION} has a {types[field]} index on {field}, not keyword")
+            say(f"{COLLECTION} has {index_shown(types[field])} index on {field}, not keyword")
             return 1
         if field not in types:
             status, _ = q.call("PUT", f"{PATH}/index?wait=true",
@@ -196,6 +228,8 @@ def ensure(q: Qdrant) -> int:
 
 
 def main(argv: list[str]) -> int:
+    for name in RESOLVER:
+        os.environ.pop(name, None)
     if len(argv) != 1 or argv[0] not in ("ensure", "check"):
         say("usage: process-knowledge-collection ensure|check")
         return 2

@@ -35,6 +35,21 @@ ENDPOINT = ("127.0.0.1", 8094)
 PROJECTS = re.compile(rb"<h2>Projects \((\d+)\)</h2>")
 
 
+# What the check prints of its service's answers, which also get a credential from it
+# (whole-branch review, finding 4): a number, or a word of at most 32 characters (every
+# credential of the stack has 43 or more), never an exception's text or a longer value.
+WORD = re.compile(r"[A-Za-z0-9._+/:-]{1,32}")
+
+
+def shown(value: object, quote: bool = True) -> str:
+    """``value`` as a reason may print it: a number, None, or a short word; else a mark."""
+    if value is None or isinstance(value, (bool, int, float)):
+        return repr(value)
+    if isinstance(value, str) and WORD.fullmatch(value):
+        return repr(value) if quote else value
+    return "(a value not shown)"
+
+
 def fail(reason: str) -> int:
     print(f"docs-portal: {reason}")
     return 1
@@ -61,7 +76,7 @@ def main() -> int:
     try:
         status, _, body = request(target, "/healthz")
     except (OSError, http.client.HTTPException) as exc:
-        return fail(f"GET /healthz failed: {exc.__class__.__name__}: {exc} (is it running?)")
+        return fail(f"GET /healthz failed: {exc.__class__.__name__} (is it running?)")
     if status != 200:
         return fail(f"GET /healthz answered {status}")
     try:
@@ -70,7 +85,7 @@ def main() -> int:
         return fail("GET /healthz did not answer JSON")
     if not isinstance(health, dict) or health.get("status") != "ok":
         status_value = health.get("status") if isinstance(health, dict) else None
-        return fail(f"GET /healthz reports status {status_value!r}")
+        return fail(f"GET /healthz reports status {shown(status_value)}")
 
     try:
         status, _, _ = request(target, "/")

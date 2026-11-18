@@ -112,6 +112,8 @@ Environment:
   BP_GATEWAY_STOP_GRACE     seconds the child gets after SIGTERM, default 8
   BP_GATEWAY_SETTLE         seconds a run must last before it counts healthy, default 5
   BP_GATEWAY_STABLE_RUN     seconds that make a run stable, default 60
+The resolver's own LOCALDOMAIN, RES_OPTIONS, HOSTALIASES and RESOLV_HOST_CONF (RESOLVER) are
+removed first: neither the gateway's allow-list lookups nor any child sees them.
 """
 
 from __future__ import annotations
@@ -154,6 +156,12 @@ GROUP_GONE_WAIT_S = 2.0   # how long to wait for a killed group's members to dis
 END_ROUNDS = 5            # rounds of ending a run's leftovers (each kill can orphan more)
 REAP_EVERY_S = 1.0        # how often adopted processes that exited are reaped
 PR_SET_CHILD_SUBREAPER = 36  # <linux/prctl.h>
+# The C resolver's (glibc) own variables. The child and every data/check inherit this
+# environment and send credentials to compose names (event-router, postgres, qdrant), and
+# the allow-list is resolved here: they are removed at the start, so none of them can make a
+# name resolve to another host (whole-branch review, findings 1-3). The launchers that send a
+# credential to a name clear them too.
+RESOLVER = ("LOCALDOMAIN", "RES_OPTIONS", "HOSTALIASES", "RESOLV_HOST_CONF")
 # The container's own cgroup (Task 2.11). Constants, one line each: no environment variable
 # can point the gateway at another memory.events (the tests run a copy whose two lines differ).
 PROC_SELF_CGROUP = "/proc/self/cgroup"
@@ -1212,6 +1220,8 @@ def service_run(env: dict[str, str]) -> tuple[str, Path, Path]:
 
 async def amain() -> int:
     env = os.environ
+    for resolver_name in RESOLVER:
+        env.pop(resolver_name, None)
     name, services_dir, run = service_run(dict(env))
     fwd = env.get("BP_GATEWAY_FORWARD", "")
     if fwd.count(":") != 1:

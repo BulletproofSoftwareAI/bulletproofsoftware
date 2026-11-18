@@ -28,12 +28,28 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import re
 import subprocess
 import sys
 
 ENDPOINT = ("127.0.0.1", 8740)
 SECRET = "/opt/bp/lib/secret"
 HELPER_ENV = {"PATH": "/usr/bin:/bin"}
+
+
+# What the check prints of its service's answers, which also get a credential from it
+# (whole-branch review, finding 4): a number, or a word of at most 32 characters (every
+# credential of the stack has 43 or more), never an exception's text or a longer value.
+WORD = re.compile(r"[A-Za-z0-9._+/:-]{1,32}")
+
+
+def shown(value: object, quote: bool = True) -> str:
+    """``value`` as a reason may print it: a number, None, or a short word; else a mark."""
+    if value is None or isinstance(value, (bool, int, float)):
+        return repr(value)
+    if isinstance(value, str) and WORD.fullmatch(value):
+        return repr(value) if quote else value
+    return "(a value not shown)"
 
 
 def fail(reason: str) -> int:
@@ -71,7 +87,7 @@ def main() -> int:
     try:
         status, body = request(target, "/readyz")
     except (OSError, http.client.HTTPException) as exc:
-        return fail(f"GET /readyz failed: {exc.__class__.__name__}: {exc} (is it running?)")
+        return fail(f"GET /readyz failed: {exc.__class__.__name__} (is it running?)")
     if status == 404:
         return fail("GET /readyz answered 404: this bpcd has no /readyz (it needs "
                     "bulletproof-compliance v0.1.0.dev11 or later)")
@@ -84,7 +100,7 @@ def main() -> int:
             "the newest checkpoint's signature does not verify"
         return fail(f"GET /readyz answered {status}: {why}")
     if ready.get("ledger") != "readable":
-        return fail(f"GET /readyz reports the ledger {ready.get('ledger')!r}")
+        return fail(f"GET /readyz reports the ledger {shown(ready.get('ledger'))}")
     if checkpoint is not None and (not isinstance(checkpoint, dict)
                                    or checkpoint.get("signature") != "valid"
                                    or not isinstance(checkpoint.get("size"), int)):

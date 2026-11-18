@@ -165,7 +165,7 @@ def main() -> int:
     try:
         status, body = request(timeout)
     except (OSError, http.client.HTTPException) as exc:
-        return fail(f"GET /governance/health failed: {exc.__class__.__name__}: {exc} "
+        return fail(f"GET /governance/health failed: {exc.__class__.__name__} "
                     "(is it running?)")
     if status == 200:
         return fail("the governance key gate is off: GET /governance/health without a key "
