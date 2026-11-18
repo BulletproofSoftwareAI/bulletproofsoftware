@@ -682,7 +682,9 @@ the command makes it allow.
     0646 and 0755 on a guard; 0775, 0777 and 1777 on the guard directory; writable `/opt`,
     `/opt/bp` and `libexec`; a launcher at 0775, 0757 or setuid; an extra or missing file;
     links; a hard link), plus another owner;
-  - verify refuses a launcher whose interpreter, directory, owner or table points elsewhere;
+  - verify refuses a launcher whose interpreter, directory, owner or table points elsewhere,
+    and (S6 review) one whose `TIMEOUT_S` or `REAP_S` is missing, not a number or not above 0
+    (8 cases; before, both missing gave a limit of 0 that any hook timeout passed);
   - verify refuses 15 broken managed hook lists (onFailure continue or missing, a variable
     interpreter, the plugin's guard path, no `env -i`, a short or boolean timeout, a wrong or
     narrowed matcher, a guard missing or registered twice, another event, no hooks, `async`, two

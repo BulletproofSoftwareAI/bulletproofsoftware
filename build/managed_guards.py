@@ -27,7 +27,8 @@ Usage:
         (opt/bp/claude-seed/marketplace/plugins/governance/guards/<file>);
       - opt/bp/libexec/bp-guard-run is a regular file with one link, owned by UID, mode exactly
         0755, whose constants name the interpreter /usr/bin/python3, the directory
-        /opt/bp/guards, and guards that are all among FILES;
+        /opt/bp/guards, guards that are all among FILES, and a TIMEOUT_S and REAP_S that are
+        both numbers greater than 0;
       - etc/claude-code/managed-settings.json registers each of the launcher's guards exactly
         once, under PreToolUse, with the matcher governance's guards/README.md documents for it,
         the one constant command COMMAND, a timeout longer than the launcher's own limit, and
@@ -48,6 +49,7 @@ import argparse
 import ast
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -70,6 +72,9 @@ EVENT = "PreToolUse"
 COMMAND = ("/usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I -S -B "
            + LAUNCHER + " {name}")
 HOOK_KEYS = {"type", "command", "timeout", "onFailure"}
+# The launcher's limit on a guard is TIMEOUT_S, then two reaping waits of REAP_S; the hook
+# timeout must be longer. Both must be numbers above 0.
+LIMITS = ("TIMEOUT_S", "REAP_S")
 # What a managed hook command meets before `env -i` clears it, pinned in the managed `env`
 # (which overrides the same variable from the shell and from every lower settings file): the
 # shell's PATH, SHELL and CLAUDE_CODE_SHELL (both pinned so neither can choose a shell), the
@@ -296,6 +301,12 @@ def check_registration(managed: dict, guards: dict, launcher_limit: float,
     return bad
 
 
+def positive(value: object) -> bool:
+    """A finite int or float above 0 (not a bool, not a string)."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) \
+        and math.isfinite(value) and value > 0
+
+
 def verify(staged: Path, root: Path, plan: Path, owner: int = 0) -> list:
     commit = load_plan(plan)
     check_staged(staged, commit)
@@ -333,9 +344,14 @@ def verify(staged: Path, root: Path, plan: Path, owner: int = 0) -> list:
         else:
             managed = read_managed(at(root, MANAGED))
             bad += check_env(managed)
-            limit = float(consts.get("TIMEOUT_S", 0)) + 2 * float(consts.get("REAP_S", 0))
-            bad += check_registration(managed, guards, limit,
-                                      documented_matchers(staged / "guards" / "README.md"))
+            limits = [consts.get(n) for n in LIMITS]
+            for n, value in zip(LIMITS, limits):
+                if not positive(value):
+                    bad.append(f"the launcher's {n} ({value!r}) is not a number greater than 0")
+            if all(positive(v) for v in limits):
+                timeout_s, reap_s = limits
+                bad += check_registration(managed, guards, timeout_s + 2 * reap_s,
+                                          documented_matchers(staged / "guards" / "README.md"))
     return bad
 
 
