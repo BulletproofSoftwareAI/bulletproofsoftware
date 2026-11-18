@@ -1492,7 +1492,8 @@ def test_the_guide_gives_the_full_amd64_run_on_the_released_digests():
                  "docker compose --env-file images.lock pull",
                  "python -m pytest -q -m container tests/container -p no:cacheprovider"):
         assert line in after, line
-    assert "passed in" in after and "failed" in after  # the last line's shape, good and bad
+    # The last line's shape, good and bad.
+    assert "`<N> passed, <M> warnings in <S>s" in after and "no `failed`" in after
 
 
 def test_the_guide_says_what_to_remove_after_a_failure_once_the_draft_exists():
