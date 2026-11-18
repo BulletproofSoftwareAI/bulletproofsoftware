@@ -252,6 +252,11 @@ check_tree() {
 # another user can rewrite can be swapped for one that disables a check or signs with
 # another key.
 check_private_file() {
+    # A '..' after a linked folder is resolved by text in cd's logical path but by the link
+    # when the file is read, so the two checks below could look at different folders.
+    case /$2/ in
+        */./* | */../*) die "$1 is named with a '.' or '..' folder in its path; name it by its real path." ;;
+    esac
     if [ ! -f "$2" ] || [ -L "$2" ] || [ ! -r "$2" ]; then
         die "$1 cannot be read (it must be a regular file, not a link)."
     fi

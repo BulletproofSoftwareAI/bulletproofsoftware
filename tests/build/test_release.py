@@ -1147,6 +1147,31 @@ def test_a_signing_key_file_others_can_read_or_change_is_refused(checked, which,
     assert published(checked) == []
 
 
+def test_a_patterns_path_through_a_link_and_dot_dot_is_refused(world):
+    # Review round 2, finding 2: /outside/lnk/../pat, with lnk -> <repo>/.build, reads
+    # <repo>/pat, while resolving the path as text says /outside/pat.
+    inside = world.repo / ".build"
+    inside.mkdir(exist_ok=True)
+    (world.repo / world.patterns.name).write_text("nothing-matches-this\n")
+    (world.repo / world.patterns.name).chmod(0o600)
+    git(world.repo, "add", world.patterns.name)   # the tree must be clean for a release
+    git(world.repo, "commit", "-q", "-m", "a file that would disable the scan")
+    git(world.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    lnk = world.patterns.parent / "lnk"
+    lnk.symlink_to(inside, target_is_directory=True)
+    sneaky = f"{lnk}/../{world.patterns.name}"
+    proc = run(world, "all", "--patterns", sneaky, patterns=False)
+    assert proc.returncode == 1 and "'.' or '..'" in proc.stderr
+    assert not any(a.startswith("buildx bake") for _, a in calls(world))
+
+
+@pytest.mark.parametrize("form", ["{dir}/./{name}", "{dir}/../keys/{name}"])
+def test_a_signing_key_path_with_dot_components_is_refused(checked, form):
+    path = form.format(dir=checked.keys, name="release.key")
+    proc = publish_run(checked, "publish", env={"BP_COSIGN_KEY": path})
+    assert proc.returncode == 1 and "'.' or '..'" in proc.stderr and published(checked) == []
+
+
 def test_a_signing_key_file_reached_through_a_link_is_refused(checked):
     link = checked.keys / "linked.key"
     link.symlink_to(checked.keys / "release.key")

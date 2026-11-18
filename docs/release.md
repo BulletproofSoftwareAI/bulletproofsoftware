@@ -103,7 +103,7 @@ something is missing; it never creates or asks for any of it.
    expression per line, blank lines and `#` lines ignored. Pass it with `--patterns FILE` or name
    it in the environment variable BP_SCRUB_PATTERNS. There is no default path, and a file inside
    the repository is refused. It must be private (`chmod 600`; its group may read it, no one else
-   may read it, only you may change it) and named by its real path, not through a link; the
+   may read it, only you may change it) and named by its real path (no link, no `.` or `..` folder in it); the
    same holds for the signing key files of the key-pair choice below.
 7. **A Python with the test requirements** for the container suite. If `python3` is not that
    Python, name it in BP_RELEASE_PYTHON.
