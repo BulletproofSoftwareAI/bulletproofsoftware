@@ -162,13 +162,15 @@ option that changes that.
 
    ```sh
    set -a; . ./images.lock; set +a
+   export BP_BUSYBOX_IMAGE="$BP_INIT_IMAGE"
    docker compose --env-file images.lock pull
    python -m pytest -q -m container tests/container -p no:cacheprovider
    ```
 
    The first line exports the four image variables, each `ghcr.io/...@sha256:<digest>`, which
-   the container tests use instead of the `:dev` images. The second fetches those images and
-   the stores. The run's last line must have the shape `<N> passed, <M> warnings in <S>s
+   the container tests use instead of the `:dev` images. The second names the release's init
+   image for the BusyBox scripts test, which otherwise looks for the `:dev` init image and fails
+   on a machine that has none. The third fetches the images and the stores. The run's last line must have the shape `<N> passed, <M> warnings in <S>s
    (<H:MM:SS>)`, with no `failed` and no `error` in it; on arm64 the suite took about 1 h 17 min,
    on amd64 its time is not measured. With any `failed` or `error`, do not publish: follow "If a
    run fails after it pushed". None of this has been run yet against pushed images.

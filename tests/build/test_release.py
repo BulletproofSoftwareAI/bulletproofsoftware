@@ -539,6 +539,10 @@ def test_the_tests_step_runs_the_suite_natively_and_the_smoke_test_emulated(worl
     other = "amd64" if native == "arm64" else "arm64"
     assert sorted(platforms, key=len) == [[], [f"linux/{other}"]]
     assert f"={NAME}init:{VERSION}\n" in envs[0].read_text()
+    # Review of the follow-up, finding 2: the busybox scripts test runs the release's init
+    # image, not the :dev one (tests/container/test_scripts_busybox.py reads this variable).
+    for env_log in envs:
+        assert f"BP_BUSYBOX_IMAGE={NAME}init:{VERSION}\n" in env_log.read_text()
     notes = (world.work / "release" / "notes.md").read_text()
     assert f"linux/{native} (native)" in notes and f"linux/{other} (emulated)" in notes
 
@@ -1499,6 +1503,7 @@ def test_the_guide_gives_the_full_amd64_run_on_the_released_digests():
     text = DOC.read_text(encoding="utf-8")
     after = text.split("## After the script", 1)[1].split("\n## ", 1)[0]
     for line in ("set -a; . ./images.lock; set +a",
+                 'export BP_BUSYBOX_IMAGE="$BP_INIT_IMAGE"',
                  "docker compose --env-file images.lock pull",
                  "python -m pytest -q -m container tests/container -p no:cacheprovider"):
         assert line in after, line

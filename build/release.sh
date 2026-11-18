@@ -164,12 +164,15 @@ role_var() {
 }
 
 # with_images <command...>: the command, with the four own-image variables naming this
-# release's images by tag (what compose.yaml and the container harness read).
+# release's images by tag (what compose.yaml and the container harness read), and
+# BP_BUSYBOX_IMAGE naming its init image (tests/container/test_scripts_busybox.py would
+# otherwise run the :dev one).
 with_images() {
     env "BP_INIT_IMAGE=${REGISTRY}init:$version" \
         "BP_PYTHON_SERVICES_IMAGE=${REGISTRY}python-services:$version" \
         "BP_WORKSPACE_IMAGE=${REGISTRY}workspace:$version" \
-        "BP_FRONT_IMAGE=${REGISTRY}front:$version" "$@"
+        "BP_FRONT_IMAGE=${REGISTRY}front:$version" \
+        "BP_BUSYBOX_IMAGE=${REGISTRY}init:$version" "$@"
 }
 
 digest_of() { awk -v role="$1" '$1 == role { print $2 }' "$work/build/digests"; }
