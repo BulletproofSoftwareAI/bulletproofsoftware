@@ -34,8 +34,10 @@ SECRET = "/opt/bp/lib/secret"
 # Plan Revision 8: one light per long-running container (the python-services light is gone),
 # plus first-start, which reads the store steps' markers (step A). Milestone 3, slice S1:
 # bphome, the home app's own container, has its light ("Dashboard") beside front's.
+# Milestone 4, slice S8: the exporter's container and its light are project-state (they were
+# workspace, the name slice S9 gives the terminal).
 LIGHT_NAMES = ["first-start", "postgres", "qdrant", "valkey", "event-router", "a2a-gateway",
-               "egress", "workspace", "bphome", "front"]
+               "egress", "project-state", "bphome", "front"]
 # Task 3.5: the one light outside the stack, the user's Ollama. These stacks are set up by
 # seeding the admin record (wait_healthy), so no address is stored and the light reads
 # "Degraded", not set yet; /healthz does not count it. tests/container/test_lights.py sets a
@@ -290,11 +292,11 @@ print(json.dumps(out))
 
 def test_bphome_reachable_only_through_front(stack):
     """The home app's relay answers front and nobody else: from event-router, a2a-gateway (on
-    internal) and workspace (on work), a connection to bphome:8180 is closed without an
+    internal) and project-state (on work), a connection to bphome:8180 is closed without an
     answer (its gateway logs the refusal), and bphome:8001, bound to bphome's own loopback,
     is refused for everyone, front included."""
     stack.wait_healthy()
-    for peer in ("event-router", "a2a-gateway", "workspace"):
+    for peer in ("event-router", "a2a-gateway", "project-state"):
         proc = stack.exec(peer, ["python3", "-I", "-c", BPHOME_PEER])
         assert proc.returncode == 0, (peer, proc.stderr[-1000:])
         out = json.loads(proc.stdout)
@@ -338,7 +340,7 @@ def test_light_red_when_service_stopped(stack):
                          er["body"]), er
         assert '<span class="fix">Fix: ' in er["body"], er
         for name in ("first-start", "postgres", "qdrant", "valkey", "a2a-gateway", "egress",
-                     "workspace", "bphome", "front"):
+                     "project-state", "bphome", "front"):
             assert lights[name]["word"] == "Healthy", (name, lights[name])
         assert lights["front"]["reason"] == "front: ok: caddy answers", lights["front"]
         assert lights["bphome"]["reason"].startswith("bphome: ok: the home app answers"), \
@@ -378,7 +380,7 @@ def test_panel_isolated_when_source_down(stack):
     covers = {"postgres": ["postgres"], "qdrant": ["qdrant"], "valkey": ["valkey"],
               "event-router": ["event-router"], "a2a-gateway": ["a2a-gateway"],
               "egress": ["egress"],
-              "workspace": ["workspace"]}
+              "project-state": ["project-state"]}
     for service, names in covers.items():
         stack.compose("stop", service, check=True, timeout_s=120)
         try:

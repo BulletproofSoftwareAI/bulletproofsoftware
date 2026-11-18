@@ -334,26 +334,53 @@ def test_python_services_gateway_ends_what_a_failed_run_detached(tmp_path):
 
 
 def test_workspace_healthcheck_fails_closed():
-    """-workspace's check needs the exporter to answer its token: with nothing listening,
-    or without the token, it fails."""
+    """Milestone 4, slice S8: -workspace's Docker check is the gateway's (the
+    -python-services image's file, byte for byte), and the exporter's own check is its
+    service's data/check. The exporter's check needs the exporter to answer its token: with
+    nothing listening, or without the token, it fails. The Docker check fails closed without
+    a service name, for a name the image does not ship a check for, and with no gateway."""
     image, user = own_images()["workspace"]
-    check = "/opt/bp/bin/healthcheck"
+    check = "/opt/bp/services/project-state/data/check"
     proc = run_image(image, user, [], entrypoint=check)
     assert proc.returncode == 1
-    assert proc.stdout.startswith("healthcheck: cannot read the token at "
+    assert proc.stdout.startswith("project-state: cannot read the token at "
                                   "/secrets/project-state/token"), proc.stdout
     # A token others can read is refused by the one reader (step A review 4).
     proc = run_image(image, user, [], entrypoint=check, env={"BP_STATE_TOKEN": "/etc/hostname"})
     assert proc.returncode == 1
-    assert proc.stdout == ("healthcheck: cannot read the token at /etc/hostname: can be read or "
-                           "written by others (mode 0644); refused\n"), proc.stdout
+    assert proc.stdout == ("project-state: cannot read the token at /etc/hostname: can be read "
+                           "or written by others (mode 0644); refused\n"), proc.stdout
     # A token under the rule, and nothing listening.
     proc = run_image(image, user, ["-c", "printf 'EXAMPLE-token' > /tmp/token; chmod 0440 "
-                                         "/tmp/token; BP_STATE_TOKEN=/tmp/token "
-                                         "/opt/bp/bin/healthcheck"])
+                                         f"/tmp/token; BP_STATE_TOKEN=/tmp/token {check}"])
     assert proc.returncode == 1
-    assert proc.stdout.startswith("healthcheck: GET /v1/summary failed: ConnectionRefusedError"), \
-        proc.stdout
+    assert proc.stdout.startswith("project-state: GET /v1/summary failed: "
+                                  "ConnectionRefusedError"), proc.stdout
+    # Docker's check: the gateway's own file, the same bytes as in -python-services.
+    health = "/opt/bp/bin/healthcheck"
+    sums = set()
+    for role in ("workspace", "python-services"):
+        role_image, role_user = own_images()[role]
+        proc = run_image(role_image, role_user, ["-c", f"sha256sum {health} "
+                                                       "/opt/bp/libexec/stack-gateway "
+                                                       "/opt/bp/libexec/stack-gateway-check "
+                                                       "/opt/bp/libexec/run-bounded"])
+        assert proc.returncode == 0, (role, proc.stderr)
+        sums.add(proc.stdout)
+    assert len(sums) == 1, sums
+    proc = run_image(image, user, [], entrypoint=health)
+    assert (proc.returncode, proc.stdout) == (1, "healthcheck: BP_SERVICE is not set\n"), proc
+    proc = run_image(image, user, [], entrypoint=health, env={"BP_SERVICE": "project-state"})
+    assert proc.returncode == 1
+    assert proc.stdout.startswith("healthcheck: stack-gateway: "), proc.stdout
+    assert "the health listener on 127.0.0.1:8099 failed: " in proc.stdout, proc.stdout
+    # The gateway refuses a service this image does not ship, before anything listens.
+    proc = run_image(image, user, [], entrypoint="/opt/bp/libexec/stack-gateway",
+                     env={"BP_SERVICE": "event-router", "BP_GATEWAY_FORWARD": "8180:8085"})
+    assert proc.returncode == 2 and "this image ships no service event-router" in proc.stderr, \
+        (proc.returncode, proc.stderr)
+    proc = run_image(image, user, [], entrypoint="/opt/bp/libexec/stack-gateway")
+    assert proc.returncode == 2 and "BP_SERVICE is not set" in proc.stderr, proc.stderr
 
 
 def test_front_healthcheck_fails_closed():
@@ -379,7 +406,8 @@ def test_long_running_roles_start_their_supervisor_or_server():
     want = {"python-services": '["/opt/bp/libexec/stack-gateway"]',
             "front": '["/usr/bin/caddy","run","--config","/etc/caddy/Caddyfile","--adapter",'
                      '"caddyfile"]',
-            "workspace": '["/opt/bp/libexec/bp-project-state"]'}
+            # Milestone 4, slice S8: the exporter runs under the gateway, as every service.
+            "workspace": '["/opt/bp/libexec/stack-gateway"]'}
     for role, entrypoint in want.items():
         image, user = images[role]
         proc = subprocess.run(["docker", "image", "inspect", "-f", "{{json .Config.Entrypoint}}",

@@ -219,7 +219,7 @@ def test_a2a_gateway_sees_only_its_own_secrets(stack):
         assert write.returncode != 0, f"the service could write its {name} file"
     proc = stack.exec("event-router", ["ls", "-A", "/secrets"])
     assert (proc.returncode, proc.stdout.split()) == (0, ["event-router"]), proc
-    for container in ("front", "bphome", "workspace", "event-router"):
+    for container in ("front", "bphome", "project-state", "event-router"):
         proc = stack.exec(container, ["sh", "-c", "test -e /secrets/a2a-gateway"])
         assert proc.returncode != 0, f"{container} mounts a2a-gateway's secrets"
     # The copy is event-router's token: read by init in both directories, compared here

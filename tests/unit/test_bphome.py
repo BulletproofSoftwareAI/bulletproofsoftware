@@ -37,7 +37,7 @@ from bphome.collector import Collector, Result, Source  # noqa: E402
 from bphome.gate import Gate  # noqa: E402
 from bphome import lights as lights_module  # noqa: E402
 from bphome.lights import LIGHTS, WORDS  # noqa: E402
-from bphome.project import SCHEMA as PROJECT_SCHEMA, ProjectCache, normalize  # noqa: E402
+from bphome.project import BAND_ENTRY, SCHEMA as PROJECT_SCHEMA, ProjectCache, normalize  # noqa: E402
 from bphome.sanitize import sanitize  # noqa: E402
 from bphome.secrets import SecretStore  # noqa: E402
 from bphome.store import AdminRecord, Store  # noqa: E402
@@ -99,11 +99,14 @@ class Fake:
 
 
 def fake_sources() -> dict[str, Fake]:
+    """One fake per source of the app: a light each, and (M4 slice S8) the band's own source,
+    whose one entry, BAND_ENTRY, is the band's and not a light."""
     return {"first-start": Fake(("first-start",)), "postgres": Fake(("postgres",)),
             "qdrant": Fake(("qdrant",)),
             "valkey": Fake(("valkey",)), "event-router": Fake(("event-router",)),
             "a2a-gateway": Fake(("a2a-gateway",)), "egress": Fake(("egress",)),
-            "workspace": Fake(("workspace",)), "bphome": Fake(("bphome",)),
+            "project-state": Fake(("project-state",)), BAND_ENTRY: Fake((BAND_ENTRY,)),
+            "bphome": Fake(("bphome",)),
             "front": Fake(("front",)), "ollama": Fake(("ollama",))}
 
 
@@ -174,20 +177,20 @@ def secret_values(d: Path) -> list[str]:
 @pytest.fixture
 def home(secrets_dir, tmp_path):
     """(client, collector, clock, fakes): the app with fake sources and a fake clock. The
-    workspace source fills the band's cache (collector.project) as the real one does:
+    band's source fills the band's cache (collector.project) as the real one does:
     with the summary of a /work that holds no run, unless a test sets another."""
     clock = Clock()
     fakes = fake_sources()
     project = ProjectCache()
     project.next = dict(EMPTY_RUN)
 
-    async def workspace():
+    async def band():
         # As the real source: the answer is checked and its secrets redacted.
         project.summary = normalize(project.next, SecretStore(secrets_dir).values())
         project.fetched_at = clock()
-        return {"workspace": Result("green", "workspace: ok: fake")}
+        return {BAND_ENTRY: Result("green", f"{BAND_ENTRY}: ok: fake")}
 
-    fakes["workspace"].answer = workspace
+    fakes[BAND_ENTRY].answer = band
     sources = [Source(key, fake.lights, fake) for key, fake in fakes.items()]
     collector = Collector(sources, SecretStore(secrets_dir), clock=clock)
     collector.project = project
@@ -994,8 +997,16 @@ def test_every_service_light_reads_its_own_container():
         assert probes.gateway_target(spec.name) == (host, 8099), spec.name
         assert sources[spec.name].lights == (spec.name,)
     assert probes.SELF == "bphome" and "bphome" not in probes.OWN_PROBES
-    assert set(probes.OWN_PROBES) == {"first-start", "postgres", "qdrant", "valkey", "workspace",
-                                      "front", "ollama"}
+    # M4 slice S8: the exporter's container is a service container like the others (it runs
+    # under stack-gateway), so its light is its gateway's verdict, not a probe of the app's own.
+    assert set(probes.OWN_PROBES) == {"first-start", "postgres", "qdrant", "valkey", "front",
+                                      "ollama"}
+    assert probes.gateway_target("project-state") == ("project-state", 8099)
+    spec = next(s for s in LIGHTS if s.name == "project-state")
+    assert (spec.label, spec.source, spec.stack) == ("Project state", "project-state", True)
+    assert spec.fix == ("Run docker compose logs project-state to see why, then docker compose "
+                        "up -d project-state")
+    assert "workspace" not in NAMES
 
 
 def test_home_shows_bphome(home):
@@ -1219,8 +1230,13 @@ def free_port() -> int:
 def test_default_sources_cover_every_light(secrets_dir):
     sources = probes.default_sources(SecretStore(secrets_dir), ProjectCache())
     covered = [n for s in sources for n in s.lights]
-    assert sorted(covered) == sorted(NAMES)
+    # M4 slice S8: one source fills no light. The band's summary request has its own entry,
+    # BAND_ENTRY, which the band reads and no page lists as a light (view() walks LIGHTS).
+    assert BAND_ENTRY == "project-band" and BAND_ENTRY not in NAMES
+    assert sorted(covered) == sorted([*NAMES, BAND_ENTRY])
     assert {s.key for s in sources} == {"first-start", "postgres", "qdrant", "valkey",
-                                        "event-router", "a2a-gateway", "egress", "workspace",
-                                        "bphome", "front", "ollama"}
+                                        "event-router", "a2a-gateway", "egress", "project-state",
+                                        BAND_ENTRY, "bphome", "front", "ollama"}
+    band = next(s for s in sources if s.key == BAND_ENTRY)
+    assert band.lights == (BAND_ENTRY,)
     assert set(WORDS) == {"green", "amber", "red", "checking", "stale"}

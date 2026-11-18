@@ -3,9 +3,14 @@ docs/dashboard.md checks 3, 4 and 6).
 
 The band renders the project-state exporter's summary from the collector's cache. Here
 the summary comes from the real exporter script (images/workspace) run over folders in
-tmp_path, through the fake workspace source of tests/unit/test_bphome.py's fixture, so
+tmp_path, through the fake band source of tests/unit/test_bphome.py's fixture, so
 the exporter and the page are checked together; tests/container/test_project_band.py
 runs the same rules against the stack.
+
+Milestone 4, slice S8: the exporter runs under stack-gateway in the container
+project-state. The band asks its relay, project-state:8180, with the token, and keeps the
+answer under an entry of its own (BAND_ENTRY, "project-band"), which is not a light: the
+light "Project state" is that container's gateway verdict, like every service light.
 """
 
 from __future__ import annotations
@@ -30,9 +35,9 @@ from test_project_state import FIXTURES, load, put  # noqa: E402
 from bphome import probes  # noqa: E402
 from bphome.collector import Collector, ProbeError, Result  # noqa: E402
 from bphome.project import text as project_text  # noqa: E402
-from bphome.project import (GATE_KINDS, GATE_STATUSES, STALE_FIX, STATUS_FORMS,  # noqa: E402
-                            TOKEN_FIX,
-                            ProjectCache, age, gate_kind, normalize, workspace_source)
+from bphome.project import (BAND_ENTRY, GATE_KINDS, GATE_STATUSES, STALE_FIX,  # noqa: E402
+                            STATUS_FORMS, TOKEN_FIX,
+                            ProjectCache, age, band_source, gate_kind, normalize)
 from bphome.secrets import SecretStore  # noqa: E402
 
 EXPORTER = load()
@@ -197,7 +202,7 @@ def test_no_stale_as_live(home, tmp_path):
     assert "a week-old run" not in band and "Live" not in band
     assert f"Last good: {home_app.when(good_at)}" in band
     assert f"Fix: {STALE_FIX}" in band
-    assert lights_of(client.get("/").text)["workspace"]["word"] == "Stale"
+    assert lights_of(client.get("/").text)["project-state"]["word"] == "Stale"
 
 
 def test_a_summary_older_than_30_s_is_stale_even_while_the_light_is_fresh(home, tmp_path):
@@ -221,33 +226,47 @@ def test_band_says_when_the_exporter_is_down_and_the_page_is_unaffected(home, tm
     good_at = clock.t
     before = client.get("/").text
     clock.t += 10
-    saved = fakes["workspace"].answer
-    fakes["workspace"].answer = ConnectionRefusedError(111, "Connection refused")
+    saved = fakes[BAND_ENTRY].answer
+    refused = ConnectionRefusedError(111, "Connection refused")
+    fakes[BAND_ENTRY].answer = fakes["project-state"].answer = refused
     run_round(collector)
     page = client.get("/").text
     state, band = band_of(page)
     assert state == "down"
     assert '<span class="word" data-state="down">Not reachable</span>' in band
-    assert "workspace: not reachable: connection refused" in band
+    assert "project-band: not reachable: connection refused" in band
     assert f"Last good: {home_app.when(good_at)}" in band and "Fix: Run docker compose logs " \
-        "workspace" in band
+        "project-state to see why, then docker compose up -d project-state" in band
     assert "visible before" not in band
     lights = lights_of(page)
-    assert lights["workspace"]["word"] == "Down"
-    assert all(lights[n]["word"] == "Healthy" for n in lights if n != "workspace")
+    assert lights["project-state"]["word"] == "Down"
+    assert lights["project-state"]["reason"] == ("project-state: not reachable: connection "
+                                                 "refused")
+    assert all(lights[n]["word"] == "Healthy" for n in lights if n != "project-state")
+    # The band's entry is the band's: no light of that name, on either page.
+    assert BAND_ENTRY not in lights and BAND_ENTRY not in lights_of(client.get("/system").text)
     # Every other panel is exactly as it was.
     strip = re.compile(r'<section class="panel band".*?</section>|<ul class="lights.*?</ul>|'
                        r'<p class="health".*?</p>|<span class="sub">.*?</span>|'
                        r'<span class="dot" data-state="[a-z]+"', re.S)
     assert strip.sub("", page) == strip.sub("", before)
 
-    fakes["workspace"].answer = {"workspace": Result(
-        "red", "workspace: the project-state exporter refused the home app's token", TOKEN_FIX)}
+    # The container is healthy by its own check (its own copy of the token) while the home
+    # app's copy is refused: the light is green, the band says refused, and /healthz, which
+    # counts lights, is the stack's 200.
+    fakes["project-state"].answer = {"project-state": Result("green", "project-state: ok: fake")}
+    fakes[BAND_ENTRY].answer = {BAND_ENTRY: Result(
+        "red", f"{BAND_ENTRY}: the project-state exporter refused the home app's token",
+        TOKEN_FIX)}
     run_round(collector)
-    state, band = band_of(client.get("/").text)
+    page = client.get("/").text
+    state, band = band_of(page)
     assert state == "down" and '<span class="word" data-state="down">Refused</span>' in band
     assert f"Fix: {TOKEN_FIX}" in band
-    fakes["workspace"].answer = saved
+    assert "restart project-state bphome" in TOKEN_FIX and "workspace" not in TOKEN_FIX
+    assert lights_of(page)["project-state"]["word"] == "Healthy"
+    assert client.get("/healthz").status_code == 200
+    fakes[BAND_ENTRY].answer = saved
     run_round(collector)
     assert band_of(client.get("/").text)[0] == "run"
 
@@ -428,7 +447,7 @@ def test_a_malformed_summary_is_refused(doc, why):
         normalize(doc, [])
 
 
-# --- the workspace light, the band's source ------------------------------------------------
+# --- the band's source (its own entry, not a light) ---------------------------------------
 
 
 @pytest.fixture
@@ -445,36 +464,39 @@ def answers(monkeypatch):
     return calls, queue
 
 
-def test_the_workspace_source_reads_the_summary_with_the_token(answers, secrets_dir, tmp_path):
+def test_the_band_source_reads_the_summary_with_the_token(answers, secrets_dir, tmp_path):
     calls, queue = answers
     (secrets_dir / "project-state-token").write_text("EXAMPLE-project-state-token-value")
     (secrets_dir / "project-state-token").chmod(0o640)  # the reader's rule (review 4)
     cache = ProjectCache()
     ticks = iter(range(123, 10_000))
-    source = workspace_source(SecretStore(secrets_dir), cache, clock=lambda: float(next(ticks)))
+    source = band_source(SecretStore(secrets_dir), cache, clock=lambda: float(next(ticks)))
+    assert (source.key, source.lights) == (BAND_ENTRY, (BAND_ENTRY,))
     put(tmp_path, "p", {"project_name": "from the exporter"})
     queue.append((200, json.dumps(scan(tmp_path)).encode()))
     got = asyncio.run(source.fn())
-    assert got["workspace"].state == "green"
-    assert got["workspace"].reason == ("workspace: ok: the project-state exporter read /work "
-                                       "(a current run)")
+    assert set(got) == {BAND_ENTRY}
+    assert got[BAND_ENTRY].state == "green"
+    assert got[BAND_ENTRY].reason == ("project-band: ok: the project-state exporter read /work "
+                                      "(a current run)")
     assert cache.fetched_at == 123.0 and cache.summary["current"]["name"] == "from the exporter"
     host, port, path, headers, limit = calls[0]
-    assert (host, port, path, limit) == ("workspace", 8300, "/v1/summary", 512 * 1024)
+    # M4 slice S8: the relay of the exporter's own container's gateway, by its compose name.
+    assert (host, port, path, limit) == ("project-state", 8180, "/v1/summary", 512 * 1024)
     assert headers == {"Authorization": "Bearer EXAMPLE-project-state-token-value"}
 
-    queue.append((401, b"token refused\n"))
-    got = asyncio.run(source.fn())["workspace"]
+    queue.append((401, b"bp-project-state: token refused\n"))
+    got = asyncio.run(source.fn())[BAND_ENTRY]
     assert (got.state, got.fix) == ("red", TOKEN_FIX) and "refused the home app's token" in \
         got.reason
     queue.append((503, json.dumps({"schema": "bp-project-state/1",
                                    "error": "cannot open /work: No such file or directory"}).encode()))
-    got = asyncio.run(source.fn())["workspace"]
+    got = asyncio.run(source.fn())[BAND_ENTRY]
     assert got.state == "red" and got.reason.endswith("cannot open /work: No such file or "
                                                       "directory")
     queue.append((500, b"oops"))
-    assert asyncio.run(source.fn())["workspace"].reason == ("workspace: GET /v1/summary "
-                                                            "answered 500")
+    assert asyncio.run(source.fn())[BAND_ENTRY].reason == ("project-band: GET /v1/summary "
+                                                           "answered 500")
     queue.append((200, b'{"schema": "something-else/1"}'))
     with pytest.raises(ProbeError, match="refused"):
         asyncio.run(source.fn())
@@ -482,9 +504,9 @@ def test_the_workspace_source_reads_the_summary_with_the_token(answers, secrets_
     assert cache.fetched_at == 123.0 and cache.summary["current"]["name"] == "from the exporter"
 
 
-def test_the_workspace_source_needs_its_token_file(answers, secrets_dir):
+def test_the_band_source_needs_its_token_file(answers, secrets_dir):
     cache = ProjectCache()
-    source = workspace_source(SecretStore(secrets_dir), cache)
+    source = band_source(SecretStore(secrets_dir), cache)
     with pytest.raises(ProbeError, match="project-state-token"):
         asyncio.run(source.fn())
     assert answers[0] == []

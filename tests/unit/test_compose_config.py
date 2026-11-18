@@ -30,15 +30,18 @@ PY_SERVICES = PY_ROOTFS / "opt" / "bp" / "services"
 # two containers, front (Caddy alone) and bphome (the home app, a -python-services service).
 # Task 4.10 added egress, the workspace's one way out (spec M4, open call 7, option a). Task 4.1
 # (M4 slice S3) added claude-install, the Claude Code installer: a one-shot of the -workspace
-# image (open call N2, option a).
+# image (open call N2, option a). M4 slice S8 (open call N1, option a): the project-state
+# exporter left the service named workspace for its own, project-state, under stack-gateway;
+# there is no workspace service until slice S9 adds the terminal under that name.
 SERVICES = {"init", "firststart", "postgres", "qdrant", "valkey", "event-router", "a2a-gateway",
-            "bphome", "workspace", "front", "egress", "claude-install"}
+            "bphome", "project-state", "front", "egress", "claude-install"}
 ONE_SHOT = {"init", "firststart", "claude-install"}
 STORES = {"postgres", "qdrant", "valkey"}
 OWN_ROLES = {"init", "python-services", "workspace", "front"}
 # The one container of each role image that carries its build: key (Revision 8, call 11): the
 # others run the same image: and have no build: key, the firststart pattern.
-ROLE_BUILDER = {"init": "init", "python-services": "event-router", "workspace": "workspace",
+# S8: the -workspace image's build: key is project-state's (it was workspace's).
+ROLE_BUILDER = {"init": "init", "python-services": "event-router", "workspace": "project-state",
                 "front": "front"}
 OWN_IMAGE = "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-{role}:{tag}"
 OWN_IMAGE_VARS = {"init": "BP_INIT_IMAGE", "python-services": "BP_PYTHON_SERVICES_IMAGE",
@@ -70,9 +73,9 @@ VENDOR_USERS = {"postgres": "999:999", "qdrant": "1000:1000", "valkey": "999:100
 # test_egress_holds_no_credential).
 SECRET_DIRS = {"postgres": "postgres", "qdrant": "qdrant", "valkey": "valkey",
                "event-router": "event-router", "a2a-gateway": "a2a-gateway",
-               "bphome": "bphome", "workspace": "project-state", "firststart": "firststart"}
+               "bphome": "bphome", "project-state": "project-state", "firststart": "firststart"}
 # The work volume (Task 1.8): the conductor's runs, written by the terminal's user bp
-# from Milestone 4 on, read in this build only by the exporter in -workspace.
+# from Milestone 4 on, read in this build only by the exporter in project-state.
 WORK_OWNER = ("7400", "7300", "0750")
 SECRETISH = re.compile(r"(PASS|PASSWORD|SECRET|TOKEN|KEY|AUTH|CREDENTIAL)", re.I)
 SECRET_PATH = re.compile(r"/secrets/([a-z0-9][a-z0-9-]*)")
@@ -404,7 +407,8 @@ def test_stores_only_on_internal_network():
         elif name == "egress":
             # Task 4.10: the one way out besides the front door (spec M4, section 2).
             assert nets == {"edge", "install", "agent"}
-        elif name == "workspace":
+        elif name == "project-state":
+            # The exporter: the home app's network and no other (S8; it was workspace).
             assert nets == {"work"}
         elif name == "claude-install":
             # Task 4.1: the installer reaches egress and nothing else (spec M4, section 2).
@@ -419,28 +423,112 @@ def test_stores_only_on_internal_network():
             assert nets == {"internal"}, (name, nets)
 
 
-def test_work_network_joins_only_bphome_and_workspace():
+def test_work_network_joins_only_bphome_and_project_state():
     """Plan Revision 6, call 19: a dedicated internal network for the exporter, joined
-    by the home app's container and -workspace only (Milestone 3, slice S1: the home app
-    is bphome's container; front, Caddy, is not on it); -workspace is on no other network
-    and publishes nothing."""
+    by the home app's container and the exporter's only (Milestone 3, slice S1: the home app
+    is bphome's container; front, Caddy, is not on it; M4 slice S8: the exporter's container
+    is project-state); project-state is on no other network and publishes nothing."""
     for cfg in (base(), merged()):
         assert cfg["networks"]["work"].get("internal") is True
         members = {n for n, s in services(cfg).items() if "work" in (s.get("networks") or {})}
-        assert members == {"bphome", "workspace"}
-        spec = services(cfg)["workspace"]
+        assert members == {"bphome", "project-state"}
+        spec = services(cfg)["project-state"]
         assert set(spec["networks"]) == {"work"}
         assert not spec.get("ports") and not spec.get("expose")
         assert spec.get("network_mode") is None
 
 
-def test_the_exporter_allows_only_bphome():
-    """Milestone 3, slice S1: the exporter answers the addresses the names in BP_STATE_ALLOW
-    resolve to (and its own loopback). The home app asks it, and the home app is bphome's
-    container now, so compose names bphome and nothing else; front, Caddy, is neither named
-    nor on the exporter's network. tests/container/test_project_band.py asks it for real."""
-    for cfg in (base(), merged()):
-        assert services(cfg)["workspace"].get("environment") == {"BP_STATE_ALLOW": "bphome"}
+# M4 slice S8 (spec M4, section 2 table; open call N1, option a): the exporter runs under
+# stack-gateway in its own container. Its environment is the gateway's three settings and
+# nothing else: the exporter's own variables (where /work and the token file are) keep their
+# defaults, and the variable that named its callers (ALLOW_VARIABLE) is gone with its code:
+# the gateway's list is the one allow list, and it names bphome, the exporter's only caller.
+WS_ROOTFS = REPO_ROOT / "images" / "workspace" / "rootfs"
+ALLOW_VARIABLE = "BP_STATE_" + "ALLOW"  # in two parts: this file is searched for it too
+PROJECT_STATE_ENV = {"BP_SERVICE": "project-state", "BP_GATEWAY_FORWARD": "8180:8300",
+                     "BP_GATEWAY_ALLOW": "bphome"}
+PROJECT_STATE_MOUNTS = [
+    ("volume", "work", "/work", True, None),
+    ("volume", "secrets", "/secrets/project-state", True, "project-state")]
+
+
+def project_state_violations(cfg: dict) -> list[str]:
+    """The exporter's container: uid 7300 with its one secret group, the gateway's three
+    variables and no other, the network work only, /work and its own secrets directory
+    read-only and nothing else mounted, Docker's init and a plain /tmp for the gateway, the
+    image's entrypoint (the gateway) and check, and nothing that could move a name or an
+    address (no host entry, resolver, alias, port or command)."""
+    spec = services(cfg).get("project-state")
+    if spec is None:
+        return ["there is no project-state service"]
+    out = []
+    if (spec.get("environment") or {}) != PROJECT_STATE_ENV:
+        out.append(f"project-state environment is {sorted(spec.get('environment') or {})}")
+    nets = spec.get("networks") or {}
+    if set(nets) != {"work"} or spec.get("network_mode"):
+        out.append(f"project-state joins {sorted(nets)}")
+    for net, opts in nets.items():
+        if opts:
+            out.append(f"project-state sets {sorted(opts)} on {net}")
+    if spec.get("user") != "7300:7300":
+        out.append(f"project-state runs as {spec.get('user')}")
+    if spec.get("group_add") != ["7006"]:
+        out.append(f"project-state has groups {spec.get('group_add')}")
+    mounts = [(v.get("type"), v.get("source"), v.get("target"), bool(v.get("read_only")),
+               (v.get("volume") or {}).get("subpath")) for v in spec.get("volumes") or []]
+    if mounts != PROJECT_STATE_MOUNTS:
+        out.append(f"project-state mounts {mounts}")
+    if spec.get("tmpfs") != ["/tmp"]:
+        out.append(f"project-state tmpfs is {spec.get('tmpfs')}")
+    if spec.get("init") is not True:
+        out.append("project-state has no init: true (the gateway would be PID 1)")
+    if spec.get("restart") != "unless-stopped":
+        out.append(f"project-state restart is {spec.get('restart')!r}")
+    health = spec.get("healthcheck") or {}
+    if health.get("test") != ["CMD", "/opt/bp/bin/healthcheck"] or health.get("disable"):
+        out.append(f"project-state health check is {health}")
+    for key in ("entrypoint", "command", "extra_hosts", "dns", "dns_search", "dns_opt",
+                "configs", "secrets", "env_file", "ports", "expose", "sysctls", "devices",
+                "cap_add", "labels", "working_dir", "domainname", "hostname", "links",
+                "external_links"):
+        if spec.get(key):
+            out.append(f"project-state sets {key}")
+    deps = {s: d.get("condition") for s, d in (spec.get("depends_on") or {}).items()}
+    if deps != {"init": "service_completed_successfully"}:
+        out.append(f"project-state waits for {deps}")
+    for key, want in (("read_only", True), ("cap_drop", ["ALL"]),
+                      ("security_opt", ["no-new-privileges:true"])):
+        if spec.get(key) != want:
+            out.append(f"project-state {key} is {spec.get(key)}")
+    return out
+
+
+def test_the_exporter_runs_under_the_gateway_with_only_the_gateway_s_settings():
+    """S8: project_state_violations on the shipped stack, the test stack and a release
+    configuration; and the image side of the same facts. The -workspace image ships the
+    service the gateway starts (services/project-state/run, data/check, data/probe); the
+    relay's target is the exporter's one constant listener, on loopback; and no file of the
+    stack, the image, the home app or the tests still knows the exporter's own allow
+    variable, so there is one allow list, the gateway's.
+    tests/container/test_project_band.py asks the exporter through the relay for real."""
+    for cfg in (base(), merged(), config("compose.yaml", env_file=None, **own_digest_env())):
+        assert project_state_violations(cfg) == []
+    service = WS_ROOTFS / "opt" / "bp" / "services" / "project-state"
+    for name in ("run", "data/check"):
+        assert os.access(service / name, os.X_OK), name
+    assert (service / "data" / "probe").is_file()
+    exporter = (WS_ROOTFS / "opt" / "bp" / "libexec" / "bp-project-state").read_text()
+    port = PROJECT_STATE_ENV["BP_GATEWAY_FORWARD"].split(":")[1]
+    assert exporter.count(f'LISTEN = ("127.0.0.1", {port})\n') == 1
+    assert "0.0.0.0" not in exporter
+    searched = [REPO_ROOT / "compose.yaml", REPO_ROOT / "compose.test.yaml",
+                REPO_ROOT / "compose.egress-fixtures.yaml",
+                *sorted(p for p in WS_ROOTFS.rglob("*") if p.is_file()),
+                *sorted((REPO_ROOT / "home" / "bphome").glob("*.py")),
+                *sorted((REPO_ROOT / "tests").rglob("*.py"))]
+    assert len(searched) > 100
+    for path in searched:
+        assert ALLOW_VARIABLE.encode() not in path.read_bytes(), path
 
 
 def test_work_is_read_only_and_never_reaches_front():
@@ -454,8 +542,8 @@ def test_work_is_read_only_and_never_reaches_front():
                 if vol.get("source") == "work":
                     users[name] = (vol["target"], bool(vol.get("read_only")),
                                    (vol.get("volume") or {}).get("subpath"))
-                assert vol.get("target") != "/work" or name == "workspace", name
-        assert users == {"workspace": ("/work", True, None),
+                assert vol.get("target") != "/work" or name == "project-state", name
+        assert users == {"project-state": ("/work", True, None),
                          "init": ("/mnt/volumes/work", True, None)}
         # Neither half of the front door: not the home app, not Caddy.
         for name in ("bphome", "front"):
@@ -575,7 +663,8 @@ def claude_install_violations(cfg: dict) -> list[str]:
     if spec is None:
         return ["there is no claude-install service"]
     out = []
-    workspace = services(cfg).get("workspace") or {}
+    # The -workspace image is the one project-state builds (S8; it was workspace's).
+    workspace = services(cfg).get("project-state") or {}
     if spec.get("image") != workspace.get("image") or "build" in spec:
         out.append("claude-install does not run the -workspace image without a build key")
     if spec.get("user") != "7401:7401":
@@ -775,12 +864,12 @@ def test_bphome_holds_only_its_credentials():
 
 def test_the_exporter_token_is_generated_once_and_copied_to_bphome():
     """Plan Revision 6, call 8 for Task 1.8: init generates the token in the exporter's
-    own directory; the shared-secrets table copies it to bphome's; -workspace mounts
-    only its own directory with its own group."""
+    own directory; the shared-secrets table copies it to bphome's; project-state (the
+    exporter's container since M4 slice S8) mounts only its own directory with its own group."""
     assert ["project-state", "token"] in read_table("secrets")
     assert ["project-state", "token", "bphome"] in read_table("shared-secrets")
     assert dict(read_table("secret-groups"))["project-state"] == "7006"
-    spec = services(base())["workspace"]
+    spec = services(base())["project-state"]
     assert spec["group_add"] == ["7006"] and spec["user"] == "7300:7300"
     assert [v["target"] for v in secret_mounts(spec)] == ["/secrets/project-state"]
 
@@ -927,8 +1016,8 @@ LOOPBACK_PORTS = {"event-router": 8085, "a2a-gateway": 8100, "bphome": 8001, "eg
 REACH = {"event-router": ["front", "bphome", "a2a-gateway"], "a2a-gateway": ["front", "bphome"],
          "bphome": ["front"], "egress": ["bphome", "workspace", "claude-install"]}
 # The networks of a service container when they are not internal alone: the home app also
-# asks the exporter on work and, since Task 3.3, the user's Ollama through edge; egress is the
-# workspace's way out (Task 4.10).
+# asks the exporter (project-state) on work and, since Task 3.3, the user's Ollama through edge;
+# egress is the workspace's way out (Task 4.10).
 SERVICE_NETWORKS = {"bphome": {"edge", "internal", "work"},
                     "egress": {"edge", "install", "agent"}}
 # Service containers that hold no credential and so mount no secrets directory (Task 4.10).
@@ -1215,7 +1304,7 @@ DEPENDS = {
     "a2a-gateway": {"init": DONE},
     # The exporter needs nothing but its token; the home app does not wait for it (the band
     # says so while it is down).
-    "workspace": {"init": DONE},
+    "project-state": {"init": DONE},
     # The home app (Milestone 3, slice S1) waits for init alone (Task 3.1, spec 2.2 "Early
     # start"): it answers while first start runs, to show its progress on /setup, and its own
     # gate keeps every other page closed until first start and setup are done. It waits for
@@ -1363,7 +1452,7 @@ def test_each_role_image_is_built_by_one_container_and_shared_by_the_rest():
         assert own == set(services(cfg)) - STORES, own
     assert set(role_containers(base())["init"]) == {"init", "firststart"}
     assert set(role_containers(base())["python-services"]) == set(SERVICE_UIDS)
-    assert set(role_containers(base())["workspace"]) == {"workspace", "claude-install"}
+    assert set(role_containers(base())["workspace"]) == {"project-state", "claude-install"}
 
 
 def test_the_workspace_image_takes_the_gateway_from_python_services():
@@ -1374,7 +1463,7 @@ def test_the_workspace_image_takes_the_gateway_from_python_services():
     -python-services does: the marketplace and the six plugins for the seed, and governance for
     its venv (docs/m4-test-rules.md). No other context."""
     for cfg in (base(), config("compose.yaml", env_file=None, **own_digest_env())):
-        contexts = services(cfg)["workspace"]["build"]["additional_contexts"]
+        contexts = services(cfg)["project-state"]["build"]["additional_contexts"]
         assert {k: Path(v) for k, v in contexts.items()} == {
             "bpbuild": REPO_ROOT / "build",
             "bpgateway": REPO_ROOT / "images" / "python-services" / "rootfs",
@@ -1656,6 +1745,11 @@ def test_bphome_mounts_only_the_first_start_markers_read_only():
 
 # --- mutants that must stay killed ---------------------------------------------------
 
+# The exporter's health check lines in compose.yaml (M4 slice S8), the anchor of its mutants.
+PROJECT_STATE_HEALTH = (
+    "      # The gateway's one verdict on the exporter (child, data/check, relay probe).\n"
+    '      test: ["CMD", "/opt/bp/bin/healthcheck"]')
+
 RULES = {
     "literal": lambda cfg, raw: literal_secret_violations(cfg),
     "read": lambda cfg, raw: secret_read_violations(cfg),
@@ -1667,6 +1761,7 @@ RULES = {
     "outside": outside_access_violations,
     "egress": lambda cfg, raw: egress_violations(cfg),
     "install": lambda cfg, raw: claude_install_violations(cfg),
+    "project-state": lambda cfg, raw: project_state_violations(cfg),
 }
 MUTANTS = [
     # finding 1: a literal secret in a script
@@ -1759,9 +1854,7 @@ MUTANTS = [
      "    # Asks the gateway's one verdict (child, BP_SERVICE's data/check, relay probe).\n"
      '    test: ["CMD", "/opt/bp/bin/healthcheck"]', '    test: ["CMD-SHELL", "exit 0"]', "health"),
     # Task 1.8: the exporter's health check and its read-only /work
-    ("workspace-health-cmd-true", "      # The exporter's own authenticated summary request.\n"
-                                  '      test: ["CMD", "/opt/bp/bin/healthcheck"]',
-     '      test: ["CMD", "true"]', "health"),
+    ("project-state-health-cmd-true", PROJECT_STATE_HEALTH, '      test: ["CMD", "true"]', "health"),
     ("work-volume-host-bind", "  work: {}",
      "  work: {driver: local, driver_opts: {type: none, o: bind, device: /home}}", "volumes"),
     # Task 1.7: the probe-only credentials the stores accept
@@ -1800,8 +1893,9 @@ MUTANTS = [
     ("a2a-gateway-joins-edge", "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-a2a-gateway\n",
      "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-a2a-gateway\n"
      "    networks: [internal, edge]\n", "outside"),
-    ("workspace-joins-agent", "    networks: [work]\n", "    networks: [work, agent]\n", "outside"),
-    ("workspace-joins-install", "    networks: [work]\n", "    networks: [work, install]\n",
+    ("project-state-joins-agent", "    networks: [work]\n", "    networks: [work, agent]\n",
+     "outside"),
+    ("project-state-joins-install", "    networks: [work]\n", "    networks: [work, install]\n",
      "outside"),
     ("egress-joins-internal", "    networks: [edge, install, agent]\n",
      "    networks: [edge, install, agent, internal]\n", "outside"),
@@ -1847,6 +1941,73 @@ MUTANTS = [
     ("claude-code-host-bind", "  claude-code: {}",
      "  claude-code: {driver: local, driver_opts: {type: none, o: bind, device: /usr/local/bin}}",
      "volumes"),
+    # M4 slice S8: the exporter's container gets the gateway's three variables and nothing
+    # else, joins work only, mounts /work and its own secrets directory read-only, and runs
+    # the image's entrypoint (the gateway) as 7300.
+    ("project-state-extra-variable", 'BP_GATEWAY_ALLOW: "bphome"}',
+     'BP_GATEWAY_ALLOW: "bphome", BP_STATE_ROOT: /secrets}', "project-state"),
+    ("project-state-token-file-variable", 'BP_GATEWAY_ALLOW: "bphome"}',
+     'BP_GATEWAY_ALLOW: "bphome", BP_STATE_TOKEN: /work/token}', "project-state"),
+    ("project-state-old-allow-list", "    environment: {BP_SERVICE: project-state,",
+     "    environment: {" + ALLOW_VARIABLE + ": front, BP_SERVICE: project-state,",
+     "project-state"),
+    ("project-state-allows-front", 'BP_GATEWAY_ALLOW: "bphome"}',
+     'BP_GATEWAY_ALLOW: "bphome,front"}', "project-state"),
+    ("project-state-allow-list-dropped", ', BP_GATEWAY_ALLOW: "bphome"}', "}", "project-state"),
+    ("project-state-relay-moved", 'BP_GATEWAY_FORWARD: "8180:8300"',
+     'BP_GATEWAY_FORWARD: "8300:8301"', "project-state"),
+    ("project-state-gateway-health-variable", 'BP_GATEWAY_ALLOW: "bphome"}',
+     'BP_GATEWAY_ALLOW: "bphome", BP_GATEWAY_HEALTH: "8300"}', "project-state"),
+    ("project-state-another-service", "    environment: {BP_SERVICE: project-state,",
+     "    environment: {BP_SERVICE: workspace,", "project-state"),
+    ("project-state-joins-internal", "    networks: [work]\n", "    networks: [work, internal]\n",
+     "project-state"),
+    ("project-state-joins-edge", "    networks: [work]\n", "    networks: [work, edge]\n",
+     "project-state"),
+    ("project-state-joins-edge-outside", "    networks: [work]\n", "    networks: [work, edge]\n",
+     "outside"),
+    ("project-state-network-alias", "    networks: [work]\n",
+     "    networks: {work: {aliases: [bphome]}}\n", "project-state"),
+    ("project-state-publishes-the-relay", "    networks: [work]\n",
+     "    networks: [work]\n    ports: [\"127.0.0.1:8180:8180\"]\n", "project-state"),
+    ("project-state-work-read-write", "source: work, target: /work, read_only: true}",
+     "source: work, target: /work}", "project-state"),
+    ("project-state-secrets-read-write",
+     "target: /secrets/project-state, read_only: true, volume: {subpath: project-state}}",
+     "target: /secrets/project-state, volume: {subpath: project-state}}", "project-state"),
+    ("project-state-whole-secrets-volume",
+     "target: /secrets/project-state, read_only: true, volume: {subpath: project-state}}",
+     "target: /secrets/project-state, read_only: true}", "project-state"),
+    ("project-state-second-secret-mount",
+     "target: /secrets/project-state, read_only: true, volume: {subpath: project-state}}\n",
+     "target: /secrets/project-state, read_only: true, volume: {subpath: project-state}}\n"
+     "      - {type: volume, source: secrets, target: /secrets/bphome, read_only: true, "
+     "volume: {subpath: bphome}}\n", "project-state"),
+    ("project-state-mounts-the-binary", "source: work, target: /work, read_only: true}\n",
+     "source: work, target: /work, read_only: true}\n"
+     "      - {type: volume, source: claude-code, target: /opt/claude-code, read_only: true}\n",
+     "project-state"),
+    ("project-state-as-bp", '    user: "7300:7300"\n', '    user: "7400:7400"\n', "project-state"),
+    ("project-state-second-group", '    group_add: ["7006"]\n', '    group_add: ["7006", "7005"]\n',
+     "project-state"),
+    ("project-state-runs-the-exporter-bare", '    user: "7300:7300"\n',
+     '    user: "7300:7300"\n    entrypoint: ["/opt/bp/libexec/bp-project-state"]\n',
+     "project-state"),
+    ("project-state-command", '    user: "7300:7300"\n',
+     '    user: "7300:7300"\n    command: ["--listen", "0.0.0.0"]\n', "project-state"),
+    ("project-state-extra-hosts", '    user: "7300:7300"\n',
+     '    user: "7300:7300"\n    extra_hosts: ["bphome:10.0.0.1"]\n', "project-state"),
+    ("project-state-no-docker-init", '    group_add: ["7006"]\n    init: true\n',
+     '    group_add: ["7006"]\n', "project-state"),
+    ("project-state-exec-tmpfs", '    group_add: ["7006"]\n    init: true\n    tmpfs:\n      - /tmp\n',
+     '    group_add: ["7006"]\n    init: true\n    tmpfs:\n      - /tmp:exec\n', "project-state"),
+    ("project-state-health-other-check", PROJECT_STATE_HEALTH,
+     '      test: ["CMD", "/opt/bp/services/project-state/data/check"]', "project-state"),
+    ("project-state-health-disabled", PROJECT_STATE_HEALTH,
+     "      disable: true", "project-state"),
+    ("project-state-waits-for-bphome", "    networks: [work]\n    depends_on: {<<: *after-init}\n",
+     "    networks: [work]\n    depends_on: {<<: *after-init, bphome: {condition: "
+     "service_healthy}}\n", "project-state"),
 ]
 
 
