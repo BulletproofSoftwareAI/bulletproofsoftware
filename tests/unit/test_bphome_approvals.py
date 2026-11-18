@@ -189,6 +189,30 @@ def test_expired_answered_finished_and_foreign_requests_are_not_listed(box, dirs
     assert [r.id for r in a.pending()] == ["9" * 32]
 
 
+def test_deeply_nested_request_is_skipped_not_raised(box, dirs, site, monkeypatch):
+    """json.loads can raise RecursionError (a RuntimeError, not a ValueError) on deep
+    nesting: Python 3.11 does for 64 KiB of "["; 3.14, the image's, only past the size cap.
+    A request file that makes the parser raise it must not take the pages down. The parser
+    is made to raise it here, so the test does not depend on the Python's depth limit."""
+    a, _ = box
+    requests, _ = dirs
+    requests.mkdir(parents=True)
+    (requests / ("d" * 32 + ".json")).write_bytes(b"[" * (approvals.MAX_REQUEST_BYTES - 1))
+    put_request(requests)
+    real_loads = approvals.json.loads
+
+    def loads(text, *a, **k):
+        if text.startswith("[["):
+            raise RecursionError("maximum recursion depth exceeded")
+        return real_loads(text, *a, **k)
+    monkeypatch.setattr(approvals.json, "loads", loads)
+    assert [r.id for r in a.pending()] == [RID]
+    client = site[0]
+    assert client.get("/").status_code == 200
+    assert client.get("/approvals").status_code == 200
+    assert client.get("/approvals/events").status_code == 200
+
+
 def test_untrusted_files_cannot_hold_the_listing(box, dirs):
     """requests/ is the workspace's: a FIFO, a link or a directory where a request should
     be is skipped at once, never read."""
@@ -340,6 +364,26 @@ def test_each_refusal_is_logged_with_its_reason(site, dirs):
     finally:
         decisions.chmod(0o750)
     assert "approval-refused reason=not-saved" in stream.getvalue()
+    assert os.listdir(decisions) == []
+
+
+def test_audit_store_failure_leaves_no_decision_and_answers_503(site, dirs, monkeypatch):
+    """The real audit failure is StoreError (not an OSError): the decision is removed and
+    the page says it was not recorded."""
+    from bphome.audit import Audit
+    from bphome.store import StoreError
+    client, _clock, _stream, _data = site
+    requests, decisions = dirs
+    put_request(requests)
+    page = client.get("/approvals").text
+
+    def refuse(self, event, *a, **k):
+        if event.startswith("approval-approve"):
+            raise StoreError("audit.log cannot be appended to")
+        return ""
+    monkeypatch.setattr(Audit, "write", refuse)
+    r = post_decision(client, RID, "approve", page=page)
+    assert r.status_code == 503 and "could not be recorded" in r.text
     assert os.listdir(decisions) == []
 
 

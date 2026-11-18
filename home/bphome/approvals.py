@@ -134,7 +134,9 @@ def _open_dir(path: str) -> int | None:
 def _parse(rid: str, data: bytes, now: float) -> Request | None:
     try:
         doc = json.loads(data.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        # RecursionError: 64 KiB of "[" is deeper than the parser goes. The file is the
+        # workspace's, so nothing it holds may escape as an error (every page lists it).
         return None
     if not isinstance(doc, dict) or doc.get("id") != rid:
         return None
