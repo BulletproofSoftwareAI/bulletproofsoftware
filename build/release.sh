@@ -420,7 +420,11 @@ step_build() {
     # A new build makes new images: every earlier export and every earlier pass is void.
     rm -rf "$work/passed" "$work/rootfs" "$work/release"
     rm -f "$work/build/digests" "$work/build/metadata.json"
-    set -- docker buildx bake --file compose.yaml --metadata-file "$work/build/metadata.json" --load
+    # No provenance or SBOM attestation in the image index: no scan reads one, and a provenance
+    # record would carry this machine's build details to the registry. (buildx's own --print
+    # shows both as "disabled" with these two options; checked 2026-11-18, buildx 0.38.1.)
+    set -- docker buildx bake --file compose.yaml --metadata-file "$work/build/metadata.json" --load \
+        --provenance=false --sbom=false
     _first=1
     for _platform in $PLATFORMS; do
         if [ "$_first" = 1 ]; then

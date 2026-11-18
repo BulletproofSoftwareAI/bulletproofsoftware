@@ -54,7 +54,7 @@ starting `release.sh:` and a non-zero exit status; the steps after it do not run
 |---|---|---|---|
 | preflight | `==> Preflight for v1.0.0 at commit ...` | Clean working tree; HEAD is a commit of `origin/main`; the version is `X.Y.Z`; no tag `v1.0.0` on another commit; every tool at its minimum version; Docker uses the containerd image store. | yes |
 | components | `==> Staging the component sources at their components.lock commits` | `build/stage_component.py` for each component that is built from source. | yes |
-| build | `==> Building the role images for linux/amd64 linux/arm64 (nothing is pushed)` | One `docker buildx bake` over `compose.yaml`: init, python-services, workspace, front, both platforms, loaded into the local image store. Prints each image's digest. | yes |
+| build | `==> Building the role images for linux/amd64 linux/arm64 (nothing is pushed)` | One `docker buildx bake` over `compose.yaml`: init, python-services, workspace, front, both platforms, loaded into the local image store, with no provenance or SBOM attestation (`--provenance=false --sbom=false`), so the pushed index holds only the image manifests the scans read. Prints each image's digest. | yes |
 | export | `==> Exporting each image's filesystem, per platform` | Eight filesystems under `.build/release/<version>/rootfs/`. | yes |
 | risk | `==> image-risk: no fixable HIGH or CRITICAL (trivy)` | `trivy rootfs --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed` on each; also fails when trivy detected no operating system. | yes |
 | gitleaks | `==> gitleaks over each exported filesystem` | `gitleaks dir --redact` on each. | yes |

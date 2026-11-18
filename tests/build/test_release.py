@@ -512,7 +512,10 @@ def test_the_build_is_one_bake_of_every_role_image_for_both_platforms(world):
     assert len(bakes) == 1
     for word in ("--file compose.yaml", "--load", "--set *.platform=linux/amd64",
                  "--set *.platform+=linux/arm64",
-                 f"--set *.labels.org.opencontainers.image.version={VERSION}"):
+                 f"--set *.labels.org.opencontainers.image.version={VERSION}",
+                 # Review round 2, finding 9: no attestation manifest goes into the image index,
+                 # since no scan reads one.
+                 "--provenance=false", "--sbom=false"):
         assert word in bakes[0], word
     assert bakes[0].endswith(" init event-router workspace front")
     assert "--push" not in bakes[0] and "registry" not in bakes[0]
