@@ -146,9 +146,11 @@ def test_only_ollama_s_api_routes_that_memory_uses_are_forwarded():
 
 
 class Upstream(http.server.BaseHTTPRequestHandler):
-    """A stand-in for Ollama: records each request; /api/generate streams three lines."""
+    """A stand-in for Ollama: records each request; /api/generate streams three lines.
+    ``connections`` counts every connection it accepts, parsed or not."""
     protocol_version = "HTTP/1.1"
     seen: list = []
+    connections = 0
 
     def log_message(self, *a):
         pass
@@ -196,6 +198,10 @@ class V6Server(http.server.ThreadingHTTPServer):
     memory's in the name table: the relay refuses an upstream at any stack name's address."""
     address_family = socket.AF_INET6
 
+    def verify_request(self, request, client_address):
+        Upstream.connections += 1
+        return True
+
 
 def names_relay():
     """The shipped relay with a name table instead of Docker's DNS, and front's own loopback
@@ -216,6 +222,7 @@ def names_relay():
 @pytest.fixture
 def stack():
     Upstream.seen = []
+    Upstream.connections = 0
     up = V6Server(("::1", 0), Upstream)
     threading.Thread(target=up.serve_forever, daemon=True).start()
     loop = asyncio.new_event_loop()
@@ -311,17 +318,122 @@ def test_any_other_route_is_refused_and_nothing_reaches_ollama(stack, request_li
     assert Upstream.seen == []
 
 
+# The review's reproduction (t22c, finding 1), sent as memory: an allowed route whose Accept
+# value carries bare LFs, so a server that ends a line at LF (Ollama's Go net/http) reads a
+# second, pipelined request (DELETE, with its own Authorization) after the first.
+SMUGGLED = (b"GET /api/tags HTTP/1.1\r\nAccept: x\nContent-Length: 0\n\nDELETE /api/delete HTTP/1.1\n"
+            b"Host: o\nAuthorization: Bearer z\nX: y\r\n\r\n")
+
+
 @pytest.mark.parametrize("head", [
     b"POST /api/embed HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n",
     b"POST /api/embed HTTP/1.1\r\nContent-Length: 999999999\r\n\r\n",
     b"POST /api/embed HTTP/1.1\r\nContent-Length: 2\r\nContent-Length: 3\r\n\r\nab",
     b"garbage\r\n\r\n",
-])
+    SMUGGLED,
+], ids=["chunked", "too-large", "two-lengths", "garbage", "smuggled"])
 def test_a_malformed_or_oversized_request_is_refused(stack, head):
     relay, port = stack
     out = raw(port, head)
     assert re.match(rb"HTTP/1\.1 (400|411|413) ", out), out[:200]
-    assert Upstream.seen == []
+    assert Upstream.seen == [] and Upstream.connections == 0
+
+
+CONTROL = b"a control character in the request head"
+
+
+@pytest.mark.parametrize("head", [
+    SMUGGLED,
+    # In a header value: a bare LF, a bare CR, NUL, DEL, ESC, VT, FF.
+    b"GET /api/tags HTTP/1.1\r\nAccept: application/json\nX: y\r\n\r\n",
+    b"GET /api/tags HTTP/1.1\r\nAccept: application/json\rX: y\r\n\r\n",
+    b"GET /api/tags HTTP/1.1\r\nAccept: application/\x00json\r\n\r\n",
+    b"GET /api/tags HTTP/1.1\r\nAccept: application/json\x7f\r\n\r\n",
+    b"GET /api/tags HTTP/1.1\r\nUser-Agent: a\x1bb\r\n\r\n",
+    b"GET /api/tags HTTP/1.1\r\nX-Note: a\x0bb\x0cc\r\n\r\n",
+    # A header the relay never forwards is held to the same rule: the head is refused whole.
+    b"GET /api/tags HTTP/1.1\r\nX-Note: a\nGET /api/delete HTTP/1.1\r\n\r\n",
+    # In a header name: NUL, a bare LF, a bare CR.
+    b"GET /api/tags HTTP/1.1\r\nAcc\x00ept: application/json\r\n\r\n",
+    b"GET /api/tags HTTP/1.1\r\nX\nAccept: application/json\r\n\r\n",
+    b"GET /api/tags HTTP/1.1\r\nX\rAccept: application/json\r\n\r\n",
+    # In the request line: NUL, a bare LF, a bare CR, DEL, HTAB.
+    b"GET /api/tags\x00 HTTP/1.1\r\n\r\n",
+    b"GET /api/tags HTTP/1.1\nAccept: application/json\r\n\r\n",
+    b"GET /api/tags HTTP/1.1\rAccept: application/json\r\n\r\n",
+    b"GET /api/tags\x7f HTTP/1.1\r\n\r\n",
+    b"GET\t/api/tags HTTP/1.1\r\n\r\n",
+], ids=["smuggled", "value-lf", "value-cr", "value-nul", "value-del", "value-esc",
+        "value-vt-ff", "unforwarded-lf", "name-nul", "name-lf", "name-cr",
+        "line-nul", "line-lf", "line-cr", "line-del", "line-tab"])
+def test_a_control_byte_anywhere_in_the_head_is_a_400_and_nothing_reaches_ollama(stack, head):
+    """Finding 1 of the t22c review: the head is split on CRLF only, so a bare LF or CR (or a
+    NUL) inside a line was sent upstream. Every byte below 0x20 but the CRLF line ends (and
+    HTAB inside a header line) and every DEL is refused with 400 before anything is dialled:
+    the stand-in Ollama gets no connection at all."""
+    relay, port = stack
+    out = raw(port, head)
+    assert out.startswith(b"HTTP/1.1 400 "), out[:200]
+    assert CONTROL in out
+    assert Upstream.seen == [] and Upstream.connections == 0
+
+
+def test_htab_inside_a_header_line_is_not_a_control_character(stack):
+    """HTAB is the one control byte a header line may hold (as white space around a value or
+    inside one): such a request is served, with the forwarded value trimmed."""
+    relay, port = stack
+    out = raw(port, b"GET /api/tags HTTP/1.1\r\nHost: front\r\nAccept:\tapplication/json\t\r\n"
+                     b"X-Note: a\tb\r\n\r\n")
+    assert out.startswith(b"HTTP/1.1 200 "), out[:200]
+    (req,) = Upstream.seen
+    assert req["headers"]["accept"] == "application/json"
+
+
+@pytest.mark.parametrize("name, value", [
+    ("Content-Type", "application/json"),
+    ("Content-Type", "application/json; charset=utf-8"),
+    ("Content-Type", "text/plain;charset=UTF-8"),
+    ("Content-Type", 'text/plain; charset="utf-8"'),
+    ("Accept", "*/*"),
+    ("Accept", "application/json"),
+    ("Accept", "application/json, text/plain;q=0.9, */*;q=0.1"),
+    ("Accept", "application/x-ndjson,application/json"),
+])
+def test_a_media_type_in_content_type_or_accept_is_forwarded_as_sent(stack, name, value):
+    relay, port = stack
+    body = b'{"model": "m"}'
+    out = raw(port, (f"POST /api/show HTTP/1.1\r\nHost: front\r\n{name}: {value}\r\n"
+                     f"Content-Length: {len(body)}\r\n\r\n").encode() + body)
+    assert out.startswith(b"HTTP/1.1 200 "), out[:200]
+    (req,) = Upstream.seen
+    assert req["headers"][name.lower()] == value
+
+
+@pytest.mark.parametrize("name, value", [
+    ("Accept", "x"),
+    ("Accept", ""),
+    ("Accept", "application/json garbage"),
+    ("Accept", "application/json,"),
+    ("Accept", "application/json; q"),
+    ("Accept", "text/html, (comment)"),
+    ("Content-Type", "application/json, text/plain"),
+    ("Content-Type", "application/json;;"),
+    ("Content-Type", "application/json; charset=utf 8"),
+    ("Content-Type", 'text/plain; charset="utf-8'),
+    ("Content-Type", "application/json\xa0"),
+    ("Content-Type", "application/js\xe9on"),
+    ("Content-Type", "application/json x-smuggle: 1"),
+])
+def test_a_content_type_or_accept_that_is_not_a_media_type_is_a_400(stack, name, value):
+    """The two forwarded headers are held to RFC 9110's media-type grammar (Accept: a list of
+    media ranges with parameters): anything else is a 400, and nothing is dialled. Only
+    space and HTAB around a value are trimmed."""
+    relay, port = stack
+    out = raw(port, (f"GET /api/tags HTTP/1.1\r\nHost: front\r\n{name}: {value}\r\n\r\n")
+              .encode("latin-1"))
+    assert out.startswith(b"HTTP/1.1 400 "), out[:200]
+    assert b"a malformed Content-Type or Accept" in out
+    assert Upstream.seen == [] and Upstream.connections == 0
 
 
 def test_an_unreachable_ollama_is_a_fixed_502_quickly(stack):
