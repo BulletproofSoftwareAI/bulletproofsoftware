@@ -585,7 +585,10 @@ the command makes it allow.
   `PATH=/usr/local/bin:/usr/bin:/bin`, `SHELL=/bin/sh`, and the empty values `LD_PRELOAD`,
   `LD_LIBRARY_PATH`, `LD_AUDIT`, `BASH_ENV`, `ENV`, `SHELLOPTS`, `PS4`,
   `CLAUDE_CODE_SHELL_PREFIX`, `CLAUDE_CODE_SHELL`, `PYTHONPATH`. `managed_guards.py verify`
-  requires each of these pins (`HOOK_ENV`), so the image build fails without them.
+  requires each of these pins (`HOOK_ENV`), so the image build fails without them. The managed
+  `PATH` is intentionally `/usr/local/bin:/usr/bin:/bin` for every Claude Code session and
+  everything it starts, overriding any PATH compose or bp gives and leaving out the sbin
+  directories (S6 review: recorded as intended, not changed).
 - **The hook shell's variables (S6 review).** Read on the env-vars page
   (https://code.claude.com/docs/en/env-vars.md, fetched 2026-11-18) and the hooks page
   ("Exec form and shell form"):
