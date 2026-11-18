@@ -41,7 +41,7 @@ REGEN = "python3 tests/unit/golden/regen.py --i-reviewed-the-diff"
 # and memory-dashboard's; Milestone 3, slice S1, bphome's (the home app left front).
 SERVICES = {"init", "firststart", "postgres", "qdrant", "valkey", "event-router", "a2a-gateway",
             "runtime-security", "metrics-engine", "compliance", "docs-portal", "memory",
-            "memory-setup", "memory-dashboard", "bphome", "workspace", "front"}
+            "memory-setup", "memory-dashboard", "ollama-relay", "bphome", "workspace", "front"}
 # The files `docker compose` reads on its own, next to compose.yaml, when no -f is given.
 OVERRIDE_FILES = ("compose.override.yaml", "compose.override.yml",
                   "docker-compose.override.yaml", "docker-compose.override.yml")

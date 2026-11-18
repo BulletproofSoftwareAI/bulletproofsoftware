@@ -385,10 +385,11 @@ def test_services_table_lists_every_shipped_service_with_its_own_uid():
     table = services_table()
     # Task 2.2, M8: memory-dashboard 7106 (the row the header reserves for it). bphome, the
     # home app, joined the image in Milestone 3 (slice S1) with the uid after the reserved
-    # Milestone 2 rows (7107 stays scheduler's).
+    # Milestone 2 rows (7107 stays scheduler's); the Ollama relay, in its own container since
+    # the merge of Milestone 3, the uid after it.
     assert table == {"event-router": "7100", "a2a-gateway": "7101", "runtime-security": "7102",
                      "metrics-engine": "7103", "compliance": "7104", "docs-portal": "7105",
-                     "memory-dashboard": "7106", "bphome": "7108"}
+                     "memory-dashboard": "7106", "bphome": "7108", "ollama-relay": "7109"}
     assert len(set(table.values())) == len(table)
     for name, uid in table.items():
         assert re.fullmatch(r"[a-z0-9][a-z0-9-]*", name), name

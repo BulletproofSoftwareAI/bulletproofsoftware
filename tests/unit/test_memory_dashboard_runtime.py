@@ -63,7 +63,7 @@ DASHBOARD_ENV = {
     "HOME": "/nonexistent",
     "CONFIG_PATH": "/opt/bp/memory-dashboard/config.yaml",
     "QDRANT_URL": "http://qdrant:6333",
-    "OLLAMA_URL": "http://front:11434",
+    "OLLAMA_URL": "http://ollama-relay:8180",
     "MEMPG_HOST": "postgres",
     "MEMPG_PORT": "5432",
     "MEMPG_USER": "memory",

@@ -265,7 +265,7 @@ def test_first_start_resumes_after_kill(stack_factory, tmp_path):
             stack._front = None
         time.sleep(2)
     assert statuses and 200 not in statuses, statuses
-    assert bodies[-1] == "healthz: 14 of 15 services healthy; not healthy: first-start\n", \
+    assert bodies[-1] == "healthz: 15 of 16 services healthy; not healthy: first-start\n", \
         bodies[-3:]
     assert_closed(stack, "firststart was killed")
     # The reason is the gate, not an accident of some other light. The kill lands inside step

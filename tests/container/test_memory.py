@@ -3,7 +3,7 @@
 memory v1.1.20's governance HTTP server runs non-root (uid 7500, the -node-services image's
 table) on 127.0.0.1:5681 inside -memory. Its gateway, stack-gateway, is the entrypoint: it
 starts the server as its one child (Docker's init is PID 1) and is the container's only
-listener (relay :8180, health :8099), accepting only front. Its one secrets directory,
+listener (relay :8180, health :8099), accepting only bphome (the home app; since the merge of Milestone 3). Its one secrets directory,
 /secrets/memory (group 7009), holds its Postgres password and governance key (both generated
 there) and init's copy of Qdrant's key; the launcher hands all three to memory only as
 *_FILE. Rekor is off and the proof engine keeps its state on memory-data.
@@ -17,7 +17,7 @@ red until the setup has completed, even after a hand `docker start` of memory.
 The checks every service container gets (Revision 8, step B, call 10 f) are here for memory:
 the health check passes and auth is enforced; `id -u` is the table's uid; `ls /secrets`
 shows only its own directory; its loopback port refuses another container; its relay
-answers front and gives a container the allow-list does not name nothing.
+answers bphome and gives a container the allow-list does not name nothing.
 
 Secrets are read only into this process's memory and never printed or put in an argv: the
 governance key goes to the in-stack client on stdin.
@@ -62,12 +62,12 @@ def inspect(stack, service: str, fmt: str) -> str:
     return proc.stdout.strip()
 
 
-HEALTH_FROM_FRONT = ("import http.client as h, sys; c = h.HTTPConnection('memory', 8099, "
+HEALTH_FROM_BPHOME = ("import http.client as h, sys; c = h.HTTPConnection('memory', 8099, "
                      "timeout=10); c.request('GET', sys.argv[1]); r = c.getresponse(); "
                      "print(r.status); sys.stdout.write(r.read().decode())")
-# GET /governance/health through memory's relay, from front, with the key read from stdin
+# GET /governance/health through memory's relay, from bphome, with the key read from stdin
 # (empty stdin: no key; "wrong": a random key of the stack's shape).
-BRIDGE_FROM_FRONT = """
+BRIDGE_FROM_BPHOME = """
 import http.client as h, secrets, sys
 key = sys.stdin.read().strip()
 if key == "wrong":
@@ -81,14 +81,14 @@ sys.stdout.write(r.read().decode())
 
 
 def gateway_health(stack, path: str) -> tuple[int, str]:
-    proc = stack.exec("front", ["python3", "-I", "-c", HEALTH_FROM_FRONT, path])
+    proc = stack.exec("bphome", ["python3", "-I", "-c", HEALTH_FROM_BPHOME, path])
     assert proc.returncode == 0, proc.stderr
     status, body = proc.stdout.split("\n", 1)
     return int(status), body
 
 
 def bridge(stack, key: str) -> tuple[int, str]:
-    proc = stack.exec("front", ["python3", "-I", "-c", BRIDGE_FROM_FRONT], stdin=key)
+    proc = stack.exec("bphome", ["python3", "-I", "-c", BRIDGE_FROM_BPHOME], stdin=key)
     assert proc.returncode == 0, proc.stderr[-500:]
     status, body = proc.stdout.split("\n", 1)
     return int(status), body
@@ -190,9 +190,9 @@ def test_memory_credentials_are_in_no_argv_environment_or_log(stack):
     assert "REKOR_ENABLED=false" in environ and "PROOF_STATE_DIR=/data/memory" in environ
 
 
-def test_memory_listens_on_loopback_and_only_front_reaches_it(stack):
+def test_memory_listens_on_loopback_and_only_bphome_reaches_it(stack):
     """Calls 3 and 4: 5681 is bound to the container's loopback only; the relay answers
-    front and a store on the same network gets no answer."""
+    bphome and a store on the same network gets no answer."""
     stack.wait_healthy()
     proc = stack.exec(SERVICE, ["sh", "-c",
                                 "awk 'NR > 1 && $4 == \"0A\" {print $2}' /proc/net/tcp /proc/net/tcp6"])
@@ -238,7 +238,7 @@ def test_memory_gateway_refuses_a_container_not_in_its_allow_list(stack):
     assert out["reply"] == "", out
     refused = [line for line in stack.logs(SERVICE).splitlines()
                if re.search(rf"refused a connection from {re.escape(out['ip'])} ", line)]
-    assert refused == [f"stack-gateway: refused a connection from {out['ip']} (allowed: front "
+    assert refused == [f"stack-gateway: refused a connection from {out['ip']} (allowed: bphome "
                        f"and loopback)"], refused
 
 
@@ -362,7 +362,7 @@ def test_memory_refuses_placeholder(stack):
     wait_for(lambda: gateway_health(stack, "/healthz")[0] == 200, 120, "memory to recover")
 
 
-# --- M14: store and recall through front's Ollama relay, with a stub Ollama -------------
+# --- M14: store and recall through the Ollama relay, with a stub Ollama ----------------
 
 # A stand-in for the user's Ollama, outside the stack (on the edge network only, as a host
 # on the user's network would be): it answers the routes memory uses with fixed bodies (one
@@ -419,7 +419,7 @@ ENV = {
     "CLAUDE_MEMORY_PG_HOST": "postgres", "CLAUDE_MEMORY_PG_PORT": "5432",
     "CLAUDE_MEMORY_PG_USER": "memory", "CLAUDE_MEMORY_PG_DB": "memory",
     "REKOR_ENABLED": "false", "RERANK_ENABLED": "false",
-    "OLLAMA_URL": "http://front:11434", "OLLAMA_HOST": "http://front:11434",
+    "OLLAMA_URL": "http://ollama-relay:8180", "OLLAMA_HOST": "http://ollama-relay:8180",
     "CLAUDE_MEMORY_PG_PASSWORD_FILE": "/secrets/memory/pg-password",
     "QDRANT_API_KEY_FILE": "/secrets/memory/qdrant-api-key",
     "BPM_REQUIRED_VARS": "CLAUDE_MEMORY_PG_PASSWORD QDRANT_API_KEY CLAUDE_MEMORY_PG_USER "
@@ -472,8 +472,8 @@ finally:
         proc.kill()
 """
 
-# memory_recall through memory's relay from front, with the governance key from stdin.
-RECALL_FROM_FRONT = """
+# memory_recall through memory's relay from bphome, with the governance key from stdin.
+RECALL_FROM_BPHOME = """
 import http.client as h, json, sys
 key = sys.stdin.read().strip()
 body = json.dumps({"tool": "memory_recall", "args": json.loads(sys.argv[1])}).encode()
@@ -488,9 +488,9 @@ sys.stdout.write(r.read().decode("utf-8", "replace"))
 RELAY_PEER_PROBE = """
 import json, socket
 out = {}
-s = socket.create_connection(("front", 11434), timeout=5)
+s = socket.create_connection(("ollama-relay", 8180), timeout=5)
 out["ip"] = s.getsockname()[0]
-s.sendall(b"GET /api/tags HTTP/1.1\\r\\nHost: front\\r\\n\\r\\n")
+s.sendall(b"GET /api/tags HTTP/1.1\\r\\nHost: ollama-relay\\r\\n\\r\\n")
 s.settimeout(5)
 try:
     out["reply"] = s.recv(64).decode("latin-1")
@@ -509,11 +509,12 @@ def stub_requests(name: str) -> list[dict]:
 
 
 def test_memory_store_recall_roundtrip(stack_factory):
-    """M10 and M14: with BP_OLLAMA_URL naming a stub Ollama outside the stack, front's relay
-    turns on; a memory stored over MCP stdio in -memory (its embedding from the stub through
-    the relay) is recalled through memory's governance bridge from front; the stub saw only
-    the relay's request, with no credential header and no credential value; the dashboard
-    reports Ollama reachable; a container the relay does not allow gets no answer."""
+    """M10 and M14: with BP_OLLAMA_URL naming a stub Ollama outside the stack, the Ollama
+    relay (its own container since the merge of Milestone 3) turns on; a memory stored over
+    MCP stdio in -memory (its embedding from the stub through the relay) is recalled through
+    memory's governance bridge from bphome; the stub saw only the relay's request, with no
+    credential header and no credential value; the dashboard reports Ollama reachable; a
+    container the relay's gateway does not let in gets no answer."""
     stack = stack_factory(start=False)
     stub = f"{stack.project}-ollama-stub"
     stack.env["BP_OLLAMA_URL"] = f"http://{stub}:11434"
@@ -528,7 +529,8 @@ def test_memory_store_recall_roundtrip(stack_factory):
         assert run.returncode == 0, run.stderr[-1000:]
         stack.wait_healthy()
         wait_for(lambda: f"ollama-relay: on: relaying http://{stub}:11434 on :11434 for memory "
-                         "and memory-dashboard" in stack.logs("front"), 60, "the relay to turn on")
+                         "and memory-dashboard" in stack.logs("ollama-relay"), 60,
+                 "the relay to turn on")
         marker = uuid.uuid4().hex
         content = f"The roundtrip check stored this fact with marker {marker}."
         proc = stack.exec(SERVICE, ["python3", "-I", "-c", STORE_OVER_STDIO, json.dumps({
@@ -541,7 +543,7 @@ def test_memory_store_recall_roundtrip(stack_factory):
         assert answer["success"] is True and answer["project"] == "bp-roundtrip", answer
 
         key = read_secret(stack, SERVICE, "governance-key")
-        proc = stack.exec("front", ["python3", "-I", "-c", RECALL_FROM_FRONT, json.dumps({
+        proc = stack.exec("bphome", ["python3", "-I", "-c", RECALL_FROM_BPHOME, json.dumps({
             "query": f"roundtrip check marker {marker}", "project": "bp-roundtrip",
             "limit": 5})], stdin=key, timeout_s=300)
         assert proc.returncode == 0, proc.stderr[-1000:]
@@ -563,7 +565,7 @@ def test_memory_store_recall_roundtrip(stack_factory):
         for value in values:
             assert value not in logged.stdout + logged.stderr, "a credential reached the stub"
 
-        health = stack.exec("front", ["python3", "-I", "-c",
+        health = stack.exec("bphome", ["python3", "-I", "-c",
                                       "import http.client as h; c = h.HTTPConnection("
                                       "'memory-dashboard', 8180, timeout=30); "
                                       "c.request('GET', '/health'); "
@@ -580,7 +582,7 @@ def test_memory_store_recall_roundtrip(stack_factory):
         assert probe.returncode == 0, probe.stderr[-1000:]
         out = json.loads(probe.stdout)
         assert out["reply"] == "", out
-        assert (f"ollama-relay: refused a connection from {out['ip']} (not memory or "
-                f"memory-dashboard)") in stack.logs("front")
+        assert (f"stack-gateway: refused a connection from {out['ip']} (allowed: bphome, "
+                f"memory, memory-dashboard and loopback)") in stack.logs("ollama-relay")
     finally:
         subprocess.run(["docker", "rm", "-f", stub], capture_output=True, text=True, timeout=120)

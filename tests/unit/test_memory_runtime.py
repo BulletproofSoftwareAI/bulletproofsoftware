@@ -81,8 +81,8 @@ SERVER_ENV = {
     "GOVERNANCE_HTTP_PORT": "5681",
     "REKOR_ENABLED": "false",
     "PROOF_STATE_DIR": "/data/memory",
-    "OLLAMA_URL": "http://front:11434",
-    "OLLAMA_HOST": "http://front:11434",
+    "OLLAMA_URL": "http://ollama-relay:8180",
+    "OLLAMA_HOST": "http://ollama-relay:8180",
     "RERANK_ENABLED": "false",
     "BPM_REQUIRED_VARS": "GOVERNANCE_API_KEY CLAUDE_MEMORY_PG_PASSWORD QDRANT_API_KEY "
                          "CLAUDE_MEMORY_PG_USER CLAUDE_MEMORY_PG_DB",

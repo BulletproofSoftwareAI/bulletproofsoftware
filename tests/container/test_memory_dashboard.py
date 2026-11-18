@@ -4,7 +4,7 @@ sees of it.
 memory v1.1.20's dashboard runs non-root (uid 7106, the -python-services image's table) on
 127.0.0.1:8092 inside -memory-dashboard. Its gateway, stack-gateway, is the entrypoint: it
 starts the dashboard as its one child and is the container's only listener (relay :8180,
-health :8099), accepting only front. Its one secrets directory, /secrets/memory-dashboard
+health :8099), accepting only bphome (since the merge of Milestone 3). Its one secrets directory, /secrets/memory-dashboard
 (group 7010), holds its session secret and read token (both generated there), init's copy of
 memory's Postgres password and the read-only Qdrant token first start derives for it; the
 launcher hands all four to the dashboard only as *_FILE. The Memgraph probe is off and no one
@@ -12,9 +12,9 @@ can log in (no password hash; the front door routes none of its pages).
 
 The checks every service container gets (Revision 8, step B, call 10 f): the health check
 passes and auth is enforced; `id -u` is the table's uid; `ls /secrets` shows only its own
-directory; its loopback port refuses another container; its relay answers front and gives a
+directory; its loopback port refuses another container; its relay answers bphome and gives a
 container the allow-list does not name nothing. Then the home app: the Memory dashboard
-light (M12) and the Memory panel with its two "off" lines (M11), and front's Ollama relay,
+light (M12) and the Memory panel with its two "off" lines (M11), and the Ollama relay (its own container since the merge),
 off by default (M10).
 
 Secrets are read only into this process's memory and never printed or put in an argv: the
@@ -62,12 +62,12 @@ def inspect(stack, service: str, fmt: str) -> str:
     return proc.stdout.strip()
 
 
-HEALTH_FROM_FRONT = ("import http.client as h, sys; c = h.HTTPConnection('memory-dashboard', 8099, "
+HEALTH_FROM_BPHOME = ("import http.client as h, sys; c = h.HTTPConnection('memory-dashboard', 8099, "
                      "timeout=10); c.request('GET', sys.argv[1]); r = c.getresponse(); "
                      "print(r.status); sys.stdout.write(r.read().decode())")
-# A request through the dashboard's relay, from front, with the read token from stdin as a
+# A request through the dashboard's relay, from bphome, with the read token from stdin as a
 # Bearer header (empty stdin: none).
-DASHBOARD_FROM_FRONT = """
+DASHBOARD_FROM_BPHOME = """
 import http.client as h, sys
 token = sys.stdin.read().strip()
 method, path = sys.argv[1], sys.argv[2]
@@ -85,14 +85,14 @@ sys.stdout.write(r.read(200000).decode("utf-8", "replace"))
 
 
 def gateway_health(stack, path: str) -> tuple[int, str]:
-    proc = stack.exec("front", ["python3", "-I", "-c", HEALTH_FROM_FRONT, path])
+    proc = stack.exec("bphome", ["python3", "-I", "-c", HEALTH_FROM_BPHOME, path])
     assert proc.returncode == 0, proc.stderr
     status, body = proc.stdout.split("\n", 1)
     return int(status), body
 
 
 def dashboard(stack, method: str, path: str, token: str = "") -> tuple[int, str, str]:
-    proc = stack.exec("front", ["python3", "-I", "-c", DASHBOARD_FROM_FRONT, method, path],
+    proc = stack.exec("bphome", ["python3", "-I", "-c", DASHBOARD_FROM_BPHOME, method, path],
                       stdin=token)
     assert proc.returncode == 0, proc.stderr[-500:]
     status, location, body = proc.stdout.split("\n", 2)
@@ -136,7 +136,7 @@ def test_memory_dashboard_takes_the_read_token_on_its_three_routes_only(stack):
                          ("GET", "/"), ("GET", "/health")):
         assert dashboard(stack, method, path, token)[0] == 403, (method, path)
     # No password hash is set: every login is refused, whatever is sent.
-    proc = stack.exec("front", ["python3", "-I", "-c",
+    proc = stack.exec("bphome", ["python3", "-I", "-c",
                                 "import http.client as h, urllib.parse as u; "
                                 "c = h.HTTPConnection('memory-dashboard', 8180, timeout=10); "
                                 "c.request('POST', '/login', body=u.urlencode({'username': 'admin', "
@@ -216,9 +216,9 @@ def test_memory_dashboard_credentials_are_in_no_argv_environment_or_log(stack):
     assert "MEMGRAPH_PROBE_ENABLED=false" in environ and "DASHBOARD_PASS_HASH" not in environ
 
 
-def test_memory_dashboard_listens_on_loopback_and_only_front_reaches_it(stack):
+def test_memory_dashboard_listens_on_loopback_and_only_bphome_reaches_it(stack):
     """Calls 3 and 4: 8092 is bound to the container's loopback only; the relay answers
-    front and a store on the same network gets no answer."""
+    bphome and a store on the same network gets no answer."""
     stack.wait_healthy()
     proc = stack.exec(SERVICE, ["sh", "-c",
                                 "awk 'NR > 1 && $4 == \"0A\" {print $2}' /proc/net/tcp /proc/net/tcp6"])
@@ -264,7 +264,7 @@ def test_memory_dashboard_gateway_refuses_a_container_not_in_its_allow_list(stac
     assert out["reply"] == "", out
     refused = [line for line in stack.logs(SERVICE).splitlines()
                if re.search(rf"refused a connection from {re.escape(out['ip'])} ", line)]
-    assert refused == [f"stack-gateway: refused a connection from {out['ip']} (allowed: front "
+    assert refused == [f"stack-gateway: refused a connection from {out['ip']} (allowed: bphome "
                        f"and loopback)"], refused
 
 
@@ -351,8 +351,8 @@ def test_home_shows_memory_dashboard(stack):
 
 RELAY_FROM = """
 import socket, sys
-s = socket.create_connection(("front", 11434), timeout=5)
-s.sendall(b"GET /api/tags HTTP/1.1\\r\\nHost: front\\r\\n\\r\\n")
+s = socket.create_connection(("ollama-relay", 8180), timeout=5)
+s.sendall(b"GET /api/tags HTTP/1.1\\r\\nHost: ollama-relay\\r\\n\\r\\n")
 s.settimeout(10)
 out = b""
 try:
@@ -365,22 +365,26 @@ print(out.decode("latin-1")[:400])
 
 
 def test_the_ollama_relay_is_off_by_default(stack):
-    """M10: with no BP_OLLAMA_URL, front's relay says it is off and nothing listens on
-    :11434, so memory and the dashboard reach no Ollama (the dashboard's /health reports it
-    unreachable) and the rest of the stack stays green."""
+    """M10: with no BP_OLLAMA_URL the relay, in its own container since the merge of
+    Milestone 3, says it is off and answers every Ollama route 503 with a fixed body, so
+    memory and the dashboard reach no Ollama (the dashboard's /health reports it
+    unreachable). The relay's container stays healthy (off is a state it was set to) and so
+    does the rest of the stack. A container its gateway does not let in (metrics-engine)
+    gets no answer, and the relay's own port is not on the network."""
     stack.wait_healthy()
-    logs = stack.logs("front")
-    assert "ollama-relay: off: no Ollama address is set (BP_OLLAMA_URL is empty); nothing " \
-           "listens on :11434" in logs, logs[-2000:]
-    probe = 'exec 3<>/dev/tcp/front/11434 || exit 7'
-    proc = stack.exec(SERVICE, ["python3", "-I", "-c",
-                                "import socket\ntry:\n    socket.create_connection(('front', 11434), "
-                                "timeout=5)\n    print('open')\nexcept OSError as e:\n    "
-                                "print(type(e).__name__)"])
-    assert proc.stdout.strip() == "ConnectionRefusedError", proc.stdout
-    direct = stack.exec("qdrant", ["bash", "-c", probe])
-    assert direct.returncode == 7, direct
+    logs = stack.logs("ollama-relay")
+    assert "ollama-relay: off: no Ollama address is set (BP_OLLAMA_URL is empty); on :11434 " \
+           "every request but /relay/status is answered 503" in logs, logs[-2000:]
+    reply = stack.exec(SERVICE, ["python3", "-I", "-c", RELAY_FROM])
+    assert reply.returncode == 0, reply.stderr[-1000:]
+    assert reply.stdout.startswith("HTTP/1.1 503 "), reply.stdout
+    assert "the relay is off: no usable Ollama address is set (BP_OLLAMA_URL)" in reply.stdout
+    outsider = stack.exec("metrics-engine", ["python3", "-I", "-c", RELAY_FROM])
+    assert outsider.returncode == 0 and outsider.stdout.strip() == "", outsider.stdout
+    direct = stack.exec(SERVICE, ["python3", "-I", "-c",
+                                  "import socket\ntry:\n    socket.create_connection(("
+                                  "'ollama-relay', 11434), timeout=5)\n    print('open')\n"
+                                  "except OSError as e:\n    print(type(e).__name__)"])
+    assert direct.stdout.strip() == "ConnectionRefusedError", direct.stdout
     health = json.loads(dashboard(stack, "GET", "/health")[2])
     assert health["ollama"] == "unreachable" and health["status"] == "ok", health
-    stat = stack.exec("front", ["/command/s6-svstat", "/run/service/ollama-relay"])
-    assert stat.returncode == 0 and stat.stdout.startswith("up "), stat.stdout

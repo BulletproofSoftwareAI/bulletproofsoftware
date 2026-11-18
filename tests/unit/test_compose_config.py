@@ -39,7 +39,7 @@ SERVICE_TREES = {"python-services": PY_SERVICES, "node-services": NODE_SERVICES}
 # (the home app, a -python-services service).
 SERVICES = {"init", "firststart", "postgres", "qdrant", "valkey", "event-router", "a2a-gateway",
             "runtime-security", "metrics-engine", "compliance", "docs-portal", "memory",
-            "memory-setup", "memory-dashboard", "bphome", "workspace", "front"}
+            "memory-setup", "memory-dashboard", "ollama-relay", "bphome", "workspace", "front"}
 ONE_SHOT = {"init", "firststart", "memory-setup"}
 STORES = {"postgres", "qdrant", "valkey"}
 OWN_ROLES = {"init", "python-services", "node-services", "workspace", "front"}
@@ -418,6 +418,12 @@ def test_stores_only_on_internal_network():
             # The home app: the stores and gateways it probes, the exporter on work, and
             # since Task 3.3 edge, the only way out, for the setup form's Ollama check.
             assert nets == {"edge", "internal", "work"}
+            assert not spec.get("ports") and not spec.get("expose")
+        elif name == "ollama-relay":
+            # M10's relay to the user's Ollama, in its own container since the merge of
+            # Milestone 3: edge, its way out, and internal, where memory and
+            # memory-dashboard reach its gateway. Not work; nothing published.
+            assert nets == {"edge", "internal"}
             assert not spec.get("ports") and not spec.get("expose")
         elif name == "workspace":
             assert nets == {"work"}
@@ -988,13 +994,16 @@ def test_no_tmpfs_is_exec():
 # own loopback; the gateway relays :8180 to it and answers health on :8099.
 # Task 2.2, M4: memory, the -node-services image's table (7500), its bridge on 5681; M8:
 # memory-dashboard, the -python-services table's 7106, the dashboard on 8092. Milestone 3,
-# slice S1: bphome, the home app, 7108 on 8001.
+# slice S1: bphome, the home app, 7108 on 8001. The merge of Milestone 3: ollama-relay, M10's
+# relay in its own container (front is Caddy alone), 7109 on 11434, the port it had in front.
 SERVICE_UIDS = {"event-router": "7100", "a2a-gateway": "7101", "runtime-security": "7102",
                 "metrics-engine": "7103", "compliance": "7104", "docs-portal": "7105",
-                "memory": "7500", "memory-dashboard": "7106", "bphome": "7108"}
+                "memory": "7500", "memory-dashboard": "7106", "bphome": "7108",
+                "ollama-relay": "7109"}
 LOOPBACK_PORTS = {"event-router": 8085, "a2a-gateway": 8100, "runtime-security": 8093,
                   "metrics-engine": 8086, "compliance": 8740, "docs-portal": 8094,
-                  "memory": 5681, "memory-dashboard": 8092, "bphome": 8001}
+                  "memory": 5681, "memory-dashboard": 8092, "bphome": 8001,
+                  "ollama-relay": 11434}
 # Call 4: who may reach each service through its gateway (BP_GATEWAY_ALLOW), only what is
 # built. A component task adds its callers (Task 2.7 adds a2a-gateway to event-router,
 # Task 2.4 adds event-router to its targets).
@@ -1017,14 +1026,21 @@ LOOPBACK_PORTS = {"event-router": 8085, "a2a-gateway": 8100, "runtime-security":
 # home app inside front's container (the lights; memory-dashboard also for the Memory
 # panel's numbers, M11), and Caddy routes none of their paths, so front left their lists
 # with the home app (the merge of Milestone 3, 2026-11-18).
+# ollama-relay (M10, its own container since the same merge): memory and memory-dashboard,
+# which call Ollama through it, and bphome, which reads its health for the light.
 REACH = {"event-router": ["front", "bphome", "a2a-gateway", "metrics-engine"],
          "a2a-gateway": ["front", "bphome"], "runtime-security": ["front", "bphome"],
          "metrics-engine": ["front", "bphome"], "compliance": ["front", "bphome"],
          "docs-portal": ["front", "bphome"], "memory": ["bphome"],
-         "memory-dashboard": ["bphome"], "bphome": ["front"]}
+         "memory-dashboard": ["bphome"], "bphome": ["front"],
+         "ollama-relay": ["bphome", "memory", "memory-dashboard"]}
 # The networks of a service container when they are not internal alone: the home app also
-# asks the exporter on work and, since Task 3.3, the user's Ollama through edge.
-SERVICE_NETWORKS = {"bphome": {"edge", "internal", "work"}}
+# asks the exporter on work and, since Task 3.3, the user's Ollama through edge. The Ollama
+# relay (M10) reaches the user's Ollama through edge, and nothing on work.
+SERVICE_NETWORKS = {"bphome": {"edge", "internal", "work"}, "ollama-relay": {"edge", "internal"}}
+# The one service container that holds no secret and keeps no state, so it mounts nothing
+# at all (the merge of Milestone 3): the Ollama relay reads no credential and sends none.
+MOUNTS_NOTHING = {"ollama-relay"}
 # One-shots that share a uid by design (Revision 7): both are the init image as 7000.
 SHARED_UID = {"init", "firststart"}
 
@@ -1054,7 +1070,9 @@ def test_one_service_per_container():
     PID 1, and no string it sees at start names another service's secrets, data or service
     directory. Its only other volume is its own <name>-data (bphome-data for bphome, since
     Task 3.1), except bphome's read-only view of the first-start markers
-    (state_mount_violations pins its shape) and docs-portal's read-only /work (Task 2.10)."""
+    (state_mount_violations pins its shape) and docs-portal's read-only /work (Task 2.10).
+    The Ollama relay (MOUNTS_NOTHING) mounts no volume at all: not even a secrets directory,
+    as it has no secret."""
     names = set(SERVICE_UIDS) | set(image_services_table()) | set(ONESHOT_UIDS)
     for cfg in (base(), merged()):
         containers = service_containers(cfg)
@@ -1064,6 +1082,9 @@ def test_one_service_per_container():
             assert env.get("BP_SERVICE") == name, (name, env)
             assert (service_tree(cfg, name) / name / "run").is_file(), name
             assert spec.get("init") is True, name
+            if name in MOUNTS_NOTHING:
+                assert "volumes" not in spec and name not in SECRET_DIRS, (name, spec)
+                continue
             assert [(m["target"], m.get("read_only"), (m.get("volume") or {}).get("subpath"))
                     for m in secret_mounts(spec)] == [(f"/secrets/{name}", True, name)], name
             assert SECRET_DIRS[name] == name
@@ -1236,6 +1257,14 @@ def test_state_volume_has_one_writer_and_the_init_image_owns_it():
     assert premade in dockerfile, "the init image does not pre-create the marker directory"
     assert dockerfile.index("volume-owners creates") < dockerfile.index(premade) \
         < dockerfile.index("\nUSER 7000:7000\n")
+
+
+def relay_mount_violations(cfg: dict, raw: dict | None = None) -> list[str]:
+    """The Ollama relay (the merge of Milestone 3) holds no secret and keeps no state, so any
+    mount on its container, a secrets directory included, is a violation."""
+    spec = services(cfg).get("ollama-relay") or {}
+    return [f"ollama-relay mounts {vol.get('source')} at {vol.get('target')}"
+            for vol in spec.get("volumes") or []]
 
 
 def bphome_data_violations(cfg: dict, raw: dict | None = None) -> list[str]:
@@ -1425,6 +1454,8 @@ DEPENDS = {
     "compliance": {"init": DONE},
     # No state and no store: it reads /work and its token, nothing else at start.
     "docs-portal": {"init": DONE},
+    # The Ollama relay (M10): no state and no store; it dials the user's Ollama per request.
+    "ollama-relay": {"init": DONE},
     # Task 2.2, M6: the store setup needs both stores and step 30-memory-postgres (role and
     # database memory), so firststart completed.
     "memory-setup": {"init": DONE, "postgres": HEALTHY, "qdrant": HEALTHY, "firststart": DONE},
@@ -1583,7 +1614,7 @@ def test_each_role_image_is_built_by_one_container_and_shared_by_the_rest():
                                                                 "runtime-security",
                                                                 "metrics-engine", "compliance",
                                                                 "docs-portal", "memory-dashboard",
-                                                                "bphome"}
+                                                                "bphome", "ollama-relay"}
     assert set(role_containers(base())["node-services"]) == {"memory", "memory-setup"}
 
 
@@ -1872,6 +1903,7 @@ RULES = {
     "state": state_mount_violations,
     "bridge": bridge_violations,
     "bphome-data": bphome_data_violations,
+    "ollama-relay": relay_mount_violations,
 }
 MUTANTS = [
     # finding 1: a literal secret in a script
@@ -2048,9 +2080,14 @@ MUTANTS = [
      "target: /mnt/volumes/bphome-data}", "bphome-data"),
     ("bphome-data-read-only", "source: bphome-data, target: /data/bphome}",
      "source: bphome-data, target: /data/bphome, read_only: true}", "bphome-data"),
-    ("bphome-data-on-front", "    networks: [edge, internal]\n",
+    ("bphome-data-on-front", "    networks: [edge, internal]\n    # Caddy opens the port",
      "    networks: [edge, internal]\n    volumes:\n      - {type: volume, source: bphome-data, "
-     "target: /data/bphome, read_only: true}\n", "bphome-data"),
+     "target: /data/bphome, read_only: true}\n    # Caddy opens the port", "bphome-data"),
+    # The Ollama relay holds no secret: a secrets mount on it is refused.
+    ("ollama-relay-mounts-secrets", "BP_OLLAMA_URL: \"${BP_OLLAMA_URL:-}\"}\n",
+     "BP_OLLAMA_URL: \"${BP_OLLAMA_URL:-}\"}\n    volumes:\n      - {type: volume, source: "
+     "secrets, target: /secrets/ollama-relay, read_only: true, volume: {subpath: "
+     "ollama-relay}}\n", "ollama-relay"),
     ("bphome-data-undeclared-extra", "  bphome-data: {}", "  bphome-data: {}\n  bphome-data2: {}",
      "volumes"),
 ]

@@ -127,7 +127,10 @@ PROGRAMS: dict[str, object] = {
     # bphome-admin is run by hand (docker compose exec); it sends no credential anywhere.
     f"{PY}/libexec/bphome-admin": NO_CREDENTIAL,
     f"{PY}/services/bphome/data/check": NO_CREDENTIAL,
-    "images/front/rootfs/opt/bp/libexec/ollama-relay": NO_CREDENTIAL,
+    # The Ollama relay's own container since the merge of Milestone 3: it reads no credential.
+    f"{PY}/libexec/ollama-relay": NO_CREDENTIAL,
+    f"{PY}/services/ollama-relay/run": NO_CREDENTIAL,
+    f"{PY}/services/ollama-relay/data/check": NO_CREDENTIAL,
     f"{INIT}/bin/healthcheck": LOCAL,
     **{f"{INIT}/lib/firststart-stores/{step}.{kind}": via(f"{INIT}/bin/init", "an init step")
        for step in ("10-postgres-health-role", "20-qdrant-health-collection",

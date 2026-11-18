@@ -89,7 +89,7 @@ def test_docs_portal_light_red_with_its_reason_and_fix_and_the_rest_unchanged(ho
     # System, asserted above.
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text == "healthz: 14 of 15 services healthy; not healthy: docs-portal\n"
+    assert r.text == "healthz: 15 of 16 services healthy; not healthy: docs-portal\n"
 
 
 def test_docs_panel_shows_the_portal_live(home):

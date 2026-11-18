@@ -36,7 +36,7 @@ SECRET = "/opt/bp/lib/secret"
 # bphome, the home app's own container, has its light ("Dashboard") beside front's.
 LIGHT_NAMES = ["first-start", "postgres", "qdrant", "valkey", "event-router", "a2a-gateway",
                "runtime-security", "metrics-engine", "compliance", "docs-portal",
-               "memory", "memory-dashboard", "workspace", "bphome", "front"]
+               "memory", "memory-dashboard", "ollama-relay", "workspace", "bphome", "front"]
 # Lights whose own check uses a store (Task 2.2, M7: memory runs the initialiser's --check for
 # both stores; M8: memory-dashboard's check needs its /health to see both connected), so
 # they go red with their own reason while that store is stopped.
@@ -371,7 +371,7 @@ def test_light_red_when_service_stopped(stack):
         # /healthz is open, so it names the light and gives no reason (Milestone 3 spec,
         # open call 10); the reason is on the page, asserted above.
         status, body = stack.http("/healthz")
-        assert (status, body) == (503, "healthz: 14 of 15 services healthy; not healthy: "
+        assert (status, body) == (503, "healthz: 15 of 16 services healthy; not healthy: "
                                        "event-router\n"), body
         status, body = stack.http("/healthz/front")
         assert (status, body) == (200, "front: ok: caddy answers"), (status, body)
@@ -388,7 +388,7 @@ def test_light_red_when_service_stopped(stack):
         assert signal_service(stack, "event-router", "CONT")
     wait_light(stack, "event-router", "Healthy")
     wait_all_healthy(stack)
-    assert stack.http("/healthz") == (200, "healthz: ok: 15 of 15 services healthy\n")
+    assert stack.http("/healthz") == (200, "healthz: ok: 16 of 16 services healthy\n")
 
 
 def test_panel_isolated_when_source_down(stack):
@@ -458,7 +458,7 @@ def test_no_stale_as_live(stack):
             time.sleep(2)
         assert seen[-1][2] == "valkey: no answer within 4 s", seen
         status, body = stack.http("/healthz")
-        assert (status, body) == (503, "healthz: 14 of 15 services healthy; not healthy: "
+        assert (status, body) == (503, "healthz: 15 of 16 services healthy; not healthy: "
                                        "valkey\n"), body
     finally:
         stack.compose("unpause", "valkey", check=True, timeout_s=60)

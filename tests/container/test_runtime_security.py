@@ -39,7 +39,9 @@ UID = "7102"
 # One light per long-running container, plus first-start (plan Revision 8, step A): with
 # a2a-gateway, metrics-engine, docs-portal, compliance, memory and memory-dashboard
 # (8 + 3 + 1 + 2), 14.
-LIGHTS = 14
+# Milestone 3, slice S1 added bphome's and the merge of Milestone 3 the Ollama relay's
+# (its own container): 16. The user's Ollama light is not a stack light.
+LIGHTS = 16
 API = "/api/runtime-security"
 DASHBOARD = f"{API}/api/security/dashboard"
 JSON = {"Content-Type": "application/json"}
