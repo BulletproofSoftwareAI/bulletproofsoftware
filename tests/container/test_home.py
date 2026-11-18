@@ -560,8 +560,9 @@ def test_no_service_token_in_browser(stack_factory):
                                       "qdrant-token", "session-key", "valkey-health"], \
         listing.stdout
     values = dict(seeded)
-    for name in ("postgres-bp-health", "valkey-health", "qdrant-token", "project-state-token",
-                 "metrics-engine-api-token", "memory-dashboard-read-token"):
+    # Every file of the listing joins the search, the session key included (the merge of
+    # Milestone 3): a file added to bphome's directory later is searched with no edit here.
+    for name in listing.stdout.split():
         proc = stack.run("init", ["bphome", name], entrypoint=SECRET)
         assert proc.returncode == 0, f"secret bphome {name}: exit {proc.returncode}"
         values[f"bphome/{name}"] = proc.stdout.strip()
