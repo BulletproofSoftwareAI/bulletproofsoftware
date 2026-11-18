@@ -55,9 +55,11 @@ The manifest also records the format (`bp-backup/1`), the version that wrote the
 
 Three limits to know:
 
-- **A symbolic link or a special file stops the backup.** If `work` holds a link (many project folders do, for example `node_modules/.bin`), `backup` fails, names the links it met, and writes no archive. So does a file that does not belong to the volume's own user. This follows decision 4. It is the limit most likely to matter. Needs Marc.
+- **A special file stops the backup.** If a saved volume holds a device, a FIFO or a socket, `backup` fails, names what it met, and writes no archive. So does a file that does not belong to the volume's own user. A restore never runs as root, so it could not put either back as it was.
 - **The archive is not encrypted.** See `SECURITY.md`, "Backup and restore".
 - **Restore goes only into fresh volumes.** It never merges into, or overwrites, an install that holds data.
+
+Symbolic links are saved as links (review 1, finding 9; this reverses decision 4). Project folders in `work` often hold them, for example `node_modules/.bin`. The archive keeps the link's name and its target, never what it points at, and `restore` makes the same link again. A link whose target is absolute, or leaves the volume (`../../etc`), is stored as it is and never followed: the backup does not go through it, so nothing outside the volume is read, and the restore makes the link and writes nothing through it. A member of an archive below a link is refused before any volume is written. A file with several hard links comes back as separate files, one under each name; an archive that holds a hard link, a device or a FIFO is refused.
 
 ## Back up
 
@@ -83,10 +85,10 @@ If a one-shot fails, compose names it and no archive is written. Read that one-s
 docker compose --env-file images.lock --profile tools logs backup-workspace
 ```
 
-For a link in `work` the line there is, for example:
+For a FIFO in `work` the line there is, for example:
 
 ```
-bp export: cannot save /mnt/volumes/work: myproject/node_modules/.bin/tool is a symbolic link
+bp export: cannot save /mnt/volumes/work: myproject/.cache/pipe is not a regular file, a folder or a symbolic link
 ```
 
 A backup that was killed leaves a folder `.staging` and perhaps an unfinished file in the volume. The next backup removes them and says so:

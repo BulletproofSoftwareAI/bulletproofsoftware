@@ -268,17 +268,58 @@ def test_an_archive_is_never_overwritten(site):
 
 
 @pytest.mark.parametrize("make, said", [
-    (lambda d: os.symlink("/etc/passwd", d / "link"), "link is a symbolic link"),
-    (lambda d: os.symlink("admin.json", d / "a" / "inner"), "a/inner is a symbolic link"),
-    (lambda d: os.mkfifo(d / "pipe"), "pipe is not a regular file or a folder"),
+    (lambda d: os.mkfifo(d / "pipe"), "pipe is not a regular file, a folder or a symbolic link"),
+    (lambda d: os.mkfifo(d / "a" / "inner"),
+     "a/inner is not a regular file, a folder or a symbolic link"),
 ])
-def test_a_link_or_a_special_file_stops_the_backup(site, make, said):
+def test_a_special_file_stops_the_backup(site, make, said):
     make(site.volume("home-data"))
     assert site.bp("backup", "begin")[0] == 0
     code, out = site.bp("export", "home")
     assert code == 1 and said in out, out
     part = site.backups / layout.STAGING / "home"
     assert sorted(p.name for p in part.iterdir()) == [], "a part was written all the same"
+
+
+# Review finding 9 (the coordinator's ruling, which reverses decision 4): a symbolic link
+# is saved as a link and put back as a link, and is never followed on either side. Its
+# target is stored as it is, absolute or leaving the volume included.
+LINKS = {
+    "link-to-etc": "/etc/passwd",
+    "a/inner": "../admin.json",
+    "a/leaves-the-volume": "../../../../../outside/the/volume",
+    "dangling": "nowhere",
+    "folder-link": "a",
+    "long-target": "t/" * 150 + "end",
+}
+
+
+def test_links_are_saved_as_links_and_never_followed(site, fresh, tmp_path):
+    home = site.volume("home-data")
+    for name, target in LINKS.items():
+        os.symlink(target, home / name)
+    # What the folder link points at is not saved twice: the walk does not go through it.
+    before = tree(home)
+    name = site.backup()
+    _manifest, members = read_archive(site.backups / name)
+    part = dict((n, d) for n, _m, d in members)["parts/home/files.tar"]
+    saved = {m.shown: (m.kind, m.target.decode(), m.size)
+             for m, _d in strictar.read(io.BytesIO(part), 1000, links=True)}
+    for link, target in LINKS.items():
+        assert saved[link] == (strictar.LINK, target, 0), link
+    assert not [n for n in saved if n.startswith("folder-link/")], "the walk followed a link"
+    site.copy_archive_to(fresh, name)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    fresh.restore(name)
+    back = fresh.volume("home-data")
+    assert tree(back) == before
+    for link, target in LINKS.items():
+        assert os.path.islink(back / link) and os.readlink(back / link) == target, link
+    assert list(outside.iterdir()) == [], "the restore wrote through a link"
+    # The archive itself still holds no link: only a files part does.
+    with pytest.raises(layout.Refused, match="holds a symbolic link"):
+        list(strictar.read(io.BytesIO(part), 1000))
 
 
 def test_an_entry_of_another_uid_stops_the_backup(site, tmp_path):
@@ -519,7 +560,16 @@ def folder(name: str) -> tarfile.TarInfo:
 @pytest.mark.parametrize("part, said", [
     (files_part([("/etc/x", b"1")]), "an absolute name"),
     (files_part([folder("a"), ("a/../../x", b"1")]), "'.' or '..' component"),
-    (files_part([special("x", tarfile.SYMTYPE, "/etc/passwd")]), "holds a symbolic link"),
+    (files_part([special("d", tarfile.SYMTYPE, "/etc"), ("d/x", b"1")]),
+     "puts d/x in a folder it does not hold"),
+    (files_part([special("d", tarfile.SYMTYPE, "/tmp"), folder("d/e")]),
+     "puts d/e in a folder it does not hold"),
+    (files_part([special("x", tarfile.SYMTYPE, "")]),
+     "a symbolic link with an empty or malformed target"),
+    (files_part([special("x", tarfile.SYMTYPE, "a\0b")]),
+     "a symbolic link with an empty or malformed target"),
+    (files_part([special("x", tarfile.SYMTYPE, "y"), folder("x")]), "holds x twice"),
+    (files_part([folder("x"), special("x", tarfile.SYMTYPE, "y")]), "holds x twice"),
     (files_part([folder("d"), special("d/x", tarfile.LNKTYPE, "d")]), "holds a hard link"),
     (files_part([special("null", tarfile.CHRTYPE)]), "holds a character device"),
     (files_part([special("disk", tarfile.BLKTYPE)]), "holds a block device"),
@@ -534,7 +584,10 @@ def folder(name: str) -> tarfile.TarInfo:
     ({"files.tar": files_part([("x", b"1")])["files.tar"]}, "is not a files part"),
     ({"files.tar": files_part([("x", b"1")])["files.tar"], "meta.json": b"{}", "more": b"x"},
      "is not a files part"),
-], ids=["absolute-path", "dot-dot", "symbolic-link", "hard-link", "character-device",
+], ids=["absolute-path", "dot-dot", "file-below-a-link", "folder-below-a-link",
+        "link-with-no-target", "link-target-with-a-nul", "link-then-folder",
+        "folder-then-link", "hard-link",
+        "character-device",
         "block-device", "fifo", "missing-folder", "folder-twice", "another-uid",
         "the-in-progress-flag", "not-a-tar", "cut-short", "no-meta", "an-extra-file"])
 def test_a_hostile_files_part_is_refused_before_any_volume_is_written(fresh, part, said):
@@ -820,6 +873,46 @@ def test_strictar_reads_what_it_writes(tmp_path):
     # A size no octal field can hold is written as a number, never as a pax header.
     big = strictar._header(b"big", b"0", 0o600, 1, 2, 8 ** 11 + 7, 0)
     assert strictar._parse_number(big[124:136]) == 8 ** 11 + 7
+
+
+def test_strictar_reads_the_links_it_writes_only_when_told_to(tmp_path):
+    """Review finding 9: a files part holds symbolic links; the archive around it does not.
+    A target longer than a header holds goes in a GNU "K" record, as a long name goes in
+    an "L" one, and the standard library reads both the same way."""
+    long_target = b"/abs/" + b"x" * 200 + b"/\xff-not-utf8"
+    long_name = b"n" * 150
+    out = io.BytesIO()
+    writer = strictar.Writer(out)
+    writer.add_link(strictar.Member(b"short", strictar.LINK, 0o777, 7100, 7100, 0, 9,
+                                    b"../up"))
+    writer.add_link(strictar.Member(long_name, strictar.LINK, 0o777, 7100, 7020, 0, 10,
+                                    long_target))
+    writer.add_file(strictar.Member(b"after", strictar.FILE, 0o600, 7100, 7100, 2, 11),
+                    io.BytesIO(b"ok"))
+    writer.close()
+    got = [(m.name, m.kind, m.uid, m.gid, m.size, m.mtime, m.target, d.read())
+           for m, d in strictar.read(io.BytesIO(out.getvalue()), 10, links=True)]
+    assert got == [(b"short", "link", 7100, 7100, 0, 9, b"../up", b""),
+                   (long_name, "link", 7100, 7020, 0, 10, long_target, b""),
+                   (b"after", "file", 7100, 7100, 2, 11, b"", b"ok")]
+    with tarfile.open(fileobj=io.BytesIO(out.getvalue())) as tar:
+        assert [(m.issym(), m.name, m.linkname) for m in tar][:2] == [
+            (True, "short", "../up"),
+            (True, long_name.decode(), long_target.decode("utf-8", "surrogateescape"))]
+    with pytest.raises(layout.Refused, match="holds a symbolic link; only regular files"):
+        list(strictar.read(io.BytesIO(out.getvalue()), 10))
+    # A long-link record that is not followed by a link is refused.
+    k_then_file = io.BytesIO()
+    writer = strictar.Writer(k_then_file)
+    writer._long_record(b"K", b"x" * 200)
+    writer.add_file(strictar.Member(b"f", strictar.FILE, 0o600, 1, 1, 0, 0), io.BytesIO(b""))
+    writer.close()
+    with pytest.raises(layout.Refused, match="malformed long-link record"):
+        list(strictar.read(io.BytesIO(k_then_file.getvalue()), 10, links=True))
+    # Only links carry a target, and a link carries no data.
+    with pytest.raises(ValueError):
+        strictar.Writer(io.BytesIO()).add_link(
+            strictar.Member(b"x", strictar.LINK, 0o777, 1, 1, 0, 0, b""))
 
 
 def test_versions_compare_as_semantic_versions():

@@ -2,19 +2,26 @@
 
 Saving (``export``) reads the volume and writes nothing into it (the one-shot mounts it
 read-only). It walks from the volume's root one folder at a time through folder
-descriptors, never following a link. A link, a device, a FIFO, a socket or an entry owned by
-another uid stops the backup with the paths named: a restore, which is never root, could not
-put it back as it was, and an archive that is silently short is worse than none.
+descriptors, never following a link. A symbolic link is saved as a link: its target as
+readlink gives it, absolute or leaving the volume included, never what it points at (review
+1, finding 9). A file with several hard links is saved under each of its names as a
+regular file of its own (the archive holds no hard link, and a restore refuses one). A
+device, a FIFO, a socket or an entry owned by another uid stops the backup with the paths
+named: a restore, which is never root, could not put it back as it was, and an archive
+that is silently short is worse than none.
 For the kind "sqlite", a regular file that starts with SQLite's header is copied through
 SQLite's online backup into the part's folder and that copy goes into the tar, so the bytes
 are one consistent database even while its service writes; the database's -wal, -shm and
 -journal files are left out (the copy holds their content).
 
-Putting back (``restore_into``) writes only regular files and folders, each created new
-(O_EXCL) below the volume's root through folder descriptors, so nothing in the tar can reach
-outside the volume. Modes are restored (permission bits only), owners must be the uid that
-runs the restore, and a group is restored when the caller is in it (init restoring
-/secrets, with every secret group).
+Putting back (``restore_into``) writes only regular files, folders and symbolic links, each
+created new (O_EXCL, or symlinkat, which never replaces a name) below the volume's root
+through folder descriptors opened with O_NOFOLLOW, so nothing in the tar can reach outside
+the volume: a link is made, never followed, and a member below a link is refused (``scan``
+before any volume is written, and the descent again while writing). Modes are restored
+(permission bits only; a link has none of its own), owners must be the uid that runs the
+restore, and a group is restored when the caller is in it (init restoring /secrets, with
+every secret group).
 """
 
 from __future__ import annotations
@@ -30,7 +37,7 @@ from typing import BinaryIO
 from . import strictar
 from .layout import (CHUNK, COMPLETE, COMPOSE, MODE_PART, BpError, Refused, is_temporary,
                      open_regular, write_atomic)
-from .strictar import DIR, FILE, Member
+from .strictar import DIR, FILE, LINK, Member
 
 TAR = "files.tar"
 META = "meta.json"
@@ -154,28 +161,29 @@ class _Exporter:
             except OSError as exc:
                 raise BpError(f"cannot read {_shown(path)}: "
                               f"{exc.strerror or exc.__class__.__name__}") from None
-            if stat.S_ISLNK(info.st_mode):
-                self.problem(f"{_shown(path)} is a symbolic link")
-                continue
-            if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
-                self.problem(f"{_shown(path)} is not a regular file or a folder")
+            if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)
+                    or stat.S_ISLNK(info.st_mode)):
+                self.problem(f"{_shown(path)} is not a regular file, a folder or a symbolic "
+                             f"link")
                 continue
             if info.st_uid != self.uid:
                 self.problem(f"{_shown(path)} is owned by uid {info.st_uid}, not {self.uid}")
                 continue
             if name in skipped:
                 continue
-            member = Member(path, DIR if stat.S_ISDIR(info.st_mode) else FILE,
-                            stat.S_IMODE(info.st_mode), info.st_uid, info.st_gid,
-                            0 if stat.S_ISDIR(info.st_mode) else info.st_size,
-                            int(info.st_mtime))
+            kind = DIR if stat.S_ISDIR(info.st_mode) else \
+                LINK if stat.S_ISLNK(info.st_mode) else FILE
+            member = Member(path, kind, stat.S_IMODE(info.st_mode), info.st_uid, info.st_gid,
+                            info.st_size if kind == FILE else 0, int(info.st_mtime))
             try:
                 strictar.check_name(path)
             except Refused:
                 self.problem(f"{_shown(path)[:200]} has a name the archive cannot hold")
                 continue
             self.entries += 1
-            if member.kind == DIR:
+            if kind == LINK:
+                self.add_link(member, dir_fd, name)
+            elif member.kind == DIR:
                 self.writer.add_dir(member)
                 try:
                     fd = os.open(name, DIR_FLAGS, dir_fd=dir_fd)
@@ -190,6 +198,22 @@ class _Exporter:
                 self.add_database(member, path)
             else:
                 self.add_plain(member, dir_fd, name, info)
+
+    def add_link(self, member: Member, dir_fd: int, name: bytes) -> None:
+        """The link itself: readlink, which never follows it, and only its target."""
+        try:
+            target = os.readlink(name, dir_fd=dir_fd)
+        except OSError:
+            raise BpError(f"{member.shown} was replaced while it was read; run the backup "
+                          f"again") from None
+        try:
+            strictar.check_target(target)
+        except Refused:
+            self.problem(f"{member.shown} is a symbolic link whose target the archive cannot "
+                         f"hold")
+            return
+        self.writer.add_link(Member(member.name, LINK, member.mode, member.uid, member.gid, 0,
+                                    member.mtime, target))
 
     def add_plain(self, member: Member, dir_fd: int, name: bytes, seen: os.stat_result) -> None:
         fd = open_regular(os.fsdecode(name), dir_fd=dir_fd)
@@ -334,23 +358,27 @@ def _descend(root_fd: int, parts: list[bytes], member: Member) -> int:
 def scan(tar_path: str, uid: int | None = None, max_members: int = MAX_MEMBERS) -> dict:
     """Read a files part from end to end and write nothing: every member is one strictar
     accepts, is owned by ``uid`` (this process's), and sits in a folder the tar created
-    before it; no folder comes twice. Returns the counts. A restore scans every part before
-    any volume is written, so an archive that is refused changes nothing. (A regular file
-    named twice is not found here, to keep no list of every name: it is refused when it is
-    written, O_EXCL, and that restore starts the volume again on its next run.)"""
+    before it, never below a link; no folder comes twice and no name is both a folder and a
+    link. Returns the counts. A restore scans every part before any volume is written, so
+    an archive that is refused changes nothing. (A regular file named twice is not found
+    here, to keep no list of every name: it is refused when it is written, O_EXCL, and that
+    restore starts the volume again on its next run.)"""
     uid = os.geteuid() if uid is None else uid
     folders: set[bytes] = set()
+    linked: set[bytes] = set()
     count = size = 0
     with os.fdopen(open_regular(tar_path), "rb") as source:
-        for member, _data in strictar.read(source, max_members):
+        for member, _data in strictar.read(source, max_members, links=True):
             _check_member(member, uid)
             parent = member.name.rpartition(b"/")[0]
             if parent and parent not in folders:
                 raise Refused(f"the archive puts {member.shown} in a folder it does not hold")
-            if member.kind == DIR:
-                if member.name in folders:
-                    raise Refused(f"the archive holds the folder {member.shown} twice")
-                folders.add(member.name)
+            if member.kind in (DIR, LINK):
+                if member.name in folders or member.name in linked:
+                    what = "the folder " if member.kind == DIR and member.name in folders \
+                        else ""
+                    raise Refused(f"the archive holds {what}{member.shown} twice")
+                (folders if member.kind == DIR else linked).add(member.name)
             count += 1
             size += member.size
     return {"entries": count, "bytes": size}
@@ -378,12 +406,14 @@ def restore_into(volume: str, tar_path: str, uid: int | None = None,
     count = size = 0
     try:
         with os.fdopen(source_fd, "rb") as source:
-            for member, data in strictar.read(source, max_members):
+            for member, data in strictar.read(source, max_members, links=True):
                 _check_member(member, uid)
                 parent = _descend(root_fd, member.parts[:-1], member)
                 try:
                     name = member.parts[-1]
-                    if member.kind == DIR:
+                    if member.kind == LINK:
+                        _make_link(parent, name, member, default_gid)
+                    elif member.kind == DIR:
                         try:
                             os.mkdir(name, 0o700, dir_fd=parent)
                         except FileExistsError:
@@ -431,6 +461,22 @@ def restore_into(volume: str, tar_path: str, uid: int | None = None,
     finally:
         os.close(root_fd)
     return {"entries": count, "bytes": size}
+
+
+def _make_link(parent: int, name: bytes, member: Member, default_gid: int) -> None:
+    """The link ``name`` in the folder ``parent``, made and never followed: symlinkat
+    refuses a name that exists, and the group and time are set on the link itself."""
+    try:
+        os.symlink(member.target, name, dir_fd=parent)
+    except FileExistsError:
+        raise Refused(f"{member.shown} exists already; the volume is not fresh") from None
+    if member.gid != default_gid:
+        try:
+            os.chown(name, -1, member.gid, dir_fd=parent, follow_symlinks=False)
+        except OSError:
+            raise Refused(f"cannot give {member.shown} its group {member.gid}: this restore "
+                          f"is not in that group") from None
+    os.utime(name, (member.mtime, member.mtime), dir_fd=parent, follow_symlinks=False)
 
 
 def _give_group(fd: int, member: Member) -> None:

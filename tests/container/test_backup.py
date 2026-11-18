@@ -42,7 +42,8 @@ BACKUP_GID = "7020"
 FILE_TARGETS = {"secrets": "7000:7000", "event-router-data": "7100:7100",
                 "bphome-data": "7108:7108", "work": "7400:7300"}
 
-# Runs with the volume at /mnt/volume: every entry as [kind, mode, uid, gid, size, sha256].
+# Runs with the volume at /mnt/volume: every entry as [kind, mode, uid, gid, size, sha256];
+# for a symbolic link the last is its target (review 1, finding 9: saved as a link).
 # SKIP are names at the volume's root that are compared another way (the live database).
 TREE = r'''
 import hashlib, json, os, stat, sys
@@ -61,6 +62,8 @@ for folder, dirs, names in os.walk(root):
             out[rel] = ["file", stat.S_IMODE(st.st_mode), st.st_uid, st.st_gid, st.st_size, digest]
         elif stat.S_ISDIR(st.st_mode):
             out[rel] = ["dir", stat.S_IMODE(st.st_mode), st.st_uid, st.st_gid, 0, ""]
+        elif stat.S_ISLNK(st.st_mode):
+            out[rel] = ["link", 0, st.st_uid, st.st_gid, 0, os.readlink(path)]
         else:
             out[rel] = ["other", stat.S_IMODE(st.st_mode), st.st_uid, st.st_gid, 0, ""]
 st = os.lstat(root)
@@ -131,6 +134,11 @@ for i, name in enumerate(("README.md", "src/main.py", "src/deep/" + "d" * 150 + 
 os.chmod("/work/roundtrip/src/main.py", 0o750)
 os.makedirs("/work/roundtrip/empty", mode=0o700)
 open("/work/roundtrip/empty-file", "wb").close()
+# Review 1, finding 9: links are saved as links, and never followed, whatever they name.
+os.symlink("../README.md", "/work/roundtrip/src/readme-link")
+os.symlink("/etc/passwd", "/work/roundtrip/absolute-link")
+os.symlink("../../../../secrets", "/work/roundtrip/leaves-the-volume")
+os.symlink("src", "/work/roundtrip/folder-link")
 '''
 
 # Run in a throwaway firststart container (the internal network and its copy of Qdrant's
@@ -310,6 +318,11 @@ def _roundtrip(a, stack_factory, measure_files, router_rows, journal_mode, holde
     assert rows_before["journal_mode"] == journal_mode
     assert before["bphome-data"]["admin.json"][0] == "file"
     assert len(before["secrets"]) > 10 and len(before["work"]) >= 8
+    links = {k: v[5] for k, v in before["work"].items() if v[0] == "link"}
+    assert links == {"roundtrip/src/readme-link": "../README.md",
+                     "roundtrip/absolute-link": "/etc/passwd",
+                     "roundtrip/leaves-the-volume": "../../../../secrets",
+                     "roundtrip/folder-link": "src"}, links
     # The router's database is live: a second writer is connected, and when the database
     # is in WAL mode (it is unless the router itself holds it in another mode) its log
     # holds pages that are in no other file.

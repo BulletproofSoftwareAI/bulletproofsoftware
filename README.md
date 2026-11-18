@@ -118,7 +118,7 @@ docker compose --env-file images.lock --profile tools run --rm backup
 bp backup: wrote bp-1.4.0-20261118T110640Z.tar.zst (48211 bytes) to the backups volume
 ```
 
-The archive holds every secret of the install and is not encrypted ([SECURITY.md](SECURITY.md), "Backup and restore"). A project folder that holds a symbolic link stops the backup; the command names the link.
+The archive holds every secret of the install and is not encrypted ([SECURITY.md](SECURITY.md), "Backup and restore"). Symbolic links are saved as links and never followed; a project folder that holds a FIFO, a device or a socket stops the backup, and the command names it.
 
 Copy an archive out of the volume, or into the volume of another install:
 

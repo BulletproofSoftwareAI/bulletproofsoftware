@@ -1121,7 +1121,7 @@ Tests:
 > 9. **`bp doctor`** prints the bind-mount check, Docker's memory against the design's 8 GB (it warns below 7.2 GiB, a choice made here), its own cgroup limits, and where to read the Ollama light. What it cannot check it says.
 > 10. **Version.** One build argument `BP_VERSION`, written to `/opt/bp/etc/version` in every own image; `dev.env` sets `0.0.0-dev`. A build without it fails. Task 8.1 and the release pipeline use the same file and argument.
 >
-> **Open for Marc:** a symbolic link in `work` stops the backup (item 4), and project folders often hold links; whether to save links as links is his call. Postgres roles are not in a dump; the stack's own are made again from the restored secrets.
+> **Settled in review 1 (finding 9, the coordinator's ruling, which reverses item 4):** symbolic links are saved as links and never followed, on backup and on restore; hard links, devices and FIFOs stay refused (docs/backup.md). Postgres roles are not in a dump; the stack's own are made again from the restored secrets.
 
 ---
 
