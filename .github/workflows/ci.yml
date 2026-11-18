@@ -31,6 +31,11 @@ jobs:
         with:
           # The one Python the images ship (build/wolfi-python.lock).
           python-version: '3.14'
+      - name: Docker client and Compose, when the runner has none
+        # The owner's runner image ships no docker client; the goldens need `docker compose config`
+        # (no daemon). Exact pins, checked by SHA-256; a no-op where docker compose already works.
+        run: |
+          sh build/ci_docker_cli.sh
       - name: Tool versions
         # The compose goldens and the shellcheck tests depend on these; a missing tool fails here.
         run: |
