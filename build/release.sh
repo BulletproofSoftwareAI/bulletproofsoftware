@@ -175,10 +175,16 @@ with_images() {
 digest_of() { awk -v role="$1" '$1 == role { print $2 }' "$work/build/digests"; }
 
 # tag_is_checked ROLE WHEN: the local tag <name>:<version> names the checked image of ROLE.
+# Use it only where nothing has been pushed yet: it says so when it stops.
 tag_is_checked() {
-    _named=$(docker image inspect --format '{{.Id}}' "${REGISTRY}$1:$version" 2>/dev/null) || _named=
-    [ "$_named" = "$(digest_of "$1")" ] ||
+    tag_names_checked "$1" ||
         die "The tag ${REGISTRY}$1:$version does not name the checked image $(digest_of "$1") $2; nothing was pushed."
+}
+
+# tag_names_checked ROLE: true when the local tag <name>:<version> names the checked image.
+tag_names_checked() {
+    _named=$(docker image inspect --format '{{.Id}}' "${REGISTRY}$1:$version" 2>/dev/null) || _named=
+    [ "$_named" = "$(digest_of "$1")" ]
 }
 
 # pin_tags WHEN: point every role's tag <name>:<version> back at the image that was checked,
@@ -828,12 +834,25 @@ signing_config() {
 # and checked again right before its own push.
 push_images() {
     pin_tags "before the push"
+    pushed_tags=
     for _role in $ROLES; do
         say "Pushing ${REGISTRY}$_role:$version"
-        tag_is_checked "$_role" "right before its push"
-        docker push "${REGISTRY}$_role:$version" ||
-            die "The push of $_role failed; nothing was signed and no release was drafted."
+        if ! tag_names_checked "$_role"; then
+            [ -n "$pushed_tags" ] || tag_is_checked "$_role" "right before its push"
+            die_after_push "The tag ${REGISTRY}$_role:$version no longer names the checked image $(digest_of "$_role"): another build of v$version ran meanwhile (run one release at a time)"
+        fi
+        if ! docker push "${REGISTRY}$_role:$version"; then
+            [ -n "$pushed_tags" ] ||
+                die "The push of $_role failed; nothing else was pushed, nothing was signed and no release was drafted. If the push of $_role got part of the way, delete its v$version tag on ghcr.io before running this again (docs/release.md, 'If a run fails after it pushed')."
+            die_after_push "The push of $_role failed, perhaps part of the way"
+        fi
+        pushed_tags="$pushed_tags ${REGISTRY}$_role:$version"
     done
+}
+
+# die_after_push WHAT: stop once tags are on ghcr.io. Say which, and that they must go.
+die_after_push() {
+    die "$1; already pushed:$pushed_tags. Nothing was signed and no release was drafted. Delete those tags on ghcr.io before running this again (docs/release.md, 'If a run fails after it pushed')."
 }
 
 # verify_registry_digests: what the registry now serves under each tag is the manifest list
@@ -842,9 +861,9 @@ verify_registry_digests() {
     for _role in $ROLES; do
         _served=$(docker buildx imagetools inspect --format '{{json .Manifest}}' \
             "${REGISTRY}$_role:$version" | py manifest-digest) ||
-            die "The registry did not return a digest for $_role; nothing was signed."
+            die_after_push "The registry did not return a digest for $_role"
         [ "$_served" = "$(digest_of "$_role")" ] ||
-            die "The registry serves another digest for $_role than images.lock names; nothing was signed."
+            die_after_push "The registry serves another digest for $_role than images.lock names"
         note "$_role: the registry serves $_served"
     done
 }

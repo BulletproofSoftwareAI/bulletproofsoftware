@@ -119,7 +119,12 @@ for t, v in json.load(open(sys.argv[1])).items():
     if [ -f "$STUB/rootfs-$name.tar" ]; then cp "$STUB/rootfs-$name.tar" "$3"
     else cp "$STUB/rootfs-${name%-*}.tar" "$3"; fi;;
   push) case $2 in *@*) exit 65;; esac
-    printf '%s %s\n' "$(role_of "$2")" "$(cat "$STUB/tags/$(role_of "$2")")" >> "$STUB/pushed.log";;
+    printf '%s %s\n' "$(role_of "$2")" "$(cat "$STUB/tags/$(role_of "$2")")" >> "$STUB/pushed.log"
+    # Another build of the same version, finishing while this push runs: it moves a tag.
+    if [ -f "$STUB/push-moves-a-tag" ]; then
+      read -r r d < "$STUB/push-moves-a-tag"; printf '%s\n' "$d" > "$STUB/tags/$r"
+      rm "$STUB/push-moves-a-tag"
+    fi;;
   rm|login) :;;
   *) exit 64;;
 esac
@@ -1277,6 +1282,27 @@ def test_a_tag_that_cannot_be_pointed_back_stops_before_any_push(checked):
     proc = publish_run(checked, "publish")
     assert proc.returncode == 1 and "does not name the checked image" in proc.stderr
     assert pushed(checked) == [] and published(checked) == []
+
+
+def test_a_tag_moved_during_the_pushes_names_what_was_pushed_and_what_to_delete(checked):
+    # Review round 2, finding 3: after init is pushed, another build moves the workspace tag.
+    (checked.stub / "push-moves-a-tag").write_text("workspace sha256:" + "e" * 64 + "\n")
+    proc = publish_run(checked, "publish")
+    assert proc.returncode == 1
+    assert pushed(checked) == [f"init {DIGEST['init']}", f"python-services {DIGEST['python-services']}"]
+    assert "nothing was pushed" not in proc.stderr
+    assert f"already pushed: {NAME}init:{VERSION} {NAME}python-services:{VERSION}" in proc.stderr
+    assert "Delete those tags on ghcr.io" in proc.stderr
+    assert not any(t in ("cosign", "gh") and a.startswith(("sign", "release create"))
+                   for t, a in calls(checked))
+
+
+def test_a_registry_mismatch_after_the_pushes_says_the_tags_must_be_deleted(checked):
+    (checked.stub / "registry-front.json").write_text(json.dumps({"digest": "sha256:" + "f" * 64}))
+    proc = publish_run(checked, "publish")
+    assert proc.returncode == 1 and "nothing was pushed" not in proc.stderr
+    assert "Delete those tags on ghcr.io" in proc.stderr
+    assert f"already pushed: {' '.join(f'{NAME}{r}:{VERSION}' for r in ROLES)}." in proc.stderr
 
 
 def test_a_checked_image_gone_from_the_store_stops_before_any_push(checked):

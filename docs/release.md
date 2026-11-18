@@ -75,8 +75,14 @@ files are unchanged since the manifest step: the manifest record holds the check
 `SHA256SUMS`, `SHA256SUMS` must still list exactly the files in the folder with their checksums,
 `compose.yaml` must be the commit's own, and only the files `SHA256SUMS` lists are uploaded.
 Before the tests and before the push every tag `<image>:<version>` is pointed back at the
-checked image by its digest, so another build of the same version cannot change what is tested
-or pushed.
+checked image by its digest, and each push checks its tag again just before it starts.
+
+**Run one release at a time**, and build nothing of the same version while it runs. Between
+that last check and the push itself another build of the same version can still move a tag, and
+then an unchecked image goes to ghcr.io under the version tag. The registry check after the
+pushes catches it and stops before anything is signed, but the tag is already on ghcr.io: the
+script says which tags it pushed, and they must be deleted ("If a run fails after it pushed",
+below).
 
 On a Mac the full suite runs natively on arm64 and only the smoke test runs on amd64, emulated.
 The plan asks for the full suite on amd64 (Task 9.1); that is not met from this machine and
@@ -148,6 +154,25 @@ option that changes that.
    first publish) and that invited members can read it.
 4. Task 9.1's check, by hand, once: `docker pull` as an invited member whose key has only
    `read:packages`.
+
+## If a run fails after it pushed
+
+The script stops at the first problem. Before the first push nothing has left this Mac: fix the
+cause and run it again. After a push it ends with one line naming every tag it pushed
+(`already pushed: ghcr.io/...-init:1.0.0 ...`), and nothing more was signed or drafted. Those
+tags must go before the next attempt, because the next run would push the same version again
+over them, and a user could pull them meanwhile.
+
+- **Delete each pushed tag.** On GitHub, open the organisation's Packages, open the package (for
+  example `bulletproofsoftware-init`), find the version tagged `1.0.0` and delete that version.
+  The same with the GitHub CLI, using a key that also has the `delete:packages` scope: list the
+  versions with `gh api /orgs/BulletproofSoftwareAI/packages/container/bulletproofsoftware-init/versions`,
+  take the `id` of the one whose `metadata.container.tags` holds `1.0.0`, and send a DELETE
+  request for `/orgs/BulletproofSoftwareAI/packages/container/bulletproofsoftware-init/versions/<id>`
+  with `gh api --method`. Neither way has been tried yet, and the menu names on GitHub's page
+  are not checked. Deleting the tagged version leaves the per-platform manifests behind as
+  untagged versions; they can be deleted the same way or left.
+- Then run the script again from the dry run.
 
 ## What the script never does
 
