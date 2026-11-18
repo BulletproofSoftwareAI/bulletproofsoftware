@@ -8,7 +8,11 @@
 # any of the tokens. bpcd (Task 2.3) reads its ingest token as bpci_<43
 # base64url characters> and its read-only summary token as bpcr_<43 ...>.
 # Idempotent: the same seed gives the same token (kept); a rotated seed gives a
-# new token (replaced) on the next start.
+# new token file (replaced) on the next start. For compliance's ingest token that
+# is not a rotation: bpcd cannot revoke the token it registered, so
+# compliance-init refuses a token other than the one it registered at the first
+# start (release one does not support rotating compliance/ingest-seed). The
+# summary token, which bpcd reads at each start, follows its seed.
 #
 # Usage:
 #   15-prefixed-secrets.sh

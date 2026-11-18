@@ -1901,7 +1901,11 @@ def test_prefixed_step_stores_prefix_and_seed_and_a_rerun_keeps_it(env):
     again = env.run(PREFIX_STEP)
     assert again.stderr.splitlines() == ["secret: kept compliance/ingest-token",
                                          "secret: kept compliance/summary-token"]
-    # A rotated seed gives a new token on the next start.
+    # A rotated seed gives a new token file on the next start. This step checks only the
+    # file: for the ingest token that is no rotation, since bpcd cannot revoke the token
+    # it registered; compliance-init refuses the new one (exit 6, release one does not
+    # support it), pinned in tests/unit/test_compliance_runtime.py and
+    # tests/container/test_compliance.py.
     seed = env.root / "compliance" / "ingest-seed"
     seed.chmod(0o640)
     seed.write_text("S" * 43)

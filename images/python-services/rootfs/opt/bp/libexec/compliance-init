@@ -12,14 +12,25 @@
 #      random source and kept in $DATA/origin (written to a new temporary file, synced and
 #      renamed, so a kill leaves no half value). Once bpcd is set up, a missing origin file
 #      is refused, never made again: the origin is the ledger's identity;
-#   3. bpcd init from compliance's secret files: the admin password, the TOTP secret
+#   3. the ingest token's record, $DATA/ingest-token.sha256: the SHA-256 of the bpci_ file
+#      (bpcd's own token_hash), owner only, never the token. Before bpcd is set up (no
+#      bpcd.json, so no token is registered yet) it is written for the current file (new
+#      temporary file, synced, renamed). Once bpcd is set up it must exist, be well formed
+#      and hold the current file's digest, or this script stops before bpcd runs: a missing
+#      or malformed record is exit 2, another token exit 6. bulletproof-compliance
+#      v0.1.0.dev11 cannot revoke an ingest token (no CLI command; t23 review, finding 1),
+#      so registering a rotated token would leave the old one valid: rotating the
+#      compliance ingest seed is not supported in release one. The summary token has no
+#      such record: bpcd registers nothing for it and reads summary_token_file at each
+#      start, so a rotated one replaces the old one at the next start;
+#   4. bpcd init from compliance's secret files: the admin password, the TOTP secret
 #      (base64url, as /opt/bp/lib/secret writes it, 32 bytes decoded), no timestamping (no
 #      outbound request: owner ruling 2026-11-17) and the read-only summary token. A rerun
 #      on a finished setup with the same files changes nothing; other settings or files are
 #      refused (bpcd never changes a finished setup), which stops the container;
-#   4. the one default project, "default";
-#   5. its ingest token, the bpci_ file init derived (bpcd keeps only its hash);
-#   6. bpcd init --check: the setup is finished, or this script fails.
+#   5. the one default project, "default";
+#   6. its ingest token, the bpci_ file init derived (bpcd keeps only its hash);
+#   7. bpcd init --check: the setup is finished, or this script fails.
 # A failing step ends this script with its code, so run ends before bpcd starts;
 # stack-gateway restarts run with backoff and reports the exit, and the next start resumes.
 # bpcd reads the secret files itself: only their paths reach an argv.
@@ -35,10 +46,11 @@
 # (as a QR code at setup) is Milestone 3's.
 #
 # Output: bpcd's own lines and one "compliance-init: ok" line; never a secret.
-# Exit codes: 0 the setup is finished; 2 a malformed or lost origin file; 3, 4 or 5 the
-# secret helper's code for a secret file it refused (3 placeholder or malformed, 4 absent,
-# 5 link, mode or I/O); 5 the origin could not be made; otherwise the exit code of the bpcd
-# step that failed.
+# Exit codes: 0 the setup is finished; 2 a malformed or lost origin file or ingest token
+# record; 3, 4 or 5 the secret helper's code for a secret file it refused (3 placeholder or
+# malformed, 4 absent, 5 link, mode or I/O); 5 the origin or the record could not be made or
+# read; 6 the ingest token is not the one bpcd registered (a rotated seed); otherwise the
+# exit code of the bpcd step that failed.
 
 set -u
 LC_ALL=C
@@ -53,6 +65,7 @@ SECRETS=/secrets/compliance
 DIR=$DATA/bpcd
 ORIGIN_FILE=$DATA/origin
 ORIGIN_HOST=bulletproofsoftware.local
+TOKEN_RECORD=$DATA/ingest-token.sha256
 unset BP_SECRETS_DIR BP_SECRET_GROUPS BP_PLACEHOLDERS BP_PYTHON
 
 die() {
@@ -114,6 +127,72 @@ esac
 if [ "$id" = "$origin" ] || [ "${#id}" -ne 32 ]; then
   die 2 "$ORIGIN_FILE does not hold $ORIGIN_HOST/<32 hex digits>"
 fi
+
+# The ingest token's record (step 3 above). The token goes from the helper into a shell
+# variable and to the Python's stdin by printf, a shell builtin: never an argv, the
+# environment or a log. The code exits 0 (the record holds this token's digest, or was
+# written), 10 (no record, bpcd set up), 11 (a malformed record, bpcd set up), 12 (another
+# token's digest, bpcd set up) or 13 (an I/O error). No single quote in it: one sh word.
+token=$("$SECRET" compliance ingest-token </dev/null)
+rc=$?
+if [ "$rc" -ne 0 ]; then
+  token=
+  die "$rc" "compliance/ingest-token is not usable (the secret helper exited $rc); bpcd is not set up"
+fi
+printf '%s' "$token" | "$PY" -I -c '
+import hashlib, os, re, stat, sys
+record, config = sys.argv[1], sys.argv[2]
+digest = hashlib.sha256(sys.stdin.buffer.read()).hexdigest()
+try:
+    try:
+        fd = os.open(record, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        held = None
+    except OSError:
+        held = ""
+    else:
+        try:
+            st = os.fstat(fd)
+            owner_only = stat.S_ISREG(st.st_mode) and not st.st_mode & 0o077 \
+                and st.st_uid == os.getuid()
+            data = os.read(fd, 66) if owner_only else b""
+        finally:
+            os.close(fd)
+        m = re.fullmatch(rb"([0-9a-f]{64})\n", data)
+        held = m.group(1).decode("ascii") if m else ""
+    if os.path.lexists(config):
+        sys.exit(10 if held is None else 11 if not held else 0 if held == digest else 12)
+    if held == digest:
+        sys.exit(0)
+    folder, base = os.path.split(record)
+    for entry in os.listdir(folder):
+        if entry.startswith(base + ".tmp."):
+            os.unlink(os.path.join(folder, entry))
+    tmp = "%s.tmp.%d" % (record, os.getpid())
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        os.write(fd, (digest + "\n").encode("ascii"))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(tmp, record)
+    dfd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(dfd)
+    finally:
+        os.close(dfd)
+except OSError:
+    sys.exit(13)
+' "$TOKEN_RECORD" "$DIR/bpcd.json"
+rc=$?
+token=
+case $rc in
+  0) ;;
+  10) die 2 "$TOKEN_RECORD is missing, but $DIR is set up: restore the file from a backup of the volume (without it the ingest token cannot be checked against the one bpcd registered)" ;;
+  11) die 2 "$TOKEN_RECORD is not an owner-only file holding one SHA-256 (64 lower-case hex digits): restore it from a backup of the volume" ;;
+  12) die 6 "compliance/ingest-token is not the ingest token bpcd registered at the first start: rotating the compliance ingest seed is not supported in release one (bpcd cannot revoke the old token, which would stay valid); put the previous compliance/ingest-seed and compliance/ingest-token back from a backup of the secrets volume" ;;
+  *) die 5 "cannot check or write $TOKEN_RECORD" ;;
+esac
 
 bpcd init --origin "$origin" --org "Local install" --public-url http://localhost:8080 \
   --admin-email admin@localhost \
