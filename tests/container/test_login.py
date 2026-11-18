@@ -19,7 +19,8 @@ import time
 
 import pytest
 
-from compose_harness import (CSRF_COOKIE, SESSION_COOKIE, HarnessError, cookie_from, totp_code)
+from compose_harness import (CSRF_COOKIE, SESSION_COOKIE, HarnessError, cookie_from, healthz_problem,
+                             totp_code)
 from test_first_start import container
 from test_home import home_routes
 
@@ -116,7 +117,8 @@ def test_setup_complete_unlocks_routes(stack):
     for target in ("/no-such-page", "//system", "/SYSTEM", "/%2Fsystem", "/static/../system"):
         status, got, body = stack.raw("GET", target)
         assert (status, got.get("location"), body) == (302, "/login", ""), (target, status)
-    assert stack.http("/healthz", session=False)[0] == 200
+    # Open without a session; M4 slice S9: a whole test stack's answer (the terminal amber).
+    assert healthz_problem(stack.config(), *stack.http("/healthz", session=False)) is None
     assert stack.http("/static/bphome.css", session=False)[0] == 200
 
 

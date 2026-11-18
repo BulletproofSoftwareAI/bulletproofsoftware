@@ -29,7 +29,8 @@ from pathlib import Path
 
 import pytest
 
-from compose_harness import REPO_ROOT, HarnessError, Stack, signal_service, up_args
+from compose_harness import (REPO_ROOT, HarnessError, Stack, healthz_answer, signal_service,
+                             up_args)
 
 pytestmark = pytest.mark.container
 
@@ -40,7 +41,7 @@ UID = "7100"
 # One light per long-running container, plus first-start (plan Revision 8, step A); Task 2.7
 # added a2a-gateway's, Task 4.10 egress's (Outbound proxy).
 # Milestone 3, slice S1 added bphome's (the home app's own container).
-LIGHTS = 10
+LIGHTS = 11  # M4 slice S9: the terminal's light
 
 
 def router_token(stack) -> str:
@@ -69,7 +70,7 @@ def test_event_router_health(stack):
     assert health["version"] == "1.1.3", health  # components.lock tag v1.1.3
     assert health["taxonomy_loaded"] is True and health["routes_loaded"] is True, health
     status, body = stack.http("/healthz")
-    assert (status, body) == (200, f"healthz: ok: {LIGHTS} of {LIGHTS} services healthy\n")
+    assert (status, body) == healthz_answer(LIGHTS)
 
 
 def test_event_router_requires_token(stack):
@@ -103,6 +104,21 @@ def test_event_router_requires_token(stack):
     assert uid == UID and int(size) > 0, db.stdout
 
     assert token not in stack.logs(), "the event-router token appears in the stack's logs"
+
+
+def wait_for_body(stack, path: str, want: str, timeout_s: float = 60) -> str:
+    """GET PATH until its body is WANT (M4 slice S9: /healthz of a test stack is never 200, the
+    terminal being amber by design, so the body tells the states apart)."""
+    deadline = time.monotonic() + timeout_s
+    last = ""
+    while True:
+        status, body = stack.http(path)
+        if body == want:
+            return body
+        last = f"{status} {body.strip()[:200]}"
+        if time.monotonic() >= deadline:
+            raise HarnessError(f"GET {path} did not answer {want!r} within {timeout_s}s; last: {last}")
+        time.sleep(2)
 
 
 def wait_for(stack, path: str, want: int, timeout_s: float = 60) -> str:
@@ -141,9 +157,8 @@ def test_front_healthz_follows_the_event_router_check(stack):
     stack.wait_healthy()
     assert signal_service(stack, SERVICE, "STOP")
     try:
-        body = wait_for(stack, "/healthz", 503)
-        assert body == (f"healthz: {LIGHTS - 1} of {LIGHTS} services healthy; not healthy: "
-                        "event-router\n"), body
+        body = wait_for_body(stack, "/healthz", healthz_answer(LIGHTS, ("event-router",))[1])
+        assert body == healthz_answer(LIGHTS, ("event-router",))[1], body
         status, page = stack.http("/system")
         assert status == 200 and "event-router: GET /health failed" in page, page[-2000:]
         status, report = services_report(stack)
@@ -151,7 +166,7 @@ def test_front_healthz_follows_the_event_router_check(stack):
         assert report["services"][0]["restarts"] == 0, report
     finally:
         assert signal_service(stack, SERVICE, "CONT")
-    assert wait_for(stack, "/healthz", 200) == f"healthz: ok: {LIGHTS} of {LIGHTS} services healthy\n"
+    assert wait_for_body(stack, "/healthz", healthz_answer(LIGHTS)[1]) == healthz_answer(LIGHTS)[1]
 
 
 def test_healthz_services_reports_the_one_service_to_the_home_app(stack):

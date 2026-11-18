@@ -1,0 +1,295 @@
+"""The browser terminal through the running stack (Task 4.4, M4 slice S9). Written in S9 and
+NOT run there: the lane's builder held no container slot (lane 1's pull request 39 had the
+suite lock). The offline halves are tests/unit/test_workspace_terminal.py,
+test_front_routes.py and test_compose_config.py.
+
+A test stack scales claude-install to 0, so the terminal runs without Claude Code: its light
+is amber "Claude Code is not installed" (compose_harness.EXPECTED_AMBER) and ttyd still starts.
+Each WebSocket here is spoken with the standard library: the handshake through the front door,
+then ttyd's first message, as the Terminal page sends it (static/terminal.js).
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import re
+import socket
+import struct
+import time
+
+import pytest
+
+from compose_harness import EXPECTED_AMBER, SESSION_COOKIE, healthz_answer
+
+pytestmark = pytest.mark.container
+
+SERVICE = "workspace"
+TTYD_LINE = ("/opt/bp/libexec/ttyd -i 127.0.0.1 -p 7681 -b /terminal -W -O -m 2 -w /work tmux "
+             "new -A -s main")
+TTYD_ENV = {"HOME=/home/bp", "CLAUDE_CONFIG_DIR=/data/claude", "PATH=/usr/local/bin:/usr/bin:/bin",
+            "TERM=xterm-256color", "LANG=C.UTF-8", "SHELL=/bin/bash"}
+CSP = "default-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'"
+TERMINAL_CSP = ("default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'self'; "
+                "base-uri 'none'; form-action 'self'")
+
+
+def upgrade(stack, path: str = "/terminal/ws", origin: str | None = "same",
+            session: bool = True, host: str | None = None, extra: dict[str, str] | None = None):
+    """Send a WebSocket upgrade to the front door; returns (status line or "closed", headers,
+    the open socket or None)."""
+    fhost, fport = stack.front()
+    sock = socket.create_connection((fhost, fport), timeout=10)
+    hostport = host or f"localhost:{fport}"
+    lines = [f"GET {path} HTTP/1.1", f"Host: {hostport}", "Upgrade: websocket",
+             "Connection: Upgrade", f"Sec-WebSocket-Key: {base64.b64encode(os.urandom(16)).decode()}",
+             "Sec-WebSocket-Version: 13", "Sec-WebSocket-Protocol: tty"]
+    if origin == "same":
+        lines.append(f"Origin: http://{hostport}")
+    elif origin is not None:
+        lines.append(f"Origin: {origin}")
+    if session and stack.session:
+        lines.append(f"Cookie: {SESSION_COOKIE}={stack.session}; other=1")
+    for k, v in (extra or {}).items():
+        lines.append(f"{k}: {v}")
+    sock.sendall(("\r\n".join(lines) + "\r\n\r\n").encode())
+    head = b""
+    while b"\r\n\r\n" not in head:
+        chunk = sock.recv(4096)
+        if not chunk:
+            sock.close()
+            return "closed", {}, None
+        head += chunk
+    text, _, rest = head.partition(b"\r\n\r\n")
+    first, *hdrs = text.decode("latin-1").split("\r\n")
+    headers = {}
+    for h in hdrs:
+        k, _, v = h.partition(":")
+        headers.setdefault(k.strip().lower(), []).append(v.strip())
+    if " 101 " not in first + " ":
+        sock.close()
+        return first, headers, None
+    sock.settimeout(10)
+    return first, headers, (sock, rest)
+
+
+def send_frame(sock, payload: bytes, op: int = 2) -> None:
+    mask = os.urandom(4)
+    n = len(payload)
+    head = bytes([0x80 | op]) + (bytes([0x80 | n]) if n < 126 else bytes([0x80 | 126]) + struct.pack(">H", n))
+    sock.sendall(head + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(payload)))
+
+
+def read_frames(conn, until: bytes, timeout_s: float = 20) -> bytes:
+    """Server frames until the joined output frames ("0" type) hold UNTIL."""
+    sock, buf = conn
+    out = b""
+    deadline = time.monotonic() + timeout_s
+    while until not in out:
+        assert time.monotonic() < deadline, out[-500:]
+        while len(buf) < 2:
+            buf += sock.recv(65536)
+        n = buf[1] & 0x7f
+        off = 2
+        if n == 126:
+            while len(buf) < 4:
+                buf += sock.recv(65536)
+            n, off = struct.unpack(">H", buf[2:4])[0], 4
+        elif n == 127:
+            while len(buf) < 10:
+                buf += sock.recv(65536)
+            n, off = struct.unpack(">Q", buf[2:10])[0], 10
+        while len(buf) < off + n:
+            buf += sock.recv(65536)
+        payload, buf = buf[off:off + n], buf[off + n:]
+        if payload[:1] == b"0":
+            out += payload[1:]
+    return out
+
+
+def open_terminal(stack):
+    status, headers, conn = upgrade(stack)
+    assert conn is not None, (status, headers)
+    send_frame(conn[0], json.dumps({"AuthToken": "", "columns": 100, "rows": 30}).encode(), op=1)
+    return conn
+
+
+def run_in_terminal(stack, command: str, marker: str) -> str:
+    conn = open_terminal(stack)
+    try:
+        send_frame(conn[0], b"0" + f"{command}; echo {marker}-$((40+2))\r".encode())
+        return read_frames(conn, f"{marker}-42".encode()).decode("utf-8", "replace")
+    finally:
+        conn[0].close()
+
+
+def verdict(stack) -> dict:
+    proc = stack.exec("bphome", ["python3", "-I", "-c",
+                                 "import http.client as h; c = h.HTTPConnection('workspace', 8099, "
+                                 "timeout=10); c.request('GET', '/healthz/services'); "
+                                 "print(c.getresponse().read().decode())"])
+    return json.loads(proc.stdout)["services"][0]
+
+
+def test_terminal_requires_login(stack):
+    """No session, no socket: the route's forward_auth answers the login redirect, and no
+    upgrade reaches the workspace container; the page itself is behind the same gate."""
+    stack.wait_healthy()
+    status, headers, conn = upgrade(stack, session=False)
+    assert conn is None and " 302 " in status + " ", (status, headers)
+    assert headers.get("location") == ["/login"], headers
+    status, got, _ = stack.raw("GET", "/terminal")
+    assert (status, got.get("location")) == (302, "/login")
+    # With the session: the page is the home app's, under its own policy.
+    status, headers, body = stack.fetch("GET", "/terminal")
+    assert status == 200 and dict(headers)["content-security-policy"] == TERMINAL_CSP
+    assert '<script src="/static/terminal.js" defer></script>' in body
+    assert dict(stack.fetch("GET", "/system")[1])["content-security-policy"] == CSP
+
+
+def test_terminal_runs_as_bp_in_work(stack):
+    """Through the front door: the session is a login bash, as bp (7400:7400 with group 7401),
+    in /work, with exactly the run script's environment, inside tmux."""
+    stack.wait_healthy()
+    out = run_in_terminal(stack, 'echo "R=$(id -u):$(id -g):$(id -G | tr " " ,):$(pwd):$SHELL:$HOME:'
+                                 '$CLAUDE_CONFIG_DIR:${TMUX:+tmux}"', "done")
+    assert "R=7400:7400:7400,7401:/work:/bin/bash:/home/bp:/data/claude:tmux" in out, out[-800:]
+    # The ttyd process: its argv and environment, read from /proc as bp.
+    proc = stack.exec(SERVICE, ["sh", "-c", "for p in /proc/[0-9]*; do "
+                                "c=$(tr '\\0' ' ' < $p/cmdline 2>/dev/null); case $c in "
+                                "/opt/bp/libexec/ttyd*) echo \"$c\"; tr '\\0' '\\n' < $p/environ;; esac; done"],
+                      user="7400")
+    lines = proc.stdout.splitlines()
+    assert lines and lines[0].strip() == TTYD_LINE, proc.stdout
+    assert set(line for line in lines[1:] if line) == TTYD_ENV, proc.stdout
+
+
+def test_terminal_websocket_refuses_foreign_origin(stack):
+    """Caddy compares Origin with the request's own http://host:port exactly (ttyd's -O ignores
+    the scheme and reads past the port): every other origin is 403 and nothing is relayed."""
+    stack.wait_healthy()
+    _, port = stack.front()
+    for origin in ("http://evil.example", f"https://localhost:{port}", f"http://localhost:{port}.evil.example",
+                   f"http://localhost:{port + 1}", "null", f"http://LOCALHOST:{port}",
+                   f"http://localhost:{port}/x", None):
+        status, headers, conn = upgrade(stack, origin=origin)
+        assert conn is None and " 403 " in status + " ", (origin, status)
+    for path in ("/terminal/ws?arg=-c", "/TERMINAL/WS", "//terminal/ws", "/terminal/ws/",
+                 "/terminal/", "/terminal/token", "/terminal/index.html", "/terminal/x/../ws"):
+        status, headers, conn = upgrade(stack, path=path)
+        assert conn is None and (" 404 " in status + " " or " 405 " in status + " "), (path, status)
+    status, headers, body = stack.raw("POST", "/terminal/ws", session=True)
+    assert (status, headers.get("allow")) == (405, "GET")
+    status, _, _ = stack.raw("GET", "/terminal/ws", session=True)
+    assert status == 404, "a plain GET of the socket path is no upgrade"
+
+
+def test_terminal_reachable_only_through_front(stack):
+    """ttyd listens on the container's loopback alone, the gateway relays :8180 only for front
+    and bphome, and no other container of the stack can reach the relay or the health port."""
+    stack.wait_healthy()
+    listen = stack.exec(SERVICE, ["sh", "-c", "cat /proc/net/tcp /proc/net/tcp6"], user="7400").stdout
+    ports = {int(m.group(2), 16): m.group(1) for m in
+             re.finditer(r"^\s*\d+: ([0-9A-F]+):([0-9A-F]{4}) [0-9A-F]+:0000 0A ", listen, re.M)}
+    assert ports.get(7681) == "0100007F", ports  # 127.0.0.1 only
+    probe = ("import socket, sys\ntry:\n    s = socket.create_connection(('workspace', 8180), timeout=5)\n"
+             "    s.sendall(b'GET /terminal/token HTTP/1.0\\r\\n\\r\\n'); print(s.recv(100) or b'closed')\n"
+             "except OSError as e:\n    print('refused', e.__class__.__name__)\n")
+    for other in ("egress", "project-state", "event-router", "a2a-gateway"):
+        proc = stack.exec(other, ["python3", "-I", "-c", probe])
+        assert "token" not in proc.stdout, (other, proc.stdout)
+    proc = stack.exec("bphome", ["python3", "-I", "-c", probe])
+    assert '{"token": ""}' in proc.stdout, proc.stdout
+    ps = stack.compose("port", SERVICE, "8180", timeout_s=60)
+    assert ps.returncode != 0 or not ps.stdout.strip(), ps.stdout
+
+
+def test_terminal_relay_gets_no_cookie(stack):
+    """The upgrade the workspace container receives carries no Cookie and no Authorization, and
+    the 101 the browser gets has no Set-Cookie: no live session reaches the container bp
+    controls. Measured at the relay: tcpdump is not in the image, so a stand-in listener
+    replaces ttyd for one connection (the run script is stopped first)."""
+    stack.wait_healthy()
+    recorder = ("import socket\ns = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\n"
+                "s.bind(('127.0.0.1', 7681)); s.listen(1); s.settimeout(60)\nc, _ = s.accept()\n"
+                "head = b''\nwhile b'\\r\\n\\r\\n' not in head:\n    head += c.recv(4096)\n"
+                "open('/tmp/seen-head', 'wb').write(head)\n"
+                "c.sendall(b'HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\n'"
+                " b'Sec-WebSocket-Accept: x\\r\\nSet-Cookie: bp_session=from-workspace\\r\\n\\r\\n')\nc.close()\n")
+    pids = stack.exec(SERVICE, ["sh", "-c", "pkill -STOP -f '^/opt/bp/libexec/ttyd ' ; "
+                                "pkill -KILL -f '^/opt/bp/libexec/ttyd '"], user="7400")
+    assert pids.returncode in (0, 1), pids.stderr
+    stack.exec(SERVICE, ["sh", "-c", f"python3 -I -c {json.dumps(recorder)} >/tmp/rec.log 2>&1 &"],
+               user="7400")
+    time.sleep(1)
+    status, headers, conn = upgrade(stack, extra={"Authorization": "Bearer EXAMPLE-not-a-token"})
+    seen = stack.exec(SERVICE, ["cat", "/tmp/seen-head"], user="7400").stdout
+    assert seen.startswith("GET /terminal/ws HTTP/1.1"), seen
+    lowered = seen.lower()
+    assert "\ncookie:" not in lowered and "\nauthorization:" not in lowered, seen
+    assert "set-cookie" not in headers, headers
+    if conn:
+        conn[0].close()
+    stack.compose("restart", SERVICE, check=True, timeout_s=120)
+
+
+def test_terminal_page_loads_nothing_outside(stack):
+    """The page's files are the home app's own: every script and stylesheet it names is under
+    /static on this origin, and none of them is the workspace container's."""
+    stack.wait_healthy()
+    status, headers, body = stack.fetch("GET", "/terminal")
+    assert status == 200
+    refs = re.findall(r'(?:src|href)="([^"]+)"', body)
+    assert all(r.startswith("/") and not r.startswith("//") for r in refs), refs
+    for ref in ("/static/xterm/xterm.js", "/static/xterm/addon-fit.js", "/static/xterm/xterm.css",
+                "/static/terminal.js"):
+        assert ref in refs, ref
+        got_status, got_headers, got = stack.fetch("GET", ref)
+        assert got_status == 200 and "ttyd" not in got[:2000].lower(), ref
+    assert "<title>ttyd" not in body
+
+
+def test_workspace_runs_one_child_under_the_gateway(stack):
+    """PID 1 is Docker's init, then stack-gateway, whose one child is the run script's exec,
+    ttyd; every process is bp's; the light is amber, Claude Code not installed (a test stack)."""
+    stack.wait_healthy()
+    proc = stack.exec(SERVICE, ["sh", "-c", "for p in /proc/[0-9]*; do echo \"${p#/proc/} "
+                                "$(stat -c %u $p) $(awk '/^PPid/{print $2}' $p/status) "
+                                "$(tr '\\0' ' ' < $p/cmdline)\"; done"], user="7400")
+    rows = [line.split(" ", 3) for line in proc.stdout.splitlines() if line.strip()]
+    assert {uid for _, uid, _, _ in rows} == {"7400"}, rows
+    gateway = [r for r in rows if "/opt/bp/libexec/stack-gateway" in r[3]]
+    assert len(gateway) == 1, rows
+    children = [r for r in rows if r[2] == gateway[0][0] and "data/check" not in r[3]]
+    assert [c[3].strip() for c in children] == [TTYD_LINE], rows
+    entry = verdict(stack)
+    assert entry["state"] == "amber" and entry["reason"].startswith(EXPECTED_AMBER[SERVICE]), entry
+    state = stack.exec(SERVICE, ["sh", "-c", "cat /tmp/bp-workspace/phase /tmp/bp-workspace/seed "
+                                 "/tmp/bp-workspace/plugins"], user="7400").stdout
+    assert state == "ready\nok\nskipped: Claude Code is not installed\n", state
+    # The seed step ran as the real service: bp's settings hold the seed's keys.
+    settings = json.loads(stack.exec(SERVICE, ["cat", "/data/claude/settings.json"], user="7400").stdout)
+    seed = json.loads(stack.exec(SERVICE, ["cat", "/opt/bp/claude-seed/settings.json"], user="7400").stdout)
+    assert set(seed) <= set(settings), (sorted(seed), sorted(settings))
+    assert stack.http("/healthz") == healthz_answer(11)
+
+
+def test_workspace_reaches_front_only_as_an_unauthenticated_client(stack):
+    """From inside the terminal's container, front:8080 is a front door like any other: no
+    session, so every page and the socket answer the login redirect, and the setup and API
+    paths are closed to it as to anyone."""
+    stack.wait_healthy()
+    probe = ("import http.client, sys\nfor path in sys.argv[1:]:\n"
+             "    c = http.client.HTTPConnection('front', 8080, timeout=10)\n"
+             "    c.request('GET', path, headers={'Host': 'front:8080'})\n"
+             "    r = c.getresponse(); print(path, r.status, r.getheader('Location'))\n")
+    proc = stack.exec(SERVICE, ["python3", "-I", "-c", probe, "/", "/system", "/terminal",
+                                "/terminal/ws", "/api/event-router/health"], user="7400")
+    rows = dict((line.split(" ", 1)[0], line.split(" ", 1)[1]) for line in proc.stdout.splitlines())
+    for path in ("/", "/system", "/terminal", "/terminal/ws"):
+        assert rows[path] == "302 /login", (path, rows)
+    assert not rows["/api/event-router/health"].startswith("200"), rows
+    # It holds no session to replay: nothing of the home app's data is mounted.
+    mounts = stack.exec(SERVICE, ["cat", "/proc/self/mounts"], user="7400").stdout
+    assert "/data/bphome" not in mounts and "/secrets" not in mounts, mounts

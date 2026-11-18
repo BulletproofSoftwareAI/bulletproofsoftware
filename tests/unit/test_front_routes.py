@@ -9,6 +9,10 @@ API path and its /auth/check before anything else, and only then relays the home
 answers 404. The order is the rule,
 so these tests pin the block statement by statement. tests/container/test_gate.py and
 test_home.py check the same through the running stack.
+
+Task 4.4 (M4 slice S9): one more route, before the last question, relays exactly the
+terminal's socket, /terminal/ws, to the workspace container (TERMINAL below); its page and
+script are the home app's. tests/container/test_terminal.py checks it through the stack.
 """
 
 from __future__ import annotations
@@ -37,6 +41,28 @@ FORMS = ["@other not method GET HEAD POST", 'header @other Allow "GET, HEAD, POS
 BODY_LIMIT = ["request_body {", "max_size 8KB", "}"]
 KEYED = ("/api/a2a-gateway/api/v1/agents /api/a2a-gateway/api/v1/agents/*/invoke "
          "/api/a2a-gateway/api/v1/jobs/* /api/a2a-gateway/mcp")
+# The terminal's route (slice S9), as measured on Caddy 2.11.7 (docs/base-images.md, "The
+# terminal route"): the login question, GET only, the exact path with no query (the path
+# matcher ignores case and merges slashes; ttyd accepts any prefix of its socket path), a
+# WebSocket upgrade, an Origin equal to this request's own http://host:port, the answer's
+# Set-Cookie dropped (header_down does not reach a 101), the path rewritten to its one
+# spelling, and the relay with neither Cookie nor Authorization.
+TERMINAL = [
+    "forward_auth bphome:8180 {", "uri /auth/check", "header_up X-Bp-Client-Ip {remote_host}",
+    "}",
+    "@terminal_not_get not method GET", 'header @terminal_not_get Allow "GET"',
+    'respond @terminal_not_get "method not allowed" 405',
+    '@terminal_not_exact not expression `{http.request.uri.path} == "/terminal/ws" && '
+    '{http.request.uri.query} == ""`',
+    'respond @terminal_not_exact "Not found" 404',
+    "@terminal_not_upgrade not {", "header Connection *Upgrade*", "header Connection *upgrade*",
+    "header Upgrade websocket", "}",
+    'respond @terminal_not_upgrade "Not found" 404',
+    "@terminal_foreign not header Origin http://{http.request.hostport}",
+    'respond @terminal_foreign "forbidden origin" 403',
+    "header -Set-Cookie",
+    "rewrite * /terminal/ws",
+    "reverse_proxy workspace:8180 {", "header_up -Cookie", "header_up -Authorization", "}"]
 
 
 def to_service(upstream: str) -> list[str]:
@@ -96,6 +122,8 @@ def test_every_request_goes_through_the_gate_in_order():
                                 'respond @a2a_no_key "missing X-API-Key" 401',
                                 "uri strip_prefix /api/a2a-gateway",
                                 *to_service("a2a-gateway:8180")]),
+        ("@terminal_ws path /terminal/ws", []),
+        ("route @terminal_ws {", TERMINAL),
         ("forward_auth bphome:8180 {", ask("/auth/check")[1:-1]),
         (f"@home path {home}", []),
         ("handle @home {", [*READ_ONLY, *TO_HOME]),
@@ -150,7 +178,8 @@ def test_the_body_limit_covers_the_form_paths_only():
     # Every statement that relays to a service's own gateway is free of the limit.
     api = [(first, inner) for first, inner in rows
            if any(line.startswith("reverse_proxy ") and "bphome" not in line for line in inner)]
-    assert [first for first, _ in api] == ["route @event_router {", "route @a2a_keyed {"]
+    assert [first for first, _ in api] == ["route @event_router {", "route @a2a_keyed {",
+                                           "route @terminal_ws {"]
     for first, inner in api:
         assert not any("request_body" in line or "max_size" in line for line in inner), first
     # The reader can fail: the limit back at the top of the block is a statement of its own.
@@ -174,15 +203,16 @@ def test_caddy_sends_exactly_the_home_routes_to_bphome():
     assert "127.0.0.1:" not in code and ":8001" not in code, code
     assert not re.search(r"reverse_proxy \S+:8099", text), "/healthz still goes to a gateway"
     assert set(re.findall(r"reverse_proxy (\S+)", code)) == {
-        "bphome:8180", "event-router:8180", "a2a-gateway:8180"}
+        "bphome:8180", "event-router:8180", "a2a-gateway:8180", "workspace:8180"}
     assert set(re.findall(r"forward_auth (\S+)", code)) == {"bphome:8180"}
     to_home = re.findall(r"(?:reverse_proxy|forward_auth) bphome:8180 \{\n(.*?)\n\t+\}(?=\n)",
                          code, re.S)
-    assert len(to_home) == code.count("bphome:8180") == 6, to_home
+    # Slice S9: one more question to the home app, the terminal route's /auth/check.
+    assert len(to_home) == code.count("bphome:8180") == 7, to_home
     for block in to_home:
         assert "header_up X-Bp-Client-Ip {remote_host}" in block, block
     assert code.index("request_header -X-Bp-*") < code.index("bphome:8180")
-    assert code.count("X-Bp-") == 7
+    assert code.count("X-Bp-") == 8
     assert not re.search(r"^\s*log\b", text, re.M), "an access log would hold request headers"
     assert "copy_headers" not in code and "trusted_proxies" not in code
 
@@ -235,15 +265,23 @@ def test_no_service_is_sent_the_browser_s_cookie():
     assert [(first, block[0].split()[1]) for first, block in relays] == [
         ("handle @open {", "bphome:8180"), ("handle @forms {", "bphome:8180"),
         ("route @event_router {", "event-router:8180"),
-        ("route @a2a_keyed {", "a2a-gateway:8180"), ("handle @home {", "bphome:8180")]
+        ("route @a2a_keyed {", "a2a-gateway:8180"),
+        ("route @terminal_ws {", "workspace:8180"), ("handle @home {", "bphome:8180")]
     for first, block in relays:
         if "bphome" in block[0]:
             assert block == TO_HOME, first
+        elif "workspace" in block[0]:
+            # Slice S9: the terminal's relay drops Authorization too (no credential of any
+            # kind reaches the container bp controls).
+            assert block == ["reverse_proxy workspace:8180 {", "header_up -Cookie",
+                             "header_up -Authorization", "}"], first
         else:
             assert block == to_service(block[0].split()[1]), first
-    # Twice, and nowhere else: not site-wide (request_header), not in a forward_auth
-    # question, not in a relay to the home app.
-    assert code.count("Cookie") == 2 and code.count("header_up -Cookie") == 2, code
+    # Once per relay to a container other than bphome, and nowhere else: not site-wide
+    # (request_header), not in a forward_auth question, not in a relay to the home app. The
+    # one more line naming the header is the terminal's: its answer's Set-Cookie is dropped.
+    assert code.count("header_up -Cookie") == 3, code
+    assert code.count("Cookie") == 4 and code.count("header -Set-Cookie") == 1, code
     def cookie_lines_to_home(rows: list[tuple[str, list[str]]]) -> list[str]:
         """The lines that name Cookie in a statement that asks or relays to the home app.
         The two service routes are left to the loop below: their question to the home app
@@ -256,6 +294,11 @@ def test_no_service_is_sent_the_browser_s_cookie():
     for first, inner in rows:
         if first.startswith("route @"):
             assert "Cookie" not in " ".join(inner[:4]), first
+    # Every relay to a container other than bphome drops the Cookie header (slice S9 rule).
+    for first, inner in rows:
+        for i, line in enumerate(inner):
+            if line.startswith("reverse_proxy ") and "bphome" not in line:
+                assert "header_up -Cookie" in inner[i:inner.index("}", i)], first
     # The reader can fail: a relay that passes the cookie on is another statement list.
     text = CADDYFILE.read_text()
     # So can the line above. The question every other request is asked, /auth/check, is a
@@ -273,6 +316,43 @@ def test_no_service_is_sent_the_browser_s_cookie():
     assert passing != text
     assert dict(statements(passing))["route @event_router {"][-1] == \
         "reverse_proxy event-router:8180"
+
+
+def test_no_route_relays_a_page_or_a_static_file_from_workspace():
+    """Slice S9 (the lane's design, departing from spec N11a): the browser gets no page and no
+    script from the workspace container, which bp, the agent's user, controls. The one route
+    to it is the socket, for the exact path /terminal/ws; /terminal and /static/* stay the home
+    app's, and nothing else names the container."""
+    rows = statements()
+    code = code_of(CADDYFILE.read_text())
+    assert code.count("workspace:8180") == 1
+    holders = [first for first, inner in rows if any("workspace" in line for line in inner)]
+    assert holders == ["route @terminal_ws {"]
+    assert dict(rows)["route @terminal_ws {"] == TERMINAL
+    assert ("@terminal_ws path /terminal/ws", []) in rows
+    home = next(first for first in dict(rows) if first.startswith("@home path ")).split()[2:]
+    assert "/terminal" in home and not [p for p in home if p.startswith("/terminal/")]
+    opened = next(first for first in dict(rows) if first.startswith("@open path ")).split()[2:]
+    assert opened == ["/healthz", "/static/*"]
+    # The route comes after the Host check, and its own question comes before its relay.
+    firsts = [first for first, _ in rows]
+    assert firsts.index("route @terminal_ws {") > firsts.index(
+        'respond @badhost "misdirected request" 421')
+    assert firsts.index("route @terminal_ws {") < firsts.index("forward_auth bphome:8180 {")
+
+
+def test_the_terminal_route_s_checks_can_fail():
+    """The reader sees a terminal route that lost its question, its origin check or its exact
+    path check."""
+    text = CADDYFILE.read_text()
+    for gone in ("\t\t\t@terminal_foreign not header Origin http://{http.request.hostport}\n"
+                 "\t\t\trespond @terminal_foreign \"forbidden origin\" 403\n",
+                 "\t\t\tforward_auth bphome:8180 {\n\t\t\t\turi /auth/check\n"
+                 "\t\t\t\theader_up X-Bp-Client-Ip {remote_host}\n\t\t\t}\n",
+                 "\t\t\trespond @terminal_not_exact \"Not found\" 404\n",
+                 "\t\t\t\theader_up -Authorization\n"):
+        assert text.count(gone) == 1, gone
+        assert dict(statements(text.replace(gone, "", 1)))["route @terminal_ws {"] != TERMINAL
 
 
 def test_the_gate_statements_can_fail():

@@ -1,0 +1,651 @@
+"""The browser terminal (Task 4.4, M4 slice S9), offline: the workspace service's run script,
+data/check and data/probe against fakes, and the home app's Terminal page and script.
+
+- run (sh): a copy with its constants pointed at fakes (a fake check, seed, plugins and ttyd
+  that record their argv and environment) shows the order, the exact ttyd argv and
+  environment, what stops the terminal (a wrong uid, a wrong Claude Code: the script holds
+  and records the reason) and what does not (no Claude Code, a seed or plugins failure).
+- data/check (Python): loaded as a module and run with Settings pointing at a temporary
+  install, a fake lock read by the installer's own reader, and a fake ttyd on loopback.
+- data/probe: the gateway's own reader accepts it, and its marker is ttyd's measured answer.
+- /terminal: the home app's own page, script and xterm.js, under its own policy.
+tests/container/test_terminal.py runs the same against the built image (not run in S9).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import http.server
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import signal
+import stat
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+WS = REPO_ROOT / "images" / "workspace" / "rootfs" / "opt" / "bp"
+SERVICE = WS / "services" / "workspace"
+RUN = SERVICE / "run"
+CHECK = SERVICE / "data" / "check"
+PROBE = SERVICE / "data" / "probe"
+INSTALLER = WS / "libexec" / "bp-claude-install"
+GATEWAY = REPO_ROOT / "images" / "python-services" / "rootfs" / "opt" / "bp" / "libexec" / "stack-gateway"
+HOME = REPO_ROOT / "home" / "bphome"
+TERMINAL_JS = HOME / "static" / "terminal.js"
+TERMINAL_HTML = HOME / "templates" / "terminal.html"
+
+TTYD_ARGV = ["-i", "127.0.0.1", "-p", "7681", "-b", "/terminal", "-W", "-O", "-m", "2", "-w"]
+TTYD_COMMAND = ["tmux", "new", "-A", "-s", "main"]
+TTYD_ENV = {"HOME": "/home/bp", "CLAUDE_CONFIG_DIR": "/data/claude",
+            "PATH": "/usr/local/bin:/usr/bin:/bin", "TERM": "xterm-256color", "LANG": "C.UTF-8",
+            "SHELL": "/bin/bash"}
+STEP_ENV = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
+# The constants of the run script, each on a line of its own; a test copy replaces them.
+RUN_CONSTANTS = ("BP_UID", "BP_GID", "STATE", "CHECK", "SEED", "PLUGINS", "TTYD", "WORK")
+
+
+def load(path: Path, name: str):
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    sys.modules[name] = module
+    loader.exec_module(module)
+    return module
+
+
+# --- the run script -----------------------------------------------------------------------
+
+
+def recorder(path: Path, name: str, out: Path, code: int = 0, stdout: str = "",
+             stderr: str = "") -> Path:
+    """A fake program: writes its argv, environment and working directory as JSON to OUT/NAME,
+    prints STDOUT and STDERR, and exits CODE."""
+    path.write_text(
+        f"#!{sys.executable} -I\n"
+        "import json, os, sys\n"
+        f"open({str(out / name)!r}, 'w').write(json.dumps({{'argv': sys.argv[1:], "
+        "'env': dict(os.environ), 'cwd': os.getcwd()}))\n"
+        f"sys.stdout.write({stdout!r}); sys.stderr.write({stderr!r})\n"
+        f"sys.exit({code})\n")
+    path.chmod(0o755)
+    return path
+
+
+@pytest.fixture
+def staged(tmp_path):
+    """A copy of run with every constant pointed into TMP_PATH, and fakes that succeed."""
+    out = tmp_path / "out"
+    out.mkdir()
+    work = tmp_path / "work"
+    work.mkdir()
+    fakes = tmp_path / "fakes"
+    fakes.mkdir()
+
+    def make(uid: int | None = None, gid: int | None = None, check=(0, "workspace: ok\n"),
+             seed=(0, "", ""), plugins=(0, "", "")) -> tuple[Path, Path, Path]:
+        recorder(fakes / "check", "check", out, check[0], check[1])
+        recorder(fakes / "seed", "seed", out, *seed)
+        recorder(fakes / "plugins", "plugins", out, *plugins)
+        recorder(fakes / "ttyd", "ttyd", out)
+        values = {"BP_UID": str(os.getuid() if uid is None else uid),
+                  "BP_GID": str(os.getgid() if gid is None else gid),
+                  "STATE": str(tmp_path / "state"), "CHECK": str(fakes / "check"),
+                  "SEED": str(fakes / "seed"), "PLUGINS": str(fakes / "plugins"),
+                  "TTYD": str(fakes / "ttyd"), "WORK": str(work)}
+        text = RUN.read_text()
+        for key in RUN_CONSTANTS:
+            line = re.search(rf"^{key}=(\S+)$", text, re.M)
+            assert line and text.count(line.group(0) + "\n") == 1, key
+            text = text.replace(line.group(0) + "\n", f"{key}={values[key]}\n", 1)
+        script = tmp_path / "run"
+        script.write_text(text)
+        script.chmod(0o755)
+        return script, out, tmp_path / "state"
+
+    return make
+
+
+def run_to_end(script: Path, timeout: float = 30) -> subprocess.CompletedProcess:
+    return subprocess.run([str(script)], capture_output=True, text=True, timeout=timeout,
+                          stdin=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin",
+                                                         "BP_SERVICE": "workspace",
+                                                         "HOME": "/nonexistent"})
+
+
+def run_until_held(script: Path, state: Path, timeout: float = 20) -> str:
+    """Start SCRIPT, which must hold (not exit) and write STATE/stopped; returns that text."""
+    proc = subprocess.Popen([str(script)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, start_new_session=True,
+                            env={"PATH": "/usr/bin:/bin"})
+    try:
+        deadline = time.monotonic() + timeout
+        while not (state / "stopped").exists():
+            assert proc.poll() is None, (proc.returncode, proc.communicate())
+            assert time.monotonic() < deadline, "the script did not record a stop"
+            time.sleep(0.05)
+        time.sleep(0.3)
+        assert proc.poll() is None, "the script exited instead of holding"
+        return (state / "stopped").read_text()
+    finally:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait(timeout=10)
+
+
+# macOS itself adds this variable to every process it starts (CoreFoundation's text
+# encoding); Linux adds none. It is not the script's, so the recorder leaves it out.
+HOST_ADDED = {"__CF_USER_TEXT_ENCODING"}
+
+
+def recorded(out: Path, name: str) -> dict | None:
+    path = out / name
+    if not path.exists():
+        return None
+    doc = json.loads(path.read_text())
+    doc["env"] = {k: v for k, v in doc["env"].items() if k not in HOST_ADDED}
+    return doc
+
+
+def test_run_checks_seeds_installs_then_execs_ttyd_with_a_constant_argv_and_environment(staged):
+    script, out, state = staged()
+    proc = run_to_end(script)
+    assert proc.returncode == 0, proc.stderr
+    check, seed, plugins, ttyd = (recorded(out, n) for n in ("check", "seed", "plugins", "ttyd"))
+    assert check["argv"] == ["--start"]
+    work = str(Path(script).parent / "work")
+    assert ttyd["argv"] == [*TTYD_ARGV, work, *TTYD_COMMAND]
+    assert ttyd["env"] == TTYD_ENV, "ttyd's environment is not exactly the run script's constants"
+    assert os.path.realpath(ttyd["cwd"]) == os.path.realpath(work)
+    for step in (seed, plugins):
+        assert step["argv"] == [] and step["env"] == STEP_ENV
+    assert (state / "phase").read_text() == "ready\n"
+    assert (state / "seed").read_text() == "ok\n" and (state / "plugins").read_text() == "ok\n"
+    assert stat.S_IMODE(state.stat().st_mode) == 0o700 and not (state / "stopped").exists()
+    # The order: the check, the seed, the plugins, ttyd.
+    times = [(out / n).stat().st_mtime_ns for n in ("check", "seed", "plugins", "ttyd")]
+    assert times == sorted(times)
+
+
+def test_run_makes_its_state_fresh_at_every_start(staged):
+    script, out, state = staged()
+    state.mkdir(mode=0o755)
+    (state / "stopped").write_text("an old stop\n")
+    (state / "claude").write_text("{}")
+    assert run_to_end(script).returncode == 0
+    assert sorted(p.name for p in state.iterdir() if not p.name.endswith((".out", ".err"))) == [
+        "phase", "plugins", "seed"]
+    assert stat.S_IMODE(state.stat().st_mode) == 0o700
+
+
+def test_without_claude_code_the_terminal_still_starts_and_the_plugins_wait(staged):
+    """A test stack scales claude-install to 0: the start check exits 2 (absent), the seed
+    still runs, the plugins are skipped (they need Claude Code), and ttyd starts."""
+    script, out, state = staged(check=(2, "workspace: Claude Code is not installed (x)\n"))
+    assert run_to_end(script).returncode == 0
+    assert recorded(out, "seed") is not None and recorded(out, "plugins") is None
+    assert recorded(out, "ttyd") is not None
+    assert (state / "plugins").read_text() == "skipped: Claude Code is not installed\n"
+
+
+@pytest.mark.parametrize("code", [1, 3, 127])
+def test_a_wrong_claude_code_stops_the_terminal_and_holds_with_the_reason(staged, code):
+    script, out, state = staged(check=(code, "workspace: /opt/claude-code/current points at "
+                                             "versions/9.9.9, not versions/2.1.317\n"))
+    stopped = run_until_held(script, state)
+    assert stopped == ("/opt/claude-code/current points at versions/9.9.9, not "
+                       "versions/2.1.317\n")
+    assert recorded(out, "seed") is None and recorded(out, "ttyd") is None
+
+
+@pytest.mark.parametrize("uid_off, gid_off", [(1, 0), (0, 1)])
+def test_any_user_but_bp_is_refused_before_anything_runs(staged, tmp_path, uid_off, gid_off):
+    script, out, state = staged(uid=os.getuid() + uid_off, gid=os.getgid() + gid_off)
+    state.mkdir()  # so the held script can record why
+    stopped = run_until_held(script, state)
+    assert stopped.startswith(f"runs as uid {os.getuid()} gid {os.getgid()}, not bp")
+    assert not [n for n in ("check", "seed", "plugins", "ttyd") if recorded(out, n)]
+
+
+def test_a_seed_failure_is_recorded_with_its_line_and_the_terminal_starts(staged):
+    script, out, state = staged(seed=(1, "", "\nbp-claude-seed: /data/claude/settings.json "
+                                             "is a symbolic link: refused\nmore\n"))
+    proc = run_to_end(script)
+    assert proc.returncode == 0
+    assert (state / "seed").read_text() == ("failed: bp-claude-seed: /data/claude/settings.json "
+                                            "is a symbolic link: refused\n")
+    assert "is a symbolic link" in proc.stderr, "the program's own lines reach the log"
+    assert recorded(out, "plugins") is not None and recorded(out, "ttyd") is not None
+
+
+def test_a_silent_plugins_failure_names_its_exit_code(staged):
+    script, out, state = staged(plugins=(1, "bp-claude-plugins: stage 2\n", ""))
+    assert run_to_end(script).returncode == 0
+    assert (state / "plugins").read_text() == "failed: exited with code 1\n"
+    assert recorded(out, "ttyd") is not None
+
+
+def test_run_reads_no_variable_and_never_passes_an_option_that_moves_ttyd():
+    """The script uses only its own constants and locals: no variable of the environment the
+    gateway passes on can choose what runs, where or how. ttyd's options are the measured
+    design's; -I (another page), -a (client arguments), -c (credentials in argv), -t, -H, -u,
+    -g, -S and -B never appear (docs/base-images.md, "What can make it serve something else")."""
+    text = RUN.read_text()
+    code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+    used = set(re.findall(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)", code))
+    assigned = set(re.findall(r"^\s*([A-Za-z_][A-Za-z0-9_]*)=", code, re.M))
+    assert used <= assigned | {"1", "2"}, used - assigned
+    assert set(RUN_CONSTANTS) <= assigned
+    exec_line = re.sub(r"\\\n\s*", " ", code[code.rindex("\nexec "):]).split()
+    assert exec_line[:3] == ["exec", "/usr/bin/env", "-i"]
+    env = [w for w in exec_line[3:] if "=" in w]
+    assert dict(w.split("=", 1) for w in env) == TTYD_ENV
+    rest = exec_line[3 + len(env):]
+    assert rest == ['"$TTYD"', *TTYD_ARGV, '"$WORK"', *TTYD_COMMAND]
+    for flag in ("-I", "-a", "-c", "-t", "-H", "-u", "-g", "-S", "-B"):
+        assert flag not in rest, flag
+    assert re.search(r"^TTYD=/opt/bp/libexec/ttyd$", text, re.M)
+    assert re.search(r"^WORK=/work$", text, re.M) and re.search(r"^BP_UID=7400$", text, re.M)
+    assert re.search(r"^BP_GID=7400$", text, re.M)
+    assert re.search(r"^STATE=/tmp/bp-workspace$", text, re.M)
+    assert re.search(r"^CHECK=/opt/bp/services/workspace/data/check$", text, re.M)
+    assert re.search(r"^SEED=/opt/bp/libexec/bp-claude-seed$", text, re.M)
+    assert re.search(r"^PLUGINS=/opt/bp/libexec/bp-claude-plugins$", text, re.M)
+    assert text.startswith("#!/bin/sh\n") and os.access(RUN, os.X_OK)
+
+
+# --- data/check -----------------------------------------------------------------------------
+
+
+def free_port() -> int:
+    import socket
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class FakeTtyd:
+    """GET /terminal/token answers ttyd's body; anything else 404."""
+
+    def __init__(self, body: bytes = b'{"token": ""}', status: int = 200):
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                outer.paths.append(self.path)
+                ok = self.path == "/terminal/token"
+                self.send_response(status if ok else 404)
+                self.end_headers()
+                self.wfile.write(body if ok else b"no")
+
+        self.paths: list[str] = []
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.fixture
+def ck():
+    return load(CHECK, "workspace_check")
+
+
+@pytest.fixture
+def install(tmp_path, ck):
+    """(settings, binary, ttyd): a Claude Code install at the lock's version, a lock that the
+    installer's reader accepts for it, a fake ttyd, and the start's STATE made as run does."""
+    inst = load(INSTALLER, "bp_claude_install")
+    version = "2.1.317"
+    root = tmp_path / "claude-code"
+    (root / "versions" / version).mkdir(parents=True)
+    binary = root / "versions" / version / "claude"
+    binary.write_bytes(b"#!/bin/sh\necho fake claude\n" * 1000)
+    (root / "current").symlink_to(f"versions/{version}")
+    link = tmp_path / "usr-local-bin-claude"
+    link.symlink_to(root / "current" / "claude")
+    data = binary.read_bytes()
+    platform = inst.PLATFORMS["aarch64"][1]
+    lock = tmp_path / "claude-code.lock"
+    lock.write_text(
+        f'[claude-code]\nversion = "{version}"\n\n[claude-code.arm64]\n'
+        f'url = "{inst.ORIGIN}{version}/{platform}/claude"\n'
+        f'sha256 = "{hashlib.sha256(data).hexdigest()}"\nsize = {len(data)}\n')
+    lock.chmod(0o644)
+    state = tmp_path / "state"
+    state.mkdir(mode=0o700)
+    (state / "phase").write_text("starting\n")
+    ttyd = FakeTtyd()
+    settings = ck.Settings(uid=os.getuid(), gid=os.getgid(), state=str(state), lock=str(lock),
+                           lock_owner=os.getuid(), installer=str(INSTALLER),
+                           claude_root=str(root), claude_link=str(link),
+                           credentials=str(tmp_path / "claude-config" / ".credentials.json"),
+                           ttyd=("127.0.0.1", ttyd.port), machine="aarch64")
+    (tmp_path / "claude-config").mkdir(mode=0o700)
+    yield settings, binary, ttyd
+    ttyd.close()
+
+
+def answer(ck, settings, argv=(), capsys=None) -> tuple[int, str]:
+    code = ck.main(list(argv), settings)
+    return code, capsys.readouterr().out
+
+
+def ready(settings, aged: bool = True, seed="ok\n", plugins="ok\n", signed_in: bool = True):
+    state = Path(settings.state)
+    (state / "phase").write_text("ready\n")
+    if aged:
+        old = time.time() - 60
+        os.utime(state / "phase", (old, old))
+    (state / "seed").write_text(seed)
+    (state / "plugins").write_text(plugins)
+    if signed_in:
+        Path(settings.credentials).write_text("not read by the check\n")
+
+
+def test_start_accepts_the_locked_release_and_records_its_identity(ck, install, capsys):
+    settings, binary, _ = install
+    code, out = answer(ck, settings, ["--start"], capsys)
+    assert (code, out) == (0, f"workspace: Claude Code 2.1.317 is the locked release ({binary})\n")
+    record = json.loads((Path(settings.state) / "claude").read_text())
+    st = binary.stat()
+    assert record == {"state": "ok", "version": "2.1.317", "path": str(binary), "dev": st.st_dev,
+                      "ino": st.st_ino, "size": st.st_size, "mtime_ns": st.st_mtime_ns,
+                      "ctime_ns": st.st_ctime_ns}
+    assert stat.S_IMODE((Path(settings.state) / "claude").stat().st_mode) == 0o600
+    assert stat.S_IMODE(binary.stat().st_mode) == 0o644, "the start changed the binary's mode"
+
+
+def test_the_green_line_needs_ttyd_claude_code_and_the_sign_in(ck, install, capsys):
+    settings, _, ttyd = install
+    assert answer(ck, settings, ["--start"], capsys)[0] == 0
+    ready(settings)
+    code, out = answer(ck, settings, [], capsys)
+    assert (code, out) == (0, f"workspace: ok: ttyd answers on 127.0.0.1:{ttyd.port}; Claude "
+                              f"Code 2.1.317, signed in\n")
+    assert ttyd.paths == ["/terminal/token"]
+
+
+def test_not_signed_in_is_amber_and_the_credentials_are_never_opened(ck, install, capsys,
+                                                                      monkeypatch):
+    settings, _, _ = install
+    assert answer(ck, settings, ["--start"], capsys)[0] == 0
+    ready(settings, signed_in=False)
+    assert answer(ck, settings, [], capsys) == (
+        2, "workspace: Claude Code is not signed in: open the terminal and run /login\n")
+    Path(settings.credentials).write_text("x")
+    Path(settings.credentials).chmod(0)
+    opened = []
+    real_open = os.open
+    monkeypatch.setattr(os, "open", lambda p, *a, **k: (opened.append(str(p)), real_open(p, *a, **k))[1])
+    assert answer(ck, settings, [], capsys)[0] == 0
+    assert settings.credentials not in opened and opened, opened
+
+
+def test_absent_claude_code_is_amber_after_ttyd_answers(ck, install, capsys):
+    settings, _, _ = install
+    os.unlink(Path(settings.claude_root) / "current")
+    code, out = answer(ck, settings, ["--start"], capsys)
+    assert code == 2 and out.startswith("workspace: Claude Code is not installed (")
+    ready(settings, plugins="skipped: Claude Code is not installed\n")
+    code, out = answer(ck, settings, [], capsys)
+    assert code == 2
+    assert out.startswith("workspace: Claude Code is not installed (") and out.endswith(
+        "run docker compose up claude-install, then docker compose restart workspace\n")
+
+
+@pytest.mark.parametrize("damage, reason", [
+    ("bytes", "is not the locked Claude Code 2.1.317 (its SHA-256 differs)"),
+    ("size", "bytes, not the locked"),
+    ("current", "points at versions/9.9.9, not versions/2.1.317"),
+    ("link", "resolves to"),
+    ("lock", "the image's Claude Code lock is refused"),
+    ("missing", "cannot be opened (ENOENT)"),
+])
+def test_a_wrong_claude_code_is_refused_at_the_start_and_red_after(ck, install, capsys,
+                                                                    damage, reason):
+    settings, binary, _ = install
+    if damage == "bytes":
+        data = bytearray(binary.read_bytes())
+        data[0] ^= 1
+        binary.write_bytes(bytes(data))
+    elif damage == "size":
+        binary.write_bytes(binary.read_bytes() + b"x")
+    elif damage == "current":
+        os.unlink(Path(settings.claude_root) / "current")
+        os.symlink("versions/9.9.9", Path(settings.claude_root) / "current")
+    elif damage == "link":
+        os.unlink(settings.claude_link)
+        os.symlink(binary.parent, settings.claude_link)
+    elif damage == "lock":
+        Path(settings.lock).chmod(0o666)
+    elif damage == "missing":
+        binary.unlink()
+    code, out = answer(ck, settings, ["--start"], capsys)
+    assert code == 1 and reason in out, out
+    ready(settings)
+    code, later = answer(ck, settings, [], capsys)
+    assert code == 1 and later.startswith("workspace: the terminal is stopped: ") and reason in later
+
+
+def test_claude_code_changed_after_the_start_is_red(ck, install, capsys):
+    settings, binary, _ = install
+    assert answer(ck, settings, ["--start"], capsys)[0] == 0
+    ready(settings)
+    replacement = binary.with_name("claude.new")
+    replacement.write_bytes(binary.read_bytes())
+    os.replace(replacement, binary)
+    code, out = answer(ck, settings, [], capsys)
+    assert code == 1 and "changed since the terminal started" in out
+    assert out.endswith("run docker compose restart workspace\n")
+
+
+def test_while_the_start_runs_the_light_is_amber(ck, install, capsys):
+    settings, _, _ = install
+    assert answer(ck, settings, [], capsys) == (
+        2, "workspace: starting: checking Claude Code, merging the seed settings and "
+           "installing the plugins\n")
+
+
+def test_ttyd_not_answering_is_amber_briefly_then_red(ck, install, capsys):
+    settings, _, ttyd = install
+    assert answer(ck, settings, ["--start"], capsys)[0] == 0
+    ttyd.close()
+    ready(settings, aged=False)
+    code, out = answer(ck, settings, [], capsys)
+    assert code == 2 and "ttyd is not answering" in out
+    ready(settings)
+    code, out = answer(ck, settings, [], capsys)
+    assert code == 1 and out.startswith(f"workspace: ttyd does not answer on 127.0.0.1:{ttyd.port}")
+
+
+def test_another_listener_is_not_ttyd(ck, install, capsys, tmp_path):
+    settings, _, _ = install
+    other = FakeTtyd(body=b"<html>not ttyd</html>")
+    try:
+        import dataclasses
+        moved = dataclasses.replace(settings, ttyd=("127.0.0.1", other.port))
+        assert answer(ck, moved, ["--start"], capsys)[0] == 0
+        ready(moved)
+        code, out = answer(ck, moved, [], capsys)
+        assert code == 1 and "not ttyd's token" in out
+    finally:
+        other.close()
+
+
+@pytest.mark.parametrize("name, line, reason", [
+    ("seed", "failed: bp-claude-seed: refused\n",
+     "workspace: the seed settings were not merged: bp-claude-seed: refused\n"),
+    ("plugins", "failed: exited with code 1\n",
+     "workspace: the Bulletproof plugins are not installed: exited with code 1\n"),
+])
+def test_a_start_program_failure_is_amber_with_its_line(ck, install, capsys, name, line, reason):
+    settings, _, _ = install
+    assert answer(ck, settings, ["--start"], capsys)[0] == 0
+    ready(settings, **{name: line})
+    assert answer(ck, settings, [], capsys) == (2, reason)
+
+
+def test_a_recorded_stop_is_red_with_its_reason(ck, install, capsys):
+    settings, _, _ = install
+    (Path(settings.state) / "stopped").write_text("cannot enter /work\n")
+    assert answer(ck, settings, [], capsys) == (
+        1, "workspace: the terminal is stopped: cannot enter /work\n")
+
+
+@pytest.mark.parametrize("damage", ["missing", "link", "mode"])
+def test_a_state_directory_that_is_not_the_run_script_s_is_red(ck, install, capsys, tmp_path,
+                                                               damage):
+    import dataclasses
+    settings, _, _ = install
+    if damage == "missing":
+        settings = dataclasses.replace(settings, state=str(tmp_path / "none"))
+    elif damage == "link":
+        (tmp_path / "linked").symlink_to(settings.state)
+        settings = dataclasses.replace(settings, state=str(tmp_path / "linked"))
+    else:
+        Path(settings.state).chmod(0o755)
+    code, out = answer(ck, settings, [], capsys)
+    assert code == 1, out
+
+
+def test_any_user_but_bp_is_red(ck, install, capsys):
+    import dataclasses
+    settings = dataclasses.replace(install[0], uid=os.getuid() + 1)
+    for argv in ([], ["--start"]):
+        code, out = answer(ck, settings, argv, capsys)
+        assert code == 1 and f"runs as uid {os.getuid()}" in out and "not bp" in out
+
+
+def test_an_unknown_argument_is_refused(ck, install, capsys):
+    assert answer(ck, install[0], ["--start", "x"], capsys) == (1, "workspace: usage: check [--start]\n")
+
+
+def test_the_check_reads_no_variable_and_its_constants_are_the_design_s(ck):
+    import ast
+    text = CHECK.read_text()
+    tree = ast.parse(text)
+    names = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)} | {
+        n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+    assert not names & {"environ", "getenv", "environb", "argparse"}, names
+    s = ck.Settings()
+    assert (s.uid, s.gid, s.state, s.lock, s.lock_owner, s.installer, s.claude_root, s.claude_link,
+            s.credentials, s.ttyd, s.machine) == (
+        7400, 7400, "/tmp/bp-workspace", "/opt/bp/etc/claude-code.lock", 0,
+        "/opt/bp/libexec/bp-claude-install", "/opt/claude-code", "/usr/local/bin/claude",
+        "/data/claude/.credentials.json", ("127.0.0.1", 7681), None)
+    # The periodic check stays under the gateway's 4 s: one request of at most 1.5 s.
+    assert ck.REQUEST_TIMEOUT_S <= 1.5
+    assert text.startswith("#!/usr/bin/python3 -I\n") and os.access(CHECK, os.X_OK)
+
+
+# --- data/probe ---------------------------------------------------------------------------
+
+
+def test_the_relay_probe_asks_ttyd_s_own_token_path():
+    gateway = load(GATEWAY, "stack_gateway")
+    probe = gateway.read_probe(PROBE)
+    assert probe == gateway.Probe("/terminal/token", (200,), '{"token": ""}')
+    # ttyd's measured answer (docs/base-images.md, "ttyd (Task 4.4)").
+    assert "body `{\"token\": \"\"}`" in (REPO_ROOT / "docs" / "base-images.md").read_text()
+    assert not os.access(PROBE, os.X_OK)
+
+
+# --- the Terminal page --------------------------------------------------------------------
+
+
+def js_code() -> str:
+    text = TERMINAL_JS.read_text()
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    return "\n".join(line.split("//", 1)[0] if "://" not in line else line
+                     for line in text.splitlines())
+
+
+def test_terminal_js_inserts_nothing_the_socket_sends_as_markup():
+    code = js_code()
+    for banned in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(",
+                   "new Function", "Function(", "setAttribute", "srcdoc", "createElement",
+                   "importScripts", "postMessage", "localStorage", "sessionStorage",
+                   "document.cookie"):
+        assert banned not in code, banned
+    assert re.search(r"setTimeout\(\s*function", code) and not re.search(r"setTimeout\(\s*[\"']", code)
+    # Output goes to the terminal, the title to textContent; the preferences are ignored.
+    assert "term.write(data.subarray(1))" in code
+    assert "title.textContent = decoder.decode(data.subarray(1))" in code
+    assert "0x32" not in code.replace("// 0x32", "")
+    assert code.count("textContent") == 1
+
+
+def test_terminal_js_opens_one_socket_on_this_origin_with_ttyd_s_protocol():
+    code = js_code()
+    assert code.count('"/terminal/ws"') == 1
+    assert re.findall(r"new window\.WebSocket\(([^;]*)\);", code) == [
+        '"ws://" + window.location.host + SOCKET_PATH, ["tty"]']
+    assert 'JSON.stringify({ AuthToken: "", columns: term.cols, rows: term.rows })' in code
+    assert not re.search(r"https?://|wss://|//[a-z0-9.-]+\.[a-z]{2,}", code.replace('"ws://"', ""))
+    assert "fetch(" not in code and "XMLHttpRequest" not in code and "EventSource" not in code
+    # No automatic retry: one connect at load, and the button, at most once per RETRY_MS.
+    assert code.count("connect();") == 2 and "var RETRY_MS = 5000;" in code
+    assert 'send("1", encoder.encode(JSON.stringify({ columns: size.cols, rows: size.rows })))' in code
+
+
+def test_terminal_page_loads_only_this_app_s_files_and_no_inline_script():
+    html = TERMINAL_HTML.read_text()
+    assert re.findall(r'<script src="([^"]+)" defer></script>', html) == [
+        "/static/xterm/xterm.js", "/static/xterm/addon-fit.js", "/static/terminal.js"]
+    assert html.count("<script") == 3 and "style=" not in html
+    assert not re.search(r"\son[a-z]+\s*=", html, re.I), "an inline event handler"
+    assert re.findall(r'<link rel="stylesheet" href="([^"]+)">', html) == ["/static/xterm/xterm.css"]
+    assert "http" not in html and "ws:" not in html
+
+
+@pytest.fixture
+def page_app(tmp_path):
+    sys.path.insert(0, str(REPO_ROOT / "home"))
+    sys.path.insert(0, str(REPO_ROOT / "tests" / "unit"))
+    import test_bphome as tb
+    from bphome import app as home_app
+    from bphome.collector import Collector
+    from bphome.secrets import SecretStore
+    secrets = tmp_path / "bphome"
+    secrets.mkdir()
+    clock = time.time
+    collector = Collector([], SecretStore(secrets), clock=clock)
+    app = home_app.create_app(collector, clock=clock, start_collector=False,
+                              gate=tb.open_gate(tmp_path), hasher=tb.cheap_hasher())
+    return tb.signed_in(app, clock), home_app
+
+
+def test_the_terminal_page_is_the_home_app_s_own_with_its_own_policy(page_app):
+    client, home_app = page_app
+    r = client.get("/terminal")
+    assert r.status_code == 200
+    assert r.headers["content-security-policy"] == (
+        "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'self'; "
+        "base-uri 'none'; form-action 'self'")
+    assert home_app.TERMINAL_CSP == home_app.CSP.replace(
+        "default-src 'self';", "default-src 'self'; style-src 'self' 'unsafe-inline';")
+    assert home_app.PAGE_CSP == {"/terminal": home_app.TERMINAL_CSP}
+    body = r.text
+    for ref in ('src="/static/xterm/xterm.js"', 'src="/static/terminal.js"',
+                'href="/static/xterm/xterm.css"', 'id="terminal-screen"', 'id="terminal-reconnect"'):
+        assert ref in body, ref
+    assert '<a href="/terminal" aria-current="page">Terminal</a>' in body
+    assert "This build does not include it yet" not in body
+    assert "/terminal" not in home_app.ABSENT
+    # Every other path keeps the strict policy, the HEAD of the page too.
+    for path in ("/", "/system", "/terminal/", "/TERMINAL", "/static/terminal.js"):
+        got = client.get(path)
+        assert got.headers.get("content-security-policy") == home_app.CSP, path
+    assert client.head("/terminal").headers["content-security-policy"] == home_app.TERMINAL_CSP

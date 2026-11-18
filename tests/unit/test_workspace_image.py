@@ -15,7 +15,9 @@ The -workspace image gains what the terminal and the installer need, and no Clau
   /usr/local/bin/claude -> /opt/claude-code/current/claude, dangling until the install runs.
 The build fails if any regular file named claude is in the image, or if anything under
 /opt/bp or /usr is writable by 7300, 7400 or 7401. The entrypoint is the gateway, as the
-exporter's uid 7300 (slice S8); the terminal is slice S9.
+exporter's uid 7300 (slice S8). Slice S9 (Task 4.4) adds the terminal's service,
+rootfs/opt/bp/services/workspace (tests/unit/test_workspace_terminal.py), and its two mount
+points, /data/claude and /home/bp (7400:7400 0700).
 """
 
 from __future__ import annotations
@@ -199,13 +201,34 @@ def test_ttyd_is_copied_into_the_final_stage_as_roots_and_checked():
     assert set(re.findall(r"ttyd version ([0-9][0-9.]*)", dockerfile())) == {version}
 
 
-def test_the_terminal_server_does_not_run_yet():
-    """This slice ships the binary only: no service directory, no ENTRYPOINT or CMD naming it
-    (slice S9 starts it under stack-gateway)."""
+def test_the_terminal_server_runs_only_as_the_workspace_service():
+    """Slice S9 replaces "the terminal server does not run yet": ttyd starts only from the
+    workspace service's run script, under stack-gateway; no ENTRYPOINT, CMD, ENV or EXPOSE of
+    the image names it or its port, no other file of the rootfs starts it, and no file of that
+    name is in the rootfs (the binary comes from the verified stage)."""
     for word, rest in instructions():
         if word in ("ENTRYPOINT", "CMD", "ENV", "EXPOSE"):
             assert "ttyd" not in rest and "7681" not in rest, (word, rest)
     assert not [p for p in (IMAGE / "rootfs").rglob("*") if p.is_file() and b"ttyd" in p.name.encode()]
+    run = IMAGE / "rootfs" / "opt" / "bp" / "services" / "workspace" / "run"
+    starters = sorted(p.relative_to(IMAGE / "rootfs") for p in (IMAGE / "rootfs").rglob("*")
+                      if p.is_file() and b"/opt/bp/libexec/ttyd" in p.read_bytes())
+    assert starters == [run.relative_to(IMAGE / "rootfs")], starters
+
+
+def test_the_terminal_s_mount_points_are_bp_s_and_empty():
+    """Slice S9: /data/claude (claude-config) and /home/bp (workspace-home) with their
+    volume-owners rows (7400:7400 0700), made before the build's settings search and its
+    "nothing named claude" check, which requires /data/claude to be bp's empty 0700 directory."""
+    text = re.sub(r"\\\n", " ", dockerfile())
+    assert "install -d -o 0 -g 0 -m 0755 /data" in text
+    assert "install -d -o 7400 -g 7400 -m 0700 /data/claude /home/bp" in text
+    step = next(r for r in runs() if "-name claude" in r)
+    assert "-not -path /data/claude" in step
+    assert "\"7400:7400:700\"" in step and '[ -z "$(ls -A /data/claude)" ]' in step
+    made = next(i for i, r in enumerate(runs()) if "/data/claude /home/bp" in r)
+    searched = next(i for i, r in enumerate(runs()) if "for top in /home /root /data /work" in r)
+    assert made < searched < runs().index(step)
 
 
 def test_the_entrypoint_is_the_gateway_as_the_exporter_s_user():
@@ -234,8 +257,9 @@ def test_the_build_checks_every_service_directory():
     for needle in ('[ -x "$d/$f" ]', '[ -f "$d/data/probe" ]', "read_probe(", "exit 1",
                    'SourceFileLoader("stack_gateway", "/opt/bp/libexec/stack-gateway")',
                    "/opt/bp/services/project-state/run", "/opt/bp/libexec/bp-project-state",
+                   "/opt/bp/services/workspace/run", "/opt/bp/services/workspace/data/check",
                    *("/" + f for f in GATEWAY_FILES)):
         assert needle in step, needle
     services = IMAGE / "rootfs" / "opt" / "bp" / "services"
-    assert sorted(p.name for p in services.iterdir()) == ["project-state"]
+    assert sorted(p.name for p in services.iterdir()) == ["project-state", "workspace"]
     assert "ADD" not in [w for w, _ in instructions()]
