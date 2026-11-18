@@ -566,7 +566,6 @@ def test_a_fifo_target_is_refused_without_blocking(cs, place, capsys):
     b"", b"   \n", b"{", b'{"a": 1,}', b"{'a': 1}", b'{"a": NaN}', b'{"a": Infinity}',
     b'{"a": -Infinity}', b'{"a": 1e400}', b'{"a": 1, "a": 2}', b'{"a": {"b": 1, "b": 1}}',
     b"\xef\xbb\xbf{}", b'{"a": "\xff"}', b'{"a": 1} {"b": 2}', b"// comment\n{}",
-    b"[" * 100000 + b"]" * 100000,
 ])
 def test_invalid_json_is_refused_and_never_overwritten(cs, place, capsys, raw):
     place.write_user(None, raw=raw)
@@ -574,6 +573,36 @@ def test_invalid_json_is_refused_and_never_overwritten(cs, place, capsys, raw):
     assert_refused(*run(cs, place, capsys), "not valid JSON")
     assert snapshot(place.target) == before
     assert place.leftovers() == []
+
+
+@pytest.mark.parametrize("levels", [33, 1000, 100000])
+def test_a_nesting_too_deep_is_refused_untouched(cs, place, capsys, levels):
+    """Python reads and writes 100 000 nested lists, but an indented rewrite grows with the
+    square of the depth (a few hundred kilobytes in, gigabytes out), so a file nested deeper
+    than MAX_DEPTH (32) is refused, left as it was, quickly, with no temp file."""
+    assert cs.MAX_DEPTH == 32
+    k = levels - 1
+    place.write_user(None, raw=b'{"deep": ' + b"[" * k + b"]" * k + b"}")
+    before = snapshot(place.target)
+    assert_refused(*run(cs, place, capsys), "too deeply nested")
+    assert snapshot(place.target) == before and place.leftovers() == []
+
+
+def test_a_nesting_at_the_limit_merges(cs, place, capsys):
+    k = 31
+    place.write_user(None, raw=b'{"deep": ' + b"[" * k + b"]" * k + b"}")
+    rc, _out, err = run(cs, place, capsys)
+    assert (rc, err) == (0, "")
+    assert place.user()["statusLine"] == EXPECTED_SEED["statusLine"]
+    assert cs.depth(place.user()) == 32 and cs.depth({}) == 1 and cs.depth(3) == 0
+
+
+def test_a_rewrite_that_would_grow_too_large_is_refused(cs, place, capsys, monkeypatch):
+    place.write_user({"mine": "x" * 2000})
+    before = snapshot(place.target)
+    monkeypatch.setattr(cs, "MAX_WRITE_BYTES", 1000)
+    assert_refused(*run(cs, place, capsys), "would grow over")
+    assert snapshot(place.target) == before and place.leftovers() == []
 
 
 @pytest.mark.parametrize("raw", [b"[]", b'[{"statusLine": 1}]', b'"text"', b"3", b"null",

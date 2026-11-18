@@ -1,0 +1,10 @@
+{
+  "statusLine": {
+    "type": "command",
+    "command": "/opt/bp/claude-seed/marketplace/plugins/context-guard/scripts/statusline.sh"
+  },
+  "env": {
+    "CONTEXT_GUARD_STATE_DIR": "/data/claude/context-guard/state",
+    "GOVERNANCE_DATA_DIR": "/data/claude/governance"
+  }
+}

@@ -100,9 +100,10 @@ for d, dirs, names in os.walk(seed):
         rel = os.path.relpath(p, seed)
         if stat.S_ISLNK(st.st_mode) or st.st_uid != 0 or st.st_gid != 0 or st.st_mode & 0o022:
             out["bad"].append([rel, oct(st.st_mode), st.st_uid, st.st_gid])
-        if stat.S_ISREG(st.st_mode) and rel != "manifest.json":
+        if stat.S_ISREG(st.st_mode) and rel not in ("manifest.json", "settings.json"):
             files[rel] = hashlib.sha256(open(p, "rb").read()).hexdigest()
 out["equal"] = files == {k: v["sha256"] for k, v in manifest["files"].items()}
+out["seed_settings"] = stat.S_ISREG(os.lstat(os.path.join(seed, "settings.json")).st_mode)
 out["plugins"] = {p["name"]: p["version"] for p in manifest["plugins"]}
 target = os.path.join(seed, "marketplace", "plugins", "governance", "hooks", "hooks.json")
 for attempt in ("append", "rename", "chmod", "create", "replace-catalogue"):
@@ -129,8 +130,9 @@ print(json.dumps(out))
 def test_seed_in_the_image_is_roots_read_only_and_the_lock(tmp_path):
     """As bp: every entry of /opt/bp/claude-seed is root:root, no link, nothing writable by
     group or others; append, rename, chmod, create and replace all fail; every file has the
-    manifest's sha256 and nothing else is there; the manifest names the six at the lock's
-    versions."""
+    manifest's sha256 and nothing else is there but the manifest itself and slice S7's seed
+    settings (settings.json, root's like the rest; tests/container/test_workspace_settings.py
+    checks its bytes); the manifest names the six at the lock's versions."""
     image = workspace_image()
     proc = python_in(image, SEED_PROBE)
     assert proc.returncode == 0, proc.stderr
@@ -138,6 +140,7 @@ def test_seed_in_the_image_is_roots_read_only_and_the_lock(tmp_path):
     assert found["bad"] == [], found["bad"][:20]
     assert found["writes"] == [], found["writes"]
     assert found["equal"] is True
+    assert found["seed_settings"] is True
     assert found["plugins"] == locked()
 
 

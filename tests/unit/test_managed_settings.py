@@ -614,12 +614,22 @@ def test_nothing_else_in_the_image_defines_claude_code_settings():
     step checks the same thing in the built image: the system directory, and the user and
     project places Claude Code reads (/home, /root, /data, /work, and any .claude directory).
     The Dockerfile has no ENV instruction, so the image sets no variable (CLAUDE_CONFIG_DIR, a
-    proxy, an Anthropic variable) under the managed env."""
+    proxy, an Anthropic variable) under the managed env.
+
+    One exception, by its full path (slice S7, docs/m4-test-rules.md): the seed
+    /opt/bp/claude-seed/settings.json. Claude Code never reads it (it reads CLAUDE_CONFIG_DIR's
+    settings.json and the project's, S0 facts, claim 11); bp-claude-seed merges it into
+    /data/claude/settings.json, and tests/unit/test_claude_seed.py proves it sets nothing this
+    file owns. It must exist, so the exception cannot outlive the seed."""
     banned = {".claude", ".claude.json", ".mcp.json", "managed-mcp.json", "managed-settings.d",
               "settings.json", "settings.local.json"}
+    seed = "/opt/bp/claude-seed/settings.json"
+    assert (ROOTFS / seed.lstrip("/")).is_file()
     found = []
     for p in ROOTFS.rglob("*"):
         rel = "/" + p.relative_to(ROOTFS).as_posix()
+        if rel == seed:
+            continue
         if p.name in banned or (p.name.startswith("managed-settings") and rel != MANAGED_PATH):
             found.append(rel)
     assert found == [], found

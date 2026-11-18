@@ -1,0 +1,468 @@
+#!/usr/bin/python3 -I
+"""bp-claude-seed: merge the image's seed settings into bp's Claude Code settings (Task 4.3, M4
+slice S7).
+
+Who and when: bp, uid 7400, at every start of the terminal, after the Claude Code version check
+and before bp-claude-plugins and ttyd (services/workspace/run, slice S9; nothing runs it before
+then). Before the plugins, so the data directories are set before any plugin runs: governance
+does not move an existing data directory (its README). The terminal light goes red with this
+program's stderr line when it exits non-zero.
+
+What: SOURCE (/opt/bp/claude-seed/settings.json, root's, read-only) into TARGET
+(/data/claude/settings.json, bp's Claude Code user settings: CLAUDE_CONFIG_DIR=/data/claude, the
+claude-config volume, 7400 0700). The rules:
+  1. a key absent from bp's file is added, at any depth (objects on both sides merge by key);
+  2. a key present in bp's file is never changed, at any depth, whatever its value (null,
+     false, "", [] and {} are values; an empty object still gains absent keys inside it); a
+     list is bp's whole, except:
+  3. a hooks list (the top-level `hooks`, then `<event>`: a list of matcher groups, each with a
+     `hooks` list of entries with a `command`) gains a seed entry only when no entry of bp's
+     list has the same command; the entry is appended after bp's own, with only the commands
+     bp's list lacks;
+  4. a seed key bp deleted comes back at the next start, because it is absent: the program
+     cannot tell a deleted key from one never there. To keep a seed value away, set the key
+     to a value of your own;
+  5. nothing to add: nothing is written, so the file keeps its bytes, inode, mode and mtime;
+  6. a write is a new temp file in TARGET's directory (".settings.json.bp-claude-seed.<16
+     hex>.tmp", O_CREAT|O_EXCL, mode 0600), written, fsynced, then renamed onto TARGET and the
+     directory fsynced. TARGET is never opened for writing, so a kill at any point leaves it
+     whole; a temp file a killed run left is removed at the next start. If TARGET changed
+     between the read and the rename, the temp file is removed and TARGET left as it is;
+  7. a TARGET that is a symbolic link or not a regular file, that holds invalid JSON (as Claude
+     Code's JSON parser would read it: no NaN or Infinity, no number beyond a double; and no
+     duplicate key, which a rewrite would lose), a top level that is not an object, or more
+     than MAX_BYTES or nested deeper than MAX_DEPTH (an indented rewrite grows with the square
+     of the depth), is refused and left untouched, never overwritten. So is a directory that
+     is a link, is missing (it is not created), is not bp's or is writable by group or others.
+
+Constants, not settings: no argument is accepted and no environment variable is read; every
+path is relative to the directory opened once without following a link. No credential is
+involved and the seed holds none (tests/unit/test_claude_seed.py).
+
+Output: one line on stdout naming what was added (key paths, never values) or "nothing to add";
+a refusal is one line on stderr. Each starts "bp-claude-seed: ".
+Exit codes: 0 merged or nothing to add; 1 TARGET or its directory refused, or a write failed;
+2 an argument, the wrong user, or a damaged seed.
+"""
+
+import copy
+import dataclasses
+import errno
+import json
+import math
+import os
+import secrets
+import stat
+import sys
+
+PROG = "bp-claude-seed"
+SOURCE = "/opt/bp/claude-seed/settings.json"
+TARGET = "/data/claude/settings.json"
+BP_UID = 7400
+FILE_MODE = 0o600
+MAX_BYTES = 1024 * 1024
+MAX_DEPTH = 32
+MAX_WRITE_BYTES = 4 * MAX_BYTES
+TEMP_PREFIX = ".settings.json.bp-claude-seed."
+TEMP_SUFFIX = ".tmp"
+TEMP_HEX = 16
+
+
+class UsageError(Exception):
+    """Exit 2."""
+
+
+class Refused(Exception):
+    """Exit 1."""
+
+
+@dataclasses.dataclass(frozen=True)
+class Settings:
+    """What the program uses. main() always uses the defaults (it takes no argument and reads no
+    variable); tests construct other values."""
+    source: str = SOURCE
+    target: str = TARGET
+    uid: int = BP_UID
+    owner: int = 0
+
+
+def say(text: str) -> None:
+    print(f"{PROG}: {text}", flush=True)
+
+
+def complain(text: str) -> None:
+    print(f"{PROG}: {text}", file=sys.stderr, flush=True)
+
+
+# --- reading JSON strictly -------------------------------------------------------------------
+
+
+def _unique(pairs: list) -> dict:
+    out = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError(f"the key {key!r} appears twice")
+        out[key] = value
+    return out
+
+
+def _no_constant(name: str):
+    raise ValueError(f"{name} is not JSON")
+
+
+def _all_finite(value) -> bool:
+    stack = [value]
+    while stack:
+        v = stack.pop()
+        if isinstance(v, float) and not math.isfinite(v):
+            return False
+        if isinstance(v, dict):
+            stack.extend(v.values())
+        elif isinstance(v, list):
+            stack.extend(v)
+    return True
+
+
+def depth(value) -> int:
+    """How many objects and lists deep VALUE is (a scalar is 0, {} is 1), without recursion."""
+    deepest, stack = 0, [(value, 1)]
+    while stack:
+        v, d = stack.pop()
+        if isinstance(v, (dict, list)):
+            deepest = max(deepest, d)
+            stack.extend((c, d + 1) for c in (v.values() if isinstance(v, dict) else v))
+    return deepest
+
+
+def parse(raw: bytes):
+    """The JSON value in RAW, or ValueError: UTF-8 without a byte-order mark, one value, unique
+    keys, no NaN or Infinity, no number that overflows a double."""
+    try:
+        text = raw.decode("utf-8")
+        value = json.loads(text, object_pairs_hook=_unique, parse_constant=_no_constant)
+    except (UnicodeDecodeError, RecursionError, ValueError) as exc:
+        raise ValueError(str(exc).splitlines()[0][:120] if str(exc) else "unreadable") from None
+    if not _all_finite(value):
+        raise ValueError("a number is out of range")
+    return value
+
+
+def read_fd(fd: int, limit: int) -> bytes:
+    chunks, total = [], 0
+    while True:
+        chunk = os.read(fd, 65536)
+        if not chunk:
+            return b"".join(chunks)
+        total += len(chunk)
+        if total > limit:
+            raise OverflowError
+        chunks.append(chunk)
+
+
+# --- the seed --------------------------------------------------------------------------------
+
+
+def _check_seed_hooks(hooks) -> None:
+    if not isinstance(hooks, dict):
+        raise UsageError("the seed's hooks is not an object")
+    for event, groups in hooks.items():
+        if not isinstance(groups, list):
+            raise UsageError(f"the seed's hooks.{event} is not a list")
+        for g in groups:
+            if not isinstance(g, dict) or not isinstance(g.get("hooks"), list) or not g["hooks"]:
+                raise UsageError(f"the seed's hooks.{event} has an entry without hooks")
+            for h in g["hooks"]:
+                if not isinstance(h, dict) or not isinstance(h.get("command"), str) \
+                        or not h["command"]:
+                    raise UsageError(f"the seed's hooks.{event} has a hook without a command")
+
+
+def read_seed(settings: Settings) -> dict:
+    """The seed: a regular file of settings.owner, not writable by group or others, one JSON
+    object (hooks, if any, in Claude Code's shape). UsageError otherwise."""
+    path = settings.source
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError as exc:
+        raise UsageError(f"cannot open the seed {path}: {exc.strerror}") from None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise UsageError(f"the seed {path} is not a regular file")
+        if st.st_uid != settings.owner or stat.S_IMODE(st.st_mode) & 0o022:
+            raise UsageError(f"the seed {path} is not root's and read-only")
+        try:
+            raw = read_fd(fd, MAX_BYTES)
+        except OverflowError:
+            raise UsageError(f"the seed {path} is too large") from None
+    finally:
+        os.close(fd)
+    try:
+        data = parse(raw)
+    except ValueError as exc:
+        raise UsageError(f"the seed {path} is not valid JSON: {exc}") from None
+    if not isinstance(data, dict):
+        raise UsageError(f"the seed {path} is not a JSON object")
+    if depth(data) > MAX_DEPTH:
+        raise UsageError(f"the seed {path} is nested deeper than {MAX_DEPTH} levels")
+    if "hooks" in data:
+        _check_seed_hooks(data["hooks"])
+    return data
+
+
+# --- bp's file -------------------------------------------------------------------------------
+
+
+def check_directory(st: os.stat_result, settings: Settings):
+    """Why the target's directory is refused, or None."""
+    if not stat.S_ISDIR(st.st_mode):
+        return "is not a directory"
+    if st.st_uid != settings.uid:
+        return f"is not owned by uid {settings.uid}"
+    if stat.S_IMODE(st.st_mode) & 0o022:
+        return "is writable by group or others"
+    return None
+
+
+def open_directory(settings: Settings) -> int:
+    path = os.path.dirname(settings.target)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except FileNotFoundError:
+        raise Refused(f"{path} does not exist") from None
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise Refused(f"{path} is not a directory (a symbolic link or another file)") from None
+        raise Refused(f"{path} cannot be opened: {exc.strerror}") from None
+    why = check_directory(os.fstat(fd), settings)
+    if why:
+        os.close(fd)
+        raise Refused(f"{path} {why}")
+    return fd
+
+
+def identity(st):
+    return None if st is None else (st.st_dev, st.st_ino, st.st_mode, st.st_size,
+                                    st.st_mtime_ns)
+
+
+def lstat_in(dfd: int, name: str):
+    try:
+        return os.stat(name, dir_fd=dfd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+
+
+def read_target(dfd: int, name: str, path: str):
+    """(bp's settings, their stat), or (None, None) when there is no file. Refused for a link,
+    anything but a regular file, an unreadable, oversized or invalid file, or a non-object."""
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC
+    try:
+        fd = os.open(name, flags, dir_fd=dfd)
+    except FileNotFoundError:
+        if lstat_in(dfd, name) is not None:
+            raise Refused(f"{path} is a symbolic link; left as it is") from None
+        return None, None
+    except OSError as exc:
+        st = lstat_in(dfd, name)
+        if exc.errno == errno.ELOOP or (st is not None and stat.S_ISLNK(st.st_mode)):
+            raise Refused(f"{path} is a symbolic link; left as it is") from None
+        if st is not None and not stat.S_ISREG(st.st_mode):
+            raise Refused(f"{path} is not a regular file; left as it is") from None
+        raise Refused(f"{path} cannot be read ({exc.strerror}); left as it is") from None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise Refused(f"{path} is not a regular file; left as it is")
+        try:
+            raw = read_fd(fd, MAX_BYTES)
+        except OverflowError:
+            raise Refused(f"{path} is too large (over {MAX_BYTES} bytes); left as it is") from None
+        except OSError as exc:
+            raise Refused(f"{path} cannot be read ({exc.strerror}); left as it is") from None
+    finally:
+        os.close(fd)
+    try:
+        data = parse(raw)
+    except ValueError as exc:
+        raise Refused(f"{path} is not valid JSON ({exc}); left as it is") from None
+    if not isinstance(data, dict):
+        raise Refused(f"{path} is not a JSON object; left as it is")
+    if depth(data) > MAX_DEPTH:
+        raise Refused(f"{path} is too deeply nested (over {MAX_DEPTH} levels); left as it is")
+    return data, st
+
+
+# --- the merge -------------------------------------------------------------------------------
+
+
+def _label(path: tuple) -> str:
+    return ".".join(path)
+
+
+def _commands(groups: list) -> set:
+    """Every command in bp's hooks list, whatever shape its entries have."""
+    found = set()
+    for g in groups:
+        if not isinstance(g, dict):
+            continue
+        if isinstance(g.get("command"), str):
+            found.add(g["command"])
+        inner = g.get("hooks")
+        if isinstance(inner, list):
+            for h in inner:
+                if isinstance(h, dict) and isinstance(h.get("command"), str):
+                    found.add(h["command"])
+    return found
+
+
+def _merge_hooks(mine: dict, seed: dict, path: tuple, added: list) -> None:
+    for event, groups in seed.items():
+        here = (*path, event)
+        if event not in mine:
+            mine[event] = copy.deepcopy(groups)
+            added.append(_label(here))
+            continue
+        theirs = mine[event]
+        if not isinstance(theirs, list):
+            continue
+        present = _commands(theirs)
+        for g in groups:
+            missing = [h for h in g["hooks"] if h["command"] not in present]
+            if not missing:
+                continue
+            entry = copy.deepcopy(g)
+            entry["hooks"] = copy.deepcopy(missing)
+            theirs.append(entry)
+            present.update(h["command"] for h in missing)
+            added.append(_label(here) + " (+1 entry)")
+
+
+def _merge(mine: dict, seed: dict, path: tuple, added: list) -> None:
+    for key, value in seed.items():
+        here = (*path, key)
+        if key not in mine:
+            mine[key] = copy.deepcopy(value)
+            added.append(_label(here))
+            continue
+        theirs = mine[key]
+        if not path and key == "hooks":
+            if isinstance(theirs, dict) and isinstance(value, dict):
+                _merge_hooks(theirs, value, here, added)
+            continue
+        if isinstance(theirs, dict) and isinstance(value, dict):
+            _merge(theirs, value, here, added)
+
+
+def merge(mine: dict, seed: dict) -> list:
+    """Merge SEED into MINE in place by the rules above; the key paths added, in order."""
+    added = []
+    _merge(mine, seed, (), added)
+    return added
+
+
+# --- the write -------------------------------------------------------------------------------
+
+
+def is_temp_name(name: str) -> bool:
+    if not (name.startswith(TEMP_PREFIX) and name.endswith(TEMP_SUFFIX)):
+        return False
+    middle = name[len(TEMP_PREFIX):-len(TEMP_SUFFIX)]
+    return len(middle) == TEMP_HEX and all(c in "0123456789abcdef" for c in middle)
+
+
+def remove_stale(dfd: int, settings: Settings) -> None:
+    """Temp files a killed run left: regular files of bp's with exactly the temp name."""
+    for name in os.listdir(dfd):
+        if not is_temp_name(name):
+            continue
+        st = lstat_in(dfd, name)
+        if st is not None and stat.S_ISREG(st.st_mode) and st.st_uid == settings.uid:
+            try:
+                os.unlink(name, dir_fd=dfd)
+            except FileNotFoundError:
+                pass
+
+
+def _unlink_quietly(dfd: int, name: str) -> None:
+    try:
+        os.unlink(name, dir_fd=dfd)
+    except OSError:
+        pass
+
+
+def write(dfd: int, name: str, path: str, data: dict, before) -> None:
+    try:
+        body = (json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode(
+            "utf-8")
+    except (ValueError, RecursionError):
+        raise Refused(f"{path} cannot be written back as JSON; left as it is") from None
+    if len(body) > MAX_WRITE_BYTES:
+        raise Refused(f"{path} would grow over {MAX_WRITE_BYTES} bytes; left as it is")
+    tmp = TEMP_PREFIX + secrets.token_hex(TEMP_HEX // 2) + TEMP_SUFFIX
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+    fd = os.open(tmp, flags, FILE_MODE, dir_fd=dfd)
+    try:
+        try:
+            os.fchmod(fd, FILE_MODE)
+            view = memoryview(body)
+            while view:
+                view = view[os.write(fd, view):]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        now = lstat_in(dfd, name)
+        if identity(now) != identity(before):
+            raise Refused(f"{path} changed while it was being merged; left as it is")
+        os.rename(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd)
+    except BaseException:
+        _unlink_quietly(dfd, tmp)
+        raise
+    os.fsync(dfd)
+
+
+# --- the program -----------------------------------------------------------------------------
+
+
+def run(settings: Settings) -> int:
+    if os.getuid() != settings.uid or os.geteuid() != settings.uid:
+        raise UsageError(f"runs only as uid {settings.uid}, not uid {os.geteuid()}")
+    seed = read_seed(settings)
+    path = settings.target
+    name = os.path.basename(path)
+    dfd = open_directory(settings)
+    try:
+        remove_stale(dfd, settings)
+        mine, before = read_target(dfd, name, path)
+        data = {} if mine is None else mine
+        added = merge(data, seed)
+        if not added:
+            say(f"{path}: nothing to add")
+            return 0
+        write(dfd, name, path, data, before)
+    finally:
+        os.close(dfd)
+    say(f"{path}: added {', '.join(added)}")
+    return 0
+
+
+def main(argv=None, settings: Settings = Settings()) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    if args:
+        complain("takes no argument")
+        return 2
+    try:
+        return run(settings)
+    except UsageError as exc:
+        complain(str(exc))
+        return 2
+    except Refused as exc:
+        complain(f"refused: {exc}")
+        return 1
+    except OSError as exc:
+        complain(f"refused: {settings.target}: {exc.strerror or exc}; left as it is")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
