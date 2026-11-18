@@ -82,7 +82,9 @@ that last check and the push itself another build of the same version can still 
 then an unchecked image goes to ghcr.io under the version tag. The registry check after the
 pushes catches it and stops before anything is signed, but the tag is already on ghcr.io: the
 script says which tags it pushed, and they must be deleted ("If a run fails after it pushed",
-below).
+below). Pushing under a tag only the run uses and then making the version tag from the checked
+digest (`docker buildx imagetools create`) would close this; the first release does not do it
+(SECURITY.md, "Known limitations").
 
 **The work folder is trusted because only you can change it.** The build record and the pass
 records under `.build/release/<version>/` (or `--work`) are plain checksums: whoever can write
