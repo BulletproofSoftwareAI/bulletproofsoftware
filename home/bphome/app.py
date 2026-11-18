@@ -205,7 +205,14 @@ OLLAMA_HINT = ("The address your Ollama answers on, for example "
                "http://host.docker.internal:11434")
 PASSWORDS_DIFFER = "The two passwords differ."
 SETUP_TIMED_OUT = "Setup timed out. Start again."
+# A setup that ended between its steps: the heading, and what to do next.
 SETUP_INTERRUPTED = "Setup was interrupted."
+SETUP_INTERRUPTED_NEXT = ("The page with the authenticator code is shown once. Start again to "
+                          "get a new one.")
+# A setup that a GET of /setup met and kept: it has not ended, so the page does not say so.
+SETUP_STILL_OPEN = "Setup is still open."
+SETUP_STILL_OPEN_NEXT = ("Finish it on the page where you started it. Start again only if "
+                         "that page is lost.")
 SETUP_NOT_SAVED = ("Setup could not be saved: the home app cannot write its data directory. "
                    "Run docker compose logs bphome.")
 HASH_FAILED = ("The password could not be hashed. Try again; if it happens again, run docker "
@@ -426,7 +433,8 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         a password."""
         return form_page("setup_form.html", SETUP_PATH, SETUP_TITLE, status=status,
                          message=message, address=address, interrupted=interrupted,
-                         interrupted_line=SETUP_INTERRUPTED, password_hint=PASSWORD_HINT,
+                         interrupted_line=SETUP_INTERRUPTED,
+                         interrupted_next=SETUP_INTERRUPTED_NEXT, password_hint=PASSWORD_HINT,
                          ollama_hint=OLLAMA_HINT)
 
     def code_page(bound: str, shown: setupform.Pending | None = None,
@@ -545,10 +553,11 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         if pending.get(bound, clock()) is None:
             return setup_form()
         # A setup between its steps, met again by a GET. Its key was shown once and is not
-        # shown again; the page says the setup was interrupted and offers "Start again".
+        # shown again; the page offers "Start again" and says which of the two happened.
         if request.method == "GET" and csrf.is_navigation(request.headers.items()):
             # The browser's own navigation (a reload, the back button, the address typed
-            # in): the setup is dropped here, and the button leads to a new form.
+            # in): the setup is dropped here, the page says it was interrupted, and the
+            # button leads to a new form.
             pending.discard(bound)
             return setup_form(interrupted=True)
         # Anything else that carries the cookie leaves the setup alone: an image, a frame
@@ -556,10 +565,13 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         # host), or a client that sends no Sec-Fetch header. No new cookie either, which
         # would spoil the token of the page with the code. "Start again" is bound to the
         # cookie the setup is kept under, as that page's own is; it drops the setup, and
-        # an untouched setup ends by itself (setupform.PENDING_S).
+        # an untouched setup ends by itself (setupform.PENDING_S). The setup has not ended,
+        # so the page says it is still open where it was started, not that it was
+        # interrupted.
         return page("setup_form.html", SETUP_PATH, SETUP_TITLE, nav=(),
                     csrf=csrf.token(key, bound), interrupted=True,
-                    interrupted_line=SETUP_INTERRUPTED)
+                    interrupted_line=SETUP_STILL_OPEN,
+                    interrupted_next=SETUP_STILL_OPEN_NEXT)
 
     def setup_closed(state: str, request: Request, ip: str | None,
                      now: float) -> Response | None:
