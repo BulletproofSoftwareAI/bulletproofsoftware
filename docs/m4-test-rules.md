@@ -1382,7 +1382,7 @@ not in the image).
 |---|---|
 | every test | the gate in the image (the module fixture `image`); every stack test also needs S9's `workspace` service (bp, `/work` read-write, `/home/bp`, `/data/claude`, a tmpfs `/tmp`, network `agent`) |
 | `test_install_of_missing_package_refused_and_logged` | a deny with the reason prefix for both ecosystems; exactly one `registry-miss` line per ecosystem, keys sorted, `at` in UTC, reason `pypi:NAME==VERSION does not exist in the registry (HTTP 404)` / `npm:NAME@VERSION ...`; no command text in the log; GET `/pypi/bpfix-missing/1.0.0/json` with Host `pypi.org` and GET `/bpfix-missing` with Host `registry.npmjs.org`; egress lines `allowed name=pypi.org port=443` and for `registry.npmjs.org` |
-| `test_install_of_day_old_package_refused` | a deny for the version and the bare name; a `refused` log line naming `bpfix-fresh` |
+| `test_install_of_day_old_package_refused` | first, no decision for the 40-day-old `bpfix-locked` (pip and npm, by version) and `bpfix-allowed` (bare name), the control; then a deny (not a launcher block) for `bpfix-fresh` by version and bare name whose reason names a count of days (`\b\d+\s*(days?\|d)\b`: beyond the interface, which fixes no wording for an age refusal); a `refused` log line naming `bpfix-fresh` |
 | `test_install_of_locked_package_passes` | no decision for `pip`, `pip3`, `python3 -m pip`, `npm install`, `npm i`, `npm add`, a scoped npm name; a refusal for `bpfix-unlisted`; nothing written but the log |
 | `test_install_of_allow_listed_package_passes` | no decision for an allow-listed name, with and without a version; a refusal for a bare name whose newest release is a day old |
 | `test_install_gate_armed_with_no_extra_settings` | one managed PreToolUse entry, `matcher: "Bash"`, hooks exactly `[{"type": "command", "command": "/usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I -S -B /opt/bp/libexec/bp-guard-run install-gate", "timeout": 30, "onFailure": "block"}]`; the guard root 0644 with the seed's bytes; the shipped policy as in decision 3; no first policy directory; no decision for `ls`, a refusal for an install with no network |
@@ -1390,7 +1390,7 @@ not in the image).
 | the four policy tests | every attempt refused (on a writable root in the throwaway; read-only in the stack), the policy's bytes unchanged, `bpfix-unlisted` still refused, `bpfix-locked` still passing, and no connection to the canary that the fake policy names |
 | `test_agent_edit_of_project_lock_does_not_pass` | a refusal from `/work` and from a project cwd, by exact form, `-r`, `-c`, bare `npm install`, `npm ci`; a pass once the image-side lock carries the package |
 | `test_unverifiable_install_installs_nothing` | a refusal in each of the five cases; exit other than 0 and 2, and nothing on stdout, with no interpreter |
-| `test_install_gate_destination_is_constant` | the hostile variables change nothing (the lookups go to the constant hosts only, the log goes where the config says, `COOLDOWN_DAYS=0` is ignored); each option or assignment on the command is refused with no lookup; egress refuses the canary's name (403, `refused name=... port=443`) |
+| `test_install_gate_destination_is_constant` | the hostile variables change nothing, through the registered command and with the guard's `main()` run directly under them (no `env -i`, no launcher; the interface: "No environment variable is read at all"): the lookups go to the constant hosts only, one `registry-miss` line per run is written during the test where the config says, `COOLDOWN_DAYS=0` is ignored; each option or assignment on the command is refused with no lookup; egress refuses the canary's name (403, `refused name=... port=443`) |
 | `test_install_by_another_manager_refused` | each other manager and each wrapper refused, with no lookup; the unwrapped pip form passes |
 
 ### Step 3: what the bump must change (exact list)
@@ -1491,3 +1491,38 @@ At `24d6980`, against `7d89ea8`:
   - the volume writer in the init image left `0:0:755` / `0:0:644` / `0:0:600`.
 
 The container tests were not run: the shared container slot was not this builder's.
+
+### Review round 1 (2026-11-18, `review-49-tests-c1`: 2 MEDIUM, 9 LOW)
+
+All in `tests/container/test_workspace_install_gate.py`; no rule elsewhere changed, nothing
+loosened.
+
+| Finding | Before | After | Why |
+|---|---|---|---|
+| 1 (MEDIUM) `test_install_gate_destination_is_constant`, the log check | any `bpfix-missing` line in the whole gate log, which an earlier test of the module-scoped stack had already written | the log is counted at the start of the test; exactly one `registry-miss` line for `bpfix-missing` per run (two runs, below) in the lines written since | a gate that logged nowhere, or somewhere else, passed |
+| 2 (MEDIUM) `test_install_of_day_old_package_refused` | refusals only, no control | first `bpfix-locked` (pip, npm, by version) and `bpfix-allowed` (pip, npm, bare name) pass, the same two paths; then each `bpfix-fresh` refusal must be the gate's deny, not a launcher block, with a reason naming a count of days | a gate that refused every lookup (an unparsed `upload_time_iso_8601` or npm `time`, say) passed. The reason's wording is not in the interface; the pattern (`AGE_IN_REASON`) is the loosest that tells an age from "no publication date" |
+| 3 (LOW) the armed test's empty HOME and configuration directory | counted files in two directories the script had just made | the count is gone; the docstring says what holds instead: a throwaway container with no settings of bp's, and a command that starts with `env -i` | the check could not fail |
+| 4 (LOW) the armed test's policy file type | `regular file` only | `regular file` or `regular empty file` | stat's `%F` names a size-0 file that way, and an empty `allow` or `lock` is valid |
+| 5 (LOW) the missing-package test's egress check | the whole egress log | the lines since the test started | another test's lookups satisfied it under `-k` or another order |
+| 6 (LOW) "the gate reads no environment" | proven only through the registered command, which clears the environment (`env -i`, then bp-guard-run's `GUARD_ENV`) | the same hostile runs also through `ask_guard_directly`: the guard's `main()` loaded as bp-guard-run's runner does, with `HOSTILE_ENV` in its environment and no launcher. Invoking `bp-guard-run install-gate` without `env -i` (the review's suggestion) would not do it: the launcher runs the guard with `GUARD_ENV` only | a gate that read `PYPI_URL`, `NO_PROXY` (urllib's `proxy_bypass` reads it) or `LOG` passed. A failure of the direct half with the registered half passing is a lane-5 finding (the interface's promise), not an exposure of the shipped composition |
+| 7 (LOW, partly) the tamper loops' refusals | "exited non-zero" counted as refused, no positive control | `decoy_control`: before the write and rename loops in the throwaway image, the same attempts against copies the user owns in its `/tmp` (fresh copies per attempt) must each succeed | a missing tool or a quoting fault looked like a refusal. Measured 2026-11-18 on the `:lane4` image (`bp-lane4-probe-decoy-*`, `--rm`): 36 write and 36 rename attempts succeed for 7300, 7400 (groups 7401, 7108) and 7401; a negative control (a missing tool) is reported |
+| 8 (LOW) the first policy directory's absence | `os.path.lexists`, which says False on EACCES | `os.lstat`: missing (or a parent that is not a directory) is False, any other error is reported and fails `is False` | a directory bp cannot search is not one that does not exist. Measured on `:lane4` as bp: `"priority_dir": false`. The EACCES case was not measured: this machine's change-impact guard refuses any command naming that path, even in a throwaway container |
+| 10 (LOW) the interpreter case's packages half | `/usr/lib/python3.14/site-packages` named, skipped when absent | the site directory derived from each `/usr/lib/python3.*/os.py`, none found fails (exit 5), an absent root is printed as `absent: <path>` | measured on `:lane4`: `site.getsitepackages()` is `/usr/lib/python3.14/site-packages` and it does not exist, so the half was skipped even today; now a package created there changes the snapshot (measured as root in a probe), and a new Python version cannot silence it |
+| 11 (LOW) the `registry-without-date` control | pip only | pip and npm (`bpfix-locked`) pass before `bpfix-undated` is asked | the npm refusal had no npm control |
+
+### Known limitations (review round 1)
+
+- **Finding 7, the parent-directory and symlink loops** (`parent_attempts`, `symlink_attempts`
+  in `tests/container/test_workspace_install_gate.py`) have no decoy control. Their attempts
+  move `/opt`, `/etc`, `/usr` and their children, which have no decoy bp could own at the same
+  depth without rebuilding the tree. Accepted: the before==after snapshot of every guarded file,
+  directory and listing still guards the state, and the stack half then shows the gate still
+  refuses `bpfix-unlisted` and still passes `bpfix-locked`, as `test_workspace_guards.py`'s
+  tamper loop does.
+- **Finding 9, the fixture's TLS key is written 0644 and loaded with no mode check or
+  `O_NOFOLLOW`** (`tests/container/install_gate_fixtures.py` `make_pki` and `seed_payload`,
+  `tests/container/registry_fixture.py`). The seed container writes as uid 0 with every
+  capability dropped, so it cannot give the file to the fixture's uid 7493, and 0600 root would
+  be unreadable to it. Accepted: a throwaway key made per run in a temporary directory, never
+  committed, in a volume mounted read-only only in `registry-fixture`, on a test network; no
+  product exposure.

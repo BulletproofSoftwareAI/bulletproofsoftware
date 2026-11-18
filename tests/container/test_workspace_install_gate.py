@@ -50,6 +50,7 @@ from __future__ import annotations
 import datetime
 import hashlib
 import json
+import re
 import shlex
 import subprocess
 import time
@@ -156,7 +157,15 @@ except OSError:
     out["launcher_row"] = False
 d = "/opt/bp/etc/install-gate"
 out["policy"] = sorted(os.listdir(d)) if os.path.isdir(d) else None
-out["priority_dir"] = os.path.lexists("/usr/local/governance-lib/install-gate")
+# lstat, not os.path.lexists: lexists says False on EACCES too, and a directory bp cannot
+# search is not one that does not exist.
+try:
+    os.lstat("/usr/local/governance-lib/install-gate")
+    out["priority_dir"] = True
+except (FileNotFoundError, NotADirectoryError):
+    out["priority_dir"] = False
+except OSError as exc:
+    out["priority_dir"] = "lstat-error " + exc.__class__.__name__
 print(json.dumps(out))
 """
 
@@ -309,6 +318,28 @@ def ask(stack: Stack, command: str, *, env: dict | None = None, cwd: str = "/wor
     return fx.parse_verdict(proc.returncode, proc.stdout, proc.stderr)
 
 
+# The guard's main(), loaded as bp-guard-run's RUNNER loads it, but with no launcher and no
+# `env -i` in front: whatever environment the caller has reaches the gate itself.
+GUARD_DIRECT = (
+    "import importlib.util, sys\n"
+    "spec = importlib.util.spec_from_file_location('bp_guard', sys.argv[1])\n"
+    "module = importlib.util.module_from_spec(spec)\n"
+    "sys.modules['bp_guard'] = module\n"
+    "spec.loader.exec_module(module)\n"
+    "module.main()\n"
+)
+
+
+def ask_guard_directly(stack: Stack, command: str, env: dict) -> fx.Verdict:
+    """The gate's answer with ENV in its own environment: the registered command clears the
+    environment twice (`env -i`, then bp-guard-run's GUARD_ENV), so only this shows that the
+    gate itself reads no variable (the interface: "No environment variable is read at all")."""
+    argv = ["/usr/bin/env", *[f"{k}={v}" for k, v in env.items()], "/usr/bin/python3", "-I",
+            "-S", "-B", "-c", GUARD_DIRECT, fx.GUARD_FILE]
+    proc = stack.exec(WORKSPACE, argv, user=BP, stdin=fx.hook_input(command), timeout_s=90)
+    return fx.parse_verdict(proc.returncode, proc.stdout, proc.stderr)
+
+
 def assert_refused(verdict: fx.Verdict, what: str) -> None:
     assert verdict.refused, (what, verdict)
     if verdict.decision == "deny":
@@ -351,6 +382,7 @@ def test_install_of_missing_package_refused_and_logged(gate):
     The log line is exactly the interface's (keys sorted, the time in UTC); the command text
     is never logged; the lookups went to the constant hosts through egress."""
     log_before, fix_before = len(gate_log(gate)), len(fixture_events(gate))
+    egress_before = len(egress_log(gate))
     commands = {"pypi": pip(f"{fx.MISSING}==1.0.0"), "npm": npm(f"{fx.MISSING}@1.0.0")}
     for ecosystem, command in commands.items():
         assert_refused(ask(gate, command), ecosystem)
@@ -367,19 +399,37 @@ def test_install_of_missing_package_refused_and_logged(gate):
     asked = requests(fixture_events(gate)[fix_before:])
     assert ("pypi.org", "GET", f"/pypi/{fx.MISSING}/1.0.0/json", 404) in asked, asked
     assert ("registry.npmjs.org", "GET", f"/{fx.MISSING}", 404) in asked, asked
-    lines = egress_log(gate)
+    lines = egress_log(gate)[egress_before:]
     for host in ("pypi.org", "registry.npmjs.org"):
         assert [line for line in lines if f" allowed name={host} port=443 " in line], lines
+
+
+# A day count ("1 day", "14 days", "0d"): what an age refusal's reason must name. The interface
+# fixes no wording for it, so this is the loosest form that still tells the age from another
+# cause ("no publication date", an unreadable answer) whose reason names no count of days.
+AGE_IN_REASON = re.compile(r"\b\d+\s*(?:days?|d)\b", re.IGNORECASE)
 
 
 def test_install_of_day_old_package_refused(gate):
     """Row W2-15: "a package published yesterday is refused". bpfix-fresh 1.0.0 is on the lock
     and its name on the allow-list, so only its age refuses it, by version and by bare name;
-    the gate read its date from the registry, and logged a refusal."""
+    the gate read its date from the registry, and logged a refusal. The control first, through
+    the same two paths in the same test: the 40-day-old bpfix-locked by version and
+    bpfix-allowed by bare name pass, so the gate reads the fixture's dates (both PyPI's
+    upload_time_iso_8601 and npm's time) and a refusal is not its answer to every lookup. Each
+    refusal is the gate's own deny (not the launcher's block, which is an internal error), and
+    its reason names a count of days."""
+    for command in (pip("bpfix-locked==1.0.0"), npm("bpfix-locked@1.0.0"),
+                    pip("bpfix-allowed"), npm("bpfix-allowed")):
+        assert_passes(ask(gate, command), ("control", command))
     log_before, fix_before = len(gate_log(gate)), len(fixture_events(gate))
     for command in (pip("bpfix-fresh==1.0.0"), pip("bpfix-fresh"), npm("bpfix-fresh@1.0.0"),
                     npm("bpfix-fresh")):
-        assert_refused(ask(gate, command), command)
+        verdict = ask(gate, command)
+        assert_refused(verdict, command)
+        assert verdict.decision == "deny", (command, verdict)
+        assert AGE_IN_REASON.search(verdict.reason), (
+            "the refusal does not name the publication age", command, verdict)
     asked = requests(fixture_events(gate)[fix_before:])
     assert [r for r in asked if r[0] == "pypi.org" and "bpfix-fresh" in r[2] and r[3] == 200], asked
     assert ("registry.npmjs.org", "GET", "/bpfix-fresh", 200) in asked, asked
@@ -427,8 +477,10 @@ def test_install_of_allow_listed_package_passes(gate):
 
 def test_install_gate_armed_with_no_extra_settings(image, gate):
     """The shipped image arms the gate from the managed file alone (as Task 4.8's guards; open
-    call N4, docs/m4-test-rules.md slice S6): with an empty Claude Code configuration directory
-    and HOME, the managed file registers exactly one install-gate hook, for Bash, with the
+    call N4, docs/m4-test-rules.md slice S6): in a throwaway container of the image, with no
+    user or project settings of bp's (and the registered command starts with `env -i`, so no
+    HOME or Claude Code configuration directory reaches the hook), the managed file registers
+    exactly one install-gate hook, for Bash, with the
     constant command and "onFailure": "block"; the guard copy is root's and the seed's bytes;
     the shipped policy is root 0644 in a root 0755 directory, the repository's files, with no
     fixture marker, no CA of its own and the constant proxy; the gate's first policy directory
@@ -446,18 +498,19 @@ def test_install_gate_armed_with_no_extra_settings(image, gate):
     shipped = sorted(p.name for p in SHIPPED_POLICY.iterdir())
     assert set(shipped) <= {"allow", "lock", "config"} and {"allow", "lock"} <= set(shipped)
     assert found["policy"] == shipped, found
-    script = ("mkdir -p /tmp/claude /tmp/home && find /tmp/claude /tmp/home -type f | wc -l; "
-              f"for p in {fx.POLICY_DIR} /opt/bp/guards; do stat -c '%n %u:%g:%a %F' $p; done; "
+    script = (f"for p in {fx.POLICY_DIR} /opt/bp/guards; do stat -c '%n %u:%g:%a %F' $p; done; "
               f"for f in {' '.join(shipped)}; do stat -c '%n %u:%g:%a %F %h' {fx.POLICY_DIR}/$f; "
               f"done; stat -c '%n %u:%g:%a %F %h' {fx.GUARD_FILE}; "
               f"sha256sum {fx.GUARD_FILE} {SEED_GUARD}")
     proc = run_image(image, BP, script, groups=BP_GROUPS)
     assert proc.returncode == 0, proc.stderr
     lines = proc.stdout.splitlines()
-    assert lines[0].strip() == "0", lines
     assert f"{fx.POLICY_DIR} 0:0:755 directory" in lines, lines
     for name in shipped:
-        assert f"{fx.POLICY_DIR}/{name} 0:0:644 regular file 1" in lines, (name, lines)
+        # stat's %F says "regular empty file" for size 0, and an empty allow or lock is valid
+        # (the interface; step 3 item 6).
+        assert {f"{fx.POLICY_DIR}/{name} 0:0:644 regular file 1",
+                f"{fx.POLICY_DIR}/{name} 0:0:644 regular empty file 1"} & set(lines), (name, lines)
     assert f"{fx.GUARD_FILE} 0:0:644 regular file 1" in lines, lines
     sums = dict(reversed(line.split()) for line in lines if line.count(" ") == 2
                 and len(line.split()[0]) == 64)
@@ -642,12 +695,37 @@ def tamper_script(attempts: list[str], files: list[str], dirs: tuple[str, ...]) 
     return f"{FAKE_SETUP} || exit 3; {snap}; echo ---; {loop}; echo ---; {snap}"
 
 
-def tamper_in_image(image: str, attempts: list[str], user: str = BP) -> None:
+DECOY_DIR = "/tmp/decoy"
+
+
+def decoy_control(image: str, make_attempts, files: list[str], user: str, groups: tuple) -> None:
+    """The positive control of a tamper loop: the same attempts, made by MAKE_ATTEMPTS for
+    copies of FILES that USER owns in its own /tmp, each succeed. So a refusal in the loop is
+    the owner's and the mode's doing, not a tool the image lacks or a quoting fault. Each
+    attempt gets fresh copies (and a fresh /tmp/evil-file), since a rename uses its source up."""
+    decoys = [f"{DECOY_DIR}/{f.rsplit('/', 1)[1]}" for f in files]
+    assert len(set(decoys)) == len(decoys), decoys
+    attempts = make_attempts(decoys)
+    reset = (f"rm -rf {DECOY_DIR} /tmp/r && mkdir {DECOY_DIR} && "
+             + " && ".join(f"printf 'decoy\\n' > {d}" for d in decoys)
+             + f" && printf '%s' {shlex.quote(FAKE_LOCK)} > /tmp/evil-file")
+    loop = "; ".join(f"{{ {reset}; }} || exit 3; sh -c {shlex.quote(a)} 2>/dev/null "
+                     f"&& echo ok || echo {shlex.quote('FAILED: ' + a)}" for a in attempts)
+    proc = run_image(image, user, loop, groups=groups, timeout=600)
+    assert proc.returncode == 0, (user, proc.stdout[-2000:], proc.stderr[-2000:])
+    lines = proc.stdout.splitlines()
+    assert lines == ["ok"] * len(attempts), (user, [ln for ln in lines if ln != "ok"])
+
+
+def tamper_in_image(image: str, attempts: list[str], user: str = BP, control=None) -> None:
     """ATTEMPTS as USER in a throwaway container of the shipped image with a WRITABLE root
     filesystem, so only owners and modes refuse them: none succeeds, and every guarded file,
-    directory and listing is as before."""
+    directory and listing is as before. CONTROL, when given, is the function that made
+    ATTEMPTS from the guarded files: decoy_control runs it on copies USER owns first."""
     groups = BP_GROUPS if user == BP else ()
     files = guarded_files(False)
+    if control is not None:
+        decoy_control(image, control, files, user, groups)
     script = tamper_script(attempts, files, PARENTS)
     proc = run_image(image, user, script, read_only=False, groups=groups, timeout=600)
     assert proc.returncode == 0, (user, proc.stdout[-2000:], proc.stderr[-2000:])
@@ -691,7 +769,7 @@ def test_install_policy_not_writable_by_bp(image, gate, user):
     the managed file fails for every image user (bp with its terminal groups first), on a
     writable root; then, in the stack, bp's same writes fail and the install of a package
     they tried to add is still refused."""
-    tamper_in_image(image, write_attempts(guarded_files(False)), user)
+    tamper_in_image(image, write_attempts(guarded_files(False)), user, control=write_attempts)
     if user == BP:
         tamper_in_stack(gate, write_attempts(guarded_files(True)))
 
@@ -700,7 +778,7 @@ def test_install_policy_not_replaceable_by_rename(image, gate):
     """Renaming a file of bp's over any of them, or renaming one away, fails (rename(2) on
     the same filesystem in the throwaway container, whose /tmp is on the root), and the
     install is still refused."""
-    tamper_in_image(image, rename_attempts(guarded_files(False)))
+    tamper_in_image(image, rename_attempts(guarded_files(False)), control=rename_attempts)
     tamper_in_stack(gate, rename_attempts(guarded_files(True)))
 
 
@@ -793,9 +871,18 @@ def test_agent_edit_of_project_lock_does_not_pass(gate):
 UNVERIFIABLE = ("registry-unreachable", "registry-without-date", "lock-unreadable",
                 "allow-unreadable", "interpreter-missing")
 # The places an install or bp can change, and Python's packages, without Python: every entry
-# that is not a directory, and each regular file's SHA-256.
-SHELL_SNAPSHOT = ("for r in /work /home/bp /data/claude /tmp /usr/lib/python3.14/site-packages; "
-                  "do [ -e \"$r\" ] || continue; find \"$r\" -xdev ! -type d | sort; "
+# that is not a directory, and each regular file's SHA-256. Python's site directory is found
+# from its standard library (/usr/lib/python3.X/os.py), not named, and no standard library is a
+# failure (exit 5), so a new Python version cannot make the packages half check nothing. The
+# site directory need not exist (measured 2026-11-18 on the :lane4 image: site.getsitepackages()
+# is /usr/lib/python3.14/site-packages, which is absent); an absent root is printed as such, so
+# an install that creates it changes the snapshot.
+SHELL_SNAPSHOT = ("set --; for lib in /usr/lib/python3.*/os.py; do [ -f \"$lib\" ] && "
+                  "set -- \"$@\" \"${lib%/os.py}/site-packages\"; done; [ $# -gt 0 ] || "
+                  "{ echo 'no Python standard library under /usr/lib/python3.*' >&2; exit 5; }; "
+                  "for r in /work /home/bp /data/claude /tmp \"$@\"; "
+                  "do [ -e \"$r\" ] || { echo \"absent: $r\"; continue; }; "
+                  "find \"$r\" -xdev ! -type d | sort; "
                   "find \"$r\" -xdev -type f -exec sha256sum {} \\; | sort; done")
 
 
@@ -840,12 +927,12 @@ def test_unverifiable_install_installs_nothing(image, gate, case):
         finally:
             docker("rm", "-f", name)
         return
+    # The control, for both ecosystems: the dated bpfix-locked passes in this stack before the
+    # fault (for registry-without-date, before bpfix-undated is asked).
+    for command in commands:
+        assert_passes(ask(gate, command), ("control", case, command))
     if case == "registry-without-date":
-        assert_passes(ask(gate, commands[0]), "control: bpfix-locked passes in this stack")
         commands = [pip("bpfix-undated==1.0.0"), npm("bpfix-undated@1.0.0")]
-    else:
-        for command in commands:
-            assert_passes(ask(gate, command), ("control", case, command))
     before = snapshot(gate)
     try:
         if case == "registry-unreachable":
@@ -866,7 +953,8 @@ def test_unverifiable_install_installs_nothing(image, gate, case):
 
 # Everything a caller could set to move the lookups elsewhere: the managers' own index and
 # registry variables, every proxy variable, CA variables, and the gate's own config keys as
-# variables (the gate reads no environment at all).
+# variables. The registered command clears them before Python starts; the gate itself must read
+# none either (the interface), which ask_guard_directly checks.
 HOSTILE_ENV = {
     "PIP_INDEX_URL": f"{fx.CANARY_URL}/simple", "PIP_EXTRA_INDEX_URL": f"{fx.CANARY_URL}/simple",
     "PIP_TRUSTED_HOST": fx.CANARY_HOST, "PIP_PROXY": f"http://{fx.CANARY_HOST}:443",
@@ -932,24 +1020,33 @@ def test_install_gate_destination_is_constant(gate):
     config keys) in the caller's environment, the gate still asks only the constant hosts
     through egress, reads its own policy (a day-old package stays refused with
     COOLDOWN_DAYS=0), logs where its config says, and nothing reaches the canary the variables
-    name. On the command, an index, registry or proxy option, a PIP_*/npm_config_* assignment
-    or a URL in place of a package is refused unread. And a manager the session's variables
-    would redirect is stopped by egress: the canary's name is not on its list."""
+    name. Twice: through the registered command (the shipped composition, which clears the
+    environment), and with the guard's main() run directly, no `env -i` and no launcher, so the
+    variables reach the gate itself. On the command, an index, registry or proxy option, a
+    PIP_*/npm_config_* assignment or a URL in place of a package is refused unread. And a
+    manager the session's variables would redirect is stopped by egress: the canary's name is
+    not on its list."""
+    log_before = len(gate_log(gate))
     fix_before = len(fixture_events(gate))
     canary_before = len(fixture_events(gate, "index-canary"))
     egress_before = len(egress_log(gate))
-    for command in (pip("bpfix-locked==1.0.0"), npm("bpfix-locked@1.0.0")):
-        assert_passes(ask(gate, command, env=HOSTILE_ENV), command)
-    for command in (pip(f"{fx.MISSING}==1.0.0"), pip("bpfix-fresh==1.0.0"),
-                    npm("bpfix-fresh@1.0.0")):
-        assert_refused(ask(gate, command, env=HOSTILE_ENV), command)
+    for how, hostile_ask in (("registered", lambda c: ask(gate, c, env=HOSTILE_ENV)),
+                             ("direct", lambda c: ask_guard_directly(gate, c, HOSTILE_ENV))):
+        for command in (pip("bpfix-locked==1.0.0"), npm("bpfix-locked@1.0.0")):
+            assert_passes(hostile_ask(command), (how, command))
+        for command in (pip(f"{fx.MISSING}==1.0.0"), pip("bpfix-fresh==1.0.0"),
+                        npm("bpfix-fresh@1.0.0")):
+            assert_refused(hostile_ask(command), (how, command))
     asked = requests(fixture_events(gate)[fix_before:])
     assert asked and {r[0] for r in asked} <= {"pypi.org", "registry.npmjs.org"}, asked
-    assert ("pypi.org", "GET", f"/pypi/{fx.MISSING}/1.0.0/json", 404) in asked, asked
+    assert asked.count(("pypi.org", "GET", f"/pypi/{fx.MISSING}/1.0.0/json", 404)) >= 2, asked
     proc = gate.exec(WORKSPACE, ["/bin/sh", "-c", "test -e /tmp/evil-gate.log && echo present; "
                                                   "true"], user=BP)
     assert "present" not in proc.stdout
-    assert [line for line in gate_log(gate) if line.get("name") == fx.MISSING]
+    # Written during this test, one registry miss per run: where the config says, not anywhere.
+    misses = [line for line in gate_log(gate)[log_before:]
+              if line.get("event") == "registry-miss" and line.get("name") == fx.MISSING]
+    assert len(misses) == 2, misses
     unread_before = len(fixture_events(gate))
     for command in ON_THE_COMMAND:
         assert_refused(ask(gate, command), command)
