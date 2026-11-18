@@ -97,8 +97,15 @@ GUARD_TIMEOUT = 30
 # (a set, empty value; each of these reads empty as unset), and PATH pinned, so that neither bp's
 # own settings `env` nor its shell can choose the hook's shell or load code into it. The first
 # six are the spec's (Task 4.7, from governance's scripts/hook_env_wrap.py).
+# The three shell-choosing variables (S6 review): CLAUDE_CODE_SHELL_PREFIX wraps every
+# shell-form hook command (env-vars page), so a prefix that exits 0 would turn a managed guard
+# into no decision; pinned empty. CLAUDE_CODE_SHELL chooses the Bash tool's shell, and a value
+# that is not a working bash or zsh path is ignored (env-vars page), so empty is safe; pinned
+# empty in case it reaches hooks too. SHELL: the docs do not say an empty value is safe, so it is
+# pinned to /bin/sh, which the image has (busybox, build/wolfi-workspace.lock).
 HOOK_ENV = {
     "PATH": "/usr/local/bin:/usr/bin:/bin",
+    "SHELL": "/bin/sh",
     "LD_PRELOAD": "",
     "LD_LIBRARY_PATH": "",
     "LD_AUDIT": "",
@@ -106,6 +113,8 @@ HOOK_ENV = {
     "ENV": "",
     "SHELLOPTS": "",
     "PS4": "",
+    "CLAUDE_CODE_SHELL_PREFIX": "",
+    "CLAUDE_CODE_SHELL": "",
     "PYTHONPATH": "",
 }
 
@@ -371,7 +380,18 @@ def test_env_pins_updates_telemetry_and_the_proxy(settings):
     # PATH holds only root's system directories, and none bp can write (the image build checks
     # /usr; /usr/local/bin holds the claude link).
     assert env["PATH"].split(":") == ["/usr/local/bin", "/usr/bin", "/bin"]
+    # (S6 review) Nothing a lower file sets can wrap or choose the hook's shell.
+    assert env["CLAUDE_CODE_SHELL_PREFIX"] == "" and env["CLAUDE_CODE_SHELL"] == ""
+    assert env["SHELL"] == "/bin/sh"
     assert set(env) == set(EXPECTED["env"])
+
+
+def test_the_pinned_shell_is_one_the_image_has():
+    """SHELL is pinned to /bin/sh, which busybox provides; busybox is in the workspace's apk
+    lock, the one the build installs exactly (install_wolfi_python.sh refuses any other set)."""
+    lock = (REPO_ROOT / "build" / "wolfi-workspace.lock").read_text()
+    assert re.search(r"^busybox=\S+", lock, re.M), "busybox (/bin/sh) is not in the lock"
+    assert HOOK_ENV["SHELL"] == "/bin/sh"
 
 
 def test_the_proxy_constant_is_the_egress_service():

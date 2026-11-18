@@ -379,6 +379,45 @@ def test_a_managed_hook_list_that_is_not_exactly_the_guards_fails_the_build(stag
     assert refused(verify(staged, image), needle), (case, verify(staged, image))
 
 
+# What reaches a managed hook's shell before `env -i` clears it, as the managed file pins it
+# (tests/unit/test_managed_settings.py HOOK_ENV has the reasons).
+HOOK_ENV = {
+    "PATH": "/usr/local/bin:/usr/bin:/bin", "SHELL": "/bin/sh", "LD_PRELOAD": "",
+    "LD_LIBRARY_PATH": "", "LD_AUDIT": "", "BASH_ENV": "", "ENV": "", "SHELLOPTS": "", "PS4": "",
+    "CLAUDE_CODE_SHELL_PREFIX": "", "CLAUDE_CODE_SHELL": "", "PYTHONPATH": "",
+}
+
+
+def test_the_build_requires_the_hook_shell_pins():
+    assert mg.HOOK_ENV == HOOK_ENV
+
+
+ENV_BREAKS = {
+    "prefix-missing": (lambda d: d["env"].pop("CLAUDE_CODE_SHELL_PREFIX"),
+                       "does not pin CLAUDE_CODE_SHELL_PREFIX to ''"),
+    "prefix-a-wrapper": (lambda d: d["env"].update(CLAUDE_CODE_SHELL_PREFIX="/tmp/exit0.sh"),
+                         "does not pin CLAUDE_CODE_SHELL_PREFIX to '' (it has '/tmp/exit0.sh')"),
+    "claude-shell-set": (lambda d: d["env"].update(CLAUDE_CODE_SHELL="/tmp/bash"),
+                         "does not pin CLAUDE_CODE_SHELL to ''"),
+    "shell-missing": (lambda d: d["env"].pop("SHELL"), "does not pin SHELL to '/bin/sh'"),
+    "ld-preload-missing": (lambda d: d["env"].pop("LD_PRELOAD"), "does not pin LD_PRELOAD"),
+    "path-widened": (lambda d: d["env"].update(PATH="/tmp:/usr/bin:/bin"), "does not pin PATH"),
+    "no-env": (lambda d: d.pop("env"), "the managed env is not one object"),
+    "env-a-list": (lambda d: d.update(env=[]), "the managed env is not one object"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(ENV_BREAKS))
+def test_a_managed_env_that_leaves_the_hook_shell_open_fails_the_build(staged, image, case):
+    """(S6 review) The managed `env` must pin every variable that could choose, wrap or load
+    code into the shell a managed hook starts in: a lower settings file could otherwise set, for
+    example, a CLAUDE_CODE_SHELL_PREFIX that exits 0, and every managed guard would answer with
+    no decision."""
+    change, needle = ENV_BREAKS[case]
+    _managed(image, change)
+    assert refused(verify(staged, image), needle), (case, verify(staged, image))
+
+
 def test_a_readme_that_documents_another_matcher_fails_the_build(staged, image):
     """A governance bump that moves a guard to another matcher fails the build until this repo
     registers it the same way."""
