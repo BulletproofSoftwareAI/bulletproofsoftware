@@ -5,6 +5,9 @@ container of the Playwright image on the stack's edge network, installs the lock
 /tmp/pw and runs:
   python3 -I browser_probe.py check BASE PATHS_JSON
   python3 -I browser_probe.py shots BASE SHOTS_JSON
+  python3 -I browser_probe.py setup BASE SETUP_JSON
+Task 3.2: every page needs a session, so the test also streams session.json, the stack's
+session cookie; it is read from that file, never from an argument.
 It prints one JSON object on stdout (screenshots as base64 PNG) and asserts nothing itself:
 the test decides. Every request the browser makes is recorded, so the test can check that all
 of them go to the front door.
@@ -15,6 +18,7 @@ from __future__ import annotations
 import base64
 import json
 import sys
+from pathlib import Path
 
 sys.path.insert(0, "/tmp/pw")
 
@@ -61,10 +65,22 @@ CURRENT = ("(() => { const e = document.querySelector('nav.nav [aria-current=pag
 SIDEWAYS = "[document.documentElement.scrollWidth, document.body.scrollWidth, innerWidth, scrollX]"
 
 
+def context(browser, base: str, **how):
+    """A browser context that carries the stack's session cookie (session.json beside this
+    file), as a browser that signed in would: HttpOnly, SameSite=Strict, for the front
+    door's origin only."""
+    ctx = browser.new_context(**how)
+    session = json.loads(Path(__file__).with_name("session.json").read_text())["bp_session"]
+    if session:
+        ctx.add_cookies([{"name": "bp_session", "value": session, "url": base,
+                          "httpOnly": True, "sameSite": "Strict"}])
+    return ctx
+
+
 def nav_walk(browser, base: str, scheme: str, out: dict) -> dict:
     """At 400 px: the bar before any key, then Tab through every entry of the navigation,
     recording each focused entry and the bar's state at that moment."""
-    ctx = browser.new_context(viewport={"width": 400, "height": 860}, color_scheme=scheme)
+    ctx = context(browser, base, viewport={"width": 400, "height": 860}, color_scheme=scheme)
     page = ctx.new_page()
     watch(page, out)
     page.goto(base + "/", wait_until="networkidle")
@@ -100,7 +116,8 @@ def check(base: str, paths: list[str]) -> dict:
            "band": None, "nav": {}}
     with sync_playwright() as p:
         browser = p.chromium.launch()
-        ctx = browser.new_context(viewport={"width": 1440, "height": 900}, color_scheme="light")
+        ctx = context(browser, base, viewport={"width": 1440, "height": 900},
+                      color_scheme="light")
         ctx.add_init_script(VIOLATIONS)
         page = ctx.new_page()
         watch(page, out)
@@ -149,14 +166,16 @@ def check(base: str, paths: list[str]) -> dict:
         out["violations"] += page.evaluate("window.__bpViolations")
         ctx.close()
 
-        dark = browser.new_context(viewport={"width": 1440, "height": 900}, color_scheme="dark")
+        dark = context(browser, base, viewport={"width": 1440, "height": 900},
+                       color_scheme="dark")
         page = dark.new_page()
         watch(page, out)
         page.goto(base + "/", wait_until="networkidle")
         theme["dark_system"] = [page.evaluate(BACKGROUND), page.text_content("#theme")]
         dark.close()
 
-        narrow = browser.new_context(viewport={"width": 400, "height": 860}, color_scheme="light")
+        narrow = context(browser, base, viewport={"width": 400, "height": 860},
+                         color_scheme="light")
         page = narrow.new_page()
         watch(page, out)
         for path in paths:
@@ -183,8 +202,8 @@ def shots(base: str, plan: list[list]) -> dict:
     with sync_playwright() as p:
         browser = p.chromium.launch()
         for name, path, width, scheme in plan:
-            ctx = browser.new_context(viewport={"width": width, "height": 900}, color_scheme=scheme,
-                                      device_scale_factor=1)
+            ctx = context(browser, base, viewport={"width": width, "height": 900},
+                          color_scheme=scheme, device_scale_factor=1)
             page = ctx.new_page()
             page.on("request", lambda r: out["requests"].append(r.url))
             page.goto(base + path, wait_until="networkidle")
@@ -195,9 +214,54 @@ def shots(base: str, plan: list[list]) -> dict:
     return out
 
 
+# What the setup page's step 2 shows of its QR code: how many there are, their boxes, and
+# whether anything in the document is loaded from an address (an inline <svg> is not).
+QR = ("(() => { const codes = [...document.querySelectorAll('div.qr > svg.qr-code')];"
+      " return {codes: codes.map(e => { const r = e.getBoundingClientRect();"
+      "   return [Math.round(r.width), Math.round(r.height)]; }),"
+      " paths: codes.map(e => e.querySelectorAll('path').length),"
+      " loaded: [...document.querySelectorAll('img, iframe, object, embed, image, use')].length,"
+      " key: (document.querySelector('p.key code') || {textContent: ''}).textContent"
+      "   .replace(/ /g, '').length,"
+      " h1: document.querySelector('h1').textContent.trim(),"
+      " step: document.querySelector('section.entry').dataset.setup}; })()")
+
+
+def setup(base: str, plan: dict) -> dict:
+    """Step 1 of the setup form in a real browser, as a person would: type the password
+    (session.json's setup_password, never an argument) twice and the Ollama address, press
+    Continue. Records every request, what step 2 shows of the QR code, and whether the page
+    scrolls sideways at 400 px. The setup is left unfinished."""
+    out = {"requests": [], "console": [], "violations": [], "status": None, "qr": None,
+           "scroll": None}
+    secret = json.loads(Path(__file__).with_name("session.json").read_text())["setup_password"]
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+        ctx.add_init_script(VIOLATIONS)
+        page = ctx.new_page()
+        watch(page, out)
+        page.goto(base + "/setup", wait_until="networkidle")
+        page.get_by_label("Admin password", exact=True).fill(secret)
+        page.get_by_label("Admin password again", exact=True).fill(secret)
+        page.get_by_label("Ollama address", exact=True).fill(plan["ollama"])
+        with page.expect_navigation(wait_until="networkidle") as nav:
+            page.get_by_role("button", name="Continue").click()
+        out["status"] = nav.value.status
+        page.evaluate("document.fonts.ready.then(() => true)")
+        out["violations"] += page.evaluate("window.__bpViolations")
+        out["qr"] = page.evaluate(QR)
+        page.set_viewport_size({"width": 400, "height": 800})
+        out["scroll"] = page.evaluate(SIDEWAYS)
+        out["qr_narrow"] = page.evaluate(QR)["codes"]
+        browser.close()
+    return out
+
+
 def main() -> int:
     mode, base, arg = sys.argv[1:4]
-    result = check(base, json.loads(arg)) if mode == "check" else shots(base, json.loads(arg))
+    modes = {"check": check, "shots": shots, "setup": setup}
+    result = modes[mode](base, json.loads(arg))
     print(json.dumps(result))
     return 0
 

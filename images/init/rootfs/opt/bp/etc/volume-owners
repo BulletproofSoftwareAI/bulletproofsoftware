@@ -18,3 +18,6 @@ work 7400 7300 0750
 # /state (Task 2.1): firststart's markers and log, as init's uid (firststart runs
 # as it); no other service reads it.
 state 7000 7000 0700
+# /data/bphome (Task 3.1; Milestone 3 spec 2.3): the home app's data, the admin record
+# first of all, as the home app's uid; nothing else reads it.
+bphome-data 7108 7108 0700

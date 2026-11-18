@@ -1,15 +1,16 @@
 """Task 1.7 S1 against the running stack: the home app's probe-only store credentials.
 
-Plan Revision 6, calls 1 and 8. -front mounts /secrets/bphome only: copies of the
+Plan Revision 6, calls 1 and 8. The home app's container (bphome since Milestone 3,
+slice S1; front, Caddy alone, mounts no secret) mounts /secrets/bphome only: copies of the
 Postgres bp_health and Valkey health passwords, and the read-only Qdrant token
 init derives from Qdrant's key. Each credential must do exactly what a light's
 function-level probe needs and nothing more, and its value must never reach an
 argv, an environment, a log line or an image layer.
 
-The Valkey and Qdrant probes run from the -front container, with the files it
+The Valkey and Qdrant probes run from bphome's container, with the files it
 mounts, over the internal network: the position the home app probes from. The
 Postgres probe runs from a throwaway container of the postgres service on the
-same network, because -front has no Postgres client yet (pg8000 arrives with the
+same network, because that container had no Postgres client yet (pg8000 arrives with the
 home app); it reads the password from postgres's own directory, and
 test_shared_secret_copies_match pins that -front's copy is the same value.
 """
@@ -23,11 +24,27 @@ import json
 
 import pytest
 
+from compose_harness import REPO_ROOT
+
 pytestmark = pytest.mark.container
+
+
+def secrets_in_place() -> str:
+    """The init healthcheck's line when every secret is in place. It counts one file per
+    row of init's three tables: secrets (generated), shared-secrets (copies) and
+    derived-secrets. Read from the tables, so a milestone that adds a row (Milestone 3:
+    "bphome session-key", the 17th) does not leave a stale number here; the rows
+    themselves are pinned by tests/unit/test_compose_config.py."""
+    etc = REPO_ROOT / "images" / "init" / "rootfs" / "opt" / "bp" / "etc"
+    rows = [line for table in ("secrets", "shared-secrets", "derived-secrets")
+            for line in (etc / table).read_text().splitlines()
+            if line.strip() and not line.strip().startswith("#")]
+    assert len(rows) >= 17, len(rows)
+    return f"healthcheck: ok: {len(rows)} secrets in place\n"
 
 SECRET = "/opt/bp/lib/secret"
 
-# Runs in -front with `python3 -I -c`: only code in the argv. It reads the probe
+# Runs in bphome's container with `python3 -I -c`: only code in the argv. It reads the probe
 # credentials from /secrets/bphome and the test-only inputs (Qdrant's API key for
 # the admin set-up calls, and a token the test signed with an expiry in the past)
 # from stdin as JSON. It prints one JSON object of results, never a credential.
@@ -186,8 +203,8 @@ def test_probe_credentials_are_least_privilege(stack):
                                                  "{print $3}' /proc/mounts"])
     assert mounts.stdout.strip() == "tmpfs", mounts
 
-    # Valkey and Qdrant, from -front with the files it mounts.
-    front = stack.exec("front", ["python3", "-I", "-c", FRONT_PROBES],
+    # Valkey and Qdrant, from bphome's container with the files it mounts.
+    front = stack.exec("bphome", ["python3", "-I", "-c", FRONT_PROBES],
                        stdin=json.dumps({"api_key": api_key, "expired": expired_token(api_key)}))
     assert front.returncode == 0, front.stderr
     out = json.loads(front.stdout)
@@ -235,7 +252,7 @@ def test_probe_credentials_are_least_privilege(stack):
     logs = stack.logs()
     for label, value in values.items():
         assert value not in logs, f"{label} appears in the stack's logs"
-    for service in ("postgres", "valkey", "qdrant", "front"):
+    for service in ("postgres", "valkey", "qdrant", "bphome", "front"):
         data = proc_data(stack, service)
         for label, value in values.items():
             assert value not in data, f"{label} is in a process argv or environment of {service}"
@@ -243,7 +260,8 @@ def test_probe_credentials_are_least_privilege(stack):
 
 def test_shared_secret_copies_match(stack):
     """Plan Revision 6, call 8: each copy equals its source, the init healthcheck says
-    so, -front sees only its own directory, and a rotated source is followed."""
+    so, bphome's container sees only its own directory (front sees none), and a rotated
+    source is followed."""
     stack.wait_healthy()
     script = ('S=/opt/bp/lib/secret; while read -r from name to; do '
               'case $from in ""|"#"*) continue ;; esac; '
@@ -263,7 +281,7 @@ def test_shared_secret_copies_match(stack):
         # Task 2.7, plan Revision 8 call 5: a2a-gateway's copy for its audit sink.
         "event-router/token a2a-gateway/event-router-token same"]
     health = stack.run("init", [], entrypoint="/opt/bp/bin/healthcheck")
-    assert (health.returncode, health.stdout) == (0, "healthcheck: ok: 16 secrets in place\n"), health
+    assert (health.returncode, health.stdout) == (0, secrets_in_place()), health
     # firststart sees only its own directory, with its own group (it is a one-shot, so a
     # throwaway container of the service is listed).
     listing = stack.run("firststart", ["-c", "ls /secrets; echo --; ls /secrets/firststart; "
@@ -273,14 +291,17 @@ def test_shared_secret_copies_match(stack):
         ["firststart"], ["postgres-bp-health", "postgres-superuser", "qdrant-api-key"],
         ["7000", "7007"]], listing.stdout
 
-    listing = stack.exec("front", ["sh", "-c", "ls /secrets; echo --; ls /secrets/bphome; "
-                                               "echo --; id -G"])
+    listing = stack.exec("bphome", ["sh", "-c", "ls /secrets; echo --; ls /secrets/bphome; "
+                                                "echo --; id -G"])
     assert listing.returncode == 0, listing.stderr
     dirs, files, groups = (part.split() for part in listing.stdout.split("--\n"))
     assert dirs == ["bphome"], listing.stdout
     assert files == ["postgres-bp-health", "project-state-token", "qdrant-token",
-                     "valkey-health"], listing.stdout
-    assert groups == ["7200", "7005"], listing.stdout
+                     "session-key", "valkey-health"], listing.stdout
+    assert groups == ["7108", "7005"], listing.stdout
+    # front, Caddy alone, has no secrets directory at all and only its own group.
+    listing = stack.exec("front", ["sh", "-c", "ls -d /secrets 2>/dev/null; echo --; id -G"])
+    assert listing.stdout.split("--\n") == ["", "7200\n"], listing.stdout
 
     # Rotate a source; the next init run follows it and the copies match again.
     rotate = stack.run("init", ["-c", "f=/secrets/valkey/health; chmod 0640 $f && "
@@ -303,4 +324,4 @@ def test_shared_secret_copies_match(stack):
     assert [part.split() for part in listing.stdout.split("--\n")] == [
         ["project-state"], ["token"], ["7300", "7006"]], listing.stdout
     health = stack.run("init", [], entrypoint="/opt/bp/bin/healthcheck")
-    assert (health.returncode, health.stdout) == (0, "healthcheck: ok: 16 secrets in place\n"), health
+    assert (health.returncode, health.stdout) == (0, secrets_in_place()), health

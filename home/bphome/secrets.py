@@ -1,7 +1,7 @@
 """Read the probe credentials under /secrets/bphome (plan Revision 6, call 1).
 
-The folder is the secrets volume's bphome subpath, mounted read-only into -front
-with group 7005; init writes each file 0440 with that group (images/init's
+The folder is the secrets volume's bphome subpath, mounted read-only into bphome's
+container with group 7005; init writes each file 0440 with that group (images/init's
 lib/secret). Files are read at every use, so a regenerated value is picked up
 without a restart. Every read goes through secretfile.py, the stack's one secret
 reader (a byte-identical copy of images/init's lib/secretfile.py, step A review 4):

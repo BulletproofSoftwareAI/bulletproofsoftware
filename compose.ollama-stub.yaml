@@ -1,0 +1,32 @@
+# Test override: a stand-in for the user's Ollama (Milestone 3 spec, slices S3 and S5).
+#
+#   docker compose --env-file dev.env -f compose.yaml -f compose.test.yaml \
+#     -f compose.ollama-stub.yaml ...
+#
+# tests/container/test_setup.py drives the real setup form against it. Never part of an
+# install: nothing but the container tests names this file.
+#
+# - ollama-stub runs tests/container/ollama_stub.py (standard library only) with the
+#   Python of the locally built init image, as init's uid, read-only, with no capability.
+#   The script is the one host file mounted, read-only.
+# - It joins edge and nothing else: the network the home app's Ollama check leaves by
+#   (compose.yaml, bphome). The check allows it because it is not one of the stack's own
+#   services (home/bphome/ollama.py, STACK_NAMES).
+# - It lists one model that no component requires, so the setup page shows the pull line
+#   of every required model.
+
+services:
+  ollama-stub:
+    image: ${BP_INIT_IMAGE:?use --env-file dev.env}
+    pull_policy: never
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-ollama-stub
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    init: true
+    user: "7000:7000"
+    entrypoint: ["python3", "-I", "/stub/ollama_stub.py", "11434", "example-model:1b"]
+    volumes:
+      - {type: bind, source: ./tests/container/ollama_stub.py, target: /stub/ollama_stub.py, read_only: true}
+    networks: [edge]

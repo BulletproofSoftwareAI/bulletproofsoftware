@@ -99,15 +99,18 @@ services:
       - {type: volume, source: event-router-data, target: /mnt/volumes/event-router-data, read_only: true}
       - {type: volume, source: work, target: /mnt/volumes/work, read_only: true}
       - {type: volume, source: state, target: /mnt/volumes/state, read_only: true}
+      - {type: volume, source: bphome-data, target: /mnt/volumes/bphome-data, read_only: true}
 
   # firststart (Task 2.1): the second one-shot, on the init image. `init stores`
   # runs each store step (/opt/bp/lib/firststart-stores/NN-<name>.sh) once and
   # marks it done in /state/firststart (markers and a log); a marked step is
   # skipped unless its .check fails, so a replaced store volume gets its role or
   # collection back on the next up. It runs after init and once Postgres and
-  # Qdrant are healthy; front, and each service that uses a store, waits for it
-  # to complete, so 8080 does not answer on a half-initialised stack. A hand
-  # `docker start` of front skips that wait (a known limit until Task 3.1).
+  # Qdrant are healthy. Only a service that uses a store waits for it to
+  # complete (none is built yet). The home app and the front door do not (Task
+  # 3.1): they start beside it, and until every store step is marked done and an
+  # admin exists the home app answers /setup, with first start's progress, and
+  # nothing else (home/bphome/gate.py), however its container was started.
   firststart:
     <<: *hardening
     image: ${BP_INIT_IMAGE:?use --env-file images.lock for a release or --env-file dev.env for a local build}
@@ -319,6 +322,9 @@ services:
   # event-router (Task 1.5) in its own container (plan Revision 8): the router on
   # 127.0.0.1:8085 inside it, reached only through its gateway's relay on :8180, by
   # front (Caddy's /api/event-router/*) and by a2a-gateway (its audit events, Task 2.7).
+  # bphome is allowed for the light: the home app reads the gateway's health on :8099,
+  # and the one allow list covers both listeners (as it did while the home app shared
+  # front's container).
   # Its database, the DLQ and routing log, is on event-router-data. It holds the role's
   # one build: key; every other Python service's container runs the same image (the step
   # B checklist).
@@ -330,14 +336,16 @@ services:
       # bpinit: the one copy of the secret helper and placeholder list.
       # bpcomponents: component sources staged at their components.lock commits
       # (python3 build/stage_component.py event-router; git-ignored).
+      # bphome: the home app's package and its lock (home/requirements.txt).
       additional_contexts:
         bpbuild: ./build
         bpinit: ./images/init/rootfs
         bpcomponents: ./.build/components
+        bphome: ./home
     container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-event-router
     user: "7100:7100"
     group_add: ["7004"]
-    environment: {BP_SERVICE: event-router, BP_GATEWAY_FORWARD: "8180:8085", BP_GATEWAY_ALLOW: "front,a2a-gateway"}
+    environment: {BP_SERVICE: event-router, BP_GATEWAY_FORWARD: "8180:8085", BP_GATEWAY_ALLOW: "front,bphome,a2a-gateway"}
     volumes:
       - {type: volume, source: event-router-data, target: /data/event-router}
       - {type: volume, source: secrets, target: /secrets/event-router, read_only: true, volume: {subpath: event-router}}
@@ -345,7 +353,8 @@ services:
 
   # a2a-gateway (Task 2.7) in its own container (plan Revision 8): the agent gateway on
   # 127.0.0.1:8100 inside it, reached only through its gateway's relay on :8180, by front
-  # (Caddy's keyed /api/a2a-gateway/ routes). It keeps no state on disk (jobs live in
+  # (Caddy's keyed /api/a2a-gateway/ routes); bphome is allowed for the light, as for
+  # event-router. It keeps no state on disk (jobs live in
   # memory), so it has no volume. Its secrets directory holds its API key and init's
   # copy of event-router's token, for the audit events it sends to event-router:8180.
   a2a-gateway:
@@ -353,9 +362,58 @@ services:
     container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-a2a-gateway
     user: "7101:7101"
     group_add: ["7008"]
-    environment: {BP_SERVICE: a2a-gateway, BP_GATEWAY_FORWARD: "8180:8100", BP_GATEWAY_ALLOW: "front"}
+    environment: {BP_SERVICE: a2a-gateway, BP_GATEWAY_FORWARD: "8180:8100", BP_GATEWAY_ALLOW: "front,bphome"}
     volumes:
       - {type: volume, source: secrets, target: /secrets/a2a-gateway, read_only: true, volume: {subpath: a2a-gateway}}
+    depends_on: {<<: *after-init}
+
+  # bphome (Task 1.7), the home app, in its own container since Milestone 3 (slice S1;
+  # owner ruling 2026-11-15: split Caddy and the dashboard app): a service of the
+  # -python-services image like the others, on 127.0.0.1:8001 inside it, reached only
+  # through its gateway's relay on :8180, and only by front (Caddy sends it the home
+  # routes). It reads its own gateway's health on loopback for its own light.
+  bphome:
+    <<: *python-service
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-bphome
+    user: "7108:7108"
+    # bphome's secrets (plan Revision 6, calls 1 and 8): copies of the probe-only store
+    # passwords and of the exporter's token, and the derived read-only Qdrant token,
+    # nothing else. The collector reads them for the lights and the band; the page never
+    # carries them (tests/container/test_home.py).
+    group_add: ["7005"]
+    environment: {BP_SERVICE: bphome, BP_GATEWAY_FORWARD: "8180:8001", BP_GATEWAY_ALLOW: "front"}
+    # The first-start light (plan Revision 8, step A) and the setup gate (Task 3.1) read
+    # the store steps' markers that firststart writes: the second mount is that one
+    # directory of the state volume, read-only (the root, 0700, stays out of reach; the
+    # log is 0600). /healthz is never 200, and no page but /setup answers, until every
+    # store step of this release is marked done. Docker refuses to start a container
+    # whose subpath does not exist (docs/base-images.md R8-9), and bphome now starts
+    # before firststart has run, so the init image carries the directory at init's own
+    # mount point and Docker copies it into the empty volume when init first mounts it
+    # (verified 2026-11-17: docs/base-images.md, "The gate").
+    # bphome-data (Task 3.1, Milestone 3 spec 2.3): the home app's own data, /data/bphome,
+    # root 7108:7108 mode 0700 (volume-owners). It holds the admin record, admin.json:
+    # setup is complete when it exists. Only this container mounts it read-write.
+    volumes:
+      - {type: volume, source: secrets, target: /secrets/bphome, read_only: true, volume: {subpath: bphome}}
+      - {type: volume, source: state, target: /state/firststart, read_only: true, volume: {subpath: firststart}}
+      - {type: volume, source: bphome-data, target: /data/bphome}
+    # internal: the stores and the service gateways the lights probe, and front, which the
+    # front light asks. work: the project-state exporter in -workspace, and nothing else
+    # (plan Revision 6, call 19). edge (Task 3.3, Milestone 3 spec 2.5): the one network
+    # with a way out, for the setup form's Ollama check and nothing else; internal and
+    # work have none. The check refuses loopback, link-local and this stack's own
+    # services (home/bphome/ollama.py). bphome publishes no port on it.
+    networks: [edge, internal, work]
+    # The address the setup form suggests, http://host.docker.internal:11434: Docker
+    # Desktop knows the name by itself; on Linux this line gives it the host's gateway
+    # address (spec F6).
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    # The home app waits for init alone (Task 3.1): it answers while first start runs,
+    # so /setup can show its progress, and its own gate, not the start order, keeps
+    # every other page closed until first start and setup are done (Review Focus 1).
+    # It waits for no service (plan Revision 8, call 7): one broken service must not
+    # keep the dashboard, and that service's red light, out of sight.
     depends_on: {<<: *after-init}
 
   workspace:
@@ -378,11 +436,14 @@ services:
     group_add: ["7006"]
     tmpfs:
       - /tmp
+    # Who may ask the exporter: the home app's container (Milestone 3, slice S1; the
+    # exporter's own default is front, where the home app ran before).
+    environment: {BP_STATE_ALLOW: bphome}
     volumes:
       - {type: volume, source: work, target: /work, read_only: true}
       - {type: volume, source: secrets, target: /secrets/project-state, read_only: true, volume: {subpath: project-state}}
-    # Only the dedicated internal network "work", which -front also joins; the
-    # exporter answers only front's address and its own loopback.
+    # Only the dedicated internal network "work", which bphome also joins; the
+    # exporter answers only bphome's address and its own loopback.
     networks: [work]
     depends_on:
       <<: *after-init
@@ -399,59 +460,43 @@ services:
       # build/check_arch.sh, the architecture guard every Dockerfile runs first.
       additional_contexts:
         bpbuild: ./build
-        # bphome: the home app's package and its lock (home/requirements.txt).
-        bphome: ./home
     container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-front
+    # Caddy alone since Milestone 3 (slice S1): the home app runs in bphome's container.
+    # So this container holds no secret (no secret group, no mount of the secrets
+    # volume) and mounts no volume at all.
     user: "7200:7200"
-    # bphome's secrets (Task 1.7, plan Revision 6, calls 1 and 8): copies of the
-    # probe-only store passwords and the derived read-only Qdrant token, nothing
-    # else. The home app's collector reads them for the store lights; the page
-    # never carries them (tests/container/test_home.py).
-    group_add: ["7005"]
+    # No s6 here any more, so Docker's own init is PID 1, as in every service container.
+    init: true
     ports:
       - "127.0.0.1:${BP_FRONT_PORT:-8080}:8080"
-    # s6-overlay runs Caddy and bphome as 7200 (plan Revision 6, call 3) and keeps
-    # its whole runtime state in /run, so the tmpfs carries that uid (a plain tmpfs
-    # is root 755: s6 cannot start). It must also be exec: s6-overlay v3 builds its
-    # runtime tree under /run and its stage0 execs /run/s6/basedir/bin/init, which
-    # Docker's default noexec refuses ("Permission denied", found 2026-11-08). The
-    # trade-off: a /run that is both writable and exec gives uid 7200 a plain path
-    # for running a native binary it writes there. It could already do that
-    # without the path, through memfd_create, so this removes a hurdle rather than
-    # adding an ability. Kept to /run only, 0700 and owned by 7200; /tmp stays
-    # noexec. Since plan Revision 8 this is the stack's only exec tmpfs.
+    # /tmp only, noexec (Docker's default): Caddy's config and data directories point
+    # there. The exec /run that s6-overlay needed went with it; no tmpfs in the stack
+    # is exec now.
     tmpfs:
-      - /run:uid=7200,gid=7200,mode=0700,exec
       - /tmp
-    # The first-start light (plan Revision 8, step A) reads the store steps' markers that
-    # firststart writes: this mount is that one directory of the state volume, read-only
-    # (the root, 0700, stays out of reach; the log is 0600). /healthz is never 200 until
-    # every store step of this release is marked done, even when front is started by
-    # hand. Before first start has ever run the directory does not exist, and Docker
-    # refuses to start front at all (measured 2026-11-16, docs/base-images.md R8-9).
-    volumes:
-      - {type: volume, source: secrets, target: /secrets/bphome, read_only: true, volume: {subpath: bphome}}
-      - {type: volume, source: state, target: /state/firststart, read_only: true, volume: {subpath: firststart}}
-    # work: the project-state exporter in -workspace, and nothing else (call 19).
-    networks: [edge, internal, work]
-    # The front door opens only after first start (Review Focus 1) and waits for no
-    # service (plan Revision 8, call 7): one broken service must not keep the
-    # dashboard, and that service's red light, out of sight.
+    # edge: the published port. internal: the containers Caddy relays to (bphome,
+    # event-router, a2a-gateway), each through its own gateway. Not work.
+    networks: [edge, internal]
+    # Caddy opens the port once the home app answers, so 8080 does not show a 502 while
+    # the stack starts. That is before first start has finished (Task 3.1): the port
+    # answers /setup's progress page, and Caddy asks the home app before it relays
+    # anything else (the Caddyfile). It waits for no other service (plan Revision 8,
+    # call 7).
     depends_on:
       <<: *after-init
-      firststart:
-        condition: service_completed_successfully
+      bphome:
+        condition: service_healthy
     healthcheck:
       <<: *health
-      # The image's check asks /healthz/front: Caddy answers and bphome's
-      # collector is running. /healthz stays the whole stack's answer.
+      # The image's check asks /healthz/front, which Caddy answers itself: this
+      # container's own job. /healthz stays the whole stack's answer.
       test: ["CMD", "/opt/bp/bin/healthcheck"]
 
 networks:
   edge: {}
   internal:
     internal: true
-  # The exporter's network (Task 1.8): -front and -workspace only.
+  # The exporter's network (Task 1.8): bphome (the home app) and -workspace only.
   work:
     internal: true
 
@@ -464,3 +509,5 @@ volumes:
   work: {}
   # firststart's markers and log (Task 2.1): written by firststart only.
   state: {}
+  # The home app's data (Task 3.1): the admin record. Written by bphome only.
+  bphome-data: {}
