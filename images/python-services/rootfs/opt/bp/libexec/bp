@@ -1,0 +1,26 @@
+#!/opt/bp/bphome/venv/bin/python3 -I
+"""bp status: print every light of the home page (plan Task 8.2).
+
+Run in the home app's container, as its own user (what `docker compose exec` does):
+
+    docker compose exec -T bphome /opt/bp/libexec/bp status
+
+One line per light, `<name>: <colour> (<reason>)`, from the same table, sources and view as
+the page. The code is /opt/bp/bphome/app/bphome/status.py. backup, restore and doctor are
+not here: they are one-shots of the init image (docker compose --profile tools run --rm
+backup | restore | doctor; /opt/bp/bin/bp there).
+
+Exit codes: 0 every light is green; 1 one is not; 2 not called as the usage says, or the
+lights could not be read.
+"""
+
+from __future__ import annotations
+
+import sys
+
+sys.path.insert(0, "/opt/bp/bphome/app")
+
+from bphome.status import main  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv, sys.stdout, sys.stderr))
