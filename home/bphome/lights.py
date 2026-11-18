@@ -72,6 +72,11 @@ LIGHTS: tuple[LightSpec, ...] = (
     LightSpec("memory-dashboard", "Memory dashboard", "memory-dashboard",
               "Run docker compose logs memory-dashboard to see why, then docker compose up -d "
               "memory-dashboard"),
+    # memory's relay to the user's Ollama (Task 2.2, M10), in its own container since the
+    # merge of Milestone 3: green on or off (off is the default, no BP_OLLAMA_URL).
+    LightSpec("ollama-relay", "Ollama relay", "ollama-relay",
+              "Run docker compose logs ollama-relay to see why, then docker compose up -d "
+              "ollama-relay"),
     LightSpec("workspace", "Workspace", "workspace",
               "Run docker compose logs workspace to see why, then docker compose up -d "
               "workspace"),

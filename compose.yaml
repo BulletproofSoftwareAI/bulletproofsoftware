@@ -469,7 +469,7 @@ services:
   # Its launcher (/opt/bp/libexec/memory-serve) holds every setting memory reads as a
   # constant: its credentials only as *_FILE from its own directory (its Postgres password,
   # its governance key, init's copy of Qdrant's key), Rekor off, Ollama only through
-  # front:11434. The proof engine's database and key pair are on memory-data. It holds
+  # ollama-relay:8180. The proof engine's database and key pair are on memory-data. It holds
   # the role's one build: key, and waits for memory-setup, so its check (the
   # initialiser's --check of both stores) is red until the setup has completed.
   memory:
@@ -536,7 +536,7 @@ services:
   # (/opt/bp/libexec/memory-dashboard-serve) holds every setting the dashboard reads as a
   # constant: its credentials only as *_FILE from its own directory (its session secret and
   # read token, init's copy of memory's Postgres password, the derived read-only Qdrant
-  # token), the Memgraph probe off, Ollama only through front:11434. It writes no file, so
+  # token), the Memgraph probe off, Ollama only through ollama-relay:8180. It writes no file, so
   # it has no volume. It waits for memory-setup, which makes the schema it reads.
   memory-dashboard:
     <<: *python-service
@@ -556,6 +556,25 @@ services:
         condition: service_completed_successfully
       memory-setup:
         condition: service_completed_successfully
+
+  # ollama-relay (Task 2.2, M10; owner ruling: memory's only outbound path is to Ollama) in
+  # its own container since the merge of Milestone 3 (decision made autonomously on
+  # 2026-11-18, pending the owner's review; docs/design.md): front is Caddy alone, so the
+  # relay that was front's third s6 longrun is the one service of this container. The relay
+  # on 127.0.0.1:11434 inside it, reached only through its gateway's relay on :8180, by
+  # memory and memory-dashboard (http://ollama-relay:8180, a constant of their launchers)
+  # and by bphome, for its light. It holds no secret and keeps no state, so it mounts
+  # nothing. BP_OLLAMA_URL is the user's Ollama: http:// or https://, a host and a port, set
+  # in the file given to --env-file (no settings page); empty, the default, the relay is off
+  # and dials nothing. edge is its way out; host.docker.internal resolves as for bphome.
+  ollama-relay:
+    <<: *python-service
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-ollama-relay
+    user: "7109:7109"
+    environment: {BP_SERVICE: ollama-relay, BP_GATEWAY_FORWARD: "8180:11434", BP_GATEWAY_ALLOW: "bphome,memory,memory-dashboard", BP_OLLAMA_URL: "${BP_OLLAMA_URL:-}"}
+    networks: [edge, internal]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    depends_on: {<<: *after-init}
 
   # bphome (Task 1.7), the home app, in its own container since Milestone 3 (slice S1;
   # owner ruling 2026-11-15: split Caddy and the dashboard app): a service of the

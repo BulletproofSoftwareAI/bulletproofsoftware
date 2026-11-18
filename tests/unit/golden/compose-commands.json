@@ -1090,6 +1090,72 @@
         }
       ]
     },
+    "ollama-relay": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": null,
+      "container_name": "bulletproofsoftware-ollama-relay",
+      "depends_on": {
+        "init": {
+          "condition": "service_completed_successfully",
+          "required": true
+        }
+      },
+      "entrypoint": null,
+      "environment": {
+        "BP_GATEWAY_ALLOW": "bphome,memory,memory-dashboard",
+        "BP_GATEWAY_FORWARD": "8180:11434",
+        "BP_OLLAMA_URL": "",
+        "BP_SERVICE": "ollama-relay"
+      },
+      "extra_hosts": [
+        "host.docker.internal=host-gateway"
+      ],
+      "healthcheck": {
+        "interval": "10s",
+        "retries": 6,
+        "start_period": "30s",
+        "test": [
+          "CMD",
+          "/opt/bp/bin/healthcheck"
+        ],
+        "timeout": "5s"
+      },
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-python-services:dev",
+      "init": true,
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "environment",
+        "extra_hosts",
+        "healthcheck",
+        "image",
+        "init",
+        "networks",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user"
+      ],
+      "networks": {
+        "edge": null,
+        "internal": null
+      },
+      "read_only": true,
+      "restart": "unless-stopped",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7109:7109"
+    },
     "postgres": {
       "cap_drop": [
         "ALL"

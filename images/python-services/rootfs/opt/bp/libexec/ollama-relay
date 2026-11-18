@@ -1,25 +1,36 @@
 #!/usr/bin/python3 -I
-"""ollama-relay: the stack's one way out, to the user's Ollama (Task 2.2, M10; owner ruling).
+"""ollama-relay: memory's and memory-dashboard's way out, to the user's Ollama (Task 2.2, M10;
+owner ruling; its own container since the merge of Milestone 3, 2026-11-18).
 
-Every own container but front is on the internal network only, and Ollama is the user's,
-outside the stack. front, also on the edge network, relays exactly one address: the
-operator's BP_OLLAMA_URL. Inside the stack it is http://front:11434, the constant OLLAMA_URL
-of memory's and memory-dashboard's launchers. Empty (the default) or refused, the relay is
-off: nothing listens, the process stays up (s6 does not restart it in a loop) and one line
-says why.
+memory and memory-dashboard are on the internal network only, and Ollama is the user's,
+outside the stack. This relay, the one service of the ollama-relay container (the
+-python-services image, uid 7109, started by stack-gateway, no secret mounted), is also on
+the edge network and relays exactly one address: the operator's BP_OLLAMA_URL. It listens
+on 127.0.0.1:11434 in its own container; the stack reaches it only through its gateway,
+http://ollama-relay:8180, the constant OLLAMA_URL of memory's and memory-dashboard's
+launchers. Until Milestone 3 it was an s6 longrun in front; front is Caddy alone now (the
+decision and the options it was chosen over: docs/design.md, the containers table).
 
-The setting. Only this process reads it, from s6-overlay's copy of the container environment
-(SETTING, a constant path; the run script starts this script with an empty environment, and
-s6 gives caddy and bphome no copy of the container environment either). It must be
-http:// or https://, a host and a port, nothing else: no user name or password, no path but
-"/", no query or fragment. The host may not be a name of the stack (STACK_NAMES, compose's
-services), localhost, a loopback, unspecified, multicast or link-local address (cloud
-metadata answers on link-local). No refusal repeats the value. Task 3.3's setup page will
-write it.
+The setting. This process reads one variable, BP_OLLAMA_URL (SETTING), once at start, and
+then empties its own environment. It must be http:// or https://, a host and a port,
+nothing else: no user name or password, no path but "/", no query or fragment. The host may
+not be a name of the stack (STACK_NAMES, compose's services), localhost, a loopback,
+unspecified, multicast or link-local address (cloud metadata answers on link-local). No
+refusal repeats the value. Empty (the default) or refused, the relay is off: it still
+listens, so its gateway's checks see it run, answers its status route "off" and every other
+request 503 with a fixed body, dials nothing, and one line says why. The setup page's
+Ollama address (bphome's ollama.json) is a separate setting this relay does not read.
 
-The callers. A connection is served only when it comes from an address that memory or
-memory-dashboard (ALLOW, Revision 8's compose names) resolves to at that moment; anyone else
-is closed with no answer and one log line.
+The callers. stack-gateway is the container's one listener on the network: it lets in only
+the containers its BP_GATEWAY_ALLOW names (memory and memory-dashboard, which call Ollama,
+and bphome, which reads every gateway's health for its light) and relays them to this
+loopback port. So a connection is served only when it comes from loopback (PEER_RULE): the
+gateway's relay or this container's own check; anyone else is closed with no answer and one
+log line.
+
+The status route. GET /relay/status (STATUS_PATH) is answered here, never forwarded: 200
+with "ollama-relay: on" or "ollama-relay: off" and nothing else, for the container's
+data/check and its gateway's relay probe.
 
 The requests. One request per connection, HTTP/1.x, only Ollama's API routes memory and
 its dashboard use (ROUTES), with a Content-Length body of at most MAX_BODY (no chunked
@@ -36,7 +47,8 @@ one that a stack name resolves to, or that the address rules refuse, is never di
 https upstream is verified against the image's CA bundle. A refused route is 403, a request
 the relay will not read 400, 411 or 413, an unreachable Ollama 502, each with a fixed body.
 
-Nothing here reads a secret: the home app's credentials directory is never opened.
+Nothing here reads a secret: its container mounts none, and the relay sends no
+credential anywhere.
 """
 
 from __future__ import annotations
@@ -53,15 +65,21 @@ import sys
 import urllib.parse
 from typing import NamedTuple
 
-SETTING = "/run/s6/container_environment/BP_OLLAMA_URL"
-LISTEN = ("0.0.0.0", 11434)
+SETTING = "BP_OLLAMA_URL"
+LISTEN = ("127.0.0.1", 11434)
+# Who calls Ollama through the relay: the gateway's BP_GATEWAY_ALLOW names them (with bphome,
+# for the light); compose.yaml and tests/unit/test_ollama_relay.py keep the two in step.
 ALLOW = ("memory", "memory-dashboard")
-# Every compose service of the stack (tests/unit/test_front_ollama_relay.py keeps it equal to
+PEER_RULE = "loopback only: the container's gateway and its own check"
+STATUS_PATH = "/relay/status"
+STATUS_ON = b"ollama-relay: on\n"
+STATUS_OFF = b"ollama-relay: off\n"
+# Every compose service of the stack (tests/unit/test_ollama_relay.py keeps it equal to
 # compose.yaml's), so the relay can never become a way from memory to another part of it.
 STACK_NAMES = frozenset({"init", "firststart", "postgres", "qdrant", "valkey", "event-router",
                          "a2a-gateway", "runtime-security", "metrics-engine", "compliance",
                          "docs-portal", "memory", "memory-setup", "memory-dashboard",
-                         "workspace", "front"})
+                         "ollama-relay", "bphome", "workspace", "front"})
 ROUTES = frozenset({("GET", "/api/tags"), ("GET", "/api/version"), ("POST", "/api/show"),
                     ("POST", "/api/embed"), ("POST", "/api/embeddings"),
                     ("POST", "/api/generate")})
@@ -88,6 +106,7 @@ CONTENT_LENGTH = re.compile(r"[0-9]{1,10}")
 MEDIA_GRAMMAR = {"content-type": re.compile(_MEDIA),
                  "accept": re.compile(rf"{_MEDIA}(?:[ \t]*,[ \t]*{_MEDIA})*")}
 FIX = "the relay forwards only Ollama's API"
+OFF = "the relay is off: no usable Ollama address is set (BP_OLLAMA_URL)"
 
 
 def log(msg: str) -> None:
@@ -108,7 +127,7 @@ def forbidden_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> str | Non
     if mapped is not None:
         ip = mapped
     if ip.is_loopback:
-        return "a loopback address, front's own"
+        return "a loopback address, the relay's own"
     if ip.is_link_local:
         return "a link-local address"
     if ip.is_unspecified or ip.is_multicast:
@@ -165,7 +184,8 @@ def parse_url(value: str) -> Upstream:
                 raise ValueError("BP_OLLAMA_URL has a host that is neither a name nor an "
                                  "address") from None
     if host == "localhost" or host.endswith(".localhost") or (ip is not None and ip.is_loopback):
-        raise ValueError(f"BP_OLLAMA_URL names {host}, front's own loopback, not an external Ollama")
+        raise ValueError(f"BP_OLLAMA_URL names {host}, the relay's own loopback, not an "
+                         "external Ollama")
     if ip is not None:
         why = forbidden_ip(ip)
         if why is not None:
@@ -196,11 +216,11 @@ def address(text: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
 
 
 class Relay:
-    def __init__(self, upstream: Upstream, allow: tuple[str, ...] = ALLOW,
-                 stack: frozenset[str] = STACK_NAMES):
+    """``upstream`` None is the relay off: it answers its status route and 503 otherwise."""
+
+    def __init__(self, upstream: Upstream | None, stack: frozenset[str] = STACK_NAMES):
         self.upstream = upstream
-        self.upstream_port = upstream.port
-        self.allow = allow
+        self.upstream_port = upstream.port if upstream is not None else 0
         self.stack = stack
         self.slots = asyncio.Semaphore(CONNECTIONS)
 
@@ -222,8 +242,10 @@ class Relay:
         return {ip for group in found for ip in map(address, group) if ip is not None}
 
     async def peer_allowed(self, peer: str) -> bool:
+        """Loopback only (PEER_RULE): the gateway, which checked the caller's name against its
+        allow list, and the container's own check. No name is resolved for a caller."""
         ip = address(peer)
-        return ip is not None and ip in await self.resolved(self.allow)
+        return ip is not None and ip.is_loopback
 
     async def target(self):
         """The upstream address to dial now, or None: one the rules allow and no stack name
@@ -262,7 +284,7 @@ class Relay:
     async def serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         peer = (writer.get_extra_info("peername") or ("",))[0]
         if not await self.peer_allowed(peer):
-            log(f"refused a connection from {peer} (not {' or '.join(self.allow)})")
+            log(f"refused a connection from {peer} ({PEER_RULE})")
             return
         try:
             head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), HEAD_TIMEOUT_S)
@@ -300,8 +322,19 @@ class Relay:
                 await writer.drain()
                 return
             headers.setdefault(name.lower(), []).append(value.strip(" \t"))
+        if (method, path) == ("GET", STATUS_PATH):
+            status = STATUS_ON if self.upstream is not None else STATUS_OFF
+            writer.write((f"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n"
+                          f"Content-Length: {len(status)}\r\nConnection: close\r\n\r\n").encode()
+                         + status)
+            await writer.drain()
+            return
         if (method, path) not in ROUTES:
             writer.write(answer(403, "Forbidden", FIX))
+            await writer.drain()
+            return
+        if self.upstream is None:
+            writer.write(answer(503, "Service Unavailable", OFF))
             await writer.drain()
             return
         if "transfer-encoding" in headers:
@@ -353,18 +386,13 @@ class Relay:
             up_writer.close()
 
 
-def read_setting(path: str) -> str:
-    """The setting's text from s6's copy of the container environment; absent is empty."""
-    try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-    except FileNotFoundError:
-        return ""
-    with os.fdopen(fd, "rb") as fh:
-        data = fh.read(MAX_URL * 4 + 1)
-    try:
-        return data.decode("utf-8")
-    except UnicodeDecodeError:
-        return "\x00"
+def read_setting() -> str:
+    """The one variable this process reads, BP_OLLAMA_URL; absent is empty. Then the
+    environment is emptied: nothing later in this process (or a child, of which there is
+    none) sees a variable."""
+    value = os.environ.get(SETTING, "")
+    os.environ.clear()
+    return value[:MAX_URL * 4 + 1]
 
 
 async def amain() -> int:
@@ -372,18 +400,21 @@ async def amain() -> int:
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stop.set)
+    upstream: Upstream | None
     try:
-        upstream = parse_url(read_setting(SETTING))
-    except (ValueError, OSError) as exc:
-        reason = str(exc) if isinstance(exc, ValueError) else f"cannot read the setting: {exc.__class__.__name__}"
-        log(f"off: {reason}; nothing listens on :{LISTEN[1]}. Set BP_OLLAMA_URL to your Ollama "
-            "(http://HOST:PORT) in the --env-file, then docker compose up -d front")
-        await stop.wait()
-        return 0
+        upstream = parse_url(read_setting())
+    except ValueError as exc:
+        upstream = None
+        reason = str(exc)
     relay = Relay(upstream)
     server = await asyncio.start_server(relay.handle, LISTEN[0], LISTEN[1], limit=MAX_HEAD,
                                         reuse_address=True)
-    log(f"on: relaying {upstream.url} on :{LISTEN[1]} for {' and '.join(ALLOW)}")
+    if upstream is None:
+        log(f"off: {reason}; on :{LISTEN[1]} every request but {STATUS_PATH} is answered 503 "
+            "and nothing is dialled. Set BP_OLLAMA_URL to your Ollama (http://HOST:PORT) in the "
+            "--env-file, then docker compose up -d ollama-relay")
+    else:
+        log(f"on: relaying {upstream.url} on :{LISTEN[1]} for {' and '.join(ALLOW)}")
     try:
         await stop.wait()
     finally:

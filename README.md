@@ -7,7 +7,7 @@
 ## Known limitations
 
 - Release one has no scheduler, so memory ships with no scheduled maintenance: none of memory's own scheduled workflows (consolidation, decay, backups and the rest, which its standalone stack runs in n8n) runs in this stack.
-- There is no settings page yet, so memory's Ollama address is set as `BP_OLLAMA_URL=http://HOST:PORT` in the environment file you pass with `--env-file`, then `docker compose up -d front`; left empty, the default, the front door relays nothing and memory has no embeddings.
+- There is no settings page yet, so memory's Ollama address is set as `BP_OLLAMA_URL=http://HOST:PORT` in the environment file you pass with `--env-file`, then `docker compose up -d ollama-relay`; left empty, the default, the Ollama relay relays nothing and memory has no embeddings. This is not the address setup stores: that one is the home app's, for the Ollama light.
 
 ## Development
 

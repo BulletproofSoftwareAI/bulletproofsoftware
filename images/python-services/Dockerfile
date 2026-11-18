@@ -302,6 +302,7 @@ RUN set -eu; \
              /opt/bp/metrics-engine/venv/bin/python3 /opt/bp/docs-portal/venv/bin/python3 \
              /opt/bp/memory-dashboard/venv/bin/python3 \
              /opt/bp/compliance/venv/bin/python3 /opt/bp/compliance/venv/bin/bpcd \
+             /opt/bp/libexec/ollama-relay \
              /opt/bp/bphome/venv/bin/python3 /opt/bp/libexec/bphome-serve \
              /opt/bp/libexec/bphome-admin; do \
       [ -x "$f" ] || { echo "missing or not executable: $f" >&2; exit 1; }; \

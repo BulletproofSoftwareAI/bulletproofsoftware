@@ -33,6 +33,8 @@ services:
     pull_policy: never
   bphome:
     pull_policy: never
+  ollama-relay:
+    pull_policy: never
   workspace:
     pull_policy: never
   front:

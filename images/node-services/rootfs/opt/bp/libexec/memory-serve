@@ -29,7 +29,8 @@ reader runs with PATH alone. The constants:
     to; the gateway relays :8180 to it, for front only;
   - Postgres postgres:5432, role and database memory (step 30-memory-postgres); Qdrant
     http://qdrant:6333 (memory sends its key only to postgres or qdrant hosts it allows);
-  - Ollama http://front:11434, the front door's relay, the stack's only way out (M10);
+  - Ollama http://ollama-relay:8180, the Ollama relay's own container (M10; front until
+    the merge of Milestone 3), the stack's only way out to it;
   - REKOR_ENABLED=false: no Merkle root ever leaves the stack (owner ruling); proofs stay
     local, with the proof engine's database and key pair on the memory-data volume
     (PROOF_STATE_DIR=/data/memory; memory generates the Ed25519 key on first start);
@@ -71,8 +72,8 @@ SERVER_ENV = {
     "GOVERNANCE_HTTP_PORT": str(ENDPOINT[1]),
     "REKOR_ENABLED": "false",
     "PROOF_STATE_DIR": "/data/memory",
-    "OLLAMA_URL": "http://front:11434",
-    "OLLAMA_HOST": "http://front:11434",
+    "OLLAMA_URL": "http://ollama-relay:8180",
+    "OLLAMA_HOST": "http://ollama-relay:8180",
     "RERANK_ENABLED": "false",
     "BPM_REQUIRED_VARS": "GOVERNANCE_API_KEY CLAUDE_MEMORY_PG_PASSWORD QDRANT_API_KEY "
                          "CLAUDE_MEMORY_PG_USER CLAUDE_MEMORY_PG_DB",
