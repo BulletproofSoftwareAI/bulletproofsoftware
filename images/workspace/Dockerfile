@@ -219,6 +219,36 @@ RUN install -d -o 7401 -g 7401 -m 0750 /opt/claude-code \
 RUN install -d -o 0 -g 0 -m 0755 /data \
  && install -d -o 7400 -g 7400 -m 0700 /data/claude /home/bp
 
+# The approvals (Task 4.5, lane 5's interface): /data/approvals is root's 0755, so bp can add
+# nothing beside requests/ and decisions/; the approval-requests volume's mount point carries
+# its volume-owners row, 7400:7400 0750, so a fresh volume takes it whichever container mounts
+# it first. The decisions are the home app's volume (its image makes that mount point; here it
+# is mounted read-only).
+RUN install -d -o 0 -g 0 -m 0755 /data/approvals \
+ && install -d -o 7400 -g 7400 -m 0750 /data/approvals/requests
+
+# Governance's approver config (Task 4.5; lane 5's interface, CORRECTION section):
+# /usr/local/governance-lib/governance-approver.env, placed by COPY rootfs/ above. governance
+# 0.3.7's approval hook (guards/web_approval.py) reads this root-owned file, and nothing else,
+# whenever it exists, so the backend is chosen by the image and never by a variable: the web
+# approver, the approvals directory, the one accepted decision owner (the home app, 7108) and
+# the group a request file must carry to be written 0640 (bp's, 7400). The hook refuses a file
+# or directory that is not root's or is group- or world-writable, and then fails closed; the
+# build fails earlier: every directory up to / must be root's 0755 and no link, the directory
+# must hold this one file, root 0644, and its bytes must be exactly the four lines.
+RUN set -eu; d=/usr/local/governance-lib; f=$d/governance-approver.env; \
+    chown 0:0 /usr/local/governance-lib "$f"; chmod 0755 /usr/local/governance-lib; chmod 0644 "$f"; \
+    for p in / /usr /usr/local /usr/local/governance-lib; do \
+      [ -d "$p" ] && [ ! -L "$p" ] && [ "$(stat -c '%u:%g:%a' "$p")" = "0:0:755" ] \
+        || { echo "$p is not a root 0755 directory" >&2; exit 1; }; \
+    done; \
+    [ -f "$f" ] && [ ! -L "$f" ] && [ "$(stat -c '%u:%g:%a' "$f")" = "0:0:644" ] \
+      || { echo "$f is not a regular root 0644 file" >&2; exit 1; }; \
+    [ "$(ls -A /usr/local/governance-lib)" = governance-approver.env ] \
+      || { echo "$d holds more than the approver config" >&2; exit 1; }; \
+    printf 'GOVERNANCE_APPROVER=web\nGOVERNANCE_WEB_APPROVAL_DIR=/data/approvals\nGOVERNANCE_WEB_APPROVER_UIDS=7108\nGOVERNANCE_WEB_APPROVER_GID=7400\n' \
+      | cmp -s - "$f" || { echo "$f is not the four lines of the web approver" >&2; exit 1; }
+
 # The pin is the image's and nobody else's: root 0644, a regular file, not a link, and the
 # installer's own reader accepts it for this architecture, so an image with a lock the
 # installer would refuse cannot be built.
@@ -367,7 +397,10 @@ RUN set -eu; t=/opt/bp/libexec/ttyd; \
 # that name is the link above (besides /data/claude, the terminal's empty mount point, which
 # must be exactly that: a directory, bp's, 0700, empty). Nothing under /opt/bp or /usr is
 # writable by the image's users (not by owner, group or world), so neither the exporter, the
-# terminal nor the installer can change a program the others run.
+# terminal nor the installer can change a program the others run. Since Task 4.5 bp also holds
+# 7108 (the home app's group, for the decisions) and 7014 (its secret group): nothing under
+# /opt/bp, /usr (governance's approver config included) or /etc/claude-code is writable
+# through either.
 RUN set -eu; \
     [ -d /data/claude ] && [ ! -L /data/claude ] \
       && [ "$(stat -c '%u:%g:%a' /data/claude)" = "7400:7400:700" ] \
@@ -387,6 +420,11 @@ RUN set -eu; \
         -o \( -group "$uid" -perm -0020 \) \) ! -type l) \
         || { echo "the ownership search failed" >&2; exit 1; }; \
       if [ -n "$writable" ]; then echo "writable by $uid: $writable" >&2; exit 1; fi; \
+    done; \
+    for gid in 7108 7014; do \
+      writable=$(find /opt/bp /usr /etc/claude-code -xdev -group "$gid" -perm -0020 ! -type l) \
+        || { echo "the group search failed" >&2; exit 1; }; \
+      if [ -n "$writable" ]; then echo "writable by group $gid: $writable" >&2; exit 1; fi; \
     done
 
 # The entrypoint is the gateway (plan Revision 8; slice S8), which needs BP_SERVICE: compose

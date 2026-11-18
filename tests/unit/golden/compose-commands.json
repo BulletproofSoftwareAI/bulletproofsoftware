@@ -127,7 +127,8 @@
         "host.docker.internal=host-gateway"
       ],
       "group_add": [
-        "7005"
+        "7005",
+        "7400"
       ],
       "healthcheck": {
         "interval": "10s",
@@ -203,6 +204,12 @@
         {
           "source": "approval-decisions",
           "target": "/data/approvals/decisions",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "approval-requests",
+          "target": "/data/approvals/requests",
           "type": "volume"
         }
       ]
@@ -581,7 +588,8 @@
         "7005",
         "7006",
         "7007",
-        "7008"
+        "7008",
+        "7014"
       ],
       "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
       "keys": [
@@ -680,6 +688,12 @@
           "read_only": true,
           "source": "approval-decisions",
           "target": "/mnt/volumes/approval-decisions",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "approval-requests",
+          "target": "/mnt/volumes/approval-requests",
           "type": "volume"
         }
       ]
@@ -1041,7 +1055,9 @@
         "BP_SERVICE": "workspace"
       },
       "group_add": [
-        "7401"
+        "7401",
+        "7108",
+        "7014"
       ],
       "healthcheck": {
         "interval": "10s",
@@ -1107,6 +1123,26 @@
           "source": "workspace-home",
           "target": "/home/bp",
           "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "secrets",
+          "target": "/secrets/workspace",
+          "type": "volume",
+          "volume": {
+            "subpath": "workspace"
+          }
+        },
+        {
+          "source": "approval-requests",
+          "target": "/data/approvals/requests",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "approval-decisions",
+          "target": "/data/approvals/decisions",
+          "type": "volume"
         }
       ]
     }
@@ -1114,6 +1150,9 @@
   "volumes": {
     "approval-decisions": {
       "name": "bulletproofsoftware_approval-decisions"
+    },
+    "approval-requests": {
+      "name": "bulletproofsoftware_approval-requests"
     },
     "bphome-data": {
       "name": "bulletproofsoftware_bphome-data"

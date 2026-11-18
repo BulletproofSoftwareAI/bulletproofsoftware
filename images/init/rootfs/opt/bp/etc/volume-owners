@@ -33,3 +33,7 @@ workspace-home 7400 7400 0700
 # /data/approvals/decisions (Task 5.2): the home app writes the decisions; the
 # workspace reads them through group 7108 (0750; each file 0640).
 approval-decisions 7108 7108 0750
+# /data/approvals/requests (Task 4.5, lane 5's interface): the governance hook writes the
+# requests as bp in the workspace (each file 0640, group 7400); the home app reads them
+# through group 7400 (0750).
+approval-requests 7400 7400 0750
