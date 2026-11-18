@@ -908,6 +908,11 @@ step_publish() {
         die "Docker has no stored login for ghcr.io; sign docker in to ghcr.io yourself (docs/release.md, 'Before the first release'), then run this again."
     run_gh auth status --hostname github.com >/dev/null 2>&1 ||
         die "gh has no login for github.com; sign gh in yourself (docs/release.md, 'Before the first release'), then run this again."
+    # A release of this version, draft or not, may be one an earlier run left half-made: never
+    # make a second one beside it.
+    if run_gh release view "v$version" --repo "$GH_REPO" >/dev/null 2>&1; then
+        die "A release v$version already exists on $GH_REPO (perhaps a draft an earlier run left half-made); delete it on GitHub or choose the next version, then run this again."
+    fi
     push_images
     verify_registry_digests
     sign_images

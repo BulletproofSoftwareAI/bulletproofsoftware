@@ -51,8 +51,11 @@ REAL_TOOLS = ("sh", "find", "grep", "tar", "rm", "mkdir", "cat", "awk", "sed", "
 
 # Words that must never follow these tools in a default run.
 PUBLISHING = [("docker", "push"), ("docker", "login"), ("cosign", "sign"), ("cosign", "verify"),
-              ("cosign", "login"), ("cosign", "generate-key-pair"), ("gh", "release"),
-              ("gh", "auth login"), ("docker", "buildx imagetools")]
+              ("cosign", "login"), ("cosign", "generate-key-pair"),
+              ("docker", "buildx imagetools")]
+# gh may only report its version and its login, and look a release up; any other gh call
+# (a release made, changed or uploaded to, a login) counts as publishing.
+GH_READ_ONLY = ("--version", "auth status", "release view")
 
 
 def stub(path: Path, body: str, name: str | None = None) -> None:
@@ -165,7 +168,7 @@ GH = r'''
 case "$1" in
   --version) echo "gh version 2.103.3 (2026-10-26)";;
   auth) [ "$2" = status ] && exit "$(cat "$STUB/gh-auth-exit")"; exit 64;;
-  release) :;;
+  release) [ "$2" = view ] && exit "$(cat "$STUB/gh-view-exit")"; :;;
   *) exit 64;;
 esac
 '''
@@ -293,6 +296,7 @@ def make_world(tmp_path):
     (stubdir / "junit-smoke.xml").write_text(junit({"test_lights_all_green_after_setup": "pass"}))
     for name in ("trivy-exit", "gitleaks-exit", "cosign-exit", "gh-auth-exit", "pytest-exit"):
         (stubdir / name).write_text("0\n")
+    (stubdir / "gh-view-exit").write_text("1\n")  # no release of this version exists yet
     (stubdir / "calls.log").touch()
     (home / ".docker" / "config.json").write_text(json.dumps(
         {"auths": {"ghcr.io": {}}, "credsStore": "osxkeychain"}))
@@ -391,7 +395,8 @@ def calls(world) -> list[tuple[str, str]]:
 def published(world) -> list[tuple[str, str]]:
     """Every recorded call that pushes, signs, logs in, uploads or reads back from a registry."""
     return [(tool, args) for tool, args in calls(world)
-            if any(tool == t and args.startswith(word) for t, word in PUBLISHING)]
+            if any(tool == t and args.startswith(word) for t, word in PUBLISHING)
+            or (tool == "gh" and not args.startswith(GH_READ_ONLY))]
 
 
 def assert_blocked(world, proc, sentence: str) -> None:
@@ -1160,6 +1165,16 @@ def test_exactly_the_checked_files_are_uploaded(checked):
     assets = args.split(f"--notes-file {out}/notes.md ", 1)[1].split()
     assert assets == [str(out / n) for n in listed] + [str(out / "SHA256SUMS"),
                                                        str(checked.work / "signing" / "cosign.pub")]
+
+
+def test_a_release_that_already_exists_stops_before_any_push(checked):
+    # Review round 1, finding 10: a second draft for the same version after a failure part-way.
+    (checked.stub / "gh-view-exit").write_text("0\n")
+    proc = publish_run(checked, "publish")
+    assert proc.returncode == 1 and f"release v{VERSION} already exists" in proc.stderr
+    assert pushed(checked) == [] and published(checked) == []
+    views = [a for t, a in calls(checked) if t == "gh" and a.startswith("release view")]
+    assert views == [f"release view v{VERSION} --repo BulletproofSoftwareAI/bulletproofsoftware"]
 
 
 # --- only the checked images are tested and pushed (review round 1, finding 1) ----------------
