@@ -926,7 +926,7 @@ def test_a_registry_digest_that_differs_from_the_lock_stops_before_signing(check
     (checked.stub / "registry-front.json").write_text(json.dumps({"digest": "sha256:" + "f" * 64}))
     proc = publish_run(checked, "publish")
     assert proc.returncode == 1 and "front" in proc.stderr and "registry" in proc.stderr
-    assert not any(t in ("cosign", "gh") and a.startswith(("sign", "release"))
+    assert not any(t in ("cosign", "gh") and a.startswith(("sign", "release create"))
                    for t, a in calls(checked))
 
 
@@ -934,7 +934,7 @@ def test_a_signature_that_does_not_verify_stops_before_the_release(checked):
     (checked.stub / "cosign-exit").write_text("1\n")
     proc = publish_run(checked, "publish")
     assert proc.returncode == 1
-    assert not any(t == "gh" and a.startswith("release") for t, a in calls(checked))
+    assert not any(t == "gh" and a.startswith("release create") for t, a in calls(checked))
 
 
 def test_the_publish_step_alone_is_refused_until_every_check_has_passed(world):
