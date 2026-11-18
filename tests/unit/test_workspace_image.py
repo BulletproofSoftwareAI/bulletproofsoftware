@@ -174,7 +174,7 @@ def test_ttyd_is_copied_into_the_final_stage_as_roots_and_checked():
                 and "--from=ttyd" not in rest]
     owner = next(i for i, (word, rest) in enumerate(final) if word == "RUN" and "writable by" in rest)
     checks = [(i, rest) for i, (word, rest) in enumerate(final)
-              if word == "RUN" and "/opt/bp/libexec/ttyd --version" in rest]
+              if word == "RUN" and "t=/opt/bp/libexec/ttyd;" in rest and '"$t" --version' in rest]
     assert len(checks) == 1, checks
     at, check = checks[0]
     assert copies[0][0] < at < owner, "the COPY, then its check, then the ownership check"
@@ -188,7 +188,8 @@ def test_ttyd_is_copied_into_the_final_stage_as_roots_and_checked():
     for needle in ("set -eu;", '[ -f "$t" ] && [ ! -L "$t" ]', "\"$(stat -c '%u:%g:%a' \"$t\")\" = \"0:0:755\"",
                    f'"ttyd version {version}-"*) ;;', "exit 1"):
         assert needle in check, needle
-    assert "t=/opt/bp/libexec/ttyd;" in check
+    # The four apk tools must be there too, or the build stops.
+    assert "for tool in bash tmux git jq; do" in check and 'command -v "$tool"' in check
     # The version in the Dockerfile is the lock's and no other.
     assert set(re.findall(r"ttyd version ([0-9][0-9.]*)", dockerfile())) == {version}
 
