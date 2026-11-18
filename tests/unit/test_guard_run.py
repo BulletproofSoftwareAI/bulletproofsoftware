@@ -453,6 +453,26 @@ def test_an_answer_that_is_not_one_json_object_is_a_refusal(guards, text):
     assert blocked(answer, "is not one JSON object"), (text, answer)
 
 
+@pytest.mark.parametrize("text", ['{"a": NaN}', '{"a": Infinity}', '{"a": -Infinity}',
+                                  '{"hookSpecificOutput": {"permissionDecision": "deny", '
+                                  '"x": [1, NaN]}}'])
+def test_an_answer_with_a_non_json_constant_is_a_refusal(guards, text):
+    """(S6 review) Python's json reads NaN and Infinity; JSON does not, and Claude Code treats
+    invalid JSON as a non-blocking error (S0 facts, claim 12). Such an answer is refused like
+    any other output that is not one JSON object, never relayed."""
+    control(guards, "credential-write", act="garbage", text=text)
+    answer = gr.run(["credential-write"], hook_input("Write", content="x"), settings(guards))
+    assert blocked(answer, "the guard's answer is not one JSON object"), (text, answer)
+
+
+@pytest.mark.parametrize("data", [b'{"tool_name": "Bash", "x": NaN}', b'{"a": Infinity}',
+                                  b'{"a": -Infinity}'])
+def test_input_with_a_non_json_constant_is_a_refusal(guards, data):
+    answer = gr.run(["destructive-action"], data, settings(guards))
+    assert blocked(answer, "the hook input is not one JSON object"), answer
+    assert report(guards, "destructive-action") is None
+
+
 def test_an_oversized_answer_is_a_refusal(guards):
     control(guards, "credential-write", act="big")
     answer = gr.run(["credential-write"], hook_input("Write", content="x"), settings(guards))
