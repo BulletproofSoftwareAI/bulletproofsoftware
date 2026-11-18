@@ -4,8 +4,9 @@ docs/dashboard.md checks 2 to 6).
 
 /work is seeded through a throwaway container from the locally built init image
 (Stack.seed_work), as the terminal's user will write it from Milestone 4 on. The band
-is read from GET / through the front door; the exporter is asked directly from -front,
-from a throwaway container on the work network, and from -event-router.
+is read from GET / through the front door; the exporter is asked directly from bphome's
+container (the home app, Milestone 3, slice S1), from a throwaway container on the work
+network, and from -event-router and -front, which are not on it.
 Assertion messages never carry a token: only names, statuses and reasons.
 """
 
@@ -254,6 +255,7 @@ def test_band_says_when_the_exporter_is_down(stack):
         status, html = stack.http("/")
         assert status == 200 and time.monotonic() - began < 2
         for name in ("postgres", "qdrant", "valkey", "event-router", "a2a-gateway", "egress",
+                     "bphome",
                      "front"):
             assert light(stack, name)[0] == "green", name
     finally:
@@ -266,7 +268,7 @@ def test_band_says_when_the_exporter_is_down(stack):
 
 def test_home_cannot_read_work(stack):
     stack.wait_healthy()
-    for service in ("front", "event-router"):
+    for service in ("bphome", "front", "event-router"):
         cid = stack.compose("ps", "-q", service, check=True).stdout.strip()
         mounts = json.loads(subprocess.run(["docker", "inspect", "-f", "{{json .Mounts}}", cid],
                                            capture_output=True, text=True, timeout=60).stdout)
@@ -282,14 +284,15 @@ def test_home_cannot_read_work(stack):
     assert proc.stdout.strip() == "7300"
 
 
-def test_the_exporter_answers_front_only(stack):
-    """Call 19: from -front with the token, 200; without it or with a wrong one, 401. From
-    another container on the work network, with the right token, no answer at all; from
-    -event-router, which is not on that network, the name does not even resolve."""
+def test_the_exporter_answers_bphome_only(stack):
+    """Call 19 (Milestone 3, slice S1: the home app is bphome's container): from bphome with
+    the token, 200; without it or with a wrong one, 401. From another container on the
+    work network, with the right token, no answer at all; from -event-router and from
+    front (Caddy), which are not on that network, the name does not even resolve."""
     stack.wait_healthy()
     token = read_secret(stack, "project-state", "token")
-    proc = stack.exec("front", ["sh", "-c", f"python3 -I -c {shlex.quote(ASK)} "
-                                            "< /secrets/bphome/project-state-token"])
+    proc = stack.exec("bphome", ["sh", "-c", f"python3 -I -c {shlex.quote(ASK)} "
+                                             "< /secrets/bphome/project-state-token"])
     assert proc.returncode == 0, proc.stderr[-1000:]
     out = json.loads(proc.stdout)
     assert out["token"][0] == "HTTP/1.1 200 OK", out["token"][0]
@@ -308,8 +311,10 @@ def test_the_exporter_answers_front_only(stack):
         assert refused[label] == ["", ""], (label, refused[label][0])
     assert "refused a connection from" in stack.logs("workspace")
 
-    proc = stack.exec("event-router", ["python3", "-I", "-c", ASK], stdin="")
-    assert proc.returncode == 0, proc.stderr[-1000:]
-    assert set(map(tuple, json.loads(proc.stdout).values())) == {("error", "gaierror")}
+    for off_network in ("event-router", "front"):
+        proc = stack.exec(off_network, ["python3", "-I", "-c", ASK], stdin="")
+        assert proc.returncode == 0, (off_network, proc.stderr[-1000:])
+        assert set(map(tuple, json.loads(proc.stdout).values())) == {("error", "gaierror")}, \
+            off_network
     logs = stack.logs("workspace")
     assert token not in logs and token[:16] not in logs

@@ -83,7 +83,7 @@ HEALTH_FROM_FRONT = ("import http.client as h, sys; c = h.HTTPConnection('a2a-ga
 
 
 def gateway_health(stack, path: str) -> tuple[int, str]:
-    """GET <path> on a2a-gateway's health listener, from front (the one allowed peer)."""
+    """GET <path> on a2a-gateway's health listener, from front (an allowed peer)."""
     proc = stack.exec("front", ["python3", "-I", "-c", HEALTH_FROM_FRONT, path])
     assert proc.returncode == 0, proc.stderr
     status, body = proc.stdout.split("\n", 1)
@@ -219,7 +219,7 @@ def test_a2a_gateway_sees_only_its_own_secrets(stack):
         assert write.returncode != 0, f"the service could write its {name} file"
     proc = stack.exec("event-router", ["ls", "-A", "/secrets"])
     assert (proc.returncode, proc.stdout.split()) == (0, ["event-router"]), proc
-    for container in ("front", "workspace", "event-router"):
+    for container in ("front", "bphome", "workspace", "event-router"):
         proc = stack.exec(container, ["sh", "-c", "test -e /secrets/a2a-gateway"])
         assert proc.returncode != 0, f"{container} mounts a2a-gateway's secrets"
     # The copy is event-router's token: read by init in both directories, compared here
@@ -324,8 +324,9 @@ def test_gateway_refuses_a_container_not_in_its_allow_list(stack):
     refused = [line for line in stack.logs(SERVICE).splitlines()
                if re.search(rf"refused a connection from {re.escape(out['ip'])} ", line)]
     assert len(refused) == 1, refused
-    assert refused[0] == (f"stack-gateway: refused a connection from {out['ip']} (allowed: front "
-                          f"and loopback)"), refused
+    # bphome, the home app's container, is allowed for the light (Milestone 3, slice S1).
+    assert refused[0] == (f"stack-gateway: refused a connection from {out['ip']} (allowed: front, "
+                          f"bphome and loopback)"), refused
 
 
 # The component's own audit sender, run in a2a-gateway's container with the launcher's fixed
@@ -458,8 +459,10 @@ def test_home_shows_a2a_gateway(stack):
                 'docker compose up -d a2a-gateway</span>') in body, body
         status, html = stack.http("/system")
         assert re.search(r'data-light="event-router" data-state="green"', html), "event-router"
+        # One line, the light's name and no reason (Milestone 3 spec, open call 10).
         status, text = stack.http("/healthz")
-        assert status == 503 and "a2a-gateway: down: a2a-gateway: GET /health failed" in text, text
+        assert (status, text) == (503, "healthz: 9 of 10 services healthy; not healthy: "
+                                       "a2a-gateway\n"), text
     finally:
         assert signal_service(stack, SERVICE, "CONT")
     wait_light_state(stack, "green")

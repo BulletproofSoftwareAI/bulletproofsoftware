@@ -10,6 +10,15 @@ never reported healthy while first start is unfinished.
 ``source`` names the collector source that fills the light: each service container's light
 comes from its own gateway (probes.gateway_source), named after it. ``fix`` is the one line
 shown when the light is not green.
+
+One more light is not part of the stack at all (Task 3.5): ollama, the user's own Ollama at
+the address setup stored (health.py). ``stack`` is False for it: it has its row on the page
+and is left out of /healthz, the stack's own answer, because an Ollama that is down degrades
+the stack and does not take it down. That light is green or amber, never red, and its
+source always sends its own fix line.
+
+``NEEDS`` says which lights need which: while a needed light is amber, a light that is
+green on its own check reads amber too, with the needed light's fix line (health.py).
 """
 
 from __future__ import annotations
@@ -23,6 +32,7 @@ class LightSpec:
     label: str
     source: str
     fix: str
+    stack: bool = True
 
 
 LIGHTS: tuple[LightSpec, ...] = (
@@ -47,16 +57,30 @@ LIGHTS: tuple[LightSpec, ...] = (
     LightSpec("workspace", "Workspace", "workspace",
               "Run docker compose logs workspace to see why, then docker compose up -d "
               "workspace"),
+    # The home app's own container (Milestone 3, slice S1), from its own gateway's verdict.
+    LightSpec("bphome", "Dashboard", "bphome",
+              "Run docker compose logs bphome to see why, then docker compose up -d bphome"),
+    # Caddy alone since the same slice: GET /healthz/front, which Caddy answers itself.
     LightSpec("front", "Front door", "front",
-              "Run docker compose logs front and look for caddy or bphome; docker compose restart "
-              "front restarts them"),
+              "Run docker compose logs front to see why, then docker compose up -d front"),
+    # The user's Ollama (Task 3.5), outside the stack. Its source sends the fix line of each
+    # state; this one stands for a result that has gone stale or missing.
+    LightSpec("ollama", "Ollama", "ollama",
+              "Run docker compose logs bphome to see why the check of your Ollama's address "
+              "did not run", stack=False),
 )
 
 BY_NAME = {spec.name: spec for spec in LIGHTS}
 
+# Light -> the lights its service needs. The rows are the components that need a model
+# from the user's Ollama (models.REQUIRED_MODELS; tests/unit/test_bphome_health.py pins the
+# two equal). A row whose service is not in the stack yet has no light and does nothing
+# until that service brings its light, under the same name.
+NEEDS: dict[str, tuple[str, ...]] = {
+    "memory": ("ollama",),
+    "validation-gate": ("ollama",),
+}
+
 # Every state has its word: colour is never the only signal (plan Revision 6, call 22).
 WORDS = {"green": "Healthy", "amber": "Degraded", "red": "Down", "checking": "Checking",
          "stale": "Stale"}
-
-# What /healthz prints for a light that is not healthy.
-HEALTHZ_WORDS = {"amber": "degraded", "red": "down", "checking": "checking", "stale": "stale"}

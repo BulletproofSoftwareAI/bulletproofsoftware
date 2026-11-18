@@ -941,3 +941,24 @@ besides.
   marketplaces printed no JSON list". Claude Code 2.1.317's marketplace listing does not print
   what S5 expected (S0 facts: NOT DOCUMENTED). This is a product finding for S5's owner, and
   what it printed has not been captured yet.
+
+## Merge of Milestone 3 (main 6aedca1) into the S6 head (lane 4, 2026-11-18)
+
+Lane 4 (Tasks 4.4, 4.5 and the tests of 4.9) builds on Milestone 3's login, so main was merged
+into `task/4.8-managed-guards` at af4aff8 before any terminal work. Milestone 3 split the front
+door in two containers (front, Caddy alone; bphome, the home app, a `-python-services` service
+that also joins `edge` for the setup form's Ollama check). Every conflict was both sides adding
+to the same list; each was resolved as the union. Where the two milestones' rules met, the rule
+below changed, and nothing else did.
+
+| Rule | Milestone 4 head | Main | After the merge | Why |
+|---|---|---|---|---|
+| `REACH["egress"]`, compose `BP_GATEWAY_ALLOW` of egress | `front, workspace, claude-install` | no egress | `bphome, workspace, claude-install` | front was on the list only because the home app's light reads the gateway's `:8099` and the home app ran in front's container. The home app is bphome now, and Caddy relays nothing to egress, so front is taken off: narrower than either side. bphome has its own route out on `edge` already (Task 3.3), so the relay gives it nothing new. |
+| `OUTSIDE` (`outside_access_violations`, `test_only_egress_and_front_join_a_network_with_outside_access`) | `edge` holds front and egress | bphome joins `edge` (Task 3.3; `test_stores_only_on_internal_network`) | `edge` holds front, bphome and egress, exactly | Both rules stand: the front door is two containers. Still exact, so a fourth member fails. |
+| `SERVICES`, `ONE_SHOT`, `SERVICE_UIDS`, `LOOPBACK_PORTS`, `SERVICE_NETWORKS`, `DEPENDS`, `VOLUMES`, `RULES`, `MUTANTS`, `SERVICES` of `test_compose_golden.py`, the image's services table | each side's additions | each side's additions | the union | `front` waits for init and a healthy bphome (main's row); main's `bphome-state-root` mutant replaces the head's `front-state-root`, which named the same mount before the split. |
+| egress-proxy `STACK_NAMES`; `home/bphome/ollama.py` `STACK_NAMES` | without bphome; (file absent) | (file absent); without egress and claude-install | every compose service in both | Each list's own test requires every compose service (`test_stack_names_are_compose_services`, `test_stack_names_are_the_compose_services`). |
+| `tests/unit/test_bphome.py::test_every_service_has_a_light` | every exempt one-shot is waited for, except `UNWAITED_ONE_SHOTS` | every container waits for init | both: every container but egress waits for init (egress waits for nothing, `DEPENDS`); nothing waits for claude-install | main dropped the wait for firststart (Task 3.1), so "waited for" now holds for init only, through the all-containers line. |
+| Light counts (`test_bphome*.py`, `tests/container/test_home.py`, `test_event_router.py`, `test_a2a_gateway.py`, `test_first_start.py`, `test_gate.py`) | 9 with egress | 9 of the stack with bphome, 10 on the page with Ollama | 10 of the stack (`/healthz`), 11 on the page | One light per long-running container; Ollama is outside the stack and not counted by `/healthz`. |
+| `tests/unit/test_bphome_egress.py` | `/healthz` carries the red light's reason | `/healthz` is one line of names (Milestone 3 spec, open call 10) | main's form; the reason is asserted on the System page | `/healthz` is open, so it gives no reason. |
+| `tests/container/test_workspace_egress.py` | the health and relay probes run in `front` | front has no Python and is not a caller | they run in `bphome` | The caller moved. Not run by this merge's author before the commit; the single file runs when the suite lock is free. |
+| The goldens | | | regenerated with `regen.py --i-reviewed-the-diff`: main's goldens plus egress, claude-install, the networks `agent` and `install`, the `claude-code` volume and init's mount of it | Same commit as the merge. |

@@ -1,0 +1,51 @@
+"""The Ollama models this release needs, and which of them an Ollama lacks (Milestone 3
+spec 2.5, "Required models"; open call 18).
+
+Setup lists the models the user's Ollama has and, for each required one that is missing,
+the exact ``ollama pull <model>`` line. A missing model does not block setup.
+
+Each row of ``REQUIRED_MODELS`` is (component, model, source). The source says where the
+name was read, ``<repo>@<commit>:<file>:<line> (<variable>)``: the component's own example
+configuration at the commit ``components.lock`` pins, read on 2026-11-17.
+tests/unit/test_bphome_ollama.py pins each commit to the lock, so a lock bump fails until
+the name has been read again at the new commit.
+
+Not built here: the spec's build test that stages both components and compares these
+constants with the files' values. The two repositories are private and the offline check
+cannot fetch them, so nothing in this checkout proves the names against the files; the
+commit pin above is the guard until that test exists.
+"""
+
+from __future__ import annotations
+
+from typing import Iterable
+
+__all__ = ["REQUIRED_MODELS", "missing"]
+
+REQUIRED_MODELS: tuple[tuple[str, str, str], ...] = (
+    # memory's embedding model.
+    ("memory", "nomic-embed-text",
+     "bulletproof-memory@5ad44a529fdab5c2fcbbff9bbfd0ef57390715d7:.env.example:22 "
+     "(EMBED_MODEL)"),
+    # validation-gate's judge model.
+    ("validation-gate", "gemma4:26b",
+     "bulletproof-validation-gate@b2a0d3902461c820dc8ab0605061b89bb29f61a2:"
+     "config.example.json:5 (OLLAMA_VERIFIER_MODEL)"),
+)
+
+
+def _tagged(name: str) -> str:
+    """The name with its tag: a name without one means ``:latest``. The tag is looked for
+    after the last slash, so a registry's port is not taken for one."""
+    return name if ":" in name.rsplit("/", 1)[-1] else f"{name}:latest"
+
+
+def missing(found_names: Iterable[str],
+            required: tuple[tuple[str, str, str], ...] = REQUIRED_MODELS,
+            ) -> list[tuple[str, str, str]]:
+    """The required models the found names do not cover, in the table's order, each as
+    (component, model, "ollama pull <model>"). Names match exactly once both carry a tag,
+    so ``x:latest`` satisfies ``x`` and another tag of the same model does not."""
+    found = {_tagged(name) for name in found_names}
+    return [(component, model, f"ollama pull {model}")
+            for component, model, _source in required if _tagged(model) not in found]

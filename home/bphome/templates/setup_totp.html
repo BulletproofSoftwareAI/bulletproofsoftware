@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block main %}
+<section class="panel entry" data-view="/setup" data-setup="code">
+{% if qr %}
+<div class="qr">{{ qr }}</div>
+<p>Or enter this key:</p>
+<p class="key"><code>{{ key_groups }}</code></p>
+<p>{{ ollama.found_line }}</p>
+{% if ollama.names %}
+<ul class="models">
+{% for name in ollama.names %}
+<li><code>{{ name }}</code></li>
+{% endfor %}
+</ul>
+{% endif %}
+{% if ollama.missing %}
+<p>{{ pull_line }}</p>
+{% for component, model, command in ollama.missing %}
+<p class="cmd"><code>{{ command }}</code></p>
+{% endfor %}
+{% endif %}
+{% endif %}
+{% if message %}
+<p class="alert" role="alert">{{ message }}</p>
+{% endif %}
+<form method="post" action="/setup" class="form">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="step" value="code">
+<div class="field">
+<label for="code">6-digit code</label>
+<input id="code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required>
+</div>
+<button type="submit" class="action">Finish setup</button>
+</form>
+<form method="post" action="/setup" class="again">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="step" value="restart">
+<button type="submit" class="theme">Start again</button>
+</form>
+</section>
+{% endblock %}

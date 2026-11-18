@@ -114,6 +114,16 @@ RUN set -eu; \
 # (measured 2026-11-15).
 RUN mkdir -p /state && chown 7000:7000 /state && chmod 0700 /state
 
+# The home app's container mounts the state volume's marker directory by subpath and,
+# since Task 3.1, starts before firststart has made it. Docker refuses a subpath that
+# does not exist, so the directory is made here, at init's own mount point of the
+# volume, with the owner and mode the runner gives it (7000:7000, 0755): when init,
+# the first container of every start, mounts the empty volume (read-only), Docker
+# copies the mount point's content into it (verified 2026-11-17, docs/base-images.md
+# "The gate"). A volume that already has content is left as it is.
+RUN mkdir /mnt/volumes/state/firststart && chown 7000:7000 /mnt/volumes/state/firststart \
+ && chmod 0755 /mnt/volumes/state/firststart
+
 USER 7000:7000
 ENTRYPOINT ["/opt/bp/bin/init"]
 CMD []

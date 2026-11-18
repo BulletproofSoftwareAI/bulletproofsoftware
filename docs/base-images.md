@@ -186,11 +186,12 @@ serves every architecture, so these entries list a `noarch` file only; an entry 
 architecture is still refused. Each SHA-256 was computed from the downloaded tarball after
 checking it against the sha512 `integrity` value the registry publishes. The front image takes
 five WOFF2 files unmodified (Sans 400, 500, 600 and 700; Condensed 600) and the SIL OFL 1.1 of
-each package, which it installs under `/usr/share/licenses/ibm-plex-sans*/`.
+each package, which it installs under `/usr/share/licenses/ibm-plex-sans*/`. (Since Milestone 3, slice S1 the fonts and their licences ship with the home app in the `-python-services` image.)
 Caddy is not a downloaded archive any more: it is built from source (D2, "Caddy built from
 source" below). `test_pinned_third_party_versions_are_what_ships` checks that the built images
-run s6-overlay 3.2.3.2 and Caddy v2.11.7 built with Go 1.26.10 and the fixed modules, and that the
-front image carries no Go toolchain.
+run Caddy v2.11.7 built with Go 1.26.10 and the fixed modules, and that the
+front image carries no Go toolchain. (Until Milestone 3, slice S1 it also checked s6-overlay 3.2.3.2 in
+`-front`; no image carries s6-overlay now.)
 
 **event-router's venv** (in `-python-services`) is built in a builder stage from the same Wolfi
 digest and locked Python. pip exists only there, from the venv's own `ensurepip`. The component
@@ -216,7 +217,11 @@ cutoff 2026-11-04, the newest on 2026-10-22; `governance.wheels.json` is the rec
 names one), and checks that it imports. The plugin's own files are in the plugin seed
 (`/opt/bp/claude-seed`, `build/seed_marketplace.py`), not here.
 
-**s6-overlay as non-root.** Since plan Revision 8 this applies to `-front` only (Caddy and the
+**s6-overlay as non-root (history).** Milestone 3, slice S1 (2026-11-17) took s6 out of `-front`: it
+runs Caddy alone under Docker's own init with one noexec `/tmp`, the home app is the service
+`bphome` of `-python-services`, no tmpfs in the stack is exec, and `test_no_tmpfs_is_exec` pins
+that (it replaced `test_only_the_s6_run_tmpfs_is_exec`). What follows records how it ran until
+then. Since plan Revision 8 this applied to `-front` only (Caddy and the
 home app as uid 7200, until Milestone 3's spec check); no service container runs s6, and the
 `-python-services` image no longer carries it (see "One container per service" below). `-front`
 runs s6-overlay as uid 7200 (it was first measured in `-python-services` as 7100, Task 1.5). s6
@@ -736,3 +741,31 @@ as of 2026-11-14 (cutoff 2026-10-31): `uv pip compile --python-version 3.14` res
 to asn1crypto 1.5.1, pg8000 1.31.6, python-dateutil 3.0.0, scramp 1.5.0, six 1.17.0 and tzdata
 2026.6 on both architectures, and `build/lock_pypi.py --cutoff 2026-10-31` locks all six (exit 0;
 newest upload tzdata 2026-10-28). It is locked in the task that adds the home app.
+
+## The gate (Task 3.1, 2026-11-17)
+
+Milestone 3 spec 2.2 and its facts F1, F2, F3 and F5. Caddy v2.11.7 (the `-front` image), Docker
+29.9.3, each in one throwaway container with no network (`docker run --rm --network none
+--read-only`): Caddy on a candidate Caddyfile with a recording upstream on loopback, raw HTTP
+requests so the path and Host arrive as written. The container tests named keep each fact pinned
+on the stack (`tests/container/test_gate.py`, `test_first_start.py`).
+
+| # | Fact | Command | Result |
+|---|---|---|---|
+| G1 | verified: `forward_auth` sends the client's `Cookie`; its sub-request is always a GET and carries `X-Forwarded-Uri`, `X-Forwarded-Method` and the original query string; a non-2xx answer reaches the client with its `Location` unchanged | GET, HEAD and POST for `/system`, with and without a cookie, against an upstream that answers `/auth/check` with 204 or 302 | With 204 the request goes on to its route. With 302 the client gets `302` and the upstream's `Location`; the upstream saw only `GET /auth/check` (a POST included). So the home app must not decide from `X-Forwarded-*`: a client can send its own. Pinned by `test_all_paths_redirect_to_setup_before_complete`. |
+| G2 | verified: `request_header -X-Bp-*` removes a client's copies before `header_up X-Bp-Client-Ip {remote_host}` sets the header | a request carrying `X-Bp-Client-Ip: 9.9.9.9` and `X-Bp-Other: forged` | The upstream saw `X-Bp-Client-Ip` once, the peer address, and no `X-Bp-Other`, on relayed requests and on the `forward_auth` question (`header_up` is accepted inside `forward_auth`: the image build's `caddy validate` passes). |
+| G3 | verified: Caddy's `path` matcher ignores case and merges slashes | `/SETUP`, `/Static/x.css`, `//system`, `/%2Fsystem`, `/static/../system`, `/setup/../system` | `/SETUP` and `/Static/x.css` match an open-path matcher and reach the upstream in their own spelling; `//system` matches `/system` (which spelling Caddy relays was not observed: the recording upstream, Python's `http.server`, merges a doubled leading slash itself); `/%2Fsystem` and `/static/../system` match no open path. So the exemptions Caddy grants are not exact, and the home app applies the gate itself on the exact path (`home/bphome/gate.py`). Pinned by `test_home_enforces_the_gate_without_caddy`. |
+| G4 | verified: `@badhost not host localhost 127.0.0.1 ::1 front` with `respond @badhost 421` | Host `localhost:8080`, `127.0.0.1:8080`, `[::1]:8080`, `front:8080`, `LOCALHOST:8080`; then `127.0.0.1.:8080`, `localhost.:8080`, `rebind.example`, `localhost.evil.example`, and HTTP/1.0 with no Host | The first five pass, in any case and with any port. The others, a trailing dot and a missing Host included, get `421 misdirected request`. Pinned by `test_unknown_host_refused`. |
+| G5 | verified: `request_body { max_size 8KB }` answers 413, after relaying part of the body | POST with a 9 KiB and a 7 KiB body | 9 KiB: `413`, and the upstream had already received the request with about 8000 bytes. 7 KiB: relayed whole. An upstream must not act on a body it did not read to the end (this matters once the home app takes POST, Task 3.2). The shipped Caddyfile sets this limit inside `handle @forms` only (`/setup`, `/login`, `/logout`); the service API routes have no limit at the front door, as before Milestone 3 (`test_the_body_limit_covers_the_form_paths_only`, `test_api_bodies_have_no_front_door_limit`). The measurement was taken with the statement at the top of the `route` block. |
+| G6 | verified: a fresh volume mounted read-only at a path that holds a directory in the image gets that directory | `docker run --rm --network none --read-only --mount type=volume,target=/mnt/volumes/state,readonly --entrypoint /bin/sh <init image> -c 'stat -c "%n %u %g %a" /mnt/volumes/state /mnt/volumes/state/firststart; grep " /mnt/volumes/state " /proc/self/mountinfo; touch /mnt/volumes/state/x'` on the image built from this tree | `/mnt/volumes/state 7000 7000 700`, `/mnt/volumes/state/firststart 7000 7000 755`, the mount is a Docker volume, `ro`, and `touch` fails with "Read-only file system". So init's first mount of an empty `state` volume leaves the marker directory in it, and `bphome`'s read-only subpath mount (R8-9) works before first start has ever run. Pinned by `test_home_starts_before_first_start_completes`. |
+| G7 | verified: the shipped Caddyfile, statement by statement | the built `-front` image's own `/etc/caddy/Caddyfile` with the three upstream names replaced by loopback ports and a fake home app that answers `/auth/check` and `/auth/ready` as before and after setup; 37 requests in each state | Before setup: `/`, `/system`, unknown paths, `//system`, `/SYSTEM`, `/%2Fsystem`, `/static/../system`, `/healthz/home` and the rest of `/api/a2a-gateway/` get `302 /setup`; `/api/event-router/*` and the keyed a2a routes get `503 setup is not complete` with nothing relayed, with or without a key; `/setup`, `/healthz`, `/static/*` are relayed (405 for a write method, from Caddy); `/auth/*` is 404 in every spelling; `/healthz/front` is Caddy's own 200; a foreign Host is 421 on every path. After setup: the pages are relayed, the API routes reach their gateway with the prefix stripped (401 without `X-API-Key`), unknown paths are 404. The forged `X-Bp-*` headers never reach an upstream. |
+
+G1 to G5 were measured before the Caddyfile was written, on a candidate; G7 repeats them on the
+file as shipped.
+
+Not measured: since the review of Milestone 3 (its finding 1) the two relays to a service's own
+gateway (`event-router:8180`, `a2a-gateway:8180`) carry `header_up -Cookie`, so that neither
+service is sent `bp_session` or `bp_csrf`. G7 was measured before that line existed. It is pinned
+offline only (`tests/unit/test_front_routes.py::test_no_service_is_sent_the_browser_s_cookie`);
+no container test observes the headers an upstream receives, and the image build's
+`caddy validate` has not been run on the changed file.

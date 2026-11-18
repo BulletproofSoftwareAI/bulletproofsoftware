@@ -26,7 +26,10 @@ TEST_CLIENT = {"httpx", "httpcore", "certifi"}
 PYTEST = {"pytest", "iniconfig", "packaging", "pluggy", "pygments"}
 # Import names that differ from their distribution names.
 IMPORT_NAMES = {"jinja2": "jinja2", "fastapi": "fastapi", "starlette": "starlette",
-                "uvicorn": "uvicorn", "pg8000": "pg8000"}
+                "uvicorn": "uvicorn", "pg8000": "pg8000", "argon2": "argon2-cffi",
+                # Task 3.3: the setup page's QR code (setupform.py), and Markup for that
+                # one trusted <svg> in app.py. Both were locked already.
+                "segno": "segno", "markupsafe": "markupsafe"}
 
 
 def norm(name: str) -> str:

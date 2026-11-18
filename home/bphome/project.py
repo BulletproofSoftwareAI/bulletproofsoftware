@@ -40,10 +40,10 @@ MAX_ITEMS = 24
 MAX_SKIPPED = 10
 MAX_PROBLEMS = 10
 STALE_AFTER_S = 30
-STALE_FIX = ("The band has not been refreshed. Run docker compose logs front, then docker "
-             "compose restart front")
+STALE_FIX = ("The band has not been refreshed. Run docker compose logs bphome, then docker "
+             "compose restart bphome")
 TOKEN_FIX = ("The home app and the exporter hold different tokens. Run docker compose up -d "
-             "--force-recreate init, then docker compose restart workspace front")
+             "--force-recreate init, then docker compose restart workspace bphome")
 TOKEN_REFUSED = "refused the home app's token"
 STATES = ("done", "current", "upcoming", "unknown")
 # The status words of a gate, by colour: the exporter's GATE_STATUSES (the kernel

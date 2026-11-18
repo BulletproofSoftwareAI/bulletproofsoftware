@@ -69,7 +69,7 @@ Every panel is rendered by the home app from data it fetched server-side. The br
 | Compliance | Controls with current evidence, gates, generated documents, evidence-log checkpoint | `GET /v1/projects/{project}/status`, `/controls`, `/v1/checkpoints/latest` (`server/app.py:395,413,362`) | A cross-project summary route. |
 | Documentation | Recently changed documents, counts per project, search | HTML only (`docs-portal/app.py:472-531`), token `X-Docs-Token` | New: a JSON list route and a search route. |
 | Economics | Value this month against the watch line, daily trend, local-model share, anomalies | `GET /live`, `/trends`, `/anomalies` (`agent-economics/src/api/routes/`) | A read token for the home app. |
-| System | One light per service with a fix line, and a "First start" light (plan Revision 8, step A); event flow, metrics and runtime security detail inside | Each service's health check; the first-start markers on the `state` volume (`/state/firststart/<name>.done`, read-only in `-front`); `GET /api/dashboard` (metrics-engine `main.py:334`), `GET /api/security/dashboard` (runtime-security `main.py:648`) | None beyond plan Task 3.5. |
+| System | One light per service with a fix line, and a "First start" light (plan Revision 8, step A); event flow, metrics and runtime security detail inside | Each service's health check; the first-start markers on the `state` volume (`/state/firststart/<name>.done`, read-only in `-bphome`, the home app's container since Milestone 3, slice S1); `GET /api/dashboard` (metrics-engine `main.py:334`), `GET /api/security/dashboard` (runtime-security `main.py:648`) | None beyond plan Task 3.5. |
 
 Economics shows a value figure ("notional API cost avoided"), never a bill.
 
@@ -133,7 +133,7 @@ The build uses the `design-stack` skill for the real page, and the mockup's toke
 2. `test_panel_isolated_when_source_down`: stop each source in turn; its panel shows "not reachable", the last-good time and a fix line; the page still answers in under 2 s; the other panels are unchanged.
 3. `test_no_stale_as_live`: freeze a source; after its freshness limit the panel is marked stale.
 4. `test_project_state_is_untrusted`: a state file containing markup, a 5 MB string and a `javascript:` link renders as inert text; the oversized file is skipped.
-5. `test_home_cannot_read_work`: the `-front` container has no `/work` mount.
+5. `test_home_cannot_read_work`: neither the home app's container (`-bphome`) nor `-front` has a `/work` mount.
 6. `test_no_service_token_in_browser`: seed known tokens; none appears in any response body, header or cookie.
 7. `test_full_view_stays_in_frame`: opening each product keeps the rail and the address stays under `:8080`; no second login.
 8. `test_forged_trust_header_refused`: per service, from outside the front door.
