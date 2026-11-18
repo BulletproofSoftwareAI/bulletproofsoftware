@@ -1478,3 +1478,25 @@ def test_the_helper_refuses_what_it_cannot_read(tmp_path):
         assert lib(*args).returncode != 0, args
     assert lib("manifest-digest", stdin="{}").returncode != 0
     assert lib("manifest-digest", stdin='{"digest": "sha256:xyz"}').returncode != 0
+
+
+# --- docs/release.md tells the owner what to run after the script (review round 2, finding 8) ---
+
+DOC = ROOT / "docs" / "release.md"
+
+
+def test_the_guide_gives_the_full_amd64_run_on_the_released_digests():
+    text = DOC.read_text(encoding="utf-8")
+    after = text.split("## After the script", 1)[1].split("\n## ", 1)[0]
+    for line in ("set -a; . ./images.lock; set +a",
+                 "docker compose --env-file images.lock pull",
+                 "python -m pytest -q -m container tests/container -p no:cacheprovider"):
+        assert line in after, line
+    assert "passed in" in after and "failed" in after  # the last line's shape, good and bad
+
+
+def test_the_guide_says_what_to_remove_after_a_failure_once_the_draft_exists():
+    text = DOC.read_text(encoding="utf-8")
+    section = text.split("## If a run fails after it pushed", 1)[1].split("\n## ", 1)[0]
+    for word in ("draft", "signature", ".sig", "Rekor", "tag"):
+        assert word in section, word

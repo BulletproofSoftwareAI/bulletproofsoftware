@@ -154,8 +154,24 @@ option that changes that.
 
 1. Do not press "Publish release" yet if `notes.md` says the container suite ran on arm64 only.
    From this Mac, amd64, the platform of most servers, got only the emulated smoke test; run the
-   full `tests/container` suite once on an amd64 machine against these images first (for example
-   the hosted `Measure`-style run of `docs/measurements.md`, when GitHub minutes exist).
+   full `tests/container` suite once on an amd64 machine against the images just pushed, named
+   by their digests, first. On that machine (Linux amd64 with Docker and Compose, the test
+   requirements installed, and `docker login ghcr.io` done with a key that can read packages),
+   in a checkout of the release's commit (the `Commit:` line of `notes.md`), with the draft's
+   `images.lock` copied into the checkout's top folder:
+
+   ```sh
+   set -a; . ./images.lock; set +a
+   docker compose --env-file images.lock pull
+   python -m pytest -q -m container tests/container -p no:cacheprovider
+   ```
+
+   The first line exports the four image variables, each `ghcr.io/...@sha256:<digest>`, which
+   the container tests use instead of the `:dev` images. The second fetches those images and
+   the stores. The run's last line must have the shape `<N> passed, <M> warnings in <S>s
+   (<H:MM:SS>)`, with no `failed` and no `error` in it; on arm64 the suite took about 1 h 17 min,
+   on amd64 its time is not measured. With any `failed` or `error`, do not publish: follow "If a
+   run fails after it pushed". None of this has been run yet against pushed images.
 2. Open the draft release on GitHub, read `notes.md` and `licences.md`, press "Publish release".
    That creates the tag `v<version>`; the script never creates or pushes a tag.
 3. On GitHub, Packages: confirm each of the four packages is private (GitHub's default for a
@@ -180,7 +196,18 @@ over them, and a user could pull them meanwhile.
   with `gh api --method`. Neither way has been tried yet, and the menu names on GitHub's page
   are not checked. Deleting the tagged version leaves the per-platform manifests behind as
   untagged versions; they can be deleted the same way or left.
-- Then run the script again from the dry run.
+- **When the run got further**, as far as the signatures or the draft, or when the amd64 run
+  above failed after it: also
+  - delete the **draft release** on GitHub (Releases, the draft `v1.0.0`, its delete button);
+    it has made no tag, so no git tag needs deleting;
+  - delete the **signatures**: cosign stores each one in the same package, as a version tagged
+    `sha256-<digest>.sig`; delete those versions the same way as the image versions. Their
+    entries in Sigstore's public Rekor log cannot be deleted; they only say that this digest was
+    signed, and with the image gone they point at nothing. With keyless signing your identity
+    stays in that log ("Signing", above).
+- Then fix the cause and run the script again from the dry run. The same version number can be
+  used again once the draft and every tag of it are gone, since nothing was public; if a user
+  may have pulled one of the pushed tags meanwhile, take the next version instead.
 
 ## What the script never does
 
