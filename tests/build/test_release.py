@@ -54,10 +54,12 @@ REAL_TOOLS = ("sh", "find", "grep", "tar", "rm", "mkdir", "cat", "awk", "sed", "
 PUBLISHING = [("docker", "push"), ("docker", "login"), ("cosign", "sign"), ("cosign", "verify"),
               ("cosign", "login"), ("cosign", "generate-key-pair"),
               ("docker", "buildx imagetools")]
-# gh may only report its version and its login, and look a release up; any other gh call
-# (a release made, changed or uploaded to, a login) counts as publishing.
+# gh may only report its version and its login, and look the releases up, each with exactly
+# these arguments; any other gh call (a release made, changed or uploaded to, a login, or one
+# of these with anything added, such as a method or a field) counts as publishing.
 RELEASES_API = "api --paginate repos/BulletproofSoftwareAI/bulletproofsoftware/releases"
-GH_READ_ONLY = ("--version", "auth status", RELEASES_API)
+RELEASES_LOOKUP = f"{RELEASES_API} --jq .[].tag_name"
+GH_READ_ONLY = frozenset({"--version", "auth status --hostname github.com", RELEASES_LOOKUP})
 
 
 def stub(path: Path, body: str, name: str | None = None) -> None:
@@ -414,7 +416,7 @@ def published(world) -> list[tuple[str, str]]:
     """Every recorded call that pushes, signs, logs in, uploads or reads back from a registry."""
     return [(tool, args) for tool, args in calls(world)
             if any(tool == t and args.startswith(word) for t, word in PUBLISHING)
-            or (tool == "gh" and not args.startswith(GH_READ_ONLY))]
+            or (tool == "gh" and args not in GH_READ_ONLY)]
 
 
 def assert_blocked(world, proc, sentence: str) -> None:
@@ -1449,7 +1451,18 @@ def test_a_release_that_already_exists_stops_before_any_push(checked):
     assert proc.returncode == 1 and f"release v{VERSION} already exists" in proc.stderr
     assert pushed(checked) == [] and published(checked) == []
     lookups = [a for t, a in calls(checked) if t == "gh" and a.startswith("api")]
-    assert lookups == [f"{RELEASES_API} --jq .[].tag_name"]
+    assert lookups == [RELEASES_LOOKUP]
+
+
+def test_a_gh_call_that_only_starts_like_a_read_counts_as_publishing(tmp_path):
+    # PR 48, finding 9: the read-only calls are matched whole, so a method, a field or an
+    # upload added after a read-only start is seen.
+    world = SimpleNamespace(stub=tmp_path)
+    longer = [f"{RELEASES_LOOKUP} --method POST", f"{RELEASES_API} -f tag_name=v{VERSION}",
+              "auth status --hostname github.com --show-token", "--version --help"]
+    (tmp_path / "calls.log").write_text(
+        "".join(f"gh\t{a}\n" for a in sorted(GH_READ_ONLY) + longer))
+    assert published(world) == [("gh", a) for a in longer]
 
 
 @pytest.mark.parametrize("status", [1, 4])
