@@ -1750,3 +1750,31 @@ fixtures (no `data/check`); its other 16 failed for the same reason. `test_compo
 `test_bphome_ollama.py` and `test_egress_proxy.py` passed before and after: they pin
 `STACK_NAMES` to compose's services, and began to bind when compose gained `workspace`.
 No image was built, no stack was started and no container test was run.
+
+## Merge of Task 5.2 (lane 5) into Task 4.4 (lane 4, 2026-11-18)
+
+Lane 5's `origin/task/5.2-approvals` (ded9583: the `approval-decisions` volume, bphome's
+read-write mount of it, the home app's approvals code, governance 0.3.7 and the marketplace at
+74826da in `components.lock`) merged into Task 4.4's head 6650d30 (the terminal, the
+project-state exporter). Ten files conflicted; every conflict was both sides adding to the same
+list and was resolved as the union. No conflict needed a design choice. Where the two
+branches' rules met, the rule below changed, and nothing else did.
+
+| Rule | Task 4.4 head | Task 5.2 | After the merge | Why |
+|---|---|---|---|---|
+| `VOLUMES` (`test_compose_config.py`); compose `volumes:`; init's mounts; `volume-owners`; `volume-mounts` | adds `claude-config`, `workspace-home` | adds `approval-decisions` | all three (12 volumes); init mounts each read-only | Each side's volumes. |
+| The overview's band (`home/bphome/app.py`, `overview`) | reads `BAND_ENTRY` with `BY_NAME["project-state"].fix` (slice S8) | reads the entry `workspace` (the exporter's name before S8) and adds `waiting` | S8's band plus lane 5's `waiting` | The exporter is `project-state` since S8; `workspace` is the terminal now. |
+| `ABSENT`, the absent-view loop (`app.py`) | `/terminal` is built, `/approvals` absent | `/approvals` is built, `/terminal` absent | neither is absent; the loop skips `/`, `/system`, `TERMINAL_PATH`, `APPROVALS_PATH` | Both pages are built. |
+| `test_pages_have_no_inline_script_style_form_or_action` (`test_bphome.py`) | theme.js everywhere, plus the three terminal scripts on `/terminal` | theme.js, plus `approvals.js` on `/` and `/approvals` (`LIVE_LIST_PAGES`); the event stream skipped | both: theme.js, `approvals.js` on the live-list pages, the terminal scripts on `/terminal` | Each page keeps exactly its own scripts. |
+| `test_every_other_panel_tells_the_truth` (`test_bphome.py`) | skips `/terminal` | skips `/approvals` | skips both | Both are built; each has its own test file. |
+| `test_templates_carry_one_script_file_and_only_the_named_forms` (`test_bphome_look.py`) | four script tags in all templates, in glob order | theme.js and two `approvals.js`, compared sorted | six, compared sorted, `<script` count equal to `</script>` count; still no inline script | The union; the sorted comparison (lane 5's) does not depend on the templates' file order. |
+| The goldens | | | regenerated with `regen.py --i-reviewed-the-diff` from the head's: plus bphome's mount of `approval-decisions`, init's read-only mount of it and the volume, in both goldens, nothing else | Same commit as the merge. |
+| `SECURITY.md` | adds "Known limitations (Milestone 4: the terminal, slice S9)" | adds "From the review of the governance approvals (Task 5.2)" under Milestone 3's section | lane 5's subsection stays under Milestone 3's heading; lane 4's section follows it | A subsection must not fall under the terminal's heading. |
+| The governance 0.3.7 bump (`components.lock`, lane 5's, merged without a conflict) | the seed plan, the Dockerfile's `GOVERNANCE_COMMIT` and the catalogue fixture at governance 0.3.6 (bb6a65dc), marketplace fc2212ce | the lock at 0.3.7 (f5f9547), marketplace 74826da; nothing derived from it | `build/components/claude-seed.json` regenerated with `seed_marketplace.py plan`; `ARG GOVERNANCE_COMMIT=f5f9547d...`; `tests/unit/fixtures/claude-seed/marketplace-fc2212ce.json` replaced by `marketplace-74826da.json` (a byte copy of blob `99090f692017` at 74826da, which differs from fc2212ce's only in governance's `ref` and `sha`); `test_seed_marketplace.py`'s blob, version table and tag strings; the `other-tag` break now pins the previous tag, v0.3.6 (it pinned v0.3.7, now the lock's own) | The merge left five failures (`test_claude_seed_build.py` 2, `test_seed_marketplace.py` 3): the derived pins still named 0.3.6. Read from the tagged commits (`git show`, no checkout): governance's `requirements.txt` and the five guard files the image copies are byte-identical between bb6a65dc and f5f9547 (`git diff --quiet`), so governance's venv pins and `managed_guards.py verify` are unaffected; its `guards/README.md` gains one row, `web_approval.py` "(library)", which `documented_matchers` ignores (no event and matcher pair). `test_managed_guards_build.py`'s staged-governance test skips offline (nothing staged) and was not run against 0.3.7. |
+
+Merged without a conflict and checked by the offline suite: `components.lock` (governance
+0.3.7 at f5f9547, marketplace 74826da; with the row above), the Caddyfile (`/approvals/decide` among the
+form paths, `/approvals/events` among the home paths, beside `/terminal` and `@terminal_ws`),
+the python-services image's `/data/approvals/decisions` mount point, `tests/unit/conftest.py`.
+The workspace side of the approvals (the `approval-requests` volume, the workspace's read-only
+mount of the decisions, the approver config) is Task 4.5 (slice S10, below).

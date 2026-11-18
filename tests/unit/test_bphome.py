@@ -526,8 +526,9 @@ def test_home_is_read_only(home):
     client, collector, _, _ = home
     run_round(collector)
     collector.round_started_at = collector.clock()
+    # Task 5.2 adds /approvals/events, the approvals list as server-sent events.
     assert set(home_app.ROUTES) == {"/", "/system", "/healthz", "/healthz/home",
-                                    *(path for path, _ in home_app.NAV)}
+                                    "/approvals/events", *(path for path, _ in home_app.NAV)}
     # What Caddy sends (tests/unit/test_front_routes.py): every route but the app's own
     # check, which is asked only inside bphome's container.
     assert home_app.HEALTH_ROUTE == "/healthz/home"
@@ -545,10 +546,12 @@ def test_home_is_read_only(home):
         assert get.content and head.content == b"", path
         assert "set-cookie" not in get.headers and "set-cookie" not in head.headers, path
         assert get.headers["cache-control"] == "no-store", path
-    # Task 3.2 (spec 2.2 b): a form post is taken on exactly three paths, by the exact
+    # Task 3.2 (spec 2.2 b): a form post is taken on exactly these paths, by the exact
     # path; every other method there, and a post on any other spelling, is still 405.
+    # Task 5.2 adds the fourth, an approval or a denial, POST only like /logout.
     assert home_app.FORM_METHODS == {"/setup": ("GET", "HEAD", "POST"),
-                                     "/login": ("GET", "HEAD", "POST"), "/logout": ("POST",)}
+                                     "/login": ("GET", "HEAD", "POST"), "/logout": ("POST",),
+                                     "/approvals/decide": ("POST",)}
     for path, allowed in home_app.FORM_METHODS.items():
         for method in ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"):
             r = client.request(method, path)
@@ -558,7 +561,8 @@ def test_home_is_read_only(home):
                 assert r.status_code == 405, (method, path, r.status_code)
                 assert r.headers["allow"] == ", ".join(allowed), (method, path)
     for path in ("/LOGIN", "/Login", "/login/", "//login", "/login/x", "/SETUP", "/setup/",
-                 "/LOGOUT", "/logout/", "/", "/system", "/auth/check"):
+                 "/LOGOUT", "/logout/", "/", "/system", "/auth/check", "/approvals",
+                 "/approvals/events", "/APPROVALS/DECIDE", "/approvals/decide/"):
         r = client.post(path)
         assert (r.status_code, r.headers["allow"]) == (405, "GET, HEAD"), path
     # No API documentation, no schema.
@@ -568,6 +572,9 @@ def test_home_is_read_only(home):
 
 
 THEME_SCRIPT = '<script src="/static/theme.js"></script>'
+# Task 5.2: the pages that show the approvals list keep it live with their own script file.
+APPROVALS_SCRIPT = '<script src="/static/approvals.js" defer></script>'
+LIVE_LIST_PAGES = ("/", "/approvals")
 THEME_BUTTON = '<button type="button" id="theme" class="theme" hidden>'
 # Task 3.2: the one form on a signed-in page is the sign-out control in the rail, with its
 # token and its button; nothing else posts.
@@ -589,14 +596,17 @@ def test_pages_have_no_inline_script_style_form_or_action(home):
     client, collector, _, _ = home
     run_round(collector)
     for path in home_app.ROUTES:
-        if path.startswith("/healthz"):
-            continue
+        if path.startswith("/healthz") or path == home_app.EVENTS_PATH:
+            continue  # not pages (the event stream is text/event-stream: test_bphome_approvals)
         html = client.get(path).text
         lower = html.lower()
-        # The Terminal page (M4 slice S9) adds xterm.js, its fit addon and its own script,
-        # each a file of this app's /static, and its Reconnect button.
-        extra = TERMINAL_SCRIPTS if path == home_app.TERMINAL_PATH else []
-        assert re.findall(r"<script\b[^>]*>.*?</script>", html, re.S) == [THEME_SCRIPT, *extra], path
+        # The overview and Approvals (Task 5.2) add the live list's script; the Terminal page
+        # (M4 slice S9) adds xterm.js, its fit addon and its own script, each a file of this
+        # app's /static, and its Reconnect button.
+        scripts = [THEME_SCRIPT, APPROVALS_SCRIPT] if path in LIVE_LIST_PAGES else [THEME_SCRIPT]
+        if path == home_app.TERMINAL_PATH:
+            scripts += TERMINAL_SCRIPTS
+        assert re.findall(r"<script\b[^>]*>.*?</script>", html, re.S) == scripts, path
         assert html.index(THEME_SCRIPT) < html.index("</head>"), path
         assert "<style" not in lower, path
         assert not re.search(r"\sstyle\s*=", lower), path
@@ -634,19 +644,24 @@ def test_every_other_panel_tells_the_truth(home):
         in panels["activity"]
     assert '<span class="word" data-state="empty">No run yet</span>' in panels["project"]
     assert home_app.BAND_EMPTY in panels["project"]
-    for name in ("needs-you", "memory", "codehardener", "compliance", "docs", "economics"):
+    for name in ("memory", "codehardener", "compliance", "docs", "economics"):
         assert '<span class="word" data-state="none">Not installed in this build</span>' \
             in panels[name], name
+    # Task 5.2: governance approvals are part of this build. With none waiting the panel
+    # says so; tests/unit/test_bphome_approvals.py has the list itself.
+    assert '<span class="word" data-state="empty">Nothing waits on you</span>' \
+        in panels["needs-you"]
     for path, label in home_app.NAV:
-        # The Terminal page is built (M4 slice S9): tests/unit/test_workspace_terminal.py.
-        if path in ("/", "/system", home_app.TERMINAL_PATH):
+        # The Terminal page is built (M4 slice S9): tests/unit/test_workspace_terminal.py;
+        # so is Approvals (Task 5.2): tests/unit/test_bphome_approvals.py.
+        if path in ("/", "/system", home_app.TERMINAL_PATH, "/approvals"):
             continue
         view = client.get(path)
         assert view.status_code == 200, path
         # Call 18: every navigation entry's view says "Not installed in this build".
         assert '<span class="word" data-state="none">Not installed in this build</span>' \
             in view.text, path
-        assert re.findall(r"<script\b", view.text) == ["<script"], path
+        assert re.findall(r"<script\b", view.text) == ["<script"], path  # theme.js only
         assert f"<h1>{label}</h1>" in view.text
     # No number on the page but the health count and the lights' own times.
     text = htmllib.unescape(re.sub(r"<[^>]+>", " ", page))
