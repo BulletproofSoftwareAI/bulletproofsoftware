@@ -116,7 +116,8 @@ strip_credentials() {
         }' </dev/null); do
         unset "$_name"
     done
-    unset DOCKER_DEFAULT_PLATFORM
+    # GH_HOST would point gh, and the token it holds for that host, at another server.
+    unset DOCKER_DEFAULT_PLATFORM GH_HOST
 }
 
 run_stage() {
@@ -1063,7 +1064,7 @@ step_publish() {
     # yet, only the name it will get); any error of the listing stops the run, so a failure is
     # never read as "no release yet".
     need_tmpdir
-    run_gh api --paginate "repos/$GH_REPO/releases" --jq '.[].tag_name' >"$tmpdir/releases" ||
+    run_gh api --hostname github.com --paginate "repos/$GH_REPO/releases" --jq '.[].tag_name' >"$tmpdir/releases" ||
         die "gh could not list the releases of $GH_REPO, so a release v$version may already exist; nothing was pushed. Run this again when GitHub answers."
     if grep -Fqx "v$version" "$tmpdir/releases"; then
         die "A release v$version already exists on $GH_REPO (perhaps a draft an earlier run left half-made); delete it on GitHub or choose the next version, then run this again."

@@ -235,6 +235,8 @@ run would push the same version again over them, and a user could pull them mean
 - It never prints a credential. Credentials found in its environment are removed before the
   first tool starts; three are handed on, each to one tool: BP_GIT_TOKEN to the component fetch,
   the cosign password variable to `cosign sign`, GH_TOKEN to `gh`.
+- It never lets the environment send `gh` to another server: GH_HOST is removed, and the login
+  check and the release lookup name `--hostname github.com`.
 - It never prints a personal-data pattern or the text it matched.
 - It never lets the environment, the checkout or an image configure a scanner: every
   `TRIVY_*`, `GITLEAKS_*` and `SYFT_*` variable is removed; trivy, gitleaks and syft run in an

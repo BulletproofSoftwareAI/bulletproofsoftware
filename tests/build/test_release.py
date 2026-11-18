@@ -58,7 +58,8 @@ PUBLISHING = [("docker", "push"), ("docker", "login"), ("cosign", "sign"), ("cos
 # these arguments; any other gh call (a release made, changed or uploaded to, a login, or one
 # of these with anything added, such as a method or a field) counts as publishing.
 RELEASES_API = "api --paginate repos/BulletproofSoftwareAI/bulletproofsoftware/releases"
-RELEASES_LOOKUP = f"{RELEASES_API} --jq .[].tag_name"
+RELEASES_LOOKUP = ("api --hostname github.com --paginate "
+                   "repos/BulletproofSoftwareAI/bulletproofsoftware/releases --jq .[].tag_name")
 GH_READ_ONLY = frozenset({"--version", "auth status --hostname github.com", RELEASES_LOOKUP})
 
 
@@ -1583,6 +1584,18 @@ def test_no_credential_reaches_an_argv_a_log_or_a_tool_that_does_not_need_it(wor
         assert value not in proc.stdout + proc.stderr, name
         assert value not in written, name
         assert seen[name] == NEEDED_BY.get(name, set()), (name, seen[name])
+
+
+def test_gh_talks_to_github_com_whatever_gh_host_says(checked):
+    # PR 48, finding 10: GH_HOST would send the release lookup, the login check and the
+    # draft to another server, with the token gh holds for it.
+    proc = publish_run(checked, "publish", env={"GH_HOST": "gh.elsewhere.example"})
+    assert proc.returncode == 0, proc.stderr
+    for path in checked.stub.glob("env-gh-*.log"):
+        assert "GH_HOST=" not in path.read_text(), path.name
+    gh_calls = [a for t, a in calls(checked) if t == "gh"]
+    assert RELEASES_LOOKUP in gh_calls
+    assert all("--hostname github.com" in a for a in gh_calls if a.startswith(("api", "auth")))
 
 
 def test_the_default_run_hands_the_registry_tools_no_credential_at_all(world):
