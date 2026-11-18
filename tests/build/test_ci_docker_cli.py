@@ -206,40 +206,97 @@ def test_two_groups_is_a_plain_exec_when_the_user_already_has_two(tmp_path):
     assert "sudo-was-called" not in proc.stderr
 
 
-def test_two_groups_adds_one_group_and_reruns_as_the_same_user(tmp_path):
+def sudo_world(tmp_path, groups_after="1001 1002", gid_after="1001"):
+    """A private PATH where sudo really runs what it is given. `id` answers from a state file
+    that the fake usermod rewrites, as the real one changes what a NEW process sees."""
     bindir = tmp_path / "bin"
     bindir.mkdir()
-    log = tmp_path / "sudo.log"
-    stub(bindir / "id", 'case "$1" in -G) echo 1001;; -un) echo runner;; esac\n')
-    stub(bindir / "sudo", f'printf "%s\\n" "$*" >> "{log}"\n')
-    (bindir / "wc").symlink_to(shutil.which("wc"))
-    proc = subprocess.run(["/bin/sh", str(TWO), "probe", "a b"],
-                          env={"PATH": str(bindir), "LD_LIBRARY_PATH": "/x/lib"},
-                          capture_output=True, text=True, timeout=30)
-    assert proc.returncode == 0, proc.stderr
+    state, log = tmp_path / "groups", tmp_path / "sudo.log"
+    state.write_text("1001\n")
+    gidfile = tmp_path / "gid"
+    gidfile.write_text("1001\n")
+    stub(bindir / "id", f'case "$1" in -G) cat "{state}";; -g) cat "{gidfile}";; '
+                        '-un) echo runner;; esac\n')
+    stub(bindir / "sudo",
+         f'printf "%s\\n" "$*" >> "{log}"\n'
+         '[ "$1" = -n ] || exit 90\nshift\n'
+         'case "$1" in\n'
+         '  true) exit 0;;\n'
+         '  groupadd) exit 0;;\n'
+         f'  usermod) echo "{groups_after}" > "{state}"; echo "{gid_after}" > "{gidfile}"; exit 0;;\n'
+         '  -E) [ "$2" = -u ] && [ "$3" = runner ] && [ "$4" = -g ] && [ "$5" = "#1001" ] || exit 91\n'
+         '      shift 5; exec "$@";;\n'
+         'esac\nexit 92\n')
+    for tool in ("wc", "env", "sh", "cat"):
+        (bindir / tool).symlink_to(shutil.which(tool))
+    stub(bindir / "probe", 'echo "ran:$#:$1:$2:LD=${LD_LIBRARY_PATH-unset}:FOO=${FOO-unset}"\n'
+                           'exit "${PROBE_EXIT:-0}"\n')
+    return bindir, log
+
+
+def two_run(bindir, *args, **extra):
+    env = {"PATH": str(bindir), **extra}
+    return subprocess.run(["/bin/sh", str(TWO), *args], env=env, capture_output=True, text=True,
+                          timeout=30)
+
+
+def test_two_groups_adds_one_group_and_runs_the_command_as_the_same_user(tmp_path):
+    bindir, log = sudo_world(tmp_path)
+    proc = two_run(bindir, "probe", "a b", "c'd", FOO="kept", LD_LIBRARY_PATH="/x/lib")
+    assert (proc.returncode, proc.stdout.strip()) == (0, "ran:2:a b:c'd:LD=/x/lib:FOO=kept"), \
+        proc.stderr
     calls = log.read_text().splitlines()
     assert calls[:3] == ["-n true", "-n groupadd -f bp-ci-second",
                          "-n usermod -a -G bp-ci-second runner"]
-    assert len(calls) == 4
-    assert calls[3].startswith(f"-n -E -u runner env PATH={bindir} LD_LIBRARY_PATH=/x/lib sh -c ")
-    assert calls[3].endswith(" ci_two_groups probe a b")
+    # The fourth call's text runs over several lines: the inner script is part of it.
+    assert sum(c.startswith("-n ") for c in calls) == 4 and calls[3].startswith(
+        f"-n -E -u runner -g #1001 env PATH={bindir} LD_LIBRARY_PATH=/x/lib sh -c ")
+
+
+def test_two_groups_adds_no_library_path_that_was_not_set(tmp_path):
+    bindir, log = sudo_world(tmp_path)
+    proc = two_run(bindir, "probe", "a", "b")
+    assert (proc.returncode, proc.stdout.strip()) == (0, "ran:2:a:b:LD=unset:FOO=unset"), proc.stderr
+    assert "LD_LIBRARY_PATH" not in log.read_text()
+
+
+@pytest.mark.parametrize("status", [1, 2, 5, 137])
+def test_two_groups_hands_back_the_commands_exit_status(tmp_path, status):
+    # pytest's failure must stay the step's failure, on both paths.
+    bindir, _ = sudo_world(tmp_path)
+    assert two_run(bindir, "probe", "a", "b", PROBE_EXIT=str(status)).returncode == status
+    stub(bindir / "id", 'case "$1" in -G) echo "1001 27";; -g) echo 1001;; -un) echo runner;; esac\n')
+    assert two_run(bindir, "probe", "a", "b", PROBE_EXIT=str(status)).returncode == status
+
+
+def test_two_groups_never_runs_the_command_while_the_user_still_has_one_group(tmp_path):
+    bindir, _ = sudo_world(tmp_path, groups_after="1001")
+    proc = two_run(bindir, "probe", "a", "b")
+    assert proc.returncode == 1 and "ran:" not in proc.stdout
+    assert "still one group" in proc.stderr
+
+
+def test_two_groups_never_runs_the_command_under_another_primary_group(tmp_path):
+    bindir, _ = sudo_world(tmp_path, gid_after="1002")
+    proc = two_run(bindir, "probe", "a", "b")
+    assert proc.returncode == 1 and "ran:" not in proc.stdout
+    assert "the primary group changed" in proc.stderr
 
 
 def test_two_groups_fails_without_sudo_and_never_runs_the_command_with_one_group(tmp_path):
-    bindir = tmp_path / "bin"
-    bindir.mkdir()
-    stub(bindir / "id", 'case "$1" in -G) echo 1001;; -un) echo runner;; esac\n')
+    bindir, _ = sudo_world(tmp_path)
     stub(bindir / "sudo", "exit 1\n")
-    (bindir / "wc").symlink_to(shutil.which("wc"))
-    stub(bindir / "probe", "echo probe-ran\n")
-    proc = subprocess.run(["/bin/sh", str(TWO), "probe"], env={"PATH": str(bindir)},
-                          capture_output=True, text=True, timeout=30)
-    assert proc.returncode == 1 and "probe-ran" not in proc.stdout
+    proc = two_run(bindir, "probe")
+    assert proc.returncode == 1 and "ran:" not in proc.stdout
     assert "one group and no passwordless sudo" in proc.stderr
+
+
+def test_two_groups_without_a_command_is_a_usage_error(tmp_path):
+    bindir, _ = sudo_world(tmp_path)
+    assert two_run(bindir).returncode == 2
 
 
 def test_two_groups_changes_nothing_else():
     text = two_code()
-    assert re.findall(r"sudo -n (\S+)", text) == ["true", "groupadd", "usermod", "-E"]
+    assert re.findall(r"sudo -n (\S+)", text) == ["true", "groupadd", "usermod", "-E", "-E"]
     assert "root" not in text and "chmod" not in text and "curl" not in text
-    assert 'exec "$@"' in text and "still one group" in text

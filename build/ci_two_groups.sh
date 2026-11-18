@@ -11,9 +11,11 @@
 # With two or more groups already: `exec` of the command, nothing else. Otherwise: create the
 # group bp-ci-second, add this user to it, and start the command through `sudo -u <this user>`,
 # which is what makes a new process take the new membership (a running process keeps the groups
-# it started with). The command keeps the same uid, the same primary group and the same
-# environment; PATH and LD_LIBRARY_PATH are handed over by name because sudo resets the first
-# and always drops the second, and setup-python's interpreter needs both. No file is changed
+# it started with). The command keeps the same uid and the same primary group (named to sudo
+# and checked again before the command starts). Its environment is the job's as far as sudo -E
+# carries it: sudo adds SUDO_USER, SUDO_UID, SUDO_GID and SUDO_COMMAND, may reset HOME, and
+# resets PATH and drops LD_LIBRARY_PATH, so those two are handed over by name (setup-python's
+# interpreter needs both). The command's exit status is the wrapper's. No file is changed
 # except /etc/group (and its shadow), inside a runner container that lives for one job.
 set -eu
 
@@ -24,6 +26,7 @@ if [ "$(id -G | wc -w)" -ge 2 ]; then
 fi
 
 user=$(id -un)
+gid=$(id -g)
 group=bp-ci-second
 sudo -n true 2>/dev/null || {
     echo "ci_two_groups.sh: $user has one group and no passwordless sudo to add a second" >&2
@@ -31,6 +34,15 @@ sudo -n true 2>/dev/null || {
 }
 sudo -n groupadd -f "$group"
 sudo -n usermod -a -G "$group" "$user"
-exec sudo -n -E -u "$user" env "PATH=$PATH" "LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-}" \
-    sh -c '[ "$(id -G | wc -w)" -ge 2 ] || { echo "ci_two_groups.sh: still one group" >&2; exit 1; }; exec "$@"' \
-    ci_two_groups "$@"
+# The inner sh refuses to start the command with one group or another primary group; then it
+# becomes the command, so the command's exit status is sudo's and this script's.
+# shellcheck disable=SC2016  # the inner script must reach sh unexpanded
+inner='[ "$(id -G | wc -w)" -ge 2 ] || { echo "ci_two_groups.sh: still one group" >&2; exit 1; }
+[ "$(id -g)" = "$1" ] || { echo "ci_two_groups.sh: the primary group changed" >&2; exit 1; }
+shift
+exec "$@"'
+if [ -n "${LD_LIBRARY_PATH+set}" ]; then
+    exec sudo -n -E -u "$user" -g "#$gid" env "PATH=$PATH" "LD_LIBRARY_PATH=$LD_LIBRARY_PATH" \
+        sh -c "$inner" ci_two_groups "$gid" "$@"
+fi
+exec sudo -n -E -u "$user" -g "#$gid" env "PATH=$PATH" sh -c "$inner" ci_two_groups "$gid" "$@"
