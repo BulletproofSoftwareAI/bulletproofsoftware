@@ -158,8 +158,14 @@ def test_front_healthz_follows_the_event_router_check(stack):
             body = wait_for(stack, "/healthz", 503)
         status, page = stack.http("/system")
         assert status == 200 and "event-router: GET /health failed" in page, page[-2000:]
-        assert "metrics-engine: degraded: metrics-engine: degraded: " in page, page[-2000:]
-        assert "event-router is not reachable" in page, page[-2000:]
+        # The page shows the light's own reason (no "<name>: <word>: " prefix, which only the
+        # old /healthz lines had): metrics-engine is amber, by its own degraded check line.
+        me = re.search(r'<li class="light" data-light="metrics-engine" data-state="([a-z]+)">'
+                       r'(.*?)</li>', page, re.S)
+        assert me and me.group(1) == "amber", page[-2000:]
+        reason = re.search(r'<span class="reason">([^<]*)</span>', me.group(2))
+        assert reason and reason.group(1).startswith("metrics-engine: degraded: "), me.group(2)
+        assert "event-router is not reachable" in reason.group(1), me.group(2)
         status, report = services_report(stack)
         assert status == 503 and report["services"][0]["state"] == "red", report
         assert report["services"][0]["restarts"] == 0, report
@@ -427,12 +433,20 @@ def test_event_router_runs_without_the_economics_bridge(stack):
     status, html = stack.http("/system")
     assert status == 200, status
     lights = dict(ANY_LIGHT.findall(html))
-    assert set(lights) == SHIPPED_LIGHTS and len(lights) == LIGHTS, sorted(lights)
-    assert {name: state for name, state in lights.items() if state != "green"} == {}, lights
+    assert set(lights) == SHIPPED_LIGHTS | {"ollama"} and len(lights) == LIGHTS + 1, sorted(lights)
+    # Since the merge of Milestone 3 the page also shows the user's Ollama (Task 3.5): this
+    # stack is set up by seeding the admin record, so no address is stored and it reads amber,
+    # "not set yet", and memory, which needs it (lights.NEEDS), reads amber with it. Every
+    # other light is green.
+    assert {name: state for name, state in lights.items() if state != "green"} == {
+        "ollama": "amber", "memory": "amber"}, lights
     status, html = stack.http("/economics")
     assert status == 200, status
     assert "Not installed in this build" in html
-    assert 'data-state="red"' not in html and 'data-state="amber"' not in html
+    # The one amber mark is the bar's dot of all the lights (base.html), amber for the two
+    # above; nothing on the page is red.
+    assert 'data-state="red"' not in html, html[-2000:]
+    assert html.count('data-state="amber"') == 1 and '<p class="health" data-state="amber">' in html
     assert stack.http("/healthz") == (200, f"healthz: ok: {LIGHTS} of {LIGHTS} services healthy\n")
 
 

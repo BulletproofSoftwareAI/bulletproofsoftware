@@ -215,17 +215,22 @@ def test_runtime_security_runs_as_its_own_user_under_docker_init(stack):
 
 def test_runtime_security_sees_only_its_own_secrets(stack):
     """Call 5: exactly one /secrets/<own> per container, holding its two generated secrets;
-    the front door holds none of them."""
+    the front door holds no secret at all, and the home app's container none of them."""
     stack.wait_healthy()
     proc = stack.exec(SERVICE, ["ls", "-A", "/secrets"])
     assert (proc.returncode, proc.stdout.split()) == (0, ["runtime-security"]), proc
     proc = stack.exec(SERVICE, ["ls", "-A", "/secrets/runtime-security"])
     assert proc.returncode == 0 and proc.stdout.split() == ["admin-token", "jwt-secret"], \
         proc.stdout
-    front = stack.exec("front", ["ls", "-A", "/secrets"])
-    assert front.stdout.split() == ["bphome"], front.stdout
-    front = stack.exec("front", ["ls", "-A", "/secrets/bphome"])
-    assert not [n for n in front.stdout.split() if n.startswith("runtime-security")], front.stdout
+    # Milestone 3, slice S1: front (Caddy alone) has no secrets directory; the home app's
+    # container, bphome, has its own only, with no runtime-security secret in it.
+    front = stack.exec("front", ["sh", "-c", "test -e /secrets"])
+    assert front.returncode != 0, "front has a /secrets directory"
+    home = stack.exec("bphome", ["ls", "-A", "/secrets"])
+    assert home.stdout.split() == ["bphome"], home.stdout
+    home = stack.exec("bphome", ["ls", "-A", "/secrets/bphome"])
+    assert home.returncode == 0 and home.stdout.split(), home.stdout
+    assert not [n for n in home.stdout.split() if n.startswith("runtime-security")], home.stdout
 
 
 def test_runtime_security_secrets_stay_out_of_view(stack):
@@ -317,8 +322,8 @@ def test_gateway_refuses_a_container_not_in_its_allow_list(stack):
     refused = [line for line in stack.logs(SERVICE).splitlines()
                if re.search(rf"refused a connection from {re.escape(out['ip'])} ", line)]
     assert len(refused) == 1, refused
-    assert refused[0] == (f"stack-gateway: refused a connection from {out['ip']} (allowed: front "
-                          f"and loopback)"), refused
+    assert refused[0] == (f"stack-gateway: refused a connection from {out['ip']} (allowed: front, "
+                          f"bphome and loopback)"), refused
 
 
 def test_healthz_services_reports_runtime_security_from_front(stack):
@@ -359,7 +364,8 @@ def test_runtime_security_light_red_when_frozen(stack):
         lines = body.splitlines()
         assert lines[0] == (f"healthz: {LIGHTS - 1} of {LIGHTS} services healthy; not healthy: "
                             "runtime-security"), body
-        assert "runtime-security: down: runtime-security: GET /health failed" in body, body
+        # One line, names only (Milestone 3 spec, open call 10): the reason is on the light.
+        assert body == lines[0] + "\n", body
         status, page = stack.http("/system")
         assert "docker compose logs runtime-security" in page
     finally:

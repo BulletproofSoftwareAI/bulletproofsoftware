@@ -99,11 +99,24 @@ done
 '''
 
 
+# Runs inside compliance: its gateway's /healthz/services, status and report, whatever the
+# status (urlopen raises on a 503 and would print no report).
+SERVICES_REPORT = ("import http.client, json; c = http.client.HTTPConnection('127.0.0.1', 8099, "
+                   "timeout=15); c.request('GET', '/healthz/services'); r = c.getresponse(); "
+                   "print(json.dumps({'status': r.status, 'report': json.loads(r.read())}))")
+
+
 def gateway_report(stack) -> dict:
-    return json.loads(stack.exec(SERVICE, ["/usr/bin/python3", "-I", "-c",
-                                           "import urllib.request; print(urllib.request.urlopen("
-                                           "'http://127.0.0.1:8099/healthz/services', timeout=15)"
-                                           ".read().decode())"]).stdout)
+    """compliance's gateway's /healthz/services report. The gateway answers it with 200 when
+    the entry is green and 503 otherwise (stack-gateway's docstring), the same JSON either
+    way, so a red entry is read too, and the status must agree with the entry. While the
+    gateway does not answer, the exec prints nothing and this raises ValueError."""
+    answer = json.loads(stack.exec(SERVICE, ["/usr/bin/python3", "-I", "-c",
+                                             SERVICES_REPORT]).stdout)
+    report = answer["report"]
+    green = [s.get("state") for s in report.get("services") or []] == ["green"]
+    assert answer["status"] == (200 if green else 503), answer
+    return report
 
 
 def test_compliance_healthz(stack):
@@ -334,4 +347,4 @@ def test_gateway_refuses_a_container_not_in_its_allow_list(stack):
     refused = [line for line in stack.logs(SERVICE).splitlines()
                if re.search(rf"refused a connection from {re.escape(out['ip'])} ", line)]
     assert refused and refused[0] == (f"stack-gateway: refused a connection from {out['ip']} "
-                                      f"(allowed: front and loopback)"), refused
+                                      f"(allowed: front, bphome and loopback)"), refused

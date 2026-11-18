@@ -354,7 +354,9 @@ def test_memory_refuses_placeholder(stack):
     assert gateway_health(stack, "/healthz")[0] == 503
     # The home app collects the lights on its own clock: its /healthz follows a moment later.
     wait_for(lambda: stack.http("/healthz")[0] == 503, 60, "/healthz turning 503")
-    assert "memory: down: " in stack.http("/healthz")[1]
+    # One line, names only (Milestone 3 spec, open call 10); the reason is on the light.
+    assert stack.http("/healthz") == (503, "healthz: 15 of 16 services healthy; not healthy: "
+                                           "memory\n")
 
     proc = stack.run("init", ["-c", WRITE_SECRET], entrypoint="sh",
                      stdin=secrets.token_urlsafe(32) + "\n")

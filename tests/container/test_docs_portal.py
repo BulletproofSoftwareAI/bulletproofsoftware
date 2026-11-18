@@ -357,8 +357,8 @@ def test_gateway_refuses_a_container_not_in_its_allow_list(stack):
     refused = [line for line in stack.logs(SERVICE).splitlines()
                if re.search(rf"refused a connection from {re.escape(out['ip'])} ", line)]
     assert len(refused) == 1, refused
-    assert refused[0] == (f"stack-gateway: refused a connection from {out['ip']} (allowed: front "
-                          f"and loopback)"), refused
+    assert refused[0] == (f"stack-gateway: refused a connection from {out['ip']} (allowed: front, "
+                          f"bphome and loopback)"), refused
 
 
 # --- the dashboard: its light and the Documentation panel (plan Revision 4, call 10 e) ----
@@ -426,8 +426,10 @@ def test_home_shows_docs_portal(stack):
         assert '<p class="fix">Fix: ' in panel, panel
         status, html = stack.http("/system")
         assert re.search(r'data-light="event-router" data-state="green"', html), "event-router"
+        # One line, names only (Milestone 3 spec, open call 10); the reason is on the light.
         status, text = stack.http("/healthz")
-        assert status == 503 and "docs-portal: down: docs-portal: GET /healthz failed" in text, text
+        assert (status, text) == (503, f"healthz: {LIGHTS - 1} of {LIGHTS} services healthy; "
+                                       "not healthy: docs-portal\n"), text
     finally:
         assert signal_service(stack, SERVICE, "CONT")
     wait_for(lambda: light_reading(stack, "green"), "the docs-portal light did not recover",

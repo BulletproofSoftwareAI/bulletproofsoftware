@@ -371,8 +371,9 @@ def test_light_red_when_service_stopped(stack):
         # /healthz is open, so it names the light and gives no reason (Milestone 3 spec,
         # open call 10); the reason is on the page, asserted above.
         status, body = stack.http("/healthz")
-        assert (status, body) == (503, "healthz: 15 of 16 services healthy; not healthy: "
-                                       "event-router\n"), body
+        # metrics-engine, amber above by its own check, is not healthy either (health.py).
+        assert (status, body) == (503, "healthz: 14 of 16 services healthy; not healthy: "
+                                       "event-router, metrics-engine\n"), body
         status, body = stack.http("/healthz/front")
         assert (status, body) == (200, "front: ok: caddy answers"), (status, body)
         # Docker's next check of -front reads /healthz/front, so it passes now.

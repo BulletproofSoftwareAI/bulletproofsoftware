@@ -107,6 +107,9 @@ SERVICE_COMMANDS: dict[str, str] = {
     "compliance": ("/opt/bp/compliance/venv/bin/python3 -I -m bpc.server.cli --data-dir "
                    "/data/compliance/bpcd serve"),
     "bphome": "/opt/bp/bphome/venv/bin/python3 -I /opt/bp/libexec/bphome-serve",
+    # ollama-relay is a script for the image's own python (its shebang, Task 2.2, M10), in
+    # its own container since the merge of Milestone 3.
+    "ollama-relay": "/usr/bin/python3 -I /opt/bp/libexec/ollama-relay",
 }
 SERVICE_SIGNALS = ("STOP", "CONT", "KILL", "TERM")
 

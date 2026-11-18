@@ -3,9 +3,10 @@
 "Docker has too little memory and a service is OOM-killed. The supervisor must not hide a crash
 loop: the light turns red with 'out of memory'." Each service container's gateway reads the
 container's own cgroup v2 memory.events (no Docker socket): a child that dies by SIGKILL while
-oom_kill rose in its run is "out of memory" in /healthz/services, and so on its light and in the
-home app's /healthz. `bp status` is Task 8.2's ("prints every light"); until then the light is
-the status text, and these tests read it where `bp status` will.
+oom_kill rose in its run is "out of memory" in /healthz/services, and so on its light on the
+System page (the home app's /healthz names the light only, Milestone 3). `bp status` is Task
+8.2's ("prints every light"); until then the light is the status text, and these tests read it
+where `bp status` will.
 
 The memory limit is set only on this test's stack, on the target's own container, by an
 override passed to the harness (compose.test.yaml is shared by every test stack). Swap is
@@ -32,6 +33,7 @@ No allocation endpoint is shipped in the image: the allocator is the test's own 
 
 from __future__ import annotations
 
+import html
 import json
 import re
 import subprocess
@@ -90,20 +92,43 @@ def inspect(stack, fmt: str) -> str:
     return proc.stdout.strip()
 
 
+LIGHT = re.compile(r'<li class="light" data-light="' + re.escape(SERVICE)
+                   + r'" data-state="([a-z]+)">(.*?)</li>', re.S)
+REASON = re.compile(r'<span class="reason">([^<]*)</span>')
+
+
 def light_line(stack) -> str:
-    """The home app's /healthz line for SERVICE ("<name>: <word>: <reason>"), or ""."""
+    """SERVICE's light on the System page ("<state>: <reason>"), or "". Since Milestone 3
+    /healthz is one line of names only (open call 10); the reason is on the page."""
     try:
-        _, body = stack.http("/healthz")
+        status, page = stack.http("/system")
     except HarnessError:
         return ""
-    return next((line for line in body.splitlines() if line.startswith(f"{SERVICE}: ")), "")
+    m = LIGHT.search(page) if status == 200 else None
+    reason = REASON.search(m.group(2)) if m else None
+    return f"{m.group(1)}: {html.unescape(reason.group(1))}" if reason else ""
+
+
+def sign_in(stack, deadline: float) -> None:
+    """The System page is behind setup and sign-in (Tasks 3.1 and 3.2). This stack never
+    turns /healthz 200 (SERVICE cannot start), so wait_healthy cannot do it: seed the admin
+    record, then sign in once first start is done and the login form answers."""
+    stack.complete_setup()
+    while True:
+        try:
+            stack.login()
+            return
+        except HarnessError as exc:
+            assert time.monotonic() < deadline, f"could not sign in: {exc}"
+            time.sleep(2)
 
 
 def test_oom_killed_service_reported(stack_factory, tmp_path):
     stack = stack_factory(extra_files=[memory_override(tmp_path, START_LIMIT)])
     deadline = time.monotonic() + 300
+    sign_in(stack, deadline)
     line = ""
-    while not re.match(rf"{SERVICE}: down: {SERVICE}: not running: out of memory \(", line):
+    while not re.match(rf"red: {SERVICE}: not running: out of memory \(", line):
         assert time.monotonic() < deadline, (
             f"the {SERVICE} light never read down with out of memory; last: {line!r}\n"
             f"{stack.logs(SERVICE)[-3000:]}")

@@ -268,8 +268,8 @@ def test_metrics_engine_runs_as_its_own_user_under_docker_init(stack):
 def test_metrics_engine_sees_only_its_own_secrets(stack):
     """Call 5: exactly one /secrets/<own> per container. metrics-engine's holds its API token
     and init's copy of event-router's token, both 440 in group 7012 and read-only for the
-    service; event-router's container sees only its own directory, and front only bphome's,
-    which holds the copy of the API token for the outcomes panel."""
+    service; event-router's container sees only its own directory, and bphome (the home app's
+    container) only its own, which holds the copy of the API token for the outcomes panel."""
     stack.wait_healthy()
     proc = stack.exec(SERVICE, ["ls", "-A", "/secrets"])
     assert (proc.returncode, proc.stdout.split()) == (0, ["metrics-engine"]), proc
@@ -283,9 +283,10 @@ def test_metrics_engine_sees_only_its_own_secrets(stack):
         assert write.returncode != 0, f"the service could write its {name} file"
     proc = stack.exec("event-router", ["ls", "-A", "/secrets"])
     assert (proc.returncode, proc.stdout.split()) == (0, ["event-router"]), proc
-    proc = stack.exec("front", ["ls", "-A", "/secrets"])
+    # Milestone 3, slice S1: the home app is bphome's container; front mounts no secret.
+    proc = stack.exec("bphome", ["ls", "-A", "/secrets"])
     assert (proc.returncode, proc.stdout.split()) == (0, ["bphome"]), proc
-    for container in ("front", "workspace", "event-router"):
+    for container in ("front", "bphome", "workspace", "event-router"):
         proc = stack.exec(container, ["sh", "-c", "test -e /secrets/metrics-engine"])
         assert proc.returncode != 0, f"{container} mounts metrics-engine's secrets"
     # The copies equal their sources: read by init, compared here in memory only.
@@ -390,8 +391,8 @@ def test_gateway_refuses_a_container_not_in_its_allow_list(stack):
     refused = [line for line in stack.logs(SERVICE).splitlines()
                if re.search(rf"refused a connection from {re.escape(out['ip'])} ", line)]
     assert len(refused) == 1, refused
-    assert refused[0] == (f"stack-gateway: refused a connection from {out['ip']} (allowed: front "
-                          f"and loopback)"), refused
+    assert refused[0] == (f"stack-gateway: refused a connection from {out['ip']} (allowed: front, "
+                          f"bphome and loopback)"), refused
 
 
 ROUTER_PROBE = """
@@ -541,9 +542,10 @@ def test_home_shows_metrics_engine(stack):
         assert FIX in body, body
         _, html = stack.http("/system")
         assert re.search(r'data-light="event-router" data-state="green"', html), "event-router"
+        # One line, names only (Milestone 3 spec, open call 10); the reason is on the light.
         status, text = stack.http("/healthz")
-        assert status == 503 and "metrics-engine: down: metrics-engine: GET /health failed" in \
-            text, text
+        assert (status, text) == (503, "healthz: 15 of 16 services healthy; not healthy: "
+                                       "metrics-engine\n"), text
     finally:
         assert signal_service(stack, SERVICE, "CONT")
     wait_light(stack, "green", "pulling from event-router")
