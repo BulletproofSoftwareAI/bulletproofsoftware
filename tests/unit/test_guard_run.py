@@ -22,8 +22,10 @@ from __future__ import annotations
 import importlib.machinery
 import importlib.util
 import json
+import math
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -252,14 +254,19 @@ def test_the_guard_gets_a_cleared_fixed_environment(guards, tmp_path, monkeypatc
     assert seen["argv"] == ["-c", str(guards / GUARD_FILES["destructive-action"])]
 
 
-def copy_with_constants(tmp_path: Path, guards: Path, timeout: float = 10.0) -> Path:
-    """The real program with its four constants pointed at the test's directory. Each constant
-    line must be found exactly once, so a renamed or duplicated constant fails here."""
+def copy_with_constants(tmp_path: Path, guards: Path, timeout: float = 10.0,
+                        alarm: int | None = None) -> Path:
+    """The real program with its four constants pointed at the test's directory (and, when
+    given, its runner's alarm). Each constant line must be found exactly once, so a renamed or
+    duplicated constant fails here."""
     text = SCRIPT.read_text()
-    for old, new in ((f'PYTHON = "{gr.PYTHON}"', f'PYTHON = {sys.executable!r}'),
-                     (f'GUARD_DIR = "{gr.GUARD_DIR}"', f'GUARD_DIR = {str(guards)!r}'),
-                     (f"OWNER_UID = {gr.OWNER_UID}", f"OWNER_UID = {os.getuid()}"),
-                     (f"TIMEOUT_S = {gr.TIMEOUT_S!r}", f"TIMEOUT_S = {timeout!r}")):
+    subs = [(f'PYTHON = "{gr.PYTHON}"', f'PYTHON = {sys.executable!r}'),
+            (f'GUARD_DIR = "{gr.GUARD_DIR}"', f'GUARD_DIR = {str(guards)!r}'),
+            (f"OWNER_UID = {gr.OWNER_UID}", f"OWNER_UID = {os.getuid()}"),
+            (f"TIMEOUT_S = {gr.TIMEOUT_S!r}", f"TIMEOUT_S = {timeout!r}")]
+    if alarm is not None:
+        subs.append(("ALARM_S = math.ceil(TIMEOUT_S + 2 * REAP_S)", f"ALARM_S = {alarm!r}"))
+    for old, new in subs:
         assert text.count(old) == 1, old
         text = text.replace(old, new)
     out = tmp_path / "bin" / "bp-guard-run"
@@ -419,6 +426,95 @@ def test_a_timeout_is_a_refusal_and_kills_the_guards_children(guards):
         time.sleep(0.1)
     else:
         pytest.fail(f"the guard's child {pid} outlived the timeout")
+
+
+def test_the_runner_has_its_own_time_limit():
+    """(S6 review) The guard bounds itself: RUNNER's first act is signal.alarm with the
+    launcher's ALARM_S, the launcher's own limit (TIMEOUT_S plus its two reaping waits) rounded
+    up, and below the managed hook timeout. So a guard outlives a launcher that Claude Code
+    killed by at most ALARM_S. Governance's guards set no signal handler and start no process
+    (the alarm does not pass to a forked child)."""
+    assert gr.ALARM_S == math.ceil(gr.TIMEOUT_S + 2 * gr.REAP_S)
+    assert isinstance(gr.ALARM_S, int) and gr.TIMEOUT_S < gr.ALARM_S
+    managed = json.loads((REPO_ROOT / "images/workspace/rootfs/etc/claude-code/"
+                          "managed-settings.json").read_text())
+    for entry in managed["hooks"]["PreToolUse"]:
+        assert gr.ALARM_S < entry["hooks"][0]["timeout"]
+    assert gr.Settings().alarm == gr.ALARM_S
+    # The default action first: an ignored SIGALRM inherited from the caller cannot disarm it.
+    assert gr.RUNNER.startswith("import importlib.util, signal, sys\n"
+                                "signal.signal(signal.SIGALRM, signal.SIG_DFL)\n"
+                                "signal.alarm(int(sys.argv.pop(2)))\n")
+
+
+def test_an_ignored_alarm_signal_does_not_disarm_the_runner(guards):
+    """The launcher started with SIGALRM ignored (an ignored disposition survives exec): the
+    guard is still ended by its alarm."""
+    control(guards, "destructive-action", act="hang")
+    s = gr.Settings(python=sys.executable, guard_dir=str(guards), owner=os.getuid(),
+                    timeout=30.0, alarm=1)
+    old = signal.signal(signal.SIGALRM, signal.SIG_IGN)
+    try:
+        answer = gr.run(["destructive-action"], hook_input(), s)
+    finally:
+        signal.signal(signal.SIGALRM, old)
+    assert blocked(answer, f"killed by signal {signal.SIGALRM.value}"), answer
+
+
+def test_a_guard_past_the_runners_alarm_is_a_refusal(guards):
+    """In process, with the launcher's own limit far away: the guard's alarm ends it, and the
+    launcher reports the signal."""
+    control(guards, "destructive-action", act="hang")
+    s = gr.Settings(python=sys.executable, guard_dir=str(guards), owner=os.getuid(),
+                    timeout=30.0, alarm=1)
+    started = time.monotonic()
+    answer = gr.run(["destructive-action"], hook_input(), s)
+    assert time.monotonic() - started < 20
+    assert blocked(answer, f"killed by signal {signal.SIGALRM.value}"), answer
+    # The guard still sees only its own path as its argument.
+    assert report(guards, "destructive-action")["argv"] == [
+        "-c", str(guards / GUARD_FILES["destructive-action"])]
+
+
+def test_a_guard_outlives_a_killed_launcher_by_at_most_its_alarm(guards, tmp_path):
+    """As a real process: Claude Code kills the launcher (SIGKILL) while the guard hangs. The
+    guard is in its own process group, so nothing of the launcher reaps it; its alarm ends it.
+    Without the alarm it would sleep its 60 seconds."""
+    control(guards, "destructive-action", act="hang")
+    program = copy_with_constants(tmp_path, guards, alarm=2)
+    launcher = subprocess.Popen([sys.executable, "-I", "-S", "-B", str(program),
+                                 "destructive-action"], stdin=subprocess.PIPE,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    pid = None
+    try:
+        launcher.stdin.write(hook_input())
+        launcher.stdin.close()
+        deadline = time.monotonic() + 30
+        while pid is None and time.monotonic() < deadline:
+            seen = report(guards, "destructive-action")
+            pid = seen["pid"] if seen else None
+            time.sleep(0.05)
+        assert pid is not None, "the guard never started"
+        launcher.kill()
+        launcher.wait(timeout=30)
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        else:
+            pytest.fail(f"the guard {pid} outlived its launcher past its alarm")
+    finally:
+        if launcher.poll() is None:
+            launcher.kill()
+            launcher.wait(timeout=30)
+        if pid is not None:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
 
 
 def test_a_signal_is_a_refusal(guards):
