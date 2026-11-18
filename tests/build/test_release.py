@@ -441,7 +441,18 @@ def test_each_step_is_a_function_and_all_runs_them_in_this_order():
     assert re.search(r'^ALL_STEPS="([a-z ]+)"$', text, re.M).group(1).split() == order
     for step in order:
         assert re.search(rf"^step_{step}\(\) \{{$", text, re.M), step
-    assert order[-1] == "publish"
+
+
+# The headers a run of `all` prints, one per step, in the order the steps must run.
+STEP_HEADERS = ["==> Preflight for", "==> Staging the component sources", "==> Building the role",
+                "==> Exporting each image", "==> image-risk:", "==> gitleaks over",
+                "==> Placeholder scan", "==> Personal-data scan", "==> SBOM per image",
+                "==> Licence inventory", "==> Container suite", "==> Release guard",
+                "==> Release files", "==> Publish plan"]
+
+
+def step_headers(stdout: str) -> list[str]:
+    return [h for line in stdout.splitlines() for h in STEP_HEADERS if line.startswith(h)]
 
 
 # --- the default run --------------------------------------------------------------------------
@@ -462,6 +473,9 @@ def test_the_default_run_publishes_nothing(world, shell):
         assert f"would sign {NAME}{role}@{DIGEST[role]}" in proc.stdout
     assert f"would create the DRAFT release v{VERSION}" in proc.stdout
     assert "Dry run: nothing was pushed, signed or uploaded." in proc.stdout
+    # Every step ran once, in order, and publish (the dry run) last.
+    assert step_headers(proc.stdout) == STEP_HEADERS
+    assert proc.stdout.splitlines()[-2].startswith("==> Dry run:")
     assert "latest" not in proc.stdout
     # The outputs the plan names exist and the lock passes the repo's own check.
     release = world.work / "release"
