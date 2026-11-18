@@ -364,7 +364,7 @@ def test_existing_containers_gained_no_route_to_egress(stack):
              "    print('resolved')\n"
              "except OSError:\n"
              "    print('no answer')\n")
-    for container in ("event-router", "a2a-gateway", "workspace"):
+    for container in ("event-router", "a2a-gateway", "project-state"):
         proc = stack.exec(container, ["/usr/bin/python3", "-I", "-c", probe])
         assert (proc.returncode, proc.stdout.strip()) == (0, "no answer"), (container, proc)
     peer = f"{stack.project}-peer-{uuid.uuid4().hex[:8]}"

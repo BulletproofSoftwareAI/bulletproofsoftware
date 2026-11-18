@@ -58,8 +58,10 @@ PORT = 443
 # Every compose service of the stack (tests/unit/test_egress_proxy.py keeps it equal to
 # compose.yaml's), as front's Ollama relay does: an answer equal to an address one of these
 # names resolves to is refused, even when Docker's address pool is public.
+# Milestone 4, slice S8: the exporter's container is project-state; no service is named
+# workspace until slice S9 adds the terminal (which must add the name here again).
 STACK_NAMES = frozenset({"init", "firststart", "postgres", "qdrant", "valkey", "event-router",
-                         "a2a-gateway", "bphome", "workspace", "front", "egress",
+                         "a2a-gateway", "bphome", "project-state", "front", "egress",
                          "claude-install"})
 TUNNELS = 128
 HEAD_LIMIT = 8192

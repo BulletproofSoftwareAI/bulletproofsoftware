@@ -350,7 +350,7 @@ def test_bphome_holds_only_its_credentials(stack):
     assert files.splitlines() == [f"{name} 440 7005" for name in (
         "postgres-bp-health", "project-state-token", "qdrant-token", "session-key",
         "valkey-health")]
-    for service in ("front", "event-router", "a2a-gateway", "workspace"):
+    for service in ("front", "event-router", "a2a-gateway", "project-state"):
         proc = stack.exec(service, ["sh", "-c", "ls /secrets/bphome 2>/dev/null; true"])
         assert proc.stdout.strip() == "", (service, proc.stdout)
     init = stack.run("init", ["-c", "find /secrets -name session-key"], entrypoint="/bin/sh")

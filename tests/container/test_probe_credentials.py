@@ -317,9 +317,9 @@ def test_shared_secret_copies_match(stack):
     assert "secret: kept bphome/postgres-bp-health" in rerun.stderr
     assert "secret: kept bphome/qdrant-token" in rerun.stderr
     assert "secret: kept bphome/project-state-token" in rerun.stderr
-    # -workspace sees only its own directory, with its own group.
-    listing = stack.exec("workspace", ["sh", "-c", "ls /secrets; echo --; ls /secrets/project-state; "
-                                                   "echo --; id -G"])
+    # The exporter's container sees only its own directory, with its own group.
+    listing = stack.exec("project-state", ["sh", "-c", "ls /secrets; echo --; ls "
+                                                       "/secrets/project-state; echo --; id -G"])
     assert listing.returncode == 0, listing.stderr
     assert [part.split() for part in listing.stdout.split("--\n")] == [
         ["project-state"], ["token"], ["7300", "7006"]], listing.stdout

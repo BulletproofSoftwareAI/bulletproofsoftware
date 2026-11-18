@@ -28,6 +28,9 @@ PLACEHOLDERS = REPO / "images" / "init" / "rootfs" / "opt" / "bp" / "etc" / "pla
 COPIES = (REPO / "home" / "bphome" / "secretfile.py",
           REPO / "images" / "workspace" / "rootfs" / "opt" / "bp" / "lib" / "secretfile.py")
 WORKSPACE = REPO / "images" / "workspace" / "rootfs" / "opt" / "bp"
+# The exporter's own check, which the gateway runs (M4 slice S8; it was the image's
+# /opt/bp/bin/healthcheck, which is the gateway's own file now).
+WORKSPACE_CHECK = WORKSPACE / "services" / "project-state" / "data" / "check"
 PY_DOCKERFILE = REPO / "images" / "python-services" / "Dockerfile"
 VALUE = "v" * 43
 
@@ -367,7 +370,7 @@ def test_the_home_app_and_the_workspace_refuse_a_link_above_their_secrets(tmp_pa
     with pytest.raises(OSError) as err:
         exporter.read_token(str(path))
     assert f"has a symbolic link or a non-directory at {where}" in str(err.value), err.value
-    proc = subprocess.run([sys.executable, "-I", str(WORKSPACE / "bin" / "healthcheck")],
+    proc = subprocess.run([sys.executable, "-I", str(WORKSPACE_CHECK)],
                           capture_output=True, text=True, timeout=30,
                           env={"PATH": os.environ["PATH"], "BP_STATE_TOKEN": str(path)})
     assert proc.returncode == 1 and f"non-directory at {where}" in proc.stdout, proc.stdout
@@ -375,11 +378,11 @@ def test_the_home_app_and_the_workspace_refuse_a_link_above_their_secrets(tmp_pa
 
 def test_the_workspace_readers_refuse_a_token_others_can_read(tmp_path):
     token = secret_file(tmp_path, 0o444)
-    proc = subprocess.run([sys.executable, "-I", str(WORKSPACE / "bin" / "healthcheck")],
+    proc = subprocess.run([sys.executable, "-I", str(WORKSPACE_CHECK)],
                           capture_output=True, text=True, timeout=30,
                           env={"PATH": os.environ["PATH"], "BP_STATE_TOKEN": str(token)})
     assert proc.returncode == 1
-    assert proc.stdout.startswith(f"healthcheck: cannot read the token at {token}: "), proc.stdout
+    assert proc.stdout.startswith(f"project-state: cannot read the token at {token}: "), proc.stdout
     assert "(mode 0444)" in proc.stdout, proc.stdout
     exporter = load(WORKSPACE / "libexec" / "bp-project-state", "bp_project_state")
     with pytest.raises(OSError) as err:

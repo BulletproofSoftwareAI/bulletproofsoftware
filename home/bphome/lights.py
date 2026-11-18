@@ -54,9 +54,11 @@ LIGHTS: tuple[LightSpec, ...] = (
     # egress: the workspace's one way out (Task 4.10), its own container's gateway.
     LightSpec("egress", "Outbound proxy", "egress",
               "Run docker compose logs egress to see why, then docker compose up -d egress"),
-    LightSpec("workspace", "Workspace", "workspace",
-              "Run docker compose logs workspace to see why, then docker compose up -d "
-              "workspace"),
+    # project-state: the project-state exporter's own container, from its gateway's verdict
+    # (Milestone 4, slice S8; until then the light "Workspace" was the band's own request).
+    LightSpec("project-state", "Project state", "project-state",
+              "Run docker compose logs project-state to see why, then docker compose up -d "
+              "project-state"),
     # The home app's own container (Milestone 3, slice S1), from its own gateway's verdict.
     LightSpec("bphome", "Dashboard", "bphome",
               "Run docker compose logs bphome to see why, then docker compose up -d bphome"),

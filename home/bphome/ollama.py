@@ -58,7 +58,7 @@ __all__ = ["CONNECT_S", "MAX_BODY", "MAX_MODELS", "MAX_MODEL_NAME", "MAX_URL", "
 # Every service of compose.yaml, and bphome, this app's own container
 # (tests/unit/test_bphome_ollama.py pins the two equal).
 STACK_NAMES: tuple[str, ...] = ("init", "firststart", "postgres", "qdrant", "valkey",
-                                "event-router", "a2a-gateway", "workspace", "front", "bphome",
+                                "event-router", "a2a-gateway", "project-state", "front", "bphome",
                                 "egress", "claude-install")
 
 CONNECT_S = 3.0

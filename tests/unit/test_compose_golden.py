@@ -37,9 +37,10 @@ import regen  # noqa: E402
 REGEN = "python3 tests/unit/golden/regen.py --i-reviewed-the-diff"
 # Plan Revision 8: python-services became event-router (one container per service); Task 2.7
 # added a2a-gateway's container; Milestone 3, slice S1, bphome's (the home app left front);
-# Task 4.10 added egress; Task 4.1 added claude-install.
+# Task 4.10 added egress; Task 4.1 added claude-install. M4 slice S8: the exporter's container
+# is project-state (it was workspace, the name slice S9 gives the terminal).
 SERVICES = {"init", "firststart", "postgres", "qdrant", "valkey", "event-router", "a2a-gateway",
-            "bphome", "workspace", "front", "egress", "claude-install"}
+            "bphome", "project-state", "front", "egress", "claude-install"}
 # The files `docker compose` reads on its own, next to compose.yaml, when no -f is given.
 OVERRIDE_FILES = ("compose.override.yaml", "compose.override.yml",
                   "docker-compose.override.yaml", "docker-compose.override.yml")
@@ -106,7 +107,7 @@ def test_goldens_cover_every_service_and_no_host_path():
         assert set(data["services"]) == SERVICES, name
         assert {k: v["build"]["context"] for k, v in data["services"].items() if "build" in v} == {
             "init": "images/init", "event-router": "images/python-services",
-            "workspace": "images/workspace", "front": "images/front"}, name
+            "project-state": "images/workspace", "front": "images/front"}, name
         assert set(data) == {"name", "services", "networks", "volumes", "secrets", "configs"}, name
 
 

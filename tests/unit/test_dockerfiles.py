@@ -7,7 +7,9 @@
 - in every stage the first RUN is build/check_arch.sh, after `ARG TARGETARCH`;
 - no ADD (it fetches URLs and unpacks archives unchecked);
 - the final USER is the service's compose user, numeric and not root;
-- every role ships an executable rootfs/opt/bp/bin/healthcheck.
+- every role ships an executable /opt/bp/bin/healthcheck: its own rootfs file, or (a role
+  whose containers run under stack-gateway without being -python-services: -workspace, since
+  Milestone 4's slice S8) that image's one file, copied through the named context bpgateway.
 """
 
 from __future__ import annotations
@@ -166,9 +168,27 @@ def test_final_user_is_the_compose_user(role):
     assert re.fullmatch(r"[1-9][0-9]*:[1-9][0-9]*", users[-1]), (role, users[-1])
 
 
+# Roles whose /opt/bp/bin/healthcheck is the gateway's: the -python-services image's own file,
+# taken through the named build context bpgateway, never a second copy in the role's rootfs
+# (M4 slice S8: the exporter runs under stack-gateway, so its container's Docker check asks
+# the gateway's one verdict, as every -python-services container's does).
+GATEWAY_HEALTHCHECK = {"workspace"}
+GATEWAY_ROOTFS = IMAGES / "python-services" / "rootfs"
+
+
 @pytest.mark.parametrize("role", ROLES)
 def test_role_ships_an_executable_healthcheck(role):
-    check = IMAGES / role / "rootfs" / "opt" / "bp" / "bin" / "healthcheck"
+    own = IMAGES / role / "rootfs" / "opt" / "bp" / "bin" / "healthcheck"
+    copies = [rest for word, rest in stages(role)[-1]
+              if word == "COPY" and rest.split()[-1] == "/opt/bp/bin/healthcheck"]
+    if role in GATEWAY_HEALTHCHECK:
+        assert not own.exists(), f"{role}: a second copy of the gateway's healthcheck"
+        assert copies == ["--from=bpgateway opt/bp/bin/healthcheck /opt/bp/bin/healthcheck"], \
+            (role, copies)
+        check = GATEWAY_ROOTFS / "opt" / "bp" / "bin" / "healthcheck"
+    else:
+        assert copies == [], (role, copies)
+        check = own
     assert check.is_file(), role
     assert os.access(check, os.X_OK), role
 

@@ -1,17 +1,23 @@
-# bulletproofsoftware-workspace: the workspace container (Task 1.8) and the Claude Code installer
-# one-shot (Task 4.1, Milestone 4 slice S3).
+# bulletproofsoftware-workspace: the image of the project-state exporter's container (Task 1.8),
+# of the Claude Code installer one-shot (Task 4.1, Milestone 4 slice S3) and, from slice S9 on,
+# of the terminal.
 #
-# Build: docker compose --env-file dev.env build workspace (compose passes the repo's build/
-# folder as the named context "bpbuild" and images/python-services/rootfs as "bpgateway"). By hand:
+# Build: docker compose --env-file dev.env build project-state (the service that carries this
+# image's build: key since slice S8; compose passes the repo's build/ folder as the named
+# context "bpbuild", images/python-services/rootfs as "bpgateway" and .build/components as
+# "bpcomponents"). By hand:
 #   docker buildx build --build-context bpbuild=build \
-#     --build-context bpgateway=images/python-services/rootfs images/workspace
+#     --build-context bpgateway=images/python-services/rootfs \
+#     --build-context bpcomponents=.build/components images/workspace
 #
 # Two containers run this image:
-# - workspace runs bp-project-state, the project-state exporter (plan Revision 6, calls 2, 15,
-#   16 and 19): it reads /work (the "work" volume, mounted read-only) as its own user, uid 7300,
-#   and serves a small summary of the newest conductor run to -front only. That is still its one
-#   process: the terminal (bp, uid 7400) and the exporter's move under stack-gateway are later
-#   slices of Milestone 4 (S9 and S8; docs/design.md, docs/dashboard.md).
+# - project-state (Milestone 4, slice S8; spec M4, open call N1, option a) runs stack-gateway,
+#   the image's entrypoint, which starts /opt/bp/services/project-state/run as its one child:
+#   bp-project-state, the project-state exporter (plan Revision 6, calls 2, 15, 16 and 19). It
+#   reads /work (the "work" volume, mounted read-only) as its own user, uid 7300, and serves a
+#   small summary of the newest conductor run on its own loopback; the gateway relays :8180 to
+#   it for the home app's container, bphome, only, and answers the container's health on :8099.
+#   The terminal (bp, uid 7400, the compose service workspace) is slice S9.
 # - claude-install (compose's one-shot, uid 7401; spec M4, open call N2) runs
 #   /opt/bp/libexec/bp-claude-install, which downloads the Claude Code release pinned in
 #   /opt/bp/etc/claude-code.lock (the image's copy of components.lock [tools.claude-code])
@@ -101,13 +107,15 @@ RUN addgroup -S -g 7300 bpstate \
  && addgroup -S -g 7401 claude-install \
  && adduser -S -D -H -u 7401 -G claude-install -h /nonexistent -s /sbin/nologin claude-install
 
-# stack-gateway, its self-check and run-bounded, from the -python-services image's rootfs
-# through the named context bpgateway, so there is one source (spec M4, section 1.2; the Node
-# image does the same). Not that image's healthcheck: /opt/bp/bin/healthcheck stays the
-# exporter's until the exporter runs under the gateway (slice S8). Nothing runs them yet.
+# stack-gateway, its self-check, run-bounded and (since slice S8) the healthcheck that runs the
+# self-check, from the -python-services image's rootfs through the named context bpgateway, so
+# there is one source (spec M4, section 1.2; the Node image does the same). The gateway is
+# this image's entrypoint and /opt/bp/bin/healthcheck its containers' Docker check: the
+# exporter's old check is its service's data/check, which the gateway runs for its verdict.
 COPY --from=bpgateway opt/bp/libexec/stack-gateway /opt/bp/libexec/stack-gateway
 COPY --from=bpgateway opt/bp/libexec/stack-gateway-check /opt/bp/libexec/stack-gateway-check
 COPY --from=bpgateway opt/bp/libexec/run-bounded /opt/bp/libexec/run-bounded
+COPY --from=bpgateway opt/bp/bin/healthcheck /opt/bp/bin/healthcheck
 
 # --- Task 4.2 (M4 slice S5): the plugin seed and governance's venv ---------------------------
 # /opt/bp/claude-seed: the Bulletproof marketplace (marketplace/, catalogue name "bulletproof")
@@ -136,6 +144,39 @@ print("governance venv: yaml", yaml.__version__, "httpx", httpx.__version__, "nu
 # --- end of Task 4.2's block ------------------------------------------------------------------
 
 COPY rootfs/ /
+
+# The services stack-gateway can start (Milestone 4, slice S8: project-state, the exporter):
+# /opt/bp/services/<name>/{run,data/check,data/probe}, the form the -python-services image
+# uses. The build fails when the gateway, its self-check, run-bounded, the healthcheck or the
+# exporter is not a regular executable file, when a service directory lacks an executable
+# run or data/check or its relay probe, or when the gateway's own reader refuses a probe: an
+# image whose service the gateway would not start, or could never count healthy, cannot be
+# built. Which uid runs which service is compose's (project-state: 7300, the image's default).
+RUN set -eu; \
+    for f in /opt/bp/libexec/stack-gateway /opt/bp/libexec/stack-gateway-check \
+             /opt/bp/libexec/run-bounded /opt/bp/bin/healthcheck \
+             /opt/bp/libexec/bp-project-state /opt/bp/services/project-state/run; do \
+      [ -f "$f" ] && [ ! -L "$f" ] && [ -x "$f" ] \
+        || { echo "missing, a link or not executable: $f" >&2; exit 1; }; \
+    done; \
+    n=0; \
+    for d in /opt/bp/services/*; do \
+      [ -d "$d" ] && [ ! -L "$d" ] || { echo "$d is not a service directory" >&2; exit 1; }; \
+      case ${d##*/} in *[!a-z0-9-]* | -*) echo "bad service name: $d" >&2; exit 1 ;; esac; \
+      for f in run data/check; do \
+        [ -x "$d/$f" ] || { echo "$d/$f is missing or not executable" >&2; exit 1; }; \
+      done; \
+      [ -f "$d/data/probe" ] || { echo "$d: no relay probe (data/probe)" >&2; exit 1; }; \
+      n=$((n + 1)); \
+    done; \
+    [ "$n" -gt 0 ] || { echo "/opt/bp/services holds no service" >&2; exit 1; }; \
+    python3 -I -B -c 'import importlib.machinery as m, importlib.util as u, pathlib, sys; \
+l = m.SourceFileLoader("stack_gateway", "/opt/bp/libexec/stack-gateway"); \
+g = u.module_from_spec(u.spec_from_loader("stack_gateway", l)); \
+sys.modules["stack_gateway"] = g; l.exec_module(g); \
+[print("service", d.name + ":", "relay probe", g.read_probe(d / "data" / "probe")) \
+ for d in sorted(pathlib.Path("/opt/bp/services").iterdir())]' \
+      || { echo "stack-gateway refuses a relay probe" >&2; exit 1; }
 
 # The claude-code volume's mount point, with the volume's owner and mode (volume-owners): a
 # fresh volume takes them from the first container that mounts it, init or claude-install.
@@ -286,6 +327,9 @@ RUN set -eu; \
       if [ -n "$writable" ]; then echo "writable by $uid: $writable" >&2; exit 1; fi; \
     done
 
+# The entrypoint is the gateway (plan Revision 8; slice S8), which needs BP_SERVICE: compose
+# names the service of each container and gives it its own user (project-state: this default,
+# the exporter's). The image names no service itself, so a container started without one stops.
 USER 7300:7300
-ENTRYPOINT ["/opt/bp/libexec/bp-project-state"]
+ENTRYPOINT ["/opt/bp/libexec/stack-gateway"]
 CMD []

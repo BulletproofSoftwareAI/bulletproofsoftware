@@ -93,7 +93,7 @@ from .collector import Collector, ProbeError
 from .gate import (AUTH_CHECK, AUTH_READY, LOGIN_PATH, LOGOUT_PATH, SETUP_PATH, Access, Gate,
                    GateMiddleware)
 from .lights import BY_NAME, LIGHTS, WORDS
-from .project import ProjectCache, band_view
+from .project import BAND_ENTRY, ProjectCache, band_view
 from .ratelimit import RateLimit
 from .sessions import Sessions
 from .store import AlreadySetUp, StoreError
@@ -490,8 +490,8 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
 
     @route("/")
     async def overview(request: Request) -> HTMLResponse:
-        band = band_view(collector.entries.get("workspace"), project, clock(), when,
-                         BY_NAME["workspace"].fix)
+        band = band_view(collector.entries.get(BAND_ENTRY), project, clock(), when,
+                         BY_NAME["project-state"].fix)
         return page("overview.html", "/", "Overview", request=request, panels=PANELS,
                     opens=OPENS, band=band, band_empty=BAND_EMPTY)
 
