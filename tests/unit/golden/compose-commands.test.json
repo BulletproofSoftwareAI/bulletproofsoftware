@@ -192,6 +192,11 @@
           "source": "bphome-data",
           "target": "/data/bphome",
           "type": "volume"
+        },
+        {
+          "source": "approval-decisions",
+          "target": "/data/approvals/decisions",
+          "type": "volume"
         }
       ]
     },
@@ -541,6 +546,12 @@
           "source": "bphome-data",
           "target": "/mnt/volumes/bphome-data",
           "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "approval-decisions",
+          "target": "/mnt/volumes/approval-decisions",
+          "type": "volume"
         }
       ]
     },
@@ -876,6 +887,9 @@
     }
   },
   "volumes": {
+    "approval-decisions": {
+      "name": "bulletproofsoftware_approval-decisions"
+    },
     "bphome-data": {
       "name": "bulletproofsoftware_bphome-data"
     },

@@ -755,6 +755,10 @@ def test_one_service_per_container():
             for vol in spec.get("volumes") or []:
                 if vol.get("source") == "state":
                     assert name == "bphome", (name, vol)
+                elif vol.get("source") == "approval-decisions":
+                    # Task 5.2: the home app writes the governance decisions.
+                    assert name == "bphome" and vol["target"] == "/data/approvals/decisions" \
+                        and not vol.get("read_only"), (name, vol)
                 elif vol.get("source") != "secrets":
                     assert vol["source"] == f"{name}-data" and vol["target"] == f"/data/{name}", \
                         (name, vol)
@@ -1307,7 +1311,7 @@ def test_scripts_take_secrets_only_from_their_own_files():
 # state (Task 2.1, spec call 5): the store steps' markers and log. bphome-data (Task 3.1,
 # Milestone 3 spec 2.3): the home app's data, the admin record.
 VOLUMES = {"secrets", "postgres-data", "qdrant-data", "valkey-data", "event-router-data",
-           "work", "state", "bphome-data"}
+           "work", "state", "bphome-data", "approval-decisions"}
 
 
 def volume_violations(cfg: dict, raw: dict) -> list[str]:
@@ -1383,7 +1387,9 @@ def test_bphome_mounts_only_the_first_start_markers_read_only():
                  (v.get("volume") or {}).get("subpath")) for v in bphome["volumes"]] == [
             ("secrets", "/secrets/bphome", True, "bphome"),
             ("state", "/state/firststart", True, "firststart"),
-            ("bphome-data", "/data/bphome", False, None)]
+            ("bphome-data", "/data/bphome", False, None),
+            # Task 5.2: the governance decisions, written here only (bphome/approvals.py).
+            ("approval-decisions", "/data/approvals/decisions", False, None)]
         assert bphome["group_add"] == ["7005"]
         assert not services(cfg)["front"].get("volumes")
         assert state_mount_violations(cfg) == []

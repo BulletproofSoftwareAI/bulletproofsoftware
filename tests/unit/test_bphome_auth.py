@@ -660,10 +660,16 @@ SPEC_EVENTS = {
     "login-failed reason=csrf", "login-failed reason=malformed", "logout", "setup-complete",
     "setup-refused reason=already-done", "setup-refused reason=first-start",
     "setup-refused reason=csrf", "setup-refused reason=code", "ollama-url-set"}
-ADDED_EVENTS = {"login-failures-reset reason=corrupt", "admin-reset"}
+ADDED_EVENTS = {"login-failures-reset reason=corrupt", "admin-reset",
+                # Task 5.2: the governance approvals decided in the home app.
+                "approval-approve", "approval-deny", "approval-refused reason=csrf",
+                "approval-refused reason=malformed", "approval-refused reason=not-waiting"}
+REQUEST_ID = "0123456789abcdef0123456789abcdef"
+ADMIN_ID = "EXAMPLE-admin-id-22chr"
 STAMP = "2027-01-15T08:00:00Z"  # NOW
 LINE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z bphome "
-                  r"[a-z-]+( reason=[a-z-]+)? ip=([0-9a-f.:]+|invalid)\n")
+                  r"[a-z-]+( reason=[a-z-]+)?( id=[0-9a-f]{32} by=[A-Za-z0-9_-]{22})? "
+                  r"ip=([0-9a-f.:]+|invalid)\n")
 
 
 def log_lines(store: Store) -> list[str]:
@@ -695,6 +701,11 @@ def test_audit_takes_only_the_fixed_events(data, capsys):
     assert audit.EVENTS == SPEC_EVENTS | ADDED_EVENTS
     log = Audit(data)
     for event in sorted(audit.EVENTS):
+        if event in audit.DECISIONS:   # Task 5.2: the line names the request and the admin
+            line = log.write(event, "172.18.0.1", NOW, rid=REQUEST_ID, by=ADMIN_ID)
+            assert line == (f"{STAMP} bphome {event} id={REQUEST_ID} by={ADMIN_ID} "
+                            "ip=172.18.0.1\n") and LINE.fullmatch(line)
+            continue
         line = log.write(event, "172.18.0.1", NOW)
         assert line == f"{STAMP} bphome {event} ip=172.18.0.1\n" and LINE.fullmatch(line)
     count = len(log_lines(data))

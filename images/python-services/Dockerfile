@@ -230,6 +230,10 @@ print('runtime: bphome imports; argon2 hashes; segno draws; the placeholder list
 # mounts the volume first and gives it this owner; the mount point carries it too, so the
 # app never finds a root-owned /data/bphome whichever container meets an empty volume.
 RUN mkdir -p /data/bphome && chown 7108:7108 /data/bphome && chmod 0700 /data/bphome
+# The mount point of the approval-decisions volume (Task 5.2), the same way: the home
+# app's uid, 0750, its row in volume-owners.
+RUN mkdir -p /data/approvals/decisions && chown 7108:7108 /data/approvals/decisions \
+ && chmod 0750 /data/approvals/decisions
 
 # The image's default user is the first service's; compose gives every container its own
 # (user:, from the same table). The gateway is the entrypoint and needs BP_SERVICE.
