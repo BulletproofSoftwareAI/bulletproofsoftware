@@ -149,12 +149,16 @@ def test_terminal_requires_login(stack):
 
 
 def test_terminal_runs_as_bp_in_work(stack):
-    """Through the front door: the session is a login bash, as bp (7400:7400 with group 7401),
-    in /work, with exactly the run script's environment, inside tmux."""
+    """Through the front door: the session is a login bash, as bp (7400:7400 with groups 7401,
+    and since Task 4.5 7108 and 7014: tests/container/test_workspace_privilege.py), in /work,
+    with exactly the run script's environment, inside tmux."""
     stack.wait_healthy()
     out = run_in_terminal(stack, 'echo "R=$(id -u):$(id -g):$(id -G | tr " " ,):$(pwd):$SHELL:$HOME:'
                                  '$CLAUDE_CONFIG_DIR:${TMUX:+tmux}"', "done")
-    assert "R=7400:7400:7400,7401:/work:/bin/bash:/home/bp:/data/claude:tmux" in out, out[-800:]
+    found = re.search(r"R=7400:7400:([0-9,]+):/work:/bin/bash:/home/bp:/data/claude:tmux", out)
+    assert found, out[-800:]
+    # The kernel keeps the supplementary groups sorted, so compare them as a set.
+    assert set(found.group(1).split(",")) == {"7400", "7401", "7108", "7014"}, found.group(0)
     # The ttyd process: its argv and environment, read from /proc as bp.
     proc = stack.exec(SERVICE, ["sh", "-c", "for p in /proc/[0-9]*; do "
                                 "c=$(tr '\\0' ' ' < $p/cmdline 2>/dev/null); case $c in "

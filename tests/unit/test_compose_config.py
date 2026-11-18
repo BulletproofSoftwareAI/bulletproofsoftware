@@ -75,7 +75,10 @@ VENDOR_USERS = {"postgres": "999:999", "qdrant": "1000:1000", "valkey": "999:100
 # test_egress_holds_no_credential).
 SECRET_DIRS = {"postgres": "postgres", "qdrant": "qdrant", "valkey": "valkey",
                "event-router": "event-router", "a2a-gateway": "a2a-gateway",
-               "bphome": "bphome", "project-state": "project-state", "firststart": "firststart"}
+               "bphome": "bphome", "project-state": "project-state", "firststart": "firststart",
+               # Task 4.5 (M4 slice S10; spec M4 open call N13, option a): the terminal's one
+               # secret mount, /secrets/workspace, read-only. Empty in release one.
+               "workspace": "workspace"}
 # The work volume (Task 1.8): the conductor's runs, written by the terminal's user bp in
 # workspace (M4 slice S9), read only by the exporter in project-state.
 WORK_OWNER = ("7400", "7300", "0750")
@@ -799,8 +802,11 @@ def test_init_mounts_secrets_read_write_and_others_read_only_subpaths():
 
 # Groups a container adds that are no secret group (M4 slice S9): the terminal reads the
 # installed Claude Code through claude-install's own group, 7401 (volume-owners: claude-code
-# 7401 7401 0750). No other container adds one.
-READ_GROUPS = {"workspace": {"7401"}}
+# 7401 7401 0750). Task 4.5 (slice S10, lane 5's approvals): the terminal reads the 0640
+# decisions through the home app's 7108 (approval-decisions 7108 7108 0750, read-only), and
+# bphome reads the requests through bp's 7400 (approval-requests 7400 7400 0750, read-only).
+# No other container adds one.
+READ_GROUPS = {"workspace": {"7401", "7108"}, "bphome": {"7400"}}
 
 
 def test_secret_groups_reach_only_their_owner_and_init():
@@ -857,7 +863,13 @@ def test_secrets_table_covers_every_secret_group():
     derived = read_table("derived-secrets")
     assert all(len(r) == 2 and r[0] in groups for r in derived), derived
     assert not {tuple(r) for r in derived} & {tuple(r) for r in rows}, "derived and generated"
-    written = {r[0] for r in rows} | {r[2] for r in shared} | {r[0] for r in derived}
+    # Task 4.5: a secrets directory with no secret in it yet (the terminal's) is made by
+    # init's 12-secret-dirs.sh from the secret-dirs table, one service per line.
+    dirs = read_table("secret-dirs")
+    assert all(len(r) == 1 and r[0] in groups for r in dirs), dirs
+    assert len({r[0] for r in dirs}) == len(dirs), "duplicate line in secret-dirs"
+    written = {r[0] for r in rows} | {r[2] for r in shared} | {r[0] for r in derived} | {
+        r[0] for r in dirs}
     assert written == groups
     assert set(SECRET_DIRS.values()) <= groups
 
@@ -877,7 +889,8 @@ def test_bphome_holds_only_its_credentials():
         ("valkey", "health", "bphome")]
     assert [tuple(r) for r in read_table("derived-secrets")] == [("bphome", "qdrant-token")]
     assert dict(read_table("secret-groups"))["bphome"] == "7005"
-    assert services(base())["bphome"]["group_add"] == ["7005"]
+    # Its one secret group, 7005, and bp's 7400 (Task 4.5: the approval requests, READ_GROUPS).
+    assert services(base())["bphome"]["group_add"] == ["7005", "7400"]
     front = services(base())["front"]
     assert not front.get("group_add") and secret_mounts(front) == []
 
@@ -1089,6 +1102,10 @@ def test_one_service_per_container():
                     # Task 5.2: the home app writes the governance decisions.
                     assert name == "bphome" and vol["target"] == "/data/approvals/decisions" \
                         and not vol.get("read_only"), (name, vol)
+                elif vol.get("source") == "approval-requests":
+                    # Task 4.5: the home app reads bp's requests, read-only.
+                    assert name == "bphome" and vol["target"] == "/data/approvals/requests" \
+                        and vol.get("read_only") is True, (name, vol)
                 elif vol.get("source") != "secrets":
                     assert vol["source"] == f"{name}-data" and vol["target"] == f"/data/{name}", \
                         (name, vol)
@@ -1198,6 +1215,10 @@ def test_volume_owners_match_each_writer():
     assert owners["claude-code"] == ("7401", "7401", "0750")
     # S9: the terminal's own two, bp's alone.
     assert owners["claude-config"] == owners["workspace-home"] == ("7400", "7400", "0700")
+    # Task 5.2 and Task 4.5, lane 5's CORRECTION: no setgid bit, no mixed owner; each reader
+    # gets the writer's group through group_add (READ_GROUPS).
+    assert owners["approval-decisions"] == ("7108", "7108", "0750")
+    assert owners["approval-requests"] == ("7400", "7400", "0750")
 
 
 def test_claude_code_volume_has_one_writer_and_one_reader():
@@ -1213,7 +1234,8 @@ def test_claude_code_volume_has_one_writer_and_one_reader():
         assert users == {"claude-install": ("/opt/claude-code", False),
                          "workspace": ("/opt/claude-code", True),
                          "init": ("/mnt/volumes/claude-code", True)}
-        assert services(cfg)["workspace"]["group_add"] == ["7401"]
+        assert "7401" in services(cfg)["workspace"]["group_add"]
+        assert services(cfg)["workspace"]["group_add"] == WORKSPACE_GROUPS
         assert services(cfg)["claude-install"]["user"] == "7401:7401"
     dockerfile = (REPO_ROOT / "images" / "workspace" / "Dockerfile").read_text()
     assert re.search(r"install -d -o 7401 -g 7401 -m 0750 /opt/claude-code", dockerfile)
@@ -1698,9 +1720,10 @@ def test_scripts_take_secrets_only_from_their_own_files():
 # slice S3): the installed Claude Code, written by claude-install only. claude-config and
 # workspace-home (M4 slice S9): the terminal's Claude Code configuration and bp's home.
 # approval-decisions (Task 5.2): the governance decisions the home app writes.
+# approval-requests (Task 4.5): the governance hook's requests, written by bp in workspace.
 VOLUMES = {"secrets", "postgres-data", "qdrant-data", "valkey-data", "event-router-data",
            "work", "state", "bphome-data", "claude-code", "claude-config", "workspace-home",
-           "approval-decisions"}
+           "approval-decisions", "approval-requests"}
 
 
 def volume_violations(cfg: dict, raw: dict) -> list[str]:
@@ -1778,8 +1801,10 @@ def test_bphome_mounts_only_the_first_start_markers_read_only():
             ("state", "/state/firststart", True, "firststart"),
             ("bphome-data", "/data/bphome", False, None),
             # Task 5.2: the governance decisions, written here only (bphome/approvals.py).
-            ("approval-decisions", "/data/approvals/decisions", False, None)]
-        assert bphome["group_add"] == ["7005"]
+            ("approval-decisions", "/data/approvals/decisions", False, None),
+            # Task 4.5: bp's approval requests, read through bp's group 7400 (READ_GROUPS).
+            ("approval-requests", "/data/approvals/requests", True, None)]
+        assert bphome["group_add"] == ["7005", "7400"]
         assert not services(cfg)["front"].get("volumes")
         assert state_mount_violations(cfg) == []
 
@@ -1796,15 +1821,26 @@ WORKSPACE_MOUNTS = [
     ("volume", "work", "/work", False, None),
     ("volume", "claude-code", "/opt/claude-code", True, None),
     ("volume", "claude-config", "/data/claude", False, None),
-    ("volume", "workspace-home", "/home/bp", False, None)]
+    ("volume", "workspace-home", "/home/bp", False, None),
+    # Task 4.5 (M4 slice S10): its one secrets directory, read-only by subpath (spec M4 open
+    # call N13, option a), and lane 5's two approval volumes, the workspace side: the
+    # requests read-write, the decisions read-only (CORRECTION section of lane 5's interface).
+    ("volume", "secrets", "/secrets/workspace", True, "workspace"),
+    ("volume", "approval-requests", "/data/approvals/requests", False, None),
+    ("volume", "approval-decisions", "/data/approvals/decisions", True, None)]
+# bp's groups beside its own 7400 (Task 4.5): claude-install's 7401 (the installed Claude Code,
+# S9), the home app's 7108 (the 0640 decisions, read-only) and its own secret group 7014.
+WORKSPACE_GROUPS = ["7401", "7108", "7014"]
+WORKSPACE_SECRET_GID = "7014"
 WORKSPACE_DEPENDS = {"init": DONE, "claude-install": DONE}
 TERMINAL_VOLUMES = {"claude-config": "/data/claude", "workspace-home": "/home/bp"}
 
 
 def workspace_violations(cfg: dict) -> list[str]:
     """The terminal's container: the -workspace image without a build key, as bp (7400:7400)
-    with claude-install's group 7401 and no secret group, the gateway's three settings and no
-    other variable, agent only, exactly its four volumes (no secrets directory), Docker's init
+    with claude-install's group 7401, the home app's 7108 and its own secret group 7014 (Task
+    4.5), the gateway's three settings and no other variable (none of them a secret's), agent
+    only, exactly its seven volumes (one secrets directory, its own, read-only), Docker's init
     and a plain /tmp, the image's entrypoint (the gateway) and check, and nothing that could
     move a name, an address or what runs (no host entry, resolver, alias, port, command or
     entrypoint). It waits for init and claude-install."""
@@ -1817,10 +1853,13 @@ def workspace_violations(cfg: dict) -> list[str]:
         out.append("workspace does not run the -workspace image without a build key")
     if spec.get("user") != "7400:7400":
         out.append(f"workspace runs as {spec.get('user')}")
-    if spec.get("group_add") != ["7401"]:
+    if spec.get("group_add") != WORKSPACE_GROUPS:
         out.append(f"workspace has groups {spec.get('group_add')}")
     if (spec.get("environment") or {}) != WORKSPACE_ENV:
         out.append(f"workspace environment is {sorted(spec.get('environment') or {})}")
+    for key in spec.get("environment") or {}:
+        if SECRETISH.search(key):
+            out.append(f"workspace has a secret variable {key}")
     nets = spec.get("networks") or {}
     if set(nets) != {"agent"} or spec.get("network_mode"):
         out.append(f"workspace joins {sorted(nets)}")
@@ -1877,13 +1916,16 @@ def terminal_volume_violations(cfg: dict, raw: dict | None = None) -> list[str]:
 
 
 def test_the_terminal_runs_under_the_gateway_as_bp_with_constant_destinations():
-    """Spec M4, section 2 table: workspace, uid 7400, one child under stack-gateway, no secret
-    mount, network agent. workspace_violations on the shipped stack, the test stack and a
-    release configuration; and the image ships the service the gateway starts."""
+    """Spec M4, section 2 table: workspace, uid 7400, one child under stack-gateway, network
+    agent; since Task 4.5 its one secret mount is its own directory, read-only.
+    workspace_violations on the shipped stack, the test stack and a release configuration; and
+    the image ships the service the gateway starts."""
     for cfg in (base(), merged(), config("compose.yaml", env_file=None, **own_digest_env())):
         assert workspace_violations(cfg) == []
         assert terminal_volume_violations(cfg) == []
-        assert secret_mounts(services(cfg)["workspace"]) == []
+        assert [(m["target"], m.get("read_only"), m["volume"]["subpath"])
+                for m in secret_mounts(services(cfg)["workspace"])] == [
+            ("/secrets/workspace", True, "workspace")]
     service = WS_ROOTFS / "opt" / "bp" / "services" / "workspace"
     for name in ("run", "data/check"):
         assert os.access(service / name, os.X_OK), name
@@ -1904,6 +1946,99 @@ def test_the_terminal_volumes_are_bp_s_alone_and_both_images_premake_them():
         assert [f"/mnt/volumes/{vol}"] in read_table("volume-mounts")
     dockerfile = (REPO_ROOT / "images" / "workspace" / "Dockerfile").read_text()
     assert "install -d -o 7400 -g 7400 -m 0700 /data/claude /home/bp" in dockerfile
+
+
+# --- bp's least privilege (Task 4.5, M4 slice S10) ------------------------------------------
+
+# Lane 5's interface, CORRECTION section: each approval volume, who mounts it where and how.
+APPROVAL_MOUNTS = {
+    "approval-requests": {"workspace": ("/data/approvals/requests", False, None),
+                          "bphome": ("/data/approvals/requests", True, None),
+                          "init": ("/mnt/volumes/approval-requests", True, None)},
+    "approval-decisions": {"bphome": ("/data/approvals/decisions", False, None),
+                           "workspace": ("/data/approvals/decisions", True, None),
+                           "init": ("/mnt/volumes/approval-decisions", True, None)},
+}
+
+
+def approval_volume_violations(cfg: dict, raw: dict | None = None) -> list[str]:
+    """The approvals (Task 5.2 and Task 4.5): the governance hook, as bp in workspace, writes
+    requests and must not be able to write a decision; the home app, bphome, writes decisions
+    and reads requests. So each volume has its one writer, the other side mounts it read-only
+    at the same path, init mounts it whole and read-only, nobody else mounts it or anything
+    under /data/approvals, and each reader holds the writer's group, which no other container
+    holds (bp 7108; bphome 7400)."""
+    out = []
+    for vol, want in APPROVAL_MOUNTS.items():
+        got = {name: (v.get("target"), bool(v.get("read_only")),
+                      (v.get("volume") or {}).get("subpath"))
+               for name, spec in services(cfg).items() for v in spec.get("volumes") or []
+               if v.get("source") == vol}
+        if got != want:
+            out.append(f"{vol} is mounted as {got}, expected {want}")
+    for name, spec in services(cfg).items():
+        for v in spec.get("volumes") or []:
+            if str(v.get("target", "")).startswith("/data/approvals") and \
+                    v.get("source") not in APPROVAL_MOUNTS:
+                out.append(f"{name} mounts {v.get('source')} at {v.get('target')}")
+    groups = {name: set(spec.get("group_add") or []) for name, spec in services(cfg).items()}
+    if "7108" not in groups.get("workspace", set()):
+        out.append("workspace cannot read the decisions (no group 7108)")
+    if "7400" not in groups.get("bphome", set()):
+        out.append("bphome cannot read the requests (no group 7400)")
+    for name, held in groups.items():
+        if name != "workspace" and "7108" in held:
+            out.append(f"{name} holds the home app's group 7108")
+        if name != "bphome" and "7400" in held:
+            out.append(f"{name} holds bp's group 7400")
+    return out
+
+
+def test_the_approval_volumes_are_lane_5s_rows_and_mounts():
+    """Lane 5's interface (CORRECTION, 2026-11-18): approval-requests 7400 7400 0750, written
+    by bp in workspace at /data/approvals/requests and read-only in bphome, which adds group
+    7400; approval-decisions 7108 7108 0750, written by bphome and read-only in workspace,
+    which adds 7108. Each has a volume-mounts row, init's read-only mount, and a mount point in
+    its writer's image with the volume's owner and mode."""
+    for cfg in (base(), merged(), config("compose.yaml", env_file=None, **own_digest_env())):
+        assert approval_volume_violations(cfg) == []
+    rows = read_table("volume-owners")
+    assert ["approval-requests", "7400", "7400", "0750"] in rows
+    assert ["approval-decisions", "7108", "7108", "0750"] in rows
+    for vol in APPROVAL_MOUNTS:
+        assert [f"/mnt/volumes/{vol}"] in read_table("volume-mounts")
+    dockerfile = (REPO_ROOT / "images" / "workspace" / "Dockerfile").read_text()
+    dockerfile = re.sub(r"\\\n", " ", dockerfile)
+    assert "install -d -o 0 -g 0 -m 0755 /data/approvals " in dockerfile
+    assert "install -d -o 7400 -g 7400 -m 0750 /data/approvals/requests" in dockerfile
+
+
+def test_workspace_secret_directory_is_its_own_and_empty():
+    """Task 4.5 (spec M4 open call N13, option a; docs/m4-test-rules.md, slice S10): bp's tokens
+    live in /secrets/workspace, read-only, the terminal's one secret mount, not in a copy under
+    /home/bp. Its own secret group is the first free gid of the conductor's allocation, 7014
+    (spec M4 section 2; 7009 to 7013, 7015 and 7017 are used on other branches). In release one
+    no token ships there: the directory comes from the secret-dirs table alone, and no table
+    generates, copies or derives a secret into it. A token added later must change this test,
+    with its scope test (tests/container/test_workspace_privilege.py,
+    test_workspace_tokens_are_scoped)."""
+    groups = dict(read_table("secret-groups"))
+    assert groups["workspace"] == WORKSPACE_SECRET_GID
+    assert WORKSPACE_SECRET_GID not in {"7009", "7010", "7011", "7012", "7013", "7015", "7017"}
+    assert read_table("secret-dirs") == [["workspace"]]
+    assert [r for r in read_table("secrets") if r[0] == "workspace"] == []
+    assert [r for r in read_table("shared-secrets") if r[2] == "workspace"] == []
+    assert [r for r in read_table("derived-secrets") if r[0] == "workspace"] == []
+    for cfg in (base(), merged()):
+        spec = services(cfg)["workspace"]
+        assert [(m["target"], m.get("read_only"), m["volume"]["subpath"])
+                for m in secret_mounts(spec)] == [("/secrets/workspace", True, "workspace")]
+        assert WORKSPACE_SECRET_GID in spec["group_add"]
+        assert WORKSPACE_SECRET_GID in services(cfg)["init"]["group_add"]
+        # The plan's /home/bp/.config/bulletproof/tokens 0600 is not used (N13 a): nothing in
+        # compose names a tokens path, and no variable points at the directory.
+        assert not [t for t in strings_of(spec) if "/.config/bulletproof" in t]
+        assert not [k for k in (spec.get("environment") or {}) if SECRETISH.search(k)]
 
 
 # --- mutants that must stay killed ---------------------------------------------------
@@ -1927,6 +2062,7 @@ RULES = {
     "project-state": lambda cfg, raw: project_state_violations(cfg),
     "workspace": lambda cfg, raw: workspace_violations(cfg),
     "terminal-volumes": terminal_volume_violations,
+    "approvals": approval_volume_violations,
 }
 # The terminal's health check lines in compose.yaml (M4 slice S9), the anchor of its mutants.
 WORKSPACE_HEALTH = (
@@ -2194,19 +2330,21 @@ MUTANTS = [
      '"8180:7681", BP_GATEWAY_ALLOW: "front,bphome,egress"}', "workspace"),
     ("workspace-another-service", "environment: {BP_SERVICE: workspace,",
      "environment: {BP_SERVICE: project-state,", "workspace"),
+    # S10: the terminal has its own secrets directory now, so this mutant mounts another's.
     ("workspace-secret-mount", "      - {type: volume, source: work, target: /work}\n",
      "      - {type: volume, source: work, target: /work}\n"
-     "      - {type: volume, source: secrets, target: /secrets/workspace, read_only: true, "
-     "volume: {subpath: firststart}}\n", "workspace"),
+     "      - {type: volume, source: secrets, target: /secrets/bphome, read_only: true, "
+     "volume: {subpath: bphome}}\n", "workspace"),
     ("workspace-writes-claude-code", "source: claude-code, target: /opt/claude-code, read_only: true}",
      "source: claude-code, target: /opt/claude-code}", "workspace"),
     ("workspace-mounts-the-state", "      - {type: volume, source: work, target: /work}\n",
      "      - {type: volume, source: work, target: /work}\n"
      "      - {type: volume, source: state, target: /state/firststart, read_only: true, "
      "volume: {subpath: firststart}}\n", "workspace"),
-    ("workspace-secret-group", '    group_add: ["7401"]\n', '    group_add: ["7401", "7005"]\n',
-     "workspace"),
-    ("workspace-no-claude-group", '    group_add: ["7401"]\n', "", "workspace"),
+    ("workspace-secret-group", '    group_add: ["7401", "7108", "7014"]\n',
+     '    group_add: ["7401", "7108", "7014", "7005"]\n', "workspace"),
+    ("workspace-no-claude-group", '    group_add: ["7401", "7108", "7014"]\n',
+     '    group_add: ["7108", "7014"]\n', "workspace"),
     ("workspace-as-the-installer", '    user: "7400:7400"\n', '    user: "7401:7401"\n',
      "workspace"),
     ("workspace-joins-internal", "    networks: [agent]\n", "    networks: [agent, internal]\n",
@@ -2228,10 +2366,12 @@ MUTANTS = [
      "workspace"),
     ("workspace-command", '    user: "7400:7400"\n',
      '    user: "7400:7400"\n    command: ["--interface", "0.0.0.0"]\n', "workspace"),
-    ("workspace-no-docker-init", '    group_add: ["7401"]\n    init: true\n',
-     '    group_add: ["7401"]\n', "workspace"),
-    ("workspace-exec-tmpfs", '    group_add: ["7401"]\n    init: true\n    tmpfs:\n      - /tmp\n',
-     '    group_add: ["7401"]\n    init: true\n    tmpfs:\n      - /tmp:exec\n', "workspace"),
+    ("workspace-no-docker-init", '    group_add: ["7401", "7108", "7014"]\n    init: true\n',
+     '    group_add: ["7401", "7108", "7014"]\n', "workspace"),
+    ("workspace-exec-tmpfs",
+     '    group_add: ["7401", "7108", "7014"]\n    init: true\n    tmpfs:\n      - /tmp\n',
+     '    group_add: ["7401", "7108", "7014"]\n    init: true\n    tmpfs:\n      - /tmp:exec\n',
+     "workspace"),
     ("workspace-does-not-wait-for-claude-code",
      "      claude-install:\n        condition: service_completed_successfully\n", "", "workspace"),
     ("workspace-health-other-check", WORKSPACE_HEALTH,
@@ -2248,6 +2388,66 @@ MUTANTS = [
      "source: claude-config, target: /data/claude, read_only: true}", "terminal-volumes"),
     ("claude-config-host-bind", "  claude-config: {}",
      "  claude-config: {driver: local, driver_opts: {type: none, o: bind, device: /root}}",
+     "volumes"),
+    # Task 4.5 (slice S10): the terminal's secrets directory, groups and approval mounts.
+    ("workspace-secret-dir-of-another", "target: /secrets/workspace, read_only: true, "
+     "volume: {subpath: workspace}}", "target: /secrets/workspace, read_only: true, "
+     "volume: {subpath: bphome}}", "workspace"),
+    ("workspace-secret-dir-read-write", "target: /secrets/workspace, read_only: true, "
+     "volume: {subpath: workspace}}", "target: /secrets/workspace, volume: {subpath: workspace}}",
+     "workspace"),
+    ("workspace-whole-secrets-volume", "target: /secrets/workspace, read_only: true, "
+     "volume: {subpath: workspace}}", "target: /secrets, read_only: true}", "workspace"),
+    ("workspace-no-secret-dir", "      - {type: volume, source: secrets, target: /secrets/workspace, "
+     "read_only: true, volume: {subpath: workspace}}\n", "", "workspace"),
+    ("workspace-no-secret-group", '    group_add: ["7401", "7108", "7014"]\n',
+     '    group_add: ["7401", "7108"]\n', "workspace"),
+    ("workspace-exporter-group", '    group_add: ["7401", "7108", "7014"]\n',
+     '    group_add: ["7401", "7108", "7014", "7006"]\n', "workspace"),
+    ("workspace-token-variable", 'BP_GATEWAY_FORWARD: "8180:7681"',
+     'BP_GATEWAY_FORWARD: "8180:7681", BP_MEMORY_TOKEN_FILE: /secrets/workspace/memory-token',
+     "workspace"),
+    ("workspace-writes-decisions",
+     "source: approval-decisions, target: /data/approvals/decisions, read_only: true}",
+     "source: approval-decisions, target: /data/approvals/decisions}", "approvals"),
+    ("workspace-writes-decisions-workspace-rule",
+     "source: approval-decisions, target: /data/approvals/decisions, read_only: true}",
+     "source: approval-decisions, target: /data/approvals/decisions}", "workspace"),
+    ("workspace-decisions-elsewhere",
+     "source: approval-decisions, target: /data/approvals/decisions, read_only: true}",
+     "source: approval-decisions, target: /data/approvals/decided, read_only: true}", "approvals"),
+    ("workspace-no-decisions", "      - {type: volume, source: approval-decisions, "
+     "target: /data/approvals/decisions, read_only: true}\n", "", "approvals"),
+    ("workspace-requests-read-only", "source: approval-requests, target: /data/approvals/requests}",
+     "source: approval-requests, target: /data/approvals/requests, read_only: true}",
+     "approvals"),
+    ("workspace-requests-in-decisions",
+     "source: approval-requests, target: /data/approvals/requests}",
+     "source: approval-requests, target: /data/approvals/decisions/requests}", "approvals"),
+    ("workspace-no-decisions-group", '    group_add: ["7401", "7108", "7014"]\n',
+     '    group_add: ["7401", "7014"]\n', "approvals"),
+    ("bphome-writes-requests",
+     "source: approval-requests, target: /data/approvals/requests, read_only: true}",
+     "source: approval-requests, target: /data/approvals/requests}", "approvals"),
+    ("bphome-no-requests", "      - {type: volume, source: approval-requests, "
+     "target: /data/approvals/requests, read_only: true}\n", "", "approvals"),
+    ("bphome-no-requests-group", '    group_add: ["7005", "7400"]\n', '    group_add: ["7005"]\n',
+     "approvals"),
+    ("bphome-reads-decisions-only",
+     "source: approval-decisions, target: /data/approvals/decisions}",
+     "source: approval-decisions, target: /data/approvals/decisions, read_only: true}",
+     "approvals"),
+    ("init-writes-requests", "target: /mnt/volumes/approval-requests, read_only: true}",
+     "target: /mnt/volumes/approval-requests}", "approvals"),
+    ("requests-on-project-state",
+     "      - {type: volume, source: work, target: /work, read_only: true}\n",
+     "      - {type: volume, source: work, target: /work, read_only: true}\n"
+     "      - {type: volume, source: approval-requests, target: /data/approvals/requests, "
+     "read_only: true}\n", "approvals"),
+    ("project-state-holds-bp-group", '    group_add: ["7006"]\n',
+     '    group_add: ["7006", "7400"]\n', "approvals"),
+    ("requests-host-bind", "  approval-requests: {}",
+     "  approval-requests: {driver: local, driver_opts: {type: none, o: bind, device: /root}}",
      "volumes"),
     ("front-leaves-agent", "    networks: [edge, internal, agent]\n",
      "    networks: [edge, internal]\n", "outside"),
