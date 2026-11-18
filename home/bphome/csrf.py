@@ -56,6 +56,10 @@ FORM_ERRORS = frozenset({WRONG_TYPE, TOO_LARGE, MALFORMED, REPEATED})
 _BOUND = re.compile(r"[A-Za-z0-9_-]{43}")  # a bp_csrf cookie or a session id: 32 bytes
 _HOST = re.compile(r"[A-Za-z0-9.\-]+(:[0-9]{1,5})?|\[[0-9A-Fa-f:.]+\](:[0-9]{1,5})?")
 _CHECKED = ("host", "origin", "sec-fetch-site")
+# What a browser sends with a top-level navigation that no other site started: a reload,
+# the back button, an address typed in, a link on one of this origin's own pages.
+_NAVIGATION = {"sec-fetch-mode": ("navigate",), "sec-fetch-dest": ("document",),
+               "sec-fetch-site": ("same-origin", "none")}
 
 
 class FormError(Exception):
@@ -155,6 +159,25 @@ def check_origin(headers: Mapping[str, str] | Iterable[tuple[str, str]]) -> bool
     if "origin" in seen:
         return seen["origin"] == f"http://{host}"
     return seen.get("sec-fetch-site") == "same-origin"
+
+
+def is_navigation(headers: Mapping[str, str] | Iterable[tuple[str, str]]) -> bool:
+    """True when the request's headers say the browser itself is navigating a whole page
+    here and no other site started it: Sec-Fetch-Mode: navigate, Sec-Fetch-Dest: document
+    and Sec-Fetch-Site: same-origin or none, each exactly once. A GET may change something
+    only then (GET /setup drops a setup in progress): an image, a frame, a fetch, or a
+    window opened by a page on another local port carries the cookies too (SameSite does
+    not tell ports apart) and is not one. A browser that sends no Sec-Fetch header is not
+    believed either, so what such a GET would do must also be offered as a form."""
+    pairs = headers.items() if isinstance(headers, Mapping) else headers
+    seen: dict[str, object] = {}
+    for name, value in pairs:
+        name = str(name).lower()
+        if name in _NAVIGATION:
+            if name in seen:
+                return False
+            seen[name] = value
+    return all(seen.get(name) in allowed for name, allowed in _NAVIGATION.items())
 
 
 def _is_form(content_type: object) -> bool:

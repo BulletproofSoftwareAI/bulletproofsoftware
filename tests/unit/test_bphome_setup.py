@@ -31,7 +31,7 @@ sys.path.insert(0, str(REPO_ROOT / "home"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import test_bphome_ollama as ol  # noqa: E402
-from bphome import admin, models, ollama, setupform, totp  # noqa: E402
+from bphome import admin, csrf, models, ollama, setupform, totp  # noqa: E402
 from bphome import app as home_app  # noqa: E402
 from bphome.gate import Gate  # noqa: E402
 from bphome.store import Store, StoreError, parse_admin  # noqa: E402
@@ -39,7 +39,7 @@ from test_bphome import secrets_dir  # noqa: E402,F401
 from test_bphome_gate import STEPS  # noqa: E402
 from test_bphome_login import (AUDIT_LINE, CSRF_COOKIE, CSRF_FIELD, IP,  # noqa: E402
                                OTHER_PASSPHRASE, PASSPHRASE, SESSION_COOKIE, SITE_KEY, Answer,
-                               Site, assert_no_session)
+                               Site, ask, assert_no_session)
 
 URL = ol.URL
 # The two required models, read from the table (no model name is written in this file), and
@@ -56,6 +56,10 @@ WRONG_CODE = "That code is not right. Check the time on your phone and try again
 INTERRUPTED = "Setup was interrupted."
 STEP_1 = 'data-setup="password"'
 STEP_2 = 'data-setup="code"'
+# What a browser sends with a reload, the back button or an address typed in: a top-level
+# navigation that no other site started.
+NAVIGATION = [("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Dest", "document"),
+              ("Sec-Fetch-Site", "same-origin")]
 
 
 class Stub:
@@ -570,7 +574,7 @@ def test_totp_secret_shown_once(fresh):
     assert_absent(fresh.get("/setup"), "another browser")
     assert fresh.pending() == 1
     # A reload of this browser: the setup is dropped, and the page says so.
-    reload = fresh.get("/setup", f"bp_csrf={cookie}")
+    reload = ask(fresh.app, "GET", "/setup", [("Cookie", f"bp_csrf={cookie}"), *NAVIGATION])
     assert reload.status == 200 and 'data-setup="interrupted"' in reload.body
     assert f"<h2>{INTERRUPTED}</h2>" in reload.body
     assert '<button type="submit" class="action">Start again</button>' in reload.body
@@ -606,6 +610,108 @@ def test_totp_secret_shown_once(fresh):
             assert_absent(fresh.get(path, cookies), (path, cookies is not None))
     for text in ("".join(fresh.log_lines()), fresh.out.getvalue()):
         assert key not in text and secret_hash not in text and PASSPHRASE not in text
+
+
+def test_only_a_deliberate_restart_drops_a_setup_in_progress(fresh):
+    """Review finding 5. A setup between its steps is dropped by "Start again" (a post with
+    the form's token) and by a GET of /setup that the browser marks as a top-level
+    navigation nobody else started (Sec-Fetch-Mode: navigate, Sec-Fetch-Dest: document,
+    Sec-Fetch-Site: same-origin or none), and by nothing else. Any other GET or HEAD with
+    its bp_csrf cookie (an image, a frame, a fetch or a window opened by a page on another
+    local port, which the cookie reaches; a client that sends no Sec-Fetch header) leaves
+    it as it is: the answer says the setup was interrupted, sets no cookie, so the token of
+    the page with the code stays good, and carries "Start again" for that same cookie."""
+    kept = [
+        [],
+        [("Sec-Fetch-Mode", "no-cors"), ("Sec-Fetch-Dest", "image"),
+         ("Sec-Fetch-Site", "same-site")],
+        [("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Dest", "iframe"),
+         ("Sec-Fetch-Site", "same-site")],
+        [("Sec-Fetch-Mode", "cors"), ("Sec-Fetch-Dest", "empty"),
+         ("Sec-Fetch-Site", "same-origin")],
+        # A window another local port opens, or a link on its page.
+        [("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Dest", "document"),
+         ("Sec-Fetch-Site", "same-site")],
+        [("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Dest", "document"),
+         ("Sec-Fetch-Site", "cross-site")],
+        [("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Dest", "document")],
+        [("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Site", "same-origin")],
+        [("Sec-Fetch-Dest", "document"), ("Sec-Fetch-Site", "none")],
+        [("Sec-Fetch-Mode", "Navigate"), ("Sec-Fetch-Dest", "document"),
+         ("Sec-Fetch-Site", "same-origin")],
+        [("Sec-Fetch-Mode", "navigate, no-cors"), ("Sec-Fetch-Dest", "document"),
+         ("Sec-Fetch-Site", "same-origin")],
+        # A header that arrives twice is not believed.
+        [*NAVIGATION, ("Sec-Fetch-Dest", "image")],
+        [*NAVIGATION, ("Sec-Fetch-Site", "same-origin")],
+    ]
+    for headers in kept:
+        assert csrf.is_navigation(headers) is False, headers
+        assert csrf.is_navigation([(name.upper(), value) for name, value in headers]) is False
+    for site in ("same-origin", "none"):
+        assert csrf.is_navigation([*NAVIGATION[:2], ("sec-fetch-site", site)]) is True
+        assert csrf.is_navigation({"SEC-FETCH-MODE": "navigate", "Sec-Fetch-Dest": "document",
+                                   "sec-fetch-site": site, "Cookie": "a=b"}) is True
+
+    shown, cookie, token = fresh.step1()
+    key = key_of(shown)
+    jar = ("Cookie", f"bp_csrf={cookie}")
+    entry = fresh.app.state.pending.get(cookie, fresh.clock())
+    assert entry is not None
+    for method in ("GET", "HEAD"):
+        for headers in kept + ([NAVIGATION] if method == "HEAD" else []):
+            answer = ask(fresh.app, method, "/setup", [jar, *headers])
+            assert answer.status == 200 and answer.cookies() == [], (method, headers)
+            assert fresh.app.state.pending.get(cookie, fresh.clock()) is entry, (method, headers)
+            assert key not in answer.body.replace(" ", ""), (method, headers)
+            assert 'class="qr-code"' not in answer.body, (method, headers)
+            if method == "GET":
+                assert 'data-setup="interrupted"' in answer.body, headers
+                assert f"<h2>{INTERRUPTED}</h2>" in answer.body, headers
+                assert answer.body.count("<form ") == 1 and "<input id=" not in answer.body
+                # The one form is "Start again" for the cookie the request brought.
+                assert CSRF_FIELD.search(answer.body).group(1) == token, headers
+                assert '<input type="hidden" name="step" value="restart">' in answer.body
+    # Another browser's cookie, or none, never meets this setup.
+    assert STEP_1 in fresh.get("/setup").body and fresh.pending() == 1
+    # After all of that the page with the code still finishes the setup.
+    done = fresh.step2(cookie, token, fresh.code_of(key))
+    assert (done.status, done.headers["location"]) == (303, "/")
+
+
+def test_start_again_and_a_reload_drop_a_setup_in_progress(fresh):
+    """The other half of review finding 5: the deliberate ways still work. A client without
+    Sec-Fetch headers starts again with the button of the page it is shown; a browser's
+    own navigation to /setup drops the setup as before and gets a new cookie; and a setup
+    nobody finishes ends by itself after 10 minutes."""
+    shown, cookie, token = fresh.step1()
+    key = key_of(shown)
+    shown_again = fresh.get("/setup", f"bp_csrf={cookie}")  # no Sec-Fetch header at all
+    assert 'data-setup="interrupted"' in shown_again.body and fresh.pending() == 1
+    restart = fresh.post("/setup", {"csrf": CSRF_FIELD.search(shown_again.body).group(1),
+                                    "step": "restart"}, f"bp_csrf={cookie}")
+    assert (restart.status, restart.headers["location"], restart.body) == (303, "/setup", "")
+    assert fresh.pending() == 0
+    plain = fresh.get("/setup", f"bp_csrf={cookie}")
+    assert STEP_1 in plain.body and INTERRUPTED not in plain.body
+    assert plain.cookie(CSRF_COOKIE) not in (None, cookie)
+    assert_step_1(fresh.step2(cookie, token, fresh.code_of(key)), TIMED_OUT)
+
+    for site in ("same-origin", "none"):
+        shown, cookie, token = fresh.step1()
+        key = key_of(shown)
+        reload = ask(fresh.app, "GET", "/setup", [
+            ("Cookie", f"bp_csrf={cookie}"), *NAVIGATION[:2], ("Sec-Fetch-Site", site)])
+        assert reload.status == 200 and 'data-setup="interrupted"' in reload.body, site
+        assert fresh.pending() == 0, site
+        assert reload.cookie(CSRF_COOKIE) not in (None, cookie), site
+        assert_step_1(fresh.step2(cookie, token, fresh.code_of(key)), TIMED_OUT)
+
+    shown, cookie, token = fresh.step1()
+    assert fresh.get("/setup", f"bp_csrf={cookie}").cookies() == []
+    fresh.clock.t += setupform.PENDING_S
+    late = fresh.get("/setup", f"bp_csrf={cookie}")
+    assert STEP_1 in late.body and INTERRUPTED not in late.body and fresh.pending() == 0
 
 
 def test_setup_form_checks_origin_token_and_fields(fresh):

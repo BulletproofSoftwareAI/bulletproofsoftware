@@ -252,13 +252,22 @@ def test_killed_setup_restarts_cleanly(stub_stack):
 def test_totp_secret_shown_once(stub_stack):
     """The key is on the one answer to step 1: a reload says the setup was interrupted and
     drops it, a wrong code's page does not hold it, and after setup no page, no log and no
-    process's command line or environment does."""
+    process's command line or environment does. Only a browser's own navigation drops the
+    setup (the review's finding 5): the same GET without the Sec-Fetch headers of one says
+    the same, shows no key, sets no cookie and leaves the setup as it is."""
     stack = stub_stack
     status, page, cookie, token = stack.setup_step1(secrets.token_urlsafe(18))
     dropped = stack.key_on(page)
     assert status == 200 and dropped and 'class="qr-code"' in page
     jar = {"Cookie": f"bp_csrf={cookie}"}
-    status, headers, reload = stack.fetch("GET", "/setup", jar, session=False)
+    status, headers, kept = stack.fetch("GET", "/setup", jar, session=False)
+    assert status == 200 and "Setup was interrupted." in kept and "Start again" in kept
+    assert stack.key_on(kept) is None and 'class="qr-code"' not in kept
+    assert not any(name.lower() == "set-cookie" for name, _ in headers), \
+        "a GET that is no navigation set a cookie"
+    status, headers, reload = stack.fetch(
+        "GET", "/setup", {**jar, "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document",
+                          "Sec-Fetch-Site": "same-origin"}, session=False)
     assert status == 200 and "Setup was interrupted." in reload and "Start again" in reload
     assert stack.key_on(reload) is None and 'class="qr-code"' not in reload
     status, headers, body = stack.setup_step2(cookie, token, stack.next_code(dropped))

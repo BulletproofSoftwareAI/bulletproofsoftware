@@ -541,13 +541,25 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
             return setup_over(request)
         if state != gates.NO_ADMIN:
             return setup_state_page(state)
-        # A setup between its steps, met again by a plain GET (a reload, the back button):
-        # its key was shown once and is not shown again, so it is dropped here; the page
-        # says so and starts again.
         bound = gates.cookie(request.scope, csrf.COOKIE_NAME)
-        interrupted = pending.get(bound, clock()) is not None
-        pending.discard(bound)
-        return setup_form(interrupted=interrupted)
+        if pending.get(bound, clock()) is None:
+            return setup_form()
+        # A setup between its steps, met again by a GET. Its key was shown once and is not
+        # shown again; the page says the setup was interrupted and offers "Start again".
+        if request.method == "GET" and csrf.is_navigation(request.headers.items()):
+            # The browser's own navigation (a reload, the back button, the address typed
+            # in): the setup is dropped here, and the button leads to a new form.
+            pending.discard(bound)
+            return setup_form(interrupted=True)
+        # Anything else that carries the cookie leaves the setup alone: an image, a frame
+        # or a window of a page on another local port (the cookie reaches every port of the
+        # host), or a client that sends no Sec-Fetch header. No new cookie either, which
+        # would spoil the token of the page with the code. "Start again" is bound to the
+        # cookie the setup is kept under, as that page's own is; it drops the setup, and
+        # an untouched setup ends by itself (setupform.PENDING_S).
+        return page("setup_form.html", SETUP_PATH, SETUP_TITLE, nav=(),
+                    csrf=csrf.token(key, bound), interrupted=True,
+                    interrupted_line=SETUP_INTERRUPTED)
 
     def setup_closed(state: str, request: Request, ip: str | None,
                      now: float) -> Response | None:
