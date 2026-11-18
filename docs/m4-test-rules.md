@@ -1167,6 +1167,7 @@ pins, how each was chosen and proven on both architectures, the git and libcurl 
 | `fetch_verified.fetch`: what is written | members extracted with tarfile's `tar` filter | the same for archives; a binary is written as `DEST/ttyd`, 0755, with `O_CREAT\|O_EXCL\|O_NOFOLLOW`, never unpacked or run, `--member` refused | The file is a program, not an archive. Verification still comes before any write (`test_a_binary_with_a_wrong_checksum_writes_nothing`). |
 | `test_fetch_verified.py::test_the_repo_lock_is_valid_and_cooled` | the lock holds exactly `s6-overlay`, `go`, `plex-sans`, `plex-sans-condensed` | those and `ttyd`, `xterm`, `xterm-addon-fit`, each with its exact URL, SHA-256, licence and dates | Three new pins. |
 | `tests/unit/test_workspace_image.py::test_the_image_installs_from_its_own_lock` | two stages (`plugins`, final), each installing from the workspace lock | three (`plugins`, `ttyd`, final), each installing from the workspace lock | The ttyd builder stage. `test_one_python_base_across_the_roles` and the arch-guard rule apply to it unchanged. |
+| `tests/build/test_claude_seed_build.py::test_the_builder_stage_builds_the_seed_and_the_venv_from_the_staged_components` | the workspace Dockerfile has exactly two stages, `plugins` and the final one | three: `plugins`, `ttyd`, final; the `ttyd` stage mounts no component and names no governance pin | The same new stage. What the test says about `plugins` (its mounts, the seed before the venv, the pin) is unchanged. Found by the full offline suite after the code commits, not before: the tests commit missed it. |
 | `tests/build/test_wolfi_workspace_lock.py` `EXTRA` | empty: the workspace lock is exactly the Python runtime | 21 packages, each with its reason; "nothing else but EXTRA" is unchanged | S3 foresaw it ("Task 4.4 adds the terminal's tools"). Every `wolfi-python.lock` pin is still there at the same version, rule and date. |
 
 No rule was weakened: every earlier refusal of `fetch_verified.py` still has its test, and the
@@ -1238,6 +1239,8 @@ files. `fetch_verified` had no `BINARY` rule and its URL rule refused the ttyd a
 workspace Dockerfile had two stages and no ttyd; the home app's Dockerfile had no xterm step.
 `test_every_verified_fetch_names_a_lock_entry_and_the_builds_architecture` passed already and
 began to bind when the lock gained its entries (it failed until the xterm step existed).
+A third "two stages" rule, in `tests/build/test_claude_seed_build.py`, was found only by the
+full offline suite after the code commits (1 failed, 2977 passed) and changed then.
 Two tests changed after that commit, each named in its code commit: the `main()` test replaced
 `fv.download`, which `fetch()` had already bound as a default, so it reached GitHub once (the
 real binary's SHA-256 did not match the fake's and the test failed); it now replaces `urllib`'s
