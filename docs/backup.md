@@ -45,19 +45,20 @@ An archive is named `bp-<version>-<UTC time>.tar.zst`, for example `bp-1.4.0-202
 | `compliance` | the `compliance-data` volume: bpcd's SQLite ledger, its keys and documents | files; each SQLite database goes through SQLite's online backup, as for `event-router`, read by user 7104 |
 | `memory` | the `memory-data` volume: the proof engine's SQLite database and Ed25519 key pair. memory's memories are in Postgres (database `memory`) and Qdrant, saved by those rows | files; each SQLite database goes through SQLite's online backup, as for `event-router`, read by user 7500 |
 
-The manifest also records the format (`bp-backup/1`), the version that wrote the archive, the time, and every row that was not saved with its reason.
+The manifest also records the format (`bp-backup/1`), the version of the data (`version`), the version that wrote the archive (`written_by`: the same, except in the archive the upgrade command makes, "Upgrades" below), the time, and every row that was not saved with its reason.
 
 ## What is not in an archive, and why
 
 | Not saved | Why |
 |---|---|
 | `valkey-data` | Nothing built so far keeps data in Valkey that a restore needs. Which service will is not settled. Needs Marc. |
-| `state` (the first-start markers, the data's version) | First start runs again on the restored stores and its steps are safe to repeat. It then records the image's version as the data's (Task 8.1), so a restore takes only an archive of its own version (below, "Upgrades"). |
+| `state` (the first-start markers, the data's version) | First start runs again on the restored stores and its steps are safe to repeat. It then records the image's version as the data's (Task 8.1), so a restore takes only an archive of its own version, or the archive its own release wrote of older data before an upgrade, whose version the restore records itself (below, "Go back"). |
 | `postgres-data`, `qdrant-data` as raw folders | The dumps and snapshots cover them. A raw copy under a running store is not consistent. |
 | `a2a-gateway`, `front` | They keep nothing on disk. |
 | `docs-portal` | It keeps no state. It reads the documents in `work`, which the `workspace` row saves. |
 | `memory-setup` | A one-shot with no volume. It makes memory's schema and collections again on every start, and they are in the `postgres` and `qdrant` rows. |
 | `memory-dashboard` | It writes no file. It reads memory's stores, which the `postgres` and `qdrant` rows save. |
+| `pre-init` | `init`'s twin (Task 8.1): it writes the same secrets, which the `init` row saves. |
 | `ollama-relay` | It holds no secret and keeps no state. The Ollama address is in the file you give to `--env-file`. |
 | `backups` | An archive never holds another archive. |
 | A SQLite database's `-wal`, `-shm` and `-journal` files | SQLite's backup already read what they hold. |
@@ -183,7 +184,7 @@ Then:
    bp restore: next: docker compose --env-file images.lock --profile tools run --rm restore-stores
    ```
 
-3. Load the stores. Compose starts `init`, Postgres, Qdrant and first start for this, then the dumps and snapshots go in.
+3. Load the stores. Compose starts `pre-init`, `init`, Postgres, Qdrant and first start for this, then the dumps and snapshots go in.
 
    ```sh
    docker compose --env-file images.lock --profile tools run --rm restore-stores
@@ -213,6 +214,8 @@ Compose names the one-shot that stopped; its reason is in its log, for example `
 | `the archive gives myproject/notes.txt the group 7500; this restore is not in that group and cannot give it` | A file in the archive has a group the row's one-shot is not in, for example a file in `work` whose group is not 7300. It is found before any volume is written, and nothing was written. |
 | `... was written by version 1.4.1, which is newer than this image (1.4.0)` | An archive from a newer release is never restored into an older one. |
 | `... was written by version 1.3.0, which is older than this image (1.4.0); restore it with version 1.3.0, then upgrade` | Task 8.1: a restore does not migrate. Restore with the release that wrote the archive (its `compose.yaml` and `images.lock`), then upgrade ("Upgrades", below). |
+| `... holds the data of version 1.3.0 and was written by version 1.4.0 before an upgrade; only version 1.4.0 restores it` | The archive of an upgrade is restored by the release whose backup table wrote it ("Go back", below). |
+| `the state volume holds the version of other data ...`, `the state volume records a restore of another archive ...` | An archive of older data goes only into a fresh `state` volume as well. Nothing was written. |
 | `... does not have the SHA-256 its manifest states`, `holds a symbolic link`, `an absolute name`, `'.' or '..' component`, `more members than its manifest lists`, `names no creation time in the form 2026-11-18T11:06:40Z` | The archive is damaged or was not made by `bp backup`. Nothing was unpacked. The manifest's version and time are printed only in the forms `bp backup` writes, so an archive cannot put text of its own on your terminal. |
 | `restore-stores-postgres: the database app is not fresh (it holds 3 tables, views, indexes or sequences) ... nothing was loaded` | Step 2 found data in a store. |
 
@@ -222,7 +225,7 @@ A restore that was killed is run again with the same command, step 1 or step 2, 
 
 Plan Task 8.1. The choices were made autonomously on 2026-11-19 and are pending the owner's review (`docs/plan.md`, the note under Task 8.1).
 
-Each image knows its version (`/opt/bp/etc/version`, from the build argument `BP_VERSION`), and the data knows its own: `/state/version` in the `state` volume. First start writes it only after every store step and every migration has succeeded. On every start, `init` compares the two before it touches a secret or a volume. Versions compare as semantic versions: by number, and a pre-release such as `1.4.0-rc.1` comes before `1.4.0`.
+Each image knows its version (`/opt/bp/etc/version`, from the build argument `BP_VERSION`), and the data knows its own: `/state/version` in the `state` volume. First start writes it only after every store step and every migration has succeeded. On every start, `pre-init` and `init` compare the two before any of their steps. Versions compare as semantic versions: by number, and a pre-release such as `1.4.0-rc.1` comes before `1.4.0`.
 
 To upgrade, put the new release's `compose.yaml` and `images.lock` in the folder, then:
 
@@ -231,15 +234,18 @@ docker compose --env-file images.lock pull
 docker compose --env-file images.lock --profile upgrade up -d
 ```
 
-The profile `upgrade` adds the one-shots that back the data up before anything is migrated. You can use this command for every start: when there is nothing to upgrade, they end at once and write nothing.
+The profile `upgrade` adds the one-shots that back the data up before the new release touches it. They run before `init`, which waits for them. You can use this command for every start. When there is nothing to upgrade, they end at once and save nothing. They still open a run in the `backups` volume (`.staging/run` and a `skip` mark, which the last one removes), and they clear what a killed backup left there. While a `bp backup` is running they refuse to open the run, so the command fails then: run it again when the backup has ended.
+
+What starts in which order: `pre-init` first (on older data it runs none of its steps), then Postgres and Qdrant, then the backup one-shots, then `init`, then first start, then everything else. Postgres and Qdrant must be running for the backup to read them, so they are the only services that start on older data before it is backed up (`SECURITY.md`, "Upgrades").
 
 | The data is | What happens | What you see |
 |---|---|---|
 | new (a new install, or just restored) | The stack starts. First start records the image's version and marks every migration done without running it: the data was made by this version. | `docker compose --env-file images.lock logs firststart` ends with `init: version 1.4.0 recorded (a new install or a restore: 0 migrations marked done without running)`. |
 | the version of the images | The stack starts. Nothing is backed up and nothing is migrated. | Nothing new. |
-| older, and you ran the upgrade command | A backup, `pre-upgrade-<old>.tar.zst` in the `backups` volume, then the store steps, then the migrations, then the new version. Then everything starts. | The lines under "Older data", below. |
-| older, and you ran a plain `up -d` | First start refuses. Nothing is changed and nothing is migrated. The services that wait for first start (`memory-setup`, `memory`, `memory-dashboard`) do not start. | Compose reports that `firststart` failed. Its log names both versions and the upgrade command. |
-| newer than the images (a downgrade) | `init` refuses. Nothing is changed, and nothing else starts, because every service waits for `init`. | Compose reports that `init` failed. Its log names both versions and what to do. |
+| older, and you ran the upgrade command | A backup, `pre-upgrade-<old>.tar.zst` in the `backups` volume, and its record. Then `init`'s steps, the store steps, the migrations and the new version. Then everything starts. | The lines under "Older data", below. |
+| older, and you ran a plain `up -d` | `init` refuses before any of its steps. Nothing of the stack's own changes its data, and nothing but `pre-init`, Postgres and Qdrant starts. | Compose reports that `init` failed. Its log names both versions and the upgrade command. |
+| newer than the images (a downgrade) | `pre-init` refuses. Nothing is changed, and nothing else starts, because every service waits for `pre-init`, the stores directly and the rest through `init`. | Compose reports that `pre-init` failed. Its log names both versions and what to do. |
+| a restore of older data ("Go back", below) | `init` refuses, as for older data. | Its log names the version to start instead. |
 
 Compose's own lines for a failed one-shot were not recorded from a real run when this was written. The lines below are the ones `init` and `bp` print; they are pinned by `tests/unit/test_migrations.py` and `tests/container/test_upgrade.py`.
 
@@ -248,7 +254,7 @@ Compose's own lines for a failed one-shot were not recorded from a real run when
 `docker compose --env-file images.lock --profile upgrade logs pre-upgrade` (the backup; the size and hash are yours):
 
 ```
-bp upgrade: wrote pre-upgrade-1.3.0.tar.zst (48211 bytes) to the backups volume: the data of version 1.3.0, before the upgrade
+bp upgrade: wrote pre-upgrade-1.3.0.tar.zst (48211 bytes) to the backups volume: the data of version 1.3.0, before the upgrade to 1.4.0
 bp upgrade: sha256 6f1c...e2a9
 bp upgrade: saved: init (secrets), postgres (postgres-data), qdrant (qdrant-data), event-router (event-router-data), bphome (bphome-data), workspace (work), metrics-engine (metrics-engine-data), runtime-security (runtime-security-data), compliance (compliance-data), memory (memory-data)
 bp upgrade: the archive holds every secret of this install and is not encrypted; it is in the backups volume, which no service mounts. A copy taken out of the volume is yours to protect
@@ -263,38 +269,67 @@ init: migrations complete (0 migrations: 0 run, 0 skipped)
 init: version 1.4.0 recorded (upgraded from 1.3.0)
 ```
 
-The archive is a backup like any other: its manifest names version 1.3.0, the version of the data in it, so release 1.3.0 can restore it. If `pre-upgrade-1.3.0.tar.zst` is in the volume already (an earlier upgrade from 1.3.0 of an install that was restored since), the new one is named `pre-upgrade-1.3.0-<UTC time>.tar.zst`. An archive is never overwritten. Copy it out with `archive get` (above) if you want to keep it outside the stack.
+The archive holds the data of version 1.3.0, saved by release 1.4.0's one-shots with 1.4.0's backup table. Its manifest says both: `version` 1.3.0, the data, and `written_by` 1.4.0. Only release 1.4.0 restores it ("Go back", below). If `pre-upgrade-1.3.0.tar.zst` is in the volume already, the new one is named `pre-upgrade-1.3.0-<UTC time>.tar.zst`. An archive is never overwritten. Copy it out with `archive get` (above) if you want to keep it outside the stack.
 
-After a plain `up -d` on older data, the log of `firststart` is one line:
+The record, `/state/pre-upgrade/1.3.0`, names the archive, its SHA-256, and the size and time of first start's log, `/state/firststart/log`. Every start of every release adds lines to that log. So if version 1.3.0 is started again after the backup, the record no longer matches the data. `init` and first start then refuse, and the upgrade command makes a new backup of the data as it is now:
 
 ```
-init: the data of this install is version 1.3.0 and this image is 1.4.0: it needs an upgrade, and no backup of it was made for one; nothing was changed. Upgrade with: docker compose --env-file images.lock --profile upgrade up -d (it backs the data up into the backups volume first; docs/backup.md, "Upgrades")
+bp upgrade: the backup pre-upgrade-1.3.0.tar.zst no longer matches the data (a start since then changed it); it is kept, and a new one is made
 ```
 
-First start checks this itself. It migrates only when `/state/pre-upgrade/<old>` records the backup of that data, whatever compose started before it.
+After a plain `up -d` on older data, the log of `pre-init` says that it ran no step, and the log of `init` is one line:
+
+```
+init: the data of this install is version 1.3.0 and this image is 1.4.0: it needs an upgrade, and no backup of it was made for one; nothing was changed. Upgrade with: docker compose --env-file images.lock --profile upgrade up -d (it backs the data up into the backups volume first; docs/backup.md, "Upgrades"). If that was the command, its backup failed: docker compose --env-file images.lock --profile upgrade logs pre-upgrade
+```
+
+"Nothing was changed" is about `init`: it ran none of its steps. Postgres and Qdrant were started, as for the backup. First start checks the record again itself, whatever compose started before it. When the backup itself failed, the reason is in the log the line names, or in the log of the `pre-upgrade-<row>` one-shot that compose reports.
 
 ### When a migration fails
 
 First start stops at the first migration that fails. The data keeps its old version, the backup stays in the `backups` volume, and the services that wait for first start do not start. The last line of `docker compose --env-file images.lock logs firststart` is, for example:
 
 ```
-init: 20-memory-index.sh failed with exit code 3; first start stopped; the data stays at version 1.3.0 and its backup pre-upgrade-1.3.0.tar.zst is kept in the backups volume. Run docker compose --env-file images.lock --profile upgrade up -d again to resume once the cause is fixed, or restore that backup with version 1.3.0 (docs/backup.md, "Upgrades")
+init: 20-memory-index.sh failed with exit code 3; first start stopped; the data stays at version 1.3.0 and its backup pre-upgrade-1.3.0.tar.zst is kept in the backups volume. Run docker compose --env-file images.lock --profile upgrade up -d again to resume once the cause is fixed, or go back to version 1.3.0 with that backup (docs/backup.md, "Go back")
 ```
 
 You have two ways on:
 
-- **Resume.** Run the upgrade command again. The data is not backed up a second time: the backup of the data before its first migration is the one already made. `pre-upgrade-begin` says so: `bp upgrade: nothing to back up before this start: the data of version 1.3.0 was backed up for this upgrade already, as pre-upgrade-1.3.0.tar.zst`. Migrations that finished are skipped. The one that failed runs again from the start.
-- **Go back.** Copy the archive out (`archive get`), remove the volumes (`down -v`, under "Restore"), and restore the archive with the old release's `compose.yaml` and `images.lock`. A restore takes only an archive of its own version.
+- **Resume.** Run the upgrade command again. The data is not backed up a second time: the backup of the data before its first migration is the one already made. When first start stops, it binds the record to the lines it wrote to its own log, so they do not count as a start of version 1.3.0. `pre-upgrade-begin` says so: `bp upgrade: nothing to back up before this start: the data of version 1.3.0 was backed up for this upgrade already, as pre-upgrade-1.3.0.tar.zst, and has not changed since`. Migrations that finished are skipped. The one that failed runs again from the start. If first start was killed outright (`docker kill`, a crash), it could not do that. The upgrade command then makes a second backup, `pre-upgrade-1.3.0-<UTC time>.tar.zst`, of the half-migrated data. The first archive is still the data before any migration: go back with that one.
+- **Go back**, below.
+
+### Go back
+
+Going back to the old release means restoring the backup made before the upgrade into fresh volumes. The archive is restored with the NEW release, the one whose backup table wrote it. Only then is the old release started. `bp restore` takes an archive of older data only when its `written_by` is its own version; every other archive of another version is still refused.
+
+1. Copy the archive out (`archive get`, above). Keep the old release's `compose.yaml` and `images.lock` at hand.
+2. With the new release's files in the folder, remove the volumes (`down -v`, under "Restore") and put the archive back (`archive put`).
+3. Restore it, as under "Restore", steps 2 and 3. The `state` volume must be fresh too. The restore records the data's version there, in `/state/restored` (the count and the time are yours):
+
+   ```
+   bp restore: accepted pre-upgrade-1.3.0.tar.zst: the data of version 1.3.0, written by version 1.4.0 before an upgrade at 2026-11-18T11:06:40Z, 14 part files, every SHA-256 as its manifest states
+   bp restore: recorded in the state volume: the data of version 1.3.0, restored
+   ```
+
+   While the stores are loaded, first start runs its store steps. It marks no migration and records no version. Step 3 then ends:
+
+   ```
+   bp restore: the restore of pre-upgrade-1.3.0.tar.zst is complete: the data of version 1.3.0, which this image (1.4.0) does not start. Put the compose.yaml and images.lock of version 1.3.0 in this folder, then: docker compose --env-file images.lock up -d
+   ```
+
+4. Put the old release's `compose.yaml` and `images.lock` in the folder, then `docker compose --env-file images.lock up -d`. Release 1.3.0 takes the data as a restore of its own: it records its version and marks its own migrations done.
+
+From then on, release 1.4.0 refuses to start on this data (`init`, exit 8) until version 1.3.0 has started on it. Upgrade again from there.
 
 ### Newer data
 
-When the data was written by a newer release than the images (you started an older release on it), the log of `init` (`docker compose --env-file images.lock logs init`) is one line:
+When the data was written by a newer release than the images (you started an older release on it), the log of `pre-init` (`docker compose --env-file images.lock logs pre-init`) is one line:
 
 ```
 init: the data of this install was written by version 1.4.0, which is newer than this image (1.3.0); nothing was changed and nothing else starts. Start it with version 1.4.0 or later, or restore into fresh volumes a backup that version 1.3.0 wrote (docs/backup.md, "Upgrades")
 ```
 
-A version file that does not hold a version (`x.y.z` or `x.y.z-tag`) is refused the same way, with nothing changed, for example: `init: the data's version file /mnt/volumes/state/version does not hold a version (x.y.z or x.y.z-tag); first start did not write it; nothing was changed`.
+A version file that does not hold a version (`x.y.z` or `x.y.z-tag`) is refused the same way, with nothing changed, for example: `init: the data's version file /mnt/volumes/state/version does not hold a version (x.y.z or x.y.z-tag); first start did not write it; nothing was changed`. So is a version file, a record or a folder of records that belongs to another user than 7000 or that others can write.
 
 ### Migrations
 
@@ -405,3 +440,19 @@ Task 8.1 changed these rules, each because it changed what the rule describes. N
 | `tests/container/compose_harness.py` | `down` and `wait_healthy` count the `tools` profile in after a tool ran | the `upgrade` profile too, after `Stack.upgrade()` | the upgrade command leaves its exited one-shots |
 | `tests/unit/test_bphome_ollama.py` | `STACK_NAMES` is every service except the `tools` profile's one-shots | except the `upgrade` profile's too | they listen on no port, as the tools do |
 | `tests/unit/test_resolver_variables.py` | init runs its steps without the resolver variables | the test names the image's version file and the interpreter; `lib/bpversion` and `bpbackup/upgrade.py` are classified | init compares the versions before any step |
+
+Review 1 of Task 8.1 changed these, each because it changed what the rule describes. None was relaxed for the services `docker compose up` starts.
+
+| File | Rule | Change | Why |
+|---|---|---|---|
+| `tests/unit/test_compose_config.py` | `SERVICES`, `ONE_SHOT`, init's mounts, groups, network and uid | `pre-init` is named beside `init` in each (`INIT_TWINS`); a new rule `init-twin` pins it to init's block (only the build, the name, the argument `early` and the dependencies differ), with two mutants | finding 1: the stores wait for `pre-init`, so that `init` can wait for the backup |
+| same | one writer per volume | `pre-init` counts as `init`, not as a second writer of `secrets` | it is init's block |
+| same | `DEPENDS` | `init` waits for `pre-init` and, optionally, `pre-upgrade`; Postgres and Qdrant wait for `pre-init`; `pre-upgrade-begin` for `pre-init`, not `init` | finding 1: nothing of the new release runs on older data before its backup |
+| same | the state volume's mounts; `VOLUME_WRITER_EXCEPTIONS` | `restore-begin` reads `/state`; `restore` and `restore-stores` write it, as user 7000 | finding 3: a restore of older data records its version |
+| same (new) | `test_nothing_that_mounts_a_volume_starts_on_older_data_before_its_backup` | every service of `up`, with and without the profile, that mounts a volume waits for `init`, except `BEFORE_THE_GATE` (`pre-init`, `init`, Postgres, Qdrant) and the profile's one-shots | finding 1 |
+| `tests/unit/test_backup_table.py`, `tests/unit/test_compose_golden.py`, `tests/unit/test_backup_compose.py` | the services and their rows | `pre-init` added, a `none` row; `init` waits for `pre-upgrade` as `firststart` does | the same |
+| `tests/unit/test_migrations.py` | init runs its steps on older data | it runs none without a current record (exit 8); `pre-init` runs none and exits 0 | finding 1 |
+| same | the record's form | `<archive> <sha256> log=<size>:<mtime_ns>`; the version tool's `evidence` prints `current`, `stale` or `none` | finding 2 |
+| same | restore takes only its own version | and the archive of an upgrade that its own table wrote | finding 3 |
+| `tests/container/test_upgrade.py` | the downgrade compares seven volumes, without times | all 13, every entry's `st_mtime_ns` too; the plain `up` on older data compares all 13 but the two stores that start | finding 8 |
+| `tests/container/test_first_start.py`, `tests/container/test_backup.py` | `init` alone mounts every volume | so does `pre-init`: removed with it, checked with it | finding 1 |
