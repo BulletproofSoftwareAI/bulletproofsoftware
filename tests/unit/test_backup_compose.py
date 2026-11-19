@@ -142,10 +142,14 @@ def test_the_tools_group_is_carried_by_the_tools_alone():
         assert [(m["target"], bool(m.get("read_only"))) for m in mounts] == [("/backups", False)], name
         assert spec["user"].split(":")[0] != "0", name
     assert volume_writer_violations(tools()) == []
-    # No uid or gid of a tool is one another lane has taken (7009-7019; plan Task 8.2 note).
+    # 7009-7019 were another lane's while Task 8.2 was built (plan Task 8.2 note); pull
+    # request 39 made them secret groups. A tool holds one only as restore-init, which has
+    # every secret group to give each secret back its group; no tool runs as one.
     for name, spec in tool_services().items():
         ids = set(spec["user"].split(":")) | set(spec.get("group_add") or [])
-        assert not [i for i in ids if 7009 <= int(i) <= 7019], (name, ids)
+        allowed = taken if name == "restore-init" else set()
+        assert not [i for i in ids if 7009 <= int(i) <= 7019 and i not in allowed], (name, ids)
+        assert not [i for i in spec["user"].split(":") if 7009 <= int(i) <= 7019], name
 
 
 def test_doctor_mounts_every_volume_read_only_as_init_does():

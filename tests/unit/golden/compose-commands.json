@@ -2707,6 +2707,13 @@
         "7006",
         "7007",
         "7008",
+        "7009",
+        "7010",
+        "7011",
+        "7012",
+        "7013",
+        "7015",
+        "7017",
         "7020"
       ],
       "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
