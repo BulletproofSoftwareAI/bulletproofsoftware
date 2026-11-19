@@ -461,7 +461,7 @@ def test_home_shows_a2a_gateway(stack):
         assert re.search(r'data-light="event-router" data-state="green"', html), "event-router"
         # One line, the light's name and no reason (Milestone 3 spec, open call 10).
         status, text = stack.http("/healthz")
-        assert (status, text) == (503, "healthz: 15 of 16 services healthy; not healthy: "
+        assert (status, text) == (503, "healthz: 16 of 17 services healthy; not healthy: "
                                        "a2a-gateway\n"), text
     finally:
         assert signal_service(stack, SERVICE, "CONT")

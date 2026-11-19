@@ -2,9 +2,19 @@
   "configs": {},
   "name": "bulletproofsoftware",
   "networks": {
+    "agent": {
+      "internal": true,
+      "ipam": {},
+      "name": "bulletproofsoftware_agent"
+    },
     "edge": {
       "ipam": {},
       "name": "bulletproofsoftware_edge"
+    },
+    "install": {
+      "internal": true,
+      "ipam": {},
+      "name": "bulletproofsoftware_install"
     },
     "internal": {
       "internal": true,
@@ -1071,6 +1081,61 @@
         }
       ]
     },
+    "claude-install": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": null,
+      "container_name": "bulletproofsoftware-claude-install",
+      "depends_on": {
+        "egress": {
+          "condition": "service_healthy",
+          "required": true
+        },
+        "init": {
+          "condition": "service_completed_successfully",
+          "required": true
+        }
+      },
+      "entrypoint": [
+        "/opt/bp/libexec/bp-claude-install"
+      ],
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-workspace:dev",
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "image",
+        "networks",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "networks": {
+        "install": null
+      },
+      "read_only": true,
+      "restart": "no",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7401:7401",
+      "volumes": [
+        {
+          "source": "claude-code",
+          "target": "/opt/claude-code",
+          "type": "volume"
+        }
+      ]
+    },
     "compliance": {
       "cap_drop": [
         "ALL"
@@ -1320,6 +1385,12 @@
         },
         {
           "read_only": true,
+          "source": "claude-code",
+          "target": "/mnt/volumes/claude-code",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
           "source": "bphome-data",
           "target": "/mnt/volumes/bphome-data",
           "type": "volume"
@@ -1355,6 +1426,61 @@
           "type": "volume"
         }
       ]
+    },
+    "egress": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": null,
+      "container_name": "bulletproofsoftware-egress",
+      "entrypoint": null,
+      "environment": {
+        "BP_GATEWAY_ALLOW": "bphome,workspace,claude-install",
+        "BP_GATEWAY_FORWARD": "8180:3128",
+        "BP_SERVICE": "egress"
+      },
+      "healthcheck": {
+        "interval": "10s",
+        "retries": 6,
+        "start_period": "30s",
+        "test": [
+          "CMD",
+          "/opt/bp/bin/healthcheck"
+        ],
+        "timeout": "5s"
+      },
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-python-services:dev",
+      "init": true,
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "entrypoint",
+        "environment",
+        "healthcheck",
+        "image",
+        "init",
+        "networks",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user"
+      ],
+      "networks": {
+        "agent": null,
+        "edge": null,
+        "install": null
+      },
+      "read_only": true,
+      "restart": "unless-stopped",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7110:7110"
     },
     "event-router": {
       "build": {
@@ -1731,6 +1857,12 @@
           "read_only": true,
           "source": "state",
           "target": "/mnt/volumes/state",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "claude-code",
+          "target": "/mnt/volumes/claude-code",
           "type": "volume"
         },
         {
@@ -2373,6 +2505,12 @@
           "read_only": true,
           "source": "state",
           "target": "/mnt/volumes/state",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "claude-code",
+          "target": "/mnt/volumes/claude-code",
           "type": "volume"
         },
         {
@@ -4532,7 +4670,9 @@
     "workspace": {
       "build": {
         "additional_contexts": {
-          "bpbuild": "build"
+          "bpbuild": "build",
+          "bpcomponents": ".build/components",
+          "bpgateway": "images/python-services/rootfs"
         },
         "args": {
           "BP_VERSION": "0.0.0-dev"
@@ -4625,6 +4765,9 @@
     },
     "bphome-data": {
       "name": "bulletproofsoftware_bphome-data"
+    },
+    "claude-code": {
+      "name": "bulletproofsoftware_claude-code"
     },
     "compliance-data": {
       "name": "bulletproofsoftware_compliance-data"

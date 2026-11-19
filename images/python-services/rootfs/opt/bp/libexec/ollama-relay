@@ -79,7 +79,9 @@ STATUS_OFF = b"ollama-relay: off\n"
 STACK_NAMES = frozenset({"init", "pre-init", "firststart", "postgres", "qdrant", "valkey", "event-router",
                          "a2a-gateway", "runtime-security", "metrics-engine", "compliance",
                          "docs-portal", "memory", "memory-setup", "memory-dashboard",
-                         "ollama-relay", "bphome", "workspace", "front"})
+                         "ollama-relay", "bphome", "workspace", "front",
+                         # Milestone 4's (the merge of main 9c6f52f into the M4 head).
+                         "egress", "claude-install"})
 ROUTES = frozenset({("GET", "/api/tags"), ("GET", "/api/version"), ("POST", "/api/show"),
                     ("POST", "/api/embed"), ("POST", "/api/embeddings"),
                     ("POST", "/api/generate")})

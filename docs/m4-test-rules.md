@@ -1,0 +1,1189 @@
+# Milestone 4: test rules that changed, and why
+
+Milestone 4 ("Claude Code inside") changes what several offline rules describe. Each slice
+records here every rule it changed, with the reason; none is relaxed silently. The binding
+spec is `_handoff/2026-11-17/installer/spec-m4-claude-code-inside.md`; the facts it rests on
+are `_handoff/2026-11-17/installer/m4-s0-claude-code-facts.md`. File
+`tests/unit/test_compose_config.py` unless named.
+
+## Slice S5: Task 4.2, the Bulletproof plugins baked in (2026-11-18)
+
+Open calls relied on: 9 (a) fixtures in every container run (the live tests download only Claude
+Code, as S3's do), 10 (a) only what ships, N2 (a) the claude-code volume read-only for bp, N4 (a)
+the plugin's own hooks are advisory, N8 (a) governance's Qdrant threat detection off, N10 (a) no
+git host: the plugins come from the image, never from GitHub at run time.
+
+What it adds: a builder stage `plugins` in `images/workspace/Dockerfile` that runs
+`build/seed_marketplace.py build` on the seven components `build/stage_component.py` staged at
+their `components.lock` commits (the named context `bpcomponents`, as for -python-services) and
+`build/components/governance.sh`; in the final stage `/opt/bp/claude-seed` (the marketplace
+`bulletproof` with the six plugins under `marketplace/plugins/<name>/`, each listed by the
+relative source `./plugins/<name>`, and `manifest.json` with every file's SHA-256 and mode),
+checked by `seed_marketplace.py verify` (root's, nothing writable by group or others, no link,
+the files exactly the manifest, the catalogue and every plugin manifest at the lock's versions);
+`/opt/bp/governance/venv` (governance's 21 pins, hash-locked, cooled) with the link
+`/usr/local/governance-venv`, the interpreter path governance's hooks try with no variable;
+`/opt/bp/libexec/bp-claude-plugins` (not run by anything yet: the terminal's start, slice S9,
+runs it); `build/components/claude-seed.json`, the seed plan, derived from `components.lock`.
+
+Found: the marketplace's own catalogue at `fc2212ce` (the spec: UNREAD) pins exactly the lock's
+six tags and commits; the build refuses if that ever stops being true. Anthropic's plugin docs
+(the S0 copies): a relative-path plugin of a marketplace added from a local directory loads in
+place, so `CLAUDE_PLUGIN_ROOT` is the root-owned seed and bp has no copy to change; a relative
+source must start with `./` inside the marketplace root, which is why the plugins live under
+`marketplace/plugins/` and not beside it as the spec drew.
+
+### Rules changed
+
+| Rule | Before | After | Why |
+|---|---|---|---|
+| `test_the_workspace_image_takes_the_gateway_from_python_services` | contexts exactly `bpbuild`, `bpgateway` | plus `bpcomponents: ./.build/components`, the same directory -python-services builds from | The seed and the venv are built from the components staged at the lock's commits. Still exact: no other context. |
+| `tests/unit/test_workspace_image.py::test_the_image_installs_from_its_own_lock` | exactly one `install_wolfi_python.sh` RUN | one per stage (the builder `plugins` and the final stage), each from `wolfi-workspace.lock`; still no `wolfi-python.lock` | The builder stage needs the same Python to make the venv. `tests/unit/test_dockerfiles.py` already required the install as the second RUN of every stage, unchanged. |
+| The goldens | | regenerated with `regen.py --i-reviewed-the-diff`: the workspace's `bpcomponents` context, in both, and nothing else | Same commit as the compose change. |
+| `tests/build/test_measure_workflow.py::test_every_component_the_images_build_from_is_staged` | unchanged | unchanged; `.github/workflows/measure.yml` now stages the seven components too | The rule requires a staging line for every `build/components/*.files`. `BP_COMPONENT_READ_TOKEN` must be able to read the seven repositories (all private). |
+| `tests/build/test_measure.py` `STAGED_NAMES` (`test_every_listed_component_is_staged`, `test_check_staged_*`) | a2a-gateway, event-router | plus the seven, each refused at another commit as before; `test_check_staged_accepts_the_locked_commit` expects `branch main` for the marketplace (`BRANCH_LOCKED`) and a tag for every other | `measure.py`'s preflight requires every component with a file list staged at its lock commit. Found by the full offline suite after the failing-test commit; extended in the code commit. |
+| `components.lock` | governance without `build` | `build = "build/components/governance.sh"` | The convention of every component with a build script; no pin changed. |
+
+### Added
+
+- `tests/unit/test_seed_marketplace.py`: the plan equals `components.lock`
+  (`test_seed_marketplace_pins_equal_components_lock`), the plan file is the `plan` command's
+  output, the locked catalogue (a byte copy of git blob `5098400972d6` at `fc2212ce`) names
+  exactly the lock's tags; a plugin locked to a branch, malformed plans; the build from small
+  staged trees, then every break refused with nothing left behind: a catalogue pinning another
+  tag, commit or repository, an extra, missing or duplicate plugin, an entry adding `hooks`, a
+  wrong version or name in `plugin.json`, a staged commit that is not the lock's, a symbolic link
+  escaping the tree, a symlinked directory, a FIFO, a hard link; the verify of a built seed
+  refusing a wrong version, an extra or missing plugin or catalogue entry, a source elsewhere,
+  group- or world-writable files and directories, files owned by another uid, a symbolic link
+  to `/etc/passwd`, a symlinked plugin, a changed, added or re-moded file, a top-level extra, a
+  manifest or plan that disagrees, a hard link; the command line's exit codes.
+- `tests/unit/test_claude_plugins.py`: `bp-claude-plugins` against a fake `claude`: exactly the
+  documented commands, in order, with the constant environment, stdin closed and `/` as working
+  directory, whatever the caller's environment holds; a repeat run; no argument, only uid 7400;
+  no Claude Code; a damaged seed manifest (link, writable, another owner, not JSON, wrong
+  schema or marketplace, duplicates, a path outside the seed); a failed or "failed"-outcome
+  marketplace add, a marketplace named `bulletproof` that is not the seed (from GitHub, another
+  directory, absent, twice), an install failure, a hang, control characters in Claude Code's
+  message; a listed plugin at another version, disabled, with load errors, loading from
+  elsewhere, at project scope or missing; a copied install equal to the seed, and one with a
+  changed, extra, missing or linked file; the source reads no environment and runs no shell.
+- `tests/build/test_claude_seed_build.py`: the seven file lists, the Dockerfile's two stages,
+  governance's commit pinned to the lock and the plan, the final stage's copies and checks
+  before the image-wide ownership check, governance's lock (21 pins, SHA-256 per architecture,
+  no override, the wheel record's cooldown: cutoff 2026-11-04, newest wheel 2026-10-22),
+  `governance.sh` under shellcheck and refusing a foreign staging.
+- `tests/container/test_workspace_plugins.py` (not run by this slice's builder): without Claude
+  Code, the seed in the image is root's and unwritable by bp and equals its manifest, the venv
+  imports offline from `/usr/local/governance-venv`, and the installer stops cleanly with no
+  `claude`; `live` (they need the real binary, which only the claude-install one-shot downloads):
+  `test_plugin_install_offline` (no network interface but loopback, no sign-in: exit 0 for the
+  add and all six installs, and again on a second run), `test_six_plugins_installed` (exactly six,
+  user scope, lock versions, enabled, no load error, loading from the seed) and
+  `test_plugin_tamper_and_reinstall_experiment` (S0 claim 5, NOT DOCUMENTED: reports, as a pytest
+  warning, where the plugin loads from, whether bp could change it, and if so whether a
+  reinstall or update restored it; fails only on a broken invariant).
+
+### What later slices must change
+
+- S9 (terminal): `services/workspace/run` runs `/opt/bp/libexec/bp-claude-plugins` as bp after
+  the seed settings and before ttyd, with `/data/claude` (claude-config) and `/home/bp`
+  (workspace-home) mounted and the claude-code volume read-only with group 7401; its light shows
+  the installer's stderr line when it exits non-zero. The plugins' hooks need bash and jq
+  (Task 4.4's packages): until then they install and list but their hooks cannot start.
+- S4 (managed settings): `strictKnownMarketplaces` must allow exactly
+  `{"source": "directory", "path": "/opt/bp/claude-seed/marketplace"}`.
+- S7 (seed settings): governance's data directory under `/data/claude`; no `GOVERNANCE_PYTHON`
+  is needed (the link), and none may be set.
+- The container suite's checkout must stage the seven components before `docker compose build`
+  (the loop in the Dockerfile's comment); without them the workspace image does not build.
+
+### Seen failing before the code (S5)
+
+The tests at the failing-test commit, against c92eded (S1 to S3): the four new modules fail to
+import (`seed_marketplace` and the governance files do not exist), and of the extended rules
+`test_the_image_installs_from_its_own_lock` and
+`test_the_workspace_image_takes_the_gateway_from_python_services` fail. One correction after that
+commit, before the code commit: three damaged-manifest cases were added to
+`tests/unit/test_claude_plugins.py` (a marketplace entry that is not an object, a file list that
+is not one, a malformed file entry) after a review found the first would have been an uncaught
+exception instead of exit 2.
+
+One build of the `plugins` stage alone (`docker buildx build --target plugins`, linux/arm64,
+exported as a tar; no container, volume or network left) ran the real seed build (6 plugins,
+516 files), the pin check, the cooldown check and the venv build with its imports; the exported
+seed passed `seed_marketplace.py verify`, every entry `0:0`, 0644, 0755 or a 0755 directory.
+amd64 was not built.
+
+## Slice S2: Task 4.10, the egress allow-list (2026-11-18)
+
+Open calls relied on: 7 (a) an egress proxy container, 8 (a) the proxy lands before the
+install, 9 (a) fixtures in every container run.
+
+What it adds: the `egress` container (the `-python-services` image, uid 7110, one child
+`services/egress/run` under `stack-gateway`, the proxy on the constant `127.0.0.1:3128`, relay
+`8180:3128`), the networks `install` and `agent` (both `internal: true`), the image's
+allow-list `/opt/bp/etc/egress/allow` (root 0644), and the tests. Nothing uses the proxy yet:
+the installer (slice S3) and the terminal (slice S9) attach to it later.
+
+### The allow-list
+
+Only the hosts the S0 facts file (claim 8, Anthropic's "Network access requirements" table)
+confirms Claude Code needs for the three functions the spec's outbound table allows:
+
+| Name | Row | Purpose |
+|---|---|---|
+| `downloads.claude.ai` | O2 | the pinned binary and its manifest (Task 4.1) |
+| `claude.ai` | O3 | claude.ai account sign-in |
+| `claude.com` | O3 | the sign-in page that redirects to claude.ai |
+| `platform.claude.com` | O3 | OAuth token exchange, refresh and revocation |
+| `api.anthropic.com` | O4 | model requests (it also carries feature flags and telemetry events; a name cannot split them) |
+
+Left off, so refused and logged: the telemetry and error-reporting hosts (Datadog),
+`storage.googleapis.com` (the installer before 2.1.116; plugin install counts), `github.com`,
+`raw.githubusercontent.com` and `registry.npmjs.org` (plugins, marketplaces, release notes;
+the plugins are seeded offline, open call N10 puts no git host on the list, and the
+registries are Task 4.9's), `mcp-proxy.anthropic.com` (claude.ai connectors), `code.claude.com`
+(documentation), `sso.claude.com` (organisation SSO sign-in; a Pro or Max subscription does not
+use it). Adding a name is a reviewed pull request: `test_egress_allow_list_pinned` pins the file
+entry for entry.
+
+### Rules changed
+
+| Rule | Before | After | Why |
+|---|---|---|---|
+| `SERVICES` (also `tests/unit/test_compose_golden.py`) | nine services | plus `egress` | The new container. |
+| `SERVICE_UIDS`, `LOOPBACK_PORTS` | event-router, a2a-gateway | plus `egress: 7110`, `3128` | Spec section 2 table: 7110 (7109, the next uid after M3's bphome 7108, until the merge of Milestone 2 gave it to ollama-relay; see that merge's section). `test_service_uids_are_distinct_and_match_the_image_table` still pins compose against the image's table. |
+| `REACH` | event-router, a2a-gateway | plus `egress: front, workspace, claude-install` | The spec names `workspace,claude-install`. front comes first, as for every service: the home app's light for every long-running container reads the gateway's `:8099`, which the same allow list guards, and front already has its own route out on `edge`, so the relay gives it nothing new. |
+| `test_reachability_matches_the_design` | every service container on `internal` only | `SERVICE_NETWORKS`: egress on `edge`, `install`, `agent`; every other one still on `internal` only | The one way out has to reach outside; it joins no network with a store or the exporter. |
+| `test_stores_only_on_internal_network` | front, workspace, init, firststart, the rest on `internal` | plus `egress: {edge, install, agent}` | As above; every other branch unchanged. |
+| `test_one_service_per_container` | exactly one own `/secrets/<svc>` mount | the same, except `CREDENTIAL_FREE = {egress}`: no secrets mount at all, no `SECRET_DIRS` row, no group | Spec section 2 table: egress "holds no credential". This is stricter for egress, not an exemption: zero mounts and zero groups. `test_init_mounts_secrets_read_write_and_others_read_only_subpaths` and `test_secret_groups_reach_only_their_owner_and_init` already require exactly that of a container without a `SECRET_DIRS` row, unchanged. |
+| `DEPENDS` (`test_dependencies`) | a row per container | plus `egress: {}` | No volume, no secret, nothing init writes: it waits for nothing. |
+| `tests/unit/test_python_services_runtime.py::test_services_table_lists_every_shipped_service_with_its_own_uid` | two rows | plus `egress 7110` | The image's table. |
+| `tests/unit/test_python_services_runtime.py::test_every_service_declares_a_relay_probe_only_it_answers` | every probe asks for a 2xx | the same, except `REFUSING_PROBES`: egress's probe must be exactly `GET /`, `405`, `bp-egress: refused` | The proxy serves CONNECT only and refuses every other request with one fixed body, as the brief requires; there is no 2xx answer to a GET. The rule's point, that the relay reached this service and nothing else, holds: the marker is the fixed body's own words (`test_the_relay_probe_asks_for_the_fixed_refusal` pins it to `REFUSAL_BODY`). The exception names one service and one exact probe. |
+| `tests/unit/test_python_services_runtime.py::test_scripts_are_executable_with_the_image_interpreters` | the existing scripts | plus `egress-proxy`, egress's `data/check` and `run` | New scripts. |
+| `tests/unit/test_bphome.py` light counts, `fake_sources()`, `test_default_sources_cover_every_light` | 8 lights | 9, with `egress` ("Outbound proxy") after `a2a-gateway` | Plan Revision 8, call 6: one light per long-running container. |
+| `tests/container/test_home.py`, `test_project_band.py` | 8 lights | 9, egress green in every isolation check | The new light. |
+| `tests/container/compose_harness.py` `SERVICE_COMMANDS` | two rows | plus egress's command line | So `signal_service()` can stop the proxy in a later test. |
+| The goldens | | regenerated with `regen.py --i-reviewed-the-diff`: the `egress` service and the `agent` and `install` networks added, nothing else changed | Same commit as the compose change. |
+
+### Added
+
+- `test_only_egress_and_front_join_a_network_with_outside_access` (`outside_access_violations`,
+  in `RULES` as `outside`): the one network that is not internal is `edge`, and it holds front
+  and egress only; every other network, declared ones no service joins included (read from the
+  `--no-interpolate` model), is internal; `install` and `agent` hold egress only
+  (`NETWORK_MEMBERS`; slices S3 and S9 add `claude-install`, `workspace` and `front` here, each
+  with its reason); no service sets a `network_mode` other than `none`. Mutants: a2a-gateway on
+  edge, workspace on agent or install, egress on internal, agent, install or internal not
+  internal, a second open network.
+- `test_egress_holds_no_credential` and `test_shipped_stack_has_no_enforcement_off_switch`
+  (`egress_violations`, in `RULES` as `egress`): no volume of any kind (nothing can mount over
+  the list), no group, exactly the gateway's three variables, no `extra_hosts`, `dns`,
+  `configs`, `secrets`, `entrypoint`, `command`, `sysctls`, ports or capabilities, user
+  7110:7110, `/tmp` its only tmpfs; no service in the shipped or test stack mounts anything under
+  `/opt/bp`; the proxy's code reads no argument and no environment. Mutants: a secrets mount,
+  a tmpfs over the list's directory, an extra variable, `extra_hosts`, a `command`.
+- Mutant `egress-health-exit-0` on egress's own block (the step B rule: one per block).
+- `tests/unit/test_egress_proxy.py`: the pinned list and its parser (wildcards, addresses,
+  upper case, trailing dots, ports, bad labels, numeric last labels, non-ASCII, duplicates, an
+  empty list, links and non-files refused); the address rules (loopback, private, CGNAT,
+  link-local, multicast, reserved, unspecified, not global, IPv4-mapped, NAT64, 6to4, Teredo);
+  an in-process proxy with a fake resolver and dialler: a listed name on 443 tunnels to the
+  address it checked, everything else gets the one fixed body before any lookup, a forbidden
+  or stack-service answer is refused, unresolvable or unreachable is 502 or 504, the log holds
+  no header and no tunnel byte, malformed names log as `-`, repeated refusals are counted, the
+  tunnel cap and the head, idle and total limits, an unforeseen exception answered with the
+  fixed 502 and logged by its class only (52b0d28, failing, then 7a915b8); the real script as a process: hostile proxy
+  variables and planted modules change nothing, a bad list stops it (exit 2), SIGTERM ends it;
+  the service's `run`, `data/check` (green against the real proxy, red against an impostor,
+  nothing listening or a bad list) and relay probe; the image build's list check.
+- `tests/unit/test_bphome_egress.py`: the Outbound proxy light.
+- `tests/container/test_workspace_egress.py` with `compose.egress-fixtures.yaml` (test only):
+  the health check, the uid and process tree, no credential, the list pinned and immutable to
+  egress's uid and to 7400 (bp's future uid), the loopback listener and who the gateway lets
+  through; the plan's default-deny pair (`test_unlisted_fixture_reachable_with_enforcement_off`,
+  the control, through a list written into a temporary override; then
+  `test_unlisted_fixture_refused_with_enforcement_on` with the shipped list),
+  `test_unlisted_address_by_ip_refused`, `test_alternate_dns_does_not_bypass`,
+  `test_ipv6_does_not_bypass`, `test_egress_refuses_private_and_stack_destinations`,
+  `test_egress_log_holds_no_tunnel_content`,
+  `test_outside_name_does_not_resolve_on_an_internal_only_network` (spec S0 F6, which S0 did not
+  measure: this test is the experiment) and `test_existing_containers_gained_no_route_to_egress`.
+  The fixtures use the public-unicast subnet `11.0.0.0/24` (spec S0 F8, also unmeasured: the
+  fixtures file is that experiment).
+
+### What later slices must change
+
+- S3 (claude-install): add `claude-install` to `NETWORK_MEMBERS["install"]`, and replace the
+  fixture caller's alias `claude-install` in `compose.egress-fixtures.yaml` with the real service
+  (two containers cannot hold one name on one network). If
+  `test_outside_name_does_not_resolve_on_an_internal_only_network` fails, give claude-install
+  `dns: ["127.0.0.1"]` (spec Task 4.10, DNS).
+- S9 (terminal): add `workspace` and `front` to `NETWORK_MEMBERS["agent"]`; the same DNS rule
+  for workspace.
+- Every slice that adds a compose service adds it to the proxy's `STACK_NAMES`
+  (`test_stack_names_are_compose_services` fails until it does), as for front's Ollama relay.
+- Task 4.9 adds the registries (O5, O6) to the list, each under its row's comment, in the
+  same pull request as the gate.
+- S4 sets the proxy address `http://egress:8180` in the managed `env` (Task 4.7).
+
+### Seen failing before the code (S2)
+
+The tests at f0c728d, against main 2c6e48e (no egress): in the touched files, 43 failed and
+108 errors. Three mutant cases (`a2a-gateway-joins-edge`, `internal-not-internal`,
+`second-open-network`) already passed there, because the unmutated file breaks the new rule on
+main (no egress on edge), not because the mutation was caught.
+
+Two of the new source-scan tests were corrected after that commit, before the code commit:
+they matched the word "environ" inside the proxy's docstring, and now inspect the code's names,
+attributes and imports with `ast`, which is stricter (it also refuses `exec`, `eval`,
+`__import__`, `subprocess` and any module outside a fixed set). `outside_access_violations`
+also gained the `--no-interpolate` model, after the `second-open-network` mutant showed that a
+declared network no service joins is absent from the resolved model.
+
+The container tests were not run by this slice's builder; the conductor runs the suite.
+
+## Slice S3: Task 4.1, the Claude Code install (2026-11-18)
+
+Open calls relied on: N2 (a) a one-shot `claude-install` as uid 7401 owning the volume, N3 (a)
+our code downloads Anthropic's artifact and checks the lock's sha256 (no Anthropic script),
+7 (a) the egress proxy is the only way out, 8 (a) the proxy landed first (S2), 9 (a) fixtures in
+every container run.
+
+What it adds: the `claude-install` one-shot (the `-workspace` image, user 7401:7401, entrypoint
+`/opt/bp/libexec/bp-claude-install`, network `install` only, the `claude-code` volume at
+`/opt/claude-code`, no environment, no secret, no group, no health check; it waits for init and a
+healthy egress, and nothing waits for it yet); the `claude-code` volume (7401:7401 0750); the
+image's copy of the pin `/opt/bp/etc/claude-code.lock`; `build/wolfi-workspace.lock`; users bp
+(7400) and claude-install (7401) in the image; stack-gateway's three files through the named
+context `bpgateway`; the link `/usr/local/bin/claude -> /opt/claude-code/current/claude`.
+
+### Rules changed
+
+| Rule | Before | After | Why |
+|---|---|---|---|
+| `SERVICES` (also `tests/unit/test_compose_golden.py`) | ten services | plus `claude-install` | The new one-shot. |
+| `ONE_SHOT` | init, firststart | plus `claude-install` | It runs once and exits (`restart: "no"`); `healthcheck_violations` therefore requires it to have no health check, and `long_running()` leaves it out. |
+| `DEPENDS` (`test_dependencies`) | a row per container | plus `claude-install: {init: completed, egress: healthy}`; its `restart` is pinned to `"no"` | init gives the empty volume its owner; egress is its one way out. |
+| `NETWORK_MEMBERS` (`outside_access_violations`) | `install: {egress}` | `install: {egress, claude-install}` | Spec section 2 table. `agent` still holds egress alone (S9). |
+| `test_stores_only_on_internal_network` | branches for front, egress, workspace, init, firststart | plus `claude-install: {install}` | Every other branch unchanged. |
+| `VOLUMES`, `test_volume_owners_match_each_writer` | seven volumes | plus `claude-code`, pinned to `7401 7401 0750` | The spec says 0755. The existing rule refuses any world-accessible volume root, and rules are not loosened: 0750, and the terminal (S9) reads it through group 7401. Its one writer is claude-install, whose user equals the owner (the rule's generic branch, unchanged). |
+| `test_each_role_image_is_built_by_one_container_and_shared_by_the_rest` | | plus: the workspace image runs exactly `workspace` and `claude-install` | The installer has no build key of its own. |
+| `test_project_and_services`, `test_dependencies` and the rest on the test model | the test stack has every service | unchanged: `claude-install` is in the test model too, scaled to 0 | So every rule still sees it. |
+| `tests/container/compose_harness.py` `stack_problems` (with `tests/unit/test_compose_harness.py`) | every service has a container | a service the config scales to 0 must have **no** container (a leftover one is a problem); every other service as before | `compose.test.yaml` scales `claude-install` to 0, so no test stack downloads the 316 MiB release (open call 9 a). |
+| `tests/unit/test_bphome.py` `EXEMPT` and its one-shot check | init, firststart; each must be `restart: "no"` and waited for | plus `claude-install`; every exempt service must also have no health check; `UNWAITED_ONE_SHOTS = {claude-install: S9}` names the one nothing waits for yet, and for it the rule requires that nothing waits for it in any way | Nothing may wait for the installer until the terminal does: making the exporter wait would hide the project band behind a 316 MiB download. Light counts stay 9 (a one-shot has no light). |
+| `tests/unit/test_dockerfiles.py::test_one_python_base_across_the_roles` | every stage installs `wolfi-python.lock` | `ROLE_LOCKS`: the workspace installs `wolfi-workspace.lock`, every other role as before | `tests/build/test_wolfi_workspace_lock.py` keeps every `wolfi-python.lock` line in it at the same version, so "one Python" still holds. |
+| `egress-proxy` `STACK_NAMES` (`test_stack_names_are_compose_services`) | ten names | plus `claude-install` | The test requires every compose service. |
+| `tests/build/test_check_images_lock.py::test_the_variables_match_compose_yaml` | `BP_INIT_IMAGE` is the one variable read twice (init, firststart) | `BP_WORKSPACE_IMAGE` is also read twice (workspace, then claude-install), and claude-install's block has no `build:` | The installer is a second container of the -workspace image, the firststart pattern. Found by the full offline suite after the failing-test commit; extended in the code commit. |
+| `tests/container/test_workspace_egress.py`, `compose.egress-fixtures.yaml` | the caller `egress-client` with the alias `claude-install` | the real `claude-install` service, scaled back to 1, with a pause in place of the installer | Two containers cannot hold one name on one network; the caller is now the real image, uid and network. |
+| The goldens | | regenerated with `regen.py --i-reviewed-the-diff`: `claude-install` added (in the test golden with `pull_policy: never` and `scale: 0`), init's read-only mount of `claude-code`, the workspace's `bpgateway` context, the `claude-code` volume; nothing else changed | Same commit as the compose change. |
+
+### Added
+
+- `claude_install_violations` (in `RULES` as `install`), with
+  `test_claude_install_is_a_credential_free_one_shot_with_constant_destinations` and
+  `test_test_stacks_never_run_the_installer`: the workspace image without a build key, user
+  7401:7401, `restart: "no"`, exactly the installer as entrypoint, no command, no environment,
+  network `install` only, exactly the `claude-code` mount read-write, `/tmp` its only tmpfs, no
+  group, `extra_hosts`, `dns`, ports, sysctls, labels or health check, the hardening, and the two
+  dependencies; in the shipped stack nothing waits for it; the test override changes only `scale`
+  (0) and `pull_policy`. Mutants: joins internal, joins edge (caught by `outside`), a proxy
+  variable, `extra_hosts`, a `command`, an entrypoint that pipes Anthropic's install script, a
+  secrets mount, another uid, `restart: unless-stopped`, a host bind behind the volume.
+- `test_claude_code_volume_has_one_writer_and_no_other_reader_yet` and
+  `test_the_workspace_image_takes_the_gateway_from_python_services`.
+- `tests/unit/test_claude_install.py` (66 tests): the installer against a TLS fixture origin (a
+  throwaway CA made by the `openssl` CLI in a temporary directory) and the real egress proxy
+  class with the shipped allow-list. Constants only; the code reads the environment only in its
+  clean re-exec and runs nothing else; hostile proxy, CA and path variables change nothing; the
+  image lock equals `components.lock`'s entry; 22 malformed locks refused with exit 2 and no
+  connection; a link, writable or foreign lock; an unknown machine; each machine's own platform;
+  the first install (one tunnel, the exact request, one line per stage, the exact tree and
+  modes); a one-byte checksum mismatch; wrong or missing Content-Length, a long body, truncated
+  bodies; five redirect codes and four error codes (no body printed); egress's refusal; no
+  proxy; a non-HTTP proxy; an untrusted and a wrong-name certificate; an idempotent rerun that
+  connects nowhere; repairs of `current` and the mode without network; a tampered file; planted
+  links in the final place and for `versions`; an install root that is a link or group-writable;
+  leftover temporary files; a real SIGKILL just before the rename, during the download (the
+  partial file is 0600) and before the `current` switch; two runs at once; the fixture binary,
+  a shell script that would leave a marker, is never run.
+- `tests/unit/test_workspace_image.py` and `tests/build/test_wolfi_workspace_lock.py`.
+- `tests/container/test_workspace_claude_install.py` (not run by this builder):
+  `test_claude_code_not_in_image_layers` (every layer of `docker save` and the history: no
+  regular file named claude, no file with either sha256, the one link; an empty mount point
+  owned 7401:7401 0750) and, with the new marker `live` (in `pytest.ini`; the internet is needed),
+  one real install per module: `test_claude_install_downloads_through_egress_only` (egress opened
+  only `downloads.claude.ai:443`), `test_claude_code_version_matches_lock`,
+  `test_claude_code_glibc_need_is_met_by_the_image` (the ELF version needs, read; S0 F10),
+  `test_claude_install_second_start_makes_no_request`, `test_claude_binary_not_writable_by_bp`.
+
+### What later slices must change
+
+- S9 (terminal): `workspace` waits for `claude-install` (`service_completed_successfully`); remove
+  it from `UNWAITED_ONE_SHOTS`; mount `claude-code` read-only with `group_add: ["7401"]`; extend
+  `test_claude_code_volume_has_one_writer_and_no_other_reader_yet` with that reader. If
+  `test_outside_name_does_not_resolve_on_an_internal_only_network` fails, `claude-install` gets
+  `dns: ["127.0.0.1"]` too (then `claude_install_violations` must allow exactly that value).
+- S8 (exporter under the gateway): the gateway's `healthcheck` comes through `bpgateway` then.
+- Task 4.4: the terminal's packages go into `build/wolfi-workspace.lock`, each named in
+  `EXTRA` of `tests/build/test_wolfi_workspace_lock.py`.
+- A new Claude Code pin: change `components.lock`, then regenerate the image's copy with
+  `python3 build/check_tools_lock.py --image-lock > images/workspace/rootfs/opt/bp/etc/claude-code.lock`.
+
+### Seen failing before the code (S3)
+
+The tests at f3f26f3, against b5b4be8 (S1 + S2): in the touched files, 38 failed and 65 errors.
+Three corrections to the tests after that commit, before the code commit: the loader registers
+the module in `sys.modules` before running it (a dataclass needs that); the expected tree no
+longer lists `current/claude` (`Path.rglob` does not descend through a link); the in-thread proxy
+cancels its tasks on close. The installer reads with `read1` (a buffered `read(n)` waits for all
+n bytes, which the mid-download kill test showed). The container module was renamed from the
+spec's `tests/container/test_claude_install.py` to `tests/container/test_workspace_claude_install.py`:
+pytest's default import mode cannot collect two test modules with one basename, and the unit
+module keeps the spec's `tests/unit/test_claude_install.py` (the S2 module is
+`test_workspace_egress.py` the same way).
+
+## Slice S4: Task 4.7, managed settings (2026-11-18)
+
+Open calls relied on: 1 (a) the managed file holds the component allow-lists now, and the deny
+baseline joins later; 2 (c) the container suite drives what it can without a sign-in, and Task
+4.6's signed-in run covers the rest; 7 (a) the proxy address is a managed-settings constant whose
+misuse can only fail; 10 (a) only what ships is listed, so the MCP list is empty until S11 and
+S12.
+
+What it adds: `/etc/claude-code/managed-settings.json` in the `-workspace` image (the Linux system
+path, S0 facts claim 1; root 0644 in root 0755 directories up to `/`), and one build step that
+sets and checks that. There is no compose change, so no compose rule changed. The keys are all
+from S0 facts claim 2:
+
+| Key | Value | Why |
+|---|---|---|
+| `strictKnownMarketplaces` | one `directory` source, `/opt/bp/claude-seed/marketplace` | The seeded Bulletproof marketplace only (S5). Managed-only. An empty list would block it too; leaving the key out would allow every marketplace. |
+| `allowedMcpServers` | `[]` | No server a user, project or plugin adds. Leaving the key out would allow every server. |
+| `allowManagedMcpServersOnly` | `true` | Without it, the allow-lists of every scope merge, so bp's own settings could widen the empty list (managed-mcp page). |
+| `permissions.disableBypassPermissionsMode` | `"disable"` | Nested, as claim 2 corrects. `--dangerously-skip-permissions` is then rejected. |
+| `forceLoginMethod` | `"claudeai"` | The subscription sign-in. See the residuals. |
+| `env` | `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `DISABLE_AUTOUPDATER`, `DISABLE_UPDATES`, `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING` = `"1"`; `HTTPS_PROXY`, `https_proxy`, `HTTP_PROXY`, `http_proxy` = `http://egress:8180` | Auto-update and telemetry are environment variables, not keys (claim 2). Error reporting is on by default for Pro, Max and Ultra sign-ins. Claude Code reads the lowercase proxy name first (network-config page), so all four names are pinned. A managed `env` value overrides the same name in the shell and in every lower file. |
+
+Not in the file, on purpose: `hooks` and `allowManagedHooksOnly` (S6 adds them to this same
+object); `disableAllHooks` (never); `managedSourcesBehavior` (not in the facts file, and it works
+only from the highest-ranked source); `NO_PROXY` (a user value can only send traffic direct,
+which the internal networks do not route; pinning it now could block S12's memory MCP). The spec's
+Task 4.7 also lists an empty Anthropic key, auth token and base URL, and the hook-environment keys
+(`PYTHONPATH`, `BASH_ENV`, `ENV`, `SHELLOPTS`, `PS4`, `LD_PRELOAD`). They are left out here:
+- The effect of an empty `ANTHROPIC_BASE_URL` is not documented. Claude Code already refuses
+  sessions that authenticate with `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or `apiKeyHelper`
+  (claim 2), and `test_no_anthropic_credential_or_endpoint` keeps all three names out of the file.
+- The hook-environment keys go with S6's hooks.
+
+### Residuals (stated, not caught by any test)
+
+- **`forceLoginMethod` does not bind `/login`.** Per Anthropic's authentication page, `/login`
+  "pre-selects a claudeai or console method without enforcing it, so even with forceLoginMethod
+  set to claudeai, a developer can still complete a Console login there." A user can therefore
+  still sign in with a Console (metered API) account in the terminal. No test claims otherwise
+  (`test_login_method_is_the_subscription` says so in its docstring). What holds: API-key, token
+  and `apiKeyHelper` sessions are refused. Egress cannot tell the two sign-ins apart, because
+  `platform.claude.com` carries the token exchange for both (claim 8). Task 4.6 step 2 records
+  which method the screen offers.
+- **A Team or Enterprise sign-in can bring server-managed settings that replace this file.**
+  The managed-settings page ranks remote (server-managed) settings above the file. Under the
+  default `first-wins` rule, a remote policy with any policy key makes Claude Code ignore this
+  file's `strictKnownMarketplaces` and bypass lock. Remote settings come only with Claude for
+  Teams or Enterprise. From every admin source Claude Code still reads `allowManagedMcpServersOnly`
+  (but the list then comes from the higher source), `env`, and the login keys (`forceLoginMethod`
+  is taken from the file ahead of remote settings). The egress allow-list still holds. Release
+  one targets Pro and Max subscriptions. This is for the owner to accept or answer.
+- **Key names at the pinned version.** The facts file read Anthropic's current docs on
+  2026-11-17, when the newest release was 2.1.326; the pin is 2.1.317. Only the `live` container
+  tests prove the keys are honoured at 2.1.317. The one version note found: the MCP lock read
+  across sources needs 2.1.273 or later.
+
+### Added
+
+- `tests/unit/test_managed_settings.py` (16 tests): strict JSON (no duplicate key, no NaN, no BOM);
+  every key on `CONFIRMED_KEYS` (claim 2) with its type; claim 2's not-keys at no path; the
+  document and its bytes equal `EXPECTED`; one marketplace, no pattern or network source; the MCP
+  list present, empty and locked; the bypass key nested; the login method; the `env` block exact;
+  the proxy constant equals compose's `egress` service at its gateway port, and the gateway admits
+  `workspace`; no Anthropic credential or endpoint; no secret-looking value (by key words and by
+  value shapes, with the detectors self-tested); `LATER` (S6's keys) and `NEVER` absent; the
+  build step (owner, modes, no link, the only entry, valid JSON, the settings-source search, the
+  uid check); no other managed, user or project settings file in the rootfs, and no `ENV` in the
+  Dockerfile.
+- `tests/container/test_workspace_managed_settings.py` (not run by this builder):
+  - `test_managed_settings_owner_mode_and_content_in_the_container`
+  - `test_managed_settings_not_writable_by_the_image_users` (7300, 7400 with group 7401, 7401; 15
+    attempts with the root filesystem writable)
+  - `test_no_other_claude_code_settings_source_in_the_image`
+  - marked `live`, on the binary the real `claude-install` puts on the volume, as bp with no
+    sign-in and network `none`:
+    - `test_unlisted_marketplace_refused`
+    - `test_unlisted_mcp_server_refused` (default, local, user and project scope)
+    - each with a control under a test-only managed file that lists it:
+      `test_unlisted_marketplace_accepted_when_listed_control` and
+      `test_unlisted_mcp_server_accepted_when_listed_control`
+    - `test_user_settings_cannot_widen_allow_list`
+
+  If the CLI demands a sign-in, these fail with that finding and never skip. Claim 6 says the
+  no-sign-in refusal is NOT DOCUMENTED, so these tests are the experiment. The marketplace
+  control also settles a fact S5 needs: whether a CLI add of a local path matches a `directory`
+  entry.
+
+### What later slices must change
+
+- S5 (plugins): the seeded marketplace must be the directory `/opt/bp/claude-seed/marketplace`
+  holding `.claude-plugin/marketplace.json`, added by exactly that path. If S5 uses
+  `CLAUDE_CODE_PLUGIN_SEED_DIR` instead, the allow-list entry must be reviewed against how that
+  mechanism registers the marketplace. The build step refuses any `.claude` directory,
+  `.claude.json`, project MCP file (`.mcp.json`), `managed-mcp.json` or other `managed-settings*`
+  anywhere in the image, so staged plugin trees must not carry one. If the control
+  `test_unlisted_marketplace_accepted_when_listed_control` fails, the `directory` entry does not
+  match a CLI path add, and this file and S5 must agree on another form.
+- S6 (guards): add `hooks` and `allowManagedHooksOnly` to this file and to `EXPECTED`, remove them
+  from `LATER`, and set `"onFailure": "block"` on each guard entry (S0 facts, claim 12: hooks fail
+  open by default). The hook-environment keys go into `env` then, each with a test.
+- S7 (seed settings): `images/workspace/rootfs/opt/bp/claude-seed/settings.json` is banned by
+  `test_nothing_else_in_the_image_defines_claude_code_settings` (its name is `settings.json`).
+  S7 exempts exactly that one path, with its reason. It is a merge source that `bp-claude-seed`
+  writes into `/data/claude`, not a file Claude Code reads.
+- S11 and S12: add their servers to `allowedMcpServers` by `serverCommand` or `serverUrl`, never
+  `serverName` alone (a name is a user's label, not a control), and update `EXPECTED` and
+  `test_the_mcp_allow_list_is_empty_and_authoritative`. If memory's MCP is an HTTP server
+  reached through Claude Code, `NO_PROXY` must name `memory` (managed `env`), with a test.
+- S9 (terminal): run the live tests of this module against the terminal's real compose service
+  as well (the real `HOME`, `CLAUDE_CONFIG_DIR` and volumes).
+
+### Seen failing before the code (S4)
+
+The tests at eab734d, against c92eded (S1, S2 and S3): 4 failed, 10 errors and 2 passed. The two
+that pass need no code: the strict loader's self-test and the compose cross-check of the proxy
+constant. One correction after that commit, before the code commit: the not-key check compared
+leaf names, so it refused the correctly nested `permissions.disableBypassPermissionsMode`. It
+now refuses a not-key at any path that is not confirmed. Eleven mutants of the file (the MCP
+lock removed, the MCP list removed or widened, a `pathPattern` marketplace, a top-level bypass
+key, the lowercase proxy removed, an `ANTHROPIC_API_KEY`, a `hooks` key, an `autoUpdates` key,
+the proxy on the wrong port, a boolean bypass value) each fail the unit tests.
+
+One `docker buildx build` of the workspace image (arm64, tag `bp-m4s4-throwaway:managed`)
+passed, including S3's checks after the new step. In `docker run --rm --network none` containers
+of that image, the build step's script refused each planted source (a `managed-settings.d/`, a
+`managed-mcp.json`, `/home/bp/.claude`, `/root/settings.json`, `/work/settings.local.json`, a file
+that is not JSON) and passed on the unmodified image. The three image-only test functions of the
+container module were called directly against that tag (not through `pytest -m container`, and
+with no stack) and passed. Run as root, which owns the file, the not-writable test failed as it
+should. The image was then removed, and no container was left. The `live` tests were not run.
+
+## Merge of S4 and S5 (2026-11-18)
+
+S5 (`7be09f2`) was merged into the S4 branch with no text conflict: S5's Dockerfile blocks and
+docs section and S4's are kept as they were. One build of the merged workspace image failed at
+S4's settings-source search, which S4's "What later slices must change" had warned of. S5's seed
+carries four files with a name that search refuses:
+
+| File in the seed (`/opt/bp/claude-seed/marketplace/plugins/...`) | What it is |
+|---|---|
+| `context-guard/.mcp.json` | context-guard's own MCP declaration (`context-budget`, run from the plugin root). A plugin component, not a user or project MCP file. The managed MCP allow-list governs it like any server, so with S4's empty list it does not start (see below). |
+| `governance/change_impact/tests/fixtures/managed-settings.sample.json` | test fixture |
+| `governance/change_impact/tests/fixtures/managed-settings.workstation-2.sample.json` | test fixture |
+| `governance/scripts/tests/fixtures/managed-settings.pre-hardening.json` | test fixture |
+
+The fixtures are in the seed because `build/components/governance.files` lists `change_impact`
+and `scripts` whole, tests included (S5's readback meant to ship runtime paths only). Changing
+the file list would mean restaging governance from GitHub, which this slice does not do.
+
+### Rule changed
+
+- **The image's settings-source search** (`images/workspace/Dockerfile`, S4's managed-settings
+  step) now excepts exactly those four paths, each named in full in one list. Each must exist as
+  a regular file, or the build fails, so the list cannot hide a fifth file or outlive a
+  governance bump that moves one. Every other hit still fails the build. Pinned by
+  `test_the_settings_search_excepts_exactly_the_known_seed_files` (`tests/unit/test_managed_settings.py`):
+  the list equals `KNOWN_SEED_FILES`, and each entry is a plugin-root MCP declaration or a
+  `managed-settings*.json` under `tests/fixtures`.
+- **The container test `test_no_other_claude_code_settings_source_in_the_image`**
+  (`tests/container/test_workspace_managed_settings.py`, not run by this builder) expected the
+  image-wide search to find the managed file alone. It now expects the managed file plus exactly
+  the build step's `known=` list, read from the Dockerfile so the two cannot drift apart. Without
+  this it fails on the merged image for the same four files.
+
+### Added
+
+- `test_the_marketplace_entry_is_where_the_seed_puts_it`: the managed
+  `strictKnownMarketplaces` entry is exactly
+  `{"source": "directory", "path": "/opt/bp/claude-seed/marketplace"}`. The Dockerfile builds,
+  copies and verifies the seed at `/opt/bp/claude-seed`. `seed_marketplace.py` writes the
+  catalogue under `<dest>/marketplace` and records that path, shown by building a seed from
+  S5's test trees. `bp-claude-plugins` adds `SEED/marketplace` with the same `SEED`.
+
+### For later slices and the owner
+
+- Narrowing `governance.files` to runtime paths, so the three fixtures leave the seed and this
+  list, needs a restage. S5's owner or the conductor can do it; this list must then lose those
+  three entries, or the build fails.
+- context-guard's MCP server (`context-budget`) is blocked by the empty `allowedMcpServers`.
+  S7 decides whether to list it by `serverCommand`, which is `python3` with the plugin's
+  `mcp/server.py`. Listing it needs that exact command line as Claude Code expands it.
+
+### Seen failing before the fix
+
+At `198b715`, against the merge: the new test fails and the 17 others pass. One
+`docker buildx build` of the merged image (tag `bp-m4s6-merge-probe:1`, arm64) stopped at S4's
+step with "another Claude Code settings source:" and the four paths. No image was produced.
+
+## Slice S6: Task 4.8, the guards armed from managed settings (2026-11-18)
+
+Open calls relied on: N4 (a) root-owned guard copies, registered in the managed file, launched
+with a cleared environment, as well as the plugin's own registration; 3 (a) no destructive-action
+override in the shipped workspace; 4 (a) the workspace accepts no failure mode, because
+`bp-guard-run` closes them all; 2 (c) what needs a model turn goes to Task 4.6's record; 10 (a)
+only what ships is registered.
+
+### What the locked governance tag holds
+
+The spec had this marked UNREAD. `governance--v0.3.6` (commit `bb6a65dc`, as staged) has the
+three guards the plan names, in `guards/`, with their documented event and matcher
+(`guards/README.md`):
+
+| Guard | Event / matcher | Reads | Answers | Needs at run time |
+|---|---|---|---|---|
+| `destructive_action_guard.py` | PreToolUse / `""` | hook JSON on stdin. Env: `CLAUDE_CONFIRMED_DESTRUCTIVE` (override for non-Bash tools), `CLAUDE_REMEMBER_CHILD`, `CLAUDE_REMEMBER_PARENT_SESSION`, `CLAUDE_SESSION_ID`. Writes `$HOME/.claude/state/memory-forget-review.jsonl` only when `CLAUDE_REMEMBER_CHILD` is set. | deny JSON, or nothing (allow) | Python 3.9+ stdlib (`json os re shlex sys datetime pathlib`); `text_masking.py` beside it (a local fallback if it is missing) |
+| `credential_write_guard.py` | PreToolUse / `Write\|Edit\|MultiEdit\|NotebookEdit` | hook JSON only | deny or allow JSON | stdlib (`json math re sys`) |
+| `secret_output_guard.py` | PreToolUse / `Bash` | hook JSON only | deny JSON, allow JSON with `updatedInput` (the command piped through the redactor), or nothing | stdlib (`json os re sys`); `redact-secrets.py` beside it (without it, the guard lets everything through). Its rewrite runs `{ cmd; } 2>&1 \| python3 /opt/bp/guards/redact-secrets.py ; exit "${PIPESTATUS[0]}"`, which needs **bash** and a **python3** on the Bash tool's PATH |
+| `redact-secrets.py` | (run by the rewrite) | stdin. Its literal values come from `$HOME/.claude/*.env`-style globs, `./.env`, and an optional `redact-globs.txt` beside it | the redacted stream | stdlib (`glob os re sys`) |
+| `text_masking.py` | (module) | nothing | nothing | stdlib (`re`) |
+
+All three guards always exit 0 and catch every exception themselves, so a failure is a silent
+allow. None needs jq, a third-party module, or anything bp can write. The Bash override of the
+destructive-action guard is not a variable: the literal `CONFIRMED_DESTRUCTIVE=1` anywhere in
+the command makes it allow.
+
+### What it adds
+
+- `/opt/bp/guards/` in the image: the five files, root 0644 in a root 0755 directory, copied at
+  build time from the staged component (`bpcomponents`, `governance/guards/<file>`) by
+  `build/managed_guards.py install`. No copy is kept in this repository. `managed_guards.py
+  verify` then checks the copies: the staged COMMIT is the lock's, and each copy's SHA-256 equals
+  the staged file's and the plugin seed's copy. The directory holds exactly the five files. Every
+  directory from `/` down, every guard and the launcher are root's, with the exact mode, not
+  links, and have one name each. The launcher's constants name `/usr/bin/python3`,
+  `/opt/bp/guards` and only these guards. The managed file registers exactly the launcher's
+  guards, each with the README's matcher. One Dockerfile block, marked, after S4's step.
+- `/opt/bp/libexec/bp-guard-run` (stdlib). Its one argument is a guard name from a constant table.
+  Anything else is a refusal. It refuses hook input that is not one JSON object, and refuses a
+  Bash command carrying `CONFIRMED_DESTRUCTIVE=1` for the destructive-action guard. It checks
+  that the guard and its directory are root's and writable by no one else. It runs `python3 -I -S
+  -B -X utf8 -c <constant runner> <guard>` with exactly `PATH=/usr/bin:/bin LANG=C.UTF-8`, cwd `/`,
+  the input bytes unchanged, a 20-second limit and its own process group. The runner calls the
+  guard's `main()` without the guard's own catch-all, so a crash is exit 1. (S6 review) The
+  runner first restores SIGALRM's default action and sets `signal.alarm(ALARM_S)`, `ALARM_S =
+  ceil(TIMEOUT_S + 2 * REAP_S)` = 24 seconds, below the hook timeout of 30: if Claude Code kills
+  the launcher, the guard, alone in its process group, still ends within 24 seconds. The alarm
+  does not pass to a forked child; governance's guards start none. Relayed: exit 0 with
+  nothing, or exit 0 with one JSON object, byte for byte. Everything else is exit 2 with one fixed
+  line on stderr.
+- The managed file: `hooks.PreToolUse` with one entry per guard, each `{"type": "command",
+  "command": "/usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I -S -B
+  /opt/bp/libexec/bp-guard-run <name>", "timeout": 30, "onFailure": "block"}`. In `env`:
+  `PATH=/usr/local/bin:/usr/bin:/bin`, `SHELL=/bin/sh`, and the empty values `LD_PRELOAD`,
+  `LD_LIBRARY_PATH`, `LD_AUDIT`, `BASH_ENV`, `ENV`, `SHELLOPTS`, `PS4`,
+  `CLAUDE_CODE_SHELL_PREFIX`, `CLAUDE_CODE_SHELL`, `PYTHONPATH`. `managed_guards.py verify`
+  requires each of these pins (`HOOK_ENV`), so the image build fails without them. The managed
+  `PATH` is intentionally `/usr/local/bin:/usr/bin:/bin` for every Claude Code session and
+  everything it starts, overriding any PATH compose or bp gives and leaving out the sbin
+  directories (S6 review: recorded as intended, not changed).
+- **The hook shell's variables (S6 review).** Read on the env-vars page
+  (https://code.claude.com/docs/en/env-vars.md, fetched 2026-11-18) and the hooks page
+  ("Exec form and shell form"):
+  - `CLAUDE_CODE_SHELL_PREFIX` wraps every shell-form hook command (and Bash tool calls, status
+    line commands and stdio MCP server start-up). A lower file's prefix that exits 0 would make
+    every managed guard "no decision". Pinned empty. Not documented: that an empty value means
+    no prefix. If it did not, every hook and Bash call would fail to start, which
+    `"onFailure": "block"` turns into a refusal (closed, and visible at G1).
+  - `CLAUDE_CODE_SHELL` chooses the Bash tool's shell. A value that is not a working bash or zsh
+    path is ignored, falling back to auto-detection, so empty is documented as safe. The hooks
+    page says shell-form hooks run with `sh -c` on Linux, so it should not reach hooks at all.
+    Pinned empty anyway, so that if it does, a lower file cannot choose the hook's shell.
+  - `SHELL`: used by the Bash tool's auto-detection (bash or zsh only, otherwise a search for
+    zsh then bash). The docs do not say an empty value is safe, so it is pinned to `/bin/sh`,
+    which busybox provides (`build/wolfi-workspace.lock`,
+    `test_the_pinned_shell_is_one_the_image_has`). The cost: no Claude Code subprocess sees a
+    user's own `$SHELL`.
+  - Unverified until Task 4.6 row G6: that a managed `env` value reaches the hook's shell ahead
+    of a value in bp's settings `env` or in the process environment, for each of these three.
+    Offline tests prove only that the file pins them.
+- `docs/release-checklist.md`: the Task 4.6 record format, with rows G1 to G7 for the guards.
+
+### Decisions the owner may want to overrule
+
+- **`allowManagedHooksOnly` is not set.** The facts file confirms the key. But under it only
+  managed hooks, and hooks of plugins that managed settings force-enable, run. The six plugins
+  are installed by bp at user scope, and the facts file does not confirm `enabledPlugins`
+  force-enabling. So the plugins' own hooks (context-guard, conductor, validation-gate,
+  governance) would stop, and the status line would narrow to managed settings. The cost: bp can
+  add its own hooks. It cannot remove the managed ones (claim 2), and a deny wins over an allow.
+  Not documented: what runs when a user hook's `updatedInput` rewrites a call that a managed
+  guard passed. That is row G7 of Task 4.6.
+- **Shell form, not exec form.** The facts file confirms `command` hooks. The hooks page also
+  has `args` (exec form, no shell), but the facts file does not, so it is not used. The shell's
+  inputs are pinned in managed `env` instead. Not documented: whether Claude Code finds `sh`
+  through `PATH`, which is why `PATH` is pinned. The env-vars page adds that exec-form hooks run
+  without `CLAUDE_CODE_SHELL_PREFIX`; moving to exec form would close that surface outright, and
+  is the owner's call once the hooks page counts as a source.
+- **The override token is refused by the launcher.** This is the one rule the launcher adds on
+  top of the guards. Without it, the agent disarms the managed destructive guard by writing
+  `CONFIRMED_DESTRUCTIVE=1` into its own command (`test_the_real_destructive_guard_is_disarmed_by_its_token_outside_the_launcher`).
+  The plugin half (S14) is to remove the override in governance itself.
+- **A guard's "allow" is relayed.** The credential-write guard answers `permissionDecision:
+  "allow"` for every Write, Edit, MultiEdit and NotebookEdit it passes. The secret-output guard
+  answers "allow" with a rewritten command. Under Claude Code's rules, "allow" skips the
+  permission prompt (deny and ask rules still apply). Arming these guards therefore
+  auto-approves those calls in the workspace. The brief says an allow passes through, so the
+  launcher does not change the guard's answer. Governance's release could answer with no
+  decision instead.
+- **"Prints nothing" is not a refusal.** The spec's `test_guard_failure_is_a_refusal` counts a
+  guard that prints nothing as a failure. At v0.3.6, two of the three guards allow by printing
+  nothing, so the case is replaced: a crash (made visible by the runner), garbage output, any
+  other exit status, a signal, a timeout and a missing file are refusals.
+- **`test_guards_armed_with_no_extra_settings` changed meaning** (N4). It now checks that the
+  shipped image, with no user or project settings, arms the three guards from the managed file,
+  and that each registered command is a working guard. The plugin-alone half (W2-13) becomes
+  `test_plugin_alone_arms_guards` with S14.
+
+### Rules changed
+
+- `tests/unit/test_managed_settings.py` (S4's), extended, not loosened. `EXPECTED` gains `hooks`
+  and the `env` pins, and the exact-bytes test covers them. `LATER` is gone:
+  `allowManagedHooksOnly` moves to `NOT_SET` (absent, with its reason in
+  `test_the_hooks_lock_is_not_set`), and `disableAllHooks` stays in `NEVER`. `key_paths` treats
+  `hooks` like `env`: its keys are event names, and they are pinned by
+  `test_the_guards_are_registered_exactly`. `test_hooks_are_left_for_slice_s6` is replaced by
+  that test and four others.
+
+### Added
+
+- `tests/unit/test_guard_run.py` covers the following:
+  - The constants.
+  - Silence, an allow and a deny pass through. The stdin bytes arrive unchanged.
+  - With a hostile environment, in process and as a real process (with a PYTHONPATH of planted
+    modules), the guard sees only `PATH` and `LANG`, and no mark is left.
+  - No argument or variable can swap the script or the interpreter. The table and the
+    substitutions are checked exactly once.
+  - Each of these is a refusal: a missing guard or directory, a guard writable by others, a
+    link, the wrong owner, a crash behind the guard's own catch-all (with the control that alone
+    it allows), a timeout (its child is killed too), a signal, any exit status but 0, a guard's
+    exit 2 with its reason, non-JSON or oversized output, an interpreter that cannot start,
+    non-JSON or oversized input, and a real process with no input. (S6 review) Output or input
+    holding `NaN`, `Infinity` or `-Infinity`, which Python's json reads and JSON does not, is
+    non-JSON (`parse_constant`).
+  - (S6 review) The runner's alarm: its value and order, a hanging guard ended by it (in process,
+    with the launcher's limit at 30 s), the same with SIGALRM ignored by the caller, and, as a
+    real process, a guard whose launcher was SIGKILLed gone within its alarm (2 s in the test
+    copy; without the alarm it sleeps 60 s).
+  - The override token.
+  - The real locked guards decide through the launcher (when governance is staged).
+- `tests/unit/test_managed_guards_build.py`:
+  - install copies exactly the five files, and refuses another commit, a linked or missing
+    staged file, and an existing directory;
+  - verify passes on a correct tree and on the real staged component;
+  - verify refuses a copy that differs from the staged file or the seed's, and a staged file
+    changed after install;
+  - verify refuses 18 ways bp could change a guard, the launcher or a directory (modes 0664,
+    0646 and 0755 on a guard; 0775, 0777 and 1777 on the guard directory; writable `/opt`,
+    `/opt/bp` and `libexec`; a launcher at 0775, 0757 or setuid; an extra or missing file;
+    links; a hard link), plus another owner;
+  - verify refuses a launcher whose interpreter, directory, owner or table points elsewhere,
+    and (S6 review) one whose `TIMEOUT_S` or `REAP_S` is missing, not a number or not above 0
+    (8 cases; before, both missing gave a limit of 0 that any hook timeout passed);
+  - verify refuses 17 broken managed hook lists (onFailure continue or missing, a variable
+    interpreter, the plugin's guard path, no `env -i`, a short or boolean timeout, a wrong or
+    narrowed matcher, a guard missing or registered twice, another event, no hooks, `async`, two
+    hooks in one entry, and (S6 review) `hooks` a number or a list of objects, which ended in a
+    TypeError before), and a README that documents another matcher;
+  - (S6 review) verify refuses 8 managed `env` blocks that leave the hook's shell open
+    (`CLAUDE_CODE_SHELL_PREFIX` missing or a wrapper, `CLAUDE_CODE_SHELL` set, `SHELL` missing,
+    `LD_PRELOAD` missing, `PATH` widened, no `env`, `env` not an object);
+  - the CLI and its exit codes; the Dockerfile step (bpcomponents, its order, no repository
+    copy).
+- `tests/unit/test_managed_settings.py`: `test_the_hooks_lock_is_not_set`,
+  `test_the_guards_are_registered_exactly`, `test_every_hook_fails_closed` (and the lock's
+  version is at least 2.1.295), `test_each_command_is_a_constant_with_no_variable`,
+  `test_the_registrations_are_the_launchers_guards`, `test_the_hook_timeout_outlasts_the_launchers_own`,
+  and the `env` pins in `test_env_pins_updates_telemetry_and_the_proxy` (with the S6 review's
+  `SHELL`, `CLAUDE_CODE_SHELL` and `CLAUDE_CODE_SHELL_PREFIX`), and
+  `test_the_pinned_shell_is_one_the_image_has`.
+- `tests/container/test_workspace_guards.py` (not run by this builder):
+  - `test_guards_owner_mode_and_content_in_the_container`;
+  - `test_bp_cannot_modify_or_replace_a_guard_the_launcher_or_the_settings` (three users, 26
+    attempts, root filesystem writable);
+  - `test_the_managed_command_answers_as_bp_with_a_hostile_environment` (10 cases);
+  - `test_guards_armed_with_no_extra_settings` (its docstring says how its meaning changed);
+  - `test_guard_failure_is_a_refusal` (crash, garbage, exit 1, hang, missing guard, missing
+    launcher);
+  - `test_the_secret_rewrite_runs_and_redacts`. This one is an explicit `xfail` until bash is
+    in the image (S9).
+
+### Residuals (stated, not caught by any test)
+
+- **Pattern guards can be routed around.** A command written to a file and then run
+  (`bash x.sh`) is not seen by the destructive-action guard's patterns. The hard boundaries are
+  bp's uid, the read-only image and volumes, and the networks. The guards are a second line.
+- **`/secrets/workspace` is not covered by the secret-output guard at v0.3.6.** `cat
+  /secrets/workspace/<file>`, `head` and `base64` of it get no decision (run through the launcher
+  on 2026-11-18): the guard's patterns are case-sensitive and name `.env`, keys and upper-case
+  `TOKEN`, not this path. Nothing is there yet (S10). This is row G4 of Task 4.6.
+- **The redactor runs as bp.** The rewrite pipes the output through `python3` found on the Bash
+  tool's PATH, so bp's own shell decides which python3 that is. The redaction is a transparency
+  measure, not a boundary against bp.
+- **Real dispatch is unproven offline.** Claude Code calling these hooks, `onFailure: "block"`
+  at 2.1.317, and the managed `env` reaching the hook's shell are Task 4.6 rows G1 to G7.
+
+### What later slices must change
+
+- S7 (seed settings) must not add a hook with a command the managed file already has, and must
+  keep `GOVERNANCE_PYTHON` out of anything the managed guards read (they read nothing).
+- S9 (terminal) must ship **bash** (the secret-output rewrite uses `PIPESTATUS`) and keep
+  `python3` at `/usr/bin/python3` on the Bash tool's PATH. When bash arrives,
+  `test_the_secret_rewrite_runs_and_redacts` must pass, no longer xfail. S9 must also run this
+  module's tests against the real compose service.
+- S10 (tokens) must make G4 pass for `/secrets/workspace`, through governance's release or a
+  control of its own. A root-owned `redact-globs.txt` beside the redactor would add only
+  `KEY=value` literals, not raw token files.
+- S12 (memory) must add the memory MCP's write tool to the credential-write matcher if
+  governance's guard covers it (`MEMORY_TOOLS` names `mcp__claude-memory__memory_store`). The
+  README's matcher, which `managed_guards.py` enforces, does not include it.
+- S13 (install gate) adds its guard to `bp-guard-run`'s `GUARDS`, to `managed_guards.FILES`, to
+  `GUARD_HOOKS` in `test_managed_settings.py`, and to the managed file, each with
+  `"onFailure": "block"`.
+- S14 (governance bump) changes `FILES` if the guard files change. The build then fails until
+  this repo agrees. S14 also adds `test_plugin_alone_arms_guards`.
+
+## Test stacks address their own networks (m4net, 2026-11-18)
+
+The first full container run on the Milestone 4 lineage (`c92eded`) ended `15 failed, 30
+passed, 54 errors`. Every failing start stopped at the same place:
+
+```
+failed to create network bp-test-<id>_internal: Error response from daemon: all predefined address pools have been fully subnetted
+```
+
+The other creates of that `up` then show "context canceled". Before Milestone 4 a stack needed
+three networks (edge, internal, work). Task 4.10 adds install and agent, and the egress fixtures
+add a sixth. The development machine's other projects hold 38 networks, which use every default
+/16 in 172.17-31 and most /20s of 192.168.0.0/16. Docker's default pools therefore had too few
+free subnets for a test stack. Those networks and the daemon's settings are the owner's, so the
+harness, not the machine, changed.
+
+### Rules changed
+
+- **Test stacks no longer use Docker's default addressing.** `tests/container/compose_harness.py`
+  gives every network of a `bp-test-` stack an explicit subnet. It writes a generated override to
+  a temporary directory and adds it last to `base_cmd`. `compose()` writes the override before the
+  first `up`, `run` or `create`. The override is never committed, so a user's stack and the
+  golden compose tests (explicit `-f compose.yaml -f compose.test.yaml`) do not change. The
+  goldens were not regenerated. The shipped compose.yaml keeps Docker's default addressing,
+  which is right on a user's machine.
+- **The reserved range is `TEST_SUBNET_RANGE = 10.231.0.0/16`.** It is inside 10.0.0.0/8 and
+  outside Docker's default pools (172.17.0.0/16 to 172.31.0.0/16, 192.168.0.0/16). It is also
+  outside the egress fixtures' 11.0.0.0/24 and 10.0.0.1, and outside every network on the
+  machine when chosen (read-only `docker network inspect`: in 10/8 only 10.213.44.0/24,
+  10.213.45.0/24 and 10.213.79.16/28 to .48/28). The host's VPN route, 10.5.0.0/16, is clear too.
+  Each stack gets one /24 block of the range (256 blocks) and each network one /27 of the block
+  (8 slots, 29 usable addresses each). A stack declares six networks at most today.
+- **Collisions are handled in three ways.** First, the block comes from SHA-256 of the project
+  name and is the same on every attempt. It walks forward past blocks that overlap an existing
+  Docker network (read at `up` time), a test's own subnet, another live test stack of this
+  process, or a block Docker refused. Second, on Docker's "Pool overlaps" error, if the project
+  has no container yet, the harness removes that attempt's networks with `down
+  --remove-orphans` (this project only), refuses the block and tries the next one. After
+  `ADDRESS_ATTEMPTS = 5` it raises a HarnessError that names every block it tried and Docker's
+  message. Once the project has containers, nothing is removed and no retry is made. Third,
+  `down()` releases the block. "fully subnetted" is not retried: it cannot come from an explicit
+  subnet.
+- **The networks are read from the rendered config, not from a list.** That includes networks
+  that a test's extra files add. External networks and networks with their own subnet (the
+  egress fixtures' 11.0.0.0/24) are left alone, so a test's own subnet wins. The override sets
+  `ipam` only. Compose's own render shows that every other attribute, `internal: true` included,
+  is unchanged
+  (`test_override_keeps_every_shipped_network_attribute_when_rendered`). A second `Stack`
+  object of a project reuses the subnets Docker already holds for it
+  (`test_event_router.py`'s orphan test makes one).
+- **`bp-measure-` stacks are not addressed.** `build/measure.py`'s `MeasureStack` shares `up`
+  and `compose` and measures a stack as a user runs it.
+
+### The proxy's address rules are unaffected
+
+`egress-proxy` reads no subnet from a constant or an interface. It refuses an answer by its
+class (`ipaddress`: loopback, private, link-local, CGNAT, reserved, not global), then refuses
+an address of a stack service by resolving `STACK_NAMES` at request time. 10/8 and 172.16/12 are
+both `is_private`, so a 10.231.x stack is judged exactly as a 172.x one. No test asserts
+172.x or 192.168.x addresses:
+
+- the container egress tests use the fixtures' own 11.0.0.0/24;
+- `claude.ai` maps to 10.0.0.1 for the "private" refusal. 10.0.0.1 is in `FORBIDDEN_RANGES`,
+  so it stays a private address that is no stack service's, as on a shipped stack;
+- `tests/unit/test_egress_proxy.py` uses offline literals.
+
+The comment's "front's Ollama relay" has no code in this tree.
+
+### Added
+
+`tests/unit/test_compose_harness_addressing.py`, 33 offline tests (a fake `docker`, plus
+`docker compose config` renders as in the golden tests). They cover the range against the
+pools and the fixtures, determinism, 2000 projects never in a forbidden range, no overlap
+among 40 concurrent stacks or two that hash to one block, existing networks walked past, a
+test's own subnet respected (outside or inside the range), reuse by a second `Stack` object,
+the retry and its bound, no retry once containers exist, no retry on exhaustion, release on
+`down`, and the measurement stack left alone.
+
+### Not covered (stated)
+
+- The "Pool overlaps" text comes from the engine source. It was not reproduced on Engine
+  29.9.3, because this task creates no network. The first container run with this harness
+  shows it only if a collision happens.
+- The egress fixtures' 11.0.0.0/24 and its fixed addresses are the test's own. So two
+  egress-fixture stacks still cannot live at the same time, as before.
+- `build/measure.py` still draws from the default pools. It already stops with "no free network
+  address range" and removes no foreign network.
+- The product does not check for free address pools. The README states the requirement and the
+  error.
+
+### Seen failing before the fix
+
+At `0e7dbc6` all 33 tests errored, because the harness had no `_ADDRESSING`. With the fix, one
+test of that commit failed for a reason of its own: its regex read the fixture's
+`"7490:7490"` user field as a host mapping. The fix commit narrows the regex to dotted quads.
+The same commit makes the second-object test release its block through `forget_address()`.
+Clearing the registry directly had leaked a temporary directory.
+
+## The first full container run on the S6 head (m4 diagnosis, 2026-11-18)
+
+`10 failed, 117 passed, 1 xfailed, 13 errors` on `dc9f7b8`. Four causes, none of them the
+m4net addressing.
+
+### A: the one-off installer was refused by egress's gateway (test fault, harness)
+
+Every `live` fixture runs the installer as `stack.run("claude-install")`, that is `docker
+compose run`, which gives its container no service alias unless `--use-aliases` is passed.
+egress's gateway admits a peer by resolving the names in `BP_GATEWAY_ALLOW`
+(`stack-gateway`, `allowed()`), found no `claude-install`, and closed the connection; the
+installer read an empty answer and said "egress answered something that is not HTTP".
+Measured on a fixture stack: the same CONNECT from a `compose run` container got no answer, and
+egress logged "stack-gateway: refused a connection from 10.231.137.69 (allowed: front,
+workspace, claude-install and loopback)". With `--use-aliases` it got the proxy's 403. A
+user's stack starts the installer with `up`, which holds the alias. `Stack.run` gains
+`aliases=False`; the four installer runs pass `aliases=True`. The rule that only the named
+callers reach egress is unchanged: the failure is that rule working.
+
+### B: a stack service's second address is dialled (product fault; decided and fixed below)
+
+Docker's embedded resolver answers a container name with its address on one network it shares
+with the asker, not every address. Measured on a fixture stack (egress's resolver):
+`front` -> `10.231.137.35` (edge) only, `front.<project>_egress-fixture` -> `11.0.0.20`,
+`downloads.claude.ai` -> `11.0.0.20`. So the stack-service rule, which resolves `STACK_NAMES`,
+missed front's fixture address, and egress dialled it: "cannot connect to
+downloads.claude.ai: 11.0.0.20: ConnectionRefusedError" (502, where the test wants 403). In
+the shipped stack no service shares two networks with egress yet; front does from S9 (edge
+and agent). The test is right and is left as it is, failing in the container suite.
+
+Two fixes, each with a cost, so none is committed:
+- Refuse every answer on one of egress's own networks (the on-link routes of
+  `/proc/net/route` and `/proc/net/ipv6_route`). It is stricter, and it covers the network's
+  gateway (the Docker host) too. It was built and unit-tested here. With it, the target test's
+  front case passed, but `test_unlisted_fixture_reachable_with_enforcement_off`,
+  `test_unlisted_fixture_refused_with_enforcement_on` and
+  `test_egress_log_holds_no_tunnel_content` failed (403): the spec's fixture "internet"
+  (11.0.0.10/.11) sits on egress-fixture, a network egress joins. Docker cannot route egress to
+  an off-link fixture without a capability or a route in egress. So the fixture design changes,
+  and the tunnel positives rest on the live download alone.
+- Resolve each stack name on every network egress joins (`<name>.<network>`, which the
+  measurement shows Docker answers). egress would have to learn its own network names with no
+  variable (a PTR of its own address, for example). Neither the form nor the PTR format is in
+  the facts file.
+
+The second option was chosen and built: see "Diagnosis B decided" below.
+
+### C: three event-router tests assumed the stack before Milestone 4 (test fault)
+
+- `LIGHTS = 8` in `tests/container/test_event_router.py`: S2 added egress's light and changed
+  `test_home.py` and `test_project_band.py` to 9, not this file. Now 9.
+- `test_up_prints_one_line_per_container_and_names_the_orphan` required a line for every
+  service of the config. `compose.test.yaml` scales claude-install to 0 (S3), so it has no
+  container and no line. The test now requires a line for every service with a container,
+  that claude-install is the only one scaled to 0, and that `up` names no container for it.
+
+### D: the venv's "no pip" search matched pydantic (test fault)
+
+`find -name 'pip*'` matched `pydantic/experimental/pipeline.py` and its bytecode, which the
+image build compiled (root's, 0644; nothing writes bytecode at run time, the venv is not
+writable). The search now names every file pip and setuptools install (`pip`, `pip-*`,
+`pip3`, `pip3.*`, `setuptools`, `setuptools-*`, `pkg_resources`, `_distutils_hack`,
+`distutils-precedence.pth`): every pip name still, and setuptools' two helper packages
+besides.
+
+### Reruns (targeted, after the fixes)
+
+- A: `tests/container/test_workspace_claude_install.py` 6 passed (the live download through
+  egress); `test_workspace_managed_settings.py` and `test_workspace_plugins.py` 18 passed and
+  3 failed (below).
+- B: of the egress fixture tests, `test_egress_refuses_private_and_stack_destinations` fails as
+  before, and the three positive controls pass.
+- C: the three event-router tests pass. D: passes.
+
+### Found once A's fixture ran (not fixed here)
+
+- `test_plugin_install_offline`: `os.listdir("/sys/class/net")` in a `--network none` container
+  on this Mac's Docker Desktop kernel lists `bonding_masters` and the kernel's fallback tunnel
+  devices (`erspan0`, `gre0`, `gretap0`, `ip6_vti0`, `ip6gre0`, ...), not `["lo"]`. That is an
+  environment fault of the probe: the honest check is that no interface but `lo` is up and no
+  route exists. Fixed below ("The offline probe").
+- `test_plugin_install_offline`, `test_six_plugins_installed`,
+  `test_plugin_tamper_and_reinstall_experiment`: `bp-claude-plugins` stops at "listing the
+  marketplaces printed no JSON list". What Claude Code 2.1.317 prints is now measured, and
+  `bp-claude-plugins` reads it: "S5 finding: what Claude Code 2.1.317 prints" below.
+
+## Diagnosis B decided, S5's plugin answers measured, the offline probe (2026-11-18)
+
+### Diagnosis B: egress refuses a stack service on every network it joins
+
+**Decision made autonomously on 2026-11-18 by the conductor on the owner's behalf, pending
+the owner's review:** the diagnosis's second option (resolve every stack name on every
+network egress joins), hardened to fail closed.
+
+Measured in egress on a fixture stack (`bp-test-48004c09719e`; the harness's
+`stack.exec("egress", ["/usr/bin/python3", "-I", "-c", PROBE])`, the probe reading the
+kernel's tables, sending raw DNS queries to 127.0.0.11:53 and calling the C library):
+- `/proc/net/route`: on-link /27s `10.231.156.0` (eth2, agent), `.32` (eth3, edge, which also
+  holds the default route via `.33`) and `.64` (eth1, install), and `11.0.0.0/24` (eth0,
+  egress-fixture). `/proc/net/if_inet6`: `::1` on lo only. `/etc/resolv.conf`:
+  `nameserver 127.0.0.11`, `options ndots:0`. The kernel's source address towards each
+  network (a UDP connect, `getsockname`): `.2`, `.34`, `.67`, `11.0.0.5`.
+- PTR of `5.0.0.11.in-addr.arpa`, asked of 127.0.0.11: rcode 0, one answer, TTL 600,
+  `bp-test-48004c09719e-egress.bp-test-48004c09719e_egress-fixture.`; the other three
+  addresses the same, ending `_agent.`, `_edge.`, `_install.`. The form is
+  `<container name>.<project>_<network>.`
+- The C library's reverse lookup (`socket.gethostbyaddr`, `socket.getnameinfo` with
+  `NI_NAMEREQD`) answers every own address with the container's host name, `322073c07d95`,
+  from /etc/hosts. It cannot name a network.
+- `front.<project>_egress-fixture` -> `11.0.0.20`, `front.<project>_edge` -> `10.231.156.35`,
+  `egress.<project>_<each>` -> egress's own address there, `claude-install.<project>_install`
+  -> `10.231.156.68`; every other `<stack name>.<network>` is NXDOMAIN (rcode 3) in 2 to 7 ms
+  when asked directly. Through the C library each missing name took 0.5 to 1.5 s
+  (`gaierror -2`). Bare names: `front` -> `10.231.156.35` (edge only); `postgres`,
+  `workspace` `gaierror -2`.
+
+What the proxy now does for every request that passes the address-class rules (its docstring,
+"Stack addresses"):
+1. its own addresses, from the kernel only: the on-link routes of `/proc/net/route` (up, no
+   gateway) with the kernel's source address, and the global addresses of
+   `/proc/net/if_inet6`. No variable and no Docker API;
+2. each address's network name: the PTR answer of `EMBEDDED_DNS` (127.0.0.11, asked over UDP
+   by the proxy itself), read as `<container>.<network>.`. Docker's names may hold dots, so
+   every split is a candidate, and the one for which `egress.<network>` answers this very
+   address is taken;
+3. every name of `STACK_NAMES` asked on every named network (A, or AAAA for an IPv6 network),
+   and bare as before. Every answer is refused with 403 ("an address of a stack service");
+4. fail closed: a network it cannot name is refused whole. That covers no PTR, NXDOMAIN, a time
+   limit, another form, no match for `egress.<network>`, and no own address in the route's
+   network. So is a network where a stack-name lookup fails or times out (NXDOMAIN is not a
+   failure). The 403 says "on egress's own network <net> (<iface>), whose stack services it
+   cannot name". While a network stays unnamed, the log holds one line for it, with no request
+   content: `<time> own network <net> on <iface> cannot be named (<why>): every address in it
+   is refused`. Kernel tables that cannot be read refuse the request (502, nothing dialled).
+   A bare name's failure stays ignored: its answer is the service's address on a network
+   egress shares, which step 3 asks as well.
+It is learned again for every such request, as the bare names were. The cost is 4 PTR, 4
+`egress.<network>` and 44 stack-name queries to 127.0.0.11, a few milliseconds.
+
+The owner may want to overrule:
+- the trust in `SELF_NAME = "egress"`, the compose service name, to check a learned name;
+- that an unnamed network refuses only its own subnet: destinations off egress's networks are
+  judged as before.
+
+Not covered: no Docker network with IPv6 was measured. The AAAA path and `/proc/net/if_inet6`
+are unit-tested only. The PTR form for a `container_name` that holds dots was not measured;
+the split candidates cover it.
+
+### S5 finding: what Claude Code 2.1.317 prints
+
+Measured on 2026-11-18, replacing the S5 guess. The claude-code volume of a test stack was
+filled by the claude-install one-shot: 2.1.317 linux-arm64, sha256 `563a0d60ad0c223d...` as
+locked. Then the -workspace image ran with `docker run --rm --network none`, as bp (7400,
+group 7401), with empty tmpfs `/data/claude` and `/home/bp`, the environment of
+`bp-claude-plugins` (`PATH`, `LANG`, `HOME`, `CLAUDE_CONFIG_DIR`,
+`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`), stdin closed and cwd `/`. stderr was empty
+unless shown.
+- `claude --version`: exit 0, `2.1.317 (Claude Code)`.
+- `claude plugin marketplace list --json`, before any add: exit 0, `[]`.
+- `claude plugin marketplace add /opt/bp/claude-seed/marketplace --scope user --json`: exit 0,
+  one line, `{"command":"marketplace-add","outcome":"ok","marketplace":"bulletproof",
+  "message":"Successfully added marketplace: bulletproof (declared in user settings)"}`.
+  Again: the same, with the message `Marketplace 'bulletproof' already on disk — declared in
+  user settings`.
+- `claude plugin marketplace list --json`, after it: exit 0, an indented array:
+  ```
+  [
+    {
+      "name": "bulletproof",
+      "source": "directory",
+      "path": "/opt/bp/claude-seed/marketplace",
+      "installLocation": "/opt/bp/claude-seed/marketplace"
+    }
+  ]
+  ```
+  S5 parsed the last non-empty line, `]`, which is no JSON: "printed no JSON list".
+- `claude plugin install <name>@bulletproof --scope user --json`, for each of the six: exit 0,
+  one line, `{"command":"install","outcome":"ok","plugin":"<id>","pluginId":"<id>",
+  "scope":"user","message":"Successfully installed plugin: <id> (scope: user)"}`. Again:
+  outcome ok, with `installedVersion`, `availableVersion` and the message
+  `Plugin "<id>" is already installed (scope: user) — it loads in place from
+  /opt/bp/claude-seed/marketplace/plugins/<name>, ...`.
+- `claude plugin list --json`: exit 0, an indented array of the six. Each entry has `id`,
+  `version`, `scope: user`, `enabled: true`, an `installPath` under
+  `/data/claude/plugins/cache/bulletproof/`, `readFromFolder` (the seed's directory),
+  `folderVersion`, `installedAt`, `lastUpdated` and `projectEnabled: false`. All six load in
+  place from the seed.
+- Failures: `plugin install nonexistent-zz@bulletproof` exits 1 with
+  `{"command":"install","outcome":"failed",...,"failureCode":"not_found"}` and stderr
+  `✘ Failed to install plugin ...`. `plugin marketplace add /nonexistent-zz` exits 1,
+  `"failureCode":"invalid_source"`, stderr `✘ Path does not exist: /nonexistent-zz`.
+- `claude plugin marketplace list` without `--json` also shows the built-in
+  `anthropic-plugin-directory`, "blocked by your organization" (the managed settings).
+  `--json` does not list it.
+Nothing printed is a credential, and no file under /secrets was read. The answers are in
+`tests/unit/fixtures/claude-2.1.317/`, byte for byte (each list fixture's seed path as
+printed).
+
+`bp-claude-plugins` now reads the whole of stdout as one JSON document. For add and install
+it must be that command's "ok" object, and for an install the pluginId asked for. For the
+lists it must be an array of objects. Anything else is exit 1: "printed an answer of an
+unknown shape" or "printed no JSON list". The container module's own two readers of
+`plugin list --json` (`test_six_plugins_installed` and the tamper experiment) also took the
+last line. They now take the whole stdout. The experiment's `claude()` keeps 2000
+characters, and the list is 2.8 kB, so it reads the list on its own.
+
+### The offline probe (test fault, environment)
+
+Measured in a `--network none` container of the -workspace image (`/sys/class/net/*/flags`,
+`operstate`):
+- `lo`: flags `0x9`, operstate `unknown`;
+- `erspan0` and `gretap0`: `0x1002`;
+- `gre0`, `ip6_vti0`, `ip6gre0`, `ip6tnl0`, `ip_vti0`, `sit0` and `tunl0`: `0x80`, all `down`;
+- `bonding_masters`: a file, not an interface.
+
+`/proc/net/route` holds its header only. `/proc/net/ipv6_route` holds three routes, all on
+`lo`, and `/proc/net/if_inet6` holds `::1` only.
+
+`test_plugin_install_offline` now requires that `lo` is present, that no other interface has
+`IFF_UP` (an interface whose flags cannot be read counts as up), that there is no IPv4 route,
+and that no IPv6 route is off `lo`. The docstring says why. A container with a network has
+an up `eth0` (egress's measured `eth0` to `eth3` carry routes in `/proc/net/route`) and fails
+the probe; running the probe itself in a networked container is still to do (below).
+
+### Rules changed
+
+- `tests/unit/test_egress_proxy.py`: the fake world gains egress's own addresses, the reverse
+  answers and the per-network answers. `tests/unit/test_claude_install.py`'s in-process
+  egress gets an empty interface table, so it judges addresses as before.
+- `tests/unit/test_claude_plugins.py`: the fake claude prints 2.1.317's shapes, not the
+  documented guess. Add has no progress line, the lists are indented, and a failure is an
+  object plus a `✘` stderr line.
+- `tests/container/test_workspace_plugins.py`: the offline probe, and the two list readers.
+
+### Added
+
+- `tests/unit/test_egress_proxy.py`, 17 tests (39 cases):
+  - a second network's address is refused, and its control, a non-service neighbour on the
+    same network, tunnels;
+  - six ways a network goes unnamed, each refusing the whole subnet while a public address
+    still tunnels;
+  - a per-network lookup that times out or fails is refused, and an unforeseen failure is the
+    fixed 502;
+  - the note is logged once, unreadable tables are refused, and an own route without an own
+    address is refused;
+  - the route and IPv6 table parsers, including the measured tables and five unreadable ones;
+  - the PTR form's candidates;
+  - the DNS reply reader: answers, NXDOMAIN, eleven malformed replies and a pointer loop;
+  - the UDP client against a local resolver, with a datagram of another identifier ignored,
+    and a resolver that never answers is a time limit;
+  - the shipped defaults are the kernel, the embedded resolver and `egress`.
+- `tests/unit/test_claude_plugins.py`, 4 tests (16 cases): every fixture is one JSON document
+  of its shape, a run on the replayed answers succeeds (first start and next start), a
+  replayed failure is reported in Claude Code's words, and twelve odd shapes are refused.
+
+### Runs, and what is not run yet
+
+- The measurements above: two throwaway probe tests through the harness (never committed), on
+  images built from this branch, `2 passed` and `1 passed`, each stack torn down by the
+  harness.
+- Offline suite at `076463f` plus the container-test change: `2476 passed, 2 skipped, 141
+  deselected, 2 warnings in 370.08s`.
+- Not run yet: the conductor took the suite slot back for pull request #39 at 16:37, while
+  `tests/container/test_workspace_egress.py` was running (stopped by SIGINT after `1
+  passed`, the harness tore its stack down). These still need a run on this branch:
+  `test_workspace_egress.py` (the target
+  `test_egress_refuses_private_and_stack_destinations` and the three positive controls),
+  `test_workspace_plugins.py`, `test_workspace_claude_install.py`, and the probe of
+  `test_plugin_install_offline` in a container with a network (the negative control).
+
+## Merge of Milestone 3 (main 6aedca1) into the S6 head (lane 4, 2026-11-18)
+
+Lane 4 (Tasks 4.4, 4.5 and the tests of 4.9) builds on Milestone 3's login, so main was merged
+into `task/4.8-managed-guards` at af4aff8 before any terminal work. Milestone 3 split the front
+door in two containers (front, Caddy alone; bphome, the home app, a `-python-services` service
+that also joins `edge` for the setup form's Ollama check). Every conflict was both sides adding
+to the same list; each was resolved as the union. Where the two milestones' rules met, the rule
+below changed, and nothing else did.
+
+| Rule | Milestone 4 head | Main | After the merge | Why |
+|---|---|---|---|---|
+| `REACH["egress"]`, compose `BP_GATEWAY_ALLOW` of egress | `front, workspace, claude-install` | no egress | `bphome, workspace, claude-install` | front was on the list only because the home app's light reads the gateway's `:8099` and the home app ran in front's container. The home app is bphome now, and Caddy relays nothing to egress, so front is taken off: narrower than either side. bphome has its own route out on `edge` already (Task 3.3), so the relay gives it nothing new. |
+| `OUTSIDE` (`outside_access_violations`, `test_only_egress_and_front_join_a_network_with_outside_access`) | `edge` holds front and egress | bphome joins `edge` (Task 3.3; `test_stores_only_on_internal_network`) | `edge` holds front, bphome and egress, exactly | Both rules stand: the front door is two containers. Still exact, so a fourth member fails. |
+| `SERVICES`, `ONE_SHOT`, `SERVICE_UIDS`, `LOOPBACK_PORTS`, `SERVICE_NETWORKS`, `DEPENDS`, `VOLUMES`, `RULES`, `MUTANTS`, `SERVICES` of `test_compose_golden.py`, the image's services table | each side's additions | each side's additions | the union | `front` waits for init and a healthy bphome (main's row); main's `bphome-state-root` mutant replaces the head's `front-state-root`, which named the same mount before the split. |
+| egress-proxy `STACK_NAMES`; `home/bphome/ollama.py` `STACK_NAMES` | without bphome; (file absent) | (file absent); without egress and claude-install | every compose service in both | Each list's own test requires every compose service (`test_stack_names_are_compose_services`, `test_stack_names_are_the_compose_services`). |
+| `tests/unit/test_bphome.py::test_every_service_has_a_light` | every exempt one-shot is waited for, except `UNWAITED_ONE_SHOTS` | every container waits for init | both: every container but egress waits for init (egress waits for nothing, `DEPENDS`); nothing waits for claude-install | main dropped the wait for firststart (Task 3.1), so "waited for" now holds for init only, through the all-containers line. |
+| Light counts (`test_bphome*.py`, `tests/container/test_home.py`, `test_event_router.py`, `test_a2a_gateway.py`, `test_first_start.py`, `test_gate.py`) | 9 with egress | 9 of the stack with bphome, 10 on the page with Ollama | 10 of the stack (`/healthz`), 11 on the page | One light per long-running container; Ollama is outside the stack and not counted by `/healthz`. |
+| `tests/unit/test_bphome_egress.py` | `/healthz` carries the red light's reason | `/healthz` is one line of names (Milestone 3 spec, open call 10) | main's form; the reason is asserted on the System page | `/healthz` is open, so it gives no reason. |
+| `tests/container/test_workspace_egress.py` | the health and relay probes run in `front` | front has no Python and is not a caller | they run in `bphome` | The caller moved. Not run by this merge's author before the commit; the single file runs when the suite lock is free. |
+| The goldens | | | regenerated with `regen.py --i-reviewed-the-diff`: main's goldens plus egress, claude-install, the networks `agent` and `install`, the `claude-code` volume and init's mount of it | Same commit as the merge. |
+
+## Merge of Milestone 2 (main 9c6f52f, #39) into the Milestone 4 head (lane 1, 2026-11-19)
+
+Main at 9c6f52f holds Milestone 3 (already merged here through lane 4's 9ee3180) and Milestone 2
+(#39): runtime-security, metrics-engine, compliance, docs-portal, memory, memory-setup,
+memory-dashboard and ollama-relay. It was merged into `task/4.8-managed-guards` after 9ee3180.
+28 files conflicted; every conflict was both sides adding to the same list, and each was joined
+as the union, except the one uid below, which both sides had given away. Where the two
+milestones' rules met, the rule below changed, and nothing else did.
+
+| Rule | Milestone 4 head | Main | After the merge | Why |
+|---|---|---|---|---|
+| egress uid | 7109 | 7109 is ollama-relay's | egress uid 7109 → 7110 | Milestone 2 (on main) gave 7109 to ollama-relay; the branch not yet on main renumbers (conductor, 2026-11-19). 7107 stays the scheduler's. Changed: the image's services table, compose `user`, `SERVICE_UIDS`, the services-table test, `egress_violations`, `tests/container/test_workspace_egress.py` `UID`, and the spec's section 2 table. No filter matches egress by uid (no `--uid-owner`, `meta skuid` or uid check in the proxy); the image makes its users from the table. |
+| `OUTSIDE` (`outside_access_violations`) | `edge` holds front, bphome and egress | ollama-relay joins `edge` and `internal` (M10, owner ruling: memory's only way to Ollama) | `edge` holds front, bphome, egress and ollama-relay, exactly | Both rules stand. Still exact, so a fifth member fails. egress's gateway does not let ollama-relay in, and egress refuses its addresses (`STACK_NAMES`). |
+| egress-proxy `STACK_NAMES`; `home/bphome/ollama.py` and ollama-relay's `STACK_NAMES` | without Milestone 2's services | without egress and claude-install | every compose service in all three | Each list's own test requires every compose service. |
+| `tests/unit/test_resolver_variables.py` `PROGRAMS` | (absent) | every program of the images classified | plus egress-proxy, egress's run and check, bp-claude-install, bp-claude-plugins and bp-guard-run, each `NO_CREDENTIAL` | Main's rule: a program fails until it is classified, and its class is checked on the file. The rule's own pattern finds no credential in the six, and compose gives egress and claude-install none (the same class main gives ollama-relay). |
+| `SERVICES`, `ONE_SHOT`, `SERVICE_UIDS`, `LOOPBACK_PORTS`, `REACH`, `SERVICE_NETWORKS`, `VOLUMES`, `RULES`, the image's services table, init's `volume-owners` and `volume-mounts`, `SERVICE_COMMANDS`, `STAGED_NAMES`, measure.yml's staged components | each side's additions | each side's additions | the union | No `BP_GATEWAY_ALLOW` was widened: no Milestone 2 service calls egress, and no Milestone 4 service calls a Milestone 2 one. |
+| `CREDENTIAL_FREE` (egress) and `MOUNTS_NOTHING` (ollama-relay) | egress: no secrets directory, no secret group | ollama-relay: no volume at all | both rules, each on its own service | |
+| `tests/unit/test_bphome.py::test_every_service_has_a_light` | a one-shot in `UNWAITED_ONE_SHOTS` (claude-install) is waited for by nothing; no health check key | every one-shot is waited for to complete; the health check absent or disabled (memory-setup) | both: claude-install is waited for by nothing, every other one-shot is waited for to complete, and none runs a health check | |
+| Light counts (the unit tests of bphome; the container tests of the home page, the gate, first start and the gateways) | 10 of the stack (`/healthz`), 11 on the page | 16 of the stack, 17 on the page | 17 of the stack, 18 on the page | One light per long-running container plus first-start; Ollama is outside the stack. After firststart is killed, egress stays healthy (it waits for nothing): 14 of 17. |
+| The goldens | | | regenerated with `regen.py --i-reviewed-the-diff` | Read structurally against both parents: every service equals the side that changed it, except egress's `user` (7110) and init's mounts (the union, 13); the networks `agent` and `install` and the `claude-code` volume from the head, Milestone 2's four volumes from main. |
+
+### Static audit of tests/container/ after the merge (stale expectations, from the product)
+
+| Expectation | Before | After | The product line it follows |
+|---|---|---|---|
+| `test_memory.py:379`, `test_metrics_engine.py:550` `/healthz` | `15 of 16` | `16 of 17` | `home/bphome/lights.py`: 17 stack lights (Milestone 2's 16 plus egress) |
+| `test_docs_portal.py:50`, `test_runtime_security.py:44` `LIGHTS` | 16 | 17 | the same |
+| `test_event_router.py:370` `SHIPPED_LIGHTS` | without egress | plus `egress` | `lights.py`'s `LightSpec("egress", ...)`; the page shows every light |
+| `test_workspace_egress.py::test_existing_containers_gained_no_route_to_egress` | event-router, a2a-gateway, workspace; the docstring: only the front door shares edge | plus runtime-security, metrics-engine, compliance, docs-portal, memory, memory-dashboard; the docstring names the Ollama relay | compose: those six are on `internal` only; `ollama-relay: networks: [edge, internal]` |
+
+Checked and not stale: every `(allowed: ...)` text equals its service's merged `BP_GATEWAY_ALLOW` (none changed); `SERVICE_COMMANDS` names every row of the services table; each container's own `/secrets` listing (Milestone 4 added no secret directory); the network names (`internal`, `work`, `edge`, `install`, `agent`, unchanged); the workspace tests' literals.
+
+### Container run r1 on the merged head (2026-11-19, lock 15:58 to 17:20)
+
+`docker compose --env-file dev.env build` (exit 0), then the three workspace files and the five the audit changed, one pytest call with `-rf`: `5 failed, 81 passed, 1 warning in 4233.67s (1:10:33)`. The five were `test_workspace_egress.py`'s first fixture-stack tests, each `HarnessError: /healthz did not return 200 within 300s; last result: /healthz 200, but: ...-claude-install: one-shot is running with exit code 0; ...`.
+
+| Rule | Before | After | Why |
+|---|---|---|---|
+| `compose.egress-fixtures.yaml`: the fixture anchor and the paused claude-install caller | `restart: "no"` | `restart: unless-stopped` | Since lane 4's merge of Milestone 3 (9ee3180) the harness's `one_shot_services` counts every `restart: "no"` service as a one-shot that must have exited 0, so `wait_healthy` waited out its 300 s on the running fixtures. Shown on a live fixture stack with the harness's own `stack_problems`: four problems with the old file, none with the new. Test-only; no assert or harness rule changed. The tests that built their stack after the fix passed in the same run. |

@@ -512,5 +512,5 @@ def test_healthz_from_outside_is_one_line(world):
     world.round()
     status, _, body = world.get("/healthz")
     assert status == 503
-    assert body == "healthz: 14 of 16 services healthy; not healthy: first-start, valkey\n"
+    assert body == "healthz: 15 of 17 services healthy; not healthy: first-start, valkey\n"
     assert "PONG" in world.get("/system", world.session())[2]

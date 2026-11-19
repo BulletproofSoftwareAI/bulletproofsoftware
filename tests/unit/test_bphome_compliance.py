@@ -85,7 +85,7 @@ def test_compliance_light_red_with_the_gateway_s_reason_and_its_fix(home):
     # System, asserted above.
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text == "healthz: 15 of 16 services healthy; not healthy: compliance\n"
+    assert r.text == "healthz: 16 of 17 services healthy; not healthy: compliance\n"
 
 
 def test_compliance_panel_shows_bpcd_live_and_no_figure_of_its_own(home):

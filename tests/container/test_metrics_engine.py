@@ -547,7 +547,7 @@ def test_home_shows_metrics_engine(stack):
         assert re.search(r'data-light="event-router" data-state="green"', html), "event-router"
         # One line, names only (Milestone 3 spec, open call 10); the reason is on the light.
         status, text = stack.http("/healthz")
-        assert (status, text) == (503, "healthz: 15 of 16 services healthy; not healthy: "
+        assert (status, text) == (503, "healthz: 16 of 17 services healthy; not healthy: "
                                        "metrics-engine\n"), text
     finally:
         assert signal_service(stack, SERVICE, "CONT")

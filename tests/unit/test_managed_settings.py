@@ -1,0 +1,688 @@
+"""Task 4.7 (M4 slice S4): Claude Code's managed settings in the -workspace image, offline.
+
+The file is /etc/claude-code/managed-settings.json, the Linux system path Anthropic documents
+(S0 facts, claim 1). Managed settings rank above user, project, local and --settings values, so
+the terminal's user bp (7400) cannot override them. The image's copy is root-owned, 0644, in a
+root 0755 directory, and is the only Claude Code settings source the image ships.
+
+Every key comes from S0 facts claim 2, with that claim's corrections:
+- the marketplace allow-list is `strictKnownMarketplaces` (managed-only), with one entry, the
+  Bulletproof marketplace seeded at /opt/bp/claude-seed/marketplace (slice S5);
+- the MCP allow-list is `allowedMcpServers`. It is empty in this slice (open call 10, option a:
+  memory and compliance add their entries with their slices, S12 and S11). An empty array
+  allows no server; leaving the key out would allow every server. `allowManagedMcpServersOnly`
+  makes the managed list the only one that counts; without it, the lists from every scope merge
+  and a user's own settings could widen it;
+- bypass-permissions mode is the NESTED key `permissions.disableBypassPermissionsMode`, value
+  "disable";
+- the login method is `forceLoginMethod: "claudeai"`, with the residual stated in
+  test_login_method_is_the_subscription;
+- auto-update, telemetry, error reporting and non-essential traffic have no settings key: they
+  are environment variables in the managed `env` block, as is the egress proxy address;
+- the managed hooks are slice S6's (Task 4.8, open call N4, option a): governance's three
+  PreToolUse guards, each started by one constant command through the root-owned launcher
+  /opt/bp/libexec/bp-guard-run, each with "onFailure": "block" (claim 12: a hook fails open
+  unless that is set; it needs 2.1.295, the pin is 2.1.317). S6 also pins in `env` what reaches
+  the hook's shell and loader before the launcher clears the environment. The hooks lock
+  `allowManagedHooksOnly` is NOT set; test_the_hooks_lock_is_not_set says why.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+IMAGE = REPO_ROOT / "images" / "workspace"
+ROOTFS = IMAGE / "rootfs"
+# S0 facts, claim 1: the Linux system path. Only this one file is in the system directory.
+MANAGED_PATH = "/etc/claude-code/managed-settings.json"
+MANAGED = ROOTFS / MANAGED_PATH.lstrip("/")
+SEEDED_MARKETPLACE = "/opt/bp/claude-seed/marketplace"
+# The egress service (Task 4.10): its gateway relays 8180 to the proxy's 3128 (compose.yaml).
+PROXY = "http://egress:8180"
+
+# Every settings key S0 facts claim 2 confirms, with the value type the docs give. The file may
+# hold only keys from this table. Nested keys are written with a dot.
+CONFIRMED_KEYS = {
+    "strictKnownMarketplaces": list,
+    "blockedMarketplaces": list,
+    "allowedMcpServers": list,
+    "deniedMcpServers": list,
+    "allowManagedMcpServersOnly": bool,
+    "hooks": dict,
+    "allowManagedHooksOnly": bool,
+    "env": dict,
+    "forceLoginMethod": str,
+    "forceLoginOrgUUID": str,
+    "permissions": dict,
+    "permissions.disableBypassPermissionsMode": str,
+    "disableAllHooks": bool,
+    "autoUpdatesChannel": str,
+}
+# Claim 2's corrections: these are not keys. Auto-update and telemetry are environment
+# variables, and the bypass key is nested, not top-level. None may appear at any depth, except
+# that the variable names may appear inside `env`, which is where they belong.
+NOT_KEYS = {
+    "disableBypassPermissionsMode",  # only as permissions.disableBypassPermissionsMode
+    "autoUpdates", "autoUpdate", "autoUpdater", "autoUpdaterStatus", "disableAutoUpdate",
+    "disableAutoUpdates", "disableAutoUpdater", "telemetry", "disableTelemetry",
+    "disableErrorReporting", "nonEssentialTraffic", "disableNonEssentialTraffic",
+}
+ENV_ONLY = {"DISABLE_AUTOUPDATER", "DISABLE_UPDATES", "DISABLE_TELEMETRY",
+            "DISABLE_ERROR_REPORTING", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DO_NOT_TRACK",
+            "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"}
+# Confirmed keys this file deliberately leaves unset (test_the_hooks_lock_is_not_set).
+NOT_SET = {"allowManagedHooksOnly"}
+# disableAllHooks must never be present: in the managed file it turns off the managed guards.
+NEVER = {"disableAllHooks"}
+
+# Slice S6: governance's guards at governance--v0.3.6, by the launcher's names, with the event
+# and matcher governance's guards/README.md documents for each (build/managed_guards.py checks
+# the matchers against the staged README in the image build).
+GUARD_HOOKS = (
+    ("destructive-action", "destructive_action_guard.py", ""),
+    ("credential-write", "credential_write_guard.py", "Write|Edit|MultiEdit|NotebookEdit"),
+    ("secret-output", "secret_output_guard.py", "Bash"),
+)
+LAUNCHER = "/opt/bp/libexec/bp-guard-run"
+GUARD_COMMAND = ("/usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I -S -B "
+                 f"{LAUNCHER} {{name}}")
+GUARD_TIMEOUT = 30
+# What reaches a hook command before `env -i` clears it: the shell Claude Code starts it with
+# (`sh -c`, hooks page) and the dynamic loader of that shell and of /usr/bin/env. Pinned empty
+# (a set, empty value; each of these reads empty as unset), and PATH pinned, so that neither bp's
+# own settings `env` nor its shell can choose the hook's shell or load code into it. The first
+# six are the spec's (Task 4.7, from governance's scripts/hook_env_wrap.py).
+# The three shell-choosing variables (S6 review): CLAUDE_CODE_SHELL_PREFIX wraps every
+# shell-form hook command (env-vars page), so a prefix that exits 0 would turn a managed guard
+# into no decision; pinned empty. CLAUDE_CODE_SHELL chooses the Bash tool's shell, and a value
+# that is not a working bash or zsh path is ignored (env-vars page), so empty is safe; pinned
+# empty in case it reaches hooks too. SHELL: the docs do not say an empty value is safe, so it is
+# pinned to /bin/sh, which the image has (busybox, build/wolfi-workspace.lock).
+HOOK_ENV = {
+    "PATH": "/usr/local/bin:/usr/bin:/bin",
+    "SHELL": "/bin/sh",
+    "LD_PRELOAD": "",
+    "LD_LIBRARY_PATH": "",
+    "LD_AUDIT": "",
+    "BASH_ENV": "",
+    "ENV": "",
+    "SHELLOPTS": "",
+    "PS4": "",
+    "CLAUDE_CODE_SHELL_PREFIX": "",
+    "CLAUDE_CODE_SHELL": "",
+    "PYTHONPATH": "",
+}
+
+EXPECTED = {
+    "strictKnownMarketplaces": [
+        {"source": "directory", "path": SEEDED_MARKETPLACE},
+    ],
+    "allowedMcpServers": [],
+    "allowManagedMcpServersOnly": True,
+    "permissions": {
+        "disableBypassPermissionsMode": "disable",
+    },
+    "forceLoginMethod": "claudeai",
+    "env": {
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+        "DISABLE_AUTOUPDATER": "1",
+        "DISABLE_UPDATES": "1",
+        "DISABLE_TELEMETRY": "1",
+        "DISABLE_ERROR_REPORTING": "1",
+        "HTTPS_PROXY": PROXY,
+        "https_proxy": PROXY,
+        "HTTP_PROXY": PROXY,
+        "http_proxy": PROXY,
+        **HOOK_ENV,
+    },
+    "hooks": {
+        "PreToolUse": [
+            {"matcher": matcher,
+             "hooks": [{"type": "command", "command": GUARD_COMMAND.format(name=name),
+                        "timeout": GUARD_TIMEOUT, "onFailure": "block"}]}
+            for name, _, matcher in GUARD_HOOKS
+        ],
+    },
+}
+
+
+def strict_load(text: str) -> object:
+    """json.loads that refuses duplicate keys and the non-JSON constants NaN and Infinity."""
+    def pairs(items):
+        keys = [k for k, _ in items]
+        dupes = sorted({k for k in keys if keys.count(k) > 1})
+        if dupes:
+            raise ValueError(f"duplicate keys: {dupes}")
+        return dict(items)
+
+    def constant(name):
+        raise ValueError(f"not JSON: {name}")
+
+    return json.loads(text, object_pairs_hook=pairs, parse_constant=constant)
+
+
+@pytest.fixture(scope="module")
+def settings() -> dict:
+    return strict_load(MANAGED.read_text(encoding="utf-8"))
+
+
+def key_paths(node: object, prefix: str = "") -> list[str]:
+    """Every object key in the document, as a dotted path; `env`'s own keys are left out (they
+    are variable names, not settings keys), and so are `hooks`' (event names, checked exactly by
+    test_the_guards_are_registered_exactly)."""
+    out = []
+    if isinstance(node, dict):
+        for k, v in node.items():
+            path = f"{prefix}{k}"
+            out.append(path)
+            if path not in ("env", "hooks"):
+                out += key_paths(v, path + ".")
+    elif isinstance(node, list):
+        for item in node:
+            if isinstance(item, dict):
+                continue  # list entries are values (source objects), not settings keys
+            out += key_paths(item, prefix)
+    return out
+
+
+def scalars(node: object, path: str = "") -> list[tuple[str, object]]:
+    if isinstance(node, dict):
+        return [s for k, v in node.items() for s in scalars(v, f"{path}.{k}" if path else k)]
+    if isinstance(node, list):
+        return [s for i, v in enumerate(node) for s in scalars(v, f"{path}[{i}]")]
+    return [(path, node)]
+
+
+# --- the document ----------------------------------------------------------------------------
+
+
+def test_the_file_is_one_valid_json_object():
+    """UTF-8 without a byte-order mark, strict JSON (no duplicate key, no NaN), one object,
+    ending with a newline. Claude Code drops each entry of a managed file that fails validation
+    and keeps the rest (managed-settings page), so a typo would silently lose a control. The
+    exact-value test below catches that."""
+    raw = MANAGED.read_bytes()
+    assert not raw.startswith(b"\xef\xbb\xbf")
+    text = raw.decode("utf-8")
+    assert text.endswith("\n") and not text.endswith("\n\n")
+    doc = strict_load(text)
+    assert isinstance(doc, dict) and doc
+
+
+def test_strict_load_refuses_duplicates_and_constants():
+    with pytest.raises(ValueError):
+        strict_load('{"env": {}, "env": {}}')
+    with pytest.raises(ValueError):
+        strict_load('{"x": NaN}')
+
+
+def test_every_key_is_a_confirmed_one(settings):
+    """Every key, at every depth outside `env`, is one S0 facts claim 2 confirms, with the value
+    type the docs give. Not one of claim 2's not-keys appears anywhere."""
+    paths = key_paths(settings)
+    unknown = [p for p in paths if p not in CONFIRMED_KEYS]
+    assert unknown == [], f"keys S0 did not confirm: {unknown}"
+    for path in paths:
+        node = settings
+        for part in path.split("."):
+            node = node[part]
+        assert isinstance(node, CONFIRMED_KEYS[path]), (path, node)
+    # A not-key may not appear at any path other than a confirmed one (the bypass key is
+    # confirmed only nested, as permissions.disableBypassPermissionsMode).
+    misplaced = [p for p in paths if p.rsplit(".", 1)[-1] in NOT_KEYS and p not in CONFIRMED_KEYS]
+    assert misplaced == [], misplaced
+    assert "disableBypassPermissionsMode" not in CONFIRMED_KEYS
+    # The variable names are keys only inside env.
+    assert not ({p.rsplit(".", 1)[-1] for p in paths} & ENV_ONLY)
+
+
+def test_values_are_exactly_the_expected_ones(settings):
+    """The whole document equals EXPECTED, and the file's bytes are its canonical form
+    (two-space indent, keys in EXPECTED's order), so every change is a reviewed diff of this
+    test and the file together."""
+    assert settings == EXPECTED
+    assert MANAGED.read_text(encoding="utf-8") == json.dumps(EXPECTED, indent=2) + "\n"
+
+
+def test_the_marketplace_allow_list_is_the_one_seeded_marketplace(settings):
+    """One entry, a `directory` source for the marketplace seeded in the image (S5), by its
+    absolute path. No pattern entry (`hostPattern`, `pathPattern`, a `github` owner wildcard)
+    that could admit a second marketplace, and no network source. An empty list would block
+    the Bulletproof marketplace too; a missing key would allow every marketplace."""
+    entries = settings["strictKnownMarketplaces"]
+    assert len(entries) == 1, entries
+    assert entries[0] == {"source": "directory", "path": SEEDED_MARKETPLACE}
+    path = entries[0]["path"]
+    assert path.startswith("/") and Path(path).as_posix() == path and ".." not in path.split("/")
+    assert "blockedMarketplaces" not in settings
+
+
+SEED = "/opt/bp/claude-seed"
+
+
+def test_the_marketplace_entry_is_where_the_seed_puts_it(settings, tmp_path):
+    """Cross-check of slices S4 and S5 (added with their merge). The managed entry is exactly
+    `{"source": "directory", "path": "/opt/bp/claude-seed/marketplace"}`, and that directory is
+    the one S5's seed holds the marketplace in, by every step that places it:
+    - the image builds the seed at SEED in its builder stage, copies it to the same path in the
+      final stage, and verifies it there (images/workspace/Dockerfile);
+    - build/seed_marketplace.py writes the catalogue at DEST/marketplace/.claude-plugin/
+      marketplace.json and records "marketplace" as the marketplace's path in the manifest
+      (shown by building a seed from the S5 tests' staged trees);
+    - bp-claude-plugins adds SEED/marketplace, with SEED the same constant.
+    A seed moved by one of them and not the managed file would make Claude Code refuse the
+    Bulletproof marketplace itself (strictKnownMarketplaces admits only the listed path)."""
+    assert settings["strictKnownMarketplaces"] == [
+        {"source": "directory", "path": "/opt/bp/claude-seed/marketplace"}]
+    assert SEEDED_MARKETPLACE == f"{SEED}/marketplace"
+
+    joined = re.sub(r"\\\n", " ", dockerfile())
+    built = re.findall(r"seed_marketplace\.py build \S+ (\S+) ", joined)
+    verified = re.findall(r"seed_marketplace\.py verify (\S+) ", joined)
+    copied = re.findall(r"^COPY --from=plugins (\S+) (\S+)$", dockerfile(), re.M)
+    assert built == [SEED] and verified == [SEED], (built, verified)
+    assert (SEED, SEED) in copied, copied
+
+    import sys
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(REPO_ROOT / "build"))
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import seed_marketplace as sm
+    from test_seed_marketplace import plan, stage
+    dest = tmp_path / "claude-seed"
+    sm.build(stage(tmp_path / "src"), dest, plan())
+    assert (dest / "marketplace" / ".claude-plugin" / "marketplace.json").is_file()
+    manifest = json.loads((dest / "manifest.json").read_text())
+    assert manifest["marketplace"]["path"] == "marketplace"
+
+    import ast
+    plugins = (ROOTFS / "opt" / "bp" / "libexec" / "bp-claude-plugins").read_text()
+    consts = {t.id: n.value.value for n in ast.parse(plugins).body if isinstance(n, ast.Assign)
+              for t in n.targets if isinstance(t, ast.Name) and isinstance(n.value, ast.Constant)}
+    assert consts["SEED"] == SEED
+    assert 'os.path.join(settings.seed, "marketplace")' in plugins
+
+
+def test_the_mcp_allow_list_is_empty_and_authoritative(settings):
+    """`allowedMcpServers` is present and empty: no server a user, a project or a plugin adds is
+    allowed (unset would allow every server). `allowManagedMcpServersOnly` is the boolean true,
+    so a user's or project's own allowedMcpServers cannot widen the list. Memory and compliance
+    add their entries with their slices (S12, S11), by `serverCommand` or `serverUrl`, never by
+    `serverName` alone (a name is the label a user picks, so it is not a control)."""
+    assert "allowedMcpServers" in settings
+    assert settings["allowedMcpServers"] == []
+    assert settings["allowManagedMcpServersOnly"] is True
+    assert "deniedMcpServers" not in settings
+
+
+def test_bypass_permissions_mode_is_disabled(settings):
+    """The nested key, with the one value the docs give. Claude Code then rejects
+    --dangerously-skip-permissions. Its exact refusal text is not documented, and the refusal
+    needs a session start, so it is driven in Task 4.6's signed-in run, not here."""
+    assert settings["permissions"] == {"disableBypassPermissionsMode": "disable"}
+    assert "disableBypassPermissionsMode" not in settings
+
+
+def test_login_method_is_the_subscription(settings):
+    """`forceLoginMethod` is "claudeai", the subscription sign-in.
+
+    Stated residual (S0 facts, claim 2, from Anthropic's authentication page): this key does NOT
+    bind the interactive `/login` screen. There, `/login` "pre-selects a claudeai or console
+    method without enforcing it, so even with forceLoginMethod set to claudeai, a developer can
+    still complete a Console login there." So a user who chooses to can still sign in with a
+    Console (metered API) account in the terminal. This file does not prevent that, and no test
+    claims it does. What holds: Claude Code refuses sessions that authenticate with
+    ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN or apiKeyHelper, even when managed settings supply
+    them (same page). The egress list has no Console-only host it could refuse, because
+    platform.claude.com carries the token exchange for both sign-ins (facts claim 8). Task 4.6's
+    signed-in run records which method the screen offers."""
+    assert settings["forceLoginMethod"] == "claudeai"
+    assert "forceLoginOrgUUID" not in settings
+
+
+def test_env_pins_updates_telemetry_and_the_proxy(settings):
+    """The managed `env` block holds exactly what S0 found to be environment variables, not
+    settings keys:
+    - auto-update off: DISABLE_AUTOUPDATER, and DISABLE_UPDATES, which also blocks a manual
+      `claude update` or `claude install` (the binary is on a volume bp cannot write anyway);
+    - non-essential traffic, telemetry and error reporting off. Error reporting is on by default
+      for Pro, Max and Ultra sign-ins, so it is turned off explicitly. Each of these reads any
+      non-empty value as "off";
+    - the egress proxy as a constant, in all four names. Claude Code takes the first one set, in
+      the order https_proxy, HTTPS_PROXY, http_proxy, HTTP_PROXY, and a managed value overrides
+      only the same name in a lower file. So pinning only HTTPS_PROXY would let a user's
+      https_proxy win. A wrong value can only make requests fail: the workspace's networks are
+      internal (open call 7, option a);
+    - (slice S6) HOOK_ENV: what a hook command meets before `env -i` clears it, pinned, so bp's
+      settings `env` cannot choose the hook's shell (PATH) or load code into the shell or into
+      /usr/bin/env (LD_PRELOAD, LD_LIBRARY_PATH, LD_AUDIT, BASH_ENV, ENV, SHELLOPTS with PS4).
+      PYTHONPATH is the spec's sixth; the managed guards run Python with -I, which ignores it,
+      and it is pinned for every other Python a hook or a tool starts.
+    A managed `env` value overrides the same variable from the shell and from every lower
+    settings file (settings-reference page, `env`; S0 facts claim 2)."""
+    env = settings["env"]
+    assert all(isinstance(k, str) and isinstance(v, str) for k, v in env.items()), env
+    for name in ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_AUTOUPDATER",
+                 "DISABLE_UPDATES", "DISABLE_TELEMETRY", "DISABLE_ERROR_REPORTING"):
+        assert env[name] == "1", name
+    for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
+        assert env[name] == PROXY, name
+    assert "NO_PROXY" not in env and "no_proxy" not in env
+    for name, value in HOOK_ENV.items():
+        assert env[name] == value, name
+    # The spec's six (Task 4.7) are all there.
+    assert {"PYTHONPATH", "BASH_ENV", "ENV", "SHELLOPTS", "PS4", "LD_PRELOAD"} <= set(env)
+    # PATH holds only root's system directories, and none bp can write (the image build checks
+    # /usr; /usr/local/bin holds the claude link).
+    assert env["PATH"].split(":") == ["/usr/local/bin", "/usr/bin", "/bin"]
+    # (S6 review) Nothing a lower file sets can wrap or choose the hook's shell.
+    assert env["CLAUDE_CODE_SHELL_PREFIX"] == "" and env["CLAUDE_CODE_SHELL"] == ""
+    assert env["SHELL"] == "/bin/sh"
+    assert set(env) == set(EXPECTED["env"])
+
+
+def test_the_pinned_shell_is_one_the_image_has():
+    """SHELL is pinned to /bin/sh, which busybox provides; busybox is in the workspace's apk
+    lock, the one the build installs exactly (install_wolfi_python.sh refuses any other set)."""
+    lock = (REPO_ROOT / "build" / "wolfi-workspace.lock").read_text()
+    assert re.search(r"^busybox=\S+", lock, re.M), "busybox (/bin/sh) is not in the lock"
+    assert HOOK_ENV["SHELL"] == "/bin/sh"
+
+
+def test_the_proxy_constant_is_the_egress_service():
+    """PROXY names compose's egress service at its gateway's relay port, and the gateway lets
+    the workspace in."""
+    text = (REPO_ROOT / "compose.yaml").read_text()
+    block = re.search(r"^  egress:\n((?:    .*\n|\s*\n)+)", text, re.M)
+    assert block, "compose.yaml has no egress service"
+    forward = re.search(r'BP_GATEWAY_FORWARD: "(\d+):3128"', block.group(1))
+    allow = re.search(r'BP_GATEWAY_ALLOW: "([^"]+)"', block.group(1))
+    assert forward and allow, block.group(1)
+    assert PROXY == f"http://egress:{forward.group(1)}"
+    assert "workspace" in allow.group(1).split(",")
+
+
+def test_no_anthropic_credential_or_endpoint(settings):
+    """Nothing that chooses Anthropic credentials or the API endpoint: no ANTHROPIC_* or
+    CLAUDE_CODE_OAUTH_* variable, no apiKeyHelper, no base URL (subscription sign-in only; a
+    base URL is a variable choosing a host that receives a credential)."""
+    env = settings["env"]
+    assert not [k for k in env if k.upper().startswith(("ANTHROPIC_", "CLAUDE_CODE_OAUTH_"))]
+    text = MANAGED.read_text()
+    for word in ("apiKeyHelper", "ANTHROPIC_", "OAUTH", "BASE_URL", "awsCredentialExport",
+                 "otelHeadersHelper"):
+        assert word not in text, word
+
+
+# Words that name a credential, matched against the words of a key name (camelCase and
+# snake_case split), so "disableBypassPermissionsMode" is not read as "pass".
+SECRET_WORDS = {"pass", "passwd", "password", "passphrase", "secret", "token", "key", "apikey",
+                "auth", "credential", "credentials", "bearer", "cookie", "session", "private"}
+SECRET_VALUE = (
+    re.compile(r"sk-ant-"),
+    re.compile(r"(?i)bearer\s"),
+    re.compile(r"eyJ[A-Za-z0-9_-]{8,}"),           # a JWT
+    re.compile(r"[A-Fa-f0-9]{32,}"),                # a long hex string
+    re.compile(r"[A-Za-z0-9+_-]{32,}={0,2}"),      # a long base64-like run (a path's slashes split it)
+    re.compile(r"://[^/\s:@]+:[^/\s@]+@"),          # user:password in a URL
+)
+
+
+def name_words(name: str) -> set[str]:
+    return {w.lower() for w in re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|[0-9]+", name)}
+
+
+def test_no_secret_looking_value(settings):
+    """No value looks like a credential, and no key that names one carries a value. The file
+    is world-readable by design, so nothing in it may be secret."""
+    for path, value in scalars(settings):
+        leaf = path.rsplit(".", 1)[-1].split("[", 1)[0]
+        if isinstance(value, str):
+            for pattern in SECRET_VALUE:
+                assert not pattern.search(value), (path, pattern.pattern)
+        if name_words(leaf) & SECRET_WORDS:
+            assert value in ("", None, True, False), (path, value)
+    # The detectors themselves.
+    assert name_words("ANTHROPIC_API_KEY") & SECRET_WORDS
+    assert name_words("authToken") & SECRET_WORDS
+    assert not name_words("disableBypassPermissionsMode") & SECRET_WORDS
+    assert all(p.search(v) for p, v in zip(SECRET_VALUE, (
+        "sk-ant-x", "Bearer x", "eyJhbGciOiJI", "a" * 32, "Zm9v" * 8, "http://u:p@h")))
+
+
+def test_the_hooks_lock_is_not_set(settings):
+    """`allowManagedHooksOnly` is confirmed (S0 facts claim 2) and deliberately left unset.
+
+    The brief's rule: set it only if the key exists AND the plugins' own hooks would still load.
+    The second part fails. Under the lock only managed hooks, and hooks of plugins that managed
+    settings force-enable, run (claim 2: "Force-enabled managed plugins still run; user, project
+    and local hooks do not"). The six Bulletproof plugins are installed by bp at user scope
+    (bp-claude-plugins), and force-enabling them (managed `enabledPlugins`) is not a key the
+    facts file confirms. So the lock would silence context-guard's, the conductor's,
+    validation-gate's and governance's own hooks, and narrow the status line to managed settings.
+
+    What that costs, recorded for the owner: bp can add hooks of its own (user, project, local).
+    It cannot remove or disable the managed ones: only managed settings can disable managed
+    hooks (claim 2), so bp's `disableAllHooks: true` leaves them running, and on PreToolUse a
+    deny from any hook wins over an allow (hooks page: deny > defer > ask > allow). Not
+    documented in the facts file: what Claude Code runs when a user hook returns an
+    `updatedInput` rewriting the call that a managed guard saw and passed. Task 4.6 records it.
+
+    disableAllHooks is never set here: in the managed file it would turn off the managed guards."""
+    for key in NOT_SET | NEVER:
+        assert key not in settings, key
+    assert NOT_SET <= set(CONFIRMED_KEYS) and NEVER <= set(CONFIRMED_KEYS)
+
+
+def test_the_guards_are_registered_exactly(settings):
+    """`hooks` holds one event, PreToolUse (the event governance documents for all three guards
+    and S0 facts claims 10 and 12 name), with one entry per guard, in GUARD_HOOKS' order: the
+    matcher governance's README gives it and one command hook. Each hook has exactly the fields
+    `type`, `command`, `timeout` and `onFailure` (claim 12, and the command-hook field table of
+    Anthropic's hooks page; no `args`, which the facts file does not confirm, no `async`, no
+    `if`, no `shell`, no `once`)."""
+    hooks = settings["hooks"]
+    assert list(hooks) == ["PreToolUse"]
+    entries = hooks["PreToolUse"]
+    assert [e["matcher"] for e in entries] == [m for _, _, m in GUARD_HOOKS]
+    for entry, (name, _, matcher) in zip(entries, GUARD_HOOKS, strict=True):
+        assert set(entry) == {"matcher", "hooks"}
+        assert len(entry["hooks"]) == 1
+        hook = entry["hooks"][0]
+        assert list(hook) == ["type", "command", "timeout", "onFailure"]
+        assert hook["type"] == "command"
+        assert hook["command"] == GUARD_COMMAND.format(name=name)
+
+
+def test_every_hook_fails_closed(settings):
+    """`"onFailure": "block"` on every hook in the file, whatever event or entry: a hook that
+    cannot start, crashes or times out then blocks the call instead of letting it through
+    (claim 12: the default is to let it through; the option needs 2.1.295, the pin is
+    2.1.317, checked against components.lock here)."""
+    hooks = [h for entries in settings["hooks"].values() for e in entries for h in e["hooks"]]
+    assert hooks and all(h.get("onFailure") == "block" for h in hooks), hooks
+    lock = (REPO_ROOT / "components.lock").read_text()
+    pinned = re.search(r'^\[tools\.claude-code\]\n(?:.*\n)*?version = "([0-9.]+)"', lock, re.M)
+    assert pinned, "components.lock has no [tools.claude-code] version"
+    assert tuple(map(int, pinned.group(1).split("."))) >= (2, 1, 295), pinned.group(1)
+
+
+def test_each_command_is_a_constant_with_no_variable(settings):
+    """The command is the same constant for every guard but its last word, the launcher's name
+    for it. Claude Code runs it through `sh -c` (hooks page, shell form), so it holds nothing
+    the shell would expand or chain: no `$`, backtick, quote, glob, redirection, `;`, `&`, `|`
+    or newline. Its programs are absolute paths: /usr/bin/env, which clears the environment and
+    sets PATH and LANG; /usr/bin/python3 with -I (no PYTHON* variable, no user site, no script
+    directory on the path), -S (no site module) and -B (no bytecode written); the launcher by
+    its absolute path. No variable chooses the interpreter or the script (the plugin's own hooks
+    take theirs from GOVERNANCE_PYTHON; these do not)."""
+    for entry in settings["hooks"]["PreToolUse"]:
+        command = entry["hooks"][0]["command"]
+        assert not re.search(r"[$`'\"*?\[\]<>;&|\n\\(){}~]", command), command
+        words = command.split(" ")
+        assert words[:6] == ["/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "LANG=C.UTF-8",
+                             "/usr/bin/python3", "-I"]
+        assert words[6:9] == ["-S", "-B", LAUNCHER]
+        assert len(words) == 10 and words[9] in {n for n, _, _ in GUARD_HOOKS}
+        assert "GOVERNANCE_PYTHON" not in command and "CLAUDE_PLUGIN_ROOT" not in command
+
+
+def test_the_registrations_are_the_launchers_guards():
+    """Each name the managed file passes is a row of bp-guard-run's GUARDS table, mapped to the
+    guard file GUARD_HOOKS names, and every row is registered: no guard ships unarmed and no
+    registration names a guard the launcher would refuse."""
+    import ast
+    text = (ROOTFS / LAUNCHER.lstrip("/")).read_text()
+    consts = {t.id: ast.literal_eval(n.value) for n in ast.parse(text).body
+              if isinstance(n, ast.Assign) for t in n.targets if isinstance(t, ast.Name)
+              and isinstance(n.value, (ast.Dict, ast.Constant))}
+    assert consts["GUARDS"] == {name: file for name, file, _ in GUARD_HOOKS}
+    assert consts["PYTHON"] == "/usr/bin/python3" and consts["GUARD_DIR"] == "/opt/bp/guards"
+
+
+def test_the_hook_timeout_outlasts_the_launchers_own(settings):
+    """Claude Code's timeout for each hook (seconds) is longer than the launcher's limit on the
+    guard plus its two reaping waits, so a slow guard is answered by the launcher's own refusal
+    with its reason, not by Claude Code's timeout (which onFailure also turns into a block)."""
+    import ast
+    text = (ROOTFS / LAUNCHER.lstrip("/")).read_text()
+    consts = {t.id: n.value.value for n in ast.parse(text).body if isinstance(n, ast.Assign)
+              for t in n.targets if isinstance(t, ast.Name) and isinstance(n.value, ast.Constant)}
+    limit = consts["TIMEOUT_S"] + 2 * consts["REAP_S"]
+    for entry in settings["hooks"]["PreToolUse"]:
+        timeout = entry["hooks"][0]["timeout"]
+        assert isinstance(timeout, int) and not isinstance(timeout, bool)
+        assert limit < timeout == GUARD_TIMEOUT < 600
+
+
+# --- the image -------------------------------------------------------------------------------
+
+
+def dockerfile() -> str:
+    return (IMAGE / "Dockerfile").read_text()
+
+
+def runs() -> list[str]:
+    joined = re.sub(r"\\\n", " ", dockerfile())
+    out = []
+    for line in joined.splitlines():
+        line = line.strip()
+        if line.startswith("RUN "):
+            out.append(line[4:].strip())
+    return out
+
+
+def managed_step() -> str:
+    steps = [r for r in runs() if MANAGED_PATH in r]
+    assert len(steps) == 1, f"one RUN step must place and check {MANAGED_PATH}: {steps}"
+    return steps[0]
+
+
+def test_the_build_places_it_root_owned_0644_in_a_root_0755_directory():
+    """The rootfs carries the file at the confirmed path (COPY rootfs/ / puts it there). One RUN
+    step sets the owner and modes, then checks them, so a checkout with another umask cannot
+    ship a group-writable file. `/`, `/etc` and `/etc/claude-code` are root 0755 directories
+    and not links. The file is a regular root 0644 file, not a link (Claude Code would follow a
+    link out of the directory, managed-settings page). It is the only entry in the directory
+    (no managed-settings.d/ drop-in, no managed-mcp.json), and it parses as a JSON object."""
+    assert MANAGED.is_file() and not MANAGED.is_symlink()
+    assert [p.name for p in MANAGED.parent.iterdir()] == ["managed-settings.json"]
+    step = managed_step()
+    for want in ("chown 0:0 /etc/claude-code /etc/claude-code/managed-settings.json",
+                 "chmod 0755 /etc/claude-code",
+                 "chmod 0644 /etc/claude-code/managed-settings.json",
+                 '"0:0:755"', '"0:0:644"', "-L", "-f",
+                 'ls -A /etc/claude-code)" = managed-settings.json',
+                 "json.load", "exit 1"):
+        assert want in step, want
+    for d in ("/ ", "/etc ", "/etc/claude-code"):
+        assert d in step, d
+    assert "COPY rootfs/ /" in dockerfile()
+
+
+def test_nothing_else_in_the_image_defines_claude_code_settings():
+    """Managed settings outrank user and project settings, but a second managed source would
+    merge with this one. A managed-settings.d/ drop-in or a managed-mcp.json adds entries, and
+    managed-mcp.json servers skip the allow-list. A user or project settings file in the image
+    would also be confusing. So the rootfs holds no other managed-settings*, managed-mcp.json,
+    .claude directory, .claude.json, .mcp.json, settings.json or settings.local.json. The build
+    step checks the same thing in the built image: the system directory, and the user and
+    project places Claude Code reads (/home, /root, /data, /work, and any .claude directory).
+    The Dockerfile has no ENV instruction, so the image sets no variable (CLAUDE_CONFIG_DIR, a
+    proxy, an Anthropic variable) under the managed env."""
+    banned = {".claude", ".claude.json", ".mcp.json", "managed-mcp.json", "managed-settings.d",
+              "settings.json", "settings.local.json"}
+    found = []
+    for p in ROOTFS.rglob("*"):
+        rel = "/" + p.relative_to(ROOTFS).as_posix()
+        if p.name in banned or (p.name.startswith("managed-settings") and rel != MANAGED_PATH):
+            found.append(rel)
+    assert found == [], found
+    assert [p for p in ROOTFS.rglob("*") if "claude-code" in p.parts and p.is_file()] == [MANAGED]
+    words = [line.split(None, 1)[0].upper() for line in dockerfile().splitlines()
+             if line.strip() and not line.lstrip().startswith("#") and not line.startswith(" ")]
+    assert "ENV" not in words
+    step = managed_step()
+    for want in ("-name .claude", "-name .claude.json", "-name .mcp.json",
+                 "-name managed-mcp.json", "-name 'managed-settings*'",
+                 "/home", "/root", "/data", "/work", "-name settings.json",
+                 "-name settings.local.json"):
+        assert want in step, want
+
+
+# The plugin seed's files (slice S5) that carry a name the search refuses and are not settings
+# sources. Found when S4 and S5 were merged: the merged image failed this very step.
+KNOWN_SEED_FILES = (
+    # context-guard's own MCP declaration, a plugin component; the managed MCP allow-list
+    # (allowedMcpServers, allowManagedMcpServersOnly) governs it like any other server.
+    "/opt/bp/claude-seed/marketplace/plugins/context-guard/.mcp.json",
+    # governance's test fixtures (its change_impact and scripts suites ship whole).
+    "/opt/bp/claude-seed/marketplace/plugins/governance/change_impact/tests/fixtures/"
+    "managed-settings.sample.json",
+    "/opt/bp/claude-seed/marketplace/plugins/governance/change_impact/tests/fixtures/"
+    "managed-settings.workstation-2.sample.json",
+    "/opt/bp/claude-seed/marketplace/plugins/governance/scripts/tests/fixtures/"
+    "managed-settings.pre-hardening.json",
+)
+
+
+def test_the_settings_search_excepts_exactly_the_known_seed_files():
+    """The image-wide search for other settings sources lets through exactly KNOWN_SEED_FILES
+    and nothing else: each named by its full path (no pattern, no directory), each inside the
+    root-owned seed, each a plugin's .mcp.json at a plugin root or a managed-settings*.json under
+    a tests/fixtures directory, and each required to exist as a regular file (so the list fails
+    the build instead of going stale when a governance bump moves one). Every other hit still
+    fails the build."""
+    step = managed_step()
+    m = re.search(r'seedp=(\S+); +known="([^"]*)"', step)
+    assert m, "the step names its known seed files in one list"
+    seedp, listed = m.group(1), m.group(2).split()
+    assert seedp == "/opt/bp/claude-seed/marketplace/plugins"
+    paths = tuple(p.replace("$seedp", seedp) for p in listed)
+    assert paths == KNOWN_SEED_FILES
+    for p in paths:
+        assert "*" not in p and "?" not in p and ".." not in p.split("/"), p
+        rel = p.removeprefix(seedp + "/").split("/")
+        name = rel[-1]
+        assert (len(rel) == 2 and name == ".mcp.json") or (
+            name.startswith("managed-settings") and name.endswith(".json")
+            and rel[-3:-1] == ["tests", "fixtures"]), p
+    assert 'for k in $known; do [ -f "$k" ] && [ ! -L "$k" ]' in step
+    assert 'grep -vxF "$k"' in step
+    assert '[ -z "$other" ] || { echo "another Claude Code settings source: $other"' in step
+
+
+def test_the_image_users_cannot_write_it():
+    """Root-owned with group root and no group or world write bit, in root 0755 directories up
+    to /, so none of the image's users (bpstate 7300, bp 7400, claude-install 7401) can change,
+    replace, rename or add beside it. The image's user check (no file under /opt/bp or /usr
+    writable by them) is extended in the same step to /etc/claude-code."""
+    step = managed_step()
+    for uid in ("7300", "7400", "7401"):
+        assert uid in step, uid
+    assert "-perm -0002" in step and "-perm -0020" in step
