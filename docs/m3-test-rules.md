@@ -525,7 +525,9 @@ offline test here was seen failing on the old Caddyfile (8 failed, 189 passed, i
 `test_bphome_gate.py` and `test_a2a_gateway_runtime.py`) and passing on the new one. The
 existing container tests that call the four services through the front door already sign in
 (`wait_healthy` completes setup and calls `login` since Task 3.2), so none of them needed a
-session added; each keeps every check and adds the request without one.
+session added; each keeps every check and adds the request without one. No image was built and
+no container test was run on this branch: the container tests named here were edited to match
+and are run by the conductor under the suite lock.
 
 ### Changed
 
