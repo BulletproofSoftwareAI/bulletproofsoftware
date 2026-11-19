@@ -197,6 +197,10 @@ def test_the_terminal_without_claude_code_is_the_one_light_amber_by_design():
     # the terminal waits for init only and starts without Claude Code: amber by design too.
     assert ch.expected_amber(terminal_config(1, waits=False)) == ch.EXPECTED_AMBER
     assert ch.expected_amber(terminal_config(0, waits=False)) == ch.EXPECTED_AMBER
+    # A model without claude-install (build/measure.py's tests) expects nothing amber, as before.
+    no_installer = terminal_config(1, waits=False)
+    del no_installer["services"]["claude-install"]
+    assert ch.expected_amber(no_installer) == {}
     for health in ("starting", "unhealthy"):
         assert ch.stack_problems(scaled, rows + [_row("workspace", "running", health)]) == []
     problems = ch.stack_problems(scaled, rows + [_row("workspace", "running", "healthy")])

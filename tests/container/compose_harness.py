@@ -145,11 +145,12 @@ def expected_amber(config: dict) -> dict[str, str]:
     the terminal's (EXPECTED_AMBER) when no installer run precedes it, that is when
     claude-install is scaled to 0 (compose.test.yaml) or the terminal does not wait for
     claude-install to complete (compose.egress-fixtures.yaml, whose claude-install is a paused
-    caller that never installs: container suite m38-s44); none otherwise."""
+    caller that never installs: container suite m38-s44); none otherwise, and none in a model
+    without both services (build/measure.py's tests build one)."""
     services = config.get("services", {})
-    if "workspace" not in services:
+    if "workspace" not in services or "claude-install" not in services:
         return {}
-    installer = services.get("claude-install") or {}
+    installer = services["claude-install"] or {}
     waits = ((services["workspace"].get("depends_on") or {}).get("claude-install") or {}).get(
         "condition") == "service_completed_successfully"
     if installer.get("scale") == 0 or not waits:
