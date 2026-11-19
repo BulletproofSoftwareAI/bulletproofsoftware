@@ -114,15 +114,21 @@ VOLUME_OWNERS_TABLE = (REPO_ROOT / "images" / "init" / "rootfs" / "opt" / "bp" /
 # What may start on older data before its backup (tests/unit/test_compose_config.py,
 # BEFORE_THE_GATE): the two stores that backup reads, after pre-init, which runs no step.
 EARLY_STORES = {"postgres": "postgres-data", "qdrant": "qdrant-data"}
+# Services with no volume, which the gate leaves alone (test_compose_config.py's gate test
+# covers every service that mounts a volume): egress (Task 4.10, merged from main) holds no
+# secret and keeps nothing on disk, and waits for nothing, so it may be up whatever the
+# data's version. The tests below leave it out of what they count as started.
+NO_DATA = {"egress"}
 
 
 def volume_owners() -> dict[str, str]:
-    """Every volume of the stack (all 13: tests/unit/test_compose_config.py pins the table to
-    compose.yaml's volumes), each with the owner it is read as."""
+    """Every volume of the stack (all 14, main's claude-code of Task 4.1 included:
+    tests/unit/test_compose_config.py pins the table to compose.yaml's volumes), each with the
+    owner it is read as."""
     rows = [line.split() for line in VOLUME_OWNERS_TABLE.read_text().splitlines()
             if line.strip() and not line.lstrip().startswith("#")]
     owners = {row[0]: f"{row[1]}:{row[2]}" for row in rows}
-    assert len(owners) == 13, owners
+    assert len(owners) == 14, owners
     return owners
 
 # The test-only migrations (failed-migration test), written into the state volume as 7000.
@@ -252,7 +258,7 @@ def test_upgrade_from_previous_tag_keeps_data(stack_factory, previous_image):
         f"backups volume first; docs/backup.md, \"Upgrades\"). If that was the command, its "
         f"backup failed: {UPGRADE_LOGS}"]
     running = {str(r.get("Service")) for r in stack.ps() if r.get("State") == "running"}
-    assert running == set(EARLY_STORES), stack.ps()
+    assert running - NO_DATA == set(EARLY_STORES), stack.ps()
     after_plain = snapshot(stack, skip=EARLY_STORES.values())
     assert after_plain == {v: h for v, h in before.items() if v not in EARLY_STORES.values()}
     assert state(stack)["version"] == f"{PREV_VERSION}\n"
@@ -361,7 +367,7 @@ def test_downgrade_refused_and_data_untouched(stack_factory, previous_image):
     image: pre-init, the first one-shot, refuses before it touches anything, with one line
     naming both versions and what to do, and nothing else starts, because everything waits
     for it (the stores directly, everything else through init). Every volume of the stack,
-    all 13, is as it was, byte for byte and to the nanosecond of every entry's modification
+    all 14, is as it was, byte for byte and to the nanosecond of every entry's modification
     time (review 1, finding 8), and this build starts on it again."""
     stack = stack_factory()
     stack.wait_healthy()
@@ -380,7 +386,8 @@ def test_downgrade_refused_and_data_untouched(stack_factory, previous_image):
         f"Start it with version {dev_version()} or later, or restore into fresh volumes a "
         f"backup that version {PREV_VERSION} wrote (docs/backup.md, \"Upgrades\")"]
     rows = stack.ps()
-    assert [r.get("Service") for r in rows if r.get("State") == "running"] == [], rows
+    assert [r.get("Service") for r in rows
+            if r.get("State") == "running" and r.get("Service") not in NO_DATA] == [], rows
     assert {r.get("Service") for r in rows if r.get("State") == "exited"} == {"pre-init"}, rows
     assert snapshot(stack) == before
 
@@ -429,7 +436,7 @@ def test_go_back_while_the_stores_load_starts_nothing_on_the_data(stack_factory,
         f"{dev_version()}; nothing was changed and nothing else starts. Finish the restore "
         f"with: {RESTORE_STORES}"]
     running = {str(r.get("Service")) for r in b.ps() if r.get("State") == "running"}
-    assert running == set(EARLY_STORES), b.ps()
+    assert running - NO_DATA == set(EARLY_STORES), b.ps()
     assert states(b).get("firststart") in (None, "created"), b.ps()
     assert state(b)["version"] is None
     # Review rounds 1 and 2 of the follow-ups: restore-store-steps reads which archive is

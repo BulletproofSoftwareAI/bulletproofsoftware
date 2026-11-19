@@ -1,18 +1,60 @@
-# bulletproofsoftware-workspace: the workspace container (Task 1.8).
+# bulletproofsoftware-workspace: the workspace container (Task 1.8) and the Claude Code installer
+# one-shot (Task 4.1, Milestone 4 slice S3).
 #
-# Build: docker compose --env-file dev.env build workspace (compose passes the repo's
-# build/ folder as the named context "bpbuild"). By hand:
-#   docker buildx build --build-context bpbuild=build images/workspace
+# Build: docker compose --env-file dev.env build workspace (compose passes the repo's build/
+# folder as the named context "bpbuild" and images/python-services/rootfs as "bpgateway"). By hand:
+#   docker buildx build --build-context bpbuild=build \
+#     --build-context bpgateway=images/python-services/rootfs images/workspace
 #
-# In this build it runs one process, bp-project-state, the project-state exporter
-# (plan Revision 6, calls 2, 15, 16 and 19): it reads /work (the "work" volume,
-# mounted read-only) as its own user, uid 7300, and serves a small summary of the
-# newest conductor run to -front only. Milestone 4 fills this container with Claude
-# Code, the plugins and the terminal (docs/design.md, docs/dashboard.md).
+# Two containers run this image:
+# - workspace runs bp-project-state, the project-state exporter (plan Revision 6, calls 2, 15,
+#   16 and 19): it reads /work (the "work" volume, mounted read-only) as its own user, uid 7300,
+#   and serves a small summary of the newest conductor run to -front only. That is still its one
+#   process: the terminal (bp, uid 7400) and the exporter's move under stack-gateway are later
+#   slices of Milestone 4 (S9 and S8; docs/design.md, docs/dashboard.md).
+# - claude-install (compose's one-shot, uid 7401; spec M4, open call N2) runs
+#   /opt/bp/libexec/bp-claude-install, which downloads the Claude Code release pinned in
+#   /opt/bp/etc/claude-code.lock (the image's copy of components.lock [tools.claude-code])
+#   through egress and installs it into the claude-code volume at /opt/claude-code. The image
+#   itself carries no Claude Code: the build fails if any regular file named claude is in it
+#   (tests/container/test_workspace_claude_install.py checks every layer).
 #
-# Base and Python: the same steps as images/init (one Wolfi base digest and one
-# Python runtime for every role image; docs/base-images.md). The exporter and its
-# health check use the standard library only.
+# Base and Python: the same steps as images/init (one Wolfi base digest and one Python runtime
+# for every role image; docs/base-images.md), from the workspace's own apk lock,
+# build/wolfi-workspace.lock, which pins that runtime and, from later slices, the terminal's
+# tools. The exporter, its health check and the installer use the standard library only.
+
+# --- Task 4.2 (M4 slice S5): the plugin seed and governance's venv, built here --------------
+# Stage the components first (git-ignored .build/components, the named context "bpcomponents"):
+#   for c in marketplace conductor-kernel conductor-dev context-guard governance orchestrator \
+#     validation-gate; do python3 build/stage_component.py "$c"; done
+# build/seed_marketplace.py refuses a staged commit, a plugin manifest or a marketplace
+# catalogue that disagrees with components.lock (through build/components/claude-seed.json,
+# its plan, which tests/unit/test_seed_marketplace.py keeps equal to the lock) and writes
+# /opt/bp/claude-seed; governance.sh builds the venv (pip lives only in this stage).
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:d69a74aa929a006d05880a9287fbbf89aa278d55d7239955331f239122824ba6 AS plugins
+
+ARG TARGETARCH
+RUN --mount=type=bind,from=bpbuild,source=check_arch.sh,target=/tmp/bp-build/check_arch.sh \
+    sh /tmp/bp-build/check_arch.sh
+
+RUN --mount=type=bind,from=bpbuild,source=install_wolfi_python.sh,target=/tmp/bp-build/install_wolfi_python.sh \
+    --mount=type=bind,from=bpbuild,source=wolfi-workspace.lock,target=/tmp/bp-build/wolfi-workspace.lock \
+    sh /tmp/bp-build/install_wolfi_python.sh /tmp/bp-build/wolfi-workspace.lock
+
+# governance at the components.lock commit (tests/build/test_claude_seed_build.py ties this pin
+# to the lock and to the seed plan; governance.sh refuses any other staged commit).
+ARG GOVERNANCE_COMMIT=bb6a65dc16bdf7c68a5fcd04c00baf9570989287
+RUN --mount=type=bind,from=bpcomponents,target=/tmp/bp-src \
+    --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
+    umask 022 \
+ && mkdir -p /opt/bp \
+ && python3 -I -B /tmp/bp-build/seed_marketplace.py build /tmp/bp-src /opt/bp/claude-seed \
+      /tmp/bp-build/components/claude-seed.json \
+ && sh /tmp/bp-build/components/governance.sh /tmp/bp-src/governance /opt/bp/governance \
+      "$GOVERNANCE_COMMIT" /tmp/bp-build
+# --- end of Task 4.2's builder stage ----------------------------------------------------------
+
 FROM cgr.dev/chainguard/wolfi-base:latest@sha256:d69a74aa929a006d05880a9287fbbf89aa278d55d7239955331f239122824ba6
 
 # The architecture guard runs first: the build stops on anything but amd64 or
@@ -21,11 +63,11 @@ ARG TARGETARCH
 RUN --mount=type=bind,from=bpbuild,source=check_arch.sh,target=/tmp/bp-build/check_arch.sh \
     sh /tmp/bp-build/check_arch.sh
 
-# Python 3.14 at exactly the locked package versions; the build fails if the
+# Python 3.14 and every other package at exactly the locked versions; the build fails if the
 # installed package set differs from the lock in any way.
 RUN --mount=type=bind,from=bpbuild,source=install_wolfi_python.sh,target=/tmp/bp-build/install_wolfi_python.sh \
-    --mount=type=bind,from=bpbuild,source=wolfi-python.lock,target=/tmp/bp-build/wolfi-python.lock \
-    sh /tmp/bp-build/install_wolfi_python.sh /tmp/bp-build/wolfi-python.lock
+    --mount=type=bind,from=bpbuild,source=wolfi-workspace.lock,target=/tmp/bp-build/wolfi-workspace.lock \
+    sh /tmp/bp-build/install_wolfi_python.sh /tmp/bp-build/wolfi-workspace.lock
 
 # No package installer at runtime. Wolfi's Python carries ensurepip and its
 # bundled pip wheel (/usr/share/python-wheels, from py3-pip-wheel); they are
@@ -45,10 +87,53 @@ RUN set -eu; py=/usr/lib/python3.14; \
       -o -name '*.whl' \) -not -path '/proc/*' -not -path '/sys/*' 2>/dev/null); \
     if [ -n "$left" ]; then echo "left behind: $left" >&2; exit 1; fi
 
-# The exporter's own user. Its secret group (7006, project-state) comes from compose
-# group_add; /work is read through the volume's group (volume-owners: work 7400 7300).
+# The image's users, each uid = gid:
+# - bpstate 7300, the exporter's. Its secret group (7006, project-state) comes from compose
+#   group_add; /work is read through the volume's group (volume-owners: work 7400 7300).
+# - bp 7400, the terminal's (Milestone 4; it owns /work). Its home is the workspace-home volume
+#   of the terminal's slice (S9), so it is not created here.
+# - claude-install 7401, the installer's: it owns the claude-code volume (volume-owners:
+#   claude-code 7401 7401 0750), which the terminal will read through group 7401 only.
 RUN addgroup -S -g 7300 bpstate \
- && adduser -S -D -H -u 7300 -G bpstate -h /nonexistent -s /sbin/nologin bpstate
+ && adduser -S -D -H -u 7300 -G bpstate -h /nonexistent -s /sbin/nologin bpstate \
+ && addgroup -S -g 7400 bp \
+ && adduser -S -D -H -u 7400 -G bp -h /home/bp -s /sbin/nologin bp \
+ && addgroup -S -g 7401 claude-install \
+ && adduser -S -D -H -u 7401 -G claude-install -h /nonexistent -s /sbin/nologin claude-install
+
+# stack-gateway, its self-check and run-bounded, from the -python-services image's rootfs
+# through the named context bpgateway, so there is one source (spec M4, section 1.2; the Node
+# image does the same). Not that image's healthcheck: /opt/bp/bin/healthcheck stays the
+# exporter's until the exporter runs under the gateway (slice S8). Nothing runs them yet.
+COPY --from=bpgateway opt/bp/libexec/stack-gateway /opt/bp/libexec/stack-gateway
+COPY --from=bpgateway opt/bp/libexec/stack-gateway-check /opt/bp/libexec/stack-gateway-check
+COPY --from=bpgateway opt/bp/libexec/run-bounded /opt/bp/libexec/run-bounded
+
+# --- Task 4.2 (M4 slice S5): the plugin seed and governance's venv ---------------------------
+# /opt/bp/claude-seed: the Bulletproof marketplace (marketplace/, catalogue name "bulletproof")
+# with the six release-one plugins at their locked tags under marketplace/plugins/<name>/, each
+# listed by the relative source ./plugins/<name>, which Claude Code loads in place from a
+# marketplace added from a local directory; and manifest.json, every file's SHA-256 and mode.
+# The check below proves it is exactly that, root's, with nothing writable by group or others
+# and no link (the ownership check further down covers the terminal's uid 7400 too).
+# /opt/bp/libexec/bp-claude-plugins (rootfs) adds the marketplace and installs the six as bp,
+# offline; the terminal's start (slice S9) runs it. /opt/bp/governance/venv: governance's
+# Python packages, hash-pinned; /usr/local/governance-venv, the path governance's hooks try
+# without any variable, is a link to it.
+COPY --from=plugins /opt/bp/claude-seed /opt/bp/claude-seed
+COPY --from=plugins /opt/bp/governance /opt/bp/governance
+RUN --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
+    set -eu; \
+    python3 -I -B /tmp/bp-build/seed_marketplace.py verify /opt/bp/claude-seed \
+      /tmp/bp-build/components/claude-seed.json; \
+    mkdir -p /usr/local; \
+    ln -s /opt/bp/governance/venv /usr/local/governance-venv; \
+    /usr/local/governance-venv/bin/python3 -I -B -c 'import httpx, numpy, qdrant_client, yaml; \
+print("governance venv: yaml", yaml.__version__, "httpx", httpx.__version__, "numpy", numpy.__version__)'; \
+    left=$(find /opt/bp/governance /opt/bp/claude-seed \( -name pip -o -name 'pip[0-9]*' \
+      -o -name 'pip-*' -o -name 'setuptools*' -o -name '*.whl' \) -print); \
+    if [ -n "$left" ]; then echo "left behind: $left" >&2; exit 1; fi
+# --- end of Task 4.2's block ------------------------------------------------------------------
 
 COPY rootfs/ /
 
@@ -63,6 +148,130 @@ RUN set -eu; \
       || { echo "BP_VERSION must be x.y.z or x.y.z-tag (dev.env has the development value)" >&2; exit 1; }; \
     mkdir -p /opt/bp/etc; printf '%s\n' "$BP_VERSION" > /opt/bp/etc/version; \
     chmod 0644 /opt/bp/etc/version
+
+# The claude-code volume's mount point, with the volume's owner and mode (volume-owners): a
+# fresh volume takes them from the first container that mounts it, init or claude-install.
+# /usr/local/bin/claude is the terminal's way to the installed binary; it dangles until
+# claude-install has run.
+RUN install -d -o 7401 -g 7401 -m 0750 /opt/claude-code \
+ && mkdir -p /usr/local/bin \
+ && ln -s /opt/claude-code/current/claude /usr/local/bin/claude
+
+# The pin is the image's and nobody else's: root 0644, a regular file, not a link, and the
+# installer's own reader accepts it for this architecture, so an image with a lock the
+# installer would refuse cannot be built.
+RUN set -eu; lock=/opt/bp/etc/claude-code.lock; \
+    [ -f "$lock" ] && [ ! -L "$lock" ] || { echo "$lock is not a regular file" >&2; exit 1; }; \
+    [ "$(stat -c '%u:%g:%a' "$lock")" = "0:0:644" ] || { echo "$lock is not root 0644" >&2; exit 1; }; \
+    [ "$(stat -c '%u:%g:%a' /opt/bp/libexec/bp-claude-install)" = "0:0:755" ] \
+      || { echo "bp-claude-install is not root 0755" >&2; exit 1; }; \
+    python3 -I -B -c 'import importlib.machinery as m, importlib.util as u, os, sys; \
+l = m.SourceFileLoader("bp_claude_install", "/opt/bp/libexec/bp-claude-install"); \
+c = u.module_from_spec(u.spec_from_loader("bp_claude_install", l)); \
+sys.modules["bp_claude_install"] = c; l.exec_module(c); \
+machine = {"amd64": "x86_64", "arm64": "aarch64"}[sys.argv[1]]; \
+assert os.uname().machine == machine, ("TARGETARCH", sys.argv[1], "runs on", os.uname().machine); \
+p = c.read_lock("/opt/bp/etc/claude-code.lock", machine, 0); \
+assert p.arch == sys.argv[1], p; \
+print("claude-code lock:", p.version, p.platform, p.size, "bytes, sha256", p.sha256)' "$TARGETARCH"
+
+# Claude Code's managed settings (Task 4.7, M4 slice S4): /etc/claude-code/managed-settings.json,
+# the Linux system path (S0 facts, claim 1), placed by COPY rootfs/ above. Managed settings rank
+# above every user, project, local and --settings value, so the terminal's user bp (7400) cannot
+# override the policy that limits it: one marketplace, no MCP server it adds itself, no bypass
+# mode, the subscription sign-in, and the managed env (tests/unit/test_managed_settings.py pins
+# the content). Slice S6 adds the managed hooks to this same file. The file and every directory
+# up to / are root's and nobody else can write them. The build fails if any of them is a link,
+# if a second managed source (managed-settings.d/, managed-mcp.json) or a user or project
+# settings file is in the image, or if the file is not one JSON object.
+# Four files in the plugin seed (S5) carry a searched name and are not settings sources; each is
+# named exactly and must exist, so the list cannot hide a fifth or outlive a governance bump:
+# context-guard's .mcp.json is that plugin's own MCP declaration (a plugin component, governed by
+# the managed MCP allow-list above, not a user or project file), and the three
+# managed-settings*.json are test fixtures of governance's change_impact and scripts suites,
+# inert data in the root-owned seed (S5's governance.files ships those suites whole).
+RUN set -eu; f=/etc/claude-code/managed-settings.json; \
+    seedp=/opt/bp/claude-seed/marketplace/plugins; \
+    known="$seedp/context-guard/.mcp.json \
+      $seedp/governance/change_impact/tests/fixtures/managed-settings.sample.json \
+      $seedp/governance/change_impact/tests/fixtures/managed-settings.workstation-2.sample.json \
+      $seedp/governance/scripts/tests/fixtures/managed-settings.pre-hardening.json"; \
+    for k in $known; do [ -f "$k" ] && [ ! -L "$k" ] \
+      || { echo "$k, a known seed file, is not a regular file" >&2; exit 1; }; done; \
+    chown 0:0 /etc/claude-code /etc/claude-code/managed-settings.json; \
+    chmod 0755 /etc/claude-code; chmod 0644 /etc/claude-code/managed-settings.json; \
+    for p in / /etc /etc/claude-code; do \
+      [ -d "$p" ] && [ ! -L "$p" ] && [ "$(stat -c '%u:%g:%a' "$p")" = "0:0:755" ] \
+        || { echo "$p is not a root 0755 directory" >&2; exit 1; }; \
+    done; \
+    [ -f "$f" ] && [ ! -L "$f" ] && [ "$(stat -c '%u:%g:%a' "$f")" = "0:0:644" ] \
+      || { echo "$f is not a regular root 0644 file" >&2; exit 1; }; \
+    [ "$(ls -A /etc/claude-code)" = managed-settings.json ] \
+      || { echo "/etc/claude-code holds more than the managed file" >&2; exit 1; }; \
+    python3 -I -B -c 'import json, sys; d = json.load(open(sys.argv[1], encoding="utf-8")); \
+assert isinstance(d, dict) and d, "the managed file is not a JSON object"' "$f"; \
+    other=$(find / -xdev \( -name .claude -o -name .claude.json -o -name .mcp.json \
+        -o -name managed-mcp.json -o -name 'managed-settings*' \) \
+        -not -path '/proc/*' -not -path '/sys/*' ! -path "$f") \
+      || { echo "the settings search failed" >&2; exit 1; }; \
+    for k in $known; do other=$(printf '%s\n' "$other" | grep -vxF "$k" || true); done; \
+    [ -z "$other" ] || { echo "another Claude Code settings source: $other" >&2; exit 1; }; \
+    for top in /home /root /data /work; do \
+      [ -e "$top" ] || continue; \
+      s=$(find "$top" -xdev \( -name settings.json -o -name settings.local.json \)) \
+        || { echo "the settings search failed" >&2; exit 1; }; \
+      [ -z "$s" ] || { echo "a user or project settings file: $s" >&2; exit 1; }; \
+    done; \
+    for uid in 7300 7400 7401; do \
+      w=$(find /etc/claude-code \( -user "$uid" -o -perm -0002 -o \( -group "$uid" -perm -0020 \) \)) \
+        || { echo "the owner search failed" >&2; exit 1; }; \
+      [ -z "$w" ] || { echo "uid $uid can change $w" >&2; exit 1; }; \
+    done
+
+# --- Task 4.8 (M4 slice S6): governance's guards, armed from the managed settings -------------
+# /opt/bp/guards: root-owned copies of governance's three PreToolUse guards
+# (destructive_action_guard.py, credential_write_guard.py, secret_output_guard.py) and the two
+# files they load beside them (redact-secrets.py, text_masking.py), taken here from the staged
+# component at its components.lock commit (never a copy kept in this repo), outside the plugin
+# tree. The managed file above starts each through /opt/bp/libexec/bp-guard-run (rootfs) with one
+# constant command and "onFailure": "block"; the launcher clears the environment, uses a constant
+# interpreter and turns any failure of a guard into a refusal (spec open call N4, option a).
+# build/managed_guards.py install refuses a staged commit that is not the lock's; verify refuses
+# a copy whose SHA-256 differs from the staged file or the seed's, an extra or missing file, a
+# guard, launcher or directory up to / that is not root's with the exact mode (0644, 0755, 0755)
+# or is a link, a launcher whose constants name another interpreter, directory or guard, and a
+# managed hook list that does not start exactly the launcher's guards with the matcher
+# governance's guards/README.md documents for each, and a managed env that does not pin the
+# hooks' shell variables (PATH, SHELL, CLAUDE_CODE_SHELL, CLAUDE_CODE_SHELL_PREFIX, the loader's).
+RUN --mount=type=bind,from=bpcomponents,source=governance,target=/tmp/bp-governance \
+    --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
+    set -eu; \
+    chown 0:0 /opt/bp/libexec/bp-guard-run; chmod 0755 /opt/bp/libexec/bp-guard-run; \
+    python3 -I -B /tmp/bp-build/managed_guards.py install /tmp/bp-governance / \
+      /tmp/bp-build/components/claude-seed.json; \
+    python3 -I -B /tmp/bp-build/managed_guards.py verify /tmp/bp-governance / \
+      /tmp/bp-build/components/claude-seed.json
+# --- end of Task 4.8's block ------------------------------------------------------------------
+
+# No Claude Code in the image: no regular file named claude anywhere, and the one entry of
+# that name is the link above. Nothing under /opt/bp or /usr is writable by the image's users
+# (not by owner, group or world), so neither the exporter, the terminal nor the installer can
+# change a program the others run.
+RUN set -eu; \
+    found=$(find / -xdev -name claude -not -path '/proc/*' -not -path '/sys/*') \
+      || { echo "the claude search failed" >&2; exit 1; }; \
+    [ "$found" = /usr/local/bin/claude ] && [ -L /usr/local/bin/claude ] \
+      && [ "$(readlink /usr/local/bin/claude)" = /opt/claude-code/current/claude ] \
+      || { echo "unexpected entries named claude: $found" >&2; exit 1; }; \
+    files=$(find / -xdev -type f -name claude -not -path '/proc/*' -not -path '/sys/*'); \
+    [ -z "$files" ] || { echo "a file named claude is in the image: $files" >&2; exit 1; }; \
+    [ -z "$(ls -A /opt/claude-code)" ] || { echo "/opt/claude-code is not empty" >&2; exit 1; }; \
+    for uid in 7300 7400 7401; do \
+      writable=$(find /opt/bp /usr -xdev \( -user "$uid" -o -perm -0002 \
+        -o \( -group "$uid" -perm -0020 \) \) ! -type l) \
+        || { echo "the ownership search failed" >&2; exit 1; }; \
+      if [ -n "$writable" ]; then echo "writable by $uid: $writable" >&2; exit 1; fi; \
+    done
 
 USER 7300:7300
 ENTRYPOINT ["/opt/bp/libexec/bp-project-state"]

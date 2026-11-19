@@ -142,7 +142,9 @@ def test_the_saved_rows_are_what_the_plan_names():
         "valkey", "firststart", "a2a-gateway", "front", "backup", "docs-portal",
         "memory-setup", "memory-dashboard", "ollama-relay",
         # Task 8.1, review 1: init's twin, whose secrets the init row saves.
-        "pre-init"}
+        "pre-init",
+        # Milestone 4 (main): egress keeps nothing; claude-install's volume is reinstalled.
+        "egress", "claude-install"}
 
 
 def volume_mounts(spec: dict) -> dict[str, tuple[str, bool]]:

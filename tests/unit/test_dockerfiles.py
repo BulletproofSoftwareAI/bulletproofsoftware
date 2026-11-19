@@ -111,8 +111,16 @@ def test_only_a_builder_stage_may_use_the_build_platform(arg, final, ok):
 
 
 WOLFI = re.compile(r"^cgr\.dev/chainguard/wolfi-base:latest@sha256:[0-9a-f]{64}$")
-PY_INSTALL = ("sh /tmp/bp-build/install_wolfi_python.sh /tmp/bp-build/wolfi-python.lock",
-              "source=install_wolfi_python.sh", "source=wolfi-python.lock")
+# Each role's apk lock: the one Python runtime (wolfi-python.lock), or a role lock that pins that
+# same runtime plus the role's own packages (Task 4.1, M4 slice S3: wolfi-workspace.lock, whose
+# superset rule is tests/build/test_wolfi_workspace_lock.py).
+ROLE_LOCKS = {"workspace": "wolfi-workspace.lock"}
+
+
+def py_install(role: str) -> tuple[str, ...]:
+    lock = ROLE_LOCKS.get(role, "wolfi-python.lock")
+    return (f"sh /tmp/bp-build/install_wolfi_python.sh /tmp/bp-build/{lock}",
+            "source=install_wolfi_python.sh", f"source={lock}")
 
 
 def test_one_python_base_across_the_roles():
@@ -130,7 +138,7 @@ def test_one_python_base_across_the_roles():
         for stage in stages(role):
             runs = [rest for word, rest in stage if word == "RUN"]
             assert len(runs) >= 2, f"{role}: a stage without the Python install"
-            assert all(n in runs[1] for n in PY_INSTALL), \
+            assert all(n in runs[1] for n in py_install(role)), \
                 f"{role}: the second RUN of every stage must install the locked Python"
 
 

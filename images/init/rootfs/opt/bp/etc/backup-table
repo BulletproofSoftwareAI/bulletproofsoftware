@@ -53,5 +53,8 @@ ollama-relay      none         -            holds no secret and keeps no state; 
 firststart    none             state        first start runs again on the restored stores and its steps are safe to repeat; the archive's manifest records the version
 a2a-gateway   none             -            keeps nothing on disk (jobs are in memory)
 front         none             -            Caddy alone: no volume and no secret
+# Task 4.10 and Task 4.1 (Milestone 4), merged from main.
+egress          none           -            keeps nothing on disk: its allow-list is in the image
+claude-install  none           claude-code  the installed Claude Code: claude-install downloads the pinned release again, from the image's lock, when it finds the volume empty
 # The archives themselves; an archive never holds another archive.
 backup        none             backups      the archives live here

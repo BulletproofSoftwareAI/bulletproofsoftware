@@ -159,6 +159,7 @@ x-init-base: &init-base
     - {type: volume, source: memory-data, target: /mnt/volumes/memory-data, read_only: true}
     - {type: volume, source: work, target: /mnt/volumes/work, read_only: true}
     - {type: volume, source: state, target: /mnt/volumes/state, read_only: true}
+    - {type: volume, source: claude-code, target: /mnt/volumes/claude-code, read_only: true}
     - {type: volume, source: runtime-security-data, target: /mnt/volumes/runtime-security-data, read_only: true}
     - {type: volume, source: compliance-data, target: /mnt/volumes/compliance-data, read_only: true}
     - {type: volume, source: bphome-data, target: /mnt/volumes/bphome-data, read_only: true}
@@ -477,6 +478,25 @@ services:
       - {type: volume, source: secrets, target: /secrets/a2a-gateway, read_only: true, volume: {subpath: a2a-gateway}}
     depends_on: {<<: *after-init}
 
+  # egress (Task 4.10; spec M4, open call 7, option a): the workspace's one way out, in its own
+  # container. Its gateway relays :8180 to the proxy on 127.0.0.1:3128 inside it, for bphome
+  # (the home app's light reads the gateway's :8099; bphome already has its own route out on
+  # edge, Task 3.3), workspace and claude-install (the terminal and the Claude Code installer,
+  # which join only internal networks: agent and install). Caddy relays nothing to egress, so
+  # front is not on its list. The proxy opens CONNECT tunnels to port 443 of the
+  # names in the image's /opt/bp/etc/egress/allow and refuses everything else; its listener,
+  # list and port are constants of the image, so nothing here can move or widen them. It holds
+  # no credential: no secrets directory, no secret group, no volume. It needs nothing init
+  # writes, so it waits for nothing. Only front, bphome, egress and ollama-relay join edge, the one network with a
+  # route out (tests/unit/test_compose_config.py, test_only_egress_and_front_join_a_network_with_outside_access).
+  # Until the slices that attach the installer and the terminal, nothing uses it.
+  egress:
+    <<: *python-service
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-egress
+    user: "7110:7110"
+    environment: {BP_SERVICE: egress, BP_GATEWAY_FORWARD: "8180:3128", BP_GATEWAY_ALLOW: "bphome,workspace,claude-install"}
+    networks: [edge, install, agent]
+
   # runtime-security (Task 2.8) in its own container (plan Revision 8): agent identity,
   # behaviour and threat checks on 127.0.0.1:8093 inside it, reached only through its
   # gateway's relay on :8180, by front (Caddy's /api/runtime-security/*; Task 2.4 adds
@@ -719,9 +739,14 @@ services:
     image: ${BP_WORKSPACE_IMAGE:?use --env-file images.lock for a release or --env-file dev.env for a local build}
     build:
       context: images/workspace
-      # build/check_arch.sh and the Python install, as for every role image.
+      # build/check_arch.sh and the Python install, as for every role image. bpgateway:
+      # stack-gateway's files, the -python-services image's own (one source; Task 4.1).
+      # bpcomponents: the marketplace and the six plugins staged at their components.lock
+      # commits, for the plugin seed and governance's venv (Task 4.2; git-ignored).
       additional_contexts:
         bpbuild: ./build
+        bpgateway: ./images/python-services/rootfs
+        bpcomponents: ./.build/components
       args: *build-args
     container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-workspace
     # bp-project-state, the project-state exporter (Task 1.8; plan Revision 6, calls
@@ -750,6 +775,37 @@ services:
       <<: *health
       # The exporter's own authenticated summary request.
       test: ["CMD", "/opt/bp/bin/healthcheck"]
+
+  # claude-install (Task 4.1, M4 slice S3; spec M4, open call N2, option a): the one-shot that
+  # installs Claude Code at first start; no image carries it. The -workspace image as its own
+  # uid 7401, running /opt/bp/libexec/bp-claude-install: it reads the pin the image carries
+  # (/opt/bp/etc/claude-code.lock, components.lock's [tools.claude-code]), downloads that
+  # release for this architecture from downloads.claude.ai through egress:8180 (one CONNECT
+  # tunnel; install is its only network, so it has no other route), checks its size and
+  # sha256, and installs it into the claude-code volume, which nothing else writes. No
+  # Anthropic install script runs (open call N3, option a), and it never runs the binary. Its
+  # host, proxy, CA file and paths are constants of the image: nothing here (no variable, no
+  # argument, no host entry) can move them, and it holds no credential (no secrets directory,
+  # no secret group). A later start finds the version in place and makes no request. It waits
+  # for init (which gives the empty volume its owner) and for egress, its way out. Nothing
+  # waits for it yet; the terminal will (slice S9). Test stacks scale it to 0
+  # (compose.test.yaml), so no container test downloads the release unless it asks to.
+  claude-install:
+    <<: *hardening
+    image: ${BP_WORKSPACE_IMAGE:?use --env-file images.lock for a release or --env-file dev.env for a local build}
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-claude-install
+    restart: "no"
+    user: "7401:7401"
+    entrypoint: ["/opt/bp/libexec/bp-claude-install"]
+    tmpfs:
+      - /tmp
+    volumes:
+      - {type: volume, source: claude-code, target: /opt/claude-code}
+    networks: [install]
+    depends_on:
+      <<: *after-init
+      egress:
+        condition: service_healthy
 
   front:
     <<: *hardening
@@ -1392,6 +1448,7 @@ services:
       - {type: volume, source: event-router-data, read_only: true, target: /mnt/volumes/event-router-data}
       - {type: volume, source: work, read_only: true, target: /mnt/volumes/work}
       - {type: volume, source: state, read_only: true, target: /mnt/volumes/state}
+      - {type: volume, source: claude-code, read_only: true, target: /mnt/volumes/claude-code}
       - {type: volume, source: bphome-data, read_only: true, target: /mnt/volumes/bphome-data}
       - {type: volume, source: metrics-engine-data, read_only: true, target: /mnt/volumes/metrics-engine-data}
       - {type: volume, source: runtime-security-data, read_only: true, target: /mnt/volumes/runtime-security-data}
@@ -1541,6 +1598,13 @@ networks:
   # The exporter's network (Task 1.8): bphome (the home app) and -workspace only.
   work:
     internal: true
+  # Task 4.10 (spec M4, section 2): the installer's way to egress, and the terminal's. Both
+  # internal: a container on them reaches egress and nothing outside. install holds egress and
+  # claude-install (Task 4.1); agent holds egress alone until workspace and front are attached.
+  install:
+    internal: true
+  agent:
+    internal: true
 
 volumes:
   secrets: {}
@@ -1557,6 +1621,9 @@ volumes:
   # pre-upgrade, which records there the backup it made, and the tools profile's restore and
   # restore-stores, which record a restore of older data (Task 8.1, review 1, finding 3).
   state: {}
+  # The installed Claude Code (Task 4.1): versions/<version>/claude and the link current,
+  # written by claude-install only (7401:7401 0750, volume-owners).
+  claude-code: {}
   # runtime-security's SQLite databases and reports (Task 2.8).
   runtime-security-data: {}
   # compliance's bpcd: its ledger, keys and documents, and the origin file (Task 2.3).

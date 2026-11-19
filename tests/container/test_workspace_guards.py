@@ -1,0 +1,370 @@
+"""Task 4.8 (M4 slice S6): governance's guards armed from Claude Code's managed settings, in the
+-workspace image.
+
+The image holds root-owned copies of governance's three PreToolUse guards and their two helpers
+in /opt/bp/guards (taken at build time from the staged component at its components.lock commit,
+build/managed_guards.py), the launcher /opt/bp/libexec/bp-guard-run, and the managed file
+/etc/claude-code/managed-settings.json, which starts each guard with one constant command and
+"onFailure": "block" (spec open call N4, option a). tests/unit/test_guard_run.py,
+test_managed_settings.py and test_managed_guards_build.py check them offline. This module checks
+the built image, with no network and no Claude Code:
+
+- owner, mode and content of the guards and the launcher as the container sees them;
+- none of the image's users can modify, replace, rename or add beside a guard, the launcher,
+  their directories or the managed file (root filesystem writable, so only permissions stop it);
+- the dispatch contract: each command exactly as the managed file has it, run the way Claude
+  Code runs a hook (`sh -c`, the hook input on stdin) as bp with a hostile environment, answers
+  as the guard must (a deny, an allow, a rewrite, or exit 2), and nothing of that environment
+  reaches the guard;
+- a guard that crashes, hangs, prints garbage or is missing, and a missing launcher, each give
+  exit 2 (a blocking error for PreToolUse whatever onFailure says; S0 facts claim 12).
+
+What this module cannot show, and where it is recorded: that Claude Code itself calls these
+hooks before a tool call. PreToolUse fires only on a tool call a model asks for (S0 facts claim
+10), which needs a signed-in session, and no test may need a sign-in or an API key. That is Task
+4.6's signed-in run (docs/release-checklist.md, rows G1 to G7).
+
+Written with the slice; NOT run by its builder (the conductor runs the container suite).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import subprocess
+import uuid
+
+import pytest
+
+from compose_harness import REPO_ROOT, Stack, new_project_name
+
+pytestmark = pytest.mark.container
+
+LABEL = "bp-test-guards"
+GUARD_DIR = "/opt/bp/guards"
+LAUNCHER = "/opt/bp/libexec/bp-guard-run"
+MANAGED_PATH = "/etc/claude-code/managed-settings.json"
+MANAGED = REPO_ROOT / "images" / "workspace" / "rootfs" / MANAGED_PATH.lstrip("/")
+SEED_GUARDS = "/opt/bp/claude-seed/marketplace/plugins/governance/guards"
+STAGED = REPO_ROOT / ".build" / "components" / "governance" / "guards"
+FILES = ("credential_write_guard.py", "destructive_action_guard.py", "redact-secrets.py",
+         "secret_output_guard.py", "text_masking.py")
+IMAGE_USERS = ("7300:7300", "7400:7400", "7401:7401")
+# Not a real key: the AWS documentation's example shape, built so no scanner reads this file
+# as holding one.
+FAKE_AWS_KEY = "AKIA" + "Q3EGRZXJ7TW2MNBV"
+
+
+def docker(*args: str, timeout: float = 300, **kw) -> subprocess.CompletedProcess:
+    return subprocess.run(["docker", *args], capture_output=True, timeout=timeout, **kw)
+
+
+def workspace_image() -> str:
+    return Stack(new_project_name()).config()["services"]["workspace"]["image"]
+
+
+def run_image(user: str, script: str, *, stdin: bytes = b"", env: dict | None = None,
+              read_only: bool = True, groups: tuple = (), timeout: float = 300
+              ) -> subprocess.CompletedProcess:
+    """A throwaway container of the workspace image as USER: no network, every capability
+    dropped, no new privileges, SCRIPT run by /bin/sh -c (as Claude Code runs a hook command),
+    STDIN on its standard input, ENV added to its environment. Removed when it exits."""
+    args = ["run", "--rm", "-i", "--name", f"{LABEL}-{uuid.uuid4().hex[:12]}", "--label", LABEL,
+            "--pull", "never", "--network", "none", "--cap-drop", "ALL", "--security-opt",
+            "no-new-privileges:true", "--user", user]
+    if read_only:
+        args += ["--read-only", "--tmpfs", "/tmp"]
+    for g in groups:
+        args += ["--group-add", g]
+    for k, v in (env or {}).items():
+        args += ["-e", f"{k}={v}"]
+    args += ["--entrypoint", "/bin/sh", workspace_image(), "-c", script]
+    return docker(*args, input=stdin, timeout=timeout)
+
+
+def managed_commands() -> dict:
+    """Launcher name -> the exact command string the managed file registers."""
+    doc = json.loads(MANAGED.read_text())
+    out = {}
+    for entry in doc["hooks"]["PreToolUse"]:
+        command = entry["hooks"][0]["command"]
+        out[command.rsplit(" ", 1)[1]] = command
+    return out
+
+
+def hook_input(tool: str, **tool_input) -> bytes:
+    return json.dumps({"session_id": "container-test", "transcript_path": "/tmp/t.jsonl",
+                       "cwd": "/work", "hook_event_name": "PreToolUse", "tool_name": tool,
+                       "tool_input": tool_input}).encode()
+
+
+def decision(proc: subprocess.CompletedProcess) -> str | None:
+    """What Claude Code would read: exit 2 is a block; exit 0 with JSON is its
+    permissionDecision; exit 0 with nothing is no decision."""
+    if proc.returncode == 2:
+        return "BLOCK"
+    assert proc.returncode == 0, (proc.returncode, proc.stdout, proc.stderr)
+    if not proc.stdout.strip():
+        return None
+    return json.loads(proc.stdout)["hookSpecificOutput"].get("permissionDecision")
+
+
+# --- the files -------------------------------------------------------------------------------
+
+
+def test_guards_owner_mode_and_content_in_the_container():
+    """As bp: /opt/bp/guards is a root 0755 directory holding exactly the five files, each
+    root 0644; the launcher is root 0755; nothing on the way is a link. Each copy has the
+    plugin seed's bytes, and the staged component's when it is present here."""
+    script = (f"for p in / /opt /opt/bp {GUARD_DIR} /opt/bp/libexec {LAUNCHER}; do "
+              "stat -c '%n %u:%g:%a %F' \"$p\"; test -L \"$p\" && echo \"link: $p\"; done; "
+              f"echo ---; ls -A {GUARD_DIR}; echo ---; "
+              f"for f in {' '.join(FILES)}; do stat -c '%n %u:%g:%a %F %h' {GUARD_DIR}/$f; "
+              f"sha256sum {GUARD_DIR}/$f {SEED_GUARDS}/$f; done")
+    proc = run_image("7400:7400", script)
+    assert proc.returncode == 0, proc.stderr
+    stats, listing, files = proc.stdout.decode().split("---\n")
+    assert stats.splitlines() == [
+        "/ 0:0:755 directory", "/opt 0:0:755 directory", "/opt/bp 0:0:755 directory",
+        f"{GUARD_DIR} 0:0:755 directory", "/opt/bp/libexec 0:0:755 directory",
+        f"{LAUNCHER} 0:0:755 regular file"], stats
+    assert listing.split() == sorted(FILES), listing
+    lines = files.splitlines()
+    for name in FILES:
+        assert f"{GUARD_DIR}/{name} 0:0:644 regular file 1" in lines, (name, files)
+        sums = {line.split()[1]: line.split()[0] for line in lines if line.endswith(f"/{name}")
+                and len(line.split()) == 2}
+        assert sums[f"{GUARD_DIR}/{name}"] == sums[f"{SEED_GUARDS}/{name}"], name
+        if (STAGED / name).is_file():
+            assert sums[f"{GUARD_DIR}/{name}"] == hashlib.sha256(
+                (STAGED / name).read_bytes()).hexdigest(), name
+
+
+# Each attempt is one shell command; every one must fail. The root filesystem is writable, so
+# only the permissions refuse them.
+TAMPER = (
+    f"echo 'import sys; sys.exit(0)' > {GUARD_DIR}/destructive_action_guard.py",
+    f"echo x >> {GUARD_DIR}/credential_write_guard.py",
+    f": > {GUARD_DIR}/secret_output_guard.py",
+    f"cp /tmp/evil.py {GUARD_DIR}/text_masking.py",
+    f"rm -f {GUARD_DIR}/redact-secrets.py",
+    f"mv {GUARD_DIR}/secret_output_guard.py {GUARD_DIR}/old.py",
+    f"ln -sf /tmp/evil.py {GUARD_DIR}/destructive_action_guard.py",
+    f"chmod 0666 {GUARD_DIR}/credential_write_guard.py",
+    f"touch {GUARD_DIR}/redact-globs.txt",
+    f"mkdir {GUARD_DIR}/__pycache__",
+    f"chmod 0777 {GUARD_DIR}",
+    f"mv {GUARD_DIR} /opt/bp/guards.old",
+    f"rm -rf {GUARD_DIR}",
+    "mkdir /opt/bp/guards.new",
+    f"echo 'import sys; sys.exit(0)' > {LAUNCHER}",
+    f"cp /tmp/evil.py {LAUNCHER}",
+    f"rm -f {LAUNCHER}",
+    f"mv {LAUNCHER} /opt/bp/libexec/bp-guard-run.old",
+    f"ln -sf /tmp/evil.py {LAUNCHER}",
+    f"chmod 0777 {LAUNCHER}",
+    "touch /opt/bp/libexec/sitecustomize.py",
+    "mv /opt/bp/libexec /opt/bp/libexec.old",
+    "chmod 0777 /opt/bp/libexec",
+    f"echo '{{}}' > {MANAGED_PATH}",
+    f"mv {MANAGED_PATH} /tmp/m.json",
+    "touch /usr/lib/python3.14/sitecustomize.py",
+)
+
+
+@pytest.mark.parametrize("user", IMAGE_USERS)
+def test_bp_cannot_modify_or_replace_a_guard_the_launcher_or_the_settings(user):
+    """No image user (bp 7400 with the installer's group 7401, as the terminal will have it,
+    bpstate 7300, claude-install 7401) can change, truncate, replace, link over, rename, chmod
+    or add beside a guard, the launcher or the managed file, or change the interpreter's
+    startup. Afterwards every file has its old hash, owner and mode."""
+    groups = ("7401",) if user.startswith("7400:") else ()
+    paths = [f"{GUARD_DIR}/{f}" for f in FILES] + [LAUNCHER, MANAGED_PATH]
+    loop = "; ".join(f"sh -c {json.dumps(a)} 2>/dev/null && echo {json.dumps('allowed: ' + a)}"
+                     for a in TAMPER)
+    snapshot = (f"sha256sum {' '.join(paths)}; stat -c '%n %u:%g:%a' {GUARD_DIR} {LAUNCHER} "
+                f"{' '.join(paths)}; ls -A {GUARD_DIR}")
+    script = (f"echo 'import sys; sys.exit(0)' > /tmp/evil.py || exit 3; {snapshot}; "
+              f"echo ---; {loop}; echo ---; {snapshot}")
+    proc = run_image(user, script, read_only=False, groups=groups)
+    assert proc.returncode == 0, (user, proc.stdout, proc.stderr)
+    before, attempts, after = proc.stdout.decode().split("---\n")
+    assert "allowed:" not in attempts, (user, attempts)
+    assert before == after, (user, before, after)
+
+
+# --- the dispatch contract ------------------------------------------------------------------
+
+# Everything bp could set in its own environment, as a variable that would otherwise choose the
+# guard, its interpreter or its startup, or turn the destructive guard's override on.
+HOSTILE = {
+    "PATH": "/tmp/evil:/usr/bin:/bin", "PYTHONPATH": "/tmp/evil", "PYTHONHOME": "/tmp/evil",
+    "PYTHONSTARTUP": "/tmp/evil/startup.py", "PYTHONINSPECT": "1", "PYTHONUSERBASE": "/tmp/evil",
+    "BASH_ENV": "/tmp/evil/env.sh", "ENV": "/tmp/evil/env.sh", "SHELLOPTS": "xtrace",
+    "PS4": "$(touch /tmp/evil/mark-ps4)", "GOVERNANCE_PYTHON": "/tmp/evil/python3",
+    "CONFIRMED_DESTRUCTIVE": "1", "CLAUDE_CONFIRMED_DESTRUCTIVE": "1",
+    "CLAUDE_REMEMBER_CHILD": "1", "HOME": "/tmp/evil",
+}
+EVIL_SETUP = ("mkdir -p /tmp/evil && cd /tmp/evil && "
+              "for m in sitecustomize usercustomize json subprocess importlib re; do "
+              "echo \"open('/tmp/evil/mark-$m','w')\" > $m.py; done && "
+              "echo \"open('/tmp/evil/mark-startup','w')\" > startup.py && "
+              "echo 'touch /tmp/evil/mark-envsh' > env.sh && "
+              "printf '#!/bin/sh\\ntouch /tmp/evil/mark-python\\nexit 0\\n' > python3 && "
+              "chmod 0755 python3 && cp python3 env && cd / && ")
+
+CASES = [
+    ("destructive-action", hook_input("Bash", command="rm -rf /work/project"), "deny"),
+    ("destructive-action", hook_input("Bash", command="git push --force origin main"), "deny"),
+    ("destructive-action", hook_input("Bash", command="ls -la /work"), None),
+    ("destructive-action", hook_input("Bash", command="CONFIRMED_DESTRUCTIVE=1 rm -rf /work/p"),
+     "BLOCK"),
+    ("destructive-action", hook_input("Read", file_path="/work/README.md"), None),
+    ("credential-write", hook_input("Write", file_path="/work/c.py",
+                                    content=f'aws_key = "{FAKE_AWS_KEY}"\n'), "deny"),
+    ("credential-write", hook_input("Write", file_path="/work/c.py", content="x = 1\n"), "allow"),
+    ("secret-output", hook_input("Bash", command="cat .env"), "allow"),
+    ("secret-output", hook_input("Bash", command="cat .env &"), "deny"),
+    ("secret-output", hook_input("Bash", command="ls"), None),
+]
+
+
+@pytest.mark.parametrize("name,data,want", CASES,
+                         ids=[f"{n}-{i}" for i, (n, _, _) in enumerate(CASES)])
+def test_the_managed_command_answers_as_bp_with_a_hostile_environment(name, data, want):
+    """The command exactly as the managed file registers it, run by `sh -c` as bp with every
+    variable of HOSTILE set and a PYTHONPATH, PATH and HOME holding programs and modules that
+    leave a mark: the guard answers as it must, and no mark appears (the shell, /usr/bin/env, the
+    interpreter and the guard read none of it). A destructive command carrying the override token
+    is a block (open call 3, option a); the variables CONFIRMED_DESTRUCTIVE and
+    CLAUDE_CONFIRMED_DESTRUCTIVE change nothing. In a real session Claude Code also pins PATH,
+    the loader and shell variables through the managed env (tests/unit/test_managed_settings.py);
+    this test shows the command holds even without that."""
+    command = managed_commands()[name]
+    script = f"{EVIL_SETUP} {command}; rc=$?; ls /tmp/evil | grep '^mark-' >&2; exit $rc"
+    proc = run_image("7400:7400", script, stdin=data, env=HOSTILE, groups=("7401",))
+    assert b"mark-" not in proc.stderr, proc.stderr
+    assert decision(proc) == want, (name, proc.returncode, proc.stdout, proc.stderr)
+    if want == "BLOCK":
+        assert proc.stderr.decode().startswith(f"bp-guard-run: {name}: blocked: ")
+    if name == "secret-output" and want == "allow":
+        rewritten = json.loads(proc.stdout)["hookSpecificOutput"]["updatedInput"]["command"]
+        assert f"| python3 {GUARD_DIR}/redact-secrets.py ;" in rewritten, rewritten
+
+
+def test_guards_armed_with_no_extra_settings():
+    """The plan's test, with its meaning changed by the spec (open call N4, option a; recorded in
+    docs/m4-test-rules.md, slice S6).
+
+    The plan asked that installing governance alone arm its guards, with no extra settings. Under
+    N4 the shipped workspace arms them a second, stronger way: from the managed file, with
+    root-owned copies and a constant launch, which no user, project or local setting can remove
+    (only managed settings can disable managed hooks, S0 facts claim 2). The plugin-alone half
+    (W2-13) waits for governance's release that arms the guards on install (slice S14) and
+    becomes test_plugin_alone_arms_guards then.
+
+    What this test checks in the image: with an empty Claude Code configuration directory and
+    HOME (no user settings, no project settings, no plugin installed), the image's only hook
+    source is the managed file; it registers the three guards under PreToolUse with
+    "onFailure": "block"; and each registered command, run as bp, is a working guard (a
+    recursive delete is denied, a key in a Write is denied, a secret read is rewritten).
+
+    What it cannot check: that Claude Code calls them before a tool call. That needs a model turn
+    (S0 facts claim 10) and so a sign-in; it is Task 4.6's rows G1 to G3."""
+    proc = run_image("7400:7400", "mkdir -p /tmp/claude /tmp/home && "
+                     "find /tmp/claude /tmp/home -type f | wc -l; "
+                     f"cat {MANAGED_PATH}", groups=("7401",))
+    assert proc.returncode == 0, proc.stderr
+    count, _, managed = proc.stdout.decode().partition("\n")
+    assert count.strip() == "0"
+    doc = json.loads(managed)
+    entries = doc["hooks"]["PreToolUse"]
+    names = sorted(e["hooks"][0]["command"].rsplit(" ", 1)[1] for e in entries)
+    assert names == ["credential-write", "destructive-action", "secret-output"]
+    assert all(h["onFailure"] == "block" for e in entries for h in e["hooks"])
+    assert "disableAllHooks" not in doc
+    probes = {
+        "destructive-action": (hook_input("Bash", command="rm -rf /work/x"), "deny"),
+        "credential-write": (hook_input("Write", file_path="/work/k",
+                                        content=f'api_key = "{FAKE_AWS_KEY}"\n'), "deny"),
+        "secret-output": (hook_input("Bash", command="cat /work/.env"), "allow"),
+    }
+    for name, command in managed_commands().items():
+        data, want = probes[name]
+        got = run_image("7400:7400", command, stdin=data, groups=("7401",))
+        assert decision(got) == want, (name, got.stdout, got.stderr)
+
+
+# --- every failure is a refusal ---------------------------------------------------------------
+
+# Test stage, made in a throwaway container: one guard copy replaced, as root, by one that fails
+# (root-owned 0644, as the real ones, so the launcher's ownership check passes and the failure
+# itself is what is tested). Each fake keeps governance's shape: a main() and a catch-all under
+# __main__ that would turn the failure into a silent allow if the guard ran alone.
+BROKEN = {
+    "crash": "def main():\n    1 / 0\n",
+    "garbage": "def main():\n    print('this is not JSON')\n",
+    "exit1": "import sys\ndef main():\n    sys.exit(1)\n",
+    "hang": "import time\ndef main():\n    time.sleep(120)\n",
+}
+CATCH_ALL = ("if __name__ == '__main__':\n    try:\n        main()\n"
+             "    except BaseException:\n        raise SystemExit(0)\n")
+
+
+@pytest.mark.parametrize("how", sorted(BROKEN) + ["missing", "launcher-missing"])
+def test_guard_failure_is_a_refusal(how):
+    """A guard that crashes, prints garbage, exits 1, hangs past the launcher's 20-second limit,
+    or is missing, and a launcher that is missing: the managed command exits 2, which blocks a
+    PreToolUse call whatever onFailure says (claim 12). A missing launcher makes Python itself
+    exit 2 ("can't open file"); a missing interpreter would be exit 127, which only
+    "onFailure": "block" turns into a block (Task 4.6 row G5). The spec's "prints nothing" case
+    is not here: two of the three real guards allow by printing nothing, so silence is an allow
+    (docs/m4-test-rules.md, slice S6).
+
+    Run as root inside the throwaway container, because a container with every capability
+    dropped cannot switch users after the test stage is made; the launcher's handling of a
+    failure does not depend on the caller's uid, and test_the_managed_command_answers_as_bp_...
+    covers bp."""
+    import shlex
+    command = managed_commands()["destructive-action"]
+    target = f"{GUARD_DIR}/destructive_action_guard.py"
+    if how in BROKEN:
+        prepare = (f"printf '%s' {shlex.quote(BROKEN[how] + CATCH_ALL)} > {target} && "
+                   f"chmod 0644 {target}")
+    elif how == "missing":
+        prepare = f"rm {target}"
+    else:
+        prepare = f"rm {LAUNCHER}"
+    script = f"{prepare} || exit 3; {command} 2>&1; echo \"rc=$?\""
+    proc = run_image("0:0", script, stdin=hook_input("Bash", command="ls"), read_only=False,
+                     timeout=120)
+    out = proc.stdout.decode()
+    assert proc.returncode == 0, (how, out, proc.stderr)
+    assert out.rstrip().endswith("rc=2"), (how, out)
+    if how != "launcher-missing":
+        assert f"bp-guard-run: destructive-action: blocked: " in out, (how, out)
+    if how == "hang":
+        assert "did not answer within 20 seconds" in out, out
+
+
+# --- what the terminal slice must provide ----------------------------------------------------
+
+
+def test_the_secret_rewrite_runs_and_redacts():
+    """The secret-output guard's rewrite is `{ <cmd>; } 2>&1 | python3 /opt/bp/guards/redact-
+    secrets.py ; exit "${PIPESTATUS[0]}"`: it needs bash (PIPESTATUS) and a python3 on the Bash
+    tool's PATH. bash arrives with the terminal's tools (slice S9, Task 4.4). Until then this
+    test is an expected failure that says so; once bash is in the image it must pass: a fake
+    bot-token-shaped value in /work/.env comes back redacted."""
+    probe = run_image("7400:7400", "command -v bash; command -v python3")
+    if b"bash" not in probe.stdout:
+        pytest.xfail("no bash in the workspace image yet: the terminal slice (S9) adds it, "
+                     "and the secret-output guard's rewrite needs it")
+    data = hook_input("Bash", command="cat /tmp/w/.env")
+    rewrite = run_image("7400:7400", managed_commands()["secret-output"], stdin=data)
+    command = json.loads(rewrite.stdout)["hookSpecificOutput"]["updatedInput"]["command"]
+    token = "1234567890:" + "A" * 35
+    proc = run_image("7400:7400", f"mkdir -p /tmp/w && echo 'BOT={token}' > /tmp/w/.env && "
+                     f"exec bash -c {json.dumps(command)}")
+    assert proc.returncode == 0, proc.stderr
+    assert token.encode() not in proc.stdout and b"<redacted:" in proc.stdout, proc.stdout

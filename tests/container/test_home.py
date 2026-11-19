@@ -35,7 +35,7 @@ SECRET = "/opt/bp/lib/secret"
 # plus first-start, which reads the store steps' markers (step A). Milestone 3, slice S1:
 # bphome, the home app's own container, has its light ("Dashboard") beside front's.
 LIGHT_NAMES = ["first-start", "postgres", "qdrant", "valkey", "event-router", "a2a-gateway",
-               "runtime-security", "metrics-engine", "compliance", "docs-portal",
+               "egress", "runtime-security", "metrics-engine", "compliance", "docs-portal",
                "memory", "memory-dashboard", "ollama-relay", "workspace", "bphome", "front"]
 # Lights whose own check uses a store (Task 2.2, M7: memory runs the initialiser's --check for
 # both stores; M8: memory-dashboard's check needs its /health to see both connected), so
@@ -372,7 +372,7 @@ def test_light_red_when_service_stopped(stack):
         # open call 10); the reason is on the page, asserted above.
         status, body = stack.http("/healthz")
         # metrics-engine, amber above by its own check, is not healthy either (health.py).
-        assert (status, body) == (503, "healthz: 14 of 16 services healthy; not healthy: "
+        assert (status, body) == (503, "healthz: 15 of 17 services healthy; not healthy: "
                                        "event-router, metrics-engine\n"), body
         status, body = stack.http("/healthz/front")
         assert (status, body) == (200, "front: ok: caddy answers"), (status, body)
@@ -389,7 +389,7 @@ def test_light_red_when_service_stopped(stack):
         assert signal_service(stack, "event-router", "CONT")
     wait_light(stack, "event-router", "Healthy")
     wait_all_healthy(stack)
-    assert stack.http("/healthz") == (200, "healthz: ok: 16 of 16 services healthy\n")
+    assert stack.http("/healthz") == (200, "healthz: ok: 17 of 17 services healthy\n")
 
 
 def test_panel_isolated_when_source_down(stack):
@@ -401,6 +401,7 @@ def test_panel_isolated_when_source_down(stack):
     # Plan Revision 8: each container is its own source, with its own one light.
     covers = {"postgres": ["postgres"], "qdrant": ["qdrant"], "valkey": ["valkey"],
               "event-router": ["event-router"], "a2a-gateway": ["a2a-gateway"],
+              "egress": ["egress"],
               "runtime-security": ["runtime-security"],
               "metrics-engine": ["metrics-engine"], "compliance": ["compliance"],
               "docs-portal": ["docs-portal"],
@@ -459,7 +460,7 @@ def test_no_stale_as_live(stack):
             time.sleep(2)
         assert seen[-1][2] == "valkey: no answer within 4 s", seen
         status, body = stack.http("/healthz")
-        assert (status, body) == (503, "healthz: 15 of 16 services healthy; not healthy: "
+        assert (status, body) == (503, "healthz: 16 of 17 services healthy; not healthy: "
                                        "valkey\n"), body
     finally:
         stack.compose("unpause", "valkey", check=True, timeout_s=60)

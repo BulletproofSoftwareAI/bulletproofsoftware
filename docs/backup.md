@@ -60,6 +60,8 @@ The manifest also records the format (`bp-backup/1`), the version of the data (`
 | `memory-dashboard` | It writes no file. It reads memory's stores, which the `postgres` and `qdrant` rows save. |
 | `pre-init` | `init`'s twin (Task 8.1): it writes the same secrets, which the `init` row saves. |
 | `ollama-relay` | It holds no secret and keeps no state. The Ollama address is in the file you give to `--env-file`. |
+| `egress` | It keeps nothing on disk. Its allow-list is in the image. |
+| `claude-code` (the installed Claude Code) | `claude-install` downloads the pinned release again, from the image's lock, when it finds the volume empty. |
 | `backups` | An archive never holds another archive. |
 | A SQLite database's `-wal`, `-shm` and `-journal` files | SQLite's backup already read what they hold. |
 | Postgres roles | `pg_dump` saves a database, not the server's roles. The roles the stack uses are made again from the restored secrets when Postgres initialises and when first start runs. A role that anything else created is not restored. |
@@ -87,6 +89,7 @@ bp backup: sha256 6f1c...e2a9
 bp backup: saved: init (secrets), postgres (postgres-data), qdrant (qdrant-data), event-router (event-router-data), bphome (bphome-data), workspace (work), metrics-engine (metrics-engine-data), runtime-security (runtime-security-data), compliance (compliance-data), memory (memory-data)
 bp backup: not saved: valkey (valkey-data): nothing built so far keeps data in Valkey that a restore needs; which service will is not settled (docs/backup.md)
 bp backup: not saved: firststart (state): first start runs again on the restored stores and its steps are safe to repeat; the archive's manifest records the version
+bp backup: not saved: claude-install (claude-code): the installed Claude Code: claude-install downloads the pinned release again, from the image's lock, when it finds the volume empty
 bp backup: not saved: backup (backups): the archives live here
 bp backup: the archive holds every secret of this install and is not encrypted; it is in the backups volume, which no service mounts. A copy taken out of the volume is yours to protect
 ```
