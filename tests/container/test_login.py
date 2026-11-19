@@ -338,9 +338,10 @@ def test_no_secret_in_argv_environment_or_logs(stack):
 
 def test_bphome_holds_only_its_credentials(stack):
     """Replaces test_bphome_holds_only_probe_credentials on the running stack: bphome's
-    secrets folder holds the copies of the probe credentials, the derived Qdrant token and
-    its own session key, each 0440 with group 7005, and nothing else; no other container
-    has the session key."""
+    secrets folder holds the copies of the probe credentials, of metrics-engine's API
+    token and of memory-dashboard's read token (shared-secrets), the derived Qdrant token
+    (derived-secrets) and its own session key (secrets), each 0440 with group 7005
+    (secret-groups), and nothing else; no other container has the session key."""
     stack.wait_healthy(setup=False)
     listing = stack.exec("bphome", ["sh", "-c", "ls /secrets; echo --; cd /secrets/bphome && "
                                                 "stat -c '%n %a %g' *"])
@@ -348,8 +349,8 @@ def test_bphome_holds_only_its_credentials(stack):
     folders, files = listing.stdout.split("--\n")
     assert folders.split() == ["bphome"]
     assert files.splitlines() == [f"{name} 440 7005" for name in (
-        "postgres-bp-health", "project-state-token", "qdrant-token", "session-key",
-        "valkey-health")]
+        "memory-dashboard-read-token", "metrics-engine-api-token", "postgres-bp-health",
+        "project-state-token", "qdrant-token", "session-key", "valkey-health")]
     for service in ("front", "event-router", "a2a-gateway", "workspace"):
         proc = stack.exec(service, ["sh", "-c", "ls /secrets/bphome 2>/dev/null; true"])
         assert proc.stdout.strip() == "", (service, proc.stdout)

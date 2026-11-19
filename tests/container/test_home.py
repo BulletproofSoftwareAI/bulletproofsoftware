@@ -35,12 +35,22 @@ SECRET = "/opt/bp/lib/secret"
 # plus first-start, which reads the store steps' markers (step A). Milestone 3, slice S1:
 # bphome, the home app's own container, has its light ("Dashboard") beside front's.
 LIGHT_NAMES = ["first-start", "postgres", "qdrant", "valkey", "event-router", "a2a-gateway",
-               "egress", "workspace", "bphome", "front"]
+               "egress", "runtime-security", "metrics-engine", "compliance", "docs-portal",
+               "memory", "memory-dashboard", "ollama-relay", "workspace", "bphome", "front"]
+# Lights whose own check uses a store (Task 2.2, M7: memory runs the initialiser's --check for
+# both stores; M8: memory-dashboard's check needs its /health to see both connected), so
+# they go red with their own reason while that store is stopped.
+USES_STORE = {"postgres": ["memory", "memory-dashboard"], "qdrant": ["memory", "memory-dashboard"]}
 # Task 3.5: the one light outside the stack, the user's Ollama. These stacks are set up by
 # seeding the admin record (wait_healthy), so no address is stored and the light reads
 # "Degraded", not set yet; /healthz does not count it. tests/container/test_lights.py sets a
 # stack up through the form, against the stub, and sees it green.
 OLLAMA_LIGHT = "ollama"
+# The lights that need the Ollama (home/bphome/lights.py, NEEDS): green on their own check,
+# they read what the Ollama light reads, with its fix line. memory has been in the stack since
+# the merge of Milestone 2 and Milestone 3, so its row of the table acts; /healthz still
+# counts it by its own check.
+NEEDS_OLLAMA = ("memory",)
 BPHOME_UID = "7108"
 WRITE_METHODS = ("POST", "PUT", "PATCH", "DELETE", "OPTIONS")
 LIGHT = re.compile(r'<li class="light" data-light="([a-z0-9-]+)" data-state="([a-z]+)">(.*?)</li>',
@@ -67,6 +77,10 @@ def parse_lights(html: str) -> dict[str, dict[str, str]]:
     return out
 
 
+# Lights that read Degraded (amber) while the keyed service is stopped, and why.
+DEGRADED_WITHOUT = {"event-router": ("metrics-engine",)}
+
+
 def page_lights(stack) -> tuple[float, dict[str, dict[str, str]]]:
     began = time.monotonic()
     status, html = stack.http("/")
@@ -89,12 +103,13 @@ def wait_light(stack, name: str, word: str, timeout_s: float = 60) -> dict[str, 
 
 def wait_all_healthy(stack, timeout_s: float = 90, ollama: str = "Degraded") -> None:
     """Every light of the stack reads Healthy, and the Ollama light reads ``ollama``:
-    "Degraded" in a stack with no stored address, "Healthy" after setup against the stub."""
+    "Degraded" in a stack with no stored address, "Healthy" after setup against the stub.
+    The lights that need the Ollama (NEEDS_OLLAMA) read what it reads."""
     deadline = time.monotonic() + timeout_s
     while True:
         _, lights = page_lights(stack)
         bad = {n: f"{v['word']}: {v['reason']}" for n, v in lights.items()
-               if v["word"] != (ollama if n == OLLAMA_LIGHT else "Healthy")}
+               if v["word"] != (ollama if n in (OLLAMA_LIGHT, *NEEDS_OLLAMA) else "Healthy")}
         if not bad:
             return
         if time.monotonic() >= deadline:
@@ -337,8 +352,16 @@ def test_light_red_when_service_stopped(stack):
         assert re.search(r'<span class="last-good">Last good: \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC',
                          er["body"]), er
         assert '<span class="fix">Fix: ' in er["body"], er
-        for name in ("first-start", "postgres", "qdrant", "valkey", "a2a-gateway", "egress",
-                     "workspace", "bphome", "front"):
+        # metrics-engine still serves its numbers without event-router but cannot pull new
+        # events: its check exits 2, so its light is amber, "Degraded", and names the cause.
+        me = wait_light(stack, "metrics-engine", "Degraded")["metrics-engine"]
+        assert me["state"] == "amber", me
+        assert "event-router is not reachable" in me["reason"], me
+        _, lights = page_lights(stack)
+        for name in NEEDS_OLLAMA:
+            assert lights[name]["word"] == "Degraded", (name, lights[name])
+        for name in sorted(set(LIGHT_NAMES) - {"event-router", "metrics-engine"}
+                           - set(NEEDS_OLLAMA)):
             assert lights[name]["word"] == "Healthy", (name, lights[name])
         assert lights["front"]["reason"] == "front: ok: caddy answers", lights["front"]
         assert lights["bphome"]["reason"].startswith("bphome: ok: the home app answers"), \
@@ -348,8 +371,9 @@ def test_light_red_when_service_stopped(stack):
         # /healthz is open, so it names the light and gives no reason (Milestone 3 spec,
         # open call 10); the reason is on the page, asserted above.
         status, body = stack.http("/healthz")
-        assert (status, body) == (503, "healthz: 9 of 10 services healthy; not healthy: "
-                                       "event-router\n"), body
+        # metrics-engine, amber above by its own check, is not healthy either (health.py).
+        assert (status, body) == (503, "healthz: 15 of 17 services healthy; not healthy: "
+                                       "event-router, metrics-engine\n"), body
         status, body = stack.http("/healthz/front")
         assert (status, body) == (200, "front: ok: caddy answers"), (status, body)
         # Docker's next check of -front reads /healthz/front, so it passes now.
@@ -365,7 +389,7 @@ def test_light_red_when_service_stopped(stack):
         assert signal_service(stack, "event-router", "CONT")
     wait_light(stack, "event-router", "Healthy")
     wait_all_healthy(stack)
-    assert stack.http("/healthz") == (200, "healthz: ok: 10 of 10 services healthy\n")
+    assert stack.http("/healthz") == (200, "healthz: ok: 17 of 17 services healthy\n")
 
 
 def test_panel_isolated_when_source_down(stack):
@@ -378,6 +402,10 @@ def test_panel_isolated_when_source_down(stack):
     covers = {"postgres": ["postgres"], "qdrant": ["qdrant"], "valkey": ["valkey"],
               "event-router": ["event-router"], "a2a-gateway": ["a2a-gateway"],
               "egress": ["egress"],
+              "runtime-security": ["runtime-security"],
+              "metrics-engine": ["metrics-engine"], "compliance": ["compliance"],
+              "docs-portal": ["docs-portal"],
+              "memory": ["memory"], "memory-dashboard": ["memory-dashboard"],
               "workspace": ["workspace"]}
     for service, names in covers.items():
         stack.compose("stop", service, check=True, timeout_s=120)
@@ -391,7 +419,22 @@ def test_panel_isolated_when_source_down(stack):
                 assert light["reason"].startswith(f"{name}: not reachable: "), (service, light)
                 assert re.search(r"Last good: \d{4}-", light["body"]), (service, light)
                 assert '<span class="fix">Fix: ' in light["body"], (service, light)
-            for name in set(LIGHT_NAMES) - set(names):
+            # The one dependency between lights: metrics-engine pulls from event-router, so
+            # with event-router stopped it reads Degraded (amber), never Down, never Healthy.
+            dependents = DEGRADED_WITHOUT.get(service, ())
+            for name in dependents:
+                light = wait_light(stack, name, "Degraded")[name]
+                assert f"{service} is not reachable" in light["reason"], (service, name, light)
+            # A stopped store turns the lights whose own check uses it Down, with their own
+            # reason (Task 2.2).
+            store_users = USES_STORE.get(service, [])
+            for name in store_users:
+                light = wait_light(stack, name, "Down")[name]
+                assert light["reason"].startswith(f"{name}: "), (service, light)
+            if dependents or store_users:
+                _, lights = page_lights(stack)
+            for name in (set(LIGHT_NAMES) - set(names) - set(dependents) - set(store_users)
+                         - set(NEEDS_OLLAMA)):
                 assert lights[name]["word"] == "Healthy", (service, name, lights[name])
         finally:
             stack.compose("start", service, check=True, timeout_s=300)
@@ -417,7 +460,7 @@ def test_no_stale_as_live(stack):
             time.sleep(2)
         assert seen[-1][2] == "valkey: no answer within 4 s", seen
         status, body = stack.http("/healthz")
-        assert (status, body) == (503, "healthz: 9 of 10 services healthy; not healthy: "
+        assert (status, body) == (503, "healthz: 16 of 17 services healthy; not healthy: "
                                        "valkey\n"), body
     finally:
         stack.compose("unpause", "valkey", check=True, timeout_s=60)
@@ -473,8 +516,13 @@ def test_home_is_read_only(stack):
     for method, path, status, headers, _ in direct(stack, undocumented):
         location = {k.lower(): v for k, v in headers}.get("location")
         assert (status, location) == (302, "/login"), (path, status, location)
+    # /docs is the home app's own Documentation view, never FastAPI's API documentation. Since
+    # Task 2.10 the view says the portal runs but its pages cannot open in this frame yet
+    # (it was the "Not installed in this build" placeholder before).
     status, body = stack.http("/docs")
-    assert status == 200 and "Not installed in this build" in body, status
+    assert status == 200 and "<h1>Documentation</h1>" in body, status
+    assert "Not in this frame yet" in body and "Not installed in this build" not in body
+    assert "swagger" not in body.lower() and "openapi" not in body.lower()
 
 
 # --- secrets (Revision 4 hard limit; Revision 6, call 1) -----------------------------
@@ -486,14 +534,16 @@ def forms(value: str) -> list[str]:
 
 
 def test_no_service_token_in_browser(stack_factory):
-    """Seeded store credentials, their bphome copies, the derived Qdrant token and the
-    project-state exporter's token (Task 1.8): none in any body or header of any route,
-    through Caddy or directly, with every light green and with one red, nor in the log of
-    either front-door container (bphome's, where the collector logs, and front's)."""
+    """Seeded store credentials, their bphome copies, the derived Qdrant token, the
+    project-state exporter's token (Task 1.8), metrics-engine's API token (Task 2.5),
+    memory-dashboard's read token with its bphome copy (Task 2.2) and the home app's session
+    key (Task 3.2): none in any body or header of any route, through Caddy or directly, with
+    every light green and with one red, nor in the log of either front-door container
+    (bphome's, where the collector logs, and front's)."""
     stack = stack_factory(start=False)
     seeded = {}
     for service, name in (("postgres", "bp-health"), ("valkey", "health"), ("qdrant", "api-key"),
-                          ("project-state", "token")):
+                          ("project-state", "token"), ("metrics-engine", "api-token")):
         value = secrets.token_urlsafe(32)
         proc = stack.run("init", ["--put", service, name], entrypoint=SECRET, stdin=value)
         assert proc.returncode == 0, f"secret --put {service} {name}: exit {proc.returncode}"
@@ -502,16 +552,33 @@ def test_no_service_token_in_browser(stack_factory):
     stack.wait_healthy()
     wait_all_healthy(stack)
     listing = stack.exec("bphome", ["ls", "/secrets/bphome"])
-    assert listing.stdout.split() == ["postgres-bp-health", "project-state-token", "qdrant-token",
-                                      "session-key", "valkey-health"], listing.stdout
+    # Every file the merged stack puts in bphome's directory, from the tables: the
+    # shared-secrets copies to bphome (postgres bp-health, valkey health, project-state's
+    # token, Task 2.5's metrics-engine API token for the outcomes panel, Task 2.2's
+    # memory-dashboard read token for the Memory panel), the derived Qdrant token and its
+    # own session key (Task 3.2). Compliance (Task 2.3) copies nothing to bphome.
+    assert listing.stdout.split() == ["memory-dashboard-read-token", "metrics-engine-api-token",
+                                      "postgres-bp-health", "project-state-token",
+                                      "qdrant-token", "session-key", "valkey-health"], \
+        listing.stdout
     values = dict(seeded)
-    for name in ("postgres-bp-health", "valkey-health", "qdrant-token", "project-state-token"):
+    # Every file of the listing joins the search, the session key included (the merge of
+    # Milestone 3): a file added to bphome's directory later is searched with no edit here.
+    for name in listing.stdout.split():
         proc = stack.run("init", ["bphome", name], entrypoint=SECRET)
         assert proc.returncode == 0, f"secret bphome {name}: exit {proc.returncode}"
         values[f"bphome/{name}"] = proc.stdout.strip()
+    # memory-dashboard's read token is init's own (not seeded): its source joins the search.
+    proc = stack.run("init", ["memory-dashboard", "read-token"], entrypoint=SECRET)
+    assert proc.returncode == 0, f"secret memory-dashboard read-token: exit {proc.returncode}"
+    values["memory-dashboard/read-token"] = proc.stdout.strip()
     assert values["bphome/postgres-bp-health"] == seeded["postgres/bp-health"], "copy differs"
     assert values["bphome/valkey-health"] == seeded["valkey/health"], "copy differs"
     assert values["bphome/project-state-token"] == seeded["project-state/token"], "copy differs"
+    assert values["bphome/metrics-engine-api-token"] == seeded["metrics-engine/api-token"], \
+        "copy differs"
+    assert values["bphome/memory-dashboard-read-token"] == \
+        values["memory-dashboard/read-token"], "copy differs"
     assert len(values["bphome/qdrant-token"].split(".")) == 3, "the token is not a JWT"
 
     paths = [*home_routes(), "/static/app.css", "/nowhere", "/api/event-router/health"]

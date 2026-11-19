@@ -8,7 +8,10 @@ Every page renders from the collector's cache and never waits on a source. A
 light with no result yet reads "Checking"; a result older than 30 s reads "Stale"
 with its last-good time, never its old word. The current-project band (Task 1.8)
 renders the project-state exporter's summary from the same cache, under the same
-30 s rule (project.py). Every other panel and navigation view says truthfully that
+30 s rule (project.py), and so does the System view's task-outcomes panel from
+metrics-engine (outcomes.py, Task 2.5). The Documentation panel (Task 2.10) shows
+docs-portal's light from the same cache, and the /docs view says the portal's pages
+cannot open in this frame yet. Every other panel and navigation view says truthfully that
 it is not installed (or, for Activity, not connected) in this build. Every route answers GET and HEAD
 only, and any other method gets 405 before routing, except that exactly /setup, /login and
 /logout also take a form post. Pages carry no script and no style of their own, the only
@@ -87,11 +90,16 @@ from . import gate as gates
 from . import health
 from . import sessions as session_cookies
 from .audit import Audit
-from .auth import Auth, HashFailed, PasswordError, StepNotRecorded, WrongCode, sign_in
+from .auth import (Auth, HashFailed, PasswordError, StepNotRecorded, WrongCode,
+                   accept_sign_in, refuse_sign_in, sign_in)
 from .collector import Collector, ProbeError
 from .gate import (AUTH_CHECK, AUTH_READY, LOGIN_PATH, LOGOUT_PATH, SETUP_PATH, Access, Gate,
                    GateMiddleware)
 from .lights import BY_NAME, LIGHTS, WORDS
+from .memory import MemoryCache
+from .memory import panel_view as memory_panel_view
+from .outcomes import KEY as OUTCOMES_KEY
+from .outcomes import OutcomesCache, panel_view
 from .project import ProjectCache, band_view
 from .ratelimit import RateLimit
 from .sessions import Sessions
@@ -110,6 +118,10 @@ FORM_METHODS = {SETUP_PATH: ("GET", "HEAD", "POST"), LOGIN_PATH: ("GET", "HEAD",
 # form-action 'self' since Task 3.2 (spec D14): the forms post to this origin, nowhere else.
 CSP = "default-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'"
 STATIC_DIR = Path(__file__).with_name("static")
+# The C resolver's (glibc) own variables: every probe sends its credential to a compose
+# name (postgres, qdrant, valkey, workspace, metrics-engine, memory-dashboard), so serve()
+# removes them before any source is built (whole-branch review, findings 1-3).
+RESOLVER = ("LOCALDOMAIN", "RES_OPTIONS", "HOSTALIASES", "RESOLV_HOST_CONF")
 # Referrer-Policy is same-origin, not no-referrer: under no-referrer a browser sends
 # "Origin: null" with a form post, even to the page's own origin (Fetch, "serializing a
 # request origin"; measured on Chrome), and csrf.check_origin rightly refuses that, so no
@@ -135,18 +147,43 @@ ABSENT = {
     "/memory": "Memory's own pages: totals, recent decisions, conflicts and search.",
     "/codehardener": "Code hardener's findings, its quality score and every scan.",
     "/compliance": "The compliance portal: controls, evidence, gates and documents.",
-    "/docs": "The documentation portal: every project's documents, and search.",
+    "/docs": "The documentation portal's pages: every project's documents, and search.",
     "/economics": "Agent economics: the value figure, its trend and any anomalies.",
     "/approvals": "Governance approvals and sign-offs that wait on you.",
     "/terminal": "A terminal into the workspace, in this browser tab.",
 }
 ABSENT_NEXT = ("This build does not include it yet. When it does, it opens on this page, "
                "inside this frame, with the same navigation.")
+# The documentation portal runs in this build (Task 2.10), but its pages refuse to be
+# framed and link from the site root, so /docs stays this app's page and says so.
+DOCS_VIEW_WORD = "Not in this frame yet"
+DOCS_VIEW_NEXT = ("The documentation portal runs in this build, and its light on the System "
+                  "page shows its health. Its pages cannot open inside this frame yet; when "
+                  "they can, they open on this page, with the same navigation.")
+# compliance's bpcd runs in this build too (Task 2.3), and its portal refuses to be framed
+# (frame-ancestors 'none', X-Frame-Options: DENY), so /compliance says the same.
+COMPLIANCE_VIEW_NEXT = ("The compliance server runs in this build, and its light on the System "
+                        "page shows its health. Its portal cannot open inside this frame yet; "
+                        "when it can, it opens on this page, with the same navigation.")
+VIEW_WORDS = {"/docs": (DOCS_VIEW_WORD, DOCS_VIEW_NEXT),
+              "/compliance": (DOCS_VIEW_WORD, COMPLIANCE_VIEW_NEXT)}
 
 # The overview's panels other than System: (key, heading, word, what appears here, grid
 # span). The spans are the mockup's 12-column layout.
 NOT_INSTALLED = "Not installed in this build"
 NOT_CONNECTED = "Not connected in this build"
+# A live panel (Task 2.10) shows its service's light from the same cache, in full, with
+# no word of its own: the Documentation panel shows docs-portal's own check (its token
+# gate and its listing of /work). The portal offers no list of documents or search
+# to this page, so the panel says where those will appear and shows no sample data.
+# The Compliance panel (Task 2.3) shows bpcd's own check (the ledger, the summary gate,
+# timestamping off); the controls and gates come from bpcd's read-only summary, which this
+# app holds no token for in this build, so it says where they will appear.
+LIVE_PANELS = {"docs": "docs-portal", "compliance": "compliance"}
+DOCS_GAP = ("Recently changed documents and search appear here once the documentation "
+            "portal can hand them to this page.")
+COMPLIANCE_GAP = ("Controls with current evidence and open gates appear here once the front "
+                  "door can read compliance's summary.")
 PANELS = (
     ("needs-you", "Needs you", NOT_INSTALLED,
      "Approvals and decisions that wait on you are collected here once governance approvals "
@@ -160,12 +197,8 @@ PANELS = (
     ("codehardener", "Code hardener", NOT_INSTALLED,
      "The quality score and open findings appear here once code hardener is part of this "
      "build.", "c4"),
-    ("compliance", "Compliance", NOT_INSTALLED,
-     "Controls with current evidence and open gates appear here once compliance is part of "
-     "this build.", "c4"),
-    ("docs", "Documentation", NOT_INSTALLED,
-     "Recently changed documents appear here once the documentation portal is part of this "
-     "build.", "c6"),
+    ("compliance", "Compliance", None, COMPLIANCE_GAP, "c4"),
+    ("docs", "Documentation", None, DOCS_GAP, "c6"),
     ("economics", "Economics", NOT_INSTALLED,
      "The value figure for this month appears here once agent economics is part of this "
      "build.", "c6"),
@@ -205,7 +238,14 @@ OLLAMA_HINT = ("The address your Ollama answers on, for example "
                "http://host.docker.internal:11434")
 PASSWORDS_DIFFER = "The two passwords differ."
 SETUP_TIMED_OUT = "Setup timed out. Start again."
+# A setup that ended between its steps: the heading, and what to do next.
 SETUP_INTERRUPTED = "Setup was interrupted."
+SETUP_INTERRUPTED_NEXT = ("The page with the authenticator code is shown once. Start again to "
+                          "get a new one.")
+# A setup that a GET of /setup met and kept: it has not ended, so the page does not say so.
+SETUP_STILL_OPEN = "Setup is still open."
+SETUP_STILL_OPEN_NEXT = ("Finish it on the page where you started it. Start again only if "
+                         "that page is lost.")
 SETUP_NOT_SAVED = ("Setup could not be saved: the home app cannot write its data directory. "
                    "Run docker compose logs bphome.")
 HASH_FAILED = ("The password could not be hashed. Try again; if it happens again, run docker "
@@ -322,11 +362,15 @@ class ReadOnly:
 
 def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                start_collector: bool = True, project: ProjectCache | None = None,
+               outcomes: OutcomesCache | None = None,
+               memory: MemoryCache | None = None,
                gate: Gate | None = None, session_key: bytes | None = None,
                placeholders: Iterable[str] = (), hasher=None,
                audit_stream: TextIO | None = None,
                ollama_check: Callable[[str], ollama.OllamaAnswer] = ollama.check) -> FastAPI:
-    """The app. ``session_key`` signs sessions and form tokens: serve() passes the stack's
+    """The app. ``memory``: the Memory panel's cache (Task 2.2, M11), filled by its source;
+    None keeps the panel "Not installed in this build". ``session_key`` signs sessions and
+    form tokens: serve() passes the stack's
     own; without one a random key is made for this process, which is as good while it runs
     (sessions do not outlive the process anyway). ``placeholders`` are the lines of the
     placeholder list (serve() reads the image's; a password equal to one is refused at
@@ -334,6 +378,7 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
     the production hasher (auth.py). ``ollama_check`` is the setup form's address check;
     tests pass one that needs no network."""
     project = project if project is not None else ProjectCache()
+    outcomes = outcomes if outcomes is not None else OutcomesCache()
     # The real data directory and markers unless a test names others: never "no gate".
     gate = gate if gate is not None else Gate()
     store = gate.store
@@ -426,7 +471,8 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         a password."""
         return form_page("setup_form.html", SETUP_PATH, SETUP_TITLE, status=status,
                          message=message, address=address, interrupted=interrupted,
-                         interrupted_line=SETUP_INTERRUPTED, password_hint=PASSWORD_HINT,
+                         interrupted_line=SETUP_INTERRUPTED,
+                         interrupted_next=SETUP_INTERRUPTED_NEXT, password_hint=PASSWORD_HINT,
                          ollama_hint=OLLAMA_HINT)
 
     def code_page(bound: str, shown: setupform.Pending | None = None,
@@ -483,17 +529,22 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
     async def overview(request: Request) -> HTMLResponse:
         band = band_view(collector.entries.get("workspace"), project, clock(), when,
                          BY_NAME["workspace"].fix)
+        mem = memory_panel_view(memory, clock(), when) if memory is not None else None
         return page("overview.html", "/", "Overview", request=request, panels=PANELS,
-                    opens=OPENS, band=band, band_empty=BAND_EMPTY)
+                    opens=OPENS, band=band, band_empty=BAND_EMPTY, live=LIVE_PANELS, mem=mem)
 
     @route("/system")
     async def system(request: Request) -> HTMLResponse:
-        return page("system.html", "/system", "System", request=request)
+        panel = panel_view(collector.entries.get(OUTCOMES_KEY),
+                           collector.entries.get("metrics-engine"), outcomes, clock(), when)
+        return page("system.html", "/system", "System", request=request, outcomes=panel)
 
     def absent_view(path: str, label: str):
+        word, next_line = VIEW_WORDS.get(path, (NOT_INSTALLED, ABSENT_NEXT))
+
         async def absent(request: Request) -> HTMLResponse:
-            return page("absent.html", path, label, request=request, word=NOT_INSTALLED,
-                        holds=ABSENT[path], next_line=ABSENT_NEXT)
+            return page("absent.html", path, label, request=request, word=word,
+                        holds=ABSENT[path], next_line=next_line)
         absent.__name__ = f"absent_{label.lower().replace(' ', '_')}"
         return absent
 
@@ -545,10 +596,11 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         if pending.get(bound, clock()) is None:
             return setup_form()
         # A setup between its steps, met again by a GET. Its key was shown once and is not
-        # shown again; the page says the setup was interrupted and offers "Start again".
+        # shown again; the page offers "Start again" and says which of the two happened.
         if request.method == "GET" and csrf.is_navigation(request.headers.items()):
             # The browser's own navigation (a reload, the back button, the address typed
-            # in): the setup is dropped here, and the button leads to a new form.
+            # in): the setup is dropped here, the page says it was interrupted, and the
+            # button leads to a new form.
             pending.discard(bound)
             return setup_form(interrupted=True)
         # Anything else that carries the cookie leaves the setup alone: an image, a frame
@@ -556,10 +608,13 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         # host), or a client that sends no Sec-Fetch header. No new cookie either, which
         # would spoil the token of the page with the code. "Start again" is bound to the
         # cookie the setup is kept under, as that page's own is; it drops the setup, and
-        # an untouched setup ends by itself (setupform.PENDING_S).
+        # an untouched setup ends by itself (setupform.PENDING_S). The setup has not ended,
+        # so the page says it is still open where it was started, not that it was
+        # interrupted.
         return page("setup_form.html", SETUP_PATH, SETUP_TITLE, nav=(),
                     csrf=csrf.token(key, bound), interrupted=True,
-                    interrupted_line=SETUP_INTERRUPTED)
+                    interrupted_line=SETUP_STILL_OPEN,
+                    interrupted_next=SETUP_STILL_OPEN_NEXT)
 
     def setup_closed(state: str, request: Request, ip: str | None,
                      now: float) -> Response | None:
@@ -704,8 +759,24 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                 # stop the lights. Locked out, nothing is hashed (auth.sign_in).
                 result = await asyncio.to_thread(sign_in, auth, limiter, log, form["password"],
                                                  form["code"], ip, now)
+            # The session is for the admin whose password and code were checked, and only
+            # while that record is still the current one: a record reset or replaced since
+            # (bphome-admin reset, a new setup) signs nobody in, and that attempt is a
+            # failed sign-in like any other: counted, logged as one, with the one answer.
+            # login-ok is written, and the address's count cleared, only here, where the
+            # session is issued. Nothing is awaited from this look at the record to the
+            # session, so no setup of this process comes in between.
+            value = None
+            if result.ok:
+                admin = gate.status()[1]
+                if admin is not None and result.admin_id is not None \
+                        and admin.admin_id == result.admin_id:
+                    accept_sign_in(limiter, log, ip, now)
+                    value = sessions.issue(result.admin_id, now)
+                else:
+                    result = refuse_sign_in(limiter, log, ip, now)
         except StoreError:
-            # The failure could not be counted or logged: nobody is signed in.
+            # The attempt could not be counted or logged: nobody is signed in.
             return notice(503, LOGIN_TITLE, SIGN_IN_UNAVAILABLE, LOGIN_PATH,
                           "Open the sign-in page")
         if result.retry_after:
@@ -714,14 +785,9 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                                  message=LOCKED_OUT.format(minutes=minutes))
             response.headers["retry-after"] = str(result.retry_after)
             return response
-        # The session is for the admin whose password and code were checked, and only
-        # while that record is still the current one: a record reset or replaced since
-        # (bphome-admin reset, a new setup) signs nobody in, with the one answer.
-        admin = gate.status()[1] if result.ok else None
-        if admin is None or result.admin_id is None or admin.admin_id != result.admin_id:
+        if value is None:
             return form_page("login.html", LOGIN_PATH, LOGIN_TITLE, status=401,
                              message=WRONG_SIGN_IN)
-        value = sessions.issue(result.admin_id, now)
         return Response(status_code=303, headers={
             "location": AFTER_SIGN_IN, "set-cookie": session_cookies.set_cookie(value)})
 
@@ -784,6 +850,8 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
 
 def serve() -> int:
     """Run the home app on 127.0.0.1:8001 with the live sources (bphome-serve)."""
+    for name in RESOLVER:
+        os.environ.pop(name, None)
     import uvicorn
 
     from .probes import default_sources
@@ -812,8 +880,12 @@ def serve() -> int:
               f"without the placeholder list", file=sys.stderr)
         return 1
     project = ProjectCache()
-    collector = Collector(default_sources(store, project), store)
-    app = create_app(collector, project=project, session_key=key, placeholders=placeholders)
+    outcomes = OutcomesCache()
+    memory_cache = MemoryCache()
+    collector = Collector(default_sources(store, project, outcomes=outcomes, memory=memory_cache),
+                          store)
+    app = create_app(collector, project=project, outcomes=outcomes, memory=memory_cache,
+                     session_key=key, placeholders=placeholders)
     uvicorn.run(app, host=HOST, port=PORT, workers=1, proxy_headers=False,
                 server_header=False, access_log=False, log_level="info", lifespan="on")
     return 0

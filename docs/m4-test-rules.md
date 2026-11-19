@@ -120,7 +120,7 @@ amd64 was not built.
 Open calls relied on: 7 (a) an egress proxy container, 8 (a) the proxy lands before the
 install, 9 (a) fixtures in every container run.
 
-What it adds: the `egress` container (the `-python-services` image, uid 7109, one child
+What it adds: the `egress` container (the `-python-services` image, uid 7110, one child
 `services/egress/run` under `stack-gateway`, the proxy on the constant `127.0.0.1:3128`, relay
 `8180:3128`), the networks `install` and `agent` (both `internal: true`), the image's
 allow-list `/opt/bp/etc/egress/allow` (root 0644), and the tests. Nothing uses the proxy yet:
@@ -153,13 +153,13 @@ entry for entry.
 | Rule | Before | After | Why |
 |---|---|---|---|
 | `SERVICES` (also `tests/unit/test_compose_golden.py`) | nine services | plus `egress` | The new container. |
-| `SERVICE_UIDS`, `LOOPBACK_PORTS` | event-router, a2a-gateway | plus `egress: 7109`, `3128` | Spec section 2 table: 7109 is the next uid after M3's bphome 7108. `test_service_uids_are_distinct_and_match_the_image_table` still pins compose against the image's table. |
+| `SERVICE_UIDS`, `LOOPBACK_PORTS` | event-router, a2a-gateway | plus `egress: 7110`, `3128` | Spec section 2 table: 7110 (7109, the next uid after M3's bphome 7108, until the merge of Milestone 2 gave it to ollama-relay; see that merge's section). `test_service_uids_are_distinct_and_match_the_image_table` still pins compose against the image's table. |
 | `REACH` | event-router, a2a-gateway | plus `egress: front, workspace, claude-install` | The spec names `workspace,claude-install`. front comes first, as for every service: the home app's light for every long-running container reads the gateway's `:8099`, which the same allow list guards, and front already has its own route out on `edge`, so the relay gives it nothing new. |
 | `test_reachability_matches_the_design` | every service container on `internal` only | `SERVICE_NETWORKS`: egress on `edge`, `install`, `agent`; every other one still on `internal` only | The one way out has to reach outside; it joins no network with a store or the exporter. |
 | `test_stores_only_on_internal_network` | front, workspace, init, firststart, the rest on `internal` | plus `egress: {edge, install, agent}` | As above; every other branch unchanged. |
 | `test_one_service_per_container` | exactly one own `/secrets/<svc>` mount | the same, except `CREDENTIAL_FREE = {egress}`: no secrets mount at all, no `SECRET_DIRS` row, no group | Spec section 2 table: egress "holds no credential". This is stricter for egress, not an exemption: zero mounts and zero groups. `test_init_mounts_secrets_read_write_and_others_read_only_subpaths` and `test_secret_groups_reach_only_their_owner_and_init` already require exactly that of a container without a `SECRET_DIRS` row, unchanged. |
 | `DEPENDS` (`test_dependencies`) | a row per container | plus `egress: {}` | No volume, no secret, nothing init writes: it waits for nothing. |
-| `tests/unit/test_python_services_runtime.py::test_services_table_lists_every_shipped_service_with_its_own_uid` | two rows | plus `egress 7109` | The image's table. |
+| `tests/unit/test_python_services_runtime.py::test_services_table_lists_every_shipped_service_with_its_own_uid` | two rows | plus `egress 7110` | The image's table. |
 | `tests/unit/test_python_services_runtime.py::test_every_service_declares_a_relay_probe_only_it_answers` | every probe asks for a 2xx | the same, except `REFUSING_PROBES`: egress's probe must be exactly `GET /`, `405`, `bp-egress: refused` | The proxy serves CONNECT only and refuses every other request with one fixed body, as the brief requires; there is no 2xx answer to a GET. The rule's point, that the relay reached this service and nothing else, holds: the marker is the fixed body's own words (`test_the_relay_probe_asks_for_the_fixed_refusal` pins it to `REFUSAL_BODY`). The exception names one service and one exact probe. |
 | `tests/unit/test_python_services_runtime.py::test_scripts_are_executable_with_the_image_interpreters` | the existing scripts | plus `egress-proxy`, egress's `data/check` and `run` | New scripts. |
 | `tests/unit/test_bphome.py` light counts, `fake_sources()`, `test_default_sources_cover_every_light` | 8 lights | 9, with `egress` ("Outbound proxy") after `a2a-gateway` | Plan Revision 8, call 6: one light per long-running container. |
@@ -181,7 +181,7 @@ entry for entry.
   (`egress_violations`, in `RULES` as `egress`): no volume of any kind (nothing can mount over
   the list), no group, exactly the gateway's three variables, no `extra_hosts`, `dns`,
   `configs`, `secrets`, `entrypoint`, `command`, `sysctls`, ports or capabilities, user
-  7109:7109, `/tmp` its only tmpfs; no service in the shipped or test stack mounts anything under
+  7110:7110, `/tmp` its only tmpfs; no service in the shipped or test stack mounts anything under
   `/opt/bp`; the proxy's code reads no argument and no environment. Mutants: a secrets mount,
   a tmpfs over the list's directory, an extra variable, `extra_hosts`, a `command`.
 - Mutant `egress-health-exit-0` on egress's own block (the step B rule: one per block).
@@ -1147,3 +1147,24 @@ below changed, and nothing else did.
 | `tests/unit/test_bphome_egress.py` | `/healthz` carries the red light's reason | `/healthz` is one line of names (Milestone 3 spec, open call 10) | main's form; the reason is asserted on the System page | `/healthz` is open, so it gives no reason. |
 | `tests/container/test_workspace_egress.py` | the health and relay probes run in `front` | front has no Python and is not a caller | they run in `bphome` | The caller moved. Not run by this merge's author before the commit; the single file runs when the suite lock is free. |
 | The goldens | | | regenerated with `regen.py --i-reviewed-the-diff`: main's goldens plus egress, claude-install, the networks `agent` and `install`, the `claude-code` volume and init's mount of it | Same commit as the merge. |
+
+## Merge of Milestone 2 (main 9c6f52f, #39) into the Milestone 4 head (lane 1, 2026-11-19)
+
+Main at 9c6f52f holds Milestone 3 (already merged here through lane 4's 9ee3180) and Milestone 2
+(#39): runtime-security, metrics-engine, compliance, docs-portal, memory, memory-setup,
+memory-dashboard and ollama-relay. It was merged into `task/4.8-managed-guards` after 9ee3180.
+28 files conflicted; every conflict was both sides adding to the same list, and each was joined
+as the union, except the one uid below, which both sides had given away. Where the two
+milestones' rules met, the rule below changed, and nothing else did.
+
+| Rule | Milestone 4 head | Main | After the merge | Why |
+|---|---|---|---|---|
+| egress uid | 7109 | 7109 is ollama-relay's | egress uid 7109 → 7110 | Milestone 2 (on main) gave 7109 to ollama-relay; the branch not yet on main renumbers (conductor, 2026-11-19). 7107 stays the scheduler's. Changed: the image's services table, compose `user`, `SERVICE_UIDS`, the services-table test, `egress_violations`, `tests/container/test_workspace_egress.py` `UID`, and the spec's section 2 table. No filter matches egress by uid (no `--uid-owner`, `meta skuid` or uid check in the proxy); the image makes its users from the table. |
+| `OUTSIDE` (`outside_access_violations`) | `edge` holds front, bphome and egress | ollama-relay joins `edge` and `internal` (M10, owner ruling: memory's only way to Ollama) | `edge` holds front, bphome, egress and ollama-relay, exactly | Both rules stand. Still exact, so a fifth member fails. egress's gateway does not let ollama-relay in, and egress refuses its addresses (`STACK_NAMES`). |
+| egress-proxy `STACK_NAMES`; `home/bphome/ollama.py` and ollama-relay's `STACK_NAMES` | without Milestone 2's services | without egress and claude-install | every compose service in all three | Each list's own test requires every compose service. |
+| `tests/unit/test_resolver_variables.py` `PROGRAMS` | (absent) | every program of the images classified | plus egress-proxy, egress's run and check, bp-claude-install, bp-claude-plugins and bp-guard-run, each `NO_CREDENTIAL` | Main's rule: a program fails until it is classified, and its class is checked on the file. The rule's own pattern finds no credential in the six, and compose gives egress and claude-install none (the same class main gives ollama-relay). |
+| `SERVICES`, `ONE_SHOT`, `SERVICE_UIDS`, `LOOPBACK_PORTS`, `REACH`, `SERVICE_NETWORKS`, `VOLUMES`, `RULES`, the image's services table, init's `volume-owners` and `volume-mounts`, `SERVICE_COMMANDS`, `STAGED_NAMES`, measure.yml's staged components | each side's additions | each side's additions | the union | No `BP_GATEWAY_ALLOW` was widened: no Milestone 2 service calls egress, and no Milestone 4 service calls a Milestone 2 one. |
+| `CREDENTIAL_FREE` (egress) and `MOUNTS_NOTHING` (ollama-relay) | egress: no secrets directory, no secret group | ollama-relay: no volume at all | both rules, each on its own service | |
+| `tests/unit/test_bphome.py::test_every_service_has_a_light` | a one-shot in `UNWAITED_ONE_SHOTS` (claude-install) is waited for by nothing; no health check key | every one-shot is waited for to complete; the health check absent or disabled (memory-setup) | both: claude-install is waited for by nothing, every other one-shot is waited for to complete, and none runs a health check | |
+| Light counts (the unit tests of bphome; the container tests of the home page, the gate, first start and the gateways) | 10 of the stack (`/healthz`), 11 on the page | 16 of the stack, 17 on the page | 17 of the stack, 18 on the page | One light per long-running container plus first-start; Ollama is outside the stack. After firststart is killed, egress stays healthy (it waits for nothing): 14 of 17. |
+| The goldens | | | regenerated with `regen.py --i-reviewed-the-diff` | Read structurally against both parents: every service equals the side that changed it, except egress's `user` (7110) and init's mounts (the union, 13); the networks `agent` and `install` and the `claude-code` volume from the head, Milestone 2's four volumes from main. |

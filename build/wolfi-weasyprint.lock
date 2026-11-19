@@ -1,0 +1,47 @@
+# wolfi-weasyprint.lock: the apk packages WeasyPrint needs in -python-services (docs-portal's
+# PDF export, Task 2.10), on top of build/wolfi-python.lock and on the same base
+#   cgr.dev/chainguard/wolfi-base@sha256:d69a74aa929a006d05880a9287fbbf89aa278d55d7239955331f239122824ba6
+# build/install_wolfi_python.sh installs it after the runtime lock
+# (install_wolfi_python.sh wolfi-python.lock wolfi-weasyprint.lock) and fails the build unless
+# `apk info -v` lists exactly the two locks' union. Only -python-services installs it.
+#
+# What is in it: pango with harfbuzz, fribidi, fontconfig and freetype (WeasyPrint 70 loads
+# pango, pangoft2, harfbuzz, fontconfig and gobject by name), one font family, Liberation
+# (Sans, Serif, Mono; SIL OFL 1.1; metric-compatible with the Helvetica and Courier New the
+# portal's print style names), and everything apk pulls in for them. Wolfi's pango links
+# cairo and the X11 client libraries, so they are here too; nothing in the image starts an X
+# server or opens a display. gdk-pixbuf is not needed: WeasyPrint reads images with Pillow.
+#
+# Same line format and rules as build/wolfi-python.lock (its header). Every pin is cooled:
+# the newest build on or before the cutoff, by the build time (t:) in the signed APKINDEX of
+# apk.cgr.dev/chainguard, read for aarch64 and x86_64 on 2026-11-15; both architectures list
+# the same versions and dates, and a probe install of both locks on each architecture gave
+# exactly their 61 packages. The libraries the runtime lock already pins (glibc, libexpat1,
+# libffi, zlib, libbrotli*, libbz2-1, libuuid, libstdc++, libgcc) are not repeated here.
+# Pinned 2026-11-15; cutoff 2026-11-01 (14 days before pinning).
+cutoff=2026-11-01
+cairo=1.18.6-r1 cooled built=2026-10-27
+font-liberation=2.1.5-r6 cooled built=2026-10-08
+fontconfig=2.18.3-r4 cooled built=2026-10-26
+fontconfig-config=2.18.3-r4 cooled built=2026-10-26
+freetype=2.14.3-r7 cooled built=2026-10-10
+fribidi=1.0.18-r2 cooled built=2026-10-30
+glib=2.90.1-r1 cooled built=2026-10-30
+graphite2=1.3.15-r6 cooled built=2026-10-27
+harfbuzz=15.0.0-r3 cooled built=2026-10-30
+libblkid=2.42.4-r2 cooled built=2026-10-30
+libfontconfig1=2.18.3-r4 cooled built=2026-10-26
+libmount=2.42.4-r2 cooled built=2026-10-30
+libpcre2-8-0=10.49-r1 cooled built=2026-09-30
+libpng=1.6.59-r0 cooled built=2026-09-29
+libselinux=3.11-r2 cooled built=2026-09-12
+libsepol=3.11-r3 cooled built=2026-09-10
+libx11=1.8.14-r3 cooled built=2026-10-26
+libxau=1.0.12-r11 cooled built=2026-10-26
+libxcb=1.17.0-r19 cooled built=2026-10-26
+libxdmcp=1.1.5-r14 cooled built=2026-10-26
+libxext=1.3.7-r4 cooled built=2026-10-10
+libxft=2.3.9-r8 cooled built=2026-10-09
+libxrender=0.9.13-r0 cooled built=2026-10-16
+pango=1.58.2-r1 cooled built=2026-08-29
+pixman=0.46.4-r9 cooled built=2026-10-27

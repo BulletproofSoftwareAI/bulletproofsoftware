@@ -332,7 +332,8 @@ def test_setup_shows_progress(world):
     assert ("<p>First start is preparing the databases. This page refreshes every 5 seconds."
             "</p>") in page
     assert page.count(REFRESH) == 1 and page.index(REFRESH) < page.index("</head>")
-    assert "0 of 2 steps done" in page
+    assert len(STEPS) == 4, STEPS
+    assert f"0 of {len(STEPS)} steps done" in page
     assert rows_of(page) == {name: "Waiting" for name in STEPS}
     assert list(rows_of(page)) == list(STEPS)
     assert ("<p>If nothing changes for 5 minutes, run docker compose logs firststart.</p>"
@@ -352,19 +353,23 @@ def test_setup_shows_progress(world):
 
     world.steps(STEPS[0])
     page = world.get("/setup")[2]
-    assert "1 of 2 steps done" in page and REFRESH in page
-    assert rows_of(page) == {STEPS[0]: "Done", STEPS[1]: "Waiting"}
+    assert f"1 of {len(STEPS)} steps done" in page and REFRESH in page
+    assert rows_of(page) == {name: "Done" if name == STEPS[0] else "Waiting" for name in STEPS}
 
     # A link named like the second marker, to a real marker: not a regular file, not done.
     os.symlink(world.marks / f"{STEPS[0]}.done", world.marks / f"{STEPS[1]}.done")
     page = world.get("/setup")[2]
-    assert "1 of 2 steps done" in page and rows_of(page)[STEPS[1]] == "Waiting"
+    assert f"1 of {len(STEPS)} steps done" in page and rows_of(page)[STEPS[1]] == "Waiting"
     assert_sent_to_setup(world.get("/"), "a linked marker")
     os.unlink(world.marks / f"{STEPS[1]}.done")
 
     # Every step done and no admin yet: the progress page is over (no refresh, no step
     # list) and /setup is the setup form (Task 3.3; tests/unit/test_bphome_setup.py).
-    world.steps(STEPS[1])
+    # All but the last step done: still the progress page.
+    world.steps(*STEPS[1:-1])
+    page = world.get("/setup")[2]
+    assert f"{len(STEPS) - 1} of {len(STEPS)} steps done" in page and REFRESH in page
+    world.steps(STEPS[-1])
     status, _, page = world.get("/setup")
     assert status == 200 and "steps done" not in page and rows_of(page) == {}
     assert REFRESH not in page and "refreshes every" not in page
@@ -382,7 +387,7 @@ def test_setup_progress_without_a_marker_directory(tmp_path, secrets_dir):  # no
     world = World(tmp_path, secrets_dir)
     world.marks.rmdir()
     status, _, page = world.get("/setup")
-    assert status == 200 and "0 of 2 steps done" in page
+    assert status == 200 and f"0 of {len(STEPS)} steps done" in page
     assert rows_of(page) == {name: "Waiting" for name in STEPS}
     assert_sent_to_setup(world.get("/system"), "no marker directory")
 
@@ -507,5 +512,5 @@ def test_healthz_from_outside_is_one_line(world):
     world.round()
     status, _, body = world.get("/healthz")
     assert status == 503
-    assert body == "healthz: 8 of 10 services healthy; not healthy: first-start, valkey\n"
+    assert body == "healthz: 15 of 17 services healthy; not healthy: first-start, valkey\n"
     assert "PONG" in world.get("/system", world.session())[2]

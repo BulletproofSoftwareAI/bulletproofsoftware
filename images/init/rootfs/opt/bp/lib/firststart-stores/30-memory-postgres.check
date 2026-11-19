@@ -1,0 +1,39 @@
+#!/bin/sh
+# 30-memory-postgres.check: is memory's Postgres prerequisite still in place?
+#
+# Where it runs: under `init stores`, when 30-memory-postgres is marked done. Exit 0 keeps
+# the marker; anything else makes the runner log "stale" and run the step again (a replaced
+# database volume, a dropped or changed role, a lost extension). It runs
+# `memory-postgres --check`: log in as memory to database memory and compare its role,
+# memberships, the database's owner, PUBLIC's rights and the extensions. It never reads the
+# superuser password and changes nothing. The interpreter and the script are constants.
+#
+# Usage:
+#   30-memory-postgres.check
+#
+# Environment: as 30-memory-postgres.sh.
+# Exit codes: 0 in place; 2 the interpreter or the script is missing; otherwise the
+# script's exit code.
+
+set -u
+LC_ALL=C
+export LC_ALL
+
+PROG=30-memory-postgres.check
+PYTHON=/opt/bp/venv/bin/python3
+SCRIPT=/opt/bp/lib/memory-postgres
+
+die() {
+  code=$1
+  shift
+  printf '%s: %s\n' "$PROG" "$*" >&2
+  exit "$code"
+}
+
+if [ ! -f "$PYTHON" ] || [ ! -x "$PYTHON" ]; then
+  die 2 "python $PYTHON is missing or not executable"
+fi
+if [ ! -f "$SCRIPT" ]; then
+  die 2 "the script $SCRIPT is missing"
+fi
+exec "$PYTHON" -I "$SCRIPT" --check </dev/null

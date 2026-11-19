@@ -1,7 +1,8 @@
 # bulletproofsoftware-python-services: the role image of every Python 3.14 service
-# container (event-router first, Task 1.5; a2a-gateway, Task 2.7; the rest in
-# Milestone 2; bphome, the home app, since Milestone 3's slice S1, when it left the
-# front container). Since plan Revision 8 each service runs in its own container, all
+# container (event-router first, Task 1.5; a2a-gateway, Task 2.7;
+# runtime-security, Task 2.8; the rest in Milestone 2; bphome, the home app, since
+# Milestone 3's slice S1, when it left the front container). Since plan Revision 8
+# each service runs in its own container, all
 # started from this one image:
 # compose names the service (BP_SERVICE) and its uid, and stack-gateway, the
 # entrypoint, runs that one service as its child. There is no supervisor in the image;
@@ -13,6 +14,11 @@
 # app's package and its lock):
 #   python3 build/stage_component.py event-router
 #   python3 build/stage_component.py a2a-gateway
+#   python3 build/stage_component.py runtime-security
+#   python3 build/stage_component.py metrics-engine
+#   python3 build/stage_component.py docs-portal
+#   python3 build/stage_component.py memory
+#   python3 build/stage_component.py compliance
 #   docker compose --env-file dev.env build event-router
 # By hand:
 #   docker buildx build --build-context bpbuild=build \
@@ -22,7 +28,9 @@
 #
 # Base: the stack's one base, Wolfi (cgr.dev/chainguard/wolfi-base), pinned by
 # digest, with the one Python runtime installed from build/wolfi-python.lock
-# (docs/base-images.md). Python packages are pinned by version and wheel SHA-256
+# (docs/base-images.md) and, in this role only, WeasyPrint's Pango and fonts from
+# build/wolfi-weasyprint.lock (docs-portal's PDF export, Task 2.10, and compliance's
+# sealed documents, Task 2.3). Python packages are pinned by version and wheel SHA-256
 # in build/components/*.requirements.txt and, for the home app, home/requirements.txt
 # (the same pins and hashes where the two share a package; plan Revision 6, call 10).
 
@@ -35,7 +43,8 @@ RUN --mount=type=bind,from=bpbuild,source=check_arch.sh,target=/tmp/bp-build/che
 
 RUN --mount=type=bind,from=bpbuild,source=install_wolfi_python.sh,target=/tmp/bp-build/install_wolfi_python.sh \
     --mount=type=bind,from=bpbuild,source=wolfi-python.lock,target=/tmp/bp-build/wolfi-python.lock \
-    sh /tmp/bp-build/install_wolfi_python.sh /tmp/bp-build/wolfi-python.lock
+    --mount=type=bind,from=bpbuild,source=wolfi-weasyprint.lock,target=/tmp/bp-build/wolfi-weasyprint.lock \
+    sh /tmp/bp-build/install_wolfi_python.sh /tmp/bp-build/wolfi-python.lock /tmp/bp-build/wolfi-weasyprint.lock
 
 # event-router at the components.lock commit (tests/build/test_event_router_build.py
 # ties this pin to the lock; event-router.sh refuses any other staged commit).
@@ -52,6 +61,49 @@ RUN --mount=type=bind,from=bpcomponents,source=a2a-gateway,target=/tmp/bp-src/a2
     --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
     sh /tmp/bp-build/components/a2a-gateway.sh /tmp/bp-src/a2a-gateway /opt/bp/a2a-gateway \
       "$A2A_GATEWAY_COMMIT" /tmp/bp-build
+
+# runtime-security at the components.lock commit (tests/build/test_runtime_security_build.py
+# ties this pin to the lock; runtime-security.sh refuses any other staged commit).
+ARG RUNTIME_SECURITY_COMMIT=afe807854d8e34e25d43c0369c89c2ca960ef9c8
+RUN --mount=type=bind,from=bpcomponents,source=runtime-security,target=/tmp/bp-src/runtime-security \
+    --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
+    sh /tmp/bp-build/components/runtime-security.sh /tmp/bp-src/runtime-security /opt/bp/runtime-security \
+      "$RUNTIME_SECURITY_COMMIT" /tmp/bp-build
+
+# metrics-engine at the components.lock commit (tests/build/test_metrics_engine_build.py
+# ties this pin to the lock; metrics-engine.sh refuses any other staged commit).
+ARG METRICS_ENGINE_COMMIT=a29de4df08d8a060b84b420ddcfdba56b9165db1
+RUN --mount=type=bind,from=bpcomponents,source=metrics-engine,target=/tmp/bp-src/metrics-engine \
+    --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
+    sh /tmp/bp-build/components/metrics-engine.sh /tmp/bp-src/metrics-engine /opt/bp/metrics-engine \
+      "$METRICS_ENGINE_COMMIT" /tmp/bp-build
+
+# docs-portal at the components.lock commit (tests/build/test_docs_portal_build.py ties
+# this pin to the lock; docs-portal.sh refuses any other staged commit, and renders a
+# PDF with the libraries installed above before the stage ends).
+ARG DOCS_PORTAL_COMMIT=07d36d1ac966402e884d22e7a34fb3916123dbf0
+RUN --mount=type=bind,from=bpcomponents,source=docs-portal,target=/tmp/bp-src/docs-portal \
+    --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
+    sh /tmp/bp-build/components/docs-portal.sh /tmp/bp-src/docs-portal /opt/bp/docs-portal \
+      "$DOCS_PORTAL_COMMIT" /tmp/bp-build
+# memory's dashboard (Task 2.2, M8), from memory's staging at the components.lock commit
+# (tests/build/test_memory_dashboard_build.py ties this pin to the lock; memory-dashboard.sh
+# refuses any other staged commit). Its venv is hash-pinned in
+# build/components/memory-dashboard.requirements.txt.
+ARG MEMORY_COMMIT=ab84968d79b4564663e59901ccf3690882fed1d3
+RUN --mount=type=bind,from=bpcomponents,source=memory,target=/tmp/bp-src/memory \
+    --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
+    sh /tmp/bp-build/components/memory-dashboard.sh /tmp/bp-src/memory /opt/bp/memory-dashboard \
+      "$MEMORY_COMMIT" /tmp/bp-build
+
+# compliance's bpcd at the components.lock commit (tests/build/test_compliance_build.py
+# ties this pin to the lock; compliance.sh refuses any other staged commit). The component
+# declares version ranges, so compliance.sh checks the venv lock against them first.
+ARG COMPLIANCE_COMMIT=ff7c5f316434c0a7c34143e712509486ec6217cd
+RUN --mount=type=bind,from=bpcomponents,source=compliance,target=/tmp/bp-src/compliance \
+    --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
+    sh /tmp/bp-build/components/compliance.sh /tmp/bp-src/compliance /opt/bp/compliance \
+      "$COMPLIANCE_COMMIT" /tmp/bp-build
 
 # bphome, the home app (Task 1.7; Milestone 3, slice S1: built here, not in the front
 # image, which is Caddy alone). It is this repo's own code (home/), not a component, so
@@ -128,11 +180,12 @@ ARG TARGETARCH
 RUN --mount=type=bind,from=bpbuild,source=check_arch.sh,target=/tmp/bp-build/check_arch.sh \
     sh /tmp/bp-build/check_arch.sh
 
-# Python 3.14 at exactly the locked package versions; the build fails if the
-# installed package set differs from the lock in any way.
+# Python 3.14 and WeasyPrint's libraries at exactly the locked package versions;
+# the build fails if the installed package set differs from the two locks' union.
 RUN --mount=type=bind,from=bpbuild,source=install_wolfi_python.sh,target=/tmp/bp-build/install_wolfi_python.sh \
     --mount=type=bind,from=bpbuild,source=wolfi-python.lock,target=/tmp/bp-build/wolfi-python.lock \
-    sh /tmp/bp-build/install_wolfi_python.sh /tmp/bp-build/wolfi-python.lock
+    --mount=type=bind,from=bpbuild,source=wolfi-weasyprint.lock,target=/tmp/bp-build/wolfi-weasyprint.lock \
+    sh /tmp/bp-build/install_wolfi_python.sh /tmp/bp-build/wolfi-python.lock /tmp/bp-build/wolfi-weasyprint.lock
 
 # No package installer at runtime. Wolfi's Python carries ensurepip and its
 # bundled pip wheel (/usr/share/python-wheels, from py3-pip-wheel); they are
@@ -152,17 +205,57 @@ RUN set -eu; py=/usr/lib/python3.14; \
       -o -name '*.whl' \) -not -path '/proc/*' -not -path '/sys/*' 2>/dev/null); \
     if [ -n "$left" ]; then echo "left behind: $left" >&2; exit 1; fi
 
-# event-router, a2a-gateway and bphome (venvs without pip; bphome's app with its fonts,
+# fontconfig's cache, built here as root, so WeasyPrint finds the fonts on the
+# read-only root without writing one (no service user has a home). fontconfig trusts a
+# font directory's cache only while the directory's mtime, to the nanosecond, is the
+# one it recorded, and an image layer keeps whole seconds only (measured 2026-11-16:
+# otherwise every service process printed "Fontconfig error: No writable cache
+# directories" and rescanned the fonts). So each font directory first gets its own
+# whole second; then no font directory may keep a fraction, and fc-list, run as an
+# unprivileged uid that can write no cache, must list Liberation Sans and print nothing
+# on stderr.
+RUN set -eu; python3 -I -c 'import os; [os.utime(d, ns=(os.stat(d).st_mtime_ns // 10**9 * 10**9,) * 2) for d, _, _ in os.walk("/usr/share/fonts")]'; \
+    fc-cache -s -f >/dev/null; \
+    python3 -I -c 'import os, sys; bad = [d for d, _, _ in os.walk("/usr/share/fonts") if os.stat(d).st_mtime_ns % 10**9]; sys.exit("font directories with a fractional mtime: %s" % bad if bad else 0)'; \
+    python3 -I -c 'import os, subprocess, sys; os.setgroups([]); os.setgid(65534); os.setuid(65534); r = subprocess.run(["fc-list"], capture_output=True, text=True, env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent"}); ok = r.returncode == 0 and not r.stderr and "Liberation Sans" in r.stdout; sys.exit(0 if ok else "fontconfig as an unprivileged user: exit %d, stderr %r" % (r.returncode, r.stderr[:300]))'
+
+# event-router, a2a-gateway, runtime-security, metrics-engine, docs-portal, memory-dashboard,
+# compliance and bphome (each its own venv, without pip; bphome's app with its fonts,
 # and the fonts' licences), and the shared secret helper with its
 # reader (secretfile.py, which the helper runs for every read; step A review 4) and its
 # placeholder list (the one copy lives in the init image's rootfs).
 COPY --from=builder /opt/bp/event-router /opt/bp/event-router
 COPY --from=builder /opt/bp/a2a-gateway /opt/bp/a2a-gateway
+COPY --from=builder /opt/bp/runtime-security /opt/bp/runtime-security
+COPY --from=builder /opt/bp/metrics-engine /opt/bp/metrics-engine
+COPY --from=builder /opt/bp/docs-portal /opt/bp/docs-portal
+COPY --from=builder /opt/bp/memory-dashboard /opt/bp/memory-dashboard
+COPY --from=builder /opt/bp/compliance /opt/bp/compliance
 COPY --from=builder /opt/bp/bphome /opt/bp/bphome
 COPY --from=builder /fonts/licenses/ /usr/share/licenses/
 COPY --from=bpinit opt/bp/lib/secret /opt/bp/lib/secret
 COPY --from=bpinit opt/bp/lib/secretfile.py /opt/bp/lib/secretfile.py
 COPY --from=bpinit opt/bp/etc/placeholders.txt /opt/bp/etc/placeholders.txt
+
+# bpcd refuses to start without a PDF renderer and seals every document it issues. Here,
+# in the stage it runs in, with the locked Pango and fonts and the font cache above: bpcd's
+# own code renders a page (bpc.docs.pdf, with its deny-all fetcher, so nothing is fetched),
+# and pyHanko seals it with a fresh seal (bpc.docs.seal) and validates the seal. HOME and
+# the caches point at the throwaway directory, so nothing is left in the layer. (No
+# continuation line starts with "from": build/measure.py would read it as FROM.)
+RUN set -eu; d=$(mktemp -d); \
+    HOME="$d" XDG_CACHE_HOME="$d" /opt/bp/compliance/venv/bin/python3 -I -c "import sys, pathlib; \
+import bpc.docs.pdf as P, bpc.docs.seal as S; \
+p = P.renderer_problem(); \
+sys.exit('PDF renderer: ' + p) if p else None; \
+pdf = P.render_pdf('<html><body><h1>bpcd</h1><p>Render check.</p></body></html>'); \
+assert pdf.startswith(b'%PDF-'), 'no PDF'; \
+k, c = pathlib.Path(sys.argv[1], 'seal-key'), pathlib.Path(sys.argv[1], 'seal.crt'); \
+S.create_seal(k, c, org_name='build check'); \
+s = P.validate_seal(P.seal_pdf(pdf, key_path=k, cert_path=c, reason='build check', signer_name='build check'), cert_path=c); \
+assert s.ok, s; \
+print('render check: WeasyPrint rendered', len(pdf), 'bytes; pyHanko seal', s.coverage)" "$d"; \
+    rm -rf "$d"
 
 # The services (/opt/bp/services/<svc>/{run,data/check,data/probe}), their uid table
 # (/opt/bp/etc/services), the launcher, the gateway and its self-check;
@@ -195,19 +288,28 @@ RUN set -eu; table=/opt/bp/etc/services; n=0; \
     done
 
 # Nothing any service runs is writable by any service's user, and still no pip
-# anywhere (the venv is checked by the same name pattern). tests/container/test_images.py
-# checks that no s6 path is left in the image.
+# anywhere (the venvs are checked by the same names). tests/container/test_images.py
+# checks that no s6 path is left in the image. setuptools is matched by its own names
+# (the package, its dist-info, pkg_resources, _distutils_hack), not by prefix: cffi,
+# which cryptography needs in runtime-security's venv, ships its own module
+# cffi/setuptools_ext.py, which is not setuptools.
 RUN set -eu; \
     for f in /opt/bp/libexec/stack-gateway /opt/bp/libexec/stack-gateway-check \
              /opt/bp/libexec/run-bounded /opt/bp/bin/healthcheck \
              /opt/bp/libexec/egress-proxy /opt/bp/services/egress/data/check \
              /opt/bp/lib/secret /opt/bp/lib/secretfile.py \
              /opt/bp/event-router/venv/bin/python3 /opt/bp/a2a-gateway/venv/bin/python3 \
+             /opt/bp/runtime-security/venv/bin/python3 \
+             /opt/bp/metrics-engine/venv/bin/python3 /opt/bp/docs-portal/venv/bin/python3 \
+             /opt/bp/memory-dashboard/venv/bin/python3 \
+             /opt/bp/compliance/venv/bin/python3 /opt/bp/compliance/venv/bin/bpcd \
+             /opt/bp/libexec/ollama-relay \
              /opt/bp/bphome/venv/bin/python3 /opt/bp/libexec/bphome-serve \
              /opt/bp/libexec/bphome-admin; do \
       [ -x "$f" ] || { echo "missing or not executable: $f" >&2; exit 1; }; \
     done; \
-    left=$(find / -xdev \( -name pip -o -name 'pip[0-9]*' -o -name 'pip-*' -o -name 'setuptools*' \
+    left=$(find / -xdev \( -name pip -o -name 'pip[0-9]*' -o -name 'pip-*' -o -name setuptools \
+      -o -name 'setuptools-*' -o -name pkg_resources -o -name _distutils_hack \
       -o -name '*.whl' \) -not -path '/proc/*' -not -path '/sys/*') \
       || { echo "the pip search failed" >&2; exit 1; }; \
     if [ -n "$left" ]; then echo "left behind: $left" >&2; exit 1; fi; \

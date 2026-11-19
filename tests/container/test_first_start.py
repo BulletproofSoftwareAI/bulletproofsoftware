@@ -17,19 +17,24 @@ throwaway firststart container that reads its own key file.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import subprocess
 import time
+from pathlib import Path
 
 import pytest
 
-from compose_harness import REPO_ROOT, HarnessError, up_args
+from compose_harness import REPO_ROOT, HarnessError, one_shot_services, up_args
 
 pytestmark = pytest.mark.container
 
 STORE_STEPS = REPO_ROOT / "images" / "init" / "rootfs" / "opt" / "bp" / "lib" / "firststart-stores"
 STEPS = sorted(re.sub(r"^\d\d-|\.sh$", "", p.name) for p in STORE_STEPS.glob("[0-9][0-9]-*.sh"))
+# The same names in the order first start runs them (by their two-digit prefix).
+STEPS_IN_ORDER = [re.sub(r"^\d\d-|\.sh$", "", p.name)
+                  for p in sorted(STORE_STEPS.glob("[0-9][0-9]-*.sh"))]
 LOG_LINE = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ (\S+) (.+)$")
 BLOCKING = "bp-test: the real qdrant step is done; blocking"
 
@@ -162,11 +167,67 @@ def test_first_start_runs_each_step_once(stack):
     assert_healthz_ok(stack)
 
 
-def start_with_a_blocked_step(stack_factory, tmp_path):
+class BackgroundUp:
+    """A `docker compose up -d` of the whole stack, run in the background through the
+    harness's own compose command (project, files and environment), its output in a file."""
+
+    def __init__(self, stack, log: Path):
+        self.log = log
+        with open(log, "w", encoding="utf-8") as out:
+            self.proc = subprocess.Popen([*stack.base_cmd(), *up_args()], cwd=stack.root,
+                                         env=stack.env, stdin=subprocess.DEVNULL, stdout=out,
+                                         stderr=subprocess.STDOUT, text=True)
+
+    def output(self) -> str:
+        return self.log.read_text(encoding="utf-8", errors="replace")
+
+    def returned(self) -> bool:
+        return self.proc.poll() is not None
+
+    def wait(self, timeout_s: float) -> int:
+        """Its exit code, once it returns; HarnessError (with its output) if it does not."""
+        try:
+            return self.proc.wait(timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            raise HarnessError(f"the background `up` did not return within {timeout_s}s:\n"
+                               f"{self.output()[-2000:]}") from None
+
+    def end(self) -> None:
+        """Stop it if it still runs, and reap it."""
+        if self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait(timeout=30)
+
+
+def started_beside_firststart(config: dict) -> list[str]:
+    """The long-running services `up` starts while first start runs: every service but the
+    one-shots and those that wait for firststart, directly or through another service."""
+    services = config.get("services", {})
+
+    def waits(name: str, seen: frozenset[str] = frozenset()) -> bool:
+        deps = services.get(name, {}).get("depends_on") or {}
+        return any(dep == "firststart" or (dep not in seen and waits(dep, seen | {name}))
+                   for dep in deps)
+    one_shot = one_shot_services(config)
+    return sorted(n for n in services if n not in one_shot and not waits(n))
+
+
+@contextlib.contextmanager
+def blocked_first_start(stack_factory, tmp_path):
     """A stack whose first start is stopped inside the Qdrant step (after its work, before
-    its marker), by the kill test's override. Task 3.1: nothing waits for firststart any more,
-    so `up` starts the home app and the front door beside it and returns; this returns once
-    the wrapped step has printed its line."""
+    its marker), by the kill test's override; yields ``(stack, up)``. Task 3.1: the home app
+    and the front door start beside firststart. Owner ruling 2026-11-18 ("Amend D16 for
+    memory"): with memory installed, `up` waits for first start, because memory,
+    memory-setup and memory-dashboard depend on firststart completing; so the full `up`
+    runs in the background (``up``, a BackgroundUp, its output in tmp_path/up-blocked.log),
+    and this yields once the wrapped step has printed its line and every service `up` starts
+    beside first start (started_beside_firststart: bphome, front, event-router among them)
+    is running: a kill fails that `up`, and compose then starts nothing it had not started
+    yet. The background `up` is ended and reaped on the way out, whatever happened."""
     override = tmp_path / "steps-override.json"
     override.write_text(json.dumps({"services": {"firststart": {
         "environment": {"BP_FIRSTSTART_DIR": "/state/test-steps"}}}}))
@@ -174,14 +235,23 @@ def start_with_a_blocked_step(stack_factory, tmp_path):
     stack.up(["init"])
     assert stack.wait_exited("init") == 0, stack.logs("init")
     stack.seed("state", SEED_STEPS)
-    stack.up()
+    beside = started_beside_firststart(stack.config())
+    assert {"bphome", "front", "event-router"} <= set(beside), beside
+    up = BackgroundUp(stack, tmp_path / "up-blocked.log")
+    try:
+        def blocked() -> bool:
+            proc = subprocess.run(["docker", "logs", container(stack, "firststart")],
+                                  capture_output=True, text=True, timeout=60)
+            return BLOCKING in proc.stdout + proc.stderr
+        wait_for(blocked, 300, "the wrapped Qdrant step did not block")
 
-    def blocked() -> bool:
-        proc = subprocess.run(["docker", "logs", container(stack, "firststart")],
-                              capture_output=True, text=True, timeout=60)
-        return BLOCKING in proc.stdout + proc.stderr
-    wait_for(blocked, 300, "the wrapped Qdrant step did not block")
-    return stack
+        def running() -> bool:
+            states = {r.get("Service"): r.get("State") for r in stack.ps()}
+            return all(states.get(service) == "running" for service in beside)
+        wait_for(running, 180, f"{', '.join(beside)} were not all running")
+        yield stack, up
+    finally:
+        up.end()
 
 
 def wait_setup_page(stack, contains: str, timeout_s: float = 90) -> str:
@@ -224,63 +294,81 @@ def test_first_start_resumes_after_kill(stack_factory, tmp_path):
     home app and the front door run during first start, by design, so the half-initialised
     stack is closed by the home app's gate and not by the start order: /healthz is never
     200, every path answers 302 /setup, the service API answers 503, and /setup shows the
-    step that is not done, while firststart is blocked and after it was killed. The next
-    `up` with the same override files completes: every step done exactly once, one role,
-    one collection, healthy."""
-    stack = start_with_a_blocked_step(stack_factory, tmp_path)
-    assert inspect(stack, "bphome", "{{.State.Status}}") == "running"
-    assert inspect(stack, "front", "{{.State.Status}}") == "running"
-    assert inspect(stack, "event-router", "{{.State.Status}}") == "running"
-    page = wait_setup_page(stack, "1 of 2 steps done")
-    assert step_words(page) == {"postgres-health-role": "Done",
-                                "qdrant-health-collection": "Waiting"}, page[-1500:]
-    assert "<h1>Setting up BPS.ai</h1>" in page
-    assert_closed(stack, "first start is blocked")
+    step that is not done, while firststart is blocked and after it was killed. Owner ruling
+    2026-11-18 ("Amend D16 for memory"): with memory installed, `up` waits for first start
+    (memory, memory-setup and memory-dashboard depend on firststart), so the `up` that
+    starts the stack has not returned while the step blocks, and returns, failed, once
+    firststart is killed; D16's protection, the front door up and only /setup served, is
+    unchanged. The next `up` with the same override files completes: every step done
+    exactly once, one role, one collection, healthy."""
+    with blocked_first_start(stack_factory, tmp_path) as (stack, up):
+        assert not up.returned(), f"`up` returned while first start is blocked:\n{up.output()}"
+        assert inspect(stack, "bphome", "{{.State.Status}}") == "running"
+        assert inspect(stack, "front", "{{.State.Status}}") == "running"
+        assert inspect(stack, "event-router", "{{.State.Status}}") == "running"
+        # The page lists every shipped step (Task 2.2 added step 30, Task 2.10 step 90).
+        page = wait_setup_page(stack, f"1 of {len(STEPS_IN_ORDER)} steps done")
+        assert step_words(page) == {s: "Done" if s == "postgres-health-role" else "Waiting"
+                                    for s in STEPS_IN_ORDER}, page[-1500:]
+        assert "<h1>Setting up BPS.ai</h1>" in page
+        assert_closed(stack, "first start is blocked")
+        assert not up.returned(), f"`up` returned while first start is blocked:\n{up.output()}"
 
-    kill = subprocess.run(["docker", "kill", container(stack, "firststart")],
-                          capture_output=True, text=True, timeout=60)
-    assert kill.returncode == 0, kill.stderr
-    assert stack.wait_exited("firststart") == 137
-    evs = events(stack)
-    assert count(evs, "postgres-health-role", "done") == 1, evs
-    assert count(evs, "qdrant-health-collection", "start") == 1, evs
-    assert count(evs, "qdrant-health-collection", "done") == 0, evs
+        kill = subprocess.run(["docker", "kill", container(stack, "firststart")],
+                              capture_output=True, text=True, timeout=60)
+        assert kill.returncode == 0, kill.stderr
+        assert stack.wait_exited("firststart") == 137
+        # The `up` that waited for first start returns once firststart has failed.
+        returned = up.wait(120)
+        assert returned != 0 and "firststart" in up.output(), (returned, up.output()[-2000:])
+        evs = events(stack)
+        assert count(evs, "postgres-health-role", "done") == 1, evs
+        assert count(evs, "qdrant-health-collection", "start") == 1, evs
+        assert count(evs, "qdrant-health-collection", "done") == 0, evs
 
-    # Call 15: the front door answers on the half-initialised stack, and stays closed. The
-    # home app's own first collector round takes about 10 s, so /healthz is watched for a
-    # minute: never 200, and by the end it names first-start, not an accident of some
-    # other light.
-    statuses: list[int] = []
-    bodies: list[str] = []
-    deadline = time.monotonic() + 60
-    while time.monotonic() < deadline:
-        try:
-            status, body = stack.http("/healthz")
-            statuses.append(status)
-            bodies.append(body)
-        except HarnessError:
-            stack._front = None
-        time.sleep(2)
-    assert statuses and 200 not in statuses, statuses
-    assert bodies[-1] == "healthz: 9 of 10 services healthy; not healthy: first-start\n", bodies[-3:]
-    assert_closed(stack, "firststart was killed")
-    assert step_words(wait_setup_page(stack, "1 of 2 steps done"))[
-        "qdrant-health-collection"] == "Waiting"
+        # Call 15: the front door answers on the half-initialised stack, and stays closed. The
+        # home app's own first collector round takes about 10 s, so /healthz is watched for a
+        # minute: never 200, and by the end it names first-start, not an accident of some
+        # other light. memory and memory-dashboard wait for firststart (owner ruling
+        # 2026-11-18), so after the kill they were never started and their lights are not
+        # healthy either; every other light is (egress, Task 4.10, waits for nothing).
+        statuses: list[int] = []
+        bodies: list[str] = []
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            try:
+                status, body = stack.http("/healthz")
+                statuses.append(status)
+                bodies.append(body)
+            except HarnessError:
+                stack._front = None
+            time.sleep(2)
+        assert statuses and 200 not in statuses, statuses
+        assert bodies[-1] == ("healthz: 14 of 17 services healthy; not healthy: first-start, "
+                              "memory, memory-dashboard\n"), bodies[-3:]
+        assert_closed(stack, "firststart was killed")
+        # The reason is the gate, not an accident of some other light. The kill lands inside step
+        # 20, so every shipped step from 20 on is not done (Task 2.2 added step 30, memory's; Task
+        # 2.10 step 90), in the runner's order; since Milestone 3 the setup page lists them.
+        not_done = STEPS_IN_ORDER[STEPS_IN_ORDER.index("qdrant-health-collection"):]
+        assert not_done == [s for s in STEPS_IN_ORDER if s != "postgres-health-role"], STEPS_IN_ORDER
+        words = step_words(wait_setup_page(stack, f"1 of {len(STEPS_IN_ORDER)} steps done"))
+        assert words == {s: "Waiting" if s in not_done else "Done" for s in STEPS_IN_ORDER}, words
 
-    # The next `up`, with the same override files: the flag is set, so the wrapped step
-    # runs the real one again (Qdrant answers 409, which is success) and returns.
-    stack.up()
-    assert stack.wait_exited("firststart") == 0, stack.logs("firststart")
-    stack.wait_healthy()
-    evs = events(stack)
-    for name in STEPS:
-        assert count(evs, name, "done") == 1, (name, evs)
-    assert count(evs, "qdrant-health-collection", "start") == 2, evs
-    assert count(evs, "postgres-health-role", "start") == 1, evs
-    assert count(evs, "postgres-health-role", "skipped") == 1, evs
-    assert role_count(stack) == 1
-    assert collections(stack).count("bp_health") == 1
-    assert_healthz_ok(stack)
+        # The next `up`, with the same override files: the flag is set, so the wrapped step
+        # runs the real one again (Qdrant answers 409, which is success) and returns.
+        stack.up()
+        assert stack.wait_exited("firststart") == 0, stack.logs("firststart")
+        stack.wait_healthy()
+        evs = events(stack)
+        for name in STEPS:
+            assert count(evs, name, "done") == 1, (name, evs)
+        assert count(evs, "qdrant-health-collection", "start") == 2, evs
+        assert count(evs, "postgres-health-role", "start") == 1, evs
+        assert count(evs, "postgres-health-role", "skipped") == 1, evs
+        assert role_count(stack) == 1
+        assert collections(stack).count("bp_health") == 1
+        assert_healthz_ok(stack)
 
 
 def test_home_starts_before_first_start_completes(stack_factory):
@@ -302,7 +390,7 @@ def test_home_starts_before_first_start_completes(stack_factory):
         start = subprocess.run(["docker", "start", container(stack, service)],
                                capture_output=True, text=True, timeout=60)
         assert start.returncode == 0, (service, start.stderr)
-    page = wait_setup_page(stack, "0 of 2 steps done")
+    page = wait_setup_page(stack, f"0 of {len(STEPS)} steps done")
     assert step_words(page) == {name: "Waiting" for name in STEPS}, page[-1500:]
     assert '<meta http-equiv="refresh" content="5">' in page
     made = stack.exec("bphome", ["stat", "-c", "%u %g %a", "/state/firststart"])

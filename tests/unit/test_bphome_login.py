@@ -28,8 +28,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bphome import app as home_app  # noqa: E402
 from bphome import admin, csrf, totp  # noqa: E402
 from bphome import auth as auth_module  # noqa: E402
+from bphome.audit import Audit  # noqa: E402
 from bphome.auth import Auth  # noqa: E402
 from bphome.collector import Collector  # noqa: E402
+from bphome.ratelimit import RateLimit  # noqa: E402
 from bphome.secrets import SecretStore  # noqa: E402
 from bphome.sessions import Sessions  # noqa: E402
 from bphome.store import Store  # noqa: E402
@@ -789,10 +791,15 @@ def test_no_secret_in_argv_environment_or_logs(site, capsys):
     # The session cookie is in exactly one answer: the sign-in's Set-Cookie.
     assert f"bp_session={session}" in answer.cookies()[0]
     # Nothing but the secrets folder's place comes from the environment, and only in serve.
+    # The one other use (Milestone 2, whole-branch review findings 1-3) removes the C
+    # resolver's variables, the names of app.RESOLVER, before any source is built.
     tree = ast.parse((REPO_ROOT / "home" / "bphome" / "app.py").read_text())
     env_reads = [ast.unparse(node) for node in ast.walk(tree)
                  if isinstance(node, ast.Call) and "environ" in ast.unparse(node.func)]
-    assert env_reads == ["os.environ.get('BP_HOME_SECRETS', '/secrets/bphome')"]
+    assert env_reads == ["os.environ.pop(name, None)",
+                         "os.environ.get('BP_HOME_SECRETS', '/secrets/bphome')"]
+    assert "    for name in RESOLVER:\n        os.environ.pop(name, None)\n" in (
+        REPO_ROOT / "home" / "bphome" / "app.py").read_text()
     for name in ("gate", "setupform"):
         path = REPO_ROOT / "home" / "bphome" / f"{name}.py"
         if path.exists():
@@ -1001,11 +1008,17 @@ def test_a_sign_in_overtaken_by_a_reset_is_a_failed_sign_in(site, monkeypatch):
 
 
 def test_the_route_issues_a_session_for_the_verified_admin_only(site, monkeypatch):
-    """The route's own look at the record, after the attempt was accepted (the code is used
-    up and login-ok is written; SECURITY.md has this remainder): the record is replaced
-    before the session is issued. No session is issued for the new admin, who typed
-    nothing, nor for the old one, who is gone; the answer is the failed sign-in's page; and
-    the new admin's step is as their setup left it."""
+    """The route's own look at the record, after the password and the code were found right
+    and the code's step was used up: the record is replaced before the session is issued.
+    No session is issued for the new admin, who typed nothing, nor for the old one, who is
+    gone; and the new admin's step is as their setup left it.
+
+    Review of this fix, Low 1: that attempt was answered as a failed sign-in and logged
+    login-ok, with the address's count cleared and no failure counted (this test pinned
+    ["login-ok", "admin-reset"]). An attempt that gets no session is a failed sign-in in
+    every respect: login-ok is written, and the count cleared, where the session is issued
+    and nowhere else, so here the line is login-failed reason=credentials, one failure is
+    counted, and no login-ok line exists."""
     step = totp.step_at(site.clock())
     made: list[tuple[str, str]] = []
 
@@ -1016,16 +1029,57 @@ def test_the_route_issues_a_session_for_the_verified_admin_only(site, monkeypatc
     ran = once_after(monkeypatch, home_app, "sign_in", replace)
     answer = site.sign_in()
     assert ran and made, "the record was not replaced inside the attempt"
-    assert answer.status == 401 and "location" not in answer.headers
-    assert f'<p class="alert" role="alert">{WRONG}</p>' in answer.body
-    assert_no_session(answer)
-    assert len(site.app.state.sessions) == 0, "a session was put in the table"
-    assert events(site) == ["login-ok", "admin-reset"]
+    assert_failed_sign_in(site, answer)
+    assert events(site) == ["admin-reset", "login-failed reason=credentials"]
     assert (site.data / "totp-last-step").read_text() == f"{step}\n"
-    # A reset alone at that point: nobody to sign in.
+    # The same page as a wrong password gets.
+    ordinary = site.sign_in("EXAMPLE wrong passphrase 3", "000000", ip="192.0.2.8")
+    assert masked(ordinary.body) == masked(answer.body)
+    # A reset alone at that point: nobody to sign in, and the same failed sign-in.
     site.clock.t += 60
     once_after(monkeypatch, home_app, "sign_in", lambda: reset_admin(site))
     gone = site.sign_in(OTHER_PASSPHRASE, totp.code(made[0][1], totp.step_at(site.clock())))
-    assert gone.status == 401 and WRONG in gone.body
-    assert_no_session(gone)
-    assert len(site.app.state.sessions) == 0
+    assert_failed_sign_in(site, gone)
+    assert events(site)[-2:] == ["admin-reset", "login-failed reason=credentials"]
+    assert "login-ok" not in events(site)
+
+
+def test_login_ok_is_written_where_the_session_is_issued(site, monkeypatch):
+    """The other side of the rule above. auth.sign_in alone, with the right password and
+    code, writes no line and leaves the address's count alone: it is not a sign-in until
+    the route has looked at the record again. The route then clears the count, writes
+    login-ok once and issues the session, in that order, so when the line cannot be
+    written nobody is signed in."""
+    assert site.sign_in(OTHER_PASSPHRASE).status == 401
+    counted = site.failures()
+    assert counted == f'{{"{IP}":[{int(site.clock())}]}}\n'
+    state = site.app.state
+    log = Audit(Store(site.data), io.StringIO())
+    result = auth_module.sign_in(state.auth, RateLimit(Store(site.data), log), log, PASSPHRASE,
+                                 site.code(), IP, site.clock())
+    assert (result.ok, result.admin_id) == (True, site.record.admin_id)
+    assert events(site) == ["login-failed reason=credentials"] and site.failures() == counted
+    # Through the route: the count is cleared and the line written, once, with the session.
+    site.clock.t += 30
+    order: list[str] = []
+    real_write, real_issue = Audit.write, Sessions.issue
+    monkeypatch.setattr(Audit, "write", lambda self, event, *a: (
+        order.append(event), real_write(self, event, *a))[1])
+    monkeypatch.setattr(Sessions, "issue", lambda self, *a: (
+        order.append("session"), real_issue(self, *a))[1])
+    signed = site.sign_in()
+    assert signed.status == 303 and signed.cookie(SESSION_COOKIE)
+    assert order == ["login-ok", "session"]
+    assert events(site) == ["login-failed reason=credentials", "login-ok"]
+    assert IP not in site.failures()
+    # The line cannot be written: 503, no session, nothing in the table but the one above.
+    site.clock.t += 30
+    os.chmod(site.data / "audit.log", 0o400)
+    try:
+        refused = site.sign_in()
+    finally:
+        os.chmod(site.data / "audit.log", 0o600)
+    assert refused.status == 503 and home_app.SIGN_IN_UNAVAILABLE in refused.body
+    assert_no_session(refused)
+    assert len(state.sessions) == 1 and events(site)[-1] == "login-ok"
+    assert events(site).count("login-ok") == 1

@@ -38,9 +38,13 @@ SERVICE = "event-router"
 # images/python-services/rootfs/opt/bp/etc/services (Revision 8, call 2).
 UID = "7100"
 # One light per long-running container, plus first-start (plan Revision 8, step A); Task 2.7
-# added a2a-gateway's, Task 4.10 egress's (Outbound proxy).
-# Milestone 3, slice S1 added bphome's (the home app's own container).
-LIGHTS = 10
+# added a2a-gateway's, Task 2.5 metrics-engine's, Task 2.10 docs-portal's, Task 2.8
+# runtime-security's, Task 2.3 compliance's, Task 2.2 memory's and memory-dashboard's:
+# 8 + 3 + 1 + 2 = 14. Milestone 3, slice S1 added bphome's (the home app's own container):
+# 15; the merge of Milestone 3 the Ollama relay's (its own container): 16; Task 4.10
+# egress's (Outbound proxy): 17. The user's Ollama light is not one of the stack's, and
+# /healthz does not count it.
+LIGHTS = 17
 
 
 def router_token(stack) -> str:
@@ -142,10 +146,27 @@ def test_front_healthz_follows_the_event_router_check(stack):
     assert signal_service(stack, SERVICE, "STOP")
     try:
         body = wait_for(stack, "/healthz", 503)
-        assert body == (f"healthz: {LIGHTS - 1} of {LIGHTS} services healthy; not healthy: "
-                        "event-router\n"), body
+        # metrics-engine pulls its events from event-router, so its own check turns amber
+        # (exit 2, "degraded") a moment after event-router stops answering: two lights are
+        # not healthy, event-router down and metrics-engine degraded, and nothing else. Since
+        # Milestone 3 /healthz is one line, names only; the reasons are on the System page.
+        want = (f"healthz: {LIGHTS - 2} of {LIGHTS} services healthy; not healthy: "
+                "event-router, metrics-engine\n")
+        deadline = time.monotonic() + 60
+        while body != want:
+            assert time.monotonic() < deadline, body
+            time.sleep(2)
+            body = wait_for(stack, "/healthz", 503)
         status, page = stack.http("/system")
         assert status == 200 and "event-router: GET /health failed" in page, page[-2000:]
+        # The page shows the light's own reason (no "<name>: <word>: " prefix, which only the
+        # old /healthz lines had): metrics-engine is amber, by its own degraded check line.
+        me = re.search(r'<li class="light" data-light="metrics-engine" data-state="([a-z]+)">'
+                       r'(.*?)</li>', page, re.S)
+        assert me and me.group(1) == "amber", page[-2000:]
+        reason = re.search(r'<span class="reason">([^<]*)</span>', me.group(2))
+        assert reason and reason.group(1).startswith("metrics-engine: degraded: "), me.group(2)
+        assert "event-router is not reachable" in reason.group(1), me.group(2)
         status, report = services_report(stack)
         assert status == 503 and report["services"][0]["state"] == "red", report
         assert report["services"][0]["restarts"] == 0, report
@@ -310,10 +331,11 @@ def test_gateway_refuses_a_container_not_in_its_allow_list(stack):
     refused = [line for line in stack.logs(SERVICE).splitlines()
                if re.search(rf"refused a connection from {re.escape(out['ip'])} ", line)]
     assert len(refused) == 1, refused
-    # a2a-gateway is allowed too: its audit events (Task 2.7, plan Revision 8, call 4); and
+    # a2a-gateway is allowed too: its audit events (Task 2.7, plan Revision 8, call 4);
+    # metrics-engine: its pull of the routing log (Task 2.5, plan Revision 8, call 4); and
     # bphome, the home app's container, for the light (Milestone 3, slice S1).
     assert refused[0] == (f"stack-gateway: refused a connection from {out['ip']} (allowed: front, "
-                          f"bphome, a2a-gateway and loopback)"), refused
+                          f"bphome, a2a-gateway, metrics-engine and loopback)"), refused
 
 
 def test_token_not_in_any_argv_or_environment(stack):
@@ -327,6 +349,106 @@ def test_token_not_in_any_argv_or_environment(stack):
     assert token not in proc.stdout, "the token is in a process argv or environment"
     inspect_out = stack.compose("config", "--format", "json", check=True).stdout
     assert token not in inspect_out
+
+
+# Task 2.4 and Revision 9, open call 11 (a): agent-economics does not ship in release one and
+# no bridge is wired (event-router v1.1.3 cannot send a target its token from a file).
+# Every variable through which the component's router, bridge or hook would reach
+# metrics-engine, runtime-security or agent-economics (tests/unit/test_compose_config.py
+# BRIDGE_VARIABLES).
+BRIDGE_VARIABLES = {"METRICS_ENGINE_BASE_URL", "METRICS_BACKFILL_HMAC_SECRET",
+                    "METRICS_BACKFILL_ENABLED", "RUNTIME_SECURITY_URL", "ECONOMICS_EVENTS_URL",
+                    "ECONOMICS_TOKEN_PATH", "ECONOMICS_DSN", "EVENT_ROUTER_BASE_URL",
+                    "DATA_PLANE_DSN", "N8N_BASE_URL", "CONDUCTOR_STATE_DIR"}
+# Longer than the slowest repeating worker of event-router v1.1.3 (the DLQ retry, every 60 s;
+# the config reload and the delayed dispatch run every 30 s), so a loop would log in it.
+QUIET_WINDOW_S = 65
+# The integrated release's 16 stack lights (LIGHTS): the services branch's 11, compliance's
+# (Task 2.3), memory's and memory-dashboard's (Task 2.2), bphome's (Milestone 3, slice S1)
+# and the Ollama relay's (its own container since the merge of Milestone 3). The page's
+# seventeenth, ollama, is not a stack light and /healthz does not count it.
+SHIPPED_LIGHTS = {"first-start", "postgres", "qdrant", "valkey", "event-router", "a2a-gateway",
+                  "runtime-security", "metrics-engine", "compliance", "docs-portal", "memory",
+                  "memory-dashboard", "ollama-relay", "workspace", "bphome", "front"}
+ANY_LIGHT = re.compile(r'<li class="light" data-light="([a-z0-9-]+)" data-state="([a-z]+)">')
+# The app's own log format (app/main.py: "%(asctime)s %(levelname)s %(name)s %(message)s").
+APP_ERROR = re.compile(r"^\S+ \S+ (?:ERROR|CRITICAL) ", re.M)
+
+
+def cost_event(correlation_id: str) -> bytes:
+    """agent-economics' own event (taxonomy cost.recorded), the one a bridge to it would carry."""
+    return json.dumps({"category": "cost", "type": "recorded", "source": "bp-test",
+                       "correlation_id": correlation_id,
+                       "payload": {"agent_id": "bp-test", "session_id": "bp-test",
+                                   "project_id": "bp-test", "cost_cents": 1, "model": "bp-test",
+                                   "routed_tier": "bp-test"}}).encode()
+
+
+def test_event_router_runs_without_the_economics_bridge(stack):
+    """Open call 11 (a): ECONOMICS_EVENTS_URL stays unset, and so does every other bridge
+    variable, in the container's configuration and in every process of it. event-router routes
+    agent-economics' own event with no failure and puts nothing in the DLQ; over a window longer
+    than its slowest repeating worker it logs no error, no traceback and no line about
+    economics; and no light reads red or amber for a service that does not ship: the System
+    view has exactly the shipped lights, all green, and Economics says it is not installed."""
+    stack.wait_healthy()
+    configured = {e.split("=", 1)[0] for e in json.loads(inspect(stack, SERVICE, "{{json .Config.Env}}"))}
+    assert not configured & BRIDGE_VARIABLES, sorted(configured & BRIDGE_VARIABLES)
+    proc = stack.exec(SERVICE, ["sh", "-c", "for p in /proc/[0-9]*; do tr '\\000' '\\n' "
+                                            "< $p/environ 2>/dev/null; done"])
+    assert proc.returncode == 0, proc.stderr
+    names = {line.split("=", 1)[0] for line in proc.stdout.splitlines() if "=" in line}
+    assert "BP_SERVICE" in names, "read no process environment"
+    assert not names & BRIDGE_VARIABLES, sorted(names & BRIDGE_VARIABLES)
+
+    # A few seconds early, for a Docker VM clock slightly behind the host's.
+    since = str(int(time.time()) - 5)
+    token = router_token(stack)
+    auth = {**JSON, "Authorization": f"Bearer {token}"}
+    cid = f"bp-test-{uuid.uuid4().hex}"
+    status, body = stack.request("POST", "/api/event-router/events/sync", auth, cost_event(cid))
+    assert status == 200, f"cost.recorded: {status} {body[:300]}"
+    routed = json.loads(body)
+    assert (routed["status"], routed["failures"]) == ("routed", 0), routed
+    # Only the direct handlers run (routing-rules.yaml): no consumer was tried for economics.
+    assert routed["matched_rules"] == ["*"] and routed["consumers_targeted"] == 1, routed
+
+    time.sleep(QUIET_WINDOW_S)
+    status, body = stack.request("GET", "/api/event-router/dlq", {"X-Router-Token": token})
+    assert status == 200, f"dlq: {status} {body[:300]}"
+    dlq = json.loads(body)
+    assert dlq["pending"] == 0 and not [e for e in dlq["entries"]
+                                        if e.get("correlation_id") == cid], dlq
+    cid_of = stack.compose("ps", "-aq", SERVICE, check=True).stdout.strip()
+    logs = subprocess.run(["docker", "logs", "--since", since, cid_of], capture_output=True,
+                          text=True, timeout=60)
+    assert logs.returncode == 0, logs.stderr[-500:]
+    window = logs.stdout + logs.stderr
+    # The log_event handler's own line for this event (app/main.py _dispatch_direct).
+    assert f"Direct: cost recorded {cid}" in window, "the window does not hold this event"
+    assert not APP_ERROR.findall(window), APP_ERROR.findall(window)[:5]
+    assert "Traceback" not in window
+    assert "economics" not in window.lower()
+    assert token not in window
+
+    status, html = stack.http("/system")
+    assert status == 200, status
+    lights = dict(ANY_LIGHT.findall(html))
+    assert set(lights) == SHIPPED_LIGHTS | {"ollama"} and len(lights) == LIGHTS + 1, sorted(lights)
+    # Since the merge of Milestone 3 the page also shows the user's Ollama (Task 3.5): this
+    # stack is set up by seeding the admin record, so no address is stored and it reads amber,
+    # "not set yet", and memory, which needs it (lights.NEEDS), reads amber with it. Every
+    # other light is green.
+    assert {name: state for name, state in lights.items() if state != "green"} == {
+        "ollama": "amber", "memory": "amber"}, lights
+    status, html = stack.http("/economics")
+    assert status == 200, status
+    assert "Not installed in this build" in html
+    # The one amber mark is the bar's dot of all the lights (base.html), amber for the two
+    # above; nothing on the page is red.
+    assert 'data-state="red"' not in html, html[-2000:]
+    assert html.count('data-state="amber"') == 1 and '<p class="health" data-state="amber">' in html
+    assert stack.http("/healthz") == (200, f"healthz: ok: {LIGHTS} of {LIGHTS} services healthy\n")
 
 
 def test_up_prints_one_line_per_container_and_names_the_orphan(stack_factory, tmp_path):

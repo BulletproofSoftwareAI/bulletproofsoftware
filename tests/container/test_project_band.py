@@ -255,9 +255,12 @@ def test_band_says_when_the_exporter_is_down(stack):
         status, html = stack.http("/")
         assert status == 200 and time.monotonic() - began < 2
         for name in ("postgres", "qdrant", "valkey", "event-router", "a2a-gateway", "egress",
-                     "bphome",
-                     "front"):
+                     "runtime-security", "metrics-engine", "compliance", "docs-portal",
+                     "memory-dashboard", "bphome", "front"):
             assert light(stack, name)[0] == "green", name
+        # memory needs a model from the user's Ollama (lights.NEEDS), and a seeded stack
+        # stores no Ollama address, so its light follows the Ollama light: amber.
+        assert light(stack, "memory")[0] == "amber"
     finally:
         stack.compose("start", "workspace", check=True, timeout_s=300)
     wait_band(stack, "run", "visible run", timeout_s=120)

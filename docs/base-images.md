@@ -96,7 +96,27 @@ builds exist for most of them and were not taken: "Re-pin of libexpat1 (2026-11-
 
 The Node probe set, for the Node roles to come (`-node-services`, `-workspace`): the Python set
 plus `nodejs-26=26.12.1-r2`, `c-ares=1.34.9-r0`, `icu78-data-full=78.3-r4`, `libicu78=78.3-r4`,
-`libuv=1.53.0-r0` and `libnghttp2-14=1.70.0-r6`, all cooled.
+`libuv=1.53.0-r0` and `libnghttp2-14=1.70.0-r6`, all cooled. `build/wolfi-node.lock` (Task 2.2)
+pins exactly these six on top of `build/wolfi-python.lock`, and `install_wolfi_python.sh
+wolfi-python.lock wolfi-node.lock` installs both. The Node image, which carries the one Python
+too (plan Revision 8, owner's answer 3), waits for memory's release (`docs/plan.md`, Task 2.2, M2).
+
+memory's native addon (Task 2.2, conductor's ruling of 2026-11-17). memory's proof engine opens
+SQLite through `better-sqlite3`, a native addon. `npm ci --ignore-scripts` runs no install
+script, so it builds no binding, and the image carries no compiler and no Node headers (Wolfi
+ships no `nodejs-26-dev`) to build one. So the `-node-services` builder stage fetches the
+addon's own prebuilt binding: the asset `better-sqlite3-v<version>-node-v<ABI>-linux-<arm64|x64>.tar.gz`
+of its GitHub release (github.com/WiseLibs/better-sqlite3), which is the file its install script
+(prebuild-install) would download. It comes through `build/fetch_verified.py`, pinned in
+`build/third-party.lock` by URL, size and sha256 per architecture (12.11.1, Node ABI 147,
+glibc). The build refuses a pin whose version is not the one memory's `package-lock.json`
+locks, and an asset for another ABI than the builder's `process.versions.modules`, for musl or
+for the other architecture. Only `build/Release/better_sqlite3.node` is unpacked, into
+`node_modules/better-sqlite3`, and no script from the archive runs. The builder then opens an
+in-memory database with it, and the runtime stage checks the file is root-owned and writable by
+no one else. Nothing is fetched at run time. Measured 2026-11-17 on linux/arm64: "better-sqlite3
+opens a database (SQLite 3.53.2, Node ABI 147)". If memory replaces `better-sqlite3` with Node's
+own `node:sqlite`, the addon and this pin go away.
 
 How Wolfi's Python differs from the Debian base, and what the images do about it:
 - The interpreter is `/usr/bin/python3` (3.14.8, a git snapshot of the 3.14 branch, not a tagged
@@ -487,6 +507,28 @@ loader, and glibc symbol versions up to `GLIBC_2.17`. The arm64 image has the lo
 starts on Wolfi's glibc 2.44 is **not verified**: nothing ran it. The live container tests
 (`test_claude_code_version_matches_lock`, `test_claude_code_glibc_need_is_met_by_the_image`)
 settle it on each architecture the suite runs on.
+
+# bpcd's venv (Task 2.3, 2026-11-17)
+
+compliance's venv: `build/components/compliance.requirements.txt`, 47 packages (the
+component's dependencies, its `server` extra and its build-system requires), resolved with
+`uv pip compile --python-version 3.14 --python-platform {aarch64,x86_64}-manylinux_2_28
+--exclude-newer 2026-11-01T00:00:00Z --only-binary :all:` for both architectures (identical)
+and hashed by `build/lock_pypi.py --cutoff 2026-10-31`. Re-checked on 2026-11-17 for
+v0.1.0.dev11, whose `pyproject.toml` declares the same requirements as v0.1.0.dev10: uv 0.9.26
+gave the same 47 versions on both architectures and `lock_pypi.py` the same pins and hashes.
+The component declares ranges, not pins, so `build/check_component_ranges.py` replaces
+`check_component_pins.py` for it (11 declared requirements met). The component is built and
+installed as a real distribution (`--no-build-isolation --no-deps --no-index`), so documents
+record its version; then setuptools, wheel and pip are removed from the venv.
+
+bpcd refuses to serve without a PDF renderer (WeasyPrint, which loads Pango from the OS). The
+image already carries those libraries for docs-portal (`build/wolfi-weasyprint.lock`), so this
+task adds no apk lock. The runtime stage renders a page with bpcd's own `bpc.docs.pdf` (its
+deny-all fetcher, so nothing is fetched) and seals and validates it with `bpc.docs.seal`; the
+build fails otherwise. The image was not built by Task 2.3's builder (the conductor runs the one
+image build and container suite); its build line, scan and the compliance row of
+`docs/measurements.md` come from that run.
 
 # Known upstream items (event-router, Task 2.0)
 

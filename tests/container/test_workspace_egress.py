@@ -1,6 +1,6 @@
 """Task 4.10: egress, the workspace's one way out, in its own container (spec M4, open call 7 a).
 
-egress is a container of the -python-services image (uid 7109, the services table's row). Its
+egress is a container of the -python-services image (uid 7110, the services table's row). Its
 gateway, stack-gateway, runs the proxy, /opt/bp/libexec/egress-proxy, as its one child on the
 constant 127.0.0.1:3128 and relays :8180 to it for the peers BP_GATEWAY_ALLOW names (bphome,
 workspace, claude-install). The proxy opens CONNECT tunnels to port 443 of the names in the
@@ -39,7 +39,7 @@ from compose_harness import REPO_ROOT
 pytestmark = pytest.mark.container
 
 SERVICE = "egress"
-UID = "7109"
+UID = "7110"
 FIXTURES = REPO_ROOT / "compose.egress-fixtures.yaml"
 ALLOW = REPO_ROOT / "images" / "python-services" / "rootfs" / "opt" / "bp" / "etc" / "egress" / "allow"
 LIST_IN_IMAGE = "/opt/bp/etc/egress/allow"
