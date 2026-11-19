@@ -108,8 +108,8 @@ def test_setup_complete_unlocks_routes(stack):
                 (path, accept, status)
             status, headers, body = stack.fetch("GET", path,
                                                 {"Cookie": "bp_session=anything", **accept})
-            assert (status, dict(headers).get("Location")) == (302, "/login"), (path, status)
-            assert "event:" not in body, (path, accept)
+            assert (status, dict(headers).get("Location"), body) == (302, "/login", ""), \
+                (path, accept, status)
     # /setup is over and the sign-in form is for someone who is not signed in: with the
     # session both send the browser to the overview.
     for session, location in ((True, "/"), (False, "/login")):

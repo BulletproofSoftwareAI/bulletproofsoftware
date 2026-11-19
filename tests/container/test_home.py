@@ -80,8 +80,10 @@ def assert_opened(path: str, status: int, headers: list[tuple[str, str]], body: 
     if path == EVENTS_PATH:
         ctype = {k.lower(): v for k, v in headers}.get("content-type", "")
         assert status == 200 and ctype.startswith("text/event-stream"), (path, status, ctype)
-        assert body.startswith("event: pending\ndata: ["), (path, body[:200])
-        assert "<html" not in body.lower(), path
+        # One event, its data a JSON list (the pending requests), and nothing else.
+        head, _, data = body.partition("\ndata: ")
+        assert head == "event: pending" and data.endswith("\n\n"), (path, body[:200])
+        assert isinstance(json.loads(data), list), (path, body[:200])
     else:
         assert status == 200 and "<html" in body.lower(), (path, status)
 

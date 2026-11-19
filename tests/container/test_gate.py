@@ -59,7 +59,7 @@ def test_all_paths_redirect_to_setup_before_complete(stack):
     assert "/" in pages and "/system" in pages and EVENTS_PATH in pages
     for target in (*pages, *ODD, "/system?next=/static/x"):
         for method in ("GET", "HEAD"):
-            for headers in ({}, FORGED):
+            for headers in ({}, FORGED, {"Accept": "text/event-stream"}):
                 status, got, body = stack.raw(method, target, headers)
                 assert (status, got.get("location"), body) == (302, "/setup", ""), \
                     (method, target, status, body[:200])
