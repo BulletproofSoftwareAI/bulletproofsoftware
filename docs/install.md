@@ -3,17 +3,17 @@
 This page takes you from nothing to the setup page of a release (plan Task 10.1). Each step shows the command, then what you see. A line in angle brackets, such as `<version>`, is yours to fill in. The examples use version `1.0.0`; use the version you download.
 
 > [!warning] Not yet run end to end
-> No release has been published yet, and this page has not yet been followed on a clean machine. Plan Task 10.2 does that on a clean Apple Silicon Mac and a clean Linux amd64 machine, word for word, and records what each step really prints. Until then, a "What you see" line that was not recorded from a real run says so.
+> No release has been published yet, and this page has not yet been followed on a clean machine. Plan Task 10.2 does that on a clean Apple Silicon Mac and a clean Linux amd64 machine, word for word, and records what each step really prints. Until then, a "What you see" line that was not recorded from a real run says so. One more thing is not shown yet: `compose.yaml` names folders of the source tree for its own builds (`build:` and `additional_contexts`), and no `pull` or `up` has been run from a folder that holds only the three release files. Pulling and starting should not need those folders, but that is expected, not shown.
 
 Release one installs as a Docker Compose stack, not one container (design Revision 2, [design.md](design.md)). The plan's single `docker run` line, with its `--pids-limit`, was written for one container that also held codehardener's scanner. The scanner is not in release one (Milestone 7 is release two), and `compose.yaml` sets no process limit on any service. So there is no `docker run` line and no `--pids-limit` to set: `docker compose` creates the named volumes and publishes the one port, `127.0.0.1:8080`.
 
 ## What you need
 
 - **A 64-bit machine**, linux/amd64 or linux/arm64 (an Apple Silicon Mac runs the arm64 images). The images exist for those two platforms only.
-- **Docker with Compose**, given **8 GB of memory** (design Decision 3). On a Mac that is Docker Desktop's Settings, Resources, Memory. `bp doctor` (below) warns when Docker offers less than 7.2 GiB, because a Docker set to 8 GB reports a little under 8 GiB. The stack was built and tested with Docker Engine 29.9.3 and Compose 5.7.0. Older versions have not been tried.
+- **Docker with Compose**, given **8 GB of memory** (design Decision 3). On a Mac that is Docker Desktop's Settings, Resources, Memory. `bp doctor` (below) warns when Docker offers less than 7.2 GiB, because a Docker set to 8 GB reports a little under 8 GiB. The measurements ran on Docker Desktop with Engine 29.9.3 and Compose 5.7.0 (arm64), and on Ubuntu with Engine 29.4.2 and Compose 5.1.3 (amd64). No minimum version has been established.
 - **Disk:** the images of the last stack measured took 1.6 GB unpacked. The full stack needs more, plus your data. The full figure is not measured yet ("Measured minimums", below).
 - **Five free Docker networks.** The stack makes five networks (edge, internal, work, install and agent) from Docker's default address pools. If Docker has none left, `up` stops with `all predefined address pools have been fully subnetted`.
-- **A GitHub account invited to the Bulletproof Software packages**, and a personal access token of that account that can read packages: a classic token with the `read:packages` scope. Whether a fine-grained token works for ghcr.io has not been checked ([release.md](release.md), "Not yet proven", once that page is on main).
+- **A GitHub account invited to the Bulletproof Software packages**, and a personal access token of that account that can read packages: a classic token (GitHub, Settings, Developer settings, Personal access tokens, Tokens (classic)) with the `read:packages` scope. GitHub's container registry accepts only classic tokens. A fine-grained token does not work ([release.md](release.md), "Before the first release", once that page is on main).
 - **An authenticator app on your phone**, for the second step of setup.
 - **Ollama**, reachable from this computer, with the two models below. It can run on this machine or another.
 
@@ -76,7 +76,31 @@ Always pass `--env-file images.lock`. Without it, compose stops with an error th
 
 Open http://localhost:8080 in a browser on this computer. Until setup is complete, every address there leads to `/setup`. While first start runs, the page is headed "Setting up BPS.ai" and reloads itself every 5 seconds. When first start is done, the page is headed "Set up BPS.ai" and shows the form. The README's [What you see at first start](../README.md#what-you-see-at-first-start), [Setting up](../README.md#setting-up) and [Signing in](../README.md#signing-in) describe every page and message.
 
-Only this computer can open it: the stack publishes its one port on `127.0.0.1` and nowhere else. To use another port, start it with `BP_FRONT_PORT`, for example `BP_FRONT_PORT=8081 docker compose --env-file images.lock up -d`, and open http://localhost:8081. Pass the same value on every later `up`.
+Only this computer can open it: the stack publishes its one port on `127.0.0.1` and nowhere else. To use another port, set `BP_FRONT_PORT` ("Your own settings", next).
+
+## Your own settings
+
+Two settings are yours, not the release's:
+
+| Variable | What it sets | When it is empty |
+|---|---|---|
+| `BP_FRONT_PORT` | The port of this computer that the page answers on | `8080` |
+| `BP_OLLAMA_URL` | The Ollama that memory reaches through its relay, `http://<host>:<port>` | Memory has no embeddings (README, [Known limitations](../README.md#known-limitations)) |
+
+Do not write them into `images.lock`. Step 2's check would fail, and every upgrade replaces the file. Set them in the shell that runs `docker compose` instead. Compose takes a variable of the shell before the one in the `--env-file` file. To keep them for every new terminal, put the lines in your shell's profile:
+
+```sh
+export BP_OLLAMA_URL=http://host.docker.internal:11434
+export BP_FRONT_PORT=8081    # only if you want a port other than 8080
+```
+
+This prints nothing. Use the Ollama address you gave the setup form. Then start the relay again, so that it reads the address:
+
+```sh
+docker compose --env-file images.lock up -d ollama-relay
+```
+
+Every later `up` has to run with the same variables: the upgrade's `--profile upgrade up -d` and the `up -d` after a restore as well. An `up` run in a shell without them recreates the changed containers with the defaults. The page then moves back to port 8080, and memory loses its Ollama.
 
 ## Ollama
 
@@ -99,10 +123,10 @@ Each `pull` ends with `success`. `ollama list` then shows both names. A missing 
 
 The address for the setup form:
 
-- **Ollama on this computer:** `http://host.docker.internal:11434`. `compose.yaml` maps `host.docker.internal` to this computer, on Linux as on a Mac. On Linux, an Ollama that listens only on 127.0.0.1 cannot be reached from a container. Make it listen on all interfaces with Ollama's `OLLAMA_HOST` setting, and keep port 11434 closed to other machines with your firewall.
+- **Ollama on this computer:** `http://host.docker.internal:11434`. `compose.yaml` maps `host.docker.internal` to this computer, on Linux as on a Mac. On Linux, an Ollama that listens only on 127.0.0.1 cannot be reached from a container. Ollama's `OLLAMA_HOST` setting makes it listen elsewhere. Ollama asks for no password, so `OLLAMA_HOST=0.0.0.0` lets every network this machine is on use it. Let your firewall accept port 11434 from Docker's own networks only. A rule that closes 11434 altogether also blocks the containers. This page does not give the exact firewall rule; Task 10.2 records one for its Linux machine.
 - **Ollama on another machine:** `http://<its address>:11434`. Loopback and link-local addresses, and the stack's own containers, are refused.
 
-The setup form's address is the home app's, for the setup check and the Ollama light. Memory reaches Ollama through a relay with a setting of its own, `BP_OLLAMA_URL`. Left empty, the default, memory has no embeddings. See the README's [Known limitations](../README.md#known-limitations).
+The setup form's address is the home app's, for the setup check and the Ollama light. Memory reaches Ollama through a relay with a setting of its own, `BP_OLLAMA_URL`. Set it to the same address, as in "Your own settings" above. Left empty, the default, memory has no embeddings.
 
 ## On a server: an SSH tunnel
 
@@ -112,9 +136,9 @@ Release one has no remote access of its own: the page answers only on the server
 ssh -N -L 8080:127.0.0.1:8080 <user>@<server>
 ```
 
-After the login, it prints nothing and keeps running. That is the tunnel. Open http://localhost:8080 on your computer. Press Ctrl-C in that terminal to close the tunnel.
+If the server's install uses another port (`BP_FRONT_PORT`), put that port last, in place of the second `8080`. After the login, it prints nothing and keeps running. That is the tunnel. Open http://localhost:8080 on your computer. Press Ctrl-C in that terminal to close the tunnel.
 
-If port 8080 of your computer is taken, ssh says `Address already in use`. Use another local port, for example `-L 18080:127.0.0.1:8080`, and open http://localhost:18080. The page accepts `localhost` on any port. A name of the server or its address in the browser does not work: the front door answers only to `localhost`, `127.0.0.1` and `::1`.
+If port 8080 of your computer is taken, ssh says `Address already in use`. Use another local port, for example `-L 18080:127.0.0.1:8080`, and open http://localhost:18080. The page accepts `localhost` on any port. A name of the server or its address in the browser does not work: the front door answers only to `localhost`, `127.0.0.1`, `::1` and its own container name, `front`.
 
 ## Upgrade, backup and restore
 
@@ -126,19 +150,21 @@ These commands come with pull requests that are not on main yet: backup, restore
 docker compose --env-file images.lock --profile tools run --rm backup
 ```
 
-The last line names the archive, `bp-<version>-<UTC time>.tar.zst`, and its size. The archive holds every secret of the install and is not encrypted. To copy it out of the volume:
+The first line names the archive and its size: `bp backup: wrote bp-<version>-<UTC time>.tar.zst (<n> bytes) to the backups volume`. The second is its `bp backup: sha256 ...`; keep it. The last line warns that the archive holds every secret of the install and is not encrypted. To copy it out of the volume:
 
 ```sh
 docker compose --env-file images.lock --profile tools run --rm -T archive get <archive> > <archive>
 ```
 
+It prints `bp archive: sent <archive> (<n> bytes)`. The copy holds every secret of the install. Protect it as you would the install.
+
 **Restore** goes into an install whose volumes are all empty, with the release that wrote the archive. Restore only an archive you made yourself: whoever made it chooses everything the restored install holds. On a new machine, do steps 1 to 3 of this page, but not `up`. On the machine that made the backup, copy the archive out first (above), then remove every volume. The `backups` volume and its archives go too:
 
 ```sh
-docker compose --env-file images.lock --profile tools down -v
+docker compose --env-file images.lock --profile tools --profile upgrade down -v
 ```
 
-Then put the archive into the new `backups` volume, restore the files, load the stores, and start the stack. Do not start the stack before the restore: the stores read their passwords the first time they start.
+`--profile upgrade` also removes the one-shots an upgrade left behind. Without it, their containers can keep volumes in use, and the restore then refuses a volume that is not fresh. Then put the archive into the new `backups` volume, restore the files, load the stores, and start the stack. Do not start the stack before the restore: the stores read their passwords the first time they start.
 
 ```sh
 docker compose --env-file images.lock --profile tools run --rm -T archive put <archive> < <archive>
@@ -147,7 +173,7 @@ docker compose --env-file images.lock --profile tools run --rm restore-stores
 docker compose --env-file images.lock up -d
 ```
 
-The last line of `restore` names the next command. The last line of `restore-stores` is `bp restore: the restore of <archive> is complete; start the stack: docker compose --env-file images.lock up -d`. If any volume holds anything, the restore is refused and nothing is written. Sign in with the password and authenticator of the install that made the backup.
+`archive put` prints `bp archive: sha256 ...`, and `restore` prints the same `sha256` line. Both must match the one the backup printed: that is the check that the copy came back whole. The last line of `restore` names the next command. The last line of `restore-stores` is `bp restore: the restore of <archive> is complete; start the stack: docker compose --env-file images.lock up -d`. If any volume holds anything, the restore is refused and nothing is written. Sign in with the password and authenticator of the install that made the backup.
 
 **Upgrade.** Stop the running release with its own files still in the folder. Keep the volumes: no `-v`.
 
@@ -155,7 +181,7 @@ The last line of `restore` names the next command. The last line of `restore-sto
 docker compose --env-file images.lock down
 ```
 
-Then replace `compose.yaml`, `images.lock` and `SHA256SUMS` with the new release's, check them as in step 2, and:
+Then delete the three old files, `compose.yaml`, `images.lock` and `SHA256SUMS`, from the folder. A browser that saves into a folder that already holds a file of that name gives the new one another name, such as `compose (1).yaml`; the check of step 2 would then pass on the old files, and the old release would start again. Download the new release's three files as in step 2, check them, and:
 
 ```sh
 docker compose --env-file images.lock pull
@@ -182,7 +208,7 @@ From [measurements.md](measurements.md). These are measured numbers, but **not y
 | Stack measured | step A, 2026-11-16 | Milestone 1 with Task 1.7 slices 1 and 2, 2026-11-14 |
 | Idle memory, all containers, median of 5 readings | 502.4 MiB | 163.0 MiB |
 | Idle memory, all containers, max of 5 readings | 504.1 MiB | 163.3 MiB |
-| Images on disk, unpacked | 599.4 MB own + 1012.4 MB vendor = 1611.8 MB | 127.9 MB own + 251.4 MB vendor, on another image store, so not comparable with arm64 (measurements.md, "Size") |
+| Images on disk, unpacked | 599.4 MB own + 1012.4 MB vendor = 1611.8 MB | 127.9 MB own + 251.4 MB vendor, probably compressed sizes, so not comparable with arm64 (measurements.md, point 2 under the amd64 run) |
 | Start to ready, images present | 13.4 s | 18.9 s |
 
 Against the 8 GB target, read as 8 x 10^9 bytes (7629.4 MiB), the step A median is 6.6 %.
