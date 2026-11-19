@@ -30,7 +30,11 @@ x-fixture: &fixture
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
   init: true
-  restart: "no"
+  # Long-running, as the stack's long-running services: since the merge of Milestone 3 the
+  # harness counts a service with restart "no" as a one-shot that must have exited 0, so
+  # wait_healthy would wait out its time limit on a running fixture. One that crashes shows
+  # as restarting, which wait_healthy still reports.
+  restart: unless-stopped
   tmpfs:
     - /tmp
 
@@ -83,6 +87,9 @@ services:
     scale: 1
     init: true
     entrypoint: ["/usr/bin/python3", "-I", "-c", "import signal; signal.pause()"]
+    # Here a long-running caller, like the fixtures above: the shipped one-shot's restart "no"
+    # would make the harness wait for it to exit.
+    restart: unless-stopped
 
   egress-stranger:
     <<: *caller
