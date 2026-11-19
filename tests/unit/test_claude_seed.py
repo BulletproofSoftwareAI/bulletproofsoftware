@@ -26,15 +26,18 @@ from __future__ import annotations
 
 import ast
 import dataclasses
+import errno
 import hashlib
 import importlib.machinery
 import importlib.util
 import json
+import math
 import os
 import re
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -94,6 +97,12 @@ NEVER_ENV = {
     "CLAUDE_CODE_CERT_STORE",
 }
 SECRET_NAME = re.compile(r"(?i)(key|token|secret|password|passwd|credential)s?$")
+# Keys whose value Claude Code runs as a program, by shape rather than by a list of names: any
+# key named `command` (statusLine, hooks entries) and any key ending in Helper, Refresh or Export.
+# Every such value in the seed must be an absolute path under /opt/bp, where the image's build
+# lets no user of the image write (Dockerfile, the ownership search over /opt/bp and /usr); the
+# container suite checks each one is root's in the image.
+COMMAND_KEY = re.compile(r"(?:^command|Helper|Refresh|Export)$")
 
 
 def load():
@@ -397,6 +406,76 @@ def test_unicode_and_numbers_round_trip(cs, place, capsys):
         assert got[k] == v and type(got[k]) is type(v), k
 
 
+def test_a_lone_surrogate_escape_is_carried_through_unchanged(cs, place, capsys):
+    """A lone surrogate escape is valid JSON (Claude Code's parser and the program's reader both
+    take it). A rewrite keeps it as the same escape, in a value and in a key, and the file stays
+    valid UTF-8; other text keeps the UTF-8 it was written in. The next start reads it back and
+    has nothing to add."""
+    raw = (b'{"lone": "\\ud800", "low": "x\\udc00y", "\\ud801key": 1, '
+           b'"pair": "\\ud83d\\ude00", "text": "Zo\xc3\xab"}')
+    place.write_user(None, raw=raw)
+    rc, out, err = run(cs, place, capsys)
+    assert (rc, err) == (0, ""), err
+    body = place.target.read_bytes()
+    got = json.loads(body.decode("utf-8"))
+    assert got["lone"] == "\ud800" and got["low"] == "x\udc00y" and got["\ud801key"] == 1
+    assert got["pair"] == "\U0001f600" and got["text"] == "Zoë"
+    assert b'"\\ud800"' in body and b'"x\\udc00y"' in body and b'"\\ud801key"' in body
+    assert "Zoë".encode("utf-8") in body
+    assert got["statusLine"] == EXPECTED_SEED["statusLine"] and "statusLine" in out
+    before = snapshot(place.target)
+    rc, out, err = run(cs, place, capsys)
+    assert (rc, err) == (0, "") and "nothing to add" in out
+    assert snapshot(place.target) == before
+
+
+@pytest.mark.parametrize("number", [str(10**400), "-" + str(10**400), str(2**1024 - 2**970),
+                                    "-" + str(2**1024 - 2**970), "1" + "0" * 5000],
+                         ids=["10**400", "-10**400", "first-to-infinity", "-first-to-infinity",
+                              "5001-digits"])
+def test_an_integer_beyond_a_double_is_refused(cs, place, capsys, number):
+    """Rule 7: a number Claude Code would read as Infinity is refused, integers included.
+    2**1024 - 2**970 is the first integer a double rounds to Infinity (half way, to even)."""
+    place.write_user(None, raw='{"mine": {"n": [' + number + "]}}")
+    before = snapshot(place.target)
+    assert_refused(*run(cs, place, capsys), "not valid JSON")
+    assert snapshot(place.target) == before and place.leftovers() == []
+
+
+def test_the_largest_integer_below_infinity_is_kept_exactly(cs, place, capsys):
+    n = 2**1024 - 2**970 - 1
+    place.write_user({"n": n, "m": -n})
+    rc, _out, err = run(cs, place, capsys)
+    assert (rc, err) == (0, "")
+    got = place.user()
+    assert (got["n"], got["m"]) == (n, -n) and type(got["n"]) is int
+
+
+def test_minus_zero_is_never_rewritten(cs, place, capsys):
+    """An integer -0 is a value of its own to Claude Code's parser (minus zero), but Python
+    reads it as 0 and would write it back as 0. So a file holding one that needs a write is
+    refused and left byte for byte as it is; with nothing to add it is not written, and not
+    refused. A -0.0 is a float that keeps its sign, so it merges."""
+    raw = b'{"mine": -0, "list": [1, {"x": -0}]}'
+    place.write_user(None, raw=raw)
+    before = snapshot(place.target)
+    assert_refused(*run(cs, place, capsys), "-0")
+    assert snapshot(place.target) == before and place.leftovers() == []
+    full = ('{"mine": -0, "statusLine": 1, '
+            '"env": {"GOVERNANCE_DATA_DIR": "/a", "CONTEXT_GUARD_STATE_DIR": "/b"}}')
+    place.write_user(None, raw=full)
+    before = snapshot(place.target)
+    rc, out, err = run(cs, place, capsys)
+    assert (rc, err) == (0, "") and "nothing to add" in out
+    assert snapshot(place.target) == before
+    place.write_user(None, raw=b'{"f": -0.0, "z": 0}')
+    rc, _out, err = run(cs, place, capsys)
+    assert (rc, err) == (0, "")
+    got = place.user()
+    assert got["f"] == 0 and math.copysign(1, got["f"]) == -1 and got["z"] == 0
+    assert b'"z": 0' in place.target.read_bytes() and b'-0.0' in place.target.read_bytes()
+
+
 def test_the_target_is_only_replaced_by_a_rename(cs, place, capsys, monkeypatch):
     """Every open for writing is of a new temp file in the target's directory (O_CREAT|O_EXCL,
     never following a link), named .settings.json.bp-claude-seed.<16 hex>.tmp; the target is
@@ -443,7 +522,7 @@ def test_the_target_is_only_replaced_by_a_rename(cs, place, capsys, monkeypatch)
 
 
 DRIVER = r"""
-import importlib.machinery, importlib.util, json, os, sys
+import importlib.machinery, importlib.util, json, os, sys, time
 loader = importlib.machinery.SourceFileLoader("bp_claude_seed", sys.argv[1])
 spec = importlib.util.spec_from_loader("bp_claude_seed", loader)
 cs = importlib.util.module_from_spec(spec)
@@ -453,6 +532,16 @@ if sys.argv[4] == "die-before-rename":
     def die(*a, **k):
         os._exit(137)
     os.rename = die
+if sys.argv[4] == "pause-before-rename":
+    real_rename = os.rename
+    def paused(*a, **k):
+        open(sys.argv[5], "w").close()
+        for _ in range(400):
+            if os.path.exists(sys.argv[6]):
+                break
+            time.sleep(0.025)
+        return real_rename(*a, **k)
+    os.rename = paused
 sys.exit(cs.main([], settings))
 """
 
@@ -523,6 +612,122 @@ def test_a_target_changed_during_the_merge_is_left_to_the_other_writer(cs, place
     assert place.leftovers() == []
 
 
+def test_a_same_size_rewrite_that_keeps_the_mtime_is_still_seen(cs, place, capsys, monkeypatch):
+    """Another writer rewrites the file in place, same inode and size, and sets its mtime back
+    (as a rewrite within one coarse clock tick would leave it). Its ctime still moved, so the
+    program sees the change and leaves the file to it."""
+    place.write_user(None, raw='{"mine": 1}')
+    st0 = os.stat(place.target)
+    real_fsync = os.fsync
+    calls = []
+
+    def racing_fsync(fd):
+        if not calls:
+            with open(place.target, "r+b") as f:
+                f.write(b'{"mine": 2}')
+            os.utime(place.target, ns=(st0.st_atime_ns, st0.st_mtime_ns))
+        calls.append(fd)
+        return real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", racing_fsync)
+    rc, out, err = run(cs, place, capsys)
+    monkeypatch.undo()
+    st1 = os.stat(place.target)
+    assert (st1.st_ino, st1.st_size, st1.st_mtime_ns) == (st0.st_ino, st0.st_size, st0.st_mtime_ns)
+    assert st1.st_ctime_ns != st0.st_ctime_ns
+    assert rc == 1 and out == "" and err.count("\n") == 1, (out, err)
+    assert "changed" in err
+    assert place.target.read_bytes() == b'{"mine": 2}'
+    assert place.leftovers() == []
+
+
+def test_a_directory_fsync_that_fails_after_the_rename_says_the_file_was_written(
+        cs, place, capsys, monkeypatch):
+    """The rename has already replaced the file when the directory's fsync runs. If that fsync
+    fails, the one stderr line says the file WAS written (and what was added), not that it was
+    left as it is; the exit is 1."""
+    place.write_user({"mine": 1})
+    real_fsync = os.fsync
+    calls = []
+
+    def failing_fsync(fd):
+        calls.append(fd)
+        if len(calls) == 2:
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", failing_fsync)
+    rc, out, err = run(cs, place, capsys)
+    monkeypatch.undo()
+    assert len(calls) == 2
+    assert rc == 1 and out == "" and err.count("\n") == 1, (out, err)
+    assert err.startswith("bp-claude-seed: ") and "was written" in err, err
+    assert "statusLine" in err and os.strerror(errno.EIO) in err, err
+    assert "left as it is" not in err and "refused" not in err, err
+    assert place.user() == {"mine": 1, **EXPECTED_SEED}
+    assert place.leftovers() == []
+
+
+def test_a_report_that_cannot_be_printed_still_says_the_file_was_written(place, tmp_path):
+    """As a real process whose stdout is a pipe nobody reads: the write succeeds, the stdout
+    line fails, and the one stderr line says the file was written; exit 1."""
+    place.write_user({"mine": 1})
+    driver = tmp_path / "driver.py"
+    driver.write_text(DRIVER)
+    r, w = os.pipe()
+    os.close(r)
+    try:
+        proc = subprocess.run([sys.executable, "-I", "-B", str(driver), str(SCRIPT),
+                               str(place.seed), str(place.target), "normal"], stdout=w,
+                              stderr=subprocess.PIPE, text=True, timeout=60)
+    finally:
+        os.close(w)
+    assert proc.returncode == 1, proc.stderr
+    assert proc.stderr.count("\n") == 1 and proc.stderr.startswith("bp-claude-seed: "), proc.stderr
+    assert "was written" in proc.stderr and "statusLine" in proc.stderr, proc.stderr
+    assert "left as it is" not in proc.stderr and "refused" not in proc.stderr, proc.stderr
+    assert place.user() == {"mine": 1, **EXPECTED_SEED}
+    assert place.leftovers() == []
+
+
+def test_a_second_start_never_removes_the_temp_file_of_a_running_one(place, tmp_path):
+    """Start A is paused between writing its temp file and its rename. Start B, meanwhile,
+    leaves A's temp file alone (it is not stale: A is alive) and does not touch the target: it
+    is refused with one line. A then finishes as usual."""
+    place.write_user({"mine": 1})
+    driver = tmp_path / "driver.py"
+    driver.write_text(DRIVER)
+    ready, go = tmp_path / "ready", tmp_path / "go"
+    argv = [sys.executable, "-I", "-B", str(driver), str(SCRIPT), str(place.seed),
+            str(place.target)]
+    a = subprocess.Popen([*argv, "pause-before-rename", str(ready), str(go)],
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        for _ in range(400):
+            if ready.exists() or a.poll() is not None:
+                break
+            time.sleep(0.025)
+        assert ready.exists(), a.communicate(timeout=10)
+        left = place.leftovers()
+        assert len(left) == 1 and TEMP_NAME.match(left[0]), left
+        temp_bytes = (place.dir / left[0]).read_bytes()
+        target_before = snapshot(place.target)
+        b = subprocess.run([*argv, "normal"], capture_output=True, text=True, timeout=10)
+        assert place.leftovers() == left and (place.dir / left[0]).read_bytes() == temp_bytes
+        assert snapshot(place.target) == target_before
+        assert_refused(b.returncode, b.stdout, b.stderr, "another")
+        go.touch()
+        out, err = a.communicate(timeout=10)
+    finally:
+        if a.poll() is None:
+            a.kill()
+            a.wait()
+    assert (a.returncode, err) == (0, ""), err
+    assert "statusLine" in out
+    assert place.user() == {"mine": 1, **EXPECTED_SEED}
+    assert place.leftovers() == []
+
+
 # --- refusals -------------------------------------------------------------------------------
 
 
@@ -556,9 +761,16 @@ def test_a_directory_target_is_refused(cs, place, capsys):
     assert place.target.is_dir() and os.listdir(place.target) == []
 
 
-def test_a_fifo_target_is_refused_without_blocking(cs, place, capsys):
+def test_a_fifo_target_is_refused_without_blocking(place, tmp_path):
+    """As a real process with a 10 s timeout, so a program that blocked on the FIFO's open
+    would fail this test rather than hang the suite."""
     os.mkfifo(place.target, 0o600)
-    assert_refused(*run(cs, place, capsys), "not a regular file")
+    driver = tmp_path / "driver.py"
+    driver.write_text(DRIVER)
+    proc = subprocess.run([sys.executable, "-I", "-B", str(driver), str(SCRIPT), str(place.seed),
+                           str(place.target), "normal"], capture_output=True, text=True,
+                          timeout=10)
+    assert_refused(proc.returncode, proc.stdout, proc.stderr, "not a regular file")
     assert stat.S_ISFIFO(os.lstat(place.target).st_mode)
 
 
@@ -651,6 +863,33 @@ def test_the_directory_must_be_a_real_directory_of_bp(cs, place, capsys, tmp_pat
     assert cs.check_directory(os.stat(place.dir), s) is not None
 
 
+@pytest.mark.parametrize("mode", [0o701, 0o704, 0o705, 0o755, 0o751, 0o711], ids=oct)
+def test_a_directory_open_to_others_is_refused(cs, place, capsys, mode):
+    """The directory holds every file of bp's Claude Code configuration, credentials included,
+    so one that others may read or enter is refused, and nothing in it is read or written. A
+    0644 settings file in it stays as it is: the program changes no mode."""
+    place.write_user({"mine": 1}, mode=0o644)
+    before = snapshot(place.target)
+    os.chmod(place.dir, mode)
+    try:
+        assert_refused(*run(cs, place, capsys), "others")
+    finally:
+        os.chmod(place.dir, 0o700)
+    assert snapshot(place.target) == before and place.leftovers() == []
+
+
+@pytest.mark.parametrize("mode", [0o750, 0o710, 0o740], ids=oct)
+def test_a_directory_open_to_its_group_but_not_others_is_accepted(cs, place, capsys, mode):
+    place.write_user({"mine": 1})
+    os.chmod(place.dir, mode)
+    try:
+        rc, _out, err = run(cs, place, capsys)
+    finally:
+        os.chmod(place.dir, 0o700)
+    assert (rc, err) == (0, "")
+    assert place.user() == {"mine": 1, **EXPECTED_SEED}
+
+
 # --- usage, user and the seed itself --------------------------------------------------------
 
 
@@ -725,8 +964,8 @@ def test_the_program_reads_no_environment_and_runs_nothing(cs):
             imported |= {a.name.split(".")[0] for a in n.names}
         elif isinstance(n, ast.ImportFrom):
             imported.add((n.module or "").split(".")[0])
-    assert imported <= {"copy", "dataclasses", "errno", "json", "math", "os", "secrets", "stat",
-                        "sys"}, imported
+    assert imported <= {"copy", "dataclasses", "errno", "fcntl", "json", "math", "os", "secrets",
+                        "stat", "sys"}, imported
     assert "subprocess" not in imported and "shutil" not in imported
     assert SCRIPT.read_text().startswith("#!/usr/bin/python3 -I\n")
     assert os.access(SCRIPT, os.X_OK)
@@ -881,6 +1120,41 @@ def test_seed_sets_nothing_the_managed_file_owns():
     plants += [{"env": {name: "x"}} for name in pinned]
     for plant in plants:
         assert weakening_findings(plant, managed) != [], plant
+
+
+def command_findings(data) -> list:
+    """Every value of a command-valued key (COMMAND_KEY) that is not an absolute, normalised,
+    shell-free path under /opt/bp/ (where no user of the image can write)."""
+    found = []
+    for path, key, value in walk(data):
+        if not (isinstance(key, str) and COMMAND_KEY.search(key)):
+            continue
+        if not (isinstance(value, str) and os.path.isabs(value)
+                and os.path.normpath(value) == value and value.startswith("/opt/bp/")
+                and not re.search(r"[\s$`;|&<>(){}*?~'\"\\]", value)):
+            found.append((path, key, value))
+    return found
+
+
+def seed_commands(data) -> list:
+    return [v for _p, k, v in walk(data) if isinstance(k, str) and COMMAND_KEY.search(k)]
+
+
+def test_every_command_in_the_seed_is_a_root_owned_path_under_opt_bp():
+    """Any key whose value Claude Code runs (a `command`, or a key ending in Helper, Refresh or
+    Export) names an absolute path under /opt/bp, which the build leaves writable by no user of
+    the image; the container suite checks each one is root's. Checked on planted seeds too."""
+    assert seed_commands(shipped()) == [STATUS_COMMAND]
+    assert command_findings(shipped()) == []
+    for plant in ({"statusLine": {"type": "command", "command": "/data/claude/mine.sh"}},
+                  {"hooks": {"Stop": [group("/usr/bin/curl")]}},
+                  {"hooks": {"Stop": [group("/opt/bp/x;id")]}},
+                  {"x": {"command": "/opt/bp/../../tmp/x"}}, {"x": {"command": "opt/bp/x"}},
+                  {"x": {"command": ["/opt/bp/x"]}}, {"otelHeadersHelper": "/tmp/h"},
+                  {"a": {"awsAuthRefresh": "aws sso login"}},
+                  {"awsCredentialExport": "/home/bp/x"}, {"apiKeyHelper": "/opt/claude-code/x"},
+                  {"fileSuggestion": {"type": "command", "command": "$HOME/x"}}):
+        assert command_findings(plant) != [], plant
 
 
 def test_the_seed_file_ships_as_data_and_the_program_accepts_it(cs):
