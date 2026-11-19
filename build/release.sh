@@ -346,6 +346,11 @@ check_work() {
     _above=$work
     while [ "$_above" != / ] && [ -n "$_above" ]; do
         _above=$(dirname -- "$_above")
+        # A link above it is refused as a link: find would judge the link's own mode, which
+        # Linux shows as 0777 and macOS as the umask's, so the reason would depend on the OS.
+        if [ -L "$_above" ]; then
+            die "The work folder $work is reached through a link ($_above is one); name it by its real path."
+        fi
         [ -e "$_above" ] || continue
         _open=$(find "$_above" -prune -perm -0002 ! -perm -1000 -print) ||
             die "The folders above the work folder $work could not be read."
