@@ -1,0 +1,9 @@
+#!/bin/sh
+# egress: the workspace's one way out (Task 4.10), the proxy on 127.0.0.1:3128, started (and
+# restarted) by stack-gateway, the container's entrypoint (plan Revision 8, call 1).
+# It holds no credential and reads no setting: its listener, its allow-list
+# (/opt/bp/etc/egress/allow, root 0644 in the image) and its port 443 are constants of
+# /opt/bp/libexec/egress-proxy, so this script sets nothing.
+exec 2>&1
+cd /
+exec /opt/bp/libexec/egress-proxy

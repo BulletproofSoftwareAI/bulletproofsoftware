@@ -225,6 +225,18 @@ they are overridden, with a review note in `build/components/event-router.overri
 2.10.4 -> 2.14.1 and pyyaml 6.0.2 -> 6.0.3. `build/check_component_pins.py` fails the build if a
 component pin moves or an override goes stale.
 
+**governance's venv** (in `-workspace`, Task 4.2) is built the same way, in the workspace image's
+builder stage `plugins`, by `build/components/governance.sh` from governance's `requirements.txt` at
+its `components.lock` commit (`bb6a65dc16bdf7c68a5fcd04c00baf9570989287`, tag governance--v0.3.6).
+`build/components/governance.requirements.txt` pins the component's own 21 packages (PyYAML,
+httpx, numpy, qdrant-client and their dependencies) by version and wheel SHA-256 for aarch64 and
+x86_64, unchanged (`governance.overrides` is empty). Every wheel was uploaded on or before the
+cutoff 2026-11-04, the newest on 2026-10-22; `governance.wheels.json` is the record
+`build/lock_pypi.py --verify` checks. The final stage copies it to `/opt/bp/governance/venv`, links
+`/usr/local/governance-venv` to it (the interpreter governance's hooks look for when no variable
+names one), and checks that it imports. The plugin's own files are in the plugin seed
+(`/opt/bp/claude-seed`, `build/seed_marketplace.py`), not here.
+
 **s6-overlay as non-root (history).** Milestone 3, slice S1 (2026-11-17) took s6 out of `-front`: it
 runs Caddy alone under Docker's own init with one noexec `/tmp`, the home app is the service
 `bphome` of `-python-services`, no tmpfs in the stack is exec, and `test_no_tmpfs_is_exec` pins
@@ -400,6 +412,101 @@ cooled inputs, which D2 takes; (2) take 2.11.9 under a wider reading of the ruli
 - The runtime stage copies only the binary and two licences (Caddy's Apache-2.0, and Go's, whose
   standard library is compiled in). Its build fails if `go`, `/usr/local/go` or a module cache is
   present, and `caddy validate` runs there on the target architecture.
+
+# Claude Code (Task 4.1, Milestone 4 slice S1, 2026-11-17)
+
+Claude Code is not in any image. The `claude-install` one-shot downloads it at first start (slice
+S3). What it may download is pinned in `components.lock` as `[tools.claude-code]` and checked by
+`build/check_tools_lock.py`. `build/fetch_components.py` runs the same check whenever it reads
+the lock.
+
+| Tool | Version | Published | Pinned | Rule | License | Binary (arch) | Size | SHA-256 |
+|---|---|---|---|---|---|---|---|---|
+| Claude Code | 2.1.317 | 2026-11-02 | 2026-11-17 | cooled | LicenseRef-Anthropic-Proprietary | `linux-x64/claude` (amd64) | 331362672 | `eb224419e344575faa4a1f39b290b649425a10cd5ee2ef1d003480cd9ae57eb0` |
+| | | | | | | `linux-arm64/claude` (arm64) | 331212056 | `563a0d60ad0c223d9415768210997acb0f7134ea51dc3c238e88bc2e18ddeefa` |
+
+**Origin.** The only accepted URL is
+`https://downloads.claude.ai/claude-code-releases/<version>/<platform>/claude`, with platform
+`linux-x64` or `linux-arm64`. These are the glibc builds that Wolfi needs; `-musl`, `darwin` and
+`win32` are refused. The validator holds the origin as a constant and compares each URL whole,
+so another host, port, scheme, user-info, query, path or version is refused. The source is that
+version's `manifest.json` on the same origin. No Anthropic script is used (open call N3,
+option a).
+
+**Checksum source.** Anthropic publishes `<origin><version>/manifest.json`, with
+`platforms.<platform>.checksum` (SHA-256) and `size`, and a detached signature
+`manifest.json.sig` made with the release key `https://downloads.claude.ai/keys/claude-code.asc`.
+That key's fingerprint is `31DD DE24 DDFA B679 F42D 7BD2 BAA9 29FF 1A7E CACE`
+(code.claude.com/docs/en/setup, "Binary integrity and code signing"). The manifest, its signature
+and the key are committed byte for byte under `build/claude-code/`. `.gitattributes` turns off
+end-of-line conversion for them. On 2026-11-17:
+- the signature verified with that key (VALIDSIG of the same fingerprint);
+- both binaries were downloaded and hashed, and their SHA-256 and size equal the manifest's;
+- `file` reports a glibc ELF for each: `/lib64/ld-linux-x86-64.so.2` and
+  `/lib/ld-linux-aarch64.so.1`;
+- nothing was executed.
+
+The validator refuses a lock whose version, checksum, size or binary name differs from the
+committed manifest, or whose `published` is before the manifest's `buildDate`.
+`tests/unit/test_tools_lock.py` verifies the committed signature offline with `gpgv` and checks
+that a one-byte change fails.
+
+**Publication date.** No Anthropic page documents one (`m4-s0` facts, claim 7). `published` is
+therefore the latest of four records, all on 2026-11-02:
+
+| Record | Time |
+|---|---|
+| npm registry, `@anthropic-ai/claude-code` `time["2.1.317"]` | 2026-11-02T23:57:53Z |
+| `Last-Modified` of `manifest.json` on downloads.claude.ai | 2026-11-02T23:50:01Z |
+| the signature's creation time | 2026-11-02T22:42:14Z |
+| the manifest's `buildDate` (undocumented field) | 2026-11-02T22:39:48Z |
+
+Pinned 2026-11-17 under the lock's 15-date rule (`fetch_verified.check_dates`), so the version is
+at least 14 full days old at every build. 2.1.318 is dated 2026-11-03 by all four records, too
+young on 2026-11-17. On that day npm's `stable` tag was 2.1.311 and `latest` was 2.1.326. The
+`security` exception is refused for this tool: it covers a base image's or OS package's own
+vendor (`docs/plan.md`, "Cooldown").
+
+**For S3.** The binaries are about 316 MiB, above `fetch_verified.MAX_BYTES` (256 MiB). The
+installer's size cap is therefore the lock's `size` for the architecture, and
+`check_tools_lock.MAX_BYTES` (512 MiB) bounds any pin.
+
+## The install (Task 4.1, slice S3, 2026-11-18)
+
+**The image's copy of the pin.** `images/workspace/rootfs/opt/bp/etc/claude-code.lock` (root
+0644 in the image) holds the version and each architecture's url, sha256 and size, written by
+`build/check_tools_lock.py --image-lock`; `tests/unit/test_claude_install.py` keeps it
+byte-equal to that output, so it cannot drift from `components.lock`. The image build runs the
+installer's own reader on it for its `TARGETARCH`.
+
+**The installer.** `/opt/bp/libexec/bp-claude-install` (standard library only), run by the
+`claude-install` one-shot as uid 7401 on network `install`. Its destination is a constant:
+one CONNECT tunnel through `egress:8180` to `downloads.claude.ai:443`, TLS checked against the
+image's CA bundle `/etc/ssl/certs/ca-certificates.crt` and that host name only; the lock's URL
+must equal the constant origin's path for its version and platform. It re-executes itself with
+a fixed environment first, so no variable reaches Python, OpenSSL or the resolver. Anything but
+a 200 (a redirect included) fails; the body is streamed into a 0600 temporary file, capped at the
+lock's size, and its sha256 checked before the file is made 0750 and renamed into
+`/opt/claude-code/versions/<version>/claude`; `current` is then swapped to it. A later start
+that finds the version in place makes no request. It never executes the binary. Anthropic's
+detached manifest signature is not checked at install time (the installer has no OpenPGP code
+and the manifest is not downloaded): the sha256 it checks is the one in the lock, which S1
+copied from the manifest whose signature it verified.
+
+**The workspace image's apk lock.** `build/wolfi-workspace.lock`, installed by the same
+`build/install_wolfi_python.sh`. In this slice it pins exactly `build/wolfi-python.lock`'s 36
+packages (same cutoff, versions and dates; `tests/build/test_wolfi_workspace_lock.py` keeps every
+one of them in it), so the workspace keeps the stack's one Python and glibc 2.44. Task 4.4 adds
+the terminal's tools to it. A build on arm64 on 2026-11-18 installed the 36 packages as locked.
+
+**What the binary needs (read, not run).** The ELF headers of both 2.1.317 binaries (read on
+2026-11-18 from the files S1 downloaded, with the reader in `tests/container/test_workspace_claude_install.py`)
+name the libraries `libc.so.6`, `libdl.so.2`, `libm.so.6`, `libpthread.so.0`, `librt.so.1` and the
+loader, and glibc symbol versions up to `GLIBC_2.17`. The arm64 image has the loader
+`/lib/ld-linux-aarch64.so.1` and each library (`/lib` is a link to `usr/lib`). That the binary
+starts on Wolfi's glibc 2.44 is **not verified**: nothing ran it. The live container tests
+(`test_claude_code_version_matches_lock`, `test_claude_code_glibc_need_is_met_by_the_image`)
+settle it on each architecture the suite runs on.
 
 # bpcd's venv (Task 2.3, 2026-11-17)
 

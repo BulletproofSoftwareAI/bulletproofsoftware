@@ -1,0 +1,112 @@
+#!/usr/bin/python3 -I
+"""data/check (egress): does the proxy do its job?
+
+The plan's health contract: exit 0 when the function works, 1 when it is broken, one line of
+reason on stdout. It exercises the proxy, not a port, and never makes a request that leaves
+the container (a check every few seconds must not reach Anthropic):
+  1. the image's allow-list parses with the proxy's own parser (the proxy would not start on
+     a bad one, and this says why);
+  2. GET / is refused with 405 and the proxy's fixed body: the listener is this proxy, and it
+     serves nothing but CONNECT;
+  3. CONNECT to a name that is not on the list (under .invalid, which never resolves) is
+     refused with 403 and the fixed body, before any lookup;
+  4. CONNECT to the first listed name on port 80 is refused with 403: only 443 is served.
+The relay through the gateway is not checked here: that is the gateway's relay probe
+(data/probe), the same verdict.
+
+Endpoint (step A review 5): the proxy's own constant, 127.0.0.1:3128 (ENDPOINT; egress-proxy
+binds the same LISTEN). The proxy and the list are read from their constant image paths.
+Environment: BP_CHECK_REQUEST_TIMEOUT (seconds per request, default 1.5), nothing else.
+"""
+
+from __future__ import annotations
+
+import importlib.machinery
+import importlib.util
+import os
+import socket
+import sys
+
+ENDPOINT = ("127.0.0.1", 3128)
+PROXY = "/opt/bp/libexec/egress-proxy"
+ALLOW_LIST = "/opt/bp/etc/egress/allow"
+PROBE_NAME = "bp-egress-check.invalid"
+
+
+def fail(reason: str) -> int:
+    print(f"egress: {reason}")
+    return 1
+
+
+def load_proxy():
+    # Never write bytecode next to the proxy (a read-only root in the image; a checkout's
+    # rootfs, which the image build copies, in the tests).
+    sys.dont_write_bytecode = True
+    loader = importlib.machinery.SourceFileLoader("egress_proxy", PROXY)
+    spec = importlib.util.spec_from_loader("egress_proxy", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def ask(head: bytes, timeout: float) -> tuple[int, bytes]:
+    """Send one request head to the proxy: (status, body). The connection is closed after."""
+    with socket.create_connection(ENDPOINT, timeout=timeout) as s:
+        s.settimeout(timeout)
+        s.sendall(head)
+        data = b""
+        while True:
+            chunk = s.recv(4096)
+            if not chunk or len(data) > 65536:
+                break
+            data += chunk
+    first, _, body = data.partition(b"\r\n\r\n")
+    words = first.split(b"\r\n", 1)[0].split(b" ")
+    if not first.startswith(b"HTTP/1.") or len(words) < 2 or not words[1].isdigit():
+        return 0, data[:200]
+    return int(words[1]), body
+
+
+def main() -> int:
+    try:
+        timeout = float(os.environ.get("BP_CHECK_REQUEST_TIMEOUT", "1.5"))
+    except ValueError:
+        return fail("BP_CHECK_REQUEST_TIMEOUT must be a number of seconds")
+    try:
+        proxy = load_proxy()
+    except (OSError, SyntaxError, ImportError) as exc:
+        return fail(f"cannot load {PROXY}: {exc.__class__.__name__}")
+    try:
+        names = proxy.read_allow_list(ALLOW_LIST)
+    except ValueError as exc:
+        return fail(f"the allow-list is not usable: {str(exc)[:200]}")
+    refusal = proxy.REFUSAL_BODY
+    first = sorted(names)[0]
+
+    try:
+        status, body = ask(b"GET / HTTP/1.1\r\nHost: egress\r\n\r\n", timeout)
+    except OSError as exc:
+        return fail(f"GET / failed: {exc.__class__.__name__}: {exc} (is it running?)")
+    if status == 0:
+        return fail("GET / did not get an HTTP answer")
+    if status != 405:
+        return fail(f"GET / answered {status}, not the proxy's 405")
+    if body != refusal:
+        return fail("GET / answered 405 without the proxy's fixed refusal")
+
+    for target, what in ((f"{PROBE_NAME}:443", "an unlisted name was not refused"),
+                         (f"{first}:80", "a listed name on port 80 was not refused")):
+        head = f"CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n".encode("ascii")
+        try:
+            status, body = ask(head, timeout)
+        except OSError as exc:
+            return fail(f"CONNECT {target} failed: {exc.__class__.__name__}")
+        if status != 403 or body != refusal:
+            return fail(f"{what}: CONNECT answered {status or 'no HTTP status'}")
+
+    print(f"egress: ok: {len(names)} names on port 443; other methods and unlisted names refused")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

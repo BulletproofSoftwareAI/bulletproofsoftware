@@ -140,7 +140,9 @@ def test_the_saved_rows_are_what_the_plan_names():
                      ("memory", "sqlite", "memory-data")}
     assert {r.service for r in rows() if not r.saved} == {
         "valkey", "firststart", "a2a-gateway", "front", "backup", "docs-portal",
-        "memory-setup", "memory-dashboard", "ollama-relay"}
+        "memory-setup", "memory-dashboard", "ollama-relay",
+        # Milestone 4 (main): egress keeps nothing; claude-install's volume is reinstalled.
+        "egress", "claude-install"}
 
 
 def volume_mounts(spec: dict) -> dict[str, tuple[str, bool]]:

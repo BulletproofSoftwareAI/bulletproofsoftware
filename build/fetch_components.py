@@ -13,6 +13,9 @@ Usage:
       Fetch one component into DIR (absent or empty) and check out exactly the
       locked commit. Refuses, and removes DIR, if the remote does not match the lock.
 
+Both read the whole lock first: a [tools.*] table (Claude Code, Task 4.1) is checked by
+build/check_tools_lock.py, and a lock it refuses is a lock error.
+
 Environment:
   BP_COMPONENT_BASE  remote base, default https://github.com. The remote for
                      repo "Org/name" is "<base>/Org/name.git". Tests point this
@@ -28,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import datetime as dt
 import os
 import re
 import shutil
@@ -38,6 +42,9 @@ import time
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import check_tools_lock  # noqa: E402
 
 ORG = "BulletproofSoftwareAI"
 DEFAULT_BASE = "https://github.com"
@@ -154,7 +161,16 @@ def load_lock(path: Path, root: Path | None = None) -> dict[str, Component]:
     comps = data.get("components")
     if not isinstance(comps, dict) or not comps:
         raise LockError(f"{path}: no [components.*] tables")
-    return {name: _parse_component(name, raw, root) for name, raw in comps.items()}
+    parsed = {name: _parse_component(name, raw, root) for name, raw in comps.items()}
+    if "tools" in data:
+        # Third-party tools (Task 4.1): pinned version, checksums, cooldown and the release
+        # manifest committed beside the lock, by build/check_tools_lock.py.
+        try:
+            check_tools_lock.check_tools(data["tools"], root,
+                                         dt.datetime.now(dt.timezone.utc).date())
+        except check_tools_lock.LockError as exc:
+            raise LockError(str(exc)) from None
+    return parsed
 
 
 # --- git plumbing ----------------------------------------------------------

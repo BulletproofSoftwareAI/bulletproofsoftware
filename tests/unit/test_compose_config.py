@@ -6,6 +6,7 @@ which needs only the docker CLI: no daemon calls, no images, no network.
 
 from __future__ import annotations
 
+import ast
 import functools
 import json
 import os
@@ -37,10 +38,14 @@ SERVICE_TREES = {"python-services": PY_SERVICES, "node-services": NODE_SERVICES}
 # memory's dashboard, memory-dashboard, on the -python-services image.
 # Milestone 3, slice S1: the front door is two containers, front (Caddy alone) and bphome
 # (the home app, a -python-services service).
+# Task 4.10 added egress, the workspace's one way out (spec M4, open call 7, option a). Task 4.1
+# (M4 slice S3) added claude-install, the Claude Code installer: a one-shot of the -workspace
+# image (open call N2, option a).
 SERVICES = {"init", "firststart", "postgres", "qdrant", "valkey", "event-router", "a2a-gateway",
             "runtime-security", "metrics-engine", "compliance", "docs-portal", "memory",
-            "memory-setup", "memory-dashboard", "ollama-relay", "bphome", "workspace", "front"}
-ONE_SHOT = {"init", "firststart", "memory-setup"}
+            "memory-setup", "memory-dashboard", "ollama-relay", "bphome", "workspace", "front",
+            "egress", "claude-install"}
+ONE_SHOT = {"init", "firststart", "memory-setup", "claude-install"}
 STORES = {"postgres", "qdrant", "valkey"}
 OWN_ROLES = {"init", "python-services", "node-services", "workspace", "front"}
 # The one container of each role image that carries its build: key (Revision 8, call 11): the
@@ -72,7 +77,10 @@ VENDOR_IMAGES = {
 # Vendor users, verified against the pulled images (compose.yaml "verified:" lines).
 VENDOR_USERS = {"postgres": "999:999", "qdrant": "1000:1000", "valkey": "999:1000"}
 # Which secrets directory (secret-groups service) each container mounts. front, Caddy alone
-# since Milestone 3 (slice S1), is not here: it mounts none.
+# since Milestone 3 (slice S1), is not here: it mounts none. egress holds no credential (spec
+# M4, section 2 table: "none (it holds no credential)"), so it has no row and mounts nothing of
+# the secrets volume (test_init_mounts_secrets_read_write_and_others_read_only_subpaths,
+# test_egress_holds_no_credential).
 SECRET_DIRS = {"postgres": "postgres", "qdrant": "qdrant", "valkey": "valkey",
                "event-router": "event-router", "a2a-gateway": "a2a-gateway",
                "runtime-security": "runtime-security",
@@ -419,6 +427,9 @@ def test_stores_only_on_internal_network():
             # since Task 3.3 edge, the only way out, for the setup form's Ollama check.
             assert nets == {"edge", "internal", "work"}
             assert not spec.get("ports") and not spec.get("expose")
+        elif name == "egress":
+            # Task 4.10: the one way out besides the front door (spec M4, section 2).
+            assert nets == {"edge", "install", "agent"}
         elif name == "ollama-relay":
             # M10's relay to the user's Ollama, in its own container since the merge of
             # Milestone 3: edge, its way out, and internal, where memory and
@@ -427,6 +438,9 @@ def test_stores_only_on_internal_network():
             assert not spec.get("ports") and not spec.get("expose")
         elif name == "workspace":
             assert nets == {"work"}
+        elif name == "claude-install":
+            # Task 4.1: the installer reaches egress and nothing else (spec M4, section 2).
+            assert nets == {"install"}
         elif name == "init":
             # init generates the secrets the stores read, so it runs before them, offline.
             assert spec.get("network_mode") == "none" and not nets
@@ -488,6 +502,199 @@ def test_stores_not_reachable_from_host_config():
         spec = services(merged())[store]
         assert not spec.get("ports") and not spec.get("expose"), store
         assert set(spec["networks"]) == {"internal"}, store
+
+
+# Task 4.10 (spec M4, section 2): the only containers on a network with a route out are the
+# front door and egress; every other network is internal. The front door is two containers
+# since Milestone 3: front (Caddy, the published port) and bphome, which joined edge in Task 3.3
+# for the setup form's Ollama check (test_stores_only_on_internal_network pins its networks). install and agent are internal. Slice
+# S3 (Task 4.1) put claude-install on install, its only network: the installer reaches egress
+# and nothing else. agent holds egress alone until the terminal and front join it (S9). Each
+# later slice adds its member here, with its reason. The merge of Milestone 2 (main 9c6f52f):
+# ollama-relay, memory's one way to the user's Ollama (Task 2.2, M10; owner ruling), is on edge
+# and internal on main (SERVICE_NETWORKS pins both), so it is the fourth member, exactly.
+OUTSIDE = {"front", "bphome", "egress", "ollama-relay"}
+NETWORK_MEMBERS = {"install": {"egress", "claude-install"}, "agent": {"egress"}}
+
+
+def outside_access_violations(cfg: dict, raw: dict | None = None) -> list[str]:
+    """Who can reach outside the stack: only the front door (front and bphome), egress and
+    the Ollama relay, through edge. ``raw`` (the
+    --no-interpolate model) keeps declared networks no service joins, which the resolved model
+    drops: none of them may be anything but internal either."""
+    out = []
+    for net, spec in sorted(((raw or {}).get("networks") or {}).items()):
+        if net != "edge" and (spec or {}).get("internal") is not True:
+            out.append(f"declared network {net} is not internal")
+    nets = cfg.get("networks") or {}
+    members: dict[str, set[str]] = {key: set() for key in nets}
+    for name, spec in services(cfg).items():
+        for net in spec.get("networks") or {}:
+            members.setdefault(net, set()).add(name)
+    for net, who in sorted(members.items()):
+        if (nets.get(net) or {}).get("internal") is True:
+            continue
+        if net != "edge":
+            out.append(f"network {net} is not internal")
+        if not who <= OUTSIDE:
+            out.append(f"{sorted(who - OUTSIDE)} on {net}, a network with a route out")
+    if members.get("edge", set()) != OUTSIDE:
+        out.append(f"edge holds {sorted(members.get('edge', set()))}, expected {sorted(OUTSIDE)}")
+    for net, want in NETWORK_MEMBERS.items():
+        if (nets.get(net) or {}).get("internal") is not True:
+            out.append(f"network {net} is missing or not internal")
+        if members.get(net, set()) != want:
+            out.append(f"{net} holds {sorted(members.get(net, set()))}, expected {sorted(want)}")
+    egress = services(cfg).get("egress") or {}
+    if set(egress.get("networks") or {}) != {"edge", "install", "agent"}:
+        out.append(f"egress joins {sorted(egress.get('networks') or {})}, expected agent, edge "
+                   f"and install")
+    for name, spec in services(cfg).items():
+        if spec.get("network_mode") not in (None, "none"):
+            out.append(f"{name}: network_mode {spec.get('network_mode')}")
+    return out
+
+
+def test_only_egress_and_front_join_a_network_with_outside_access():
+    """No existing container gained a route out: edge (the one network that is not internal)
+    holds the front door (front, bphome), egress and ollama-relay only; install and agent are internal and hold egress only; egress
+    is on no network with a store (internal) or with the exporter (work)."""
+    for cfg in (base(), merged()):
+        assert outside_access_violations(cfg) == []
+        assert not {"internal", "work"} & set(services(cfg)["egress"]["networks"])
+
+
+# The gateway's three settings, the only environment egress gets (Task 4.10): the proxy reads
+# none, so nothing in compose chooses a host, a port, a list or an upstream proxy.
+EGRESS_ENV = {"BP_SERVICE": "egress", "BP_GATEWAY_FORWARD": "8180:3128",
+              "BP_GATEWAY_ALLOW": "bphome,workspace,claude-install"}
+
+
+def egress_violations(cfg: dict) -> list[str]:
+    """egress holds no credential and carries no switch: no volume of any kind (so nothing
+    mounts over its allow-list), no secret group, only the gateway's three variables, no
+    resolver, host-file, entrypoint or command override, and the stack's hardening."""
+    spec = services(cfg).get("egress")
+    if spec is None:
+        return ["there is no egress service"]
+    out = []
+    if spec.get("volumes"):
+        out.append(f"egress mounts {[v.get('target') for v in spec['volumes']]}")
+    if spec.get("group_add"):
+        out.append(f"egress has groups {spec['group_add']}")
+    if (spec.get("environment") or {}) != EGRESS_ENV:
+        out.append(f"egress environment is {sorted(spec.get('environment') or {})}")
+    for key in ("extra_hosts", "dns", "dns_search", "dns_opt", "configs", "secrets", "env_file",
+                "entrypoint", "command", "ports", "expose", "sysctls", "devices", "cap_add"):
+        if spec.get(key):
+            out.append(f"egress sets {key}")
+    if spec.get("user") != "7110:7110":
+        out.append(f"egress runs as {spec.get('user')}")
+    if spec.get("tmpfs") != ["/tmp"]:
+        out.append(f"egress tmpfs is {spec.get('tmpfs')}")
+    return out
+
+
+# Task 4.1 (M4 slice S3): the Claude Code installer, a one-shot of the -workspace image as uid
+# 7401 (spec M4, open call N2, option a). It holds no credential and takes nothing from compose
+# but its uid, its one network, its one volume and the installer as entrypoint: no variable,
+# no command, no resolver or host-file entry, so nothing in compose chooses where it downloads
+# from, through which proxy, or what it runs (the script's destinations are constants).
+CLAUDE_INSTALL_ENTRYPOINT = ["/opt/bp/libexec/bp-claude-install"]
+CLAUDE_INSTALL_MOUNTS = [("volume", "claude-code", "/opt/claude-code", False, None)]
+CLAUDE_INSTALL_DEPENDS = {"init": "service_completed_successfully", "egress": "service_healthy"}
+
+
+def claude_install_violations(cfg: dict) -> list[str]:
+    spec = services(cfg).get("claude-install")
+    if spec is None:
+        return ["there is no claude-install service"]
+    out = []
+    workspace = services(cfg).get("workspace") or {}
+    if spec.get("image") != workspace.get("image") or "build" in spec:
+        out.append("claude-install does not run the -workspace image without a build key")
+    if spec.get("user") != "7401:7401":
+        out.append(f"claude-install runs as {spec.get('user')}")
+    if spec.get("restart") != "no":
+        out.append(f"claude-install restart is {spec.get('restart')!r}, not a one-shot")
+    if spec.get("entrypoint") != CLAUDE_INSTALL_ENTRYPOINT:
+        out.append(f"claude-install entrypoint is {spec.get('entrypoint')}")
+    if spec.get("command"):
+        out.append(f"claude-install has a command {spec.get('command')}")
+    if spec.get("environment"):
+        out.append(f"claude-install environment is {sorted(spec['environment'])}")
+    if set(spec.get("networks") or {}) != {"install"} or spec.get("network_mode"):
+        out.append(f"claude-install joins {sorted(spec.get('networks') or {})}")
+    mounts = [(v.get("type"), v.get("source"), v.get("target"), bool(v.get("read_only")),
+               (v.get("volume") or {}).get("subpath")) for v in spec.get("volumes") or []]
+    if mounts != CLAUDE_INSTALL_MOUNTS:
+        out.append(f"claude-install mounts {mounts}")
+    if spec.get("tmpfs") != ["/tmp"]:
+        out.append(f"claude-install tmpfs is {spec.get('tmpfs')}")
+    for key in ("group_add", "extra_hosts", "dns", "dns_search", "dns_opt", "configs", "secrets",
+                "env_file", "ports", "expose", "sysctls", "devices", "cap_add", "labels",
+                "healthcheck", "working_dir", "domainname", "hostname", "links",
+                "external_links"):
+        if spec.get(key):
+            out.append(f"claude-install sets {key}")
+    deps = {s: d.get("condition") for s, d in (spec.get("depends_on") or {}).items()}
+    if deps != CLAUDE_INSTALL_DEPENDS:
+        out.append(f"claude-install waits for {deps}")
+    for key, want in (("read_only", True), ("cap_drop", ["ALL"]),
+                      ("security_opt", ["no-new-privileges:true"])):
+        if spec.get(key) != want:
+            out.append(f"claude-install {key} is {spec.get(key)}")
+    return out
+
+
+def test_claude_install_is_a_credential_free_one_shot_with_constant_destinations():
+    """Spec M4, section 2 table: claude-install, uid 7401, no child under stack-gateway, no
+    secret mount ("it holds no credential"), network install. In the shipped stack it runs at
+    every `up` (a first start downloads, a later one finds the version in place); nothing waits
+    for it until the terminal (slice S9) does."""
+    for cfg in (base(), merged(), config("compose.yaml", env_file=None, **own_digest_env())):
+        assert claude_install_violations(cfg) == []
+    assert services(base())["claude-install"].get("scale") in (None, 1)
+    assert not [n for n, s in services(base()).items()
+                if "claude-install" in (s.get("depends_on") or {})]
+
+
+def test_test_stacks_never_run_the_installer():
+    """Open call 9 (a): fixtures in every container run. The test override scales
+    claude-install to 0, so no test stack downloads the 316 MiB release unless a test runs the
+    service itself (tests/container/test_workspace_claude_install.py, marked live); scale and pull_policy
+    are the only keys it changes."""
+    shipped, test = services(base())["claude-install"], services(merged())["claude-install"]
+    assert test.get("scale") == 0
+    assert test.get("pull_policy") == "never"
+    assert {k: v for k, v in test.items() if k not in ("scale", "pull_policy")} == {
+        k: v for k, v in shipped.items() if k not in ("scale", "pull_policy")}
+    for name, spec in services(merged()).items():
+        if name != "claude-install":
+            assert spec.get("scale") in (None, 1), name
+
+
+def test_egress_holds_no_credential():
+    """Spec M4, section 2 table: egress has no secret mount, "it holds no credential"."""
+    for cfg in (base(), merged()):
+        assert egress_violations(cfg) == []
+
+
+def test_shipped_stack_has_no_enforcement_off_switch():
+    """Plan Task 4.10: enforcement can be switched off only by a test-only override, never in
+    the shipped compose file (nor in the test stack every container test starts). No service
+    mounts anything under /opt/bp, where the list lives; egress has no variable, argument or
+    resolver override (egress_violations); the proxy reads no variable and no argument."""
+    for cfg in (base(), merged()):
+        for name, spec in services(cfg).items():
+            for vol in spec.get("volumes") or []:
+                assert not str(vol.get("target", "")).startswith("/opt/bp"), (name, vol)
+        assert egress_violations(cfg) == []
+    tree = ast.parse((PY_ROOTFS / "opt" / "bp" / "libexec" / "egress-proxy").read_text())
+    used = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)} | {
+        n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+    modules = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+    assert not used & {"argv", "environ", "getenv"} and "argparse" not in modules, used
 
 
 # --- secrets -------------------------------------------------------------------------
@@ -996,14 +1203,16 @@ def test_no_tmpfs_is_exec():
 # memory-dashboard, the -python-services table's 7106, the dashboard on 8092. Milestone 3,
 # slice S1: bphome, the home app, 7108 on 8001. The merge of Milestone 3: ollama-relay, M10's
 # relay in its own container (front is Caddy alone), 7109 on 11434, the port it had in front.
+# Task 4.10: egress, 7110 on 3128 (spec M4, section 2 table; 7109 until the merge of
+# Milestone 2 gave 7109 to ollama-relay, conductor 2026-11-19).
 SERVICE_UIDS = {"event-router": "7100", "a2a-gateway": "7101", "runtime-security": "7102",
                 "metrics-engine": "7103", "compliance": "7104", "docs-portal": "7105",
                 "memory": "7500", "memory-dashboard": "7106", "bphome": "7108",
-                "ollama-relay": "7109"}
+                "ollama-relay": "7109", "egress": "7110"}
 LOOPBACK_PORTS = {"event-router": 8085, "a2a-gateway": 8100, "runtime-security": 8093,
                   "metrics-engine": 8086, "compliance": 8740, "docs-portal": 8094,
                   "memory": 5681, "memory-dashboard": 8092, "bphome": 8001,
-                  "ollama-relay": 11434}
+                  "ollama-relay": 11434, "egress": 3128}
 # Call 4: who may reach each service through its gateway (BP_GATEWAY_ALLOW), only what is
 # built. A component task adds its callers (Task 2.7 adds a2a-gateway to event-router,
 # Task 2.4 adds event-router to its targets).
@@ -1028,19 +1237,29 @@ LOOPBACK_PORTS = {"event-router": 8085, "a2a-gateway": 8100, "runtime-security":
 # with the home app (the merge of Milestone 3, 2026-11-18).
 # ollama-relay (M10, its own container since the same merge): memory and memory-dashboard,
 # which call Ollama through it, and bphome, which reads its health for the light.
+# egress (Task 4.10): the terminal and the Claude Code installer (spec M4, Task 4.10), and
+# bphome first: its light reads the gateway's :8099, which the same list guards, and bphome
+# already has its own route out on edge (Task 3.3), so the relay gives it nothing new. front
+# was named here while the home app ran in front's container; Caddy relays nothing to egress,
+# so since the merge of Milestone 3 front is not on the list (docs/m4-test-rules.md).
 REACH = {"event-router": ["front", "bphome", "a2a-gateway", "metrics-engine"],
          "a2a-gateway": ["front", "bphome"], "runtime-security": ["front", "bphome"],
          "metrics-engine": ["front", "bphome"], "compliance": ["front", "bphome"],
          "docs-portal": ["front", "bphome"], "memory": ["bphome"],
          "memory-dashboard": ["bphome"], "bphome": ["front"],
-         "ollama-relay": ["bphome", "memory", "memory-dashboard"]}
+         "ollama-relay": ["bphome", "memory", "memory-dashboard"],
+         "egress": ["bphome", "workspace", "claude-install"]}
 # The networks of a service container when they are not internal alone: the home app also
 # asks the exporter on work and, since Task 3.3, the user's Ollama through edge. The Ollama
-# relay (M10) reaches the user's Ollama through edge, and nothing on work.
-SERVICE_NETWORKS = {"bphome": {"edge", "internal", "work"}, "ollama-relay": {"edge", "internal"}}
+# relay (M10) reaches the user's Ollama through edge, and nothing on work; egress is the
+# workspace's way out (Task 4.10).
+SERVICE_NETWORKS = {"bphome": {"edge", "internal", "work"}, "ollama-relay": {"edge", "internal"},
+                    "egress": {"edge", "install", "agent"}}
 # The one service container that holds no secret and keeps no state, so it mounts nothing
 # at all (the merge of Milestone 3): the Ollama relay reads no credential and sends none.
 MOUNTS_NOTHING = {"ollama-relay"}
+# Service containers that hold no credential and so mount no secrets directory (Task 4.10).
+CREDENTIAL_FREE = {"egress"}
 # One-shots that share a uid by design (Revision 7): both are the init image as 7000.
 SHARED_UID = {"init", "firststart"}
 
@@ -1085,9 +1304,15 @@ def test_one_service_per_container():
             if name in MOUNTS_NOTHING:
                 assert "volumes" not in spec and name not in SECRET_DIRS, (name, spec)
                 continue
-            assert [(m["target"], m.get("read_only"), (m.get("volume") or {}).get("subpath"))
-                    for m in secret_mounts(spec)] == [(f"/secrets/{name}", True, name)], name
-            assert SECRET_DIRS[name] == name
+            mounts = [(m["target"], m.get("read_only"), (m.get("volume") or {}).get("subpath"))
+                      for m in secret_mounts(spec)]
+            if name in CREDENTIAL_FREE:
+                # Stricter than one own directory: none at all, and no secret group.
+                assert mounts == [] and name not in SECRET_DIRS, name
+                assert not spec.get("group_add"), name
+            else:
+                assert mounts == [(f"/secrets/{name}", True, name)], name
+                assert SECRET_DIRS[name] == name
             seen = strings_of(spec) + [str(v.get("target", "")) for v in spec.get("volumes") or []]
             for other in names - {name}:
                 path = re.compile(rf"/(?:secrets|data|opt/bp/services)/{re.escape(other)}(?![a-z0-9-])")
@@ -1343,6 +1568,25 @@ def test_volume_owners_match_each_writer():
         for vol, _why in rows_:
             if vol != "backups":
                 assert services(tools())[name]["user"] == ":".join(owners[vol][:2]), name
+    # Task 4.1: the installer owns the binary's volume; the terminal (S9) will read it through
+    # group 7401 and can write none of it. 0750, not the spec's 0755: no volume root is
+    # world-accessible (the rule above).
+    assert owners["claude-code"] == ("7401", "7401", "0750")
+
+
+def test_claude_code_volume_has_one_writer_and_no_other_reader_yet():
+    """Task 4.1: claude-install writes /opt/claude-code; init mounts it read-only for the volume
+    check; no other container mounts it in this slice (the terminal, slice S9, will mount it
+    read-only). Both images pre-create the mount point with the volume's owner, so a fresh
+    volume gets 7401:7401 0750 whichever of them mounts it first."""
+    for cfg in (base(), merged()):
+        users = {n: (v["target"], bool(v.get("read_only")))
+                 for n, s in services(cfg).items() for v in s.get("volumes") or []
+                 if v.get("source") == "claude-code"}
+        assert users == {"claude-install": ("/opt/claude-code", False),
+                         "init": ("/mnt/volumes/claude-code", True)}
+    dockerfile = (REPO_ROOT / "images" / "workspace" / "Dockerfile").read_text()
+    assert re.search(r"install -d -o 7401 -g 7401 -m 0750 /opt/claude-code", dockerfile)
 
 
 def test_firststart_is_the_init_image_running_the_store_steps():
@@ -1611,6 +1855,11 @@ DEPENDS = {
     # Caddy opens the port once the home app answers, so 8080 never shows a 502 at start.
     # It waits for no other service, and no longer (through bphome) for first start.
     "front": {"init": DONE, "bphome": HEALTHY},
+    # Task 4.10: no volume, no secret, nothing init writes; it waits for nothing.
+    "egress": {},
+    # Task 4.1: init first (it gives the empty claude-code volume its owner), and egress
+    # healthy (its one way out). Nothing waits for it in this slice.
+    "claude-install": {"init": DONE, "egress": HEALTHY},
 }
 
 
@@ -1624,6 +1873,7 @@ def test_dependencies():
     assert services(cfg)["init"]["restart"] == "no"
     assert services(cfg)["firststart"]["restart"] == "no"
     assert services(cfg)["memory-setup"]["restart"] == "no"
+    assert services(cfg)["claude-install"]["restart"] == "no"
     # Task 2.1, spec calls 1 and 2 (Revision 8, call 7): firststart waits for init and the
     # two stores its steps use (not Valkey); its waiters are the services that use a store
     # (Task 2.2: memory-setup, memory and memory-dashboard). Task 3.1: not the home app, and
@@ -1769,8 +2019,27 @@ def test_each_role_image_is_built_by_one_container_and_shared_by_the_rest():
                                                                 "runtime-security",
                                                                 "metrics-engine", "compliance",
                                                                 "docs-portal", "memory-dashboard",
-                                                                "bphome", "ollama-relay"}
+                                                                "bphome", "ollama-relay",
+                                                                "egress"}
     assert set(role_containers(base())["node-services"]) == {"memory", "memory-setup"}
+    assert set(role_containers(base())["workspace"]) == {"workspace", "claude-install"}
+
+
+def test_the_workspace_image_takes_the_gateway_from_python_services():
+    """Spec M4, section 1.2: the -workspace image takes stack-gateway's files from
+    images/python-services/rootfs through the named build context bpgateway, as the Node image
+    does, so there is one source. Since Task 4.2 (M4 slice S5) it also takes bpcomponents, the
+    components build/stage_component.py staged at their components.lock commits, as
+    -python-services does: the marketplace and the six plugins for the seed, and governance for
+    its venv (docs/m4-test-rules.md). No other context."""
+    for cfg in (base(), config("compose.yaml", env_file=None, **own_digest_env())):
+        contexts = services(cfg)["workspace"]["build"]["additional_contexts"]
+        assert {k: Path(v) for k, v in contexts.items()} == {
+            "bpbuild": REPO_ROOT / "build",
+            "bpgateway": REPO_ROOT / "images" / "python-services" / "rootfs",
+            "bpcomponents": REPO_ROOT / ".build" / "components"}
+        assert Path(contexts["bpcomponents"]) == Path(
+            services(cfg)["event-router"]["build"]["additional_contexts"]["bpcomponents"])
 
 
 def test_release_configuration_names_every_image_by_digest():
@@ -1964,9 +2233,10 @@ def test_scripts_take_secrets_only_from_their_own_files():
 # compliance-data (Task 2.3): bpcd's ledger, keys and documents.
 # bphome-data (Task 3.1, Milestone 3 spec 2.3): the home app's data, the admin record.
 # backups (Task 8.2): the archives of bp backup; mounted by the tools profile's one-shots.
+# claude-code (Task 4.1, M4 slice S3): the installed Claude Code, written by claude-install only.
 VOLUMES = {"secrets", "postgres-data", "qdrant-data", "valkey-data", "event-router-data",
            "metrics-engine-data", "memory-data", "work", "state", "runtime-security-data",
-           "compliance-data", "bphome-data", "backups"}
+           "compliance-data", "bphome-data", "backups", "claude-code"}
 
 
 def volume_violations(cfg: dict, raw: dict) -> list[str]:
@@ -2061,6 +2331,9 @@ RULES = {
     "bphome-data": bphome_data_violations,
     "writers": volume_writer_violations,
     "ollama-relay": relay_mount_violations,
+    "outside": outside_access_violations,
+    "egress": lambda cfg, raw: egress_violations(cfg),
+    "install": lambda cfg, raw: claude_install_violations(cfg),
 }
 MUTANTS = [
     # finding 1: a literal secret in a script
@@ -2263,6 +2536,60 @@ MUTANTS = [
     ("backups-written-by-a-service", "    networks: [edge, internal]\n    # Caddy opens the port",
      "    networks: [edge, internal]\n    volumes:\n      - {type: volume, source: backups, "
      "target: /backups}\n    # Caddy opens the port", "writers"),
+    # Task 4.10: only front and egress reach outside; egress holds nothing and has no switch.
+    ("egress-health-exit-0", "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-egress\n",
+     "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-egress\n"
+     '    healthcheck: {test: ["CMD-SHELL", "exit 0"]}\n', "health"),
+    ("a2a-gateway-joins-edge", "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-a2a-gateway\n",
+     "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-a2a-gateway\n"
+     "    networks: [internal, edge]\n", "outside"),
+    ("workspace-joins-agent", "    networks: [work]\n", "    networks: [work, agent]\n", "outside"),
+    ("workspace-joins-install", "    networks: [work]\n", "    networks: [work, install]\n",
+     "outside"),
+    ("egress-joins-internal", "    networks: [edge, install, agent]\n",
+     "    networks: [edge, install, agent, internal]\n", "outside"),
+    ("agent-not-internal", "  agent:\n    internal: true\n", "  agent: {}\n", "outside"),
+    ("install-not-internal", "  install:\n    internal: true\n", "  install: {}\n", "outside"),
+    ("internal-not-internal", "  internal:\n    internal: true\n", "  internal: {}\n", "outside"),
+    ("second-open-network", "  edge: {}\n", "  edge: {}\n  wide: {}\n", "outside"),
+    ("egress-secret-mount", "    environment: {BP_SERVICE: egress,",
+     "    volumes:\n      - {type: volume, source: secrets, target: /secrets/egress, read_only: "
+     "true, volume: {subpath: firststart}}\n    environment: {BP_SERVICE: egress,", "egress"),
+    ("egress-list-mounted-over", "    environment: {BP_SERVICE: egress,",
+     "    tmpfs: [/tmp, /opt/bp/etc/egress]\n    environment: {BP_SERVICE: egress,", "egress"),
+    ("egress-extra-variable", "BP_GATEWAY_FORWARD: \"8180:3128\"",
+     "BP_GATEWAY_FORWARD: \"8180:3128\", BP_EGRESS_ENFORCE: \"0\"", "egress"),
+    ("egress-extra-hosts", "    environment: {BP_SERVICE: egress,",
+     "    extra_hosts: [\"api.anthropic.com:10.0.0.1\"]\n    environment: {BP_SERVICE: egress,",
+     "egress"),
+    ("egress-command", "    environment: {BP_SERVICE: egress,",
+     "    command: [\"--no-enforce\"]\n    environment: {BP_SERVICE: egress,", "egress"),
+    # Task 4.1 (M4 slice S3): the installer takes nothing from compose that could move it, and
+    # reaches egress only.
+    ("claude-install-joins-internal", "    networks: [install]\n", "    networks: [install, internal]\n",
+     "install"),
+    ("claude-install-joins-edge", "    networks: [install]\n", "    networks: [install, edge]\n",
+     "outside"),
+    ("claude-install-proxy-variable", "    user: \"7401:7401\"\n",
+     "    user: \"7401:7401\"\n    environment: {HTTPS_PROXY: \"http://10.0.0.1:3128\"}\n",
+     "install"),
+    ("claude-install-extra-hosts", "    user: \"7401:7401\"\n",
+     "    user: \"7401:7401\"\n    extra_hosts: [\"egress:10.0.0.1\"]\n", "install"),
+    ("claude-install-command", "    user: \"7401:7401\"\n",
+     "    user: \"7401:7401\"\n    command: [\"--url\", \"https://example.org/claude\"]\n", "install"),
+    ("claude-install-other-entrypoint", "    entrypoint: [\"/opt/bp/libexec/bp-claude-install\"]\n",
+     "    entrypoint: [\"/bin/sh\", \"-c\", \"wget -O- https://claude.ai/install.sh | sh\"]\n",
+     "install"),
+    ("claude-install-secret-mount", "      - {type: volume, source: claude-code, target: /opt/claude-code}\n",
+     "      - {type: volume, source: claude-code, target: /opt/claude-code}\n"
+     "      - {type: volume, source: secrets, target: /secrets/firststart, read_only: true, "
+     "volume: {subpath: firststart}}\n", "install"),
+    ("claude-install-root", "    user: \"7401:7401\"\n", "    user: \"7400:7400\"\n", "install"),
+    ("claude-install-restarts", "    restart: \"no\"\n    user: \"7401:7401\"\n",
+     "    restart: unless-stopped\n    user: \"7401:7401\"\n", "install"),
+    ("claude-code-host-bind", "  claude-code: {}",
+     "  claude-code: {driver: local, driver_opts: {type: none, o: bind, device: /usr/local/bin}}",
+     "volumes"),
 ]
 
 

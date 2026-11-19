@@ -1,0 +1,528 @@
+#!/usr/bin/python3 -I
+"""bp-claude-install: install the pinned Claude Code at first start (Task 4.1, M4 slice S3).
+
+The claude-install one-shot runs this as uid 7401 (spec M4, open call N2, option a), on network
+install only (egress and nothing else), with the claude-code volume at ROOT. The image carries
+no Claude Code; this program downloads the binary that components.lock [tools.claude-code]
+pins, from Anthropic's own host, and installs it where the terminal (uid 7400) can run it but
+not change it. No Anthropic install script runs (open call N3, option a), and the downloaded
+file is never executed here.
+
+Constants, not settings. The pin is read from LOCK, the image's copy of components.lock's
+entry (root 0644, written by build/check_tools_lock.py --image-lock). The download goes through
+PROXY, egress's gateway, as one CONNECT tunnel to HOST:PORT; TLS is checked against CA_FILE and
+HOST only. HOST, PORT and the origin are this file's constants: the lock's URL must equal
+ORIGIN + "<version>/<platform>/claude" and is never used to choose where to connect. No
+argument is accepted, and no environment variable is read: the first thing this program does
+is to execute PYTHON -I -B SCRIPT again with exactly CLEAN_ENV (unless the environment already
+is CLEAN_ENV), so neither OpenSSL (OPENSSL_CONF, SSL_CERT_FILE), nor glibc's resolver
+(HOSTALIASES, RES_OPTIONS), nor Python sees a variable that could move a host, a CA or a module.
+
+The install, under an exclusive lock on ROOT/.bp-claude-install.lock (so two runs take turns):
+  1. read and check the lock for this machine (x86_64 -> amd64, linux-x64; aarch64 -> arm64,
+     linux-arm64); a lock that is a link, not root's, writable by others or malformed: exit 2;
+  2. remove the temporary files a killed run left (versions/.<version>.tmp.<16 hex>,
+     .current.tmp.<16 hex>);
+  3. if versions/<version>/claude is a regular file of the lock's size and sha256, fix its mode
+     and point current at it, without any network use, and exit 0;
+  4. else download: CONNECT HOST:443 through PROXY, TLS, GET the path; any status but 200 (a
+     redirect included) fails, a Content-Length other than the lock's size fails before the
+     body, and the body is streamed into versions/.<version>.tmp.<random> (0600, created
+     exclusively, never through a link), reading at most size + 1 bytes: short or long fails;
+     the sha256 must equal the lock's. Only then is the file synced, made 0750 and renamed to
+     versions/<version>/claude (whatever was there, a link or a directory included, is replaced,
+     never followed), and current (a link to versions/<version>) is replaced by a new link
+     renamed over it; the directories are synced.
+So a partial or wrong file is never in the final place and never executable, and a kill at
+any point leaves a state the next run finishes or starts again. A resumed run downloads the
+file again from the start (no range requests).
+
+Output: one line per stage on stdout, failures on stderr, each starting "bp-claude-install: ".
+Never a response body, a header value or the proxy's refusal text: a failure names the stage,
+the status number or the local error. Exit codes: 0 installed and current; 1 the install root,
+the proxy, TLS, the download or the checksum failed; 2 the lock or the arguments.
+"""
+
+import dataclasses
+import errno
+import fcntl
+import hashlib
+import http.client
+import os
+import re
+import secrets
+import shutil
+import socket
+import ssl
+import stat
+import sys
+import time
+
+PROG = "bp-claude-install"
+PYTHON = "/usr/bin/python3"
+SCRIPT = "/opt/bp/libexec/bp-claude-install"
+CLEAN_ENV = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
+LOCK = "/opt/bp/etc/claude-code.lock"
+ROOT = "/opt/claude-code"
+PROXY = ("egress", 8180)
+HOST = "downloads.claude.ai"
+PORT = 443
+ORIGIN = f"https://{HOST}/claude-code-releases/"
+CA_FILE = "/etc/ssl/certs/ca-certificates.crt"
+# os.uname().machine -> (the lock's architecture, Anthropic's platform: glibc, never -musl).
+PLATFORMS = {"x86_64": ("amd64", "linux-x64"), "aarch64": ("arm64", "linux-arm64")}
+# The largest size a lock may name (build/check_tools_lock.py, MAX_BYTES); the download's own
+# cap is the lock's size.
+MAX_BYTES = 512 * 1024 * 1024
+BINARY = "claude"
+MODE = 0o750
+DIR_MODE = 0o750
+INSTALL_LOCK = ".bp-claude-install.lock"
+VERSION = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
+SHA256 = re.compile(r"[0-9a-f]{64}")
+TEMP_VERSION = re.compile(r"\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.tmp\.[0-9a-f]{16}")
+TEMP_CURRENT = re.compile(r"\.current\.tmp\.[0-9a-f]{16}")
+HEAD_LIMIT = 8192
+CHUNK = 1024 * 1024
+CONNECT_TIMEOUT_S = 30
+READ_TIMEOUT_S = 60
+TOTAL_TIMEOUT_S = 1800
+USER_AGENT = "bp-claude-install"
+
+
+class LockError(Exception):
+    """The lock (or an argument) cannot be used: exit 2."""
+
+
+class InstallError(Exception):
+    """The install root, the proxy, TLS, the download or the checksum failed: exit 1."""
+
+
+@dataclasses.dataclass(frozen=True)
+class Settings:
+    """Where the install reads and writes. The program itself only ever uses the defaults
+    (main() takes no argument and reads no variable); tests construct other values."""
+    lock: str = LOCK
+    root: str = ROOT
+    proxy: tuple[str, int] = PROXY
+    ca_file: str = CA_FILE
+    lock_owner: int = 0
+    machine: str | None = None
+    read_timeout: float = READ_TIMEOUT_S
+    total_timeout: float = TOTAL_TIMEOUT_S
+
+
+@dataclasses.dataclass(frozen=True)
+class Pin:
+    version: str
+    arch: str
+    platform: str
+    path: str
+    sha256: str
+    size: int
+
+
+def say(text: str) -> None:
+    print(f"{PROG}: {text}", flush=True)
+
+
+def complain(text: str) -> None:
+    print(f"{PROG}: {text}", file=sys.stderr, flush=True)
+
+
+def clean_start() -> None:
+    """Run again with exactly CLEAN_ENV, before anything reads the lock or opens a socket."""
+    if dict(os.environ) != CLEAN_ENV:
+        os.execve(PYTHON, [PYTHON, "-I", "-B", SCRIPT], dict(CLEAN_ENV))
+
+
+# --- the lock --------------------------------------------------------------------------------
+
+
+def read_lock(path: str, machine: str, owner: int) -> Pin:
+    """The pin for MACHINE from the lock at PATH, which must be a regular file (not a link)
+    owned by OWNER and writable by nobody else. LockError says what is wrong."""
+    import tomllib  # here, not at the top: clean_start runs before anything else is loaded
+
+    if machine not in PLATFORMS:
+        raise LockError(f"this machine is {machine!r}; the lock has files for "
+                        f"{' and '.join(PLATFORMS)} only")
+    arch, platform = PLATFORMS[machine]
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as exc:
+        raise LockError(f"{path} is not a readable lock ({exc.strerror})") from None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise LockError(f"{path} is not a regular file")
+        if st.st_uid != owner:
+            raise LockError(f"{path} is owned by uid {st.st_uid}, not {owner}")
+        if st.st_mode & 0o022:
+            raise LockError(f"{path} is writable by group or others "
+                            f"(mode {stat.S_IMODE(st.st_mode):04o})")
+        if st.st_size > 65536:
+            raise LockError(f"{path} is larger than a lock")
+        raw = os.read(fd, 65537)
+    finally:
+        os.close(fd)
+    try:
+        data = tomllib.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        raise LockError(f"{path} is not a readable lock ({exc.__class__.__name__})") from None
+    for key in data:
+        if key != "claude-code":
+            raise LockError(f"{path}: unknown table {key!r}")
+    entry = data.get("claude-code")
+    if not isinstance(entry, dict):
+        raise LockError(f"{path}: no [claude-code] table")
+    for key in entry:
+        if key not in ("version", "amd64", "arm64"):
+            raise LockError(f"{path}: unknown key {key!r} in [claude-code]")
+    version = entry.get("version")
+    if not (isinstance(version, str) and VERSION.fullmatch(version)):
+        raise LockError(f"{path}: version must be an exact X.Y.Z release, got {version!r}")
+    f = entry.get(arch)
+    if not isinstance(f, dict):
+        raise LockError(f"{path}: no {arch} entry")
+    for key in f:
+        if key not in ("url", "sha256", "size"):
+            raise LockError(f"{path}: unknown key {key!r} in [claude-code.{arch}]")
+    url = f"{ORIGIN}{version}/{platform}/{BINARY}"
+    if f.get("url") != url:
+        raise LockError(f"{path}: the {arch} url must be {url}")
+    sha = f.get("sha256")
+    if not (isinstance(sha, str) and SHA256.fullmatch(sha)):
+        raise LockError(f"{path}: the {arch} sha256 must be 64 lowercase hex characters")
+    size = f.get("size")
+    if type(size) is not int or not 0 < size <= MAX_BYTES:
+        raise LockError(f"{path}: the {arch} size must be a whole number of bytes, 1 to "
+                        f"{MAX_BYTES}")
+    return Pin(version, arch, platform, url[len(f"https://{HOST}"):], sha, size)
+
+
+# --- the install root ------------------------------------------------------------------------
+
+
+def check_root(root: str) -> None:
+    try:
+        st = os.lstat(root)
+    except OSError as exc:
+        raise InstallError(f"the install root {root} is missing ({exc.strerror})") from None
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        raise InstallError(f"the install root {root} is not a directory")
+    if st.st_uid != os.geteuid():
+        raise InstallError(f"the install root {root} is owned by uid {st.st_uid}, not this "
+                           f"uid {os.geteuid()}")
+    if st.st_mode & 0o022:
+        raise InstallError(f"the install root {root} is writable by group or others "
+                           f"(mode {stat.S_IMODE(st.st_mode):04o})")
+
+
+def remove(path: str) -> None:
+    """Remove PATH whatever it is, without following a link."""
+    st = os.lstat(path)
+    if stat.S_ISDIR(st.st_mode):
+        shutil.rmtree(path)
+    else:
+        os.unlink(path)
+
+
+def real_dir(path: str) -> None:
+    """PATH is a directory of ours (mode DIR_MODE): anything else in its place is removed."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        os.mkdir(path, DIR_MODE)
+        return
+    if not stat.S_ISDIR(st.st_mode):
+        os.unlink(path)
+        os.mkdir(path, DIR_MODE)
+        return
+    if stat.S_IMODE(st.st_mode) != DIR_MODE:
+        os.chmod(path, DIR_MODE)
+
+
+def sync_dir(path: str) -> None:
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def remove_leftovers(root: str) -> int:
+    """Temporary files a killed run left; returns how many were removed."""
+    removed = 0
+    places = [(root, TEMP_CURRENT)]
+    versions = os.path.join(root, "versions")
+    if os.path.isdir(versions) and not os.path.islink(versions):
+        places.append((versions, TEMP_VERSION))
+    for where, pattern in places:
+        for name in sorted(os.listdir(where)):
+            if pattern.fullmatch(name):
+                remove(os.path.join(where, name))
+                removed += 1
+    return removed
+
+
+def installed(final: str, pin: Pin) -> str:
+    """"ok" when FINAL is a regular file (not a link) of the pin's size and sha256 (its mode
+    fixed), "absent" when nothing usable is there, "wrong" when another file is."""
+    try:
+        fd = os.open(final, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return "absent"
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return "absent"
+        if st.st_size != pin.size:
+            return "wrong"
+        digest = hashlib.sha256()
+        while chunk := os.read(fd, CHUNK):
+            digest.update(chunk)
+        if digest.hexdigest() != pin.sha256:
+            return "wrong"
+        if stat.S_IMODE(st.st_mode) != MODE:
+            os.fchmod(fd, MODE)
+        return "ok"
+    finally:
+        os.close(fd)
+
+
+def point_current(root: str, pin: Pin) -> None:
+    target = f"versions/{pin.version}"
+    current = os.path.join(root, "current")
+    try:
+        if os.readlink(current) == target:
+            return
+    except OSError:
+        pass
+    try:
+        if stat.S_ISDIR(os.lstat(current).st_mode):
+            shutil.rmtree(current)
+    except FileNotFoundError:
+        pass
+    temp = os.path.join(root, f".current.tmp.{secrets.token_hex(8)}")
+    os.symlink(target, temp)
+    os.replace(temp, current)
+    sync_dir(root)
+
+
+# --- the download ----------------------------------------------------------------------------
+
+
+def tunnel(settings: Settings) -> socket.socket:
+    """A TCP connection to egress, through which egress has opened HOST:PORT."""
+    proxy_host, proxy_port = settings.proxy
+    try:
+        sock = socket.create_connection((proxy_host, proxy_port), timeout=CONNECT_TIMEOUT_S)
+    except OSError as exc:
+        raise InstallError(f"cannot reach egress at {proxy_host}:{proxy_port} "
+                           f"({exc.__class__.__name__})") from None
+    try:
+        sock.settimeout(settings.read_timeout)
+        sock.sendall(f"CONNECT {HOST}:{PORT} HTTP/1.1\r\nHost: {HOST}:{PORT}\r\n"
+                     f"User-Agent: {USER_AGENT}\r\n\r\n".encode("ascii"))
+        head = b""
+        while b"\r\n\r\n" not in head:
+            chunk = sock.recv(HEAD_LIMIT)
+            if not chunk:
+                break
+            head += chunk
+            if len(head) > HEAD_LIMIT:
+                break
+        line, sep, _ = head.partition(b"\r\n")
+        words = line.split(b" ")
+        if not (sep and len(words) >= 2 and words[0] in (b"HTTP/1.0", b"HTTP/1.1")
+                and words[1].isdigit() and len(words[1]) == 3):
+            raise InstallError("egress answered something that is not HTTP")
+        status = int(words[1])
+        if status != 200:
+            raise InstallError(f"egress refused the tunnel to {HOST}:{PORT}: status {status}")
+        if b"\r\n\r\n" not in head or not head.endswith(b"\r\n\r\n"):
+            raise InstallError("egress's answer to the tunnel request is malformed")
+    except OSError as exc:
+        sock.close()
+        raise InstallError(f"the tunnel through egress failed ({exc.__class__.__name__})") from None
+    except InstallError:
+        sock.close()
+        raise
+    return sock
+
+
+def tls(sock: socket.socket, settings: Settings) -> ssl.SSLSocket:
+    try:
+        context = ssl.create_default_context(ssl.Purpose.SERVER_AUTH, cafile=settings.ca_file)
+    except (OSError, ssl.SSLError) as exc:
+        sock.close()
+        raise InstallError(f"TLS: cannot load the CA file {settings.ca_file} "
+                           f"({exc.__class__.__name__})") from None
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    try:
+        return context.wrap_socket(sock, server_hostname=HOST)
+    except ssl.SSLCertVerificationError as exc:
+        sock.close()
+        raise InstallError(f"TLS: the certificate {HOST} presented is not valid "
+                           f"({exc.verify_message})") from None
+    except (OSError, ssl.SSLError) as exc:
+        sock.close()
+        raise InstallError(f"TLS with {HOST} failed ({exc.__class__.__name__})") from None
+
+
+def download(settings: Settings, pin: Pin, temp: str) -> None:
+    """Stream the pin's file into TEMP (created here, 0600) and check its size and sha256."""
+    deadline = time.monotonic() + settings.total_timeout
+    say(f"download: {pin.platform} {pin.version} from {HOST} through egress "
+        f"{settings.proxy[0]}:{settings.proxy[1]}")
+    conn = http.client.HTTPConnection(HOST, PORT, timeout=settings.read_timeout)
+    conn.sock = tls(tunnel(settings), settings)
+    try:
+        try:
+            conn.request("GET", pin.path, headers={"Host": HOST, "User-Agent": USER_AGENT,
+                                                   "Accept": "*/*",
+                                                   "Accept-Encoding": "identity",
+                                                   "Connection": "close"})
+            resp = conn.getresponse()
+        except (OSError, http.client.HTTPException) as exc:
+            raise InstallError(f"the request to {HOST} failed ({exc.__class__.__name__})") from None
+        if resp.status in (301, 302, 303, 307, 308):
+            raise InstallError(f"{HOST} answered {resp.status}; redirects are not followed")
+        if resp.status != 200:
+            raise InstallError(f"{HOST} answered {resp.status}, not 200")
+        length = resp.getheader("Content-Length")
+        if length is not None and length.strip() != str(pin.size):
+            raise InstallError(f"{HOST} sent a Content-Length that is not the lock's size of "
+                               f"{pin.size} bytes")
+        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        digest = hashlib.sha256()
+        got = 0
+        try:
+            while True:
+                if time.monotonic() > deadline:
+                    raise InstallError(f"the download took longer than "
+                                       f"{settings.total_timeout:g} s")
+                try:
+                    # read1: what has arrived (at most the rest of the cap), not a wait for all.
+                    chunk = resp.read1(min(CHUNK, pin.size + 1 - got))
+                except http.client.IncompleteRead as exc:
+                    got += len(exc.partial)
+                    raise InstallError(f"the download is truncated: {got} of {pin.size} "
+                                       f"bytes") from None
+                except (OSError, http.client.HTTPException) as exc:
+                    raise InstallError(f"the download failed after {got} bytes "
+                                       f"({exc.__class__.__name__})") from None
+                if not chunk:
+                    break
+                got += len(chunk)
+                if got > pin.size:
+                    raise InstallError(f"the download is more than the lock's size of "
+                                       f"{pin.size} bytes")
+                digest.update(chunk)
+                view = memoryview(chunk)
+                while view:
+                    view = view[os.write(fd, view):]
+                if got == pin.size and length is None:
+                    # Without a length, one more read must end the body.
+                    try:
+                        more = resp.read(1)
+                    except (OSError, http.client.HTTPException):
+                        more = b""
+                    if more:
+                        raise InstallError(f"the download is more than the lock's size of "
+                                           f"{pin.size} bytes")
+                    break
+            if got < pin.size:
+                raise InstallError(f"the download is truncated: {got} of {pin.size} bytes")
+            if digest.hexdigest() != pin.sha256:
+                raise InstallError(f"the download's sha256 does not match the lock "
+                                   f"({pin.sha256[:16]}...)")
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    finally:
+        conn.close()
+    say(f"downloaded: {pin.size} bytes, size and sha256 equal the lock")
+
+
+# --- the whole install -----------------------------------------------------------------------
+
+
+def run(settings: Settings) -> None:
+    machine = settings.machine or os.uname().machine
+    pin = read_lock(settings.lock, machine, settings.lock_owner)
+    say(f"lock: claude-code {pin.version} for {pin.arch} ({pin.platform}), {pin.size} bytes, "
+        f"sha256 {pin.sha256[:16]}...")
+    root = settings.root
+    check_root(root)
+    os.umask(0o027)
+    lock_fd = os.open(os.path.join(root, INSTALL_LOCK),
+                      os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        removed = remove_leftovers(root)
+        if removed:
+            say(f"cleanup: removed {removed} temporary file(s) a stopped run left")
+        versions = os.path.join(root, "versions")
+        real_dir(versions)
+        here = os.path.join(versions, pin.version)
+        real_dir(here)
+        final = os.path.join(here, BINARY)
+        state = installed(final, pin)
+        if state == "ok":
+            say(f"check: {pin.version} is already installed and equals the lock; no download")
+        else:
+            if state == "wrong":
+                say(f"check: the installed file does not match the lock; downloading again")
+            temp = os.path.join(versions, f".{pin.version}.tmp.{secrets.token_hex(8)}")
+            try:
+                download(settings, pin, temp)
+                os.chmod(temp, MODE)
+                try:
+                    if stat.S_ISDIR(os.lstat(final).st_mode):
+                        shutil.rmtree(final)
+                except FileNotFoundError:
+                    pass
+                os.replace(temp, final)
+            except BaseException:
+                try:
+                    os.unlink(temp)
+                except FileNotFoundError:
+                    pass
+                raise
+            sync_dir(here)
+            sync_dir(versions)
+            say(f"install: versions/{pin.version}/{BINARY}")
+        point_current(root, pin)
+        say(f"done: current -> versions/{pin.version}")
+    finally:
+        os.close(lock_fd)
+
+
+def install(settings: Settings) -> int:
+    try:
+        run(settings)
+    except LockError as exc:
+        complain(f"lock: {exc}")
+        return 2
+    except InstallError as exc:
+        complain(f"failed: {exc}")
+        return 1
+    except OSError as exc:
+        where = f" ({exc.filename})" if exc.filename else ""
+        complain(f"failed: {exc.strerror or errno.errorcode.get(exc.errno, 'error')}{where}")
+        return 1
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    if argv:
+        complain("takes no argument: everything it uses is a constant of the image")
+        return 2
+    clean_start()
+    return install(Settings())
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
