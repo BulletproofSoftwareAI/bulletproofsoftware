@@ -336,11 +336,13 @@ Going back to the old release means restoring the backup made before the upgrade
    bp restore: the restore of pre-upgrade-1.3.0.tar.zst is complete: the data of version 1.3.0, which this image (1.4.0) does not start. Put the compose.yaml and images.lock of version 1.3.0 in this folder, then: docker compose --env-file images.lock up -d
    ```
 
-   If step 3 was killed after it recorded the restore as loaded and before it ended, run step 3 again. `restore-store-steps` then sees that the restore still open in the `backups` volume is the one recorded as loaded, runs no step, and its log is one line; step 3 then ends as above:
+   If step 3 was killed after it recorded the restore as loaded and before it ended, run step 3 again. `restore-store-steps` then sees that the restore still open in the `backups` volume is the one recorded as loaded (of that volume it mounts only the folder `.restore/restore_id`, which holds the archive's SHA-256), runs no step, and its log is one line; step 3 then ends as above:
 
    ```
    init: the restore of the data of version 1.3.0 has loaded its stores; no step runs, and restore-stores finishes it
    ```
+
+   If instead compose says that it cannot mount `.restore/restore_id` (the path does not exist), the restore had ended before the kill: go on with step 4. The next backup or restore removes the folder `.restore.tmp.<number>` the kill left in the `backups` volume.
 
 4. Put the old release's `compose.yaml` and `images.lock` in the folder, then `docker compose --env-file images.lock up -d`. Release 1.3.0 takes the data as a restore of its own: it records its version and marks its own migrations done.
 
@@ -510,6 +512,9 @@ Review round 1 of the Task 8.1 follow-ups changed these, each because it changed
 | same | the dot-names in the state volume | `.lock` (an empty regular file, 0600) is the one allowed | finding 4 |
 | same (new) | `test_a_fingerprint_later_than_the_clock_is_refused` | `state=99999999999999999999` refused when written and when read, by the version tool too (exit 7) | finding 5 |
 | same (new) | `test_a_folder_swapped_for_a_link_during_the_walk_is_refused`; `test_the_fingerprint_follows_no_link_and_lists_only_what_it_can` | links to folders in a volume, deep in one and in the state volume are not followed; a folder made a link during the walk is refused; the folder that cannot be listed is write and search only, so a test reaches into it | finding 6 |
-| `tests/unit/test_compose_config.py` | `restore_chain_violations` | `restore-store-steps` mounts `firststart`'s volumes plus the backups volume read-only; new mutant `store-steps-write-the-backups` | finding 2 |
-| `tests/unit/test_backup_compose.py` | `restore-store-steps` mounts no `/backups` | it mounts `/backups` read-only, still with no 7020 | finding 2: it reads which restore is open |
-| `tests/container/test_upgrade.py` | "Go back" between the two steps | user 7000 with no other group reads the open restore's sha256 from the backups volume | finding 2 |
+| `tests/unit/test_compose_config.py` | `restore_chain_violations` | `restore-store-steps` mounts `firststart`'s volumes plus, of the backups volume, `.restore/restore_id` alone, read-only, by subpath (round 2); new mutants `store-steps-write-the-id`, `store-steps-mount-the-backups`, `store-steps-mount-all-of-restore`, `store-steps-mount-a-second-part` | finding 2; round 2, the High finding |
+| `tests/unit/test_backup_compose.py` | `restore-store-steps` mounts no `/backups` | it mounts `.restore/restore_id` of the backups volume at `/restore-id`, read-only, still with no 7020 | finding 2: it reads which restore is open; round 2: nothing else of the volume |
+| `tests/container/test_upgrade.py` | "Go back" between the two steps | from inside `restore-store-steps`: the id folder holds the open restore's sha256 alone and refuses a write; no archive, no `.restore`, no record is visible | finding 2; round 2 |
+| `tests/unit/test_migrations.py` (new, round 2) | `test_restore_begin_writes_the_open_restore_s_id_alone`, `test_the_open_restore_s_id_is_read_only_as_this_user_s_alone`, `test_a_second_phase_killed_at_its_end_is_safe_at_each_point`, `test_a_close_killed_after_its_rename_is_cleared_by_the_next_begin` | every run of restore-begin writes the id; it is read only as 7000's alone; killed before the rename that ends the restore, a rerun finishes it; killed after it, nothing is open and the renamed folder is removed by the next begin or backup | round 2, the High finding and Low 2 |
+| `tests/unit/test_compose_config.py` (new, round 2) | `test_restore_store_steps_mounts_no_other_part_of_the_backups_volume` | the whole volume, a second part, all of `.restore` or a writable mount are each refused | round 2, the High finding |
+| `tests/unit/test_backup_archive.py` | the folders of `.restore` are 2770, the secrets part's 0700 | the open restore's id folder, `restore_id`, is 0700 with its file 0600 too | round 2, the High finding |
