@@ -791,10 +791,15 @@ def test_no_secret_in_argv_environment_or_logs(site, capsys):
     # The session cookie is in exactly one answer: the sign-in's Set-Cookie.
     assert f"bp_session={session}" in answer.cookies()[0]
     # Nothing but the secrets folder's place comes from the environment, and only in serve.
+    # The one other use (Milestone 2, whole-branch review findings 1-3) removes the C
+    # resolver's variables, the names of app.RESOLVER, before any source is built.
     tree = ast.parse((REPO_ROOT / "home" / "bphome" / "app.py").read_text())
     env_reads = [ast.unparse(node) for node in ast.walk(tree)
                  if isinstance(node, ast.Call) and "environ" in ast.unparse(node.func)]
-    assert env_reads == ["os.environ.get('BP_HOME_SECRETS', '/secrets/bphome')"]
+    assert env_reads == ["os.environ.pop(name, None)",
+                         "os.environ.get('BP_HOME_SECRETS', '/secrets/bphome')"]
+    assert "    for name in RESOLVER:\n        os.environ.pop(name, None)\n" in (
+        REPO_ROOT / "home" / "bphome" / "app.py").read_text()
     for name in ("gate", "setupform"):
         path = REPO_ROOT / "home" / "bphome" / f"{name}.py"
         if path.exists():

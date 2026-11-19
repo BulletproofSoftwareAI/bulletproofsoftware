@@ -1,0 +1,105 @@
+"""Task 2.2: memory's release and its three containers' footprint in the stack.
+
+These are the standing checks of tests/unit/test_memory_waits_for_release.py, which pinned
+the task while it waited for memory's release and is retired now that M1 to M14 are built
+(docs/plan.md, Task 2.2). Its to-do list (the plan's pending pieces) went with it; what stays
+true after the wiring stays checked here:
+1. components.lock pins memory v1.1.20, the release of feat/stack-integration, so a bump
+   fails here and sends the builder back to what the containers read from that release;
+2. the three containers are in compose and nothing else of memory is: the rows in the
+   secret tables, no Caddy route, one light each for the two long-running containers;
+3. the measurements table says they are built and waits for the conductor's stack run;
+4. the README says memory ships with no scheduled maintenance (Revision 9).
+"""
+
+from __future__ import annotations
+
+import re
+import sys
+import tomllib
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from test_compose_config import base, read_table, services  # noqa: E402
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+MEASUREMENTS = REPO_ROOT / "docs" / "measurements.md"
+
+# M1 (2026-11-17): the release that carries feat/stack-integration, v1.1.20. Its tag's peeled
+# commit, read with `git ls-remote --tags .../bulletproof-memory.git 'v1.1.20*'`
+# (refs/tags/v1.1.20^{}).
+RELEASED_TAG = "v1.1.20"
+RELEASED_COMMIT = "ab84968d79b4564663e59901ccf3690882fed1d3"
+MEMORY_CONTAINERS = {"memory", "memory-setup", "memory-dashboard"}
+
+BUMP_MESSAGE = (
+    "components.lock no longer pins memory {tag} at {commit}. memory, memory-setup and "
+    "memory-dashboard are built from what that release reads (docs/plan.md, Task 2.2, M4 to "
+    "M8): check each launcher's settings, the staged files and the pins against the new "
+    "release, test first, before moving this.")
+
+
+def memory_lock() -> dict:
+    return tomllib.loads((REPO_ROOT / "components.lock").read_text())["components"]["memory"]
+
+
+def test_memory_is_locked_to_the_stack_integration_release():
+    """M1: components.lock pins v1.1.20, the release of memory's feat/stack-integration."""
+    lock = memory_lock()
+    assert (lock["tag"], lock["commit"]) == (RELEASED_TAG, RELEASED_COMMIT), \
+        BUMP_MESSAGE.format(tag=RELEASED_TAG, commit=RELEASED_COMMIT)
+    assert lock["repo"] == "BulletproofSoftwareAI/bulletproof-memory"
+    assert lock["containers"] == ["workspace", "node-services", "python-services"]
+
+
+def test_memory_s_three_containers_are_wired_and_nothing_else_of_memory():
+    cfg = base()
+    assert MEMORY_CONTAINERS & set(services(cfg)) == MEMORY_CONTAINERS, sorted(services(cfg))
+    # The Node role image holds memory's runtime pieces (M4 and M6): the service memory (row
+    # 7500, /opt/bp/services/memory) and the one-shot memory-setup (row 7502 in
+    # etc/oneshots, its launcher); nothing else of memory, and no service directory for the
+    # one-shot. The dashboard's are in the Python image (M8, row 7106), pinned by
+    # tests/unit/test_memory_dashboard_runtime.py and test_python_services_runtime.py.
+    node = REPO_ROOT / "images" / "node-services" / "rootfs" / "opt" / "bp"
+    assert [p.name for p in (node / "services").glob("memory*")] == ["memory"]
+    assert re.findall(r"^memory\S*", (node / "etc" / "services").read_text(), re.M) == ["memory"]
+    assert re.findall(r"^memory\S*", (node / "etc" / "oneshots").read_text(), re.M) == [
+        "memory-setup"]
+    # M5 and M9: the groups of all three, memory's Postgres password and governance key, the
+    # dashboard's session secret and read token, and the copies the setup, memory, the
+    # dashboard, firststart's step and the panel read.
+    assert [r for r in read_table("secrets") if r[0].startswith("memory")] == [
+        ["memory", "pg-password"], ["memory", "governance-key"],
+        ["memory-dashboard", "session-secret"], ["memory-dashboard", "read-token"]]
+    assert [r for r in read_table("shared-secrets") if any(c.startswith("memory") for c in r)] == [
+        ["memory", "pg-password", "firststart"], ["qdrant", "api-key", "memory"],
+        ["memory", "pg-password", "memory-setup"], ["qdrant", "api-key", "memory-setup"],
+        ["memory", "pg-password", "memory-dashboard"], ["memory-dashboard", "read-token", "bphome"]]
+    # No route; memory and memory-dashboard have their lights and no route (the panel reads
+    # the dashboard from bphome, M11). Front's Ollama relay (M10) is pinned by
+    # tests/unit/test_front_ollama_relay.py.
+    caddyfile = (REPO_ROOT / "images" / "front" / "rootfs" / "etc" / "caddy" / "Caddyfile").read_text()
+    assert "/api/memory" not in caddyfile and "memory-dashboard" not in caddyfile
+    lights = (REPO_ROOT / "home" / "bphome" / "lights.py").read_text()
+    assert re.findall(r"LightSpec\(\s*\"(memory[a-z-]*)\"", lights) == ["memory",
+                                                                          "memory-dashboard"]
+
+
+def test_the_measurements_table_says_the_containers_are_built_not_measured():
+    """All three are built and wait for the conductor's stack run (build/measure.py), which
+    measures them."""
+    rows = {r.split("|")[1].strip(): r for r in MEASUREMENTS.read_text().splitlines()
+            if re.match(r"\| (memory|memory-dashboard|memory-setup) \|", r)}
+    assert sorted(rows) == sorted(MEMORY_CONTAINERS), rows
+    for name in MEMORY_CONTAINERS:
+        assert "built, not yet measured" in rows[name], rows[name]
+        assert "waits for the memory release" not in rows[name], rows[name]
+
+
+def test_the_readme_says_memory_has_no_scheduled_maintenance():
+    """Release-one scope cut (2026-11-17): there is no scheduler, so memory ships with no
+    scheduled maintenance, and the README says so as a known limitation."""
+    text = (REPO_ROOT / "README.md").read_text()
+    section = text[text.index("## Known limitations"):]
+    assert "no scheduler, so memory ships with no scheduled maintenance" in section

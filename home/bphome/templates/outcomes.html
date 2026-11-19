@@ -1,0 +1,23 @@
+{# The task-outcomes panel (Task 2.5): metrics-engine's figures for the last 7 days, or
+   truthfully why none is shown. Only numbers from the source, each checked (outcomes.py). #}
+{% set o = outcomes %}
+<section class="panel outcomes" data-panel="outcomes" data-state="{{ o.state }}" aria-labelledby="outcomes-title">
+<header><h2 id="outcomes-title">Task outcomes, last 7 days</h2><span class="word" data-state="{{ o.state }}">{{ o.word }}</span></header>
+{% if o.state == "live" %}
+<dl class="figures">
+{% for label, figure, detail in o.figures %}
+<div><dt>{{ label }}</dt><dd><b>{{ figure }}</b>{% if detail %} <span>{{ detail }}</span>{% endif %}</dd></div>
+{% endfor %}
+</dl>
+{% elif o.state == "empty" %}
+<p class="lead">{{ o.line }}</p>
+{% elif o.state == "checking" %}
+<p class="lead">Asking metrics-engine for the outcomes.</p>
+{% else %}
+<p class="lead">{{ o.line }}</p>
+<p class="last-good">Last good: {{ o.last_good }}</p>
+<p class="fix">Fix: {{ o.fix }}</p>
+{% endif %}
+{% if o.note %}<p class="note">{{ o.note }}</p>{% endif %}
+{% if o.checked %}<p class="checked">Checked: {{ o.checked }}</p>{% endif %}
+</section>

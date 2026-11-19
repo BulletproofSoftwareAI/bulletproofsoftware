@@ -93,21 +93,32 @@ def test_the_variables_match_compose_yaml():
     # image is read once, in the x-python-service anchor (before the services) that every
     # Python service container merges. No other variable is ever shared.
     assert lines == [f"image: ${{{var}:?{COMPOSE_MESSAGE}}}"
-                     for var in ("BP_PYTHON_SERVICES_IMAGE", "BP_INIT_IMAGE", "BP_INIT_IMAGE",
-                                 "BP_WORKSPACE_IMAGE", "BP_FRONT_IMAGE")]
+                     for var in ("BP_PYTHON_SERVICES_IMAGE", "BP_NODE_SERVICES_IMAGE",
+                                 "BP_INIT_IMAGE", "BP_INIT_IMAGE", "BP_WORKSPACE_IMAGE",
+                                 "BP_FRONT_IMAGE")]
     firststart = text.split("\n  firststart:\n", 1)[1].split("\n  postgres:\n", 1)[0]
     assert f"image: ${{BP_INIT_IMAGE:?{COMPOSE_MESSAGE}}}" in firststart
     assert "build:" not in firststart
     anchor = text.split("\nx-python-service: &python-service\n", 1)[1].split("\nservices:\n", 1)[0]
     assert f"image: ${{BP_PYTHON_SERVICES_IMAGE:?{COMPOSE_MESSAGE}}}" in anchor
     assert "build:" not in anchor
-    assert set(cil.ROLES) == {"BP_INIT_IMAGE", "BP_PYTHON_SERVICES_IMAGE", "BP_WORKSPACE_IMAGE",
-                              "BP_FRONT_IMAGE"}
+    # Task 2.2: the -node-services image, read once in the x-node-service anchor that
+    # memory and memory-setup merge; memory builds it.
+    anchor = text.split("\nx-node-service: &node-service\n", 1)[1].split("\nservices:\n", 1)[0]
+    assert f"image: ${{BP_NODE_SERVICES_IMAGE:?{COMPOSE_MESSAGE}}}" in anchor
+    assert "build:" not in anchor
+    assert set(cil.ROLES) == {"BP_INIT_IMAGE", "BP_PYTHON_SERVICES_IMAGE", "BP_NODE_SERVICES_IMAGE",
+                              "BP_WORKSPACE_IMAGE", "BP_FRONT_IMAGE"}
     for var, role in cil.ROLES.items():
         if var == "BP_PYTHON_SERVICES_IMAGE":
             # The role's one build: is its first container's, which merges the anchor.
             block = text.split("\n  event-router:\n", 1)[1].split("\n  workspace:\n", 1)[0]
             assert "    <<: *python-service\n" in block and f"context: images/{role}\n" in block
+            assert text.count(f"context: images/{role}\n") == 1
+            continue
+        if var == "BP_NODE_SERVICES_IMAGE":
+            block = text.split("\n  memory:\n", 1)[1].split("\n  memory-setup:\n", 1)[0]
+            assert "    <<: *node-service\n" in block and f"context: images/{role}\n" in block
             assert text.count(f"context: images/{role}\n") == 1
             continue
         block = text.split(f"image: ${{{var}:?", 1)[1].split("image:", 1)[0]

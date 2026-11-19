@@ -1,0 +1,14 @@
+#!/bin/sh
+# docs-portal: the documentation portal on 127.0.0.1:8094, started (and restarted)
+# by stack-gateway, the entrypoint of docs-portal's own container (plan Revision 8,
+# call 1).
+# Its token comes from /secrets/docs-portal/token through /opt/bp/lib/secret (see
+# /opt/bp/libexec/docs-portal-serve). It lists and renders the documents of the
+# projects in /work, the work volume, mounted read-only: it never writes there.
+# PDF export fetches nothing a document references (the launcher keeps
+# DOCS_PORTAL_PDF_FETCH unset).
+exec 2>&1
+DOCS_ROOT=/work
+PYTHONDONTWRITEBYTECODE=1
+export DOCS_ROOT PYTHONDONTWRITEBYTECODE
+exec /opt/bp/libexec/docs-portal-serve

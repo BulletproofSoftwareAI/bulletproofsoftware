@@ -14,8 +14,8 @@
 #   10-postgres-health-role.sh
 #
 # Environment:
-#   BP_PG_PYTHON   the venv's interpreter, default /opt/bp/venv/bin/python3
-#   BP_PG_ROLE     the script, default /opt/bp/lib/pg-health-role
+#   The interpreter and the script are constants (PYTHON= and SCRIPT= below; Task
+#   2.10 review 1): no variable selects the code that runs with the key.
 #   BP_SECRET and the secret helper's own variables pass through to the script,
 #   which always talks to postgres:5432 (no endpoint variable).
 #
@@ -29,8 +29,8 @@ LC_ALL=C
 export LC_ALL
 
 PROG=10-postgres-health-role
-PYTHON=${BP_PG_PYTHON:-/opt/bp/venv/bin/python3}
-SCRIPT=${BP_PG_ROLE:-/opt/bp/lib/pg-health-role}
+PYTHON=/opt/bp/venv/bin/python3
+SCRIPT=/opt/bp/lib/pg-health-role
 
 die() {
   code=$1
