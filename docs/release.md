@@ -92,8 +92,8 @@ there could point the record at another image in the local store and recompute e
 the publish step would then push and sign that image. So the script refuses, before any step,
 a work folder that is a link or is reached through one (its `pwd -P` path must be the path you
 gave), that has a folder above it others can write without the sticky bit (there another user
-could rename it away and put their own in its place; `/tmp`, which has the sticky bit, is
-accepted), or that, with its folders and files two levels down, belongs to another user, gives
+could rename it away and put their own in its place; a sticky folder such as Linux's `/tmp`
+is accepted, but on macOS `/tmp` is a link to `/private/tmp`, so name `/private/tmp`), or that, with its folders and files two levels down, belongs to another user, gives
 write permission to the group or to others, or carries an access control list. The folders it
 makes itself are private. Your user account, and anything running as you, are trusted.
 
