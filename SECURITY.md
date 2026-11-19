@@ -192,3 +192,13 @@ The review passed with no High and no Medium finding. The Low and unconfirmed it
 - **Unconfirmed.** Restore phase two now runs after pull request 39's first-start steps. Those steps create the `memory` database with its extensions and an empty Qdrant collection. Reading the code, the freshness checks still pass. Whether a restore that was killed and run again still finds the targets fresh has not been run.
 - **Unconfirmed.** The four new SQLite rows (metrics-engine, runtime-security, compliance, memory) are read on a read-only mount. Some of them keep their database in WAL mode. Whether SQLite opens these live databases read-only there has not been run. If it cannot, the backup stops and names the file.
 - **Low (not security).** The docstring of `tests/build/test_check_images_lock.py` says "the four variables"; there are five.
+
+### From the review of the merge of main into Task 8.2 and its two fixes
+
+The review passed. These Low findings stay open:
+
+- **Low.** event-router's run script says the files under `archives/` have no bits for others and no group write. Its start-time chmod covers only `dlq.sqlite` and its `-wal`, `-shm` and `-journal` files. Archive files that an older volume made under umask 022 stay 0644, and backup and restore keep them 0644. No one else can read them, because the volume root is 7100:7100 0750. The fix: narrow the comment, or also chmod the regular files in `archives/` (without following links).
+- **Low (tests).** Two mutants of the run script survive its unit test: dropping `-shm` from the loop (the fixture's `-shm` is only a link), and dropping the `exit 1` after a failed chmod (no case makes chmod fail).
+- **Low (tests).** The container test checks the source and restored `dlq.sqlite` only for other-bits (`& 0o007`), not for group write (`& 0o027`). The unit test does check `0o027`.
+- **Low (tests).** The status test lets the two "N s ago" readings differ by up to 5 s, so a real disagreement of 5 s or less between the page and `bp status` would pass.
+- **Unconfirmed.** The test harness renders the compose config without `--profile tools` when it sets explicit subnets. A network that only a tools-profile service used would get an address from Docker's default pools. No such network exists today.
