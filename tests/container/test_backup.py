@@ -331,6 +331,12 @@ def _roundtrip(a, stack_factory, measure_files, router_rows, journal_mode, holde
     if journal_mode == "wal":
         wal = a.exec("event-router", ["stat", "-c", "%s", "/data/event-router/dlq.sqlite-wal"])
         assert wal.returncode == 0 and int(wal.stdout) > 0, wal.stdout + wal.stderr
+    # The source has no bits for others: the router made its database under its run
+    # script's umask 027 (the dead-letter queue may hold event payloads). The restored copy
+    # is held to the same rule below; a restore is faithful, so the two must agree.
+    source = a.exec("event-router", ["stat", "-c", "%a", "/data/event-router/dlq.sqlite"])
+    assert source.returncode == 0, source.stdout + source.stderr
+    assert int(source.stdout.strip(), 8) & 0o007 == 0, source.stdout
 
     # The backup, with every service running.
     name = backup(a)
@@ -467,6 +473,18 @@ def _roundtrip(a, stack_factory, measure_files, router_rows, journal_mode, holde
 
 STATUS = ["/opt/bp/libexec/bp", "status"]
 STATUS_LINE = re.compile(r"([a-z0-9-]+): ([a-z]+) \((.*)\)")
+# A relative time in a reason ("the collector started a round 2 s ago"): bp status and the
+# page each read the clock, a moment apart, so the number may differ by a few seconds.
+AGO = re.compile(r"\b([0-9]+) s ago\b")
+AGO_SLACK_S = 5
+
+
+def ago_matches(reason: str, page_reason: str) -> bool:
+    """The two reasons are the same once every ``<digits> s ago`` reads ``N s ago``, and
+    each pair of those numbers differs by at most AGO_SLACK_S."""
+    ours, theirs = AGO.findall(reason), AGO.findall(page_reason)
+    return (AGO.sub("N s ago", reason) == AGO.sub("N s ago", page_reason)
+            and all(abs(int(a) - int(b)) <= AGO_SLACK_S for a, b in zip(ours, theirs)))
 
 
 def status_and_page(stack, attempts: int = 10) -> tuple[int, list[tuple[str, str, str]],
@@ -513,8 +531,8 @@ def test_status_matches_home_lights(stack):
         for (name, state, reason), (_n, page_state, page_reason) in zip(lines, page):
             assert state == page_state, (name, state, page_state)
             # The page's reason line begins with the light's name; bp status prints the
-            # name once, before the colour.
-            assert page_reason == f"{name}: {reason}", (name, reason, page_reason)
+            # name once, before the colour. A relative time may differ by AGO_SLACK_S.
+            assert ago_matches(f"{name}: {reason}", page_reason), (name, reason, page_reason)
         assert {name for name, state, _r in lines if state == "red"} == expect_red, lines
         assert code == (0 if all(state == "green" for _n, state, _r in lines) else 1)
 
