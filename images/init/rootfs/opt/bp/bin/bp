@@ -27,5 +27,12 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath
 
 from bpbackup.cli import main  # noqa: E402
 
+# The resolver variables of glibc (tests/unit/test_resolver_variables.py): backup-qdrant and
+# restore-stores-qdrant send Qdrant's key to the name qdrant, so none of them may reach a
+# lookup of this process or a child it starts (doctor's volume check).
+RESOLVER = ("LOCALDOMAIN", "RES_OPTIONS", "HOSTALIASES", "RESOLV_HOST_CONF")
+
 if __name__ == "__main__":
+    for name in RESOLVER:
+        os.environ.pop(name, None)
     sys.exit(main(sys.argv))

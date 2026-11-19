@@ -16,11 +16,19 @@ lights could not be read.
 
 from __future__ import annotations
 
+import os
 import sys
 
 sys.path.insert(0, "/opt/bp/bphome/app")
 
 from bphome.status import main  # noqa: E402
 
+# The resolver variables of glibc (tests/unit/test_resolver_variables.py): the lights'
+# sources send the probe credentials to names (postgres, qdrant, valkey, the services), as
+# the home app's do, so they are cleared before the round, as serve() clears them.
+RESOLVER = ("LOCALDOMAIN", "RES_OPTIONS", "HOSTALIASES", "RESOLV_HOST_CONF")
+
 if __name__ == "__main__":
+    for name in RESOLVER:
+        os.environ.pop(name, None)
     sys.exit(main(sys.argv, sys.stdout, sys.stderr))

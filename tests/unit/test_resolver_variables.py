@@ -132,6 +132,15 @@ PROGRAMS: dict[str, object] = {
     f"{PY}/services/ollama-relay/run": NO_CREDENTIAL,
     f"{PY}/services/ollama-relay/data/check": NO_CREDENTIAL,
     f"{INIT}/bin/healthcheck": LOCAL,
+    # Task 8.2: bp of the init image, the entrypoint of every tools one-shot (backup-qdrant
+    # and restore-stores-qdrant send Qdrant's key to the name qdrant), and its library;
+    # bp status in the home app's container, whose sources are the home app's.
+    f"{INIT}/bin/bp": CLEARS,
+    **{f"{INIT}/lib/bpbackup/{module}.py": via(f"{INIT}/bin/bp", "it runs in bp's process")
+       for module in ("__init__", "archive", "cli", "doctor", "files", "layout", "qdrant",
+                      "restore", "strictar", "table")},
+    f"{PY}/libexec/bp": CLEARS,
+    "home/bphome/status.py": via(f"{PY}/libexec/bp", "it runs in bp status's process"),
     **{f"{INIT}/lib/firststart-stores/{step}.{kind}": via(f"{INIT}/bin/init", "an init step")
        for step in ("10-postgres-health-role", "20-qdrant-health-collection",
                     "30-memory-postgres", "90-process-knowledge-collection")
@@ -568,6 +577,41 @@ def test_the_home_app_clears_the_resolver_before_its_sources_run(tmp_path, monke
     plant(monkeypatch)
     assert home_app.serve() == 0
     assert seen == [[]]
+
+
+def run_launcher(path: str, monkeypatch, module, argv: list[str]) -> list[list[str]]:
+    """Run the launcher ``path`` as __main__ with the variables planted and ``module``'s
+    main replaced; what was left of them when main was called."""
+    import runpy
+    seen = []
+    monkeypatch.setattr(module, "main", lambda *a: seen.append(left()) or 0)
+    monkeypatch.setattr(sys, "argv", argv)
+    plant(monkeypatch)
+    with pytest.raises(SystemExit) as done:
+        runpy.run_path(str(REPO / path), run_name="__main__")
+    assert done.value.code == 0
+    return seen
+
+
+def test_bp_clears_the_resolver_before_any_tool_runs(monkeypatch):
+    """Task 8.2: bp is the entrypoint of every tools one-shot, among them the two that
+    send Qdrant's key to the name qdrant; the variables are gone before its main runs."""
+    sys.path.insert(0, str(REPO / INIT / "lib"))
+    try:
+        from bpbackup import cli
+    finally:
+        sys.path.remove(str(REPO / INIT / "lib"))
+    assert run_launcher(f"{INIT}/bin/bp", monkeypatch, cli, ["bp", "version"]) == [[]]
+
+
+def test_bp_status_clears_the_resolver_before_its_round(monkeypatch):
+    """bp status runs the home app's sources, which send the probe credentials to names."""
+    sys.path.insert(0, str(REPO / "home"))
+    try:
+        from bphome import status
+    finally:
+        sys.path.remove(str(REPO / "home"))
+    assert run_launcher(f"{PY}/libexec/bp", monkeypatch, status, ["bp", "status"]) == [[]]
 
 
 def test_caddy_s_resolver_cannot_read_the_variables():
