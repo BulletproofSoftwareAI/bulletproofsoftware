@@ -4200,6 +4200,12 @@
           "volume": {
             "subpath": "firststart"
           }
+        },
+        {
+          "read_only": true,
+          "source": "backups",
+          "target": "/backups",
+          "type": "volume"
         }
       ]
     },

@@ -10,6 +10,7 @@ in the init image in tests/container/test_upgrade.py.
 
 from __future__ import annotations
 
+import fcntl
 import io
 import json
 import os
@@ -17,6 +18,7 @@ import re
 import stat
 import subprocess
 import sys
+import time
 import tomllib
 from pathlib import Path
 
@@ -36,24 +38,35 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(LIB))
 
 import backup_env  # noqa: E402
-from bpbackup import archive, cli, layout, table, upgrade  # noqa: E402
+from bpbackup import archive, cli, layout, restore, table, upgrade  # noqa: E402
 
 SHA = "ab" * 32
 # The file volumes the record's fingerprint covers in the stack (review 2 of Task 8.1,
 # finding 2): the shipped table's, as bin/init reads them through lib/bpversion.
 SHIPPED_TABLE = ROOTFS / "etc" / "backup-table"
 COVERED = upgrade.covered_volumes(table.load(str(SHIPPED_TABLE)))
-# Far later than any time a test writes: a change "after the record" that no clock tick
-# can hide (st_ctime cannot be set; st_mtime can, and the fingerprint takes the larger).
-FUTURE_NS = 4_000_000_000 * 10**9
-_stamps = [0]
+# The fingerprint reads st_ctime alone (review round 1 of the follow-ups, finding 1): a
+# time nobody can set, so a test's change "after the record" is a real change, made once
+# the clock has moved past every time the record can carry.
+_LATER_WAIT_NS = 5 * 10**9
 
 
 def later(path: Path) -> None:
-    """Stamp ``path`` (never a link's target) later than anything stamped before."""
-    _stamps[0] += 1
-    when = FUTURE_NS + _stamps[0] * 10**9
-    os.utime(path, ns=(when, when), follow_symlinks=False)
+    """Change ``path`` (never a link's target) so that its change time is later than the
+    clock at the call, and so later than every time recorded before it: its mode set to
+    itself (a link: its owner set to itself) until the file system's clock has ticked. The
+    wait is bounded; a file system whose clock does not move fails the test."""
+    start = time.time_ns()
+    while True:
+        info = os.lstat(path)
+        if stat.S_ISLNK(info.st_mode):
+            os.chown(path, info.st_uid, info.st_gid, follow_symlinks=False)
+        else:
+            os.chmod(path, stat.S_IMODE(info.st_mode))
+        if os.lstat(path).st_ctime_ns > start:
+            return
+        assert time.time_ns() - start < _LATER_WAIT_NS, f"the change time of {path} stays"
+        time.sleep(0.002)
 
 
 @pytest.fixture(params=SHELLS)
@@ -254,26 +267,37 @@ def test_the_fingerprint_follows_no_link_and_lists_only_what_it_can(tmp_path):
     root); in the state volume it is refused; a walk past the limit is refused."""
     state, volumes, _log = fingerprinted_site(tmp_path)
     outside = tmp_path / "outside"
-    outside.mkdir()
+    (outside / "inner").mkdir(parents=True)
     (outside / "new").write_text("n")
-    later(outside / "new")
-    later(outside)
+    # Review round 1 of the follow-ups, finding 6: links to a folder, in a volume, deep in
+    # one, and in the state volume. A walk that followed one would see what changes below.
     os.symlink(outside, Path(volumes[0]) / "link")
+    os.symlink(outside, Path(volumes[1]) / "deep" / "link")
     os.symlink(outside, state / "firststart" / "link")
-    assert upgrade.volumes_newest(volumes) < FUTURE_NS
-    assert upgrade.state_newest(str(state)) < FUTURE_NS
+    os.symlink(outside, state / "link")
+    volumes_then, state_then = upgrade.volumes_newest(volumes), upgrade.state_newest(str(state))
+    later(outside / "new")
+    later(outside / "inner")
+    later(outside)
+    assert upgrade.volumes_newest(volumes) == volumes_then
+    assert upgrade.state_newest(str(state)) == state_then
     with pytest.raises(layout.Refused, match="the volume .* is not mounted"):
         upgrade.volumes_newest([str(tmp_path / "absent")])
     with pytest.raises(layout.Refused, match="is not a directory"):
         upgrade.volumes_newest([str(Path(volumes[0]) / "link")])
+    with pytest.raises(layout.Refused, match="the state volume .* is not a directory"):
+        upgrade.state_newest(str(state / "link"))
     if os.geteuid() != 0:
+        # Write and search, no read: the walk cannot list it, a test can still reach into it.
         closed = Path(volumes[1]) / "deep"
+        before = upgrade.volumes_newest(volumes)
         later(closed / "er" / "admin.json")
-        assert upgrade.volumes_newest(volumes) >= FUTURE_NS
-        record_now(state, volumes)
-        os.chmod(closed, 0)
+        assert upgrade.volumes_newest(volumes) > before
+        os.chmod(closed, 0o300)
         try:
+            record_now(state, volumes)
             # Below a folder it cannot list it sees nothing, so the record stays current.
+            later(closed / "er" / "admin.json")
             assert upgrade.backup_status(str(state), "1.3.0", volumes=volumes)[0] == "current"
             os.chmod(state / "firststart", 0)
             with pytest.raises(layout.Refused, match="cannot be (listed|read)"):
@@ -292,6 +316,95 @@ def test_the_fingerprint_follows_no_link_and_lists_only_what_it_can(tmp_path):
                 upgrade.volumes_newest(volumes)
         finally:
             upgrade.WALK_LIMIT = old
+
+
+YEAR_2100_NS = 4_102_444_800 * 10**9
+
+
+def test_a_time_set_by_the_owner_hides_no_change(tmp_path):
+    """Review round 1 of the follow-ups, finding 1: an entry's st_mtime is whatever its
+    owner sets (a restore sets the archive's), so the fingerprint reads st_ctime alone. An
+    entry stamped in 2100 neither moves the record to 2100 nor hides a change after it."""
+    state, volumes, log = fingerprinted_site(tmp_path)
+    events = Path(volumes[0])
+    for entry in (events / "dlq.sqlite", log):
+        os.utime(entry, ns=(YEAR_2100_NS, YEAR_2100_NS), follow_symlinks=False)
+    record_now(state, volumes)
+    print_ = upgrade.evidence(str(state), "1.3.0").fingerprint
+    state_part, volumes_part = (int(p.split("=")[1]) for p in print_.split(" "))
+    assert 0 < state_part < YEAR_2100_NS and 0 < volumes_part < YEAR_2100_NS, print_
+    assert upgrade.backup_status(str(state), "1.3.0", volumes=volumes)[0] == "current"
+    # A change in the root of a volume, after the record: stale.
+    (events / "dlq.sqlite-journal").write_text("j")
+    later(events / "dlq.sqlite-journal")
+    assert upgrade.backup_status(str(state), "1.3.0", volumes=volumes)[0] == "stale"
+    record_now(state, volumes)
+    later(log)
+    assert upgrade.backup_status(str(state), "1.3.0")[0] == "stale"
+
+
+@pytest.mark.parametrize("where", ["volume", "state"])
+def test_a_folder_swapped_for_a_link_during_the_walk_is_refused(tmp_path, monkeypatch, where):
+    """Review round 1 of the follow-ups, finding 6: the walk opens each folder through its
+    parent's descriptor with O_NOFOLLOW and O_DIRECTORY, so a folder that becomes a link
+    between the listing of its parent and its own opening is refused by the kernel, never
+    followed to where the link points."""
+    state, volumes, _log = fingerprinted_site(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    if where == "volume":
+        root, folder = Path(volumes[1]), Path(volumes[1]) / "deep"
+    else:
+        root, folder = state, state / "migrations"
+        folder.mkdir()
+    scan, calls = upgrade._scan, []
+
+    def swap_after_the_root(fd, path, *rest):
+        found = scan(fd, path, *rest)
+        if not calls:
+            folder.rename(tmp_path / "real")
+            os.symlink(outside, folder)
+        calls.append(path)
+        return found
+
+    monkeypatch.setattr(upgrade, "_scan", swap_after_the_root)
+    with pytest.raises(layout.Refused, match=rf"{folder.name} changed while it was read"):
+        if where == "volume":
+            upgrade.volumes_newest([str(root)])
+        else:
+            upgrade.state_newest(str(state))
+    # The link was never listed: the walk stopped at it.
+    assert calls[0] == str(root) and str(folder) not in calls
+
+
+FAR_LATER = "state=99999999999999999999 volumes=-"
+
+
+def test_a_fingerprint_later_than_the_clock_is_refused(tmp_path):
+    """Review round 1 of the follow-ups, finding 5: no change time is later than now, and
+    a fingerprint later than now would hide every change before that time; refused when the
+    record is written and when it is read."""
+    state, volumes, _log = fingerprinted_site(tmp_path)
+    for print_ in (FAR_LATER, f"state=1 volumes={time.time_ns() + 3600 * 10**9}"):
+        with pytest.raises(layout.Refused, match="later than the clock"):
+            upgrade.write_evidence(str(state), "1.3.0", "pre-upgrade-1.3.0.tar.zst", SHA,
+                                   print_)
+        assert not (state / "pre-upgrade" / "1.3.0").exists()
+    record_now(state, volumes)
+    record = state / "pre-upgrade" / "1.3.0"
+    record.write_text(f"pre-upgrade-1.3.0.tar.zst {SHA} {FAR_LATER}\n")
+    for view in (None, volumes):
+        with pytest.raises(layout.Refused, match="later than the clock"):
+            upgrade.backup_status(str(state), "1.3.0", volumes=view)
+    with pytest.raises(layout.Refused, match="later than the clock"):
+        upgrade.changed_since(FAR_LATER, str(state))
+    # bin/init's view through the version tool: one line, exit 7, no answer.
+    proc = tool("evidence", str(state), "1.3.0")
+    assert proc.returncode == 7 and proc.stdout == "", proc
+    assert proc.stderr.count("\n") == 1 and "later than the clock" in proc.stderr
+    # A fingerprint of now is not refused.
+    assert not upgrade.changed_since(upgrade.fingerprint(str(state), volumes), str(state),
+                                     volumes)
 
 
 def test_rebind_binds_the_record_to_the_state_volume_again(tmp_path):
@@ -703,7 +816,11 @@ class Upgrade(Stores):
         self.migrations = env.tmp / "migrations"
         self.migrations.mkdir()
         self.mig_marks = self.state / "migrations"
-        env.extra["BP_MIGRATIONS_DIR"] = str(self.migrations)
+        # The backups volume restore-store-steps reads (review round 1 of the follow-ups,
+        # finding 2): an empty one of the test's, never the host's /backups.
+        self.backups = env.tmp / "backups"
+        self.backups.mkdir()
+        env.extra.update(BP_MIGRATIONS_DIR=str(self.migrations), BP_BACKUPS_DIR=str(self.backups))
 
     def migration(self, file: str, body: str = "", check: str | None = None) -> None:
         name = file[3:-3]
@@ -746,6 +863,17 @@ def up(env) -> Upgrade:
     return Upgrade(env)
 
 
+def dot_names(state: Path) -> list[str]:
+    """The dot-names in the state volume: only the store modes' lock (review round 1 of the
+    follow-ups, finding 4), an empty regular file 0600, no half-written record."""
+    names = sorted(p.name for p in state.iterdir() if p.name.startswith("."))
+    if ".lock" in names:
+        info = os.lstat(state / ".lock")
+        assert stat.S_ISREG(info.st_mode) and info.st_size == 0
+        assert stat.S_IMODE(info.st_mode) == 0o600
+    return names
+
+
 def test_a_new_install_marks_every_migration_done_without_running_it(up):
     up.step("10-store.sh")
     up.migration("10-memory-one.sh")
@@ -763,7 +891,7 @@ def test_a_new_install_marks_every_migration_done_without_running_it(up):
         assert stat.S_IMODE(up.mig_marker(name).stat().st_mode) == 0o600
     assert stat.S_IMODE(up.mig_marks.stat().st_mode) == 0o700
     assert stat.S_IMODE((up.state / "version").stat().st_mode) == 0o600
-    assert not [p for p in up.state.iterdir() if p.name.startswith(".")]
+    assert dot_names(up.state) == [".lock"]
     # Same version from now on: nothing more happens to the migrations.
     again = up.run()
     assert again.returncode == 0, again.stderr
@@ -959,7 +1087,7 @@ def test_a_failed_migration_stops_keeps_the_old_version_and_a_rerun_resumes(up):
     assert (up.runs("memory-one"), up.runs("memory-two"), up.runs("memory-three")) == (1, 1, 0)
     assert up.mig_marker("memory-one").exists() and not up.mig_marker("memory-two").exists()
     assert up.mig_events()[-1] == ("memory-two", "failed 4")
-    assert not [p for p in up.state.iterdir() if p.name.startswith(".")]
+    assert dot_names(up.state) == [".lock"]
     # The same command again, once the cause is gone: the marked migration is skipped, the
     # failed one runs again in full, and only then is the version written.
     flag.unlink()
@@ -990,6 +1118,64 @@ def test_a_killed_migration_has_no_marker_and_runs_again(up):
     up.backed_up("1.3.0")
     assert up.run().returncode == 0
     assert up.runs("memory-one") == 2 and up.version() == "1.4.0\n"
+
+
+def lock_message(state: Path) -> str:
+    return (f"init: another first start is running on this state volume (it holds "
+            f"{state}/.lock); nothing was changed. Run this again once it has ended")
+
+
+@pytest.mark.parametrize("mode", ["stores", "stores-for-restore"])
+def test_one_runner_of_the_store_modes_at_a_time(up, mode):
+    """Review round 1 of the follow-ups, finding 4: firststart and restore-store-steps each
+    take an exclusive flock on <state>/.lock before anything changes; a second runner
+    refuses with one line (exit 9) and changes nothing; the lock is the kernel's, so it is
+    free again once the holder ends, however it ends."""
+    up.step("10-store.sh")
+    up.migration("10-memory-one.sh")
+    lock = up.state / ".lock"
+    lock.touch(mode=0o600)
+    with lock.open("a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        before = snapshot(up.env.tmp)
+        proc = up.env.run(RUNNER, mode)
+        assert proc.returncode == 9, proc.stderr
+        assert proc.stderr.splitlines() == [lock_message(up.state)]
+        assert snapshot(up.env.tmp) == before
+        assert (up.runs("store"), up.runs("memory-one")) == (0, 0)
+    # Released: the same command runs.
+    proc = up.env.run(RUNNER, mode)
+    assert proc.returncode == 0, proc.stderr
+    assert up.runs("store") == 1 and up.version() == "1.4.0\n"
+    # A link where the lock goes is refused before it is opened.
+    lock.unlink()
+    os.symlink(up.env.tmp / "elsewhere", lock)
+    proc = up.env.run(RUNNER, mode)
+    assert proc.returncode == 5 and "is not a regular file" in proc.stderr, proc.stderr
+    assert not (up.env.tmp / "elsewhere").exists() and up.runs("store") == 1
+
+
+def test_a_killed_runner_leaves_no_lock_held(up):
+    """Review round 1 of the follow-ups, finding 4: the runner is killed (SIGKILL, no trap
+    runs) while its step still runs; the step does not hold the lock (it does not inherit
+    the descriptor), so the lock is free at once and the next run takes it."""
+    alive = up.env.tmp / "step-pid"
+    # The step lets go of the test's pipes, so that the run ends when the runner dies.
+    up.step("10-store.sh", f'exec >/dev/null 2>&1 </dev/null\necho $$ > "{alive}"\n'
+                           'kill -KILL $PPID\nexec sleep 5')
+    proc = up.run_bounded()
+    assert proc.returncode == -9, (proc.returncode, proc.stderr)
+    step = int(alive.read_text())
+    try:
+        os.kill(step, 0)  # the step outlives its runner ...
+        with (up.state / ".lock").open("a") as probe:  # ... and holds no lock
+            fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(probe, fcntl.LOCK_UN)
+    finally:
+        os.kill(step, 9)
+    up.step("10-store.sh")
+    again = up.run_bounded()
+    assert again.returncode == 0, again.stderr
 
 
 def test_a_marked_migration_with_a_failing_check_runs_again(up):
@@ -1411,3 +1597,113 @@ def test_go_back_needs_a_fresh_state_volume(tmp_path, install):
     # The empty folder alone (the init image's) is fresh.
     code, out = fresh.bp("restore", "begin", env={"BP_RESTORE_FILE": name})
     assert code == 0, out
+
+
+class Killed(BaseException):
+    """The one-shot killed between two of its writes."""
+
+
+def stores_loaded(tmp_path: Path, install: Install) -> backup_env.Site:
+    """1.3.0's data, backed up before an upgrade and restored by 1.4.0 into fresh volumes up
+    to the end of phase two (every store loaded, `bp restore stores` not yet run)."""
+    install.data("1.3.0")
+    assert all(code == 0 for _n, code, _o in install.pre_upgrade())
+    name = "pre-upgrade-1.3.0.tar.zst"
+    fresh = backup_env.Site(tmp_path / "fresh")
+    install.site.copy_archive_to(fresh, name)
+    results = fresh.phase_one(name)
+    assert all(code == 0 for code, _ in results.values()), results
+    code, out = fresh.bp("restore")
+    assert code == 0, out
+    fresh.postgres_load()
+    code, out = fresh.bp("import-store", "qdrant")
+    assert code == 0, out
+    return fresh
+
+
+def test_a_restore_killed_after_it_recorded_the_stores_loaded_finishes_on_a_rerun(
+        tmp_path, install, up, monkeypatch):
+    """Review round 1 of the follow-ups, finding 2: `bp restore stores` records the restore
+    as loaded, then removes .restore. Killed in between, the state volume says loaded and
+    the backups volume still holds that restore: restore-store-steps (init
+    stores-for-restore) sees the same archive (its sha256) in both, runs no step and exits 0,
+    so that the same restore-stores command runs again, finishes it and removes .restore.
+    Another archive's record, or no restore open, is refused (exit 8) as before."""
+    fresh = stores_loaded(tmp_path, install)
+
+    def killed(_path):
+        raise Killed()
+
+    monkeypatch.setattr(restore, "remove_tree", killed)
+    with pytest.raises(Killed):
+        fresh.bp("restore", "stores")
+    monkeypatch.undo()
+    found = upgrade.restored(str(fresh.state))
+    assert (found.version, found.phase) == ("1.3.0", "loaded")
+    assert (fresh.backups / layout.RESTORE).is_dir()
+    up.step("10-store.sh")
+    up.env.extra.update(BP_STATE_DIR=str(fresh.state), BP_BACKUPS_DIR=str(fresh.backups))
+
+    def steps():
+        return up.env.run(RUNNER, "stores-for-restore")
+
+    # Another archive's sha256 in the state volume: refused, as a finished restore is.
+    upgrade.write_restored(str(fresh.state), "1.3.0", "cd" * 32, "loaded")
+    proc = steps()
+    assert proc.returncode == 8 and "a restore of the data of version 1.3.0" in proc.stderr
+    upgrade.write_restored(str(fresh.state), "1.3.0", found.sha256, "loaded")
+    before = snapshot(tmp_path / "fresh")
+    proc = steps()
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stderr.splitlines() == [
+        "init: the restore of the data of version 1.3.0 has loaded its stores; no step runs, "
+        "and restore-stores finishes it"]
+    assert up.runs("store") == 0 and snapshot(tmp_path / "fresh") == before
+    # First start and init still refuse it: only the restore's own chain finishes it.
+    assert up.env.run(RUNNER, "stores").returncode == 8
+    # restore-stores again: it completes and removes .restore.
+    code, out = fresh.bp("restore", "stores")
+    assert code == 0, out
+    assert "the restore of pre-upgrade-1.3.0.tar.zst is complete: the data of version 1.3.0" \
+        in out
+    assert not (fresh.backups / layout.RESTORE).exists()
+    assert upgrade.restored(str(fresh.state)).phase == "loaded"
+    # With no restore open, a rerun of the steps is refused again (exit 8).
+    proc = steps()
+    assert proc.returncode == 8 and "a restore of the data of version 1.3.0" in proc.stderr
+    assert up.runs("store") == 0
+
+
+@pytest.mark.parametrize("pid", ["1", "4194304"])
+def test_a_half_written_record_of_the_restore_is_no_other_data(tmp_path, install, pid):
+    """Review round 1 of the follow-ups, finding 3: a restore of older data killed while it
+    wrote its record leaves .restored.tmp.<pid> in the state volume. The freshness check
+    takes it for what it is, and the run that takes the restore up again removes it before
+    it writes the record. Another name, or a folder under that name, is other data."""
+    install.data("1.3.0")
+    assert all(code == 0 for _n, code, _o in install.pre_upgrade())
+    name = "pre-upgrade-1.3.0.tar.zst"
+    fresh = backup_env.Site(tmp_path / "fresh")
+    install.site.copy_archive_to(fresh, name)
+    (fresh.state / "firststart").mkdir()
+    for other in (".restored.tmp.x", ".restored.tmp.", ".version.tmp.12"):
+        (fresh.state / other).write_text("x")
+        code, out = fresh.bp("restore", "begin", env={"BP_RESTORE_FILE": name})
+        assert code == 3 and "the state volume is not fresh" in out, (other, out)
+        (fresh.state / other).unlink()
+    leftover = fresh.state / f".restored.tmp.{pid}"
+    leftover.mkdir()
+    code, out = fresh.bp("restore", "begin", env={"BP_RESTORE_FILE": name})
+    assert code == 3 and "the state volume is not fresh" in out, out
+    leftover.rmdir()
+    leftover.write_text("1.3.0 ")
+    results = fresh.phase_one(name)
+    assert all(code == 0 for code, _ in results.values()), results
+    assert leftover.exists(), "restore-begin changes nothing in the state volume"
+    code, out = fresh.bp("restore")
+    assert code == 0, out
+    assert (f"removed .restored.tmp.{pid} from the state volume, left by a restore that was "
+            "killed") in out
+    assert not leftover.exists()
+    assert sorted(p.name for p in fresh.state.iterdir()) == ["firststart", "restored"]
+    assert upgrade.restored(str(fresh.state)).phase == "loading"

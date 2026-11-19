@@ -56,7 +56,14 @@
 #   its stores. It takes the data only as a restore leaves it (no version, or a restore of
 #   older data loading its stores) or at this image's version (a rerun of a killed second
 #   phase); older data is refused, exit 8, before anything is changed: it is upgraded by the
-#   upgrade command, through init's gate, never here.
+#   upgrade command, through init's gate, never here. A restore of older data recorded as
+#   loaded whose archive is still the one open in the backups volume (BP_BACKUPS_DIR/
+#   .restore: a second phase killed before it removed it) runs no step and exits 0, so that
+#   running restore-stores again finishes it; any other loaded restore is refused, exit 8.
+#
+# The store modes take an exclusive lock first, a flock on <state>/.lock held through an
+# open descriptor until the runner exits (the kernel releases it, also after a kill): a
+# second runner on the same state volume refuses, exit 9, with nothing changed.
 #
 # Versions and migrations (Task 8.1)
 #   Every mode first compares the version of the data, <state>/version, with the image's,
@@ -122,6 +129,8 @@
 #                      a missing one means the volume is not mounted) and
 #                      /mnt/volumes/state, read-only, for init and init early (absent:
 #                      no version)
+#   BP_BACKUPS_DIR     `stores-for-restore` only: the backups volume, default /backups
+#                      (read-only), for the record of the restore open there
 #   BP_VOLUMES_DIR     init only: where the archive's file volumes are mounted, default
 #                      /mnt/volumes (read-only), for the record's fingerprint
 #   BP_MIGRATIONS_DIR  the store modes only: the migrations, default
@@ -158,7 +167,8 @@
 # image, or a version or record cannot be read; 8 (init and the store modes) the data is
 # older and its backup for the upgrade was not made or is stale, or it is a restore of older
 # data (init: loading or loaded; the store modes: loaded), or (`stores-for-restore`) it is
-# older; otherwise the exit code of the first step that failed.
+# older; 9 (the store modes) another runner holds the lock of the state volume; otherwise the
+# exit code of the first step that failed.
 
 set -u
 LC_ALL=C
@@ -346,7 +356,7 @@ run_check() {
   if [ ! -f "$PYTHON" ] || [ ! -x "$PYTHON" ] || [ ! -f "$BOUNDED" ]; then
     return 0
   fi
-  "$PYTHON" -I "$BOUNDED" "$CHECK_TIMEOUT" "$result" /bin/sh "$1" </dev/null &
+  "$PYTHON" -I "$BOUNDED" "$CHECK_TIMEOUT" "$result" /bin/sh "$1" </dev/null 9>&- &
   spid=$!
   wait "$spid"
   src=$?
@@ -597,7 +607,7 @@ run_phase() {
     fi
     printf '%s: running %s\n' "$PROG" "$file" >&2
     log_event "$name" start
-    /bin/sh "$step" </dev/null
+    /bin/sh "$step" </dev/null 9>&-
     rc=$?
     if [ "$rc" -ne 0 ]; then
       log_event "$name" failed "$rc"
@@ -648,6 +658,39 @@ write_version() {
   tmp=
 }
 
+# stores_gate: the version gate of the store modes (see the head of this file). Sets
+# RELATION, DATA_VERSION and BACKUP, or exits before anything is changed.
+stores_gate() {
+  version_gate "$STATE"
+  BACKUP=
+  case $MODE:$RELATION in
+    stores-for-restore:older)
+      die 8 "the data of this install is version $DATA_VERSION and this image is" \
+        "$IMAGE_VERSION: the first start of a restore does not upgrade data; nothing was" \
+        "changed. Upgrade with: $UPGRADE_COMMAND (docs/backup.md, \"Upgrades\")"
+      ;;
+    stores-for-restore:restored)
+      # A second phase killed after it recorded the restore as loaded and before it removed
+      # the backups volume's .restore (review round 1 of the follow-ups, finding 2): its
+      # stores are loaded, and running restore-stores again only has to finish it.
+      finished=$("$PYTHON" -I "$VERSION_TOOL" restore-finished "$STATE" "$BACKUPS" </dev/null)
+      frc=$?
+      if [ "$frc" -ne 0 ]; then
+        exit 7
+      fi
+      if [ "$finished" = finished ]; then
+        printf '%s: the restore of the data of version %s has loaded its stores; no step' \
+          "$PROG" "$DATA_VERSION" >&2
+        printf ' runs, and restore-stores finishes it\n' >&2
+        exit 0
+      fi
+      refuse_restored
+      ;;
+    *:older) backup_gate "$STATE" "$DATA_VERSION" ;;
+    *:restored) refuse_restored ;;
+  esac
+}
+
 run_stores() {
   umask 077
   trap cleanup EXIT
@@ -655,6 +698,7 @@ run_stores() {
   trap 'exit 143' TERM
   trap 'exit 129' HUP
   STATE=${BP_STATE_DIR:-/state}
+  BACKUPS=${BP_BACKUPS_DIR:-/backups}
   while [ "$STATE" != / ] && [ "${STATE%/}" != "$STATE" ]; do
     STATE=${STATE%/}
   done
@@ -681,19 +725,34 @@ run_stores() {
   check_names "$DIR"
   phase_store
   check_names "$DIR"
-  version_gate "$STATE"
-  BACKUP=
-  case $MODE:$RELATION in
-    stores-for-restore:older)
-      die 8 "the data of this install is version $DATA_VERSION and this image is" \
-        "$IMAGE_VERSION: the first start of a restore does not upgrade data; nothing was" \
-        "changed. Upgrade with: $UPGRADE_COMMAND (docs/backup.md, \"Upgrades\")"
-      ;;
-    *:older) backup_gate "$STATE" "$DATA_VERSION" ;;
-    *:restored) refuse_restored ;;
-  esac
-
+  stores_gate
   check_state
+  # One runner of the store modes at a time on this state volume (review round 1 of the
+  # follow-ups, finding 4): firststart and restore-store-steps are two containers. The
+  # lock is a flock on <state>/.lock, taken through fd 9, which this runner holds open
+  # until it exits: the kernel releases it however the runner ends, so a killed run never
+  # leaves it held. No step or check inherits fd 9. Then the gate again, under the lock.
+  LOCK=$STATE/.lock
+  if [ -L "$LOCK" ] || { [ -e "$LOCK" ] && [ ! -f "$LOCK" ]; }; then
+    die 5 "the lock $LOCK is not a regular file; refused"
+  fi
+  # A failed redirection of exec (a special built-in) ends dash at once, so the lock is
+  # opened in a subshell first: a state volume that cannot be written stops here (exit 5).
+  if ! (: >>"$LOCK") 2>/dev/null; then
+    die 5 "cannot write the lock $LOCK in the state directory (is the state volume read-only?)"
+  fi
+  exec 9>>"$LOCK" || die 5 "cannot open the lock $LOCK"
+  "$PYTHON" -I "$VERSION_TOOL" lock 9 </dev/null
+  lrc=$?
+  case $lrc in
+    0) ;;
+    9)
+      die 9 "another first start is running on this state volume (it holds $LOCK);" \
+        "nothing was changed. Run this again once it has ended"
+      ;;
+    *) exit 7 ;;
+  esac
+  stores_gate
   if [ "$RELATION" = older ]; then
     REBIND=$DATA_VERSION
   fi

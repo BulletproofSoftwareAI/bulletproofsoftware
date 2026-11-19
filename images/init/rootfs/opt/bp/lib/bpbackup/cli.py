@@ -136,8 +136,10 @@ def _state_fresh(ctx: Context, sha256: str) -> None:
     """A restore of older data records its version in /state: refused unless the state
     volume is fresh. A fresh one holds nothing but the folder firststart, empty, which the
     init image pre-creates at init's mount point (review 2 of Task 8.1, finding 5), and this
-    restore's own record, from a run that was killed (taken up again). No version, no record
-    of another restore, no record of a backup, no marker or log of first start."""
+    restore's own record, from a run that was killed (taken up again), and the half-written
+    copies of that record such a run leaves (.restored.tmp.<pid>, removed before the record
+    is written). No version, no record of another restore, no record of a backup, no marker
+    or log of first start."""
     if upgrade.data_version(ctx.state) is not None:
         raise Refused(f"the state volume holds the version of other data ({ctx.state}/"
                       f"{upgrade.VERSION_NAME}); restore only goes into fresh volumes, the "
@@ -147,7 +149,10 @@ def _state_fresh(ctx: Context, sha256: str) -> None:
         raise Refused("the state volume records a restore of another archive; restore only "
                       "goes into fresh volumes, the state volume too; nothing was restored")
     try:
-        names = sorted(os.listdir(ctx.state))
+        # A record of this restore that a killed run left half written is not other data
+        # (review round 1 of the follow-ups, finding 3): _restore removes it.
+        leftovers = set(upgrade.restored_leftovers(ctx.state))
+        names = sorted(n for n in os.listdir(ctx.state) if n not in leftovers)
         folder = os.path.join(ctx.state, upgrade.FIRSTSTART_DIR)
         info = os.lstat(folder) if upgrade.FIRSTSTART_DIR in names else None
         inside = os.listdir(folder) if info is not None and stat.S_ISDIR(info.st_mode) else []
@@ -369,6 +374,8 @@ def _restore(ctx: Context, say) -> int:
         # says so before anything starts on it (init, first start and this image's other
         # services refuse it; that version starts on it as on a restore of its own).
         _state_fresh(ctx, done["sha256"])
+        for name in upgrade.remove_restored_leftovers(ctx.state):
+            say(f"removed {name} from the state volume, left by a restore that was killed")
         upgrade.write_restored(ctx.state, done["version"], done["sha256"], "loading")
         say(f"recorded in the state volume: the data of version {done['version']}, restored")
     say(f"{done['archive']} (version {done['version']}, written {done['created']})")

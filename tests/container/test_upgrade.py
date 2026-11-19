@@ -81,6 +81,13 @@ for folder, dirs, files in os.walk(root):
         out[os.path.relpath(path, root)] = entry(path)
 print(json.dumps(out, sort_keys=True))
 """
+# The sha256 of the archive whose restore is open in the backups volume (.restore/verified),
+# as restore-store-steps reads it through lib/bpversion restore-finished.
+READ_OPEN_RESTORE = r"""
+import json
+with open("/mnt/volume/.restore/verified", "rb") as f:
+    print(json.loads(f.read())["sha256"])
+"""
 VOLUME_OWNERS_TABLE = (REPO_ROOT / "images" / "init" / "rootfs" / "opt" / "bp" / "etc"
                        / "volume-owners")
 # What may start on older data before its backup (tests/unit/test_compose_config.py,
@@ -404,6 +411,14 @@ def test_go_back_while_the_stores_load_starts_nothing_on_the_data(stack_factory,
     assert running == set(EARLY_STORES), b.ps()
     assert states(b).get("firststart") in (None, "created"), b.ps()
     assert state(b)["version"] is None
+    # Review round 1 of the follow-ups, finding 2: restore-store-steps runs as 7000 without
+    # the tools' group and reads, read-only, which archive is open in the backups volume
+    # (the rerun of a second phase killed after it recorded the restore as loaded). The
+    # record of the open restore is 7000's own: that user reads it with no other group.
+    opened = re.search(r"sha256 ([0-9a-f]{64})", one.stderr.decode())
+    assert opened, one.stderr.decode()
+    seen = b.read_volume("backups", "7000:7000", READ_OPEN_RESTORE).strip()
+    assert seen == opened.group(1)
 
     two = b.tool("restore-stores")
     assert two.returncode == 0, two.stderr.decode(errors="replace") + b.ps_text()

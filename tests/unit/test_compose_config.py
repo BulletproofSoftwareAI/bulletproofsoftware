@@ -1604,10 +1604,17 @@ def restore_chain_violations(cfg: dict) -> list[str]:
     twin, first = spec.get(RESTORE_STORE_STEPS), spec["firststart"]
     if twin is None:
         return out + [f"there is no {RESTORE_STORE_STEPS}"]
-    own = {"container_name", "command", "depends_on", "profiles"}
+    own = {"container_name", "command", "depends_on", "profiles", "volumes"}
     for key in sorted((set(twin) | set(first)) - own):
         if twin.get(key) != first.get(key):
             out.append(f"{RESTORE_STORE_STEPS}'s {key} is not firststart's")
+    # Its mounts are firststart's and the backups volume, read-only (review round 1 of the
+    # follow-ups, finding 2: the record of the restore open there).
+    backups = {"type": "volume", "source": "backups", "target": "/backups", "read_only": True}
+    if [v for v in twin.get("volumes") or [] if v != backups] != first.get("volumes") or \
+            [{k: v.get(k) for k in backups} for v in twin.get("volumes") or []
+             if v.get("source") == "backups"] != [backups]:
+        out.append(f"{RESTORE_STORE_STEPS} mounts {twin.get('volumes')!r}")
     if twin.get("command") != ["stores-for-restore"] or first.get("command") != ["stores"]:
         out.append(f"{RESTORE_STORE_STEPS} runs {twin.get('command')!r}")
     if twin.get("profiles") != [TOOLS_PROFILE]:
@@ -1632,14 +1639,18 @@ RESTORE_CHAIN_MUTANTS = [
      "  # Qdrant's snapshots"),
     # restore-store-steps waits for init.
     ("store-steps-wait-for-init",
-     "    command: [\"stores-for-restore\"]\n    depends_on:\n      <<: *after-pre-init\n",
-     "    command: [\"stores-for-restore\"]\n    depends_on:\n      <<: *after-init\n"),
+     "target: /backups, read_only: true}\n    depends_on:\n      <<: *after-pre-init\n",
+     "target: /backups, read_only: true}\n    depends_on:\n      <<: *after-init\n"),
     # restore-store-steps runs the plain store steps (which would migrate older data).
     ("store-steps-run-stores", 'command: ["stores-for-restore"]', 'command: ["stores"]'),
     # restore-store-steps gains a group firststart does not have.
     ("store-steps-gain-a-group",
      "    command: [\"stores-for-restore\"]\n",
      "    command: [\"stores-for-restore\"]\n    group_add: [\"7020\"]\n"),
+    # restore-store-steps writes the backups volume.
+    ("store-steps-write-the-backups",
+     "      - {type: volume, source: backups, target: /backups, read_only: true}\n",
+     "      - {type: volume, source: backups, target: /backups}\n"),
     # A long-running service waits for pre-init, not init.
     ("valkey-waits-for-pre-init",
      "    depends_on:\n      <<: *after-init\n    healthcheck:\n      <<: *health\n"

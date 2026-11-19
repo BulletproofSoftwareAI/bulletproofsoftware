@@ -23,12 +23,16 @@ Files of the state volume (/state, firststart's; init reads it at /mnt/volumes/s
                        its own.
 
 The fingerprint (review 1 of Task 8.1, finding 2; review 2, finding 2) is the newest change
-time, in nanoseconds (the larger of st_mtime_ns and st_ctime_ns, read with lstat, links never
-followed), of two sets of entries, "state=<ns> volumes=<ns>":
+time, in nanoseconds, of two sets of entries, "state=<ns> volumes=<ns>". The change time is
+st_ctime_ns alone, never st_mtime, which an entry's owner (or a restore, with an archive's
+times) can set to any time; each folder is opened with O_DIRECTORY|O_NOFOLLOW through its
+parent's descriptor and each entry read with fstatat on it, so no link is followed, even one
+swapped in during the walk (review round 1 of the follow-ups, findings 1 and 6):
 
-  state    every entry of the state volume below its root; the root's own times and the
-           records' folder pre-upgrade/ are left out (the record and its folder are made
-           after the fingerprint is taken; so a removal directly in the root is not seen).
+  state    every entry of the state volume below its root; the root's own times, the
+           records' folder pre-upgrade/ and the store modes' lock .lock are left out (the
+           record and its folder are made after the fingerprint is taken, the lock holds
+           no data; so a removal directly in the root is not seen).
            First start of every release appends to its log there and touches every marker,
            so a start of the old release that reaches first start changes it. The root, its
            folder firststart and the log are refused unless they are this user's and
@@ -52,8 +56,11 @@ it carries: a change after the backup began. bin/init compares both parts, and s
 upgrade begin, which mounts the same volumes where init does, as the same user; first start
 mounts the state volume alone and compares that part, after init's gate. A change stamped no
 later than the newest one before the backup (in the same tick of the file system's clock, or
-under a clock set back) is not seen. When first start of the new release stops before the
-upgrade is complete, it binds the record to the state volume again (rebind) and writes
+under a clock set back) is not seen. A fingerprint later than the clock is refused, when it
+is recorded and when it is read: it could only be damaged or forged, and it would hide every
+change before that time (review round 1 of the follow-ups, finding 5). When first start of
+the new release stops before the upgrade is complete, it binds the record to the state
+volume again (rebind) and writes
 "volumes=-": by then init's steps and the services that wait for init have run on the data
 too, and only the state part tells a start of the old release from them; running the upgrade
 command again resumes with the same backup. A walk that meets more than WALK_LIMIT entries is
@@ -70,9 +77,11 @@ lib/bpversion.
 
 from __future__ import annotations
 
+import errno
 import os
 import re
 import stat
+import time
 from typing import NamedTuple
 
 from .layout import PRIVATE_TARGET, VERSION, Refused, version_key, write_atomic
@@ -87,6 +96,10 @@ FIRSTSTART_DIR = "firststart"
 FIRSTSTART_LOG = ("firststart", "log")
 WALK_LIMIT = 100_000
 UNBOUND = "-"
+# The store modes' lock (bin/init): no data, so not part of the fingerprint; nor are the
+# records (the record and its folder are made after the fingerprint is taken).
+LOCK_NAME = ".lock"
+STATE_SKIP = frozenset({EVIDENCE_DIR, LOCK_NAME})
 FINGERPRINT = r"state=[0-9]{1,20} volumes=(?:[0-9]{1,20}|-)"
 # An archive name the pre-upgrade one-shot gives (layout.ARCHIVE_NAME, with the prefix).
 EVIDENCE = re.compile(r"(pre-upgrade-[A-Za-z0-9][A-Za-z0-9._+-]{0,138}\.tar\.zst) "
@@ -224,6 +237,39 @@ def write_restored(state: str, version: str, sha256: str, phase: str) -> None:
                  MODE_FILE)
 
 
+# What write_restored leaves beside its name when it is killed before the rename
+# (layout.write_atomic: ".<name>.tmp.<pid>"). Review round 1 of the follow-ups, finding 3.
+RESTORED_LEFTOVER = re.compile(r"\." + re.escape(RESTORED_NAME) + r"\.tmp\.[0-9]+")
+
+
+def restored_leftovers(state: str) -> list[str]:
+    """The names in ``state`` of regular files a killed write_restored left behind. Anything
+    else under such a name (a folder, a link) is not one and is not listed."""
+    found = []
+    for name in sorted(os.listdir(state)):
+        if not RESTORED_LEFTOVER.fullmatch(name):
+            continue
+        try:
+            info = os.lstat(os.path.join(state, name))
+        except FileNotFoundError:
+            continue
+        if stat.S_ISREG(info.st_mode):
+            found.append(name)
+    return found
+
+
+def remove_restored_leftovers(state: str) -> list[str]:
+    """Remove what restored_leftovers lists; returns the names removed."""
+    removed = []
+    for name in restored_leftovers(state):
+        try:
+            os.unlink(os.path.join(state, name))
+        except FileNotFoundError:
+            continue
+        removed.append(name)
+    return removed
+
+
 def standing(image: str, state: str = STATE, uid: int | None = None) -> tuple[str, str | None]:
     """(relation, data version) of the data in ``state`` to the image's version, the
     record of a restore of older data included: with no version file, that record gives
@@ -252,97 +298,173 @@ def covered_volumes(rows: list[Row]) -> list[str]:
 
 
 def _times(info: os.stat_result) -> int:
-    return max(info.st_mtime_ns, info.st_ctime_ns)
+    """An entry's change time: st_ctime_ns alone (review round 1 of the follow-ups, finding
+    1). Its owner can set st_mtime to any time, as a restore does with the times an archive
+    holds, but not st_ctime, which every write, chmod, chown and rename moves to now."""
+    return info.st_ctime_ns
 
 
-def _walk(root: str, what: str, skip: frozenset[str], listable_only: bool,
-          seen: list[int]) -> int:
-    """The newest change time of every entry below ``root`` (not ``root`` itself), links
-    never followed, ``skip`` (names directly in ``root``) left out with all they hold. A
-    folder that cannot be listed: refused, or with ``listable_only`` its own time and
-    nothing below it. ``seen`` counts the entries across one fingerprint."""
-    newest = 0
-    folders = [root]
-    while folders:
-        folder = folders.pop()
+_DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | os.O_NOFOLLOW \
+    | getattr(os, "O_CLOEXEC", 0)
+
+
+def _oserror(what: str, path: str, exc: OSError) -> Refused:
+    if isinstance(exc, FileNotFoundError) or exc.errno in (errno.ELOOP, errno.ENOTDIR):
+        return Refused(f"{what} {path} changed while it was read; stop what writes it")
+    return Refused(f"{what} {path} cannot be read: {exc.strerror or exc.__class__.__name__}")
+
+
+def _open_dir(name: str, dir_fd: int | None) -> int:
+    """A descriptor of the folder ``name`` (relative to ``dir_fd``), never through a link:
+    O_DIRECTORY and O_NOFOLLOW, so a folder swapped for a link or a file is refused by the
+    kernel, not followed (review round 1 of the follow-ups, finding 6)."""
+    return os.open(name, _DIR_FLAGS, dir_fd=dir_fd)
+
+
+def _scan(fd: int, path: str, what: str, skip: frozenset[str],
+          seen: list[int]) -> tuple[int, list[str]]:
+    """(newest change time, names of the folders) of the entries in the open folder ``fd``,
+    each read with fstatat on that descriptor, links never followed."""
+    newest, folders = 0, []
+    try:
+        with os.scandir(fd) as entries:
+            found = list(entries)
+    except OSError as exc:
+        raise _oserror(what, path, exc) from None
+    for entry in found:
+        if entry.name in skip:
+            continue
+        seen[0] += 1
+        if seen[0] > WALK_LIMIT:
+            raise Refused(f"{what} holds more than {WALK_LIMIT} entries, more than the check "
+                          f"of the backup before an upgrade reads")
         try:
-            with os.scandir(folder) as entries:
-                found = list(entries)
-        except PermissionError:
-            if listable_only:
-                continue
-            raise Refused(f"{what} {folder} cannot be listed") from None
-        except FileNotFoundError:
-            raise Refused(f"{what} {folder} changed while it was read; stop what writes "
-                          f"it") from None
+            info = os.stat(entry.name, dir_fd=fd, follow_symlinks=False)
         except OSError as exc:
-            raise Refused(f"{what} {folder} cannot be read: "
-                          f"{exc.strerror or exc.__class__.__name__}") from None
-        for entry in found:
-            if folder == root and entry.name in skip:
+            raise _oserror(what, os.path.join(path, entry.name), exc) from None
+        newest = max(newest, _times(info))
+        if stat.S_ISDIR(info.st_mode):
+            folders.append(entry.name)
+    return newest, folders
+
+
+def _walk(root_fd: int, root: str, what: str, skip: frozenset[str], listable_only: bool,
+          seen: list[int]) -> int:
+    """The newest change time of every entry below the open folder ``root_fd`` (not of the
+    folder itself), depth first, each folder opened through its parent's descriptor, links
+    never followed; ``skip`` (names directly in the root) left out with all they hold. A
+    folder that cannot be opened for listing: refused, or with ``listable_only`` its own
+    time and nothing below it. ``seen`` counts the entries across one fingerprint. The
+    descriptors open at once are one per level, the root's included (the caller's)."""
+    newest, folders = _scan(root_fd, root, what, skip, seen)
+    stack: list[tuple[int, str, list[str]]] = [(root_fd, root, folders)]
+    try:
+        while stack:
+            fd, path, todo = stack[-1]
+            if not todo:
+                stack.pop()
+                if fd != root_fd:
+                    os.close(fd)
                 continue
-            seen[0] += 1
-            if seen[0] > WALK_LIMIT:
-                raise Refused(f"{what} holds more than {WALK_LIMIT} entries, more than the "
-                              f"check of the backup before an upgrade reads")
+            name = todo.pop()
+            child = os.path.join(path, name)
             try:
-                info = entry.stat(follow_symlinks=False)
-            except FileNotFoundError:
-                raise Refused(f"{what} {folder} changed while it was read; stop what writes "
-                              f"it") from None
+                child_fd = _open_dir(name, fd)
+            except PermissionError:
+                if listable_only:
+                    continue
+                raise Refused(f"{what} {child} cannot be listed") from None
             except OSError as exc:
-                raise Refused(f"{what} {entry.path} cannot be read: "
-                              f"{exc.strerror or exc.__class__.__name__}") from None
-            newest = max(newest, _times(info))
-            if stat.S_ISDIR(info.st_mode):
-                folders.append(entry.path)
+                raise _oserror(what, child, exc) from None
+            try:
+                found, below = _scan(child_fd, child, what, frozenset(), seen)
+            except BaseException:
+                os.close(child_fd)
+                raise
+            newest = max(newest, found)
+            stack.append((child_fd, child, below))
+    finally:
+        for fd, _path, _todo in stack:
+            if fd != root_fd:
+                os.close(fd)
     return newest
 
 
-def _lstat(path: str, what: str) -> os.stat_result | None:
+def _stat_in(dir_fd: int, name: str, path: str, what: str) -> os.stat_result | None:
     try:
-        return os.lstat(path)
+        return os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
     except FileNotFoundError:
         return None
     except OSError as exc:
-        raise Refused(f"{what} {path} cannot be read: "
-                      f"{exc.strerror or exc.__class__.__name__}") from None
+        raise _oserror(what, path, exc) from None
 
 
 def state_newest(state: str, uid: int | None = None) -> int:
     """The state part of the fingerprint (see above); 0 when the volume holds nothing below
     its root."""
-    root = _lstat(state, "the state volume")
-    if root is None or not stat.S_ISDIR(root.st_mode):
-        raise Refused(f"the state volume {state} is not a directory")
-    _owned(root, state, "the state volume", uid)
-    folder = os.path.join(state, FIRSTSTART_DIR)
-    info = _lstat(folder, "first start's folder")
-    if info is not None:
-        if not stat.S_ISDIR(info.st_mode):
-            raise Refused(f"first start's folder {folder} is not a directory")
-        _owned(info, folder, "first start's folder", uid)
-    log = os.path.join(state, *FIRSTSTART_LOG)
-    info = _lstat(log, "first start's log")
-    if info is not None:
-        if not stat.S_ISREG(info.st_mode):
-            raise Refused(f"first start's log {log} is not a regular file")
-        _owned(info, log, "first start's log", uid)
-    return _walk(state, "the state volume", frozenset({EVIDENCE_DIR}), False, [0])
+    try:
+        fd = _open_dir(state, None)
+    except OSError as exc:
+        if isinstance(exc, FileNotFoundError) or exc.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise Refused(f"the state volume {state} is not a directory") from None
+        raise _oserror("the state volume", state, exc) from None
+    try:
+        _owned(os.fstat(fd), state, "the state volume", uid)
+        folder = os.path.join(state, FIRSTSTART_DIR)
+        info = _stat_in(fd, FIRSTSTART_DIR, folder, "first start's folder")
+        if info is not None:
+            if not stat.S_ISDIR(info.st_mode):
+                raise Refused(f"first start's folder {folder} is not a directory")
+            _owned(info, folder, "first start's folder", uid)
+            log = os.path.join(state, *FIRSTSTART_LOG)
+            try:
+                sub = _open_dir(FIRSTSTART_DIR, fd)
+            except OSError as exc:
+                raise _oserror("first start's folder", folder, exc) from None
+            try:
+                info = _stat_in(sub, FIRSTSTART_LOG[1], log, "first start's log")
+            finally:
+                os.close(sub)
+            if info is not None:
+                if not stat.S_ISREG(info.st_mode):
+                    raise Refused(f"first start's log {log} is not a regular file")
+                _owned(info, log, "first start's log", uid)
+        return _walk(fd, state, "the state volume", STATE_SKIP, False, [0])
+    finally:
+        os.close(fd)
 
 
 def volumes_newest(paths: list[str]) -> int:
     """The volumes part of the fingerprint (see above): each volume's root and what this
-    user can list below it."""
+    user can list below it. A root this user cannot open for listing counts with its own
+    times (read with lstat: it is a mount point)."""
     newest = 0
     seen = [0]
     for path in paths:
-        info = _lstat(path, "the volume")
-        if info is None:
-            raise Refused(f"the volume {path} is not mounted")
-        if not stat.S_ISDIR(info.st_mode):
-            raise Refused(f"the volume {path} is not a directory")
-        newest = max(newest, _times(info), _walk(path, "the volume", frozenset(), True, seen))
+        try:
+            fd = _open_dir(path, None)
+        except PermissionError:
+            fd = None
+        except FileNotFoundError:
+            raise Refused(f"the volume {path} is not mounted") from None
+        except OSError as exc:
+            if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                raise Refused(f"the volume {path} is not a directory") from None
+            raise _oserror("the volume", path, exc) from None
+        if fd is None:
+            try:
+                info = os.lstat(path)
+            except OSError as exc:
+                raise _oserror("the volume", path, exc) from None
+            if not stat.S_ISDIR(info.st_mode):
+                raise Refused(f"the volume {path} is not a directory")
+            newest = max(newest, _times(info))
+            continue
+        try:
+            newest = max(newest, _times(os.fstat(fd)),
+                         _walk(fd, path, "the volume", frozenset(), True, seen))
+        finally:
+            os.close(fd)
     return newest
 
 
@@ -352,11 +474,20 @@ def fingerprint(state: str, volumes: list[str] | None = None, uid: int | None = 
     return f"state={state_newest(state, uid)} volumes={part}"
 
 
-def _parts(print_: str) -> tuple[int, int | None]:
+def _parts(print_: str, now_ns: int | None = None) -> tuple[int, int | None]:
+    """The two times of a fingerprint. Refused: one not in the form bp writes, or later than
+    the clock (review round 1 of the follow-ups, finding 5): no change time of an entry is
+    later than now, and a later one would make every change after it look older, so a
+    damaged or forged value fails closed."""
     if not re.fullmatch(FINGERPRINT, print_):
         raise Refused("the fingerprint of the data is not in the form bp upgrade writes")
     state_part, volumes_part = (p.split("=", 1)[1] for p in print_.split(" "))
-    return int(state_part), None if volumes_part == UNBOUND else int(volumes_part)
+    parts = int(state_part), None if volumes_part == UNBOUND else int(volumes_part)
+    limit = time.time_ns() if now_ns is None else now_ns
+    if any(p is not None and p > limit for p in parts):
+        raise Refused("the fingerprint of the data is later than the clock; nothing can be "
+                      "compared with it. Start the upgrade again: it takes a new backup")
+    return parts
 
 
 def changed_since(print_: str, state: str, volumes: list[str] | None = None,
@@ -414,7 +545,9 @@ def write_evidence(state: str, old: str, archive: str, sha256: str,
     when ``print_`` was taken (default: the state volume's fingerprint now, "volumes=-"):
     written beside its name, flushed, then renamed, so first start never reads half a
     record."""
-    line = f"{archive} {sha256} {fingerprint(state) if print_ is None else print_}"
+    print_ = fingerprint(state) if print_ is None else print_
+    _parts(print_)
+    line = f"{archive} {sha256} {print_}"
     if not EVIDENCE.fullmatch(line):
         raise Refused("the archive's name or hash is not in the form a record holds")
     path = evidence_path(state, old)
