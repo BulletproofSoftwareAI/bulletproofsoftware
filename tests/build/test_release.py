@@ -344,6 +344,19 @@ def paths(tmp_path: Path) -> SimpleNamespace:
                            work=tmp_path / "repo" / ".build" / "release" / VERSION)
 
 
+@pytest.fixture(scope="module", autouse=True)
+def owner_umask():
+    """Every file and folder these tests make is the owner's alone to change, whatever the
+    umask of the machine that runs them. release.sh refuses a work folder that others can
+    change, so under a runner's umask of 002 the tests that write into it would meet that
+    refusal before the one they check."""
+    old = os.umask(0o022)
+    try:
+        yield
+    finally:
+        os.umask(old)
+
+
 @pytest.fixture
 def world(tmp_path):
     return make_world(tmp_path)
