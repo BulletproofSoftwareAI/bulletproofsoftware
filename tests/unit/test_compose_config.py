@@ -2449,15 +2449,18 @@ def test_the_terminal_runs_under_the_gateway_as_bp_with_constant_destinations():
     assert services(merged())["workspace"]["pull_policy"] == "never"
 
 
-def test_the_terminal_volumes_are_bp_s_alone_and_both_images_premake_them():
+def test_the_terminal_volumes_are_bp_s_alone_and_init_premakes_them():
     """S9: claude-config (CLAUDE_CONFIG_DIR, with the sign-in) and workspace-home (bp's home):
-    7400:7400 0700 in volume-owners, made at init's mount points by the init image (the table)
-    and at /data/claude and /home/bp by the -workspace image."""
+    7400:7400 0700 in volume-owners, made at init's mount points by the init image (the table),
+    which mounts each first. The -workspace image makes /home/bp (bp's home) but not
+    /data/claude (container suite m38-s44: an image entry named claude fails the layer test,
+    and a fresh volume took the image directory's owner instead of init's)."""
     for vol in TERMINAL_VOLUMES:
         assert [vol, "7400", "7400", "0700"] in read_table("volume-owners")
         assert [f"/mnt/volumes/{vol}"] in read_table("volume-mounts")
     dockerfile = (REPO_ROOT / "images" / "workspace" / "Dockerfile").read_text()
-    assert "install -d -o 7400 -g 7400 -m 0700 /data/claude /home/bp" in dockerfile
+    assert "install -d -o 7400 -g 7400 -m 0700 /home/bp\n" in dockerfile
+    assert "-m 0700 /data/claude" not in dockerfile
 
 
 # --- bp's least privilege (Task 4.5, M4 slice S10) ------------------------------------------

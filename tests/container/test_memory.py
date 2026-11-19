@@ -296,8 +296,12 @@ def test_memory_stays_red_until_a_killed_setup_has_completed(stack):
     reason = "memory: memory-setup has not completed: qdrant: missing collection episodes"
     wait_for(lambda: reason in gateway_health(stack, "/healthz")[1], 90, "memory's red check")
     # The home app collects the lights on its own clock, so its /healthz follows the
-    # gateway's a moment later. From the first 503 on it must never read 200 again.
-    wait_for(lambda: stack.http("/healthz")[0] == 503, 60, "/healthz turning 503")
+    # gateway's a moment later. A whole test stack already answers 503 (the terminal is amber
+    # by design, M4 slice S9), so wait for the exact answer with memory red: waiting for a 503
+    # passed at once on the stale answer (container suite m38-s44). From then on it must
+    # read exactly that, never 200 and never the whole stack's answer.
+    red = healthz_answer(18, ("memory",))
+    wait_for(lambda: stack.http("/healthz") == red, 60, "/healthz naming memory")
 
     stack.compose("start", "memory-setup", check=True)
     time.sleep(0.2)
@@ -309,10 +313,11 @@ def test_memory_stays_red_until_a_killed_setup_has_completed(stack):
                    text=True, timeout=60, check=True)
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
-        status, body = stack.http("/healthz")
-        # A whole test stack answers healthz_answer(18): 503 with the terminal alone amber by
-        # design (M4 slice S9), so "not whole" is any other answer.
-        assert status != 200 and (status, body) != healthz_answer(18), body
+        # Memory still red and nothing else changed: 503 naming memory and the terminal (amber
+        # by design). One clause, which fails on 200, on the whole stack's answer
+        # (healthz_answer(18)) and on any other light going red (review 44-m38, Low 3).
+        answer = stack.http("/healthz")
+        assert answer == red, answer[1]
         time.sleep(3)
     assert reason in gateway_health(stack, "/healthz")[1]
 
@@ -378,7 +383,10 @@ def test_memory_refuses_placeholder(stack):
     assert "placeholder" in stack.logs(SERVICE)
     assert gateway_health(stack, "/healthz")[0] == 503
     # The home app collects the lights on its own clock: its /healthz follows a moment later.
-    wait_for(lambda: stack.http("/healthz")[0] == 503, 60, "/healthz turning 503")
+    # A whole test stack already answers 503 (the terminal is amber by design), so wait for
+    # the exact answer with memory red, not for a 503 (container suite m38-s44).
+    wait_for(lambda: stack.http("/healthz") == healthz_answer(18, ("memory",)), 60,
+             "/healthz naming memory")
     # One line, names only (Milestone 3 spec, open call 10); the reason is on the light.
     assert stack.http("/healthz") == healthz_answer(18, ("memory",))
 

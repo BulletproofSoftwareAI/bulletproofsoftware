@@ -420,9 +420,9 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
     tests pass one that needs no network. ``approvals`` holds the two approvals
     directories (approvals.py); the default is the stack's."""
     project = project if project is not None else ProjectCache()
-    outcomes = outcomes if outcomes is not None else OutcomesCache()
     approvals = approvals if approvals is not None else Approvals()
     approvals.sweep()
+    outcomes = outcomes if outcomes is not None else OutcomesCache()
     # The real data directory and markers unless a test names others: never "no gate".
     gate = gate if gate is not None else Gate()
     store = gate.store

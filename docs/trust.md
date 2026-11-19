@@ -66,14 +66,22 @@ test that pins it.
 ## What does not hold, and must not be assumed
 
 - **The session gate does not cover every routed path.** These are routed without a session:
-  `/healthz` and `/static/*` (`Caddyfile:101-109`), `/setup`, `/login`, `/logout`
-  (`Caddyfile:111-122`; the home app checks each post itself), `/healthz/front` (Caddy's own
-  answer), and the two service APIs: `/api/event-router/*` (`Caddyfile:124-132`) and the keyed
-  `/api/a2a-gateway/` routes (`Caddyfile:134-144`). The two APIs ask `/auth/ready` (setup is
-  complete), not `/auth/check`, and then rely on the service's own token or `X-API-Key`. That is
-  by design for machine clients, and it means a new service must be routed under the final
-  `forward_auth /auth/check` block, not copied from the API blocks, if the home login is to be
-  what protects it.
+  `/healthz` and `/static/*` (`Caddyfile:144-152`), `/setup`, `/login`, `/logout`
+  (`Caddyfile:154-165`; the home app checks each post itself), `/healthz/front` (Caddy's own
+  answer), and the two token-only service APIs: `/api/event-router/*` (`Caddyfile:167-179`) and
+  the keyed `/api/a2a-gateway/` routes (`Caddyfile:181-193`). The two token-only APIs ask
+  `/auth/ready` (setup is complete), not `/auth/check`, and then rely on the service's own token
+  or `X-API-Key`. That is by design for machine clients. Caddy answers event-router's two
+  token-free routes, `/metrics` and `/static/*`, with its own 404 (`Caddyfile:173-174`); its
+  `/health` and a2a-gateway's keyed routes are still reached without a session (`SECURITY.md`,
+  "Service APIs and the sign-in"). The four other service APIs are signed-in ones (owner's
+  ruling of 2026-11-19): `/api/runtime-security/*` (`Caddyfile:195-205`),
+  `/api/metrics-engine/*` (`Caddyfile:207-219`), `/api/docs-portal/*` (`Caddyfile:221-231`) and
+  compliance's `/api/compliance/readyz` and `/api/compliance/v1/summary` (`Caddyfile:233-246`)
+  ask `/auth/check`, so a request needs the admin's session (302 `/login` without one) and then
+  the service's own token. A new service must ask `/auth/check`, as these four do, or be routed
+  under the final `forward_auth /auth/check` block, not copied from the two token-only blocks,
+  if the home login is to be what protects it.
 - **No trust header exists yet.** Caddy sets no header that says who is signed in; `/auth/check`
   answers 204 with no identity. The first service that takes option 1 or 2 adds that header
   (`copy_headers` of the `forward_auth` block) and its two tests,

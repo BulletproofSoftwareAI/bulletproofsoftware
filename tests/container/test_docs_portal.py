@@ -146,8 +146,17 @@ def test_docs_portal_health(stack):
 
 
 def test_docs_portal_requires_token(stack):
+    """A session without the portal's token is the portal's 401, and with it 200. Since the
+    owner's ruling of 2026-11-19 the route asks for the admin's session first: without one,
+    with the token or not, the portal and its /healthz are the sign-in gate's 302 /login."""
     stack.wait_healthy()
     token = portal_token(stack)
+    for headers in ({}, {"X-Docs-Token": token}, {"Authorization": f"Bearer {token}"}):
+        for path in ("/api/docs-portal/", "/api/docs-portal/healthz",
+                     "/api/docs-portal/p/demo-project/d/README.md"):
+            status, got, body = stack.fetch("GET", path, headers, session=False)
+            assert (status, dict(got).get("Location"), body) == (302, "/login", ""), \
+                (path, sorted(headers), status)
     for headers in ({}, {"X-Docs-Token": "x" * 43}, {"Authorization": "Bearer " + "x" * 43}):
         status, body = stack.request("GET", "/api/docs-portal/", headers)
         assert status == 401, f"{sorted(headers)}: {status} {body[:200]}"

@@ -38,8 +38,7 @@ SCRIPT = BUILD / "components" / "governance.sh"
 PLAN = BUILD / "components" / "claude-seed.json"
 SEED_COMPONENTS = ("marketplace", "conductor-kernel", "conductor-dev", "context-guard",
                    "governance", "orchestrator", "validation-gate")
-# governance's requirements.txt at governance--v0.3.7 (f5f9547d; byte-identical to v0.3.6's),
-# pip-compile's hash-pinned
+# governance's requirements.txt at governance--v0.3.6 (bb6a65dc; the same at governance--v0.3.8), pip-compile's hash-pinned
 # output: these are its 21 pins (httpx with the http2 extra).
 COMPONENT_PINS = {
     "annotated-types": "0.8.0", "anyio": "4.14.2", "certifi": "2026.10.18", "grpcio": "1.83.0",
