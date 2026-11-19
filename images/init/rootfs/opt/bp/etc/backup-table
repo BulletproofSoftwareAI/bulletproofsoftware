@@ -21,7 +21,9 @@
 #
 # A new service: one row here, and its backup-<service> and restore-<service>
 # one-shots in compose.yaml (three or four lines each, from the x-bp-tool anchor)
-# when it brings a volume. docs/backup.md lists the rows still to come.
+# when it brings a volume. docs/backup.md lists the rows still to come. A service
+# that writes a second volume names that volume's row <service>-<what>
+# (SECOND_VOLUME_ROWS in tests/unit/test_backup_table.py).
 
 # Every secret of the stack: /secrets, written by init (uid 7000).
 init          files            secrets
@@ -34,6 +36,8 @@ valkey        none             valkey-data  nothing built so far keeps data in V
 event-router  sqlite           event-router-data
 # The admin record, the Ollama address, the audit log, the sign-in counters.
 bphome        files            bphome-data
+# Task 5.2: the governance decisions, bphome's second volume.
+bphome-approvals  none         approval-decisions  a decision answers a request the workspace's governance hook waits on, and no hook waits on one after a restore; each decision's line is in bphome's audit log, which the bphome row saves
 # The user's projects, /work.
 workspace     files            work
 # Plan Task 2.5: its SQLite store (the routing log it pulls, the outcomes).

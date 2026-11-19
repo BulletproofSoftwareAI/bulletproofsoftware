@@ -36,3 +36,6 @@ bphome-data 7108 7108 0700
 # profile's one-shots carry (compose.yaml), and the setgid bit gives every part that group
 # whichever uid wrote it. No long-running service mounts it.
 backups 7000 7020 2770
+# /data/approvals/decisions (Task 5.2): the home app writes the decisions; the
+# workspace reads them through group 7108 (0750; each file 0640).
+approval-decisions 7108 7108 0750
