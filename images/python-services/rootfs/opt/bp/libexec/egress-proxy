@@ -81,7 +81,10 @@ PORT = 443
 # terminal's, workspace.
 STACK_NAMES = frozenset({"init", "firststart", "postgres", "qdrant", "valkey", "event-router",
                          "a2a-gateway", "bphome", "project-state", "front", "egress",
-                         "claude-install", "workspace"})
+                         "claude-install", "workspace",
+                         # Milestone 2's services (the merge of main 9c6f52f).
+                         "runtime-security", "metrics-engine", "compliance", "docs-portal",
+                         "memory-setup", "memory", "memory-dashboard", "ollama-relay"})
 # This service's own compose name: SELF_NAME.<network> must resolve to egress's own address
 # on that network before a network name learned from a reverse answer is used.
 SELF_NAME = "egress"

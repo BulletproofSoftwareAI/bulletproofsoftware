@@ -1,6 +1,6 @@
 """Task 4.10: egress, the workspace's one way out, in its own container (spec M4, open call 7 a).
 
-egress is a container of the -python-services image (uid 7109, the services table's row). Its
+egress is a container of the -python-services image (uid 7110, the services table's row). Its
 gateway, stack-gateway, runs the proxy, /opt/bp/libexec/egress-proxy, as its one child on the
 constant 127.0.0.1:3128 and relays :8180 to it for the peers BP_GATEWAY_ALLOW names (bphome,
 workspace, claude-install). The proxy opens CONNECT tunnels to port 443 of the names in the
@@ -39,7 +39,7 @@ from compose_harness import REPO_ROOT
 pytestmark = pytest.mark.container
 
 SERVICE = "egress"
-UID = "7109"
+UID = "7110"
 FIXTURES = REPO_ROOT / "compose.egress-fixtures.yaml"
 ALLOW = REPO_ROOT / "images" / "python-services" / "rootfs" / "opt" / "bp" / "etc" / "egress" / "allow"
 LIST_IN_IMAGE = "/opt/bp/etc/egress/allow"
@@ -353,9 +353,9 @@ def test_outside_name_does_not_resolve_on_an_internal_only_network(stack_factory
 
 
 def test_existing_containers_gained_no_route_to_egress(stack):
-    """Only the front door (front, bphome) shares a network with egress (edge); every other
-    container of the stack
-    cannot even resolve it, so none gained a way out (the compose rule
+    """Only the front door (front, bphome) and the Ollama relay share a network with egress
+    (edge; egress's gateway lets neither front nor the relay in); every other container of the
+    stack cannot even resolve it, so none gained a way out (the compose rule
     test_only_egress_and_front_join_a_network_with_outside_access, driven for real)."""
     stack.wait_healthy()
     probe = ("import socket\n"
@@ -364,7 +364,9 @@ def test_existing_containers_gained_no_route_to_egress(stack):
              "    print('resolved')\n"
              "except OSError:\n"
              "    print('no answer')\n")
-    for container in ("event-router", "a2a-gateway", "project-state"):
+    # Milestone 2's containers off edge too (the merge of main into the M4 head).
+    for container in ("event-router", "a2a-gateway", "project-state", "runtime-security",
+                      "metrics-engine", "compliance", "docs-portal", "memory", "memory-dashboard"):
         proc = stack.exec(container, ["/usr/bin/python3", "-I", "-c", probe])
         assert (proc.returncode, proc.stdout.strip()) == (0, "no answer"), (container, proc)
     peer = f"{stack.project}-peer-{uuid.uuid4().hex[:8]}"

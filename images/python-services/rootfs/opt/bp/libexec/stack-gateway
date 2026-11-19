@@ -34,6 +34,20 @@ The child (calls 1 and 3):
     (CHILD_SETTLE_S); after a run shorter than STABLE_RUN_S (a crash loop, as the
     backoff counts it) the next run counts only once it has run STABLE_RUN_S, so a crash
     loop never reads green, whatever answers on the port;
+  - out of memory (Task 2.11; no Docker socket): the gateway reads its container's own
+    cgroup v2 memory.events (oom_kill, oom_group_kill), the file /proc/self/cgroup names
+    under /sys/fs/cgroup. Both paths are constants; no variable can move them. It reads the
+    counter at its start, at each child start and exit, around each data/check, and once a
+    second. A child that ends by SIGKILL (or a shell's exit 137) while the counter rose in
+    its run, less the kills the gateway's own checks took, ended "out of memory"; that is
+    its last exit, so it is red with it while down. Any rise (a grandchild, a check, a
+    process exec'd into the container) adds a note with the count and the time to every
+    surface, green or not, until the gateway itself restarts: a crash loop is never hidden
+    behind a run that holds. memory.events only counts; it never names the process the
+    kernel killed. cgroup v1, a missing or malformed file: the counter is "unknown" and
+    nothing is called out of memory. The child gets an oom_score_adj 500 above the
+    gateway's (raising needs no capability), so under the container's limit the kernel
+    picks the service before the gateway that reports it;
   - SIGTERM or SIGINT goes to the child's group and every adopted process; after
     BP_GATEWAY_STOP_GRACE seconds whatever is left is killed; then the gateway exits 0;
   - the gateway exits non-zero only for its own failures (a listener it cannot open, a
@@ -66,8 +80,16 @@ Two listeners:
       with one entry, named BP_SERVICE, the verdict:
         {"schema": "bp-service-health/1",
          "services": [{"name": ..., "state": "green|amber|red", "reason": ...,
-                       "restarts": <int>, "last_exit": <str or null>}]}
-      200 when the entry is green, 503 otherwise.
+                       "restarts": <int>, "last_exit": <str or null>,
+                       "oom": {"counter": <memory.events path or null>,
+                               "unknown": <why the counter is unknown, or null>,
+                               "kills": <OOM kills since the gateway started, or null>,
+                               "before_start": <the count when it started, or null>,
+                               "service_kills": <runs of the service ended out of memory>,
+                               "last_at": <UTC time of the last one seen, or null>}}]}
+      200 when the entry is green, 503 otherwise. With any OOM kill, the reason (and the
+      text of /healthz and /healthz/child) ends "; note: out of memory <n> times since the
+      gateway started, <k> of them the service; last <UTC time>".
     The container's Docker health check, /opt/bp/bin/healthcheck, asks GET /healthz
     (through stack-gateway-check), so it is this verdict too, and also fails when the
     health listener does not answer.
@@ -90,11 +112,14 @@ Environment:
   BP_GATEWAY_STOP_GRACE     seconds the child gets after SIGTERM, default 8
   BP_GATEWAY_SETTLE         seconds a run must last before it counts healthy, default 5
   BP_GATEWAY_STABLE_RUN     seconds that make a run stable, default 60
+The resolver's own LOCALDOMAIN, RES_OPTIONS, HOSTALIASES and RESOLV_HOST_CONF (RESOLVER) are
+removed first: neither the gateway's allow-list lookups nor any child sees them.
 """
 
 from __future__ import annotations
 
 import asyncio
+import errno
 import http.client
 import ipaddress
 import json
@@ -103,6 +128,7 @@ import os
 import re
 import signal
 import socket
+import stat
 import sys
 import time
 from pathlib import Path
@@ -130,6 +156,23 @@ GROUP_GONE_WAIT_S = 2.0   # how long to wait for a killed group's members to dis
 END_ROUNDS = 5            # rounds of ending a run's leftovers (each kill can orphan more)
 REAP_EVERY_S = 1.0        # how often adopted processes that exited are reaped
 PR_SET_CHILD_SUBREAPER = 36  # <linux/prctl.h>
+# The C resolver's (glibc) own variables. The child and every data/check inherit this
+# environment and send credentials to compose names (event-router, postgres, qdrant), and
+# the allow-list is resolved here: they are removed at the start, so none of them can make a
+# name resolve to another host (whole-branch review, findings 1-3). The launchers that send a
+# credential to a name clear them too.
+RESOLVER = ("LOCALDOMAIN", "RES_OPTIONS", "HOSTALIASES", "RESOLV_HOST_CONF")
+# The container's own cgroup (Task 2.11). Constants, one line each: no environment variable
+# can point the gateway at another memory.events (the tests run a copy whose two lines differ).
+PROC_SELF_CGROUP = "/proc/self/cgroup"
+CGROUP_MOUNT = "/sys/fs/cgroup"
+OOM_POLL_S = 1.0     # how often memory.events is read besides the child's start and exit
+# The kernel raises oom_kill right after it sends the SIGKILL; a SIGKILL exit waits this long
+# for the rise before it is called a plain kill.
+OOM_SETTLE_S = 0.25
+OOM_REASON = "out of memory"
+CHILD_OOM_SCORE_BONUS = 500  # the child's oom_score_adj above the gateway's (at most 1000)
+NOTE_LIMIT = 200             # characters of the OOM note on a health line
 
 
 def log(msg: str) -> None:
@@ -249,6 +292,250 @@ def describe_exit(returncode: int) -> str:
             name = "unknown"
         return f"killed by signal {-returncode} ({name})"
     return f"exited with code {returncode}"
+
+
+# --- out of memory (Task 2.11) ------------------------------------------------------------
+
+
+def is_sigkill(returncode: int) -> bool:
+    """Killed by SIGKILL, or a shell that reports its own child's SIGKILL (128 + 9)."""
+    return returncode in (-signal.SIGKILL, 128 + signal.SIGKILL)
+
+
+# The most a cgroup input may hold (Task 2.11 review 1): memory.events is a few hundred
+# bytes and /proc/self/cgroup one line per hierarchy; more is not the kernel's file.
+COUNTER_READ_CAP = 64 * 1024
+
+
+class UnusableFile(ValueError):
+    """A cgroup input that is not read: a link, not a regular file, or over the cap."""
+
+
+def read_counter_file(path: Path) -> str:
+    """The text of a cgroup or proc pseudo-file, read without following a link in its last
+    component (/proc/self itself is the kernel's link and is followed), without blocking,
+    only from a regular file, and to its end up to COUNTER_READ_CAP bytes (those files
+    report size 0, so the size is never trusted). UnusableFile or OSError otherwise."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise UnusableFile("a symbolic link, not read") from None
+        raise
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise UnusableFile("not a regular file")
+        chunks: list[bytes] = []
+        size = 0
+        while True:
+            try:
+                chunk = os.read(fd, COUNTER_READ_CAP + 1 - size)
+            except BlockingIOError:
+                raise UnusableFile("would block") from None
+            if not chunk:
+                break
+            chunks.append(chunk)
+            size += len(chunk)
+            if size > COUNTER_READ_CAP:
+                raise UnusableFile(f"larger than {COUNTER_READ_CAP} bytes")
+    finally:
+        os.close(fd)
+    return b"".join(chunks).decode("utf-8", errors="replace")
+
+
+def memory_events_file(proc_cgroup: Path, mount: Path) -> tuple[Path | None, str | None]:
+    """The container's cgroup v2 memory.events, from /proc/self/cgroup: (file, None), or
+    (None, why) when there is none to read. The file is named even if it does not exist;
+    reading it then says so. A private cgroup namespace (Docker's default on cgroup v2)
+    reads "0::/" and the mount is the container's own cgroup; with the host's namespace
+    the path is nested, and the mount may still show only the container's cgroup."""
+    try:
+        text = read_counter_file(proc_cgroup)
+    except UnusableFile as exc:
+        return None, f"{proc_cgroup}: {exc}"
+    except OSError as exc:
+        return None, f"cannot read {proc_cgroup}: {exc.__class__.__name__}"
+    unified = None
+    for line in text.splitlines():
+        hierarchy, _, rest = line.partition(":")
+        controllers, _, path = rest.partition(":")
+        if hierarchy == "0" and controllers == "":
+            unified = path
+        elif "memory" in controllers.split(","):
+            # cgroup v1 (or a hybrid with memory on v1): its counter is memory.oom_control's.
+            return None, "cgroup v1: the memory controller has no memory.events"
+    if unified is None:
+        return None, f"{proc_cgroup} names no cgroup v2 hierarchy"
+    parts = [p for p in unified.split("/") if p]
+    if not unified.startswith("/") or any(p in (".", "..") for p in parts):
+        return None, f"{proc_cgroup} names an unusable cgroup path"
+    nested = mount.joinpath(*parts, "memory.events")
+    root = mount / "memory.events"
+    if parts and not nested.exists() and root.exists():
+        return root, None
+    return nested, None
+
+
+def parse_memory_events(text: str) -> tuple[int, int]:
+    """(oom_kill, oom_group_kill) from memory.events; ValueError with the reason. Kernels
+    before 5.17 have no oom_group_kill line: 0."""
+    seen: dict[str, int] = {}
+    for line in text.splitlines():
+        key, _, value = line.strip().partition(" ")
+        if key not in ("oom_kill", "oom_group_kill"):
+            continue
+        if key in seen:
+            raise ValueError(f"{key} given twice")
+        if not re.fullmatch(r"[0-9]{1,19}", value.strip()):
+            raise ValueError(f"{key} is not a count")
+        seen[key] = int(value)
+    if "oom_kill" not in seen:
+        raise ValueError("no oom_kill line")
+    return seen["oom_kill"], seen.get("oom_group_kill", 0)
+
+
+class OomClaims(NamedTuple):
+    """What the gateway's checks have claimed so far (Task 2.11 review 1): the oom_kill and
+    oom_group_kill rises seen while a check ran, and the check intervals the counter could
+    not measure (unknown, or it went down, at either end)."""
+    kills: int
+    group_kills: int
+    unmeasured: int
+
+
+class OomCount(NamedTuple):
+    kills: int        # oom_kill: processes of the cgroup the kernel killed
+    group_kills: int  # oom_group_kill: times it killed the whole group (memory.oom.group)
+
+
+def utc(t: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+
+
+class OomWatch:
+    """The container's OOM kill counter, from its cgroup v2 memory.events. It only counts:
+    memory.events never names the process the kernel killed. The checks' claims (claims())
+    hold every rise seen while one of the gateway's own checks ran, and the check intervals
+    it could not measure, so no kill from a check's interval is taken for the service's."""
+
+    def __init__(self, proc_cgroup: str = PROC_SELF_CGROUP, mount: str = CGROUP_MOUNT):
+        self.file, self.unknown = memory_events_file(Path(proc_cgroup), Path(mount))
+        self.at_start: OomCount | None = None  # the first good read
+        self.current: OomCount | None = None   # the last good read
+        self.last_rise_at: float | None = None  # wall-clock time a rise was last seen
+        self.claimed = 0        # oom_kill rises the checks claimed
+        self.claimed_group = 0  # oom_group_kill rises the checks claimed
+        self.unmeasured = 0     # check intervals with an unknown or reset counter
+        self.started = False
+        self.refresh()
+        self.started = True
+
+    def _lost(self, why: str) -> None:
+        if self.started and why != self.unknown:
+            log(f"out-of-memory counter: unknown: {why}")
+        self.unknown = why
+        return None
+
+    def refresh(self) -> OomCount | None:
+        """Read memory.events now: the count, or None while it is unknown (``unknown``
+        says why). Never raises."""
+        if self.file is None:
+            return None
+        try:
+            count = OomCount(*parse_memory_events(read_counter_file(self.file)))
+        except OSError as exc:
+            return self._lost(f"cannot read {self.file}: {exc.__class__.__name__}")
+        except ValueError as exc:
+            return self._lost(f"{self.file}: {exc}")
+        last = self.current
+        if last is not None and (count.kills < last.kills or count.group_kills < last.group_kills):
+            return self._lost(f"{self.file}: the counter went down")
+        if self.at_start is None:
+            self.at_start = count
+        if last is not None and count != last:
+            self.last_rise_at = time.time()
+            log(f"out of memory: the container's oom_kill rose to {count.kills} "
+                f"({count.kills - self.at_start.kills} since the gateway started)")
+        if self.unknown is not None and self.started:
+            log(f"out-of-memory counter: {self.file} readable again (oom_kill {count.kills})")
+        self.current = count
+        self.unknown = None
+        return count
+
+    def claims(self) -> OomClaims:
+        return OomClaims(self.claimed, self.claimed_group, self.unmeasured)
+
+    def claim_interval(self, before: OomCount | None) -> None:
+        """A check ran since ``before``: claim the counter's whole rise since then (oom_kill
+        and oom_group_kill alike), whichever process of the container took it. When the
+        interval cannot be measured (unknown at either end; a counter that went down reads
+        as unknown), count it as unmeasured: rose() then attributes nothing to memory for a
+        service run that spans it."""
+        after = self.refresh()
+        if before is None or after is None:
+            self.unmeasured += 1
+            return
+        self.claimed += max(0, after.kills - before.kills)
+        self.claimed_group += max(0, after.group_kills - before.group_kills)
+
+    def kills_since_start(self) -> int | None:
+        if self.current is None or self.at_start is None:
+            return None
+        return self.current.kills - self.at_start.kills
+
+    async def rose(self, before: OomCount | None, since: OomClaims) -> bool | None:
+        """Whether the counter rose since ``before`` by more than the checks claimed since
+        ``since`` (each counter on its own); waits up to OOM_SETTLE_S for a rise. None while
+        unknown; False once a check interval since ``since`` could not be measured."""
+        deadline = time.monotonic() + OOM_SETTLE_S
+        while True:
+            now = self.refresh()
+            if now is None or before is None:
+                return None
+            if self.unmeasured != since.unmeasured:
+                return False
+            if ((now.kills - before.kills) - (self.claimed - since.kills) > 0
+                    or (now.group_kills - before.group_kills)
+                    - (self.claimed_group - since.group_kills) > 0):
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            await asyncio.sleep(0.05)
+
+    async def watch_forever(self) -> None:
+        while True:
+            await asyncio.sleep(OOM_POLL_S)
+            self.refresh()
+
+
+def child_oom_score_adj(own: int) -> int:
+    """The child's oom_score_adj: CHILD_OOM_SCORE_BONUS above the gateway's, within the
+    kernel's -1000..1000."""
+    return max(-1000, min(1000, own + CHILD_OOM_SCORE_BONUS))
+
+
+def raise_oom_score(pid: int) -> str | None:
+    """Raise child ``pid``'s oom_score_adj above the gateway's (Linux; raising needs no
+    capability): None when done, else why not. A process the child forked before this ran
+    keeps the gateway's score; a service's run execs its server, so there is none."""
+    if not sys.platform.startswith("linux"):
+        return f"not Linux: {sys.platform}"
+    try:
+        with open("/proc/self/oom_score_adj", encoding="ascii") as f:
+            own = int(f.read().strip())
+        with open(f"/proc/{pid}/oom_score_adj", "w", encoding="ascii") as f:
+            f.write(str(child_oom_score_adj(own)))
+    except (OSError, ValueError) as exc:
+        return f"{exc.__class__.__name__}: {getattr(exc, 'strerror', None) or exc}"
+    return None
+
+
+def with_note(text: str, note: str | None, limit: int = 300) -> str:
+    """``text`` with the OOM note at its end, within ``limit`` characters (the note kept)."""
+    if not note:
+        return text
+    note = note[:NOTE_LIMIT]
+    return f"{text[:max(0, limit - len(note) - 2)]}; {note}"
 
 
 def group_alive(pgid: int) -> bool:
@@ -437,7 +724,7 @@ class Child:
 
     def __init__(self, name: str, run: Path, stop_grace: float, port: int | None = None,
                  settle: float = CHILD_SETTLE_S, stable_run: float = STABLE_RUN_S,
-                 reaper: Reaper | None = None):
+                 reaper: Reaper | None = None, watch: OomWatch | None = None):
         self.name = name
         self.run = run
         self.stop_grace = stop_grace
@@ -455,6 +742,14 @@ class Child:
         self.next_start: float | None = None  # monotonic time of the next start, while down
         self.stopping = False
         self.wake = asyncio.Event()
+        # Out of memory (Task 2.11): the counter at this run's start, the checks' claims
+        # then, and the runs that ended out of memory (kept until the gateway restarts).
+        self.watch = watch
+        self.oom_start: OomCount | None = None
+        self.claimed_start = OomClaims(0, 0, 0)
+        self.oom_exits = 0
+        self.last_oom_at: float | None = None
+        self.score_logged = False
 
     @property
     def running(self) -> bool:
@@ -506,6 +801,9 @@ class Child:
         return True
 
     async def start(self) -> None:
+        if self.watch is not None:
+            self.oom_start = self.watch.refresh()
+            self.claimed_start = self.watch.claims()
         try:
             # Its own session and process group, so a stop or a restart reaches every
             # process the service started that stays in it.
@@ -519,6 +817,27 @@ class Child:
         self.starts += 1
         self.started_at = time.monotonic()
         log(f"started {self.name} (pid {self.proc.pid})")
+        why = raise_oom_score(self.proc.pid)
+        if why is not None and not self.score_logged:
+            self.score_logged = True
+            log(f"{self.name}'s oom_score_adj is not raised above the gateway's ({why})")
+
+    async def exit_reason(self, code: int) -> str:
+        """The last exit's text: "out of memory (<how>)" for a SIGKILL (or 137) while the
+        container's OOM counter rose in this run by more than the gateway's checks took;
+        otherwise describe_exit's. An unknown counter changes nothing here (the oom block of
+        /healthz/services says it is unknown)."""
+        plain = describe_exit(code)
+        if self.watch is None:
+            return plain
+        if not is_sigkill(code):
+            self.watch.refresh()
+            return plain
+        if await self.watch.rose(self.oom_start, self.claimed_start):
+            self.oom_exits += 1
+            self.last_oom_at = time.time()
+            return f"{OOM_REASON} ({plain})"
+        return plain
 
     async def supervise(self) -> None:
         delay: float | None = None
@@ -542,7 +861,7 @@ class Child:
                     self.reaper.done(self.proc)
                     ran_for = time.monotonic() - began
                     self.last_run_s = ran_for
-                    self.last_exit = describe_exit(code)
+                    self.last_exit = await self.exit_reason(code)
                     if self.stopping:
                         return
                     # What the run left, in its group or adopted by the gateway, goes
@@ -673,14 +992,31 @@ class Gateway:
         if not (check.is_file() and os.access(check, os.X_OK)):
             return {"name": name, "state": "red",
                     "reason": f"{name}: no executable health check at {check}"}
+        watch = self.child.watch if self.child is not None else None
+        before = watch.refresh() if watch is not None else None
+        since = watch.claims() if watch is not None else None
+        oom = False
         try:
             code, out = await run_bounded([str(check)], self.service_timeout, self.reaper)
+            # A check the kernel killed for memory is the check's kill, not the service's.
+            if watch is not None and code is not None and is_sigkill(code):
+                oom = bool(await watch.rose(before, since))
         except OSError as exc:
             return {"name": name, "state": "red",
                     "reason": f"{name}: cannot run {check}: {exc.__class__.__name__}"}
+        finally:
+            # Every rise while the check ran is claimed, however many kills its process
+            # tree took (Task 2.11 review 1), so none of them is taken for the service's.
+            if watch is not None:
+                watch.claim_interval(before)
         if code is None:
             return {"name": name, "state": "red",
                     "reason": f"{name}: check timed out after {self.service_timeout:g}s"}
+        if oom:
+            how = describe_exit(code)
+            how = f"was {how}" if code < 0 else how
+            return {"name": name, "state": "red",
+                    "reason": f"{name}: its check {how}: {OOM_REASON}"}
         first = (out.decode("utf-8", "replace").strip().splitlines() or [""])[0][:300]
         state = {0: "green", 2: "amber"}.get(code, "red")
         reason = first or (f"{name}: ok" if state == "green"
@@ -720,6 +1056,37 @@ class Gateway:
         return True, (f"relay :{relay} reaches {name} (GET {probe.path}: HTTP {status}, "
                       f"{probe.contains})")
 
+    def oom_report(self) -> tuple[dict, str | None]:
+        """The entry's "oom" block and the note every surface carries after any OOM kill
+        (Task 2.11), kept until the gateway restarts."""
+        child = self.child
+        watch = child.watch if child is not None else None
+        if child is None or watch is None:
+            return ({"counter": None, "unknown": "this gateway does not watch it", "kills": None,
+                     "before_start": None, "service_kills": 0, "last_at": None}, None)
+        watch.refresh()
+        kills = watch.kills_since_start()
+        before = watch.at_start.kills if watch.at_start is not None else None
+        seen = [t for t in (watch.last_rise_at, child.last_oom_at) if t is not None]
+        last_at = utc(max(seen)) if seen else None
+        block = {"counter": str(watch.file) if watch.file is not None else None,
+                 "unknown": watch.unknown, "kills": kills, "before_start": before,
+                 "service_kills": child.oom_exits, "last_at": last_at}
+        # Short: a light shows at most 240 characters, and the note follows the reason.
+        note = None
+        if kills:
+            times = "time" if kills == 1 else "times"
+            note = f"note: {OOM_REASON} {kills} {times} since the gateway started"
+            if before:
+                note += f" ({before} before)"
+            note += f", {child.oom_exits} of them the service"
+            if last_at:
+                note += f"; last {last_at}"
+        elif before:
+            note = (f"note: {OOM_REASON} {before} time{'' if before == 1 else 's'} before the "
+                    f"gateway started")
+        return block, note
+
     async def run_verdict(self) -> Verdict:
         """Is this container healthy? The ONE implementation behind /healthz,
         /healthz/child, /healthz/services and so Docker's health check (module docstring:
@@ -758,8 +1125,12 @@ class Gateway:
                 result = entry("amber", f"{name}: started again while its check ran")
         result["restarts"] = child.restarts if child is not None else 0
         result["last_exit"] = child.last_exit if child is not None else None
+        result["oom"], note = self.oom_report()
         if result["state"] != "green":
             line = child_line = result["reason"]
+        # Every surface carries the note, green or not, so an OOM kill is never hidden.
+        result["reason"] = with_note(result["reason"], note)
+        line, child_line = with_note(line, note), with_note(child_line, note)
         return Verdict(result, line, child_line)
 
     async def shared_verdict(self) -> Verdict:
@@ -849,6 +1220,8 @@ def service_run(env: dict[str, str]) -> tuple[str, Path, Path]:
 
 async def amain() -> int:
     env = os.environ
+    for resolver_name in RESOLVER:
+        env.pop(resolver_name, None)
     name, services_dir, run = service_run(dict(env))
     fwd = env.get("BP_GATEWAY_FORWARD", "")
     if fwd.count(":") != 1:
@@ -879,8 +1252,13 @@ async def amain() -> int:
         log(f"no child subreaper ({why_not}); a process that leaves {name}'s process group "
             f"can outlive its run")
     reaper = Reaper(why_not is None)
+    watch = OomWatch()
+    if watch.current is not None:
+        log(f"out-of-memory counter: {watch.file} (oom_kill {watch.current.kills})")
+    else:
+        log(f"out-of-memory counter: unknown: {watch.unknown}")
     child = Child(name, run, stop_grace, port=target_port, settle=settle, stable_run=stable_run,
-                  reaper=reaper)
+                  reaper=reaper, watch=watch)
     gw = Gateway(allow, target_port, relay_port=listen_port, service=name,
                  services_dir=str(services_dir), child=child)
     servers = []
@@ -901,11 +1279,12 @@ async def amain() -> int:
         loop.add_signal_handler(sig, lambda s=sig: (received.append(s.name), stop.set()))
     supervisor = asyncio.create_task(child.supervise())
     reaping = asyncio.create_task(reaper.reap_forever()) if reaper.enabled else None
+    watching = asyncio.create_task(watch.watch_forever()) if watch.file is not None else None
     stopper = asyncio.create_task(stop.wait())
     await asyncio.wait({supervisor, stopper}, return_when=asyncio.FIRST_COMPLETED)
     log(f"stopping: {', '.join(received) or 'the supervisor ended'}; stopping {name}")
     await child.stop()
-    for task in (supervisor, reaping):
+    for task in (supervisor, reaping, watching):
         if task is None:
             continue
         task.cancel()

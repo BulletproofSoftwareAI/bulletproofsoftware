@@ -144,3 +144,27 @@ source = "https://www.npmjs.com/package/@xterm/addon-fit/v/0.11.0"
 [xterm-addon-fit.files.noarch]
 url = "https://registry.npmjs.org/@xterm/addon-fit/-/addon-fit-0.11.0.tgz"
 sha256 = "26003b4517a132b64e4ff228fd88a5fda3fff5e606c76093f6dcff772e9ecec0"
+
+# better-sqlite3's prebuilt native binding (Task 2.2, conductor's ruling 2026-11-17), for
+# memory's proof engine: the addon's own release asset for Node ABI 147 (node-v147) on glibc
+# Linux, the file its install script (prebuild-install) would download. The -node-services
+# builder fetches it here instead of running install scripts, unpacks only
+# build/Release/better_sqlite3.node into memory's node_modules/better-sqlite3 and opens a
+# database with it. Sizes and digests from the GitHub release API, read 2026-11-17.
+[better-sqlite3]
+version = "12.11.1"
+published = "2026-06-15"
+pinned = "2026-11-17"
+rule = "cooled"
+license = "MIT"
+source = "https://github.com/WiseLibs/better-sqlite3/releases/tag/v12.11.1"
+
+[better-sqlite3.files.amd64]
+url = "https://github.com/WiseLibs/better-sqlite3/releases/download/v12.11.1/better-sqlite3-v12.11.1-node-v147-linux-x64.tar.gz"
+size = 1114012
+sha256 = "a90711eae785b646d6799b31cf8dd79a5d750b1af72d310472c3b996c5cee92d"
+
+[better-sqlite3.files.arm64]
+url = "https://github.com/WiseLibs/better-sqlite3/releases/download/v12.11.1/better-sqlite3-v12.11.1-node-v147-linux-arm64.tar.gz"
+size = 1074678
+sha256 = "e277fc5bae5847d54351b12f907e9b6929c8f2c5c0660520ae4632b4806ee6f8"

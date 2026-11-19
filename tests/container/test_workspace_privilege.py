@@ -279,6 +279,8 @@ def test_workspace_tokens_are_scoped(stack):
     assert [r for r in table("shared-secrets") if r[2] == SERVICE] == []
     assert [r for r in table("secrets") if r[0] == SERVICE] == []
     assert [r for r in table("derived-secrets") if r[0] == SERVICE] == []
+    # Task 2.3's table (Milestone 2): no token is stored into it in its own format either.
+    assert [r for r in table("prefixed-secrets") if r[0] == SERVICE] == []
     stack.wait_healthy()
     meta = py(stack, SERVICE, "import json, os, stat\np = '/secrets/workspace'\nst = os.lstat(p)\n"
               "print(json.dumps([st.st_uid, st.st_gid, oct(stat.S_IMODE(st.st_mode)),"

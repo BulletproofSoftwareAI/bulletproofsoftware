@@ -261,6 +261,7 @@ def test_volume_targets():
 REGISTRY = "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-"
 DEV_IMAGES = {"BP_INIT_IMAGE": REGISTRY + "init:dev",
               "BP_PYTHON_SERVICES_IMAGE": REGISTRY + "python-services:dev",
+              "BP_NODE_SERVICES_IMAGE": REGISTRY + "node-services:dev",
               "BP_WORKSPACE_IMAGE": REGISTRY + "workspace:dev",
               "BP_FRONT_IMAGE": REGISTRY + "front:dev"}
 DEV_ENV_TEXT = "# comment\n\n" + "".join(f"{k}={v}\n" for k, v in DEV_IMAGES.items())
@@ -635,5 +636,34 @@ def test_signal_command_matches_only_the_service_process(tmp_path):
         (tmp_path / "proc" / pid).mkdir(parents=True)
         (tmp_path / "proc" / pid / "cmdline").write_text(text)
     proc = subprocess.run(["sh", "-c", fake, "signal", ch.SERVICE_COMMANDS["event-router"], "STOP"],
+                          capture_output=True, text=True, timeout=30)
+    assert (proc.returncode, proc.stdout.split()) == (0, ["22"]), proc.stderr
+
+
+def test_signal_command_knows_the_dashboard_process_its_launcher_execs(tmp_path):
+    """Task 2.2 (M14): memory-dashboard's row is the start of what its launcher execs (the
+    venv's python running uvicorn on the dashboard's app directory), so a container test
+    can freeze the dashboard and not its gateway or launcher."""
+    import importlib.machinery
+    import importlib.util
+    path = REPO_ROOT / "images/python-services/rootfs/opt/bp/libexec/memory-dashboard-serve"
+    loader = importlib.machinery.SourceFileLoader("memory_dashboard_serve_harness", str(path))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    launcher = importlib.util.module_from_spec(spec)
+    loader.exec_module(launcher)
+    execed = [launcher.PYTHON, *launcher.ARGV]
+    row = ch.SERVICE_COMMANDS["memory-dashboard"]
+    assert execed[:len(row.split(" "))] == row.split(" "), (row, execed)
+    assert row.endswith("--app-dir /opt/bp/memory-dashboard/app"), row
+    script = ch.signal_command("memory-dashboard", "STOP")[2]
+    fake = script.replace("/proc/", f"{tmp_path}/proc/").replace(
+        'kill -"$2" "$p" && echo "$p"', 'echo "$p"')
+    cmdlines = {"8": "/usr/bin/python3\0-I\0/opt/bp/libexec/stack-gateway\0",
+                "22": "\0".join(execed) + "\0",
+                "30": "/usr/bin/python3\0-I\0/opt/bp/services/memory-dashboard/data/check\0"}
+    for pid, text in cmdlines.items():
+        (tmp_path / "proc" / pid).mkdir(parents=True)
+        (tmp_path / "proc" / pid / "cmdline").write_text(text)
+    proc = subprocess.run(["sh", "-c", fake, "signal", row, "STOP"],
                           capture_output=True, text=True, timeout=30)
     assert (proc.returncode, proc.stdout.split()) == (0, ["22"]), proc.stderr

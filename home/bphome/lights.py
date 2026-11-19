@@ -2,8 +2,8 @@
 
 Every long-running compose service has a light, and since plan Revision 8 every service
 runs in its own container, so there is no s6 bundle to expand and no light covers another.
-The one-shots init, firststart and claude-install have none (tests/unit/test_bphome.py states
-that rule).
+The one-shots init, firststart, memory-setup and claude-install have none
+(tests/unit/test_bphome.py states that rule).
 One light is not a container: first-start, green only when every store step the init
 image ships has its marker on the state volume (plan Revision 8, step A), so the stack is
 never reported healthy while first start is unfinished.
@@ -59,6 +59,33 @@ LIGHTS: tuple[LightSpec, ...] = (
     LightSpec("project-state", "Project state", "project-state",
               "Run docker compose logs project-state to see why, then docker compose up -d "
               "project-state"),
+    # Task 2.8: its line carries the security dashboard's figures (sessions, threats,
+    # quarantined writes), read by its own authenticated check in its container.
+    LightSpec("runtime-security", "Runtime security", "runtime-security",
+              "Run docker compose logs runtime-security to see why, then docker compose up -d "
+              "runtime-security"),
+    LightSpec("metrics-engine", "Metrics engine", "metrics-engine",
+              "Run docker compose logs metrics-engine to see why, then docker compose up -d "
+              "metrics-engine"),
+    # Task 2.3: bpcd's own check (the ledger readable, the summary gate on, timestamping off)
+    # through compliance's own container's gateway.
+    LightSpec("compliance", "Compliance", "compliance",
+              "Run docker compose logs compliance to see why, then docker compose up -d "
+              "compliance"),
+    LightSpec("docs-portal", "Documentation portal", "docs-portal",
+              "Run docker compose logs docs-portal to see why, then docker compose up -d "
+              "docs-portal"),
+    LightSpec("memory", "Memory", "memory",
+              "Run docker compose logs memory-setup and docker compose logs memory to see why, "
+              "then docker compose up -d memory"),
+    LightSpec("memory-dashboard", "Memory dashboard", "memory-dashboard",
+              "Run docker compose logs memory-dashboard to see why, then docker compose up -d "
+              "memory-dashboard"),
+    # memory's relay to the user's Ollama (Task 2.2, M10), in its own container since the
+    # merge of Milestone 3: green on or off (off is the default, no BP_OLLAMA_URL).
+    LightSpec("ollama-relay", "Ollama relay", "ollama-relay",
+              "Run docker compose logs ollama-relay to see why, then docker compose up -d "
+              "ollama-relay"),
     # The home app's own container (Milestone 3, slice S1), from its own gateway's verdict.
     LightSpec("bphome", "Dashboard", "bphome",
               "Run docker compose logs bphome to see why, then docker compose up -d bphome"),

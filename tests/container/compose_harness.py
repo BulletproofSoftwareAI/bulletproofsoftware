@@ -52,8 +52,8 @@ SERVICE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 FRONT_SERVICE = "front"
 FRONT_PORT = 8080
 DEV_ENV_FILE = "dev.env"
-OWN_IMAGE_VARS = ("BP_INIT_IMAGE", "BP_PYTHON_SERVICES_IMAGE", "BP_WORKSPACE_IMAGE",
-                  "BP_FRONT_IMAGE")
+OWN_IMAGE_VARS = ("BP_INIT_IMAGE", "BP_PYTHON_SERVICES_IMAGE", "BP_NODE_SERVICES_IMAGE",
+                  "BP_WORKSPACE_IMAGE", "BP_FRONT_IMAGE")
 _ENV_LINE_RE = re.compile(r"^([A-Z][A-Z0-9_]*)=(\S+)$")
 _TAG_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
 LOOPBACK_HOSTS = ("127.0.0.1", "::1")
@@ -105,7 +105,21 @@ SERVICE_COMMANDS: dict[str, str] = {
     "event-router": "/opt/bp/event-router/venv/bin/python3 -I /opt/bp/libexec/event-router-serve",
     "a2a-gateway": "/opt/bp/a2a-gateway/venv/bin/python3 -I /opt/bp/libexec/a2a-gateway-serve",
     "egress": "/usr/bin/python3 -I /opt/bp/libexec/egress-proxy",
+    "runtime-security": ("/opt/bp/runtime-security/venv/bin/python3 -I "
+                         "/opt/bp/libexec/runtime-security-serve"),
+    "metrics-engine": "/opt/bp/metrics-engine/venv/bin/python3 -I /opt/bp/libexec/metrics-engine-serve",
+    "docs-portal": "/opt/bp/docs-portal/venv/bin/python3 -I /opt/bp/libexec/docs-portal-serve",
+    # memory-dashboard-serve execs uvicorn in the venv's python (Task 2.2, M8).
+    "memory-dashboard": ("/opt/bp/memory-dashboard/venv/bin/python3 -I -B -m uvicorn "
+                         "--app-dir /opt/bp/memory-dashboard/app"),
+    # bpcd runs as its module (run execs it so); compliance-init's bpcd commands share the
+    # prefix up to the subcommand, so "serve" is part of it.
+    "compliance": ("/opt/bp/compliance/venv/bin/python3 -I -m bpc.server.cli --data-dir "
+                   "/data/compliance/bpcd serve"),
     "bphome": "/opt/bp/bphome/venv/bin/python3 -I /opt/bp/libexec/bphome-serve",
+    # ollama-relay is a script for the image's own python (its shebang, Task 2.2, M10), in
+    # its own container since the merge of Milestone 3.
+    "ollama-relay": "/usr/bin/python3 -I /opt/bp/libexec/ollama-relay",
     # M4 slice S9: the terminal's run script ends by exec'ing ttyd through env -i.
     "workspace": "/opt/bp/libexec/ttyd -i 127.0.0.1 -p 7681 -b /terminal -W -O -m 2 -w /work "
                  "tmux new -A -s main",
