@@ -39,6 +39,10 @@ An archive is named `bp-<version>-<UTC time>.tar.zst`, for example `bp-1.4.0-202
 | `event-router` | the `event-router-data` volume: `dlq.sqlite` and `archives/` | files; each SQLite database goes through SQLite's online backup, so a running router is safe. If SQLite cannot open the database read-only and a `-wal`, `-shm` or `-journal` file is beside it, the backup stops and names the file: a read without SQLite's locks could save a torn copy |
 | `bphome` | the `bphome-data` volume: the admin record, the Ollama address, the audit log, the sign-in counters | every file and folder, read by user 7108 |
 | `workspace` | the `work` volume: your projects | every file and folder, read by user 7400 |
+| `metrics-engine` | the `metrics-engine-data` volume: its SQLite store | files; each SQLite database goes through SQLite's online backup, as for `event-router`, read by user 7103 |
+| `runtime-security` | the `runtime-security-data` volume: its SQLite databases and reports | files; each SQLite database goes through SQLite's online backup, as for `event-router`, read by user 7102 |
+| `compliance` | the `compliance-data` volume: bpcd's SQLite ledger, its keys and documents | files; each SQLite database goes through SQLite's online backup, as for `event-router`, read by user 7104 |
+| `memory` | the `memory-data` volume: the proof engine's SQLite database and Ed25519 key pair. memory's memories are in Postgres (database `memory`) and Qdrant, saved by those rows | files; each SQLite database goes through SQLite's online backup, as for `event-router`, read by user 7500 |
 
 The manifest also records the format (`bp-backup/1`), the version that wrote the archive, the time, and every row that was not saved with its reason.
 
@@ -50,6 +54,10 @@ The manifest also records the format (`bp-backup/1`), the version that wrote the
 | `state` (the first-start markers) | First start runs again on the restored stores and its steps are safe to repeat. |
 | `postgres-data`, `qdrant-data` as raw folders | The dumps and snapshots cover them. A raw copy under a running store is not consistent. |
 | `a2a-gateway`, `front` | They keep nothing on disk. |
+| `docs-portal` | It keeps no state. It reads the documents in `work`, which the `workspace` row saves. |
+| `memory-setup` | A one-shot with no volume. It makes memory's schema and collections again on every start, and they are in the `postgres` and `qdrant` rows. |
+| `memory-dashboard` | It writes no file. It reads memory's stores, which the `postgres` and `qdrant` rows save. |
+| `ollama-relay` | It holds no secret and keeps no state. The Ollama address is in the file you give to `--env-file`. |
 | `backups` | An archive never holds another archive. |
 | A SQLite database's `-wal`, `-shm` and `-journal` files | SQLite's backup already read what they hold. |
 | Postgres roles | `pg_dump` saves a database, not the server's roles. The roles the stack uses are made again from the restored secrets when Postgres initialises and when first start runs. A role that anything else created is not restored. |
@@ -74,7 +82,7 @@ The stack keeps running. Postgres and Qdrant must be healthy. The command ends w
 ```
 bp backup: wrote bp-1.4.0-20261118T110640Z.tar.zst (48211 bytes) to the backups volume
 bp backup: sha256 6f1c...e2a9
-bp backup: saved: init (secrets), postgres (postgres-data), qdrant (qdrant-data), event-router (event-router-data), bphome (bphome-data), workspace (work)
+bp backup: saved: init (secrets), postgres (postgres-data), qdrant (qdrant-data), event-router (event-router-data), bphome (bphome-data), workspace (work), metrics-engine (metrics-engine-data), runtime-security (runtime-security-data), compliance (compliance-data), memory (memory-data)
 bp backup: not saved: valkey (valkey-data): nothing built so far keeps data in Valkey that a restore needs; which service will is not settled (docs/backup.md)
 bp backup: not saved: firststart (state): first start runs again on the restored stores and its steps are safe to repeat; the archive's manifest records the version
 bp backup: not saved: backup (backups): the archives live here
@@ -169,7 +177,7 @@ Then:
    ```
    bp restore: bp-1.4.0-20261118T110640Z.tar.zst (version 1.4.0, written 2026-11-18T11:06:40Z)
    bp restore: sha256 6f1c...e2a9
-   bp restore: restored: init (secrets), event-router (event-router-data), bphome (bphome-data), workspace (work)
+   bp restore: restored: init (secrets), event-router (event-router-data), bphome (bphome-data), workspace (work), metrics-engine (metrics-engine-data), runtime-security (runtime-security-data), compliance (compliance-data), memory (memory-data)
    bp restore: fresh, and loaded next: postgres (postgres-data), qdrant (qdrant-data)
    bp restore: next: docker compose --env-file images.lock --profile tools run --rm restore-stores
    ```
@@ -265,10 +273,6 @@ Each of these gets a row in `backup-table`, and, when it brings a volume, a `bac
 
 | Service | Volume | Still to decide |
 |---|---|---|
-| metrics-engine | `metrics-engine-data` | the kind (`sqlite` if it keeps a SQLite database, else `files`) |
-| runtime-security | `runtime-security-data` | the kind |
-| compliance | `compliance-data` | the kind |
-| memory | `memory-data` | the kind; whether its vectors are all in Qdrant |
 | Claude Code | under `/home/bp` | which files are session cookies and stay out of the archive. Needs Marc. |
 | Valkey | `valkey-data` | whether any service keeps data there that a restore needs. Needs Marc. |
 
@@ -283,7 +287,7 @@ Each rule changed because Task 8.2 changed what it describes. None was relaxed f
 | `tests/unit/test_compose_config.py` | one writer per volume (`test_volume_owners_match_each_writer`, new rule `writers`) | The rule is unchanged. `VOLUME_WRITER_EXCEPTIONS` names each tool one-shot that writes a volume, with the volume and the reason. A row is valid only for a service behind the `tools` profile with `restart: "no"`; a row nothing uses fails. Three mutants pin it. | Restore must write a service's volume, as that volume's own user. Every tool writes `backups`. |
 | same | `VOLUMES`, `volume-owners` modes | `backups` added; its mode `2770` is the one four-digit mode, and it has no writer among the services `up` starts | the archives' volume; the setgid bit gives every part the tools' group |
 | same | `test_dev_env_names_exactly_the_three_local_dev_images` | `dev.env` also sets `BP_VERSION=0.0.0-dev` | decision 10: one version, one build argument |
-| `tests/unit/test_compose_golden.py` | "exactly these services" | the 21 tool services are named in `TOOL_SERVICES` and pinned in full; all are profiled, and no other profiled service is allowed | the tools exist |
+| `tests/unit/test_compose_golden.py` | "exactly these services" | the 29 tool services are named in `TOOL_SERVICES` and pinned in full; all are profiled, and no other profiled service is allowed | the tools exist |
 | same | mutant `build-args` | adds a second build argument instead of a first `args:` key | every own image now has the one argument `BP_VERSION` |
 | `tests/build/test_check_images_lock.py` | `BP_INIT_IMAGE` is read twice | read three times: the third is the `x-bp-tool-base` anchor, which has no `build:` | the tools run the init image |
 | `tests/container/compose_harness.py` | `parse_dev_env` accepted image lines only | it accepts one `BP_VERSION` line; `compose_env` always sets `BP_VERSION` | a build without the version fails |
