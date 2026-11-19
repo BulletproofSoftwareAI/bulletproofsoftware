@@ -241,6 +241,31 @@ RUN --mount=type=bind,from=bpcomponents,source=governance,target=/tmp/bp-governa
       /tmp/bp-build/components/claude-seed.json
 # --- end of Task 4.8's block ------------------------------------------------------------------
 
+# --- Task 4.3 (M4 slice S7): the seed settings ------------------------------------------------
+# /opt/bp/claude-seed/settings.json (rootfs) is what /opt/bp/libexec/bp-claude-seed (rootfs)
+# merges into bp's Claude Code user settings, /data/claude/settings.json, at every start of the
+# terminal: bp runs it before bp-claude-plugins and ttyd (slice S9 wires it; nothing runs it yet).
+# A key bp's file lacks is added; a key bp's file has is never changed. The seed is not a file
+# Claude Code reads (it reads CLAUDE_CONFIG_DIR's settings.json and the project's, S0 facts,
+# claim 11); it holds context-guard's statusLine and the governance and context-guard data
+# directories, no secret and nothing the managed file owns (tests/unit/test_claude_seed.py).
+# The seed is root 0644 and the program root 0755, and the program's own reader accepts the
+# image's seed, so an image whose seed the program would refuse cannot be built.
+RUN set -eu; seed=/opt/bp/claude-seed/settings.json; prog=/opt/bp/libexec/bp-claude-seed; \
+    chown 0:0 "$seed" "$prog"; chmod 0644 "$seed"; chmod 0755 "$prog"; \
+    [ -f "$seed" ] && [ ! -L "$seed" ] && [ "$(stat -c '%u:%g:%a' "$seed")" = "0:0:644" ] \
+      || { echo "$seed is not a regular root 0644 file" >&2; exit 1; }; \
+    [ -f "$prog" ] && [ ! -L "$prog" ] && [ "$(stat -c '%u:%g:%a' "$prog")" = "0:0:755" ] \
+      || { echo "$prog is not a regular root 0755 file" >&2; exit 1; }; \
+    python3 -I -B -c 'import importlib.machinery as m, importlib.util as u, sys; \
+l = m.SourceFileLoader("bp_claude_seed", "/opt/bp/libexec/bp-claude-seed"); \
+c = u.module_from_spec(u.spec_from_loader("bp_claude_seed", l)); \
+sys.modules["bp_claude_seed"] = c; l.exec_module(c); \
+s = c.read_seed(c.Settings()); \
+print("claude seed settings:", ", ".join(sorted(s)))' \
+      || { echo "bp-claude-seed refuses the image's seed" >&2; exit 1; }
+# --- end of Task 4.3's block ------------------------------------------------------------------
+
 # No Claude Code in the image: no regular file named claude anywhere, and the one entry of
 # that name is the link above. Nothing under /opt/bp or /usr is writable by the image's users
 # (not by owner, group or world), so neither the exporter, the terminal nor the installer can
