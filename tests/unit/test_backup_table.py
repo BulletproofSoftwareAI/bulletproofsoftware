@@ -132,9 +132,15 @@ def test_the_saved_rows_are_what_the_plan_names():
     assert saved == {("init", "files", "secrets"), ("postgres", "pg-dump", "postgres-data"),
                      ("qdrant", "qdrant-snapshot", "qdrant-data"),
                      ("event-router", "sqlite", "event-router-data"),
-                     ("bphome", "files", "bphome-data"), ("workspace", "files", "work")}
-    assert {r.service for r in rows() if not r.saved} == {"valkey", "firststart", "a2a-gateway",
-                                                          "front", "backup"}
+                     ("bphome", "files", "bphome-data"), ("workspace", "files", "work"),
+                     # Pull request 39's four volumes, each SQLite (docs/design.md).
+                     ("metrics-engine", "sqlite", "metrics-engine-data"),
+                     ("runtime-security", "sqlite", "runtime-security-data"),
+                     ("compliance", "sqlite", "compliance-data"),
+                     ("memory", "sqlite", "memory-data")}
+    assert {r.service for r in rows() if not r.saved} == {
+        "valkey", "firststart", "a2a-gateway", "front", "backup", "docs-portal",
+        "memory-setup", "memory-dashboard", "ollama-relay"}
 
 
 def volume_mounts(spec: dict) -> dict[str, tuple[str, bool]]:

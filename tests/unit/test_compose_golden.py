@@ -48,9 +48,11 @@ SERVICES = {"init", "firststart", "postgres", "qdrant", "valkey", "event-router"
 # table and applies the hardening rules to it.
 TOOL_SERVICES = {
     "backup-begin", "backup-init", "backup-postgres", "backup-qdrant", "backup-event-router",
-    "backup-bphome", "backup-workspace", "backup",
+    "backup-bphome", "backup-workspace", "backup-metrics-engine", "backup-runtime-security",
+    "backup-compliance", "backup-memory", "backup",
     "restore-begin", "restore-init", "restore-postgres", "restore-qdrant",
-    "restore-event-router", "restore-bphome", "restore-workspace", "restore",
+    "restore-event-router", "restore-bphome", "restore-workspace", "restore-metrics-engine",
+    "restore-runtime-security", "restore-compliance", "restore-memory", "restore",
     "restore-stores-postgres", "restore-stores-qdrant", "restore-stores",
     "archive", "doctor"}
 # The files `docker compose` reads on its own, next to compose.yaml, when no -f is given.

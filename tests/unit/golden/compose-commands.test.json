@@ -165,6 +165,10 @@
           "condition": "service_completed_successfully",
           "required": true
         },
+        "backup-compliance": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
         "backup-event-router": {
           "condition": "service_completed_successfully",
           "required": true
@@ -173,11 +177,23 @@
           "condition": "service_completed_successfully",
           "required": true
         },
+        "backup-memory": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
+        "backup-metrics-engine": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
         "backup-postgres": {
           "condition": "service_completed_successfully",
           "required": true
         },
         "backup-qdrant": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
+        "backup-runtime-security": {
           "condition": "service_completed_successfully",
           "required": true
         },
@@ -356,6 +372,74 @@
         }
       ]
     },
+    "backup-compliance": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": [
+        "export",
+        "compliance"
+      ],
+      "container_name": "bulletproofsoftware-backup-compliance",
+      "depends_on": {
+        "backup-begin": {
+          "condition": "service_completed_successfully",
+          "required": true
+        }
+      },
+      "entrypoint": [
+        "/opt/bp/bin/bp"
+      ],
+      "group_add": [
+        "7020"
+      ],
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "group_add",
+        "image",
+        "network_mode",
+        "profiles",
+        "pull_policy",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "network_mode": "none",
+      "profiles": [
+        "tools"
+      ],
+      "pull_policy": "never",
+      "read_only": true,
+      "restart": "no",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7104:7104",
+      "volumes": [
+        {
+          "source": "backups",
+          "target": "/backups",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "compliance-data",
+          "target": "/mnt/volumes/compliance-data",
+          "type": "volume"
+        }
+      ]
+    },
     "backup-event-router": {
       "cap_drop": [
         "ALL"
@@ -488,6 +572,142 @@
           "read_only": true,
           "source": "secrets",
           "target": "/secrets",
+          "type": "volume"
+        }
+      ]
+    },
+    "backup-memory": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": [
+        "export",
+        "memory"
+      ],
+      "container_name": "bulletproofsoftware-backup-memory",
+      "depends_on": {
+        "backup-begin": {
+          "condition": "service_completed_successfully",
+          "required": true
+        }
+      },
+      "entrypoint": [
+        "/opt/bp/bin/bp"
+      ],
+      "group_add": [
+        "7020"
+      ],
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "group_add",
+        "image",
+        "network_mode",
+        "profiles",
+        "pull_policy",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "network_mode": "none",
+      "profiles": [
+        "tools"
+      ],
+      "pull_policy": "never",
+      "read_only": true,
+      "restart": "no",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7500:7500",
+      "volumes": [
+        {
+          "source": "backups",
+          "target": "/backups",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "memory-data",
+          "target": "/mnt/volumes/memory-data",
+          "type": "volume"
+        }
+      ]
+    },
+    "backup-metrics-engine": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": [
+        "export",
+        "metrics-engine"
+      ],
+      "container_name": "bulletproofsoftware-backup-metrics-engine",
+      "depends_on": {
+        "backup-begin": {
+          "condition": "service_completed_successfully",
+          "required": true
+        }
+      },
+      "entrypoint": [
+        "/opt/bp/bin/bp"
+      ],
+      "group_add": [
+        "7020"
+      ],
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "group_add",
+        "image",
+        "network_mode",
+        "profiles",
+        "pull_policy",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "network_mode": "none",
+      "profiles": [
+        "tools"
+      ],
+      "pull_policy": "never",
+      "read_only": true,
+      "restart": "no",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7103:7103",
+      "volumes": [
+        {
+          "source": "backups",
+          "target": "/backups",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "metrics-engine-data",
+          "target": "/mnt/volumes/metrics-engine-data",
           "type": "volume"
         }
       ]
@@ -642,6 +862,74 @@
           "volume": {
             "subpath": "firststart"
           }
+        }
+      ]
+    },
+    "backup-runtime-security": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": [
+        "export",
+        "runtime-security"
+      ],
+      "container_name": "bulletproofsoftware-backup-runtime-security",
+      "depends_on": {
+        "backup-begin": {
+          "condition": "service_completed_successfully",
+          "required": true
+        }
+      },
+      "entrypoint": [
+        "/opt/bp/bin/bp"
+      ],
+      "group_add": [
+        "7020"
+      ],
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "group_add",
+        "image",
+        "network_mode",
+        "profiles",
+        "pull_policy",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "network_mode": "none",
+      "profiles": [
+        "tools"
+      ],
+      "pull_policy": "never",
+      "read_only": true,
+      "restart": "no",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7102:7102",
+      "volumes": [
+        {
+          "source": "backups",
+          "target": "/backups",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "runtime-security-data",
+          "target": "/mnt/volumes/runtime-security-data",
+          "type": "volume"
         }
       ]
     },
@@ -1068,6 +1356,30 @@
           "read_only": true,
           "source": "bphome-data",
           "target": "/mnt/volumes/bphome-data",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "metrics-engine-data",
+          "target": "/mnt/volumes/metrics-engine-data",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "runtime-security-data",
+          "target": "/mnt/volumes/runtime-security-data",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "compliance-data",
+          "target": "/mnt/volumes/compliance-data",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "memory-data",
+          "target": "/mnt/volumes/memory-data",
           "type": "volume"
         },
         {
@@ -2085,6 +2397,10 @@
           "condition": "service_completed_successfully",
           "required": true
         },
+        "restore-compliance": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
         "restore-event-router": {
           "condition": "service_completed_successfully",
           "required": true
@@ -2093,11 +2409,23 @@
           "condition": "service_completed_successfully",
           "required": true
         },
+        "restore-memory": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
+        "restore-metrics-engine": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
         "restore-postgres": {
           "condition": "service_completed_successfully",
           "required": true
         },
         "restore-qdrant": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
+        "restore-runtime-security": {
           "condition": "service_completed_successfully",
           "required": true
         },
@@ -2279,6 +2607,73 @@
         }
       ]
     },
+    "restore-compliance": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": [
+        "import",
+        "compliance"
+      ],
+      "container_name": "bulletproofsoftware-restore-compliance",
+      "depends_on": {
+        "restore-begin": {
+          "condition": "service_completed_successfully",
+          "required": true
+        }
+      },
+      "entrypoint": [
+        "/opt/bp/bin/bp"
+      ],
+      "group_add": [
+        "7020"
+      ],
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "group_add",
+        "image",
+        "network_mode",
+        "profiles",
+        "pull_policy",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "network_mode": "none",
+      "profiles": [
+        "tools"
+      ],
+      "pull_policy": "never",
+      "read_only": true,
+      "restart": "no",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7104:7104",
+      "volumes": [
+        {
+          "source": "backups",
+          "target": "/backups",
+          "type": "volume"
+        },
+        {
+          "source": "compliance-data",
+          "target": "/mnt/volumes/compliance-data",
+          "type": "volume"
+        }
+      ]
+    },
     "restore-event-router": {
       "cap_drop": [
         "ALL"
@@ -2421,6 +2816,140 @@
         }
       ]
     },
+    "restore-memory": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": [
+        "import",
+        "memory"
+      ],
+      "container_name": "bulletproofsoftware-restore-memory",
+      "depends_on": {
+        "restore-begin": {
+          "condition": "service_completed_successfully",
+          "required": true
+        }
+      },
+      "entrypoint": [
+        "/opt/bp/bin/bp"
+      ],
+      "group_add": [
+        "7020"
+      ],
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "group_add",
+        "image",
+        "network_mode",
+        "profiles",
+        "pull_policy",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "network_mode": "none",
+      "profiles": [
+        "tools"
+      ],
+      "pull_policy": "never",
+      "read_only": true,
+      "restart": "no",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7500:7500",
+      "volumes": [
+        {
+          "source": "backups",
+          "target": "/backups",
+          "type": "volume"
+        },
+        {
+          "source": "memory-data",
+          "target": "/mnt/volumes/memory-data",
+          "type": "volume"
+        }
+      ]
+    },
+    "restore-metrics-engine": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": [
+        "import",
+        "metrics-engine"
+      ],
+      "container_name": "bulletproofsoftware-restore-metrics-engine",
+      "depends_on": {
+        "restore-begin": {
+          "condition": "service_completed_successfully",
+          "required": true
+        }
+      },
+      "entrypoint": [
+        "/opt/bp/bin/bp"
+      ],
+      "group_add": [
+        "7020"
+      ],
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "group_add",
+        "image",
+        "network_mode",
+        "profiles",
+        "pull_policy",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "network_mode": "none",
+      "profiles": [
+        "tools"
+      ],
+      "pull_policy": "never",
+      "read_only": true,
+      "restart": "no",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7103:7103",
+      "volumes": [
+        {
+          "source": "backups",
+          "target": "/backups",
+          "type": "volume"
+        },
+        {
+          "source": "metrics-engine-data",
+          "target": "/mnt/volumes/metrics-engine-data",
+          "type": "volume"
+        }
+      ]
+    },
     "restore-postgres": {
       "cap_drop": [
         "ALL"
@@ -2553,6 +3082,73 @@
           "read_only": true,
           "source": "qdrant-data",
           "target": "/mnt/volumes/qdrant-data",
+          "type": "volume"
+        }
+      ]
+    },
+    "restore-runtime-security": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": [
+        "import",
+        "runtime-security"
+      ],
+      "container_name": "bulletproofsoftware-restore-runtime-security",
+      "depends_on": {
+        "restore-begin": {
+          "condition": "service_completed_successfully",
+          "required": true
+        }
+      },
+      "entrypoint": [
+        "/opt/bp/bin/bp"
+      ],
+      "group_add": [
+        "7020"
+      ],
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "group_add",
+        "image",
+        "network_mode",
+        "profiles",
+        "pull_policy",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "network_mode": "none",
+      "profiles": [
+        "tools"
+      ],
+      "pull_policy": "never",
+      "read_only": true,
+      "restart": "no",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7102:7102",
+      "volumes": [
+        {
+          "source": "backups",
+          "target": "/backups",
+          "type": "volume"
+        },
+        {
+          "source": "runtime-security-data",
+          "target": "/mnt/volumes/runtime-security-data",
           "type": "volume"
         }
       ]

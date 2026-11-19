@@ -27,6 +27,14 @@ services:
     pull_policy: never
   backup-workspace:
     pull_policy: never
+  backup-metrics-engine:
+    pull_policy: never
+  backup-runtime-security:
+    pull_policy: never
+  backup-compliance:
+    pull_policy: never
+  backup-memory:
+    pull_policy: never
   backup:
     pull_policy: never
   restore-begin:
@@ -42,6 +50,14 @@ services:
   restore-bphome:
     pull_policy: never
   restore-workspace:
+    pull_policy: never
+  restore-metrics-engine:
+    pull_policy: never
+  restore-runtime-security:
+    pull_policy: never
+  restore-compliance:
+    pull_policy: never
+  restore-memory:
     pull_policy: never
   restore:
     pull_policy: never

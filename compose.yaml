@@ -912,6 +912,58 @@ services:
       - {type: volume, source: work, read_only: true, target: /mnt/volumes/work}
     depends_on: {<<: *after-backup-begin}
 
+  # metrics-engine's volume as its own uid: its SQLite store of the routing log and the outcomes, each SQLite database through SQLite's online
+  # backup (the service may be writing), every other file as files.
+  backup-metrics-engine:
+    <<: *bp-tool
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-backup-metrics-engine
+    user: "7103:7103"
+    group_add: ["7020"]
+    command: ["export", "metrics-engine"]
+    volumes:
+      - {type: volume, source: backups, target: /backups}
+      - {type: volume, source: metrics-engine-data, read_only: true, target: /mnt/volumes/metrics-engine-data}
+    depends_on: {<<: *after-backup-begin}
+
+  # runtime-security's volume as its own uid: its SQLite databases and reports, each SQLite database through SQLite's online
+  # backup (the service may be writing), every other file as files.
+  backup-runtime-security:
+    <<: *bp-tool
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-backup-runtime-security
+    user: "7102:7102"
+    group_add: ["7020"]
+    command: ["export", "runtime-security"]
+    volumes:
+      - {type: volume, source: backups, target: /backups}
+      - {type: volume, source: runtime-security-data, read_only: true, target: /mnt/volumes/runtime-security-data}
+    depends_on: {<<: *after-backup-begin}
+
+  # compliance's volume as its own uid: bpcd's SQLite ledger, its keys and documents, each SQLite database through SQLite's online
+  # backup (the service may be writing), every other file as files.
+  backup-compliance:
+    <<: *bp-tool
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-backup-compliance
+    user: "7104:7104"
+    group_add: ["7020"]
+    command: ["export", "compliance"]
+    volumes:
+      - {type: volume, source: backups, target: /backups}
+      - {type: volume, source: compliance-data, read_only: true, target: /mnt/volumes/compliance-data}
+    depends_on: {<<: *after-backup-begin}
+
+  # memory's volume as its own uid: the proof engine's SQLite database and Ed25519 key pair, each SQLite database through SQLite's online
+  # backup (the service may be writing), every other file as files.
+  backup-memory:
+    <<: *bp-tool
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-backup-memory
+    user: "7500:7500"
+    group_add: ["7020"]
+    command: ["export", "memory"]
+    volumes:
+      - {type: volume, source: backups, target: /backups}
+      - {type: volume, source: memory-data, read_only: true, target: /mnt/volumes/memory-data}
+    depends_on: {<<: *after-backup-begin}
+
   # `docker compose --profile tools run --rm backup`: once every part above is complete,
   # writes /backups/bp-<version>-<UTC>.tar.zst (0600, uid 7000) and removes the parts.
   backup:
@@ -929,6 +981,10 @@ services:
       backup-event-router: {condition: service_completed_successfully}
       backup-bphome: {condition: service_completed_successfully}
       backup-workspace: {condition: service_completed_successfully}
+      backup-metrics-engine: {condition: service_completed_successfully}
+      backup-runtime-security: {condition: service_completed_successfully}
+      backup-compliance: {condition: service_completed_successfully}
+      backup-memory: {condition: service_completed_successfully}
 
   # Restore, phase one (before init and the stores start: the stores read their secrets
   # when they first initialise). restore-begin checks the archive BP_RESTORE_FILE names
@@ -1019,6 +1075,50 @@ services:
       - {type: volume, source: work, target: /mnt/volumes/work}
     depends_on: {<<: *after-restore-begin}
 
+  restore-metrics-engine:
+    <<: *bp-tool
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-restore-metrics-engine
+    user: "7103:7103"
+    group_add: ["7020"]
+    command: ["import", "metrics-engine"]
+    volumes:
+      - {type: volume, source: backups, target: /backups}
+      - {type: volume, source: metrics-engine-data, target: /mnt/volumes/metrics-engine-data}
+    depends_on: {<<: *after-restore-begin}
+
+  restore-runtime-security:
+    <<: *bp-tool
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-restore-runtime-security
+    user: "7102:7102"
+    group_add: ["7020"]
+    command: ["import", "runtime-security"]
+    volumes:
+      - {type: volume, source: backups, target: /backups}
+      - {type: volume, source: runtime-security-data, target: /mnt/volumes/runtime-security-data}
+    depends_on: {<<: *after-restore-begin}
+
+  restore-compliance:
+    <<: *bp-tool
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-restore-compliance
+    user: "7104:7104"
+    group_add: ["7020"]
+    command: ["import", "compliance"]
+    volumes:
+      - {type: volume, source: backups, target: /backups}
+      - {type: volume, source: compliance-data, target: /mnt/volumes/compliance-data}
+    depends_on: {<<: *after-restore-begin}
+
+  restore-memory:
+    <<: *bp-tool
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-restore-memory
+    user: "7500:7500"
+    group_add: ["7020"]
+    command: ["import", "memory"]
+    volumes:
+      - {type: volume, source: backups, target: /backups}
+      - {type: volume, source: memory-data, target: /mnt/volumes/memory-data}
+    depends_on: {<<: *after-restore-begin}
+
   # `BP_RESTORE_FILE=<archive> docker compose --profile tools run --rm restore`: the end
   # of phase one. It prints what was restored and the next command.
   restore:
@@ -1036,6 +1136,10 @@ services:
       restore-event-router: {condition: service_completed_successfully}
       restore-bphome: {condition: service_completed_successfully}
       restore-workspace: {condition: service_completed_successfully}
+      restore-metrics-engine: {condition: service_completed_successfully}
+      restore-runtime-security: {condition: service_completed_successfully}
+      restore-compliance: {condition: service_completed_successfully}
+      restore-memory: {condition: service_completed_successfully}
 
   # Restore, phase two: compose starts init (on the restored secrets), the stores and
   # first start for these, and then the dumps and snapshots go in over the internal network.
@@ -1192,6 +1296,10 @@ services:
       - {type: volume, source: work, read_only: true, target: /mnt/volumes/work}
       - {type: volume, source: state, read_only: true, target: /mnt/volumes/state}
       - {type: volume, source: bphome-data, read_only: true, target: /mnt/volumes/bphome-data}
+      - {type: volume, source: metrics-engine-data, read_only: true, target: /mnt/volumes/metrics-engine-data}
+      - {type: volume, source: runtime-security-data, read_only: true, target: /mnt/volumes/runtime-security-data}
+      - {type: volume, source: compliance-data, read_only: true, target: /mnt/volumes/compliance-data}
+      - {type: volume, source: memory-data, read_only: true, target: /mnt/volumes/memory-data}
       - {type: volume, source: backups, read_only: true, target: /backups}
 
 networks:
