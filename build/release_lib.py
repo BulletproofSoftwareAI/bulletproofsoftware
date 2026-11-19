@@ -16,6 +16,10 @@ Usage:
   release_lib.py junit-passed REPORT TEST...       0 when every named test ran and passed
   release_lib.py manifest-digest                   print the digest of the manifest JSON on stdin
   release_lib.py docker-login REGISTRY             0 when docker's config names a stored login
+  release_lib.py roles COMPOSE                     print "ROLE VARIABLE TARGET" per own image: the
+                                                   roles and variables of check_images_lock.py,
+                                                   each with the one compose service that builds
+                                                   images/ROLE
 
 Nothing here prints a credential: `docker-login` reads only the names of the registries in
 docker's config file and prints nothing. Exit codes: 0 yes; 1 no; 2 usage or unreadable input.
@@ -24,6 +28,7 @@ docker's config file and prints nothing. Exit codes: 0 yes; 1 no; 2 usage or unr
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -259,11 +264,79 @@ def cmd_docker_login(args: list[str]) -> int:
     return 0 if args[0] in names else 1
 
 
+def release_roles() -> dict[str, str]:
+    """check_images_lock.py's ROLES, {variable: role}: the one list of the stack's own images."""
+    path = Path(__file__).resolve().parent / "check_images_lock.py"
+    spec = importlib.util.spec_from_file_location("check_images_lock", path)
+    if spec is None or spec.loader is None:
+        raise InputError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(module)
+    except (OSError, SyntaxError) as exc:
+        raise InputError(f"cannot load {path}: {exc}") from None
+    roles = getattr(module, "ROLES", None)
+    if not isinstance(roles, dict) or not roles:
+        raise InputError(f"{path} has no ROLES mapping")
+    return roles
+
+
+SERVICE = re.compile(r"^  ([A-Za-z0-9][A-Za-z0-9_.-]*):\s*(#.*)?$")
+CONTEXT = re.compile(r"^\s+context:\s*(?:\./)?images/([A-Za-z0-9_.-]+)/?\s*(#.*)?$")
+
+
+def image_builders(compose: str) -> dict[str, list[str]]:
+    """{image folder: [compose services whose build context is images/<folder>]}."""
+    try:
+        lines = Path(compose).read_text(encoding="utf-8").splitlines()
+    except OSError as exc:
+        raise InputError(f"cannot read {compose}: {exc}") from None
+    builders: dict[str, list[str]] = {}
+    in_services, service = False, None
+    for line in lines:
+        if line and not line[0].isspace() and not line.startswith("#"):
+            in_services, service = line.rstrip() == "services:", None
+            continue
+        if not in_services:
+            continue
+        match = SERVICE.match(line)
+        if match:
+            service = match.group(1)
+            continue
+        match = CONTEXT.match(line)
+        if match and service is not None:
+            builders.setdefault(match.group(1), []).append(service)
+    return builders
+
+
+def cmd_roles(args: list[str]) -> int:
+    if len(args) != 1:
+        raise InputError("roles needs COMPOSE")
+    roles = release_roles()
+    builders = image_builders(args[0])
+    problems = [f"images/{folder} is built by compose ({', '.join(services)}) but is not a "
+                "role in build/check_images_lock.py"
+                for folder, services in sorted(builders.items()) if folder not in roles.values()]
+    for role in roles.values():
+        services = builders.get(role, [])
+        if len(services) != 1:
+            problems.append(f"the {role} image must be built by exactly one compose service, "
+                            f"not {len(services)} ({', '.join(services) or 'none'})")
+    if problems:
+        for problem in problems:
+            print(f"error: {problem}", file=sys.stderr)
+        return 1
+    for variable, role in roles.items():
+        print(role, variable, builders[role][0])
+    return 0
+
+
 COMMANDS = {"digests": cmd_digests, "state": cmd_state, "sha256": cmd_sha256,
             "sums": cmd_sums,
             "trivy-verdict": cmd_trivy_verdict, "sbom-check": cmd_sbom_check,
             "licences": cmd_licences, "junit-passed": cmd_junit_passed,
-            "manifest-digest": cmd_manifest_digest, "docker-login": cmd_docker_login}
+            "manifest-digest": cmd_manifest_digest, "docker-login": cmd_docker_login,
+            "roles": cmd_roles}
 
 
 def main(argv: list[str] | None = None) -> int:

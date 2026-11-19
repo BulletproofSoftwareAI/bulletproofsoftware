@@ -14,7 +14,7 @@
 #   preflight     clean tree, HEAD on origin/main, tools at their pinned minimums, an image
 #                 store that keeps manifest lists
 #   components    stage the component sources at their components.lock commits
-#   build         one `docker buildx bake` of the four role images for linux/amd64 and
+#   build         one `docker buildx bake` of the role images for linux/amd64 and
 #                 linux/arm64, loaded into the local image store; nothing is pushed
 #   export        each image's filesystem, per platform, into the work directory
 #   risk          image-risk: no fixable HIGH or CRITICAL (trivy)                    [blocks]
@@ -48,7 +48,11 @@ umask 077
 
 REGISTRY=ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-
 GH_REPO=BulletproofSoftwareAI/bulletproofsoftware
-ROLES="init python-services workspace front"
+# The role images, their variables and their bake targets are read at the start from the one
+# list the repository keeps, build/check_images_lock.py's ROLES, with the compose service that
+# builds each (release_lib.py roles): a new own image is a release role without a change here.
+ROLES=
+role_table=
 PLATFORMS="linux/amd64 linux/arm64"
 ALL_STEPS="preflight components build export risk gitleaks placeholders personal sbom licences tests guard manifest publish"
 CHECKS="risk gitleaks placeholders personal sbom licences tests guard manifest"
@@ -148,32 +152,28 @@ run_gh() {
 
 py() { python3 -I "$root/build/release_lib.py" "$@"; }
 
-role_target() {
-    case $1 in
-        python-services) echo event-router ;;
-        *) echo "$1" ;;
-    esac
+# load_roles: ROLES and role_table from build/check_images_lock.py and compose.yaml.
+load_roles() {
+    role_table=$(py roles compose.yaml) ||
+        die "The role images could not be read from build/check_images_lock.py and compose.yaml."
+    ROLES=$(printf '%s\n' "$role_table" | awk '{ printf "%s%s", sep, $1; sep = " " }')
+    [ -n "$ROLES" ] || die "build/check_images_lock.py names no role image."
 }
 
-role_var() {
-    case $1 in
-        init) echo BP_INIT_IMAGE ;;
-        python-services) echo BP_PYTHON_SERVICES_IMAGE ;;
-        workspace) echo BP_WORKSPACE_IMAGE ;;
-        front) echo BP_FRONT_IMAGE ;;
-    esac
-}
+# role_var ROLE: the variable compose.yaml reads the image of ROLE from.
+role_var() { printf '%s\n' "$role_table" | awk -v role="$1" '$1 == role { print $2 }'; }
 
-# with_images <command...>: the command, with the four own-image variables naming this
-# release's images by tag (what compose.yaml and the container harness read), and
-# BP_BUSYBOX_IMAGE naming its init image (tests/container/test_scripts_busybox.py would
-# otherwise run the :dev one).
+# role_target ROLE: the compose service, and so the bake target, that builds ROLE.
+role_target() { printf '%s\n' "$role_table" | awk -v role="$1" '$1 == role { print $3 }'; }
+
+# with_images <command...>: the command, with every own-image variable naming this release's
+# image by tag (what compose.yaml and the container harness read), and BP_BUSYBOX_IMAGE naming
+# its init image (tests/container/test_scripts_busybox.py would otherwise run the :dev one).
 with_images() {
-    env "BP_INIT_IMAGE=${REGISTRY}init:$version" \
-        "BP_PYTHON_SERVICES_IMAGE=${REGISTRY}python-services:$version" \
-        "BP_WORKSPACE_IMAGE=${REGISTRY}workspace:$version" \
-        "BP_FRONT_IMAGE=${REGISTRY}front:$version" \
-        "BP_BUSYBOX_IMAGE=${REGISTRY}init:$version" "$@"
+    for _image_role in $ROLES; do
+        set -- "$(role_var "$_image_role")=${REGISTRY}$_image_role:$version" "$@"
+    done
+    env "BP_BUSYBOX_IMAGE=${REGISTRY}init:$version" "$@"
 }
 
 digest_of() { awk -v role="$1" '$1 == role { print $2 }' "$work/build/digests"; }
@@ -1133,6 +1133,7 @@ start_dir=$PWD
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 cd "$root"
 commit=$(git rev-parse HEAD) || die "This is not a git checkout."
+load_roles
 case $work in
     '') work=$root/.build/release/$version ;;
     *) work=$(from_start "$work") ;;

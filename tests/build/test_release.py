@@ -39,8 +39,10 @@ PLACEHOLDERS = ROOT / "images" / "init" / "rootfs" / "opt" / "bp" / "etc" / "pla
 
 VERSION = "1.2.3"
 NAME = "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-"
-ROLES = {"init": "init", "python-services": "event-router", "workspace": "workspace",
-         "front": "front"}
+# Each role image and the compose service (the bake target) that builds it, in the order of
+# build/check_images_lock.py's ROLES, which the script reads them from.
+ROLES = {"init": "init", "python-services": "event-router", "node-services": "memory",
+         "workspace": "workspace", "front": "front"}
 ARCHES = ("amd64", "arm64")
 DIGEST = {role: "sha256:" + hashlib.sha256(role.encode()).hexdigest() for role in ROLES}
 GUARDS = ("test_login_requires_totp", "test_all_paths_redirect_to_setup_before_complete")
@@ -97,7 +99,7 @@ for t, v in json.load(open(sys.argv[1])).items():
     print(t, v.get("containerimage.digest", "-"))' "$STUB/metadata.json" |
         while read -r t d; do
           [ "$d" = - ] && continue
-          case $t in event-router) r=python-services;; *) r=$t;; esac
+          case $t in event-router) r=python-services;; memory) r=node-services;; *) r=$t;; esac
           : > "$STUB/images/$d"; printf '%s\n' "$d" > "$STUB/tags/$r"
         done;;
       imagetools) for a in "$@"; do ref=$a; done
@@ -197,7 +199,7 @@ if [ "${1-}" = -m ] && [ "${2-}" = pytest ]; then
   printf "%s\t%s\n" "pytest" "$*" >> "$STUB/calls.log"
   env > "$STUB/env-pytest-$$.log"
   # What the tags named while the tests ran; and, when asked, another build moving one.
-  for r in init python-services workspace front; do
+  for r in init python-services node-services workspace front; do
     printf '%s %s\n' "$r" "$(cat "$STUB/tags/$r")" >> "$STUB/tested.log"
   done
   if [ -f "$STUB/pytest-moves-a-tag" ]; then cat "$STUB/pytest-moves-a-tag" > "$STUB/tags/front"; fi
@@ -527,10 +529,11 @@ def test_the_build_is_one_bake_of_every_role_image_for_both_platforms(world):
                  # since no scan reads one.
                  "--provenance=false", "--sbom=false"):
         assert word in bakes[0], word
-    assert bakes[0].endswith(" init event-router workspace front")
+    assert bakes[0].endswith(" " + " ".join(ROLES.values()))
     assert "--push" not in bakes[0] and "registry" not in bakes[0]
     env = "\n".join(p.read_text() for p in world.stub.glob("env-docker-*.log"))
     for role, var in (("init", "BP_INIT_IMAGE"), ("python-services", "BP_PYTHON_SERVICES_IMAGE"),
+                      ("node-services", "BP_NODE_SERVICES_IMAGE"),
                       ("workspace", "BP_WORKSPACE_IMAGE"), ("front", "BP_FRONT_IMAGE")):
         assert f"{var}={NAME}{role}:{VERSION}\n" in env
     assert [a for t, a in calls(world) if t == "stage"] == ["a2a-gateway", "event-router"]
@@ -928,7 +931,8 @@ def test_publish_with_both_pushes_signs_by_digest_and_drafts_the_release(world):
         assert f"/release/{asset}" in args, asset
     assert args.endswith("/signing/cosign.pub")
     sums = (world.work / "release" / "SHA256SUMS").read_text()
-    assert len(sums.splitlines()) == 13 and "  images.lock\n" in sums
+    # compose.yaml, its checksum, images.lock, licences.md, notes.md and one SBOM per image and platform.
+    assert len(sums.splitlines()) == 5 + len(ROLES) * len(ARCHES) and "  images.lock\n" in sums
     assert "latest" not in (world.stub / "calls.log").read_text()
     assert "Dry run" not in proc.stdout and "DRAFT release" in proc.stdout
     # No tag was made here: the tag appears when the owner publishes the draft.
@@ -942,7 +946,7 @@ def test_keyless_signing_names_the_identity_it_verifies(checked):
     assert proc.returncode == 0, proc.stderr
     signs = [a for t, a in calls(checked) if t == "cosign" and a.startswith(("sign", "verify"))]
     assert signs[0] == f"sign --yes {NAME}init@{DIGEST['init']}"
-    assert signs[4] == ("verify --certificate-identity owner@example.invalid "
+    assert signs[len(ROLES)] == ("verify --certificate-identity owner@example.invalid "
                         f"--certificate-oidc-issuer https://issuer.example.invalid "
                         f"{NAME}init@{DIGEST['init']}")
 
@@ -989,17 +993,20 @@ def test_a_registry_digest_that_differs_from_the_lock_stops_before_signing(check
 ALL_TAGS = " ".join(f"{NAME}{r}:{VERSION}" for r in ROLES)
 
 
+BEFORE_WORKSPACE = list(ROLES)[:list(ROLES).index("workspace")]
+
+
 def signed(roles) -> str:
     return " ".join(f"{NAME}{r}@{DIGEST[r]}" for r in roles)
 
 
 def test_a_signing_failure_names_the_pushed_tags_and_the_signatures_made(checked):
-    # Review of the follow-up, finding 5: init and python-services are signed, workspace fails.
+    # Review of the follow-up, finding 5: the roles before workspace are signed, workspace fails.
     (checked.stub / "cosign-fails-on").write_text("workspace")
     proc = publish_run(checked, "publish")
     assert proc.returncode == 1 and "cosign could not sign workspace" in proc.stderr
     assert f"already pushed: {ALL_TAGS}." in proc.stderr
-    assert f"Already signed: {signed(['init', 'python-services'])}" in proc.stderr
+    assert f"Already signed: {signed(BEFORE_WORKSPACE)}" in proc.stderr
     assert "No release was drafted" in proc.stderr and "Delete those tags and their" in proc.stderr
 
 
@@ -1106,7 +1113,7 @@ def test_a_lock_that_was_edited_after_the_checks_is_refused(checked):
 def test_the_sbom_is_named_after_the_image_not_the_path_it_was_scanned_at(world):
     assert run(world, "all").returncode == 0
     scans = [a for t, a in calls(world) if t == "syft" and a.startswith("scan")]
-    assert len(scans) == 8
+    assert len(scans) == len(ROLES) * len(ARCHES)
     for role in ROLES:
         for arch in ARCHES:
             rootfs = world.work / "rootfs" / role / arch
@@ -1155,7 +1162,7 @@ def test_the_scanners_get_no_setting_from_the_environment_and_no_cwd_config(worl
                      if p.read_text().split(" ", 1)[0] in ("rootfs", "dir", "scan")]
         cwds = {p.read_text().split(" ", 1)[1].strip() for p in scan_logs}
         listings = [(world.stub / p.name.replace("cwd-", "ls-")).read_text() for p in scan_logs]
-        assert envs and cwds and len(listings) == 8, tool
+        assert envs and cwds and len(listings) == len(ROLES) * len(ARCHES), tool
         for text in envs:
             for name, value in SCANNER_SETTINGS.items():
                 if name != "SYFT_CHECK_FOR_APP_UPDATE":
@@ -1164,7 +1171,7 @@ def test_the_scanners_get_no_setting_from_the_environment_and_no_cwd_config(worl
         for cwd in cwds:
             assert not cwd.startswith(str(world.repo)) and Path(cwd).name == "empty", (tool, cwd)
         # It was empty while each scan ran (the folder is gone once the script exits).
-        assert listings == [""] * 8, (tool, listings)
+        assert listings == [""] * len(listings), (tool, listings)
     for path in world.stub.glob("env-syft-*.log"):
         if (world.stub / path.name.replace("env-", "cwd-")).read_text().split()[0] != "scan":
             continue
@@ -1511,9 +1518,9 @@ def test_a_tag_moved_during_the_pushes_names_what_was_pushed_and_what_to_delete(
     (checked.stub / "push-moves-a-tag").write_text("workspace sha256:" + "e" * 64 + "\n")
     proc = publish_run(checked, "publish")
     assert proc.returncode == 1
-    assert pushed(checked) == [f"init {DIGEST['init']}", f"python-services {DIGEST['python-services']}"]
+    assert pushed(checked) == [f"{r} {DIGEST[r]}" for r in BEFORE_WORKSPACE]
     assert "nothing was pushed" not in proc.stderr
-    assert f"already pushed: {NAME}init:{VERSION} {NAME}python-services:{VERSION}" in proc.stderr
+    assert f"already pushed: {' '.join(f'{NAME}{r}:{VERSION}' for r in BEFORE_WORKSPACE)}" in proc.stderr
     assert "Delete those tags on ghcr.io" in proc.stderr
     assert not any(t in ("cosign", "gh") and a.startswith(("sign", "release create"))
                    for t, a in calls(checked))
@@ -1620,6 +1627,45 @@ def test_the_key_setting_must_be_a_file_or_a_key_service_never_key_material(chec
 def lib(*args, stdin: str | None = None):
     return subprocess.run([sys.executable, "-I", str(LIB), *args], input=stdin,
                           capture_output=True, text=True)
+
+
+# --- the role images come from one list (the fifth image, node-services) -----------------------
+
+def release_roles(compose: Path = ROOT / "compose.yaml") -> list[list[str]]:
+    proc = lib("roles", str(compose))
+    assert proc.returncode == 0, proc.stderr
+    return [line.split() for line in proc.stdout.splitlines()]
+
+
+def test_every_own_image_of_the_repo_is_a_release_role():
+    # A sixth image cannot be left out of the release again: every images/<role>/ folder and
+    # every BP_*_IMAGE key of dev.env must be a role the script builds, checks and publishes.
+    table = release_roles()
+    roles, variables = {r for r, _, _ in table}, {v for _, v, _ in table}
+    folders = {p.name for p in (ROOT / "images").iterdir() if p.is_dir()}
+    keys = set(re.findall(r"^(BP_[A-Z0-9_]*_IMAGE)=", (ROOT / "dev.env").read_text(), re.M))
+    assert folders - roles == set(), "images/ folders that are not release roles"
+    assert keys - variables == set(), "dev.env image keys that are not release roles"
+    # The fixture's roles and bake targets are the script's, in its order.
+    assert [(r, t) for r, _, t in table] == list(ROLES.items())
+
+
+def test_an_image_compose_builds_that_is_not_a_role_is_refused(tmp_path):
+    compose = tmp_path / "compose.yaml"
+    compose.write_text((ROOT / "compose.yaml").read_text().replace(
+        "\nservices:\n", "\nservices:\n  sixth:\n    build:\n      context: images/sixth\n", 1))
+    proc = lib("roles", str(compose))
+    assert proc.returncode == 1
+    assert "images/sixth is built by compose (sixth) but is not a role" in proc.stderr
+
+
+def test_a_role_no_compose_service_builds_is_refused(tmp_path):
+    compose = tmp_path / "compose.yaml"
+    compose.write_text((ROOT / "compose.yaml").read_text().replace(
+        "context: images/node-services", "context: images/elsewhere"))
+    proc = lib("roles", str(compose))
+    assert proc.returncode == 1
+    assert "the node-services image must be built by exactly one compose service" in proc.stderr
 
 
 @pytest.mark.parametrize("expression, permissive", [
