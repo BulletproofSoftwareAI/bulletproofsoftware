@@ -157,7 +157,7 @@ def test_the_bash_tools_pinned_shell_is_bash(stack):
     """The managed env pins CLAUDE_CODE_SHELL=/bin/bash (governance's secret-output rewrite needs
     bash or zsh; /bin/sh here is busybox ash): in the running terminal that path is a real bash
     5.3, not a link to busybox, and the managed file there says so. That Claude Code's Bash tool
-    then runs it needs a signed-in Claude Code (Task 4.6 row G6)."""
+    then runs it needs a signed-in Claude Code (Task 4.6 row G8)."""
     stack.wait_healthy()
     proc = stack.exec(SERVICE, ["/bin/sh", "-c", "[ -f /bin/bash ] && [ ! -L /bin/bash ] && "
                                 "[ -x /bin/bash ] && echo regular; "

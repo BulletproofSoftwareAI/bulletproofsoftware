@@ -609,7 +609,7 @@ the command makes it allow.
     m38-s44 showed /bin/sh here is busybox ash), so the Bash tool's shell must not rest on
     auto-detection. The hooks page says shell-form hooks run with `sh -c` on Linux, so it should
     not reach hooks; if it does, it names the image's own bash, and a lower file still cannot
-    choose the hook's shell. Unverified until Task 4.6 row G6 (it needs a signed-in Claude Code
+    choose the hook's shell. Unverified until Task 4.6 row G8 (it needs a signed-in Claude Code
     making a model call, which no container test can do): that the Bash tool runs `/bin/bash`.
   - `SHELL`: used by the Bash tool's auto-detection (bash or zsh only, otherwise a search for
     zsh then bash). The docs do not say an empty value is safe, so it is pinned to `/bin/sh`,
