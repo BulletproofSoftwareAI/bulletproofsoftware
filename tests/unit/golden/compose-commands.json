@@ -1269,7 +1269,7 @@
       },
       "entrypoint": null,
       "environment": {
-        "BP_GATEWAY_ALLOW": "bphome,memory,memory-dashboard",
+        "BP_GATEWAY_ALLOW": "bphome,memory,memory-dashboard,workspace",
         "BP_GATEWAY_FORWARD": "8180:11434",
         "BP_OLLAMA_URL": "",
         "BP_SERVICE": "ollama-relay"
@@ -1308,6 +1308,7 @@
         "user"
       ],
       "networks": {
+        "agent": null,
         "edge": null,
         "internal": null
       },

@@ -153,8 +153,9 @@ def place(cs, tmp_path):
     os.chmod(data, 0o700)
     p = Place(settings=None, seed=seed_dir / "settings.json", dir=data,
               target=data / "settings.json")
+    # The settings rules alone: no judge seed (judge_place, below, adds it).
     p.settings = cs.Settings(source=str(p.seed), target=str(p.target), uid=os.getuid(),
-                             owner=os.getuid())
+                             owner=os.getuid(), judge_source=None)
     p.write_seed(EXPECTED_SEED)
     return p
 
@@ -527,7 +528,9 @@ loader = importlib.machinery.SourceFileLoader("bp_claude_seed", sys.argv[1])
 spec = importlib.util.spec_from_loader("bp_claude_seed", loader)
 cs = importlib.util.module_from_spec(spec)
 loader.exec_module(cs)
-settings = cs.Settings(source=sys.argv[2], target=sys.argv[3], uid=os.getuid(), owner=os.getuid())
+# The driver (not the program) reads the judge seed's path from its environment.
+settings = cs.Settings(source=sys.argv[2], target=sys.argv[3], uid=os.getuid(), owner=os.getuid(),
+                       judge_source=os.environ.get("BP_TEST_JUDGE_SEED") or None)
 if sys.argv[4] == "die-before-rename":
     def die(*a, **k):
         os._exit(137)
@@ -1094,8 +1097,9 @@ def shipped():
 
 
 def test_the_seed_holds_exactly_what_this_slice_can_verify():
-    """statusLine and the two data directories, nothing else: no judge (waits for the relay,
-    #31), no compliance or memory entry (S11, S12), no MCP server, no hook."""
+    """statusLine and the two data directories, nothing else: no compliance or memory entry
+    (S11, S12), no MCP server, no hook. The judge is not a Claude Code setting: since Task 4.3
+    (2026-11-20) it is validation-gate's own config, from its own seed (the tests below)."""
     assert shipped() == EXPECTED_SEED
     assert list(shipped()) == ["statusLine", "env"]
     assert SEED.read_text(encoding="utf-8") == json.dumps(EXPECTED_SEED, indent=2) + "\n"
@@ -1232,3 +1236,414 @@ def test_the_seed_hash_is_what_the_container_suite_compares():
     the file it reads is this one."""
     assert hashlib.sha256(SEED.read_bytes()).hexdigest() == hashlib.sha256(
         (json.dumps(EXPECTED_SEED, indent=2) + "\n").encode()).hexdigest()
+
+
+# --- the judge's config (Task 4.3, 2026-11-20; spec M4, open call N15 a) ---------------------
+#
+# validation-gate at its locked tag (build/components/claude-seed.json, validation-gate--v0.3.12,
+# commit b2a0d39) reads every setting from the environment first, then from ONE JSON config file,
+# the first of $VALIDATION_GATE_CONFIG, <the gate's directory>/validation-gate.json and
+# ${CLAUDE_CONFIG_DIR:-~/.claude}/validation-gate/config.json (completion_claim_gate.py:84-158,
+# _load_config and _setting; the same copy in subagent_completion_gate.py). The keys this seed
+# sets, with the gate's defaults: OLLAMA_URL (:193, http://localhost:11434/api/generate, the full
+# generate URL the request is POSTed to, :2204; /api/tags, for the probe, is derived from it,
+# :1697-1702), OLLAMA_VERIFIER_MODEL (:200, llama3.2:3b; the subagent gate follows it unless
+# SUBAGENT_GATE_MODEL is set, subagent_completion_gate.py:368), VALIDATION_GATE_JUDGE (:246,
+# auto: Ollama when it answers and lists the model, else `claude -p` on the user's own login,
+# else a metered API only with VALIDATION_GATE_ALLOW_METERED, :2000-2049),
+# VALIDATION_GATE_ALLOW_METERED (:247, off) and VALIDATION_GATE_CLAUDE_CLI_CMD (:251, claude).
+# The model is home/bphome/models.py's, the one place the release names it.
+JUDGE_SEED = ROOTFS / "opt" / "bp" / "claude-seed" / "validation-gate-config.json"
+MODELS = REPO_ROOT / "home" / "bphome" / "models.py"
+JUDGE_TEMP = re.compile(r"^\.config\.json\.bp-claude-seed\.[0-9a-f]{16}\.tmp$")
+VALIDATION_GATE_COMMIT = "b2a0d3902461c820dc8ab0605061b89bb29f61a2"
+
+
+def judge_model() -> str:
+    loader = importlib.machinery.SourceFileLoader("bp_models_for_seed", str(MODELS))
+    spec = importlib.util.spec_from_loader("bp_models_for_seed", loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    rows = [model for component, model, _ in module.REQUIRED_MODELS
+            if component == "validation-gate"]
+    assert len(rows) == 1, module.REQUIRED_MODELS
+    return rows[0]
+
+
+EXPECTED_JUDGE_SEED = {
+    "VALIDATION_GATE_JUDGE": "auto",
+    "VALIDATION_GATE_ALLOW_METERED": False,
+    "OLLAMA_URL": "http://ollama-relay:8180/api/generate",
+    "OLLAMA_VERIFIER_MODEL": judge_model(),
+    "VALIDATION_GATE_CLAUDE_CLI_CMD": "claude",
+}
+
+
+@pytest.fixture()
+def judge_place(cs, place):
+    """place, with the judge's seed as well: the program as main() runs it, both files."""
+    judge_seed = place.seed.parent / "validation-gate-config.json"
+    judge_seed.write_text(json.dumps(EXPECTED_JUDGE_SEED))
+    os.chmod(judge_seed, 0o644)
+    place.settings = dataclasses.replace(place.settings, judge_source=str(judge_seed))
+    place.judge_seed = judge_seed
+    place.judge_dir = place.dir / "validation-gate"
+    place.judge = place.judge_dir / "config.json"
+    return place
+
+
+def judge_of(place):
+    return json.loads(place.judge.read_text(encoding="utf-8"))
+
+
+def judge_leftovers(place) -> list[str]:
+    return sorted(n for n in os.listdir(place.judge_dir) if n != "config.json")
+
+
+def test_the_judge_seed_names_the_relay_the_models_model_and_claude_p_as_fallback():
+    """The shipped seed: Ollama through the stack's relay (spec M4, N15 a), the model of
+    home/bphome/models.py (so the two cannot drift: change the model there and this fails until
+    the seed follows), auto (Ollama, else `claude -p`), no metered API, the claude CLI by name."""
+    shipped_judge = json.loads(JUDGE_SEED.read_text(encoding="utf-8"))
+    assert shipped_judge == EXPECTED_JUDGE_SEED
+    assert JUDGE_SEED.read_text(encoding="utf-8") == json.dumps(EXPECTED_JUDGE_SEED, indent=2) + "\n"
+    assert shipped_judge["OLLAMA_VERIFIER_MODEL"] == judge_model() == "gemma4:26b"
+    assert shipped_judge["OLLAMA_URL"] == "http://ollama-relay:8180/api/generate"
+    assert shipped_judge["VALIDATION_GATE_JUDGE"] == "auto"
+    assert shipped_judge["VALIDATION_GATE_ALLOW_METERED"] is False
+    assert shipped_judge["VALIDATION_GATE_CLAUDE_CLI_CMD"] == "claude"
+
+
+def test_the_judge_keys_were_read_at_the_locked_validation_gate():
+    """The key names and the config path above were read at validation-gate's locked commit;
+    models.py cites the same commit. A lock bump fails here until they are read again."""
+    plan = json.loads(SEED_PLAN.read_text())
+    gate = [p for p in plan["plugins"] if p["name"] == "validation-gate"]
+    assert [(p["tag"], p["commit"]) for p in gate] == [("validation-gate--v0.3.12",
+                                                        VALIDATION_GATE_COMMIT)]
+    assert f"bulletproof-validation-gate@{VALIDATION_GATE_COMMIT}:" in MODELS.read_text()
+
+
+def test_the_judge_seed_holds_no_secret_and_no_metered_backend():
+    """No secret-looking key or value, no key of a metered backend (the ruling: subscription
+    only), only scalar settings, and no command-valued key."""
+    shipped_judge = json.loads(JUDGE_SEED.read_text(encoding="utf-8"))
+    assert secret_findings(shipped_judge) == []
+    assert not [k for k in shipped_judge if "ANTHROPIC" in k or "OPENAI" in k or "GEMINI" in k]
+    assert all(isinstance(v, (str, bool)) for v in shipped_judge.values())
+    assert seed_commands(shipped_judge) == []
+
+
+def test_the_judge_seed_ships_as_data_and_the_program_accepts_it(cs):
+    assert JUDGE_SEED.is_file() and not JUDGE_SEED.is_symlink()
+    assert stat.S_IMODE(os.stat(JUDGE_SEED).st_mode) & 0o111 == 0
+    s = cs.Settings(judge_source=str(JUDGE_SEED), owner=os.stat(JUDGE_SEED).st_uid)
+    assert cs.read_judge_seed(s) == EXPECTED_JUDGE_SEED
+
+
+def test_the_judge_constants(cs):
+    """The judge's source and target are constants too, the target under TARGET's directory."""
+    s = cs.Settings()
+    assert s.judge_source == cs.JUDGE_SOURCE == "/opt/bp/claude-seed/validation-gate-config.json"
+    assert s.judge_target == cs.JUDGE_TARGET == "/data/claude/validation-gate/config.json"
+    assert (cs.JUDGE_DIR, cs.JUDGE_NAME, cs.DIR_MODE) == ("validation-gate", "config.json", 0o700)
+
+
+def test_the_judge_config_is_written_on_a_first_start(cs, judge_place, capsys):
+    """No file at all: both are written, each 0600; the judge's directory is made bp's 0700
+    whatever the umask; one stdout line names what each got."""
+    old = os.umask(0o277)
+    try:
+        rc, out, err = run(cs, judge_place, capsys)
+    finally:
+        os.umask(old)
+    assert (rc, err) == (0, ""), err
+    assert judge_place.user() == EXPECTED_SEED and judge_of(judge_place) == EXPECTED_JUDGE_SEED
+    st = os.lstat(judge_place.judge_dir)
+    assert stat.S_ISDIR(st.st_mode) and stat.S_IMODE(st.st_mode) == 0o700
+    assert st.st_uid == os.getuid()
+    jst = os.lstat(judge_place.judge)
+    assert stat.S_ISREG(jst.st_mode) and stat.S_IMODE(jst.st_mode) == 0o600
+    assert out.count("\n") == 1 and out.startswith("bp-claude-seed: ")
+    assert f"{judge_place.target}: added statusLine, env" in out
+    assert f"{judge_place.judge}: added VALIDATION_GATE_JUDGE, VALIDATION_GATE_ALLOW_METERED, " \
+           "OLLAMA_URL, OLLAMA_VERIFIER_MODEL, VALIDATION_GATE_CLAUDE_CLI_CMD" in out
+    assert "gemma4" not in out and "ollama-relay" not in out
+    assert judge_leftovers(judge_place) == [] and judge_place.leftovers() == ["validation-gate"]
+
+
+def test_the_judge_config_merge_keeps_user_values(cs, judge_place, capsys):
+    """bp's own judge settings (another Ollama, another model, a key of their own) are never
+    changed; only absent seed keys are added. The next start writes nothing: same bytes, inode
+    and mtime, and the line says nothing to add for both files."""
+    judge_place.judge_dir.mkdir(mode=0o700)
+    mine = {"OLLAMA_URL": "http://my-ollama:11434/api/generate", "OLLAMA_VERIFIER_MODEL": "x:1b",
+            "VALIDATION_GATE_JUDGE": "claude-cli", "SUBAGENT_GATE_SKIP_TYPES": "Explore"}
+    judge_place.judge.write_text(json.dumps(mine))
+    os.chmod(judge_place.judge, 0o600)
+    rc, out, err = run(cs, judge_place, capsys)
+    assert (rc, err) == (0, ""), err
+    got = judge_of(judge_place)
+    assert got == {**mine, "VALIDATION_GATE_ALLOW_METERED": False,
+                   "VALIDATION_GATE_CLAUDE_CLI_CMD": "claude"}
+    assert "VALIDATION_GATE_ALLOW_METERED, VALIDATION_GATE_CLAUDE_CLI_CMD" in out
+    assert "OLLAMA_URL" not in out and "OLLAMA_VERIFIER_MODEL" not in out
+    before, settings_before = snapshot(judge_place.judge), snapshot(judge_place.target)
+    rc, out, err = run(cs, judge_place, capsys)
+    assert (rc, err) == (0, "")
+    assert out == (f"bp-claude-seed: {judge_place.target}: nothing to add; "
+                   f"{judge_place.judge}: nothing to add\n")
+    assert snapshot(judge_place.judge) == before and snapshot(judge_place.target) == settings_before
+
+
+@pytest.mark.parametrize("mine", [None, False, True, 0, "", "off", [], {}, 1.5])
+def test_a_present_judge_key_is_never_changed(cs, judge_place, capsys, mine):
+    judge_place.judge_dir.mkdir(mode=0o700)
+    judge_place.judge.write_text(json.dumps({"OLLAMA_URL": mine}))
+    os.chmod(judge_place.judge, 0o600)
+    rc, _out, err = run(cs, judge_place, capsys)
+    assert (rc, err) == (0, "")
+    got = judge_of(judge_place)
+    assert got["OLLAMA_URL"] == mine and type(got["OLLAMA_URL"]) is type(mine)
+    assert {k: v for k, v in got.items() if k != "OLLAMA_URL"} == {
+        k: v for k, v in EXPECTED_JUDGE_SEED.items() if k != "OLLAMA_URL"}
+
+
+def test_a_deleted_judge_key_comes_back(cs, judge_place, capsys):
+    assert run(cs, judge_place, capsys)[0] == 0
+    got = judge_of(judge_place)
+    del got["OLLAMA_URL"]
+    judge_place.judge.write_text(json.dumps(got))
+    rc, out, _ = run(cs, judge_place, capsys)
+    assert rc == 0 and f"{judge_place.judge}: added OLLAMA_URL" in out
+    assert judge_of(judge_place) == EXPECTED_JUDGE_SEED
+
+
+def test_a_symlink_judge_config_is_refused_and_not_followed(cs, judge_place, capsys, tmp_path):
+    """A link in place of config.json: refused, the link and the file it names untouched. The
+    settings file was written first, so the one stderr line says so, and exit is 1."""
+    judge_place.judge_dir.mkdir(mode=0o700)
+    real = tmp_path / "elsewhere.json"
+    real.write_text('{"x": 1}')
+    judge_place.judge.symlink_to(real)
+    real_before = snapshot(real)
+    rc, out, err = run(cs, judge_place, capsys)
+    assert rc == 1 and out == "" and err.count("\n") == 1, (rc, out, err)
+    assert err.startswith(f"bp-claude-seed: {judge_place.target} was written (added statusLine, "
+                          "env), but then refused: ") and "symbolic link" in err, err
+    assert os.readlink(judge_place.judge) == str(real) and snapshot(real) == real_before
+    assert judge_place.user() == EXPECTED_SEED and judge_leftovers(judge_place) == []
+
+
+def test_a_judge_refusal_with_nothing_else_written_is_a_plain_refusal(cs, judge_place, capsys):
+    """settings.json already complete: the judge's refusal is the usual one line, refused."""
+    judge_place.write_user(EXPECTED_SEED)
+    judge_place.judge_dir.mkdir(mode=0o700)
+    judge_place.judge.write_text("{not json")
+    before = snapshot(judge_place.judge)
+    assert_refused(*run(cs, judge_place, capsys), "not valid JSON")
+    assert snapshot(judge_place.judge) == before and judge_leftovers(judge_place) == []
+
+
+def test_a_link_in_place_of_the_judge_directory_is_refused(cs, judge_place, capsys, tmp_path):
+    """The judge's directory is opened without following a link: a link to another directory
+    is refused, and nothing is made or written in the directory it names."""
+    judge_place.write_user(EXPECTED_SEED)
+    other = tmp_path / "other-dir"
+    other.mkdir(mode=0o700)
+    judge_place.judge_dir.symlink_to(other, target_is_directory=True)
+    assert_refused(*run(cs, judge_place, capsys), "not a directory")
+    assert os.listdir(other) == [] and os.path.islink(judge_place.judge_dir)
+
+
+def test_a_file_in_place_of_the_judge_directory_is_refused(cs, judge_place, capsys):
+    judge_place.write_user(EXPECTED_SEED)
+    judge_place.judge_dir.write_text("not a directory")
+    assert_refused(*run(cs, judge_place, capsys), "not a directory")
+    assert judge_place.judge_dir.read_text() == "not a directory"
+
+
+@pytest.mark.parametrize("mode, why", [(0o770, "writable by group or others"),
+                                       (0o720, "writable by group or others"),
+                                       (0o701, "open to others"), (0o705, "open to others"),
+                                       (0o755, "open to others")], ids=lambda v: str(v))
+def test_a_judge_directory_open_to_group_writes_or_others_is_refused(cs, judge_place, capsys,
+                                                                       mode, why):
+    """The same mode checks as TARGET's directory, and its mode is never changed."""
+    judge_place.write_user(EXPECTED_SEED)
+    judge_place.judge_dir.mkdir()
+    os.chmod(judge_place.judge_dir, mode)
+    try:
+        assert_refused(*run(cs, judge_place, capsys), why)
+        assert stat.S_IMODE(os.lstat(judge_place.judge_dir).st_mode) == mode
+    finally:
+        os.chmod(judge_place.judge_dir, 0o700)
+    assert not judge_place.judge.exists()
+
+
+def test_a_judge_directory_of_another_uid_is_refused(cs, judge_place):
+    judge_place.judge_dir.mkdir(mode=0o700)
+    s = dataclasses.replace(judge_place.settings, uid=os.getuid() + 1)
+    assert "is not owned by uid" in cs.check_directory(os.stat(judge_place.judge_dir), s)
+
+
+def test_an_existing_judge_directory_keeps_its_mode(cs, judge_place, capsys):
+    judge_place.judge_dir.mkdir()
+    os.chmod(judge_place.judge_dir, 0o750)
+    rc, _out, err = run(cs, judge_place, capsys)
+    assert (rc, err) == (0, "")
+    assert stat.S_IMODE(os.lstat(judge_place.judge_dir).st_mode) == 0o750
+    assert judge_of(judge_place) == EXPECTED_JUDGE_SEED
+
+
+@pytest.mark.parametrize("raw", [b'{"OLLAMA_URL": {"nested": 1}}', b'{"OLLAMA_URL": [1]}',
+                                 b'{"OLLAMA_URL": null}', b"[]", b"{", b'{"a": 1, "a": 2}'])
+def test_a_damaged_judge_seed_is_a_usage_error_and_nothing_is_written(cs, judge_place, capsys,
+                                                                       raw):
+    """Both seeds are read before anything is opened for writing: a damaged judge seed is exit
+    2 with one line, and neither file nor the judge's directory is made."""
+    judge_place.judge_seed.write_bytes(raw)
+    rc, out, err = run(cs, judge_place, capsys)
+    assert rc == 2 and out == "" and err.count("\n") == 1 and "seed" in err, (rc, out, err)
+    assert not judge_place.target.exists() and not judge_place.judge_dir.exists()
+
+
+def test_a_group_writable_judge_seed_is_refused(cs, judge_place, capsys):
+    os.chmod(judge_place.judge_seed, 0o664)
+    rc, _out, err = run(cs, judge_place, capsys)
+    assert rc == 2 and "read-only" in err and not judge_place.target.exists()
+
+
+def test_minus_zero_in_the_judge_config_is_never_rewritten(cs, judge_place, capsys):
+    judge_place.write_user(EXPECTED_SEED)
+    judge_place.judge_dir.mkdir(mode=0o700)
+    judge_place.judge.write_bytes(b'{"OLLAMA_VERIFIER_TIMEOUT_S": -0}')
+    before = snapshot(judge_place.judge)
+    assert_refused(*run(cs, judge_place, capsys), "-0")
+    assert snapshot(judge_place.judge) == before
+
+
+def test_the_judge_config_is_only_replaced_by_a_rename(cs, judge_place, capsys, monkeypatch):
+    """As for TARGET: the one open for writing in the judge's directory is a new temp file
+    named .config.json.bp-claude-seed.<16 hex>.tmp (O_CREAT|O_EXCL|O_NOFOLLOW), renamed onto
+    config.json; config.json itself is never opened for writing; both directories are opened
+    without following a link."""
+    judge_place.write_user(EXPECTED_SEED)
+    judge_place.judge_dir.mkdir(mode=0o700)
+    judge_place.judge.write_text('{"mine": 1}')
+    events = []
+    real_open, real_rename = os.open, os.rename
+    writes = os.O_WRONLY | os.O_RDWR | os.O_APPEND | os.O_TRUNC | os.O_CREAT
+
+    def spy_open(path, flags, mode=0o777, *, dir_fd=None):
+        fd = real_open(path, flags, mode, dir_fd=dir_fd)
+        events.append(("open", os.fspath(path), flags))
+        return fd
+
+    def spy_rename(src, dst, *, src_dir_fd=None, dst_dir_fd=None):
+        events.append(("rename", os.fspath(src), os.fspath(dst)))
+        return real_rename(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
+
+    monkeypatch.setattr(os, "open", spy_open)
+    monkeypatch.setattr(os, "rename", spy_rename)
+    rc, _out, err = run(cs, judge_place, capsys)
+    monkeypatch.undo()
+    assert (rc, err) == (0, "")
+    opened = [e for e in events if e[0] == "open" and e[2] & writes]
+    assert len(opened) == 1 and JUDGE_TEMP.match(opened[0][1]), events
+    assert opened[0][2] & os.O_EXCL and opened[0][2] & os.O_NOFOLLOW
+    assert [e for e in events if e[0] == "rename"] == [("rename", opened[0][1], "config.json")]
+    dirs = [e for e in events if e[0] == "open" and e[2] & os.O_DIRECTORY]
+    assert len(dirs) == 2 and all(e[2] & os.O_NOFOLLOW for e in dirs), events
+    assert judge_of(judge_place) == {"mine": 1, **EXPECTED_JUDGE_SEED}
+
+
+def test_a_kill_before_the_judge_rename_leaves_it_whole_and_the_next_start_resumes(judge_place,
+                                                                                    tmp_path):
+    """A real process dies just before the judge's rename (settings.json needs nothing, so
+    that is the only rename): config.json is byte for byte what it was, one complete 0600 temp
+    file is left beside it; the next start removes it and merges as usual."""
+    judge_place.write_user(EXPECTED_SEED)
+    judge_place.judge_dir.mkdir(mode=0o700)
+    judge_place.judge.write_text('{"mine": 1}')
+    os.chmod(judge_place.judge, 0o600)
+    before = snapshot(judge_place.judge)
+    driver = tmp_path / "driver.py"
+    driver.write_text(DRIVER)
+    argv = [sys.executable, "-I", "-B", str(driver), str(SCRIPT), str(judge_place.seed),
+            str(judge_place.target)]
+    # The driver, not the program, reads BP_TEST_JUDGE_SEED (-I ignores only PYTHON* variables).
+    env = {"PATH": "/usr/bin:/bin", "BP_TEST_JUDGE_SEED": str(judge_place.judge_seed)}
+    proc = subprocess.run([*argv, "die-before-rename"], capture_output=True, text=True,
+                          timeout=60, env=env)
+    assert proc.returncode == 137, proc.stderr
+    assert snapshot(judge_place.judge) == before
+    left = judge_leftovers(judge_place)
+    assert len(left) == 1 and JUDGE_TEMP.match(left[0]), left
+    tmp = judge_place.judge_dir / left[0]
+    assert stat.S_IMODE(os.lstat(tmp).st_mode) == 0o600
+    assert json.loads(tmp.read_text()) == {"mine": 1, **EXPECTED_JUDGE_SEED}
+    proc = subprocess.run([*argv, "normal"], capture_output=True, text=True, timeout=60, env=env)
+    assert (proc.returncode, proc.stderr) == (0, ""), proc.stderr
+    assert judge_leftovers(judge_place) == []
+    assert judge_of(judge_place) == {"mine": 1, **EXPECTED_JUDGE_SEED}
+
+
+def test_only_the_judge_configs_own_stale_temp_files_are_removed(cs, judge_place, capsys):
+    judge_place.judge_dir.mkdir(mode=0o700)
+    stale = judge_place.judge_dir / ".config.json.bp-claude-seed.0123456789abcdef.tmp"
+    stale.write_text("{partial")
+    keep = [judge_place.judge_dir / ".settings.json.bp-claude-seed.0123456789abcdef.tmp",
+            judge_place.judge_dir / ".config.json.bp-claude-seed.0123.tmp",
+            judge_place.judge_dir / "completion_gate.log"]
+    for k in keep:
+        k.write_text("keep")
+    rc, _out, err = run(cs, judge_place, capsys)
+    assert (rc, err) == (0, "")
+    assert not stale.exists() and all(k.exists() for k in keep)
+
+
+def test_a_second_start_is_refused_while_one_holds_the_lock_and_touches_no_judge_file(
+        judge_place, tmp_path):
+    """Start A pauses before its first rename with the lock held; start B is refused with one
+    line, makes no judge directory and writes nothing; A then completes both files."""
+    driver = tmp_path / "driver.py"
+    driver.write_text(DRIVER)
+    ready, go = tmp_path / "ready", tmp_path / "go"
+    env = {"PATH": "/usr/bin:/bin", "BP_TEST_JUDGE_SEED": str(judge_place.judge_seed)}
+    argv = [sys.executable, "-I", "-B", str(driver), str(SCRIPT), str(judge_place.seed),
+            str(judge_place.target)]
+    a = subprocess.Popen([*argv, "pause-before-rename", str(ready), str(go)],
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+    try:
+        for _ in range(400):
+            if ready.exists() or a.poll() is not None:
+                break
+            time.sleep(0.025)
+        assert ready.exists(), a.communicate(timeout=10)
+        b = subprocess.run([*argv, "normal"], capture_output=True, text=True, timeout=10, env=env)
+        assert_refused(b.returncode, b.stdout, b.stderr, "another")
+        assert not judge_place.judge_dir.exists()
+        go.touch()
+        out, err = a.communicate(timeout=10)
+    finally:
+        if a.poll() is None:
+            a.kill()
+            a.wait()
+    assert (a.returncode, err) == (0, ""), err
+    assert judge_place.user() == EXPECTED_SEED and judge_of(judge_place) == EXPECTED_JUDGE_SEED
+
+
+def test_the_image_build_checks_the_judge_seed_with_the_programs_own_reader():
+    """The same build step makes the judge's seed root 0644 (checked with stat) and reads it
+    with the program's own reader, so an image whose judge seed it would refuse cannot be
+    built."""
+    text = "\n".join(line for line in DOCKERFILE.read_text().splitlines()
+                     if not line.lstrip().startswith("#"))
+    flat = re.sub(r"\\\n", " ", text)
+    steps = [s for s in re.split(r"\n(?=[A-Z]+ )", flat) if s.startswith("RUN ")]
+    step = next((s for s in steps if "bp-claude-seed" in s), None)
+    assert step is not None, "no build step checks the seed"
+    for want in ("judge=/opt/bp/claude-seed/validation-gate-config.json", "read_judge_seed(",
+                 '"$(stat -c \'%u:%g:%a\' "$judge")" = "0:0:644"', 'chmod 0644 "$seed" "$judge"'):
+        assert want in step, want

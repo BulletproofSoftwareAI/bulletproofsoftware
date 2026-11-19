@@ -30,7 +30,10 @@ Every key comes from S0 facts claim 2, with that claim's corrections:
 from __future__ import annotations
 
 import json
+import os
 import re
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -44,6 +47,13 @@ MANAGED = ROOTFS / MANAGED_PATH.lstrip("/")
 SEEDED_MARKETPLACE = "/opt/bp/claude-seed/marketplace"
 # The egress service (Task 4.10): its gateway relays 8180 to the proxy's 3128 (compose.yaml).
 PROXY = "http://egress:8180"
+# Task 4.3 (2026-11-20; spec M4, open call N15 a): the one name a request goes to directly, not
+# through egress: the stack's Ollama relay, for validation-gate's judge. The judge is a hook
+# (python3, no env -i), so it meets this env; its requests use urllib with the environment's
+# proxies (validation-gate completion_claim_gate.py:1595-1598, judge_urlopen), and egress
+# answers a plain-HTTP request 405 (egress-proxy: CONNECT only). The workspace reaches nothing
+# directly but agent's members, so the name opens no way out.
+DIRECT = "ollama-relay"
 
 # Every settings key S0 facts claim 2 confirms, with the value type the docs give. The file may
 # hold only keys from this table. Nested keys are written with a dot.
@@ -142,6 +152,8 @@ EXPECTED = {
         "https_proxy": PROXY,
         "HTTP_PROXY": PROXY,
         "http_proxy": PROXY,
+        "NO_PROXY": DIRECT,
+        "no_proxy": DIRECT,
         **HOOK_ENV,
     },
     "hooks": {
@@ -362,6 +374,11 @@ def test_env_pins_updates_telemetry_and_the_proxy(settings):
       only the same name in a lower file. So pinning only HTTPS_PROXY would let a user's
       https_proxy win. A wrong value can only make requests fail: the workspace's networks are
       internal (open call 7, option a);
+    - (Task 4.3) NO_PROXY and no_proxy, both exactly ollama-relay: validation-gate's judge, a
+      hook that meets this env, reaches the stack's Ollama relay directly (agent), not through
+      egress, which refuses anything but CONNECT. Pinned in both names so a user's value can
+      neither drop it nor widen it; a wider value could only send traffic direct, which the
+      internal networks do not route;
     - (slice S6) HOOK_ENV: what a hook command meets before `env -i` clears it, pinned, so bp's
       settings `env` cannot choose the hook's shell (PATH) or load code into the shell or into
       /usr/bin/env (LD_PRELOAD, LD_LIBRARY_PATH, LD_AUDIT, BASH_ENV, ENV, SHELLOPTS with PS4).
@@ -376,7 +393,9 @@ def test_env_pins_updates_telemetry_and_the_proxy(settings):
         assert env[name] == "1", name
     for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
         assert env[name] == PROXY, name
-    assert "NO_PROXY" not in env and "no_proxy" not in env
+    # Task 4.3: NO_PROXY names the Ollama relay alone, in both spellings (Python reads either,
+    # the lowercase one winning), so a user's value cannot widen or drop it.
+    assert env["NO_PROXY"] == env["no_proxy"] == DIRECT
     for name, value in HOOK_ENV.items():
         assert env[name] == value, name
     # The spec's six (Task 4.7) are all there.
@@ -709,3 +728,38 @@ def test_the_image_users_cannot_write_it():
     for uid in ("7300", "7400", "7401"):
         assert uid in step, uid
     assert "-perm -0002" in step and "-perm -0020" in step
+
+
+def test_only_the_relay_is_reached_directly_and_everything_else_through_egress(settings,
+                                                                             monkeypatch):
+    """With the managed env's proxy variables as the whole environment, urllib's own
+    ProxyHandler (the default handler validation-gate's judge_urlopen keeps) sends the judge's
+    URL, the seed's http://ollama-relay:8180/api/generate, directly, and every other http or
+    https URL to egress. A control without NO_PROXY sends the relay through egress too (where
+    the proxy would answer 405), so the check is not vacuous."""
+    env = {k: v for k, v in settings["env"].items() if k.lower().endswith("_proxy")}
+    assert set(env) == {"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY",
+                        "no_proxy"}
+
+    def route(variables: dict, url: str) -> str:
+        for name in list(os.environ):
+            monkeypatch.delenv(name)
+        for name, value in variables.items():
+            monkeypatch.setenv(name, value)
+        req = urllib.request.Request(url)
+        handler = urllib.request.ProxyHandler()
+        opener = getattr(handler, f"{req.type}_open", None)
+        if opener is not None:
+            opener(req)
+        return req.host if req.host != urllib.parse.urlsplit(url).netloc else "direct"
+
+    egress = urllib.parse.urlsplit(PROXY).netloc
+    assert route(env, "http://ollama-relay:8180/api/generate") == "direct"
+    assert route(env, "http://ollama-relay:8180/api/tags") == "direct"
+    for url in ("https://api.anthropic.com/v1/messages", "http://bphome:8180/",
+                "http://memory:8180/", "http://ollama-relay.example:8180/api/generate",
+                "http://x-ollama-relay:8180/", "http://host.docker.internal:11434/api/tags",
+                "http://10.0.0.1:8180/"):
+        assert route(env, url) == egress, url
+    without = {k: v for k, v in env.items() if k.lower() != "no_proxy"}
+    assert route(without, "http://ollama-relay:8180/api/generate") == egress

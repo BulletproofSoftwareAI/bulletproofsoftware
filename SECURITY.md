@@ -213,6 +213,8 @@ The terminal runs Claude Code as `bp` in `bulletproofsoftware-workspace`, and th
 - Why accepted: Claude Code needs those hosts, and the install gate needs PyPI's JSON API (package files come from `files.pythonhosted.org`, which is not listed); the list is egress's (Task 4.10), not the terminal's.
 - What would close it: per-destination rules in egress, out of this slice.
 
+**The terminal reaches the Ollama relay (Task 4.3, 2026-11-20).** `compose.yaml` (`ollama-relay` on `agent`, `workspace` in its `BP_GATEWAY_ALLOW`) lets validation-gate's judge, and anything else run in the terminal, call Ollama's API through the relay, so the user's Ollama sees prompts from the agent (the judged claim and transcript excerpt, or whatever the agent sends); the relay forwards only to the user's own `BP_OLLAMA_URL` (off while it is empty), never a credential header, and opens no other route.
+
 **A command the secret-output guard rewrites does not run in the terminal (resolved by governance 0.3.9, Task 4.9).**
 
 - File: governance's `guards/secret_output_guard.py` (pinned in `components.lock`: b42d035, v0.3.9; 45de049, v0.3.8, until 2026-11-20), `WRAP_TEMPLATE`, line 51; `tests/container/test_workspace_guards.py::test_the_secret_rewrite_runs_and_redacts`.

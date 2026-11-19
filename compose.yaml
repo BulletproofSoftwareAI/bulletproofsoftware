@@ -586,17 +586,24 @@ services:
   # 2026-11-18, pending the owner's review; docs/design.md): front is Caddy alone, so the
   # relay that was front's third s6 longrun is the one service of this container. The relay
   # on 127.0.0.1:11434 inside it, reached only through its gateway's relay on :8180, by
-  # memory and memory-dashboard (http://ollama-relay:8180, a constant of their launchers)
-  # and by bphome, for its light. It holds no secret and keeps no state, so it mounts
-  # nothing. BP_OLLAMA_URL is the user's Ollama: http:// or https://, a host and a port, set
-  # in the file given to --env-file (no settings page); empty, the default, the relay is off
-  # and dials nothing. edge is its way out; host.docker.internal resolves as for bphome.
+  # memory and memory-dashboard (http://ollama-relay:8180, a constant of their launchers),
+  # by bphome, for its light, and since Task 4.3 (spec M4, open call N15 a) by workspace:
+  # validation-gate's judge in the terminal (the seed's validation-gate/config.json names
+  # http://ollama-relay:8180/api/generate). It holds no secret and keeps no state, so it
+  # mounts nothing. BP_OLLAMA_URL is the user's Ollama: http:// or https://, a host and a
+  # port, set in the file given to --env-file (no settings page); empty, the default, the
+  # relay is off and dials nothing (the judge then falls back to claude -p). edge is its way
+  # out; host.docker.internal resolves as for bphome. internal is where memory and
+  # memory-dashboard reach it, agent where workspace does: agent is internal, so it gives
+  # the relay no route out, and egress's gateway does not let the relay in. The gateway
+  # lets in only the addresses its four names resolve to, so egress and front, also on
+  # agent, get no answer from it.
   ollama-relay:
     <<: *python-service
     container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-ollama-relay
     user: "7109:7109"
-    environment: {BP_SERVICE: ollama-relay, BP_GATEWAY_FORWARD: "8180:11434", BP_GATEWAY_ALLOW: "bphome,memory,memory-dashboard", BP_OLLAMA_URL: "${BP_OLLAMA_URL:-}"}
-    networks: [edge, internal]
+    environment: {BP_SERVICE: ollama-relay, BP_GATEWAY_FORWARD: "8180:11434", BP_GATEWAY_ALLOW: "bphome,memory,memory-dashboard,workspace", BP_OLLAMA_URL: "${BP_OLLAMA_URL:-}"}
+    networks: [edge, internal, agent]
     extra_hosts: ["host.docker.internal:host-gateway"]
     depends_on: {<<: *after-init}
 
@@ -774,8 +781,9 @@ services:
   # read-only (approval-decisions, 7108:7108 0750); the hook counts a decision only from a
   # directory and a file bp cannot write. Which backend the hook uses is the image's
   # root-owned /usr/local/governance-lib/governance-approver.env, never a variable. agent is
-  # its only network: egress, its one way out, and front and bphome, which reach it. It waits
-  # for init and for claude-install to complete.
+  # its only network: egress, its one way out, front and bphome, which reach it, and since
+  # Task 4.3 ollama-relay, the judge's way to the user's Ollama (validation-gate's config,
+  # seeded by bp-claude-seed). It waits for init and for claude-install to complete.
   workspace:
     <<: *hardening
     image: ${BP_WORKSPACE_IMAGE:?use --env-file images.lock for a release or --env-file dev.env for a local build}
@@ -856,7 +864,8 @@ networks:
   # Task 4.10 (spec M4, section 2): the installer's way to egress, and the terminal's. Both
   # internal: a container on them reaches egress and nothing outside. install holds egress and
   # claude-install (Task 4.1); agent holds egress, the terminal (workspace) and the two halves
-  # of the front door that reach it, front and bphome (slice S9).
+  # of the front door that reach it, front and bphome (slice S9), and ollama-relay, which the
+  # terminal's judge reaches (Task 4.3, spec M4 open call N15 a).
   install:
     internal: true
   agent:

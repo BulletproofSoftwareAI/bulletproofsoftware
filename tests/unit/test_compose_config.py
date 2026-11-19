@@ -12,6 +12,7 @@ import json
 import os
 import re
 import subprocess
+import urllib.parse
 from pathlib import Path
 
 import pytest
@@ -443,8 +444,10 @@ def test_stores_only_on_internal_network():
         elif name == "ollama-relay":
             # M10's relay to the user's Ollama, in its own container since the merge of
             # Milestone 3: edge, its way out, and internal, where memory and
-            # memory-dashboard reach its gateway. Not work; nothing published.
-            assert nets == {"edge", "internal"}
+            # memory-dashboard reach its gateway; since Task 4.3 agent too, where the
+            # terminal's judge reaches it (spec M4, open call N15 a). Not work; nothing
+            # published.
+            assert nets == {"edge", "internal", "agent"}
             assert not spec.get("ports") and not spec.get("expose")
         elif name == "project-state":
             # The exporter: the home app's network and no other (S8; it was workspace).
@@ -615,10 +618,12 @@ def test_stores_not_reachable_from_host_config():
 # light). Each later slice adds its member here, with its reason. The merge of Milestone 2
 # (main 9c6f52f): ollama-relay, memory's one way to the user's Ollama (Task 2.2, M10; owner
 # ruling), is on edge and internal on main (SERVICE_NETWORKS pins both), so it is the fourth
-# member of OUTSIDE, exactly.
+# member of OUTSIDE, exactly. Task 4.3 (spec M4, open call N15 a): ollama-relay joins agent, so
+# the terminal's validation-gate judge reaches the user's Ollama through it; agent is internal,
+# so the relay gains no route out (JUDGE_ROUTE pins its allow list and networks).
 OUTSIDE = {"front", "bphome", "egress", "ollama-relay"}
 NETWORK_MEMBERS = {"install": {"egress", "claude-install"},
-                   "agent": {"egress", "workspace", "front", "bphome"}}
+                   "agent": {"egress", "workspace", "front", "bphome", "ollama-relay"}}
 
 
 def outside_access_violations(cfg: dict, raw: dict | None = None) -> list[str]:
@@ -1360,7 +1365,8 @@ LOOPBACK_PORTS = {"event-router": 8085, "a2a-gateway": 8100, "runtime-security":
 # panel's numbers, M11), and Caddy routes none of their paths, so front left their lists
 # with the home app (the merge of Milestone 3, 2026-11-18).
 # ollama-relay (M10, its own container since the same merge): memory and memory-dashboard,
-# which call Ollama through it, and bphome, which reads its health for the light.
+# which call Ollama through it, and bphome, which reads its health for the light; since Task
+# 4.3 workspace, whose validation-gate judge calls Ollama through it (spec M4, N15 a).
 # egress (Task 4.10): the terminal and the Claude Code installer (spec M4, Task 4.10), and
 # bphome first: its light reads the gateway's :8099, which the same list guards, and bphome
 # already has its own route out on edge (Task 3.3), so the relay gives it nothing new. front
@@ -1371,14 +1377,15 @@ REACH = {"event-router": ["front", "bphome", "a2a-gateway", "metrics-engine"],
          "metrics-engine": ["front", "bphome"], "compliance": ["front", "bphome"],
          "docs-portal": ["front", "bphome"], "memory": ["bphome"],
          "memory-dashboard": ["bphome"], "bphome": ["front"],
-         "ollama-relay": ["bphome", "memory", "memory-dashboard"],
+         "ollama-relay": ["bphome", "memory", "memory-dashboard", "workspace"],
          "egress": ["bphome", "workspace", "claude-install"]}
 # The networks of a service container when they are not internal alone: the home app also
 # asks the exporter (project-state) on work and, since Task 3.3, the user's Ollama through edge,
 # and since slice S9 the terminal's light on agent. The Ollama relay (M10) reaches the user's
-# Ollama through edge, and nothing on work; egress is the workspace's way out (Task 4.10).
+# Ollama through edge, and nothing on work, and is on agent for the terminal's judge (Task
+# 4.3); egress is the workspace's way out (Task 4.10).
 SERVICE_NETWORKS = {"bphome": {"edge", "internal", "work", "agent"},
-                    "ollama-relay": {"edge", "internal"},
+                    "ollama-relay": {"edge", "internal", "agent"},
                     "egress": {"edge", "install", "agent"}}
 # The one service container that holds no secret and keeps no state, so it mounts nothing
 # at all (the merge of Milestone 3): the Ollama relay reads no credential and sends none.
@@ -2556,6 +2563,72 @@ def test_workspace_secret_directory_is_its_own_and_empty():
         assert not [k for k in (spec.get("environment") or {}) if SECRETISH.search(k)]
 
 
+# --- Task 4.3: validation-gate's judge on the stack's Ollama relay ---------------------------
+
+# Spec M4, open call N15 (a): the terminal's validation-gate judge reaches the user's Ollama
+# through the stack's Ollama relay, workspace added to its callers, and never through egress
+# (Ollama is not on egress's list). stack-gateway lets a peer in only when its address is one
+# that a name of BP_GATEWAY_ALLOW resolves to (stack-gateway, Gateway.allowed), so the relay's
+# list is exactly these four names: egress and front, which share agent with it, are not on it
+# and get no answer. The relay joins exactly edge (its way out), internal (memory's and
+# memory-dashboard's) and agent (workspace's); agent and internal are internal networks, so
+# agent gives it no second way out, and egress's own list (EGRESS_ENV) does not name it.
+JUDGE_ROUTE_ALLOW = ["bphome", "memory", "memory-dashboard", "workspace"]
+JUDGE_ROUTE_NETWORKS = {"edge", "internal", "agent"}
+JUDGE_SEED = (REPO_ROOT / "images" / "workspace" / "rootfs" / "opt" / "bp" / "claude-seed"
+              / "validation-gate-config.json")
+
+
+def judge_route_violations(cfg: dict, raw: dict | None = None) -> list[str]:
+    """The relay's callers and networks are exactly the judge route's; workspace shares only
+    agent with it; nothing on either side sets an alias; egress's list never names the relay."""
+    out = []
+    relay = services(cfg).get("ollama-relay") or {}
+    env = relay.get("environment") or {}
+    allow = (env.get("BP_GATEWAY_ALLOW") or "").split(",")
+    if allow != JUDGE_ROUTE_ALLOW:
+        out.append(f"ollama-relay lets in {allow}, expected {JUDGE_ROUTE_ALLOW}")
+    if env.get("BP_GATEWAY_FORWARD") != "8180:11434":
+        out.append(f"ollama-relay relays {env.get('BP_GATEWAY_FORWARD')}, expected 8180:11434")
+    nets = relay.get("networks") or {}
+    if set(nets) != JUDGE_ROUTE_NETWORKS:
+        out.append(f"ollama-relay joins {sorted(nets)}, expected {sorted(JUDGE_ROUTE_NETWORKS)}")
+    workspace = services(cfg).get("workspace") or {}
+    for name, spec_nets in (("ollama-relay", nets), ("workspace", workspace.get("networks") or {})):
+        for net, opts in spec_nets.items():
+            if opts:
+                out.append(f"{name} sets {sorted(opts)} on {net}")
+    shared = set(workspace.get("networks") or {}) & set(nets)
+    if shared != {"agent"}:
+        out.append(f"workspace and ollama-relay share {sorted(shared)}, expected agent only")
+    if ((cfg.get("networks") or {}).get("agent") or {}).get("internal") is not True:
+        out.append("agent is not internal")
+    egress = ((services(cfg).get("egress") or {}).get("environment") or {})
+    if "ollama-relay" in (egress.get("BP_GATEWAY_ALLOW") or "").split(","):
+        out.append("egress lets ollama-relay in")
+    return out
+
+
+def test_the_judge_reaches_the_relay_and_nothing_else_new():
+    """The relay's allow list is exactly bphome, memory, memory-dashboard and workspace, its
+    networks exactly edge, internal and agent; egress's list and networks are unchanged; and
+    the URL the seed gives validation-gate is this relay's gateway (the compose service name
+    and the port its gateway listens on), so the seed and compose cannot drift apart."""
+    for cfg in (base(), merged()):
+        assert judge_route_violations(cfg) == []
+        relay = services(cfg)["ollama-relay"]
+        assert relay["environment"]["BP_GATEWAY_ALLOW"] == "bphome,memory,memory-dashboard,workspace"
+        assert set(relay["networks"]) == {"edge", "internal", "agent"}
+        assert services(cfg)["egress"]["environment"] == EGRESS_ENV
+        assert set(services(cfg)["egress"]["networks"]) == {"edge", "install", "agent"}
+        assert set(services(cfg)["workspace"]["networks"]) == {"agent"}
+    url = urllib.parse.urlsplit(json.loads(JUDGE_SEED.read_text(encoding="utf-8"))["OLLAMA_URL"])
+    listen = int(services(base())["ollama-relay"]["environment"]["BP_GATEWAY_FORWARD"].split(":")[0])
+    assert (url.scheme, url.hostname, url.port, url.path) == ("http", "ollama-relay", listen,
+                                                              "/api/generate")
+    assert url.hostname in services(base())
+
+
 # --- mutants that must stay killed ---------------------------------------------------
 
 # The exporter's health check lines in compose.yaml (M4 slice S8), the anchor of its mutants.
@@ -2580,6 +2653,7 @@ RULES = {
     "workspace": lambda cfg, raw: workspace_violations(cfg),
     "terminal-volumes": terminal_volume_violations,
     "approvals": approval_volume_violations,
+    "judge-route": judge_route_violations,
 }
 # The terminal's health check lines in compose.yaml (M4 slice S9), the anchor of its mutants.
 WORKSPACE_HEALTH = (
@@ -3056,10 +3130,32 @@ MUTANTS = [
     ("requests-host-bind", "  approval-requests: {}",
      "  approval-requests: {driver: local, driver_opts: {type: none, o: bind, device: /root}}",
      "volumes"),
-    ("front-leaves-agent", "    networks: [edge, internal, agent]\n",
-     "    networks: [edge, internal]\n", "outside"),
+    ("front-leaves-agent", "    networks: [edge, internal, agent]\n    # Caddy opens the port",
+     "    networks: [edge, internal]\n    # Caddy opens the port", "outside"),
     ("project-state-on-agent-beside-the-terminal", "    networks: [work]\n",
      "    networks: [work, agent]\n", "project-state"),
+    # Task 4.3 (spec M4, N15 a): the judge's route is the relay, for workspace, and opens
+    # nothing else: the relay lets in no other agent member, keeps its three networks, and
+    # egress never lets the relay in.
+    ("relay-allows-egress", 'BP_GATEWAY_ALLOW: "bphome,memory,memory-dashboard,workspace"',
+     'BP_GATEWAY_ALLOW: "bphome,memory,memory-dashboard,workspace,egress"', "judge-route"),
+    ("relay-allows-front", 'BP_GATEWAY_ALLOW: "bphome,memory,memory-dashboard,workspace"',
+     'BP_GATEWAY_ALLOW: "front,bphome,memory,memory-dashboard,workspace"', "judge-route"),
+    ("relay-drops-workspace", 'BP_GATEWAY_ALLOW: "bphome,memory,memory-dashboard,workspace"',
+     'BP_GATEWAY_ALLOW: "bphome,memory,memory-dashboard"', "judge-route"),
+    ("relay-leaves-agent", "    networks: [edge, internal, agent]\n    extra_hosts",
+     "    networks: [edge, internal]\n    extra_hosts", "judge-route"),
+    ("relay-joins-install", "    networks: [edge, internal, agent]\n    extra_hosts",
+     "    networks: [edge, internal, agent, install]\n    extra_hosts", "judge-route"),
+    ("relay-alias-on-agent", "    networks: [edge, internal, agent]\n    extra_hosts",
+     "    networks: {edge: {}, internal: {}, agent: {aliases: [egress]}}\n    extra_hosts",
+     "judge-route"),
+    ("workspace-joins-internal-for-the-judge", "    networks: [agent]\n",
+     "    networks: [agent, internal]\n", "judge-route"),
+    ("egress-allows-the-relay", 'BP_GATEWAY_ALLOW: "bphome,workspace,claude-install"',
+     'BP_GATEWAY_ALLOW: "bphome,workspace,claude-install,ollama-relay"', "judge-route"),
+    ("egress-allows-the-relay-egress-rule", 'BP_GATEWAY_ALLOW: "bphome,workspace,claude-install"',
+     'BP_GATEWAY_ALLOW: "bphome,workspace,claude-install,ollama-relay"', "egress"),
 ]
 
 

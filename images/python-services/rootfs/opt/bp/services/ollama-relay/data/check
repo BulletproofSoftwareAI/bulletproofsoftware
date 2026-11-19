@@ -26,7 +26,8 @@ import sys
 
 ENDPOINT = ("127.0.0.1", 11434)
 PATH = "/relay/status"
-LINES = {b"ollama-relay: on\n": "ollama-relay: ok: on, relaying for memory and memory-dashboard",
+LINES = {b"ollama-relay: on\n": ("ollama-relay: ok: on, relaying for memory, "
+                                 "memory-dashboard and workspace"),
          b"ollama-relay: off\n": ("ollama-relay: ok: off: no usable Ollama address is set "
                                   "(BP_OLLAMA_URL); memory and memory-dashboard run without "
                                   "Ollama")}

@@ -369,7 +369,8 @@ from S0 facts claim 2:
 Not in the file, on purpose: `hooks` and `allowManagedHooksOnly` (S6 adds them to this same
 object); `disableAllHooks` (never); `managedSourcesBehavior` (not in the facts file, and it works
 only from the highest-ranked source); `NO_PROXY` (a user value can only send traffic direct,
-which the internal networks do not route; pinning it now could block S12's memory MCP). The spec's
+which the internal networks do not route; pinning it now could block S12's memory MCP; since
+2026-11-20 it is pinned to `ollama-relay`, see "Task 4.3: validation-gate's judge on the relay"). The spec's
 Task 4.7 also lists an empty Anthropic key, auth token and base URL, and the hook-environment keys
 (`PYTHONPATH`, `BASH_ENV`, `ENV`, `SHELLOPTS`, `PS4`, `LD_PRELOAD`). They are left out here:
 - The effect of an empty `ANTHROPIC_BASE_URL` is not documented. Claude Code already refuses
@@ -1052,7 +1053,9 @@ The plugin sources were read at their `components.lock` commits, staged in
 
 - validation-gate's judge (`http://front:11434` and its model) waits for the relay (#31). In the
   spec it is validation-gate's `config.json`, not a key of `settings.json`, so it may need a
-  second target. Decide that with #31.
+  second target. Decide that with #31. **Done 2026-11-20**: a second target,
+  `/data/claude/validation-gate/config.json`, judge at `http://ollama-relay:8180/api/generate`
+  (see "Task 4.3: validation-gate's judge on the relay (2026-11-20)").
 - Compliance's and memory's hooks and MCP servers belong to S11 and S12. S7 adds no MCP server.
   context-guard's own `context-budget` server stays blocked by the empty `allowedMcpServers`
   (S4's note).
@@ -2667,3 +2670,116 @@ The staged guard, run offline (`stage_component.py governance` staged b42d035 in
   run as `/bin/bash -c "$CMD"` (GNU bash 3.2.57, macOS): exit 0, stdout `BOT=<redacted:bot-token>`,
   the value absent, stderr empty. Negative control: the same rewrite of `cat` on a missing file
   exits 1, so the command's own code is kept through the pipe.
+
+## Task 4.3: validation-gate's judge on the relay (2026-11-20)
+
+The gap lane 1 found (plan.md:999, Task 4.3: the seed provides "validation-gate's `config.json`,
+with the judge on the user's Ollama and `claude -p` as fallback"; a release blocker for Task 4.6
+row 3.1) is closed on `lane4/judge-config`. Spec N15 (a) decided the route: the stack's Ollama
+relay, with `workspace` added to its callers, not egress.
+
+### validation-gate's facts (validation-gate--v0.3.12, b2a0d39, staged with `build/stage_component.py`)
+
+All in `completion_claim_gate.py` unless named:
+
+- Settings come from the environment first, then from one JSON config file (`_setting`, :155-158):
+  the first that exists of `$VALIDATION_GATE_CONFIG`, `<the gate's directory>/validation-gate.json`
+  and `${CLAUDE_CONFIG_DIR:-~/.claude}/validation-gate/config.json` (`_load_config`, :101-146,
+  candidates at :107-109). The file is opened with `O_NOFOLLOW` (:112) and ignored when it is not
+  a regular file, is group- or world-writable (:123) or is over 64 KiB; booleans become "1"/"0",
+  strings and numbers strings, anything else is dropped. `subagent_completion_gate.py:291` holds
+  the same copy.
+- The judge's URL: `OLLAMA_URL`, default `http://localhost:11434/api/generate` (:193). It is the
+  full generate URL, POSTed to as is (:2204); the probe's `/api/tags` is derived from it
+  (`_ollama_tags_url`, :1697-1702). The model: `OLLAMA_VERIFIER_MODEL`, default `llama3.2:3b`
+  (:200); the subagent gate follows it unless `SUBAGENT_GATE_MODEL` is set
+  (`subagent_completion_gate.py:368`). `config.example.json:4-5` shows the generate URL and
+  `gemma4:26b`.
+- The fallback: `VALIDATION_GATE_JUDGE`, default `auto` (:246): Ollama when it answers (2 s probe,
+  :264) and lists the model, else the claude CLI (`VALIDATION_GATE_CLAUDE_CLI_CMD`, default
+  `claude`, :251; `claude -p` on the user's own login, metered keys scrubbed, `_claude_cli_argv`
+  :1907, `_judge_child_env` :1745), else a metered API only with `VALIDATION_GATE_ALLOW_METERED`
+  (:247, off) (`resolve_judge`, :1998-2049).
+- Requests go through `judge_urlopen` (:1595-1599): urllib's default handlers, so the
+  environment's proxies apply. The hooks are `python3 "${CLAUDE_PLUGIN_ROOT}/completion_claim_gate.py"`
+  and `.../subagent_completion_gate.py` with no `env -i` (`hooks/hooks.json:9,20`), so they meet
+  the managed `env`, `http_proxy=http://egress:8180` included, and egress answers a plain-HTTP
+  request 405 (`egress-proxy`, CONNECT only). Hence the managed `NO_PROXY` below.
+
+Nothing stopped the work: the config can name `http://ollama-relay:8180`.
+
+### The route
+
+- `compose.yaml`: `ollama-relay` joins `agent` (networks `[edge, internal, agent]`) and its
+  `BP_GATEWAY_ALLOW` is `bphome,memory,memory-dashboard,workspace`. `workspace` stays on `agent`
+  only: joining `internal` would put the terminal beside the stores.
+- How the gateway matches a caller (`stack-gateway:928-943`, `Gateway.allowed`): it resolves each name of
+  its list with `getaddrinfo` at each connection and lets a peer in only if its address equals
+  one of the results (loopback always). egress and front share `agent` with the relay but are not
+  on its list, so they get no answer; no container can forge its address (all capabilities
+  dropped, `NET_RAW` included).
+- No new way out: `agent` is `internal: true`, egress's list stays `bphome,workspace,claude-install`
+  (the relay is not on it), and the relay dials only `BP_OLLAMA_URL`, never an address a stack
+  name resolves to (`ollama-relay`, `Relay.target`, `STACK_NAMES`, which already names every
+  `agent` member). `ollama-relay`'s `ALLOW` constant and its log and light line name workspace.
+- The managed `env` gains `NO_PROXY` and `no_proxy`, both exactly `ollama-relay`, so the judge
+  (and only requests to that name) go direct rather than to egress. Measured offline with the
+  staged gate and the seeded config (a loopback stub standing for the relay, `NO_PROXY` set to it,
+  `http_proxy` a dead port): `backend ollama, verdict PASS`, the stub saw `GET /api/tags` and
+  `POST /api/generate` with model `gemma4:26b`; the control without `NO_PROXY` got `backend null`,
+  "Ollama not running at ...", and the stub saw nothing.
+
+### The seed
+
+- `images/workspace/rootfs/opt/bp/claude-seed/validation-gate-config.json` (root 0644, checked by
+  the Dockerfile's seed step with `stat` and `read_judge_seed`): `VALIDATION_GATE_JUDGE` `auto`,
+  `VALIDATION_GATE_ALLOW_METERED` `false`, `OLLAMA_URL` `http://ollama-relay:8180/api/generate`,
+  `OLLAMA_VERIFIER_MODEL` `gemma4:26b` (home/bphome/models.py's row, the one place the model is
+  named), `VALIDATION_GATE_CLAUDE_CLI_CMD` `claude`.
+- `bp-claude-seed` merges it into `/data/claude/validation-gate/config.json` after
+  `settings.json`, in the same run, by the same rules: constant source and target, absent keys
+  added and present ones never changed, no link followed (file and directory), temp file and
+  rename, the directory lock on `/data/claude` covering both files, stale temps of each file
+  removed at the next start. One difference: the directory `validation-gate` is made bp's 0700
+  when missing (validation-gate makes the same directory 0700 for its state). The judge's seed
+  must be flat (strings, numbers, booleans). Both seeds are read before anything is written; the
+  first refusal ends the run; when `settings.json` was written and the judge's file is then
+  refused, the one stderr line says so. The stdout line joins both reports with `; `. PR 44's
+  fixes are untouched (surrogates, -0, big integers, the lock, TooDeep).
+
+### Tests
+
+- `tests/unit/test_claude_seed.py`: `EXPECTED_JUDGE_SEED` (its model read from models.py), the
+  pin of the gate's commit, no secret or metered key, the constants, first start (umask 0277),
+  merge and no-overwrite for the new target, deleted keys, links (file and directory), a file in
+  place of the directory, the directory's mode checks, a damaged judge seed, -0, rename-only
+  writes, a kill before the judge's rename and the resume, stale temps by name, the lock, and the
+  Dockerfile step. The existing settings tests run with `judge_source=None`, unchanged.
+- `tests/unit/test_compose_config.py`: `judge_route_violations` (rule `judge-route`) and
+  `test_the_judge_reaches_the_relay_and_nothing_else_new` (allow list exactly the four names,
+  networks exactly edge, internal and agent, egress unchanged, the seed's URL is the relay's
+  gateway); `REACH`, `SERVICE_NETWORKS` and `NETWORK_MEMBERS` updated; nine new mutants; the
+  `front-leaves-agent` anchor made unique.
+- `tests/unit/test_managed_settings.py`: `NO_PROXY`/`no_proxy` pinned, and urllib's own
+  `ProxyHandler` sends the judge's URL direct and every other name to egress (control: without
+  `NO_PROXY` the relay goes to egress too). `tests/unit/test_ollama_relay.py`: `ALLOW`, the log
+  and light lines, the compose environment and networks.
+- Goldens: `regen.py --i-reviewed-the-diff`; per file, only `BP_GATEWAY_ALLOW` gains `workspace`
+  and `networks` gains `agent` for ollama-relay.
+- Container (written, NOT run): `tests/container/test_terminal.py::test_the_judge_reaches_ollama_through_the_relay_and_nothing_new`
+  (a stub Ollama on edge, as `test_memory.py`'s roundtrip runs one; the image's validation-gate
+  with the seeded config resolves `ollama` and gets PASS; egress and a stranger on agent get no
+  answer from the relay; the relay none from egress; the terminal resolves no internal service;
+  egress's list is the repository's). `test_workspace_settings.py` checks the judge's seed and
+  file; `test_memory.py`'s expected log lines name workspace.
+- Mutants, each applied to the product file and the named tests run (all 21 killed): the relay's
+  list without workspace or with egress; the relay off agent; workspace on internal; the relay's
+  `ALLOW` without workspace; another model in the seed, or in models.py alone; the seed's URL
+  through egress; `VALIDATION_GATE_JUDGE` ollama (no fallback); a merge that overwrites; the judge
+  directory opened following links, or without its mode check, or left with the umask's mode;
+  judge temps never cleaned; the judge file opened without `O_NOFOLLOW`; nested seed values; a
+  refusal after the settings write reported as untouched; the judge seed read after the write;
+  `NO_PROXY` dropped, or widened to `*`; the Dockerfile's judge check removed.
+- Not checked here: Claude Code passing the managed `env` to plugin hooks is the repository's
+  existing assumption (S6, `HOOK_ENV`), proved live only at Task 4.6; the container test is not
+  run.
