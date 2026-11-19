@@ -132,8 +132,8 @@ def test_status_prints_what_health_collect_returns_and_nothing_else(home, monkey
 
 
 def test_the_live_collector_is_the_one_the_app_serves_with(secrets_dir, monkeypatch):
-    """serve() builds Collector(default_sources(store, project), store); so does bp status,
-    from the same secrets directory."""
+    """serve() builds Collector(default_sources(store, project, ...), store); so does bp
+    status, from the same secrets directory, without the Memory panel's cache."""
     monkeypatch.setenv("BP_HOME_SECRETS", str(secrets_dir))
     made = []
     real = probes.default_sources
@@ -147,10 +147,20 @@ def test_the_live_collector_is_the_one_the_app_serves_with(secrets_dir, monkeypa
     assert isinstance(collector, Collector) and len(made) == 1
     assert isinstance(made[0][0], SecretStore)
     assert [s.key for s in collector.sources] == [s.key for s in real(*made[0])]
-    assert sorted(light for s in collector.sources for light in s.lights) == sorted(
-        spec.name for spec in lights_module.LIGHTS)
+    # Every light of the page is filled; pull request 39's outcomes source fills the
+    # System view's panel, not a light (probes.py: "Two sources fill no light").
+    filled = [light for s in collector.sources for light in s.lights]
+    names = {spec.name for spec in lights_module.LIGHTS}
+    assert sorted(light for light in filled if light in names) == sorted(names)
+    from bphome import outcomes
+    assert [light for light in filled if light not in names] == [outcomes.KEY]
     source = (REPO_ROOT / "home" / "bphome" / "app.py").read_text()
-    assert "collector = Collector(default_sources(store, project), store)" in source
+    # Since pull request 39 the app also hands default_sources its panels' caches; the
+    # lights' sources are the same with or without them (probes.default_sources).
+    assert ("collector = Collector(default_sources(store, project, outcomes=outcomes, "
+            "memory=memory_cache),") in source
+    assert "return Collector(default_sources(store, ProjectCache()), store)" in (
+        REPO_ROOT / "home" / "bphome" / "status.py").read_text()
     assert 'SecretStore(os.environ.get("BP_HOME_SECRETS", "/secrets/bphome"))' in source
     assert 'SecretStore(os.environ.get("BP_HOME_SECRETS", "/secrets/bphome"))' in (
         REPO_ROOT / "home" / "bphome" / "status.py").read_text()
