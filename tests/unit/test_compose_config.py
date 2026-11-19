@@ -1188,6 +1188,11 @@ def test_volume_mounts_file_matches_init():
 # a row whose service is not profile-gated, still breaks the rule; a row nothing uses fails
 # too. The backups volume has no service of its own: only rows of this table write it.
 TOOLS_PROFILE = "tools"
+# Task 8.1: the profile of the upgrade command, whose one-shots back the data up before
+# firststart migrates it. Its rows below are exceptions on the same terms: profile-gated
+# one-shots, never started by a plain `docker compose up`.
+UPGRADE_PROFILE = "upgrade"
+EXCEPTION_PROFILES = ([TOOLS_PROFILE], [UPGRADE_PROFILE])
 # The tools' group (volume-owners: backups 7000 7020 2770); only tools carry it.
 BACKUP_GID = "7020"
 _PART = "writes its part of a backup into the backups volume, as the uid that owns the data"
@@ -1236,6 +1241,21 @@ VOLUME_WRITER_EXCEPTIONS: dict[str, list[tuple[str, str]]] = {
     "restore-stores-qdrant": [("backups", "marks each collection it has loaded")],
     "restore-stores": [("backups", "removes the unpacked parts when the restore is complete")],
     "archive": [("backups", "bp archive put stores an archive the owner copies in")],
+    # Task 8.1, the profile upgrade: the same exporters, in front of firststart.
+    "pre-upgrade-begin": [("backups", "opens the pre-upgrade run, or one with nothing to do")],
+    "pre-upgrade-init": [("backups", _PART)],
+    "pre-upgrade-postgres": [("backups", _PART)],
+    "pre-upgrade-qdrant": [("backups", _PART)],
+    "pre-upgrade-event-router": [("backups", _PART)],
+    "pre-upgrade-bphome": [("backups", _PART)],
+    "pre-upgrade-workspace": [("backups", _PART)],
+    "pre-upgrade-metrics-engine": [("backups", _PART)],
+    "pre-upgrade-runtime-security": [("backups", _PART)],
+    "pre-upgrade-compliance": [("backups", _PART)],
+    "pre-upgrade-memory": [("backups", _PART)],
+    "pre-upgrade": [("backups", "writes pre-upgrade-<old>.tar.zst from the parts"),
+                    ("state", "records /state/pre-upgrade/<old>, the backup firststart needs "
+                              "before it migrates; as uid 7000, the state volume's owner")],
 }
 # Volumes with no long-running writer: /work (the terminal's user, Milestone 4) and the
 # backups volume (tools only).
@@ -1246,6 +1266,16 @@ def tools() -> dict:
     """The model with the tools profile enabled: every service, the one-shots of bp
     backup, bp restore and bp doctor included."""
     return config("compose.yaml", COMPOSE_PROFILES=TOOLS_PROFILE)
+
+
+def upgrading() -> dict:
+    """The model of the upgrade command (Task 8.1): the stack and the profile upgrade."""
+    return config("compose.yaml", COMPOSE_PROFILES=UPGRADE_PROFILE)
+
+
+def profiled() -> dict:
+    """Every service of compose.yaml: both profiles enabled."""
+    return config("compose.yaml", COMPOSE_PROFILES=f"{TOOLS_PROFILE},{UPGRADE_PROFILE}")
 
 
 def volume_writer_violations(cfg: dict, raw: dict | None = None) -> list[str]:
@@ -1266,9 +1296,9 @@ def volume_writer_violations(cfg: dict, raw: dict | None = None) -> list[str]:
         for name in writers:
             spec = services(cfg)[name]
             if vol in [v for v, _why in VOLUME_WRITER_EXCEPTIONS.get(name, [])]:
-                if spec.get("profiles") != [TOOLS_PROFILE]:
+                if spec.get("profiles") not in EXCEPTION_PROFILES:
                     out.append(f"{name} writes {vol} as an exception but is not behind the "
-                               f"{TOOLS_PROFILE} profile")
+                               f"{TOOLS_PROFILE} or the {UPGRADE_PROFILE} profile")
                 if spec.get("restart") != "no":
                     out.append(f"{name} writes {vol} as an exception but is not a one-shot")
             else:
@@ -1328,21 +1358,23 @@ def test_volume_owners_match_each_writer():
         assert len(writers) == 1, (vol, writers)
         assert services(cfg)[writers[0]]["user"] == f"{uid}:{gid}", (vol, writers[0])
     assert owners["postgres-data"][2] == "0700", "initdb needs PGDATA at 0700"
-    # The same rule as violations, on both models: with the tools profile the only extra
-    # writers are the named rows, and every row is in use.
-    assert volume_writer_violations(cfg) == []
-    assert volume_writer_violations(tools()) == []
-    used = {(n, v.get("source")) for n, sp in services(tools()).items()
+    # The same rule as violations, on every model: with the tools profile, the upgrade
+    # profile (Task 8.1) or both, the only extra writers are the named rows, and every row
+    # is in use.
+    every = profiled()
+    for model in (cfg, tools(), upgrading(), every):
+        assert volume_writer_violations(model) == []
+    used = {(n, v.get("source")) for n, sp in services(every).items()
             for v in sp.get("volumes") or [] if not v.get("read_only")}
     for name, rows_ in VOLUME_WRITER_EXCEPTIONS.items():
-        assert name in services(tools()) and name not in services(cfg), name
+        assert name in services(every) and name not in services(cfg), name
         for vol, why in rows_:
             assert (name, vol) in used, f"the exception {name} -> {vol} is not in use"
             assert why.strip(), (name, vol)
         # An excepted writer of a service's volume runs as that volume's own uid:gid.
         for vol, _why in rows_:
             if vol != "backups":
-                assert services(tools())[name]["user"] == ":".join(owners[vol][:2]), name
+                assert services(every)[name]["user"] == ":".join(owners[vol][:2]), name
 
 
 def test_firststart_is_the_init_image_running_the_store_steps():
@@ -1391,6 +1423,58 @@ def test_state_volume_has_one_writer_and_the_init_image_owns_it():
     assert premade in dockerfile, "the init image does not pre-create the marker directory"
     assert dockerfile.index("volume-owners creates") < dockerfile.index(premade) \
         < dockerfile.index("\nUSER 7000:7000\n")
+
+
+UPGRADE_CHAIN = {"pre-upgrade-begin", "pre-upgrade"}
+
+
+def test_first_start_waits_for_the_pre_upgrade_backup_only_by_choice():
+    """Task 8.1: firststart depends on pre-upgrade, the end of the backup taken before an
+    upgrade, as an optional dependency: compose waits for it when the upgrade command
+    names the profile and leaves it out of a plain `up` (a required dependency on a
+    profiled service makes that `up` an invalid project). firststart does not trust the
+    order: it refuses older data without the backup's record (tests/unit/test_migrations.py).
+    No other service of `up` waits for a one-shot of the profile."""
+    for cfg in (base(), merged(), upgrading()):
+        dep = services(cfg)["firststart"]["depends_on"]["pre-upgrade"]
+        assert dep == {"condition": "service_completed_successfully", "required": False}
+    up_names = set(services(base()))
+    assert not {n for n in up_names if n.startswith("pre-upgrade")}
+    profiled_names = set(services(upgrading())) - up_names
+    assert profiled_names >= UPGRADE_CHAIN
+    for name, spec in services(upgrading()).items():
+        if name == "firststart" or name in profiled_names:
+            continue
+        assert not set(spec.get("depends_on") or {}) & profiled_names, name
+    for name in profiled_names:
+        spec = services(upgrading())[name]
+        assert spec["profiles"] == [UPGRADE_PROFILE] and spec["restart"] == "no", name
+    # The chain: init, then pre-upgrade-begin, then each exporter, then pre-upgrade.
+    assert services(upgrading())["pre-upgrade-begin"]["depends_on"] == {
+        "init": {"condition": DONE, "required": True}}
+    exporters = profiled_names - UPGRADE_CHAIN
+    assert set(services(upgrading())["pre-upgrade"]["depends_on"]) == exporters
+    for name in exporters:
+        assert services(upgrading())[name]["depends_on"]["pre-upgrade-begin"]["condition"] == DONE
+
+
+def test_the_upgrade_profile_reads_and_records_in_the_state_volume_as_its_owner():
+    """Task 8.1: pre-upgrade-begin reads /state/version, read-only; pre-upgrade writes the
+    record of its backup into /state/pre-upgrade, as uid 7000, the volume's owner (a named
+    exception). Everything else about the state volume is as `up` has it."""
+    cfg = upgrading()
+    assert state_mount_violations(cfg) == []
+    users = {n: (v["target"], bool(v.get("read_only")))
+             for n, s in services(cfg).items() for v in s.get("volumes") or []
+             if v.get("source") == "state"}
+    assert users == {"firststart": ("/state", False), "init": ("/mnt/volumes/state", True),
+                     "bphome": ("/state/firststart", True), "pre-upgrade-begin": ("/state", True),
+                     "pre-upgrade": ("/state", False)}
+    commands = {"pre-upgrade-begin": ["upgrade", "begin"], "pre-upgrade": ["upgrade", "backup"]}
+    for name, command in commands.items():
+        assert services(cfg)[name]["user"] == "7000:7000"
+        assert services(cfg)[name]["command"] == command
+        assert services(cfg)[name]["entrypoint"] == ["/opt/bp/bin/bp"]
 
 
 def relay_mount_violations(cfg: dict, raw: dict | None = None) -> list[str]:
@@ -1568,7 +1652,9 @@ DONE, HEALTHY = "service_completed_successfully", "service_healthy"
 # own row (step B, call 10 d).
 DEPENDS = {
     "init": {},
-    "firststart": {"init": DONE, "postgres": HEALTHY, "qdrant": HEALTHY},
+    # Task 8.1: and the pre-upgrade backup, an optional dependency (only the profile upgrade
+    # has the service; test_first_start_waits_for_the_pre_upgrade_backup_only_by_choice).
+    "firststart": {"init": DONE, "postgres": HEALTHY, "qdrant": HEALTHY, "pre-upgrade": DONE},
     "postgres": {"init": DONE},
     "qdrant": {"init": DONE},
     "valkey": {"init": DONE},
@@ -2022,8 +2108,12 @@ def state_mount_violations(cfg: dict, raw: dict | None = None) -> list[str]:
             if v.get("source") != "state":
                 continue
             got = (v.get("target"), bool(v.get("read_only")), (v.get("volume") or {}).get("subpath"))
+            # Task 8.1, the profile upgrade: pre-upgrade-begin reads the data's version, and
+            # pre-upgrade records the backup it made (VOLUME_WRITER_EXCEPTIONS).
             want = {"firststart": ("/state", False, None),
-                    "init": ("/mnt/volumes/state", True, None)}.get(
+                    "init": ("/mnt/volumes/state", True, None),
+                    "pre-upgrade-begin": ("/state", True, None),
+                    "pre-upgrade": ("/state", False, None)}.get(
                         name, ("/state/firststart", True, "firststart"))
             if got != want:
                 out.append(f"{name} mounts state as {got}, expected {want}")
@@ -2259,6 +2349,13 @@ MUTANTS = [
      "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-archive\n",
      "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-archive\n"
      "    profiles: []\n    restart: unless-stopped\n", "writers"),
+    # Task 8.1: the same for the profile upgrade; pre-upgrade-begin needs no other one-shot,
+    # so without its profile it is still a valid compose file.
+    ("pre-upgrade-begin-outside-the-profile",
+     "    profiles: [upgrade]\n"
+     "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-pre-upgrade-begin\n",
+     "    profiles: []\n"
+     "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-pre-upgrade-begin\n", "writers"),
     # front (anchored on its Caddy comment: #39's ollama-relay is on edge and internal too).
     ("backups-written-by-a-service", "    networks: [edge, internal]\n    # Caddy opens the port",
      "    networks: [edge, internal]\n    volumes:\n      - {type: volume, source: backups, "

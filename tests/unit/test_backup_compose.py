@@ -28,13 +28,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import backup_env  # noqa: E402
 from test_compose_config import (BACKUP_GID, REPO_ROOT, SECRETISH, VENDOR_IMAGES,  # noqa: E402
-                                 base, config, entry_strings, read_table, services,
-                                 strings_of, tmpfs_paths, tools, volume_writer_violations)
-from test_compose_golden import TOOL_SERVICES  # noqa: E402
+                                 base, config, entry_strings, profiled, read_table, services,
+                                 strings_of, tmpfs_paths, tools, upgrading,
+                                 volume_writer_violations)
+from test_compose_golden import TOOL_SERVICES, UPGRADE_SERVICES  # noqa: E402
 
+# Task 8.1: the profile upgrade's one-shots are held to every rule of this file, as tools.
+ONE_SHOTS = TOOL_SERVICES | UPGRADE_SERVICES
+PROFILE = {**{n: "tools" for n in TOOL_SERVICES}, **{n: "upgrade" for n in UPGRADE_SERVICES}}
 DOCTOR_USER = "7021:7021"
-POSTGRES_TOOLS = {"backup-postgres", "restore-stores-postgres"}
-NETWORKED = POSTGRES_TOOLS | {"backup-qdrant", "restore-stores-qdrant"}
+POSTGRES_TOOLS = {"backup-postgres", "restore-stores-postgres", "pre-upgrade-postgres"}
+NETWORKED = POSTGRES_TOOLS | {"backup-qdrant", "restore-stores-qdrant", "pre-upgrade-qdrant"}
 # The tools that mount secrets, and exactly how: (target, read-only, subpath). Every other
 # tool mounts none. Each row is an exception to "a service mounts only its own secrets
 # directory" (test_init_mounts_secrets_read_write_and_others_read_only_subpaths), with why.
@@ -53,32 +57,44 @@ SECRET_MOUNTS = {
     # The bind-mount check reads the mount table, not the volume: doctor's uid is in no
     # group and can read no file of it (tests/container/test_backup.py).
     "doctor": ("/secrets", True, None),
+    # Task 8.1: the profile upgrade's exporters are the same blocks as the three above.
+    "pre-upgrade-init": ("/secrets", True, None),
+    "pre-upgrade-postgres": ("/secrets/postgres", True, "postgres"),
+    "pre-upgrade-qdrant": ("/secrets/firststart", True, "firststart"),
 }
 
 
 def tool_services(cfg: dict | None = None) -> dict[str, dict]:
-    cfg = cfg or tools()
-    return {name: spec for name, spec in services(cfg).items() if name in TOOL_SERVICES}
+    """The one-shots of the tools and upgrade profiles, from the model with both."""
+    cfg = cfg or profiled()
+    return {name: spec for name, spec in services(cfg).items() if name in ONE_SHOTS}
 
 
 def test_the_tools_are_behind_the_profile_and_never_started_by_up():
-    assert not set(services(base())) & TOOL_SERVICES
-    assert set(tool_services()) == TOOL_SERVICES
+    assert not set(services(base())) & ONE_SHOTS
+    assert set(tool_services()) == ONE_SHOTS
+    assert set(tool_services(tools())) == TOOL_SERVICES
+    assert set(tool_services(upgrading())) == UPGRADE_SERVICES
     for name, spec in tool_services().items():
-        assert spec["profiles"] == ["tools"], name
+        assert spec["profiles"] == [PROFILE[name]], name
         assert spec["restart"] == "no", name
         assert not spec.get("healthcheck"), name
         assert not spec.get("ports") and not spec.get("expose"), name
-    # No service of the stack waits for a tool, so `up` never pulls one in.
+    # No service of the stack waits for a tool, so `up` never pulls one in. firststart
+    # waits for pre-upgrade only as an optional dependency (Task 8.1; test_compose_config.py,
+    # test_first_start_waits_for_the_pre_upgrade_backup_only_by_choice).
     for name, spec in services(base()).items():
-        assert not set(spec.get("depends_on") or {}) & TOOL_SERVICES, name
+        deps = spec.get("depends_on") or {}
+        assert not set(deps) & TOOL_SERVICES, name
+        assert [d for d in deps if d in UPGRADE_SERVICES] == (
+            ["pre-upgrade"] if name == "firststart" else []), name
 
 
 @pytest.mark.parametrize("files", [("compose.yaml",), ("compose.yaml", "compose.test.yaml")])
 def test_every_tool_is_hardened(files):
     """test_every_service_is_hardened and test_no_host_mounts_or_docker_socket, on the tools."""
-    cfg = config(*files, COMPOSE_PROFILES="tools")
-    assert set(tool_services(cfg)) == TOOL_SERVICES
+    cfg = config(*files, COMPOSE_PROFILES="tools,upgrade")
+    assert set(tool_services(cfg)) == ONE_SHOTS
     for name, spec in tool_services(cfg).items():
         assert not spec.get("privileged"), name
         assert not spec.get("cap_add"), name
@@ -105,7 +121,8 @@ def test_every_tool_is_hardened(files):
 
 
 def test_the_test_override_never_pulls_a_tool_on_an_own_image():
-    merged = config("compose.yaml", "compose.test.yaml", COMPOSE_PROFILES="tools")
+    merged = config("compose.yaml", "compose.test.yaml", COMPOSE_PROFILES="tools,upgrade")
+    assert set(tool_services(merged)) == ONE_SHOTS
     init_image = services(merged)["init"]["image"]
     for name, spec in tool_services(merged).items():
         if name in POSTGRES_TOOLS:
@@ -142,6 +159,7 @@ def test_the_tools_group_is_carried_by_the_tools_alone():
         assert [(m["target"], bool(m.get("read_only"))) for m in mounts] == [("/backups", False)], name
         assert spec["user"].split(":")[0] != "0", name
     assert volume_writer_violations(tools()) == []
+    assert volume_writer_violations(upgrading()) == []
     # 7009-7019 were another lane's while Task 8.2 was built (plan Task 8.2 note); pull
     # request 39 made them secret groups. A tool holds one only as restore-init, which has
     # every secret group to give each secret back its group; no tool runs as one.
@@ -186,7 +204,7 @@ def test_the_secret_mounts_of_the_tools_are_the_named_ones():
             # backup-init reads /secrets as its owner (uid 7000) and needs no group; no
             # other tool has a secret group.
             assert added == set(), (name, added)
-    assert set(SECRET_MOUNTS) <= TOOL_SERVICES
+    assert set(SECRET_MOUNTS) <= ONE_SHOTS
 
 
 def test_no_secret_is_in_a_tool_s_environment_or_argv():
@@ -513,7 +531,7 @@ def test_the_postgres_scripts_are_pinned_to_the_store_s_image_and_documented():
     text = (REPO_ROOT / "compose.yaml").read_text()
     assert text.count(f"image: {VENDOR_IMAGES['postgres']}") == 3
     for name in POSTGRES_TOOLS:
-        spec = services(tools())[name]
+        spec = services(profiled())[name]
         assert spec["user"] == services(base())["postgres"]["user"], name
         script = spec["entrypoint"][2]
         assert "set -x" not in script and "PGPASSWORD" not in script, name

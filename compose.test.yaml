@@ -69,6 +69,29 @@ services:
     pull_policy: never
   doctor:
     pull_policy: never
+  # Task 8.1: the upgrade profile's one-shots on the init image (all but pre-upgrade-postgres).
+  pre-upgrade-begin:
+    pull_policy: never
+  pre-upgrade-init:
+    pull_policy: never
+  pre-upgrade-qdrant:
+    pull_policy: never
+  pre-upgrade-event-router:
+    pull_policy: never
+  pre-upgrade-bphome:
+    pull_policy: never
+  pre-upgrade-workspace:
+    pull_policy: never
+  pre-upgrade-metrics-engine:
+    pull_policy: never
+  pre-upgrade-runtime-security:
+    pull_policy: never
+  pre-upgrade-compliance:
+    pull_policy: never
+  pre-upgrade-memory:
+    pull_policy: never
+  pre-upgrade:
+    pull_policy: never
   event-router:
     pull_policy: never
   a2a-gateway:

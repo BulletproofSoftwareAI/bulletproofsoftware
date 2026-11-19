@@ -19,9 +19,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import backup_env  # noqa: E402,F401  (puts the init image's lib on the path)
 from bpbackup import layout, table  # noqa: E402
 from bpbackup.table import Row, TableError  # noqa: E402
-from test_compose_config import (BACKUP_GID, ETC, base, read_table, services,  # noqa: E402
-                                 tools)
-from test_compose_golden import TOOL_SERVICES  # noqa: E402
+from test_compose_config import (BACKUP_GID, ETC, base, profiled, read_table,  # noqa: E402
+                                 services, tools, upgrading)
+from test_compose_golden import TOOL_SERVICES, UPGRADE_SERVICES  # noqa: E402
 
 TABLE_FILE = ETC / "backup-table"
 BEGIN = {"condition": "service_completed_successfully", "required": True}
@@ -207,6 +207,33 @@ def test_every_saved_row_has_its_one_shots_as_the_volume_s_owner():
     # Exactly these tools, the ones the goldens pin; no other service is in the profile.
     assert expected == TOOL_SERVICES
     assert set(services(cfg)) - set(services(base())) == TOOL_SERVICES
+
+
+def test_the_pre_upgrade_exporters_are_the_backup_exporters_under_another_name():
+    """Task 8.1: before firststart migrates older data, the Task 8.2 exporters run
+    unattended (profile upgrade). Each pre-upgrade-<row> is its backup-<row> block with
+    three keys changed: its name, its profile, and pre-upgrade-begin in place of
+    backup-begin. pre-upgrade waits for every one of them, as backup does."""
+    cfg = upgrading()
+    whole = profiled()
+    saved = [r for r in rows() if r.saved]
+    expected = {"pre-upgrade-begin", "pre-upgrade"}
+    for row in saved:
+        name = f"pre-upgrade-{row.service}"
+        expected.add(name)
+        mine, theirs = dict(services(cfg)[name]), dict(whole["services"][f"backup-{row.service}"])
+        assert mine.pop("profiles") == ["upgrade"] and theirs.pop("profiles") == ["tools"]
+        assert mine.pop("container_name").endswith(f"-{name}")
+        theirs.pop("container_name")
+        deps, old = mine.pop("depends_on"), dict(theirs.pop("depends_on"))
+        old["pre-upgrade-begin"] = old.pop("backup-begin")
+        assert deps == old, row
+        assert mine == theirs, row
+    assert set(services(cfg)["pre-upgrade"]["depends_on"]) == {
+        f"pre-upgrade-{r.service}" for r in saved}
+    assert all(dep == BEGIN for dep in services(cfg)["pre-upgrade"]["depends_on"].values())
+    assert expected == UPGRADE_SERVICES
+    assert set(services(cfg)) - set(services(base())) == UPGRADE_SERVICES
 
 
 def test_the_one_shots_run_bp_with_the_commands_cli_py_names():
