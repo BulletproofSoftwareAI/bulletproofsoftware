@@ -157,8 +157,14 @@ def test_governance_venv_imports_offline_and_is_found_without_a_variable():
     prefix, yaml_version, _numpy = proc.stdout.split()
     assert prefix in ("/usr/local/governance-venv", "/opt/bp/governance/venv"), proc.stdout
     assert yaml_version == "6.0.3", proc.stdout
+    # Every name pip and setuptools install (the package, its dist-info, the bin/pip* scripts,
+    # pkg_resources, _distutils_hack and its .pth); not 'pip*', which also matches pydantic's
+    # own pydantic/experimental/pipeline.py and its bytecode.
+    installers = ("-name pip -o -name 'pip-*' -o -name pip3 -o -name 'pip3.*' "
+                  "-o -name setuptools -o -name 'setuptools-*' -o -name pkg_resources "
+                  "-o -name _distutils_hack -o -name distutils-precedence.pth")
     proc = terminal(image, ["/bin/sh", "-c",
-                            "find /opt/bp/governance \\( -name 'pip*' -o -name 'setuptools*' \\) "
+                            f"find /opt/bp/governance \\( {installers} \\) "
                             "-print; find /opt/bp/governance ! -type l \\( ! -user 0 -o -perm -0002 "
                             "-o -perm -0020 \\) -print; readlink /usr/local/governance-venv"])
     assert proc.returncode == 0, proc.stderr
@@ -185,7 +191,7 @@ def claude_code():
     try:
         stack.up()
         stack.wait_healthy()
-        run = stack.run("claude-install", [], timeout_s=1800)
+        run = stack.run("claude-install", [], timeout_s=1800, aliases=True)
         assert run.returncode == 0, run.stdout + run.stderr
         yield stack
     finally:
@@ -197,7 +203,28 @@ INSTALL_AND_LIST = r"""
 import json, os, subprocess, sys
 env = {"PATH": "/usr/bin:/bin", "HOME": "/home/bp", "CLAUDE_CONFIG_DIR": "/data/claude",
        "LANG": "C.UTF-8"}
-out = {"net": sorted(os.listdir("/sys/class/net")), "uid": os.getuid(),
+def network():
+    # Every interface but lo that is up (IFF_UP in its flags; one whose flags cannot be read
+    # counts as up), and every route: IPv4 lines of /proc/net/route, IPv6 routes not on lo.
+    up = []
+    names = sorted(os.listdir("/sys/class/net"))
+    for name in names:
+        if name == "lo" or not os.path.isdir(os.path.join("/sys/class/net", name)):
+            continue  # bonding_masters is the bonding driver's control file, no interface
+        try:
+            flags = int(open(os.path.join("/sys/class/net", name, "flags")).read(), 16)
+        except (OSError, ValueError):
+            flags = 1
+        if flags & 1:
+            up.append(name)
+    routes = [line for line in open("/proc/net/route").read().splitlines()[1:] if line.strip()]
+    try:
+        v6 = open("/proc/net/ipv6_route").read().splitlines()
+    except FileNotFoundError:
+        v6 = []
+    routes += [line for line in v6 if line.split() and line.split()[-1] != "lo"]
+    return {"interfaces": names, "up": up, "routes": routes}
+out = {"net": network(), "uid": os.getuid(),
        "credentials": os.path.exists("/data/claude/.credentials.json")}
 first = subprocess.run(["/opt/bp/libexec/bp-claude-plugins"], capture_output=True, text=True)
 out["first"] = [first.returncode, first.stdout, first.stderr]
@@ -219,19 +246,29 @@ def offline_install(claude_code):
     return json.loads(proc.stdout)
 
 
-def last_json(stdout: str):
-    lines = [line for line in stdout.splitlines() if line.strip()]
-    return json.loads(lines[-1])
+def whole_json(stdout: str):
+    """Claude Code 2.1.317 prints `plugin list --json` as one indented array: the whole of
+    stdout is the document (its last line alone is "]")."""
+    return json.loads(stdout)
 
 
 @pytest.mark.live
 def test_plugin_install_offline(offline_install):
-    """With no network interface but loopback and no sign-in, bp-claude-plugins exits 0: the
+    """With no network but loopback and no sign-in, bp-claude-plugins exits 0: the
     marketplace add and each of the six installs exited 0 (it stops at the first that does not),
     the marketplace named bulletproof is the seed's directory, and a second run (the next
-    terminal start) exits 0 too."""
+    terminal start) exits 0 too.
+
+    "No network" is judged by what can carry a packet, not by the names in /sys/class/net: a
+    `--network none` container on Docker Desktop's kernel also lists bonding_masters (a file)
+    and the kernel's fallback tunnel devices (erspan0, gre0, gretap0, ip6_vti0, ip6gre0,
+    ip6tnl0, ip_vti0, sit0, tunl0), all down (measured 2026-11-18, docs/m4-test-rules.md).
+    So: no interface but lo is up, and there is no route (no IPv4 route, no IPv6 route off
+    lo). A container with a real network has an up eth0 and a route, and fails here."""
     found = offline_install
-    assert found["net"] == ["lo"], found["net"]
+    net = found["net"]
+    assert "lo" in net["interfaces"], net
+    assert (net["up"], net["routes"]) == ([], []), net
     assert found["uid"] == 7400
     assert found["credentials"] is False
     rc, out, err = found["first"]
@@ -253,7 +290,7 @@ def test_six_plugins_installed(offline_install):
     found = offline_install
     rc, out, err = found["list"]
     assert rc == 0, out + err
-    entries = last_json(out)
+    entries = whole_json(out)
     mine = {e["id"]: e for e in entries if e["id"].endswith("@bulletproof")}
     assert set(mine) == {f"{n}@bulletproof" for n in locked()}, sorted(mine)
     assert len(entries) == 6, [e["id"] for e in entries]
@@ -281,7 +318,10 @@ def sha(path):
 out = {}
 first = subprocess.run(["/opt/bp/libexec/bp-claude-plugins"], capture_output=True, text=True)
 out["install"] = first.returncode
-entries = json.loads([l for l in claude("plugin", "list", "--json")[1].splitlines() if l.strip()][-1])
+# The whole answer (claude() keeps only the last 2000 characters; the list is longer).
+listing = subprocess.run(["/usr/local/bin/claude", "plugin", "list", "--json"], env=env,
+                         capture_output=True, text=True, stdin=subprocess.DEVNULL)
+entries = json.loads(listing.stdout)
 e = next(x for x in entries if x["id"] == "validation-gate@bulletproof")
 folder = e.get("readFromFolder") or e["installPath"]
 out["loads_from"] = folder

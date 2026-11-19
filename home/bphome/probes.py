@@ -11,13 +11,21 @@ that container's gateway, GET /healthz/services on <service>:8099, whose one ent
 gateway's verdict (the current child, the service's own check and the relay probe, the
 same verdict as that container's Docker health check), or, while the service is down, red
 with the gateway's restart count and last exit; no answer within the cap is "not
-reachable". The front light asks
-GET /healthz/front through Caddy, which only bphome answers. The workspace light is
+reachable". When the kernel killed the service for memory (Task 2.11), the gateway's reason
+says "out of memory" and its note keeps the count and the time; the light passes them on and
+its fix line says to give Docker more memory. The home app's own light, bphome, is the same
+request to its own gateway, on loopback (Milestone 3, slice S1). The front light asks
+GET /healthz/front on front:8080, which Caddy, alone in the front container since that
+slice, answers itself. The workspace light is
 the project-state exporter's authenticated summary request (project.py), which also
 fills the current-project band. The first-start light is not a container: it reads the
 store steps' markers that firststart writes (/state/firststart/<name>.done, plan
-Revision 7 call 5) through front's read-only mount of that directory, and is green only
+Revision 7 call 5) through bphome's read-only mount of that directory, and is green only
 when every store step this release ships is marked done (plan Revision 8, step A).
+The ollama light (Task 3.5) is not part of the stack: health.py runs the setup form's
+address check on the address setup stored, under a cap of its own.
+Two sources fill no light: metrics-engine's outcomes for the System view's panel
+(outcomes.py) and, in the running app, the Memory panel's (memory.py, Task 2.2).
 
 Each probe keeps its own time limits under the collector's 4 s cap, reads at most
 64 KiB, and returns Results; the collector turns an exception into a red light.
@@ -36,7 +44,8 @@ import pg8000.native
 from .collector import ProbeError, Result, Source
 from .lights import LIGHTS
 
-__all__ = ["ProbeError", "default_sources", "firststart_source", "front_source",
+__all__ = ["FRONT_HEALTH", "ProbeError", "SELF", "default_sources", "firststart_source",
+           "front_source",
            "gateway_source", "gateway_target", "postgres_source", "qdrant_source",
            "valkey_source"]
 
@@ -208,12 +217,26 @@ def qdrant_source(store, host: str = "qdrant", port: int = 6333) -> Source:
 
 # The lights whose probe is their own code above or in project.py; every other light is a
 # service container read through its gateway.
-OWN_PROBES = ("first-start", "postgres", "qdrant", "valkey", "workspace", "front")
+OWN_PROBES = ("first-start", "postgres", "qdrant", "valkey", "workspace", "front", "ollama")
 GATEWAY_HEALTH_PORT = 8099
+# How the gateway's last exit begins when the kernel killed the service for memory (Task 2.11).
+OUT_OF_MEMORY = "out of memory"
+# This app's own service, and so its own container's gateway (Milestone 3, slice S1).
+SELF = "bphome"
+
+
+def out_of_memory_fix(service: str) -> str:
+    """The fix line of a service light whose service ran out of memory."""
+    return (f"Docker ran out of memory for {service}. Give Docker more memory (Docker Desktop: "
+            f"Settings, Resources, Memory limit), then run docker compose up -d {service}")
 
 
 def gateway_target(service: str) -> tuple[str, int]:
-    """Where a service container's gateway answers health: its compose name, :8099."""
+    """Where a service container's gateway answers health: its compose name, :8099. The
+    app's own gateway is asked on loopback: it lets in only the names in its
+    BP_GATEWAY_ALLOW (front) and loopback, and the app is its child, not a peer."""
+    if service == SELF:
+        return "127.0.0.1", GATEWAY_HEALTH_PORT
     return service, GATEWAY_HEALTH_PORT
 
 
@@ -239,7 +262,13 @@ def gateway_source(store, service: str, host: str | None = None,
         for entry in services:
             if (isinstance(entry, dict) and entry.get("name") == service
                     and all(isinstance(entry.get(k), str) for k in ("state", "reason"))):
-                return {service: Result(entry["state"], entry["reason"])}
+                # Task 2.11: the gateway's last exit says the kernel killed the service for
+                # memory; the reason already says "out of memory", the fix says what to do.
+                last_exit = entry.get("last_exit")
+                fix = (out_of_memory_fix(service)
+                       if entry["state"] != "green" and isinstance(last_exit, str)
+                       and last_exit.startswith(OUT_OF_MEMORY) else None)
+                return {service: Result(entry["state"], entry["reason"], fix)}
         error = report.get("error")
         if isinstance(error, str):
             return {service: Result("red", f"{service}: {error[:300]}")}
@@ -250,13 +279,14 @@ def gateway_source(store, service: str, host: str | None = None,
 
 # --- first start ----------------------------------------------------------------------
 
-# front's read-only mount of the state volume's marker directory (compose.yaml, front).
+# bphome's read-only mount of the state volume's marker directory (compose.yaml, bphome).
 FIRSTSTART_MARKS = "/state/firststart"
 # The store steps the init image of the same release runs, by the runner's name for each
 # (images/init/rootfs/opt/bp/lib/firststart-stores/NN-<name>.sh; tests/unit/test_bphome.py
 # pins the two equal). First start is complete for this image version only when each has
 # its marker, so an image that adds a step reads red until first start has run it.
-FIRSTSTART_STEPS: tuple[str, ...] = ("postgres-health-role", "qdrant-health-collection")
+FIRSTSTART_STEPS: tuple[str, ...] = ("postgres-health-role", "qdrant-health-collection",
+                                     "memory-postgres", "process-knowledge-collection")
 
 
 def _marked(marks: str, name: str) -> bool:
@@ -265,6 +295,18 @@ def _marked(marks: str, name: str) -> bool:
         return stat.S_ISREG(os.lstat(os.path.join(marks, f"{name}.done")).st_mode)
     except FileNotFoundError:
         return False
+
+
+def step_marks(marks: str, steps: tuple[str, ...]) -> list[tuple[str, bool]]:
+    """Each step with whether its marker is there, for the setup gate and its progress page
+    (gate.py). A marker directory that is absent or cannot be read marks nothing: not done."""
+    out = []
+    for name in steps:
+        try:
+            out.append((name, _marked(marks, name)))
+        except OSError:
+            out.append((name, False))
+    return out
 
 
 def first_start_result(marks: str, steps: tuple[str, ...]) -> Result:
@@ -306,7 +348,12 @@ def firststart_source(marks: str | None = None,
 # --- front ------------------------------------------------------------------------------
 
 
-def front_source(store, host: str = "127.0.0.1", port: int = 8080) -> Source:
+# Caddy, in the front container, by its compose name (Milestone 3, slice S1): it answers
+# /healthz/front itself, so the light is Caddy's own and says nothing about this app.
+FRONT_HEALTH = ("front", 8080)
+
+
+def front_source(store, host: str = FRONT_HEALTH[0], port: int = FRONT_HEALTH[1]) -> Source:
     async def probe() -> dict[str, Result]:
         status, body = await http_get(host, port, "/healthz/front")
         if status != 200:
@@ -316,14 +363,21 @@ def front_source(store, host: str = "127.0.0.1", port: int = 8080) -> Source:
     return Source("front", ("front",), probe)
 
 
-def default_sources(store, project) -> list[Source]:
-    """One source per light: the stores', the exporter's and the front door's own probes, and
-    a gateway source for every other light, each service container by its compose name."""
+def default_sources(store, project, outcomes=None, memory=None) -> list[Source]:
+    """One source per light: the stores', the exporter's and the front door's own probes,
+    the Ollama check on the stored address (health.py), and a gateway source for every
+    other light, each service container by its compose name (the app's own on loopback);
+    then the System view's task-outcomes panel (outcomes.py), which is not a light; with
+    ``memory`` (a MemoryCache), the Memory panel's source too (Task 2.2, M11), which has no
+    light either."""
+    from . import health
+    from .outcomes import OutcomesCache, outcomes_source
     from .project import workspace_source
+    outcomes = outcomes if outcomes is not None else OutcomesCache()
     own = {"first-start": firststart_source(),
            "postgres": postgres_source(store), "qdrant": qdrant_source(store),
            "valkey": valkey_source(store), "workspace": workspace_source(store, project),
-           "front": front_source(store)}
+           "front": front_source(store), "ollama": health.ollama_source()}
     assert set(own) == set(OWN_PROBES)
     sources = []
     for spec in LIGHTS:
@@ -332,4 +386,8 @@ def default_sources(store, project) -> list[Source]:
         else:
             host, port = gateway_target(spec.name)
             sources.append(gateway_source(store, spec.name, host, port))
+    sources.append(outcomes_source(store, outcomes))
+    if memory is not None:
+        from .memory import memory_source
+        sources.append(memory_source(store, memory))
     return sources

@@ -5,10 +5,12 @@
 - Text contrast is at least 4.5:1 for every text and background pair the stylesheet uses,
   in both themes.
 - The stylesheet loads nothing but the self-hosted fonts, and the fonts it names are the
-  files the front image fetches (build/third-party.lock, images/front/Dockerfile).
+  files the home app's image fetches (build/third-party.lock,
+  images/python-services/Dockerfile: bphome is a service of that image since Milestone 3).
 - Focus is visible; reduced motion is respected; the font stacks fall back to system fonts.
 - The theme script keeps the choice in localStorage, never a cookie, and requests nothing.
-- Pages carry exactly one script element, the theme file, and one button, the theme switch.
+- The templates carry exactly one script element, the theme file, and exactly the forms and
+  buttons named in test_templates_carry_one_script_file_and_only_the_named_forms.
 """
 
 from __future__ import annotations
@@ -21,7 +23,7 @@ STATIC = REPO_ROOT / "home" / "bphome" / "static"
 CSS = (STATIC / "bphome.css").read_text()
 JS = (STATIC / "theme.js").read_text()
 TEMPLATES = REPO_ROOT / "home" / "bphome" / "templates"
-DOCKERFILE = (REPO_ROOT / "images" / "front" / "Dockerfile").read_text()
+DOCKERFILE = (REPO_ROOT / "images" / "python-services" / "Dockerfile").read_text()
 
 # Text colour on background colour, per theme: every pair the stylesheet sets for text.
 TEXT_PAIRS = [
@@ -176,6 +178,50 @@ def test_the_navigation_marks_hidden_entries_below_820_px():
     assert "smooth" not in code and "scroll-behavior:smooth" not in CSS.replace(" ", "")
 
 
+def test_the_header_is_compact_below_820_px_with_or_without_the_navigation():
+    """Below 820 px the rail is a bar across the top. The shell is as tall as the window at
+    least, and its two rows (the bar, the page) are a grid: the bar's row takes its own
+    height and the page's row takes the rest, so a short page (sign-in, setup) does not
+    stretch the bar into an empty block. A page without the navigation list marks its rail
+    "bare" and shows the brand name there, which a page with the list has no room for; the
+    name may shorten with an ellipsis, never widen the page. The wide layout has no rule for
+    the bare rail: it is the same with and without the list."""
+    def split(css: str) -> tuple[str, str]:
+        """(the rules inside the 820 px block, the stylesheet without that block)."""
+        found = re.search(r"@media \(max-width:820px\)\{(.*?)\n\}", css, re.S)
+        return found.group(1), css[:found.start()] + css[found.end():]
+
+    narrow, wide = split(CSS)
+    # "wide" is the stylesheet without the whole 820 px block, its first line and its
+    # closing brace included. The block is found a second time here, by plain search and
+    # not by split's pattern, so a cut at the wrong place does not agree with it.
+    opening = "@media (max-width:820px){"
+    assert CSS.count(opening) == 1
+    start = CSS.index(opening)
+    end = CSS.index("\n}", start) + len("\n}")
+    assert narrow == CSS[start + len(opening):end - len("\n}")]
+    assert wide == CSS[:start] + CSS[end:]
+    assert "max-width:820px" not in wide and narrow not in wide
+    assert ".bare" not in wide and "grid-template-rows" not in wide
+    # The reader can fail: either rule at the top level, before or after the block, is seen.
+    for rule in (".rail.bare .brand div{display:block}\n", ".shell{grid-template-rows:auto 1fr}\n"):
+        for spoiled in (rule + CSS, CSS + rule):
+            assert split(spoiled)[0] == narrow and rule in split(spoiled)[1], rule
+    assert "min-height:100vh" in block(r"(?m)^\.shell")
+    shell = re.search(r"  \.shell\{([^}]*)\}", narrow).group(1)
+    assert "grid-template-columns:1fr" in shell and "grid-template-rows:auto 1fr" in shell
+    hidden, shown = "  .brand div{display:none}", "  .rail.bare .brand div{display:block;min-width:0}"
+    assert hidden in narrow and shown in narrow and narrow.index(shown) > narrow.index(hidden)
+    assert "  .rail.bare .brand{flex:1;min-width:0}" in narrow
+    assert "  .rail.bare .brand b{overflow:hidden;text-overflow:ellipsis}" in narrow
+    # The name's colours are tokens that both themes set (the contrast test has the pairs).
+    assert "color" not in block(r"(?m)^\.brand b") and "var(--ink-3)" in block(r"(?m)^\.brand span")
+    base = (TEMPLATES / "base.html").read_text()
+    assert base.count("<aside") == 1
+    assert '<aside class="rail{% if not nav %} bare{% endif %}">' in base
+    assert "<div><b>BulletproofSoftware.ai</b><span>Dashboard</span></div>" in base
+
+
 def test_the_theme_script_uses_local_storage_and_requests_nothing():
     code = re.sub(r"/\*.*?\*/|//[^\n]*", "", JS, flags=re.S)
     assert 'var KEY = "bp-theme";' in code
@@ -188,12 +234,56 @@ def test_the_theme_script_uses_local_storage_and_requests_nothing():
     assert "button.hidden = false" in JS
 
 
-def test_templates_carry_one_script_file_and_one_button():
+# Every form in the templates, by file, with its buttons (Task 3.2: before it there was no
+# form and one button, the theme switch). A form or a button added anywhere fails here.
+FORMS = {
+    "base.html": [('<form method="post" action="/logout" class="signout">',
+                   ['<button type="submit" class="theme">'])],
+    "login.html": [('<form method="post" action="/login" class="form">',
+                    ['<button type="submit" class="action">'])],
+    # Task 3.3, the setup form: "Start again" after an interruption, then step 1
+    # ("Continue"); step 2 ("Finish setup") with its own small "Start again".
+    "setup_form.html": [('<form method="post" action="/setup" class="form">',
+                         ['<button type="submit" class="action">']),
+                        ('<form method="post" action="/setup" class="form">',
+                         ['<button type="submit" class="action">'])],
+    "setup_totp.html": [('<form method="post" action="/setup" class="form">',
+                         ['<button type="submit" class="action">']),
+                        ('<form method="post" action="/setup" class="again">',
+                         ['<button type="submit" class="theme">'])],
+}
+THEME_BUTTON = '<button type="button" id="theme" class="theme" hidden>'
+
+
+def test_templates_carry_one_script_file_and_only_the_named_forms():
     base = (TEMPLATES / "base.html").read_text()
     allt = "".join(p.read_text() for p in TEMPLATES.glob("*.html"))
     assert re.findall(r"<script\b[^>]*>", allt) == ['<script src="/static/theme.js">']
-    assert re.findall(r"<button\b[^>]*>", allt) == [
-        '<button type="button" id="theme" class="theme" hidden>']
+    found = {}
+    buttons_in_forms = 0
+    for path in sorted(TEMPLATES.glob("*.html")):
+        text = path.read_text()
+        forms = re.findall(r"(<form\b[^>]*>)(.*?)</form>", text, re.S)
+        if forms:
+            found[path.name] = [(tag, re.findall(r"<button\b[^>]*>", body)) for tag, body in forms]
+            buttons_in_forms += sum(len(buttons) for _, buttons in found[path.name])
+        assert text.count("<form") == len(forms), path.name
+        for tag, body in forms:
+            # Each form posts to this origin, carries its token, and labels what it asks.
+            assert re.fullmatch(r'<form method="post" action="/(setup|login|logout)" class="[a-z]+">',
+                                tag), tag
+            assert body.count('<input type="hidden" name="csrf" value="{{') == 1, (path.name, tag)
+            for field in re.findall(r"<input\b[^>]*>", body):
+                if 'type="hidden"' in field:
+                    continue
+                ident = re.search(r' id="([a-z0-9-]+)"', field)
+                assert ident and f'<label for="{ident.group(1)}">' in body, (path.name, field)
+                assert " autocomplete=" in field, (path.name, field)
+    assert found == FORMS
+    # The only button outside a form is the theme switch.
+    assert sorted(re.findall(r"<button\b[^>]*>", allt)) == sorted(
+        [THEME_BUTTON] + [b for forms in FORMS.values() for _, buttons in forms for b in buttons])
+    assert len(re.findall(r"<button\b", allt)) == buttons_in_forms + 1
     assert '<link rel="stylesheet" href="/static/bphome.css">' in base
     head = base[:base.index("</head>")]
     assert '<script src="/static/theme.js"></script>' in head

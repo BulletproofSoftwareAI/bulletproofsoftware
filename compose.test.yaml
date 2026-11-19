@@ -17,7 +17,25 @@ services:
     pull_policy: never
   a2a-gateway:
     pull_policy: never
+  runtime-security:
+    pull_policy: never
+  metrics-engine:
+    pull_policy: never
+  compliance:
+    pull_policy: never
+  docs-portal:
+    pull_policy: never
+  memory:
+    pull_policy: never
+  memory-setup:
+    pull_policy: never
+  memory-dashboard:
+    pull_policy: never
+  bphome:
+    pull_policy: never
   egress:
+    pull_policy: never
+  ollama-relay:
     pull_policy: never
   workspace:
     pull_policy: never

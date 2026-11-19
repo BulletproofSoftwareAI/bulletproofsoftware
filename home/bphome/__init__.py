@@ -1,4 +1,4 @@
-"""bphome: the home app of bulletproofsoftware, served by -front behind Caddy.
+"""bphome: the home app of bulletproofsoftware, in its own container behind Caddy (front).
 
 Task 1.7 S2 (docs/plan.md, Revision 6): the page at / with one health light per
 service, from live authenticated probes run by a background collector, and the

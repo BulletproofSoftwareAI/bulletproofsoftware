@@ -271,6 +271,8 @@ repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/plan.md (github.com/Bulle
 > **Owner's answers (2026-11-15) to the spec's "for the owner to check":** (1) `front` keeps Caddy and bphome together on uid 7200 until Milestone 3's spec check; (2) a2a-gateway's audit sink gets a copy of event-router's token through `shared-secrets` (Task 2.7); (3) the Node role image installs the stack's one Python and runs the same gateway (Task 2.2); (4) no per-container `mem_limit` until the per-container figures are measured.
 >
 > **Step A, as built (2026-11-16).** One pull request in three slices: S1 the image (no s6, the gateway as entrypoint with its run mode, restart backoff and single-entry `/healthz/services`, the `services` uid table, the one-service health check, `init: true`); S2 compose and rules (`python-services` becomes `event-router`, the `x-python-service` anchor, the Caddy route, `front`'s dependencies, the light and probe, every test rule in the spec's call 11, the goldens and the docs below); S3 the container tests, `build/measure.py` for per-service containers, the README and the dev notes. The container suite then found that, with event-router no longer waiting for firststart, a hand `docker start` of `front` during a failed first start answered `/healthz` 200 (Revision 7, call 15 had pinned it not 200, which held before only because `python-services` waited for firststart). Fixed by mechanism: a "First start" light, green only when every store step the release's init image ships has its marker `/state/firststart/<name>.done` (call 5's markers; no second flag). `front` mounts that one directory of `state` read-only by subpath, so before first start has ever run Docker refuses to start it, and the runner makes the directory 0755 and the markers 0644 (the volume root stays 0700, the log 0600). The step names are a constant in the home app that a test pins to the init image's steps, so an upgrade that adds a step reads red until the step has run. Not chosen: probing what the steps produce (the kill lands after the Qdrant step's work and before its marker, so the collection already exists). An independent review then failed two points, both fixed. First, the gateway self-check accepted any HTTP answer through the relay, so a relay to the gateway's own health port passed. Each service now declares, in `/opt/bp/services/<svc>/data/probe`, the path, the statuses and a body marker only it answers. The check is red for anything else, and the gateway refuses a forward target that is one of its own ports. Second, a timed-out `/healthz` check could outlive its limit. Every check the gateway or `healthcheck` runs is now the leader of its own process group, which gets SIGTERM then SIGKILL at the limit, and is killed when the check exits. `healthcheck` uses Task 2.1's `run-bounded`, copied byte for byte. A third review found that a process a run detached into a new session survived its run, and that `/healthz` stayed green on it while the child crash-looped. Health is now the current child's: `/healthz`, the new `/healthz/child` and the container health check are red, and `/healthz/services` is amber, until the running child has run 5 s, or 60 s after a short run. On Linux the gateway is a child subreaper, so it ends and reaps such processes before each restart and at shutdown. It also refuses a restart while anything answers on the service's loopback port. Unlike Task 2.1's accepted residual (a one-shot store check that detaches), this covers the long-running service child. A fourth review found two more. First, `/healthz/services`, which the home app trusts for the light, ran only the service's own check, so it was green while the relay reached nothing. Every health surface now answers from one verdict in the gateway: the current child has settled, the service's check passes, and the relay probe reaches the service through the gateway's own relay. `/healthz`, `/healthz/child` and `/healthz/services` answer from it, and Docker's check asks `/healthz`. Second, no secret reader checked a file's mode, so a token others could read was used. Every secret file is now read through one reader, `secretfile.py`, shipped next to `lib/secret` and byte for byte in the home app and the workspace image. It opens with `O_NOFOLLOW`, and on that descriptor refuses anything but a regular file and any mode with a bit for others or group write (group read is allowed), before it reads. The vendor stores still read their secrets with `cat` in compose; that is listed as not moved. A fifth review found two more. First, event-router's check sent its token wherever `BP_EVENT_ROUTER_URL` pointed, so another loopback listener that mimicked `/health` and the 401 received it. The variable is gone: the check's destination is a constant, `127.0.0.1:8085`, and the launcher binds the same constant. The workspace health check and its exporter got the same treatment (`127.0.0.1:8300`, `BP_STATE_PORT` and `BP_STATE_LISTEN` gone). Every other sender in the images and the home app already had a fixed destination. Second, the reader's `O_NOFOLLOW` covered only the file's own directory, and `os.open()` followed a link in any earlier component. The reader now walks the path from `/` one directory at a time, each opened relative to its parent with `O_NOFOLLOW`, and refuses `..` and relative paths. `lib/secret`'s write forms ask the same walk of the secrets root before they act on any path. In every role image, with compose's mounts, no secret path has a link: `/secrets` is an image directory and `/secrets/<svc>` is the volume's subpath mount. Step B branches add a `data/probe` per service, and give each check and launcher a fixed destination. The test rules changed, each with its reason, are listed in `docs/rev8-step-a-test-rules.md`. The facts measured before building on them are in `docs/base-images.md` ("One container per service (plan Revision 8, step A)").
+>
+> **Milestone 3, slice S1, as built (2026-11-17).** Owner's answer (1) above is used up: `front` is Caddy alone (uid 7200, no s6) and the home app is the container `bphome`, a service of the `-python-services` image (uid 7108) behind `stack-gateway`, reached by `front` only. Where earlier revisions say the home app runs in `-front`, read `-bphome`. Spec: `_handoff/2026-11-17/installer/spec-m3-setup-login.md`, section 3; changed test rules: `docs/m3-test-rules.md`.
 
 > [!important] Revision 9 (2026-11-17): release one is the core; Code Hardener and the scheduler wait; Milestone 4 gains four tasks; read after Revision 8
 > **Owner rulings (2026-11-17).** The owner: "lets hold back on codehardener at the moment, prioritize development efforts that will allow us to release core components faster" and "I want the dashboard, memory, conductors, orchestrator, etc...". Then, through AskUserQuestion: "Core, scheduler deferred too". Not chosen: core with the scheduler kept (the recommendation); only Code Hardener out. Earlier the same day, on the ADLC review in the program plan ("Bulletproof: live up to the name", section 12): "Amend, and 4 into release one", which puts rows W2-11, W2-13, W2-15 (the hook) and W2-17 (the workspace) into Milestone 4. That section's "Release one keeps Code Hardener" ("Keep it in release one") was superseded the same evening by the ruling above (program plan, section 13). Where this revision and an earlier one differ, this one wins. "Deferred" below means release two: the task text stays, marked in place, and nothing is deleted.
@@ -625,6 +627,165 @@ Revision 7's calls are this task's spec; this text summarises them.
 - Tests:
   - `test_memory_store_recall_roundtrip`, run after setup with a stub Ollama in the test harness that returns fixed embeddings;
   - `test_memory_refuses_placeholder`.
+- **As built (Revision 8, step B, 2026-11-16). Waited for the memory release, v1.1.20 (M1, 2026-11-17); M1 to M14 are built.** Revision 8 gives Task 2.2 three containers: `memory` (the governance HTTP server, on the Node role image `-node-services`, uid 7500, secret group 7009, `127.0.0.1:5681`), `memory-dashboard` (on `-python-services`, uid 7106, secret group 7010, `127.0.0.1:8092`) and memory's Node store setup as a second one-shot (owner, 2026-11-15). None of them can start correctly from memory v1.1.19 (`5ad44a5`), the release `components.lock` pins:
+  - `memory` reads `QDRANT_API_KEY`, `GOVERNANCE_API_KEY` and `CLAUDE_MEMORY_PG_PASSWORD` only from the environment, starts only when `dist/index.js` is `argv[1]` (no exported `start()`), always publishes to Rekor (`REKOR_URL` defaults to `rekor.sigstore.dev`, no switch), and its proof engine only reads an Ed25519 key pair it cannot make (nothing in the stack has openssl; the paths default into the read-only package directory);
+  - `memory-dashboard` reads `SESSION_SECRET`, `MEMPG_PASSWORD` and `QDRANT_API_KEY` only from the environment, has no read-only panel token, and always probes Memgraph (`MEMGRAPH_HOST`, default `host.docker.internal:7687`; no switch);
+  - the setup's `bulletproof-memory-init` is not in that release; its only initialiser, `init/run-init.sh`, needs bash, curl, jq and openssl and puts the Qdrant key in argv.
+
+  Every way around these (a secret in the environment, a launcher that fakes `argv[1]`, a `REKOR_URL` that leads nowhere, a port of `run-init.sh`) bridges around a missing component change, which the owner ruled out. So compose has no memory container and nothing of them is half-wired. `tests/unit/test_memory_waits_for_release.py` pins that state and this list. It fails when the lock moves. There is no switch. (2026-11-17: v1.1.20 carries every change above; the pieces below are built, and the waits test is retired in the last commit of the series, its standing checks moved to `tests/unit/test_memory_in_stack.py`.)
+
+  Built here, independent of memory's code:
+  - `build/wolfi-node.lock`: Node 26 (`nodejs-26=26.12.1-r2`) on top of `build/wolfi-python.lock`, through the installer's further-lock mechanism (Task 2.10), because the owner's answer 3 puts the one Python in the Node image. The installer checks `node --version`. A throwaway build of both locks on the pinned base printed "42 packages installed as locked; Python 3.14.8, node v26.12.1" on linux/arm64 and linux/amd64 (2026-11-16).
+  - `build/check_npm_cooldown.py`, the 14-day cooldown for a Node component's npm packages (`record` by hand, `verify` offline in the builder stage).
+
+  The old branch's commits named below stay reachable from `backup/2.2-memory-pre-rev8`. Each piece below is written test first. In order:
+- **M1 The lock bump that unblocks the task.** In `components.lock`, `[components.memory]`: `tag` becomes the release that contains memory's `feat/stack-integration` (head `41b548b` on 2026-11-16; its CHANGELOG's "Unreleased" section), and `commit` that tag's peeled commit. `repo` and `containers` stay. Nothing else is bumped in the same commit.
+- **M2 The `-node-services` role image.** `images/node-services`, on the stack's Wolfi base by digest:
+  - `install_wolfi_python.sh wolfi-python.lock wolfi-node.lock`, then pip removed as in `-python-services`. No npm, npx, corepack, yarn or pnpm at runtime.
+  - The gateway, its self-check, `libexec/run-bounded` and `bin/healthcheck` are taken from `images/python-services/rootfs` through a named build context: one source, no copy under `images/node-services`. A test pins that the Dockerfile copies exactly those files from there.
+  - The same `/opt/bp/services/<svc>/{run,data/check,data/probe}` layout and an `opt/bp/etc/services` table in the 7500 range, built with the same rules. `ENTRYPOINT` is the gateway.
+  - `BP_NODE_SERVICES_IMAGE` in `dev.env`, `build/check_images_lock.py` and the compose rules (`OWN_ROLES`, `ROLE_BUILDER`, with `memory` the builder). `tests/container/test_images.py` `REQUIRED` gains `{"python", "node"}`.
+  - Not the old branch's `node-gateway` or s6: the owner ruled one gateway, in Python.
+- **M3 memory's install.** A builder stage stages `packages/mcp-server` at the lock commit (refusing any other commit, as `event-router.sh` does) and runs `check_npm_cooldown.py verify` against a committed record of its `package-lock.json`. It then runs `npm ci --ignore-scripts`, builds with `tsc`, prunes to production, and copies only `dist/`, `db/` and the production `node_modules` into the image. npm exists only in that stage. (As built, 2026-11-17: `better-sqlite3`, the proof engine's native addon, gets its binding from its own GitHub release asset, pinned by size and sha256 in `build/third-party.lock` and fetched by `build/fetch_verified.py` in the builder only, because `--ignore-scripts` builds none; conductor's ruling, `docs/base-images.md`.)
+- **M4 The `memory` container.** On the Node image, uid 7500, `/secrets/memory` (group 7009), relay `8180:5681`, `BP_GATEWAY_ALLOW: front`, stdin `/dev/null` (a daemon serving only the governance HTTP).
+  - Credentials only as `*_FILE`: `GOVERNANCE_API_KEY_FILE`, `CLAUDE_MEMORY_PG_PASSWORD_FILE` and `QDRANT_API_KEY_FILE`, all named in `BPM_REQUIRED_VARS`.
+  - `REKOR_ENABLED=false`. `PROOF_STATE_DIR` on the volume `memory-data` at `/data/memory` (owner 7500:7500 0750; `memory` is its one writer; rows in `volume-owners` and `volume-mounts`, init's read-only mount). `QDRANT_URL=http://qdrant:6333`. `OLLAMA_URL=http://front:11434` (M10).
+  - Started through the exported `start()` or the bin (memory's ADMINISTRATOR.md, "Launching the server without secrets in the environment").
+  - `data/check`. A `data/probe` whose `contains` marker only memory's unauthenticated answer holds (to read from the release).
+  - DEPENDS: init done, postgres and qdrant healthy, firststart done, memory-setup done.
+  - As built (2026-11-17): `libexec/memory-serve` reads the three credentials through
+    `/opt/bp/lib/secret` (the reader and the placeholder list), then execs
+    `node /opt/bp/memory/dist/index.js` with stdin `/dev/null` and an environment built only
+    from constants: the three `*_FILE` paths, `BPM_REQUIRED_VARS`, `REKOR_ENABLED=false`,
+    `PROOF_STATE_DIR=/data/memory`, `qdrant:6333`, `postgres:5432` (role and database
+    `memory`), `OLLAMA_URL`/`OLLAMA_HOST` `http://front:11434`, `127.0.0.1:5681`,
+    `RERANK_ENABLED=false`. Nothing of its own environment is passed on, and the reader runs
+    with `PATH` alone, so no variable (`BP_SECRET`, `BP_PYTHON`, a proxy, the resolver's,
+    `NODE_OPTIONS`) chooses a script, an interpreter or a destination. The probe is the
+    bridge's unauthenticated `401 {"error":"Unauthorized"}`. memory gets no Caddy route.
+    `memory`'s directory: `pg-password`, `governance-key` (generated) and the copy
+    `qdrant-api-key`. Volume `memory-data` (7500:7500 0750).
+- **M5 First-start step `30-memory-postgres`.** In the init image, the superuser's part (ADMINISTRATOR.md, "Superuser prerequisite"): role `memory` (NOSUPERUSER, NOCREATEDB, NOCREATEROLE), database `memory` owned by it with no rights for PUBLIC, and the extensions `pg_trgm`, `vector`, `pgcrypto` and `btree_gin`.
+  - Start from the old branch's 8db730e and 4c98553, brought to Task 2.1's review fixes: a constant endpoint, secrets only from files, no password text for the statement loggers, and role drift fails `--check`.
+  - The copy `memory pg-password firststart` goes in `etc/shared-secrets`.
+  - The First start light picks the step up from the init image's step list.
+- **M6 The `memory-setup` one-shot.** On the Node image, `restart: "no"`, after firststart and before memory and memory-dashboard.
+  - It runs `bulletproof-memory-init postgres`, then `qdrant`. Each is checked with `--check` first and again after the run. `BPM_INIT_ALLOWED_HOSTS=postgres,qdrant`, and the credentials go only as `*_FILE`.
+  - The old branch's launcher (`images/node-services/rootfs/opt/bp/libexec/memory-init`, becdf8e) is the starting point.
+  - Its uid and secret directory are the conductor's to allocate: call 2 has no row for it. The least-privilege form is its own uid and directory `memory-setup`, holding copies of `memory pg-password` and `qdrant api-key`, so the setup never sees the governance key. The other form, sharing memory's 7500 and directory, makes `SHARED_UID` grow.
+  - It joins `EXEMPT` in the lights.
+  - As built (2026-11-17, conductor's allocation): uid **7502** from a new one-shots table
+    in the Node image (`opt/bp/etc/oneshots`: no gateway child, no relay probe, no service
+    directory; the build creates its user and checks its launcher), secret group **7017**
+    and directory `memory-setup` holding only the copies `memory-pg-password` and
+    `qdrant-api-key`. Its entrypoint is `libexec/memory-setup`; per store, `--check` 0 skips
+    the apply, 1 applies and checks again, any other status stops it; its exit status is
+    the initialiser's. compose disables its health check (a one-shot).
+- **M7 First start covers the one-shot.** memory's `data/check` runs the initialiser's `--check` for both stores. So memory's light stays red until setup is complete, even when memory is started by hand after a killed memory-setup; `/healthz` is 200 only when every light is green. Tests:
+  - offline (bphome): memory red with the check's reason keeps `/healthz` from 200;
+  - in containers: kill memory-setup inside its run, `docker start` memory by hand, and `/healthz` is never 200 until memory-setup has completed.
+  - As built (2026-11-17): the check also wants the key gate on (no key and a wrong key
+    401) and `proof_engine` true with the stack's key; the two `--check` runs go in
+    parallel inside a 2.5 s deadline (the gateway caps the check at 4 s). A "credential in
+    answer" refusal reaches the check as the initialiser's exit 3: red with that status,
+    never with the answer. Tests: `tests/unit/test_memory_runtime.py`,
+    `test_bphome.py::test_healthz_is_not_200_while_memory_s_setup_is_incomplete`,
+    `tests/container/test_memory.py`.
+- **M8 The `memory-dashboard` container.**
+  - Install: `packages/dashboard` at the lock commit, with hash-locked pins in `build/components/memory-dashboard.requirements.txt` (`build/lock_pypi.py`, 14-day cutoff).
+  - The container: on `-python-services`, uid 7106, `/secrets/memory-dashboard` (group 7010), relay `8180:8092`, `BP_GATEWAY_ALLOW: front`.
+  - Secrets: `*_FILE` for `SESSION_SECRET`, `MEMPG_PASSWORD`, `QDRANT_API_KEY` and `DASHBOARD_READ_TOKEN`. `MEMGRAPH_PROBE_ENABLED=false`.
+  - To read from the release: whether `DASHBOARD_PASS_HASH` and the `DECISIONS_PG_*` settings are needed (memory's own UI is not routed in this task), and whether the dashboard writes any file (if it does not, it gets no volume).
+  - DEPENDS: init done, postgres and qdrant healthy, firststart done, memory-setup done.
+  - As built (2026-11-17): `build/components/memory-dashboard.sh` installs `packages/dashboard`
+    (`app`, `config.yaml`, `LICENSE`, `NOTICE`, added to `memory.files` and restaged) at the
+    lock commit into `/opt/bp/memory-dashboard`: a venv from 22 hash-locked packages (26
+    wheels, binary only, `--no-deps`, cutoff 2026-11-03), `pip check`, pip removed, and an
+    import with an empty environment that finds no read token. `libexec/memory-dashboard-serve`
+    reads the four credentials through `/opt/bp/lib/secret` and execs uvicorn on
+    `127.0.0.1:8092` (one worker, no proxy headers, no server header, stdin `/dev/null`) with
+    an environment of constants only: `*_FILE` for `SESSION_SECRET`, `DASHBOARD_READ_TOKEN`,
+    `QDRANT_API_KEY` (the derived token, M9), `MEMPG_PASSWORD` and `DECISIONS_PG_PASSWORD`;
+    `MEMGRAPH_PROBE_ENABLED=false`; `qdrant:6333`; `postgres:5432` with role and database
+    `memory` for both pools; `OLLAMA_URL=http://front:11434`. Read from the release: no
+    `DASHBOARD_PASS_HASH` (every login is refused, and nothing routes its pages); the
+    `DECISIONS_PG_*` settings are set, to memory's role and database, because its `/health`
+    counts the decisions pool; it writes no file, so it has no volume. `data/check`: `/health`
+    with both stores and the decisions pool ok and Memgraph disabled, `/api/stats` 401 without
+    the read token and with a wrong one, `/health` 403 with it. `data/probe`: `GET /health`
+    200 holding `claude_memory_pg`.
+- **M9 Secret rows and copies** (the old branch's 4129b48, on Revision 8's one-directory rule).
+  - `secret-groups`: `memory 7009`, `memory-dashboard 7010`.
+  - `secrets`: `memory pg-password`, `memory governance-key`, `memory-dashboard session-secret`, `memory-dashboard read-token`.
+  - `shared-secrets`: `qdrant api-key memory`, `qdrant api-key memory-dashboard`, `memory pg-password memory-dashboard`, `memory pg-password firststart`, `memory-dashboard read-token bphome`. If the dashboard only reads Qdrant, use the derived read-only Qdrant token instead of the full key.
+  - Init's `group_add` gains both groups. `test_bphome_holds_only_probe_credentials` and `test_firststart_holds_exactly_the_three_copies` change with their reason recorded.
+  - As built (2026-11-17): `memory-dashboard 7010`, its `session-secret` and `read-token`, and
+    the copies `memory pg-password memory-dashboard` and `memory-dashboard read-token bphome`.
+    The dashboard only reads Qdrant, so it gets no copy of Qdrant's key: first start derives
+    `memory-dashboard qdrant-token` (`derived-secrets`; `lib/qdrant-token`'s table), a token
+    signed with Qdrant's key granting read access to every collection (bphome's reads
+    `bp_health` only, so it cannot be shared). Init's healthcheck: 12 + 13 + 2 = 27 secrets
+    in place.
+- **M10 Front's Ollama relay.** Owner ruling: in version one the only outbound traffic is to Ollama.
+  - Use the old branch's a831c4b and c0cf019: the `ollama-relay` s6 longrun in `-front` on `:11434`, and `BP_OLLAMA_URL`, empty and off by default.
+  - Its allow-list moves from `python-services,node-services` to the containers that call Ollama (`memory`, `memory-dashboard`). Its `STACK_NAMES` become Revision 8's compose names.
+  - As built (2026-11-17): `libexec/ollama-relay`, an HTTP-level relay in the stdlib (so an
+    `https` address is verified against the image's CA bundle and no header but
+    `Content-Type` and `Accept` is forwarded), the third s6 longrun, started with an empty
+    environment. Only it reads `BP_OLLAMA_URL`, from s6's copy of the container environment:
+    `http`/`https`, a host and a port, no credentials, no path; never a stack name, loopback,
+    link-local, unspecified or multicast address, and the address is resolved again for each
+    connection and refused when a stack name resolves to it. Callers: only the addresses
+    `memory` and `memory-dashboard` resolve to; routes: Ollama's `tags`, `version`, `show`,
+    `embed`, `embeddings` and `generate`. Empty or refused, it is off: one log line and
+    nothing listens. compose passes `BP_OLLAMA_URL: ${BP_OLLAMA_URL:-}` to front only; the
+    README says, in one sentence, to set it in the `--env-file` (no settings page,
+    Revision 9). The relay has no light: its state is its log line.
+  - As built after the merge of Milestone 3 (2026-11-18; decision made autonomously on
+    2026-11-18, pending the owner's review; docs/design.md, "The Ollama relay after
+    Milestone 3"): Milestone 3 made `-front` Caddy alone, so the relay is the one service of
+    its own container, `-ollama-relay` (the `-python-services` image, uid 7109, no secret,
+    no volume, `edge` and `internal`). It reads `BP_OLLAMA_URL` from its environment once and
+    empties it; it binds `127.0.0.1:11434` and serves loopback peers only, behind its
+    gateway (`BP_GATEWAY_FORWARD 8180:11434`, `BP_GATEWAY_ALLOW bphome,memory,memory-dashboard`).
+    Off, it still listens: `GET /relay/status` answers "ollama-relay: off" and every other
+    request 503, and it dials nothing. memory's and memory-dashboard's launchers use
+    `http://ollama-relay:8180`. It has a light now, "Ollama relay" (green on or off), so the
+    stack has 16 lights and the page 17 with the Ollama light. `STACK_NAMES`, here and in
+    `home/bphome/ollama.py`, name every compose service, `bphome` and `ollama-relay` included.
+- **M11 The Memory panel and the "off" lines.**
+  - The old branch's 9b6c57f and 407caa6 (`home/bphome/memory.py`): `GET /api/stats`, `/api/recent` and `/api/decisions` on `memory-dashboard:8180` with the read token. Search stays out, because bphome is GET-only.
+  - Rekor publication shows as an amber "off" line (owner ruling), and the Memgraph probe as off. Until Task 3.5 maps amber, both are green with their text, per the shared allocations.
+  - As built (2026-11-17): `MemoryCache` and the source `memory-panel` (no light of its own)
+    ask the three routes in parallel inside 3.5 s with bphome's copy of the read token as a
+    Bearer header. The panel keeps totals, today's additions, conflicts and the six tiers,
+    the newest five memories' type, project and day (no text) and the newest five decision
+    titles (cleaned and redacted). Every failure is a fixed line and a fix, never the
+    dashboard's text; states checking, live, stale after 30 s, and down. The `/memory` page
+    still says it is not installed in this build.
+- **M12 Lights.** One `LightSpec` each for `memory` and `memory-dashboard` (call 6), with `test_home_shows_memory` and `test_home_shows_memory_dashboard`. The light counts in `test_event_router.py`, `test_home.py`, `test_images.py` and `test_project_band.py` move by two.
+  - As built (2026-11-17): "Memory dashboard", from its gateway; 10 lights. `test_images.py`
+    gains front's third longrun, `ollama-relay`, rather than a light.
+  - As built after the merge of Milestone 3 (2026-11-18): front has no s6 and no relay; the
+    relay's own container has the light "Ollama relay" (M10's as-built note above). With
+    bphome's, the stack has 16 lights, and the page 17 with the Ollama light, which /healthz
+    does not count. memory's light follows the Ollama light (`lights.NEEDS`, Milestone 3).
+- **M13 Compose rules and goldens.**
+  - `test_compose_config.py`: `SERVICES`, `SECRET_DIRS`, `SERVICE_UIDS`, `LOOPBACK_PORTS`, `REACH`, `DEPENDS`, `VOLUMES`, and one mutant per block. The goldens are regenerated.
+  - `tests/container/test_probe_credentials.py::test_shared_secret_copies_match`: one expected line per `shared-secrets` row, in file order. Both "healthcheck: ok: N secrets in place" counts become the rows in `etc/secrets` plus the rows in `etc/shared-secrets` plus 1.
+  - As built (2026-11-17): 12 services; the mutant `memory-dashboard-health-exit-0`; plus the
+    derived rows, so 12 + 13 + 2 = 27 in place. Goldens regenerated.
+- **M14 Container tests and measurements.**
+  - `tests/container/test_memory.py` and `test_memory_dashboard.py` cover call 10(f): health and auth, `id -u`, `ls /secrets`, the loopback port refused from another container, and `:8180` answering from `front` but refused for a name that is not allowed.
+  - memory-setup is tested resuming after a kill, along with this task's `test_memory_store_recall_roundtrip` (the stub Ollama) and `test_memory_refuses_placeholder`.
+  - The idle rows in `docs/measurements.md` are measured. Retire `tests/unit/test_memory_waits_for_release.py` in the same series.
+  - As built (2026-11-17): `tests/container/test_memory_dashboard.py` (call 10 f, the panel
+    and the light, the relay off by default) and `test_memory.py::test_memory_store_recall_roundtrip`:
+    a stub Ollama outside the stack (edge network), a memory stored over MCP stdio in
+    `-memory` (`memory_store` is not one of the bridge's HTTP tools) and recalled through the
+    bridge from front; the stub sees no credential. Container tests are written, not run
+    here. The three rows read "built, not yet measured" until the conductor's
+    `build/measure.py` stack run. The waits test is retired.
 
 ### Task 2.3: compliance (bpcd)
 
@@ -634,6 +795,7 @@ Revision 7's calls are this task's spec; this text summarises them.
 - Tests:
   - `test_compliance_healthz`;
   - `test_compliance_ingest_test_run`, which posts a JUnit test run with the generated ingest token and finds it in the ledger.
+- **As built (Revision 8, step B, 2026-11-17).** bpcd (bulletproof-compliance v0.1.0.dev11, commit `ff7c5f316434c0a7c34143e712509486ec6217cd`) runs in its own container `compliance` on the `-python-services` image as uid 7104, secret group 7011, on `127.0.0.1:8740` behind its gateway's relay `:8180`, reachable from `front` only. Caddy sends only `/api/compliance/readyz` and `/api/compliance/v1/summary` there (GET and HEAD, prefix stripped; 405 with `Allow` otherwise), so its ingest API and portal answer 404 on the published port; `/compliance` stays the home app's page and says "Not in this frame yet" (the portal sends `frame-ancestors 'none'` and `X-Frame-Options: DENY`). Its data is on `compliance-data` (7104:7104 0750; bpcd's own directory `/data/compliance/bpcd` is 0700). bpcd runs as `python3 -I -m bpc.server.cli` from its venv, so no variable adds code to it, with `--data-dir` always on the command line. The setup, `/opt/bp/libexec/compliance-init`, runs in the service's own `run` before it execs `bpcd serve`, on every start, resumable and a no-op once done: every secret file is read once through `/opt/bp/lib/secret` first; a stable origin `bulletproofsoftware.local/<32 hex>` is made once in `/data/compliance/origin` (a lost origin after the setup is refused, not made again); `bpcd init` takes the admin password and the TOTP secret (base64url) from compliance's own secret files, with `--no-timestamping` and `--summary-token-file`; then project `default`, its `bpci_` ingest token (`token register --token-file`) and `init --check`. Rotating the compliance ingest seed is not supported in release one (t23 review, finding 1): bpcd v0.1.0.dev11 has no command that revokes an ingest token (`bpcd token` is `mint`, `register` and `generate`), so registering a second token would leave the old one valid. Before the first `bpcd init`, compliance-init records the SHA-256 of the ingest token it will register (bpcd's own token hash, never the token) in `/data/compliance/ingest-token.sha256` (0600). On every later start a `compliance/ingest-token` with another hash, which is what init writes after a new `compliance/ingest-seed`, stops it before bpcd runs: the log has one line, "compliance-init: compliance/ingest-token is not the ingest token bpcd registered at the first start: rotating the compliance ingest seed is not supported in release one ...", and the Compliance light is red with "compliance: not running: exited with code 6". Putting the previous `ingest-seed` and `ingest-token` back from a backup of the secrets volume starts it again. A missing or malformed record on a set-up data directory is refused the same way (exit 2), never written again. The summary token is not affected: bpcd registers nothing for it and reads its file at each start, so a new summary seed takes effect at the next start of compliance. It is not a first-start store step: it needs `bpcd`, which only this image has, writes only compliance-data, reads only `/secrets/compliance` and uses no store. Init generates the admin password, the TOTP secret and two seeds; its new step `15-prefixed-secrets.sh` stores the ingest token as `bpci_<seed>` and the read-only summary token as `bpcr_<seed>` (table `prefixed-secrets`, both `derived-secrets` rows), so no bpcd runs in init. Nothing is copied to another service; the TOTP QR display is Task 3.3's. The interpreter, the helper, the data and secret directories and the address are constants of `run`, `compliance-init` and `data/check` (owner ruling 2026-11-17); `run` unsets `BPC_GITHUB_TOKEN` (no GitHub sync) and `BPCD_DATA_DIR`. With timestamping off and no GitHub token, bpcd makes no outbound request. `data/check` is green only when `/readyz` answers 200 with the ledger readable, a valid newest checkpoint and timestamping off (on is red), `/v1/summary` refuses a request without a token with 401 and answers the totals with the summary token; its reason ends "summary gate on, timestamping off". The relay probe asks `/healthz` for `"origin":"bulletproofsoftware.local/`. A local test run is a declared `evidence` record with the JUnit file (ruling A1); the ingest token may not claim a CI `test_run`. The Compliance panel is a live panel of the Compliance light (the docs-portal precedent) and says the controls and gates appear once the front door can read bpcd's summary. Tests: `tests/unit/test_compliance_runtime.py`, `tests/unit/test_bphome_compliance.py`, `tests/container/test_compliance.py` (`test_compliance_healthz`, `test_compliance_ingest_test_run` and the call 10 (f) checks; run by the conductor).
 
 ### Task 2.4: event-router bridge wiring
 
@@ -680,11 +842,27 @@ Revision 7's calls are this task's spec; this text summarises them.
 - Tests:
   - `test_process_knowledge_collection_dims == 384`;
   - `test_docs_portal_serves_markdown_from_work`.
+- **As built (Revision 8, step B, 2026-11-16).** docs-portal v0.2.6 runs in its own container `docs-portal` on the `-python-services` image as uid 7105, secret group 7015, on `127.0.0.1:8094` behind its gateway's relay `:8180`, reachable from `front` only; Caddy sends `/api/docs-portal/*` there (prefix stripped; the portal's token is the only authentication), and `/docs` stays the home app's page, because the portal's pages link from the site root and refuse to be framed (known gap, for its repository, with the missing JSON list and search routes the Documentation panel needs). `DOCS_ROOT=/work` against design.md's "services never read from `/work`" is settled by the owner (2026-11-15: "Docs portal may read the workspace read-only"): the `work` volume is mounted read-only at `/work`, read through the work group 7300 as an added group, and nothing writes it. WeasyPrint's libraries come from `build/wolfi-weasyprint.lock` and PDF export fetches nothing. process-knowledge-mcp gets no container, relay, route or secret directory: it is a stdio server that Claude Code starts in `-workspace` (design.md container table), so there is no listener to relay; the old allocation table's relay 8206 and `/api/process-knowledge/*` are dropped. Its part here is first-start step 90, `90-process-knowledge-collection`, which makes the collection (384, Cosine, keyword indexes on `id` and `domain`), sends Qdrant's key only to `qdrant:6333` and is one of the First start light's steps. Its install in `-workspace`, with the embedding model shipped in the image (owner ruling), is Milestone 4's; components.lock is at v1.0.5 (2026-11-17), the release that reads Qdrant's key from a file (`QDRANT_API_KEY_FILE`) and verifies an offline model (`EMBEDDING_MODEL_DIR`, `fetch_model.py --verify` against its `model-manifest.json`); v1.0.4 took the key only from the environment. v1.0.5's collection is v1.0.4's (`ingest.py`: `process_knowledge`, the default model's 384, Cosine, keyword indexes on `id` and `domain`) and its Python requirements are unchanged. After step A's reviews 3 and 4 (2026-11-17, rebased on e2bad0f): the Documentation portal light and the Documentation panel read docs-portal's gateway's one verdict, which is green only while the current child has settled, the portal's own `data/check` passes (it asks `127.0.0.1:8094` only, never the relay) and `GET /healthz` through the relay answers 200 holding `"version":"0.2.6"` (its `data/probe`, the release's version field, which no other service's answer holds); `data/check`, `docs-portal-serve` and step 90 read every secret through `/opt/bp/lib/secret`, so through the one reader `secretfile.py`, and this task ships no copy of it.
 
 ### Task 2.11: Crash and out-of-memory reporting
 
 - Each `data/check` distinguishes "not running". ~~An s6 `finish` script records the exit reason, including OOM kills (exit 137 with the cgroup `oom_kill` counter incremented), to `/data/state/svc/<name>.last-exit`.~~ (Revision 8: there is no s6. Each container's gateway already restarts its child with backoff and keeps the restart count and the last exit, shown in `/healthz/services` and red while the child is down; this task adds the OOM reason from the container's `memory.events` `oom_kill` counter. No Docker socket.)
 - Test: `test_oom_killed_service_reported` (Review Focus 4): ~~run the container with a tiny memory limit for one target service via a test hook~~ (Revision 8: `compose.test.yaml` sets `mem_limit` on the target service's own container). `bp status` shows `metrics-engine: red (out of memory)`.
+
+**As built (2026-11-17).**
+- **Where the count comes from.** Each gateway reads its own container's cgroup v2 `memory.events` (`oom_kill`, `oom_group_kill`). The file is the one `/proc/self/cgroup` names under `/sys/fs/cgroup`, and both paths are constants in `stack-gateway`, so no variable can move them. The gateway reads the count at its start, at each child start and exit, around each `data/check`, and once a second.
+- **Out of memory.** A child that ends by SIGKILL (or a shell's 137), while the count rose during its run, is reported "out of memory". Kills the gateway's own checks took are subtracted first, and the gateway waits 0.25 s for the kernel's rise. Its last exit is then `out of memory (killed by signal 9 (SIGKILL))`. While it is down, every surface is red with that text: `/healthz`, `/healthz/child`, `/healthz/services` and Docker's check. A SIGKILL without a rise stays `killed by signal 9 (SIGKILL)`.
+- **The note.** After any rise, every surface ends with a note, green or not: `note: out of memory <n> times since the gateway started, <k> of them the service; last <UTC>`. The rise may come from the child, a grandchild, a check, or a process exec'd into the container. The `/healthz/services` entry gains an `oom` block: `counter`, `unknown`, `kills`, `before_start`, `service_kills`, `last_at`. The schema stays `bp-service-health/1`, because the change only adds fields. The note lives in the gateway's memory, so it lasts until the gateway restarts (the container restarts with it), and it is short enough that a red reason and the note fit a light's 240 characters.
+- **What cannot be told apart.** `memory.events` only counts and never names the process the kernel killed. So a SIGKILL from someone else, in the same run as a grandchild's OOM kill, reads "out of memory".
+- **Unknown counter.** cgroup v1, a missing or malformed file, or no `/proc/self/cgroup`: the counter is "unknown". The `oom` block and the log say why, nothing is called out of memory, and the gateway never stops for it.
+- **The light.** It is the gateway's entry: red with that reason, and, while the last exit is out of memory, the fix line "Docker ran out of memory for <svc>. Give Docker more memory ...". There is no new mount and no Docker socket.
+- **`bp status`.** It is Task 8.2's ("prints every light"); until then the light is the status text, and the home app's `/healthz` prints it as `event-router: down: event-router: not running: out of memory (...)`.
+- **The gateway as the victim.** The gateway raises its child's `oom_score_adj` 500 above its own. Raising needs no capability; the gateway cannot lower its own below the floor runc set. Under the limit, the kernel therefore picks the service first. That is not enough when the limit barely fits the service. Measured on Docker Desktop (cgroup v2, private namespace) at 64m: Docker's health-check exec tipped the container over, and the kernel killed event-router, then the gateway 0.2 ms later, then the exec (3 runs of 3). The container then exits (137, `State.OOMKilled`). Under `restart: unless-stopped` Docker starts it again with a new cgroup, so its count and note start from zero, and only Docker's `RestartCount` and `OOMKilled` keep the history. The home app has no Docker socket to read them. That light reads "not reachable" until the new gateway answers, then "out of memory" again when the new child is killed. The `before_start` field and the "before the gateway started" note cover a cgroup that outlives the gateway. Not verified, because a restart-policy container cannot be `--rm`.
+- **Tests.**
+  - Offline (`tests/unit/test_python_services_runtime.py`, with real processes and a fake cgroup through a copy of the script, whose two constant lines are pinned): out of memory on all four surfaces, for SIGKILL and for 137; a plain kill; a rise while the child runs is a note only, with a real grandchild; the note after a restart that holds; a check's kill is not the service's; six unknown cases; and the constants, with a behavioural test that six likely variable names change nothing. bphome: the light, its fix and the 240-character fit.
+  - Container (for the conductor), `tests/container/test_oom.py`: `test_oom_killed_service_reported` and `test_oom_kill_of_another_process_is_a_note`. Their memory limit is an override the test passes to the harness for its own stack only, because `compose.test.yaml` is shared by every test stack. Swap gets the same limit.
+- **Measured (`:dev-t211`, throwaway `docker run --rm` with the stack's hardening).** Gateway RSS is 27 MB and event-router's 65 MB. At 48m, 12 kills in two 60 s runs were all event-router's, the gateway survived and `/healthz/services` answered 503 red with the reason above. At 256m an exec'd allocator (`oom_score_adj` 1000) was killed and the entry stayed green with the note.
+- **Step B branches.** Nothing to do. The gateway covers every service in the image, and the container test's target is one constant (`SERVICE`), which moves to metrics-engine when Task 2.5 lands, if wanted.
 
 ### Task 2.12: (Only if Task 1.6 or a re-measurement exceeds the 8 GB target) on-demand start
 
@@ -701,12 +879,28 @@ Package `home/bphome`, run as user `bphome` on `127.0.0.1:8001`. Caddy sends `/`
 
 ### Task 3.1: Setup-only mode and the setup page
 
+> **Note, 2026-11-17 (as built).** "Setup complete" is the admin record
+> `/data/bphome/admin.json` on the new `bphome-data` volume plus every first-start marker, not
+> `/data/state/setup-complete` (the `state` volume has one writer, firststart). `/setup` reads
+> the markers in `/state/firststart`, not the log. `bphome` and `front` start before first start
+> has finished; the home app's own gate keeps everything but `/setup` closed, and the service
+> API routes answer 503 until setup is complete. The form is Task 3.3. Rules and reasons:
+> `docs/m3-test-rules.md`, "Task 3.1".
+
 - Until `/data/state/setup-complete` exists, Caddy routes everything to `/setup`. `/setup` shows first-start progress (reading `/data/state/firststart`), then the form.
 - Tests (home unit tests plus container tests):
   - `test_all_paths_redirect_to_setup_before_complete`;
   - `test_setup_shows_progress`.
 
 ### Task 3.2: Admin account and login with TOTP
+
+> **Note, 2026-11-17 (as built).** The admin is one write-once record,
+> `/data/bphome/admin.json`, not `/data/home/users.json`. `create_admin` is two calls,
+> `begin_enrollment` and `finish_enrollment`, so a code is confirmed before anything is stored;
+> `verify` also takes the time. Sessions are a signed id in a cookie plus a table in memory: a
+> restart of `bphome` signs everyone out. `Secure` is never set in this release (plain HTTP on
+> 127.0.0.1; Task 3.7 is out). The POST routes, the form checks and CSP `form-action 'self'`
+> arrive here, not in Milestone 5. Rules and reasons: `docs/m3-test-rules.md`, "Task 3.2".
 
 - `bphome.auth`:
   - `create_admin(password: str) -> totp_secret: str` (argon2id hash stored in `/data/home/users.json`);
@@ -720,6 +914,14 @@ Package `home/bphome`, run as user `bphome` on `127.0.0.1:8001`. Caddy sends `/`
   - `test_failed_login_logged`.
 
 ### Task 3.3: Setup form
+
+> **Note, 2026-11-17 (as built).** The form is two steps on `/setup`: the password (twice) and
+> the Ollama address, then one page that shows the new TOTP key once (a QR code drawn in the
+> app, and text) with what the Ollama has, and takes a code. There is one QR code: the home
+> app's own (Task 3.4 is not built). An Ollama that does not answer blocks setup; a missing
+> model does not. The home app's container joins `edge` for that one check. Changing the
+> address later and a lost authenticator are two commands, `bphome-admin ollama-url` and
+> `bphome-admin reset` (README). Rules and reasons: `docs/m3-test-rules.md`, "Task 3.3".
 
 The form has three inputs:
 - **Admin password:** at least 12 characters, rejected if in `placeholders.txt`.
@@ -743,12 +945,16 @@ For each of the bpcd portal, the memory dashboard, the economics dashboard, docs
 - `test_<svc>_reachable_after_home_login_without_second_login`;
 - `test_<svc>_rejects_forged_header_from_outside`: a request carrying the trust header from outside Caddy is refused.
 
+> **Note, 2026-11-17.** `docs/trust.md` exists as a record: none of the three release-one services is in the stack yet, so no trust is built and each row reads "to decide when the service lands", with the reason. It also lists what already holds (Caddy removes `X-Bp-*`, `/auth/*` is not routable, the home app's pages are behind the session gate) and what does not (the two service APIs are routed without a session).
+
 ### Task 3.5: Health lights
 
 - `bphome.health.collect() -> list[Light]`, where each `Light` has `name`, `state` (green, amber or red) and `reason`. It runs every `data/check` with a 5 s timeout. Ollama gets its own light.
 - Tests:
   - `test_lights_all_green_after_setup`;
   - `test_ollama_down_turns_amber_not_crash` (Review Focus 2): stop the stub Ollama; the memory and validation-gate lights turn amber with the fix line, and no service restarts more than once in 60 s.
+
+> **Note, 2026-11-17 (as built; `docs/m3-test-rules.md`, "Task 3.5").** What differs from the text above: (1) `bphome.health.collect()` is a thin function over the page's existing view of the collector's cache (`app.view`); the checks run in the collector that exists since Task 1.7, every 10 s, not on a call. (2) The limit of the service lights stays the collector's 4 s; only the Ollama check has 5 s, its own limit. (3) The Ollama light is never red and `/healthz` does not count it: `/healthz` is the stack's own answer, and an Ollama outage degrades. (4) memory and validation-gate are not in the stack on this branch, so the table of lights that need the Ollama (`lights.NEEDS`) has their rows and no light to turn amber yet; `test_ollama_down_turns_amber_not_crash` checks the Ollama light and every light of the table that exists. (5) The fix lines name `bphome-admin ollama-url` and `ollama pull <model>`, never a settings page (Revision 9, open call 12, option a).
 
 ### Task 3.6: Settings page
 

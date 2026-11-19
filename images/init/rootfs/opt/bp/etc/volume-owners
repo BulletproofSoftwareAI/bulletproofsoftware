@@ -11,6 +11,9 @@ postgres-data 999 999 0700
 qdrant-data 1000 1000 0750
 valkey-data 999 1000 0750
 event-router-data 7100 7100 0750
+# metrics-engine (Task 2.5): its SQLite store, written by its own uid (plan Revision 8).
+metrics-engine-data 7103 7103 0750
+memory-data 7500 7500 0750
 # /work (Task 1.8): the terminal's user bp (7400, Milestone 4) owns it; the
 # exporter in -workspace (7300) reads it through the group. No service writes it
 # in this build.
@@ -21,3 +24,10 @@ state 7000 7000 0700
 # /opt/claude-code (Task 4.1): the installed Claude Code, written by claude-install (7401)
 # only. 0750: the terminal (slice S9) will read it through group 7401, and nobody else can.
 claude-code 7401 7401 0750
+# runtime-security's SQLite databases and reports (Task 2.8), written by its own
+# container as its uid (plan Revision 8, call 2).
+runtime-security-data 7102 7102 0750
+compliance-data 7104 7104 0750
+# /data/bphome (Task 3.1; Milestone 3 spec 2.3): the home app's data, the admin record
+# first of all, as the home app's uid; nothing else reads it.
+bphome-data 7108 7108 0700

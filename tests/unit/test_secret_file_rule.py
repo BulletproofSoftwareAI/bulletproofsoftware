@@ -66,6 +66,12 @@ def test_the_reader_is_one_file_in_every_place_that_reads_a_secret():
     assert os.access(READER, os.X_OK)
     text = PY_DOCKERFILE.read_text()
     assert "COPY --from=bpinit opt/bp/lib/secretfile.py /opt/bp/lib/secretfile.py" in text
+    # The -node-services image (Task 2.6) copies the same file the same way, and keeps none
+    # of its own (tests/unit/test_node_services_image.py pins the gateway's files likewise).
+    node = REPO / "images" / "node-services"
+    assert "COPY --from=bpinit opt/bp/lib/secretfile.py /opt/bp/lib/secretfile.py" in (
+        node / "Dockerfile").read_text()
+    assert not (node / "rootfs" / "opt" / "bp" / "lib" / "secretfile.py").exists()
 
 
 @pytest.mark.parametrize("mode", ALLOWED, ids=oct)
@@ -324,7 +330,7 @@ def test_lib_secret_reads_through_the_reader():
     assert not [line for line in code if "cat --" in line], "lib/secret still reads with cat"
 
 
-# --- the home app (front) ------------------------------------------------------------------
+# --- the home app (bphome) -----------------------------------------------------------------
 
 
 def test_the_home_app_reads_credentials_through_the_reader(tmp_path):

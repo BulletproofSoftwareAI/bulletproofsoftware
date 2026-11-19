@@ -121,6 +121,17 @@ def _row(service, state, health="", exit_code=0, name=None):
 
 def test_one_shot_services():
     assert ch.one_shot_services(CONFIG) == {"init"}
+    # Task 3.1: nothing waits for firststart any more; it is a one-shot by restart: "no".
+    config = {"services": {**CONFIG["services"],
+                           "firststart": {"restart": "no", "depends_on": {
+                               "init": {"condition": "service_completed_successfully"}}},
+                           "valkey": {"restart": "unless-stopped"}}}
+    assert ch.one_shot_services(config) == {"init", "firststart"}
+    rows = [_row("init", "exited"), _row("postgres", "running", "healthy"),
+            _row("front", "running"), _row("valkey", "running"), _row("firststart", "exited")]
+    assert ch.stack_problems(config, rows) == []
+    rows[-1] = _row("firststart", "running")
+    assert ch.stack_problems(config, rows) == ["p-firststart-1: one-shot is running with exit code 0"]
 
 
 def test_stack_problems_clean():
@@ -193,6 +204,7 @@ def test_volume_targets():
 REGISTRY = "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-"
 DEV_IMAGES = {"BP_INIT_IMAGE": REGISTRY + "init:dev",
               "BP_PYTHON_SERVICES_IMAGE": REGISTRY + "python-services:dev",
+              "BP_NODE_SERVICES_IMAGE": REGISTRY + "node-services:dev",
               "BP_WORKSPACE_IMAGE": REGISTRY + "workspace:dev",
               "BP_FRONT_IMAGE": REGISTRY + "front:dev"}
 DEV_ENV_TEXT = "# comment\n\n" + "".join(f"{k}={v}\n" for k, v in DEV_IMAGES.items())
@@ -268,6 +280,25 @@ def test_up_args_never_build_or_pull():
 def test_up_args_rejects_bad_or_duplicate_services(services):
     with pytest.raises(ValueError):
         ch.up_args(services)
+
+
+def test_run_holds_the_service_name_only_when_asked(monkeypatch):
+    """`docker compose run` gives its container no service alias unless --use-aliases is
+    passed. A peer that a gateway admits by its compose name (claude-install through egress's
+    BP_GATEWAY_ALLOW) must therefore be run with aliases, as `up` starts it in a user's stack;
+    every other one-off keeps no alias, so it never answers for the running service."""
+    calls: list[tuple[str, ...]] = []
+    monkeypatch.setattr(ch.Stack, "compose", lambda self, *args, **kw: calls.append(args))
+    st = ch.Stack("bp-test-0123456789ab", env={})
+    st.run("claude-install", [], aliases=True)
+    st.run("init", ["true"])
+    st.run("init", ["true"], user="0", entrypoint="/bin/sh", aliases=True)
+    assert calls == [
+        ("run", "--rm", "--no-deps", "-T", "--use-aliases", "claude-install"),
+        ("run", "--rm", "--no-deps", "-T", "init", "true"),
+        ("run", "--rm", "--no-deps", "-T", "-u", "0", "--entrypoint", "/bin/sh", "--use-aliases",
+         "init", "true"),
+    ]
 
 
 @pytest.mark.parametrize("service", ["", "-u", "a b", "x;y", "../front"])
@@ -362,10 +393,145 @@ def test_every_seedable_volume_is_seeded_as_its_owner():
         line.split() for line in (REPO_ROOT / "images" / "init" / "rootfs" / "opt" / "bp" / "etc"
                                   / "volume-owners").read_text().splitlines()
         if line.strip() and not line.startswith("#"))}
-    assert set(ch.SEED_VOLUMES) == {"work", "state"}
+    assert set(ch.SEED_VOLUMES) == {"work", "state", "bphome-data"}
     for volume, (target, user) in ch.SEED_VOLUMES.items():
         assert rows[volume] == user, volume
     assert ch.SEED_VOLUMES["state"][0] == "/state" and ch.SEED_VOLUMES["work"][0] == "/work"
+    assert ch.SEED_VOLUMES["bphome-data"] == ("/data/bphome", "7108:7108")
+
+
+def test_the_test_admin_record_is_the_home_app_s_own_format(tmp_path):
+    """Task 3.1: complete_setup seeds the admin record the home app's own serialiser writes
+    and its own parser accepts, as the app's uid, mode 0400, from stdin (never an argv), and
+    leaves a record that is already there alone. Task 3.2: the admin is a real one, made
+    per stack: a random password hashed by the app's own code at a small, explicit cost,
+    which the app's production hasher verifies, and a TOTP key whose codes, computed by the
+    harness's own RFC 6238 lines, are the app's."""
+    from argon2 import PasswordHasher
+
+    from bphome import auth, store, totp
+
+    admin, other = ch.new_admin(), ch.new_admin()
+    data = admin.record.to_json()
+    assert store.parse_admin(data) == admin.record
+    assert admin.record.password_hash.startswith("$argon2id$v=19$m=8,t=1,p=1$")
+    assert ch.TEST_HASH_COST == {"time_cost": 1, "memory_cost": 8, "parallelism": 1,
+                                 "hash_len": 32, "salt_len": 16}
+    assert (admin.password, admin.record.admin_id, admin.record.totp_secret) != (
+        other.password, other.record.admin_id, other.record.totp_secret)
+    assert len(admin.password) >= 24
+    assert admin.password not in repr(admin) and admin.record.totp_secret not in repr(admin)
+    assert "argon2id" not in repr(admin)
+    # The running app, with its production hasher, signs this admin in.
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(mode=0o700)
+    app_store = store.Store(data_dir)
+    app_store.publish_admin(admin.record)
+    app_auth = auth.Auth(app_store)
+    now = 1_800_000_000.0
+    step = int(now // 30)
+    assert ch.totp_code(admin.record.totp_secret, step) == totp.code(admin.record.totp_secret, step)
+    assert app_auth.verify(admin.password, ch.totp_code(admin.record.totp_secret, step), now)
+    assert not app_auth.verify(other.password, ch.totp_code(admin.record.totp_secret, step + 1),
+                               now + 30)
+    assert PasswordHasher().verify(admin.record.password_hash, admin.password)
+    # RFC 6238, appendix B (SHA-1, the 20-byte ASCII seed, truncated to 6 digits).
+    seed = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+    assert [ch.totp_code(seed, t // 30) for t in (59, 1111111109, 1234567890, 20000000000)] == [
+        "287082", "081804", "005924", "353130"]
+    assert ch.cookie_from([("Content-Type", "text/html"),
+                           ("Set-Cookie", "bp_csrf=abc; HttpOnly; Path=/"),
+                           ("set-cookie", "bp_session=x.y; HttpOnly")], "bp_session") == "x.y"
+    assert ch.cookie_from([("Set-Cookie", "bp_csrf=abc; HttpOnly")], "bp_session") is None
+    assert (store.ADMIN_FILE, store.ADMIN_MODE) == ("admin.json", 0o400)
+    assert ch.SEED_ADMIN == ("set -eu; cd /data/bphome; [ ! -e admin.json ] || exit 0; umask 0377; "
+                             "cat > .seed-admin; chmod 0400 .seed-admin; mv .seed-admin admin.json")
+    cmd = ch.seed_command("bp-test-0123456789ab", REGISTRY + "init:dev", ch.SEED_ADMIN,
+                          "abcd1234", volume="bphome-data")
+    assert cmd[cmd.index("--user") + 1] == "7108:7108"
+    assert cmd[cmd.index("--mount") + 1] == \
+        "type=volume,source=bp-test-0123456789ab_bphome-data,target=/data/bphome"
+    assert "argon2id" not in " ".join(cmd) and "-i" in cmd
+
+
+def test_complete_setup_and_wait_healthy(monkeypatch):
+    """wait_healthy keeps its meaning (/healthz 200 and every container as it should be) and
+    then, by default, completes setup and waits for GET / to answer 200; setup=False stops
+    before that, for the tests about the gate."""
+    stack = ch.Stack("bp-test-0123456789ab")
+    calls: list = []
+    answers = {"/healthz": [(503, "healthz: 8 of 9"), (200, "healthz: ok")],
+               "/": [(302, ""), (200, "<html>")]}
+    monkeypatch.setattr(stack, "config", lambda: CONFIG)
+    monkeypatch.setattr(stack, "ps", lambda: [_row("init", "exited"),
+                                              _row("postgres", "running", "healthy"),
+                                              _row("front", "running")])
+    monkeypatch.setattr(stack, "http", lambda path: (calls.append(path), answers[path].pop(0))[1])
+    monkeypatch.setattr(stack, "seed", lambda volume, script, data=None: calls.append(
+        ("seed", volume, script, data)))
+    monkeypatch.setattr(stack, "login", lambda: calls.append("login"))
+    stack.wait_healthy(interval_s=0, setup=False)
+    assert calls == ["/healthz", "/healthz"]
+    assert stack.admin is None
+    answers["/healthz"] = [(200, "healthz: ok")]
+    calls.clear()
+    stack.wait_healthy(interval_s=0)
+    assert calls == ["/healthz", ("seed", "bphome-data", ch.SEED_ADMIN,
+                                  stack.admin.record.to_json()), "login", "/", "/"]
+    # The same admin is seeded again, never a second one.
+    first = stack.admin
+    stack.complete_setup()
+    assert stack.admin is first and calls[-1][3] == first.record.to_json()
+    answers["/healthz"], answers["/"] = [(200, "healthz: ok")], [(302, "")] * 3
+    with pytest.raises(ch.HarnessError, match="GET / did not return 200"):
+        stack.wait_healthy(timeout_s=0, interval_s=0)
+
+
+def test_fetch_and_raw_do_not_follow_a_redirect():
+    """The gate answers 302 /setup; a test must see that answer, not the page behind it. raw
+    also sends the target and the Host exactly as the test wrote them."""
+    import http.server
+    import threading
+
+    seen: list[tuple[str, str | None]] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            # The request line as sent: http.server itself tidies a doubled leading slash
+            # in self.path.
+            seen.append((self.requestline.split()[1], self.headers.get("Host")))
+            if self.path == "/setup":
+                self.send_response(200)
+                self.send_header("Content-Length", "5")
+                self.end_headers()
+                self.wfile.write(b"setup")
+                return
+            self.send_response(302)
+            self.send_header("Location", "/setup")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        stack = ch.Stack("bp-test-0123456789ab")
+        stack._front = ("127.0.0.1", server.server_address[1])
+        status, headers, body = stack.fetch("GET", "/system")
+        assert (status, dict(headers).get("Location"), body) == (302, "/setup", "")
+        assert stack.origin() == f"http://127.0.0.1:{server.server_address[1]}"
+        assert stack.http("/setup") == (200, "setup")
+        for target in ("//system", "/%2Fsystem", "/static/../system", "/SYSTEM"):
+            status, headers, body = stack.raw("GET", target, {"Host": "rebind.example"})
+            assert (status, headers.get("location"), body) == (302, "/setup", ""), target
+            assert seen[-1] == (target, "rebind.example")
+        with pytest.raises(ValueError):
+            stack.raw("GET", "system")
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def test_the_seed_user_owns_work_in_the_init_image():
@@ -413,5 +579,34 @@ def test_signal_command_matches_only_the_service_process(tmp_path):
         (tmp_path / "proc" / pid).mkdir(parents=True)
         (tmp_path / "proc" / pid / "cmdline").write_text(text)
     proc = subprocess.run(["sh", "-c", fake, "signal", ch.SERVICE_COMMANDS["event-router"], "STOP"],
+                          capture_output=True, text=True, timeout=30)
+    assert (proc.returncode, proc.stdout.split()) == (0, ["22"]), proc.stderr
+
+
+def test_signal_command_knows_the_dashboard_process_its_launcher_execs(tmp_path):
+    """Task 2.2 (M14): memory-dashboard's row is the start of what its launcher execs (the
+    venv's python running uvicorn on the dashboard's app directory), so a container test
+    can freeze the dashboard and not its gateway or launcher."""
+    import importlib.machinery
+    import importlib.util
+    path = REPO_ROOT / "images/python-services/rootfs/opt/bp/libexec/memory-dashboard-serve"
+    loader = importlib.machinery.SourceFileLoader("memory_dashboard_serve_harness", str(path))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    launcher = importlib.util.module_from_spec(spec)
+    loader.exec_module(launcher)
+    execed = [launcher.PYTHON, *launcher.ARGV]
+    row = ch.SERVICE_COMMANDS["memory-dashboard"]
+    assert execed[:len(row.split(" "))] == row.split(" "), (row, execed)
+    assert row.endswith("--app-dir /opt/bp/memory-dashboard/app"), row
+    script = ch.signal_command("memory-dashboard", "STOP")[2]
+    fake = script.replace("/proc/", f"{tmp_path}/proc/").replace(
+        'kill -"$2" "$p" && echo "$p"', 'echo "$p"')
+    cmdlines = {"8": "/usr/bin/python3\0-I\0/opt/bp/libexec/stack-gateway\0",
+                "22": "\0".join(execed) + "\0",
+                "30": "/usr/bin/python3\0-I\0/opt/bp/services/memory-dashboard/data/check\0"}
+    for pid, text in cmdlines.items():
+        (tmp_path / "proc" / pid).mkdir(parents=True)
+        (tmp_path / "proc" / pid / "cmdline").write_text(text)
+    proc = subprocess.run(["sh", "-c", fake, "signal", row, "STOP"],
                           capture_output=True, text=True, timeout=30)
     assert (proc.returncode, proc.stdout.split()) == (0, ["22"]), proc.stderr

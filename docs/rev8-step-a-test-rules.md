@@ -466,6 +466,51 @@ init's `--generate` and `--copy` work on a fresh volume.
 - Secret paths are absolute, with no `..` and no link in any component; the reader refuses
   anything else. Do not mount a secrets directory through a link.
 
+## Task 2.11 (2026-11-17): out of memory from the container's own memory.events
+
+The gateway now reads its container's cgroup v2 `memory.events` from two constant paths,
+`PROC_SELF_CGROUP` and `CGROUP_MOUNT` (see `docs/plan.md`, Task 2.11 "As built"). Every
+`/healthz/services` entry gains an `oom` block, and after any OOM kill every surface ends with a
+note.
+
+| Rule | Before | After | Why |
+|---|---|---|---|
+| `test_gateway_restarts_its_child_and_reports_it` | `set(entry)` was the five keys | the five keys plus `oom` | The entry gains the block; the schema stays `bp-service-health/1` because the change only adds fields. |
+| `test_gateway_reports_the_last_exit_after_a_restart_that_holds`, `test_healthz_services_answers_the_one_service`, `test_relay_probe_green_only_with_this_service_s_answer` | the entry compared whole | compared without `oom`, through `quiet()`, which first asserts the block records no kill (`kills` 0 or unknown, `service_kills` 0, `last_at` null) | These run the shipped gateway, which reads the host's real cgroup (none on macOS, so "unknown"). The rest of each comparison is unchanged. |
+| `start_gateway` fixture | always the shipped script | `script=` runs a test copy (`gateway_reading`) whose two cgroup lines name a fake | Step A review 5's pattern: tests use a copy, and the image never ships one. |
+
+Added (offline, real processes):
+- In `tests/unit/test_python_services_runtime.py`:
+  - `test_the_oom_counter_paths_are_fixed_constants`: the two lines appear once each; the
+    gateway reads only its nine documented variables; `OomWatch()` takes no argument in
+    `amain`.
+  - `test_the_shipped_gateway_ignores_variables_that_name_a_cgroup`.
+  - `test_the_counter_s_file_comes_from_proc_self_cgroup` (11 cases) and
+    `test_memory_events_parsing` (9 cases).
+  - `test_an_oom_killed_child_is_out_of_memory_on_every_surface[SIGKILL|137]`,
+    `test_a_sigkill_without_a_rise_is_a_plain_kill`, `test_a_rise_while_the_child_runs_is_a_note_only`
+    (a real grandchild), `test_the_last_oom_stays_as_a_note_after_a_restart_that_holds` and
+    `test_a_check_killed_out_of_memory_is_not_the_service_s`.
+  - `test_an_unknown_counter_is_reported_never_a_crash` (6 cases).
+  - `test_the_child_s_oom_score_is_raised_above_the_gateway_s` and
+    `test_the_child_runs_with_the_raised_oom_score` (Linux only).
+- In `tests/unit/test_bphome.py`:
+  `test_an_out_of_memory_service_light_is_red_with_the_reason_and_a_memory_fix`.
+- Container tests, for the conductor: `tests/container/test_oom.py::test_oom_killed_service_reported`
+  and `::test_oom_kill_of_another_process_is_a_note`. Their memory limit is an override passed to
+  the harness for that stack only. `compose.test.yaml` is unchanged, so no other test stack gets
+  the limit.
+
+Seen failing at 6bd85cb, against c98000e's gateway and home app: 44 failed, 1 skipped (Linux only).
+
+### What step B branches must change (Task 2.11)
+
+Nothing. The gateway covers every service in the image, and a light needs no change. Two notes:
+- A test that compares a whole `/healthz/services` entry from the shipped gateway compares it
+  through `quiet()`.
+- A test of a service killed by SIGKILL should expect `killed by signal 9 (SIGKILL)` unless the
+  container's count rose.
+
 ## Kept as they were, and still binding
 
 The one secret mount per container (`test_init_mounts_secrets_read_write_and_others_read_only_subpaths`),

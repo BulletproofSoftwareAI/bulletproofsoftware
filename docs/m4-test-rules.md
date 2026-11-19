@@ -120,7 +120,7 @@ amd64 was not built.
 Open calls relied on: 7 (a) an egress proxy container, 8 (a) the proxy lands before the
 install, 9 (a) fixtures in every container run.
 
-What it adds: the `egress` container (the `-python-services` image, uid 7109, one child
+What it adds: the `egress` container (the `-python-services` image, uid 7110, one child
 `services/egress/run` under `stack-gateway`, the proxy on the constant `127.0.0.1:3128`, relay
 `8180:3128`), the networks `install` and `agent` (both `internal: true`), the image's
 allow-list `/opt/bp/etc/egress/allow` (root 0644), and the tests. Nothing uses the proxy yet:
@@ -153,13 +153,13 @@ entry for entry.
 | Rule | Before | After | Why |
 |---|---|---|---|
 | `SERVICES` (also `tests/unit/test_compose_golden.py`) | nine services | plus `egress` | The new container. |
-| `SERVICE_UIDS`, `LOOPBACK_PORTS` | event-router, a2a-gateway | plus `egress: 7109`, `3128` | Spec section 2 table: 7109 is the next uid after M3's bphome 7108. `test_service_uids_are_distinct_and_match_the_image_table` still pins compose against the image's table. |
+| `SERVICE_UIDS`, `LOOPBACK_PORTS` | event-router, a2a-gateway | plus `egress: 7110`, `3128` | Spec section 2 table: 7110 (7109, the next uid after M3's bphome 7108, until the merge of Milestone 2 gave it to ollama-relay; see that merge's section). `test_service_uids_are_distinct_and_match_the_image_table` still pins compose against the image's table. |
 | `REACH` | event-router, a2a-gateway | plus `egress: front, workspace, claude-install` | The spec names `workspace,claude-install`. front comes first, as for every service: the home app's light for every long-running container reads the gateway's `:8099`, which the same allow list guards, and front already has its own route out on `edge`, so the relay gives it nothing new. |
 | `test_reachability_matches_the_design` | every service container on `internal` only | `SERVICE_NETWORKS`: egress on `edge`, `install`, `agent`; every other one still on `internal` only | The one way out has to reach outside; it joins no network with a store or the exporter. |
 | `test_stores_only_on_internal_network` | front, workspace, init, firststart, the rest on `internal` | plus `egress: {edge, install, agent}` | As above; every other branch unchanged. |
 | `test_one_service_per_container` | exactly one own `/secrets/<svc>` mount | the same, except `CREDENTIAL_FREE = {egress}`: no secrets mount at all, no `SECRET_DIRS` row, no group | Spec section 2 table: egress "holds no credential". This is stricter for egress, not an exemption: zero mounts and zero groups. `test_init_mounts_secrets_read_write_and_others_read_only_subpaths` and `test_secret_groups_reach_only_their_owner_and_init` already require exactly that of a container without a `SECRET_DIRS` row, unchanged. |
 | `DEPENDS` (`test_dependencies`) | a row per container | plus `egress: {}` | No volume, no secret, nothing init writes: it waits for nothing. |
-| `tests/unit/test_python_services_runtime.py::test_services_table_lists_every_shipped_service_with_its_own_uid` | two rows | plus `egress 7109` | The image's table. |
+| `tests/unit/test_python_services_runtime.py::test_services_table_lists_every_shipped_service_with_its_own_uid` | two rows | plus `egress 7110` | The image's table. |
 | `tests/unit/test_python_services_runtime.py::test_every_service_declares_a_relay_probe_only_it_answers` | every probe asks for a 2xx | the same, except `REFUSING_PROBES`: egress's probe must be exactly `GET /`, `405`, `bp-egress: refused` | The proxy serves CONNECT only and refuses every other request with one fixed body, as the brief requires; there is no 2xx answer to a GET. The rule's point, that the relay reached this service and nothing else, holds: the marker is the fixed body's own words (`test_the_relay_probe_asks_for_the_fixed_refusal` pins it to `REFUSAL_BODY`). The exception names one service and one exact probe. |
 | `tests/unit/test_python_services_runtime.py::test_scripts_are_executable_with_the_image_interpreters` | the existing scripts | plus `egress-proxy`, egress's `data/check` and `run` | New scripts. |
 | `tests/unit/test_bphome.py` light counts, `fake_sources()`, `test_default_sources_cover_every_light` | 8 lights | 9, with `egress` ("Outbound proxy") after `a2a-gateway` | Plan Revision 8, call 6: one light per long-running container. |
@@ -181,7 +181,7 @@ entry for entry.
   (`egress_violations`, in `RULES` as `egress`): no volume of any kind (nothing can mount over
   the list), no group, exactly the gateway's three variables, no `extra_hosts`, `dns`,
   `configs`, `secrets`, `entrypoint`, `command`, `sysctls`, ports or capabilities, user
-  7109:7109, `/tmp` its only tmpfs; no service in the shipped or test stack mounts anything under
+  7110:7110, `/tmp` its only tmpfs; no service in the shipped or test stack mounts anything under
   `/opt/bp`; the proxy's code reads no argument and no environment. Mutants: a secrets mount,
   a tmpfs over the list's directory, an extra variable, `extra_hosts`, a `command`.
 - Mutant `egress-health-exit-0` on egress's own block (the step B rule: one per block).
@@ -856,6 +856,337 @@ test of that commit failed for a reason of its own: its regex read the fixture's
 `"7490:7490"` user field as a host mapping. The fix commit narrows the regex to dotted quads.
 The same commit makes the second-object test release its block through `forget_address()`.
 Clearing the registry directly had leaked a temporary directory.
+
+## The first full container run on the S6 head (m4 diagnosis, 2026-11-18)
+
+`10 failed, 117 passed, 1 xfailed, 13 errors` on `dc9f7b8`. Four causes, none of them the
+m4net addressing.
+
+### A: the one-off installer was refused by egress's gateway (test fault, harness)
+
+Every `live` fixture runs the installer as `stack.run("claude-install")`, that is `docker
+compose run`, which gives its container no service alias unless `--use-aliases` is passed.
+egress's gateway admits a peer by resolving the names in `BP_GATEWAY_ALLOW`
+(`stack-gateway`, `allowed()`), found no `claude-install`, and closed the connection; the
+installer read an empty answer and said "egress answered something that is not HTTP".
+Measured on a fixture stack: the same CONNECT from a `compose run` container got no answer, and
+egress logged "stack-gateway: refused a connection from 10.231.137.69 (allowed: front,
+workspace, claude-install and loopback)". With `--use-aliases` it got the proxy's 403. A
+user's stack starts the installer with `up`, which holds the alias. `Stack.run` gains
+`aliases=False`; the four installer runs pass `aliases=True`. The rule that only the named
+callers reach egress is unchanged: the failure is that rule working.
+
+### B: a stack service's second address is dialled (product fault; decided and fixed below)
+
+Docker's embedded resolver answers a container name with its address on one network it shares
+with the asker, not every address. Measured on a fixture stack (egress's resolver):
+`front` -> `10.231.137.35` (edge) only, `front.<project>_egress-fixture` -> `11.0.0.20`,
+`downloads.claude.ai` -> `11.0.0.20`. So the stack-service rule, which resolves `STACK_NAMES`,
+missed front's fixture address, and egress dialled it: "cannot connect to
+downloads.claude.ai: 11.0.0.20: ConnectionRefusedError" (502, where the test wants 403). In
+the shipped stack no service shares two networks with egress yet; front does from S9 (edge
+and agent). The test is right and is left as it is, failing in the container suite.
+
+Two fixes, each with a cost, so none is committed:
+- Refuse every answer on one of egress's own networks (the on-link routes of
+  `/proc/net/route` and `/proc/net/ipv6_route`). It is stricter, and it covers the network's
+  gateway (the Docker host) too. It was built and unit-tested here. With it, the target test's
+  front case passed, but `test_unlisted_fixture_reachable_with_enforcement_off`,
+  `test_unlisted_fixture_refused_with_enforcement_on` and
+  `test_egress_log_holds_no_tunnel_content` failed (403): the spec's fixture "internet"
+  (11.0.0.10/.11) sits on egress-fixture, a network egress joins. Docker cannot route egress to
+  an off-link fixture without a capability or a route in egress. So the fixture design changes,
+  and the tunnel positives rest on the live download alone.
+- Resolve each stack name on every network egress joins (`<name>.<network>`, which the
+  measurement shows Docker answers). egress would have to learn its own network names with no
+  variable (a PTR of its own address, for example). Neither the form nor the PTR format is in
+  the facts file.
+
+The second option was chosen and built: see "Diagnosis B decided" below.
+
+### C: three event-router tests assumed the stack before Milestone 4 (test fault)
+
+- `LIGHTS = 8` in `tests/container/test_event_router.py`: S2 added egress's light and changed
+  `test_home.py` and `test_project_band.py` to 9, not this file. Now 9.
+- `test_up_prints_one_line_per_container_and_names_the_orphan` required a line for every
+  service of the config. `compose.test.yaml` scales claude-install to 0 (S3), so it has no
+  container and no line. The test now requires a line for every service with a container,
+  that claude-install is the only one scaled to 0, and that `up` names no container for it.
+
+### D: the venv's "no pip" search matched pydantic (test fault)
+
+`find -name 'pip*'` matched `pydantic/experimental/pipeline.py` and its bytecode, which the
+image build compiled (root's, 0644; nothing writes bytecode at run time, the venv is not
+writable). The search now names every file pip and setuptools install (`pip`, `pip-*`,
+`pip3`, `pip3.*`, `setuptools`, `setuptools-*`, `pkg_resources`, `_distutils_hack`,
+`distutils-precedence.pth`): every pip name still, and setuptools' two helper packages
+besides.
+
+### Reruns (targeted, after the fixes)
+
+- A: `tests/container/test_workspace_claude_install.py` 6 passed (the live download through
+  egress); `test_workspace_managed_settings.py` and `test_workspace_plugins.py` 18 passed and
+  3 failed (below).
+- B: of the egress fixture tests, `test_egress_refuses_private_and_stack_destinations` fails as
+  before, and the three positive controls pass.
+- C: the three event-router tests pass. D: passes.
+
+### Found once A's fixture ran (not fixed here)
+
+- `test_plugin_install_offline`: `os.listdir("/sys/class/net")` in a `--network none` container
+  on this Mac's Docker Desktop kernel lists `bonding_masters` and the kernel's fallback tunnel
+  devices (`erspan0`, `gre0`, `gretap0`, `ip6_vti0`, `ip6gre0`, ...), not `["lo"]`. That is an
+  environment fault of the probe: the honest check is that no interface but `lo` is up and no
+  route exists. Fixed below ("The offline probe").
+- `test_plugin_install_offline`, `test_six_plugins_installed`,
+  `test_plugin_tamper_and_reinstall_experiment`: `bp-claude-plugins` stops at "listing the
+  marketplaces printed no JSON list". What Claude Code 2.1.317 prints is now measured, and
+  `bp-claude-plugins` reads it: "S5 finding: what Claude Code 2.1.317 prints" below.
+
+## Diagnosis B decided, S5's plugin answers measured, the offline probe (2026-11-18)
+
+### Diagnosis B: egress refuses a stack service on every network it joins
+
+**Decision made autonomously on 2026-11-18 by the conductor on the owner's behalf, pending
+the owner's review:** the diagnosis's second option (resolve every stack name on every
+network egress joins), hardened to fail closed.
+
+Measured in egress on a fixture stack (`bp-test-48004c09719e`; the harness's
+`stack.exec("egress", ["/usr/bin/python3", "-I", "-c", PROBE])`, the probe reading the
+kernel's tables, sending raw DNS queries to 127.0.0.11:53 and calling the C library):
+- `/proc/net/route`: on-link /27s `10.231.156.0` (eth2, agent), `.32` (eth3, edge, which also
+  holds the default route via `.33`) and `.64` (eth1, install), and `11.0.0.0/24` (eth0,
+  egress-fixture). `/proc/net/if_inet6`: `::1` on lo only. `/etc/resolv.conf`:
+  `nameserver 127.0.0.11`, `options ndots:0`. The kernel's source address towards each
+  network (a UDP connect, `getsockname`): `.2`, `.34`, `.67`, `11.0.0.5`.
+- PTR of `5.0.0.11.in-addr.arpa`, asked of 127.0.0.11: rcode 0, one answer, TTL 600,
+  `bp-test-48004c09719e-egress.bp-test-48004c09719e_egress-fixture.`; the other three
+  addresses the same, ending `_agent.`, `_edge.`, `_install.`. The form is
+  `<container name>.<project>_<network>.`
+- The C library's reverse lookup (`socket.gethostbyaddr`, `socket.getnameinfo` with
+  `NI_NAMEREQD`) answers every own address with the container's host name, `322073c07d95`,
+  from /etc/hosts. It cannot name a network.
+- `front.<project>_egress-fixture` -> `11.0.0.20`, `front.<project>_edge` -> `10.231.156.35`,
+  `egress.<project>_<each>` -> egress's own address there, `claude-install.<project>_install`
+  -> `10.231.156.68`; every other `<stack name>.<network>` is NXDOMAIN (rcode 3) in 2 to 7 ms
+  when asked directly. Through the C library each missing name took 0.5 to 1.5 s
+  (`gaierror -2`). Bare names: `front` -> `10.231.156.35` (edge only); `postgres`,
+  `workspace` `gaierror -2`.
+
+What the proxy now does for every request that passes the address-class rules (its docstring,
+"Stack addresses"):
+1. its own addresses, from the kernel only: the on-link routes of `/proc/net/route` (up, no
+   gateway) with the kernel's source address, and the global addresses of
+   `/proc/net/if_inet6`. No variable and no Docker API;
+2. each address's network name: the PTR answer of `EMBEDDED_DNS` (127.0.0.11, asked over UDP
+   by the proxy itself), read as `<container>.<network>.`. Docker's names may hold dots, so
+   every split is a candidate, and the one for which `egress.<network>` answers this very
+   address is taken;
+3. every name of `STACK_NAMES` asked on every named network (A, or AAAA for an IPv6 network),
+   and bare as before. Every answer is refused with 403 ("an address of a stack service");
+4. fail closed: a network it cannot name is refused whole. That covers no PTR, NXDOMAIN, a time
+   limit, another form, no match for `egress.<network>`, and no own address in the route's
+   network. So is a network where a stack-name lookup fails or times out (NXDOMAIN is not a
+   failure). The 403 says "on egress's own network <net> (<iface>), whose stack services it
+   cannot name". While a network stays unnamed, the log holds one line for it, with no request
+   content: `<time> own network <net> on <iface> cannot be named (<why>): every address in it
+   is refused`. Kernel tables that cannot be read refuse the request (502, nothing dialled).
+   A bare name's failure stays ignored: its answer is the service's address on a network
+   egress shares, which step 3 asks as well.
+It is learned again for every such request, as the bare names were. The cost is 4 PTR, 4
+`egress.<network>` and 44 stack-name queries to 127.0.0.11, a few milliseconds.
+
+The owner may want to overrule:
+- the trust in `SELF_NAME = "egress"`, the compose service name, to check a learned name;
+- that an unnamed network refuses only its own subnet: destinations off egress's networks are
+  judged as before.
+
+Not covered: no Docker network with IPv6 was measured. The AAAA path and `/proc/net/if_inet6`
+are unit-tested only. The PTR form for a `container_name` that holds dots was not measured;
+the split candidates cover it.
+
+### S5 finding: what Claude Code 2.1.317 prints
+
+Measured on 2026-11-18, replacing the S5 guess. The claude-code volume of a test stack was
+filled by the claude-install one-shot: 2.1.317 linux-arm64, sha256 `563a0d60ad0c223d...` as
+locked. Then the -workspace image ran with `docker run --rm --network none`, as bp (7400,
+group 7401), with empty tmpfs `/data/claude` and `/home/bp`, the environment of
+`bp-claude-plugins` (`PATH`, `LANG`, `HOME`, `CLAUDE_CONFIG_DIR`,
+`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`), stdin closed and cwd `/`. stderr was empty
+unless shown.
+- `claude --version`: exit 0, `2.1.317 (Claude Code)`.
+- `claude plugin marketplace list --json`, before any add: exit 0, `[]`.
+- `claude plugin marketplace add /opt/bp/claude-seed/marketplace --scope user --json`: exit 0,
+  one line, `{"command":"marketplace-add","outcome":"ok","marketplace":"bulletproof",
+  "message":"Successfully added marketplace: bulletproof (declared in user settings)"}`.
+  Again: the same, with the message `Marketplace 'bulletproof' already on disk — declared in
+  user settings`.
+- `claude plugin marketplace list --json`, after it: exit 0, an indented array:
+  ```
+  [
+    {
+      "name": "bulletproof",
+      "source": "directory",
+      "path": "/opt/bp/claude-seed/marketplace",
+      "installLocation": "/opt/bp/claude-seed/marketplace"
+    }
+  ]
+  ```
+  S5 parsed the last non-empty line, `]`, which is no JSON: "printed no JSON list".
+- `claude plugin install <name>@bulletproof --scope user --json`, for each of the six: exit 0,
+  one line, `{"command":"install","outcome":"ok","plugin":"<id>","pluginId":"<id>",
+  "scope":"user","message":"Successfully installed plugin: <id> (scope: user)"}`. Again:
+  outcome ok, with `installedVersion`, `availableVersion` and the message
+  `Plugin "<id>" is already installed (scope: user) — it loads in place from
+  /opt/bp/claude-seed/marketplace/plugins/<name>, ...`.
+- `claude plugin list --json`: exit 0, an indented array of the six. Each entry has `id`,
+  `version`, `scope: user`, `enabled: true`, an `installPath` under
+  `/data/claude/plugins/cache/bulletproof/`, `readFromFolder` (the seed's directory),
+  `folderVersion`, `installedAt`, `lastUpdated` and `projectEnabled: false`. All six load in
+  place from the seed.
+- Failures: `plugin install nonexistent-zz@bulletproof` exits 1 with
+  `{"command":"install","outcome":"failed",...,"failureCode":"not_found"}` and stderr
+  `✘ Failed to install plugin ...`. `plugin marketplace add /nonexistent-zz` exits 1,
+  `"failureCode":"invalid_source"`, stderr `✘ Path does not exist: /nonexistent-zz`.
+- `claude plugin marketplace list` without `--json` also shows the built-in
+  `anthropic-plugin-directory`, "blocked by your organization" (the managed settings).
+  `--json` does not list it.
+Nothing printed is a credential, and no file under /secrets was read. The answers are in
+`tests/unit/fixtures/claude-2.1.317/`, byte for byte (each list fixture's seed path as
+printed).
+
+`bp-claude-plugins` now reads the whole of stdout as one JSON document. For add and install
+it must be that command's "ok" object, and for an install the pluginId asked for. For the
+lists it must be an array of objects. Anything else is exit 1: "printed an answer of an
+unknown shape" or "printed no JSON list". The container module's own two readers of
+`plugin list --json` (`test_six_plugins_installed` and the tamper experiment) also took the
+last line. They now take the whole stdout. The experiment's `claude()` keeps 2000
+characters, and the list is 2.8 kB, so it reads the list on its own.
+
+### The offline probe (test fault, environment)
+
+Measured in a `--network none` container of the -workspace image (`/sys/class/net/*/flags`,
+`operstate`):
+- `lo`: flags `0x9`, operstate `unknown`;
+- `erspan0` and `gretap0`: `0x1002`;
+- `gre0`, `ip6_vti0`, `ip6gre0`, `ip6tnl0`, `ip_vti0`, `sit0` and `tunl0`: `0x80`, all `down`;
+- `bonding_masters`: a file, not an interface.
+
+`/proc/net/route` holds its header only. `/proc/net/ipv6_route` holds three routes, all on
+`lo`, and `/proc/net/if_inet6` holds `::1` only.
+
+`test_plugin_install_offline` now requires that `lo` is present, that no other interface has
+`IFF_UP` (an interface whose flags cannot be read counts as up), that there is no IPv4 route,
+and that no IPv6 route is off `lo`. The docstring says why. A container with a network has
+an up `eth0` (egress's measured `eth0` to `eth3` carry routes in `/proc/net/route`) and fails
+the probe; running the probe itself in a networked container is still to do (below).
+
+### Rules changed
+
+- `tests/unit/test_egress_proxy.py`: the fake world gains egress's own addresses, the reverse
+  answers and the per-network answers. `tests/unit/test_claude_install.py`'s in-process
+  egress gets an empty interface table, so it judges addresses as before.
+- `tests/unit/test_claude_plugins.py`: the fake claude prints 2.1.317's shapes, not the
+  documented guess. Add has no progress line, the lists are indented, and a failure is an
+  object plus a `✘` stderr line.
+- `tests/container/test_workspace_plugins.py`: the offline probe, and the two list readers.
+
+### Added
+
+- `tests/unit/test_egress_proxy.py`, 17 tests (39 cases):
+  - a second network's address is refused, and its control, a non-service neighbour on the
+    same network, tunnels;
+  - six ways a network goes unnamed, each refusing the whole subnet while a public address
+    still tunnels;
+  - a per-network lookup that times out or fails is refused, and an unforeseen failure is the
+    fixed 502;
+  - the note is logged once, unreadable tables are refused, and an own route without an own
+    address is refused;
+  - the route and IPv6 table parsers, including the measured tables and five unreadable ones;
+  - the PTR form's candidates;
+  - the DNS reply reader: answers, NXDOMAIN, eleven malformed replies and a pointer loop;
+  - the UDP client against a local resolver, with a datagram of another identifier ignored,
+    and a resolver that never answers is a time limit;
+  - the shipped defaults are the kernel, the embedded resolver and `egress`.
+- `tests/unit/test_claude_plugins.py`, 4 tests (16 cases): every fixture is one JSON document
+  of its shape, a run on the replayed answers succeeds (first start and next start), a
+  replayed failure is reported in Claude Code's words, and twelve odd shapes are refused.
+
+### Runs, and what is not run yet
+
+- The measurements above: two throwaway probe tests through the harness (never committed), on
+  images built from this branch, `2 passed` and `1 passed`, each stack torn down by the
+  harness.
+- Offline suite at `076463f` plus the container-test change: `2476 passed, 2 skipped, 141
+  deselected, 2 warnings in 370.08s`.
+- Not run yet: the conductor took the suite slot back for pull request #39 at 16:37, while
+  `tests/container/test_workspace_egress.py` was running (stopped by SIGINT after `1
+  passed`, the harness tore its stack down). These still need a run on this branch:
+  `test_workspace_egress.py` (the target
+  `test_egress_refuses_private_and_stack_destinations` and the three positive controls),
+  `test_workspace_plugins.py`, `test_workspace_claude_install.py`, and the probe of
+  `test_plugin_install_offline` in a container with a network (the negative control).
+
+## Merge of Milestone 3 (main 6aedca1) into the S6 head (lane 4, 2026-11-18)
+
+Lane 4 (Tasks 4.4, 4.5 and the tests of 4.9) builds on Milestone 3's login, so main was merged
+into `task/4.8-managed-guards` at af4aff8 before any terminal work. Milestone 3 split the front
+door in two containers (front, Caddy alone; bphome, the home app, a `-python-services` service
+that also joins `edge` for the setup form's Ollama check). Every conflict was both sides adding
+to the same list; each was resolved as the union. Where the two milestones' rules met, the rule
+below changed, and nothing else did.
+
+| Rule | Milestone 4 head | Main | After the merge | Why |
+|---|---|---|---|---|
+| `REACH["egress"]`, compose `BP_GATEWAY_ALLOW` of egress | `front, workspace, claude-install` | no egress | `bphome, workspace, claude-install` | front was on the list only because the home app's light reads the gateway's `:8099` and the home app ran in front's container. The home app is bphome now, and Caddy relays nothing to egress, so front is taken off: narrower than either side. bphome has its own route out on `edge` already (Task 3.3), so the relay gives it nothing new. |
+| `OUTSIDE` (`outside_access_violations`, `test_only_egress_and_front_join_a_network_with_outside_access`) | `edge` holds front and egress | bphome joins `edge` (Task 3.3; `test_stores_only_on_internal_network`) | `edge` holds front, bphome and egress, exactly | Both rules stand: the front door is two containers. Still exact, so a fourth member fails. |
+| `SERVICES`, `ONE_SHOT`, `SERVICE_UIDS`, `LOOPBACK_PORTS`, `SERVICE_NETWORKS`, `DEPENDS`, `VOLUMES`, `RULES`, `MUTANTS`, `SERVICES` of `test_compose_golden.py`, the image's services table | each side's additions | each side's additions | the union | `front` waits for init and a healthy bphome (main's row); main's `bphome-state-root` mutant replaces the head's `front-state-root`, which named the same mount before the split. |
+| egress-proxy `STACK_NAMES`; `home/bphome/ollama.py` `STACK_NAMES` | without bphome; (file absent) | (file absent); without egress and claude-install | every compose service in both | Each list's own test requires every compose service (`test_stack_names_are_compose_services`, `test_stack_names_are_the_compose_services`). |
+| `tests/unit/test_bphome.py::test_every_service_has_a_light` | every exempt one-shot is waited for, except `UNWAITED_ONE_SHOTS` | every container waits for init | both: every container but egress waits for init (egress waits for nothing, `DEPENDS`); nothing waits for claude-install | main dropped the wait for firststart (Task 3.1), so "waited for" now holds for init only, through the all-containers line. |
+| Light counts (`test_bphome*.py`, `tests/container/test_home.py`, `test_event_router.py`, `test_a2a_gateway.py`, `test_first_start.py`, `test_gate.py`) | 9 with egress | 9 of the stack with bphome, 10 on the page with Ollama | 10 of the stack (`/healthz`), 11 on the page | One light per long-running container; Ollama is outside the stack and not counted by `/healthz`. |
+| `tests/unit/test_bphome_egress.py` | `/healthz` carries the red light's reason | `/healthz` is one line of names (Milestone 3 spec, open call 10) | main's form; the reason is asserted on the System page | `/healthz` is open, so it gives no reason. |
+| `tests/container/test_workspace_egress.py` | the health and relay probes run in `front` | front has no Python and is not a caller | they run in `bphome` | The caller moved. Not run by this merge's author before the commit; the single file runs when the suite lock is free. |
+| The goldens | | | regenerated with `regen.py --i-reviewed-the-diff`: main's goldens plus egress, claude-install, the networks `agent` and `install`, the `claude-code` volume and init's mount of it | Same commit as the merge. |
+
+## Merge of Milestone 2 (main 9c6f52f, #39) into the Milestone 4 head (lane 1, 2026-11-19)
+
+Main at 9c6f52f holds Milestone 3 (already merged here through lane 4's 9ee3180) and Milestone 2
+(#39): runtime-security, metrics-engine, compliance, docs-portal, memory, memory-setup,
+memory-dashboard and ollama-relay. It was merged into `task/4.8-managed-guards` after 9ee3180.
+28 files conflicted; every conflict was both sides adding to the same list, and each was joined
+as the union, except the one uid below, which both sides had given away. Where the two
+milestones' rules met, the rule below changed, and nothing else did.
+
+| Rule | Milestone 4 head | Main | After the merge | Why |
+|---|---|---|---|---|
+| egress uid | 7109 | 7109 is ollama-relay's | egress uid 7109 → 7110 | Milestone 2 (on main) gave 7109 to ollama-relay; the branch not yet on main renumbers (conductor, 2026-11-19). 7107 stays the scheduler's. Changed: the image's services table, compose `user`, `SERVICE_UIDS`, the services-table test, `egress_violations`, `tests/container/test_workspace_egress.py` `UID`, and the spec's section 2 table. No filter matches egress by uid (no `--uid-owner`, `meta skuid` or uid check in the proxy); the image makes its users from the table. |
+| `OUTSIDE` (`outside_access_violations`) | `edge` holds front, bphome and egress | ollama-relay joins `edge` and `internal` (M10, owner ruling: memory's only way to Ollama) | `edge` holds front, bphome, egress and ollama-relay, exactly | Both rules stand. Still exact, so a fifth member fails. egress's gateway does not let ollama-relay in, and egress refuses its addresses (`STACK_NAMES`). |
+| egress-proxy `STACK_NAMES`; `home/bphome/ollama.py` and ollama-relay's `STACK_NAMES` | without Milestone 2's services | without egress and claude-install | every compose service in all three | Each list's own test requires every compose service. |
+| `tests/unit/test_resolver_variables.py` `PROGRAMS` | (absent) | every program of the images classified | plus egress-proxy, egress's run and check, bp-claude-install, bp-claude-plugins and bp-guard-run, each `NO_CREDENTIAL` | Main's rule: a program fails until it is classified, and its class is checked on the file. The rule's own pattern finds no credential in the six, and compose gives egress and claude-install none (the same class main gives ollama-relay). |
+| `SERVICES`, `ONE_SHOT`, `SERVICE_UIDS`, `LOOPBACK_PORTS`, `REACH`, `SERVICE_NETWORKS`, `VOLUMES`, `RULES`, the image's services table, init's `volume-owners` and `volume-mounts`, `SERVICE_COMMANDS`, `STAGED_NAMES`, measure.yml's staged components | each side's additions | each side's additions | the union | No `BP_GATEWAY_ALLOW` was widened: no Milestone 2 service calls egress, and no Milestone 4 service calls a Milestone 2 one. |
+| `CREDENTIAL_FREE` (egress) and `MOUNTS_NOTHING` (ollama-relay) | egress: no secrets directory, no secret group | ollama-relay: no volume at all | both rules, each on its own service | |
+| `tests/unit/test_bphome.py::test_every_service_has_a_light` | a one-shot in `UNWAITED_ONE_SHOTS` (claude-install) is waited for by nothing; no health check key | every one-shot is waited for to complete; the health check absent or disabled (memory-setup) | both: claude-install is waited for by nothing, every other one-shot is waited for to complete, and none runs a health check | |
+| Light counts (the unit tests of bphome; the container tests of the home page, the gate, first start and the gateways) | 10 of the stack (`/healthz`), 11 on the page | 16 of the stack, 17 on the page | 17 of the stack, 18 on the page | One light per long-running container plus first-start; Ollama is outside the stack. After firststart is killed, egress stays healthy (it waits for nothing): 14 of 17. |
+| The goldens | | | regenerated with `regen.py --i-reviewed-the-diff` | Read structurally against both parents: every service equals the side that changed it, except egress's `user` (7110) and init's mounts (the union, 13); the networks `agent` and `install` and the `claude-code` volume from the head, Milestone 2's four volumes from main. |
+
+### Static audit of tests/container/ after the merge (stale expectations, from the product)
+
+| Expectation | Before | After | The product line it follows |
+|---|---|---|---|
+| `test_memory.py:379`, `test_metrics_engine.py:550` `/healthz` | `15 of 16` | `16 of 17` | `home/bphome/lights.py`: 17 stack lights (Milestone 2's 16 plus egress) |
+| `test_docs_portal.py:50`, `test_runtime_security.py:44` `LIGHTS` | 16 | 17 | the same |
+| `test_event_router.py:370` `SHIPPED_LIGHTS` | without egress | plus `egress` | `lights.py`'s `LightSpec("egress", ...)`; the page shows every light |
+| `test_workspace_egress.py::test_existing_containers_gained_no_route_to_egress` | event-router, a2a-gateway, workspace; the docstring: only the front door shares edge | plus runtime-security, metrics-engine, compliance, docs-portal, memory, memory-dashboard; the docstring names the Ollama relay | compose: those six are on `internal` only; `ollama-relay: networks: [edge, internal]` |
+
+Checked and not stale: every `(allowed: ...)` text equals its service's merged `BP_GATEWAY_ALLOW` (none changed); `SERVICE_COMMANDS` names every row of the services table; each container's own `/secrets` listing (Milestone 4 added no secret directory); the network names (`internal`, `work`, `edge`, `install`, `agent`, unchanged); the workspace tests' literals.
+
+### Container run r1 on the merged head (2026-11-19, lock 15:58 to 17:20)
+
+`docker compose --env-file dev.env build` (exit 0), then the three workspace files and the five the audit changed, one pytest call with `-rf`: `5 failed, 81 passed, 1 warning in 4233.67s (1:10:33)`. The five were `test_workspace_egress.py`'s first fixture-stack tests, each `HarnessError: /healthz did not return 200 within 300s; last result: /healthz 200, but: ...-claude-install: one-shot is running with exit code 0; ...`.
+
+| Rule | Before | After | Why |
+|---|---|---|---|
+| `compose.egress-fixtures.yaml`: the fixture anchor and the paused claude-install caller | `restart: "no"` | `restart: unless-stopped` | Since lane 4's merge of Milestone 3 (9ee3180) the harness's `one_shot_services` counts every `restart: "no"` service as a one-shot that must have exited 0, so `wait_healthy` waited out its 300 s on the running fixtures. Shown on a live fixture stack with the harness's own `stack_problems`: four problems with the old file, none with the new. Test-only; no assert or harness rule changed. The tests that built their stack after the fix passed in the same run. |
 
 ## Slice S7: Task 4.3, the seed settings (2026-11-18)
 

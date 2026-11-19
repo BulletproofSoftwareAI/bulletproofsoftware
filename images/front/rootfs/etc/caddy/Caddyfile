@@ -3,33 +3,100 @@
 # compose publishes :8080 on 127.0.0.1 only. Caddy runs as uid 7200 on a
 # read-only root: no admin API, no automatic HTTPS (local-only v1, owner
 # decision Q5), and no saved config. Its config and data directories point at
-# the /tmp tmpfs (XDG_* in the Dockerfile).
+# the /tmp tmpfs (XDG_* in the Dockerfile). Since Milestone 3 (slice S1) Caddy is
+# alone in this container: every upstream is another container.
 #
-# Routes (Task 1.7, plan Revision 6, calls 9 and 11):
-#   /, /static/*, /system and the navigation paths, /healthz, /healthz/front
-#                          bphome, the home app, on 127.0.0.1:8001 in this
-#                          container (s6 runs both). GET and HEAD only: any other
-#                          method answers 405 here, and bphome refuses it too.
-#                          /healthz is the whole stack (200 only when every light
-#                          is green and fresh); /healthz/front is this container's
-#                          own Docker health check (bphome answers and its
-#                          collector is running).
-#   /api/event-router/*    event-router, through its own container's
-#                          stack-gateway relay on :8180 (plan Revision 8)
-#                          (the prefix is stripped). event-router enforces its own
-#                          token; nothing here adds or relaxes authentication.
-#   /api/a2a-gateway/...   a2a-gateway (Task 2.7), through its own container's
-#                          stack-gateway relay on :8180 (plan Revision 8), with
-#                          the prefix stripped: only its routes that check
-#                          X-API-Key themselves (agents, invoke, jobs, mcp), and
-#                          only when the request has an X-API-Key header at all
-#                          (401 here otherwise). Caddy checks presence only; the
-#                          gateway compares the value. Its key-free /health and
-#                          agent card, and every other path under the prefix, are
-#                          404: until the Milestone 3 login nothing of the gateway
-#                          answers on the published port without the key. The
-#                          home app's light reads its health inside the stack.
-#   anything else          404
+# Every request goes through one "route" block, so the order below is the order
+# Caddy runs, not its directive sorting (Milestone 3 spec 2.2, Task 3.1; each fact
+# measured on Caddy 2.11.7, docs/base-images.md "The gate"):
+#   1. X-Bp-* request headers are removed: no client can send a header only Caddy
+#      sets. Caddy then sets X-Bp-Client-Ip, the peer address, on every request it
+#      sends to the home app.
+#   2. The Host must be localhost, 127.0.0.1, ::1 or front (this container's name on
+#      the stack's networks: the home app's front light and the browser tests use
+#      it), with any port; anything else, a trailing dot or no Host is 421. A web
+#      page that points its own name at 127.0.0.1 (DNS rebinding) so gets nothing.
+#   3. /healthz/front     Caddy itself: 200 "front: ok: caddy answers", with no
+#                         upstream. This container's own Docker health check and
+#                         the home app's front light ask it; it says nothing
+#                         about the home app. GET and HEAD only (405 otherwise).
+#   4. /auth/*            404. The home app answers /auth/check and /auth/ready
+#                         only as the forward_auth requests below.
+#   5. /healthz, /static/*
+#                         bphome, the home app, without asking first: the
+#                         whole stack's health (one line, no reasons) and the
+#                         stylesheet, script and fonts. GET and HEAD only (405
+#                         here otherwise).
+#      /setup, /login, /logout
+#                         bphome, without asking first, and the only paths on
+#                         which a POST passes (GET, HEAD and POST; 405 here
+#                         otherwise): the setup page, the sign-in form and the
+#                         sign-out control (Task 3.2). The home app checks each
+#                         post itself (origin, token, an 8 KiB body that
+#                         arrived whole) and asks for the session where one is
+#                         needed. A request body on these three paths is at
+#                         most 8 KB (413 above; request_body sits inside this
+#                         block and nowhere else). Caddy has relayed about
+#                         8000 bytes to the home app by the time it answers
+#                         413, so the home app never acts on a body it did
+#                         not read to the end. Caddy's path matcher ignores
+#                         case and merges slashes, so /SETUP or //static/x
+#                         also lands in these two blocks: the home app applies
+#                         the same gate itself, on the exact path, answers
+#                         those 302, and takes a POST on the three exact paths
+#                         only.
+#   6. /api/event-router/*, the keyed /api/a2a-gateway/ routes,
+#      /api/runtime-security/*, /api/metrics-engine/*, /api/docs-portal/*,
+#      /api/compliance/readyz, /api/compliance/v1/summary
+#                         first forward_auth to bphome /auth/ready: 204 once
+#                         setup is complete, else its 503 "setup is not complete"
+#                         goes to the client and nothing is relayed (so a front
+#                         door started by hand before first start has run relays
+#                         nothing). Then each through its own container's
+#                         stack-gateway relay on :8180, the prefix stripped:
+#                         event-router enforces its own token; a2a-gateway
+#                         (Task 2.7) only for its routes that check X-API-Key
+#                         themselves (agents, invoke, jobs, mcp) and only when
+#                         the request has an X-API-Key header at all (401 here
+#                         otherwise; Caddy checks presence, the gateway the value);
+#                         runtime-security (Task 2.8): its admin token gates every
+#                         path but /health, and nothing here adds or relaxes that;
+#                         metrics-engine (Task 2.5) enforces its own bearer token,
+#                         and its own root page (/api/metrics-engine/) answers 404
+#                         here: it loads Chart.js from a CDN, which would run a
+#                         third-party script on this origin; the System view shows
+#                         the numbers; docs-portal (Task 2.10) enforces its own
+#                         token (X-Docs-Token or a bearer token), which no browser
+#                         holds, and its pages are not shown at /docs, which stays
+#                         the home app's page; compliance's bpcd (Task 2.3) at two
+#                         paths only, its ledger health and the read-only summary
+#                         the Compliance panel will show, GET and HEAD only (405
+#                         here otherwise; bpcd checks the summary token itself),
+#                         while its ingest API and portal answer 404 here and
+#                         /compliance stays the home app's page.
+#                         Every one of these relays removes the request's Cookie
+#                         header (header_up -Cookie): bp_session and bp_csrf are the
+#                         home app's, each service has its own token or key, and no
+#                         other container is ever sent a live admin session. The
+#                         /auth/ready question before them reads nothing of the
+#                         request; every request to bphome keeps its cookies.
+#                         Caddy sets no body limit on these routes, as before
+#                         Milestone 3: an event, an invoke or an MCP request
+#                         may be larger than a form, and each service decides
+#                         what it reads.
+#   7. everything else    forward_auth to bphome /auth/check: 204 lets the request
+#                         go on; any other answer (302 /setup until setup is
+#                         complete, then 302 /login without a session) goes
+#                         to the client with its Location unchanged. The
+#                         sub-request is always a GET; bphome decides from its
+#                         own state and never from X-Forwarded-Uri. Then /,
+#                         /system and the navigation paths go to bphome (GET and
+#                         HEAD only), and any other path is 404: a2a-gateway's
+#                         key-free /health and agent card, the home app's own
+#                         /healthz/home, and whatever does not exist. A client
+#                         is told what exists only after the gate.
+# Every upstream is another container's stack-gateway relay on :8180 (plan Revision
+# 8), which lets in only the containers its allow list names.
 {
 	admin off
 	auto_https off
@@ -37,31 +104,140 @@
 }
 
 :8080 {
-	@home path / /static/* /system /healthz /healthz/front /project /memory /codehardener /compliance /docs /economics /approvals /terminal
-	handle @home {
-		@write not method GET HEAD
-		header @write Allow "GET, HEAD"
-		respond @write "method not allowed" 405
-		reverse_proxy 127.0.0.1:8001
-	}
+	route {
+		request_header -X-Bp-*
 
-	handle_path /api/event-router/* {
-		reverse_proxy event-router:8180
-	}
+		@badhost not host localhost 127.0.0.1 ::1 front
+		respond @badhost "misdirected request" 421
 
-	@a2a_keyed path /api/a2a-gateway/api/v1/agents /api/a2a-gateway/api/v1/agents/*/invoke /api/a2a-gateway/api/v1/jobs/* /api/a2a-gateway/mcp
-	handle @a2a_keyed {
-		@a2a_no_key not header X-API-Key *
-		respond @a2a_no_key "missing X-API-Key" 401
-		uri strip_prefix /api/a2a-gateway
-		reverse_proxy a2a-gateway:8180
-	}
+		@front_health path /healthz/front
+		handle @front_health {
+			@write not method GET HEAD
+			header @write Allow "GET, HEAD"
+			respond @write "method not allowed" 405
+			respond "front: ok: caddy answers" 200
+		}
 
-	handle /api/a2a-gateway/* {
-		respond "Not found" 404
-	}
+		@auth path /auth/*
+		respond @auth "Not found" 404
 
-	handle {
+		@open path /healthz /static/*
+		handle @open {
+			@write not method GET HEAD
+			header @write Allow "GET, HEAD"
+			respond @write "method not allowed" 405
+			reverse_proxy bphome:8180 {
+				header_up X-Bp-Client-Ip {remote_host}
+			}
+		}
+
+		@forms path /setup /login /logout
+		handle @forms {
+			@other not method GET HEAD POST
+			header @other Allow "GET, HEAD, POST"
+			respond @other "method not allowed" 405
+			request_body {
+				max_size 8KB
+			}
+			reverse_proxy bphome:8180 {
+				header_up X-Bp-Client-Ip {remote_host}
+			}
+		}
+
+		@event_router path /api/event-router/*
+		route @event_router {
+			forward_auth bphome:8180 {
+				uri /auth/ready
+				header_up X-Bp-Client-Ip {remote_host}
+			}
+			uri strip_prefix /api/event-router
+			reverse_proxy event-router:8180 {
+				header_up -Cookie
+			}
+		}
+
+		@a2a_keyed path /api/a2a-gateway/api/v1/agents /api/a2a-gateway/api/v1/agents/*/invoke /api/a2a-gateway/api/v1/jobs/* /api/a2a-gateway/mcp
+		route @a2a_keyed {
+			forward_auth bphome:8180 {
+				uri /auth/ready
+				header_up X-Bp-Client-Ip {remote_host}
+			}
+			@a2a_no_key not header X-API-Key *
+			respond @a2a_no_key "missing X-API-Key" 401
+			uri strip_prefix /api/a2a-gateway
+			reverse_proxy a2a-gateway:8180 {
+				header_up -Cookie
+			}
+		}
+
+		@runtime_security path /api/runtime-security/*
+		route @runtime_security {
+			forward_auth bphome:8180 {
+				uri /auth/ready
+				header_up X-Bp-Client-Ip {remote_host}
+			}
+			uri strip_prefix /api/runtime-security
+			reverse_proxy runtime-security:8180 {
+				header_up -Cookie
+			}
+		}
+
+		@metrics_engine path /api/metrics-engine/*
+		route @metrics_engine {
+			forward_auth bphome:8180 {
+				uri /auth/ready
+				header_up X-Bp-Client-Ip {remote_host}
+			}
+			uri strip_prefix /api/metrics-engine
+			@metrics_ui path /
+			respond @metrics_ui "Not found" 404
+			reverse_proxy metrics-engine:8180 {
+				header_up -Cookie
+			}
+		}
+
+		@docs_portal path /api/docs-portal/*
+		route @docs_portal {
+			forward_auth bphome:8180 {
+				uri /auth/ready
+				header_up X-Bp-Client-Ip {remote_host}
+			}
+			uri strip_prefix /api/docs-portal
+			reverse_proxy docs-portal:8180 {
+				header_up -Cookie
+			}
+		}
+
+		@compliance path /api/compliance/readyz /api/compliance/v1/summary
+		route @compliance {
+			forward_auth bphome:8180 {
+				uri /auth/ready
+				header_up X-Bp-Client-Ip {remote_host}
+			}
+			@compliance_write not method GET HEAD
+			header @compliance_write Allow "GET, HEAD"
+			respond @compliance_write "method not allowed" 405
+			uri strip_prefix /api/compliance
+			reverse_proxy compliance:8180 {
+				header_up -Cookie
+			}
+		}
+
+		forward_auth bphome:8180 {
+			uri /auth/check
+			header_up X-Bp-Client-Ip {remote_host}
+		}
+
+		@home path / /system /project /memory /codehardener /compliance /docs /economics /approvals /terminal
+		handle @home {
+			@write not method GET HEAD
+			header @write Allow "GET, HEAD"
+			respond @write "method not allowed" 405
+			reverse_proxy bphome:8180 {
+				header_up X-Bp-Client-Ip {remote_host}
+			}
+		}
+
 		respond "Not found" 404
 	}
 }

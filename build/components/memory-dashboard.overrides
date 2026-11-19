@@ -1,0 +1,8 @@
+# Pins of memory's dashboard (packages/dashboard/app/requirements.txt at the components.lock
+# commit) that the stack changes, and why: "name component-version stack-version reason".
+# build/check_component_pins.py fails the build when the component's pin moves or an
+# override goes stale.
+#
+# None: every pin of v1.1.20's dashboard has CPython 3.14 wheels for aarch64 and x86_64 and
+# was uploaded on or before 2026-11-03 (checked with build/lock_pypi.py on 2026-11-17), so the
+# stack installs the component's own versions.

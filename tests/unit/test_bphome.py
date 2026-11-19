@@ -1,9 +1,10 @@
-"""Offline tests for home/bphome, the home app in -front (Task 1.7 S2, plan Revision 6).
+"""Offline tests for home/bphome, the home app (Task 1.7 S2, plan Revision 6; since
+Milestone 3, slice S1, a service of the -python-services image in its own container).
 
 The app runs here with FastAPI's test client and fake sources, so the rules that do not
 need a stack are pinned in the required ``offline`` check: the read-only routes, one light
 per service, the render model (cache, "checking", "stale" after 30 s, never waiting on a
-source), the /healthz and /healthz/front split, reasons that never carry a secret, and
+source), the /healthz and /healthz/home split, reasons that never carry a secret, and
 pages with no script or style of their own. tests/container/test_home.py runs the same
 rules against the real stack.
 """
@@ -24,6 +25,7 @@ import urllib.parse
 from pathlib import Path
 
 import pytest
+from argon2 import PasswordHasher
 from fastapi.testclient import TestClient
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -32,11 +34,13 @@ sys.path.insert(0, str(REPO_ROOT / "home"))
 from bphome import app as home_app  # noqa: E402
 from bphome import probes  # noqa: E402
 from bphome.collector import Collector, Result, Source  # noqa: E402
+from bphome.gate import Gate  # noqa: E402
 from bphome import lights as lights_module  # noqa: E402
 from bphome.lights import LIGHTS, WORDS  # noqa: E402
 from bphome.project import SCHEMA as PROJECT_SCHEMA, ProjectCache, normalize  # noqa: E402
 from bphome.sanitize import sanitize  # noqa: E402
 from bphome.secrets import SecretStore  # noqa: E402
+from bphome.store import AdminRecord, Store  # noqa: E402
 
 # The compose services without a light, and why (plan Revision 6, call 4): the one-shots.
 EXEMPT = {"init": "one-shot: it runs once at start and exits; it has no service to light",
@@ -44,6 +48,10 @@ EXEMPT = {"init": "one-shot: it runs once at start and exits; it has no service 
           # the markers it writes, not the container.
           "firststart": "one-shot: it runs the store steps once at start and exits; it has no "
                         "service to light",
+          # Task 2.2, M6. Its outcome is memory's light: memory's check runs the initialiser's
+          # --check for both stores, so it stays red until the setup has completed (M7).
+          "memory-setup": "one-shot: it sets up memory's stores once at start and exits; it has "
+                          "no service to light",
           # Task 4.1 (M4 slice S3): the Claude Code installer. Its outcome shows on the
           # terminal's light (slice S9), which checks the installed version; until then
           # `docker compose logs claude-install` says what it did.
@@ -53,10 +61,16 @@ EXEMPT = {"init": "one-shot: it runs once at start and exits; it has no service 
 UNWAITED_ONE_SHOTS = {"claude-install": "S9, the terminal"}
 # Lights that are not a container (plan Revision 8, step A): first-start is green only when
 # every store step the init image ships has its marker on the state volume, so /healthz is
-# never 200 on a half-initialised stack, even when the front container is started by hand.
+# never 200 on a half-initialised stack, even when the front door is started by hand.
 NOT_A_CONTAINER = {"first-start"}
+# The one light that is not part of the stack at all (Task 3.5): the user's own Ollama, at
+# the address setup stored. It has a row on the page and is left out of /healthz, the
+# stack's own answer (tests/unit/test_bphome_health.py).
+OUTSIDE = {"ollama"}
 WRITE_METHODS = ("POST", "PUT", "PATCH", "DELETE", "OPTIONS")
 NAMES = [spec.name for spec in LIGHTS]
+# The lights /healthz counts: the stack's own.
+STACK_LIGHTS = [spec.name for spec in LIGHTS if spec.stack]
 # The exporter's answer with no run in /work (Task 1.8).
 EMPTY_RUN = {"schema": PROJECT_SCHEMA, "current": None, "other_runs": 0, "more_runs": False,
              "skipped": [], "skipped_total": 0}
@@ -93,7 +107,14 @@ def fake_sources() -> dict[str, Fake]:
             "qdrant": Fake(("qdrant",)),
             "valkey": Fake(("valkey",)), "event-router": Fake(("event-router",)),
             "a2a-gateway": Fake(("a2a-gateway",)), "egress": Fake(("egress",)),
-            "workspace": Fake(("workspace",)), "front": Fake(("front",))}
+            "runtime-security": Fake(("runtime-security",)),
+            "metrics-engine": Fake(("metrics-engine",)),
+            "compliance": Fake(("compliance",)),
+            "docs-portal": Fake(("docs-portal",)), "memory": Fake(("memory",)),
+            "memory-dashboard": Fake(("memory-dashboard",)),
+            "ollama-relay": Fake(("ollama-relay",)),
+            "workspace": Fake(("workspace",)), "bphome": Fake(("bphome",)),
+            "front": Fake(("front",)), "ollama": Fake(("ollama",))}
 
 
 @pytest.fixture
@@ -110,12 +131,58 @@ def secrets_dir(tmp_path) -> Path:
     return d
 
 
+def example_admin() -> AdminRecord:
+    """A bp-admin/1 record shaped like a real one and plainly not real."""
+    return AdminRecord(
+        admin_id="EXAMPLE-admin-id-22chr", created="2026-11-17T12:00:00Z",
+        password_hash=("$argon2id$v=19$m=65536,t=3,p=4$" + "EXAMPLEsalt" * 2 + "$"
+                       + "EXAMPLEhash" * 3 + "EXAMPLEha+"),
+        totp_secret="EXAMPLEKEYEXAMPLEKEYEXAMPLEKEY22")
+
+
+def mark_steps(marks: Path, names=probes.FIRSTSTART_STEPS) -> None:
+    """Mark first-start steps done, as the runner does: a regular file <name>.done."""
+    for name in names:
+        (marks / f"{name}.done").write_text("2026-11-17T12:00:00Z\n")
+
+
+def open_gate(tmp_path: Path) -> Gate:
+    """A gate whose setup is complete (Task 3.1): an admin record in a data directory and
+    every first-start step marked, so the pages these tests read are served. The gate itself
+    is tested in tests/unit/test_bphome_gate.py."""
+    data, marks = tmp_path / "gate-data", tmp_path / "gate-marks"
+    data.mkdir(mode=0o700)
+    marks.mkdir()
+    Store(data).publish_admin(example_admin())
+    mark_steps(marks)
+    return Gate(Store(data), str(marks))
+
+
+def cheap_hasher() -> PasswordHasher:
+    """argon2 at a small cost, so that building an app is quick. The app takes it only
+    through create_app's argument; its default is the production hasher (auth.py)."""
+    return PasswordHasher(time_cost=1, memory_cost=8, parallelism=1, hash_len=32, salt_len=16)
+
+
+def session_of(app, clock) -> str:
+    """A bp_session value of the example admin, issued by the app's own session table.
+    Sign-in itself (the form, the password, the code) is tested in test_bphome_login.py."""
+    return app.state.sessions.issue(example_admin().admin_id, clock())
+
+
+def signed_in(app, clock) -> TestClient:
+    """A test client that carries a session (Task 3.2: every page needs one)."""
+    client = TestClient(app)
+    client.cookies.set("bp_session", session_of(app, clock))
+    return client
+
+
 def secret_values(d: Path) -> list[str]:
     return [p.read_text().strip() for p in d.iterdir()]
 
 
 @pytest.fixture
-def home(secrets_dir):
+def home(secrets_dir, tmp_path):
     """(client, collector, clock, fakes): the app with fake sources and a fake clock. The
     workspace source fills the band's cache (collector.project) as the real one does:
     with the summary of a /work that holds no run, unless a test sets another."""
@@ -134,8 +201,9 @@ def home(secrets_dir):
     sources = [Source(key, fake.lights, fake) for key, fake in fakes.items()]
     collector = Collector(sources, SecretStore(secrets_dir), clock=clock)
     collector.project = project
-    app = home_app.create_app(collector, clock=clock, start_collector=False, project=project)
-    return TestClient(app), collector, clock, fakes
+    app = home_app.create_app(collector, clock=clock, start_collector=False, project=project,
+                              gate=open_gate(tmp_path), hasher=cheap_hasher())
+    return signed_in(app, clock), collector, clock, fakes
 
 
 def run_round(collector: Collector) -> None:
@@ -171,25 +239,40 @@ def expected_lights() -> set[str]:
     """Every long-running compose service, minus EXEMPT (plan Revision 8, call 6: one light
     per long-running container; there is no s6 bundle to expand and nothing is covered by
     another light), plus the first-start light."""
-    return set(compose_services()) - set(EXEMPT) | NOT_A_CONTAINER
+    return set(compose_services()) - set(EXEMPT) | NOT_A_CONTAINER | OUTSIDE
 
 
 def test_every_service_has_a_light(home):
     services = compose_services()
-    # The exemption is a rule about one-shots, not a free pass: init must be one. A one-shot
-    # never restarts and has no health check; something waits for it to complete, except the
-    # one named in UNWAITED_ONE_SHOTS, which nothing may wait for in any other way either.
+    # The exemption is a rule about one-shots, not a free pass: each must be one. A one-shot
+    # never restarts and has no health check. Since Task 3.1 nothing built so far waits for
+    # firststart (the home app shows its progress instead), so what makes it a one-shot is
+    # that it is the init image's second run: restart "no", no health check, one command.
+    # memory-setup (Task 2.2, M6), on the Node image, turns off the health check its anchor
+    # carries (healthcheck: {disable: true}): no health check runs either way. Each one-shot
+    # is still waited for to complete by some container (Milestone 2's rule; in the merged
+    # stack memory's containers wait for firststart and memory-setup, everyone for init),
+    # except one named in UNWAITED_ONE_SHOTS, which nothing may wait for, in any way.
     for name in EXEMPT:
         assert services[name].get("restart") == "no", name
-        assert not (services[name].get("healthcheck") or {}).get("test"), name
+        assert services[name].get("healthcheck", {"disable": True}) == {"disable": True}, name
         waits = [d.get("condition") for s in services.values()
                  for k, d in (s.get("depends_on") or {}).items() if k == name]
         if name in UNWAITED_ONE_SHOTS:
             assert waits == [], (name, waits)
         else:
-            assert "service_completed_successfully" in waits, name
+            assert "service_completed_successfully" in waits, (name, waits)
+    # Every container waits for init to complete, except egress, which needs nothing init
+    # writes (Task 4.10: no volume, no secret; DEPENDS in tests/unit/test_compose_config.py).
+    assert all(s.get("depends_on", {}).get("init", {}).get("condition")
+               == "service_completed_successfully"
+               for n, s in services.items() if n not in ("init", "egress"))
+    assert not services["egress"].get("depends_on")
+    assert services["firststart"]["image"] == services["init"]["image"]
+    assert services["firststart"]["command"] == ["stores"]
     assert set(NAMES) == expected_lights()
     assert len(NAMES) == len(set(NAMES))
+    assert set(NAMES) - set(STACK_LIGHTS) == OUTSIDE and not OUTSIDE & set(services)
     assert not hasattr(lights_module, "COVERED_BY")
     # Each service container's light is filled by its own source, of its own name.
     for spec in LIGHTS:
@@ -210,7 +293,7 @@ def test_checking_before_the_first_result(home):
     assert {v["state"] for v in lights.values()} == {"checking"}
     assert {v["word"] for v in lights.values()} == {"Checking"}
     page = client.get("/").text
-    assert "0 of 9 healthy" in page
+    assert "0 of 18 healthy" in page
 
 
 def test_no_stale_as_live(home):
@@ -230,7 +313,7 @@ def test_no_stale_as_live(home):
         assert "no result for 31 s" in light["reason"], light
         assert home_app.when(good_at) in light["body"], light
         assert "Healthy" not in light["body"]
-    assert "0 of 9 healthy" in page
+    assert "0 of 18 healthy" in page
     assert client.get("/healthz").status_code == 503
 
 
@@ -323,46 +406,56 @@ def test_amber_reads_degraded(home):
     run_round(collector)
     page = client.get("/").text
     assert lights_of(page)["valkey"]["word"] == "Degraded"
-    assert "8 of 9 healthy" in page
+    assert "17 of 18 healthy" in page
 
 
-# --- /healthz and /healthz/front (call 9) ------------------------------------------------
+# --- /healthz and /healthz/home (call 9; Milestone 3, slice S1) ---------------------------
 
 
-def test_healthz_is_the_whole_stack_and_healthz_front_is_the_front(home):
+def test_healthz_is_the_whole_stack_and_healthz_home_is_the_home_app(home):
+    """/healthz/home is what /healthz/front was while Caddy and the home app shared a
+    container: 200 while the home app answers and its collector runs. bphome's own check
+    and its gateway's relay probe ask it; Caddy answers /healthz/front itself now, so the
+    app has no such route."""
     client, collector, clock, fakes = home
     # Before the first round: nothing is known, so the stack is not green.
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text.splitlines()[0] == "healthz: 0 of 9 services healthy; not healthy: " + \
-        ", ".join(NAMES)
+    assert r.text.splitlines()[0] == "healthz: 0 of 17 services healthy; not healthy: " + \
+        ", ".join(STACK_LIGHTS)
     collector.round_started_at = clock.t
-    assert client.get("/healthz/front").status_code == 200
+    assert client.get("/healthz/home").status_code == 200
+    assert client.get("/healthz/front").status_code == 404
     run_round(collector)
     r = client.get("/healthz")
-    assert (r.status_code, r.text) == (200, "healthz: ok: 9 of 9 services healthy\n")
+    assert (r.status_code, r.text) == (200, "healthz: ok: 17 of 17 services healthy\n")
     assert r.headers["content-type"].startswith("text/plain")
     fakes["valkey"].answer = {"valkey": Result("red", "valkey: PING did not answer PONG")}
     fakes["event-router"].answer = {"event-router": Result(
         "red", "event-router: not running: exited with code 1; restarted 3 times; next start in 8 s")}
+    # Degraded-but-up is reported green with the degraded text (shared-allocations, until
+    # Task 3.5), so it counts as healthy here.
+    fakes["metrics-engine"].answer = {"metrics-engine": Result(
+        "green", "metrics-engine: degraded: version 1.3.0 serves its outcomes but cannot pull "
+                 "events: event-router is not reachable")}
     run_round(collector)
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text == ("healthz: 7 of 9 services healthy; not healthy: valkey, event-router\n"
-                      "valkey: down: valkey: PING did not answer PONG\n"
-                      "event-router: down: event-router: not running: exited with code 1; "
-                      "restarted 3 times; next start in 8 s\n")
-    # The front door's own check does not follow the other services...
-    front = client.get("/healthz/front")
-    assert front.status_code == 200, front.text
-    assert front.text.startswith("healthz/front: ok: the home app answers; the collector "
-                                 "started a round 0 s ago")
-    assert client.head("/healthz/front").status_code == 200
+    # One line, names only (Milestone 3 spec, open call 10): the route is open, so the
+    # reasons stay on the System page.
+    assert r.text == "healthz: 15 of 17 services healthy; not healthy: valkey, event-router\n"
+    assert "PING did not answer PONG" in htmllib.unescape(client.get("/system").text)
+    # The home app's own check does not follow the other services...
+    own = client.get("/healthz/home")
+    assert own.status_code == 200, own.text
+    assert own.text == ("bphome: ok: the home app answers; the collector started a round "
+                        "0 s ago\n")
+    assert client.head("/healthz/home").status_code == 200
     # ...but it does follow the collector: a stalled collector fails it.
     clock.t += 31
-    front = client.get("/healthz/front")
-    assert front.status_code == 503
-    assert front.text == "healthz/front: the collector has not started a round for 31 s\n"
+    own = client.get("/healthz/home")
+    assert own.status_code == 503
+    assert own.text == "bphome: the collector has not started a round for 31 s\n"
 
 
 def test_healthz_is_not_200_until_first_start_is_complete(home):
@@ -375,18 +468,37 @@ def test_healthz_is_not_200_until_first_start_is_complete(home):
     run_round(collector)
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text == ("healthz: 8 of 9 services healthy; not healthy: first-start\n"
-                      "first-start: down: first-start: not complete: 1 of 2 store steps done; "
-                      "not done: qdrant-health-collection\n")
+    assert r.text == "healthz: 16 of 17 services healthy; not healthy: first-start\n"
     light = lights_of(client.get("/system").text)["first-start"]
     assert (light["state"], light["word"]) == ("red", "Down"), light
     assert f"Fix: {lights_module.BY_NAME['first-start'].fix}" in htmllib.unescape(light["body"])
 
 
-def test_healthz_front_fails_before_the_collector_runs(home):
+def test_healthz_is_not_200_while_memory_s_setup_is_incomplete(home):
+    """Task 2.2, M7: memory's own check runs the initialiser's --check for both stores, so a
+    memory started by hand after a killed memory-setup is red with the check's reason (through
+    its gateway's verdict), and /healthz is not 200, though every other light is green. Since
+    the merge of Milestone 3, /healthz names memory and the reason is on the System page."""
+    client, collector, _, fakes = home
+    reason = ("memory: memory-setup has not completed: qdrant: missing collection episodes")
+    fakes["memory"].answer = {"memory": Result("red", reason)}
+    run_round(collector)
+    r = client.get("/healthz")
+    assert r.status_code == 503
+    assert r.text == "healthz: 16 of 17 services healthy; not healthy: memory\n"
+    assert reason not in r.text
+    light = lights_of(client.get("/system").text)["memory"]
+    assert (light["state"], light["word"], light["reason"]) == ("red", "Down", reason), light
+    assert "Fix: Run docker compose logs memory-setup" in htmllib.unescape(light["body"])
+    fakes["memory"].answer = {"memory": Result("green", "memory: ok: ...")}
+    run_round(collector)
+    assert client.get("/healthz").status_code == 200
+
+
+def test_healthz_home_fails_before_the_collector_runs(home):
     client, _, _, _ = home
-    r = client.get("/healthz/front")
-    assert (r.status_code, r.text) == (503, "healthz/front: the collector has not started\n")
+    r = client.get("/healthz/home")
+    assert (r.status_code, r.text) == (503, "bphome: the collector has not started\n")
 
 
 class EndsAtOnce(Collector):
@@ -394,7 +506,7 @@ class EndsAtOnce(Collector):
         await self.run_round()
 
 
-def test_healthz_front_fails_when_the_collector_task_ends(secrets_dir):
+def test_healthz_home_fails_when_the_collector_task_ends(secrets_dir):
     clock = Clock()
     fakes = fake_sources()
     collector = EndsAtOnce([Source(k, f.lights, f) for k, f in fakes.items()],
@@ -404,8 +516,8 @@ def test_healthz_front_fails_when_the_collector_task_ends(secrets_dir):
         while collector.round_started_at is None and time.monotonic() < deadline:
             time.sleep(0.05)
         time.sleep(0.2)
-        r = client.get("/healthz/front")
-        assert (r.status_code, r.text) == (503, "healthz/front: the collector stopped\n")
+        r = client.get("/healthz/home")
+        assert (r.status_code, r.text) == (503, "bphome: the collector stopped\n")
         assert client.get("/healthz").status_code == 200
 
 
@@ -440,8 +552,12 @@ def test_home_is_read_only(home):
     client, collector, _, _ = home
     run_round(collector)
     collector.round_started_at = collector.clock()
-    assert set(home_app.ROUTES) == {"/", "/system", "/healthz", "/healthz/front",
+    assert set(home_app.ROUTES) == {"/", "/system", "/healthz", "/healthz/home",
                                     *(path for path, _ in home_app.NAV)}
+    # What Caddy sends (tests/unit/test_front_routes.py): every route but the app's own
+    # check, which is asked only inside bphome's container.
+    assert home_app.HEALTH_ROUTE == "/healthz/home"
+    assert set(home_app.FRONT_ROUTES) == set(home_app.ROUTES) - {"/healthz/home"}
     for path in (*home_app.ROUTES, "/no-such-page", "/static/x.css"):
         for method in WRITE_METHODS:
             r = client.request(method, path)
@@ -455,20 +571,42 @@ def test_home_is_read_only(home):
         assert get.content and head.content == b"", path
         assert "set-cookie" not in get.headers and "set-cookie" not in head.headers, path
         assert get.headers["cache-control"] == "no-store", path
+    # Task 3.2 (spec 2.2 b): a form post is taken on exactly three paths, by the exact
+    # path; every other method there, and a post on any other spelling, is still 405.
+    assert home_app.FORM_METHODS == {"/setup": ("GET", "HEAD", "POST"),
+                                     "/login": ("GET", "HEAD", "POST"), "/logout": ("POST",)}
+    for path, allowed in home_app.FORM_METHODS.items():
+        for method in ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"):
+            r = client.request(method, path)
+            if method in allowed:
+                assert r.status_code != 405 or path == "/setup", (method, path)
+            else:
+                assert r.status_code == 405, (method, path, r.status_code)
+                assert r.headers["allow"] == ", ".join(allowed), (method, path)
+    for path in ("/LOGIN", "/Login", "/login/", "//login", "/login/x", "/SETUP", "/setup/",
+                 "/LOGOUT", "/logout/", "/", "/system", "/auth/check"):
+        r = client.post(path)
+        assert (r.status_code, r.headers["allow"]) == (405, "GET, HEAD"), path
     # No API documentation, no schema.
     for path in ("/docs/", "/redoc", "/openapi.json", "/docs/oauth2-redirect"):
         assert client.get(path).status_code == 404, path
-    assert client.get("/docs").text.count("Not installed in this build") >= 1
+    assert client.get("/docs").text.count(home_app.DOCS_VIEW_WORD) >= 1
 
 
 THEME_SCRIPT = '<script src="/static/theme.js"></script>'
 THEME_BUTTON = '<button type="button" id="theme" class="theme" hidden>'
+# Task 3.2: the one form on a signed-in page is the sign-out control in the rail, with its
+# token and its button; nothing else posts.
+SIGN_OUT_FORM = '<form method="post" action="/logout" class="signout">'
+SIGN_OUT_BUTTON = '<button type="submit" class="theme">'
+CSRF_FIELD = r'<input type="hidden" name="csrf" value="[A-Za-z0-9_-]{43}">'
 
 
 def test_pages_have_no_inline_script_style_form_or_action(home):
     """The strict content security policy (Revision 6, call 12) allows no inline script or
-    style. The one script is the theme file and the one button the theme switch (call 21);
-    call 22: no action buttons, no search box, no version line."""
+    style. The one script is the theme file; the buttons are the theme switch (call 21) and
+    sign-out, whose form is the only form (Task 3.2); call 22: no other action button, no
+    search box, no version line."""
     client, collector, _, _ = home
     run_round(collector)
     for path in home_app.ROUTES:
@@ -481,10 +619,13 @@ def test_pages_have_no_inline_script_style_form_or_action(home):
         assert "<style" not in lower, path
         assert not re.search(r"\sstyle\s*=", lower), path
         assert not re.search(r"\son[a-z]+\s*=", lower), path
-        assert re.findall(r"<button\b[^>]*>", html) == [THEME_BUTTON], path
+        assert re.findall(r"<button\b[^>]*>", html) == [SIGN_OUT_BUTTON, THEME_BUTTON], path
+        assert re.findall(r"<form\b[^>]*>", html) == [SIGN_OUT_FORM], path
+        inputs = re.findall(r"<input\b[^>]*>", html)
+        assert len(inputs) == 1 and re.fullmatch(CSRF_FIELD, inputs[0]), (path, inputs)
+        assert f"{SIGN_OUT_FORM}{inputs[0]}{SIGN_OUT_BUTTON}Sign out</button></form>" in html
         assert '<link rel="stylesheet" href="/static/bphome.css">' in html, path
-        for tag in ("<form", "<input", "<textarea", "<select", "<iframe", "<object", "<embed",
-                    "<base"):
+        for tag in ("<textarea", "<select", "<iframe", "<object", "<embed", "<base"):
             assert tag not in lower, (path, tag)
         assert "version" not in lower, path
         assert "<!doctype html>" in lower and '<html lang="en">' in lower
@@ -508,11 +649,13 @@ def test_every_other_panel_tells_the_truth(home):
         in panels["activity"]
     assert '<span class="word" data-state="empty">No run yet</span>' in panels["project"]
     assert home_app.BAND_EMPTY in panels["project"]
-    for name in ("needs-you", "memory", "codehardener", "compliance", "docs", "economics"):
+    # The Documentation and Compliance panels and views are live (test_bphome_docs.py,
+    # test_bphome_compliance.py).
+    for name in ("needs-you", "memory", "codehardener", "economics"):
         assert '<span class="word" data-state="none">Not installed in this build</span>' \
             in panels[name], name
     for path, label in home_app.NAV:
-        if path in ("/", "/system"):
+        if path in ("/", "/system", "/docs", "/compliance"):
             continue
         view = client.get(path)
         assert view.status_code == 200, path
@@ -529,7 +672,9 @@ def test_every_other_panel_tells_the_truth(home):
     assert numbers <= allowed | {"0"}, numbers - allowed
 
 
-CSP = "default-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'"
+# form-action is 'self' since Task 3.2 (spec D14): the sign-in, setup and sign-out forms post
+# to this origin; a form that posts anywhere else is still blocked by the browser.
+CSP = "default-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'"
 
 
 def test_every_response_carries_the_strict_csp(home):
@@ -538,14 +683,17 @@ def test_every_response_carries_the_strict_csp(home):
     run_round(collector)
     seen = 0
     for path in (*home_app.ROUTES, "/static/bphome.css", "/static/theme.js", "/nowhere",
-                 "/static/nothing.css"):
+                 "/static/nothing.css", "/login", "/logout", "/setup", "/auth/check"):
         for method in ("GET", "HEAD", "POST"):
             r = client.request(method, path)
             assert r.headers.get("content-security-policy") == CSP, (method, path, r.status_code)
             assert r.headers["x-content-type-options"] == "nosniff", (method, path)
-            assert r.headers["referrer-policy"] == "no-referrer", (method, path)
+            # same-origin, never no-referrer: under no-referrer a browser posts a form
+            # with "Origin: null", which the CSRF check refuses (docs/m3-test-rules.md).
+            assert r.headers["referrer-policy"] == "same-origin", (method, path)
+            assert r.headers["cache-control"] == "no-store", (method, path)
             seen += 1
-    assert seen == 3 * (len(home_app.ROUTES) + 4)
+    assert seen == 3 * (len(home_app.ROUTES) + 8)
 
 
 def test_static_files_are_served_read_only(home):
@@ -879,15 +1027,55 @@ def test_gateway_probe_fills_one_light_per_service_container(secrets_dir):
 
 def test_every_service_light_reads_its_own_container():
     """The default sources ask each service container by its compose name on :8099, the one
-    health port every gateway has (plan Revision 8, call 3)."""
+    health port every gateway has (plan Revision 8, call 3). The home app's own light
+    (Milestone 3, slice S1) is its own container's gateway, asked on loopback: that gateway
+    lets in only front and loopback, and the app is neither front nor a peer of itself."""
     sources = {s.key: s for s in probes.default_sources(None, ProjectCache())}
     for spec in LIGHTS:
         if spec.name in probes.OWN_PROBES:
             continue
-        assert probes.gateway_target(spec.name) == (spec.name, 8099), spec.name
+        host = "127.0.0.1" if spec.name == "bphome" else spec.name
+        assert probes.gateway_target(spec.name) == (host, 8099), spec.name
         assert sources[spec.name].lights == (spec.name,)
+    assert probes.SELF == "bphome" and "bphome" not in probes.OWN_PROBES
     assert set(probes.OWN_PROBES) == {"first-start", "postgres", "qdrant", "valkey", "workspace",
-                                      "front"}
+                                      "front", "ollama"}
+
+
+def test_home_shows_bphome(home):
+    """Milestone 3, slice S1 (plan Revision 8, call 10 e): the home app's own container has
+    its light, "Dashboard", from its own gateway's verdict; the front light beside it is
+    Caddy's alone. Each names its own container in its fix line, so neither sends the owner
+    to the other's log."""
+    client, collector, _, fakes = home
+    ok = "bphome: ok: the home app answers; the collector started a round 2 s ago"
+    fakes["bphome"].answer = {"bphome": Result("green", ok)}
+    run_round(collector)
+    for path in ("/", "/system"):
+        page = client.get(path).text
+        light = lights_of(page)["bphome"]
+        assert (light["state"], light["word"], light["reason"]) == ("green", "Healthy", ok), path
+        assert '<span class="name">Dashboard</span>' in light["body"], path
+        order = re.findall(r'data-light="([a-z0-9-]+)"', page)
+        # Task 3.5: the one light outside the stack, the user's Ollama, comes after them.
+        assert order[-3:] == ["bphome", "front", "ollama"], path
+    spec = lights_module.BY_NAME["bphome"]
+    assert (spec.label, spec.source, spec.fix) == (
+        "Dashboard", "bphome",
+        "Run docker compose logs bphome to see why, then docker compose up -d bphome")
+    front = lights_module.BY_NAME["front"]
+    assert (front.label, front.source, front.fix) == (
+        "Front door", "front",
+        "Run docker compose logs front to see why, then docker compose up -d front")
+    # A stale light means the collector, which runs in bphome, has stopped refreshing.
+    assert home_app.STALE_FIX == ("This light has not been refreshed. Run docker compose logs "
+                                  "bphome, then docker compose restart bphome")
+    reason = "bphome: not running: exited with code 1; restarted 2 times; next start in 4 s"
+    fakes["bphome"].answer = {"bphome": Result("red", reason)}
+    run_round(collector)
+    light = lights_of(client.get("/system").text)["bphome"]
+    assert (light["state"], light["word"], light["reason"]) == ("red", "Down", reason)
+    assert f"Fix: {spec.fix}" in htmllib.unescape(light["body"])
 
 
 # --- the first-start light (plan Revision 8, step A; Revision 7, calls 5 to 7) ---------------
@@ -902,11 +1090,14 @@ def store_step_names() -> list[str]:
 
 
 def test_first_start_steps_are_the_init_image_s_store_steps():
-    """The front image carries the names of the store steps its release's init image runs, so
+    """The home app carries the names of the store steps its release's init image runs, so
     "complete" means complete for this image version: an image that adds a step reads red until
     first start has run that step."""
     assert list(probes.FIRSTSTART_STEPS) == store_step_names()
-    assert probes.FIRSTSTART_STEPS == ("postgres-health-role", "qdrant-health-collection")
+    # Task 2.2, M5: memory's step 30-memory-postgres is the third; Task 2.10 added step 90,
+    # process-knowledge-mcp's collection, the fourth.
+    assert probes.FIRSTSTART_STEPS == ("postgres-health-role", "qdrant-health-collection",
+                                       "memory-postgres", "process-knowledge-collection")
     assert probes.FIRSTSTART_MARKS == "/state/firststart"
 
 
@@ -966,7 +1157,7 @@ def test_first_start_light_reads_the_store_step_markers(tmp_path):
 
 
 def test_default_first_start_source_reads_the_mounted_markers(tmp_path, monkeypatch):
-    """The default source reads FIRSTSTART_MARKS (front's read-only mount of the state
+    """The default source reads FIRSTSTART_MARKS (bphome's read-only mount of the state
     volume's firststart directory) for FIRSTSTART_STEPS, each read when the probe runs."""
     marks = tmp_path / "firststart"
     marks.mkdir()
@@ -976,19 +1167,25 @@ def test_default_first_start_source_reads_the_mounted_markers(tmp_path, monkeypa
     assert asyncio.run(fn())["first-start"].state == "red"
     for name in probes.FIRSTSTART_STEPS:
         (marks / f"{name}.done").write_text("2026-11-16T00:00:00Z\n")
+    # Four shipped steps: 10 and 20 (Task 2.1), 30 (Task 2.2), 90 (Task 2.10).
     assert asyncio.run(fn())["first-start"] == Result(
-        "green", "first-start: complete: 2 of 2 store steps done")
+        "green", "first-start: complete: 4 of 4 store steps done")
 
 
 def test_front_probe(secrets_dir):
+    """Milestone 3, slice S1: the front light asks Caddy, in its own container, by its compose
+    name: GET front:8080/healthz/front, which Caddy answers itself."""
+    assert probes.FRONT_HEALTH == ("front", 8080)
+    sources = {s.key: s for s in probes.default_sources(None, ProjectCache())}
+    assert sources["front"].lights == ("front",)
     store = SecretStore(secrets_dir)
-    ok = FakeServer(lambda d: http(200, "healthz/front: ok: the home app answers"))
+    ok = FakeServer(lambda d: http(200, "front: ok: caddy answers"))
     bad = FakeServer(lambda d: http(502, "", "Bad Gateway"))
     garbled = FakeServer(lambda d: b"HTTP/1.1 OK fine\r\n\r\nbody")
     banner = FakeServer(lambda d: b"SSH-2.0-OpenSSH_9.9\r\n")
     try:
         r = collect(probes.front_source(store, "127.0.0.1", ok.port), store)["front"]
-        assert (r.state, r.reason) == ("green", "healthz/front: ok: the home app answers")
+        assert (r.state, r.reason) == ("green", "front: ok: caddy answers")
         assert ok.received[0].startswith(b"GET /healthz/front HTTP/1.0\r\n")
         r = collect(probes.front_source(store, "127.0.0.1", bad.port), store)["front"]
         assert (r.state, r.reason) == ("red", "front: GET /healthz/front answered 502")
@@ -1069,9 +1266,120 @@ def free_port() -> int:
 
 def test_default_sources_cover_every_light(secrets_dir):
     sources = probes.default_sources(SecretStore(secrets_dir), ProjectCache())
-    covered = [n for s in sources for n in s.lights]
+    # metrics-outcomes fills the System view's task-outcomes panel (Task 2.5), not a light.
+    covered = [n for s in sources for n in s.lights if n != "metrics-outcomes"]
     assert sorted(covered) == sorted(NAMES)
     assert {s.key for s in sources} == {"first-start", "postgres", "qdrant", "valkey",
-                                        "event-router", "a2a-gateway", "egress", "workspace",
-                                        "front"}
+                                        "event-router", "a2a-gateway", "egress",
+                                        "runtime-security", "metrics-engine", "compliance",
+                                        "docs-portal", "memory", "memory-dashboard",
+                                        "ollama-relay", "workspace", "bphome", "front",
+                                        "ollama", "metrics-outcomes"}
     assert set(WORDS) == {"green", "amber", "red", "checking", "stale"}
+
+
+# --- Task 2.11: an out-of-memory service (Review Focus 4) -----------------------------------
+
+
+def oom_entry(state: str, reason: str, last_exit: str | None) -> str:
+    return json.dumps({"schema": "bp-service-health/1", "services": [
+        {"name": "event-router", "state": state, "reason": reason, "restarts": 2,
+         "last_exit": last_exit,
+         "oom": {"counter": "/sys/fs/cgroup/memory.events", "unknown": None, "kills": 2,
+                 "before_start": 0, "service_kills": 2, "last_at": "2026-11-17T05:10:03Z"}}]})
+
+
+def test_an_out_of_memory_service_light_is_red_with_the_reason_and_a_memory_fix(secrets_dir):
+    """The light is the gateway's report: red with "out of memory" while the service is down
+    after an OOM kill, and its fix line says to give Docker more memory. Once a run holds, the
+    light follows the gateway (green) and keeps the note; a plain crash keeps the light's own
+    fix line."""
+    store = SecretStore(secrets_dir)
+    note = ("note: out of memory 2 times since the gateway started, 2 of them the service; "
+            "last 2026-11-17T05:10:03Z")
+    down = ("event-router: not running: out of memory (killed by signal 9 (SIGKILL)); "
+            f"restarted 2 times; next start in 4 s; {note}")
+    red = FakeServer(lambda d: http(503, oom_entry("red", down, "out of memory (killed by "
+                                                   "signal 9 (SIGKILL))"), "Service Unavailable"))
+    held = FakeServer(lambda d: http(200, oom_entry("green", f"event-router: ok; {note}",
+                                                    "out of memory (killed by signal 9 "
+                                                    "(SIGKILL))")))
+    plain = FakeServer(lambda d: http(503, oom_entry(
+        "red", "event-router: not running: exited with code 1; restarted 2 times; next start "
+               "in 4 s", "exited with code 1"), "Service Unavailable"))
+    try:
+        r = collect(probes.gateway_source(store, "event-router", "127.0.0.1", red.port), store)
+        light = r["event-router"]
+        assert (light.state, light.reason) == ("red", down)
+        assert light.fix == probes.out_of_memory_fix("event-router")
+        assert "out of memory" in light.reason
+        assert len(down) <= 240, "a red reason and its note must fit the light whole"
+        r = collect(probes.gateway_source(store, "event-router", "127.0.0.1", held.port), store)
+        assert (r["event-router"].state, r["event-router"].reason, r["event-router"].fix) == (
+            "green", f"event-router: ok; {note}", None)
+        r = collect(probes.gateway_source(store, "event-router", "127.0.0.1", plain.port), store)
+        assert r["event-router"].state == "red" and r["event-router"].fix is None
+    finally:
+        for s in (red, held, plain):
+            s.close()
+    fix = probes.out_of_memory_fix("event-router")
+    assert fix[0].isupper() and "memory" in fix and "docker compose up -d event-router" in fix
+    assert not re.search(r"\b(?:Task|Milestone|Revision|Slice)\s*\d|\bplan\b", fix, re.I), fix
+
+
+# --- runtime-security (Task 2.8) -----------------------------------------------------
+
+
+def test_home_shows_runtime_security(home):
+    """Its light, on the overview and on System, carries the figures its own check read from
+    the authenticated security dashboard, through its own container's gateway; a red one says
+    why, when it was last good and what to run; the other lights are unaffected."""
+    client, collector, clock, fakes = home
+    figures = ("runtime-security: ok: version 2.0.9, token enforced, autonomy advisory, audit "
+               "forwarding off; 2 active sessions, 3 threats in the last 24 h (1 critical), "
+               "0 writes quarantined")
+    fakes["runtime-security"].answer = {"runtime-security": Result("green", figures)}
+    run_round(collector)
+    good_at = clock.t
+    for path in ("/", "/system"):
+        light = lights_of(client.get(path).text)["runtime-security"]
+        assert (light["state"], light["word"]) == ("green", "Healthy"), path
+        assert light["reason"] == htmllib.escape(figures, quote=True), path
+        assert '<span class="name">Runtime security</span>' in light["body"], path
+    clock.t += 10
+    fakes["runtime-security"].answer = {"runtime-security": Result(
+        "red", "runtime-security: the admin token is not set: GET /api/security/dashboard "
+               "answered 503")}
+    run_round(collector)
+    lights = lights_of(client.get("/system").text)
+    rs = lights["runtime-security"]
+    assert (rs["state"], rs["word"]) == ("red", "Down")
+    assert rs["reason"].startswith("runtime-security: the admin token is not set")
+    assert home_app.when(good_at) in rs["body"]
+    assert ("Fix: Run docker compose logs runtime-security to see why, then docker compose up "
+            "-d runtime-security") in htmllib.unescape(rs["body"])
+    assert lights["event-router"]["word"] == "Healthy"
+    r = client.get("/healthz")
+    assert r.status_code == 503
+    assert r.text.splitlines()[0] == ("healthz: 16 of 17 services healthy; not healthy: "
+                                      "runtime-security")
+    # One line, names only since Milestone 3 (open call 10): the reason is on System.
+    assert "the admin token is not set" not in r.text
+    # Its own container's gateway, by its compose name, fills it (plan Revision 8, call 6).
+    assert lights_module.BY_NAME["runtime-security"].source == "runtime-security"
+    assert probes.gateway_target("runtime-security") == ("runtime-security", 8099)
+
+
+def test_runtime_security_figures_never_carry_a_secret(home, secrets_dir):
+    """A check line that echoed a credential is cleaned before it is shown: the collector
+    redacts every value under /secrets/bphome (front holds no runtime-security secret, so
+    this pins the redaction path, not a copy)."""
+    client, collector, _, fakes = home
+    leaked = (secrets_dir / "valkey-health").read_text()
+    fakes["runtime-security"].answer = {"runtime-security": Result(
+        "red", f"runtime-security: GET answered 401 for {leaked}")}
+    run_round(collector)
+    page = client.get("/system").text
+    assert leaked not in page
+    assert ("runtime-security: GET answered 401 for"
+            in lights_of(page)["runtime-security"]["reason"])

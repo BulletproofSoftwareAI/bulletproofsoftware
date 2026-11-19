@@ -14,6 +14,13 @@
 # pg8000==1.31.6. Both architectures resolve to the same versions. Every wheel was uploaded on or
 # before 2026-10-31, 14 days before 2026-11-14 (the cooldown; lock_pypi.py refuses a younger one).
 # tests/unit/test_bphome_requirements.py pins the shared hashes to -python-services' file.
+#
+# Milestone 3, slice S2 (sign-in): requirements.in now also names argon2-cffi (the admin password's
+# argon2id hash; its closure is argon2-cffi-bindings, cffi and pycparser) and segno (the setup
+# page's QR code as SVG, pure Python, used by a later slice). These five pins were resolved on
+# 2026-11-17 with the same two commands, --exclude-newer 2026-11-01T00:00:00Z and
+# lock_pypi.py --cutoff 2026-10-31, with every pin above as a constraint; both architectures
+# resolve to the same versions, and no earlier pin or hash changed.
 # cutoff=2026-10-31
 
 # annotated-doc: aarch64 annotated_doc-0.0.5-py3-none-any.whl; x86_64 annotated_doc-0.0.5-py3-none-any.whl
@@ -25,9 +32,20 @@ annotated-types==0.8.0 \
 # anyio: aarch64 anyio-4.15.1-py3-none-any.whl; x86_64 anyio-4.15.1-py3-none-any.whl
 anyio==4.15.1 \
     --hash=sha256:6152fdbbf9a77fdec97731721bebf7c4c44f7c29b424b0065826173efc7ed101
+# argon2-cffi: aarch64 argon2_cffi-25.1.0-py3-none-any.whl; x86_64 argon2_cffi-25.1.0-py3-none-any.whl
+argon2-cffi==25.1.0 \
+    --hash=sha256:fdc8b074db390fccb6eb4a3604ae7231f219aa669a2652e0f20e16ba513d5741
+# argon2-cffi-bindings: aarch64 argon2_cffi_bindings-26.1.0-cp310-abi3-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl; x86_64 argon2_cffi_bindings-26.1.0-cp310-abi3-manylinux_2_26_x86_64.manylinux_2_28_x86_64.whl
+argon2-cffi-bindings==26.1.0 \
+    --hash=sha256:27f1821903e2ceadcb88ec2b45ef190897b7682449c772f4d9b53e42c520cf29 \
+    --hash=sha256:78de2d65e0b9ea7ce9d1b1c3e87297b2d7305a02c266ee2a2d6910daddd7ee69
 # asn1crypto: aarch64 asn1crypto-1.5.1-py2.py3-none-any.whl; x86_64 asn1crypto-1.5.1-py2.py3-none-any.whl
 asn1crypto==1.5.1 \
     --hash=sha256:db4e40728b728508912cbb3d44f19ce188f218e9eba635821bb4b68564f8fd67
+# cffi: aarch64 cffi-2.1.1-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.whl; x86_64 cffi-2.1.1-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.whl
+cffi==2.1.1 \
+    --hash=sha256:58acb8ab8e295e6c5ea12f888cbb13cf21511ef2a3303a23f4325c29d17fe5c1 \
+    --hash=sha256:b0431303acaea1089ad4b3e9ce4e6518193def1118d4073ca848635ee4ea2e96
 # click: aarch64 click-8.5.0-py3-none-any.whl; x86_64 click-8.5.0-py3-none-any.whl
 click==8.5.0 \
     --hash=sha256:255bc9599cf7748b4b1a446ccc735421bd08a2ae529a8b88597d3de5664ee360
@@ -50,6 +68,9 @@ markupsafe==3.0.4 \
 # pg8000: aarch64 pg8000-1.31.6-py3-none-any.whl; x86_64 pg8000-1.31.6-py3-none-any.whl
 pg8000==1.31.6 \
     --hash=sha256:1ffe27af94fa5b37ce6885b98d591dc75562ff076859bf50ca7729af59345a80
+# pycparser: aarch64 pycparser-3.12-py3-none-any.whl; x86_64 pycparser-3.12-py3-none-any.whl
+pycparser==3.12 \
+    --hash=sha256:a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e
 # pydantic: aarch64 pydantic-2.14.1-py3-none-any.whl; x86_64 pydantic-2.14.1-py3-none-any.whl
 pydantic==2.14.1 \
     --hash=sha256:9195d967ec791692a04438115466764fb8b9a27b31f14a760437694f40d6b454
@@ -63,6 +84,9 @@ python-dateutil==3.0.0 \
 # scramp: aarch64 scramp-1.5.0-py3-none-any.whl; x86_64 scramp-1.5.0-py3-none-any.whl
 scramp==1.5.0 \
     --hash=sha256:8280608f568e81da9e9c9d69cac1331b836622d9b48bf5c5e400e16129c6d1fa
+# segno: aarch64 segno-1.6.6-py3-none-any.whl; x86_64 segno-1.6.6-py3-none-any.whl
+segno==1.6.6 \
+    --hash=sha256:28c7d081ed0cf935e0411293a465efd4d500704072cdb039778a2ab8736190c7
 # six: aarch64 six-1.17.0-py2.py3-none-any.whl; x86_64 six-1.17.0-py2.py3-none-any.whl
 six==1.17.0 \
     --hash=sha256:4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274

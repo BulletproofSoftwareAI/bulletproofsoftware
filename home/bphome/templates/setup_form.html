@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block main %}
+<section class="panel entry" data-view="/setup" data-setup="{{ 'interrupted' if interrupted else 'password' }}">
+{% if interrupted %}
+<header><span class="dot" data-state="none" aria-hidden="true"></span><h2>{{ interrupted_line }}</h2></header>
+<p>{{ interrupted_next }}</p>
+<form method="post" action="/setup" class="form">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="step" value="restart">
+<button type="submit" class="action">Start again</button>
+</form>
+{% else %}
+<header><span class="dot" data-state="none" aria-hidden="true"></span><h2>Admin password and Ollama address</h2></header>
+{% if message %}
+<p class="alert" role="alert">{{ message }}</p>
+{% endif %}
+<form method="post" action="/setup" class="form">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="step" value="password">
+<div class="field">
+<label for="password">Admin password</label>
+<input id="password" name="password" type="password" autocomplete="new-password" required aria-describedby="password-hint">
+<p class="hint" id="password-hint">{{ password_hint }}</p>
+</div>
+<div class="field">
+<label for="password2">Admin password again</label>
+<input id="password2" name="password2" type="password" autocomplete="new-password" required>
+</div>
+<div class="field">
+<label for="ollama">Ollama address</label>
+<input id="ollama" name="ollama" type="text" inputmode="url" autocomplete="url" value="{{ address }}" required aria-describedby="ollama-hint">
+<p class="hint" id="ollama-hint">{{ ollama_hint }}</p>
+</div>
+<button type="submit" class="action">Continue</button>
+</form>
+{% endif %}
+</section>
+{% endblock %}
