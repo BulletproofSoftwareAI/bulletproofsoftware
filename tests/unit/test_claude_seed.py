@@ -800,6 +800,48 @@ def test_a_nesting_too_deep_is_refused_untouched(cs, place, capsys, levels):
     assert snapshot(place.target) == before and place.leftovers() == []
 
 
+def deep_parser_overflows(monkeypatch, marker: str) -> None:
+    """json.loads raises RecursionError for any text holding MARKER, as Python's decoder does
+    when a nesting outgrows the stack. Where that happens depends on the platform (Linux's CI
+    overflows at 100 000 levels, the Mac does not), so the tests make it happen everywhere."""
+    real = json.loads
+
+    def loads(text, *args, **kwargs):
+        if marker in text:
+            raise RecursionError("Stack overflow (used 8156 kB) while decoding a JSON array")
+        return real(text, *args, **kwargs)
+
+    monkeypatch.setattr(json, "loads", loads)
+
+
+def test_a_nesting_that_overflows_the_parser_is_too_deep_not_invalid(cs, place, capsys,
+                                                                      monkeypatch):
+    """A file so deep that the parser itself runs out of stack is refused as too deeply
+    nested, the same words as a file the parser could read, never as invalid JSON."""
+    place.write_user(None, raw=b'{"deep": [[[]]]}')
+    before = snapshot(place.target)
+    deep_parser_overflows(monkeypatch, '"deep"')
+    rc, out, err = run(cs, place, capsys)
+    monkeypatch.undo()
+    assert_refused(rc, out, err, "too deeply nested")
+    assert "not valid JSON" not in err and "Stack overflow" not in err, err
+    assert snapshot(place.target) == before and place.leftovers() == []
+
+
+def test_a_seed_that_overflows_the_parser_is_nested_deeper_not_invalid(cs, place, capsys,
+                                                                        monkeypatch):
+    place.write_user({"mine": 1})
+    before = snapshot(place.target)
+    place.write_seed({"seedDeep": [[[]]]})
+    deep_parser_overflows(monkeypatch, '"seedDeep"')
+    rc, out, err = run(cs, place, capsys)
+    monkeypatch.undo()
+    assert rc == 2 and out == "" and err.count("\n") == 1, (rc, out, err)
+    assert "seed" in err and f"nested deeper than {cs.MAX_DEPTH} levels" in err, err
+    assert "not valid JSON" not in err, err
+    assert snapshot(place.target) == before
+
+
 def test_a_nesting_at_the_limit_merges(cs, place, capsys):
     k = 31
     place.write_user(None, raw=b'{"deep": ' + b"[" * k + b"]" * k + b"}")
