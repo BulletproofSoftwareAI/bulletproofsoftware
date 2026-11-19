@@ -1338,11 +1338,16 @@ Nine Lows from `installer/review-m4s7-claude1.out`, tests first (`a6aea3e`: 140 
 | 2 | `float(int)` overflow is out of range; `parse_int` reads `-0` as `NegativeZero` | Python's int-to-float rounding and JavaScript's agree on the threshold (checked with node). `-0` is refused at a write, not kept: json cannot write `-0` back, and refusing keeps the user's value as written. With nothing to add, no refusal. |
 | 3 | `Written`: the directory fsync and the stdout line after the rename | Exit stays 1. After a stdout failure, stdout's descriptor goes to `/dev/null`, so the interpreter's flush at exit adds no second line. |
 | 4 | `flock(LOCK_EX \| LOCK_NB)` on the checked directory fd, before the cleanup | Exact, needs no clock. A second run is refused rather than waiting, so a start cannot hang. Adds `fcntl` (stdlib) to `test_the_program_reads_no_environment_and_runs_nothing`'s import list. |
-| 5 | The directory is refused with any 0o007 bit | Rather than a warning about the target: the directory guards every file in `claude-config`, credentials included; a warning on exit 0 lights nothing; volume-owners makes it 0700, so a correct stack never trips it. No file's mode is changed. |
+| 5 | The directory is refused with any 0o007 bit | Rather than a warning about the target: the directory guards every file in `claude-config`, credentials included; a warning on exit 0 lights nothing; the `claude-config` row S9 adds to volume-owners is `7400 7400 0700`, so a correct stack never trips it. No file's mode is changed. |
 | 6 | `identity()` adds `st_ctime_ns` | |
 | 7 | The FIFO test runs as a real process, `timeout=10` | Same asserts. |
 | 8 | `COMMAND_KEY` (a `command` key, or one ending in Helper, Refresh or Export): every such value in the seed is an absolute, normalised, shell-free path under `/opt/bp/`; the container test checks each is root's | No name was added to `NEVER_KEYS`: Claude Code 2.1.317 is not in the image (the installer downloads it) and is not an npm package, so no local source of the pinned release exists to confirm one. |
 | 9 | The link test's target is `/data/claude/elsewhere.json` on the test volume | Its bytes, inode, mode and mtime are compared before and after. |
+
+The merge of main (`b9e5afe`) brought `tests/unit/test_resolver_variables.py`, whose table must
+classify every program of the images. `bp-claude-seed` joins it as `NO_CREDENTIAL` (the
+table's own scan finds no credential in its code; it opens no connection), beside
+`bp-claude-plugins`. Nothing else in that test changed.
 
 ### What later slices must change
 
