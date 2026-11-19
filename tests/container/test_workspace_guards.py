@@ -371,5 +371,17 @@ def test_the_secret_rewrite_runs_and_redacts():
     # Bash tool hands the rewritten command to bash.
     proc = run_image("7400:7400", f"mkdir -p /tmp/w && echo 'BOT={token}' > /tmp/w/.env && "
                      f"exec bash -c {shlex.quote(command)}")
+    if "\n;" in command:
+        # KNOWN LIMITATION (SECURITY.md): governance's secret_output_guard.py (pinned 45de049,
+        # v0.3.8; the same shape since 0.3.4) wraps the command as '{ CMD\n; } 2>&1 | ...'. bash
+        # refuses a ';' that starts a line, so in the terminal every rewritten command fails
+        # closed (it never runs; nothing leaks) instead of running redacted; zsh accepts it,
+        # which is why it works on a Mac. Fixed in lane 5's governance repo, not here: this
+        # branch checks that exact failure, and once the pin moves to a guard without the
+        # shape the full redaction check below runs again.
+        assert proc.returncode == 2 and b"syntax error near unexpected token `;'" in proc.stderr, \
+            (proc.returncode, proc.stderr)
+        assert token.encode() not in proc.stdout, proc.stdout
+        pytest.xfail("governance secret-output rewrite '{ CMD\\n; }' is a bash syntax error")
     assert proc.returncode == 0, proc.stderr
     assert token.encode() not in proc.stdout and b"<redacted:" in proc.stdout, proc.stdout

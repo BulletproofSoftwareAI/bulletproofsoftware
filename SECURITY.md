@@ -213,6 +213,13 @@ The terminal runs Claude Code as `bp` in `bulletproofsoftware-workspace`, and th
 - Why accepted: Claude Code needs those hosts; the list is egress's (Task 4.10), not the terminal's.
 - What would close it: per-destination rules in egress, out of this slice.
 
+**A command the secret-output guard rewrites does not run in the terminal.**
+
+- File: governance's `guards/secret_output_guard.py` (pinned in `components.lock`: 45de049, v0.3.8; the same since 0.3.4), line 198; `tests/container/test_workspace_guards.py::test_the_secret_rewrite_runs_and_redacts`.
+- The limit: the guard wraps a command that may print a secret as `{ CMD` + newline + `; } 2>&1 | python3 …redact-secrets.py ; exit "${PIPESTATUS[0]}"`. bash refuses a `;` at the start of a line ("syntax error near unexpected token `;'", bash 3.2 and 5.3), and the terminal's Bash tool runs bash, so such a command fails with that error instead of running with its output redacted. zsh accepts the shape, which is why it works on a Mac. Found by container suite m38-s44 (2026-11-20).
+- Why accepted for now: it fails closed. The command never runs, so nothing is printed and nothing leaks. The test checks that exact failure (and that the value is not in the output) and is reported as an expected failure while the pinned guard has the shape; once the pin moves to a guard without it, the full redaction check runs again.
+- What would close it: a governance release whose rewrite is `{ CMD` + newline + `} 2>&1 | …` (lane 5's repository), pinned in `components.lock`.
+
 ### Low findings the reviews of Task 4.4 left open
 
 The three reviews of Task 4.4 (slices S8 and S9 and the pinned terminal tools, 2026-11-18) passed with Low findings only. Five of them were test faults and were fixed in the tests (the relay probe now reads the whole reply; the one-child test leaves out the tmux server the gateway inherits; the tools test sets `SHELL`, reads `/proc/net/tcp6` and looks for `git-daemon` where git keeps it). Three were closed by S9 itself: egress's `BP_GATEWAY_ALLOW` names a service `workspace` that exists again, both `STACK_NAMES` lists name `workspace` again, and the exporter left the workspace container, so every process there is bp's (`tests/container/test_terminal.py::test_workspace_runs_one_child_under_the_gateway`) and no other uid shares ttyd's loopback port. One is closed by running the container files: their run is recorded in docs/m4-test-rules.md. These are the rest, left as they are (decided by the lane on 2026-11-18, pending the owner's review).
