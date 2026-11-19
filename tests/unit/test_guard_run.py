@@ -689,8 +689,11 @@ def test_the_real_guards_decide_through_the_launcher(real_guards):
     answer = gr.run(["secret-output"], hook_input(command="cat .env"), s)
     out = json.loads(answer.stdout)["hookSpecificOutput"]
     assert out["permissionDecision"] == "allow"
-    assert out["updatedInput"]["command"].endswith(
-        f'| python3 {real_guards}/redact-secrets.py ; exit "${{PIPESTATUS[0]}}"')
+    # governance--v0.3.9's rewrite (b42d035): "}" right after the newline (0.3.4 to 0.3.8 had
+    # "\n; }", a bash syntax error), the exit code from bash's PIPESTATUS or zsh's pipestatus.
+    assert out["updatedInput"]["command"] == (
+        f'{{ cat .env\n}} 2>&1 | python3 {real_guards}/redact-secrets.py ; '
+        f'exit "${{PIPESTATUS[0]:-${{pipestatus[-2]}}}}"')
     assert decision(gr.run(["secret-output"], hook_input(command="cat .env &"), s)) == "deny"
     # The install gate: a command that names no install tool and reads plainly is no decision.
     # Only that: any other answer of it files an approval request or writes its log, and this

@@ -363,11 +363,12 @@ def test_guard_failure_is_a_refusal(how):
 
 
 def test_the_secret_rewrite_runs_and_redacts():
-    """The secret-output guard's rewrite is `{ <cmd>; } 2>&1 | python3 /opt/bp/guards/redact-
-    secrets.py ; exit "${PIPESTATUS[0]}"`: it needs bash (PIPESTATUS) and a python3 on the Bash
-    tool's PATH. bash is in the image since Task 4.4 ("Terminal tools pinned"), and slice S9
-    removed the expected failure: a fake bot-token-shaped value in /work/.env must come back
-    redacted (not yet run: S9 held no container slot)."""
+    """The secret-output guard's rewrite (governance--v0.3.9, b42d035) is `{ <cmd>` + newline +
+    `} 2>&1 | python3 /opt/bp/guards/redact-secrets.py ; exit "${PIPESTATUS[0]:-${pipestatus[-2]}}"`:
+    it needs bash or zsh (PIPESTATUS or pipestatus) and a python3 on the Bash tool's PATH. bash is
+    in the image since Task 4.4 ("Terminal tools pinned"), and the managed env pins the Bash
+    tool's shell to it (CLAUDE_CODE_SHELL=/bin/bash). A fake bot-token-shaped value in
+    /tmp/w/.env must come back redacted, with the command's own exit code 0."""
     probe = run_image("7400:7400", "command -v bash; command -v python3")
     assert b"bash" in probe.stdout and b"python3" in probe.stdout, probe.stdout
     data = hook_input("Bash", command="cat /tmp/w/.env")
@@ -382,13 +383,13 @@ def test_the_secret_rewrite_runs_and_redacts():
     proc = run_image("7400:7400", f"mkdir -p /tmp/w && echo 'BOT={token}' > /tmp/w/.env && "
                      f"exec bash -c {shlex.quote(command)}")
     if "\n;" in command:
-        # KNOWN LIMITATION (SECURITY.md): governance's secret_output_guard.py (pinned 45de049,
-        # v0.3.8; the same shape since 0.3.4) wraps the command as '{ CMD\n; } 2>&1 | ...'. bash
-        # refuses a ';' that starts a line, so in the terminal every rewritten command fails
-        # closed (it never runs; nothing leaks) instead of running redacted; zsh accepts it,
-        # which is why it works on a Mac. Fixed in lane 5's governance repo, not here: this
-        # branch checks that exact failure, and once the pin moves to a guard without the
-        # shape the full redaction check below runs again.
+        # An older pin only (SECURITY.md, resolved by 0.3.9): governance 0.3.4 to 0.3.8 (45de049
+        # was the last pinned) wrapped the command as '{ CMD\n; } 2>&1 | ...'. bash refuses a ';'
+        # that starts a line, so in the terminal every rewritten command failed closed (it never
+        # ran; nothing leaked) instead of running redacted; zsh accepts it, which is why it
+        # worked on a Mac. 0.3.9 (b42d035, pinned since Task 4.9) has no such shape, so this
+        # branch is skipped and the full redaction check below runs; it stays to report an
+        # older pin as this exact failure rather than as a redaction fault.
         assert proc.returncode == 2 and b"syntax error near unexpected token `;'" in proc.stderr, \
             (proc.returncode, proc.stderr)
         assert token.encode() not in proc.stdout, proc.stdout

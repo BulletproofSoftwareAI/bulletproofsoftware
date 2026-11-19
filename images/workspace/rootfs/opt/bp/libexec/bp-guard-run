@@ -44,7 +44,7 @@ content, is never printed. When a guard itself exits 2 its own stderr is the rea
 MAX_REASON_CHARS. A failure of this program before it can answer (the interpreter missing, the
 program missing) is a hook that cannot start, which "onFailure": "block" turns into a refusal.
 
-Guards at governance--v0.3.8 (guards/README.md; the first three unchanged since v0.3.6): destructive-action, matcher "" (every tool);
+Guards at governance--v0.3.9 (guards/README.md; destructive-action and credential-write unchanged since v0.3.6, secret-output changed in v0.3.9, install-gate unchanged since v0.3.8): destructive-action, matcher "" (every tool);
 credential-write, Write|Edit|MultiEdit|NotebookEdit; secret-output, Bash; install-gate, Bash
 (Task 4.9). Each is standard library Python; secret-output needs redact-secrets.py beside it,
 destructive-action uses text_masking.py beside it, and install-gate loads web_approval.py from

@@ -2614,3 +2614,56 @@ bash refuses a line that starts with `;` ("syntax error near unexpected token `;
 and Homebrew bash 5.3.15, offline; zsh accepts it). So with the quoting fixed,
 `test_the_secret_rewrite_runs_and_redacts` is expected to fail next on bash's syntax error,
 and in the terminal every command the guard rewrites would fail the same way.
+
+## Governance 0.3.9 (2026-11-20): the secret-output rewrite fix
+
+Lane 5 released the fix for the rewrite found above ("Found, not fixed here"); the pin moves on
+the local trial branch `trial/4.9`, checked offline only: no container ran for it. The facts,
+checked with `git ls-remote` and read-only `gh api`:
+
+- governance `governance--v0.3.9`: tag object `cb5756c0`, which peels to commit
+  `b42d03508eabe97e95cb2c6e65e28172bde59827` (`plugin.json` 0.3.9). Between v0.3.8 (45de049)
+  and v0.3.9 only these changed (`gh api .../compare`, one commit ahead): `.claude-plugin/marketplace.json`,
+  `.claude-plugin/plugin.json`, `CHANGELOG.md`, `SECURITY.md`, `guards/README.md`,
+  `guards/secret_output_guard.py`, `plugin.json`, `pyproject.toml`,
+  `scripts/install-second-workstation-core-guards.sh` and the new
+  `tests/test_secret_wrapper_shells.py`. The other guards, the redactor, `text_masking.py`,
+  `web_approval.py` and the requirements files are unchanged (since v0.3.6, the
+  destructive-action and credential-write guards and the requirements; since v0.3.8, the install
+  gate).
+- marketplace `d733bf9e87a144009bef7507e3f5f103ecd2e5b8`: its catalogue
+  `.claude-plugin/marketplace.json` (blob `080c26626038fab76b978218d233818c2f608623`) differs
+  from c733d91's only in governance's `ref` and `sha`.
+- The new rewrite (`WRAP_TEMPLATE`, line 51 of the guard):
+  `'{ %s\n} 2>&1 | python3 %s ; exit "${PIPESTATUS[0]:-${pipestatus[-2]}}"'`. It supports bash
+  and zsh only; the managed `env` already pins `CLAUDE_CODE_SHELL=/bin/bash`.
+
+What the bump changed: `components.lock` (governance tag and commit, the marketplace commit),
+`build/components/claude-seed.json`, `GOVERNANCE_COMMIT` in `images/workspace/Dockerfile`, the
+catalogue fixture `tests/unit/fixtures/claude-seed/marketplace-d733bf9.json` (byte copy of the
+blob above, `git mv` from `marketplace-c733d91.json`), and in `test_seed_marketplace.py` and
+`test_claude_seed_build.py` the fixture name, `UPSTREAM_BLOB`, the versions, the tag strings and
+the requirements comment. Comments that state the current pin say 0.3.9 where that stays true.
+SECURITY.md's entry "A command the secret-output guard rewrites does not run in the terminal" is
+kept, reworded as resolved by 0.3.9 with the `CLAUDE_CODE_SHELL=/bin/bash` pin, row G8 its live
+check. `test_the_secret_rewrite_runs_and_redacts` keeps its `"\n;"` branch for an older pin;
+with 0.3.9 it is skipped and the full check runs (exit 0, the value replaced by `<redacted:`),
+which matches the shape (written, not run in a container).
+The first offline run failed one test on the old shape:
+`tests/unit/test_guard_run.py::test_the_real_guards_decide_through_the_launcher` checked that
+the rewrite ends `exit "${PIPESTATUS[0]}"` (0.3.8's). It now checks the whole rewrite equals
+0.3.9's, `{ cat .env` + newline + `} 2>&1 | python3 <guards>/redact-secrets.py ; exit
+"${PIPESTATUS[0]:-${pipestatus[-2]}}"` (stricter: equality, not a suffix).
+
+The staged guard, run offline (`stage_component.py governance` staged b42d035 into
+`.build/components/governance`; `grep -n 'wrapped =' guards/secret_output_guard.py` gives
+`220:    wrapped = wrap(cmd)`, and the template has no `"\n;"`):
+
+- The hook input the test builds (`tool_name` Bash, command `cat /tmp/w/.env`) on stdin of
+  `/usr/bin/python3 -I .build/components/governance/guards/secret_output_guard.py` (Python
+  3.9.6; the redactor is the staged `redact-secrets.py` beside it): exit 0, `updatedInput.command`
+  `{ cat /tmp/w/.env` + newline + `} 2>&1 | python3 <staged>/redact-secrets.py ; exit "${PIPESTATUS[0]:-${pipestatus[-2]}}"`.
+- That command, with the path pointed at a temp file holding `BOT=1234567890:` and 35 `A`s,
+  run as `/bin/bash -c "$CMD"` (GNU bash 3.2.57, macOS): exit 0, stdout `BOT=<redacted:bot-token>`,
+  the value absent, stderr empty. Negative control: the same rewrite of `cat` on a missing file
+  exits 1, so the command's own code is kept through the pipe.

@@ -54,7 +54,7 @@ RUN --mount=type=bind,from=bpbuild,source=install_wolfi_python.sh,target=/tmp/bp
 
 # governance at the components.lock commit (tests/build/test_claude_seed_build.py ties this pin
 # to the lock and to the seed plan; governance.sh refuses any other staged commit).
-ARG GOVERNANCE_COMMIT=45de0494326d3ee3bba05e5dbe021f5c4782678a
+ARG GOVERNANCE_COMMIT=b42d03508eabe97e95cb2c6e65e28172bde59827
 RUN --mount=type=bind,from=bpcomponents,target=/tmp/bp-src \
     --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
     umask 022 \
@@ -234,8 +234,8 @@ RUN install -d -o 0 -g 0 -m 0755 /data/approvals \
 
 # Governance's approver config (Task 4.5; lane 5's interface, CORRECTION section):
 # /usr/local/governance-lib/governance-approver.env, placed by COPY rootfs/ above. governance
-# 0.3.8's approval hook (guards/web_approval.py, unchanged since 0.3.7) reads this root-owned
-# file, and nothing else, whenever it exists (so does 0.3.8's install gate, Task 4.9, which
+# 0.3.9's approval hook (guards/web_approval.py, unchanged since 0.3.7) reads this root-owned
+# file, and nothing else, whenever it exists (so does 0.3.9's install gate, Task 4.9, which
 # sends every command it does not pass on its own to this approver), so the backend is chosen
 # by the image and never by a variable: the web approver, the approvals directory, the one
 # accepted decision owner (the home app, 7108) and the group a request file must carry to be
