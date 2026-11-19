@@ -132,6 +132,27 @@ def verdict(stack) -> dict:
     return json.loads(proc.stdout)["services"][0]
 
 
+def test_terminal_volumes_are_bps_on_a_fresh_stack(stack):
+    """Since m38-s44's fix the -workspace image has no /data/claude (its build check fails if it
+    has one), so on a fresh stack, with the root file system read-only, the claude-config
+    volume's mount point comes from Docker and its owner and mode from init's volume-owners row
+    alone: both of the terminal's volumes must be bp's, 7400:7400 0700, real directories, and
+    bp must be able to write in them."""
+    stack.wait_healthy()
+    proc = stack.exec(SERVICE, ["sh", "-c", "for d in /data/claude /home/bp; do "
+                                "[ -d \"$d\" ] && [ ! -L \"$d\" ] || echo \"$d: not a directory\"; "
+                                "echo \"$d $(stat -c %u:%g:%a \"$d\")\"; done; "
+                                "t=/data/claude/.bp-probe-$$ && : > \"$t\" && rm \"$t\" && echo writable"],
+                      user="7400")
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.split("\n") == ["/data/claude 7400:7400:700", "/home/bp 7400:7400:700",
+                                       "writable", ""], proc.stdout
+    mounts = stack.exec(SERVICE, ["sh", "-c", "cat /proc/self/mountinfo"]).stdout.splitlines()
+    points = [line.split()[4] for line in mounts]
+    assert "/data/claude" in points and "/home/bp" in points, points
+    assert [line.split()[5].split(",")[0] for line in mounts if line.split()[4] == "/"] == ["ro"], mounts
+
+
 def test_terminal_requires_login(stack):
     """No session, no socket: the route's forward_auth answers the login redirect, and no
     upgrade reaches the workspace container; the page itself is behind the same gate."""
