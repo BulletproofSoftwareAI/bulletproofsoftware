@@ -340,7 +340,7 @@ RUN mkdir -p /data/bphome && chown 7108:7108 /data/bphome && chmod 0700 /data/bp
 ARG BP_VERSION
 RUN set -eu; \
     printf '%s\n' "${BP_VERSION:-}" | grep -Eqx \
-      '(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?' \
+      '(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?' \
       || { echo "BP_VERSION must be x.y.z or x.y.z-tag (dev.env has the development value)" >&2; exit 1; }; \
     mkdir -p /opt/bp/etc; printf '%s\n' "$BP_VERSION" > /opt/bp/etc/version; \
     chmod 0644 /opt/bp/etc/version

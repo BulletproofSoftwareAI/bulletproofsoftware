@@ -25,8 +25,12 @@ ARCHIVE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,150}\.tar\.zst")
 RUN_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,150}")
 # A file inside a part: <database>.dump, <collection>.snapshot, files.tar, ...
 PART_FILE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,150}")
-VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
-                     r"(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?")
+# x.y.z or x.y.z-<pre-release>, as semver.org writes them: a number has no leading zero, in
+# the pre-release too ("1.0.0-01" is refused: it would compare equal to "1.0.0-1"), and an
+# identifier with a letter or a dash may start with digits (review 1 of Task 8.1, finding 7).
+_NUMBER = r"(?:0|[1-9][0-9]*)"
+_IDENT = rf"(?:{_NUMBER}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+VERSION = re.compile(rf"({_NUMBER})\.({_NUMBER})\.({_NUMBER})(?:-({_IDENT}(?:\.{_IDENT})*))?")
 # Folders in the backups volume: the tool one-shots' group (7020) reads and writes them,
 # and new entries keep that group. A part file: its writer, and the group to read.
 MODE_DIR = 0o2770

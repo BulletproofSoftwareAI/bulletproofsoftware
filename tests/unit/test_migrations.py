@@ -61,7 +61,7 @@ MIGRATION_LOG = re.compile(rf"^{TIME} ([a-z0-9][a-z0-9-]*|-) "
     # list below a longer one that starts the same (semver.org, rule 11).
     ("1.0.0-alpha", "1.0.0-alpha.1"), ("1.0.0-alpha.1", "1.0.0-alpha.beta"),
     ("1.0.0-beta.2", "1.0.0-beta.11"), ("1.0.0-rc.1", "1.0.0-rc.1.1"),
-    ("1.0.0-1", "1.0.0-alpha"),
+    ("1.0.0-1", "1.0.0-alpha"), ("1.0.0-0", "1.0.0-0a"), ("1.0.0-9", "1.0.0-10"),
     # The container tests' "previous" build (tests/container/test_upgrade.py) is older
     # than the development version dev.env sets.
     ("0.0.0-0.prev", "0.0.0-dev"),
@@ -81,13 +81,36 @@ def test_the_container_tests_previous_version_is_older_than_dev_env():
 
 @pytest.mark.parametrize("text", ["", "1.2", "1.2.3.4", "v1.2.3", "01.2.3", "1.02.3",
                                   "1.2.3-", "1.2.3-a..b", "1.2.3+build", " 1.2.3",
-                                  "1.2.3 ", "1.2.3\n\n", "1.2.3\r\n", "１.2.3", "1.2.3\x1b[2J"])
+                                  "1.2.3 ", "1.2.3\n\n", "1.2.3\r\n", "１.2.3", "1.2.3\x1b[2J",
+                                  # A numeric pre-release identifier has no leading zero
+                                  # (review 1, finding 7): "1.0.0-01" would equal "1.0.0-1".
+                                  "1.0.0-01", "1.0.0-rc.01", "1.0.0-00"])
 def test_a_version_that_cannot_be_parsed_is_refused(tmp_path, text):
     (tmp_path / "version").write_bytes(text.encode())
     with pytest.raises(layout.Refused):
         upgrade.data_version(str(tmp_path))
     with pytest.raises(ValueError):
         layout.version_key(text)
+
+
+BUILD_VERSION = re.compile(r'"\$\{BP_VERSION:-\}" \| grep -Eqx \\\n\s*\'([^\']+)\'')
+VERSION_SAMPLES = ("1.0.0", "0.0.0-dev", "0.0.0-0.prev", "1.0.0-1", "1.0.0-0a", "1.0.0-x-y",
+                   "1.0.0-alpha.0", "1.0.0-01", "1.0.0-rc.01", "01.0.0", "1.0", "1.0.0-",
+                   "1.0.0-a..b", "1.0.0+b")
+
+
+@pytest.mark.parametrize("role", ["init", "python-services", "node-services", "workspace",
+                                  "front"])
+def test_every_image_build_takes_exactly_the_versions_bp_takes(role):
+    """The build's check of BP_VERSION (each own Dockerfile) and layout.VERSION agree, so no
+    image carries a version that bp and first start refuse."""
+    text = (REPO_ROOT / "images" / role / "Dockerfile").read_text()
+    found = BUILD_VERSION.findall(text)
+    assert len(found) == 1, role
+    for sample in VERSION_SAMPLES:
+        proc = subprocess.run(["grep", "-Eqx", found[0]], input=sample + "\n", text=True,
+                              timeout=30)
+        assert (proc.returncode == 0) == bool(layout.VERSION.fullmatch(sample)), (role, sample)
 
 
 @pytest.mark.parametrize("how", ["link", "folder", "fifo", "too-long"])
