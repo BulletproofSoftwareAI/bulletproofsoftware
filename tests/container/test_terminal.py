@@ -219,12 +219,43 @@ def test_terminal_relay_gets_no_cookie(stack):
     controls. Measured at the relay: tcpdump is not in the image, so a stand-in listener
     replaces ttyd for one connection (the run script is stopped first)."""
     stack.wait_healthy()
-    recorder = ("import socket\ns = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\n"
-                "s.bind(('127.0.0.1', 7681)); s.listen(1); s.settimeout(60)\nc, _ = s.accept()\n"
-                "head = b''\nwhile b'\\r\\n\\r\\n' not in head:\n    head += c.recv(4096)\n"
-                "open('/tmp/seen-head', 'wb').write(head)\n"
-                "c.sendall(b'HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\n'"
-                " b'Sec-WebSocket-Accept: x\\r\\nSet-Cookie: bp_session=from-workspace\\r\\n\\r\\n')\nc.close()\n")
+    # The stand-in answers the relayed upgrade only. The gateway (its "does something still
+    # answer on the service's port" check before a restart) and the service check connect to
+    # 127.0.0.1:7681 too, and close without sending a request; a stand-in that took the first
+    # connection alone would spin on that one and never accept the upgrade. So it reads each
+    # connection to its blank line or its end, drops what is not the socket path, and goes on.
+    recorder = r"""
+import socket, time
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", 7681))
+s.listen(8)
+deadline = time.monotonic() + 60
+while time.monotonic() < deadline:
+    s.settimeout(max(0.1, deadline - time.monotonic()))
+    try:
+        c, _ = s.accept()
+    except socket.timeout:
+        break
+    c.settimeout(5)
+    head = b""
+    try:
+        while b"\r\n\r\n" not in head:
+            part = c.recv(4096)
+            if not part:
+                break
+            head += part
+    except OSError:
+        pass
+    if not head.startswith(b"GET /terminal/ws "):
+        c.close()
+        continue
+    open("/tmp/seen-head", "wb").write(head)
+    c.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+              b"Sec-WebSocket-Accept: x\r\nSet-Cookie: bp_session=from-workspace\r\n\r\n")
+    c.close()
+    break
+"""
     pids = stack.exec(SERVICE, ["sh", "-c", "pkill -STOP -f '^/opt/bp/libexec/ttyd ' ; "
                                 "pkill -KILL -f '^/opt/bp/libexec/ttyd '"], user="7400")
     assert pids.returncode in (0, 1), pids.stderr
