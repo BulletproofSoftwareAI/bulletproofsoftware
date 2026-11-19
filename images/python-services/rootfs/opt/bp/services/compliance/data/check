@@ -1,0 +1,162 @@
+#!/usr/bin/python3 -I
+"""data/check (compliance): does compliance's server, bpcd, do its job?
+
+The plan's health contract: exit 0 when the function works, 1 when it is broken, one line
+of reason on stdout. It exercises the service, not a port (bulletproof-compliance
+v0.1.0.dev11):
+  1. GET /readyz answers 200 with "ok": true and the ledger readable (bpcd reads the
+     ledger and checks the newest checkpoint's signature for it), and timestamping off:
+     on would send checkpoints to a time-stamping authority outside the stack, which the
+     owner ruled out (2026-11-17), so it is red, not a note;
+  2. GET /v1/summary without a credential is refused with 401 (the gate is on);
+  3. GET /v1/summary with the read-only summary token answers 200 with the project
+     totals.
+The token is read only into memory, through the secret helper, and sent in one header to
+bpcd; it is never printed.
+
+Constants (step A review 5; owner ruling 2026-11-17): the token goes only to bpcd itself,
+on 127.0.0.1:8740 (ENDPOINT; run binds the same constant), and is read only by the stack's
+secret helper (SECRET), which runs with PATH alone, so no variable of the check's
+environment can point it at another file. Nothing in the environment can point the check
+elsewhere, so another listener is never handed the token.
+
+Environment: BP_CHECK_REQUEST_TIMEOUT (seconds per request, default 1.5).
+"""
+
+from __future__ import annotations
+
+import http.client
+import json
+import math
+import os
+import subprocess
+import sys
+
+ENDPOINT = ("127.0.0.1", 8740)
+SECRET = "/opt/bp/lib/secret"
+HELPER_ENV = {"PATH": "/usr/bin:/bin"}
+
+
+# What the check prints of its service's answers, which come after the service was sent a
+# credential (whole-branch review, finding 4; whole-branch review 2, findings 1, 2 and 7): never the
+# peer's own text. A number prints only below LIMIT (else "many", or "invalid" when it is
+# negative or not finite); a word only when it is one of the values the component defines
+# (else "unknown"); so no answer, in one run or many, can hand the
+# credential back.
+LIMIT = 10 ** 9
+# /readyz's ledger values, bulletproof-compliance v0.1.0.dev11 src/bpc/server/app.py:825
+# ("unreadable") and :827 ("readable").
+LEDGER = ("readable", "unreadable")
+
+
+def shown(value: object, allowed: tuple[str, ...] = (), quote: bool = True) -> str:
+    """``value`` as a line may print it: None, a bool, a number below LIMIT, or a string of
+    ``allowed``; anything else is a fixed word."""
+    if value is None or isinstance(value, bool):
+        return repr(value)
+    if isinstance(value, int):
+        return str(value) if 0 <= value < LIMIT else "many" if value > 0 else "invalid"
+    if isinstance(value, float):
+        if not math.isfinite(value) or value < 0:
+            return "invalid"
+        return f"{value:.3g}" if value < LIMIT else "many"
+    if isinstance(value, str) and value in allowed:
+        return repr(value) if quote else value
+    return "unknown"
+
+
+def fail(reason: str) -> int:
+    print(f"compliance: {reason}")
+    return 1
+
+
+def request(target: tuple[str, int, float], path: str,
+            headers: dict[str, str] | None = None) -> tuple[int, bytes]:
+    host, port, timeout = target
+    conn = http.client.HTTPConnection(host, port, timeout=timeout)
+    try:
+        conn.request("GET", path, headers={"User-Agent": "bp-check", **(headers or {})})
+        resp = conn.getresponse()
+        return resp.status, resp.read(65536)
+    finally:
+        conn.close()
+
+
+def as_json(body: bytes) -> dict | None:
+    try:
+        doc = json.loads(body)
+    except ValueError:
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+def main() -> int:
+    try:
+        timeout = float(os.environ.get("BP_CHECK_REQUEST_TIMEOUT", "1.5"))
+    except ValueError:
+        return fail("BP_CHECK_REQUEST_TIMEOUT must be a number of seconds")
+    target = (*ENDPOINT, timeout)
+
+    try:
+        status, body = request(target, "/readyz")
+    except (OSError, http.client.HTTPException) as exc:
+        return fail(f"GET /readyz failed: {exc.__class__.__name__} (is it running?)")
+    if status == 404:
+        return fail("GET /readyz answered 404: this bpcd has no /readyz (it needs "
+                    "bulletproof-compliance v0.1.0.dev11 or later)")
+    ready = as_json(body)
+    if ready is None:
+        return fail(f"GET /readyz answered {status} without JSON")
+    checkpoint = ready.get("checkpoint")
+    if status != 200 or ready.get("ok") is not True:
+        why = "the ledger cannot be read" if ready.get("ledger") != "readable" else \
+            "the newest checkpoint's signature does not verify"
+        return fail(f"GET /readyz answered {status}: {why}")
+    if ready.get("ledger") != "readable":
+        return fail(f"GET /readyz reports the ledger {shown(ready.get('ledger'), LEDGER)}")
+    if checkpoint is not None and (not isinstance(checkpoint, dict)
+                                   or checkpoint.get("signature") != "valid"
+                                   or not isinstance(checkpoint.get("size"), int)):
+        return fail("GET /readyz reports a checkpoint whose signature is not valid")
+    if ready.get("timestamping") != "off":
+        return fail("timestamping is on: bpcd would send its checkpoints to a time-stamping "
+                    "authority outside the stack (bpcd init --no-timestamping)")
+
+    try:
+        status, _ = request(target, "/v1/summary")
+    except (OSError, http.client.HTTPException) as exc:
+        return fail(f"unauthenticated GET /v1/summary failed: {exc.__class__.__name__}")
+    if status != 401:
+        return fail(f"the summary gate is off: GET /v1/summary without a token answered {status}")
+
+    try:
+        proc = subprocess.run([SECRET, "compliance", "summary-token"], capture_output=True,
+                              text=True, timeout=5, stdin=subprocess.DEVNULL, env=HELPER_ENV)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return fail(f"cannot run the secret helper: {exc.__class__.__name__}")
+    if proc.returncode != 0:
+        reason = (proc.stderr.strip().splitlines() or [f"exit code {proc.returncode}"])[0]
+        return fail(f"the summary token is not usable: {reason}")
+    token = proc.stdout.strip()
+    try:
+        status, body = request(target, "/v1/summary", {"Authorization": f"Bearer {token}"})
+    except (OSError, http.client.HTTPException) as exc:
+        return fail(f"GET /v1/summary with the token failed: {exc.__class__.__name__}")
+    finally:
+        token = ""
+    if status != 200:
+        return fail(f"GET /v1/summary with the summary token answered {status}")
+    summary = as_json(body)
+    totals = summary.get("totals") if summary else None
+    if not isinstance(totals, dict) or not isinstance(totals.get("records"), int) \
+            or not isinstance(totals.get("projects"), int):
+        return fail("GET /v1/summary with the token did not return the totals")
+    size = checkpoint["size"] if checkpoint else 0
+    print(f"compliance: ok: ledger readable, checkpoint size {shown(size)}, "
+          f"{shown(totals['projects'])} project(s), {shown(totals['records'])} record(s), "
+          "summary gate on, timestamping off")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

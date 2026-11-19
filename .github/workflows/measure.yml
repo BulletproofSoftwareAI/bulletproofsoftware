@@ -2,7 +2,9 @@
 # measured on its own hardware). Run by hand only: Actions > Measure > Run workflow.
 #
 # It needs the repository secret BP_COMPONENT_READ_TOKEN: a read-only token for the private
-# component repos (today bulletproof-event-router and bulletproof-a2a-gateway). The token reaches
+# component repos (today bulletproof-a2a-gateway, bulletproof-compliance (Task 2.3),
+# bulletproof-docs-portal, bulletproof-event-router, bulletproof-memory (Task 2.2),
+# bulletproof-metrics-engine and bulletproof-runtime-security). The token reaches
 # git only as the BP_GIT_TOKEN environment variable of the two steps that need it;
 # build/fetch_components.py hands it to git through GIT_CONFIG_* variables, never on a command
 # line, and nothing writes it to a file.
@@ -45,13 +47,18 @@ jobs:
           BP_GIT_TOKEN: ${{ secrets.BP_COMPONENT_READ_TOKEN }}
         run: |
           python -I build/stage_component.py a2a-gateway
+          python -I build/stage_component.py compliance
           python -I build/stage_component.py conductor-dev
           python -I build/stage_component.py conductor-kernel
           python -I build/stage_component.py context-guard
+          python -I build/stage_component.py docs-portal
           python -I build/stage_component.py event-router
           python -I build/stage_component.py governance
           python -I build/stage_component.py marketplace
+          python -I build/stage_component.py memory
+          python -I build/stage_component.py metrics-engine
           python -I build/stage_component.py orchestrator
+          python -I build/stage_component.py runtime-security
           python -I build/stage_component.py validation-gate
       - name: Tool versions
         run: |

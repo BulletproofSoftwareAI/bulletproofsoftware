@@ -1,0 +1,10 @@
+#!/bin/sh
+# memory-dashboard: memory's dashboard on 127.0.0.1:8092, started (and restarted) by
+# stack-gateway, the container's entrypoint (plan Revision 8, call 1; Task 2.2, M8).
+# Its four credentials come from its own directory, /secrets/memory-dashboard, through
+# /opt/bp/lib/secret, and reach the dashboard only as *_FILE paths; every setting it reads
+# is a constant of /opt/bp/libexec/memory-dashboard-serve, which builds the dashboard's
+# whole environment (nothing here is passed on). It keeps nothing on disk.
+exec 2>&1
+cd /
+exec /opt/bp/libexec/memory-dashboard-serve

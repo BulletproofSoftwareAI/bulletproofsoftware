@@ -1,0 +1,246 @@
+#!/usr/bin/python3 -I
+"""process-knowledge-collection: make, or check, process-knowledge-mcp's Qdrant collection.
+
+Run by first-start step 90 (/opt/bp/lib/firststart-stores/90-process-knowledge-
+collection.sh, mode "ensure") and by its .check (mode "check") in the firststart
+one-shot, which joins the stores' internal network.
+
+process-knowledge-mcp v1.0.5 (components.lock) reads the collection
+`process_knowledge`. Its writer, ingest.py, creates it with the vector size its
+embedding model gives (384 for the default sentence-transformers/all-MiniLM-L6-v2,
+docs/ADMINISTRATOR.md), Cosine distance, and keyword payload indexes on `id` and
+`domain`; it reuses a collection that already exists. This script makes exactly
+that, so a later ingest.py run finds it and fills it.
+
+ensure: safe to repeat from any point (Task 2.1, call 6): it reads the collection
+first, creates it only when Qdrant says it does not exist (409 "already exists",
+from a race, counts as created and is read back), adds only the indexes that are
+missing, and never deletes or recreates anything. A collection with other
+dimensions, another distance or another index type is reported and left as it is.
+check: read only; exit 0 when the collection exists exactly as above.
+
+Qdrant's key is the copy in /secrets/firststart (shared-secrets: qdrant api-key
+firststart), read through `secret firststart qdrant-api-key`, which refuses a
+placeholder or malformed value. It travels only in the api-key header of each
+request: never an argv, the environment, a log line or this script's output. The
+request goes only to qdrant:6333 (ENDPOINT, a constant, as in Task 2.1's store
+helpers): nothing in the environment selects where the key goes.
+
+Usage: process-knowledge-collection ensure|check
+Environment: BP_SECRET (default /opt/bp/lib/secret), the only variable read. The
+resolver's own variables (RESOLVER) are removed first, so they choose neither where
+qdrant resolves nor anything the helper does.
+Output: one line per action on stdout; of Qdrant's answers a line holds only status
+integers, exception class names, a dimension count and Qdrant's own distance and index
+type names, never an exception's text or a value of its JSON. Exit codes: 0 done (or, for check, as
+expected); 1 not done, with the reason; 2 usage error.
+"""
+
+from __future__ import annotations
+
+import http.client
+import json
+import os
+import subprocess
+import sys
+
+PROG = "process-knowledge-collection"
+# Where Qdrant's key may go: the store's compose name on the internal network, nowhere else.
+ENDPOINT = ("qdrant", 6333)
+# The C resolver's (glibc) own variables, which could resolve the name qdrant to another host:
+# cleared before anything else, so neither the lookup nor the reader sees them.
+RESOLVER = ("LOCALDOMAIN", "RES_OPTIONS", "HOSTALIASES", "RESOLV_HOST_CONF")
+COLLECTION = "process_knowledge"
+PATH = f"/collections/{COLLECTION}"
+SIZE = 384
+DISTANCE = "Cosine"
+INDEXES = ("id", "domain")
+TIMEOUT_S = 30
+# What a line may say of Qdrant's answers, which come after Qdrant has the key (whole-branch
+# review, finding 4): exception class names, status integers, a dimension count, and these
+# values Qdrant defines (its Distance and PayloadSchemaType names); anything else is
+# "another", never repeated, so no answer can put the key or any text into the log.
+DISTANCES = ("Cosine", "Euclid", "Dot", "Manhattan")
+INDEX_TYPES = ("keyword", "integer", "float", "bool", "geo", "datetime", "text", "uuid")
+MAX_DIMENSIONS = 65536
+
+
+class StepError(Exception):
+    """The step cannot finish; the message is the reason."""
+
+
+def say(line: str) -> None:
+    print(f"{PROG}: {line}", flush=True)
+
+
+def read_key() -> str:
+    helper = os.environ.get("BP_SECRET", "/opt/bp/lib/secret")
+    try:
+        proc = subprocess.run([helper, "firststart", "qdrant-api-key"], capture_output=True,
+                              text=True, timeout=15, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise StepError(f"cannot run the secret helper: {exc.__class__.__name__}") from None
+    if proc.returncode != 0:
+        reason = (proc.stderr.strip().splitlines() or [f"exit code {proc.returncode}"])[0]
+        raise StepError(f"Qdrant's key is not usable: {reason}")
+    key = proc.stdout.strip()
+    if not key or any(c in key for c in "\r\n\0"):
+        raise StepError("Qdrant's key is not usable: empty or not one line")
+    return key
+
+
+class Qdrant:
+    def __init__(self, host: str, port: int, key: str):
+        self.host, self.port, self.key = host, port, key
+
+    def call(self, method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
+        data = json.dumps(body).encode() if body is not None else None
+        headers = {"api-key": self.key, "User-Agent": PROG}
+        if data is not None:
+            headers["Content-Type"] = "application/json"
+        conn = http.client.HTTPConnection(self.host, self.port, timeout=TIMEOUT_S)
+        try:
+            conn.request(method, path, body=data, headers=headers)
+            resp = conn.getresponse()
+            raw = resp.read(1 << 20)
+        except (OSError, http.client.HTTPException) as exc:
+            # The class only: an exception's text can be the peer's (BadStatusLine holds its
+            # status line), and the peer has the key by now.
+            raise StepError(f"Qdrant at {self.host}:{self.port} is not reachable: "
+                            f"{exc.__class__.__name__}") from None
+        finally:
+            conn.close()
+        if resp.status in (401, 403):
+            raise StepError(f"Qdrant refused the key: {method} {path} answered {resp.status}")
+        try:
+            answer = json.loads(raw) if raw else {}
+        except ValueError:
+            answer = {}
+        return resp.status, answer if isinstance(answer, dict) else {}
+
+    def read(self) -> dict | None:
+        """The collection's description, or None when it does not exist."""
+        status, answer = self.call("GET", PATH)
+        if status == 404:
+            return None
+        if status != 200 or not isinstance(answer.get("result"), dict):
+            raise StepError(f"GET {PATH} answered {status}")
+        return answer["result"]
+
+
+def dimensions_shown(size: object) -> str:
+    """A vector size as a reason may say it: a count, or that it is another."""
+    if isinstance(size, int) and not isinstance(size, bool) and 0 < size <= MAX_DIMENSIONS:
+        return f"{size} dimensions"
+    return "another number of dimensions"
+
+
+def distance_shown(distance: object) -> str:
+    return distance if isinstance(distance, str) and distance in DISTANCES else "another distance"
+
+
+def index_shown(data_type: object) -> str:
+    """'a <type>' for a payload index type Qdrant defines, else 'another'."""
+    return f"a {data_type}" if isinstance(data_type, str) and data_type in INDEX_TYPES \
+        else "another"
+
+
+def vectors_of(info: dict) -> tuple[object, object]:
+    vectors = ((info.get("config") or {}).get("params") or {}).get("vectors")
+    if not isinstance(vectors, dict):
+        return None, None
+    return vectors.get("size"), vectors.get("distance")
+
+
+def index_types(info: dict) -> dict[str, object]:
+    schema = info.get("payload_schema") or {}
+    if not isinstance(schema, dict):
+        return {}
+    return {f: (v or {}).get("data_type") if isinstance(v, dict) else None
+            for f, v in schema.items()}
+
+
+def vector_problem(info: dict) -> str | None:
+    size, distance = vectors_of(info)
+    if (size, distance) != (SIZE, DISTANCE):
+        return (f"{COLLECTION} exists with {dimensions_shown(size)}, "
+                f"{distance_shown(distance)}; the MCP server's "
+                f"model needs {SIZE}, {DISTANCE}. It is left as it is: move its points out, "
+                f"delete it in Qdrant, then run docker compose up -d")
+    return None
+
+
+def index_problem(info: dict) -> str | None:
+    types = index_types(info)
+    for field in INDEXES:
+        if field not in types:
+            return f"{COLLECTION} has no keyword index on {field}"
+        if types[field] != "keyword":
+            return f"{COLLECTION} has {index_shown(types[field])} index on {field}, not keyword"
+    return None
+
+
+def check(q: Qdrant) -> int:
+    info = q.read()
+    if info is None:
+        say(f"{COLLECTION} does not exist")
+        return 1
+    problem = vector_problem(info) or index_problem(info)
+    if problem:
+        say(problem)
+        return 1
+    say(f"ok: {COLLECTION} has {SIZE} dimensions, {DISTANCE}, and keyword indexes on "
+        f"{' and '.join(INDEXES)}")
+    return 0
+
+
+def ensure(q: Qdrant) -> int:
+    info = q.read()
+    if info is None:
+        status, _ = q.call("PUT", PATH, {"vectors": {"size": SIZE, "distance": DISTANCE}})
+        if status == 409:
+            say(f"{COLLECTION} already exists (409); checking it")
+        elif status == 200:
+            say(f"created {COLLECTION} ({SIZE} dimensions, {DISTANCE})")
+        else:
+            raise StepError(f"PUT {PATH} answered {status}")
+        info = q.read()
+        if info is None:
+            raise StepError(f"{COLLECTION} is still missing after it was created")
+    elif vector_problem(info) is None:
+        say(f"{COLLECTION} exists ({SIZE} dimensions, {DISTANCE})")
+    problem = vector_problem(info)
+    if problem:
+        say(problem)
+        return 1
+    types = index_types(info)
+    for field in INDEXES:
+        if field in types and types[field] != "keyword":
+            say(f"{COLLECTION} has {index_shown(types[field])} index on {field}, not keyword")
+            return 1
+        if field not in types:
+            status, _ = q.call("PUT", f"{PATH}/index?wait=true",
+                               {"field_name": field, "field_schema": "keyword"})
+            if status != 200:
+                raise StepError(f"creating the keyword index on {field} answered {status}")
+            say(f"created the keyword index on {field}")
+    return check(q)
+
+
+def main(argv: list[str]) -> int:
+    for name in RESOLVER:
+        os.environ.pop(name, None)
+    if len(argv) != 1 or argv[0] not in ("ensure", "check"):
+        say("usage: process-knowledge-collection ensure|check")
+        return 2
+    host, port = ENDPOINT
+    try:
+        q = Qdrant(host, port, read_key())
+        return ensure(q) if argv[0] == "ensure" else check(q)
+    except StepError as exc:
+        say(str(exc))
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,441 @@
+"""Task 2.10, plan Revision 8: docs-portal v0.2.6 in its own container, serving /work.
+
+docs-portal runs non-root (uid 7105) on 127.0.0.1:8094 inside -docs-portal, a container of
+the -python-services image. Its gateway, stack-gateway, is the entrypoint: it starts the
+portal as its one child (Docker's own init is PID 1), restarts it with backoff, and is the
+container's only listener (relay :8180, health :8099), accepting only the peers
+BP_GATEWAY_ALLOW names (front). The portal reads its token from /secrets/docs-portal through
+the launcher (never from the environment Docker passes), refuses every request without it,
+renders the Markdown under /work (the work volume, read-only, read through the work group
+7300; owner ruling 2026-11-15) as sanitised HTML and PDF, and fetches nothing from outside
+the stack. -front routes /api/docs-portal/* to the relay; the portal's own token check is
+the only authentication there. The home app's Documentation portal light and its
+Documentation panel read its gateway's one verdict (step A review 4): the child runs and has
+settled, the portal's own check passes, and the relay reaches the portal (data/probe).
+
+The checks every service container gets (Revision 8, step B, call 10 f) are here for
+docs-portal: the health check passes and auth is enforced; `id -u` is the table's uid;
+`ls /secrets` shows only its own directory; its loopback port refuses another container; its
+relay answers front and closes on a container the allow-list does not name.
+
+The token is read only into this process's memory and never printed: assertion messages
+carry statuses and short bodies, never headers.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import time
+import uuid
+
+import pytest
+
+from compose_harness import HarnessError, healthz_answer, signal_service
+
+pytestmark = pytest.mark.container
+
+SECRET = "/opt/bp/lib/secret"
+SERVICE = "docs-portal"
+# images/python-services/rootfs/opt/bp/etc/services (Revision 8, call 2).
+UID = "7105"
+# Its secret group (secret-groups) and the work group (volume-owners: work 7400:7300 0750).
+GROUPS = {"7015", "7300"}
+# One light per long-running container, plus first-start (plan Revision 8, step A); Task 2.10
+# added docs-portal's (with 2.7's a2a-gateway, 2.5's metrics-engine, 2.8's runtime-security,
+# 2.3's compliance and Task 2.2's memory and memory-dashboard: 8 + 3 + 1 + 2 = 14).
+# Milestone 3, slice S1 added bphome's and the merge of Milestone 3 the Ollama relay's
+# (its own container): 16; Task 4.10 egress's (the merge of main into the M4 head): 17.
+# M4 slice S8 (the merge of #38's candidate into Task 4.4) added project-state's (the
+# exporter's own container): 18. A test stack's terminal light is amber by design
+# (compose_harness.healthz_answer), so /healthz names it.
+# The user's Ollama light is not a stack light.
+LIGHTS = 18
+README = b"# Demo project\n\nHello from **the work folder**.\n"
+GUIDE = b"# Guide\n\n<script>alert(1)</script>\n\n[click](javascript:alert(1))\n"
+SEED = "set -eu; mkdir -p /work/demo-project/docs; cat > /work/demo-project/{name}"
+OK = re.compile(r"docs-portal: ok: token enforced; \d+ projects? with documentation in /work")
+
+
+def portal_token(stack) -> str:
+    proc = stack.run("init", ["docs-portal", "token"], entrypoint=SECRET)
+    assert proc.returncode == 0, "secret docs-portal token failed (stderr withheld)"
+    token = proc.stdout.strip()
+    assert len(token) >= 43, "the docs-portal token is shorter than 43 characters"
+    return token
+
+
+def seed_demo(stack) -> None:
+    stack.seed_work(SEED.format(name="README.md"), README)
+    stack.seed_work(SEED.format(name="docs/guide.md"), GUIDE)
+
+
+def wait_for(fn, what: str, timeout_s: float = 60):
+    deadline = time.monotonic() + timeout_s
+    while True:
+        value = fn()
+        if value:
+            return value
+        if time.monotonic() >= deadline:
+            raise HarnessError(f"{what} within {timeout_s}s")
+        time.sleep(2)
+
+
+def inspect(stack, service: str, fmt: str) -> str:
+    cid = stack.compose("ps", "-aq", service, check=True).stdout.strip()
+    proc = subprocess.run(["docker", "inspect", "-f", fmt, cid], capture_output=True, text=True,
+                          timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    return proc.stdout.strip()
+
+
+HEALTH_FROM_FRONT = ("import http.client as h, sys; c = h.HTTPConnection('docs-portal', 8099, "
+                     "timeout=10); c.request('GET', sys.argv[1]); r = c.getresponse(); "
+                     "print(r.status); sys.stdout.write(r.read().decode())")
+# The verdict's relay part (step A review 4): GET /healthz through :8180 answered with
+# docs-portal's own marker (data/probe).
+RELAY_OK = '; relay :8180 reaches docs-portal (GET /healthz: HTTP 200, "version":"0.2.6")\n'
+
+
+def gateway_health(stack, path: str) -> tuple[int, str]:
+    """GET <path> on docs-portal's health listener, from -front (the one allowed peer)."""
+    proc = stack.exec("front", ["python3", "-I", "-c", HEALTH_FROM_FRONT, path])
+    assert proc.returncode == 0, proc.stderr[-1000:]
+    status, _, body = proc.stdout.partition("\n")
+    return int(status), body
+
+
+def services_report(stack) -> tuple[int, dict]:
+    """docs-portal's gateway's /healthz/services, asked from -front (the home app's path)."""
+    status, body = gateway_health(stack, "/healthz/services")
+    return status, json.loads(body)
+
+
+# --- call 10 f: health and auth ---------------------------------------------------------
+
+
+def test_docs_portal_health(stack):
+    """Call 10 f: the portal's public route answers through the front door, the stack is
+    healthy, and Docker's health check of the container (the gateway self-check, a client of
+    the gateway's one verdict, step A review 4) passes. The verdict's line shows that the
+    relay reached THIS service: GET /healthz through :8180 answered with docs-portal's own
+    marker, its release's version field (data/probe)."""
+    stack.wait_healthy()
+    status, body = stack.http("/api/docs-portal/healthz")
+    assert status == 200, body[:300]
+    assert json.loads(body)["status"] == "ok", body[:300]
+    status, body = stack.http("/healthz")
+    assert (status, body) == healthz_answer(LIGHTS)
+    assert inspect(stack, SERVICE, "{{.State.Health.Status}}") == "healthy"
+    last = json.loads(inspect(stack, SERVICE, "{{json .State.Health.Log}}"))[-1]
+    assert (last["ExitCode"], last["Output"].strip()) == (
+        0, "healthcheck: ok: docs-portal stack-gateway"), last
+    status, text = gateway_health(stack, "/healthz")
+    assert status == 200, text
+    assert text.startswith("stack-gateway: ok: docs-portal: docs-portal: ok: token enforced; "), \
+        text
+    assert text.endswith(RELAY_OK), text
+    status, text = gateway_health(stack, "/healthz/child")
+    assert status == 200 and text.startswith("stack-gateway: child ok: "), text
+    # The gateway's verdict asks the relay probe's /healthz (data/probe), the portal's
+    # public route, never /health, which the portal refuses without its token.
+    logs = stack.logs(SERVICE)
+    assert '"GET /healthz HTTP/1.1" 200' in logs
+    assert '"GET /health HTTP/1.1"' not in logs
+
+
+def test_docs_portal_requires_token(stack):
+    stack.wait_healthy()
+    token = portal_token(stack)
+    for headers in ({}, {"X-Docs-Token": "x" * 43}, {"Authorization": "Bearer " + "x" * 43}):
+        status, body = stack.request("GET", "/api/docs-portal/", headers)
+        assert status == 401, f"{sorted(headers)}: {status} {body[:200]}"
+    for headers in ({"X-Docs-Token": token}, {"Authorization": f"Bearer {token}"}):
+        status, body = stack.request("GET", "/api/docs-portal/", headers)
+        assert status == 200, f"{sorted(headers)} with the token: {status}"
+        assert re.search(r"<h2>Projects \(\d+\)</h2>", body), body[:300]
+    assert token not in stack.logs(), "the docs-portal token appears in the stack's logs"
+
+
+def test_healthz_services_reports_the_one_service_from_front(stack):
+    """Plan Revision 8, call 3: -front reads one entry, named after the container, from its
+    gateway, with the restart count and the last exit."""
+    stack.wait_healthy()
+    status, report = services_report(stack)
+    assert status == 200, report
+    assert report["schema"] == "bp-service-health/1"
+    assert [(s["name"], s["state"], s["restarts"], s["last_exit"])
+            for s in report["services"]] == [("docs-portal", "green", 0, None)], report
+    assert OK.fullmatch(report["services"][0]["reason"]), report
+
+
+# --- the service: /work, read-only ------------------------------------------------------
+
+
+def test_docs_portal_serves_markdown_from_work(stack):
+    """A project seeded into /work as its owner (as the terminal's user writes it from
+    Milestone 4 on): the portal lists it, renders its documents sanitised and makes a PDF
+    with the image's own fonts; it cannot write /work and refuses traversal."""
+    stack.wait_healthy()
+    seed_demo(stack)
+    token = {"X-Docs-Token": portal_token(stack)}
+    status, body = stack.request("GET", "/api/docs-portal/", token)
+    assert status == 200 and "demo-project" in body, (status, body[:300])
+
+    status, headers, body = stack.fetch("GET", "/api/docs-portal/p/demo-project/d/README.md",
+                                        token)
+    assert status == 200, status
+    assert dict(headers)["Content-Type"].startswith("text/html"), headers
+    assert "<strong>the work folder</strong>" in body, body[:500]
+
+    status, body = stack.request("GET", "/api/docs-portal/p/demo-project/d/docs/guide.md", token)
+    assert status == 200, status
+    assert "<script" not in body.lower() and "javascript:" not in body.lower(), body[:500]
+
+    status, headers, body = stack.fetch("GET", "/api/docs-portal/p/demo-project/pdf/README.md",
+                                        token, timeout_s=60)
+    assert status == 200, status
+    assert dict(headers)["Content-Type"].startswith("application/pdf"), headers
+    assert body.startswith("%PDF-"), body[:20]
+
+    for path in ("/api/docs-portal/p/demo-project/d/%2e%2e/%2e%2e/etc/passwd",
+                 "/api/docs-portal/p/..%2f..%2fetc/d/passwd"):
+        status, body = stack.request("GET", path, token)
+        assert status != 200 and "root:" not in body, (path, status)
+
+    write = stack.exec(SERVICE, ["sh", "-c", "touch /work/demo-project/x"])
+    assert write.returncode != 0, "docs-portal could write /work"
+    proc = stack.exec(SERVICE, ["sh", "-c", "awk '$2 == \"/work\" {print $4}' /proc/mounts"])
+    assert proc.stdout.split(",")[0] == "ro", proc.stdout
+
+
+def test_docs_portal_reads_the_image_font_cache_without_writing_one(stack):
+    """The image's fontconfig cache is valid on the read-only root for the service user: a
+    PDF render and fc-list find the fonts without fontconfig wanting a writable cache, so no
+    "Fontconfig error" reaches the container's log (tests/build/test_docs_portal_build.py
+    pins how the image keeps the cache valid)."""
+    stack.wait_healthy()
+    seed_demo(stack)
+    token = {"X-Docs-Token": portal_token(stack)}
+    status, _, body = stack.fetch("GET", "/api/docs-portal/p/demo-project/pdf/README.md", token,
+                                  timeout_s=60)
+    assert status == 200 and body.startswith("%PDF-"), status
+    proc = stack.exec(SERVICE, ["fc-list", ":", "family"])
+    assert proc.returncode == 0 and "Liberation Sans" in proc.stdout, proc
+    assert proc.stderr == "", proc.stderr
+    assert "Fontconfig error" not in stack.logs(SERVICE)
+
+
+# --- call 10 f: its own user, its own secrets ---------------------------------------------
+
+
+def test_docs_portal_runs_as_its_own_user_under_docker_init(stack):
+    """Calls 1 and 2: PID 1 is Docker's init, the gateway is its child and docs-portal the
+    gateway's; every process is the table's uid 7105, with its own secret group and the work
+    group added and no other; nothing of s6 runs."""
+    stack.wait_healthy()
+    proc = stack.exec(SERVICE, ["id", "-u"])
+    assert (proc.returncode, proc.stdout.strip()) == (0, UID), proc
+    proc = stack.exec(SERVICE, ["sh", "-c",
+                                "for s in /proc/[0-9]*/stat; do read -r pid comm st ppid rest "
+                                "< \"$s\" 2>/dev/null || continue; u=$(awk '/^Uid:/ {print $2, "
+                                "$3, $4, $5}' \"${s%stat}status\"); g=$(awk '/^Groups:/ "
+                                "{$1 = \"\"; print}' \"${s%stat}status\" | tr ' ' ,); "
+                                "echo \"$pid $ppid $comm $u $g\"; done"])
+    assert proc.returncode == 0, proc.stderr
+    rows = {int(r.split()[0]): r.split() for r in proc.stdout.splitlines() if r.strip()}
+    assert rows[1][2] == "(docker-init)", rows[1]
+    gateway = [pid for pid, r in rows.items() if r[2] == "(stack-gateway)"]
+    assert len(gateway) == 1 and rows[gateway[0]][1] == "1", rows
+    # comm is the first 15 characters of the launcher's name, docs-portal-serve.
+    child = [pid for pid, r in rows.items() if r[2] == "(docs-portal-ser)"]
+    assert len(child) == 1 and rows[child[0]][1] == str(gateway[0]), rows
+    # Every process of the container (exec'd ones too) is 7105, real, effective, saved, fs.
+    assert {tuple(r[3:7]) for r in rows.values()} == {(UID,) * 4}, rows
+    for pid, r in rows.items():
+        groups = {g for g in (r[7] if len(r) > 7 else "").split(",") if g}
+        assert GROUPS <= groups <= GROUPS | {UID}, (pid, r)
+    assert not [r for r in rows.values() if "s6" in r[2]], rows
+    assert inspect(stack, SERVICE, "{{json .HostConfig.Init}}") == "true"
+
+
+def test_docs_portal_sees_only_its_own_secrets(stack):
+    """Call 5: exactly one /secrets/<own> per container."""
+    stack.wait_healthy()
+    proc = stack.exec(SERVICE, ["ls", "-A", "/secrets"])
+    assert (proc.returncode, proc.stdout.split()) == (0, ["docs-portal"]), proc
+    proc = stack.exec(SERVICE, ["ls", "-A", "/secrets/docs-portal"])
+    assert proc.returncode == 0 and proc.stdout.split() == ["token"], proc.stdout
+
+
+def test_docs_portal_token_not_in_any_argv_or_environment(stack):
+    """The launcher reads the token into its own memory and removes it from its
+    environment before the app starts; no process's argv or environment holds it, and
+    the PDF fetch switch is not set, so the renderer fetches no URL."""
+    stack.wait_healthy()
+    token = portal_token(stack)
+    proc = stack.exec(SERVICE, ["sh", "-c", "for p in /proc/[0-9]*; do cat $p/cmdline "
+                                            "$p/environ 2>/dev/null; echo; done"])
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip(), "read no process data"
+    assert token not in proc.stdout, "the token is in a process argv or environment"
+    assert "DOCS_PORTAL_TOKEN=" not in proc.stdout and "DOCS_PORTAL_PDF_FETCH" not in proc.stdout
+    assert token not in stack.compose("config", "--format", "json", check=True).stdout
+
+
+# --- call 10 f: who reaches it --------------------------------------------------------------
+
+
+PEER_PROBE = """
+import json, socket
+out = {}
+s = socket.create_connection(("docs-portal", 8180), timeout=5)
+out["ip"] = s.getsockname()[0]
+s.sendall(b"GET /healthz HTTP/1.0\\r\\n\\r\\n")
+s.settimeout(5)
+try:
+    out["reply"] = s.recv(64).decode("latin-1")
+except OSError as exc:
+    out["reply"] = "error: " + exc.__class__.__name__
+s.close()
+try:
+    socket.create_connection(("docs-portal", 8094), timeout=5).close()
+    out["direct"] = "connected"
+except OSError as exc:
+    out["direct"] = exc.__class__.__name__
+print(json.dumps(out))
+"""
+
+
+def test_docs_portal_listens_on_loopback_and_only_front_reaches_it(stack):
+    """Calls 3 and 4 (a) and (b): 8094 is bound to the container's loopback only, so no other
+    container reaches it; the relay answers front, and a store on the same network gets no
+    answer."""
+    stack.wait_healthy()
+    # LISTEN sockets (st 0A): 8094 (1F9E) on 127.0.0.1 only; the gateway's 8180 and 8099.
+    proc = stack.exec(SERVICE, ["sh", "-c",
+                                "awk 'NR > 1 && $4 == \"0A\" {print $2}' /proc/net/tcp /proc/net/tcp6"])
+    # Docker's own resolver on 127.0.0.11 (0B00007F, a random port) is put in the namespace
+    # by Docker, not by this image, and is left out.
+    listening = {a for a in proc.stdout.split() if not a.startswith("0B00007F:")}
+    assert "0100007F:1F9E" in listening, listening
+    assert not [a for a in listening if a.endswith(":1F9E") and a != "0100007F:1F9E"], listening
+    assert {a.rsplit(":", 1)[1] for a in listening} == {"1F9E", "1FF4", "1FA3"}, listening
+
+    probe = ('exec 3<>/dev/tcp/docs-portal/{port} || exit 7; '
+             'printf "GET /healthz HTTP/1.0\\r\\n\\r\\n" >&3; timeout 5 head -c 12 <&3')
+    direct = stack.exec("qdrant", ["bash", "-c", probe.format(port=8094)])
+    assert direct.returncode == 7 and "Connection refused" in direct.stderr, direct
+    relayed = stack.exec("qdrant", ["bash", "-c", probe.format(port=8180)])
+    assert relayed.stdout == "", relayed.stdout
+    assert "refused a connection from" in stack.logs(SERVICE)
+    # The front container is allowed through the relay, and refused on 8094 like anyone.
+    front = stack.exec("front", ["python3", "-I", "-c",
+                                 "import http.client as h; c = h.HTTPConnection('docs-portal', "
+                                 "8180, timeout=5); c.request('GET', '/healthz'); "
+                                 "print(c.getresponse().status)"])
+    assert front.stdout.strip() == "200", front
+    front_direct = stack.exec("front", ["python3", "-I", "-c",
+                                        "import socket; socket.create_connection(('docs-portal', "
+                                        "8094), timeout=5)"])
+    assert front_direct.returncode != 0 and "ConnectionRefusedError" in front_direct.stderr, \
+        front_direct
+
+
+def test_gateway_refuses_a_container_not_in_its_allow_list(stack):
+    """Call 4 (b) and spec call 12: a throwaway container on internal whose compose name is
+    not in BP_GATEWAY_ALLOW gets no answer from the relay (the connection is closed), is
+    refused on 8094, and the gateway logs exactly one "refused" line for its address."""
+    stack.wait_healthy()
+    peer = f"{stack.project}-peer-{uuid.uuid4().hex[:8]}"
+    cmd = ["docker", "run", "--rm", "-i", "--pull", "never", "--name", peer,
+           "--network", f"{stack.project}_internal", "--read-only", "--cap-drop", "ALL",
+           "--security-opt", "no-new-privileges:true", "--user", "7000:7000",
+           "--entrypoint", "python3", stack.env["BP_INIT_IMAGE"], "-I", "-c", PEER_PROBE]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 0, proc.stderr[-1000:]
+    out = json.loads(proc.stdout)
+    assert out["reply"] == "", out
+    assert out["direct"] == "ConnectionRefusedError", out
+    refused = [line for line in stack.logs(SERVICE).splitlines()
+               if re.search(rf"refused a connection from {re.escape(out['ip'])} ", line)]
+    assert len(refused) == 1, refused
+    assert refused[0] == (f"stack-gateway: refused a connection from {out['ip']} (allowed: front, "
+                          f"bphome and loopback)"), refused
+
+
+# --- the dashboard: its light and the Documentation panel (plan Revision 4, call 10 e) ----
+
+
+LIGHT = re.compile(r'<li class="light" data-light="docs-portal" data-state="([a-z]+)">(.*?)</li>',
+                   re.S)
+PANEL = re.compile(r'<section class="panel [a-z0-9 -]+" data-panel="docs"[^>]*>(.*?)</section>',
+                   re.S)
+
+
+def docs_light(stack) -> tuple[str, str]:
+    status, html = stack.http("/system")
+    assert status == 200, f"GET /system answered {status}"
+    m = LIGHT.search(html)
+    assert m, "no docs-portal light on the System page"
+    return m.group(1), m.group(2)
+
+
+def docs_panel(stack) -> str:
+    status, html = stack.http("/")
+    assert status == 200, f"GET / answered {status}"
+    m = PANEL.search(html)
+    assert m, "no Documentation panel on the page"
+    return m.group(1)
+
+
+def light_reading(stack, state: str) -> str | None:
+    got, body = docs_light(stack)
+    return body if got == state else None
+
+
+def panel_reading(stack, word: str) -> str | None:
+    panel = docs_panel(stack)
+    return panel if f">{word}</span>" in panel else None
+
+
+def test_home_shows_docs_portal(stack):
+    """Plan Revision 4/5 for Milestone 2, Revision 8 call 6: the System panel shows the
+    Documentation portal light, green from its own container's gateway, and the overview's
+    Documentation panel shows the same check live. Frozen inside its container (SIGSTOP: it
+    accepts and never answers, so its check times out) the light turns red with that check's
+    reason and a fix line naming its container, the panel reads Down with the last good time,
+    and event-router stays green; both recover once docs-portal runs again. /docs stays the
+    home app's page and says the portal's pages cannot open in this frame yet."""
+    stack.wait_healthy()
+    body = wait_for(lambda: light_reading(stack, "green"), "the docs-portal light was not green")
+    assert '<span class="name">Documentation portal</span>' in body, body
+    assert OK.search(body), body
+    panel = wait_for(lambda: panel_reading(stack, "Healthy"),
+                     "the Documentation panel did not read Healthy")
+    assert '<span class="word" data-state="green">Healthy</span>' in panel, panel
+    assert "docs-portal: ok: token enforced;" in panel, panel
+    status, view = stack.http("/docs")
+    assert status == 200 and "Not in this frame yet" in view, status
+    assert signal_service(stack, SERVICE, "STOP")
+    try:
+        body = wait_for(lambda: light_reading(stack, "red"), "the docs-portal light did not turn red")
+        assert '<span class="reason">docs-portal: GET /healthz failed' in body, body
+        assert ('<span class="fix">Fix: Run docker compose logs docs-portal to see why, then '
+                'docker compose up -d docs-portal</span>') in body, body
+        panel = wait_for(lambda: panel_reading(stack, "Down"),
+                         "the Documentation panel did not read Down")
+        assert re.search(r'<p class="last-good">Last good: \d{4}-\d\d-\d\d', panel), panel
+        assert '<p class="fix">Fix: ' in panel, panel
+        status, html = stack.http("/system")
+        assert re.search(r'data-light="event-router" data-state="green"', html), "event-router"
+        # One line, names only (Milestone 3 spec, open call 10); the reason is on the light.
+        status, text = stack.http("/healthz")
+        assert (status, text) == healthz_answer(LIGHTS, ("docs-portal",)), text
+    finally:
+        assert signal_service(stack, SERVICE, "CONT")
+    wait_for(lambda: light_reading(stack, "green"), "the docs-portal light did not recover",
+             timeout_s=90)
+    wait_for(lambda: panel_reading(stack, "Healthy"), "the Documentation panel did not recover",
+             timeout_s=90)

@@ -21,8 +21,8 @@ import pytest
 
 from compose_harness import HarnessError, healthz_answer
 from test_event_router import JSON, event, router_token
-from test_first_start import (STEPS, assert_closed, container, start_with_a_blocked_step,
-                              step_words, wait_setup_page)
+from test_first_start import (STEPS, STEPS_IN_ORDER, assert_closed, blocked_first_start,
+                              container, step_words, wait_setup_page)
 from test_home import home_routes
 
 pytestmark = pytest.mark.container
@@ -83,7 +83,7 @@ def test_all_paths_redirect_to_setup_before_complete(stack):
     assert "Not installed in this build" not in page and step_words(page) == {}
     assert '<form method="post" action="/setup" class="form">' in page
     assert 'http-equiv="refresh"' not in page
-    assert stack.http("/healthz") == healthz_answer(11)
+    assert stack.http("/healthz") == healthz_answer(18)
     assert stack.http("/static/bphome.css")[0] == 200
     assert stack.http("/healthz/front") == (200, "front: ok: caddy answers")
     for method in WRITE_METHODS:
@@ -125,36 +125,39 @@ def test_setup_shows_progress(stack_factory, tmp_path):
     """Milestone 3 spec 2.2, "Progress view": with first start held inside the Qdrant step
     (the kill test's override), /setup is the progress page: the Postgres step "Done", the
     Qdrant step "Waiting", the two stores' lights, the refresh. Once first start has
-    finished the same page shows both steps "Done" and stops refreshing."""
-    stack = start_with_a_blocked_step(stack_factory, tmp_path)
-    page = wait_setup_page(stack, "1 of 2 steps done")
-    assert "<h1>Setting up BPS.ai</h1>" in page
-    assert ("<p>First start is preparing the databases. This page refreshes every 5 seconds."
-            "</p>") in page
-    assert page.count('<meta http-equiv="refresh" content="5">') == 1
-    assert step_words(page) == {"postgres-health-role": "Done",
-                                "qdrant-health-collection": "Waiting"}, page[-1500:]
-    assert "<p>If nothing changes for 5 minutes, run docker compose logs firststart.</p>" in page
-    for light in ("postgres", "qdrant"):
-        assert f'<li class="light" data-light="{light}" data-state="' in page, light
-    assert page.count('data-light="') == 2 and "<nav" not in page and "<form" not in page.lower()
-    assert_closed(stack, "first start is blocked")
-    # Task 3.3 (spec 2.2): no setup is taken while first start runs, whatever is posted.
-    status, got, body = stack.raw("POST", "/setup")
-    assert (status, body) == (409, "First start has not finished.\n"), (status, body[:200])
+    finished the same page shows both steps "Done" and stops refreshing. With memory
+    installed `up` waits for first start (owner ruling 2026-11-18), so the stack's `up` runs
+    in the background and has returned, failed, after the kill, before the next one."""
+    with blocked_first_start(stack_factory, tmp_path) as (stack, up):
+        page = wait_setup_page(stack, f"1 of {len(STEPS_IN_ORDER)} steps done")
+        assert "<h1>Setting up BPS.ai</h1>" in page
+        assert ("<p>First start is preparing the databases. This page refreshes every 5 seconds."
+                "</p>") in page
+        assert page.count('<meta http-equiv="refresh" content="5">') == 1
+        assert step_words(page) == {s: "Done" if s == "postgres-health-role" else "Waiting"
+                                    for s in STEPS_IN_ORDER}, page[-1500:]
+        assert "<p>If nothing changes for 5 minutes, run docker compose logs firststart.</p>" in page
+        for light in ("postgres", "qdrant"):
+            assert f'<li class="light" data-light="{light}" data-state="' in page, light
+        assert page.count('data-light="') == 2 and "<nav" not in page and "<form" not in page.lower()
+        assert_closed(stack, "first start is blocked")
+        # Task 3.3 (spec 2.2): no setup is taken while first start runs, whatever is posted.
+        status, got, body = stack.raw("POST", "/setup")
+        assert (status, body) == (409, "First start has not finished.\n"), (status, body[:200])
 
-    kill = subprocess.run(["docker", "kill", container(stack, "firststart")],
-                          capture_output=True, text=True, timeout=60)
-    assert kill.returncode == 0, kill.stderr
-    stack.up()
-    assert stack.wait_exited("firststart") == 0, stack.logs("firststart")
-    # Both steps done: the progress page is over and /setup is the setup form (Task 3.3).
-    page = wait_setup_page(stack, 'data-setup="password"')
-    assert step_words(page) == {} and "steps done" not in page, page[-1500:]
-    assert 'http-equiv="refresh"' not in page and "Not installed in this build" not in page
-    assert '<form method="post" action="/setup" class="form">' in page
-    assert stack.raw("POST", "/setup")[0] == 403
-    assert_closed(stack, "first start is done, nobody has set the stack up")
+        kill = subprocess.run(["docker", "kill", container(stack, "firststart")],
+                              capture_output=True, text=True, timeout=60)
+        assert kill.returncode == 0, kill.stderr
+        assert up.wait(120) != 0, up.output()[-2000:]
+        stack.up()
+        assert stack.wait_exited("firststart") == 0, stack.logs("firststart")
+        # Both steps done: the progress page is over and /setup is the setup form (Task 3.3).
+        page = wait_setup_page(stack, 'data-setup="password"')
+        assert step_words(page) == {} and "steps done" not in page, page[-1500:]
+        assert 'http-equiv="refresh"' not in page and "Not installed in this build" not in page
+        assert '<form method="post" action="/setup" class="form">' in page
+        assert stack.raw("POST", "/setup")[0] == 403
+        assert_closed(stack, "first start is done, nobody has set the stack up")
 
 
 def test_api_paths_closed_until_setup(stack):

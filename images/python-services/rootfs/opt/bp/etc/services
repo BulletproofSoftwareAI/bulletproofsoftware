@@ -9,8 +9,17 @@
 # event-router 7100, a2a-gateway 7101, runtime-security 7102, metrics-engine 7103,
 # compliance 7104, docs-portal 7105, memory-dashboard 7106, scheduler 7107.
 # bphome 7108 is the home app (Milestone 3, slice S1: it left the front container).
-# Milestone 4 adds egress 7109 (Task 4.10: the workspace's one way out).
+# ollama-relay 7109 is memory's relay to the user's Ollama (Task 2.2, M10), in its own
+# container since the merge of Milestone 3, when front became Caddy alone.
+# Milestone 4 adds egress 7110 (Task 4.10: the workspace's one way out; 7109 until the
+# merge of Milestone 2, which gave 7109 to ollama-relay: conductor, 2026-11-19).
 event-router 7100
 a2a-gateway 7101
+runtime-security 7102
+metrics-engine 7103
+compliance 7104
+docs-portal 7105
+memory-dashboard 7106
 bphome 7108
-egress 7109
+ollama-relay 7109
+egress 7110

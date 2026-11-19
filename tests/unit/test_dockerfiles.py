@@ -171,8 +171,9 @@ def test_final_user_is_the_compose_user(role):
 # Roles whose /opt/bp/bin/healthcheck is the gateway's: the -python-services image's own file,
 # taken through the named build context bpgateway, never a second copy in the role's rootfs
 # (M4 slice S8: the exporter runs under stack-gateway, so its container's Docker check asks
-# the gateway's one verdict, as every -python-services container's does).
-GATEWAY_HEALTHCHECK = {"workspace"}
+# the gateway's one verdict, as every -python-services container's does). -node-services
+# (Task 2.6) ships the same file the same way (tests/unit/test_node_services_image.py).
+GATEWAY_HEALTHCHECK = {"workspace", "node-services"}
 GATEWAY_ROOTFS = IMAGES / "python-services" / "rootfs"
 
 
@@ -241,5 +242,10 @@ def test_every_verified_fetch_names_a_lock_entry_and_the_builds_architecture():
                 assert not re.search(r"\|\s*(?:sh|bash|python3?)\b", rest), role
             assert not [rest for word, rest in stage if word == "COPY" and "fetch_verified" in rest]
     # Every entry of the lock is fetched by some image, except s6-overlay (no image carries it
-    # since Milestone 3, slice S1; the lock still lists it).
-    assert used == entries - {"s6-overlay"}, (used, entries)
+    # since Milestone 3, slice S1; the lock still lists it) and better-sqlite3, which
+    # -node-services' builder fetches inside memory's build script (Task 2.2; the merge of #38's
+    # candidate), checked here on that script instead.
+    assert used == entries - {"s6-overlay", "better-sqlite3"}, (used, entries)
+    script = (REPO_ROOT / "build" / "components" / "memory.sh").read_text()
+    assert script.count('python3 -I "$B/fetch_verified.py" "$B/third-party.lock" better-sqlite3 '
+                        '"$ARCH"') == 1

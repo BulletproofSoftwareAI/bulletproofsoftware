@@ -43,6 +43,8 @@ def secrets_in_place() -> str:
     return f"healthcheck: ok: {len(rows)} secrets in place\n"
 
 SECRET = "/opt/bp/lib/secret"
+ETC = REPO_ROOT / "images" / "init" / "rootfs" / "opt" / "bp" / "etc"
+
 
 # Runs in bphome's container with `python3 -I -c`: only code in the argv. It reads the probe
 # credentials from /secrets/bphome and the test-only inputs (Qdrant's API key for
@@ -279,7 +281,24 @@ def test_shared_secret_copies_match(stack):
         "postgres/bp-health firststart/postgres-bp-health same",
         "qdrant/api-key firststart/qdrant-api-key same",
         # Task 2.7, plan Revision 8 call 5: a2a-gateway's copy for its audit sink.
-        "event-router/token a2a-gateway/event-router-token same"]
+        "event-router/token a2a-gateway/event-router-token same",
+        # Task 2.5, plan Revision 8 call 5: the pull from event-router, and the panel's copy.
+        "event-router/token metrics-engine/event-router-token same",
+        "metrics-engine/api-token bphome/metrics-engine-api-token same",
+        # Task 2.2, M5: memory's Postgres password for step 30-memory-postgres.
+        "memory/pg-password firststart/memory-pg-password same",
+        # Task 2.2, M4 and M6: memory's copy of Qdrant's key; the setup's two copies.
+        "qdrant/api-key memory/qdrant-api-key same",
+        "memory/pg-password memory-setup/memory-pg-password same",
+        "qdrant/api-key memory-setup/qdrant-api-key same",
+        # Task 2.2, M8 and M11: the dashboard's copy of memory's Postgres password; bphome's
+        # copy of the dashboard's read token.
+        "memory/pg-password memory-dashboard/memory-pg-password same",
+        "memory-dashboard/read-token bphome/memory-dashboard-read-token same"]
+    # The rows in etc/secrets (20) plus the rows in etc/shared-secrets (15) plus the derived
+    # tokens (4): 39 (main had 8 + 7 + 1; Task 2.5, 2.8 and 2.10 added 4 secrets and 2
+    # copies; Task 2.2 slices A and B 4 secrets, 6 copies and memory-dashboard's Qdrant
+    # token; Task 2.3 compliance's 4 secrets and its 2 prefixed tokens).
     health = stack.run("init", [], entrypoint="/opt/bp/bin/healthcheck")
     assert (health.returncode, health.stdout) == (0, secrets_in_place()), health
     # firststart sees only its own directory, with its own group (it is a one-shot, so a
@@ -288,7 +307,8 @@ def test_shared_secret_copies_match(stack):
                                              "echo --; id -G"], entrypoint="/bin/sh")
     assert listing.returncode == 0, listing.stderr
     assert [part.split() for part in listing.stdout.split("--\n")] == [
-        ["firststart"], ["postgres-bp-health", "postgres-superuser", "qdrant-api-key"],
+        ["firststart"], ["memory-pg-password", "postgres-bp-health", "postgres-superuser",
+                         "qdrant-api-key"],
         ["7000", "7007"]], listing.stdout
 
     listing = stack.exec("bphome", ["sh", "-c", "ls /secrets; echo --; ls /secrets/bphome; "
@@ -296,7 +316,11 @@ def test_shared_secret_copies_match(stack):
     assert listing.returncode == 0, listing.stderr
     dirs, files, groups = (part.split() for part in listing.stdout.split("--\n"))
     assert dirs == ["bphome"], listing.stdout
-    assert files == ["postgres-bp-health", "project-state-token", "qdrant-token",
+    # Task 2.5: the copy of metrics-engine's API token, for the System view's outcomes panel;
+    # Task 2.2, M11: the copy of memory-dashboard's read token, for the Memory panel; Task
+    # 3.2: the home app's own session key.
+    assert files == ["memory-dashboard-read-token", "metrics-engine-api-token",
+                     "postgres-bp-health", "project-state-token", "qdrant-token",
                      "session-key", "valkey-health"], listing.stdout
     assert groups == ["7108", "7005"], listing.stdout
     # front, Caddy alone, has no secrets directory at all and only its own group.
@@ -317,6 +341,7 @@ def test_shared_secret_copies_match(stack):
     assert "secret: kept bphome/postgres-bp-health" in rerun.stderr
     assert "secret: kept bphome/qdrant-token" in rerun.stderr
     assert "secret: kept bphome/project-state-token" in rerun.stderr
+    assert "secret: kept bphome/memory-dashboard-read-token" in rerun.stderr
     # The exporter's container sees only its own directory, with its own group.
     listing = stack.exec("project-state", ["sh", "-c", "ls /secrets; echo --; ls "
                                                        "/secrets/project-state; echo --; id -G"])

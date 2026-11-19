@@ -1,0 +1,9 @@
+# Pins of bulletproof-metrics-engine (requirements.txt at the components.lock commit)
+# that the stack changes, and why: "name component-version stack-version reason".
+# build/check_component_pins.py fails the build when the component's pin moves or an
+# override goes stale. These belong upstream (plan Task 2.0, runtime alignment: the
+# conductor opens the PR, the owner merges and releases); each line goes when the
+# component's own pin matches the stack. Task 2.0 measured the component's suite with
+# exactly these two pins on Python 3.14: 224 passed, 5 skipped.
+pydantic 2.10.4 2.14.1 pydantic 2.10.4 needs pydantic-core 2.27.2, which has no CPython 3.14 wheel, and pydantic before 2.12 does not support Python 3.14; 2.14.1 is the newest cooled release (uploaded before 2026-10-25)
+pyyaml 6.0.2 6.0.3 6.0.2 has no CPython 3.14 wheel; 6.0.3 is the same API with 3.14 wheels (uploaded before 2026-10-25)

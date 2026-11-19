@@ -26,7 +26,8 @@ Endpoint. The key goes only to the stack's own Qdrant, qdrant:6333 (ENDPOINT, a
 constant): nothing in the environment can point it elsewhere.
 
 Environment: BP_SECRET (default /opt/bp/lib/secret; the helper's own variables pass
-through).
+through). The resolver's own variables (RESOLVER) are removed first, so they choose
+neither where qdrant resolves nor anything the helper does.
 
 Output: one line on stderr. Exit codes: 0 the collection exists (or, for --check,
 answers 200); 1 Qdrant answered anything else or could not be reached; 2 usage or
@@ -49,6 +50,9 @@ BODY = json.dumps({"vectors": {"size": 1, "distance": "Dot"}}, separators=(",", 
 SOURCE = ("firststart", "qdrant-api-key")
 # The only place the key is ever sent: the compose service on the internal network.
 ENDPOINT = ("qdrant", 6333)
+# The C resolver's (glibc) own variables, which could resolve the name qdrant to another host:
+# cleared before anything else, so neither the lookup nor the reader sees them.
+RESOLVER = ("LOCALDOMAIN", "RES_OPTIONS", "HOSTALIASES", "RESOLV_HOST_CONF")
 TIMEOUT_S = 10
 MAX_RESPONSE = 65536
 
@@ -88,6 +92,8 @@ def request(method: str, key: str, body: str | None = None) -> int:
 
 
 def main(argv: list[str]) -> int:
+    for name in RESOLVER:
+        os.environ.pop(name, None)
     if argv not in ([], ["--check"]):
         say("usage: qdrant-collection [--check]")
         return 2

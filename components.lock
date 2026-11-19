@@ -19,7 +19,8 @@
 # (post-release CI, docs and dependency commits), main's SHA at lock time is recorded in a comment.
 # First-party components are exempt from the 14-day cooldown (owner, 2026-11-08); third-party
 # bases and tools are not. codehardener ships as its own stack (Q4) and .github is not a component.
-# Refs read from the remote with git ls-remote on 2026-11-14.
+# Refs read from the remote with git ls-remote on 2026-11-14; process-knowledge-mcp's
+# again on 2026-11-17 (v1.0.5), and compliance's on 2026-11-17 (v0.1.0.dev11).
 
 [components.a2a-gateway]
 # main 75ad8b1f6a19 is ahead of the tag
@@ -37,12 +38,15 @@ commit = "cc5bf48d30d2f02c0a071bc29fffb60d010dae96"
 containers = ["node-services"]
 
 [components.compliance]
-# main b719afa7fc5c is ahead of the tag. Its only tags are .dev pre-releases; this is the latest one.
+# main is at the tag commit (2026-11-17). Its only tags are .dev pre-releases; v0.1.0.dev11 is
+# the latest, released for Task 2.3 (unattended resumable init from files, /readyz, the
+# read-only summary credential).
 # bpcd runs in python-services; bpc and its MCP server run in workspace for the plugin.
 repo = "BulletproofSoftwareAI/bulletproof-compliance"
-tag = "v0.1.0.dev10"
-commit = "6226b681bbda439ebfb5640f2f0af29d278adadb"
+tag = "v0.1.0.dev11"
+commit = "ff7c5f316434c0a7c34143e712509486ec6217cd"
 containers = ["python-services", "workspace"]
+build = "build/components/compliance.sh"
 
 [components.conductor-dev]
 # main is at the tag commit
@@ -71,6 +75,7 @@ repo = "BulletproofSoftwareAI/bulletproof-docs-portal"
 tag = "v0.2.6"
 commit = "07d36d1ac966402e884d22e7a34fb3916123dbf0"
 containers = ["python-services"]
+build = "build/components/docs-portal.sh"
 
 [components.event-router]
 # main is at the tag commit
@@ -104,12 +109,15 @@ commit = "fc2212ce208fc790dd6c5b9deffddd3ba392b0aa"
 containers = ["workspace"]
 
 [components.memory]
-# main is at the tag commit
+# v1.1.20 (Task 2.2, M1): the release of feat/stack-integration (credentials from files,
+# start(), REKOR_ENABLED, MEMGRAPH_PROBE_ENABLED, bulletproof-memory-init). Read with
+# git ls-remote on 2026-11-17: refs/tags/v1.1.20^{} is this commit.
 # MCP server in workspace, governance HTTP in node-services, dashboard in python-services.
 repo = "BulletproofSoftwareAI/bulletproof-memory"
-tag = "v1.1.19"
-commit = "5ad44a529fdab5c2fcbbff9bbfd0ef57390715d7"
+tag = "v1.1.20"
+commit = "ab84968d79b4564663e59901ccf3690882fed1d3"
 containers = ["workspace", "node-services", "python-services"]
+build = "build/components/memory.sh"
 
 [components.metrics-engine]
 # main 6fece42085d0 is ahead of the tag
@@ -117,6 +125,7 @@ repo = "BulletproofSoftwareAI/bulletproof-metrics-engine"
 tag = "v1.3.0"
 commit = "a29de4df08d8a060b84b420ddcfdba56b9165db1"
 containers = ["python-services"]
+build = "build/components/metrics-engine.sh"
 
 [components.orchestrator]
 # main is at the tag commit
@@ -128,8 +137,8 @@ containers = ["workspace"]
 [components.process-knowledge-mcp]
 # main is at the tag commit
 repo = "BulletproofSoftwareAI/bulletproof-process-knowledge-mcp"
-tag = "v1.0.4"
-commit = "8a6b7f3bbc2efdd1de8a1cf115770c4681a5e536"
+tag = "v1.0.5"
+commit = "46a08b86fa183d554af13cc99858b20af815b402"
 containers = ["workspace"]
 
 [components.runtime-security]
@@ -138,6 +147,7 @@ repo = "BulletproofSoftwareAI/bulletproof-runtime-security"
 tag = "v2.0.9"
 commit = "afe807854d8e34e25d43c0369c89c2ca960ef9c8"
 containers = ["python-services"]
+build = "build/components/runtime-security.sh"
 
 [components.validation-gate]
 # main is at the tag commit

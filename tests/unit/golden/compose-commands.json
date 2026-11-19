@@ -257,6 +257,170 @@
         }
       ]
     },
+    "compliance": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": null,
+      "container_name": "bulletproofsoftware-compliance",
+      "depends_on": {
+        "init": {
+          "condition": "service_completed_successfully",
+          "required": true
+        }
+      },
+      "entrypoint": null,
+      "environment": {
+        "BP_GATEWAY_ALLOW": "front,bphome",
+        "BP_GATEWAY_FORWARD": "8180:8740",
+        "BP_SERVICE": "compliance"
+      },
+      "group_add": [
+        "7011"
+      ],
+      "healthcheck": {
+        "interval": "10s",
+        "retries": 6,
+        "start_period": "30s",
+        "test": [
+          "CMD",
+          "/opt/bp/bin/healthcheck"
+        ],
+        "timeout": "5s"
+      },
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-python-services:dev",
+      "init": true,
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "environment",
+        "group_add",
+        "healthcheck",
+        "image",
+        "init",
+        "networks",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "networks": {
+        "internal": null
+      },
+      "read_only": true,
+      "restart": "unless-stopped",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7104:7104",
+      "volumes": [
+        {
+          "source": "compliance-data",
+          "target": "/data/compliance",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "secrets",
+          "target": "/secrets/compliance",
+          "type": "volume",
+          "volume": {
+            "subpath": "compliance"
+          }
+        }
+      ]
+    },
+    "docs-portal": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": null,
+      "container_name": "bulletproofsoftware-docs-portal",
+      "depends_on": {
+        "init": {
+          "condition": "service_completed_successfully",
+          "required": true
+        }
+      },
+      "entrypoint": null,
+      "environment": {
+        "BP_GATEWAY_ALLOW": "front,bphome",
+        "BP_GATEWAY_FORWARD": "8180:8094",
+        "BP_SERVICE": "docs-portal"
+      },
+      "group_add": [
+        "7015",
+        "7300"
+      ],
+      "healthcheck": {
+        "interval": "10s",
+        "retries": 6,
+        "start_period": "30s",
+        "test": [
+          "CMD",
+          "/opt/bp/bin/healthcheck"
+        ],
+        "timeout": "5s"
+      },
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-python-services:dev",
+      "init": true,
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "environment",
+        "group_add",
+        "healthcheck",
+        "image",
+        "init",
+        "networks",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "networks": {
+        "internal": null
+      },
+      "read_only": true,
+      "restart": "unless-stopped",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7105:7105",
+      "volumes": [
+        {
+          "read_only": true,
+          "source": "work",
+          "target": "/work",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "secrets",
+          "target": "/secrets/docs-portal",
+          "type": "volume",
+          "volume": {
+            "subpath": "docs-portal"
+          }
+        }
+      ]
+    },
     "egress": {
       "cap_drop": [
         "ALL"
@@ -310,7 +474,7 @@
       "tmpfs": [
         "/tmp"
       ],
-      "user": "7109:7109"
+      "user": "7110:7110"
     },
     "event-router": {
       "build": {
@@ -336,7 +500,7 @@
       },
       "entrypoint": null,
       "environment": {
-        "BP_GATEWAY_ALLOW": "front,bphome,a2a-gateway",
+        "BP_GATEWAY_ALLOW": "front,bphome,a2a-gateway,metrics-engine",
         "BP_GATEWAY_FORWARD": "8180:8085",
         "BP_SERVICE": "event-router"
       },
@@ -576,7 +740,14 @@
         "7005",
         "7006",
         "7007",
-        "7008"
+        "7008",
+        "7009",
+        "7010",
+        "7011",
+        "7012",
+        "7013",
+        "7015",
+        "7017"
       ],
       "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
       "keys": [
@@ -637,6 +808,18 @@
         },
         {
           "read_only": true,
+          "source": "metrics-engine-data",
+          "target": "/mnt/volumes/metrics-engine-data",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "memory-data",
+          "target": "/mnt/volumes/memory-data",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
           "source": "work",
           "target": "/mnt/volumes/work",
           "type": "volume"
@@ -651,6 +834,18 @@
           "read_only": true,
           "source": "claude-code",
           "target": "/mnt/volumes/claude-code",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "runtime-security-data",
+          "target": "/mnt/volumes/runtime-security-data",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "compliance-data",
+          "target": "/mnt/volumes/compliance-data",
           "type": "volume"
         },
         {
@@ -672,6 +867,434 @@
           "type": "volume"
         }
       ]
+    },
+    "memory": {
+      "build": {
+        "additional_contexts": {
+          "bpbuild": "build",
+          "bpcomponents": ".build/components",
+          "bpgateway": "images/python-services/rootfs",
+          "bpinit": "images/init/rootfs"
+        },
+        "context": "images/node-services",
+        "dockerfile": "Dockerfile"
+      },
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": null,
+      "container_name": "bulletproofsoftware-memory",
+      "depends_on": {
+        "firststart": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
+        "init": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
+        "memory-setup": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
+        "postgres": {
+          "condition": "service_healthy",
+          "required": true
+        },
+        "qdrant": {
+          "condition": "service_healthy",
+          "required": true
+        }
+      },
+      "entrypoint": null,
+      "environment": {
+        "BP_GATEWAY_ALLOW": "bphome",
+        "BP_GATEWAY_FORWARD": "8180:5681",
+        "BP_SERVICE": "memory"
+      },
+      "group_add": [
+        "7009"
+      ],
+      "healthcheck": {
+        "interval": "10s",
+        "retries": 6,
+        "start_period": "30s",
+        "test": [
+          "CMD",
+          "/opt/bp/bin/healthcheck"
+        ],
+        "timeout": "5s"
+      },
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-node-services:dev",
+      "init": true,
+      "keys": [
+        "build",
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "environment",
+        "group_add",
+        "healthcheck",
+        "image",
+        "init",
+        "networks",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "networks": {
+        "internal": null
+      },
+      "read_only": true,
+      "restart": "unless-stopped",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7500:7500",
+      "volumes": [
+        {
+          "source": "memory-data",
+          "target": "/data/memory",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "secrets",
+          "target": "/secrets/memory",
+          "type": "volume",
+          "volume": {
+            "subpath": "memory"
+          }
+        }
+      ]
+    },
+    "memory-dashboard": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": null,
+      "container_name": "bulletproofsoftware-memory-dashboard",
+      "depends_on": {
+        "firststart": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
+        "init": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
+        "memory-setup": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
+        "postgres": {
+          "condition": "service_healthy",
+          "required": true
+        },
+        "qdrant": {
+          "condition": "service_healthy",
+          "required": true
+        }
+      },
+      "entrypoint": null,
+      "environment": {
+        "BP_GATEWAY_ALLOW": "bphome",
+        "BP_GATEWAY_FORWARD": "8180:8092",
+        "BP_SERVICE": "memory-dashboard"
+      },
+      "group_add": [
+        "7010"
+      ],
+      "healthcheck": {
+        "interval": "10s",
+        "retries": 6,
+        "start_period": "30s",
+        "test": [
+          "CMD",
+          "/opt/bp/bin/healthcheck"
+        ],
+        "timeout": "5s"
+      },
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-python-services:dev",
+      "init": true,
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "environment",
+        "group_add",
+        "healthcheck",
+        "image",
+        "init",
+        "networks",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "networks": {
+        "internal": null
+      },
+      "read_only": true,
+      "restart": "unless-stopped",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7106:7106",
+      "volumes": [
+        {
+          "read_only": true,
+          "source": "secrets",
+          "target": "/secrets/memory-dashboard",
+          "type": "volume",
+          "volume": {
+            "subpath": "memory-dashboard"
+          }
+        }
+      ]
+    },
+    "memory-setup": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": null,
+      "container_name": "bulletproofsoftware-memory-setup",
+      "depends_on": {
+        "firststart": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
+        "init": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
+        "postgres": {
+          "condition": "service_healthy",
+          "required": true
+        },
+        "qdrant": {
+          "condition": "service_healthy",
+          "required": true
+        }
+      },
+      "entrypoint": [
+        "/opt/bp/libexec/memory-setup"
+      ],
+      "group_add": [
+        "7017"
+      ],
+      "healthcheck": {
+        "disable": true
+      },
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-node-services:dev",
+      "init": true,
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "group_add",
+        "healthcheck",
+        "image",
+        "init",
+        "networks",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "networks": {
+        "internal": null
+      },
+      "read_only": true,
+      "restart": "no",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7502:7502",
+      "volumes": [
+        {
+          "read_only": true,
+          "source": "secrets",
+          "target": "/secrets/memory-setup",
+          "type": "volume",
+          "volume": {
+            "subpath": "memory-setup"
+          }
+        }
+      ]
+    },
+    "metrics-engine": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": null,
+      "container_name": "bulletproofsoftware-metrics-engine",
+      "depends_on": {
+        "event-router": {
+          "condition": "service_healthy",
+          "required": true
+        },
+        "init": {
+          "condition": "service_completed_successfully",
+          "required": true
+        }
+      },
+      "entrypoint": null,
+      "environment": {
+        "BP_GATEWAY_ALLOW": "front,bphome",
+        "BP_GATEWAY_FORWARD": "8180:8086",
+        "BP_SERVICE": "metrics-engine"
+      },
+      "group_add": [
+        "7012"
+      ],
+      "healthcheck": {
+        "interval": "10s",
+        "retries": 6,
+        "start_period": "30s",
+        "test": [
+          "CMD",
+          "/opt/bp/bin/healthcheck"
+        ],
+        "timeout": "5s"
+      },
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-python-services:dev",
+      "init": true,
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "environment",
+        "group_add",
+        "healthcheck",
+        "image",
+        "init",
+        "networks",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "networks": {
+        "internal": null
+      },
+      "read_only": true,
+      "restart": "unless-stopped",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7103:7103",
+      "volumes": [
+        {
+          "source": "metrics-engine-data",
+          "target": "/data/metrics-engine",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "secrets",
+          "target": "/secrets/metrics-engine",
+          "type": "volume",
+          "volume": {
+            "subpath": "metrics-engine"
+          }
+        }
+      ]
+    },
+    "ollama-relay": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": null,
+      "container_name": "bulletproofsoftware-ollama-relay",
+      "depends_on": {
+        "init": {
+          "condition": "service_completed_successfully",
+          "required": true
+        }
+      },
+      "entrypoint": null,
+      "environment": {
+        "BP_GATEWAY_ALLOW": "bphome,memory,memory-dashboard",
+        "BP_GATEWAY_FORWARD": "8180:11434",
+        "BP_OLLAMA_URL": "",
+        "BP_SERVICE": "ollama-relay"
+      },
+      "extra_hosts": [
+        "host.docker.internal=host-gateway"
+      ],
+      "healthcheck": {
+        "interval": "10s",
+        "retries": 6,
+        "start_period": "30s",
+        "test": [
+          "CMD",
+          "/opt/bp/bin/healthcheck"
+        ],
+        "timeout": "5s"
+      },
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-python-services:dev",
+      "init": true,
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "environment",
+        "extra_hosts",
+        "healthcheck",
+        "image",
+        "init",
+        "networks",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user"
+      ],
+      "networks": {
+        "edge": null,
+        "internal": null
+      },
+      "read_only": true,
+      "restart": "unless-stopped",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7109:7109"
     },
     "postgres": {
       "cap_drop": [
@@ -929,6 +1552,87 @@
         }
       ]
     },
+    "runtime-security": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": null,
+      "container_name": "bulletproofsoftware-runtime-security",
+      "depends_on": {
+        "init": {
+          "condition": "service_completed_successfully",
+          "required": true
+        }
+      },
+      "entrypoint": null,
+      "environment": {
+        "BP_GATEWAY_ALLOW": "front,bphome",
+        "BP_GATEWAY_FORWARD": "8180:8093",
+        "BP_SERVICE": "runtime-security"
+      },
+      "group_add": [
+        "7013"
+      ],
+      "healthcheck": {
+        "interval": "10s",
+        "retries": 6,
+        "start_period": "30s",
+        "test": [
+          "CMD",
+          "/opt/bp/bin/healthcheck"
+        ],
+        "timeout": "5s"
+      },
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-python-services:dev",
+      "init": true,
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "environment",
+        "group_add",
+        "healthcheck",
+        "image",
+        "init",
+        "networks",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "networks": {
+        "internal": null
+      },
+      "read_only": true,
+      "restart": "unless-stopped",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7102:7102",
+      "volumes": [
+        {
+          "source": "runtime-security-data",
+          "target": "/data/runtime-security",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "secrets",
+          "target": "/secrets/runtime-security",
+          "type": "volume",
+          "volume": {
+            "subpath": "runtime-security"
+          }
+        }
+      ]
+    },
     "valkey": {
       "cap_drop": [
         "ALL"
@@ -1110,14 +1814,26 @@
     "claude-config": {
       "name": "bulletproofsoftware_claude-config"
     },
+    "compliance-data": {
+      "name": "bulletproofsoftware_compliance-data"
+    },
     "event-router-data": {
       "name": "bulletproofsoftware_event-router-data"
+    },
+    "memory-data": {
+      "name": "bulletproofsoftware_memory-data"
+    },
+    "metrics-engine-data": {
+      "name": "bulletproofsoftware_metrics-engine-data"
     },
     "postgres-data": {
       "name": "bulletproofsoftware_postgres-data"
     },
     "qdrant-data": {
       "name": "bulletproofsoftware_qdrant-data"
+    },
+    "runtime-security-data": {
+      "name": "bulletproofsoftware_runtime-security-data"
     },
     "secrets": {
       "name": "bulletproofsoftware_secrets"

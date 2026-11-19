@@ -37,8 +37,10 @@ EXEMPT = {"browser"}
 # single-version check can never pass vacuously).
 # -workspace carries Python only in this build (Task 1.8: the exporter); Node arrives
 # with Claude Code in Milestone 4, and this entry gains it then.
-REQUIRED = {"python-services": {"python"}, "front": {"python"}, "node-services": {"node"},
-            "workspace": {"python"}}
+# -node-services carries the stack's one Python too, for the gateway (plan Revision 8, owner's
+# answer 3; Task 2.2, M2).
+REQUIRED = {"python-services": {"python"}, "front": {"python"},
+            "node-services": {"python", "node"}, "workspace": {"python"}}
 PY_VERSION = re.compile(r"Python 3\.14\.\d+")
 NODE_VERSION = re.compile(r"v26\.\d+\.\d+")
 FIND_RUNTIMES = r"""
@@ -65,7 +67,7 @@ def role_builders() -> dict[str, str]:
             role = Path(spec["build"]["context"]).name
             assert role not in out, f"{role} is built by {out[role]} and {name}"
             out[role] = name
-    assert {"init", "python-services", "workspace", "front"} <= set(out), out
+    assert {"init", "python-services", "node-services", "workspace", "front"} <= set(out), out
     return out
 
 
@@ -406,6 +408,7 @@ def test_long_running_roles_start_their_supervisor_or_server():
     want = {"python-services": '["/opt/bp/libexec/stack-gateway"]',
             "front": '["/usr/bin/caddy","run","--config","/etc/caddy/Caddyfile","--adapter",'
                      '"caddyfile"]',
+            "node-services": '["/opt/bp/libexec/stack-gateway"]',
             # Milestone 4, slice S8: the exporter runs under the gateway, as every service.
             "workspace": '["/opt/bp/libexec/stack-gateway"]'}
     for role, entrypoint in want.items():
@@ -520,7 +523,7 @@ def test_build_refuses_unknown_arch():
     is the first step and fails closed: the platform is arm64 (the base resolves)
     and TARGETARCH is forced to riscv64, so only check_arch.sh can stop it.
     """
-    for role in ("init", "python-services", "workspace", "front"):
+    for role in ("init", "python-services", "node-services", "workspace", "front"):
         proc = build_for(role, "linux/riscv64")
         out = proc.stdout + proc.stderr
         assert proc.returncode != 0, f"{role} built for riscv64"
@@ -540,8 +543,12 @@ NO_PIP_PROBE = (
     "python3 -c \"import $m\" 2>/dev/null && echo \"importable: $m\"; done; "
     "for c in pip pip3 pip3.14; do command -v $c >/dev/null && echo \"on PATH: $c\"; done; "
     # By name, not prefix: 'pip*' would also hit BusyBox's pipe_progress, execline's
-    # pipeline and uvloop's pipe.pxd, none of which is pip.
-    "find / -xdev \\( -name pip -o -name 'pip[0-9]*' -o -name 'pip-*' -o -name 'setuptools*' "
+    # pipeline and uvloop's pipe.pxd, none of which is pip; 'setuptools*' would hit cffi's
+    # own cffi/setuptools_ext.py in runtime-security's venv (Task 2.8), which is not
+    # setuptools. setuptools is named by its package, dist-info, pkg_resources and
+    # _distutils_hack instead.
+    "find / -xdev \\( -name pip -o -name 'pip[0-9]*' -o -name 'pip-*' -o -name setuptools "
+    "-o -name 'setuptools-*' -o -name pkg_resources -o -name _distutils_hack "
     "-o -name '*.whl' \\) -not -path '/proc/*' -not -path '/sys/*' 2>/dev/null; "
     "python3 -c 'import venv, ssl, json, sqlite3; print(\"stdlib ok\")'")
 

@@ -75,6 +75,38 @@ def ask(uri: str) -> list[str]:
             "}"]
 
 
+# Milestone 2's service API routes (Tasks 2.8, 2.5, 2.10, 2.3), merged into Milestone 3's
+# gate on 2026-11-18: each is a route after the a2a-gateway one, asks /auth/ready first, as
+# the two service routes of Milestone 3 do, strips its prefix and relays to its own
+# container's gateway without the browser's Cookie. metrics-engine's own root page stays 404
+# (it loads a third-party script); compliance passes GET and HEAD only.
+MILESTONE_2_ROUTES = [
+    ("@runtime_security path /api/runtime-security/*", []),
+    ("route @runtime_security {", [*ask("/auth/ready"), "uri strip_prefix /api/runtime-security",
+                                   *to_service("runtime-security:8180")]),
+    ("@metrics_engine path /api/metrics-engine/*", []),
+    ("route @metrics_engine {", [*ask("/auth/ready"), "uri strip_prefix /api/metrics-engine",
+                                 "@metrics_ui path /", 'respond @metrics_ui "Not found" 404',
+                                 *to_service("metrics-engine:8180")]),
+    ("@docs_portal path /api/docs-portal/*", []),
+    ("route @docs_portal {", [*ask("/auth/ready"), "uri strip_prefix /api/docs-portal",
+                              *to_service("docs-portal:8180")]),
+    ("@compliance path /api/compliance/readyz /api/compliance/v1/summary", []),
+    ("route @compliance {", [*ask("/auth/ready"), "@compliance_write not method GET HEAD",
+                             'header @compliance_write Allow "GET, HEAD"',
+                             'respond @compliance_write "method not allowed" 405',
+                             "uri strip_prefix /api/compliance",
+                             *to_service("compliance:8180")]),
+]
+# Every route block that relays to a service's own gateway, in the file's order.
+SERVICE_ROUTES = [("route @event_router {", "event-router:8180"),
+                  ("route @a2a_keyed {", "a2a-gateway:8180"),
+                  ("route @runtime_security {", "runtime-security:8180"),
+                  ("route @metrics_engine {", "metrics-engine:8180"),
+                  ("route @docs_portal {", "docs-portal:8180"),
+                  ("route @compliance {", "compliance:8180")]
+
+
 def code_of(text: str) -> str:
     return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
 
@@ -122,6 +154,7 @@ def test_every_request_goes_through_the_gate_in_order():
                                 'respond @a2a_no_key "missing X-API-Key" 401',
                                 "uri strip_prefix /api/a2a-gateway",
                                 *to_service("a2a-gateway:8180")]),
+        *MILESTONE_2_ROUTES,
         ("@terminal_ws path /terminal/ws", []),
         ("route @terminal_ws {", TERMINAL),
         ("forward_auth bphome:8180 {", ask("/auth/check")[1:-1]),
@@ -178,7 +211,7 @@ def test_the_body_limit_covers_the_form_paths_only():
     # Every statement that relays to a service's own gateway is free of the limit.
     api = [(first, inner) for first, inner in rows
            if any(line.startswith("reverse_proxy ") and "bphome" not in line for line in inner)]
-    assert [first for first, _ in api] == ["route @event_router {", "route @a2a_keyed {",
+    assert [first for first, _ in api] == [*(first for first, _ in SERVICE_ROUTES),
                                            "route @terminal_ws {"]
     for first, inner in api:
         assert not any("request_body" in line or "max_size" in line for line in inner), first
@@ -203,16 +236,16 @@ def test_caddy_sends_exactly_the_home_routes_to_bphome():
     assert "127.0.0.1:" not in code and ":8001" not in code, code
     assert not re.search(r"reverse_proxy \S+:8099", text), "/healthz still goes to a gateway"
     assert set(re.findall(r"reverse_proxy (\S+)", code)) == {
-        "bphome:8180", "event-router:8180", "a2a-gateway:8180", "workspace:8180"}
+        "bphome:8180", *(upstream for _, upstream in SERVICE_ROUTES), "workspace:8180"}
     assert set(re.findall(r"forward_auth (\S+)", code)) == {"bphome:8180"}
     to_home = re.findall(r"(?:reverse_proxy|forward_auth) bphome:8180 \{\n(.*?)\n\t+\}(?=\n)",
                          code, re.S)
     # Slice S9: one more question to the home app, the terminal route's /auth/check.
-    assert len(to_home) == code.count("bphome:8180") == 7, to_home
+    assert len(to_home) == code.count("bphome:8180") == 3 + len(SERVICE_ROUTES) + 1 + 1, to_home
     for block in to_home:
         assert "header_up X-Bp-Client-Ip {remote_host}" in block, block
     assert code.index("request_header -X-Bp-*") < code.index("bphome:8180")
-    assert code.count("X-Bp-") == 8
+    assert code.count("X-Bp-") == 1 + 3 + len(SERVICE_ROUTES) + 1 + 1
     assert not re.search(r"^\s*log\b", text, re.M), "an access log would hold request headers"
     assert "copy_headers" not in code and "trusted_proxies" not in code
 
@@ -238,8 +271,7 @@ def test_each_service_api_goes_to_its_own_gateway():
     container. Task 3.1 (spec open call 16): only after the home app's /auth/ready said 204,
     so nothing is relayed before setup is complete, whatever token the request carries."""
     rows = dict(statements())
-    for name, upstream in (("route @event_router {", "event-router:8180"),
-                           ("route @a2a_keyed {", "a2a-gateway:8180")):
+    for name, upstream in SERVICE_ROUTES:
         inner = rows[name]
         assert inner[:4] == ask("/auth/ready"), name
         assert inner[-3:] == to_service(upstream), name
@@ -264,9 +296,8 @@ def test_no_service_is_sent_the_browser_s_cookie():
               if line.startswith("reverse_proxy ")]
     assert [(first, block[0].split()[1]) for first, block in relays] == [
         ("handle @open {", "bphome:8180"), ("handle @forms {", "bphome:8180"),
-        ("route @event_router {", "event-router:8180"),
-        ("route @a2a_keyed {", "a2a-gateway:8180"),
-        ("route @terminal_ws {", "workspace:8180"), ("handle @home {", "bphome:8180")]
+        *SERVICE_ROUTES, ("route @terminal_ws {", "workspace:8180"),
+        ("handle @home {", "bphome:8180")]
     for first, block in relays:
         if "bphome" in block[0]:
             assert block == TO_HOME, first
@@ -277,15 +308,18 @@ def test_no_service_is_sent_the_browser_s_cookie():
                              "header_up -Authorization", "}"], first
         else:
             assert block == to_service(block[0].split()[1]), first
-    # Once per relay to a container other than bphome, and nowhere else: not site-wide
-    # (request_header), not in a forward_auth question, not in a relay to the home app. The
-    # one more line naming the header is the terminal's: its answer's Set-Cookie is dropped.
-    assert code.count("header_up -Cookie") == 3, code
-    assert code.count("Cookie") == 4 and code.count("header -Set-Cookie") == 1, code
+    # Once per relay to a container other than bphome (each service relay and the terminal's),
+    # and nowhere else: not site-wide (request_header), not in a forward_auth question, not in
+    # a relay to the home app. The one more line naming the header is the terminal's: its
+    # answer's Set-Cookie is dropped.
+    n = len(SERVICE_ROUTES)
+    assert code.count("header_up -Cookie") == n + 1, code
+    assert code.count("Cookie") == n + 2 and code.count("header -Set-Cookie") == 1, code
+
     def cookie_lines_to_home(rows: list[tuple[str, list[str]]]) -> list[str]:
         """The lines that name Cookie in a statement that asks or relays to the home app.
-        The two service routes are left to the loop below: their question to the home app
-        is their first four lines, and their own relay is where the header is removed."""
+        The service routes are left to the loop below: their question to the home app is
+        their first four lines, and their own relay is where the header is removed."""
         return [line for first, inner in rows if "bphome" in " ".join([first, *inner])
                 and not first.startswith("route @") for line in [first, *inner]
                 if "Cookie" in line]
@@ -373,3 +407,33 @@ def test_the_gate_statements_can_fail():
 def test_front_health_check_asks_healthz_front():
     text = HEALTHCHECK.read_text()
     assert re.search(r'^DEFAULT_URL = "http://127\.0\.0\.1:8080/healthz/front"$', text, re.M)
+
+
+def test_caddy_sends_only_bpcd_s_two_read_paths_to_its_own_gateway():
+    """Task 2.3 (spec check finding 7; plan Revision 8, call 10 c): bpcd is reached through
+    its own container's gateway relay (compliance:8180), and only at two paths:
+    /api/compliance/readyz, its health check that reads the ledger, and
+    /api/compliance/v1/summary, the read-only summary (bpcd checks its token) that the
+    Compliance panel will show. GET and HEAD only (405 with Allow here otherwise). The
+    ingest route, the portal and every other bpcd path answer 404 here: /compliance stays
+    the home app's page until the portal can be framed (finding 8). Since the merge of
+    Milestone 3 the route asks /auth/ready first and drops the browser's Cookie, like every
+    service route."""
+    rows = dict(statements())
+    assert rows["@compliance path /api/compliance/readyz /api/compliance/v1/summary"] == []
+    inner = rows["route @compliance {"]
+    assert inner[:4] == ask("/auth/ready")
+    assert inner[4:7] == ["@compliance_write not method GET HEAD",
+                          'header @compliance_write Allow "GET, HEAD"',
+                          'respond @compliance_write "method not allowed" 405']
+    assert inner[7] == "uri strip_prefix /api/compliance"
+    assert inner[8:] == to_service("compliance:8180")
+    text = CADDYFILE.read_text()
+    code = code_of(text)
+    assert code.count("compliance:8180") == 1
+    assert "handle_path /api/compliance/" not in code
+    # The route comes before the session question and the catch-all, and the header
+    # comment names it.
+    firsts = [first for first, _ in statements()]
+    assert firsts.index("route @compliance {") < firsts.index("forward_auth bphome:8180 {")
+    assert "/api/compliance/readyz, /api/compliance/v1/summary" in text.split("{", 1)[0]
