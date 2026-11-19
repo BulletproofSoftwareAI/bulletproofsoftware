@@ -87,18 +87,26 @@ Two settings are yours, not the release's:
 | `BP_FRONT_PORT` | The port of this computer that the page answers on | `8080` |
 | `BP_OLLAMA_URL` | The Ollama that memory reaches through its relay, `http://<host>:<port>` | Memory has no embeddings (README, [Known limitations](../README.md#known-limitations)) |
 
-Do not write them into `images.lock`. Step 2's check would fail, and every upgrade replaces the file. Set them in the shell that runs `docker compose` instead. Compose takes a variable of the shell before the one in the `--env-file` file. To keep them for every new terminal, put the lines in your shell's profile:
+Do not write them into `images.lock`. Step 2's check would fail, and every upgrade replaces the file. Set them in the shell that runs `docker compose` instead. Compose takes a variable of the shell before the one in the `--env-file` file.
 
-```sh
-export BP_OLLAMA_URL=http://host.docker.internal:11434
-export BP_FRONT_PORT=8081    # only if you want a port other than 8080
-```
+1. Add the lines to the end of your shell's profile, so that every new terminal has them. That is `~/.zshrc` for zsh, the default shell on a Mac, and `~/.bashrc` for bash, the usual shell on Linux. Use the Ollama address you gave the setup form. Leave out the second line if 8080 is fine:
 
-This prints nothing. Use the Ollama address you gave the setup form. Then start the relay again, so that it reads the address:
+   ```sh
+   export BP_OLLAMA_URL=http://host.docker.internal:11434
+   export BP_FRONT_PORT=8081
+   ```
 
-```sh
-docker compose --env-file images.lock up -d ollama-relay
-```
+2. The terminal you are in has not read the profile. Run the same lines there as well, or open a new terminal and go back into the install's folder. Either way, nothing is printed. `echo "$BP_OLLAMA_URL"` then prints the address.
+
+3. Apply them. A container reads its settings only when it is created, so run a full `up`, the command of step 3:
+
+   ```sh
+   docker compose --env-file images.lock up -d
+   ```
+
+   Compose recreates only the containers whose settings changed (`front` for the port, `ollama-relay` for the address) and leaves the others running. The exact lines have not been recorded yet. With a new port, the page is then at `http://localhost:<port>`, and no longer on 8080.
+
+If you already know these values, you can set them before step 3, and its `up` applies them. If port 8080 is taken on this computer, step 3's `up` stops with an error that names the port. Set `BP_FRONT_PORT` as above, and run that `up` again.
 
 Every later `up` has to run with the same variables: the upgrade's `--profile upgrade up -d` and the `up -d` after a restore as well. An `up` run in a shell without them recreates the changed containers with the defaults. The page then moves back to port 8080, and memory loses its Ollama.
 
@@ -164,7 +172,7 @@ It prints `bp archive: sent <archive> (<n> bytes)`. The copy holds every secret 
 docker compose --env-file images.lock --profile tools --profile upgrade down -v
 ```
 
-`--profile upgrade` also removes the one-shots an upgrade left behind. Without it, their containers can keep volumes in use, and the restore then refuses a volume that is not fresh. Then put the archive into the new `backups` volume, restore the files, load the stores, and start the stack. Do not start the stack before the restore: the stores read their passwords the first time they start.
+`--profile upgrade` also takes in the one-shots an upgrade left behind. It is there because, without it, `down` may skip their exited containers, which would keep volumes in use. That is expected, not shown. Task 10.2 records whether it is needed. [backup.md](backup.md) uses `--profile tools` alone. Then put the archive into the new `backups` volume, restore the files, load the stores, and start the stack. Do not start the stack before the restore: the stores read their passwords the first time they start.
 
 ```sh
 docker compose --env-file images.lock --profile tools run --rm -T archive put <archive> < <archive>
@@ -173,7 +181,7 @@ docker compose --env-file images.lock --profile tools run --rm restore-stores
 docker compose --env-file images.lock up -d
 ```
 
-`archive put` prints `bp archive: sha256 ...`, and `restore` prints the same `sha256` line. Both must match the one the backup printed: that is the check that the copy came back whole. The last line of `restore` names the next command. The last line of `restore-stores` is `bp restore: the restore of <archive> is complete; start the stack: docker compose --env-file images.lock up -d`. If any volume holds anything, the restore is refused and nothing is written. Sign in with the password and authenticator of the install that made the backup.
+`archive put` prints `bp archive: sha256 <hash>`, and `restore` prints `bp restore: sha256 <hash>`. Both hashes must be the one the backup printed: that is the check that the copy came back whole. The last line of `restore` names the next command. The last line of `restore-stores` is `bp restore: the restore of <archive> is complete; start the stack: docker compose --env-file images.lock up -d`. If any volume holds anything, the restore is refused and nothing is written. Sign in with the password and authenticator of the install that made the backup.
 
 **Upgrade.** Stop the running release with its own files still in the folder. Keep the volumes: no `-v`.
 

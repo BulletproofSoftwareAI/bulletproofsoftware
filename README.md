@@ -9,7 +9,7 @@ To install a release: [docs/install.md](docs/install.md). It covers signing in t
 ## Known limitations
 
 - Release one has no scheduler, so memory ships with no scheduled maintenance: none of memory's own scheduled workflows (consolidation, decay, backups and the rest, which its standalone stack runs in n8n) runs in this stack.
-- There is no settings page yet, so memory's Ollama address is set as `BP_OLLAMA_URL=http://HOST:PORT` in the environment file you pass with `--env-file`, then `docker compose up -d ollama-relay`; left empty, the default, the Ollama relay relays nothing and memory has no embeddings. This is not the address setup stores: that one is the home app's, for the Ollama light.
+- There is no settings page yet, so memory's Ollama address is set as `BP_OLLAMA_URL=http://HOST:PORT` in the environment file you pass with `--env-file` (for a release, set it in the shell instead, so that `images.lock` stays as released: [docs/install.md](docs/install.md#your-own-settings)), then `docker compose up -d ollama-relay`; left empty, the default, the Ollama relay relays nothing and memory has no embeddings. This is not the address setup stores: that one is the home app's, for the Ollama light.
 
 ## Development
 
