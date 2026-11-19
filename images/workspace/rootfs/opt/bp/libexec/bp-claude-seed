@@ -91,6 +91,11 @@ class Written(Exception):
     """Exit 1: TARGET was replaced, and a step after the rename failed."""
 
 
+class TooDeep(Exception):
+    """parse(): the parser ran out of stack, so the nesting is deeper than MAX_DEPTH (far
+    deeper: where that happens depends on the platform's stack)."""
+
+
 @dataclasses.dataclass(frozen=True)
 class Settings:
     """What the program uses. main() always uses the defaults (it takes no argument and reads no
@@ -187,12 +192,14 @@ def depth(value) -> int:
 def parse(raw: bytes):
     """The JSON value in RAW, or ValueError: UTF-8 without a byte-order mark, one value, unique
     keys, no NaN or Infinity, no number that overflows a double (integers included). An
-    integer -0 is read as NegativeZero."""
+    integer -0 is read as NegativeZero. TooDeep if the parser runs out of stack."""
     try:
         text = raw.decode("utf-8")
         value = json.loads(text, object_pairs_hook=_unique, parse_constant=_no_constant,
                            parse_int=_int)
-    except (UnicodeDecodeError, RecursionError, ValueError) as exc:
+    except RecursionError:
+        raise TooDeep from None
+    except (UnicodeDecodeError, ValueError) as exc:
         raise ValueError(str(exc).splitlines()[0][:120] if str(exc) else "unreadable") from None
     if not _all_finite(value):
         raise ValueError("a number is out of range")
@@ -249,14 +256,17 @@ def read_seed(settings: Settings) -> dict:
             raise UsageError(f"the seed {path} is too large") from None
     finally:
         os.close(fd)
+    too_deep = f"the seed {path} is nested deeper than {MAX_DEPTH} levels"
     try:
         data = parse(raw)
+    except TooDeep:
+        raise UsageError(too_deep) from None
     except ValueError as exc:
         raise UsageError(f"the seed {path} is not valid JSON: {exc}") from None
     if not isinstance(data, dict):
         raise UsageError(f"the seed {path} is not a JSON object")
     if depth(data) > MAX_DEPTH:
-        raise UsageError(f"the seed {path} is nested deeper than {MAX_DEPTH} levels")
+        raise UsageError(too_deep)
     if "hooks" in data:
         _check_seed_hooks(data["hooks"])
     return data
@@ -350,14 +360,17 @@ def read_target(dfd: int, name: str, path: str):
             raise Refused(f"{path} cannot be read ({exc.strerror}); left as it is") from None
     finally:
         os.close(fd)
+    too_deep = f"{path} is too deeply nested (over {MAX_DEPTH} levels); left as it is"
     try:
         data = parse(raw)
+    except TooDeep:
+        raise Refused(too_deep) from None
     except ValueError as exc:
         raise Refused(f"{path} is not valid JSON ({exc}); left as it is") from None
     if not isinstance(data, dict):
         raise Refused(f"{path} is not a JSON object; left as it is")
     if depth(data) > MAX_DEPTH:
-        raise Refused(f"{path} is too deeply nested (over {MAX_DEPTH} levels); left as it is")
+        raise Refused(too_deep)
     return data, st
 
 
