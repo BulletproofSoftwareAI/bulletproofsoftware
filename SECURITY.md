@@ -357,3 +357,11 @@ The review passed. These Low findings stay open:
 - **Low (tests).** The test harness's `compose_verb` skips only leading `--profile <name>` pairs written as two words. A `--profile=upgrade` written as one word, or another global option before the verb (`--progress`, `--ansi`, `--parallel`, `--env-file`, `-f`), is read as the verb, and the command then runs without the explicit test subnets. No current caller does this.
 - **Low (docs).** The claude-install comment in compose.yaml says init gives the empty claude-code volume its owner. pre-init mounts it first on a fresh install. The result is the same, because both images pre-create the folder with that owner.
 - **Low (tests).** The stack-18 half of `test_the_upgrade_command_is_addressed_as_up_is` passes without the fix too. Only its fresh-project half tests the fix.
+
+### From the review of the merge of Task 8.1's new head into the follow-ups (614882a)
+
+The review passed. These Low findings stay open:
+
+- **Low (tests).** The exemption from "every service of up waits for init" is a hard-coded name set (`CREDENTIAL_FREE = {"egress"}`). It does not inspect the service. Today it is safe because egress's environment and mounts are pinned exactly elsewhere.
+- **Low (tests).** No committed mutant shows that an egress with a volume is flagged again.
+- **Low (tests).** The go-back test makes no claim either way about whether egress is running. This is intended under the owner's ruling of 2026-11-20.
