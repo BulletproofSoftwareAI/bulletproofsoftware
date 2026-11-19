@@ -1228,17 +1228,27 @@ Slice S9 wires it into `run` before ttyd.
 6. A write: a new temp file in the same directory, `.settings.json.bp-claude-seed.<16 hex>.tmp`,
    `O_CREAT|O_EXCL|O_NOFOLLOW`, mode 0600 whatever the umask. It is written, fsynced and renamed
    onto the target, then the directory is fsynced. The target is never opened for writing. A
-   temp file that a killed run left (exact name, a regular file of bp's) is removed at the next
-   start. If the target changed between the read and the rename, the temp file is removed, the
-   target is left to the other writer, and the exit is 1.
+   run holds an exclusive `flock` on the directory from before its cleanup until it ends; a
+   second run that finds the lock held is refused (exit 1, the target untouched). So a temp file
+   that a killed run left (exact name, a regular file of bp's) is removed at the next start, and
+   a running start's never is. If the target changed between the read and the rename (device,
+   inode, mode, size, mtime or ctime), the temp file is removed, the target is left to the other
+   writer, and the exit is 1. Strings keep their text: a lone surrogate escape (`"\ud800"`) is
+   written back as the same escape, and every other character as UTF-8. If a step after the
+   rename fails (the directory's fsync, or the stdout line itself), the exit is 1 with one
+   stderr line that says the file WAS written and what was added.
 7. Refused with exit 1 and one stderr line, the target untouched: a symbolic link (also a
    dangling one), a directory, a FIFO (opened non-blocking) or any other file that is not
    regular. Also refused: invalid JSON as Claude Code's parser would read it (empty, truncated,
    a trailing comma, comments, a byte-order mark, invalid UTF-8, two values, `NaN`, `Infinity`,
-   a number beyond a double), plus a duplicate key (a rewrite would lose one); a top level that
-   is not an object; more than 1 MiB; an unreadable file; nesting deeper than 32 levels; a
-   rewrite over 4 MiB; a directory that is a link, is missing (it is not created), is not bp's
-   or is writable by group or others.
+   a number beyond a double, integers included: from `2**1024 - 2**970`, which a double rounds
+   to Infinity), plus a duplicate key (a rewrite would lose one); a top level that is not an
+   object; more than 1 MiB; an unreadable file; nesting deeper than 32 levels; a rewrite over
+   4 MiB; a directory that is a link, is missing (it is not created), is not bp's, is writable
+   by group or others, or has any 0o007 bit (it holds bp's whole Claude Code configuration).
+   A file holding an integer `-0` (minus zero to Claude Code's parser, 0 to Python) is refused
+   when it needs a write, because the write would make it `0`; with nothing to add it is not
+   written and not refused.
 8. Exit 2, with nothing read or written in bp's directory: an argument, another uid, or a
    damaged seed (a link, not regular, not root's, writable by group or others, not JSON, not an
    object, or hooks not in Claude Code's shape).
@@ -1316,6 +1326,23 @@ The plugin sources were read at their `components.lock` commits, staged in
   runnable by bp; `test_statusline_configured_after_a_start`; `test_user_values_survive_a_restart`
   (a start is a throwaway container as bp on a test volume at `/data/claude`, 7400 0700, and a
   restart is the next one); a link refused; uids 7300 and 7401 refused.
+
+### Review 1 fixes (round 2, 2026-11-19)
+
+Nine Lows from `installer/review-m4s7-claude1.out`, tests first (`a6aea3e`: 140 offline tests, 16 failed against
+`6e6aabc`'s program), then the program.
+
+| Low | Fix | Choice and why |
+|---|---|---|
+| 1 | `encode()`: `ensure_ascii=False`, then UTF-8 with `backslashreplace` | Not `ensure_ascii=True`: that would rewrite every non-ASCII character the user wrote as an escape. A lone surrogate can only have come in as an escape (raw, it is invalid UTF-8 and refused), and `backslashreplace` writes it back as exactly that escape. |
+| 2 | `float(int)` overflow is out of range; `parse_int` reads `-0` as `NegativeZero` | Python's int-to-float rounding and JavaScript's agree on the threshold (checked with node). `-0` is refused at a write, not kept: json cannot write `-0` back, and refusing keeps the user's value as written. With nothing to add, no refusal. |
+| 3 | `Written`: the directory fsync and the stdout line after the rename | Exit stays 1. After a stdout failure, stdout's descriptor goes to `/dev/null`, so the interpreter's flush at exit adds no second line. |
+| 4 | `flock(LOCK_EX \| LOCK_NB)` on the checked directory fd, before the cleanup | Exact, needs no clock. A second run is refused rather than waiting, so a start cannot hang. Adds `fcntl` (stdlib) to `test_the_program_reads_no_environment_and_runs_nothing`'s import list. |
+| 5 | The directory is refused with any 0o007 bit | Rather than a warning about the target: the directory guards every file in `claude-config`, credentials included; a warning on exit 0 lights nothing; volume-owners makes it 0700, so a correct stack never trips it. No file's mode is changed. |
+| 6 | `identity()` adds `st_ctime_ns` | |
+| 7 | The FIFO test runs as a real process, `timeout=10` | Same asserts. |
+| 8 | `COMMAND_KEY` (a `command` key, or one ending in Helper, Refresh or Export): every such value in the seed is an absolute, normalised, shell-free path under `/opt/bp/`; the container test checks each is root's | No name was added to `NEVER_KEYS`: Claude Code 2.1.317 is not in the image (the installer downloads it) and is not an npm package, so no local source of the pinned release exists to confirm one. |
+| 9 | The link test's target is `/data/claude/elsewhere.json` on the test volume | Its bytes, inode, mode and mtime are compared before and after. |
 
 ### What later slices must change
 

@@ -26,28 +26,39 @@ claude-config volume, 7400 0700). The rules:
   6. a write is a new temp file in TARGET's directory (".settings.json.bp-claude-seed.<16
      hex>.tmp", O_CREAT|O_EXCL, mode 0600), written, fsynced, then renamed onto TARGET and the
      directory fsynced. TARGET is never opened for writing, so a kill at any point leaves it
-     whole; a temp file a killed run left is removed at the next start. If TARGET changed
-     between the read and the rename, the temp file is removed and TARGET left as it is;
+     whole. A run holds an exclusive flock on the directory from before its cleanup until it
+     ends, and a second run that finds it held is refused, so a temp file a killed run left is
+     removed at the next start and a running start's never is. If TARGET changed between the
+     read and the rename (device, inode, mode, size, mtime or ctime), the temp file is removed
+     and TARGET left as it is. A string keeps its text: a lone surrogate escape stays the same
+     escape, other characters stay UTF-8;
   7. a TARGET that is a symbolic link or not a regular file, that holds invalid JSON (as Claude
-     Code's JSON parser would read it: no NaN or Infinity, no number beyond a double; and no
-     duplicate key, which a rewrite would lose), a top level that is not an object, or more
-     than MAX_BYTES or nested deeper than MAX_DEPTH (an indented rewrite grows with the square
-     of the depth), is refused and left untouched, never overwritten. So is a directory that
-     is a link, is missing (it is not created), is not bp's or is writable by group or others.
+     Code's JSON parser would read it: no NaN or Infinity, no number beyond a double, integers
+     included; and no duplicate key, which a rewrite would lose), a top level that is not an
+     object, or more than MAX_BYTES or nested deeper than MAX_DEPTH (an indented rewrite grows
+     with the square of the depth), is refused and left untouched, never overwritten. So is a
+     directory that is a link, is missing (it is not created), is not bp's, is writable by
+     group or others, or is open to others at all (any 0o007 bit: it holds every file of bp's
+     Claude Code configuration). A TARGET holding an integer -0 (minus zero to Claude Code,
+     0 to Python) is refused when it needs a write, since the write would make it 0.
 
 Constants, not settings: no argument is accepted and no environment variable is read; every
 path is relative to the directory opened once without following a link. No credential is
 involved and the seed holds none (tests/unit/test_claude_seed.py).
 
 Output: one line on stdout naming what was added (key paths, never values) or "nothing to add";
-a refusal is one line on stderr. Each starts "bp-claude-seed: ".
-Exit codes: 0 merged or nothing to add; 1 TARGET or its directory refused, or a write failed;
-2 an argument, the wrong user, or a damaged seed.
+a refusal is one line on stderr. Each starts "bp-claude-seed: ". A failure after the rename
+(the directory's fsync, or the stdout line itself) is one stderr line saying TARGET was
+written and what failed.
+Exit codes: 0 merged or nothing to add; 1 TARGET or its directory refused, a write failed, or
+it was written and a step after the rename failed; 2 an argument, the wrong user, or a damaged
+seed.
 """
 
 import copy
 import dataclasses
 import errno
+import fcntl
 import json
 import math
 import os
@@ -73,7 +84,11 @@ class UsageError(Exception):
 
 
 class Refused(Exception):
-    """Exit 1."""
+    """Exit 1: TARGET is as it was."""
+
+
+class Written(Exception):
+    """Exit 1: TARGET was replaced, and a step after the rename failed."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -110,17 +125,52 @@ def _no_constant(name: str):
     raise ValueError(f"{name} is not JSON")
 
 
+class NegativeZero(int):
+    """The integer -0 as written: 0 to Python, minus zero to Claude Code's parser. json.dumps
+    would write it as 0, so write() refuses a file that holds one."""
+
+
+def _int(text: str) -> int:
+    return NegativeZero(0) if text == "-0" else int(text)
+
+
+def _in_range(v) -> bool:
+    if isinstance(v, float):
+        return math.isfinite(v)
+    if isinstance(v, int) and not isinstance(v, bool):
+        try:
+            float(v)
+        except OverflowError:
+            return False
+    return True
+
+
 def _all_finite(value) -> bool:
+    """No number that a double cannot hold: no NaN or Infinity, and no integer that a double
+    rounds to Infinity (Python's int to float conversion rounds as JavaScript's does)."""
     stack = [value]
     while stack:
         v = stack.pop()
-        if isinstance(v, float) and not math.isfinite(v):
+        if not _in_range(v):
             return False
         if isinstance(v, dict):
             stack.extend(v.values())
         elif isinstance(v, list):
             stack.extend(v)
     return True
+
+
+def _has_negative_zero(value) -> bool:
+    stack = [value]
+    while stack:
+        v = stack.pop()
+        if isinstance(v, NegativeZero):
+            return True
+        if isinstance(v, dict):
+            stack.extend(v.values())
+        elif isinstance(v, list):
+            stack.extend(v)
+    return False
 
 
 def depth(value) -> int:
@@ -136,10 +186,12 @@ def depth(value) -> int:
 
 def parse(raw: bytes):
     """The JSON value in RAW, or ValueError: UTF-8 without a byte-order mark, one value, unique
-    keys, no NaN or Infinity, no number that overflows a double."""
+    keys, no NaN or Infinity, no number that overflows a double (integers included). An
+    integer -0 is read as NegativeZero."""
     try:
         text = raw.decode("utf-8")
-        value = json.loads(text, object_pairs_hook=_unique, parse_constant=_no_constant)
+        value = json.loads(text, object_pairs_hook=_unique, parse_constant=_no_constant,
+                           parse_int=_int)
     except (UnicodeDecodeError, RecursionError, ValueError) as exc:
         raise ValueError(str(exc).splitlines()[0][:120] if str(exc) else "unreadable") from None
     if not _all_finite(value):
@@ -221,6 +273,9 @@ def check_directory(st: os.stat_result, settings: Settings):
         return f"is not owned by uid {settings.uid}"
     if stat.S_IMODE(st.st_mode) & 0o022:
         return "is writable by group or others"
+    if stat.S_IMODE(st.st_mode) & 0o007:
+        return (f"is open to others (mode {stat.S_IMODE(st.st_mode):04o}; it holds bp's whole "
+                "Claude Code configuration)")
     return None
 
 
@@ -241,9 +296,22 @@ def open_directory(settings: Settings) -> int:
     return fd
 
 
+def lock_directory(dfd: int, path: str) -> None:
+    """An exclusive flock on the directory, held until DFD is closed (the kernel drops it when
+    a run dies). A second run is refused rather than waiting: it must not remove the first
+    run's temp file, and the first run is about to merge the same seed anyway."""
+    try:
+        fcntl.flock(dfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise Refused(f"{path} is being merged by another start (its lock is held); "
+                      "left as it is") from None
+    except OSError as exc:
+        raise Refused(f"{path} cannot be locked ({exc.strerror}); left as it is") from None
+
+
 def identity(st):
     return None if st is None else (st.st_dev, st.st_ino, st.st_mode, st.st_size,
-                                    st.st_mtime_ns)
+                                    st.st_mtime_ns, st.st_ctime_ns)
 
 
 def lstat_in(dfd: int, name: str):
@@ -372,7 +440,8 @@ def is_temp_name(name: str) -> bool:
 
 
 def remove_stale(dfd: int, settings: Settings) -> None:
-    """Temp files a killed run left: regular files of bp's with exactly the temp name."""
+    """Temp files a killed run left: regular files of bp's with exactly the temp name. Called
+    with the directory's lock held, so no live run owns one."""
     for name in os.listdir(dfd):
         if not is_temp_name(name):
             continue
@@ -391,10 +460,19 @@ def _unlink_quietly(dfd: int, name: str) -> None:
         pass
 
 
-def write(dfd: int, name: str, path: str, data: dict, before) -> None:
+def encode(data: dict) -> bytes:
+    """DATA as indented JSON in UTF-8. A lone surrogate (valid JSON only as an escape, and not
+    encodable as UTF-8) is written back as the same \\uXXXX escape; every other character as
+    UTF-8. Surrogates occur only inside strings, so the escape lands inside a JSON string."""
+    text = json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+    return text.encode("utf-8", "backslashreplace")
+
+
+def write(dfd: int, name: str, path: str, data: dict, before, added: str) -> None:
+    if _has_negative_zero(data):
+        raise Refused(f"{path} holds an integer -0, which a rewrite would make 0; left as it is")
     try:
-        body = (json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode(
-            "utf-8")
+        body = encode(data)
     except (ValueError, RecursionError):
         raise Refused(f"{path} cannot be written back as JSON; left as it is") from None
     if len(body) > MAX_WRITE_BYTES:
@@ -418,7 +496,12 @@ def write(dfd: int, name: str, path: str, data: dict, before) -> None:
     except BaseException:
         _unlink_quietly(dfd, tmp)
         raise
-    os.fsync(dfd)
+    try:
+        os.fsync(dfd)
+    except OSError as exc:
+        raise Written(f"{path} was written (added {added}), but its directory could not be "
+                      f"synced ({exc.strerror or exc}): the change may not survive a "
+                      "crash") from None
 
 
 # --- the program -----------------------------------------------------------------------------
@@ -432,6 +515,7 @@ def run(settings: Settings) -> int:
     name = os.path.basename(path)
     dfd = open_directory(settings)
     try:
+        lock_directory(dfd, os.path.dirname(path))
         remove_stale(dfd, settings)
         mine, before = read_target(dfd, name, path)
         data = {} if mine is None else mine
@@ -439,11 +523,33 @@ def run(settings: Settings) -> int:
         if not added:
             say(f"{path}: nothing to add")
             return 0
-        write(dfd, name, path, data, before)
+        what = ", ".join(added)
+        write(dfd, name, path, data, before, what)
     finally:
         os.close(dfd)
-    say(f"{path}: added {', '.join(added)}")
+    try:
+        say(f"{path}: added {what}")
+    except OSError as exc:
+        _quiet_stdout()
+        raise Written(f"{path} was written (added {what}), but the line saying so could not "
+                      f"be printed ({exc.strerror or exc})") from None
     return 0
+
+
+def _quiet_stdout() -> None:
+    """Point stdout's descriptor at /dev/null after a failed write to it, so the interpreter's
+    own flush at exit cannot add a second stderr line."""
+    try:
+        fd = sys.stdout.fileno()
+        null = os.open(os.devnull, os.O_WRONLY | os.O_CLOEXEC)
+    except (OSError, ValueError, AttributeError):
+        return
+    try:
+        os.dup2(null, fd)
+    except OSError:
+        pass
+    finally:
+        os.close(null)
 
 
 def main(argv=None, settings: Settings = Settings()) -> int:
@@ -458,6 +564,9 @@ def main(argv=None, settings: Settings = Settings()) -> int:
         return 2
     except Refused as exc:
         complain(f"refused: {exc}")
+        return 1
+    except Written as exc:
+        complain(str(exc))
         return 1
     except OSError as exc:
         complain(f"refused: {settings.target}: {exc.strerror or exc}; left as it is")
