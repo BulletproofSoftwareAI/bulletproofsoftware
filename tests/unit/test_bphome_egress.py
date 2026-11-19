@@ -21,7 +21,7 @@ from bphome import probes  # noqa: E402
 from bphome.collector import Result  # noqa: E402
 from bphome.lights import BY_NAME  # noqa: E402
 
-OK = "egress: ok: 5 names on port 443; other methods and unlisted names refused"
+OK = "egress: ok: 6 names on port 443; other methods and unlisted names refused"
 FIX = "Run docker compose logs egress to see why, then docker compose up -d egress"
 
 

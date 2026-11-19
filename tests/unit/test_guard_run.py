@@ -1,7 +1,7 @@
 """bp-guard-run, the closed launcher of the managed guards (Task 4.8, M4 slice S6), offline.
 
 The program (images/workspace/rootfs/opt/bp/libexec/bp-guard-run) is what Claude Code's managed
-settings start for each of governance's three PreToolUse guards. These tests run it two ways:
+settings start for each of governance's four PreToolUse guards. These tests run it two ways:
 
 - in process, with its Settings pointed at a directory of fake guards made here (each a small
   Python program that records its environment, its arguments, sys.path and the bytes it read,
@@ -13,8 +13,10 @@ settings start for each of governance's three PreToolUse guards. These tests run
 The real guards at the locked governance tag are run through it too, from the staged component
 when it is present (.build/components/governance, git-ignored): the destructive-action guard
 denies a recursive delete, the credential-write guard denies a real-looking key, the
-secret-output guard rewrites `cat .env`. Their real dispatch by Claude Code is the container
-suite's and Task 4.6's.
+secret-output guard rewrites `cat .env`, the install gate gives no decision for a command that
+is no install (its refusals go to the web approver, which this offline suite never asks: the
+container suite drives them, tests/container/test_workspace_install_gate.py). Their real
+dispatch by Claude Code is the container suite's and Task 4.6's.
 """
 
 from __future__ import annotations
@@ -42,7 +44,8 @@ sys.dont_write_bytecode = True
 
 GUARD_FILES = {"destructive-action": "destructive_action_guard.py",
                "credential-write": "credential_write_guard.py",
-               "secret-output": "secret_output_guard.py"}
+               "secret-output": "secret_output_guard.py",
+               "install-gate": "install_gate_guard.py"}
 HOSTILE_ENV = {
     "PYTHONPATH": "{evil}", "PYTHONHOME": "{evil}", "PYTHONSTARTUP": "{evil}/startup.py",
     "PYTHONINSPECT": "1", "PYTHONSAFEPATH": "0", "PYTHONUSERBASE": "{evil}",
@@ -652,8 +655,9 @@ def real_guards(tmp_path) -> Path:
                     "the image build runs these guards' checks")
     d = tmp_path / "real-guards"
     d.mkdir()
-    for name in ("credential_write_guard.py", "destructive_action_guard.py", "redact-secrets.py",
-                 "secret_output_guard.py", "text_masking.py"):
+    for name in ("credential_write_guard.py", "destructive_action_guard.py",
+                 "install_gate_guard.py", "redact-secrets.py", "secret_output_guard.py",
+                 "text_masking.py", "web_approval.py"):
         shutil.copyfile(STAGED / "guards" / name, d / name)
         (d / name).chmod(0o644)
     d.chmod(0o755)
@@ -688,6 +692,10 @@ def test_the_real_guards_decide_through_the_launcher(real_guards):
     assert out["updatedInput"]["command"].endswith(
         f'| python3 {real_guards}/redact-secrets.py ; exit "${{PIPESTATUS[0]}}"')
     assert decision(gr.run(["secret-output"], hook_input(command="cat .env &"), s)) == "deny"
+    # The install gate: a command that names no install tool and reads plainly is no decision.
+    # Only that: any other answer of it files an approval request or writes its log, and this
+    # host's approver and log are not the test's to touch.
+    assert decision(gr.run(["install-gate"], hook_input(command="ls -la /work"), s)) is None
 
 
 def test_the_real_destructive_guard_is_disarmed_by_its_token_outside_the_launcher(real_guards):

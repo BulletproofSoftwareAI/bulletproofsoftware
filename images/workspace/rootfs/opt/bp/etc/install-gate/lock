@@ -1,0 +1,5 @@
+# The install gate's lock in the shipped workspace (Task 4.9). governance's
+# guards/install_gate_guard.py reads it from /opt/bp/etc/install-gate. One entry per line:
+# pypi:NAME==VERSION or npm:NAME@VERSION. No entry: no package is locked (empty is valid; the
+# file is required). A project's own lock under /work never counts (open call 6 (i), option a).
+# Root 0644 in a root 0755 directory, which the image build checks.

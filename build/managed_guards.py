@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Install and check the workspace image's root-owned guard copies (Task 4.8, M4 slice S6).
 
-Claude Code's managed settings arm governance's three PreToolUse guards (destructive-action,
-credential-write, secret-output) from copies outside the plugin tree, launched through
+Claude Code's managed settings arm governance's four PreToolUse guards (destructive-action,
+credential-write, secret-output and, since Task 4.9, install-gate) from copies outside the
+plugin tree, launched through
 /opt/bp/libexec/bp-guard-run (spec open call N4, option a). The copies are taken at build time
 from the governance component that build/stage_component.py staged at its components.lock
 commit; nothing of governance is copied into this repository.
@@ -29,6 +30,8 @@ Usage:
         0755, whose constants name the interpreter /usr/bin/python3, the directory
         /opt/bp/guards, guards that are all among FILES, and a TIMEOUT_S and REAP_S that are
         both numbers greater than 0;
+      - guards/README.md has a library row for each of LIBRARIES (web_approval.py, which the
+        install gate loads from its own directory);
       - etc/claude-code/managed-settings.json registers each of the launcher's guards exactly
         once, under PreToolUse, with the matcher governance's guards/README.md documents for it,
         the one constant command COMMAND, a timeout longer than the launcher's own limit, and
@@ -57,11 +60,16 @@ import stat
 import sys
 from pathlib import Path
 
-# governance--v0.3.6 guards/: the three guards the managed settings arm, the secret-output
-# guard's redactor (it falls open without it) and the masking module the destructive-action
-# guard imports.
-FILES = ("credential_write_guard.py", "destructive_action_guard.py", "redact-secrets.py",
-         "secret_output_guard.py", "text_masking.py")
+# governance--v0.3.8 guards/: the four guards the managed settings arm, the secret-output
+# guard's redactor (it falls open without it), the masking module the destructive-action
+# guard imports, and the web approver the install gate loads from its own directory
+# (importlib on a file path beside it; Task 4.9).
+FILES = ("credential_write_guard.py", "destructive_action_guard.py", "install_gate_guard.py",
+         "redact-secrets.py", "secret_output_guard.py", "text_masking.py", "web_approval.py")
+# The libraries among FILES that a guard loads by file path from its own directory: each must
+# have its own row in guards/README.md's table (second cell "(library)" or "(library + ...)"),
+# as each guard must have its event and matcher there.
+LIBRARIES = ("web_approval.py",)
 GUARD_DIR = "/opt/bp/guards"
 LAUNCHER = "/opt/bp/libexec/bp-guard-run"
 PYTHON = "/usr/bin/python3"
@@ -228,6 +236,25 @@ def documented_matchers(readme: Path) -> dict:
     return out
 
 
+def documented_libraries(readme: Path) -> set:
+    """guards/README.md's table: the files whose row's second cell says they are a library."""
+    try:
+        text = readme.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise GuardError(f"cannot read {readme}: {exc}") from None
+    out = set()
+    for line in text.splitlines():
+        if not line.startswith("| `"):
+            continue
+        cells = [c.strip() for c in _CELL_SPLIT.split(line)[1:-1]]
+        if len(cells) < 2:
+            continue
+        first = re.fullmatch(r"`([^`]+)`", cells[0])
+        if first and re.fullmatch(r"\(library(?: \+ [^)]+)?\)", cells[1]):
+            out.add(first.group(1))
+    return out
+
+
 def read_managed(path: Path) -> dict:
     def pairs(items):
         keys = [k for k, _ in items]
@@ -354,6 +381,10 @@ def verify(staged: Path, root: Path, plan: Path, owner: int = 0) -> list:
                 timeout_s, reap_s = limits
                 bad += check_registration(managed, guards, timeout_s + 2 * reap_s,
                                           documented_matchers(staged / "guards" / "README.md"))
+    libraries = documented_libraries(staged / "guards" / "README.md")
+    for name in LIBRARIES:
+        if name not in libraries:
+            bad.append(f"guards/README.md documents no library row for {name}")
     return bad
 
 
