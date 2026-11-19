@@ -81,12 +81,33 @@ for folder, dirs, files in os.walk(root):
         out[os.path.relpath(path, root)] = entry(path)
 print(json.dumps(out, sort_keys=True))
 """
-# The sha256 of the archive whose restore is open in the backups volume (.restore/verified),
-# as restore-store-steps reads it through lib/bpversion restore-finished.
-READ_OPEN_RESTORE = r"""
-import json
-with open("/mnt/volume/.restore/verified", "rb") as f:
-    print(json.loads(f.read())["sha256"])
+# Run inside restore-store-steps (review round 2 of the Task 8.1 follow-ups, the High
+# finding): what it sees of the backups volume. Its mount of the open restore's id, which
+# must hold the id alone and refuse a write, and anything anywhere in its file system that
+# is an archive or of an unpacked restore (.restore, its secrets part init/, its record).
+# Only names and the id (a SHA-256) leave the container.
+STORE_STEPS_VIEW = r"""
+import json, os
+out = {"id": sorted(os.listdir("/restore-id"))}
+with open("/restore-id/sha256") as f:
+    out["sha256"] = f.read().strip()
+try:
+    open("/restore-id/x", "w").close()
+    out["writable"] = True
+except OSError:
+    out["writable"] = False
+out["backups"] = sorted(os.listdir("/backups")) if os.path.isdir("/backups") else None
+found = []
+for folder, dirs, names in os.walk("/", onerror=lambda e: None):
+    if folder in ("/proc", "/sys", "/dev"):
+        dirs[:] = []
+        continue
+    for name in dirs + names:
+        if name.endswith(".tar.zst") or name in (".restore", "verified", "archive.sha256") \
+                or (name == "init" and folder.endswith(".restore")):
+            found.append(os.path.join(folder, name))
+out["found"] = sorted(found)
+print(json.dumps(out))
 """
 VOLUME_OWNERS_TABLE = (REPO_ROOT / "images" / "init" / "rootfs" / "opt" / "bp" / "etc"
                        / "volume-owners")
@@ -411,14 +432,19 @@ def test_go_back_while_the_stores_load_starts_nothing_on_the_data(stack_factory,
     assert running == set(EARLY_STORES), b.ps()
     assert states(b).get("firststart") in (None, "created"), b.ps()
     assert state(b)["version"] is None
-    # Review round 1 of the follow-ups, finding 2: restore-store-steps runs as 7000 without
-    # the tools' group and reads, read-only, which archive is open in the backups volume
-    # (the rerun of a second phase killed after it recorded the restore as loaded). The
-    # record of the open restore is 7000's own: that user reads it with no other group.
+    # Review rounds 1 and 2 of the follow-ups: restore-store-steps reads which archive is
+    # open (the rerun of a second phase killed after it recorded the restore as loaded),
+    # from the one folder of the backups volume it mounts, read-only; no archive, nothing
+    # else of .restore (the unpacked secrets in init/, the record) is visible to it.
     opened = re.search(r"sha256 ([0-9a-f]{64})", one.stderr.decode())
     assert opened, one.stderr.decode()
-    seen = b.read_volume("backups", "7000:7000", READ_OPEN_RESTORE).strip()
-    assert seen == opened.group(1)
+    view = b.compose("--profile", "tools", "run", "--rm", "-T", "--no-deps", "--pull", "never",
+                     "--entrypoint", "/usr/bin/python3", "restore-store-steps", "-I", "-c",
+                     STORE_STEPS_VIEW)
+    assert view.returncode == 0, view.stderr[-2000:]
+    seen = json.loads(view.stdout.strip().splitlines()[-1])
+    assert seen == {"id": ["sha256"], "sha256": opened.group(1), "writable": False,
+                    "backups": [], "found": []}, seen
 
     two = b.tool("restore-stores")
     assert two.returncode == 0, two.stderr.decode(errors="replace") + b.ps_text()

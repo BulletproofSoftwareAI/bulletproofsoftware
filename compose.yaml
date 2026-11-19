@@ -1314,7 +1314,8 @@ services:
         condition: service_completed_successfully
 
   # The store steps for phase two (Task 8.1, review 2, finding 1): firststart's block, with
-  # its user, group and network and its mounts plus the backups volume read-only (below),
+  # its user, group and network and its mounts plus one folder of the backups volume
+  # (below),
   # run as `init stores-for-restore`, behind the profile
   # tools, waiting for pre-init instead of init and for no backup. bin/init takes the data
   # in this mode only as a restore leaves it (or at this image's version, for a rerun) and
@@ -1325,14 +1326,17 @@ services:
     profiles: [tools]
     container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-restore-store-steps
     command: ["stores-for-restore"]
-    # firststart's mounts, and the backups volume read-only, as 7000 (the owner of the
-    # restore's record there), with no group of the tools: a rerun of a second phase that
-    # was killed after it recorded the restore as loaded reads which archive is still open
-    # in .restore (review round 1 of the follow-ups, finding 2).
+    # firststart's mounts, and of the backups volume only the folder of the open restore's
+    # id (.restore/restore_id: the archive's SHA-256 alone), read-only, by subpath: a rerun
+    # of a second phase that was killed after it recorded the restore as loaded reads which
+    # archive is still open (review round 1 of the follow-ups, finding 2). Never the whole
+    # volume: it runs as 7000, the owner of every archive and of the unpacked secrets in
+    # .restore (review round 2, the High finding). restore-begin makes the folder; with no
+    # restore open it does not exist and compose refuses to start this service.
     volumes:
       - {type: volume, source: state, target: /state}
       - {type: volume, source: secrets, target: /secrets/firststart, read_only: true, volume: {subpath: firststart}}
-      - {type: volume, source: backups, target: /backups, read_only: true}
+      - {type: volume, source: backups, target: /restore-id, read_only: true, volume: {subpath: .restore/restore_id}}
     depends_on:
       <<: *after-pre-init
       postgres:

@@ -18,12 +18,14 @@ Usage:
   bpversion rebind STATE_DIR OLD_VERSION
       Binds that record to the data as it is now (first start, when it stops before the
       upgrade is complete).
-  bpversion restore-finished STATE_DIR BACKUPS_DIR
+  bpversion restore-finished STATE_DIR ID_DIR
       Prints "finished" when STATE_DIR/restored records a restore of older data as loaded
-      AND the restore open in BACKUPS_DIR/.restore is of the same archive (its record's
-      SHA-256): a second phase that was killed after it recorded "loaded" and before it
-      removed .restore, which running it again finishes (review round 1 of the follow-ups,
-      finding 2). Prints "open" otherwise, also when no restore is open there.
+      AND ID_DIR, the folder of the open restore's id (the backups volume's
+      .restore/restore_id, mounted alone), names the same archive (its SHA-256): a second
+      phase that was killed after it recorded "loaded" and before it removed .restore,
+      which running it again finishes (review round 1 of the follow-ups, finding 2; round
+      2: the folder alone is mounted, and it and the id must be this user's alone). Prints
+      "open" otherwise, also when no restore is open (no folder, no id).
   bpversion lock FD
       Takes an exclusive flock on the open file FD, without waiting (the store modes' lock,
       bin/init). The lock belongs to that open file, which bin/init holds open until it
@@ -46,10 +48,10 @@ import sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
-from bpbackup import archive, table  # noqa: E402
+from bpbackup import table  # noqa: E402
 from bpbackup.layout import BpError, read_version  # noqa: E402
-from bpbackup.upgrade import (backup_status, covered_volumes, rebind, restored,  # noqa: E402
-                               standing)
+from bpbackup.upgrade import (backup_status, covered_volumes, open_restore_id,  # noqa: E402
+                               rebind, restored, standing)
 
 # The image's backup table (/opt/bp/etc/backup-table, table.TABLE), found beside this tool
 # so that the offline tests read the same file in the tree.
@@ -68,16 +70,12 @@ def _rows() -> list[table.Row]:
                       f"{getattr(exc, 'strerror', None) or exc}") from None
 
 
-def _restore_finished(state: str, backups: str) -> bool:
+def _restore_finished(state: str, id_dir: str) -> bool:
     """See restore-finished above."""
     found = restored(state)
     if found is None or found.phase != "loaded":
         return False
-    try:
-        record = archive.read_verified(backups)
-    except BpError:
-        return False
-    return record["sha256"] == found.sha256
+    return open_restore_id(id_dir) == found.sha256
 
 
 def _lock(fd: int) -> int:
@@ -129,7 +127,7 @@ def main(argv: list[str]) -> int:
         return REFUSED
     print("usage: bpversion relation IMAGE_VERSION_FILE STATE_DIR | "
           "evidence STATE_DIR OLD_VERSION [VOLUMES_DIR] | rebind STATE_DIR OLD_VERSION | "
-          "restore-finished STATE_DIR BACKUPS_DIR | lock FD",
+          "restore-finished STATE_DIR ID_DIR | lock FD",
           file=sys.stderr)
     return 2
 

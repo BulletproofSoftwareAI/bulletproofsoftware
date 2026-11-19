@@ -163,10 +163,11 @@ def test_the_tools_group_is_carried_by_the_tools_alone():
             assert [(m["target"], m.get("read_only")) for m in mounts] == [("/backups", True)]
             continue
         if name == STORE_STEPS:
-            # firststart's block and the backups volume read-only, as 7000, the owner of the
-            # record of the restore it reads there, without the tools' group (review round 1
-            # of the follow-ups, finding 2; test_compose_config.py pins the rest).
-            assert [(m["target"], m.get("read_only")) for m in mounts] == [("/backups", True)]
+            # firststart's block and, of the backups volume, the folder of the open
+            # restore's id alone, read-only, by subpath, without the tools' group (review
+            # rounds 1 and 2 of the follow-ups; test_compose_config.py pins the rest).
+            assert [(m["target"], m.get("read_only"), (m.get("volume") or {}).get("subpath"))
+                    for m in mounts] == [("/restore-id", True, ".restore/restore_id")]
             assert BACKUP_GID not in spec["group_add"], spec
             assert spec["group_add"] == services(base())["firststart"]["group_add"]
             continue

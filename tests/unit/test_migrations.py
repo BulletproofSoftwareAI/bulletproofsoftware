@@ -816,11 +816,11 @@ class Upgrade(Stores):
         self.migrations = env.tmp / "migrations"
         self.migrations.mkdir()
         self.mig_marks = self.state / "migrations"
-        # The backups volume restore-store-steps reads (review round 1 of the follow-ups,
-        # finding 2): an empty one of the test's, never the host's /backups.
-        self.backups = env.tmp / "backups"
-        self.backups.mkdir()
-        env.extra.update(BP_MIGRATIONS_DIR=str(self.migrations), BP_BACKUPS_DIR=str(self.backups))
+        # The folder of the open restore's id that restore-store-steps mounts (review
+        # rounds 1 and 2 of the follow-ups): absent, no restore open; never the host's.
+        self.restore_id = env.tmp / "restore-id"
+        env.extra.update(BP_MIGRATIONS_DIR=str(self.migrations),
+                         BP_RESTORE_ID_DIR=str(self.restore_id))
 
     def migration(self, file: str, body: str = "", check: str | None = None) -> None:
         name = file[3:-3]
@@ -1621,57 +1621,178 @@ def stores_loaded(tmp_path: Path, install: Install) -> backup_env.Site:
     return fresh
 
 
-def test_a_restore_killed_after_it_recorded_the_stores_loaded_finishes_on_a_rerun(
-        tmp_path, install, up, monkeypatch):
-    """Review round 1 of the follow-ups, finding 2: `bp restore stores` records the restore
-    as loaded, then removes .restore. Killed in between, the state volume says loaded and
-    the backups volume still holds that restore: restore-store-steps (init
-    stores-for-restore) sees the same archive (its sha256) in both, runs no step and exits 0,
-    so that the same restore-stores command runs again, finishes it and removes .restore.
-    Another archive's record, or no restore open, is refused (exit 8) as before."""
-    fresh = stores_loaded(tmp_path, install)
+FINISHED_LINE = ("init: the restore of the data of version 1.3.0 has loaded its stores; no "
+                 "step runs, and restore-stores finishes it")
 
-    def killed(_path):
+
+def open_id(site: backup_env.Site) -> Path:
+    """The folder of the open restore's id, as restore-store-steps mounts it."""
+    return site.backups / layout.RESTORE / restore.OPEN_ID
+
+
+def test_restore_begin_writes_the_open_restore_s_id_alone(tmp_path, install):
+    """Review round 2 of the follow-ups, the High finding: restore-store-steps mounts one
+    folder of the backups volume, .restore/restore_id, holding the archive's SHA-256 alone,
+    0600 in a 0700 folder of this user's; every run of restore-begin writes it, a run that
+    continues the restore too, so a phase one that completes has it."""
+    install.data("1.3.0")
+    assert all(code == 0 for _n, code, _o in install.pre_upgrade())
+    name = "pre-upgrade-1.3.0.tar.zst"
+    fresh = backup_env.Site(tmp_path / "fresh")
+    install.site.copy_archive_to(fresh, name)
+    code, out = fresh.bp("restore", "begin", env={"BP_RESTORE_FILE": name})
+    assert code == 0, out
+    folder = open_id(fresh)
+    sha = archive.read_verified(str(fresh.backups))["sha256"]
+    assert sorted(p.name for p in folder.iterdir()) == ["sha256"]
+    assert (folder / "sha256").read_text() == sha + "\n"
+    assert stat.S_IMODE(folder.lstat().st_mode) & 0o777 == 0o700
+    assert stat.S_IMODE((folder / "sha256").lstat().st_mode) == 0o600
+    assert upgrade.open_restore_id(str(folder)) == sha
+    # A begin killed before it wrote the id: the next run (continuing) writes it.
+    (folder / "sha256").unlink()
+    folder.rmdir()
+    code, out = fresh.bp("restore", "begin", env={"BP_RESTORE_FILE": name})
+    assert code == 0 and "continuing with" in out, out
+    assert upgrade.open_restore_id(str(folder)) == sha
+    # A folder there that is not this user's alone is made anew.
+    os.chmod(folder, 0o777)
+    code, out = fresh.bp("restore", "begin", env={"BP_RESTORE_FILE": name})
+    assert code == 0, out
+    assert stat.S_IMODE(folder.lstat().st_mode) & 0o777 == 0o700
+
+
+def test_the_open_restore_s_id_is_read_only_as_this_user_s_alone(tmp_path):
+    """Review round 2 of the follow-ups, Low 2: the folder and its id are refused unless
+    they are this user's with no group or other write bit; a link, or an id not in the form
+    bp writes, is refused; no folder, or no id in it, is no restore open."""
+    folder = tmp_path / "restore-id"
+    assert upgrade.open_restore_id(str(folder)) is None
+    folder.mkdir(mode=0o700)
+    assert upgrade.open_restore_id(str(folder)) is None
+    (folder / "sha256").write_text(SHA + "\n")
+    os.chmod(folder / "sha256", 0o600)
+    assert upgrade.open_restore_id(str(folder)) == SHA
+    for how in ("folder-group-writable", "id-other-writable", "id-a-link", "id-not-a-sha",
+                "folder-a-link"):
+        if how == "folder-group-writable":
+            os.chmod(folder, 0o770)
+        elif how == "id-other-writable":
+            os.chmod(folder / "sha256", 0o602)
+        elif how == "id-a-link":
+            (folder / "sha256").rename(tmp_path / "real")
+            os.symlink(tmp_path / "real", folder / "sha256")
+        elif how == "id-not-a-sha":
+            (folder / "sha256").write_text("ab\n")
+        else:
+            folder.rename(tmp_path / "real-folder")
+            os.symlink(tmp_path / "real-folder", folder)
+        with pytest.raises(layout.Refused):
+            upgrade.open_restore_id(str(folder))
+        if folder.is_symlink():
+            folder.unlink()
+            (tmp_path / "real-folder").rename(folder)
+        os.chmod(folder, 0o700)
+        if (folder / "sha256").is_symlink():
+            (folder / "sha256").unlink()
+            (tmp_path / "real").rename(folder / "sha256")
+        (folder / "sha256").write_text(SHA + "\n")
+        os.chmod(folder / "sha256", 0o600)
+        assert upgrade.open_restore_id(str(folder)) == SHA, how
+
+
+@pytest.mark.parametrize("kill", ["before-the-rename", "after-the-rename"])
+def test_a_second_phase_killed_at_its_end_is_safe_at_each_point(tmp_path, install, up,
+                                                               monkeypatch, kill):
+    """Review rounds 1 and 2 of the follow-ups: `bp restore stores` records the restore as
+    loaded, then ends it with one rename of .restore (its id inside it goes with it), then
+    removes what it renamed. Killed before the rename, the restore is open with its id:
+    restore-store-steps (init stores-for-restore) sees the archive recorded as loaded in
+    both, runs no step and exits 0, and restore-stores again finishes it. Killed after the
+    rename, no restore is open and no id is there: restore-store-steps refuses (exit 8;
+    in the stack compose cannot mount the folder at all), and what was renamed is removed
+    by the next begin or backup. Another archive's id is refused (exit 8)."""
+    fresh = stores_loaded(tmp_path, install)
+    sha = archive.read_verified(str(fresh.backups))["sha256"]
+    retire, remove = restore._retire, restore.remove_tree
+
+    def killed_retire(_backups):
         raise Killed()
 
-    monkeypatch.setattr(restore, "remove_tree", killed)
+    def killed_remove(path):
+        if restore.CLOSING in os.path.basename(path) and os.path.lexists(path):
+            raise Killed()
+        return remove(path)
+
+    if kill == "before-the-rename":
+        monkeypatch.setattr(restore, "_retire", killed_retire)
+    else:
+        monkeypatch.setattr(restore, "remove_tree", killed_remove)
     with pytest.raises(Killed):
         fresh.bp("restore", "stores")
     monkeypatch.undo()
+    assert (restore._retire, restore.remove_tree) == (retire, remove)
     found = upgrade.restored(str(fresh.state))
-    assert (found.version, found.phase) == ("1.3.0", "loaded")
-    assert (fresh.backups / layout.RESTORE).is_dir()
+    assert (found.version, found.phase, found.sha256) == ("1.3.0", "loaded", sha)
     up.step("10-store.sh")
-    up.env.extra.update(BP_STATE_DIR=str(fresh.state), BP_BACKUPS_DIR=str(fresh.backups))
+    up.env.extra.update(BP_STATE_DIR=str(fresh.state), BP_RESTORE_ID_DIR=str(open_id(fresh)))
 
     def steps():
         return up.env.run(RUNNER, "stores-for-restore")
 
-    # Another archive's sha256 in the state volume: refused, as a finished restore is.
-    upgrade.write_restored(str(fresh.state), "1.3.0", "cd" * 32, "loaded")
-    proc = steps()
-    assert proc.returncode == 8 and "a restore of the data of version 1.3.0" in proc.stderr
-    upgrade.write_restored(str(fresh.state), "1.3.0", found.sha256, "loaded")
-    before = snapshot(tmp_path / "fresh")
-    proc = steps()
-    assert proc.returncode == 0, proc.stderr
-    assert proc.stderr.splitlines() == [
-        "init: the restore of the data of version 1.3.0 has loaded its stores; no step runs, "
-        "and restore-stores finishes it"]
-    assert up.runs("store") == 0 and snapshot(tmp_path / "fresh") == before
-    # First start and init still refuse it: only the restore's own chain finishes it.
-    assert up.env.run(RUNNER, "stores").returncode == 8
-    # restore-stores again: it completes and removes .restore.
-    code, out = fresh.bp("restore", "stores")
-    assert code == 0, out
-    assert "the restore of pre-upgrade-1.3.0.tar.zst is complete: the data of version 1.3.0" \
-        in out
+    if kill == "before-the-rename":
+        assert (fresh.backups / layout.RESTORE).is_dir()
+        assert upgrade.open_restore_id(str(open_id(fresh))) == sha
+        # Another archive's id: refused, as a finished restore is.
+        (open_id(fresh) / "sha256").write_text("cd" * 32 + "\n")
+        proc = steps()
+        assert proc.returncode == 8 and "a restore of the data of version 1.3.0" in proc.stderr
+        (open_id(fresh) / "sha256").write_text(sha + "\n")
+        before = snapshot(tmp_path / "fresh")
+        proc = steps()
+        assert proc.returncode == 0, proc.stderr
+        assert proc.stderr.splitlines() == [FINISHED_LINE]
+        assert up.runs("store") == 0 and snapshot(tmp_path / "fresh") == before
+        # First start still refuses it: only the restore's own chain finishes it.
+        assert up.env.run(RUNNER, "stores").returncode == 8
+        code, out = fresh.bp("restore", "stores")
+        assert code == 0, out
+        assert ("the restore of pre-upgrade-1.3.0.tar.zst is complete: the data of version "
+                "1.3.0") in out
+    else:
+        trash = [p.name for p in fresh.backups.iterdir() if p.name.startswith(restore.CLOSING)]
+        assert len(trash) == 1, trash
+        code, out = fresh.bp("restore", "stores")
+        assert code == 2 and "no restore is open" in out, out
+        assert archive.clear_leftovers(str(fresh.backups)) == trash
+    # Either way: no restore open, no id, nothing renamed left; a rerun is refused.
     assert not (fresh.backups / layout.RESTORE).exists()
+    assert not [p for p in fresh.backups.iterdir() if p.name.startswith(restore.CLOSING)]
     assert upgrade.restored(str(fresh.state)).phase == "loaded"
-    # With no restore open, a rerun of the steps is refused again (exit 8).
     proc = steps()
     assert proc.returncode == 8 and "a restore of the data of version 1.3.0" in proc.stderr
     assert up.runs("store") == 0
+
+
+def test_a_close_killed_after_its_rename_is_cleared_by_the_next_begin(tmp_path, install,
+                                                                      monkeypatch):
+    """What a close killed after its rename leaves (.restore.tmp.<pid>, with the unpacked
+    parts) is removed by the next restore-begin before anything else."""
+    fresh = stores_loaded(tmp_path, install)
+    remove = restore.remove_tree
+
+    def killed_remove(path):
+        if restore.CLOSING in os.path.basename(path) and os.path.lexists(path):
+            raise Killed()
+        return remove(path)
+
+    monkeypatch.setattr(restore, "remove_tree", killed_remove)
+    with pytest.raises(Killed):
+        fresh.bp("restore", "stores")
+    monkeypatch.undo()
+    assert [p for p in fresh.backups.iterdir() if p.name.startswith(restore.CLOSING)]
+    fresh.bp("restore", "begin", env={"BP_RESTORE_FILE": "pre-upgrade-1.3.0.tar.zst"})
+    assert not [p for p in fresh.backups.iterdir() if p.name.startswith(restore.CLOSING)]
 
 
 @pytest.mark.parametrize("pid", ["1", "4194304"])

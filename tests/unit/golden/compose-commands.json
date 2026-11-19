@@ -4204,8 +4204,11 @@
         {
           "read_only": true,
           "source": "backups",
-          "target": "/backups",
-          "type": "volume"
+          "target": "/restore-id",
+          "type": "volume",
+          "volume": {
+            "subpath": ".restore/restore_id"
+          }
         }
       ]
     },

@@ -1586,6 +1586,23 @@ def _required_chain(spec: dict[str, dict], name: str) -> set[str]:
     return chain
 
 
+# The one part of the backups volume restore-store-steps mounts (bpbackup.restore.OPEN_ID).
+STORE_STEPS_BACKUPS = {"type": "volume", "source": "backups", "target": "/restore-id",
+                       "read_only": True, "volume": {"subpath": ".restore/restore_id"}}
+
+
+def store_steps_backups_violations(spec: dict) -> list[str]:
+    """restore-store-steps mounts exactly one part of the backups volume: the folder of
+    the open restore's id, read-only, by subpath; no other mount of that volume, and no
+    other way in (a bind of a host path, an option that widens it)."""
+    mounts = [v for v in spec.get("volumes") or [] if v.get("source") == "backups"
+              or v.get("type") != "volume"]
+    if mounts != [STORE_STEPS_BACKUPS]:
+        return [f"{RESTORE_STORE_STEPS} mounts of the backups volume {mounts!r}, not "
+                f"{STORE_STEPS_BACKUPS!r} alone"]
+    return []
+
+
 def restore_chain_violations(cfg: dict) -> list[str]:
     """On the tools profile's model: the restore's second phase reaches pre-init, the two
     stores and restore-store-steps, and neither init nor anything that waits for it;
@@ -1608,13 +1625,14 @@ def restore_chain_violations(cfg: dict) -> list[str]:
     for key in sorted((set(twin) | set(first)) - own):
         if twin.get(key) != first.get(key):
             out.append(f"{RESTORE_STORE_STEPS}'s {key} is not firststart's")
-    # Its mounts are firststart's and the backups volume, read-only (review round 1 of the
-    # follow-ups, finding 2: the record of the restore open there).
-    backups = {"type": "volume", "source": "backups", "target": "/backups", "read_only": True}
-    if [v for v in twin.get("volumes") or [] if v != backups] != first.get("volumes") or \
-            [{k: v.get(k) for k in backups} for v in twin.get("volumes") or []
-             if v.get("source") == "backups"] != [backups]:
+    # Its mounts are firststart's and, of the backups volume, the folder of the open
+    # restore's id alone, read-only, by subpath (review round 1 of the follow-ups, finding
+    # 2; round 2, the High finding: never the whole volume, whose archives and unpacked
+    # secrets are 7000's own).
+    if [v for v in twin.get("volumes") or [] if v.get("source") != "backups"] \
+            != first.get("volumes"):
         out.append(f"{RESTORE_STORE_STEPS} mounts {twin.get('volumes')!r}")
+    out += store_steps_backups_violations(twin)
     if twin.get("command") != ["stores-for-restore"] or first.get("command") != ["stores"]:
         out.append(f"{RESTORE_STORE_STEPS} runs {twin.get('command')!r}")
     if twin.get("profiles") != [TOOLS_PROFILE]:
@@ -1639,8 +1657,8 @@ RESTORE_CHAIN_MUTANTS = [
      "  # Qdrant's snapshots"),
     # restore-store-steps waits for init.
     ("store-steps-wait-for-init",
-     "target: /backups, read_only: true}\n    depends_on:\n      <<: *after-pre-init\n",
-     "target: /backups, read_only: true}\n    depends_on:\n      <<: *after-init\n"),
+     "subpath: .restore/restore_id}}\n    depends_on:\n      <<: *after-pre-init\n",
+     "subpath: .restore/restore_id}}\n    depends_on:\n      <<: *after-init\n"),
     # restore-store-steps runs the plain store steps (which would migrate older data).
     ("store-steps-run-stores", 'command: ["stores-for-restore"]', 'command: ["stores"]'),
     # restore-store-steps gains a group firststart does not have.
@@ -1648,9 +1666,20 @@ RESTORE_CHAIN_MUTANTS = [
      "    command: [\"stores-for-restore\"]\n",
      "    command: [\"stores-for-restore\"]\n    group_add: [\"7020\"]\n"),
     # restore-store-steps writes the backups volume.
-    ("store-steps-write-the-backups",
-     "      - {type: volume, source: backups, target: /backups, read_only: true}\n",
-     "      - {type: volume, source: backups, target: /backups}\n"),
+    ("store-steps-write-the-id",
+     "target: /restore-id, read_only: true, volume:",
+     "target: /restore-id, volume:"),
+    # Review round 2 of the follow-ups, the High finding: the whole backups volume.
+    ("store-steps-mount-the-backups",
+     "target: /restore-id, read_only: true, volume: {subpath: .restore/restore_id}}",
+     "target: /backups, read_only: true}"),
+    ("store-steps-mount-all-of-restore",
+     "volume: {subpath: .restore/restore_id}}",
+     "volume: {subpath: .restore}}"),
+    ("store-steps-mount-a-second-part",
+     "volume: {subpath: .restore/restore_id}}\n",
+     "volume: {subpath: .restore/restore_id}}\n"
+     "      - {type: volume, source: backups, target: /backups, read_only: true}\n"),
     # A long-running service waits for pre-init, not init.
     ("valkey-waits-for-pre-init",
      "    depends_on:\n      <<: *after-init\n    healthcheck:\n      <<: *health\n"
@@ -2657,3 +2686,18 @@ def test_rules_hold_on_compose_yaml(rule):
 @pytest.mark.parametrize("old, new, rule", [m[1:] for m in MUTANTS], ids=[m[0] for m in MUTANTS])
 def test_rule_kills_mutant(tmp_path, old, new, rule):
     assert RULES[rule](*mutant_models(tmp_path, old, new)) != []
+
+
+# Review round 2 of the Task 8.1 follow-ups, the High finding: restore-store-steps runs as
+# 7000, the owner of every archive and of the secrets a restore unpacks into .restore, so of
+# the backups volume it mounts the folder of the open restore's id alone.
+def test_restore_store_steps_mounts_no_other_part_of_the_backups_volume():
+    spec = services(config(str(REPO_ROOT / "compose.yaml"),
+                           COMPOSE_PROFILES=TOOLS_PROFILE))[RESTORE_STORE_STEPS]
+    assert store_steps_backups_violations(spec) == []
+    others = [v for v in spec["volumes"] if v.get("source") != "backups"]
+    whole = {"type": "volume", "source": "backups", "target": "/backups", "read_only": True}
+    for volumes in (others + [whole], spec["volumes"] + [whole], others,
+                    others + [{**STORE_STEPS_BACKUPS, "volume": {"subpath": ".restore"}}],
+                    others + [{**STORE_STEPS_BACKUPS, "read_only": False}]):
+        assert store_steps_backups_violations({**spec, "volumes": volumes}) != [], volumes

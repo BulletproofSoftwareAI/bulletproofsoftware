@@ -41,12 +41,13 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import time
 from typing import Callable
 
-from . import archive, files, qdrant
-from .layout import (RESTORE, TOOLS, WAITED, BpError, Refused, is_temporary, remove_tree,
-                     write_atomic)
+from . import archive, files, qdrant, upgrade
+from .layout import (MODE_PRIVATE_DIR, MODE_PRIVATE_PART, RESTORE, TOOLS, WAITED, BpError,
+                     Refused, is_temporary, remove_tree, write_atomic)
 from .table import FILE_KINDS, STORE_KINDS, Row
 
 FRESH, REFUSED_MARK, DONE = ".fresh", ".refused", ".done"
@@ -55,6 +56,16 @@ PHASE_ONE = "files.done"
 TARGET_MARK = "@"
 WAIT_S = 600.0
 POLL_S = 0.2
+# The open restore's id (review round 2 of the Task 8.1 follow-ups, the High finding):
+# .restore/<OPEN_ID>/<OPEN_ID_FILE> holds the archive's SHA-256 alone, 0600 in a 0700
+# folder of user 7000. restore-store-steps mounts that folder alone, read-only, by
+# subpath; it sees nothing else of the backups volume. The id is inside .restore, so it
+# goes when .restore goes, in one rename (close). Not a service name (table.NAME).
+OPEN_ID = "restore_id"
+OPEN_ID_FILE = upgrade.OPEN_ID_FILE
+# What close renames .restore to before it removes it; a kill leaves it, and the next
+# begin, close or backup (archive.clear_leftovers: a dot-name with .tmp.) removes it.
+CLOSING = RESTORE + ".tmp."
 
 
 def _mark(backups: str, name: str) -> str:
@@ -92,12 +103,53 @@ def _parts_intact(backups: str, record: dict) -> bool:
     return True
 
 
+def write_open_id(backups: str, sha256: str) -> None:
+    """Write the open restore's id into .restore/OPEN_ID (see above), the folder made anew
+    unless it is already this user's folder, 0700. Every run of restore-begin writes it, so
+    a phase one that completes has it, whatever run of begin was killed before."""
+    folder = os.path.join(backups, RESTORE, OPEN_ID)
+    try:
+        info = os.lstat(folder)
+    except FileNotFoundError:
+        info = None
+    if info is None or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
+        remove_tree(folder)
+        os.mkdir(folder, 0o700)
+    os.chmod(folder, MODE_PRIVATE_DIR)
+    write_atomic(folder, OPEN_ID_FILE, (sha256 + "\n").encode("ascii"), MODE_PRIVATE_PART)
+
+
+def _retire(backups: str) -> str:
+    """Rename .restore out of the way in one step (the id goes with it); returns the new
+    path. A kill after this leaves no open restore, only a folder to remove."""
+    trash = os.path.join(backups, f"{CLOSING}{os.getpid()}")
+    remove_tree(trash)
+    os.rename(os.path.join(backups, RESTORE), trash)
+    return trash
+
+
+def clear_closed(backups: str) -> list[str]:
+    """Remove what a close that was killed left (CLOSING<pid>); returns the names."""
+    removed = []
+    for name in sorted(os.listdir(backups)):
+        if name.startswith(CLOSING) and name[len(CLOSING):].isdigit():
+            remove_tree(os.path.join(backups, name))
+            removed.append(name)
+    return removed
+
+
+def close(backups: str) -> None:
+    """Remove .restore: renamed first, then removed (see _retire)."""
+    remove_tree(_retire(backups))
+
+
 def begin(backups: str, name: str, version: str, rows: list[Row]) -> tuple[dict, bool]:
     """Open the restore of the archive ``name``: (its record, whether an earlier run of
     the same restore is being continued). A restore of the same archive (same SHA-256)
     whose unpacked parts are intact is continued; anything else in .restore is removed and
     the archive is checked and unpacked anew."""
     path = archive.archive_path(backups, name)
+    clear_closed(backups)
     try:
         previous = archive.read_verified(backups)
     except BpError:
@@ -117,8 +169,11 @@ def begin(backups: str, name: str, version: str, rows: list[Row]) -> tuple[dict,
                     entry.endswith(FRESH) and not _has(backups, PHASE_ONE))
                 if stale or (is_temporary(entry) and ".tmp." in entry):
                     remove_tree(os.path.join(folder, entry))
+            write_open_id(backups, previous["sha256"])
             return previous, True
-    return archive.unpack(backups, name, version, rows), False
+    record = archive.unpack(backups, name, version, rows)
+    write_open_id(backups, record["sha256"])
+    return record, False
 
 
 def _wait_for_all(backups: str, row: Row, rows: list[Row], wait_s: float,
@@ -324,5 +379,9 @@ def finish_stores(backups: str, rows: list[Row],
         raise BpError(f"the restore is not complete for: {', '.join(missing)}")
     if on_complete is not None:
         on_complete(record)
-    remove_tree(os.path.join(backups, RESTORE))
+    # One rename ends the restore, its id with it (review round 2 of the follow-ups): a
+    # kill before it leaves the restore open with its id, which a rerun finishes; a kill
+    # after it leaves no open restore, and the folder is removed by the next run.
+    close(backups)
+    clear_closed(backups)
     return {"archive": record["archive"], "sha256": record["sha256"], "stores": store_rows}

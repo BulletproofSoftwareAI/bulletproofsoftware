@@ -113,7 +113,9 @@ def test_parts_are_0640_in_a_setgid_folder_while_a_run_is_open(site, fresh):
     for part in unpacked.iterdir():
         if not part.is_dir():
             continue
-        private = part.name == "init"
+        # The secrets part, and the open restore's id (review round 2 of the Task 8.1
+        # follow-ups: restore-store-steps mounts that folder alone), are 7000's alone.
+        private = part.name in ("init", restore.OPEN_ID)
         assert mode(part) == (0o700 if private else 0o2770), part.name
         assert {mode(p) for p in part.iterdir()} == {0o600 if private else 0o640}, part.name
     assert (unpacked / "init").is_dir()

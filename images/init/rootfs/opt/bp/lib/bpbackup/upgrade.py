@@ -91,6 +91,8 @@ STATE = "/state"
 VERSION_NAME = "version"
 EVIDENCE_DIR = "pre-upgrade"
 RESTORED_NAME = "restored"
+# The file of the open restore's id in its folder (bpbackup.restore.OPEN_ID_FILE).
+OPEN_ID_FILE = "sha256"
 # The state volume's entries that the fingerprint checks by owner and mode (see above).
 FIRSTSTART_DIR = "firststart"
 FIRSTSTART_LOG = ("firststart", "log")
@@ -268,6 +270,31 @@ def remove_restored_leftovers(state: str) -> list[str]:
             continue
         removed.append(name)
     return removed
+
+
+def open_restore_id(folder: str, uid: int | None = None) -> str | None:
+    """The SHA-256 of the archive whose restore is open, from the folder of its id that
+    restore-store-steps mounts read-only (bpbackup.restore.OPEN_ID); None when there is no
+    such folder or no id in it (no restore open). Refused: a folder or file that is not
+    this user's alone (_owned), a link, an id not in the form bp writes. Review round 2 of
+    the follow-ups: the High finding (the mount) and Low 2 (the owner and mode)."""
+    try:
+        info = os.lstat(folder)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise Refused(f"the folder of the open restore's id {folder} cannot be read: "
+                      f"{exc.strerror or exc.__class__.__name__}") from None
+    if not stat.S_ISDIR(info.st_mode):
+        raise Refused(f"the folder of the open restore's id {folder} is not a directory")
+    _owned(info, folder, "the folder of the open restore's id", uid)
+    text = _read_line(os.path.join(folder, OPEN_ID_FILE), "the open restore's id", uid)
+    if text is None:
+        return None
+    if not SHA256.fullmatch(text):
+        raise Refused(f"the open restore's id in {folder} is not in the form bp restore "
+                      f"writes")
+    return text
 
 
 def standing(image: str, state: str = STATE, uid: int | None = None) -> tuple[str, str | None]:

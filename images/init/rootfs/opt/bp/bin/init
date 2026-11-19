@@ -57,9 +57,10 @@
 #   older data loading its stores) or at this image's version (a rerun of a killed second
 #   phase); older data is refused, exit 8, before anything is changed: it is upgraded by the
 #   upgrade command, through init's gate, never here. A restore of older data recorded as
-#   loaded whose archive is still the one open in the backups volume (BP_BACKUPS_DIR/
-#   .restore: a second phase killed before it removed it) runs no step and exits 0, so that
-#   running restore-stores again finishes it; any other loaded restore is refused, exit 8.
+#   loaded whose archive is still the one open in the backups volume (its id, the
+#   SHA-256 alone, in BP_RESTORE_ID_DIR: a second phase killed before it removed
+#   .restore) runs no step and exits 0, so that running restore-stores again finishes
+#   it; any other loaded restore is refused, exit 8.
 #
 # The store modes take an exclusive lock first, a flock on <state>/.lock held through an
 # open descriptor until the runner exits (the kernel releases it, also after a kill): a
@@ -129,8 +130,9 @@
 #                      a missing one means the volume is not mounted) and
 #                      /mnt/volumes/state, read-only, for init and init early (absent:
 #                      no version)
-#   BP_BACKUPS_DIR     `stores-for-restore` only: the backups volume, default /backups
-#                      (read-only), for the record of the restore open there
+#   BP_RESTORE_ID_DIR  `stores-for-restore` only: the folder of the open restore's id,
+#                      default /restore-id (read-only: the backups volume's
+#                      .restore/restore_id alone, by subpath; nothing else of it)
 #   BP_VOLUMES_DIR     init only: where the archive's file volumes are mounted, default
 #                      /mnt/volumes (read-only), for the record's fingerprint
 #   BP_MIGRATIONS_DIR  the store modes only: the migrations, default
@@ -673,7 +675,7 @@ stores_gate() {
       # A second phase killed after it recorded the restore as loaded and before it removed
       # the backups volume's .restore (review round 1 of the follow-ups, finding 2): its
       # stores are loaded, and running restore-stores again only has to finish it.
-      finished=$("$PYTHON" -I "$VERSION_TOOL" restore-finished "$STATE" "$BACKUPS" </dev/null)
+      finished=$("$PYTHON" -I "$VERSION_TOOL" restore-finished "$STATE" "$RESTORE_ID" </dev/null)
       frc=$?
       if [ "$frc" -ne 0 ]; then
         exit 7
@@ -698,7 +700,7 @@ run_stores() {
   trap 'exit 143' TERM
   trap 'exit 129' HUP
   STATE=${BP_STATE_DIR:-/state}
-  BACKUPS=${BP_BACKUPS_DIR:-/backups}
+  RESTORE_ID=${BP_RESTORE_ID_DIR:-/restore-id}
   while [ "$STATE" != / ] && [ "${STATE%/}" != "$STATE" ]; do
     STATE=${STATE%/}
   done
