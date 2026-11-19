@@ -10,6 +10,7 @@ in the init image in tests/container/test_upgrade.py.
 
 from __future__ import annotations
 
+import io
 import os
 import re
 import stat
@@ -33,7 +34,8 @@ MIGRATIONS = LIB / "migrations"
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(LIB))
 
-from bpbackup import layout, upgrade  # noqa: E402
+import backup_env  # noqa: E402
+from bpbackup import archive, cli, layout, upgrade  # noqa: E402
 
 SHA = "ab" * 32
 MIGRATION_LOG = re.compile(rf"^{TIME} ([a-z0-9][a-z0-9-]*|-) "
@@ -550,3 +552,132 @@ def test_the_shipped_migrations_are_a_documented_empty_set_in_lock_order():
 def test_the_version_tool_is_executable_python_on_the_image_interpreter():
     text = VERSION_TOOL.read_text()
     assert text.startswith("#!/usr/bin/python3 -I\n") and os.access(VERSION_TOOL, os.X_OK)
+
+
+# --- bp upgrade: the Task 8.2 exporters, unattended, before first start ----------------
+
+
+class Install:
+    """A backup site (tests/unit/backup_env.py) with the state volume first start keeps."""
+
+    def __init__(self, root: Path, version: str = backup_env.VERSION):
+        self.site = backup_env.Site(root, version=version)
+        self.site.seed()
+        self.state = root / "state"
+        self.state.mkdir()
+
+    def bp(self, *args: str) -> tuple[int, str]:
+        out = io.StringIO()
+        ctx = self.site.ctx()
+        ctx.state = str(self.state)
+        ctx.stdout = ctx.stderr = out
+        return cli.main(["bp", *args], ctx), out.getvalue()
+
+    def data(self, version: str) -> None:
+        (self.state / "version").write_text(version + "\n")
+
+    def pre_upgrade(self) -> list[tuple[str, int, str]]:
+        """The chain compose runs with the profile upgrade: pre-upgrade-begin, every
+        pre-upgrade-<row> (the Postgres one as backup_env writes its part), pre-upgrade."""
+        done = [("begin", *self.bp("upgrade", "begin"))]
+        assert done[0][1] == 0, done
+        skip = archive.skipped(str(self.site.backups))
+        for row in self.site.rows:
+            if row.saved and row.kind != "pg-dump":
+                done.append((row.service, *self.bp("export", row.service)))
+        if not skip:
+            self.site.postgres_part()
+        done.append(("backup", *self.bp("upgrade", "backup")))
+        return done
+
+    def close(self) -> None:
+        if self.site.live is not None:
+            self.site.live.close()
+
+
+@pytest.fixture
+def install(tmp_path):
+    made = Install(tmp_path / "a")
+    yield made
+    made.close()
+
+
+def test_older_data_is_backed_up_as_pre_upgrade_old_and_recorded_for_first_start(install):
+    install.data("1.3.0")
+    steps = install.pre_upgrade()
+    assert all(code == 0 for _name, code, _out in steps), steps
+    assert "bp upgrade: started pre-upgrade-1.3.0: the data of version 1.3.0, before the " \
+           "upgrade to 1.4.0" in steps[0][2]
+    out = steps[-1][2]
+    assert "bp upgrade: wrote pre-upgrade-1.3.0.tar.zst (" in out
+    sha = re.search(r"bp upgrade: sha256 ([0-9a-f]{64})\n", out).group(1)
+    manifest, _members = backup_env.read_archive(install.site.backups / "pre-upgrade-1.3.0.tar.zst")
+    # The manifest names the data's version: version 1.3.0 restores it.
+    assert (manifest["name"], manifest["version"]) == ("pre-upgrade-1.3.0", "1.3.0")
+    assert upgrade.evidence(str(install.state), "1.3.0") == ("pre-upgrade-1.3.0.tar.zst", sha)
+    assert not (install.site.backups / layout.STAGING).exists()
+    # The same command again (a migration failed, the owner reruns it): the backup of this
+    # data before any migration is the one already made; nothing is saved again.
+    again = install.pre_upgrade()
+    assert all(code == 0 for _name, code, _out in again), again
+    assert "nothing to back up before this start: the data of version 1.3.0 was backed up " \
+           "for this upgrade already, as pre-upgrade-1.3.0.tar.zst" in again[0][2]
+    assert "no archive was written" in again[-1][2]
+    assert sorted(p.name for p in install.site.backups.iterdir()) == ["pre-upgrade-1.3.0.tar.zst"]
+
+
+@pytest.mark.parametrize("data, why", [
+    (None, "no version is recorded: a new install, or a restore"),
+    ("1.4.0", "the data is at this image's version, 1.4.0")])
+def test_nothing_is_backed_up_without_an_upgrade(install, data, why):
+    if data is not None:
+        install.data(data)
+    steps = install.pre_upgrade()
+    assert all(code == 0 for _name, code, _out in steps), steps
+    assert f"bp upgrade: nothing to back up before this start: {why}" in steps[0][2]
+    assert all("nothing to do" in out for name, _c, out in steps[1:-1]), steps
+    assert list(install.site.backups.iterdir()) == []
+    assert not (install.state / "pre-upgrade").exists()
+
+
+def test_newer_data_is_not_backed_up_and_a_taken_name_is_never_overwritten(install):
+    install.data("1.5.0")
+    code, out = install.bp("upgrade", "begin")
+    assert code == 3 and "newer than this image (1.4.0); nothing was backed up" in out
+    assert list(install.site.backups.iterdir()) == []
+    install.data("1.3.0")
+    taken = install.site.backups / "pre-upgrade-1.3.0.tar.zst"
+    taken.write_bytes(b"an archive of an earlier upgrade")
+    steps = install.pre_upgrade()
+    assert all(code == 0 for _name, code, _out in steps), steps
+    stamped = f"pre-upgrade-1.3.0-{layout.utc_stamp(backup_env.NOW)}.tar.zst"
+    assert upgrade.evidence(str(install.state), "1.3.0")[0] == stamped
+    assert taken.read_bytes() == b"an archive of an earlier upgrade"
+
+
+def test_the_pre_upgrade_assembler_only_finishes_a_pre_upgrade_run(install):
+    install.data("1.3.0")
+    code, out = install.site.bp("backup", "begin")
+    assert code == 0, out
+    code, out = install.bp("upgrade", "backup")
+    assert code == 2 and "not one opened for an upgrade" in out
+    assert not (install.state / "pre-upgrade").exists()
+
+
+def test_restore_takes_only_an_archive_of_its_own_version(tmp_path, install):
+    """An archive of an older version is refused (the restored state records the image's
+    version, so its data would never be migrated); the version that wrote it restores it."""
+    install.data("1.3.0")
+    assert all(code == 0 for _n, code, _o in install.pre_upgrade())
+    name = "pre-upgrade-1.3.0.tar.zst"
+    newer = backup_env.Site(tmp_path / "newer")
+    install.site.copy_archive_to(newer, name)
+    code, out = newer.bp("restore", "begin", env={"BP_RESTORE_FILE": name})
+    assert code == 3, out
+    assert ("the archive was written by version 1.3.0, which is older than this image "
+            "(1.4.0); restore it with version 1.3.0, then upgrade") in out
+    assert not (newer.backups / layout.RESTORE).exists()
+    same = backup_env.Site(tmp_path / "same", version="1.3.0")
+    install.site.copy_archive_to(same, name)
+    same.restore(name)
+    assert same.rows_of_events() == install.site.rows_of_events()

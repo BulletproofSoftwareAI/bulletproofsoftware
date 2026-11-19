@@ -461,6 +461,10 @@ def hostile_archives() -> list[tuple[str, bytes, str]]:
         ("newer-major", packed([("parts/home/x.bin", b"12345")],
                                manifest_for(GOOD, version="2.0.0-rc.1")),
          "is newer than this image"),
+        # Task 8.1: a restore does not migrate, so an older archive is refused too.
+        ("older-version", packed([("parts/home/x.bin", b"12345")],
+                                 manifest_for(GOOD, version="1.4.0-rc.1")),
+         "written by version 1.4.0-rc.1, which is older than this image (1.4.0)"),
         ("no-version", packed([("parts/home/x.bin", b"12345")],
                               manifest_for(GOOD, version="latest")), "no usable version"),
         ("other-format", packed([], {**good, "format": "bp-backup/2"}),

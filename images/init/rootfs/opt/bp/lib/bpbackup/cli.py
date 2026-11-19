@@ -9,6 +9,8 @@ What the owner runs (README, docs/backup.md), each a compose one-shot of the too
   archives  docker compose --env-file images.lock --profile tools run --rm -T archive
               list | get <a> | put <a>
   doctor    docker compose --env-file images.lock --profile tools run --rm doctor
+  upgrade   docker compose --env-file images.lock --profile upgrade up -d (Task 8.1): the
+            whole stack, after a backup of data that is older than the images
 
 Every command it prints for the owner is built on layout.COMPOSE and layout.TOOLS, so it
 can be typed as it stands (review 1, finding 8).
@@ -27,6 +29,10 @@ and what those one-shots and the ones they depend on run:
   bp archive list | get <name> | put <name>
   bp doctor
   bp version
+  bp upgrade begin         open the pre-upgrade run when the data in /state is older than
+                           this image, else a run with nothing to do (pre-upgrade-begin)
+  bp upgrade backup        make pre-upgrade-<old>.tar.zst from the parts, then record it in
+                           /state/pre-upgrade/<old> for first start (pre-upgrade)
 
 bp status is not here: the lights and their collector live in the home app, so it runs in
 bphome's container (docker compose --env-file images.lock exec -T bphome
@@ -34,7 +40,7 @@ bphome's container (docker compose --env-file images.lock exec -T bphome
 
 Environment, read only where named: BP_RESTORE_FILE (restore begin: the archive's file
 name); BP_BACKUP_NAME and BP_BACKUP_SKIP=1 (backup begin: an unattended run's archive name,
-and a run with nothing to do; Task 8.1 uses both). No value that is secret is read from the
+and a run with nothing to do). No value that is secret is read from the
 environment or the command line, and none is printed.
 
 Exit codes: 0 done; 1 failed; 2 not called as the usage says, or out of order; 3 refused
@@ -51,16 +57,16 @@ import time
 from dataclasses import dataclass, field
 from typing import BinaryIO, Callable, Mapping, TextIO
 
-from . import archive, doctor, files, qdrant, restore, table
-from .layout import (BACKUPS, COMPOSE, TOOLS, USAGE, VERSION_FILE, BpError, part_modes,
-                     read_version, utc_text, volume_path)
+from . import archive, doctor, files, qdrant, restore, table, upgrade
+from .layout import (BACKUPS, COMPOSE, SUFFIX, TOOLS, USAGE, VERSION_FILE, BpError, Refused,
+                     part_modes, read_version, utc_stamp, utc_text, volume_path)
 from .table import FILE_KINDS
 
 PROG = "bp"
 USAGE_TEXT = (
     "usage: bp backup [begin] | export <service> | restore [begin | stores] | "
     "import <service> | import-store <service> | archive list | archive get <name> | "
-    "archive put <name> | doctor | version")
+    "archive put <name> | doctor | version | upgrade begin | upgrade backup")
 STATUS_HINT = ("bp status runs in the home app's container, where the lights are: "
                + doctor.STATUS_LINE)
 SECRET_NOTE = ("the archive holds every secret of this install and is not encrypted; it is "
@@ -76,6 +82,7 @@ class Context:
     backups: str = BACKUPS
     table: str = table.TABLE
     version_file: str = VERSION_FILE
+    state: str = upgrade.STATE
     volume: Callable[[str], str] = volume_path
     env: Mapping[str, str] = field(default_factory=lambda: os.environ)
     stdout: TextIO = field(default_factory=lambda: sys.stdout)
@@ -122,6 +129,68 @@ def _backup_begin(ctx: Context, say) -> int:
         return 0
     say(f"started {run['name']} (version {version}); to save: "
         f"{_rows_text([r for r in rows if r.saved])}")
+    return 0
+
+
+def _upgrade_begin(ctx: Context, say) -> int:
+    """Task 8.1, before first start: when the data is older than this image and no backup
+    of it was recorded for the upgrade, open the run pre-upgrade-<old> (its manifest names
+    the data's version, so the version that wrote the data can restore it); otherwise open
+    a run with nothing to do, so every exporter and the assembler end at once."""
+    rows = table.load(ctx.table)
+    image = read_version(ctx.version_file)
+    data = upgrade.data_version(ctx.state)
+    rel = upgrade.relation(image, data)
+    now = ctx.clock()
+    if rel == "newer":
+        raise Refused(f"the data of this install was written by version {data}, which is "
+                      f"newer than this image ({image}); nothing was backed up")
+    if rel == "older":
+        found = upgrade.evidence(ctx.state, data)
+        if found is None:
+            name = f"pre-upgrade-{data}"
+            if os.path.lexists(os.path.join(ctx.backups, name + SUFFIX)):
+                # An archive of an earlier upgrade from the same version (an install that
+                # was restored since): never overwritten, so this one carries the time too.
+                name = f"{name}-{utc_stamp(now)}"
+            run = archive.begin(ctx.backups, data, now, name)
+            _say_removed(run, say)
+            say(f"started {name}: the data of version {data}, before the upgrade to "
+                f"{image}; to save: {_rows_text([r for r in rows if r.saved])}")
+            return 0
+        why = (f"the data of version {data} was backed up for this upgrade already, as "
+               f"{found[0]}")
+    elif rel == "same":
+        why = f"the data is at this image's version, {image}"
+    else:
+        why = "no version is recorded: a new install, or a restore"
+    run = archive.begin(ctx.backups, image, now, None, True)
+    _say_removed(run, say)
+    say(f"nothing to back up before this start: {why}")
+    return 0
+
+
+def _upgrade_backup(ctx: Context, say) -> int:
+    """Task 8.1: the archive of a pre-upgrade run, then its record in /state, which first
+    start needs before it migrates anything. A run with nothing to do ends here."""
+    rows = table.load(ctx.table)
+    run = archive.read_run(ctx.backups)
+    _say_removed(run, say)
+    if archive.skipped(ctx.backups):
+        archive.clear_leftovers(ctx.backups)
+        say("nothing to back up before this start; no archive was written")
+        return 0
+    if not run["name"].startswith("pre-upgrade-"):
+        raise BpError(f"the open backup run is {run['name']}, not one opened for an upgrade; "
+                      f"start the upgrade again: {COMPOSE} --profile upgrade up -d", USAGE)
+    with archive.hold_run(ctx.backups):
+        made = archive.assemble(ctx.backups, rows)
+    upgrade.write_evidence(ctx.state, run["version"], made["name"], made["sha256"])
+    say(f"wrote {made['name']} ({made['size']} bytes) to the backups volume: the data of "
+        f"version {run['version']}, before the upgrade")
+    say(f"sha256 {made['sha256']}")
+    say(f"saved: {_rows_text([r for r in rows if r.saved])}")
+    say(SECRET_NOTE)
     return 0
 
 
@@ -271,6 +340,10 @@ def main(argv: list[str], ctx: Context | None = None) -> int:
     try:
         if args == ["backup", "begin"]:
             return _backup_begin(ctx, say)
+        if args == ["upgrade", "begin"]:
+            return _upgrade_begin(ctx, say)
+        if args == ["upgrade", "backup"]:
+            return _upgrade_backup(ctx, say)
         if args == ["backup"]:
             return _backup(ctx, say)
         if len(args) == 2 and args[0] == "export":

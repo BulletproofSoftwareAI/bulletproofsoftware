@@ -20,7 +20,9 @@ cut off as soon as it has given more bytes than the manifest accounts for, so a 
 expands without end is refused early. Every member must be a regular file the manifest
 lists, in its order, with its size; each is hashed while it is written to <backups>/.restore,
 and one wrong hash removes everything that was unpacked. An archive written by a newer
-version than this image is refused: this image does not know what that version saved.
+version than this image is refused: this image does not know what that version saved. So
+is one written by an older version (Task 8.1): a restore does not migrate, so the version
+that wrote an archive restores it, and the install is upgraded from there.
 """
 
 from __future__ import annotations
@@ -459,11 +461,19 @@ def check_manifest(manifest: object, version: str) -> dict:
     theirs = manifest.get("version")
     try:
         newer = version_key(theirs) > version_key(version)
+        older = version_key(theirs) < version_key(version)
     except (ValueError, TypeError, AttributeError):
         raise Refused("the archive's manifest names no usable version") from None
     if newer:
         raise Refused(f"the archive was written by version {theirs}, which is newer than this "
                       f"image ({version}); restore it with that version or a later one")
+    # Task 8.1: the state volume is not in an archive, so a restore records this image's
+    # version for the data. Data of an older version would then never be migrated: it is
+    # restored by the version that wrote it, and upgraded from there.
+    if older:
+        raise Refused(f"the archive was written by version {theirs}, which is older than this "
+                      f"image ({version}); restore it with version {theirs}, then upgrade "
+                      f"(docs/backup.md, \"Upgrades\")")
     # bp restore prints it: only the form utc_text writes, never the maker's own text.
     created = manifest.get("created")
     if type(created) is not str or not UTC_TEXT.fullmatch(created):
