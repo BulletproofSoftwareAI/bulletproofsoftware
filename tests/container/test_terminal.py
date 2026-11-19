@@ -132,6 +132,44 @@ def verdict(stack) -> dict:
     return json.loads(proc.stdout)["services"][0]
 
 
+def test_terminal_volumes_are_bps_on_a_fresh_stack(stack):
+    """Since m38-s44's fix the -workspace image has no /data/claude (its build check fails if it
+    has one), so on a fresh stack, with the root file system read-only, the claude-config
+    volume's mount point comes from Docker and its owner and mode from init's volume-owners row
+    alone: both of the terminal's volumes must be bp's, 7400:7400 0700, real directories, and
+    bp must be able to write in them."""
+    stack.wait_healthy()
+    proc = stack.exec(SERVICE, ["sh", "-c", "for d in /data/claude /home/bp; do "
+                                "[ -d \"$d\" ] && [ ! -L \"$d\" ] || echo \"$d: not a directory\"; "
+                                "echo \"$d $(stat -c %u:%g:%a \"$d\")\"; done; "
+                                "t=/data/claude/.bp-probe-$$ && : > \"$t\" && rm \"$t\" && echo writable"],
+                      user="7400")
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.split("\n") == ["/data/claude 7400:7400:700", "/home/bp 7400:7400:700",
+                                       "writable", ""], proc.stdout
+    mounts = stack.exec(SERVICE, ["sh", "-c", "cat /proc/self/mountinfo"]).stdout.splitlines()
+    points = [line.split()[4] for line in mounts]
+    assert "/data/claude" in points and "/home/bp" in points, points
+    assert [line.split()[5].split(",")[0] for line in mounts if line.split()[4] == "/"] == ["ro"], mounts
+
+
+def test_the_bash_tools_pinned_shell_is_bash(stack):
+    """The managed env pins CLAUDE_CODE_SHELL=/bin/bash (governance's secret-output rewrite needs
+    bash or zsh; /bin/sh here is busybox ash): in the running terminal that path is a real bash
+    5.3, not a link to busybox, and the managed file there says so. That Claude Code's Bash tool
+    then runs it needs a signed-in Claude Code (Task 4.6 row G8)."""
+    stack.wait_healthy()
+    proc = stack.exec(SERVICE, ["/bin/sh", "-c", "[ -f /bin/bash ] && [ ! -L /bin/bash ] && "
+                                "[ -x /bin/bash ] && echo regular; "
+                                "/bin/bash -c 'echo \"bash=${BASH_VERSION}\"'"], user="7400")
+    lines = proc.stdout.splitlines()
+    assert proc.returncode == 0 and lines[:1] == ["regular"], (proc.stdout, proc.stderr)
+    assert len(lines) == 2 and lines[1].startswith("bash=5.3."), lines
+    managed = json.loads(stack.exec(SERVICE, ["cat", "/etc/claude-code/managed-settings.json"],
+                                    user="7400").stdout)
+    assert managed["env"]["CLAUDE_CODE_SHELL"] == "/bin/bash", managed["env"]
+
+
 def test_terminal_requires_login(stack):
     """No session, no socket: the route's forward_auth answers the login redirect, and no
     upgrade reaches the workspace container; the page itself is behind the same gate."""

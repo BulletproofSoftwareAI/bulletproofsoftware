@@ -115,6 +115,10 @@ PROGRAMS: dict[str, object] = {
     "home/bphome/collector.py": NO_CREDENTIAL,
     "home/bphome/lights.py": NO_CREDENTIAL,
     "home/bphome/static/theme.js": NO_CREDENTIAL,
+    # Task 5.2: the browser's live list (EventSource on the same origin, no credential)
+    # and the approvals files the home app reads and writes in its own process.
+    "home/bphome/static/approvals.js": NO_CREDENTIAL,
+    "home/bphome/approvals.py": via(HOME_APP, "it runs in the home app's process"),
     "home/bphome/memory.py": via(HOME_APP, "it runs in the home app's process"),
     "home/bphome/outcomes.py": via(HOME_APP, "it runs in the home app's process"),
     "home/bphome/project.py": via(HOME_APP, "it runs in the home app's process"),
@@ -146,12 +150,14 @@ PROGRAMS: dict[str, object] = {
     f"{PY}/services/ollama-relay/data/check": NO_CREDENTIAL,
     # Milestone 4 (the merge of main 9c6f52f): egress holds no credential (no secrets
     # directory, no secret group: compose); nor does claude-install; the workspace's plugin
-    # installer and guard runner read none (CREDENTIAL finds none in their code).
+    # installer and guard runner read none (CREDENTIAL finds none in their code). Nor does
+    # the seed-settings merge (Task 4.3 S7): it reads two JSON files and opens no connection.
     f"{PY}/libexec/egress-proxy": NO_CREDENTIAL,
     f"{PY}/services/egress/run": NO_CREDENTIAL,
     f"{PY}/services/egress/data/check": NO_CREDENTIAL,
     f"{WORKSPACE}/libexec/bp-claude-install": NO_CREDENTIAL,
     f"{WORKSPACE}/libexec/bp-claude-plugins": NO_CREDENTIAL,
+    f"{WORKSPACE}/libexec/bp-claude-seed": NO_CREDENTIAL,
     f"{WORKSPACE}/libexec/bp-guard-run": NO_CREDENTIAL,
     f"{INIT}/bin/healthcheck": LOCAL,
     **{f"{INIT}/lib/firststart-stores/{step}.{kind}": via(f"{INIT}/bin/init", "an init step")

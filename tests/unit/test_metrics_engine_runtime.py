@@ -468,12 +468,14 @@ def test_caddy_routes_the_metrics_engine_api_through_its_relay_but_not_its_page(
     listener on the network; compose relays it to 127.0.0.1:8086). Caddy adds and relaxes
     nothing: metrics-engine enforces its own bearer token. Its root page is the one route
     Caddy answers itself (404): it loads Chart.js from a CDN. Since the merge of Milestone 3
-    the route first asks the home app's /auth/ready (nothing is relayed before setup) and
-    drops the browser's Cookie, as every service route does."""
+    the route first asks the home app (nothing is relayed before setup) and drops the
+    browser's Cookie, as every service route does; since the owner's ruling of 2026-11-19 it
+    asks /auth/check, so a request needs the admin's session (302 /login without one) and
+    then metrics-engine's token."""
     text = CADDYFILE.read_text()
     m = re.search(r"^\t\t@metrics_engine path /api/metrics-engine/\*\n"
                   r"\t\troute @metrics_engine \{\n"
-                  r"\t\t\tforward_auth bphome:8180 \{\n\t\t\t\turi /auth/ready\n"
+                  r"\t\t\tforward_auth bphome:8180 \{\n\t\t\t\turi /auth/check\n"
                   r"\t\t\t\theader_up X-Bp-Client-Ip \{remote_host\}\n\t\t\t\}\n"
                   r"\t\t\turi strip_prefix /api/metrics-engine\n"
                   r"\t\t\t@metrics_ui path /\n"

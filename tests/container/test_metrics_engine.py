@@ -161,7 +161,9 @@ def test_metrics_engine_health_check_passes(stack):
 def test_metrics_engine_health_and_token_gate(stack):
     """Through the front door: /health answers without a token; every API route needs
     the token init generated (none or a wrong one is metrics-engine's 401); its own
-    screen is Caddy's 404."""
+    screen is Caddy's 404. Since the owner's ruling of 2026-11-19 all of it needs the
+    admin's session first: without one, with the token or not, /health, the API and the
+    backfill route are the sign-in gate's 302 /login."""
     stack.wait_healthy()
     token = read_secret(stack, "metrics-engine", "api-token")
 
@@ -182,6 +184,14 @@ def test_metrics_engine_health_and_token_gate(stack):
     # The backfill route is open in the component but off here (no HMAC secret).
     status, body = stack.request("POST", f"{API}/api/backfill/costs", JSON, b"{}")
     assert status == 503, f"backfill: {status} {body[:200]}"
+    for headers in ({}, bearer(token)):
+        for method, path in (("GET", "/health"), ("GET", "/api/outcomes?period=24h"),
+                             ("POST", "/api/sync"), ("POST", "/api/backfill/costs"),
+                             ("GET", "/")):
+            status, got, body = stack.fetch(method, f"{API}{path}", {**JSON, **headers},
+                                            b"{}" if method == "POST" else None, session=False)
+            assert (status, dict(got).get("Location"), body) == (302, "/login", ""), \
+                (method, path, sorted(headers), status)
 
     for path in ("/", "/?x=1"):
         got = stack.request("GET", f"{API}{path}")

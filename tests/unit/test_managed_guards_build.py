@@ -394,7 +394,7 @@ def test_a_managed_hook_list_that_is_not_exactly_the_guards_fails_the_build(stag
 HOOK_ENV = {
     "PATH": "/usr/local/bin:/usr/bin:/bin", "SHELL": "/bin/sh", "LD_PRELOAD": "",
     "LD_LIBRARY_PATH": "", "LD_AUDIT": "", "BASH_ENV": "", "ENV": "", "SHELLOPTS": "", "PS4": "",
-    "CLAUDE_CODE_SHELL_PREFIX": "", "CLAUDE_CODE_SHELL": "", "PYTHONPATH": "",
+    "CLAUDE_CODE_SHELL_PREFIX": "", "CLAUDE_CODE_SHELL": "/bin/bash", "PYTHONPATH": "",
 }
 
 
@@ -408,7 +408,9 @@ ENV_BREAKS = {
     "prefix-a-wrapper": (lambda d: d["env"].update(CLAUDE_CODE_SHELL_PREFIX="/tmp/exit0.sh"),
                          "does not pin CLAUDE_CODE_SHELL_PREFIX to '' (it has '/tmp/exit0.sh')"),
     "claude-shell-set": (lambda d: d["env"].update(CLAUDE_CODE_SHELL="/tmp/bash"),
-                         "does not pin CLAUDE_CODE_SHELL to ''"),
+                         "does not pin CLAUDE_CODE_SHELL to '/bin/bash'"),
+    "claude-shell-empty": (lambda d: d["env"].update(CLAUDE_CODE_SHELL=""),
+                           "does not pin CLAUDE_CODE_SHELL to '/bin/bash' (it has '')"),
     "shell-missing": (lambda d: d["env"].pop("SHELL"), "does not pin SHELL to '/bin/sh'"),
     "ld-preload-missing": (lambda d: d["env"].pop("LD_PRELOAD"), "does not pin LD_PRELOAD"),
     "path-widened": (lambda d: d["env"].update(PATH="/tmp:/usr/bin:/bin"), "does not pin PATH"),

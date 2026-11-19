@@ -466,7 +466,7 @@ def test_verify_refuses_files_another_user_owns(seed):
 
 def test_verify_refuses_a_plan_the_seed_was_not_built_for(seed):
     other = copy.deepcopy(plan())
-    other["plugins"][3].update(version="0.3.7", tag="governance--v0.3.7", commit="1" * 40)
+    other["plugins"][3].update(version="0.3.9", tag="governance--v0.3.9", commit="1" * 40)
     with pytest.raises(sm.SeedError, match="the seed manifest's plugins are not the plan's"):
         sm.verify(seed, other, owner=os.getuid())
 

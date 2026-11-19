@@ -687,7 +687,7 @@ def test_every_other_panel_tells_the_truth(home):
     assert '<span class="word" data-state="empty">No run yet</span>' in panels["project"]
     assert home_app.BAND_EMPTY in panels["project"]
     # The Documentation and Compliance panels and views are live (test_bphome_docs.py,
-    # test_bphome_compliance.py); Needs you lists the approvals (Task 5.2, below).
+    # test_bphome_compliance.py); Needs you is live since Task 5.2.
     for name in ("memory", "codehardener", "economics"):
         assert '<span class="word" data-state="none">Not installed in this build</span>' \
             in panels[name], name

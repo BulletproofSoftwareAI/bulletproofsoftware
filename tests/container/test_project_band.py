@@ -232,7 +232,10 @@ def test_project_state_is_untrusted(stack):
         ("ok", "pass")]
     assert '<span class="gname">free</span>' not in body
     status, page = stack.http("/")
-    assert re.findall(r"<script\b", page) == ["<script"]
+    # The page's own scripts only (theme.js; approvals.js, Task 5.2), from this origin; the
+    # hostile project state added none.
+    assert re.findall(r"<script\b", page) == ["<script"] * 2
+    assert re.findall(r'<script src="([^"]*)"', page) == ["/static/theme.js", "/static/approvals.js"]
     assert not [h for h in re.findall(r'href="([^"]*)"', page) if not h.startswith(("/", "#main"))]
     skipped = dict(re.findall(r"<li>([a-z]+): ([^<]+)</li>", body))
     assert skipped == {"huge": "larger than 2 MB", "tokenlink": "a symbolic link",
@@ -323,8 +326,19 @@ def test_home_cannot_read_work(stack):
     assert {uid for uid, _ in seen} == {"7300"}, seen
     commands = sorted(cmd for _, cmd in seen)
     # (A Docker health check may be running beside them; it is the gateway's healthcheck.)
-    assert len([c for c in commands if c.endswith("/opt/bp/libexec/stack-gateway")]) == 1, commands
-    assert len([c for c in commands if c.endswith("/opt/bp/libexec/bp-project-state")]) == 1,         commands
+    # Whole command lines, not suffixes: with init: true (Task 4.4) docker-init's own line,
+    # "/sbin/docker-init -- /opt/bp/libexec/stack-gateway", also ends with the gateway's path,
+    # so a suffix counted two (container suite m38-s44).
+    for expected in ("/sbin/docker-init -- /opt/bp/libexec/stack-gateway",
+                     "/usr/bin/python3 -I /opt/bp/libexec/stack-gateway",
+                     "/usr/bin/python3 -I /opt/bp/libexec/bp-project-state"):
+        assert commands.count(expected) == 1, (expected, commands)
+    # And no other gateway or exporter by another spelling: the suffix counts are exactly
+    # those two lines and the one exporter (the health check's stack-gateway-check ends
+    # otherwise).
+    assert len([c for c in commands if c.endswith("/opt/bp/libexec/stack-gateway")]) == 2, commands
+    assert len([c for c in commands if c.endswith("/opt/bp/libexec/bp-project-state")]) == 1, \
+        commands
     # Its environment holds the gateway's three settings and no other of the stack's.
     proc = stack.exec("project-state", ["sh", "-c", "tr '\\0' '\\n' < /proc/1/environ | "
                                                     "cut -d= -f1 | sort"])
