@@ -23,7 +23,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from test_init_scripts import (MARK, ROOTFS, RUNNER, TIME, Env, Stores, env,  # noqa: E402,F401
+from test_init_scripts import (MARK, ROOTFS, RUNNER, SHELLS, TIME, Env, Stores,  # noqa: E402
                                write_step)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -38,6 +38,12 @@ import backup_env  # noqa: E402
 from bpbackup import archive, cli, layout, upgrade  # noqa: E402
 
 SHA = "ab" * 32
+
+
+@pytest.fixture(params=SHELLS)
+def env(request, tmp_path) -> Env:
+    """test_init_scripts.py's environment, under /bin/sh and /bin/dash."""
+    return Env(tmp_path, request.param)
 MIGRATION_LOG = re.compile(rf"^{TIME} ([a-z0-9][a-z0-9-]*|-) "
                            r"(start|done|failed [0-9]+|skipped|stale|unknown-marker|baseline"
                            r"|check-timeout [0-9]+|check-error|unrecognised-markers [0-9]+)$")
