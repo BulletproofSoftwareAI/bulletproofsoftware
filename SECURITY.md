@@ -142,3 +142,13 @@ From the last review of the follow-up pull request (#48, 2026-11-18), six Low fi
 - **Low, unconfirmed.** `gh release create --repo OWNER/REPO` uses gh's default host, which `GH_CONFIG_DIR` (not cleared) can choose; the draft could go to another server. The guide's "never lets the environment send gh to another server" is too strong.
 - **Low, unconfirmed.** The rule "secret keyword, space, value" is case-insensitive and runs over every exported file, so prose or a vendored file could block a release (it fails closed). Measure it on real exports before the first release.
 - **Low.** The access-control-list checks read the exit status of `awk`, not of `ls` or `find`, so a failing listing reads as "no list".
+
+### From the review of the fifth role image (node-services), 2026-11-19
+
+The review passed with no High and no Medium finding. These Low findings are recorded here and fixed in a follow-up pull request.
+
+- **Low.** The pass records are not bound to the role list. The list is read on every run from `build/check_images_lock.py` and `compose.yaml` in the working tree, and only `preflight` and `publish` check that the tree is clean. Between them, an uncommitted edit can change which roles a step sees. `publish` still rebuilds `images.lock` from the list and compares it byte for byte, so a changed list is refused there.
+- **Low.** `release_lib.py roles` does not refuse two variables that name the same role, or a variable that is not shaped `BP_*_IMAGE`. A duplicate would build malformed arguments; the manifest step most likely stops it.
+- **Low.** The compose parser in `release_lib.py` does not see a quoted `context:`, the short `build: images/x`, a nested context, a quoted service key, or a commented `services:` line. For a role this fails safe (no builder found, refused). For an image that is not a role, the check that refuses it is skipped.
+- **Low.** Loading `check_images_lock.py` writes `build/__pycache__/*.pyc`. The file is ignored by git, so the tree stays clean, but it sits in the build context that two Dockerfiles bind-mount into their build steps.
+- **Low (tests).** No test covers a role built by two services, and none runs `release.sh` against a bad `compose.yaml` to show the run stops before its first step.
