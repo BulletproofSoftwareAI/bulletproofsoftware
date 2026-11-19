@@ -31,7 +31,9 @@ import uuid
 
 import pytest
 
-from compose_harness import HarnessError, signal_service
+from compose_harness import OLLAMA_STUB_FILE, HarnessError, signal_service
+from test_home import OLLAMA_LIGHT, wait_light
+from test_lights import with_required_models
 
 pytestmark = pytest.mark.container
 
@@ -44,6 +46,18 @@ LIGHT = re.compile(r'<li class="light" data-light="memory-dashboard" data-state=
                    re.S)
 PANEL = re.compile(r'<section class="panel [a-z0-9]+" data-panel="memory" data-state="([a-z]+)">'
                    r'(.*?)</section>', re.S)
+
+
+@pytest.fixture
+def ollama_stack(stack_factory, tmp_path):
+    """A stack with the stub Ollama on edge listing every model this release needs
+    (test_lights.with_required_models), set up through the real form, as test_lights'
+    set_up_stack: ollama.json holds the stub's address, so the Ollama light can be green.
+    Only the tests that read memory's light take it; the others keep the plain stack."""
+    stack = stack_factory(extra_files=[OLLAMA_STUB_FILE, with_required_models(tmp_path)])
+    stack.wait_healthy(setup=False)
+    stack.setup_through_form()
+    return stack
 
 
 def read_secret(stack, service: str, name: str) -> str:
@@ -312,12 +326,16 @@ NOTES = ['<li class="note" data-state="green">Rekor publication: off. Proofs sta
          '<li class="note" data-state="green">Memgraph probe: off. This stack runs no graph tier.</li>']
 
 
-def test_home_shows_memory_dashboard(stack):
+def test_home_shows_memory_dashboard(ollama_stack):
     """M11 and M12: the System panel's Memory dashboard light is green with the dashboard's
     own check line; the overview's Memory panel is live with its two off lines. Frozen
     (SIGSTOP), the light turns red with a fix line and the panel turns to its error state
-    with a fixed line and the dashboard's fix, never the dashboard's text; both recover."""
-    stack.wait_healthy()
+    with a fixed line and the dashboard's fix, never the dashboard's text, while memory's
+    light stays green; both recover. memory needs a model from the user's Ollama
+    (home/bphome/lights.py, NEEDS), so the stack is set up through the real form against the
+    stub Ollama listing every required model (ollama_stack), and the Ollama light is green
+    before memory's is read."""
+    stack = ollama_stack
     body = wait_light_state(stack, "green")
     assert '<span class="name">Memory dashboard</span>' in body, body
     assert f'<span class="reason">{OK.replace(chr(39), "&#39;")}</span>' in body, body
@@ -328,6 +346,7 @@ def test_home_shows_memory_dashboard(stack):
         assert note in live, live
     token = read_secret(stack, "bphome", "memory-dashboard-read-token")
     assert token not in stack.http("/")[1]
+    wait_light(stack, OLLAMA_LIGHT, "Healthy")
     assert signal_service(stack, SERVICE, "STOP")
     try:
         body = wait_light_state(stack, "red")

@@ -34,6 +34,10 @@ import uuid
 
 import pytest
 
+from compose_harness import OLLAMA_STUB_FILE
+from test_home import OLLAMA_LIGHT, wait_light
+from test_lights import with_required_models
+
 pytestmark = pytest.mark.container
 
 SECRET = "/opt/bp/lib/secret"
@@ -44,6 +48,18 @@ OK = ("memory: ok: the governance key is enforced, the proof engine is on (Rekor
       "Postgres and Qdrant are set up")
 MEMORY_LIGHT = re.compile(r'<li class="light" data-light="memory" data-state="([a-z]+)">(.*?)</li>',
                           re.S)
+
+
+@pytest.fixture
+def ollama_stack(stack_factory, tmp_path):
+    """A stack with the stub Ollama on edge listing every model this release needs
+    (test_lights.with_required_models), set up through the real form, as test_lights'
+    set_up_stack: ollama.json holds the stub's address, so the Ollama light can be green.
+    Only the tests that read memory's light take it; the others keep the plain stack."""
+    stack = stack_factory(extra_files=[OLLAMA_STUB_FILE, with_required_models(tmp_path)])
+    stack.wait_healthy(setup=False)
+    stack.setup_through_form()
+    return stack
 
 
 def read_secret(stack, service: str, name: str) -> str:
@@ -94,10 +110,14 @@ def bridge(stack, key: str) -> tuple[int, str]:
     return int(status), body
 
 
-def test_memory_health_check_passes(stack):
+def test_memory_health_check_passes(ollama_stack):
     """Call 10 f: Docker's health check passes, the gateway's one verdict is green with
-    memory's own check line, and the relay reached memory itself (its 401 marker)."""
-    stack.wait_healthy()
+    memory's own check line, and the relay reached memory itself (its 401 marker). memory
+    needs a model from the user's Ollama (home/bphome/lights.py, NEEDS), so the stack is set
+    up through the real form against the stub Ollama listing every required model
+    (ollama_stack): with the Ollama light green, memory's light reads its own check,
+    green."""
+    stack = ollama_stack
     assert inspect(stack, SERVICE, "{{.State.Health.Status}}") == "healthy"
     last = json.loads(inspect(stack, SERVICE, "{{json .State.Health.Log}}"))[-1]
     assert (last["ExitCode"], last["Output"].strip()) == (
@@ -112,6 +132,7 @@ def test_memory_health_check_passes(stack):
         ("memory", "green", OK, 0)], report
     assert inspect(stack, "memory-setup", "{{.State.ExitCode}}") == "0"
     assert "memory-setup: done: postgres and qdrant are set up" in stack.logs("memory-setup")
+    wait_light(stack, OLLAMA_LIGHT, "Healthy")
     page = stack.http("/system")[1]
     assert MEMORY_LIGHT.search(page).group(1) == "green", page[:500]
 
