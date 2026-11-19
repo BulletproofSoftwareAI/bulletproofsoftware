@@ -864,6 +864,9 @@ def test_no_secret_reaches_an_argv_an_environment_or_the_output(tmp_path, monkey
         raise AssertionError("bp started a child process another way")
 
     monkeypatch.setattr(subprocess, "Popen", RecordingPopen)
+    # On Linux, Popen itself may start the child with os.posix_spawn; the recorded Popen is
+    # allowed, so make it use its other path (fork and exec) rather than the patched one.
+    monkeypatch.setattr(subprocess, "_USE_POSIX_SPAWN", False)
     for name in ("system", "popen", "execv", "execve", "execvp", "execvpe", "posix_spawn",
                  "posix_spawnp", "forkpty"):
         monkeypatch.setattr(os, name, no_other_way)
