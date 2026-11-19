@@ -659,12 +659,13 @@ def test_caddy_routes_the_docs_portal_api_to_its_own_gateway():
     docs-portal's own container (docs-portal:8180, which relays to 127.0.0.1:8094 there).
     Caddy adds and relaxes nothing: the portal enforces its own token (X-Docs-Token or a
     bearer token), which the browser never holds. Since the merge of Milestone 3 the route
-    first asks the home app's /auth/ready and drops the browser's Cookie, as every service
-    route does."""
+    first asks the home app and drops the browser's Cookie, as every service route does; since
+    the owner's ruling of 2026-11-19 it asks /auth/check, so a request needs the admin's
+    session (302 /login without one) and then the portal's token."""
     text = CADDYFILE.read_text()
     m = re.search(r"^\t\t@docs_portal path /api/docs-portal/\*\n"
                   r"\t\troute @docs_portal \{\n"
-                  r"\t\t\tforward_auth bphome:8180 \{\n\t\t\t\turi /auth/ready\n"
+                  r"\t\t\tforward_auth bphome:8180 \{\n\t\t\t\turi /auth/check\n"
                   r"\t\t\t\theader_up X-Bp-Client-Ip \{remote_host\}\n\t\t\t\}\n"
                   r"\t\t\turi strip_prefix /api/docs-portal\n"
                   r"\t\t\treverse_proxy (\S+) \{\n\t\t\t\theader_up -Cookie\n"
