@@ -153,6 +153,23 @@ def test_terminal_volumes_are_bps_on_a_fresh_stack(stack):
     assert [line.split()[5].split(",")[0] for line in mounts if line.split()[4] == "/"] == ["ro"], mounts
 
 
+def test_the_bash_tools_pinned_shell_is_bash(stack):
+    """The managed env pins CLAUDE_CODE_SHELL=/bin/bash (governance's secret-output rewrite needs
+    bash or zsh; /bin/sh here is busybox ash): in the running terminal that path is a real bash
+    5.3, not a link to busybox, and the managed file there says so. That Claude Code's Bash tool
+    then runs it needs a signed-in Claude Code (Task 4.6 row G6)."""
+    stack.wait_healthy()
+    proc = stack.exec(SERVICE, ["/bin/sh", "-c", "[ -f /bin/bash ] && [ ! -L /bin/bash ] && "
+                                "[ -x /bin/bash ] && echo regular; "
+                                "/bin/bash -c 'echo \"bash=${BASH_VERSION}\"'"], user="7400")
+    lines = proc.stdout.splitlines()
+    assert proc.returncode == 0 and lines[:1] == ["regular"], (proc.stdout, proc.stderr)
+    assert len(lines) == 2 and lines[1].startswith("bash=5.3."), lines
+    managed = json.loads(stack.exec(SERVICE, ["cat", "/etc/claude-code/managed-settings.json"],
+                                    user="7400").stdout)
+    assert managed["env"]["CLAUDE_CODE_SHELL"] == "/bin/bash", managed["env"]
+
+
 def test_terminal_requires_login(stack):
     """No session, no socket: the route's forward_auth answers the login redirect, and no
     upgrade reaches the workspace container; the page itself is behind the same gate."""

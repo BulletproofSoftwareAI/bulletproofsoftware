@@ -586,9 +586,9 @@ the command makes it allow.
 - The managed file: `hooks.PreToolUse` with one entry per guard, each `{"type": "command",
   "command": "/usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I -S -B
   /opt/bp/libexec/bp-guard-run <name>", "timeout": 30, "onFailure": "block"}`. In `env`:
-  `PATH=/usr/local/bin:/usr/bin:/bin`, `SHELL=/bin/sh`, and the empty values `LD_PRELOAD`,
-  `LD_LIBRARY_PATH`, `LD_AUDIT`, `BASH_ENV`, `ENV`, `SHELLOPTS`, `PS4`,
-  `CLAUDE_CODE_SHELL_PREFIX`, `CLAUDE_CODE_SHELL`, `PYTHONPATH`. `managed_guards.py verify`
+  `PATH=/usr/local/bin:/usr/bin:/bin`, `SHELL=/bin/sh`, `CLAUDE_CODE_SHELL=/bin/bash` (since
+  2026-11-20, below), and the empty values `LD_PRELOAD`, `LD_LIBRARY_PATH`, `LD_AUDIT`,
+  `BASH_ENV`, `ENV`, `SHELLOPTS`, `PS4`, `CLAUDE_CODE_SHELL_PREFIX`, `PYTHONPATH`. `managed_guards.py verify`
   requires each of these pins (`HOOK_ENV`), so the image build fails without them. The managed
   `PATH` is intentionally `/usr/local/bin:/usr/bin:/bin` for every Claude Code session and
   everything it starts, overriding any PATH compose or bp gives and leaving out the sbin
@@ -602,9 +602,15 @@ the command makes it allow.
     no prefix. If it did not, every hook and Bash call would fail to start, which
     `"onFailure": "block"` turns into a refusal (closed, and visible at G1).
   - `CLAUDE_CODE_SHELL` chooses the Bash tool's shell. A value that is not a working bash or zsh
-    path is ignored, falling back to auto-detection, so empty is documented as safe. The hooks
-    page says shell-form hooks run with `sh -c` on Linux, so it should not reach hooks at all.
-    Pinned empty anyway, so that if it does, a lower file cannot choose the hook's shell.
+    path is ignored, falling back to auto-detection. It was pinned empty; since 2026-11-20 it is
+    pinned to `/bin/bash` (bash 5.3, `build/wolfi-workspace.lock`,
+    `test_the_bash_tools_shell_is_the_images_bash`). Why: governance's secret-output rewrite
+    needs bash or zsh (governance 0.3.9 states a POSIX sh is not supported, and container suite
+    m38-s44 showed /bin/sh here is busybox ash), so the Bash tool's shell must not rest on
+    auto-detection. The hooks page says shell-form hooks run with `sh -c` on Linux, so it should
+    not reach hooks; if it does, it names the image's own bash, and a lower file still cannot
+    choose the hook's shell. Unverified until Task 4.6 row G6 (it needs a signed-in Claude Code
+    making a model call, which no container test can do): that the Bash tool runs `/bin/bash`.
   - `SHELL`: used by the Bash tool's auto-detection (bash or zsh only, otherwise a search for
     zsh then bash). The docs do not say an empty value is safe, so it is pinned to `/bin/sh`,
     which busybox provides (`build/wolfi-workspace.lock`,
