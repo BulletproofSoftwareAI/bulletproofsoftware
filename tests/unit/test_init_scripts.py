@@ -95,6 +95,9 @@ class Env:
         self.derived.write_text("# service name\n")
         self.prefixed = tmp / "prefixed-secrets"
         self.prefixed.write_text("# service name from-name prefix\n")
+        # The image's version (Task 8.1): both modes compare the data's with it first.
+        self.version = tmp / "image-version"
+        self.version.write_text("1.4.0\n")
         self.extra: dict[str, str] = {}
         # What a wrapper's test copy runs (WRAPPERS): the script per helper name, and the
         # interpreter per wrapper (the PG wrappers keep the shipped venv path by default).
@@ -109,7 +112,7 @@ class Env:
                    BP_PLACEHOLDERS=str(PLACEHOLDERS), BP_SECRETS_LIST=str(self.list),
                    BP_SECRET=str(SECRET), BP_SHARED_SECRETS=str(self.shared),
                    BP_DERIVED_SECRETS=str(self.derived), BP_PYTHON=sys.executable,
-                   BP_PREFIXED_SECRETS=str(self.prefixed))
+                   BP_PREFIXED_SECRETS=str(self.prefixed), BP_VERSION_FILE=str(self.version))
         env.update(self.extra)
         return env
 
@@ -697,8 +700,11 @@ def test_stores_runs_each_step_once_and_skips_marked_steps(stores):
         assert MARK.match(stores.marker(name).read_text()), name
     assert stores.events() == [("alpha", "start"), ("alpha", "done"),
                                ("beta", "start"), ("beta", "done")]
-    assert first.stderr.splitlines()[-1] == \
-        "init: first start of the stores complete (2 steps: 2 run, 0 skipped)"
+    # Task 8.1: a new install records its version after the store steps.
+    assert first.stderr.splitlines()[-2:] == [
+        "init: first start of the stores complete (2 steps: 2 run, 0 skipped)",
+        "init: version 1.4.0 recorded (a new install or a restore: 0 migrations marked done "
+        "without running)"]
     again = stores.run()
     assert again.returncode == 0, again.stderr
     assert (stores.runs("alpha"), stores.runs("beta")) == (1, 1)
@@ -942,16 +948,24 @@ def test_stores_check_timeout_kills_a_detached_grandchild(stores):
 
 
 def test_stores_check_that_cannot_be_bounded_fails_closed(stores):
-    """Without the means to bound a check (here: no interpreter for the supervisor), the
-    runner stops at once with exit 6, keeps the marker and does not run the step: it
-    never runs a check it cannot stop."""
+    """Without the means to bound a check (here: no supervisor script), the runner stops at
+    once with exit 6, keeps the marker and does not run the step: it never runs a check it
+    cannot stop. Task 8.1: with no interpreter at all, the version comparison, which comes
+    first, stops it already (exit 7), with nothing run either."""
     stores.step("10-alpha.sh", check="exit 0")
     stores.marks.mkdir()
     stores.marker("alpha").write_text("2026-01-01T00:00:00Z\n")
-    stores.env.extra["BP_PYTHON"] = str(stores.env.tmp / "no-python")
+    stores.env.extra["BP_RUN_BOUNDED"] = str(stores.env.tmp / "no-run-bounded")
     proc = stores.run_bounded()
     assert proc.returncode == 6, (proc.returncode, proc.stderr)
     assert "cannot run the check of 10-alpha.sh under its time limit" in proc.stderr
+    assert stores.marker("alpha").read_text() == "2026-01-01T00:00:00Z\n"
+    assert stores.runs("alpha") == 0
+    del stores.env.extra["BP_RUN_BOUNDED"]
+    stores.env.extra["BP_PYTHON"] = str(stores.env.tmp / "no-python")
+    proc = stores.run_bounded()
+    assert proc.returncode == 7, (proc.returncode, proc.stderr)
+    assert "cannot compare the data's version with the image's" in proc.stderr
     assert stores.marker("alpha").read_text() == "2026-01-01T00:00:00Z\n"
     assert stores.runs("alpha") == 0
 
@@ -1150,8 +1164,8 @@ def test_stores_empty_or_absent_step_directory(stores):
     stores.marker("retired").write_text("2026-01-01T00:00:00Z\n")
     proc = stores.run()
     assert proc.returncode == 0, proc.stderr
-    assert proc.stderr.splitlines()[-1] == \
-        "init: first start of the stores complete (0 steps: 0 run, 0 skipped)"
+    assert "init: first start of the stores complete (0 steps: 0 run, 0 skipped)" in \
+        proc.stderr.splitlines()
     assert stores.events() == [("retired", "unknown-marker")]
     stores.env.extra["BP_FIRSTSTART_DIR"] = str(stores.env.tmp / "absent")
     proc = stores.run()

@@ -1,0 +1,57 @@
+#!/usr/bin/python3 -I
+"""bpversion: the version questions bin/init asks before it changes anything (Task 8.1).
+
+Usage:
+  bpversion relation IMAGE_VERSION_FILE STATE_DIR
+      Prints "<relation> <image version> <data version>", the data version "-" when
+      STATE_DIR/version is absent; <relation> is none, same, older or newer
+      (lib/bpbackup/upgrade.py: semantic-version precedence, a pre-release below its
+      release).
+  bpversion evidence STATE_DIR OLD_VERSION
+      Prints "<archive> <sha256>" of the backup taken of the data at OLD_VERSION before an
+      upgrade (STATE_DIR/pre-upgrade/OLD_VERSION); exit 1 when none was recorded.
+
+A version is printed only after it matched x.y.z or x.y.z-tag, and an archive name only in
+the form bp writes, so nothing read from a volume reaches the log as it stands.
+Exit codes: 0 answered; 1 (evidence) no backup recorded; 2 usage; 7 a version or a record
+that cannot be read or used: the message is one line on stderr, "init: ...".
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+from bpbackup.layout import BpError, read_version  # noqa: E402
+from bpbackup.upgrade import data_version, evidence, relation  # noqa: E402
+
+REFUSED = 7
+
+
+def main(argv: list[str]) -> int:
+    args = argv[1:]
+    try:
+        if len(args) == 3 and args[0] == "relation":
+            image = read_version(args[1])
+            data = data_version(args[2])
+            print(f"{relation(image, data)} {image} {data or '-'}")
+            return 0
+        if len(args) == 3 and args[0] == "evidence":
+            found = evidence(args[1], args[2])
+            if found is None:
+                return 1
+            print(f"{found[0]} {found[1]}")
+            return 0
+    except BpError as exc:
+        print(f"init: {exc}; nothing was changed", file=sys.stderr)
+        return REFUSED
+    print("usage: bpversion relation IMAGE_VERSION_FILE STATE_DIR | "
+          "evidence STATE_DIR OLD_VERSION", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

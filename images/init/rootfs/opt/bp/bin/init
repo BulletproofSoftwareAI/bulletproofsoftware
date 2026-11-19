@@ -36,6 +36,31 @@
 #   When the log has passed 256 KiB it is rotated once, to log.1 (replacing an
 #   older log.1), before the next line is written.
 #
+# Versions and migrations (Task 8.1)
+#   Both modes first compare the version of the data, <state>/version, with the image's,
+#   /opt/bp/etc/version (lib/bpversion: semantic-version precedence, a pre-release below
+#   its release), before they change anything:
+#     newer data    refused, exit 7, with one line naming both versions and what to do.
+#                   init runs first and everything waits for it, so nothing starts.
+#     a version file that cannot be read or holds no version: refused the same way.
+#   `init stores` then goes on by the data's version:
+#     none   (no <state>/version: a new install or a restore) the store steps run; every
+#            migration is marked done without running (logged "baseline"), because the
+#            data was made by this version; then <state>/version is written.
+#     same   the store steps run; nothing else.
+#     older  only if <state>/pre-upgrade/<old> records the backup the pre-upgrade
+#            one-shot made of this data (compose.yaml, profile upgrade); without it,
+#            refused before anything is changed, exit 8, with the command that upgrades.
+#            Then the store steps run, then every migration
+#            /opt/bp/lib/migrations/NN-<name>.sh, with the store steps' rules: same names,
+#            a marker <state>/migrations/<name>.done, a .check, the log
+#            <state>/migrations/log, stop at the first failure. Then <state>/version.
+#   <state>/version is written only after every step and migration succeeded (temporary
+#   file, flush, rename), so a failed or killed migration leaves the old version, and the
+#   same command resumes: marked migrations are skipped. The migrations' folder and
+#   markers are 0700 and 0600: only this user reads them. A migration log line may also be
+#     <UTC time> <name> baseline
+#
 # Usage:
 #   init
 #   init stores
@@ -44,8 +69,14 @@
 #   BP_FIRSTSTART_DIR  directory of steps for the mode that runs, default
 #                      /opt/bp/lib/firststart, or /opt/bp/lib/firststart-stores
 #                      for `stores`
-#   BP_STATE_DIR       `stores` only: the state volume, default /state; it must
-#                      exist (a missing one means the volume is not mounted)
+#   BP_STATE_DIR       the state volume, default /state for `stores` (it must exist:
+#                      a missing one means the volume is not mounted) and
+#                      /mnt/volumes/state, read-only, for init (absent: no version)
+#   BP_MIGRATIONS_DIR  `stores` only: the migrations, default /opt/bp/lib/migrations
+#                      (tests only name another)
+#   BP_VERSION_FILE    the image's version, default /opt/bp/etc/version
+#   BP_VERSION_TOOL    the version helper, default lib/bpversion beside this
+#                      script's bin/ (/opt/bp/lib/bpversion)
 #   BP_CHECK_TIMEOUT   `stores` only: seconds a .check may run, default 60. A
 #                      check still running then is killed with its whole process
 #                      group (lib/run-bounded), logged "check-timeout <s>", and the
@@ -53,7 +84,7 @@
 #                      rerun (a check that hangs says nothing about the store). A
 #                      check that cannot be run under the limit is not run: logged
 #                      "check-error", exit 6, marker kept.
-#   BP_PYTHON          `stores` only: the interpreter for lib/run-bounded, default
+#   BP_PYTHON          the interpreter for lib/bpversion and lib/run-bounded, default
 #                      /usr/bin/python3
 #   BP_RUN_BOUNDED     `stores` only: the supervisor, default lib/run-bounded beside
 #                      this script's bin/ (/opt/bp/lib/run-bounded)
@@ -61,14 +92,18 @@
 # Output: "init: running <step>" and "init: <step> done" on stderr, the steps'
 # own output, then "init: first start complete (N steps)"; for `stores`, also
 # "init: <step> skipped (marked done)" and the stale and unknown-marker lines,
-# then "init: first start of the stores complete (N steps: R run, S skipped)".
+# then "init: first start of the stores complete (N steps: R run, S skipped)",
+# the same lines for the migrations when the data is older, ending
+# "init: migrations complete (N migrations: R run, S skipped)", and, when the version
+# was written, "init: version <v> recorded (...)".
 # Exit codes: 0 every step succeeded (for `stores`, also: no store step to run);
 # 2 usage error, no step found or the directory is missing, or (`stores`) an
-# invalid or duplicate step name; 5 (`stores`) the state directory is missing,
-# a link or not writable, log or log.1 is anything but a regular file, or a
-# marker or log line cannot be written; 6 (`stores`) a check did not finish
-# within BP_CHECK_TIMEOUT, or could not be run under it; otherwise
-# the exit code of the first step that failed.
+# invalid or duplicate step or migration name; 5 (`stores`) the state directory is
+# missing, a link or not writable, log or log.1 is anything but a regular file, or a
+# marker, log line or the version cannot be written; 6 (`stores`) a check did not finish
+# within BP_CHECK_TIMEOUT, or could not be run under it; 7 the data is newer than the
+# image, or a version cannot be read; 8 (`stores`) the data is older and was not backed
+# up for the upgrade; otherwise the exit code of the first step that failed.
 
 set -u
 LC_ALL=C
@@ -82,6 +117,9 @@ PROG=init
 NL='
 '
 LOG_CAP=262144
+# What the owner types to upgrade (docs/backup.md, "Upgrades"); bp prints its commands
+# from the same words (lib/bpbackup/layout.py, COMPOSE).
+UPGRADE_COMMAND="docker compose --env-file images.lock --profile upgrade up -d"
 
 die() {
   code=$1
@@ -101,6 +139,45 @@ case $# in
     ;;
   *) die 2 "usage: init [stores] (takes no arguments other than stores)" ;;
 esac
+
+PYTHON=${BP_PYTHON:-/usr/bin/python3}
+case $0 in
+  */*) LIBDIR=${0%/*}/../lib ;;
+  *) LIBDIR=/opt/bp/lib ;;
+esac
+VERSION_TOOL=${BP_VERSION_TOOL:-$LIBDIR/bpversion}
+VERSION_FILE=${BP_VERSION_FILE:-/opt/bp/etc/version}
+
+# version_gate STATE: compare the data's version (STATE/version) with the image's,
+# through lib/bpversion, which prints a version only after it matched x.y.z or x.y.z-tag.
+# Sets RELATION (none, same, older or newer), IMAGE_VERSION and DATA_VERSION ("-" when
+# none is recorded). Data newer than the image is refused here, exit 7, before anything
+# is changed; so is a version that cannot be read (the helper prints that line).
+version_gate() {
+  if [ ! -f "$PYTHON" ] || [ ! -x "$PYTHON" ] || [ ! -f "$VERSION_TOOL" ]; then
+    die 7 "cannot compare the data's version with the image's ($PYTHON -I $VERSION_TOOL" \
+      "is missing); nothing was changed"
+  fi
+  answer=$("$PYTHON" -I "$VERSION_TOOL" relation "$VERSION_FILE" "$1" </dev/null)
+  vrc=$?
+  if [ "$vrc" -ne 0 ]; then
+    exit 7
+  fi
+  RELATION=${answer%% *}
+  rest=${answer#* }
+  IMAGE_VERSION=${rest%% *}
+  DATA_VERSION=${rest#* }
+  case $RELATION in
+    none | same | older) ;;
+    newer)
+      die 7 "the data of this install was written by version $DATA_VERSION, which is" \
+        "newer than this image ($IMAGE_VERSION); nothing was changed and nothing else" \
+        "starts. Start it with version $DATA_VERSION or later, or restore into fresh" \
+        "volumes a backup that version $IMAGE_VERSION wrote (docs/backup.md, \"Upgrades\")"
+      ;;
+    *) die 7 "cannot compare the data's version with the image's; nothing was changed" ;;
+  esac
+}
 
 # --- init stores ---------------------------------------------------------------------
 
@@ -199,14 +276,13 @@ mark_done() {
   rm -f -- "$tmp"
   (set -C && printf '%s\n' "$now" > "$tmp") 2>/dev/null || \
     die 5 "cannot write the marker of $1 in $MARKS"
-  chmod 0644 "$tmp" || die 5 "cannot make the marker of $1 readable"
+  chmod "$MARK_MODE" "$tmp" || die 5 "cannot make the marker of $1 readable"
   sync || die 5 "cannot flush the marker of $1"
   mv -f -- "$tmp" "$MARKS/$1.done" || die 5 "cannot publish the marker of $1"
   tmp=
 }
 
-# check_state: the state volume and its marker directory exist, are not links, and
-# take a new file.
+# check_state: the state volume exists, is not a link, and takes a new file.
 check_state() {
   if [ -L "$STATE" ]; then
     die 5 "state directory $STATE is a symbolic link; refused"
@@ -214,6 +290,11 @@ check_state() {
   if [ ! -d "$STATE" ]; then
     die 5 "state directory $STATE is missing (is the state volume mounted?)"
   fi
+}
+
+# open_marks: the marker directory of the phase that runs (MARKS) exists, is not a
+# link, takes a new file, and has the phase's mode.
+open_marks() {
   if [ -L "$MARKS" ]; then
     die 5 "state directory $MARKS is a symbolic link; refused"
   fi
@@ -226,57 +307,31 @@ check_state() {
   probe=$MARKS/.probe.$$
   (set -C && : > "$probe") 2>/dev/null || die 5 "state directory $MARKS is not writable"
   rm -f -- "$probe"
-  # -front mounts this directory alone, read-only (a subpath of the state volume, whose
-  # root stays 0700), and reads the markers for its first-start light: the directory is
-  # 0755 and every marker 0644. The log and every other file keep umask 077. This comes
+  # -front mounts the store steps' directory alone, read-only (a subpath of the state
+  # volume, whose root stays 0700), and reads the markers for its first-start light: that
+  # directory is 0755 and every marker 0644. The migrations' directory is this user's
+  # alone (0700, markers 0600). The log and every other file keep umask 077. This comes
   # after the write probe, so a directory made read-only is refused, not opened up.
-  chmod 0755 "$MARKS" || die 5 "cannot make $MARKS readable"
+  chmod "$MARKS_MODE" "$MARKS" || die 5 "cannot make $MARKS readable"
   check_log_files
 }
 
 # skip NAME FILE: report and log a marked step that is not run. Its marker (a regular
-# file, checked by the caller) is made readable, as mark_done makes a new one, so a
+# file, checked by the caller) gets the phase's mode, as mark_done gives a new one, so a
 # marker written before -front read them counts too.
 skip() {
-  chmod 0644 "$MARKS/$1.done" || die 5 "cannot make the marker of $1 readable"
+  chmod "$MARK_MODE" "$MARKS/$1.done" || die 5 "cannot make the marker of $1 readable"
   printf '%s: %s skipped (marked done)\n' "$PROG" "$2" >&2
   log_event "$1" skipped
   skipped=$((skipped + 1))
 }
 
-run_stores() {
-  umask 077
-  trap cleanup EXIT
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
-  trap 'exit 129' HUP
-  STATE=${BP_STATE_DIR:-/state}
-  while [ "$STATE" != / ] && [ "${STATE%/}" != "$STATE" ]; do
-    STATE=${STATE%/}
-  done
-  MARKS=$STATE/firststart
-  LOG=$MARKS/log
-  if [ ! -d "$DIR" ] && [ -n "${BP_FIRSTSTART_DIR:-}" ]; then
-    die 2 "first-start directory $DIR is missing"
-  fi
-  PYTHON=${BP_PYTHON:-/usr/bin/python3}
-  case $0 in
-    */*) BOUNDED=${BP_RUN_BOUNDED:-${0%/*}/../lib/run-bounded} ;;
-    *) BOUNDED=${BP_RUN_BOUNDED:-/opt/bp/lib/run-bounded} ;;
-  esac
-  CHECK_TIMEOUT=${BP_CHECK_TIMEOUT:-60}
-  case $CHECK_TIMEOUT in
-    '' | *[!0-9]*) die 2 "BP_CHECK_TIMEOUT must be a whole number of seconds from 1" ;;
-  esac
-  if [ "$CHECK_TIMEOUT" -lt 1 ]; then
-    die 2 "BP_CHECK_TIMEOUT must be a whole number of seconds from 1"
-  fi
-
-  # Every step name is checked before anything runs or the state is touched.
-  # seen holds "<name>=<file>" lines.
+# check_names DIR: every step name in DIR follows the rule and none is used twice; sets
+# seen ("<name>=<file>" lines) and count. Nothing runs and nothing is touched first.
+check_names() {
   seen=$NL
   count=0
-  for step in "$DIR"/[0-9][0-9]-*.sh; do
+  for step in "$1"/[0-9][0-9]-*.sh; do
     if [ ! -f "$step" ]; then
       continue
     fi
@@ -285,27 +340,55 @@ run_stores() {
     name=${name%.sh}
     case $name in
       '' | [!a-z0-9]* | *[!a-z0-9-]*)
-        die 2 "invalid store step name in $file (allowed: ^[a-z0-9][a-z0-9-]*\$)"
+        die 2 "invalid $KIND name in $file (allowed: ^[a-z0-9][a-z0-9-]*\$)"
         ;;
     esac
     case $seen in
       *"$NL$name="*)
         prev=${seen#*"$NL$name="}
-        die 2 "duplicate store step name $name (${prev%%"$NL"*} and $file)"
+        die 2 "duplicate $KIND name $name (${prev%%"$NL"*} and $file)"
         ;;
     esac
     seen=$seen$name=$file$NL
     count=$((count + 1))
   done
+}
 
-  check_state
+# phase_store / phase_migration: the settings of each phase. The two share every rule;
+# they differ in their folder, their marker directory and its modes, and their words.
+phase_store() {
+  DIR=$STORE_DIR
+  MARKS=$STATE/firststart
+  MARKS_MODE=0755
+  MARK_MODE=0644
+  KIND="store step"
+  KINDS=store-step
+  FAIL_NOTE=
+}
+
+phase_migration() {
+  DIR=$MIGRATIONS
+  MARKS=$STATE/migrations
+  MARKS_MODE=0700
+  MARK_MODE=0600
+  KIND=migration
+  KINDS=migration
+  FAIL_NOTE=
+}
+
+# begin_phase: open the phase's marker directory, clear what a killed run left there,
+# and report markers that no step of the phase has.
+begin_phase() {
+  LOG=$MARKS/log
+  check_names "$DIR"
+  open_marks
   # A temporary marker left by a run that was killed at its flush, a check result
   # left by a run that was killed while a check ran, and a write probe left by a run
-  # killed inside check_state (this run's own probe is already removed).
+  # killed inside open_marks (this run's own probe is already removed).
   rm -f -- "$MARKS"/.*.done.tmp.* "$MARKS"/.check-result.* "$MARKS"/.probe.*
 
-  # A marker whose name is not a store-step name is counted, never printed or logged:
-  # its bytes (a newline, a forged log line, anything) stay out of the log.
+  # A marker whose name is not a step name is counted, never printed or logged: its
+  # bytes (a newline, a forged log line, anything) stay out of the log.
   unrecognised=0
   for m in "$MARKS"/*.done; do
     if [ ! -f "$m" ]; then
@@ -322,15 +405,20 @@ run_stores() {
     case $seen in
       *"$NL$mname="*) continue ;;
     esac
-    printf '%s: unknown marker %s.done (no such store step); kept\n' "$PROG" "$mname" >&2
+    printf '%s: unknown marker %s.done (no such %s); kept\n' "$PROG" "$mname" "$KIND" >&2
     log_event "$mname" unknown-marker
   done
   if [ "$unrecognised" -gt 0 ]; then
-    printf '%s: %s marker files whose names are not store-step names; kept\n' \
-      "$PROG" "$unrecognised" >&2
+    printf '%s: %s marker files whose names are not %s names; kept\n' \
+      "$PROG" "$unrecognised" "$KINDS" >&2
     log_event - unrecognised-markers "$unrecognised"
   fi
+}
 
+# run_phase: run every step of the phase once, in lexical order, with the marker rules
+# (see the head of this file). Sets ran and skipped; stops the run at the first failure.
+run_phase() {
+  begin_phase
   ran=0
   skipped=0
   for step in "$DIR"/[0-9][0-9]-*.sh; do
@@ -356,12 +444,13 @@ run_stores() {
           log_event "$name" check-timeout "$CHECK_TIMEOUT"
           die 6 "check of $file did not finish within $CHECK_TIMEOUT s; it was stopped" \
             "with every process it started, the marker of $name is kept and first start" \
-            "stopped"
+            "stopped$FAIL_NOTE"
           ;;
         unbounded)
           log_event "$name" check-error
           die 6 "cannot run the check of $file under its time limit ($PYTHON -I $BOUNDED" \
-            "is missing or failed); the marker of $name is kept and first start stopped"
+            "is missing or failed); the marker of $name is kept and first start" \
+            "stopped$FAIL_NOTE"
           ;;
       esac
       if [ "$crc" -eq 0 ]; then
@@ -379,25 +468,152 @@ run_stores() {
     rc=$?
     if [ "$rc" -ne 0 ]; then
       log_event "$name" failed "$rc"
-      die "$rc" "$file failed with exit code $rc; first start stopped"
+      die "$rc" "$file failed with exit code $rc; first start stopped$FAIL_NOTE"
     fi
     mark_done "$name"
     log_event "$name" "done"
     printf '%s: %s done\n' "$PROG" "$file" >&2
     ran=$((ran + 1))
   done
+}
 
+# baseline_migrations: a new install (or a restore) holds data this version made, so
+# no migration has anything to change: each one without a marker is marked done
+# without running, so that a later upgrade runs only the migrations it adds.
+baseline_migrations() {
+  begin_phase
+  marked=0
+  for step in "$DIR"/[0-9][0-9]-*.sh; do
+    if [ ! -f "$step" ]; then
+      continue
+    fi
+    name=${step##*/}
+    name=${name#[0-9][0-9]-}
+    name=${name%.sh}
+    marker=$MARKS/$name.done
+    if [ -L "$marker" ] || { [ -e "$marker" ] && [ ! -f "$marker" ]; }; then
+      die 5 "marker $marker is not a regular file"
+    fi
+    if [ -f "$marker" ]; then
+      continue
+    fi
+    mark_done "$name"
+    log_event "$name" baseline
+    marked=$((marked + 1))
+  done
+}
+
+# write_version: <state>/version holds this image's version: a temporary file in the
+# state directory, flushed, then renamed, so the name never holds half a version.
+write_version() {
+  tmp=$STATE/.version.tmp.$$
+  rm -f -- "$tmp"
+  (set -C && printf '%s\n' "$IMAGE_VERSION" > "$tmp") 2>/dev/null || \
+    die 5 "cannot write the version in $STATE"
+  sync || die 5 "cannot flush the version in $STATE"
+  mv -f -- "$tmp" "$STATE/version" || die 5 "cannot publish the version in $STATE"
+  tmp=
+}
+
+run_stores() {
+  umask 077
+  trap cleanup EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
+  STATE=${BP_STATE_DIR:-/state}
+  while [ "$STATE" != / ] && [ "${STATE%/}" != "$STATE" ]; do
+    STATE=${STATE%/}
+  done
+  if [ ! -d "$STORE_DIR" ] && [ -n "${BP_FIRSTSTART_DIR:-}" ]; then
+    die 2 "first-start directory $STORE_DIR is missing"
+  fi
+  MIGRATIONS=${BP_MIGRATIONS_DIR:-/opt/bp/lib/migrations}
+  if [ ! -d "$MIGRATIONS" ] && [ -n "${BP_MIGRATIONS_DIR:-}" ]; then
+    die 2 "migration directory $MIGRATIONS is missing"
+  fi
+  BOUNDED=${BP_RUN_BOUNDED:-$LIBDIR/run-bounded}
+  CHECK_TIMEOUT=${BP_CHECK_TIMEOUT:-60}
+  case $CHECK_TIMEOUT in
+    '' | *[!0-9]*) die 2 "BP_CHECK_TIMEOUT must be a whole number of seconds from 1" ;;
+  esac
+  if [ "$CHECK_TIMEOUT" -lt 1 ]; then
+    die 2 "BP_CHECK_TIMEOUT must be a whole number of seconds from 1"
+  fi
+
+  # Every step and migration name is checked before anything runs or the state is
+  # touched, and so is the version: newer data, or older data that was not backed up
+  # for its upgrade, is refused with nothing changed.
+  phase_migration
+  check_names "$DIR"
+  phase_store
+  check_names "$DIR"
+  version_gate "$STATE"
+  BACKUP=
+  if [ "$RELATION" = older ]; then
+    if [ ! -f "$PYTHON" ] || [ ! -x "$PYTHON" ] || [ ! -f "$VERSION_TOOL" ]; then
+      die 7 "cannot read the record of the pre-upgrade backup; nothing was changed"
+    fi
+    record=$("$PYTHON" -I "$VERSION_TOOL" evidence "$STATE" "$DATA_VERSION" </dev/null)
+    erc=$?
+    case $erc in
+      0) BACKUP=${record%% *} ;;
+      1)
+        die 8 "the data of this install is version $DATA_VERSION and this image is" \
+          "$IMAGE_VERSION: it needs an upgrade, and no backup of it was made for one;" \
+          "nothing was changed. Upgrade with: $UPGRADE_COMMAND (it backs the data up" \
+          "into the backups volume first; docs/backup.md, \"Upgrades\")"
+        ;;
+      *) exit 7 ;;
+    esac
+  fi
+
+  check_state
+  # The temporary version file of a run that was killed at its flush.
+  rm -f -- "$STATE"/.version.tmp.*
+
+  phase_store
+  run_phase
   printf '%s: first start of the stores complete (%s steps: %s run, %s skipped)\n' \
     "$PROG" "$count" "$ran" "$skipped" >&2
+
+  phase_migration
+  case $RELATION in
+    none)
+      baseline_migrations
+      write_version
+      printf '%s: version %s recorded (a new install or a restore: %s migrations marked' \
+        "$PROG" "$IMAGE_VERSION" "$marked" >&2
+      printf ' done without running)\n' >&2
+      ;;
+    older)
+      printf '%s: upgrading the data from version %s to %s; its backup is %s in the' \
+        "$PROG" "$DATA_VERSION" "$IMAGE_VERSION" "$BACKUP" >&2
+      printf ' backups volume\n' >&2
+      FAIL_NOTE="; the data stays at version $DATA_VERSION and its backup $BACKUP is kept in\
+ the backups volume. Run $UPGRADE_COMMAND again to resume once the cause is fixed, or\
+ restore that backup with version $DATA_VERSION (docs/backup.md, \"Upgrades\")"
+      run_phase
+      printf '%s: migrations complete (%s migrations: %s run, %s skipped)\n' \
+        "$PROG" "$count" "$ran" "$skipped" >&2
+      write_version
+      printf '%s: version %s recorded (upgraded from %s)\n' \
+        "$PROG" "$IMAGE_VERSION" "$DATA_VERSION" >&2
+      ;;
+  esac
   exit 0
 }
 
 if [ "$MODE" = stores ]; then
-  DIR=${BP_FIRSTSTART_DIR:-/opt/bp/lib/firststart-stores}
+  STORE_DIR=${BP_FIRSTSTART_DIR:-/opt/bp/lib/firststart-stores}
   run_stores
 fi
 
 # --- init (every-start steps) --------------------------------------------------------
+
+# Before any step: data newer than this image is refused with nothing touched. init
+# mounts the state volume read-only and never writes it.
+version_gate "${BP_STATE_DIR:-/mnt/volumes/state}"
 
 DIR=${BP_FIRSTSTART_DIR:-/opt/bp/lib/firststart}
 
