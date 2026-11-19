@@ -27,14 +27,16 @@
 #                         whole stack's health (one line, no reasons) and the
 #                         stylesheet, script and fonts. GET and HEAD only (405
 #                         here otherwise).
-#      /setup, /login, /logout
+#      /setup, /login, /logout, /approvals/decide
 #                         bphome, without asking first, and the only paths on
 #                         which a POST passes (GET, HEAD and POST; 405 here
 #                         otherwise): the setup page, the sign-in form and the
-#                         sign-out control (Task 3.2). The home app checks each
+#                         sign-out control (Task 3.2), and an approval or a
+#                         denial of a governance request (Task 5.2: a session
+#                         is needed, as for sign-out). The home app checks each
 #                         post itself (origin, token, an 8 KiB body that
 #                         arrived whole) and asks for the session where one is
-#                         needed. A request body on these three paths is at
+#                         needed. A request body on these four paths is at
 #                         most 8 KB (413 above; request_body sits inside this
 #                         block and nowhere else). Caddy has relayed about
 #                         8000 bytes to the home app by the time it answers
@@ -45,41 +47,61 @@
 #                         the same gate itself, on the exact path, answers
 #                         those 302, and takes a POST on the three exact paths
 #                         only.
-#   6. /api/event-router/*, the keyed /api/a2a-gateway/ routes,
+#   6. /api/event-router/*, the keyed /api/a2a-gateway/ routes
+#                         the two token-only service APIs, for machine clients
+#                         with event-router's token or a2a-gateway's X-API-Key
+#                         (docs/trust.md). First forward_auth to bphome
+#                         /auth/ready: 204 once setup is complete, else its 503
+#                         "setup is not complete" goes to the client and nothing
+#                         is relayed (so a front door started by hand before
+#                         first start has run relays nothing); no session is
+#                         asked for. event-router enforces its own token, but
+#                         its /metrics (counters) and /static/* need none, so
+#                         Caddy answers them 404 itself, after that question
+#                         and before the prefix is stripped: the matcher reads
+#                         the client's path as the route's matcher did (any
+#                         case, slashes merged, escapes decoded), so every
+#                         spelling of them that reaches the route is closed,
+#                         a trailing slash included. a2a-gateway (Task 2.7)
+#                         only for its routes that check X-API-Key themselves
+#                         (agents, invoke, jobs, mcp) and only when the request
+#                         has an X-API-Key header at all (401 here otherwise;
+#                         Caddy checks presence, the gateway the value).
 #      /api/runtime-security/*, /api/metrics-engine/*, /api/docs-portal/*,
 #      /api/compliance/readyz, /api/compliance/v1/summary
-#                         first forward_auth to bphome /auth/ready: 204 once
-#                         setup is complete, else its 503 "setup is not complete"
-#                         goes to the client and nothing is relayed (so a front
-#                         door started by hand before first start has run relays
-#                         nothing). Then each through its own container's
-#                         stack-gateway relay on :8180, the prefix stripped:
-#                         event-router enforces its own token; a2a-gateway
-#                         (Task 2.7) only for its routes that check X-API-Key
-#                         themselves (agents, invoke, jobs, mcp) and only when
-#                         the request has an X-API-Key header at all (401 here
-#                         otherwise; Caddy checks presence, the gateway the value);
-#                         runtime-security (Task 2.8): its admin token gates every
-#                         path but /health, and nothing here adds or relaxes that;
-#                         metrics-engine (Task 2.5) enforces its own bearer token,
-#                         and its own root page (/api/metrics-engine/) answers 404
-#                         here: it loads Chart.js from a CDN, which would run a
-#                         third-party script on this origin; the System view shows
-#                         the numbers; docs-portal (Task 2.10) enforces its own
-#                         token (X-Docs-Token or a bearer token), which no browser
-#                         holds, and its pages are not shown at /docs, which stays
-#                         the home app's page; compliance's bpcd (Task 2.3) at two
-#                         paths only, its ledger health and the read-only summary
-#                         the Compliance panel will show, GET and HEAD only (405
-#                         here otherwise; bpcd checks the summary token itself),
-#                         while its ingest API and portal answer 404 here and
-#                         /compliance stays the home app's page.
-#                         Every one of these relays removes the request's Cookie
-#                         header (header_up -Cookie): bp_session and bp_csrf are the
-#                         home app's, each service has its own token or key, and no
-#                         other container is ever sent a live admin session. The
-#                         /auth/ready question before them reads nothing of the
-#                         request; every request to bphome keeps its cookies.
+#                         the four signed-in service APIs (owner's ruling of
+#                         2026-11-19, after Codex audit run 1 of main). First
+#                         forward_auth to bphome /auth/check, the question of
+#                         block 7: 302 /setup until setup is complete, then 302
+#                         /login without a session, as for every page; 204
+#                         with one. Then the service's own token is still
+#                         required: runtime-security (Task 2.8): its admin token
+#                         gates every path but /health, and nothing here adds or
+#                         relaxes that; metrics-engine (Task 2.5) enforces its
+#                         own bearer token, and its own root page
+#                         (/api/metrics-engine/) answers 404 here: it loads
+#                         Chart.js from a CDN, which would run a third-party
+#                         script on this origin; the System view shows the
+#                         numbers; docs-portal (Task 2.10) enforces its own token
+#                         (X-Docs-Token or a bearer token), which no browser
+#                         holds, and its pages are not shown at /docs, which
+#                         stays the home app's page; compliance's bpcd (Task
+#                         2.3) at two paths only, its ledger health and the
+#                         read-only summary the Compliance panel will show, GET
+#                         and HEAD only (405 here otherwise; bpcd checks the
+#                         summary token itself), while its ingest API and portal
+#                         answer 404 here and /compliance stays the home app's
+#                         page.
+#                         Each of the six routes then goes through its own
+#                         container's stack-gateway relay on :8180, the prefix
+#                         stripped, and every one of these relays removes the
+#                         request's Cookie header (header_up -Cookie): bp_session
+#                         and bp_csrf are the home app's, each service has its
+#                         own token or key, and no other container is ever sent a
+#                         live admin session. The forward_auth question before
+#                         them keeps the cookies, as every request to bphome
+#                         does: /auth/check reads bp_session, and /auth/ready
+#                         reads nothing of the request.
 #                         Caddy sets no body limit on these routes, as before
 #                         Milestone 3: an event, an invoke or an MCP request
 #                         may be larger than a form, and each service decides
@@ -131,7 +153,7 @@
 			}
 		}
 
-		@forms path /setup /login /logout
+		@forms path /setup /login /logout /approvals/decide
 		handle @forms {
 			@other not method GET HEAD POST
 			header @other Allow "GET, HEAD, POST"
@@ -150,6 +172,8 @@
 				uri /auth/ready
 				header_up X-Bp-Client-Ip {remote_host}
 			}
+			@router_closed path /api/event-router/metrics /api/event-router/metrics/* /api/event-router/static /api/event-router/static/*
+			respond @router_closed "Not found" 404
 			uri strip_prefix /api/event-router
 			reverse_proxy event-router:8180 {
 				header_up -Cookie
@@ -173,7 +197,7 @@
 		@runtime_security path /api/runtime-security/*
 		route @runtime_security {
 			forward_auth bphome:8180 {
-				uri /auth/ready
+				uri /auth/check
 				header_up X-Bp-Client-Ip {remote_host}
 			}
 			uri strip_prefix /api/runtime-security
@@ -185,7 +209,7 @@
 		@metrics_engine path /api/metrics-engine/*
 		route @metrics_engine {
 			forward_auth bphome:8180 {
-				uri /auth/ready
+				uri /auth/check
 				header_up X-Bp-Client-Ip {remote_host}
 			}
 			uri strip_prefix /api/metrics-engine
@@ -199,7 +223,7 @@
 		@docs_portal path /api/docs-portal/*
 		route @docs_portal {
 			forward_auth bphome:8180 {
-				uri /auth/ready
+				uri /auth/check
 				header_up X-Bp-Client-Ip {remote_host}
 			}
 			uri strip_prefix /api/docs-portal
@@ -211,7 +235,7 @@
 		@compliance path /api/compliance/readyz /api/compliance/v1/summary
 		route @compliance {
 			forward_auth bphome:8180 {
-				uri /auth/ready
+				uri /auth/check
 				header_up X-Bp-Client-Ip {remote_host}
 			}
 			@compliance_write not method GET HEAD
@@ -228,7 +252,7 @@
 			header_up X-Bp-Client-Ip {remote_host}
 		}
 
-		@home path / /system /project /memory /codehardener /compliance /docs /economics /approvals /terminal
+		@home path / /system /project /memory /codehardener /compliance /docs /economics /approvals /terminal /approvals/events
 		handle @home {
 			@write not method GET HEAD
 			header @write Allow "GET, HEAD"

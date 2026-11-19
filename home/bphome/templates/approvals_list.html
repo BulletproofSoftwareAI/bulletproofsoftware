@@ -1,0 +1,11 @@
+{# Task 5.2: the governance requests that wait. Every field is the workspace's text, shown as
+   text (autoescape). With decide_token (the approvals view), each request has Approve and
+   Deny: a form bound to the session, carrying the hash of the request as shown, so a request
+   rewritten after it was shown is not decided (approvals.py). static/approvals.js keeps the
+   list live and builds the same markup with DOM calls, never markup from the text. #}
+<div class="empty" data-approvals-none{% if waiting %} hidden{% endif %}><span class="word" data-state="empty">{{ none_word }}</span><p>{{ none_line }}</p></div>
+<ul class="approvals" data-approvals="{{ 'decide' if decide_token else 'list' }}"{% if decide_token %} data-csrf="{{ decide_token }}"{% endif %}{% if not waiting %} hidden{% endif %}>
+{% for r in waiting %}
+<li data-id="{{ r.id }}"><b>{{ r.tool }}</b> <span class="sub">{{ r.requester }}</span><p>{{ r.summary }}</p><span class="sub">Waits until {{ r.expires }}</span>{% if decide_token %}<form method="post" action="/approvals/decide" class="decide"><input type="hidden" name="csrf" value="{{ decide_token }}"><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="sha" value="{{ r.request_sha256 }}"><button type="submit" name="decision" value="approve" class="action">Approve</button><button type="submit" name="decision" value="deny" class="theme">Deny</button></form>{% endif %}</li>
+{% endfor %}
+</ul>

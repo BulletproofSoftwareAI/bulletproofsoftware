@@ -3,6 +3,6 @@
 # build/check_component_pins.py fails the build when the component's pin moves or an override
 # goes stale.
 #
-# None: every pin of governance--v0.3.6 has CPython 3.14 wheels for aarch64 and x86_64 and was
+# None: every pin of governance--v0.3.6 (unchanged in governance--v0.3.8) has CPython 3.14 wheels for aarch64 and x86_64 and was
 # uploaded on or before 2026-11-04 (checked with build/lock_pypi.py on 2026-11-18), so the stack
 # installs the component's own set unchanged.
