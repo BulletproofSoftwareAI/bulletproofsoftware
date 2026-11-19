@@ -65,6 +65,8 @@ services:
     pull_policy: never
   restore-stores-qdrant:
     pull_policy: never
+  restore-store-steps:
+    pull_policy: never
   restore-stores:
     pull_policy: never
   archive:

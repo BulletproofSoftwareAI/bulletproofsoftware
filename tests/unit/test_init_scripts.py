@@ -255,18 +255,21 @@ def test_runner_refuses_no_steps_a_missing_dir_and_arguments(env, steps):
     proc = env.run(RUNNER)
     assert proc.returncode == 2 and "is missing" in proc.stderr
     proc = env.run(RUNNER, "extra")
-    assert proc.returncode == 2 and "takes no arguments" in proc.stderr
+    assert proc.returncode == 2 and "takes no other argument" in proc.stderr
     # Task 2.1, call 1: the one argument `stores` is accepted (the store steps, below);
     # anything else, and `stores` with anything after it, is still refused before any step.
     log = env.tmp / "log"
     write_step(steps, "00-a.sh", f"echo a >> {log}")
     env.extra["BP_FIRSTSTART_DIR"] = str(steps)
-    # Task 8.1, review 1: and `early` (pre-init), alone.
+    # Task 8.1, review 1: and `early` (pre-init), alone; review 2: and `stores-for-restore`
+    # (restore-store-steps), alone.
     for args in (["extra"], ["stores", "extra"], ["--stores"], ["STORES"], ["stores", "stores"],
-                 [""], ["early", "extra"], ["early", "stores"], ["EARLY"], ["--early"]):
+                 [""], ["early", "extra"], ["early", "stores"], ["EARLY"], ["--early"],
+                 ["stores-for-restore", "extra"], ["stores-for"], ["stores", "restore"]):
         proc = env.run(RUNNER, *args)
-        assert proc.returncode == 2 and "takes no arguments other than stores or early" \
-            in proc.stderr, args
+        assert proc.returncode == 2 and proc.stderr == (
+            "init: usage: init [stores | early | stores-for-restore] (takes no other "
+            "argument)\n"), args
     assert not log.exists(), "a refused call ran a step"
     state = env.tmp / "state"
     state.mkdir()

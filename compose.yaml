@@ -208,7 +208,9 @@ services:
   # 3.1): they start beside it, and until every store step is marked done and an
   # admin exists the home app answers /setup, with first start's progress, and
   # nothing else (home/bphome/gate.py), however its container was started.
-  firststart:
+  # Its block is also restore-store-steps' (the profile tools, below): the store steps for
+  # the second phase of a restore (Task 8.1, review 2, finding 1).
+  firststart: &firststart
     <<: *hardening
     image: ${BP_INIT_IMAGE:?use --env-file images.lock for a release or --env-file dev.env for a local build}
     container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-firststart
@@ -1198,8 +1200,12 @@ services:
       restore-compliance: {condition: service_completed_successfully}
       restore-memory: {condition: service_completed_successfully}
 
-  # Restore, phase two: compose starts pre-init and init (on the restored secrets), the
-  # stores and first start for these, and then the dumps and snapshots go in over the internal network.
+  # Restore, phase two: compose starts pre-init (on the restored secrets), the stores and
+  # restore-store-steps, first start's block for a restore (below), and then the dumps and
+  # snapshots go in over the internal network. Not init and not firststart: init refuses a
+  # restore of older data while its stores are loading, so that no service that waits for
+  # it starts on that data (Task 8.1, review 2, finding 1), and pre-init runs init's steps
+  # on such data.
   # restore-stores-postgres is backup-postgres's counterpart, with the same pgpass file.
   # Every database of the archive must be absent or without a table, a view, an index or
   # a sequence of its own, checked for all before the first pg_restore; each pg_restore is
@@ -1287,7 +1293,7 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      firststart:
+      restore-store-steps:
         condition: service_completed_successfully
 
   # Qdrant's snapshots, uploaded one at a time with Qdrant's key (firststart's copy).
@@ -1304,8 +1310,26 @@ services:
     depends_on:
       qdrant:
         condition: service_healthy
-      firststart:
+      restore-store-steps:
         condition: service_completed_successfully
+
+  # The store steps for phase two (Task 8.1, review 2, finding 1): firststart's block, with
+  # its user, group, mounts and network, run as `init stores-for-restore`, behind the profile
+  # tools, waiting for pre-init instead of init and for no backup. bin/init takes the data
+  # in this mode only as a restore leaves it (or at this image's version, for a rerun) and
+  # refuses older data, so it never migrates past init's gate. firststart itself still
+  # waits for init on every start.
+  restore-store-steps:
+    <<: *firststart
+    profiles: [tools]
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-restore-store-steps
+    command: ["stores-for-restore"]
+    depends_on:
+      <<: *after-pre-init
+      postgres:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
 
   # `docker compose --profile tools run --rm restore-stores`: the end of phase two. It
   # removes /backups/.restore and says to start the stack.
@@ -1384,7 +1408,10 @@ services:
   # Opens the run: reads /state (init's uid owns the state volume; read-only here). The
   # whole chain runs before init, which waits for pre-upgrade, so no step of the new
   # release has touched the data when the exporters read it. Only the two stores they dump
-  # have started, after pre-init, which runs no step on older data.
+  # have started, after pre-init, which runs no step on older data. It also mounts the
+  # archive's file volumes read-only where init does, as init's user, to take the record's
+  # fingerprint as init's gate sees it (Task 8.1, review 2, finding 2: lib/bpbackup/
+  # upgrade.py); 7000 owns none of them, so it sees their roots and reads no file.
   pre-upgrade-begin:
     <<: *bp-tool
     profiles: [upgrade]
@@ -1395,6 +1422,13 @@ services:
     volumes:
       - {type: volume, source: backups, target: /backups}
       - {type: volume, source: state, read_only: true, target: /state}
+      - {type: volume, source: event-router-data, read_only: true, target: /mnt/volumes/event-router-data}
+      - {type: volume, source: bphome-data, read_only: true, target: /mnt/volumes/bphome-data}
+      - {type: volume, source: work, read_only: true, target: /mnt/volumes/work}
+      - {type: volume, source: metrics-engine-data, read_only: true, target: /mnt/volumes/metrics-engine-data}
+      - {type: volume, source: runtime-security-data, read_only: true, target: /mnt/volumes/runtime-security-data}
+      - {type: volume, source: compliance-data, read_only: true, target: /mnt/volumes/compliance-data}
+      - {type: volume, source: memory-data, read_only: true, target: /mnt/volumes/memory-data}
     # Not init: init waits for this backup (Task 8.1, review 1, finding 1).
     depends_on: {<<: *after-pre-init}
 

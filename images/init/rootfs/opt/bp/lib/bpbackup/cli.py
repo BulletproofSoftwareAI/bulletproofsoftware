@@ -60,6 +60,7 @@ when it refuses Qdrant's key.
 from __future__ import annotations
 
 import os
+import stat
 import sys
 import time
 from dataclasses import dataclass, field
@@ -133,8 +134,10 @@ def _older_note(manifest: dict) -> str:
 
 def _state_fresh(ctx: Context, sha256: str) -> None:
     """A restore of older data records its version in /state: refused unless the state
-    volume holds no version and no record of another restore (this restore's own, from a
-    run that was killed, is taken up again)."""
+    volume is fresh. A fresh one holds nothing but the folder firststart, empty, which the
+    init image pre-creates at init's mount point (review 2 of Task 8.1, finding 5), and this
+    restore's own record, from a run that was killed (taken up again). No version, no record
+    of another restore, no record of a backup, no marker or log of first start."""
     if upgrade.data_version(ctx.state) is not None:
         raise Refused(f"the state volume holds the version of other data ({ctx.state}/"
                       f"{upgrade.VERSION_NAME}); restore only goes into fresh volumes, the "
@@ -143,6 +146,25 @@ def _state_fresh(ctx: Context, sha256: str) -> None:
     if found is not None and found.sha256 != sha256:
         raise Refused("the state volume records a restore of another archive; restore only "
                       "goes into fresh volumes, the state volume too; nothing was restored")
+    try:
+        names = sorted(os.listdir(ctx.state))
+        folder = os.path.join(ctx.state, upgrade.FIRSTSTART_DIR)
+        info = os.lstat(folder) if upgrade.FIRSTSTART_DIR in names else None
+        inside = os.listdir(folder) if info is not None and stat.S_ISDIR(info.st_mode) else []
+    except OSError as exc:
+        raise Refused(f"the state volume {ctx.state} cannot be read: "
+                      f"{exc.strerror or exc.__class__.__name__}; nothing was restored") from None
+    other = [_plain(n) for n in names if n != upgrade.FIRSTSTART_DIR
+             and not (n == upgrade.RESTORED_NAME and found is not None)]
+    if info is not None and not stat.S_ISDIR(info.st_mode):
+        other.append(f"{upgrade.FIRSTSTART_DIR}, not a folder")
+    elif inside:
+        other.append(f"{upgrade.FIRSTSTART_DIR}/ with {len(inside)} entries")
+    if other:
+        shown = ", ".join(other[:5]) + (", ..." if len(other) > 5 else "")
+        raise Refused(f"the state volume is not fresh: it holds {len(other)} entries besides "
+                      f"the empty folder {upgrade.FIRSTSTART_DIR} ({shown}); restore only goes "
+                      f"into fresh volumes, the state volume too; nothing was restored")
 
 
 def _backup_begin(ctx: Context, say) -> int:
@@ -177,8 +199,11 @@ def _upgrade_begin(ctx: Context, say) -> int:
         raise Refused(f"the data of this install is a restore of the data of version {data} "
                       f"(docs/backup.md, \"Go back\"); start version {data} on it first, then "
                       f"upgrade; nothing was backed up")
+    # What init's gate compares (bin/init, lib/bpbackup/upgrade.py): the state volume and
+    # the archive's file volumes, mounted here where init mounts them, as init's user.
+    volumes = [ctx.volume(name) for name in upgrade.covered_volumes(rows)]
     if rel == "older":
-        status, found = upgrade.backup_status(ctx.state, data)
+        status, found = upgrade.backup_status(ctx.state, data, volumes=volumes)
         if status != "current":
             name = f"pre-upgrade-{data}"
             if os.path.lexists(os.path.join(ctx.backups, name + SUFFIX)):
@@ -187,7 +212,7 @@ def _upgrade_begin(ctx: Context, say) -> int:
                 # the time too.
                 name = f"{name}-{utc_stamp(now)}"
             run = archive.begin(ctx.backups, data, now, name,
-                                extra={"fingerprint": upgrade.fingerprint(ctx.state)})
+                                extra={"fingerprint": upgrade.fingerprint(ctx.state, volumes)})
             _say_removed(run, say)
             if status == "stale":
                 say(f"the backup {found.archive} no longer matches the data (a start since "
@@ -232,14 +257,17 @@ def _upgrade_backup(ctx: Context, say) -> int:
                       f"but the state volume does not hold older data of that version; "
                       f"nothing was recorded. Start the upgrade again: "
                       f"{COMPOSE} --profile upgrade up -d")
-    now_print = upgrade.fingerprint(ctx.state)
-    if run.get("fingerprint") != now_print:
-        raise Refused(f"the data changed while it was backed up (first start's log is not "
-                      f"what it was when the backup began); nothing was recorded. Start the "
-                      f"upgrade again: {COMPOSE} --profile upgrade up -d")
+    # The fingerprint bp upgrade begin took: this one-shot mounts the state volume alone, so
+    # it compares that part; a change of the file volumes since then makes the record stale
+    # at init's gate, which compares both.
+    then_print = run.get("fingerprint")
+    if not isinstance(then_print, str) or upgrade.changed_since(then_print, ctx.state):
+        raise Refused(f"the data changed while it was backed up (the state volume changed "
+                      f"since the backup began); nothing was recorded. Start the upgrade "
+                      f"again: {COMPOSE} --profile upgrade up -d")
     with archive.hold_run(ctx.backups):
         made = archive.assemble(ctx.backups, rows, written_by=image)
-    upgrade.write_evidence(ctx.state, data, made["name"], made["sha256"], now_print)
+    upgrade.write_evidence(ctx.state, data, made["name"], made["sha256"], then_print)
     say(f"wrote {made['name']} ({made['size']} bytes) to the backups volume: the data of "
         f"version {data}, before the upgrade to {image}")
     say(f"sha256 {made['sha256']}")

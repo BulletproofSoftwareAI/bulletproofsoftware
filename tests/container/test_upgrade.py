@@ -36,6 +36,7 @@ PREV_TAG = "test-prev"
 ARCHIVE = f"pre-upgrade-{PREV_VERSION}.tar.zst"
 UPGRADE = "docker compose --env-file images.lock --profile upgrade up -d"
 UPGRADE_LOGS = "docker compose --env-file images.lock --profile upgrade logs pre-upgrade"
+RESTORE_STORES = "docker compose --env-file images.lock --profile tools run --rm restore-stores"
 # The services that wait for firststart (compose.yaml): nothing of them starts while first
 # start has not succeeded.
 AFTER_FIRSTSTART = ("memory-setup", "memory", "memory-dashboard")
@@ -235,7 +236,9 @@ def test_upgrade_from_previous_tag_keeps_data(stack_factory, previous_image):
     after = state(stack)
     assert after["version"] == f"{dev_version()}\n"
     assert list(after["pre-upgrade"]) == [PREV_VERSION]
-    assert re.fullmatch(rf"{re.escape(ARCHIVE)} [0-9a-f]{{64}} log=[0-9]+:[0-9]+\n",
+    # The record's fingerprint (review 2 of Task 8.1, finding 2): the newest change times of
+    # the state volume and of the file volumes, as bp upgrade begin took them.
+    assert re.fullmatch(rf"{re.escape(ARCHIVE)} [0-9a-f]{{64}} state=[0-9]+ volumes=[0-9]+\n",
                         after["pre-upgrade"][PREV_VERSION])
     assert archives(stack) == [ARCHIVE]
     manifest = manifest_of(stack, ARCHIVE)
@@ -359,3 +362,59 @@ def test_downgrade_refused_and_data_untouched(stack_factory, previous_image):
     stack.wait_healthy()
     assert read_kept(stack) == "kept across versions\n"
     assert state(stack)["version"] == f"{dev_version()}\n"
+
+
+def test_go_back_while_the_stores_load_starts_nothing_on_the_data(stack_factory,
+                                                                   previous_image):
+    """Review 2 of Task 8.1, finding 1. "Go back" (docs/backup.md): the archive of an upgrade
+    is restored with the new release into fresh volumes. Between its two steps a plain `up`
+    starts nothing on the data that waits for init: init refuses (exit 8) with the command
+    that finishes the restore, pre-init ran its steps, only the two stores run, and first
+    start does not start. The second step then finishes, without init, through pre-init and
+    restore-store-steps, and the previous release starts on the data with its own files."""
+    a = stack_factory(env=with_image(previous_image))
+    a.wait_healthy()
+    a.seed_work(KEEP)
+    stop(a)
+    a.env["BP_INIT_IMAGE"] = dev_images()["BP_INIT_IMAGE"]
+    up = a.upgrade()
+    assert up.returncode == 0, up.stderr[-3000:]
+    assert a.wait_exited("firststart") == 0
+    got = a.tool("archive", "get", ARCHIVE)
+    assert got.returncode == 0, got.stderr.decode(errors="replace")
+
+    b = stack_factory(start=False)
+    put = b.tool("archive", "put", ARCHIVE, stdin=got.stdout)
+    assert put.returncode == 0, put.stderr.decode(errors="replace")
+    one = b.tool("restore", env={"BP_RESTORE_FILE": ARCHIVE})
+    assert one.returncode == 0, one.stderr.decode(errors="replace")
+    assert ("bp restore: recorded in the state volume: the data of version "
+            f"{PREV_VERSION}, restored") in one.stderr.decode()
+
+    plain = b.compose(*up_args())
+    assert plain.returncode != 0 and "init" in plain.stderr, plain.stderr[-2000:]
+    assert b.wait_exited("pre-init") == 0
+    assert b.wait_exited("init") == 8
+    assert b.logs("init").splitlines() == [
+        f"init: the data of this install is a restore of the data of version {PREV_VERSION} "
+        f"(docs/backup.md, \"Go back\") whose stores are not loaded yet, and this image is "
+        f"{dev_version()}; nothing was changed and nothing else starts. Finish the restore "
+        f"with: {RESTORE_STORES}"]
+    running = {str(r.get("Service")) for r in b.ps() if r.get("State") == "running"}
+    assert running == set(EARLY_STORES), b.ps()
+    assert states(b).get("firststart") in (None, "created"), b.ps()
+    assert state(b)["version"] is None
+
+    two = b.tool("restore-stores")
+    assert two.returncode == 0, two.stderr.decode(errors="replace") + b.ps_text()
+    assert (f"the restore of {ARCHIVE} is complete: the data of version {PREV_VERSION}, "
+            f"which this image ({dev_version()}) does not start") in two.stderr.decode()
+    assert states(b).get("firststart") in (None, "created"), b.ps()
+    assert state(b)["version"] is None and state(b)["markers"] == []
+
+    stop(b)
+    b.env["BP_INIT_IMAGE"] = previous_image
+    b.up()
+    b.wait_healthy()
+    assert read_kept(b) == "kept across versions\n"
+    assert state(b)["version"] == f"{PREV_VERSION}\n"

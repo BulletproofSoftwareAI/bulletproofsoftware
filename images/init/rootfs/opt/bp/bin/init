@@ -1,7 +1,9 @@
 #!/bin/sh
 # init: the entrypoint of the one-shot containers bulletproofsoftware-init, with the
-# argument `stores` bulletproofsoftware-firststart (Task 2.1), and with the argument
-# `early` bulletproofsoftware-pre-init (Task 8.1, review 1). One image, three modes.
+# argument `stores` bulletproofsoftware-firststart (Task 2.1), with the argument `early`
+# bulletproofsoftware-pre-init (Task 8.1, review 1), and with the argument
+# `stores-for-restore` bulletproofsoftware-restore-store-steps (Task 8.1, review 2). One
+# image, four modes.
 #
 # init (every-start steps)
 #   Runs every first-start step /opt/bp/lib/firststart/NN-<step>.sh (two digits,
@@ -20,7 +22,9 @@
 #   the steps only when the data is new (no version: a new install or a restore), of this
 #   image's version, or a restore that is loading its stores. On older data, and on a
 #   finished restore of older data, it runs no step and exits 0: nothing of this release
-#   writes such data before its backup; init runs the steps after it.
+#   writes such data before its backup; init runs the steps after it. While a restore of
+#   older data loads its stores, init refuses and this mode is the one that runs the steps:
+#   the restore's second phase waits for it, not for init (review 2, finding 1).
 #
 # init stores (store steps, run once)
 #   Runs every store step /opt/bp/lib/firststart-stores/NN-<name>.sh (<name>:
@@ -45,6 +49,15 @@
 #   When the log has passed 256 KiB it is rotated once, to log.1 (replacing an
 #   older log.1), before the next line is written.
 #
+# init stores-for-restore (the store steps, for the second phase of a restore)
+#   `init stores`, for restore-store-steps, which the restore's second phase waits for
+#   (compose.yaml, the profile tools) instead of firststart: it waits for pre-init, not
+#   init, so that it also runs while init refuses a restore of older data that is loading
+#   its stores. It takes the data only as a restore leaves it (no version, or a restore of
+#   older data loading its stores) or at this image's version (a rerun of a killed second
+#   phase); older data is refused, exit 8, before anything is changed: it is upgraded by the
+#   upgrade command, through init's gate, never here.
+#
 # Versions and migrations (Task 8.1)
 #   Every mode first compares the version of the data, <state>/version, with the image's,
 #   /opt/bp/etc/version (lib/bpversion: semantic-version precedence, a pre-release below
@@ -58,13 +71,19 @@
 #   ("Go back", docs/backup.md; lib/bpbackup/upgrade.py), gives the data's version: the
 #   data is "restoring" while that restore loads its stores and "restored" after it.
 #   Older data counts as backed up only when <state>/pre-upgrade/<old> records the backup
-#   the pre-upgrade one-shot made of it (compose.yaml, profile upgrade) AND that record's
-#   fingerprint (the size and time of <state>/firststart/log, which every start appends
-#   to) is the data's now; a start after the backup makes it stale.
+#   the pre-upgrade one-shot made of it (compose.yaml, profile upgrade) AND nothing in the
+#   data changed since that backup began: the record's fingerprint holds the newest change
+#   time of the state volume and of the archive's file volumes as this user sees them
+#   (lib/bpbackup/upgrade.py), and an entry newer than it makes the record stale. init
+#   compares both parts (the file volumes at BP_VOLUMES_DIR/<volume>); first start, which
+#   mounts the state volume alone, compares that part.
 #   init (every-start steps) then goes on by the data's version:
-#     none, same, restoring   the steps run.
+#     none, same   the steps run.
 #     older    the steps run only when the data is backed up; otherwise refused before any
 #              step, exit 8, with the command that upgrades (it takes the backup first).
+#     restoring  refused before any step, exit 8, with the command that finishes the
+#              restore: no service that waits for init starts on data whose stores are
+#              still being loaded (review 2, finding 1). pre-init runs the steps.
 #     restored refused before any step, exit 8: start the version the data is of.
 #   `init stores` then goes on by the data's version:
 #     none   (no <state>/version: a new install or a restore) the store steps run; every
@@ -82,6 +101,7 @@
 #     restoring  the store steps run; no migration is marked and no version is written,
 #            so that the release the data is of starts on it as on a restore of its own.
 #     restored   refused, exit 8, as for init.
+#   `init stores-for-restore` the same, except that older data is refused, exit 8.
 #   <state>/version is written only after every step and migration succeeded (temporary
 #   file, flush, rename), so a failed or killed migration leaves the old version, and the
 #   same command resumes: marked migrations are skipped. The migrations' folder and
@@ -92,17 +112,20 @@
 #   init
 #   init early
 #   init stores
+#   init stores-for-restore
 #
 # Environment:
 #   BP_FIRSTSTART_DIR  directory of steps for the mode that runs, default
 #                      /opt/bp/lib/firststart, or /opt/bp/lib/firststart-stores
-#                      for `stores`
-#   BP_STATE_DIR       the state volume, default /state for `stores` (it must exist:
+#                      for `stores` and `stores-for-restore`
+#   BP_STATE_DIR       the state volume, default /state for the store modes (it must exist:
 #                      a missing one means the volume is not mounted) and
 #                      /mnt/volumes/state, read-only, for init and init early (absent:
 #                      no version)
-#   BP_MIGRATIONS_DIR  `stores` only: the migrations, default /opt/bp/lib/migrations
-#                      (tests only name another)
+#   BP_VOLUMES_DIR     init only: where the archive's file volumes are mounted, default
+#                      /mnt/volumes (read-only), for the record's fingerprint
+#   BP_MIGRATIONS_DIR  the store modes only: the migrations, default
+#                      /opt/bp/lib/migrations (tests only name another)
 #   BP_VERSION_FILE    the image's version, default /opt/bp/etc/version
 #   BP_VERSION_TOOL    the version helper, default lib/bpversion beside this
 #                      script's bin/ (/opt/bp/lib/bpversion)
@@ -132,9 +155,10 @@
 # missing, a link or not writable, log or log.1 is anything but a regular file, or a
 # marker, log line or the version cannot be written; 6 (`stores`) a check did not finish
 # within BP_CHECK_TIMEOUT, or could not be run under it; 7 the data is newer than the
-# image, or a version or record cannot be read; 8 (init and `stores`) the data is older
-# and its backup for the upgrade was not made or is stale, or it is a finished restore of
-# older data; otherwise the exit code of the first step that failed.
+# image, or a version or record cannot be read; 8 (init and the store modes) the data is
+# older and its backup for the upgrade was not made or is stale, or it is a restore of older
+# data (init: loading or loaded; the store modes: loaded), or (`stores-for-restore`) it is
+# older; otherwise the exit code of the first step that failed.
 
 set -u
 LC_ALL=C
@@ -153,6 +177,8 @@ LOG_CAP=262144
 UPGRADE_COMMAND="docker compose --env-file images.lock --profile upgrade up -d"
 # Where the owner reads why the backup before an upgrade failed (review 1, finding 9).
 UPGRADE_LOGS="docker compose --env-file images.lock --profile upgrade logs pre-upgrade"
+# The second step of a restore (docs/backup.md, "Restore"; lib/bpbackup/layout.py, TOOLS).
+RESTORE_STORES_COMMAND="docker compose --env-file images.lock --profile tools run --rm restore-stores"
 
 die() {
   code=$1
@@ -161,13 +187,14 @@ die() {
   exit "$code"
 }
 
-USAGE="usage: init [stores | early] (takes no arguments other than stores or early)"
+USAGE="usage: init [stores | early | stores-for-restore] (takes no other argument)"
 case $# in
   0) MODE=every-start ;;
   1)
     case $1 in
       stores) MODE=stores ;;
       early) MODE=early ;;
+      stores-for-restore) MODE=stores-for-restore ;;
       *) die 2 "$USAGE" ;;
     esac
     ;;
@@ -214,8 +241,9 @@ version_gate() {
   esac
 }
 
-# backup_gate STATE: older data goes on only when STATE/pre-upgrade/<old> records its
-# backup and the data has not changed since (lib/bpversion evidence). Sets BACKUP (the
+# backup_gate STATE OLD [VOLUMES]: older data goes on only when STATE/pre-upgrade/OLD
+# records its backup and the data (the state volume, and the archive's file volumes below
+# VOLUMES when given) has not changed since (lib/bpversion evidence). Sets BACKUP (the
 # archive's name). Otherwise exit 8 before anything is changed: no backup was made (or the
 # one-shot that makes it failed), or the backup is stale (the old release started on the
 # data after it).
@@ -223,7 +251,7 @@ backup_gate() {
   if [ ! -f "$PYTHON" ] || [ ! -x "$PYTHON" ] || [ ! -f "$VERSION_TOOL" ]; then
     die 7 "cannot read the record of the pre-upgrade backup; nothing was changed"
   fi
-  record=$("$PYTHON" -I "$VERSION_TOOL" evidence "$1" "$DATA_VERSION" </dev/null)
+  record=$("$PYTHON" -I "$VERSION_TOOL" evidence "$@" </dev/null)
   erc=$?
   if [ "$erc" -ne 0 ]; then
     exit 7
@@ -250,6 +278,16 @@ backup_gate() {
       ;;
     *) die 7 "cannot read the record of the pre-upgrade backup; nothing was changed" ;;
   esac
+}
+
+# refuse_restoring: the data is a restore of an archive of older data whose stores are
+# still being loaded ("Go back"): the restore's second phase finishes it, and nothing that
+# waits for init starts on it meanwhile (review 2 of Task 8.1, finding 1). Exit 8.
+refuse_restoring() {
+  die 8 "the data of this install is a restore of the data of version $DATA_VERSION" \
+    "(docs/backup.md, \"Go back\") whose stores are not loaded yet, and this image is" \
+    "$IMAGE_VERSION; nothing was changed and nothing else starts. Finish the restore" \
+    "with: $RESTORE_STORES_COMMAND"
 }
 
 # refuse_restored: the data is a finished restore of an archive of an older version
@@ -645,9 +683,14 @@ run_stores() {
   check_names "$DIR"
   version_gate "$STATE"
   BACKUP=
-  case $RELATION in
-    older) backup_gate "$STATE" ;;
-    restored) refuse_restored ;;
+  case $MODE:$RELATION in
+    stores-for-restore:older)
+      die 8 "the data of this install is version $DATA_VERSION and this image is" \
+        "$IMAGE_VERSION: the first start of a restore does not upgrade data; nothing was" \
+        "changed. Upgrade with: $UPGRADE_COMMAND (docs/backup.md, \"Upgrades\")"
+      ;;
+    *:older) backup_gate "$STATE" "$DATA_VERSION" ;;
+    *:restored) refuse_restored ;;
   esac
 
   check_state
@@ -700,7 +743,7 @@ run_stores() {
   exit 0
 }
 
-if [ "$MODE" = stores ]; then
+if [ "$MODE" = stores ] || [ "$MODE" = stores-for-restore ]; then
   STORE_DIR=${BP_FIRSTSTART_DIR:-/opt/bp/lib/firststart-stores}
   run_stores
 fi
@@ -709,13 +752,16 @@ fi
 
 # Before any step: data newer than this image is refused with nothing touched, and so is
 # older data whose backup for the upgrade was not made or is stale (review 1 of Task 8.1,
-# finding 1: no step of this release writes data before its backup). init early runs no
-# step on older data. Both mount the state volume read-only and never write it.
+# finding 1: no step of this release writes data before its backup), and a restore of older
+# data, loading or loaded (review 2, finding 1). init early runs no step on older data. Both
+# mount the state volume and the file volumes read-only and never write them.
 VSTATE=${BP_STATE_DIR:-/mnt/volumes/state}
+VOLUMES=${BP_VOLUMES_DIR:-/mnt/volumes}
 version_gate "$VSTATE"
 BACKUP=
 case $MODE:$RELATION in
-  every-start:older) backup_gate "$VSTATE" ;;
+  every-start:older) backup_gate "$VSTATE" "$DATA_VERSION" "$VOLUMES" ;;
+  every-start:restoring) refuse_restoring ;;
   every-start:restored) refuse_restored ;;
   early:older)
     printf '%s: the data of this install is version %s and this image is %s: no step' \

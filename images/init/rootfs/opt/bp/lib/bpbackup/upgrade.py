@@ -9,7 +9,7 @@ Files of the state volume (/state, firststart's; init reads it at /mnt/volumes/s
                        install and after a restore: the state volume is not in an archive.
   pre-upgrade/<old>    written by the pre-upgrade one-shot (`bp upgrade backup`) once the
                        archive of the data at version <old> is complete, as one line
-                       "<archive> <sha256> log=<fingerprint>". init runs its steps on data
+                       "<archive> <sha256> <fingerprint>". init runs its steps on data
                        older than its image, and first start migrates it, only when this file
                        exists for the data's version AND its fingerprint is the data's now, so
                        nothing of the new release touches data that was not backed up first,
@@ -22,13 +22,43 @@ Files of the state volume (/state, firststart's; init reads it at /mnt/volumes/s
                        to start on the data, and release <old> starts on it as on a restore of
                        its own.
 
-The fingerprint (review 1 of Task 8.1, finding 2) is the size and the modification time, in
-nanoseconds, of first start's log, <state>/firststart/log, or "none" when there is none:
-every start of every release appends to that log (a line per store step, run or skipped),
-so a start of the old release after the backup makes the record stale, and the upgrade
-command then takes a new backup. First start of the new release appends to it as well; it
-binds the record to the log again when it stops before the upgrade is complete (rebind), so
-running the upgrade command again resumes with the same backup.
+The fingerprint (review 1 of Task 8.1, finding 2; review 2, finding 2) is the newest change
+time, in nanoseconds (the larger of st_mtime_ns and st_ctime_ns, read with lstat, links never
+followed), of two sets of entries, "state=<ns> volumes=<ns>":
+
+  state    every entry of the state volume below its root; the root's own times and the
+           records' folder pre-upgrade/ are left out (the record and its folder are made
+           after the fingerprint is taken; so a removal directly in the root is not seen).
+           First start of every release appends to its log there and touches every marker,
+           so a start of the old release that reaches first start changes it. The root, its
+           folder firststart and the log are refused unless they are this user's and
+           writable by no one else (review 2, finding 4).
+  volumes  the file volumes of the archive (covered_volumes: the backup table's rows of
+           kind files and sqlite, secrets aside), each walked as deep as this user can
+           list it: its root and, below a folder this user cannot list, nothing more. init
+           and bp upgrade begin run as 7000, which owns none of them and is in none of
+           their groups, so in the stack that is each volume's root alone: it changes when
+           an entry directly in it is made, removed or renamed (the journal or WAL of a
+           SQLite database kept there, a file replaced by a rename), not when a file below
+           it is rewritten in place. Postgres and Qdrant are not covered: the backup reads
+           them through their servers, which run through it and keep writing their
+           folders. Neither are the secrets (init of the new release writes them after its
+           gate, before first start can bind the record again) and valkey-data (not in the
+           archive).
+
+bp upgrade begin takes the fingerprint before the first part is read and keeps it in the
+run; the record carries it. The record is stale when a newest time now is later than the one
+it carries: a change after the backup began. bin/init compares both parts, and so does bp
+upgrade begin, which mounts the same volumes where init does, as the same user; first start
+mounts the state volume alone and compares that part, after init's gate. A change stamped no
+later than the newest one before the backup (in the same tick of the file system's clock, or
+under a clock set back) is not seen. When first start of the new release stops before the
+upgrade is complete, it binds the record to the state volume again (rebind) and writes
+"volumes=-": by then init's steps and the services that wait for init have run on the data
+too, and only the state part tells a start of the old release from them; running the upgrade
+command again resumes with the same backup. A walk that meets more than WALK_LIMIT entries is
+refused, never cut short: the state volume holds tens of them, and this user lists no other
+volume.
 
 Every file read here must be a regular file of at most one short line, owned by the user
 who reads it (the state volume's owner, 7000) and writable by no one else (review 1,
@@ -45,18 +75,22 @@ import re
 import stat
 from typing import NamedTuple
 
-from .layout import VERSION, Refused, version_key, write_atomic
+from .layout import PRIVATE_TARGET, VERSION, Refused, version_key, write_atomic
+from .table import FILE_KINDS, Row
 
 STATE = "/state"
 VERSION_NAME = "version"
 EVIDENCE_DIR = "pre-upgrade"
 RESTORED_NAME = "restored"
-# What every start writes (see above): first start's log, in its marker directory.
-FINGERPRINT_OF = ("firststart", "log")
-FINGERPRINT = r"none|[0-9]{1,20}:[0-9]{1,25}"
+# The state volume's entries that the fingerprint checks by owner and mode (see above).
+FIRSTSTART_DIR = "firststart"
+FIRSTSTART_LOG = ("firststart", "log")
+WALK_LIMIT = 100_000
+UNBOUND = "-"
+FINGERPRINT = r"state=[0-9]{1,20} volumes=(?:[0-9]{1,20}|-)"
 # An archive name the pre-upgrade one-shot gives (layout.ARCHIVE_NAME, with the prefix).
 EVIDENCE = re.compile(r"(pre-upgrade-[A-Za-z0-9][A-Za-z0-9._+-]{0,138}\.tar\.zst) "
-                      rf"([0-9a-f]{{64}}) log=({FINGERPRINT})")
+                      rf"([0-9a-f]{{64}}) ({FINGERPRINT})")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 PHASES = ("loading", "loaded")
 MAX_LINE = 256
@@ -210,20 +244,131 @@ def standing(image: str, state: str = STATE, uid: int | None = None) -> tuple[st
     return ("restoring" if found.phase == "loading" else "restored"), found.version
 
 
-def fingerprint(state: str) -> str:
-    """What every start changes (see above): "<size>:<mtime_ns>" of first start's log, or
-    "none" when there is no log."""
-    path = os.path.join(state, *FINGERPRINT_OF)
+def covered_volumes(rows: list[Row]) -> list[str]:
+    """The volumes part's volumes (see above): the targets of the table's rows of kind files
+    and sqlite, the secrets aside. init and bp upgrade begin mount each read-only at
+    layout.volume_path (tests/unit/test_compose_config.py pins both mounts)."""
+    return [r.target for r in rows if r.kind in FILE_KINDS and r.target != PRIVATE_TARGET]
+
+
+def _times(info: os.stat_result) -> int:
+    return max(info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _walk(root: str, what: str, skip: frozenset[str], listable_only: bool,
+          seen: list[int]) -> int:
+    """The newest change time of every entry below ``root`` (not ``root`` itself), links
+    never followed, ``skip`` (names directly in ``root``) left out with all they hold. A
+    folder that cannot be listed: refused, or with ``listable_only`` its own time and
+    nothing below it. ``seen`` counts the entries across one fingerprint."""
+    newest = 0
+    folders = [root]
+    while folders:
+        folder = folders.pop()
+        try:
+            with os.scandir(folder) as entries:
+                found = list(entries)
+        except PermissionError:
+            if listable_only:
+                continue
+            raise Refused(f"{what} {folder} cannot be listed") from None
+        except FileNotFoundError:
+            raise Refused(f"{what} {folder} changed while it was read; stop what writes "
+                          f"it") from None
+        except OSError as exc:
+            raise Refused(f"{what} {folder} cannot be read: "
+                          f"{exc.strerror or exc.__class__.__name__}") from None
+        for entry in found:
+            if folder == root and entry.name in skip:
+                continue
+            seen[0] += 1
+            if seen[0] > WALK_LIMIT:
+                raise Refused(f"{what} holds more than {WALK_LIMIT} entries, more than the "
+                              f"check of the backup before an upgrade reads")
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except FileNotFoundError:
+                raise Refused(f"{what} {folder} changed while it was read; stop what writes "
+                              f"it") from None
+            except OSError as exc:
+                raise Refused(f"{what} {entry.path} cannot be read: "
+                              f"{exc.strerror or exc.__class__.__name__}") from None
+            newest = max(newest, _times(info))
+            if stat.S_ISDIR(info.st_mode):
+                folders.append(entry.path)
+    return newest
+
+
+def _lstat(path: str, what: str) -> os.stat_result | None:
     try:
-        info = os.lstat(path)
+        return os.lstat(path)
     except FileNotFoundError:
-        return "none"
+        return None
     except OSError as exc:
-        raise Refused(f"first start's log {path} cannot be read: "
+        raise Refused(f"{what} {path} cannot be read: "
                       f"{exc.strerror or exc.__class__.__name__}") from None
-    if not stat.S_ISREG(info.st_mode):
-        raise Refused(f"first start's log {path} is not a regular file")
-    return f"{info.st_size}:{info.st_mtime_ns}"
+
+
+def state_newest(state: str, uid: int | None = None) -> int:
+    """The state part of the fingerprint (see above); 0 when the volume holds nothing below
+    its root."""
+    root = _lstat(state, "the state volume")
+    if root is None or not stat.S_ISDIR(root.st_mode):
+        raise Refused(f"the state volume {state} is not a directory")
+    _owned(root, state, "the state volume", uid)
+    folder = os.path.join(state, FIRSTSTART_DIR)
+    info = _lstat(folder, "first start's folder")
+    if info is not None:
+        if not stat.S_ISDIR(info.st_mode):
+            raise Refused(f"first start's folder {folder} is not a directory")
+        _owned(info, folder, "first start's folder", uid)
+    log = os.path.join(state, *FIRSTSTART_LOG)
+    info = _lstat(log, "first start's log")
+    if info is not None:
+        if not stat.S_ISREG(info.st_mode):
+            raise Refused(f"first start's log {log} is not a regular file")
+        _owned(info, log, "first start's log", uid)
+    return _walk(state, "the state volume", frozenset({EVIDENCE_DIR}), False, [0])
+
+
+def volumes_newest(paths: list[str]) -> int:
+    """The volumes part of the fingerprint (see above): each volume's root and what this
+    user can list below it."""
+    newest = 0
+    seen = [0]
+    for path in paths:
+        info = _lstat(path, "the volume")
+        if info is None:
+            raise Refused(f"the volume {path} is not mounted")
+        if not stat.S_ISDIR(info.st_mode):
+            raise Refused(f"the volume {path} is not a directory")
+        newest = max(newest, _times(info), _walk(path, "the volume", frozenset(), True, seen))
+    return newest
+
+
+def fingerprint(state: str, volumes: list[str] | None = None, uid: int | None = None) -> str:
+    """"state=<ns> volumes=<ns>" (see above); "volumes=-" without the volumes."""
+    part = UNBOUND if volumes is None else str(volumes_newest(volumes))
+    return f"state={state_newest(state, uid)} volumes={part}"
+
+
+def _parts(print_: str) -> tuple[int, int | None]:
+    if not re.fullmatch(FINGERPRINT, print_):
+        raise Refused("the fingerprint of the data is not in the form bp upgrade writes")
+    state_part, volumes_part = (p.split("=", 1)[1] for p in print_.split(" "))
+    return int(state_part), None if volumes_part == UNBOUND else int(volumes_part)
+
+
+def changed_since(print_: str, state: str, volumes: list[str] | None = None,
+                  uid: int | None = None) -> bool:
+    """True when the data changed after ``print_`` was taken: a newest time now later than
+    the one it carries. The volumes are compared only when both name them."""
+    then_state, then_volumes = _parts(print_)
+    if state_newest(state, uid) > then_state:
+        return True
+    if volumes is None or then_volumes is None:
+        return False
+    return volumes_newest(volumes) > then_volumes
 
 
 def evidence_path(state: str, old: str) -> str:
@@ -250,22 +395,26 @@ def evidence(state: str, old: str, uid: int | None = None) -> Record | None:
     return Record(m.group(1), m.group(2), m.group(3))
 
 
-def backup_status(state: str, old: str, uid: int | None = None) -> tuple[str, Record | None]:
+def backup_status(state: str, old: str, uid: int | None = None,
+                  volumes: list[str] | None = None) -> tuple[str, Record | None]:
     """("none", None) when no backup of the data at ``old`` is recorded, ("current", record)
-    when one is and the data has not changed since (its fingerprint is the data's now),
-    ("stale", record) when it has: a start of the old release came after the backup."""
+    when one is and the data has not changed since it began (changed_since: the state
+    volume, and ``volumes`` when given), ("stale", record) when it has: a start of the old
+    release came after the backup."""
     found = evidence(state, old, uid)
     if found is None:
         return "none", None
-    return ("current" if found.fingerprint == fingerprint(state) else "stale"), found
+    return ("stale" if changed_since(found.fingerprint, state, volumes, uid)
+            else "current"), found
 
 
 def write_evidence(state: str, old: str, archive: str, sha256: str,
                    print_: str | None = None) -> None:
-    """Record that ``archive`` (with ``sha256``) holds the data at version ``old`` as it is
-    now (``print_``, default: its fingerprint now): written beside its name, flushed, then
-    renamed, so first start never reads half a record."""
-    line = f"{archive} {sha256} log={fingerprint(state) if print_ is None else print_}"
+    """Record that ``archive`` (with ``sha256``) holds the data at version ``old`` as it was
+    when ``print_`` was taken (default: the state volume's fingerprint now, "volumes=-"):
+    written beside its name, flushed, then renamed, so first start never reads half a
+    record."""
+    line = f"{archive} {sha256} {fingerprint(state) if print_ is None else print_}"
     if not EVIDENCE.fullmatch(line):
         raise Refused("the archive's name or hash is not in the form a record holds")
     path = evidence_path(state, old)
@@ -280,9 +429,10 @@ def write_evidence(state: str, old: str, archive: str, sha256: str,
 
 
 def rebind(state: str, old: str) -> Record:
-    """Bind the record of the backup of ``old`` to the data as it is now. First start of
-    the new release calls it when it stops before the upgrade is complete: what it wrote
-    itself (its log) does not make the backup stale, and the upgrade command resumes."""
+    """Bind the record of the backup of ``old`` to the state volume as it is now, with
+    "volumes=-" (see above). First start of the new release calls it when it stops before
+    the upgrade is complete: what it wrote itself (its log) does not make the backup stale,
+    and the upgrade command resumes."""
     found = evidence(state, old)
     if found is None:
         raise Refused(f"no backup of the data of version {old} is recorded")

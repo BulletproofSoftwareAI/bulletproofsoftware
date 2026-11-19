@@ -396,7 +396,8 @@ def _roundtrip(a, stack_factory, measure_files, router_rows, journal_mode, holde
     running = [r.get("Service") for r in b.ps() if r.get("State") == "running"]
     assert running == [], f"phase one started {running}"
 
-    # Phase two: compose starts init, the stores and first start; the dumps go in.
+    # Phase two: compose starts pre-init, the stores and restore-store-steps (first start's
+    # block for a restore; Task 8.1, review 2, finding 1); the dumps go in.
     two = b.tool("restore-stores")
     assert two.returncode == 0, said(two) + b.ps_text() + b.logs()[-6000:]
     assert f"bp restore: the restore of {name} is complete" in two.stderr.decode()

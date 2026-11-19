@@ -154,8 +154,10 @@ def test_every_saved_row_has_its_one_shots_as_the_volume_s_owner():
     cfg = tools()
     owners = {vol: f"{uid}:{gid}" for vol, uid, gid, _mode in read_table("volume-owners")}
     mount_points = {line[0] for line in read_table("volume-mounts")}
+    # restore-store-steps: firststart's block for the second phase (Task 8.1, review 2,
+    # finding 1; tests/unit/test_compose_config.py, restore_chain_violations).
     expected = {"backup-begin", "backup", "restore-begin", "restore", "restore-stores",
-                "archive", "doctor"}
+                "archive", "doctor", "restore-store-steps"}
     for row in rows():
         if not row.saved:
             assert f"backup-{row.service}" not in services(cfg), row
@@ -192,8 +194,8 @@ def test_every_saved_row_has_its_one_shots_as_the_volume_s_owner():
                 assert set(spec["networks"]) == {"internal"} and not spec.get("network_mode")
                 assert spec["depends_on"][row.service]["condition"] == "service_healthy"
             assert save["depends_on"]["backup-begin"] == BEGIN
-            assert again["depends_on"]["firststart"] == BEGIN
-            assert set(again["depends_on"]) == {row.service, "firststart"}, row
+            assert again["depends_on"]["restore-store-steps"] == BEGIN
+            assert set(again["depends_on"]) == {row.service, "restore-store-steps"}, row
         for spec in (save, load):
             assert BACKUP_GID in spec["group_add"], row
     saved = [r for r in rows() if r.saved]

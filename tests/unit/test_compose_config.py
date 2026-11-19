@@ -11,6 +11,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -1251,6 +1252,11 @@ VOLUME_WRITER_EXCEPTIONS: dict[str, list[tuple[str, str]]] = {
     "restore-stores-qdrant": [("backups", "marks each collection it has loaded")],
     "restore-stores": [("backups", "removes the unpacked parts when the restore is complete"),
                        ("state", "records that restore as loaded, as uid 7000")],
+    # Task 8.1, review 2, finding 1: firststart's block for the restore's second phase
+    # (`init stores-for-restore`), which waits for pre-init where firststart waits for init.
+    "restore-store-steps": [("state", "first start's markers and log for the restore's second "
+                                      "phase, and the version of a restore of this version, "
+                                      "as uid 7000, the state volume's owner")],
     "archive": [("backups", "bp archive put stores an archive the owner copies in")],
     # Task 8.1, the profile upgrade: the same exporters, in front of firststart.
     "pre-upgrade-begin": [("backups", "opens the pre-upgrade run, or one with nothing to do")],
@@ -1558,6 +1564,140 @@ def test_nothing_that_mounts_a_volume_starts_on_older_data_before_its_backup():
     for store in ("postgres", "qdrant"):
         assert {v["source"] for v in services(base())[store]["volumes"]} == {
             f"{store}-data", "secrets"}
+
+
+# Review 2 of Task 8.1, finding 1: init refuses (exit 8) a restore of older data whose stores
+# are still loading (tests/unit/test_migrations.py). The restore's second phase must then not
+# wait for init, and every service that may not start on such data must.
+RESTORE_PHASE_TWO = "restore-stores"
+RESTORE_STORE_STEPS = "restore-store-steps"
+
+
+def _required_chain(spec: dict[str, dict], name: str) -> set[str]:
+    """``name`` and everything it waits for, through required dependencies."""
+    chain, todo = set(), [name]
+    while todo:
+        n = todo.pop()
+        if n in chain or n not in spec:
+            continue
+        chain.add(n)
+        deps = spec[n].get("depends_on") or {}
+        todo += [d for d, c in deps.items() if c.get("required", True)]
+    return chain
+
+
+def restore_chain_violations(cfg: dict) -> list[str]:
+    """On the tools profile's model: the restore's second phase reaches pre-init, the two
+    stores and restore-store-steps, and neither init nor anything that waits for it;
+    restore-store-steps is firststart's block (only its name, profile, command and
+    dependencies differ); every other service of `up` that mounts a volume, firststart
+    included, waits for init."""
+    spec = services(cfg)
+    out = []
+    chain = _required_chain(spec, RESTORE_PHASE_TWO)
+    for name in sorted(chain):
+        if name == "init" or _waits_for_init(spec, name):
+            out.append(f"{name}, in the restore's second phase, waits for init")
+    for need in ("pre-init", "postgres", "qdrant", RESTORE_STORE_STEPS):
+        if need not in chain:
+            out.append(f"the restore's second phase does not start {need}")
+    twin, first = spec.get(RESTORE_STORE_STEPS), spec["firststart"]
+    if twin is None:
+        return out + [f"there is no {RESTORE_STORE_STEPS}"]
+    own = {"container_name", "command", "depends_on", "profiles"}
+    for key in sorted((set(twin) | set(first)) - own):
+        if twin.get(key) != first.get(key):
+            out.append(f"{RESTORE_STORE_STEPS}'s {key} is not firststart's")
+    if twin.get("command") != ["stores-for-restore"] or first.get("command") != ["stores"]:
+        out.append(f"{RESTORE_STORE_STEPS} runs {twin.get('command')!r}")
+    if twin.get("profiles") != [TOOLS_PROFILE]:
+        out.append(f"{RESTORE_STORE_STEPS} is not behind the profile {TOOLS_PROFILE}")
+    if {d: c["condition"] for d, c in (twin.get("depends_on") or {}).items()} != {
+            "pre-init": DONE, "postgres": HEALTHY, "qdrant": HEALTHY}:
+        out.append(f"{RESTORE_STORE_STEPS} waits for {sorted(twin.get('depends_on') or {})}")
+    for name, sp in spec.items():
+        if sp.get("profiles") or name in BEFORE_THE_GATE:
+            continue
+        if not _waits_for_init(spec, name):
+            out.append(f"{name} can start while init refuses a restore that is loading")
+    return out
+
+
+RESTORE_CHAIN_MUTANTS = [
+    # restore-stores-postgres waits for firststart, which waits for init, again.
+    ("postgres-load-waits-for-firststart",
+     "      restore-store-steps:\n        condition: service_completed_successfully\n\n"
+     "  # Qdrant's snapshots",
+     "      firststart:\n        condition: service_completed_successfully\n\n"
+     "  # Qdrant's snapshots"),
+    # restore-store-steps waits for init.
+    ("store-steps-wait-for-init",
+     "    command: [\"stores-for-restore\"]\n    depends_on:\n      <<: *after-pre-init\n",
+     "    command: [\"stores-for-restore\"]\n    depends_on:\n      <<: *after-init\n"),
+    # restore-store-steps runs the plain store steps (which would migrate older data).
+    ("store-steps-run-stores", 'command: ["stores-for-restore"]', 'command: ["stores"]'),
+    # restore-store-steps gains a group firststart does not have.
+    ("store-steps-gain-a-group",
+     "    command: [\"stores-for-restore\"]\n",
+     "    command: [\"stores-for-restore\"]\n    group_add: [\"7020\"]\n"),
+    # A long-running service waits for pre-init, not init.
+    ("valkey-waits-for-pre-init",
+     "    depends_on:\n      <<: *after-init\n    healthcheck:\n      <<: *health\n"
+     "      # An authenticated PING",
+     "    depends_on:\n      <<: *after-pre-init\n    healthcheck:\n      <<: *health\n"
+     "      # An authenticated PING"),
+]
+
+
+def test_the_restore_s_second_phase_does_not_wait_for_init_and_the_services_do():
+    assert restore_chain_violations(tools()) == []
+    assert restore_chain_violations(profiled()) == []
+    # firststart waits for init, as before, on every model.
+    for cfg in (base(), merged(), upgrading()):
+        assert services(cfg)["firststart"]["depends_on"]["init"] == {
+            "condition": DONE, "required": True}
+        assert RESTORE_STORE_STEPS not in services(cfg)
+
+
+@pytest.mark.parametrize("old, new", [m[1:] for m in RESTORE_CHAIN_MUTANTS],
+                         ids=[m[0] for m in RESTORE_CHAIN_MUTANTS])
+def test_the_restore_chain_rule_kills_its_mutants(tmp_path, old, new):
+    text = (REPO_ROOT / "compose.yaml").read_text()
+    assert text.count(old) == 1, f"mutation anchor not unique in compose.yaml: {old!r}"
+    mutated = tmp_path / "compose.yaml"
+    mutated.write_text(text.replace(old, new))
+    assert restore_chain_violations(config(str(mutated), COMPOSE_PROFILES=TOOLS_PROFILE)) != []
+
+
+# Review 2 of Task 8.1, finding 2: init's gate and bp upgrade begin take the record's
+# fingerprint from the same volumes, mounted at the same place, as the same user.
+def test_the_fingerprint_s_volumes_are_mounted_where_init_mounts_them():
+    sys.path.insert(0, str(REPO_ROOT / "images" / "init" / "rootfs" / "opt" / "bp" / "lib"))
+    sys.dont_write_bytecode = True
+    from bpbackup import table as bp_table, upgrade as bp_upgrade
+    rows = bp_table.load(str(REPO_ROOT / "images" / "init" / "rootfs" / "opt" / "bp" / "etc"
+                             / "backup-table"))
+    covered = bp_upgrade.covered_volumes(rows)
+    assert set(covered) == {
+        r.target for r in rows if r.kind in ("files", "sqlite") and r.target != "secrets"}
+    assert set(covered) == {"event-router-data", "bphome-data", "work", "metrics-engine-data",
+                            "runtime-security-data", "compliance-data", "memory-data"}
+    cfg = upgrading()
+    begin, init = services(cfg)["pre-upgrade-begin"], services(cfg)["init"]
+    assert begin["user"].split(":")[0] == init["user"].split(":")[0] == "7000"
+    for name in covered:
+        for spec in (begin, init):
+            assert [(v["target"], v.get("read_only")) for v in spec["volumes"]
+                    if v["source"] == name] == [(f"/mnt/volumes/{name}", True)], name
+    assert {v["source"] for v in begin["volumes"]} == {
+        "backups", "state", *covered}
+    # The same view: init's added groups own no covered volume, and neither does 7000.
+    owners = {vol: (uid, gid) for vol, uid, gid, _mode in read_table("volume-owners")}
+    for name in covered:
+        uid, gid = owners[name]
+        assert "7000" not in (uid, gid), name
+        assert gid not in (init.get("group_add") or []), name
+        assert gid not in (begin.get("group_add") or []), name
 
 
 def test_the_upgrade_profile_reads_and_records_in_the_state_volume_as_its_owner():
@@ -2229,7 +2369,9 @@ def state_mount_violations(cfg: dict, raw: dict | None = None) -> list[str]:
                     "pre-upgrade": ("/state", False, None),
                     "restore-begin": ("/state", True, None),
                     "restore": ("/state", False, None),
-                    "restore-stores": ("/state", False, None)}.get(
+                    "restore-stores": ("/state", False, None),
+                    # Review 2, finding 1: firststart's block, for the restore.
+                    "restore-store-steps": ("/state", False, None)}.get(
                         name, ("/state/firststart", True, "firststart"))
             if got != want:
                 out.append(f"{name} mounts state as {got}, expected {want}")

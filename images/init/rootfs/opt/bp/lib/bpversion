@@ -7,11 +7,14 @@ Usage:
       is recorded; <relation> is none, same, older, newer, restoring or restored
       (lib/bpbackup/upgrade.py, standing: semantic-version precedence, a pre-release below
       its release; restoring and restored: the restore of older data, "Go back").
-  bpversion evidence STATE_DIR OLD_VERSION
+  bpversion evidence STATE_DIR OLD_VERSION [VOLUMES_DIR]
       Prints "current <archive> <sha256>" when the backup taken of the data at OLD_VERSION
       before an upgrade (STATE_DIR/pre-upgrade/OLD_VERSION) is recorded and the data has not
       changed since; "stale <archive> <sha256>" when it has (a start after the backup);
-      "none" when no backup was recorded.
+      "none" when no backup was recorded. The data is the state volume and, with
+      VOLUMES_DIR, the file volumes of the archive mounted below it (VOLUMES_DIR/<volume>,
+      each saved row of kind files or sqlite of the backup table beside this tool,
+      ../etc/backup-table, the secrets aside: lib/bpbackup/upgrade.py, the fingerprint).
   bpversion rebind STATE_DIR OLD_VERSION
       Binds that record to the data as it is now (first start, when it stops before the
       upgrade is complete).
@@ -30,10 +33,24 @@ import sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
+from bpbackup import table  # noqa: E402
 from bpbackup.layout import BpError, read_version  # noqa: E402
-from bpbackup.upgrade import backup_status, rebind, standing  # noqa: E402
+from bpbackup.upgrade import backup_status, covered_volumes, rebind, standing  # noqa: E402
+
+# The image's backup table (/opt/bp/etc/backup-table, table.TABLE), found beside this tool
+# so that the offline tests read the same file in the tree.
+HERE = os.path.dirname(os.path.realpath(__file__))
+TABLE = os.path.normpath(os.path.join(HERE, "..", "etc", "backup-table"))
 
 REFUSED = 7
+
+
+def _rows() -> list[table.Row]:
+    try:
+        return table.load(TABLE)
+    except (table.TableError, OSError) as exc:
+        raise BpError(f"the backup table {TABLE} cannot be read: "
+                      f"{getattr(exc, 'strerror', None) or exc}") from None
 
 
 def main(argv: list[str]) -> int:
@@ -44,8 +61,10 @@ def main(argv: list[str]) -> int:
             rel, data = standing(image, args[2])
             print(f"{rel} {image} {data or '-'}")
             return 0
-        if len(args) == 3 and args[0] == "evidence":
-            status, found = backup_status(args[1], args[2])
+        if len(args) in (3, 4) and args[0] == "evidence":
+            volumes = None if len(args) == 3 else [
+                os.path.join(args[3], name) for name in covered_volumes(_rows())]
+            status, found = backup_status(args[1], args[2], volumes=volumes)
             print(status if found is None else f"{status} {found.archive} {found.sha256}")
             return 0
         if len(args) == 3 and args[0] == "rebind":
@@ -59,7 +78,8 @@ def main(argv: list[str]) -> int:
               f"{exc.strerror or exc.__class__.__name__}; nothing was changed", file=sys.stderr)
         return REFUSED
     print("usage: bpversion relation IMAGE_VERSION_FILE STATE_DIR | "
-          "evidence STATE_DIR OLD_VERSION | rebind STATE_DIR OLD_VERSION", file=sys.stderr)
+          "evidence STATE_DIR OLD_VERSION [VOLUMES_DIR] | rebind STATE_DIR OLD_VERSION",
+          file=sys.stderr)
     return 2
 
 

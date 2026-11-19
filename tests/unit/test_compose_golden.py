@@ -55,6 +55,8 @@ TOOL_SERVICES = {
     "restore-event-router", "restore-bphome", "restore-workspace", "restore-metrics-engine",
     "restore-runtime-security", "restore-compliance", "restore-memory", "restore",
     "restore-stores-postgres", "restore-stores-qdrant", "restore-stores",
+    # Task 8.1, review 2, finding 1: firststart's block for the restore's second phase.
+    "restore-store-steps",
     "archive", "doctor"}
 # Task 8.1: the profile upgrade's one-shots, the backup before the migrations: the exporters
 # of the tools profile under other names, chained in front of firststart. Profiled too, so

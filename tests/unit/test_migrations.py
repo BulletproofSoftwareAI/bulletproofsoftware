@@ -36,9 +36,24 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(LIB))
 
 import backup_env  # noqa: E402
-from bpbackup import archive, cli, layout, upgrade  # noqa: E402
+from bpbackup import archive, cli, layout, table, upgrade  # noqa: E402
 
 SHA = "ab" * 32
+# The file volumes the record's fingerprint covers in the stack (review 2 of Task 8.1,
+# finding 2): the shipped table's, as bin/init reads them through lib/bpversion.
+SHIPPED_TABLE = ROOTFS / "etc" / "backup-table"
+COVERED = upgrade.covered_volumes(table.load(str(SHIPPED_TABLE)))
+# Far later than any time a test writes: a change "after the record" that no clock tick
+# can hide (st_ctime cannot be set; st_mtime can, and the fingerprint takes the larger).
+FUTURE_NS = 4_000_000_000 * 10**9
+_stamps = [0]
+
+
+def later(path: Path) -> None:
+    """Stamp ``path`` (never a link's target) later than anything stamped before."""
+    _stamps[0] += 1
+    when = FUTURE_NS + _stamps[0] * 10**9
+    os.utime(path, ns=(when, when), follow_symlinks=False)
 
 
 @pytest.fixture(params=SHELLS)
@@ -141,17 +156,21 @@ def test_the_pre_upgrade_record_is_written_atomically_and_read_strictly(tmp_path
     assert upgrade.backup_status(str(tmp_path), "1.3.0") == ("none", None)
     upgrade.write_evidence(str(tmp_path), "1.3.0", "pre-upgrade-1.3.0.tar.zst", SHA)
     record = tmp_path / "pre-upgrade" / "1.3.0"
-    # No first-start log yet: the fingerprint says so (review 1, finding 2).
-    assert record.read_text() == f"pre-upgrade-1.3.0.tar.zst {SHA} log=none\n"
+    # An empty state volume, and no volumes named (review 2, finding 2): "state=0 volumes=-".
+    assert record.read_text() == f"pre-upgrade-1.3.0.tar.zst {SHA} state=0 volumes=-\n"
     assert stat.S_IMODE(record.stat().st_mode) == 0o600
     assert stat.S_IMODE(record.parent.stat().st_mode) == 0o700
     assert not [p for p in record.parent.iterdir() if p.name.startswith(".")]
-    assert upgrade.evidence(str(tmp_path), "1.3.0") == ("pre-upgrade-1.3.0.tar.zst", SHA, "none")
+    assert upgrade.evidence(str(tmp_path), "1.3.0") == ("pre-upgrade-1.3.0.tar.zst", SHA,
+                                                        "state=0 volumes=-")
     assert upgrade.evidence(str(tmp_path), "1.2.0") is None
-    for bad in ("bp-1.3.0-x.tar.zst " + SHA + " log=none", "pre-upgrade-1.3.0.tar.zst short",
-                "pre-upgrade-../x.tar.zst " + SHA + " log=none",
-                f"pre-upgrade-1.3.0.tar.zst {SHA}", f"pre-upgrade-1.3.0.tar.zst {SHA} log=x:1",
-                ""):
+    good = "state=1 volumes=2"
+    for bad in ("bp-1.3.0-x.tar.zst " + SHA + " " + good, "pre-upgrade-1.3.0.tar.zst short",
+                "pre-upgrade-../x.tar.zst " + SHA + " " + good,
+                f"pre-upgrade-1.3.0.tar.zst {SHA}", f"pre-upgrade-1.3.0.tar.zst {SHA} log=1:2",
+                f"pre-upgrade-1.3.0.tar.zst {SHA} state=x volumes=-",
+                f"pre-upgrade-1.3.0.tar.zst {SHA} state=1 volumes=",
+                f"pre-upgrade-1.3.0.tar.zst {SHA} volumes=1 state=2", ""):
         record.write_text(bad + "\n")
         with pytest.raises(layout.Refused):
             upgrade.evidence(str(tmp_path), "1.3.0")
@@ -161,45 +180,163 @@ def test_the_pre_upgrade_record_is_written_atomically_and_read_strictly(tmp_path
         upgrade.evidence(str(tmp_path), "../x")
 
 
-def test_a_record_is_bound_to_the_data_as_it_is_now(tmp_path):
-    """Review 1, finding 2: the record carries the size and time of first start's log,
-    which every start appends to; one more start makes it stale. rebind (first start of the
-    new release, when it stops early) binds it to the log again."""
-    log = tmp_path / "firststart" / "log"
-    log.parent.mkdir()
+def fingerprinted_site(tmp_path: Path) -> tuple[Path, list[str], Path]:
+    """A state volume with a version and first start's log, and two file volumes: one with
+    a database at its root, one with a file two folders down."""
+    state = tmp_path / "state"
+    (state / "firststart").mkdir(parents=True)
+    (state / "version").write_text("1.3.0\n")
+    log = state / "firststart" / "log"
     log.write_text("2026-11-01T00:00:00Z bp-health-role skipped\n")
-    upgrade.write_evidence(str(tmp_path), "1.3.0", "pre-upgrade-1.3.0.tar.zst", SHA)
-    info = log.stat()
-    assert upgrade.evidence(str(tmp_path), "1.3.0").fingerprint == \
-        f"{info.st_size}:{info.st_mtime_ns}"
-    assert upgrade.backup_status(str(tmp_path), "1.3.0")[0] == "current"
-    with log.open("a") as f:
-        f.write("2026-11-02T00:00:00Z bp-health-role skipped\n")
-    assert upgrade.backup_status(str(tmp_path), "1.3.0")[0] == "stale"
-    upgrade.rebind(str(tmp_path), "1.3.0")
-    info = log.stat()
-    # The same size with another time is a change too.
-    os.utime(log, ns=(info.st_atime_ns, info.st_mtime_ns + 1))
-    assert upgrade.backup_status(str(tmp_path), "1.3.0")[0] == "stale"
-    found = upgrade.rebind(str(tmp_path), "1.3.0")
+    events, home = tmp_path / "events-data", tmp_path / "home-data"
+    (home / "deep" / "er").mkdir(parents=True)
+    events.mkdir()
+    (events / "dlq.sqlite").write_text("x")
+    (home / "deep" / "er" / "admin.json").write_text("{}")
+    return state, [str(events), str(home)], log
+
+
+def record_now(state: Path, volumes: list[str] | None) -> None:
+    upgrade.write_evidence(str(state), "1.3.0", "pre-upgrade-1.3.0.tar.zst", SHA,
+                           upgrade.fingerprint(str(state), volumes))
+
+
+def test_the_record_goes_stale_on_any_change_of_the_data_after_it(tmp_path):
+    """Review 2 of Task 8.1, finding 2: the record carries the newest change time of the
+    state volume and of the file volumes; an entry newer than it, in either, makes it stale;
+    the record taken last is current. First start's view (the state volume alone) sees only
+    the first part."""
+    state, volumes, log = fingerprinted_site(tmp_path)
+    record_now(state, volumes)
+    line = (state / "pre-upgrade" / "1.3.0").read_text()
+    assert re.fullmatch(rf"pre-upgrade-1\.3\.0\.tar\.zst {SHA} state=[1-9][0-9]* "
+                        r"volumes=[1-9][0-9]*\n", line), line
+
+    def status(view=volumes):
+        return upgrade.backup_status(str(state), "1.3.0", volumes=view)[0]
+
+    assert (status(), status(None)) == ("current", "current")
+    events, home = (Path(v) for v in volumes)
+    # Each change after the record, then the record taken again, which is current.
+    changes = [
+        ("first start appends to its log", lambda: later(log), "stale"),
+        ("a marker is touched", lambda: (state / "firststart" / "x.done").touch()
+         or later(state / "firststart" / "x.done"), "stale"),
+        ("a migration's folder appears", lambda: (state / "migrations").mkdir()
+         or later(state / "migrations"), "stale"),
+        ("a database's journal at a volume's root", lambda: (events / "dlq.sqlite-journal")
+         .write_text("j") or later(events / "dlq.sqlite-journal"), "current"),
+        ("an entry made or removed in a volume's root", lambda: later(events), "current"),
+        ("a file deep in a volume", lambda: later(home / "deep" / "er" / "admin.json"),
+         "current"),
+    ]
+    for what, change, first_start_sees in changes:
+        change()
+        assert status() == "stale", what
+        assert status(None) == first_start_sees, what
+        record_now(state, volumes)
+        assert (status(), status(None)) == ("current", "current"), what
+    # The record itself and its folder are not the data.
+    later(state / "pre-upgrade" / "1.3.0")
+    later(state / "pre-upgrade")
+    assert status() == "current"
+    # A record of the state volume alone ("volumes=-") is compared on that part only.
+    record_now(state, None)
+    later(events)
+    assert (status(), status(None)) == ("current", "current")
+    later(log)
+    assert status() == "stale"
+
+
+def test_the_fingerprint_follows_no_link_and_lists_only_what_it_can(tmp_path):
+    """Links are read with lstat, never followed; a folder of a file volume that this user
+    cannot list counts with its own times only (in the stack that is every volume below its
+    root); in the state volume it is refused; a walk past the limit is refused."""
+    state, volumes, _log = fingerprinted_site(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "new").write_text("n")
+    later(outside / "new")
+    later(outside)
+    os.symlink(outside, Path(volumes[0]) / "link")
+    os.symlink(outside, state / "firststart" / "link")
+    assert upgrade.volumes_newest(volumes) < FUTURE_NS
+    assert upgrade.state_newest(str(state)) < FUTURE_NS
+    with pytest.raises(layout.Refused, match="the volume .* is not mounted"):
+        upgrade.volumes_newest([str(tmp_path / "absent")])
+    with pytest.raises(layout.Refused, match="is not a directory"):
+        upgrade.volumes_newest([str(Path(volumes[0]) / "link")])
+    if os.geteuid() != 0:
+        closed = Path(volumes[1]) / "deep"
+        later(closed / "er" / "admin.json")
+        assert upgrade.volumes_newest(volumes) >= FUTURE_NS
+        record_now(state, volumes)
+        os.chmod(closed, 0)
+        try:
+            # Below a folder it cannot list it sees nothing, so the record stays current.
+            assert upgrade.backup_status(str(state), "1.3.0", volumes=volumes)[0] == "current"
+            os.chmod(state / "firststart", 0)
+            with pytest.raises(layout.Refused, match="cannot be (listed|read)"):
+                upgrade.state_newest(str(state))
+        finally:
+            os.chmod(closed, 0o755)
+            os.chmod(state / "firststart", 0o755)
+    for limit, refused in ((3, True), (100, False)):
+        old = upgrade.WALK_LIMIT
+        upgrade.WALK_LIMIT = limit
+        try:
+            if refused:
+                with pytest.raises(layout.Refused, match="more than 3 entries"):
+                    upgrade.volumes_newest(volumes)
+            else:
+                upgrade.volumes_newest(volumes)
+        finally:
+            upgrade.WALK_LIMIT = old
+
+
+def test_rebind_binds_the_record_to_the_state_volume_again(tmp_path):
+    """Review 1, finding 2 and review 2, finding 2: first start of the new release, when it
+    stops before the upgrade is complete, binds the record to the state volume as it is now,
+    with "volumes=-" (init's steps and the services that wait for init have run on the data
+    by then): the same backup counts on the next run."""
+    state, volumes, log = fingerprinted_site(tmp_path)
+    record_now(state, volumes)
+    later(log)
+    later(Path(volumes[0]))
+    assert upgrade.backup_status(str(state), "1.3.0", volumes=volumes)[0] == "stale"
+    found = upgrade.rebind(str(state), "1.3.0")
     assert found.archive == "pre-upgrade-1.3.0.tar.zst" and found.sha256 == SHA
-    assert upgrade.backup_status(str(tmp_path), "1.3.0")[0] == "current"
+    assert found.fingerprint.endswith(" volumes=-")
+    assert upgrade.evidence(str(state), "1.3.0").fingerprint == found.fingerprint
+    assert upgrade.backup_status(str(state), "1.3.0", volumes=volumes)[0] == "current"
+    later(log)
+    assert upgrade.backup_status(str(state), "1.3.0", volumes=volumes)[0] == "stale"
     with pytest.raises(layout.Refused):
-        upgrade.rebind(str(tmp_path), "1.2.0")
+        upgrade.rebind(str(state), "1.2.0")
     log.unlink()
     log.mkdir()
-    with pytest.raises(layout.Refused):
-        upgrade.fingerprint(str(tmp_path))
+    with pytest.raises(layout.Refused, match="not a regular file"):
+        upgrade.fingerprint(str(state))
 
 
-@pytest.mark.parametrize("what", ["version", "record", "restored", "folder"])
+@pytest.mark.parametrize("what", ["version", "record", "restored", "folder", "state",
+                                  "firststart", "log"])
 def test_a_file_that_decides_what_runs_is_refused_unless_it_is_this_user_s_alone(tmp_path,
                                                                                  what):
     """Review 1, finding 4: the version file, the record of the backup and of a restore,
     and the record's folder, each refused when another user owns it or it is writable by
-    the group or others."""
+    the group or others. Review 2, finding 4: so are the state volume's root, first start's
+    folder and its log, which the fingerprint reads."""
     state = str(tmp_path)
-    if what == "version":
+    if what in ("state", "firststart", "log"):
+        (tmp_path / "firststart").mkdir()
+        (tmp_path / "firststart" / "log").write_text("a line\n")
+        path = {"state": tmp_path, "firststart": tmp_path / "firststart",
+                "log": tmp_path / "firststart" / "log"}[what]
+
+        def read(uid=None):
+            return upgrade.fingerprint(state, uid=uid)
+    elif what == "version":
         path = tmp_path / "version"
         path.write_text("1.3.0\n")
 
@@ -304,11 +441,29 @@ def test_the_version_tool_answers_bin_init(tmp_path):
         f"current pre-upgrade-1.3.0.tar.zst {SHA}\n"
     (state / "firststart").mkdir()
     (state / "firststart" / "log").write_text("a start of the old release\n")
+    later(state / "firststart" / "log")
     assert tool("evidence", str(state), "1.3.0").stdout == \
         f"stale pre-upgrade-1.3.0.tar.zst {SHA}\n"
     assert tool("rebind", str(state), "1.3.0").returncode == 0
     assert tool("evidence", str(state), "1.3.0").stdout.startswith("current ")
     assert tool("rebind", str(state), "1.2.0").returncode == 7
+    # With the file volumes (bin/init's view, review 2 of Task 8.1, finding 2): the shipped
+    # table's, below the folder given.
+    volumes = tmp_path / "volumes"
+    for name in COVERED:
+        (volumes / name).mkdir(parents=True)
+    upgrade.write_evidence(str(state), "1.3.0", "pre-upgrade-1.3.0.tar.zst", SHA,
+                           upgrade.fingerprint(str(state), [str(volumes / n) for n in COVERED]))
+    assert tool("evidence", str(state), "1.3.0", str(volumes)).stdout.startswith("current ")
+    later(volumes / "bphome-data")
+    assert tool("evidence", str(state), "1.3.0", str(volumes)).stdout == \
+        f"stale pre-upgrade-1.3.0.tar.zst {SHA}\n"
+    assert tool("evidence", str(state), "1.3.0").stdout.startswith("current ")
+    (volumes / "work").rmdir()
+    proc = tool("evidence", str(state), "1.3.0", str(volumes))
+    assert proc.returncode == 7 and proc.stdout == "", proc
+    assert proc.stderr.count("\n") == 1 and "work is not mounted" in proc.stderr
+    (volumes / "work").mkdir()
     image.write_text("1.4.0\n")
     (state / "version").unlink()
     upgrade.write_restored(str(state), "1.3.0", SHA, "loading")
@@ -316,6 +471,16 @@ def test_the_version_tool_answers_bin_init(tmp_path):
     upgrade.write_restored(str(state), "1.3.0", SHA, "loaded")
     assert tool("relation", str(image), str(state)).stdout == "restored 1.4.0 1.3.0\n"
     assert tool("relation").returncode == 2 and tool("nothing", "a", "b").returncode == 2
+    assert tool("evidence", "a", "b", "c", "d").returncode == 2
+
+
+def test_the_version_tool_reads_the_image_s_backup_table():
+    """bpversion finds the table beside itself, ../etc/backup-table: in the image that is
+    /opt/bp/etc/backup-table, the table bp reads (bpbackup/table.py, TABLE)."""
+    text = VERSION_TOOL.read_text()
+    assert 'TABLE = os.path.normpath(os.path.join(HERE, "..", "etc", "backup-table"))' in text
+    assert os.path.normpath("/opt/bp/lib/../etc/backup-table") == table.TABLE
+    assert SHIPPED_TABLE.is_file() and VERSION_TOOL.parent.parent / "etc" == SHIPPED_TABLE.parent
 
 
 # --- init: newer data is refused before anything is touched --------------------------
@@ -332,7 +497,12 @@ def every_start(env: Env):
         write_step(steps, name, f'echo {name} >> "{witness}"\necho x > "{env.root}/{name}"\n')
     state = env.tmp / "state-volume"
     state.mkdir()
-    env.extra.update(BP_FIRSTSTART_DIR=str(steps), BP_STATE_DIR=str(state))
+    # The file volumes, read-only in init (review 2 of Task 8.1, finding 2).
+    volumes = env.tmp / "volumes"
+    for name in COVERED:
+        (volumes / name).mkdir(parents=True)
+    env.extra.update(BP_FIRSTSTART_DIR=str(steps), BP_STATE_DIR=str(state),
+                     BP_VOLUMES_DIR=str(volumes))
     return env, state, witness
 
 
@@ -380,8 +550,11 @@ def test_init_and_pre_init_run_their_steps_on_new_data_or_data_of_this_version(e
     assert sorted(p.name for p in state.iterdir()) == ([] if data is None else ["version"])
 
 
-def backed_up(state: Path, old: str) -> None:
-    upgrade.write_evidence(str(state), old, f"pre-upgrade-{old}.tar.zst", SHA)
+def backed_up(state: Path, old: str, volumes: Path | None = None) -> None:
+    """The record bp upgrade begin and backup leave: with ``volumes``, bin/init's view."""
+    view = None if volumes is None else [str(volumes / name) for name in COVERED]
+    upgrade.write_evidence(str(state), old, f"pre-upgrade-{old}.tar.zst", SHA,
+                           upgrade.fingerprint(str(state), view))
 
 
 @pytest.mark.parametrize("data", ["1.3.0", "1.4.0-dev"])
@@ -409,9 +582,9 @@ def test_init_runs_no_step_on_older_data_until_its_backup_is_recorded(every_star
     assert not witness.exists(), "a step ran on older data before its backup"
     assert snapshot(env.tmp) == before, "init or pre-init changed something on older data"
     # A record for another version does not count; a current one for this data does.
-    backed_up(state, "1.2.0")
+    backed_up(state, "1.2.0", env.tmp / "volumes")
     assert env.run(RUNNER).returncode == 8 and not witness.exists()
-    backed_up(state, data)
+    backed_up(state, data, env.tmp / "volumes")
     proc = env.run(RUNNER)
     assert proc.returncode == 0, proc.stderr
     assert witness.read_text().split() == STEPS
@@ -419,18 +592,31 @@ def test_init_runs_no_step_on_older_data_until_its_backup_is_recorded(every_star
     assert witness.read_text().split() == STEPS, "pre-init ran a step on older data"
 
 
-def test_init_refuses_older_data_whose_backup_is_stale(every_start):
+@pytest.mark.parametrize("change", ["log", "volume", "deep"])
+def test_init_refuses_older_data_whose_backup_is_stale(every_start, change):
     """Review 1, finding 2: one more start of the old release after the backup (its first
     start appended to the log) makes the record stale: init refuses, exit 8, and says the
-    upgrade command takes a new backup."""
+    upgrade command takes a new backup. Review 2, finding 2: so does any change of a file
+    volume that init can see (here a volume's root, and a file below it)."""
     env, state, witness = every_start
     (state / "version").write_text("1.3.0\n")
     (state / "firststart").mkdir()
     log = state / "firststart" / "log"
     log.write_text("2026-11-01T00:00:00Z bp-health-role skipped\n")
-    backed_up(state, "1.3.0")
-    with log.open("a") as f:
-        f.write("2026-11-02T00:00:00Z bp-health-role skipped\n")
+    deep = env.tmp / "volumes" / "work" / "project"
+    deep.mkdir()
+    (deep / "notes.txt").write_text("n")
+    backed_up(state, "1.3.0", env.tmp / "volumes")
+    assert env.run(RUNNER).returncode == 0, "the record taken last is not current"
+    witness.unlink()
+    if change == "log":
+        with log.open("a") as f:
+            f.write("2026-11-02T00:00:00Z bp-health-role skipped\n")
+        later(log)
+    elif change == "volume":
+        later(env.tmp / "volumes" / "event-router-data")
+    else:
+        later(deep / "notes.txt")
     proc = env.run(RUNNER)
     assert proc.returncode == 8, proc.stderr
     assert proc.stderr.splitlines() == [
@@ -444,15 +630,28 @@ def test_init_refuses_older_data_whose_backup_is_stale(every_start):
 
 @pytest.mark.parametrize("mode", [[], ["early"]])
 def test_init_on_a_restore_of_older_data(every_start, mode):
-    """Review 1, finding 3 ("Go back"): while that restore loads its stores, init and
-    pre-init run their steps (phase two of the restore needs them); once it is loaded,
-    init refuses (exit 8) and pre-init runs no step."""
+    """Review 1, finding 3 ("Go back"), and review 2, finding 1: while that restore loads
+    its stores, pre-init runs its steps (phase two of the restore waits for it) and init
+    refuses before any step (exit 8) with the command that finishes the restore, so that no
+    service that waits for init starts on that data; once it is loaded, init refuses (exit
+    8) and pre-init runs no step."""
     env, state, witness = every_start
     upgrade.write_restored(str(state), "1.3.0", SHA, "loading")
+    before = snapshot(env.tmp)
     proc = env.run(RUNNER, *mode)
-    assert proc.returncode == 0, proc.stderr
-    assert witness.read_text().split() == STEPS
-    witness.unlink()
+    if mode:
+        assert proc.returncode == 0, proc.stderr
+        assert witness.read_text().split() == STEPS
+        witness.unlink()
+    else:
+        assert proc.returncode == 8, proc.stderr
+        assert proc.stderr.splitlines() == [
+            "init: the data of this install is a restore of the data of version 1.3.0 "
+            "(docs/backup.md, \"Go back\") whose stores are not loaded yet, and this image is "
+            "1.4.0; nothing was changed and nothing else starts. Finish the restore with: "
+            "docker compose --env-file images.lock --profile tools run --rm restore-stores"]
+        assert not witness.exists(), "init ran a step on a restore that is loading"
+        assert snapshot(env.tmp) == before
     upgrade.write_restored(str(state), "1.3.0", SHA, "loaded")
     proc = env.run(RUNNER, *mode)
     assert not witness.exists()
@@ -627,6 +826,7 @@ def test_first_start_refuses_older_data_whose_backup_is_stale(up):
     up.backed_up("1.3.0")
     with up.log.open("a") as f:
         f.write("2026-11-02T00:00:00Z store skipped\n")
+    later(up.log)
     before = snapshot(up.env.tmp)
     proc = up.run()
     assert proc.returncode == 8, proc.stderr
@@ -661,6 +861,52 @@ def test_first_start_on_a_restore_of_older_data_records_nothing_of_its_own(up):
     assert proc.returncode == 0, proc.stderr
     assert up.version() == "1.3.0\n" and not (up.state / "restored").exists()
     assert up.mig_events() == [("memory-one", "baseline")]
+
+
+def test_the_restore_s_store_steps_take_only_what_a_restore_leaves(up):
+    """Review 2 of Task 8.1, finding 1: `init stores-for-restore` (restore-store-steps, which
+    the restore's second phase waits for instead of firststart, after pre-init) runs the
+    store steps as `init stores` does on a restore that is loading (no migration marked, no
+    version), on new data (baseline, version) and on data of its version (a rerun); older
+    data, even backed up, is refused before anything is changed (exit 8): it is upgraded
+    through init's gate, never here; a finished restore is refused as by first start."""
+    up.step("10-store.sh")
+    up.migration("10-memory-one.sh")
+
+    def run():
+        return up.env.run(RUNNER, "stores-for-restore")
+
+    upgrade.write_restored(str(up.state), "1.3.0", SHA, "loading")
+    proc = run()
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stderr.splitlines()[-1] == (
+        "init: the restored data is of version 1.3.0: no migration was marked and no version "
+        "recorded, so that version 1.3.0 starts on it as on a restore of its own")
+    assert (up.runs("store"), up.runs("memory-one")) == (1, 0)
+    assert up.version() is None and not up.mig_marks.exists()
+    upgrade.write_restored(str(up.state), "1.3.0", SHA, "loaded")
+    before = snapshot(up.env.tmp)
+    proc = run()
+    assert proc.returncode == 8 and "a restore of the data of version 1.3.0" in proc.stderr
+    assert snapshot(up.env.tmp) == before
+    (up.state / "restored").unlink()
+    proc = run()
+    assert proc.returncode == 0, proc.stderr
+    assert up.version() == "1.4.0\n" and up.mig_events() == [("memory-one", "baseline")]
+    assert run().returncode == 0 and up.runs("memory-one") == 0
+    up.data("1.3.0")
+    up.backed_up("1.3.0")
+    before = snapshot(up.env.tmp)
+    proc = run()
+    assert proc.returncode == 8, proc.stderr
+    assert proc.stderr.splitlines() == [
+        "init: the data of this install is version 1.3.0 and this image is 1.4.0: the first "
+        "start of a restore does not upgrade data; nothing was changed. Upgrade with: docker "
+        "compose --env-file images.lock --profile upgrade up -d (docs/backup.md, "
+        "\"Upgrades\")"]
+    assert snapshot(up.env.tmp) == before
+    assert up.runs("memory-one") == 0
+    assert up.env.run(RUNNER, "stores", "extra").returncode == 2
 
 
 def test_older_data_runs_the_store_steps_then_every_migration_in_order(up):
@@ -732,16 +978,27 @@ def test_a_killed_migration_has_no_marker_and_runs_again(up):
     assert proc.returncode != 0
     assert not up.mig_marker("memory-one").exists() and up.version() == "1.3.0\n"
     up.migration("10-memory-one.sh")
+    # A kill skips the trap that binds the record again, and the run's own writes to the
+    # state volume (the migrations' folder and log) make it stale (review 2 of Task 8.1,
+    # finding 2; docs/backup.md, "When a migration fails"): first start refuses, and the
+    # upgrade command takes a second backup before the migration runs again. (The log is
+    # stamped later, so that no clock tick of the file system can hide the run's writes.)
+    later(up.mig_marks / "log")
+    stale = up.run()
+    assert stale.returncode == 8 and "no longer matches it" in stale.stderr, stale.stderr
+    assert up.runs("memory-one") == 1
+    up.backed_up("1.3.0")
     assert up.run().returncode == 0
     assert up.runs("memory-one") == 2 and up.version() == "1.4.0\n"
 
 
 def test_a_marked_migration_with_a_failing_check_runs_again(up):
     up.data("1.3.0")
-    up.backed_up("1.3.0")
     up.migration("10-memory-one.sh", check="exit 1")
     up.mig_marks.mkdir()
     up.mig_marker("memory-one").write_text("2026-01-01T00:00:00Z\n")
+    # The record is taken of the data as it is (a marker written after it is a change).
+    up.backed_up("1.3.0")
     proc = up.run()
     assert proc.returncode == 0, proc.stderr
     assert up.runs("memory-one") == 1
@@ -750,9 +1007,9 @@ def test_a_marked_migration_with_a_failing_check_runs_again(up):
 
 def test_a_marker_of_a_retired_migration_is_reported_and_kept(up):
     up.data("1.3.0")
-    up.backed_up("1.3.0")
     up.mig_marks.mkdir()
     up.mig_marker("retired").write_text("2026-01-01T00:00:00Z\n")
+    up.backed_up("1.3.0")
     proc = up.run()
     assert proc.returncode == 0, proc.stderr
     assert "init: unknown marker retired.done (no such migration); kept" in proc.stderr
@@ -791,6 +1048,8 @@ def test_a_renumbered_migration_keeps_its_marker(up):
     assert up.run().returncode == 0
     (up.migrations / "10-memory-one.sh").rename(up.migrations / "40-memory-one.sh")
     up.data("1.3.0")
+    # Back to the old version by hand: a change of the data, so a backup of it again.
+    up.backed_up("1.3.0")
     assert up.run().returncode == 0
     assert up.runs("memory-one") == 1
 
@@ -922,8 +1181,12 @@ def test_older_data_is_backed_up_as_pre_upgrade_old_and_recorded_for_first_start
     # The manifest names the data's version and its writer, this image (review 1, finding 3).
     assert (manifest["name"], manifest["version"], manifest["written_by"]) == (
         "pre-upgrade-1.3.0", "1.3.0", "1.4.0")
+    # The fingerprint bp upgrade begin took, of the state volume and the file volumes (the
+    # test table's: events-data and home-data; review 2 of Task 8.1, finding 2).
+    view = [str(install.site.volume(n)) for n in upgrade.covered_volumes(install.site.rows)]
+    assert view and all(Path(v).is_dir() for v in view)
     assert upgrade.evidence(str(install.state), "1.3.0") == (
-        "pre-upgrade-1.3.0.tar.zst", sha, upgrade.fingerprint(str(install.state)))
+        "pre-upgrade-1.3.0.tar.zst", sha, upgrade.fingerprint(str(install.state), view))
     assert not (install.site.backups / layout.STAGING).exists()
     # The same command again (a migration failed, the owner reruns it): the backup of this
     # data before any migration is the one already made; nothing is saved again.
@@ -976,11 +1239,13 @@ def test_the_pre_upgrade_assembler_only_finishes_a_pre_upgrade_run(install):
 
 def start_of_the_old_release(state: Path) -> None:
     """What every start of the old release does to the state volume: its first start
-    appends to first start's log."""
+    appends to first start's log (stamped later than anything before it, as a start after
+    the backup is, whatever the file system's clock tick)."""
     log = state / "firststart" / "log"
     log.parent.mkdir(exist_ok=True)
     with log.open("a") as f:
         f.write("2026-11-20T00:00:00Z bp-health-role skipped\n")
+    later(log)
 
 
 def test_a_start_after_the_backup_makes_the_upgrade_take_a_new_archive(install):
@@ -1026,6 +1291,26 @@ def test_the_assembler_checks_the_run_against_the_state_volume(install):
     assert code == 3 and "the data changed while it was backed up" in out, out
     assert not (install.state / "pre-upgrade").exists()
     assert not list(install.site.backups.glob("*.tar.zst"))
+
+
+def test_a_change_of_a_file_volume_after_the_backup_makes_the_upgrade_take_a_new_archive(
+        install):
+    """Review 2 of Task 8.1, finding 2: the old release started a service alone after the
+    backup (no first start, so the state volume is as it was) and it changed its volume:
+    bp upgrade begin sees what init sees, and makes a new archive."""
+    install.data("1.3.0")
+    assert all(code == 0 for _n, code, _o in install.pre_upgrade())
+    view = [str(install.site.volume(n)) for n in upgrade.covered_volumes(install.site.rows)]
+    assert upgrade.backup_status(str(install.state), "1.3.0", volumes=view)[0] == "current"
+    later(install.site.volume("home-data") / "admin.json")
+    assert upgrade.backup_status(str(install.state), "1.3.0")[0] == "current"
+    assert upgrade.backup_status(str(install.state), "1.3.0", volumes=view)[0] == "stale"
+    steps = install.pre_upgrade()
+    assert all(code == 0 for _n, code, _o in steps), steps
+    assert "no longer matches the data" in steps[0][2]
+    stamped = f"pre-upgrade-1.3.0-{layout.utc_stamp(backup_env.NOW)}.tar.zst"
+    assert upgrade.evidence(str(install.state), "1.3.0").archive == stamped
+    assert upgrade.backup_status(str(install.state), "1.3.0", volumes=view)[0] == "current"
 
 
 def test_a_restore_of_older_data_is_refused_by_the_upgrade_command(install):
@@ -1100,5 +1385,29 @@ def test_go_back_needs_a_fresh_state_volume(tmp_path, install):
     upgrade.write_restored(str(fresh.state), "1.3.0", "cd" * 32, "loaded")
     code, out = fresh.bp("restore", "begin", env={"BP_RESTORE_FILE": name})
     assert code == 3 and "records a restore of another archive" in out, out
+    (fresh.state / "restored").unlink()
+    # Review 2 of Task 8.1, finding 5: a fresh state volume holds nothing but the empty
+    # folder firststart; a record of a backup, a marker or a log, anything else is refused.
+    (fresh.state / "firststart").mkdir()
+    for leftover, shown in ((("pre-upgrade", "1.3.0"), "pre-upgrade"),
+                            (("firststart", "bp-health-role.done"), "firststart/ with 1 entries"),
+                            (("firststart", "log"), "firststart/ with 1 entries"),
+                            (("migrations",), "migrations"), (("\x1b[2J",), "\\x1b[2J")):
+        path = fresh.state.joinpath(*leftover)
+        if len(leftover) > 1:
+            path.parent.mkdir(exist_ok=True)
+        path.write_text("x")
+        code, out = fresh.bp("restore", "begin", env={"BP_RESTORE_FILE": name})
+        assert code == 3, (leftover, out)
+        assert ("the state volume is not fresh: it holds 1 entries besides the empty folder "
+                f"firststart ({shown}); restore only goes into fresh volumes, the state volume "
+                "too; nothing was restored") in out, (leftover, out)
+        assert "\x1b" not in out
+        path.unlink()
+        if leftover[0] != "firststart" and len(leftover) > 1:
+            path.parent.rmdir()
     # Refused at restore-begin: no volume was written.
     assert not [p for t in ("home-data", "secrets") for p in fresh.volume(t).iterdir()]
+    # The empty folder alone (the init image's) is fresh.
+    code, out = fresh.bp("restore", "begin", env={"BP_RESTORE_FILE": name})
+    assert code == 0, out

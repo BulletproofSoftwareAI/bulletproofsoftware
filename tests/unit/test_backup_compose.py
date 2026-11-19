@@ -38,7 +38,11 @@ ONE_SHOTS = TOOL_SERVICES | UPGRADE_SERVICES
 PROFILE = {**{n: "tools" for n in TOOL_SERVICES}, **{n: "upgrade" for n in UPGRADE_SERVICES}}
 DOCTOR_USER = "7021:7021"
 POSTGRES_TOOLS = {"backup-postgres", "restore-stores-postgres", "pre-upgrade-postgres"}
-NETWORKED = POSTGRES_TOOLS | {"backup-qdrant", "restore-stores-qdrant", "pre-upgrade-qdrant"}
+# Task 8.1, review 2, finding 1: firststart's block for the restore's second phase, on
+# firststart's network (tests/unit/test_compose_config.py, restore_chain_violations).
+STORE_STEPS = "restore-store-steps"
+NETWORKED = POSTGRES_TOOLS | {"backup-qdrant", "restore-stores-qdrant", "pre-upgrade-qdrant",
+                              STORE_STEPS}
 # The tools that mount secrets, and exactly how: (target, read-only, subpath). Every other
 # tool mounts none. Each row is an exception to "a service mounts only its own secrets
 # directory" (test_init_mounts_secrets_read_write_and_others_read_only_subpaths), with why.
@@ -61,6 +65,8 @@ SECRET_MOUNTS = {
     "pre-upgrade-init": ("/secrets", True, None),
     "pre-upgrade-postgres": ("/secrets/postgres", True, "postgres"),
     "pre-upgrade-qdrant": ("/secrets/firststart", True, "firststart"),
+    # Review 2 of Task 8.1, finding 1: firststart's own mount, as firststart's block.
+    STORE_STEPS: ("/secrets/firststart", True, "firststart"),
 }
 
 
@@ -155,6 +161,12 @@ def test_the_tools_group_is_carried_by_the_tools_alone():
         if name == "doctor":
             assert spec["user"] == DOCTOR_USER and not spec.get("group_add"), spec
             assert [(m["target"], m.get("read_only")) for m in mounts] == [("/backups", True)]
+            continue
+        if name == STORE_STEPS:
+            # firststart's block: no archive to read or write, so neither the volume nor
+            # the tools' group (test_compose_config.py pins it to firststart's).
+            assert mounts == [] and BACKUP_GID not in spec["group_add"], spec
+            assert spec["group_add"] == services(base())["firststart"]["group_add"]
             continue
         assert BACKUP_GID in spec["group_add"], name
         assert [(m["target"], bool(m.get("read_only"))) for m in mounts] == [("/backups", False)], name

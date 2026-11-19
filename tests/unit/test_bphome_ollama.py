@@ -701,15 +701,18 @@ def test_stack_names_are_the_compose_services():
     (bphome, which another slice adds to the file)."""
     text = (REPO_ROOT / "compose.yaml").read_text(encoding="utf-8")
     block = re.search(r"^services:\n(.*?)(?=^\S)", text, re.S | re.M).group(1)
-    services = set(re.findall(r"^  ([A-Za-z0-9][A-Za-z0-9_.-]*):\s*(?:#.*)?$", block, re.M))
+    # A service line may carry an anchor (firststart's, which restore-store-steps merges:
+    # Task 8.1, review 2).
+    services = set(re.findall(r"^  ([A-Za-z0-9][A-Za-z0-9_.-]*):(?: &[A-Za-z0-9_-]+)?"
+                              r"\s*(?:#.*)?$", block, re.M))
     assert {"postgres", "qdrant", "valkey", "front"} <= services
     # Task 8.2: the one-shots of the tools profile (bp backup, bp restore, bp doctor) are
     # not stack names. Each is the block of a service that is `profiles: [tools]`, by the
     # x-bp-tool anchors or written out; none listens on a port, and only four join the
     # internal network, for as long as one run takes, so an address that resolved to one
     # would reach nothing. Every other service of the file is still required here.
-    blocks = dict(re.findall(r"^  ([A-Za-z0-9][A-Za-z0-9_.-]*):\s*(?:#.*)?\n((?:(?:    .*)?\n)+)",
-                             block, re.M))
+    blocks = dict(re.findall(r"^  ([A-Za-z0-9][A-Za-z0-9_.-]*):(?: &[A-Za-z0-9_-]+)?\s*(?:#.*)?\n"
+                             r"((?:(?:    .*)?\n)+)", block, re.M))
     tools = {name for name, body in blocks.items()
              if re.search(r"^    (?:<<: \*bp-tool(?:-base)?|profiles: \[(?:tools|upgrade)\])$",
                           body, re.M)}

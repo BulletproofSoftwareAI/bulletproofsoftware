@@ -2559,6 +2559,48 @@
           "source": "state",
           "target": "/state",
           "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "event-router-data",
+          "target": "/mnt/volumes/event-router-data",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "bphome-data",
+          "target": "/mnt/volumes/bphome-data",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "work",
+          "target": "/mnt/volumes/work",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "metrics-engine-data",
+          "target": "/mnt/volumes/metrics-engine-data",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "runtime-security-data",
+          "target": "/mnt/volumes/runtime-security-data",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "compliance-data",
+          "target": "/mnt/volumes/compliance-data",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "memory-data",
+          "target": "/mnt/volumes/memory-data",
+          "type": "volume"
         }
       ]
     },
@@ -4085,6 +4127,82 @@
         }
       ]
     },
+    "restore-store-steps": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": [
+        "stores-for-restore"
+      ],
+      "container_name": "bulletproofsoftware-restore-store-steps",
+      "depends_on": {
+        "postgres": {
+          "condition": "service_healthy",
+          "required": true
+        },
+        "pre-init": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
+        "qdrant": {
+          "condition": "service_healthy",
+          "required": true
+        }
+      },
+      "entrypoint": null,
+      "group_add": [
+        "7007"
+      ],
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "group_add",
+        "image",
+        "networks",
+        "profiles",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "networks": {
+        "internal": null
+      },
+      "profiles": [
+        "tools"
+      ],
+      "read_only": true,
+      "restart": "no",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7000:7000",
+      "volumes": [
+        {
+          "source": "state",
+          "target": "/state",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "secrets",
+          "target": "/secrets/firststart",
+          "type": "volume",
+          "volume": {
+            "subpath": "firststart"
+          }
+        }
+      ]
+    },
     "restore-stores": {
       "cap_drop": [
         "ALL"
@@ -4161,12 +4279,12 @@
       "command": null,
       "container_name": "bulletproofsoftware-restore-stores-postgres",
       "depends_on": {
-        "firststart": {
-          "condition": "service_completed_successfully",
-          "required": true
-        },
         "postgres": {
           "condition": "service_healthy",
+          "required": true
+        },
+        "restore-store-steps": {
+          "condition": "service_completed_successfully",
           "required": true
         }
       },
@@ -4239,12 +4357,12 @@
       ],
       "container_name": "bulletproofsoftware-restore-stores-qdrant",
       "depends_on": {
-        "firststart": {
-          "condition": "service_completed_successfully",
-          "required": true
-        },
         "qdrant": {
           "condition": "service_healthy",
+          "required": true
+        },
+        "restore-store-steps": {
+          "condition": "service_completed_successfully",
           "required": true
         }
       },

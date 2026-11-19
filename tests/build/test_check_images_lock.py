@@ -6,6 +6,7 @@ no real image.
 
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -15,6 +16,10 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 BUILD = REPO_ROOT / "build"
 sys.path.insert(0, str(BUILD))
 import check_images_lock as cil  # noqa: E402
+
+# The line of firststart's block in compose.yaml, with the anchor that restore-store-steps
+# merges (Task 8.1, review 2, finding 1).
+FIRSTSTART_LINE = r"\n  firststart:(?: &firststart)?\n"
 
 DIGEST = "sha256:" + "0123456789abcdef" * 4
 GOOD = {var: f"{cil.REGISTRY}{role}@{DIGEST}" for var, role in cil.ROLES.items()}
@@ -101,7 +106,8 @@ def test_the_variables_match_compose_yaml():
                                  "BP_WORKSPACE_IMAGE", "BP_FRONT_IMAGE")]
     tools = text.split("\nx-bp-tool-base: &bp-tool-base\n", 1)[1].split("\nx-bp-tool:", 1)[0]
     assert f"image: ${{BP_INIT_IMAGE:?{COMPOSE_MESSAGE}}}" in tools and "build:" not in tools
-    firststart = text.split("\n  firststart:\n", 1)[1].split("\n  postgres:\n", 1)[0]
+    # firststart's line carries the anchor restore-store-steps merges (Task 8.1, review 2).
+    firststart = re.split(FIRSTSTART_LINE, text, maxsplit=1)[1].split("\n  postgres:\n", 1)[0]
     assert f"image: ${{BP_INIT_IMAGE:?{COMPOSE_MESSAGE}}}" in firststart
     assert "build:" not in firststart
     anchor = text.split("\nx-python-service: &python-service\n", 1)[1].split("\nservices:\n", 1)[0]
@@ -124,7 +130,7 @@ def test_the_variables_match_compose_yaml():
         if var == "BP_INIT_IMAGE":
             # Task 8.2: the variable is read first in the x-bp-tool-base anchor, which
             # has no build: (asserted above). The role's one build: is init's own block.
-            block = text.split("\n  init:\n", 1)[1].split("\n  firststart:\n", 1)[0]
+            block = re.split(FIRSTSTART_LINE, text.split("\n  init:\n", 1)[1], maxsplit=1)[0]
             assert f"image: ${{{var}:?{COMPOSE_MESSAGE}}}" in block
             assert f"context: images/{role}\n" in block
             assert text.count(f"context: images/{role}\n") == 1
