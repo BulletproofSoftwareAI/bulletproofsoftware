@@ -89,8 +89,9 @@ TAG_RE = re.compile(r"^measure-[0-9a-f]{12}$")
 # The own role images in build order, and the compose variable that names each one.
 # Plan Revision 8: several containers can run one role image; exactly one of them
 # (the builder) carries the build: key, so each role is built once.
-OWN_ROLES = ("init", "python-services", "workspace", "front")
+OWN_ROLES = ("init", "python-services", "node-services", "workspace", "front")
 OWN_IMAGE_VAR = {"init": "BP_INIT_IMAGE", "python-services": "BP_PYTHON_SERVICES_IMAGE",
+                 "node-services": "BP_NODE_SERVICES_IMAGE",
                  "workspace": "BP_WORKSPACE_IMAGE", "front": "BP_FRONT_IMAGE"}
 # The memory target the idle total is set against (plan Revision 8, call 8): 8 GB,
 # read as 8 x 10^9 bytes (7629.4 MiB).

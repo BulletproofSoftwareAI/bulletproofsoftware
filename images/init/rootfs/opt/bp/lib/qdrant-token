@@ -1,14 +1,21 @@
 #!/usr/bin/python3 -I
-"""qdrant-token: derive the home app's read-only Qdrant token from Qdrant's API key.
+"""qdrant-token: derive the stack's read-only Qdrant tokens from Qdrant's API key.
 
 Run by /opt/bp/lib/firststart/30-qdrant-token.sh in bulletproofsoftware-init.
 Qdrant runs with `jwt_rbac: true` (compose.yaml), so it accepts a JWT signed
-with its API key (HS256) and grants exactly the access the token names. This
-token names read access ("r") to one collection, bp_health, and nothing else:
-Qdrant refuses it every write, every other collection and every global call
-(verified against the pinned image, tests/container/test_probe_credentials.py).
-The light's probe is an authenticated GET /collections/bp_health, the collection
-first start creates (lib/qdrant-collection; Task 2.1, spec call 9).
+with its API key (HS256) and grants exactly the access the token names. TOKENS
+lists each token, the directory it goes to and its claims:
+  - bphome qdrant-token: read access ("r") to one collection, bp_health, and
+    nothing else: Qdrant refuses it every write, every other collection and every
+    global call (verified against the pinned image,
+    tests/container/test_probe_credentials.py). The light's probe is an
+    authenticated GET /collections/bp_health, the collection first start creates
+    (lib/qdrant-collection; Task 2.1, spec call 9).
+  - memory-dashboard qdrant-token (Task 2.2, M8): global read access ("r"): every
+    collection and the collection list, and no write, no collection change and no
+    snapshot. In the stack the dashboard only reads (its write routes need a
+    session no one can get), so it holds this token, never the key
+    (tests/container/test_memory_dashboard.py checks Qdrant refuses it a write).
 
 No expiry, no issue time. The token is a pure function of the key, so:
   - a rerun with the same key derives the same token, and `secret --put` keeps
@@ -21,11 +28,12 @@ No expiry, no issue time. The token is a pure function of the key, so:
     Qdrant light red in the middle of a run with nothing to renew the token.
     What limits the token is its scope, not its age.
 
-The key is read through `secret qdrant api-key` (so a placeholder or malformed
-key is refused) and the token is written through `secret --put bphome
-qdrant-token`, which gives it group bphome and mode 0440. Both values travel
-only through pipes to and from the helper: never an argv, the environment, a
-log line or this script's output.
+The key is read once through `secret qdrant api-key` (so a placeholder or
+malformed key is refused) and each token is written through `secret --put
+<service> qdrant-token`, which gives it group <service> and mode 0440, in TOKENS
+order; the first failure stops the run with the helper's exit code. Every value
+travels only through pipes to and from the helper: never an argv, the
+environment, a log line or this script's output.
 
 Environment: BP_SECRET (default /opt/bp/lib/secret); the helper's own
 variables pass through.
@@ -46,18 +54,23 @@ import subprocess
 import sys
 
 SOURCE = ("qdrant", "api-key")
-DEST = ("bphome", "qdrant-token")
-CLAIMS = {"access": [{"collection": "bp_health", "access": "r"}]}
+NAME = "qdrant-token"
+# (the service whose directory gets <service>/NAME, the token's claims); derived-secrets
+# lists the same rows (tests/unit/test_init_scripts.py).
+TOKENS = (
+    ("bphome", {"access": [{"collection": "bp_health", "access": "r"}]}),
+    ("memory-dashboard", {"access": "r"}),
+)
 
 
 def b64url(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
 
-def derive(key: str) -> str:
-    """The compact HS256 JWT for CLAIMS, signed with ``key``; deterministic."""
+def derive(key: str, claims: dict) -> str:
+    """The compact HS256 JWT for ``claims``, signed with ``key``; deterministic."""
     header = b64url(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode())
-    body = b64url(json.dumps(CLAIMS, separators=(",", ":"), sort_keys=True).encode())
+    body = b64url(json.dumps(claims, separators=(",", ":"), sort_keys=True).encode())
     signing_input = f"{header}.{body}".encode("ascii")
     signature = hmac.new(key.encode("utf-8"), signing_input, hashlib.sha256).digest()
     return f"{header}.{body}.{b64url(signature)}"
@@ -86,18 +99,23 @@ def main() -> int:
         relay(read.stderr)
         return read.returncode
     key = read.stdout.rstrip("\n")
-    token = derive(key)
-    key = ""
     try:
-        put = helper(["--put", *DEST], token)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        print(f"qdrant-token: cannot run the secret helper: {exc.__class__.__name__}",
-              file=sys.stderr)
-        return 5
+        for service, claims in TOKENS:
+            token = derive(key, claims)
+            try:
+                put = helper(["--put", service, NAME], token)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                print(f"qdrant-token: cannot run the secret helper: {exc.__class__.__name__}",
+                      file=sys.stderr)
+                return 5
+            finally:
+                token = ""
+            relay(put.stderr)
+            if put.returncode != 0:
+                return put.returncode
     finally:
-        token = ""
-    relay(put.stderr)
-    return put.returncode
+        key = ""
+    return 0
 
 
 if __name__ == "__main__":

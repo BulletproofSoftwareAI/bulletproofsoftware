@@ -4,6 +4,11 @@
 
 `bulletproofsoftware` installs the whole Bulletproof Software toolset from one `compose.yaml`. That covers the memory, compliance, governance, event-router, metrics, agent-economics, a2a-gateway, runtime-security, markdown-for-agents, process-knowledge and docs services, plus Claude Code with the Bulletproof plugins. The services run as a private Docker Compose stack whose containers are named `bulletproofsoftware-*`, and only the front door is published, on `127.0.0.1:8080`. A three-input setup page takes a user from `docker compose up -d` to using everything. codehardener ships as its own `codehardener-*` stack, which works alone and joins this one when both run. The design is in [docs/design.md](docs/design.md) and the build plan in [docs/plan.md](docs/plan.md). `components.lock` pins the exact release and commit of every component that goes into the images.
 
+## Known limitations
+
+- Release one has no scheduler, so memory ships with no scheduled maintenance: none of memory's own scheduled workflows (consolidation, decay, backups and the rest, which its standalone stack runs in n8n) runs in this stack.
+- There is no settings page yet, so memory's Ollama address is set as `BP_OLLAMA_URL=http://HOST:PORT` in the environment file you pass with `--env-file`, then `docker compose up -d ollama-relay`; left empty, the default, the Ollama relay relays nothing and memory has no embeddings. This is not the address setup stores: that one is the home app's, for the Ollama light.
+
 ## Development
 
 Build the own images from this checkout under their local `:dev` names, then start the stack:

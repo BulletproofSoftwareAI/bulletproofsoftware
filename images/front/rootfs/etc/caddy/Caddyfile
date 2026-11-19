@@ -45,21 +45,38 @@
 #                         the same gate itself, on the exact path, answers
 #                         those 302, and takes a POST on the three exact paths
 #                         only.
-#   6. /api/event-router/*, the keyed /api/a2a-gateway/ routes
+#   6. /api/event-router/*, the keyed /api/a2a-gateway/ routes,
+#      /api/runtime-security/*, /api/metrics-engine/*, /api/docs-portal/*,
+#      /api/compliance/readyz, /api/compliance/v1/summary
 #                         first forward_auth to bphome /auth/ready: 204 once
 #                         setup is complete, else its 503 "setup is not complete"
 #                         goes to the client and nothing is relayed (so a front
 #                         door started by hand before first start has run relays
-#                         nothing). Then as before: event-router through its own
-#                         container's stack-gateway relay on :8180 (prefix
-#                         stripped; it enforces its own token); a2a-gateway
+#                         nothing). Then each through its own container's
+#                         stack-gateway relay on :8180, the prefix stripped:
+#                         event-router enforces its own token; a2a-gateway
 #                         (Task 2.7) only for its routes that check X-API-Key
 #                         themselves (agents, invoke, jobs, mcp) and only when
 #                         the request has an X-API-Key header at all (401 here
-#                         otherwise; Caddy checks presence, the gateway the value).
-#                         Both relays remove the request's Cookie header
-#                         (header_up -Cookie): bp_session and bp_csrf are the home
-#                         app's, each service has its own token or key, and no
+#                         otherwise; Caddy checks presence, the gateway the value);
+#                         runtime-security (Task 2.8): its admin token gates every
+#                         path but /health, and nothing here adds or relaxes that;
+#                         metrics-engine (Task 2.5) enforces its own bearer token,
+#                         and its own root page (/api/metrics-engine/) answers 404
+#                         here: it loads Chart.js from a CDN, which would run a
+#                         third-party script on this origin; the System view shows
+#                         the numbers; docs-portal (Task 2.10) enforces its own
+#                         token (X-Docs-Token or a bearer token), which no browser
+#                         holds, and its pages are not shown at /docs, which stays
+#                         the home app's page; compliance's bpcd (Task 2.3) at two
+#                         paths only, its ledger health and the read-only summary
+#                         the Compliance panel will show, GET and HEAD only (405
+#                         here otherwise; bpcd checks the summary token itself),
+#                         while its ingest API and portal answer 404 here and
+#                         /compliance stays the home app's page.
+#                         Every one of these relays removes the request's Cookie
+#                         header (header_up -Cookie): bp_session and bp_csrf are the
+#                         home app's, each service has its own token or key, and no
 #                         other container is ever sent a live admin session. The
 #                         /auth/ready question before them reads nothing of the
 #                         request; every request to bphome keeps its cookies.
@@ -149,6 +166,59 @@
 			respond @a2a_no_key "missing X-API-Key" 401
 			uri strip_prefix /api/a2a-gateway
 			reverse_proxy a2a-gateway:8180 {
+				header_up -Cookie
+			}
+		}
+
+		@runtime_security path /api/runtime-security/*
+		route @runtime_security {
+			forward_auth bphome:8180 {
+				uri /auth/ready
+				header_up X-Bp-Client-Ip {remote_host}
+			}
+			uri strip_prefix /api/runtime-security
+			reverse_proxy runtime-security:8180 {
+				header_up -Cookie
+			}
+		}
+
+		@metrics_engine path /api/metrics-engine/*
+		route @metrics_engine {
+			forward_auth bphome:8180 {
+				uri /auth/ready
+				header_up X-Bp-Client-Ip {remote_host}
+			}
+			uri strip_prefix /api/metrics-engine
+			@metrics_ui path /
+			respond @metrics_ui "Not found" 404
+			reverse_proxy metrics-engine:8180 {
+				header_up -Cookie
+			}
+		}
+
+		@docs_portal path /api/docs-portal/*
+		route @docs_portal {
+			forward_auth bphome:8180 {
+				uri /auth/ready
+				header_up X-Bp-Client-Ip {remote_host}
+			}
+			uri strip_prefix /api/docs-portal
+			reverse_proxy docs-portal:8180 {
+				header_up -Cookie
+			}
+		}
+
+		@compliance path /api/compliance/readyz /api/compliance/v1/summary
+		route @compliance {
+			forward_auth bphome:8180 {
+				uri /auth/ready
+				header_up X-Bp-Client-Ip {remote_host}
+			}
+			@compliance_write not method GET HEAD
+			header @compliance_write Allow "GET, HEAD"
+			respond @compliance_write "method not allowed" 405
+			uri strip_prefix /api/compliance
+			reverse_proxy compliance:8180 {
 				header_up -Cookie
 			}
 		}

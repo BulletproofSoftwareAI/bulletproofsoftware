@@ -6,7 +6,9 @@ the exact ``ollama pull <model>`` line. A missing model does not block setup.
 
 Each row of ``REQUIRED_MODELS`` is (component, model, source). The source says where the
 name was read, ``<repo>@<commit>:<file>:<line> (<variable>)``: the component's own example
-configuration at the commit ``components.lock`` pins, read on 2026-11-17.
+configuration, or its code default where the staged component has no example file, at the
+commit ``components.lock`` pins. Read on 2026-11-17; memory's row again on 2026-11-18 at
+the lock's v1.1.20 commit, whose staged tree has no example file (the merge of Milestone 2).
 tests/unit/test_bphome_ollama.py pins each commit to the lock, so a lock bump fails until
 the name has been read again at the new commit.
 
@@ -25,7 +27,8 @@ __all__ = ["REQUIRED_MODELS", "missing"]
 REQUIRED_MODELS: tuple[tuple[str, str, str], ...] = (
     # memory's embedding model.
     ("memory", "nomic-embed-text",
-     "bulletproof-memory@5ad44a529fdab5c2fcbbff9bbfd0ef57390715d7:.env.example:22 "
+     "bulletproof-memory@ab84968d79b4564663e59901ccf3690882fed1d3:"
+     "packages/mcp-server/src/index.ts:423 "
      "(EMBED_MODEL)"),
     # validation-gate's judge model.
     ("validation-gate", "gemma4:26b",

@@ -1,0 +1,179 @@
+"""Task 2.11 (Review Focus 4; plan Revision 8): an OOM-killed service is reported, not hidden.
+
+"Docker has too little memory and a service is OOM-killed. The supervisor must not hide a crash
+loop: the light turns red with 'out of memory'." Each service container's gateway reads the
+container's own cgroup v2 memory.events (no Docker socket): a child that dies by SIGKILL while
+oom_kill rose in its run is "out of memory" in /healthz/services, and so on its light on the
+System page (the home app's /healthz names the light only, Milestone 3). `bp status` is Task
+8.2's ("prints every light"); until then the light is the status text, and these tests read it
+where `bp status` will.
+
+The memory limit is set only on this test's stack, on the target's own container, by an
+override passed to the harness (compose.test.yaml is shared by every test stack). Swap is
+limited to the same value (memswap_limit), so the kernel kills instead of swapping.
+
+Two variants, both deterministic:
+- test_oom_killed_service_reported: the limit is well below what the service needs to start
+  and above what the gateway and a Docker health check need together, so the service itself
+  is killed during every start (a crash loop), by its own allocations. The gateway raises its
+  child's oom_score_adj by 500, so the child, not the gateway, is the kernel's choice even
+  while the child is still smaller than the gateway. Measured on Docker Desktop (cgroup v2,
+  private cgroup namespace, :dev-t211): the gateway's RSS is 27 MB, event-router's 65 MB
+  (45 MB anonymous). At 48m, 12 kills in two 60 s runs, every one event-router's (kernel
+  log: oom_score_adj 500), the gateway never, RestartCount 0. At 64m, where event-router
+  just fits, Docker's health-check exec tipped the container over and the kernel killed
+  event-router, then the gateway 0.2 ms later, then the exec (3 runs of 3): a limit that
+  barely fits is not deterministic, so this test does not use one.
+- test_oom_kill_of_another_process_is_a_note: the service runs within its limit; a process
+  exec'd into the container raises its own oom_score_adj to 1000 (allowed without a capability)
+  and allocates until the kernel kills it. The service survives: its light stays green and
+  carries the note with the count, so the kill is visible.
+No allocation endpoint is shipped in the image: the allocator is the test's own exec.
+"""
+
+from __future__ import annotations
+
+import html
+import json
+import re
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+
+from compose_harness import HarnessError
+
+pytestmark = pytest.mark.container
+
+# The plan's example is metrics-engine, which arrives with Task 2.5; event-router is the one
+# service container on this branch. One constant, so the target moves in one line.
+SERVICE = "event-router"
+# Measured on the -python-services image (docs/plan.md, Task 2.11 "As built"): the gateway
+# and a health check fit in START_LIMIT, the service cannot start in it, and runs in NOTE_LIMIT.
+START_LIMIT = "48m"
+NOTE_LIMIT = "256m"
+PYTHON = "/usr/bin/python3"
+ALLOCATE = ("open('/proc/self/oom_score_adj', 'w').write('1000')\n"
+            "chunks = []\n"
+            "while True:\n"
+            "    chunks.append(bytearray(16 << 20))\n")
+SERVICES_FROM_FRONT = ("import http.client as h; c = h.HTTPConnection('" + SERVICE + "', 8099, "
+                       "timeout=10); c.request('GET', '/healthz/services'); r = c.getresponse(); "
+                       "print(r.status); print(r.read().decode())")
+ISO = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"
+
+
+def memory_override(tmp_path: Path, limit: str) -> Path:
+    """A compose override (JSON is YAML) that limits only SERVICE's container, swap included."""
+    path = tmp_path / "compose.oom.yaml"
+    # metrics-engine waits for a healthy event-router (compose.yaml). With SERVICE unable to
+    # start, `up` would fail on that wait before the test sees anything, so here the wait is
+    # only for SERVICE's container to have started. Nothing else of the stack changes.
+    path.write_text(json.dumps({"services": {
+        SERVICE: {"mem_limit": limit, "memswap_limit": limit},
+        "metrics-engine": {"depends_on": {SERVICE: {"condition": "service_started"}}}}}))
+    return path
+
+
+def services_report(stack) -> tuple[int, dict]:
+    proc = stack.exec("front", ["python3", "-I", "-c", SERVICES_FROM_FRONT])
+    assert proc.returncode == 0, proc.stderr
+    status, body = proc.stdout.split("\n", 1)
+    return int(status), json.loads(body)
+
+
+def inspect(stack, fmt: str) -> str:
+    rows = [r for r in stack.ps() if r.get("Service") == SERVICE]
+    assert len(rows) == 1, rows
+    proc = subprocess.run(["docker", "inspect", "--format", fmt, rows[0]["Name"]],
+                          capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    return proc.stdout.strip()
+
+
+LIGHT = re.compile(r'<li class="light" data-light="' + re.escape(SERVICE)
+                   + r'" data-state="([a-z]+)">(.*?)</li>', re.S)
+REASON = re.compile(r'<span class="reason">([^<]*)</span>')
+
+
+def light_line(stack) -> str:
+    """SERVICE's light on the System page ("<state>: <reason>"), or "". Since Milestone 3
+    /healthz is one line of names only (open call 10); the reason is on the page."""
+    try:
+        status, page = stack.http("/system")
+    except HarnessError:
+        return ""
+    m = LIGHT.search(page) if status == 200 else None
+    reason = REASON.search(m.group(2)) if m else None
+    return f"{m.group(1)}: {html.unescape(reason.group(1))}" if reason else ""
+
+
+def sign_in(stack, deadline: float) -> None:
+    """The System page is behind setup and sign-in (Tasks 3.1 and 3.2). This stack never
+    turns /healthz 200 (SERVICE cannot start), so wait_healthy cannot do it: seed the admin
+    record, then sign in once first start is done and the login form answers."""
+    stack.complete_setup()
+    while True:
+        try:
+            stack.login()
+            return
+        except HarnessError as exc:
+            assert time.monotonic() < deadline, f"could not sign in: {exc}"
+            time.sleep(2)
+
+
+def test_oom_killed_service_reported(stack_factory, tmp_path):
+    stack = stack_factory(extra_files=[memory_override(tmp_path, START_LIMIT)])
+    deadline = time.monotonic() + 300
+    sign_in(stack, deadline)
+    line = ""
+    while not re.match(rf"red: {SERVICE}: not running: out of memory \(", line):
+        assert time.monotonic() < deadline, (
+            f"the {SERVICE} light never read down with out of memory; last: {line!r}\n"
+            f"{stack.logs(SERVICE)[-3000:]}")
+        time.sleep(2)
+        line = light_line(stack)
+    # The gateway's own report, as front reads it: red while down, the last exit, the count.
+    deadline = time.monotonic() + 120
+    while True:
+        status, report = services_report(stack)
+        entry = report["services"][0]
+        if entry["state"] == "red":
+            break
+        assert time.monotonic() < deadline, report
+        time.sleep(1)
+    assert status == 503 and entry["name"] == SERVICE, report
+    assert entry["last_exit"].startswith("out of memory ("), entry
+    oom = entry["oom"]
+    assert oom["counter"] == "/sys/fs/cgroup/memory.events" and oom["unknown"] is None, oom
+    assert oom["service_kills"] >= 1 and oom["kills"] >= oom["service_kills"], oom
+    assert re.fullmatch(ISO, oom["last_at"]), oom
+    # The gateway was not the victim: Docker never restarted the container.
+    assert inspect(stack, "{{.RestartCount}}") == "0"
+    assert inspect(stack, "{{.State.Running}}") == "true"
+    assert "out of memory" in stack.http("/system")[1]
+    assert f"stack-gateway: {SERVICE} out of memory (" in stack.logs(SERVICE)
+
+
+def test_oom_kill_of_another_process_is_a_note(stack_factory, tmp_path):
+    stack = stack_factory(extra_files=[memory_override(tmp_path, NOTE_LIMIT)])
+    stack.wait_healthy()
+    started = inspect(stack, "{{.State.StartedAt}}")
+    proc = stack.exec(SERVICE, [PYTHON, "-I", "-c", ALLOCATE], timeout_s=120)
+    assert proc.returncode == 137, (proc.returncode, proc.stderr[-500:])
+    deadline = time.monotonic() + 30
+    while True:
+        status, report = services_report(stack)
+        entry = report["services"][0]
+        if "note: out of memory" in entry["reason"]:
+            break
+        assert time.monotonic() < deadline, report
+        time.sleep(1)
+    assert (status, entry["state"], entry["restarts"], entry["last_exit"]) == (
+        200, "green", 0, None), entry
+    assert re.search(r"; note: out of memory 1 time since the gateway started, 0 of them the "
+                     rf"service; last {ISO}$", entry["reason"]), entry
+    assert (entry["oom"]["kills"], entry["oom"]["service_kills"]) == (1, 0), entry
+    assert inspect(stack, "{{.State.StartedAt}}") == started, "the container restarted"
+    stack.wait_healthy(timeout_s=60)

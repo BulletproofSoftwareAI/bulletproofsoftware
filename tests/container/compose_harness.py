@@ -45,8 +45,8 @@ FRONT_SERVICE = "front"
 TOOLS_PROFILE = "tools"
 FRONT_PORT = 8080
 DEV_ENV_FILE = "dev.env"
-OWN_IMAGE_VARS = ("BP_INIT_IMAGE", "BP_PYTHON_SERVICES_IMAGE", "BP_WORKSPACE_IMAGE",
-                  "BP_FRONT_IMAGE")
+OWN_IMAGE_VARS = ("BP_INIT_IMAGE", "BP_PYTHON_SERVICES_IMAGE", "BP_NODE_SERVICES_IMAGE",
+                  "BP_WORKSPACE_IMAGE", "BP_FRONT_IMAGE")
 _ENV_LINE_RE = re.compile(r"^([A-Z][A-Z0-9_]*)=(\S+)$")
 # dev.env's one variable that is not an image (plan Task 8.2, decision 10): the version
 # every own image is built with, the build argument BP_VERSION.
@@ -102,7 +102,21 @@ _PORT_LINE_RE = re.compile(r"^(\[[0-9A-Fa-f:]+\]|[0-9]{1,3}(?:\.[0-9]{1,3}){3}):
 SERVICE_COMMANDS: dict[str, str] = {
     "event-router": "/opt/bp/event-router/venv/bin/python3 -I /opt/bp/libexec/event-router-serve",
     "a2a-gateway": "/opt/bp/a2a-gateway/venv/bin/python3 -I /opt/bp/libexec/a2a-gateway-serve",
+    "runtime-security": ("/opt/bp/runtime-security/venv/bin/python3 -I "
+                         "/opt/bp/libexec/runtime-security-serve"),
+    "metrics-engine": "/opt/bp/metrics-engine/venv/bin/python3 -I /opt/bp/libexec/metrics-engine-serve",
+    "docs-portal": "/opt/bp/docs-portal/venv/bin/python3 -I /opt/bp/libexec/docs-portal-serve",
+    # memory-dashboard-serve execs uvicorn in the venv's python (Task 2.2, M8).
+    "memory-dashboard": ("/opt/bp/memory-dashboard/venv/bin/python3 -I -B -m uvicorn "
+                         "--app-dir /opt/bp/memory-dashboard/app"),
+    # bpcd runs as its module (run execs it so); compliance-init's bpcd commands share the
+    # prefix up to the subcommand, so "serve" is part of it.
+    "compliance": ("/opt/bp/compliance/venv/bin/python3 -I -m bpc.server.cli --data-dir "
+                   "/data/compliance/bpcd serve"),
     "bphome": "/opt/bp/bphome/venv/bin/python3 -I /opt/bp/libexec/bphome-serve",
+    # ollama-relay is a script for the image's own python (its shebang, Task 2.2, M10), in
+    # its own container since the merge of Milestone 3.
+    "ollama-relay": "/usr/bin/python3 -I /opt/bp/libexec/ollama-relay",
 }
 SERVICE_SIGNALS = ("STOP", "CONT", "KILL", "TERM")
 

@@ -1,0 +1,17 @@
+#!/bin/sh
+# metrics-engine: the metrics engine on 127.0.0.1:8086, started (and restarted) by
+# stack-gateway, the container's entrypoint (plan Revision 8, call 1).
+# Its API token and its copy of event-router's token come from
+# /secrets/metrics-engine through /opt/bp/lib/secret (see
+# /opt/bp/libexec/metrics-engine-serve); its SQLite store lives on the
+# metrics-engine-data volume at /data/metrics-engine. It pulls the routing log
+# from event-router (GET /events, every minute) in event-router's own container,
+# through that container's gateway, which lets metrics-engine through (plan
+# Revision 8); event-router's own port is bound to its container's loopback only.
+# Both addresses are constants in metrics-engine-serve (step A review 5), which
+# also gives the component event-router's address: none is set or read here.
+exec 2>&1
+SQLITE_PATH=/data/metrics-engine/metrics.sqlite
+PYTHONDONTWRITEBYTECODE=1
+export SQLITE_PATH PYTHONDONTWRITEBYTECODE
+exec /opt/bp/libexec/metrics-engine-serve

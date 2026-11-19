@@ -1,0 +1,10 @@
+# The relay probe of ollama-relay (read by /opt/bp/libexec/stack-gateway).
+# The gateway's verdict, behind /healthz, /healthz/child, /healthz/services and Docker's
+# health check, sends GET <path> through its own relay (BP_GATEWAY_FORWARD 8180:11434) and is
+# green only when the answer has one of these statuses and its body holds the marker, a text
+# only this service's answer carries. The relay answers its status route itself, on or off,
+# and dials nothing for it, so the probe never sends anything to the user's Ollama.
+# Keys: path (one, starting with /), status (one or more 3-digit codes), contains (text).
+path /relay/status
+status 200
+contains ollama-relay: o

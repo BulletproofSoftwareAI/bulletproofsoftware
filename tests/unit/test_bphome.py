@@ -47,7 +47,11 @@ EXEMPT = {"init": "one-shot: it runs once at start and exits; it has no service 
           # Task 2.1, spec call 8. Its outcome is the first-start light below, which reads
           # the markers it writes, not the container.
           "firststart": "one-shot: it runs the store steps once at start and exits; it has no "
-                        "service to light"}
+                        "service to light",
+          # Task 2.2, M6. Its outcome is memory's light: memory's check runs the initialiser's
+          # --check for both stores, so it stays red until the setup has completed (M7).
+          "memory-setup": "one-shot: it sets up memory's stores once at start and exits; it has "
+                          "no service to light"}
 # Lights that are not a container (plan Revision 8, step A): first-start is green only when
 # every store step the init image ships has its marker on the state volume, so /healthz is
 # never 200 on a half-initialised stack, even when the front door is started by hand.
@@ -96,6 +100,12 @@ def fake_sources() -> dict[str, Fake]:
             "qdrant": Fake(("qdrant",)),
             "valkey": Fake(("valkey",)), "event-router": Fake(("event-router",)),
             "a2a-gateway": Fake(("a2a-gateway",)),
+            "runtime-security": Fake(("runtime-security",)),
+            "metrics-engine": Fake(("metrics-engine",)),
+            "compliance": Fake(("compliance",)),
+            "docs-portal": Fake(("docs-portal",)), "memory": Fake(("memory",)),
+            "memory-dashboard": Fake(("memory-dashboard",)),
+            "ollama-relay": Fake(("ollama-relay",)),
             "workspace": Fake(("workspace",)), "bphome": Fake(("bphome",)),
             "front": Fake(("front",)), "ollama": Fake(("ollama",))}
 
@@ -231,9 +241,16 @@ def test_every_service_has_a_light(home):
     # container waits for init to complete; since Task 3.1 nothing built so far waits for
     # firststart (the home app shows its progress instead), so what makes it a one-shot is
     # that it is the init image's second run: restart "no", no health check, one command.
+    # memory-setup (Task 2.2, M6), on the Node image, turns off the health check its anchor
+    # carries (healthcheck: {disable: true}): no health check runs either way. Each one-shot
+    # is still waited for to complete by some container (Milestone 2's rule; in the merged
+    # stack memory's containers wait for firststart and memory-setup, everyone for init).
     for name in EXEMPT:
         assert services[name].get("restart") == "no", name
-        assert "healthcheck" not in services[name], name
+        assert services[name].get("healthcheck", {"disable": True}) == {"disable": True}, name
+        assert any(d.get("condition") == "service_completed_successfully"
+                   for s in services.values() for k, d in (s.get("depends_on") or {}).items()
+                   if k == name), name
     assert all(s.get("depends_on", {}).get("init", {}).get("condition")
                == "service_completed_successfully" for n, s in services.items() if n != "init")
     assert services["firststart"]["image"] == services["init"]["image"]
@@ -261,7 +278,7 @@ def test_checking_before_the_first_result(home):
     assert {v["state"] for v in lights.values()} == {"checking"}
     assert {v["word"] for v in lights.values()} == {"Checking"}
     page = client.get("/").text
-    assert "0 of 10 healthy" in page
+    assert "0 of 17 healthy" in page
 
 
 def test_no_stale_as_live(home):
@@ -281,7 +298,7 @@ def test_no_stale_as_live(home):
         assert "no result for 31 s" in light["reason"], light
         assert home_app.when(good_at) in light["body"], light
         assert "Healthy" not in light["body"]
-    assert "0 of 10 healthy" in page
+    assert "0 of 17 healthy" in page
     assert client.get("/healthz").status_code == 503
 
 
@@ -374,7 +391,7 @@ def test_amber_reads_degraded(home):
     run_round(collector)
     page = client.get("/").text
     assert lights_of(page)["valkey"]["word"] == "Degraded"
-    assert "9 of 10 healthy" in page
+    assert "16 of 17 healthy" in page
 
 
 # --- /healthz and /healthz/home (call 9; Milestone 3, slice S1) ---------------------------
@@ -389,24 +406,29 @@ def test_healthz_is_the_whole_stack_and_healthz_home_is_the_home_app(home):
     # Before the first round: nothing is known, so the stack is not green.
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text.splitlines()[0] == "healthz: 0 of 9 services healthy; not healthy: " + \
+    assert r.text.splitlines()[0] == "healthz: 0 of 16 services healthy; not healthy: " + \
         ", ".join(STACK_LIGHTS)
     collector.round_started_at = clock.t
     assert client.get("/healthz/home").status_code == 200
     assert client.get("/healthz/front").status_code == 404
     run_round(collector)
     r = client.get("/healthz")
-    assert (r.status_code, r.text) == (200, "healthz: ok: 9 of 9 services healthy\n")
+    assert (r.status_code, r.text) == (200, "healthz: ok: 16 of 16 services healthy\n")
     assert r.headers["content-type"].startswith("text/plain")
     fakes["valkey"].answer = {"valkey": Result("red", "valkey: PING did not answer PONG")}
     fakes["event-router"].answer = {"event-router": Result(
         "red", "event-router: not running: exited with code 1; restarted 3 times; next start in 8 s")}
+    # Degraded-but-up is reported green with the degraded text (shared-allocations, until
+    # Task 3.5), so it counts as healthy here.
+    fakes["metrics-engine"].answer = {"metrics-engine": Result(
+        "green", "metrics-engine: degraded: version 1.3.0 serves its outcomes but cannot pull "
+                 "events: event-router is not reachable")}
     run_round(collector)
     r = client.get("/healthz")
     assert r.status_code == 503
     # One line, names only (Milestone 3 spec, open call 10): the route is open, so the
     # reasons stay on the System page.
-    assert r.text == "healthz: 7 of 9 services healthy; not healthy: valkey, event-router\n"
+    assert r.text == "healthz: 14 of 16 services healthy; not healthy: valkey, event-router\n"
     assert "PING did not answer PONG" in htmllib.unescape(client.get("/system").text)
     # The home app's own check does not follow the other services...
     own = client.get("/healthz/home")
@@ -431,10 +453,31 @@ def test_healthz_is_not_200_until_first_start_is_complete(home):
     run_round(collector)
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text == "healthz: 8 of 9 services healthy; not healthy: first-start\n"
+    assert r.text == "healthz: 15 of 16 services healthy; not healthy: first-start\n"
     light = lights_of(client.get("/system").text)["first-start"]
     assert (light["state"], light["word"]) == ("red", "Down"), light
     assert f"Fix: {lights_module.BY_NAME['first-start'].fix}" in htmllib.unescape(light["body"])
+
+
+def test_healthz_is_not_200_while_memory_s_setup_is_incomplete(home):
+    """Task 2.2, M7: memory's own check runs the initialiser's --check for both stores, so a
+    memory started by hand after a killed memory-setup is red with the check's reason (through
+    its gateway's verdict), and /healthz is not 200, though every other light is green. Since
+    the merge of Milestone 3, /healthz names memory and the reason is on the System page."""
+    client, collector, _, fakes = home
+    reason = ("memory: memory-setup has not completed: qdrant: missing collection episodes")
+    fakes["memory"].answer = {"memory": Result("red", reason)}
+    run_round(collector)
+    r = client.get("/healthz")
+    assert r.status_code == 503
+    assert r.text == "healthz: 15 of 16 services healthy; not healthy: memory\n"
+    assert reason not in r.text
+    light = lights_of(client.get("/system").text)["memory"]
+    assert (light["state"], light["word"], light["reason"]) == ("red", "Down", reason), light
+    assert "Fix: Run docker compose logs memory-setup" in htmllib.unescape(light["body"])
+    fakes["memory"].answer = {"memory": Result("green", "memory: ok: ...")}
+    run_round(collector)
+    assert client.get("/healthz").status_code == 200
 
 
 def test_healthz_home_fails_before_the_collector_runs(home):
@@ -532,7 +575,7 @@ def test_home_is_read_only(home):
     # No API documentation, no schema.
     for path in ("/docs/", "/redoc", "/openapi.json", "/docs/oauth2-redirect"):
         assert client.get(path).status_code == 404, path
-    assert client.get("/docs").text.count("Not installed in this build") >= 1
+    assert client.get("/docs").text.count(home_app.DOCS_VIEW_WORD) >= 1
 
 
 THEME_SCRIPT = '<script src="/static/theme.js"></script>'
@@ -591,11 +634,13 @@ def test_every_other_panel_tells_the_truth(home):
         in panels["activity"]
     assert '<span class="word" data-state="empty">No run yet</span>' in panels["project"]
     assert home_app.BAND_EMPTY in panels["project"]
-    for name in ("needs-you", "memory", "codehardener", "compliance", "docs", "economics"):
+    # The Documentation and Compliance panels and views are live (test_bphome_docs.py,
+    # test_bphome_compliance.py).
+    for name in ("needs-you", "memory", "codehardener", "economics"):
         assert '<span class="word" data-state="none">Not installed in this build</span>' \
             in panels[name], name
     for path, label in home_app.NAV:
-        if path in ("/", "/system"):
+        if path in ("/", "/system", "/docs", "/compliance"):
             continue
         view = client.get(path)
         assert view.status_code == 200, path
@@ -1034,7 +1079,10 @@ def test_first_start_steps_are_the_init_image_s_store_steps():
     "complete" means complete for this image version: an image that adds a step reads red until
     first start has run that step."""
     assert list(probes.FIRSTSTART_STEPS) == store_step_names()
-    assert probes.FIRSTSTART_STEPS == ("postgres-health-role", "qdrant-health-collection")
+    # Task 2.2, M5: memory's step 30-memory-postgres is the third; Task 2.10 added step 90,
+    # process-knowledge-mcp's collection, the fourth.
+    assert probes.FIRSTSTART_STEPS == ("postgres-health-role", "qdrant-health-collection",
+                                       "memory-postgres", "process-knowledge-collection")
     assert probes.FIRSTSTART_MARKS == "/state/firststart"
 
 
@@ -1104,8 +1152,9 @@ def test_default_first_start_source_reads_the_mounted_markers(tmp_path, monkeypa
     assert asyncio.run(fn())["first-start"].state == "red"
     for name in probes.FIRSTSTART_STEPS:
         (marks / f"{name}.done").write_text("2026-11-16T00:00:00Z\n")
+    # Four shipped steps: 10 and 20 (Task 2.1), 30 (Task 2.2), 90 (Task 2.10).
     assert asyncio.run(fn())["first-start"] == Result(
-        "green", "first-start: complete: 2 of 2 store steps done")
+        "green", "first-start: complete: 4 of 4 store steps done")
 
 
 def test_front_probe(secrets_dir):
@@ -1202,9 +1251,120 @@ def free_port() -> int:
 
 def test_default_sources_cover_every_light(secrets_dir):
     sources = probes.default_sources(SecretStore(secrets_dir), ProjectCache())
-    covered = [n for s in sources for n in s.lights]
+    # metrics-outcomes fills the System view's task-outcomes panel (Task 2.5), not a light.
+    covered = [n for s in sources for n in s.lights if n != "metrics-outcomes"]
     assert sorted(covered) == sorted(NAMES)
     assert {s.key for s in sources} == {"first-start", "postgres", "qdrant", "valkey",
-                                        "event-router", "a2a-gateway", "workspace", "bphome",
-                                        "front", "ollama"}
+                                        "event-router", "a2a-gateway", "runtime-security",
+                                        "metrics-engine", "compliance", "docs-portal", "memory",
+                                        "memory-dashboard", "ollama-relay", "workspace",
+                                        "bphome", "front",
+                                        "ollama", "metrics-outcomes"}
     assert set(WORDS) == {"green", "amber", "red", "checking", "stale"}
+
+
+# --- Task 2.11: an out-of-memory service (Review Focus 4) -----------------------------------
+
+
+def oom_entry(state: str, reason: str, last_exit: str | None) -> str:
+    return json.dumps({"schema": "bp-service-health/1", "services": [
+        {"name": "event-router", "state": state, "reason": reason, "restarts": 2,
+         "last_exit": last_exit,
+         "oom": {"counter": "/sys/fs/cgroup/memory.events", "unknown": None, "kills": 2,
+                 "before_start": 0, "service_kills": 2, "last_at": "2026-11-17T05:10:03Z"}}]})
+
+
+def test_an_out_of_memory_service_light_is_red_with_the_reason_and_a_memory_fix(secrets_dir):
+    """The light is the gateway's report: red with "out of memory" while the service is down
+    after an OOM kill, and its fix line says to give Docker more memory. Once a run holds, the
+    light follows the gateway (green) and keeps the note; a plain crash keeps the light's own
+    fix line."""
+    store = SecretStore(secrets_dir)
+    note = ("note: out of memory 2 times since the gateway started, 2 of them the service; "
+            "last 2026-11-17T05:10:03Z")
+    down = ("event-router: not running: out of memory (killed by signal 9 (SIGKILL)); "
+            f"restarted 2 times; next start in 4 s; {note}")
+    red = FakeServer(lambda d: http(503, oom_entry("red", down, "out of memory (killed by "
+                                                   "signal 9 (SIGKILL))"), "Service Unavailable"))
+    held = FakeServer(lambda d: http(200, oom_entry("green", f"event-router: ok; {note}",
+                                                    "out of memory (killed by signal 9 "
+                                                    "(SIGKILL))")))
+    plain = FakeServer(lambda d: http(503, oom_entry(
+        "red", "event-router: not running: exited with code 1; restarted 2 times; next start "
+               "in 4 s", "exited with code 1"), "Service Unavailable"))
+    try:
+        r = collect(probes.gateway_source(store, "event-router", "127.0.0.1", red.port), store)
+        light = r["event-router"]
+        assert (light.state, light.reason) == ("red", down)
+        assert light.fix == probes.out_of_memory_fix("event-router")
+        assert "out of memory" in light.reason
+        assert len(down) <= 240, "a red reason and its note must fit the light whole"
+        r = collect(probes.gateway_source(store, "event-router", "127.0.0.1", held.port), store)
+        assert (r["event-router"].state, r["event-router"].reason, r["event-router"].fix) == (
+            "green", f"event-router: ok; {note}", None)
+        r = collect(probes.gateway_source(store, "event-router", "127.0.0.1", plain.port), store)
+        assert r["event-router"].state == "red" and r["event-router"].fix is None
+    finally:
+        for s in (red, held, plain):
+            s.close()
+    fix = probes.out_of_memory_fix("event-router")
+    assert fix[0].isupper() and "memory" in fix and "docker compose up -d event-router" in fix
+    assert not re.search(r"\b(?:Task|Milestone|Revision|Slice)\s*\d|\bplan\b", fix, re.I), fix
+
+
+# --- runtime-security (Task 2.8) -----------------------------------------------------
+
+
+def test_home_shows_runtime_security(home):
+    """Its light, on the overview and on System, carries the figures its own check read from
+    the authenticated security dashboard, through its own container's gateway; a red one says
+    why, when it was last good and what to run; the other lights are unaffected."""
+    client, collector, clock, fakes = home
+    figures = ("runtime-security: ok: version 2.0.9, token enforced, autonomy advisory, audit "
+               "forwarding off; 2 active sessions, 3 threats in the last 24 h (1 critical), "
+               "0 writes quarantined")
+    fakes["runtime-security"].answer = {"runtime-security": Result("green", figures)}
+    run_round(collector)
+    good_at = clock.t
+    for path in ("/", "/system"):
+        light = lights_of(client.get(path).text)["runtime-security"]
+        assert (light["state"], light["word"]) == ("green", "Healthy"), path
+        assert light["reason"] == htmllib.escape(figures, quote=True), path
+        assert '<span class="name">Runtime security</span>' in light["body"], path
+    clock.t += 10
+    fakes["runtime-security"].answer = {"runtime-security": Result(
+        "red", "runtime-security: the admin token is not set: GET /api/security/dashboard "
+               "answered 503")}
+    run_round(collector)
+    lights = lights_of(client.get("/system").text)
+    rs = lights["runtime-security"]
+    assert (rs["state"], rs["word"]) == ("red", "Down")
+    assert rs["reason"].startswith("runtime-security: the admin token is not set")
+    assert home_app.when(good_at) in rs["body"]
+    assert ("Fix: Run docker compose logs runtime-security to see why, then docker compose up "
+            "-d runtime-security") in htmllib.unescape(rs["body"])
+    assert lights["event-router"]["word"] == "Healthy"
+    r = client.get("/healthz")
+    assert r.status_code == 503
+    assert r.text.splitlines()[0] == ("healthz: 15 of 16 services healthy; not healthy: "
+                                      "runtime-security")
+    # One line, names only since Milestone 3 (open call 10): the reason is on System.
+    assert "the admin token is not set" not in r.text
+    # Its own container's gateway, by its compose name, fills it (plan Revision 8, call 6).
+    assert lights_module.BY_NAME["runtime-security"].source == "runtime-security"
+    assert probes.gateway_target("runtime-security") == ("runtime-security", 8099)
+
+
+def test_runtime_security_figures_never_carry_a_secret(home, secrets_dir):
+    """A check line that echoed a credential is cleaned before it is shown: the collector
+    redacts every value under /secrets/bphome (front holds no runtime-security secret, so
+    this pins the redaction path, not a copy)."""
+    client, collector, _, fakes = home
+    leaked = (secrets_dir / "valkey-health").read_text()
+    fakes["runtime-security"].answer = {"runtime-security": Result(
+        "red", f"runtime-security: GET answered 401 for {leaked}")}
+    run_round(collector)
+    page = client.get("/system").text
+    assert leaked not in page
+    assert ("runtime-security: GET answered 401 for"
+            in lights_of(page)["runtime-security"]["reason"])

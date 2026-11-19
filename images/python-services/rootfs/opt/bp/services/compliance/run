@@ -1,0 +1,22 @@
+#!/bin/sh
+# compliance: bulletproof-compliance's server, bpcd (v0.1.0.dev11), on 127.0.0.1:8740,
+# started (and restarted) by stack-gateway, the entrypoint of compliance's own container
+# (plan Revision 8, call 1), as uid 7104.
+# First /opt/bp/libexec/compliance-init sets bpcd up from compliance's own secret files, on
+# every start: resumable after a kill, a no-op once done. If it fails, run ends with its exit
+# code and bpcd does not start; the gateway restarts run with backoff and its
+# /healthz/services entry (the Compliance light) is red with the restart count and the last
+# exit. bpcd's data (ledger, keys, documents) is /data/compliance/bpcd on the
+# compliance-data volume, given on the command line, never through BPCD_DATA_DIR.
+# bpcd runs as its module under its venv's Python in isolated mode (-I), so no variable
+# (PYTHONPATH, PYTHONHOME, a user site) adds code to it. It reads its secrets from files
+# itself (the summary token through summary_token_file in bpcd.json); nothing secret is in
+# its argv or environment. Its address is a constant here, the one its data/check asks.
+# Timestamping is off (bpcd.json tsa_url ""), and with no GitHub token in its environment it
+# starts no GitHub sync: it makes no outbound request (owner ruling, 2026-11-17).
+exec 2>&1
+PYTHONDONTWRITEBYTECODE=1
+export PYTHONDONTWRITEBYTECODE
+unset BPC_GITHUB_TOKEN BPCD_DATA_DIR
+/opt/bp/libexec/compliance-init || exit
+exec /opt/bp/compliance/venv/bin/python3 -I -m bpc.server.cli --data-dir /data/compliance/bpcd serve --host 127.0.0.1 --port 8740
