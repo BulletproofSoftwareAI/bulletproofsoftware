@@ -360,5 +360,10 @@ def test_workspace_reaches_front_only_as_an_unauthenticated_client(stack):
     outside, _, _ = stack.raw("GET", "/api/event-router/health")
     assert rows["/api/event-router/health"].split(" ", 1)[0] == str(outside), (rows, outside)
     # It holds no session to replay: nothing of the home app's data is mounted.
+    # Since Task 4.5 (slice S10) its one secret mount is its own, /secrets/workspace (bp's
+    # scoped tokens, empty in release one); no other service's secrets directory is mounted.
     mounts = stack.exec(SERVICE, ["cat", "/proc/self/mounts"], user="7400").stdout
-    assert "/data/bphome" not in mounts and "/secrets" not in mounts, mounts
+    points = [line.split()[1] for line in mounts.splitlines() if len(line.split()) > 1]
+    assert not [p for p in points if p.startswith("/data/bphome")], mounts
+    assert [p for p in points if p == "/secrets" or p.startswith("/secrets/")] == [
+        "/secrets/workspace"], mounts
