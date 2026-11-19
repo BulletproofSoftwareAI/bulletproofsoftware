@@ -353,8 +353,9 @@ check_work() {
             die "The folder $_above, above the work folder, can be changed by other users (no sticky bit); use a --work folder under one only you can change."
     done
     [ -e "$work" ] || [ -L "$work" ] || return 0
-    [ ! -L "$work" ] && [ -d "$work" ] ||
+    if [ -L "$work" ] || [ ! -d "$work" ]; then
         die "The work folder $work is a link or not a folder; name a private folder of your own."
+    fi
     _physical=$(CDPATH='' cd -- "$work" && pwd -P) || die "The work folder $work could not be read."
     [ "$_physical" = "$work" ] ||
         die "The work folder $work is reached through a link (its real path is $_physical); name it by its real path."
@@ -886,8 +887,9 @@ verify_release_files() {
     cmp -s "$tmpdir/images.lock" "$_out/images.lock" ||
         die "images.lock in $_out is not the lock of the images that were checked; run the manifest step again."
     _record=$(cat "$work/passed/manifest")
-    [ -f "$_out/SHA256SUMS" ] && [ "$(py sha256 "$_out/SHA256SUMS")" = "${_record#* }" ] ||
+    if [ ! -f "$_out/SHA256SUMS" ] || [ "$(py sha256 "$_out/SHA256SUMS")" != "${_record#* }" ]; then
         die "A release file in $_out changed after the checks; run the manifest step again."
+    fi
     py sums "$_out" >"$tmpdir/SHA256SUMS"
     cmp -s "$tmpdir/SHA256SUMS" "$_out/SHA256SUMS" ||
         die "A release file in $_out changed after the checks; run the manifest step again."
@@ -1101,7 +1103,7 @@ while [ "$#" -gt 0 ]; do
         *) steps="$steps $1"; shift ;;
     esac
 done
-[ -n "$steps" ] && [ "$version_given" = 1 ] || usage
+if [ -z "$steps" ] || [ "$version_given" != 1 ]; then usage; fi
 if ! check_version; then
     printf 'release.sh: the version must be X.Y.Z, three numbers without a leading v or zero.\n' >&2
     exit 2
