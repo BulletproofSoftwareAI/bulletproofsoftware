@@ -80,7 +80,7 @@ NOT_SET = {"allowManagedHooksOnly"}
 # disableAllHooks must never be present: in the managed file it turns off the managed guards.
 NEVER = {"disableAllHooks"}
 
-# Slice S6: governance's guards at governance--v0.3.6, by the launcher's names, with the event
+# Slice S6: governance's guards at governance--v0.3.7 (unchanged since v0.3.6), by the launcher's names, with the event
 # and matcher governance's guards/README.md documents for each (build/managed_guards.py checks
 # the matchers against the staged README in the image build).
 GUARD_HOOKS = (

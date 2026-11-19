@@ -117,3 +117,117 @@ Two findings were looked at again and left as they are, each for the reason give
 - The limit: to check the Ollama address, the `bphome` container is on `edge`, the stack's only network with a way out, and sends one `GET <address>/api/tags` on three occasions: when step 1 of setup is posted, for the address typed there; when `bphome-admin ollama-url` runs, for the address it is given; and, since the Ollama light (Task 3.5), on every collector round for the address that is stored, about every 10 seconds (`INTERVAL_S`) for as long as the container runs. The stored address is written only by step 2 of setup, with a right code, and by `bphome-admin ollama-url`; without one the light sends nothing. Each time it is the same check: it refuses reserved and stack addresses, follows no redirect and reads at most 1 MiB in 5 seconds. Nothing else in the home app opens an outbound connection, but the network would allow it.
 - Why accepted: setup must refuse an Ollama that does not answer, the light must say when the Ollama the stack depends on stops answering, and the check has to run from inside the stack to see what the stack will see.
 - What would close it: an egress rule that lets `bphome` reach only the configured address, or a separate checker container that alone is on `edge`.
+
+### From the review of the governance approvals (Task 5.2)
+
+Two review rounds (fresh Claude stage of `review-any.sh`, 2026-11-18): round 1 found one Medium and seven Low, all fixed; round 2 found no High, one Medium and five Low. The round-2 Medium and two Lows were fixed after the round, with tests (marked "fixed"); the others are accepted here.
+
+**Fixed after round 2: a deeply nested request file took the overview down.**
+
+- File: `home/bphome/approvals.py`, `_parse`.
+- The limit was: a request file nested deeply enough makes `json.loads` raise `RecursionError`, which escaped every listing, so `/`, `/approvals` and `/approvals/events` would answer 500 while the file was there. Measured 2026-11-18: Python 3.11 raises it for 64 KiB of `[`; Python 3.14, the image's, raises `JSONDecodeError` for that and `RecursionError` only for about 300,000 levels, beyond the 64 KiB cap, so the shipped build was not reachable. The error is now caught and the file skipped like any unreadable request (`test_deeply_nested_request_is_skipped_not_raised` injects the error).
+
+**A decision is not replaced only because the app checks first.**
+
+- File: `home/bphome/approvals.py`, `decide` (`os.rename`).
+- The limit: the rename would replace an existing decision; "never replaced" rests on the existence check under an in-process lock, with one uvicorn worker.
+- Why accepted: the home app runs one worker and is the decisions directory's only writer.
+- What would close it: publishing with `os.link` (fails if the decision exists) and unlinking the temporary name.
+
+**The audit log can show a decision that was not made.**
+
+- File: `home/bphome/app.py` (`decide`), `home/bphome/approvals.py`.
+- The limit: the decision's line is written before the decision is published. If bphome is killed between the two, or the rename fails and the `approval-not-saved` line cannot be written either, `audit.log` holds `approval-approve` or `approval-deny` for a decision that does not exist. (The accepted stdout case, a line that reached the container's log while the file append failed, is the same kind.)
+- Why accepted: it fails safe: with no decision file the hook denies when the request expires. The opposite order would let a decision take effect with no line at all.
+- What would close it: a second line after publishing ("published"), so that a decision line without it reads as not made.
+
+**Each open approvals page polls the requests directory.**
+
+- File: `home/bphome/approvals.py` (`pending`), `home/bphome/app.py` (`approval_events`).
+- The limit: every open event stream lists the requests every 2 s, reading up to 4 MiB (`MAX_LISTING_BYTES`) and parsing up to 50 files; there is no cap on the number of open streams.
+- Why accepted: each listing is bounded and the home app is for one admin; this is load, not a hang.
+- What would close it: one shared poller, or a listing cached by the directory's change time.
+
+**Fixed after round 2: the real audit failure path had no test; the README said more than this build does.**
+
+- Files: `tests/unit/test_bphome_approvals.py` (`test_audit_store_failure_leaves_no_decision_and_answers_503`), `README.md`.
+- The README now says the list needs the workspace's side (its requests volume mounted in `bphome`, and the approver config), which another task adds.
+
+## Known limitations (Milestone 4: the terminal, slice S9)
+
+The terminal runs Claude Code as `bp` in `bulletproofsoftware-workspace`, and the agent there is treated as untrusted (docs/design.md). These are what the terminal's slice leaves open; [docs/m4-test-rules.md](docs/m4-test-rules.md) ("Slice S9") has the tests.
+
+**The Terminal light is the terminal's own report.**
+
+- File: `images/workspace/rootfs/opt/bp/services/workspace/data/check`, `run`; `home/bphome/lights.py` (`workspace`).
+- The limit: the gateway runs the check as the container's user, `bp`, who is also the terminal's user. Whatever runs in the terminal can change what the check reads (the start record in `/tmp/bp-workspace`, the sign-in file) or stop ttyd, so it can make the light say green, amber or red.
+- Why accepted: the light tells the owner what is wrong; it controls nothing. No gate, approval or decision reads it, and `/healthz` only counts it.
+- What would close it: a check run by a second uid that `bp` cannot signal or write for (a second container, or a gateway that drops to another uid for its check).
+
+**The agent can try the admin's password from inside the stack, with a sign-in limit of its own.**
+
+- File: `compose.yaml` (`workspace` and `front` on `agent`); `images/front/rootfs/etc/caddy/Caddyfile` (`X-Bp-Client-Ip {remote_host}`); `home/bphome/ratelimit.py`.
+- The limit: the workspace container reaches `front:8080` like any client, without a session (`tests/container/test_terminal.py::test_workspace_reaches_front_only_as_an_unauthenticated_client`). Caddy names its container address as the client, so its failed sign-ins lock that address and not the owner's: five guesses every 15 minutes, against a password and a TOTP code.
+- Why accepted: front must be on `agent` to relay the terminal's socket, the TOTP code is needed besides the password, and the lock still bounds guessing.
+- What would close it: a listener of Caddy's on `agent` that serves `/terminal/ws`'s relay only, or a front container for the terminal alone.
+
+**`/terminal` allows inline styles.**
+
+- File: `home/bphome/app.py` (`TERMINAL_CSP`, `PAGE_CSP`).
+- The limit: the Terminal page's policy adds `style-src 'self' 'unsafe-inline'`; every other response keeps the strict policy. xterm.js 6.0.0 styles the screen with a `<style>` element and style attributes it builds itself; Chromium 156 refused all 17 under the strict policy and the text was not visible (docs/base-images.md, "The Terminal page's policy").
+- Why accepted: scripts stay `'self'` only. Nothing the socket sends is inserted as markup: output goes to xterm.js's renderer, the title to `textContent`, and ttyd's preferences are ignored (`home/bphome/static/terminal.js`). xterm.js builds its colours from numbers it parsed, not from the socket's text.
+- What would close it: an xterm.js release that styles through the CSS object model only, or style hashes for a fixed set of rules.
+
+**The terminal reaches the internet through egress.**
+
+- File: `compose.yaml` (`workspace` on `agent`, egress's `BP_GATEWAY_ALLOW`).
+- The limit: anything run in the terminal can open tunnels to the names on egress's allow-list (`images/python-services/rootfs/opt/bp/etc/egress/allow`: Claude Code's and Anthropic's hosts), with whatever `/work` holds.
+- Why accepted: Claude Code needs those hosts; the list is egress's (Task 4.10), not the terminal's.
+- What would close it: per-destination rules in egress, out of this slice.
+
+### Low findings the reviews of Task 4.4 left open
+
+The three reviews of Task 4.4 (slices S8 and S9 and the pinned terminal tools, 2026-11-18) passed with Low findings only. Five of them were test faults and were fixed in the tests (the relay probe now reads the whole reply; the one-child test leaves out the tmux server the gateway inherits; the tools test sets `SHELL`, reads `/proc/net/tcp6` and looks for `git-daemon` where git keeps it). Three were closed by S9 itself: egress's `BP_GATEWAY_ALLOW` names a service `workspace` that exists again, both `STACK_NAMES` lists name `workspace` again, and the exporter left the workspace container, so every process there is bp's (`tests/container/test_terminal.py::test_workspace_runs_one_child_under_the_gateway`) and no other uid shares ttyd's loopback port. One is closed by running the container files: their run is recorded in docs/m4-test-rules.md. These are the rest, left as they are (decided by the lane on 2026-11-18, pending the owner's review).
+
+- **A terminal nobody signed in to keeps `/healthz` at 503.** `home/bphome/lights.py` counts the Terminal light, which stays amber "not signed in" until `/login` in the terminal, so `/healthz` answers 503 and Docker calls `workspace` unhealthy for an owner who never uses the terminal. Recorded in docs/m4-test-rules.md ("12 lights, 11 in /healthz"). What would close it: leaving "not signed in" out of `/healthz`, as the Ollama light is.
+- **A Claude Code installed while the terminal runs is not checked.** `images/workspace/rootfs/opt/bp/services/workspace/data/check` and `run`: when the start finds no Claude Code, the terminal starts and the light says "not installed"; a later `docker compose up claude-install` gives bp a binary the start never hashed (the installer checks its own SHA-256). What would close it: the periodic check turning red ("restart workspace") when the start recorded "absent" and `current` now exists.
+- **No terminal without a download.** `compose.yaml`: `workspace` waits for `claude-install` to complete, so on a host whose download fails the terminal does not start and `docker compose up -d` may exit non-zero (not measured). It is the specification's order. What would close it: starting the terminal amber, "not installed".
+- **The check reads its state files without checking their owner and mode.** `data/check`, `read_small`: only the state directory is checked (bp's, 0700, not a link); bp and root alone can write in it. What would close it: an owner and mode check after each open.
+- **A token mismatch between bphome and the exporter shows on the band only.** `home/bphome/project.py` (`BAND_ENTRY`): the Project state light stays green and `/healthz` 200 while the band says "Refused" (a default S8 changed, recorded in docs/m4-test-rules.md, "Two entries"). What would close it: counting `project-band` when it is red with the token fix.
+- **The build checks most service files with `-x` alone.** `images/workspace/Dockerfile`: only project-state's `run` is checked as a regular file that is no link; a `data/check` that is a link to an executable would pass the build. Every such file comes from this repository.
+- **A stopped exporter's name may reach the host's resolver.** `home/bphome/project.py` (`EXPORTER`): bphome is also on `edge`, so while project-state is down the bare name might be answered by the host's resolver, and the band's bearer token sent there (not measured; the same class as the store probes, older than S8). What would close it: checking that the address is in network `work` before the header is sent.
+- **`BP_CHECK_REQUEST_TIMEOUT` accepts any float.** `images/workspace/rootfs/opt/bp/services/project-state/data/check`: `nan`, `inf`, 0 or a negative value make the check fail closed with a traceback instead of its one-line reason. Compose sets no value.
+- **The build-time fetcher leaves a partial file on a write error.** `build/fetch_verified.py`, `write_binary`: an `OSError` while writing is not a `FetchError`, and `dest.mkdir` follows a link. Build time only, in a throwaway layer.
+- **ttyd ships without its licence texts.** docs/base-images.md, "Not shipped: a licence text": the ttyd binary and the libraries built into it (libwebsockets 4.3.3, libuv, json-c, MbedTLS 2.28.5, zlib) carry no licence or notice file, and no CVE review of those libraries is recorded; MbedTLS 2.28 is past its end of support (ttyd runs without TLS). For the owner before a release.
+
+## Known limitations (Milestone 4: bp least privilege, slice S10)
+
+`bp` runs the terminal and so everything the agent starts. Task 4.5 gives it exactly its own group 7400, 7401 (read the installed Claude Code), 7108 (read the governance decisions) and 7014 (its secrets directory). [docs/m4-test-rules.md](docs/m4-test-rules.md) ("Slice S10") has the tests; the container tests are written and not yet run.
+
+**Whatever is in `/secrets/workspace` is the agent's to read and to print.**
+
+- File: `compose.yaml` (`workspace`, `/secrets/workspace`); `images/init/rootfs/opt/bp/etc/secret-dirs`, `shared-secrets`.
+- The limit: the directory is `bp`'s by design, so a token copied there can be read, printed or sent through egress by anything run in the terminal. Governance's secret-output guard (v0.3.7, unchanged from v0.3.6 there) does not match that path (`docs/release-checklist.md`, row G4). In release one the directory is empty.
+- Why accepted: a token there is the agent's own, scoped to what the agent may do; nothing else is copied there.
+- What would close it: each token's scope test (`tests/container/test_workspace_privilege.py`, `test_workspace_tokens_are_scoped`), required with the row that adds it, keeps the damage to that scope; a guard rule for the path would stop the printing.
+
+**The home app reads files `bp` writes.**
+
+- File: `compose.yaml` (`bphome`, `group_add` 7400, `approval-requests` read-only); `home/bphome/approvals.py`.
+- The limit: through group 7400 the home app reads every request the agent writes, so their content is untrusted input to the home app (lane 5's parser bounds sizes, counts and nesting; SECURITY.md, Task 5.2). Group 7400 reaches nothing else in bphome's container (`test_bp_cannot_read_other_service_secrets` sweeps it).
+- Why accepted: the admin has to see the requests to decide them; read-only, and the decision is written by the home app alone.
+- What would close it: nothing planned beyond the parser's limits.
+
+**`bp` can fill the requests volume.**
+
+- File: `compose.yaml` (`approval-requests`, read-write in `workspace`).
+- The limit: no quota: the agent can write requests until the Docker disk is full, and every open approvals page lists the directory (bounded per listing, Task 5.2).
+- Why accepted: the same agent can already fill `/work`; one user per install.
+- What would close it: a size-limited volume or a quota per volume.
+
+**init's healthcheck reads past an ACL marker.** (Review 45-s10-c1, Low, unconfirmed.)
+
+- File: `images/init/rootfs/opt/bp/bin/healthcheck` (the secret directories' check, and the older file check at line 77, which uses the same pattern).
+- The limit: the mode is compared after the trailing `+` (an ACL) is cut off, so a directory with an ACL that grants other users access would pass as `drwxr-x---`; the directory's owner is not compared either.
+- Why accepted: only init writes the secrets volume, and nothing in the stack sets ACLs.
+- What would close it: failing on a trailing `+` and comparing the owner with 7000, in both checks.

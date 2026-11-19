@@ -59,7 +59,7 @@ __all__ = ["CONNECT_S", "MAX_BODY", "MAX_MODELS", "MAX_MODEL_NAME", "MAX_URL", "
 # (tests/unit/test_bphome_ollama.py pins the two equal).
 STACK_NAMES: tuple[str, ...] = ("init", "firststart", "postgres", "qdrant", "valkey",
                                 "event-router", "a2a-gateway", "project-state", "front", "bphome",
-                                "egress", "claude-install")
+                                "egress", "claude-install", "workspace")
 
 CONNECT_S = 3.0
 TOTAL_S = 5.0

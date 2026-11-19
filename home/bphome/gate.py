@@ -39,6 +39,9 @@ from .store import AdminRecord, CorruptRecord, Store
 SETUP_PATH = "/setup"
 LOGIN_PATH = "/login"
 LOGOUT_PATH = "/logout"
+# Task 5.2: an approval or a denial of a governance request. Like /logout it needs a
+# session, so it is not an open path; app.py asks for the session again.
+DECIDE_PATH = "/approvals/decide"
 # This container's own health (data/check and the gateway's relay probe ask it; Caddy does
 # not route it) and the whole stack's one-line health.
 HEALTH_PATHS = ("/healthz", "/healthz/home")
@@ -47,7 +50,7 @@ HEALTH_PATHS = ("/healthz", "/healthz/home")
 # never a page. /login answers 302 SETUP_PATH itself until setup is complete (app.py).
 OPEN_PATHS = (SETUP_PATH, LOGIN_PATH, *HEALTH_PATHS)
 # The only paths that take a POST (app.ReadOnly); every other path is GET and HEAD.
-FORM_PATHS = (SETUP_PATH, LOGIN_PATH, LOGOUT_PATH)
+FORM_PATHS = (SETUP_PATH, LOGIN_PATH, LOGOUT_PATH, DECIDE_PATH)
 AUTH_CHECK = "/auth/check"
 AUTH_READY = "/auth/ready"
 STATIC_PREFIX = "/static/"

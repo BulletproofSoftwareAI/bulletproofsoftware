@@ -65,6 +65,8 @@ Once setup is complete, every page asks for a session: without one the browser i
 
 Each sign-in, failed sign-in and sign-out leaves one line in `docker compose logs bphome` and in `audit.log` on the `bphome-data` volume: the time, what happened and the client address. No line holds a password or a code.
 
+Governance approvals: when the governance plugin in the workspace asks for approval before an outward-facing action (an email, a published page), the request appears in the home page's "Needs you" panel within a few seconds, and on the Approvals page with Approve and Deny. (This needs the workspace's side as well: its requests volume, mounted read-only in `bphome`, and the root-owned approver config. Until both are in the build, nothing is listed and no request waits on the home app.) A request that nobody answers is denied when it expires. Each decision leaves a line in the same audit log, `approval-approve` or `approval-deny`, with the request id and the admin who decided (`id=… by=…`).
+
 What a restart does: `docker compose restart bphome` (or `down` and `up` without `-v`) signs everyone out; the admin, the Ollama address, the failed sign-in count and the audit log stay. A setup that was between its two steps is forgotten: start it again. `docker compose down -v` removes everything, and setup starts again.
 
 ### The Ollama light
@@ -79,6 +81,22 @@ An amber Ollama light means one of these:
 - "... is not an address setup may use.": the stored address is one the setup form refuses (a loopback or link-local address, or one of this stack's own containers). It is not asked. Store another with `bphome-admin ollama-url`.
 
 The light turns "Healthy" again within about 10 seconds of the fix, without a restart. When a service that needs Ollama is part of the stack, its light is amber with the same line for as long as the Ollama light is, unless that service is down itself, which stays "Down" with its own reason.
+
+### The terminal
+
+"Terminal" in the navigation opens a terminal in the browser tab: a tmux session named `main`, as the user `bp`, in `/work`, inside the `bulletproofsoftware-workspace` container, where Claude Code is installed. Its page is the home app's own and needs the same sign-in; only the terminal's byte stream comes from the workspace container. If the tab loses its connection, the page says "The terminal is not connected." with a Reconnect button; the tmux session keeps running, and Reconnect (or a reload) attaches to it again.
+
+The System panel's "Terminal" light is "Degraded" until Claude Code is signed in, with the line "Claude Code is not signed in: open the terminal and run /login". Run `claude`, then `/login`, and sign in with your own Claude subscription; the light turns "Healthy" within about 10 seconds. The sign-in stays on the `claude-config` volume across restarts. The light is "Down" when the terminal does not start, with the reason: the Claude Code the volume holds is not the release this image pins (run `docker compose --env-file images.lock up -d claude-install`, then `docker compose --env-file images.lock restart workspace`), or the container runs as another user. A failure to merge the seed settings or to install the Bulletproof plugins is "Degraded" with that program's own line, and the terminal still opens so you can see and fix it.
+
+To put a project into `/work`, stream it in with tar (nothing on your machine is mounted into the stack). From the folder that holds the project:
+
+```
+tar -c myproject | docker compose --env-file images.lock exec -T -u 7400 workspace tar -x -C /work
+```
+
+`-u 7400` writes the files as `bp`, the terminal's user, who owns `/work`. `git clone` in the terminal does not work in this release: the workspace container reaches the internet only through `bulletproofsoftware-egress`, whose allow-list holds Claude Code's and Anthropic's own hosts and no git host.
+
+Since Milestone 4, slice S9 (2026-11-18) `bulletproofsoftware-workspace` is the terminal again. A development stack started between slices S8 and S9 has no such container, and `up -d` creates it; one started before slice S8 still has the exporter's old `workspace` container, and `up -d` replaces it with the terminal.
 
 ### Changing the Ollama address, and a lost authenticator
 

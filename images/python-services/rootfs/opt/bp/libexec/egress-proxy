@@ -20,9 +20,10 @@ A request. One request head (at most HEAD_LIMIT bytes, within HEAD_TIMEOUT_S), t
   - the name is resolved here (every answer). If any answer is loopback, private, carrier-
     grade NAT (100.64.0.0/10), link-local, multicast, reserved, unspecified or otherwise not
     globally reachable (IPv4-mapped, NAT64 and 6to4 addresses are judged by the IPv4 address
-    inside), or is an address one of the stack's compose names resolves to (STACK_NAMES), the
-    request is refused (403): a listed name never becomes a way into the stack, the user's
-    network or a cloud metadata service. A name that does not resolve is 502;
+    inside), or is an address of a stack service on any network egress is attached to (see
+    "Stack addresses" below), the request is refused (403): a listed name never becomes a way
+    into the stack, the user's network or a cloud metadata service. A name that does not
+    resolve is 502;
   - the proxy dials the addresses it checked, in order, never the name again; none reachable
     is 502, a time limit 504. Then "200 Connection established" and the bytes flow both ways
     unchanged: TLS is end to end, so no credential passes through in clear. The request's
@@ -30,6 +31,24 @@ A request. One request head (at most HEAD_LIMIT bytes, within HEAD_TIMEOUT_S), t
   - a tunnel ends when both sides close, when nothing moved for IDLE_TIMEOUT_S, or after
     TOTAL_TIMEOUT_S. At most TUNNELS requests are served at once; one more is 503.
 Every refusal has the same fixed body, REFUSAL_BODY: it repeats nothing the client sent.
+
+Stack addresses, learned again for every request that gets this far. Docker's resolver
+answers a compose name with the service's address on ONE network it shares with the asker,
+so the bare names (STACK_NAMES) alone miss a service's address on a second shared network.
+egress therefore learns its own networks from the kernel, with no variable and no Docker API:
+  - its own addresses: the on-link routes of ROUTE_TABLE (each with the source address the
+    kernel picks for it) and the global addresses of ADDRESS_TABLE_V6;
+  - the name of each address's network: the embedded resolver's reverse (PTR) answer for the
+    address, "<container name>.<network name>." (docs/m4-test-rules.md, measured), accepted
+    only when SELF_NAME.<network name> resolves to that same address. Both are asked of
+    EMBEDDED_DNS directly: the C library answers a reverse lookup from /etc/hosts;
+  - every stack name asked on every named network ("<name>.<network name>"), and bare.
+Each answer is refused. It fails closed: when the network of an own address cannot be named
+(no reverse answer, an answer of another shape, a name that does not check out) or a lookup
+on it fails or times out (anything but "no such name"), every address in that network is
+refused, and one line names the interface. When the kernel's tables cannot be read, the
+request is refused. A bare name's failure is ignored, as before: its answer is the
+service's address on a network egress shares, which the per-network lookups cover.
 
 The log (stderr, so the container's log). One line per request:
   <UTC time> allowed|refused name=<name> port=<port> reason="<why>" up=<bytes> down=<bytes>
@@ -58,11 +77,28 @@ PORT = 443
 # Every compose service of the stack (tests/unit/test_egress_proxy.py keeps it equal to
 # compose.yaml's), as front's Ollama relay does: an answer equal to an address one of these
 # names resolves to is refused, even when Docker's address pool is public.
-# Milestone 4, slice S8: the exporter's container is project-state; no service is named
-# workspace until slice S9 adds the terminal (which must add the name here again).
+# Milestone 4, slice S8: the exporter's container is project-state; slice S9 added the
+# terminal's, workspace.
 STACK_NAMES = frozenset({"init", "firststart", "postgres", "qdrant", "valkey", "event-router",
                          "a2a-gateway", "bphome", "project-state", "front", "egress",
-                         "claude-install"})
+                         "claude-install", "workspace"})
+# This service's own compose name: SELF_NAME.<network> must resolve to egress's own address
+# on that network before a network name learned from a reverse answer is used.
+SELF_NAME = "egress"
+# The kernel's tables of egress's own addresses (constants, read-only for every user).
+ROUTE_TABLE = "/proc/net/route"
+ADDRESS_TABLE_V6 = "/proc/net/if_inet6"
+MAX_TABLE_BYTES = 1 << 20
+RTF_UP = 0x1
+RTF_GATEWAY = 0x2
+# A reverse answer: a container name and a network name (Docker's own name rules, which
+# allow dots in both; the split is settled by the SELF_NAME check).
+DOCKER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+# Docker's embedded resolver, the nameserver of every container on a user-defined network
+# (measured: egress's /etc/resolv.conf). Reverse answers and "<name>.<network>" are asked of
+# it directly, never through the C library.
+EMBEDDED_DNS = ("127.0.0.11", 53)
+QTYPE_A, QTYPE_PTR, QTYPE_AAAA = 1, 12, 28
 TUNNELS = 128
 HEAD_LIMIT = 8192
 MAX_LIST_BYTES = 65536
@@ -90,6 +126,8 @@ REASONS = {400: "Bad Request", 403: "Forbidden", 405: "Method Not Allowed",
 ESTABLISHED = b"HTTP/1.1 200 Connection established\r\n\r\n"
 
 Resolver = Callable[[str], Awaitable[list[str]]]
+Interfaces = Callable[[], list]
+NetworkLookup = Callable[[str, int], Awaitable[list[str]]]
 Connector = Callable[[str, int], Awaitable[tuple[asyncio.StreamReader, asyncio.StreamWriter]]]
 
 
@@ -252,6 +290,270 @@ async def system_connect(address: str, port: int):
     return await asyncio.open_connection(sock=sock)
 
 
+# --- egress's own networks -----------------------------------------------------------------
+
+
+class Own:
+    """One of egress's own addresses: its interface, its network, and the address (None when
+    the kernel gave no address of egress inside that network)."""
+
+    def __init__(self, iface: str, network, address) -> None:
+        self.iface = iface
+        self.network = network
+        self.address = address
+
+    def __eq__(self, other) -> bool:
+        return isinstance(other, Own) and (self.iface, self.network, self.address) == (
+            other.iface, other.network, other.address)
+
+    def __repr__(self) -> str:
+        return f"Own({self.iface!r}, {self.network!r}, {self.address!r})"
+
+
+def read_table(path: str, *, missing_ok: bool = False) -> str:
+    """A kernel table as text; "" for a missing optional one. OSError or ValueError else."""
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0))
+    except FileNotFoundError:
+        if missing_ok:
+            return ""
+        raise
+    try:
+        data = os.read(fd, MAX_TABLE_BYTES + 1)
+    finally:
+        os.close(fd)
+    if len(data) > MAX_TABLE_BYTES:
+        raise ValueError(f"{path} is larger than {MAX_TABLE_BYTES} bytes")
+    return data.decode("ascii")
+
+
+def parse_route_table(text: str) -> list[tuple[str, ipaddress.IPv4Network]]:
+    """The on-link IPv4 routes of a /proc/net/route text (up, no gateway): (interface,
+    network). Host byte order, as the kernel prints it on a little-endian machine. ValueError
+    for a text it cannot read (no header, a short line, a value that is not hex, a mask that
+    is not contiguous), never a shorter list."""
+    lines = text.splitlines()
+    if not lines or lines[0].split()[:3] != ["Iface", "Destination", "Gateway"]:
+        raise ValueError("the route table has no header")
+    out: list[tuple[str, ipaddress.IPv4Network]] = []
+    for line in lines[1:]:
+        if not line.strip():
+            continue
+        fields = line.split()
+        if len(fields) < 8:
+            raise ValueError("a route line with too few fields")
+        iface, dest, gateway, flags, mask = fields[0], fields[1], fields[2], fields[3], fields[7]
+        if not all(re.fullmatch(r"[0-9A-Fa-f]{8}", v) for v in (dest, gateway, mask)) \
+                or not re.fullmatch(r"[0-9A-Fa-f]{1,8}", flags):
+            raise ValueError("a route line with a value that is not hex")
+        if not int(flags, 16) & RTF_UP or int(flags, 16) & RTF_GATEWAY or int(gateway, 16):
+            continue
+        dest_ip = ipaddress.IPv4Address(int(dest, 16).to_bytes(4, "little"))
+        mask_ip = ipaddress.IPv4Address(int(mask, 16).to_bytes(4, "little"))
+        try:
+            network = ipaddress.IPv4Network(f"{dest_ip}/{mask_ip}")
+        except ValueError:
+            raise ValueError("a route with a mask that is not contiguous") from None
+        if iface != "lo" and (iface, network) not in out:
+            out.append((iface, network))
+    return out
+
+
+def parse_address_table_v6(text: str) -> list[Own]:
+    """The global IPv6 addresses of a /proc/net/if_inet6 text (scope 0), as Own entries.
+    ValueError for a line it cannot read."""
+    out: list[Own] = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        fields = line.split()
+        if len(fields) != 6 or not re.fullmatch(r"[0-9a-f]{32}", fields[0]) \
+                or not all(re.fullmatch(r"[0-9a-f]{2,8}", v) for v in fields[1:5]):
+            raise ValueError("an IPv6 address line it cannot read")
+        if int(fields[3], 16) != 0 or fields[5] == "lo":
+            continue
+        address = ipaddress.IPv6Address(bytes.fromhex(fields[0]))
+        network = ipaddress.IPv6Network(f"{address}/{int(fields[2], 16)}", strict=False)
+        out.append(Own(fields[5], network, address))
+    return out
+
+
+def source_address(network: ipaddress.IPv4Network):
+    """The address the kernel sends from towards ``network`` (a UDP connect sends nothing),
+    or None when it is not inside the network."""
+    probe = network.network_address + (1 if network.num_addresses > 2 else 0)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        try:
+            s.connect((str(probe), 9))
+            address = ipaddress.ip_address(s.getsockname()[0])
+        except OSError:
+            return None
+    return address if address in network else None
+
+
+def system_interfaces() -> list[Own]:
+    """egress's own addresses and networks, from the kernel. OSError or ValueError when the
+    route table cannot be read (the caller refuses the request)."""
+    own = [Own(iface, network, source_address(network))
+           for iface, network in parse_route_table(read_table(ROUTE_TABLE))]
+    return own + parse_address_table_v6(read_table(ADDRESS_TABLE_V6, missing_ok=True))
+
+
+class NoSuchName(Exception):
+    """The resolver's definite answer: the name does not exist (NXDOMAIN)."""
+
+
+class DnsFailure(OSError):
+    """No usable answer: a failure code, a truncated or malformed answer."""
+
+
+def dns_question(qname: str, qtype: int, ident: int) -> bytes:
+    """One standard query, recursion desired, for qname (ASCII labels of 1 to 63 bytes)."""
+    labels = qname.rstrip(".").split(".")
+    if not qname.isascii() or not all(0 < len(label) < 64 for label in labels):
+        raise ValueError("not a name that can be asked")
+    wire = b"".join(bytes([len(label)]) + label.encode("ascii") for label in labels) + b"\0"
+    return u16(ident, 0x0100, 1, 0, 0, 0) + wire + u16(qtype, 1)
+
+
+def u16(*values: int) -> bytes:
+    """Big-endian 16-bit fields, as a DNS header and question hold them."""
+    return b"".join(v.to_bytes(2, "big") for v in values)
+
+
+def dns_name(data: bytes, at: int) -> tuple[str, int]:
+    """The name at ``at`` (compression followed, at most 32 jumps) and the offset after it."""
+    labels: list[str] = []
+    end = None
+    for _ in range(128):
+        if at >= len(data):
+            raise DnsFailure("a name runs past the answer")
+        n = data[at]
+        if n == 0:
+            return ".".join(labels) + ".", (end if end is not None else at + 1)
+        if n & 0xC0 == 0xC0:
+            if at + 1 >= len(data):
+                raise DnsFailure("a cut pointer")
+            if end is None:
+                end = at + 2
+            at = ((n & 0x3F) << 8) | data[at + 1]
+            continue
+        if n & 0xC0 or at + 1 + n > len(data):
+            raise DnsFailure("a malformed label")
+        try:
+            labels.append(data[at + 1:at + 1 + n].decode("ascii"))
+        except UnicodeDecodeError:
+            raise DnsFailure("a label that is not ASCII") from None
+        at += 1 + n
+    raise DnsFailure("a name with too many labels or jumps")
+
+
+def dns_answers(data: bytes, ident: int, qname: str, qtype: int) -> list[str]:
+    """The answers of type qtype in a reply to our query: dotted addresses for A and AAAA,
+    names (with the final dot) for PTR. NoSuchName for NXDOMAIN; DnsFailure for anything else
+    that is not a plain answer to this very question."""
+    if len(data) < 12:
+        raise DnsFailure("a reply shorter than a header")
+    rid, flags, qd, an = (int.from_bytes(data[i:i + 2], "big") for i in (0, 2, 4, 6))
+    if rid != ident or not flags & 0x8000 or (flags >> 11) & 0xF:
+        raise DnsFailure("a reply that is not an answer to this query")
+    if flags & 0x0200:
+        raise DnsFailure("a truncated reply")
+    rcode = flags & 0xF
+    if rcode == 3:
+        raise NoSuchName(qname)
+    if rcode != 0:
+        raise DnsFailure(f"rcode {rcode}")
+    if qd != 1:
+        raise DnsFailure("a reply with another question count")
+    asked, at = dns_name(data, 12)
+    if asked.lower() != qname.rstrip(".").lower() + "." or data[at:at + 4] != u16(qtype, 1):
+        raise DnsFailure("a reply to another question")
+    at += 4
+    out: list[str] = []
+    for _ in range(an):
+        _, at = dns_name(data, at)
+        if at + 10 > len(data):
+            raise DnsFailure("a cut record")
+        rtype = int.from_bytes(data[at:at + 2], "big")
+        rclass = int.from_bytes(data[at + 2:at + 4], "big")
+        size = int.from_bytes(data[at + 8:at + 10], "big")
+        at += 10
+        if at + size > len(data):
+            raise DnsFailure("a cut record")
+        if rtype == qtype and rclass == 1:
+            if qtype == QTYPE_A and size == 4:
+                out.append(str(ipaddress.IPv4Address(data[at:at + 4])))
+            elif qtype == QTYPE_AAAA and size == 16:
+                out.append(str(ipaddress.IPv6Address(data[at:at + 16])))
+            elif qtype == QTYPE_PTR:
+                out.append(dns_name(data, at)[0])
+            else:
+                raise DnsFailure("a record of the wrong size")
+        at += size
+    return out
+
+
+class _Reply(asyncio.DatagramProtocol):
+    """The first datagram that carries our query's identifier (others are dropped)."""
+
+    def __init__(self, done: asyncio.Future, ident: int) -> None:
+        self.done = done
+        self.ident = ident.to_bytes(2, "big")
+
+    def datagram_received(self, data: bytes, addr) -> None:
+        if data[:2] == self.ident and not self.done.done():
+            self.done.set_result(data)
+
+    def error_received(self, exc: Exception) -> None:
+        if not self.done.done():
+            self.done.set_exception(exc)
+
+
+async def dns_ask(qname: str, qtype: int) -> list[str]:
+    """One query to Docker's embedded resolver (EMBEDDED_DNS), with no other resolver, no
+    search domain and no host file: the stack's own records. The caller sets the time limit."""
+    loop = asyncio.get_running_loop()
+    ident = int.from_bytes(os.urandom(2), "big")
+    query = dns_question(qname, qtype, ident)
+    done = loop.create_future()
+    transport, _ = await loop.create_datagram_endpoint(lambda: _Reply(done, ident),
+                                                       remote_addr=EMBEDDED_DNS)
+    try:
+        transport.sendto(query)
+        return dns_answers(await done, ident, qname, qtype)
+    finally:
+        transport.close()
+
+
+async def system_reverse(address: str) -> list[str]:
+    """The embedded resolver's reverse (PTR) answers for an address. The C library's reverse
+    lookup is not used: it answers from /etc/hosts first, with the container's host name
+    (measured, docs/m4-test-rules.md)."""
+    return await dns_ask(ipaddress.ip_address(address).reverse_pointer, QTYPE_PTR)
+
+
+async def system_network_lookup(name: str, version: int) -> list[str]:
+    """A stack name on one network ("<name>.<network>"), asked of the embedded resolver:
+    NoSuchName when the service is not on it."""
+    return await dns_ask(name, QTYPE_A if version == 4 else QTYPE_AAAA)
+
+
+def network_candidates(answer: str) -> list[str]:
+    """The network names a reverse answer "<container>.<network>" can hold, longest first
+    (both parts may hold dots); [] for an answer of another shape."""
+    text = answer[:-1] if answer.endswith(".") else answer
+    if not text or len(text) > MAX_NAME or not text.isascii() or not DOCKER_NAME.fullmatch(text):
+        return []
+    out = []
+    for i, c in enumerate(text):
+        if c == ".":
+            container, network = text[:i], text[i + 1:]
+            if DOCKER_NAME.fullmatch(container) and DOCKER_NAME.fullmatch(network):
+                out.append(network)
+    return out
+
+
 # --- the proxy -----------------------------------------------------------------------------
 
 
@@ -279,6 +581,8 @@ def utc_now() -> str:
 class Proxy:
     def __init__(self, allow: frozenset[str], *, resolve: Resolver = system_resolve,
                  connect: Connector = system_connect, stack_names=STACK_NAMES,
+                 interfaces: Interfaces = system_interfaces, reverse: Resolver = system_reverse,
+                 network_lookup: NetworkLookup = system_network_lookup,
                  log: Callable[[str], None] = log, tunnels: int = TUNNELS,
                  head_timeout: float = HEAD_TIMEOUT_S, resolve_timeout: float = RESOLVE_TIMEOUT_S,
                  connect_timeout: float = CONNECT_TIMEOUT_S,
@@ -287,6 +591,11 @@ class Proxy:
         self.resolve = resolve
         self.connect = connect
         self.stack_names = frozenset(stack_names)
+        self.interfaces = interfaces
+        self.reverse = reverse
+        self.network_lookup = network_lookup
+        # The unnamed networks already logged, so each is logged once while it stays unnamed.
+        self.unnamed: set[tuple[str, str]] = set()
         self.log = log
         self.tunnels = tunnels
         self.head_timeout = head_timeout
@@ -411,14 +720,89 @@ class Proxy:
             raise Refused(403, "not on the allow list")
         return name
 
-    async def stack_addresses(self) -> set:
-        async def one(name: str) -> list[str]:
-            try:
-                return await asyncio.wait_for(self.resolve(name), STACK_RESOLVE_TIMEOUT_S)
-            except (OSError, asyncio.TimeoutError, UnicodeError, ValueError):
-                return []
-        found = await asyncio.gather(*(one(n) for n in sorted(self.stack_names)))
-        return {ip for answers in found for ip in map(as_address, answers) if ip is not None}
+    async def bare(self, name: str) -> list[str]:
+        """A bare stack name's answers (its address on one network it shares with egress);
+        [] when it fails: every own network is also asked by name below, and a failure
+        there refuses that network whole."""
+        try:
+            return list(await asyncio.wait_for(self.resolve(name), STACK_RESOLVE_TIMEOUT_S))
+        except (OSError, asyncio.TimeoutError, UnicodeError, ValueError):
+            return []
+
+    async def on_network(self, name: str, version: int) -> list[str] | None:
+        """"<name>.<network>"'s answers: [] when the resolver says no such name, None when
+        the lookup failed or timed out (the caller then refuses the network whole)."""
+        try:
+            return list(await asyncio.wait_for(self.network_lookup(name, version),
+                                               STACK_RESOLVE_TIMEOUT_S))
+        except NoSuchName:
+            return []
+        except (OSError, asyncio.TimeoutError, UnicodeError, ValueError):
+            return None
+
+    async def network_name(self, own: Own) -> tuple[str | None, str]:
+        """The Docker network name of one own address, or None and why not."""
+        if own.address is None:
+            return None, "the kernel gives egress no address in it"
+        try:
+            answers = await asyncio.wait_for(self.reverse(str(own.address)),
+                                             STACK_RESOLVE_TIMEOUT_S)
+        except asyncio.TimeoutError:
+            return None, "no reverse answer within the time limit"
+        except NoSuchName:
+            return None, "no reverse answer"
+        except (OSError, UnicodeError, ValueError) as exc:
+            return None, f"no reverse answer: {exc.__class__.__name__}"
+        candidates = [net for answer in answers if isinstance(answer, str)
+                      for net in network_candidates(answer)]
+        if not candidates:
+            return None, "a reverse answer that is not <container>.<network>"
+        for net in dict.fromkeys(candidates):
+            got = await self.on_network(f"{SELF_NAME}.{net}", own.network.version)
+            if got and own.address in {as_address(a) for a in got}:
+                return net, ""
+        return None, f"{SELF_NAME}.<network> of no reverse answer is this address"
+
+    async def stack_addresses(self) -> tuple[set, list]:
+        """The addresses of the stack's services on every network egress is attached to, and
+        the own networks refused whole because their services cannot be named: (addresses,
+        [(Own, why)]). Refused when egress's own networks cannot be read."""
+        try:
+            own = list(self.interfaces())
+        except (OSError, ValueError, UnicodeError) as exc:
+            raise Refused(502, f"egress cannot read its own networks: "
+                               f"{exc.__class__.__name__}") from None
+        named = await asyncio.gather(*(self.network_name(o) for o in own))
+        closed: list[tuple[Own, str]] = []
+        asks: list[tuple[str, Own]] = []
+        for o, (net, why) in zip(own, named):
+            if net is None:
+                closed.append((o, why))
+            else:
+                asks += [(f"{n}.{net}", o) for n in sorted(self.stack_names)]
+        stack = sorted(self.stack_names)
+        found = await asyncio.gather(*(self.bare(n) for n in stack),
+                                     *(self.on_network(n, o.network.version) for n, o in asks))
+        inside: set = set()
+        for answers in found[:len(stack)]:
+            inside |= {ip for ip in map(as_address, answers) if ip is not None}
+        for (_, o), answers in zip(asks, found[len(stack):]):
+            if answers is None:
+                if all(c is not o for c, _ in closed):
+                    closed.append((o, "a lookup of a stack name on it failed"))
+                continue
+            inside |= {ip for ip in map(as_address, answers) if ip is not None}
+        self.note_unnamed(closed)
+        return inside, closed
+
+    def note_unnamed(self, closed: list) -> None:
+        """One line for each own network that became unnamed (no request content in it)."""
+        now = {(o.iface, str(o.network)) for o, _ in closed}
+        for o, why in closed:
+            if (o.iface, str(o.network)) not in self.unnamed:
+                self.log(f"{utc_now()} own network {o.network} on {o.iface} cannot be named "
+                         f"({why}): every address in it is refused")
+        self.unnamed = now
 
     async def addresses_of(self, name: str) -> list[str]:
         """The checked addresses to dial for a listed name; Refused when there is none or
@@ -443,10 +827,16 @@ class Proxy:
                 raise Refused(403, f"{name} resolves to {shown}, {why}")
             if str(ip) not in checked:
                 checked.append(str(ip))
-        inside = await self.stack_addresses()
+        inside, closed = await self.stack_addresses()
         for address in checked:
-            if ipaddress.ip_address(address) in inside:
+            ip = ipaddress.ip_address(address)
+            if ip in inside:
                 raise Refused(403, f"{name} resolves to {address}, an address of a stack service")
+            for o, _ in closed:
+                if ip.version == o.network.version and ip in o.network:
+                    raise Refused(403, f"{name} resolves to {address}, on egress's own network "
+                                       f"{o.network} ({o.iface}), whose stack services it "
+                                       f"cannot name")
         return checked
 
     async def dial(self, name: str, addresses: list[str]):

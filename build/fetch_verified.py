@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Download a pinned third-party archive, verify its SHA-256, then extract it.
+"""Download a pinned third-party archive (or the one pinned release binary), verify its
+SHA-256, then extract it (or write the binary).
 
 Usage (in a Dockerfile builder stage, after check_arch.sh):
   fetch_verified.py LOCK NAME ARCH DEST [--member PATH ...]
@@ -8,13 +9,23 @@ LOCK is build/third-party.lock. For entry NAME it fetches files.noarch (if
 listed) and files.<ARCH> (ARCH is amd64 or arm64, the build's TARGETARCH). Each
 archive is read fully into memory and its SHA-256 compared with the lock before
 anything is written; a mismatch, a URL that is not an https GitHub release
-archive, a Go toolchain archive from dl.google.com/go or one of the two IBM Plex
-font packages from the npm registry, an unknown entry or a missing architecture
-stops with no file extracted. An entry lists files for both architectures (and
-optionally noarch), or a noarch file only (the fonts: one archive for every
-architecture). Archives (.tar.xz, .tar.gz or .tgz) are extracted under DEST with tarfile's "tar" filter, which refuses members that
+archive, a Go toolchain archive from dl.google.com/go, one of the four pinned
+npm registry packages (the two IBM Plex fonts, @xterm/xterm and
+@xterm/addon-fit) or the ttyd release binary, an unknown entry or a missing
+architecture stops with no file extracted. An entry lists files for both
+architectures (and optionally noarch), or a noarch file only (the npm packages:
+one archive for every architecture). Archives (.tar.xz, .tar.gz or .tgz) are extracted under DEST with tarfile's "tar" filter, which refuses members that
 would land outside DEST. With --member, only those members are extracted (and
 each must exist).
+
+One entry is not an archive: ttyd (Task 4.4; Wolfi packages none, and the project
+releases bare static binaries). Its two files are
+https://github.com/tsl0922/ttyd/releases/download/<version>/ttyd.<machine>, with
+machine x86_64 for amd64 and aarch64 for arm64, and nothing else: no noarch
+file, no archive beside it. The build architecture's file is verified like an
+archive and then written as the one file DEST/ttyd, mode 0755 whatever the
+umask; it is never unpacked and never executed here, --member is refused, and an
+existing DEST/ttyd (a link included) is not followed or replaced.
 
 Every entry's dates are checked too, so the cooldown holds in the build and not
 only in tests/build: published and pinned are YYYY-MM-DD, published is not after
@@ -33,6 +44,7 @@ import argparse
 import datetime as dt
 import hashlib
 import io
+import os
 import re
 import sys
 import tarfile
@@ -42,15 +54,30 @@ from pathlib import Path
 
 ARCHES = ("amd64", "arm64")
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
-# The three download origins: GitHub release archives, the Go project's own
-# toolchain archives (go.dev/dl serves them from dl.google.com/go), and the npm
-# registry for exactly the two IBM Plex font packages (plan Revision 6, call 14),
-# each tarball named by its own package and a version.
+# The one release binary (Task 4.4; spec M4 open call N12, option b): ttyd's static
+# binary for a machine, from that project's own GitHub release, a plain version
+# as the tag. BINARY_MACHINE is the machine each build architecture must name;
+# the file is always written under the fixed name and mode below.
+BINARY = re.compile(r"^https://github\.com/tsl0922/ttyd/releases/download/[0-9]+\.[0-9]+\.[0-9]+/"
+                    r"ttyd\.(?P<machine>x86_64|aarch64)\Z")
+BINARY_MACHINE = {"amd64": "x86_64", "arm64": "aarch64"}
+BINARY_NAME = "ttyd"
+BINARY_MODE = 0o755
+# The download origins: GitHub release archives, the Go project's own toolchain
+# archives (go.dev/dl serves them from dl.google.com/go), the npm registry for
+# exactly the two IBM Plex font packages (plan Revision 6, call 14) and the two
+# xterm.js packages of the Terminal page (Task 4.4), each tarball named by its own
+# package and a version, and the ttyd binary above. \Z, not $: a URL ends where
+# the pattern does, with no newline after it.
 URL = re.compile(r"^(?:https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/releases/download/"
                  r"[A-Za-z0-9._+-]+/[A-Za-z0-9._+-]+\.tar\.(?:xz|gz)"
                  r"|https://dl\.google\.com/go/go[0-9]+\.[0-9]+(?:\.[0-9]+)?\.linux-(?:amd64|arm64)\.tar\.gz"
                  r"|https://registry\.npmjs\.org/@ibm/(?P<pkg>plex-sans|plex-sans-condensed)/-/"
-                 r"(?P=pkg)-[0-9]+\.[0-9]+\.[0-9]+\.tgz)$")
+                 r"(?P=pkg)-[0-9]+\.[0-9]+\.[0-9]+\.tgz"
+                 r"|https://registry\.npmjs\.org/@xterm/(?P<xpkg>xterm|addon-fit)/-/"
+                 r"(?P=xpkg)-[0-9]+\.[0-9]+\.[0-9]+\.tgz"
+                 r"|https://github\.com/tsl0922/ttyd/releases/download/[0-9]+\.[0-9]+\.[0-9]+/"
+                 r"ttyd\.(?:x86_64|aarch64))\Z")
 REQUIRED = ("version", "published", "pinned", "rule", "license", "source", "files")
 
 
@@ -143,8 +170,9 @@ def load(lock: Path, today: dt.date | None = None) -> dict:
                 raise LockError(f"{name}: unknown file key {key!r}")
             if not URL.match(f.get("url", "")):
                 raise LockError(f"{name}.{key}: url must be an https GitHub release archive, "
-                                "a Go toolchain archive from https://dl.google.com/go/ or an "
-                                "IBM Plex font package from https://registry.npmjs.org/")
+                                "a Go toolchain archive from https://dl.google.com/go/, an "
+                                "IBM Plex font or xterm.js package from "
+                                "https://registry.npmjs.org/ or the ttyd release binary")
             if not names_version(f["url"], entry["version"]):
                 raise LockError(f"{name}.{key}: url does not name version {entry['version']}")
             if not SHA256.match(f.get("sha256", "")):
@@ -154,6 +182,17 @@ def load(lock: Path, today: dt.date | None = None) -> dict:
             raise LockError(f"{name}: needs a noarch file, or files for {', '.join(ARCHES)}")
         if arch_files and len(arch_files) != len(ARCHES):
             raise LockError(f"{name}: needs files for {', '.join(ARCHES)}")
+        # A release binary is one machine's file: both architectures, each naming its
+        # own machine, and no archive (which would be extracted beside it).
+        binaries = {key: BINARY.match(f["url"]) for key, f in entry["files"].items()}
+        if any(binaries.values()):
+            if set(binaries) != set(ARCHES) or not all(binaries.values()):
+                raise LockError(f"{name}: a release binary needs one file for each of "
+                                f"{', '.join(ARCHES)} and no archive")
+            for key, match in binaries.items():
+                if match["machine"] != BINARY_MACHINE[key]:
+                    raise LockError(f"{name}.{key}: url names the {match['machine']} binary, "
+                                    f"not {BINARY_MACHINE[key]}")
     return data
 
 
@@ -189,6 +228,25 @@ def extract(data: bytes, dest: Path, members: list[str] | None) -> list[str]:
         return [m.name for m in chosen]
 
 
+def write_binary(data: bytes, dest: Path) -> str:
+    """Write the verified binary as the one file DEST/BINARY_NAME, mode BINARY_MODE.
+
+    The file is created, never opened if it exists (O_EXCL also refuses a link, dangling or
+    not), and its mode is set on the open file, so the umask does not matter."""
+    dest.mkdir(parents=True, exist_ok=True)
+    target = dest / BINARY_NAME
+    try:
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, BINARY_MODE)
+    except FileExistsError:
+        raise FetchError(f"{target} already exists; it is not replaced") from None
+    except OSError as exc:
+        raise FetchError(f"cannot create {target}: {exc}") from None
+    with os.fdopen(fd, "wb") as out:
+        out.write(data)
+        os.fchmod(out.fileno(), BINARY_MODE)
+    return BINARY_NAME
+
+
 def fetch(lock: Path, name: str, arch: str, dest: Path, members: list[str] | None,
           get=download) -> list[str]:
     if arch not in ARCHES:
@@ -198,11 +256,16 @@ def fetch(lock: Path, name: str, arch: str, dest: Path, members: list[str] | Non
         raise LockError(f"{lock} has no entry {name!r}")
     files = data[name]["files"]
     keys = [k for k in ("noarch", arch) if k in files]
+    binary = any(BINARY.match(files[k]["url"]) for k in keys)
+    if binary and members:
+        raise LockError(f"{name} is a single binary: --member applies to archives only")
     blobs = []
     for key in keys:
         blob = get(files[key]["url"])
         verify(blob, files[key]["sha256"], f"{name}.{key}")
         blobs.append(blob)
+    if binary:  # load() allows a binary entry no other file, so this is its one blob
+        return [write_binary(blobs[0], dest)]
     extracted: list[str] = []
     for blob in blobs:
         extracted += extract(blob, dest, members)
@@ -226,8 +289,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"fetch_verified: {exc}", file=sys.stderr)
         return 1
     entry = load(args.lock)[args.name]
-    print(f"fetch_verified: {args.name} {entry['version']} ({args.arch}) verified; "
-          f"{len(names)} members extracted into {args.dest}")
+    if any(BINARY.match(f["url"]) for f in entry["files"].values()):
+        print(f"fetch_verified: {args.name} {entry['version']} ({args.arch}) verified; written "
+              f"as {args.dest / BINARY_NAME}, mode {BINARY_MODE:04o}")
+    else:
+        print(f"fetch_verified: {args.name} {entry['version']} ({args.arch}) verified; "
+              f"{len(names)} members extracted into {args.dest}")
     return 0
 
 

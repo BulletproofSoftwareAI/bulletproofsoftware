@@ -354,13 +354,11 @@ def test_guard_failure_is_a_refusal(how):
 def test_the_secret_rewrite_runs_and_redacts():
     """The secret-output guard's rewrite is `{ <cmd>; } 2>&1 | python3 /opt/bp/guards/redact-
     secrets.py ; exit "${PIPESTATUS[0]}"`: it needs bash (PIPESTATUS) and a python3 on the Bash
-    tool's PATH. bash arrives with the terminal's tools (slice S9, Task 4.4). Until then this
-    test is an expected failure that says so; once bash is in the image it must pass: a fake
-    bot-token-shaped value in /work/.env comes back redacted."""
+    tool's PATH. bash is in the image since Task 4.4 ("Terminal tools pinned"), and slice S9
+    removed the expected failure: a fake bot-token-shaped value in /work/.env must come back
+    redacted (not yet run: S9 held no container slot)."""
     probe = run_image("7400:7400", "command -v bash; command -v python3")
-    if b"bash" not in probe.stdout:
-        pytest.xfail("no bash in the workspace image yet: the terminal slice (S9) adds it, "
-                     "and the secret-output guard's rewrite needs it")
+    assert b"bash" in probe.stdout and b"python3" in probe.stdout, probe.stdout
     data = hook_input("Bash", command="cat /tmp/w/.env")
     rewrite = run_image("7400:7400", managed_commands()["secret-output"], stdin=data)
     command = json.loads(rewrite.stdout)["hookSpecificOutput"]["updatedInput"]["command"]

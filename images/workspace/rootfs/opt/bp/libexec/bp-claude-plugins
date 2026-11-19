@@ -23,6 +23,12 @@ no network:
      its seed directory (readFromFolder; Anthropic's docs: a relative-path plugin of a
      marketplace added from a local directory loads in place), or from a copy whose every
      file has the seed manifest's SHA-256 and which has no other file.
+Claude Code's answers are read strictly, in the form the pinned version (2.1.317) prints them
+(measured in the -workspace image with no network, docs/m4-test-rules.md): the whole of stdout
+is one JSON document, a one-line object {"command", "outcome", "message", ...} for add and
+install ("command" is "marketplace-add" or "install", "pluginId" the plugin asked for) and an
+indented array of objects for the two lists. Anything else (no JSON, a progress line before it,
+text after it, another command's answer) is a failure, never read as success.
 A plugin that is not what the seed holds is reported and the exit is 1. This program does
 not reinstall or repair anything: whether a reinstall replaces a changed file of an installed
 copy is not documented (S0 facts, claim 5), and in place there is no copy to change.
@@ -162,39 +168,49 @@ def run_claude(settings: Settings, args: list) -> subprocess.CompletedProcess:
         raise PluginError(f"cannot run {settings.claude}: {exc.strerror}") from None
 
 
-def last_json(stdout: str) -> object:
-    """The JSON object or array Claude Code prints on the last non-empty line (the docs: parse
-    only that line), or None."""
-    lines = [line for line in stdout.splitlines() if line.strip()]
-    if not lines:
+def json_output(stdout: str) -> object:
+    """The one JSON document that is the whole of Claude Code's stdout, or None (no JSON, or
+    anything before or after it)."""
+    text = stdout.strip()
+    if not text:
         return None
     try:
-        return json.loads(lines[-1])
+        return json.loads(text)
     except json.JSONDecodeError:
         return None
 
 
 def why(proc: subprocess.CompletedProcess) -> str:
-    result = last_json(proc.stdout)
+    result = json_output(proc.stdout)
     if isinstance(result, dict) and isinstance(result.get("message"), str):
         return printable(result["message"])
     tail = [line for line in (proc.stderr or proc.stdout or "").splitlines() if line.strip()]
     return printable(tail[-1]) if tail else f"exit {proc.returncode}"
 
 
-def checked(settings: Settings, args: list, what: str) -> subprocess.CompletedProcess:
+def checked(settings: Settings, args: list, what: str, command: str,
+            plugin_id=None) -> dict:
+    """Run a command that answers with one object; its answer when it is ``command``'s "ok"
+    (for an install, of ``plugin_id``), PluginError otherwise."""
     proc = run_claude(settings, args)
-    result = last_json(proc.stdout)
+    result = json_output(proc.stdout)
     if proc.returncode != 0 or (isinstance(result, dict) and result.get("outcome") == "failed"):
         raise PluginError(f"{what} failed (exit {proc.returncode}): {why(proc)}")
-    return proc
+    if not isinstance(result, dict) or result.get("command") != command \
+            or result.get("outcome") != "ok" \
+            or (plugin_id is not None and result.get("pluginId") != plugin_id):
+        shown = printable(proc.stdout) or "nothing"
+        raise PluginError(f"{what}: Claude Code printed an answer of an unknown shape: {shown}")
+    return result
 
 
 def listed(settings: Settings, args: list, what: str) -> list:
-    proc = checked(settings, args, what)
-    result = last_json(proc.stdout)
+    proc = run_claude(settings, args)
+    if proc.returncode != 0:
+        raise PluginError(f"{what} failed (exit {proc.returncode}): {why(proc)}")
+    result = json_output(proc.stdout)
     if not isinstance(result, list) or not all(isinstance(e, dict) for e in result):
-        raise PluginError(f"{what} printed no JSON list")
+        raise PluginError(f"{what} printed no JSON list (its whole output must be one array)")
     return result
 
 
@@ -284,7 +300,7 @@ def install(settings: Settings) -> int:
         raise PluginError(f"Claude Code is not installed: {settings.claude} is not an executable "
                           "file (the claude-install one-shot has not run)")
     checked(settings, ["plugin", "marketplace", "add", marketplace, "--scope", "user", "--json"],
-            f"adding the marketplace {marketplace}")
+            f"adding the marketplace {marketplace}", "marketplace-add")
     known = [e for e in listed(settings, ["plugin", "marketplace", "list", "--json"],
                                "listing the marketplaces") if e.get("name") == MARKETPLACE]
     if len(known) != 1 or known[0].get("source") != "directory" \
@@ -294,8 +310,9 @@ def install(settings: Settings) -> int:
                           f"with `claude plugin marketplace remove {MARKETPLACE}` and restart")
     say(f"marketplace {MARKETPLACE} is the seed at {marketplace}")
     for plugin in manifest["plugins"]:
-        checked(settings, ["plugin", "install", f"{plugin['name']}@{MARKETPLACE}", "--scope",
-                           "user", "--json"], f"installing {plugin['name']}@{MARKETPLACE}")
+        pid = f"{plugin['name']}@{MARKETPLACE}"
+        checked(settings, ["plugin", "install", pid, "--scope", "user", "--json"],
+                f"installing {pid}", "install", pid)
         say(f"installed {plugin['name']}@{MARKETPLACE}")
     entries = listed(settings, ["plugin", "list", "--json"], "listing the plugins")
     for plugin in manifest["plugins"]:

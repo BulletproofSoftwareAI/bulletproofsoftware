@@ -24,7 +24,7 @@ import time
 
 import pytest
 
-from compose_harness import REPO_ROOT, HarnessError, up_args
+from compose_harness import REPO_ROOT, HarnessError, healthz_answer, healthz_problem, up_args
 
 pytestmark = pytest.mark.container
 
@@ -130,9 +130,11 @@ def wait_for(predicate, timeout_s: float, what: str, interval_s: float = 2):
 
 def assert_healthz_ok(stack) -> None:
     """/healthz answers 200 only when every light is green (home/bphome/app.py), so this
-    is the Postgres and Qdrant lights' green, from the probes' own credentials."""
+    is the Postgres and Qdrant lights' green, from the probes' own credentials. M4 slice S9:
+    in a test stack the terminal is amber by design, so "ok" is healthz_problem's: every light
+    green but that one."""
     status, body = stack.http("/healthz")
-    assert status == 200 and body.startswith("healthz: ok:"), (status, body)
+    assert healthz_problem(stack.config(), status, body) is None, (status, body)
 
 
 def test_first_start_runs_each_step_once(stack):
@@ -262,7 +264,7 @@ def test_first_start_resumes_after_kill(stack_factory, tmp_path):
             stack._front = None
         time.sleep(2)
     assert statuses and 200 not in statuses, statuses
-    assert bodies[-1] == "healthz: 9 of 10 services healthy; not healthy: first-start\n", bodies[-3:]
+    assert bodies[-1] == healthz_answer(11, ("first-start",))[1], bodies[-3:]
     assert_closed(stack, "firststart was killed")
     assert step_words(wait_setup_page(stack, "1 of 2 steps done"))[
         "qdrant-health-collection"] == "Waiting"

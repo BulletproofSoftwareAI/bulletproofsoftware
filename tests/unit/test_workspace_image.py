@@ -15,7 +15,9 @@ The -workspace image gains what the terminal and the installer need, and no Clau
   /usr/local/bin/claude -> /opt/claude-code/current/claude, dangling until the install runs.
 The build fails if any regular file named claude is in the image, or if anything under
 /opt/bp or /usr is writable by 7300, 7400 or 7401. The entrypoint is the gateway, as the
-exporter's uid 7300 (slice S8); the terminal is slice S9.
+exporter's uid 7300 (slice S8). Slice S9 (Task 4.4) adds the terminal's service,
+rootfs/opt/bp/services/workspace (tests/unit/test_workspace_terminal.py), and its two mount
+points, /data/claude and /home/bp (7400:7400 0700).
 """
 
 from __future__ import annotations
@@ -55,9 +57,11 @@ def test_the_image_installs_from_its_own_lock():
     Task 4.2 (M4 slice S5) the builder stage "plugins" that makes the plugin seed and
     governance's venv (docs/m4-test-rules.md, slice S5)."""
     froms = [rest for word, rest in instructions() if word == "FROM"]
-    assert len(froms) == 2 and froms[0].endswith(" AS plugins"), froms
+    # Since Task 4.4 ("Terminal tools pinned") a third stage, "ttyd", fetches the terminal server.
+    assert len(froms) == 3 and froms[0].endswith(" AS plugins") and froms[1].endswith(" AS ttyd"), froms
+    assert " AS " not in froms[2]
     steps = [r for r in runs() if "install_wolfi_python.sh" in r]
-    assert len(steps) == len(froms) == 2
+    assert len(steps) == len(froms) == 3
     for step in steps:
         assert "source=wolfi-workspace.lock" in step
         assert step.endswith("sh /tmp/bp-build/install_wolfi_python.sh /tmp/bp-build/wolfi-workspace.lock")
@@ -121,6 +125,112 @@ def test_the_build_refuses_a_claude_file_and_anything_the_users_can_write():
     assert "/opt/bp" in owner and "/usr" in owner
 
 
+def stage(name: str) -> list[tuple[str, str]]:
+    """The instructions of the builder stage NAME (from its FROM to the next)."""
+    out: list[tuple[str, str]] = []
+    inside = False
+    for word, rest in instructions():
+        if word == "FROM":
+            inside = rest.endswith(f" AS {name}")
+        if inside:
+            out.append((word, rest))
+    assert out, f"no stage {name}"
+    return out
+
+
+def final_stage() -> list[tuple[str, str]]:
+    ins = instructions()
+    last = max(i for i, (word, _) in enumerate(ins) if word == "FROM")
+    return ins[last:]
+
+
+def third_party() -> dict:
+    import tomllib
+    return tomllib.loads((REPO_ROOT / "build" / "third-party.lock").read_text())
+
+
+def test_ttyd_is_fetched_verified_in_its_own_builder_stage():
+    """Task 4.4 (spec M4 open call N12, option b): the stage "ttyd" downloads the pinned static
+    binary for the build's TARGETARCH with build/fetch_verified.py, which checks its SHA-256
+    against build/third-party.lock before it writes /opt/bp/libexec/ttyd, 0755. Nothing else in
+    the Dockerfile downloads it: no curl, wget or ADD, and no URL of the project."""
+    steps = [rest for word, rest in stage("ttyd") if word == "RUN"]
+    assert len(steps) == 3, steps  # the arch guard, the locked Python, the fetch
+    fetch = steps[2]
+    assert "--mount=type=bind,from=bpbuild,source=fetch_verified.py,target=/tmp/bp-build/fetch_verified.py" in fetch
+    assert "--mount=type=bind,from=bpbuild,source=third-party.lock,target=/tmp/bp-build/third-party.lock" in fetch
+    assert fetch.endswith('python3 -I /tmp/bp-build/fetch_verified.py /tmp/bp-build/third-party.lock '
+                          'ttyd "$TARGETARCH" /opt/bp/libexec')
+    assert "--member" not in fetch and "chmod" not in fetch
+    assert [w for w, _ in stage("ttyd")] == ["FROM", "ARG", "RUN", "RUN", "RUN"]
+    text = dockerfile()
+    assert len(re.findall(r"fetch_verified\.py /tmp/bp-build/third-party\.lock", text)) == 1
+    code = "\n".join(rest for _, rest in instructions())
+    assert not re.search(r"\b(?:curl|wget)\b|https?://|tsl0922", code), "a second way to fetch"
+    assert set(third_party()["ttyd"]["files"]) == {"amd64", "arm64"}
+
+
+def test_ttyd_is_copied_into_the_final_stage_as_roots_and_checked():
+    """One COPY --from=ttyd, to /opt/bp/libexec/ttyd, before the build's "nothing under /opt/bp
+    is writable by 7300, 7400 or 7401" check, so that check covers it; and a build step that
+    refuses anything but a regular root 0755 file whose --version is the locked version."""
+    final = final_stage()
+    copies = [(i, rest) for i, (word, rest) in enumerate(final) if word == "COPY" and "--from=ttyd" in rest]
+    assert [rest for _, rest in copies] == ["--from=ttyd /opt/bp/libexec/ttyd /opt/bp/libexec/ttyd"]
+    assert not [rest for word, rest in instructions() if word == "COPY" and "ttyd" in rest
+                and "--from=ttyd" not in rest]
+    owner = next(i for i, (word, rest) in enumerate(final) if word == "RUN" and "writable by" in rest)
+    checks = [(i, rest) for i, (word, rest) in enumerate(final)
+              if word == "RUN" and "t=/opt/bp/libexec/ttyd;" in rest and '"$t" --version' in rest]
+    assert len(checks) == 1, checks
+    at, check = checks[0]
+    assert copies[0][0] < at < owner, "the COPY, then its check, then the ownership check"
+    # rootfs/ is copied before it: a file of that name in the repo would be replaced, and there
+    # is none.
+    rootfs = next(i for i, (word, rest) in enumerate(final) if word == "COPY" and rest == "rootfs/ /")
+    assert rootfs < copies[0][0]
+    assert not (IMAGE / "rootfs" / "opt" / "bp" / "libexec" / "ttyd").exists()
+    version = third_party()["ttyd"]["version"]
+    assert version == "1.7.7"
+    for needle in ("set -eu;", '[ -f "$t" ] && [ ! -L "$t" ]', "\"$(stat -c '%u:%g:%a' \"$t\")\" = \"0:0:755\"",
+                   f'"ttyd version {version}-"*) ;;', "exit 1"):
+        assert needle in check, needle
+    # The four apk tools must be there too, or the build stops.
+    assert "for tool in bash tmux git jq; do" in check and 'command -v "$tool"' in check
+    # The version in the Dockerfile is the lock's and no other.
+    assert set(re.findall(r"ttyd version ([0-9][0-9.]*)", dockerfile())) == {version}
+
+
+def test_the_terminal_server_runs_only_as_the_workspace_service():
+    """Slice S9 replaces "the terminal server does not run yet": ttyd starts only from the
+    workspace service's run script, under stack-gateway; no ENTRYPOINT, CMD, ENV or EXPOSE of
+    the image names it or its port, no other file of the rootfs starts it, and no file of that
+    name is in the rootfs (the binary comes from the verified stage)."""
+    for word, rest in instructions():
+        if word in ("ENTRYPOINT", "CMD", "ENV", "EXPOSE"):
+            assert "ttyd" not in rest and "7681" not in rest, (word, rest)
+    assert not [p for p in (IMAGE / "rootfs").rglob("*") if p.is_file() and b"ttyd" in p.name.encode()]
+    run = IMAGE / "rootfs" / "opt" / "bp" / "services" / "workspace" / "run"
+    starters = sorted(p.relative_to(IMAGE / "rootfs") for p in (IMAGE / "rootfs").rglob("*")
+                      if p.is_file() and b"/opt/bp/libexec/ttyd" in p.read_bytes())
+    assert starters == [run.relative_to(IMAGE / "rootfs")], starters
+
+
+def test_the_terminal_s_mount_points_are_bp_s_and_empty():
+    """Slice S9: /data/claude (claude-config) and /home/bp (workspace-home) with their
+    volume-owners rows (7400:7400 0700), made before the build's settings search and its
+    "nothing named claude" check, which requires /data/claude to be bp's empty 0700 directory."""
+    text = re.sub(r"\\\n", " ", dockerfile())
+    assert "install -d -o 0 -g 0 -m 0755 /data" in text
+    assert "install -d -o 7400 -g 7400 -m 0700 /data/claude /home/bp" in text
+    step = next(r for r in runs() if "-name claude" in r)
+    assert "-not -path /data/claude" in step
+    assert "\"7400:7400:700\"" in step and '[ -z "$(ls -A /data/claude)" ]' in step
+    made = next(i for i, r in enumerate(runs()) if "/data/claude /home/bp" in r)
+    searched = next(i for i, r in enumerate(runs()) if "for top in /home /root /data /work" in r)
+    assert made < searched < runs().index(step)
+
+
 def test_the_entrypoint_is_the_gateway_as_the_exporter_s_user():
     """Slice S8 (plan Revision 8): the image starts stack-gateway, which needs BP_SERVICE from
     compose and refuses to start without it; the image sets no service itself. The default
@@ -147,8 +257,78 @@ def test_the_build_checks_every_service_directory():
     for needle in ('[ -x "$d/$f" ]', '[ -f "$d/data/probe" ]', "read_probe(", "exit 1",
                    'SourceFileLoader("stack_gateway", "/opt/bp/libexec/stack-gateway")',
                    "/opt/bp/services/project-state/run", "/opt/bp/libexec/bp-project-state",
+                   "/opt/bp/services/workspace/run", "/opt/bp/services/workspace/data/check",
                    *("/" + f for f in GATEWAY_FILES)):
         assert needle in step, needle
     services = IMAGE / "rootfs" / "opt" / "bp" / "services"
-    assert sorted(p.name for p in services.iterdir()) == ["project-state"]
+    assert sorted(p.name for p in services.iterdir()) == ["project-state", "workspace"]
     assert "ADD" not in [w for w, _ in instructions()]
+
+
+# --- Task 4.5 (M4 slice S10): the approver config and the approvals mount points ------------
+
+APPROVER = IMAGE / "rootfs" / "usr" / "local" / "governance-lib" / "governance-approver.env"
+# Lane 5's interface, CORRECTION section: the four lines, exactly. governance 0.3.7's
+# guards/web_approval.py reads this root-owned file and nothing else when it exists
+# (config_source): the backend, the approvals directory (required, never a variable), the one
+# accepted decision owner (the home app, 7108) and the group a request file must carry to be
+# written 0640 (bp's, 7400, which bphome reads through its group_add).
+APPROVER_LINES = (b"GOVERNANCE_APPROVER=web\n"
+                  b"GOVERNANCE_WEB_APPROVAL_DIR=/data/approvals\n"
+                  b"GOVERNANCE_WEB_APPROVER_UIDS=7108\n"
+                  b"GOVERNANCE_WEB_APPROVER_GID=7400\n")
+
+
+def test_the_approver_config_is_exactly_lane_5s_four_lines():
+    assert APPROVER.read_bytes() == APPROVER_LINES
+    assert not APPROVER.is_symlink() and not os.access(APPROVER, os.X_OK)
+    # The only file of its directory in the repo, so the build's "only this file" check holds.
+    assert sorted(p.name for p in APPROVER.parent.iterdir()) == ["governance-approver.env"]
+
+
+def test_the_build_makes_the_approver_config_root_s_and_checks_it():
+    """Root 0644 in a root 0755 directory, every directory up to / root's 0755 and no link (the
+    hook refuses the file otherwise and the gate fails closed), the directory holds this one
+    file, and its bytes are the four lines (the build compares them), so an image whose hook
+    would read another backend, directory or approver cannot be built."""
+    steps = [r for r in runs() if "governance-approver.env" in r]
+    assert len(steps) == 1, steps
+    step = steps[0]
+    for needle in ("set -eu;", "chown 0:0 /usr/local/governance-lib", "chmod 0755 /usr/local/governance-lib",
+                   "chmod 0644", "for p in / /usr /usr/local /usr/local/governance-lib; do",
+                   '"0:0:755"', '"0:0:644"', '[ ! -L "$p" ]', '[ ! -L "$f" ]',
+                   '[ "$(ls -A /usr/local/governance-lib)" = governance-approver.env ]',
+                   "cmp -s", "exit 1"):
+        assert needle in step, needle
+    for line in APPROVER_LINES.decode().splitlines():
+        assert line in step, line
+    # After the image's rootfs is copied, and before the ownership check at the end.
+    final = final_stage()
+    at = next(i for i, (w, r) in enumerate(final) if w == "RUN" and "governance-approver.env" in r)
+    rootfs = next(i for i, (w, r) in enumerate(final) if w == "COPY" and r == "rootfs/ /")
+    owner = next(i for i, (w, r) in enumerate(final) if w == "RUN" and "writable by" in r)
+    assert rootfs < at < owner
+
+
+def test_the_ownership_check_covers_bp_s_added_groups():
+    """Since Task 4.5 bp also holds 7108 (the decisions) and 7014 (its secret group): nothing
+    under /opt/bp, /usr or /etc/claude-code may be writable through either group, so neither
+    the approver config nor any program is bp's to change."""
+    owner = next(r for r in runs() if "writable by" in r)
+    for gid in ("7108", "7014"):
+        assert gid in owner, gid
+    assert "for gid in 7108 7014; do" in owner
+    assert "/usr/local/governance-lib" not in owner  # /usr covers it, -xdev included
+
+
+def test_the_approvals_mount_points():
+    """/data/approvals root 0755 (bp cannot add a sibling of requests/ or decisions/), and the
+    requests volume's mount point with its volume-owners row, 7400:7400 0750, so a fresh
+    approval-requests volume gets it whichever container mounts it first. The decisions' mount
+    point is the home app's image's (images/python-services/Dockerfile, Task 5.2)."""
+    text = re.sub(r"\\\n", " ", dockerfile())
+    assert "install -d -o 0 -g 0 -m 0755 /data/approvals " in text
+    assert "install -d -o 7400 -g 7400 -m 0750 /data/approvals/requests" in text
+    made = next(i for i, r in enumerate(runs()) if "/data/approvals/requests" in r)
+    searched = next(i for i, r in enumerate(runs()) if "for top in /home /root /data /work" in r)
+    assert made < searched

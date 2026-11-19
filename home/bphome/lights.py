@@ -65,6 +65,13 @@ LIGHTS: tuple[LightSpec, ...] = (
     # Caddy alone since the same slice: GET /healthz/front, which Caddy answers itself.
     LightSpec("front", "Front door", "front",
               "Run docker compose logs front to see why, then docker compose up -d front"),
+    # The browser terminal's container (Task 4.4, M4 slice S9), from its gateway's verdict:
+    # amber until Claude Code is signed in (the reason says to run /login in the terminal).
+    # The check runs as bp, whom the terminal serves, so this light is bp's own report: it
+    # can tell the user what is wrong, and it is no control (docs/trust.md).
+    LightSpec("workspace", "Terminal", "workspace",
+              "Run docker compose logs workspace to see why, then docker compose up -d "
+              "workspace"),
     # The user's Ollama (Task 3.5), outside the stack. Its source sends the fix line of each
     # state; this one stands for a result that has gone stale or missing.
     LightSpec("ollama", "Ollama", "ollama",
