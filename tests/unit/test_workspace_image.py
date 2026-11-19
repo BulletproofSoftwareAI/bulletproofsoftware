@@ -229,8 +229,12 @@ def test_the_terminal_s_mount_points_are_bp_s_and_empty():
     assert "install -d -o 7400 -g 7400 -m 0700 /home/bp" in text
     made = [r for r in runs() if "install -d" in r and "/data/claude" in r]
     assert made == [], made
-    assert not re.search(r"(mkdir|install|COPY|ADD|ln)[^\n]*/data/claude", text), \
-        "something in the Dockerfile makes /data/claude"
+    # A command that makes a path, up to the end of its shell command (;, &, | or the line):
+    # "install-gate" or a path inside /data/claude named in a check is not one.
+    makes = re.compile(r"\b(?:mkdir|install\s+-d|ln\s+-s\w*|cp|mv|touch)\s[^;&|\n]*"
+                       r"/data/claude(?=[\s/;&|]|$)", re.M)
+    assert not makes.search(text), makes.search(text)
+    assert not (IMAGE / "rootfs" / "data" / "claude").exists(), "COPY rootfs/ would make it"
     step = next(r for r in runs() if "-name claude" in r)
     assert "-not -path /data/claude" not in step
     assert "[ -e /data/claude ] || [ -L /data/claude ]" in step and "exit 1" in step
