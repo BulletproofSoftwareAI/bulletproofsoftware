@@ -374,3 +374,13 @@ The review passed. Its Low findings are recorded here, at the top of the stack, 
 - **Low.** Restore checks that only the volumes it saves are empty. A `none` volume such as `approval-decisions` (also `valkey-data` and `state`) is not checked, so old decisions can sit beside a restored `bphome-data`. They cannot take effect again. docs/backup.md says "all volumes empty".
 - **Low (tests, pre-existing).** `tests/unit/test_backup_table.py` still skips rows with no target, and the init, workspace and backup rows. A service whose row is `none -` and that writes `work`, `secrets` or `backups` is not caught there.
 - **Low (docs, pre-existing).** The comment on the `backups` volume in compose.yaml says init mounts it read-only. Init does not; doctor does.
+
+### From the reviews of the merge-train merges of Task 8.1 (e8e4851, pull request 53) and of the follow-ups (9bcda16 and a76f67a, pull request 56)
+
+Both reviews passed. These Low findings are recorded here, at the top of the stack:
+
+- **Low (pull request 53).** In Task 8.1 without the follow-ups, the pre-upgrade record is only the size and mtime of `firststart/log`, so it cannot see a write by a long-running container. An older bphome can write `approval-decisions` after the record. That is acceptable: the archive does not contain that volume, and docs/backup.md records it as not saved. The follow-ups widen the record to the state volume and the archive's file volumes.
+- **Low (pull request 53).** pre-init now also mounts `approval-decisions` read-only, through the block it shares with init. uid 7000 is not in group 7108, so the 0750 root gives it nothing it can read.
+- **Low (pull request 53, tests).** No test pins every container that mounts `approval-decisions`, as one does for `claude-code`. The goldens and the rule that pre-init and init are twins still catch a change.
+- **Low (pull request 56, docs).** SECURITY.md and docs/backup.md list what the fingerprint does not cover as "Postgres, Qdrant, the secrets, Valkey". They do not name `approval-decisions` or `claude-code`, which it does not cover either.
+- **Unconfirmed (pull request 56).** The review ran without a shell. It judged from the tree that the pinned-store Low was fixed, not lost; the lane confirmed this in d4e8c5e's diff.
