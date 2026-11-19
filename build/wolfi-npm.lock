@@ -1,0 +1,24 @@
+# wolfi-npm.lock: npm for the BUILDER stage of the -node-services role image (Task 2.6), on top
+# of build/wolfi-python.lock and build/wolfi-node.lock and on the same base
+#   cgr.dev/chainguard/wolfi-base@sha256:d69a74aa929a006d05880a9287fbbf89aa278d55d7239955331f239122824ba6
+# images/node-services/Dockerfile runs, in its builder stage only,
+#   install_wolfi_python.sh wolfi-python.lock wolfi-node.lock wolfi-npm.lock
+# which fails the build unless `apk info -v` lists exactly the three locks' union. The runtime
+# stage installs the first two locks only, so no package manager ships (wolfi-node.lock's header:
+# "a service that needs npm packages installs them in a builder stage").
+#
+# What npm does there: `npm ci --ignore-scripts` from each component's own package-lock.json,
+# every tarball checked against its sha512 integrity, after build/check_npm_cooldown.py verify
+# has checked the lock against its recorded publish dates (offline). Nothing is fetched at run
+# time.
+#
+# Same line format and rules as build/wolfi-python.lock (its header). Every pin is cooled.
+# Read on 2026-11-17: `apk add --simulate npm-12=12.2.1-r1` in a throwaway container on the
+# pinned base with the two runtime locks installed (linux/arm64) adds exactly node-gyp and
+# npm-12; each build date from the signed APKINDEX of apk.cgr.dev/chainguard, the same versions
+# and UTC dates on aarch64 and x86_64. node-gyp 13.1.0-r2 (built 2026-11-16) is the index's
+# newest and is too young; r1 is the newest cooled build. tests/build/test_wolfi_python_lock.py
+# pins the set.
+cutoff=2026-10-25
+node-gyp=13.1.0-r1 cooled built=2026-10-21
+npm-12=12.2.1-r1 cooled built=2026-10-21

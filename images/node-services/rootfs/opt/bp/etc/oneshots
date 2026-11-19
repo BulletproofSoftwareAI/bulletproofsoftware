@@ -1,0 +1,10 @@
+# The one-shots of the -node-services image and their uids: "<one-shot> <uid>" (Task 2.2, M6).
+# A one-shot runs once and exits: it has no gateway child, no relay probe and no light, so
+# it has no service directory under /opt/bp/services; compose starts it with its launcher,
+# /opt/bp/libexec/<one-shot>, as its entrypoint and `restart: "no"`. Each gets its own user,
+# uid = gid, in the 7500 range of the services table but never one of its uids (least
+# privilege: memory-setup holds only copies of the two store credentials it needs, never
+# memory's governance key). The image creates every user from this table; its build fails on
+# a malformed row, a uid outside 7500-7599 or also in the services table, a row without its
+# executable launcher, or a row with a service directory.
+memory-setup 7502

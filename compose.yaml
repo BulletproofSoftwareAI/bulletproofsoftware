@@ -12,11 +12,12 @@
 # keeps it pinned. docs/base-images.md has the outputs.
 # tests/unit/test_compose_config.py pins every rule here offline.
 #
-# Our own images (init, python-services, workspace, front) have no default
-# reference. (Since plan Revision 8 they are role images: every Python service has
-# its own container, all running the one python-services image; see
-# x-python-service.) Each comes from one required variable: BP_INIT_IMAGE,
-# BP_PYTHON_SERVICES_IMAGE, BP_WORKSPACE_IMAGE and BP_FRONT_IMAGE.
+# Our own images (init, python-services, node-services, workspace, front) have no
+# default reference. (Since plan Revision 8 they are role images: every Python service
+# has its own container, all running the one python-services image, and every Node
+# service the node-services image; see x-python-service and x-node-service.) Each comes
+# from one required variable: BP_INIT_IMAGE, BP_PYTHON_SERVICES_IMAGE,
+# BP_NODE_SERVICES_IMAGE, BP_WORKSPACE_IMAGE and BP_FRONT_IMAGE.
 # - release: docker compose --env-file images.lock up -d. images.lock sets the
 #   four to digest references (name@sha256:...); build/check_images_lock.py
 #   refuses anything else.
@@ -66,6 +67,22 @@ x-python-service: &python-service
     # Asks the gateway's one verdict (child, BP_SERVICE's data/check, relay probe).
     test: ["CMD", "/opt/bp/bin/healthcheck"]
 
+# Every container of the -node-services image (Task 2.2; plan Revision 8, owner's answer
+# 3): the same stack-gateway as the Python services runs the one Node service BP_SERVICE
+# names (memory). memory-setup, the image's one-shot, replaces the entrypoint with its
+# launcher and has no health check.
+x-node-service: &node-service
+  <<: *hardening
+  image: ${BP_NODE_SERVICES_IMAGE:?use --env-file images.lock for a release or --env-file dev.env for a local build}
+  init: true
+  tmpfs:
+    - /tmp
+  networks: [internal]
+  healthcheck:
+    <<: *health
+    # Asks the gateway's one verdict (child, BP_SERVICE's data/check, relay probe) as well.
+    test: ["CMD", "/opt/bp/bin/healthcheck"]
+
 services:
   init:
     <<: *hardening
@@ -80,7 +97,8 @@ services:
     # init's uid; group_add holds every secret group (secret-groups) so it can
     # chgrp each secret to its service.
     user: "7000:7000"
-    group_add: ["7001", "7002", "7003", "7004", "7005", "7006", "7007", "7008"]
+    group_add: ["7001", "7002", "7003", "7004", "7005", "7006", "7007", "7008", "7009", "7010",
+                "7011", "7012", "7013", "7015", "7017"]
     # init touches no service over the network: it generates the secrets the
     # stores read, so it ends before they start. The steps that talk to a store
     # run in firststart, below.
@@ -97,8 +115,12 @@ services:
       - {type: volume, source: qdrant-data, target: /mnt/volumes/qdrant-data, read_only: true}
       - {type: volume, source: valkey-data, target: /mnt/volumes/valkey-data, read_only: true}
       - {type: volume, source: event-router-data, target: /mnt/volumes/event-router-data, read_only: true}
+      - {type: volume, source: metrics-engine-data, target: /mnt/volumes/metrics-engine-data, read_only: true}
+      - {type: volume, source: memory-data, target: /mnt/volumes/memory-data, read_only: true}
       - {type: volume, source: work, target: /mnt/volumes/work, read_only: true}
       - {type: volume, source: state, target: /mnt/volumes/state, read_only: true}
+      - {type: volume, source: runtime-security-data, target: /mnt/volumes/runtime-security-data, read_only: true}
+      - {type: volume, source: compliance-data, target: /mnt/volumes/compliance-data, read_only: true}
       - {type: volume, source: bphome-data, target: /mnt/volumes/bphome-data, read_only: true}
       - {type: volume, source: approval-decisions, target: /mnt/volumes/approval-decisions, read_only: true}
 
@@ -322,10 +344,10 @@ services:
 
   # event-router (Task 1.5) in its own container (plan Revision 8): the router on
   # 127.0.0.1:8085 inside it, reached only through its gateway's relay on :8180, by
-  # front (Caddy's /api/event-router/*) and by a2a-gateway (its audit events, Task 2.7).
-  # bphome is allowed for the light: the home app reads the gateway's health on :8099,
-  # and the one allow list covers both listeners (as it did while the home app shared
-  # front's container).
+  # front (Caddy's /api/event-router/*), by a2a-gateway (its audit events, Task 2.7) and
+  # by metrics-engine (its pull of the routing log, Task 2.5). bphome is allowed for the
+  # light: the home app reads the gateway's health on :8099, and the one allow list
+  # covers both listeners (as it did while the home app shared front's container).
   # Its database, the DLQ and routing log, is on event-router-data. It holds the role's
   # one build: key; every other Python service's container runs the same image (the step
   # B checklist).
@@ -336,7 +358,9 @@ services:
       # build/check_arch.sh, the architecture guard every Dockerfile runs first.
       # bpinit: the one copy of the secret helper and placeholder list.
       # bpcomponents: component sources staged at their components.lock commits
-      # (python3 build/stage_component.py event-router; git-ignored).
+      # (python3 build/stage_component.py event-router, then metrics-engine, then
+      # python3 build/stage_component.py docs-portal, then
+      # python3 build/stage_component.py compliance; git-ignored).
       # bphome: the home app's package and its lock (home/requirements.txt).
       additional_contexts:
         bpbuild: ./build
@@ -346,7 +370,7 @@ services:
     container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-event-router
     user: "7100:7100"
     group_add: ["7004"]
-    environment: {BP_SERVICE: event-router, BP_GATEWAY_FORWARD: "8180:8085", BP_GATEWAY_ALLOW: "front,bphome,a2a-gateway"}
+    environment: {BP_SERVICE: event-router, BP_GATEWAY_FORWARD: "8180:8085", BP_GATEWAY_ALLOW: "front,bphome,a2a-gateway,metrics-engine"}
     volumes:
       - {type: volume, source: event-router-data, target: /data/event-router}
       - {type: volume, source: secrets, target: /secrets/event-router, read_only: true, volume: {subpath: event-router}}
@@ -368,6 +392,191 @@ services:
       - {type: volume, source: secrets, target: /secrets/a2a-gateway, read_only: true, volume: {subpath: a2a-gateway}}
     depends_on: {<<: *after-init}
 
+  # runtime-security (Task 2.8) in its own container (plan Revision 8): agent identity,
+  # behaviour and threat checks on 127.0.0.1:8093 inside it, reached only through its
+  # gateway's relay on :8180, by front (Caddy's /api/runtime-security/*; Task 2.4 adds
+  # event-router) and by bphome, for its light. Its admin token and JWT secret are its own directory's; its SQLite
+  # databases and reports are on runtime-security-data.
+  runtime-security:
+    <<: *python-service
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-runtime-security
+    user: "7102:7102"
+    group_add: ["7013"]
+    environment: {BP_SERVICE: runtime-security, BP_GATEWAY_FORWARD: "8180:8093", BP_GATEWAY_ALLOW: "front,bphome"}
+    volumes:
+      - {type: volume, source: runtime-security-data, target: /data/runtime-security}
+      - {type: volume, source: secrets, target: /secrets/runtime-security, read_only: true, volume: {subpath: runtime-security}}
+    depends_on: {<<: *after-init}
+
+  # metrics-engine (Task 2.5) in its own container (plan Revision 8): the metrics engine
+  # on 127.0.0.1:8086 inside it, reached only through its gateway's relay on :8180, by
+  # front (Caddy's /api/metrics-engine/*) and by bphome (its light and the System view's
+  # outcomes panel). Its
+  # SQLite store is on metrics-engine-data. Its secrets directory holds its API token and
+  # init's copy of event-router's, for the pull of the routing log from
+  # event-router:8180, which its ingest starts at once: it waits for event-router.
+  metrics-engine:
+    <<: *python-service
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-metrics-engine
+    user: "7103:7103"
+    group_add: ["7012"]
+    environment: {BP_SERVICE: metrics-engine, BP_GATEWAY_FORWARD: "8180:8086", BP_GATEWAY_ALLOW: "front,bphome"}
+    volumes:
+      - {type: volume, source: metrics-engine-data, target: /data/metrics-engine}
+      - {type: volume, source: secrets, target: /secrets/metrics-engine, read_only: true, volume: {subpath: metrics-engine}}
+    depends_on: {<<: *after-init, event-router: {condition: service_healthy}}
+
+  # compliance (Task 2.3) in its own container (plan Revision 8): bulletproof-compliance's
+  # server, bpcd, on 127.0.0.1:8740 inside it, reached only through its gateway's relay on
+  # :8180, by front (Caddy's /api/compliance/ routes) and by bphome, for its light. Its
+  # ledger, keys and documents are on
+  # compliance-data; its secrets directory holds its own admin password, TOTP secret and the
+  # two bpcd tokens init derived (ingest bpci_, read-only summary bpcr_), copied nowhere.
+  # Nothing here chooses where it sends a credential: its address, data directory and
+  # secret paths are constants of its service files. Timestamping is off and no GitHub
+  # token is given, so it makes no outbound request (owner ruling 2026-11-17).
+  compliance:
+    <<: *python-service
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-compliance
+    user: "7104:7104"
+    group_add: ["7011"]
+    environment: {BP_SERVICE: compliance, BP_GATEWAY_FORWARD: "8180:8740", BP_GATEWAY_ALLOW: "front,bphome"}
+    volumes:
+      - {type: volume, source: compliance-data, target: /data/compliance}
+      - {type: volume, source: secrets, target: /secrets/compliance, read_only: true, volume: {subpath: compliance}}
+    depends_on: {<<: *after-init}
+
+  # docs-portal (Task 2.10) in its own container (plan Revision 8): the documentation
+  # portal on 127.0.0.1:8094 inside it, reached only through its gateway's relay on :8180,
+  # by front (Caddy's /api/docs-portal/*) and by bphome, for its light. It keeps no state. It lists and renders the
+  # documents of the projects in /work (its DOCS_ROOT; owner ruling 2026-11-15: "Docs
+  # portal may read the workspace read-only"): the work volume, read-only, through the
+  # work group 7300 (volume-owners: 7400:7300 0750). It treats every document as
+  # untrusted (allow-list sanitiser, strict page policy, a PDF export that fetches
+  # nothing) and never writes there.
+  docs-portal:
+    <<: *python-service
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-docs-portal
+    user: "7105:7105"
+    group_add: ["7015", "7300"]
+    environment: {BP_SERVICE: docs-portal, BP_GATEWAY_FORWARD: "8180:8094", BP_GATEWAY_ALLOW: "front,bphome"}
+    volumes:
+      - {type: volume, source: work, target: /work, read_only: true}
+      - {type: volume, source: secrets, target: /secrets/docs-portal, read_only: true, volume: {subpath: docs-portal}}
+    depends_on: {<<: *after-init}
+  # memory (Task 2.2, M4) in its own container: memory v1.1.20's governance HTTP server on
+  # 127.0.0.1:5681 inside it, reached only through its gateway's relay on :8180, by bphome
+  # (the home app, for its light; Caddy routes none of memory's paths).
+  # Its launcher (/opt/bp/libexec/memory-serve) holds every setting memory reads as a
+  # constant: its credentials only as *_FILE from its own directory (its Postgres password,
+  # its governance key, init's copy of Qdrant's key), Rekor off, Ollama only through
+  # ollama-relay:8180. The proof engine's database and key pair are on memory-data. It holds
+  # the role's one build: key, and waits for memory-setup, so its check (the
+  # initialiser's --check of both stores) is red until the setup has completed.
+  memory:
+    <<: *node-service
+    build:
+      context: images/node-services
+      # build/check_arch.sh and the locks; bpinit: the one secret helper and reader;
+      # bpgateway: the gateway's files, -python-services' own; bpcomponents: memory at its
+      # components.lock commit (python3 build/stage_component.py memory; git-ignored).
+      additional_contexts:
+        bpbuild: ./build
+        bpinit: ./images/init/rootfs
+        bpgateway: ./images/python-services/rootfs
+        bpcomponents: ./.build/components
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-memory
+    user: "7500:7500"
+    group_add: ["7009"]
+    environment: {BP_SERVICE: memory, BP_GATEWAY_FORWARD: "8180:5681", BP_GATEWAY_ALLOW: "bphome"}
+    volumes:
+      - {type: volume, source: memory-data, target: /data/memory}
+      - {type: volume, source: secrets, target: /secrets/memory, read_only: true, volume: {subpath: memory}}
+    depends_on:
+      <<: *after-init
+      postgres:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+      firststart:
+        condition: service_completed_successfully
+      memory-setup:
+        condition: service_completed_successfully
+
+  # memory-setup (Task 2.2, M6): memory's store setup, a one-shot on the Node image, as its
+  # own user (7502, the image's one-shots table) with only its own secrets directory
+  # (copies of memory's Postgres password and Qdrant's key; never the governance key).
+  # It runs bulletproof-memory-init for postgres, then qdrant, each with --check before
+  # and after, once first start made role and database memory; a run killed half-way is
+  # resumed by the next up. A store error (the initialiser's exit 3) is retried inside the
+  # launcher, a few times within each step's time limit, so restart stays "no".
+  memory-setup:
+    <<: *node-service
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-memory-setup
+    restart: "no"
+    entrypoint: ["/opt/bp/libexec/memory-setup"]
+    user: "7502:7502"
+    group_add: ["7017"]
+    # A one-shot has no health check: it exits, and memory waits for it to complete.
+    healthcheck: {disable: true}
+    volumes:
+      - {type: volume, source: secrets, target: /secrets/memory-setup, read_only: true, volume: {subpath: memory-setup}}
+    depends_on:
+      <<: *after-init
+      postgres:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+      firststart:
+        condition: service_completed_successfully
+
+  # memory-dashboard (Task 2.2, M8) in its own container: memory v1.1.20's dashboard on
+  # 127.0.0.1:8092 inside it, reached only through its gateway's relay on :8180, by bphome,
+  # the home app, which reads the Memory panel's numbers with the dashboard's read-only token
+  # (M11); the front door routes none of its pages. Its launcher
+  # (/opt/bp/libexec/memory-dashboard-serve) holds every setting the dashboard reads as a
+  # constant: its credentials only as *_FILE from its own directory (its session secret and
+  # read token, init's copy of memory's Postgres password, the derived read-only Qdrant
+  # token), the Memgraph probe off, Ollama only through ollama-relay:8180. It writes no file, so
+  # it has no volume. It waits for memory-setup, which makes the schema it reads.
+  memory-dashboard:
+    <<: *python-service
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-memory-dashboard
+    user: "7106:7106"
+    group_add: ["7010"]
+    environment: {BP_SERVICE: memory-dashboard, BP_GATEWAY_FORWARD: "8180:8092", BP_GATEWAY_ALLOW: "bphome"}
+    volumes:
+      - {type: volume, source: secrets, target: /secrets/memory-dashboard, read_only: true, volume: {subpath: memory-dashboard}}
+    depends_on:
+      <<: *after-init
+      postgres:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+      firststart:
+        condition: service_completed_successfully
+      memory-setup:
+        condition: service_completed_successfully
+
+  # ollama-relay (Task 2.2, M10; owner ruling: memory's only outbound path is to Ollama) in
+  # its own container since the merge of Milestone 3 (decision made autonomously on
+  # 2026-11-18, pending the owner's review; docs/design.md): front is Caddy alone, so the
+  # relay that was front's third s6 longrun is the one service of this container. The relay
+  # on 127.0.0.1:11434 inside it, reached only through its gateway's relay on :8180, by
+  # memory and memory-dashboard (http://ollama-relay:8180, a constant of their launchers)
+  # and by bphome, for its light. It holds no secret and keeps no state, so it mounts
+  # nothing. BP_OLLAMA_URL is the user's Ollama: http:// or https://, a host and a port, set
+  # in the file given to --env-file (no settings page); empty, the default, the relay is off
+  # and dials nothing. edge is its way out; host.docker.internal resolves as for bphome.
+  ollama-relay:
+    <<: *python-service
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-ollama-relay
+    user: "7109:7109"
+    environment: {BP_SERVICE: ollama-relay, BP_GATEWAY_FORWARD: "8180:11434", BP_GATEWAY_ALLOW: "bphome,memory,memory-dashboard", BP_OLLAMA_URL: "${BP_OLLAMA_URL:-}"}
+    networks: [edge, internal]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    depends_on: {<<: *after-init}
+
   # bphome (Task 1.7), the home app, in its own container since Milestone 3 (slice S1;
   # owner ruling 2026-11-15: split Caddy and the dashboard app): a service of the
   # -python-services image like the others, on 127.0.0.1:8001 inside it, reached only
@@ -378,9 +587,11 @@ services:
     container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-bphome
     user: "7108:7108"
     # bphome's secrets (plan Revision 6, calls 1 and 8): copies of the probe-only store
-    # passwords and of the exporter's token, and the derived read-only Qdrant token,
-    # nothing else. The collector reads them for the lights and the band; the page never
-    # carries them (tests/container/test_home.py).
+    # passwords and of the exporter's token, the derived read-only Qdrant token, copies
+    # of metrics-engine's API token (Task 2.5, the outcomes panel) and of
+    # memory-dashboard's read-only token (Task 2.2, M11, the Memory panel), and its own
+    # session key (Task 3.2), nothing else. The collector reads them for the lights, the
+    # band and the panels; the page never carries them (tests/container/test_home.py).
     group_add: ["7005"]
     environment: {BP_SERVICE: bphome, BP_GATEWAY_FORWARD: "8180:8001", BP_GATEWAY_ALLOW: "front"}
     # The first-start light (plan Revision 8, step A) and the setup gate (Task 3.1) read
@@ -482,7 +693,8 @@ services:
     tmpfs:
       - /tmp
     # edge: the published port. internal: the containers Caddy relays to (bphome,
-    # event-router, a2a-gateway), each through its own gateway. Not work.
+    # event-router, a2a-gateway, runtime-security, metrics-engine, docs-portal and
+    # compliance), each through its own gateway. Not work.
     networks: [edge, internal]
     # Caddy opens the port once the home app answers, so 8080 does not show a 502 while
     # the stack starts. That is before first start has finished (Task 3.1): the port
@@ -513,9 +725,16 @@ volumes:
   qdrant-data: {}
   valkey-data: {}
   event-router-data: {}
+  metrics-engine-data: {}
+  # memory's proof engine state (Task 2.2, M4): written by memory only.
+  memory-data: {}
   work: {}
   # firststart's markers and log (Task 2.1): written by firststart only.
   state: {}
+  # runtime-security's SQLite databases and reports (Task 2.8).
+  runtime-security-data: {}
+  # compliance's bpcd: its ledger, keys and documents, and the origin file (Task 2.3).
+  compliance-data: {}
   # The home app's data (Task 3.1): the admin record. Written by bphome only.
   bphome-data: {}
   # The governance approvals decided in the home app (Task 5.2). Written by bphome only.

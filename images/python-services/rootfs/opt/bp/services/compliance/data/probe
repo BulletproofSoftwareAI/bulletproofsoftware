@@ -1,0 +1,14 @@
+# The relay probe of compliance (read by /opt/bp/libexec/stack-gateway).
+# The gateway's verdict, behind /healthz, /healthz/child, /healthz/services and Docker's
+# health check, sends GET <path> through its own relay (BP_GATEWAY_FORWARD) and is green
+# only when the answer has one of these statuses and its body holds the marker, a text
+# only this service's answer carries. So a relay that reaches anything else is unhealthy,
+# even while the service's own check, which asks 127.0.0.1:8740 directly, passes.
+# bpcd's one unauthenticated health route that reads nothing is /healthz,
+# {"ok":true,"origin":"<origin>"} (server/app.py at v0.1.0.dev11), and the origin
+# compliance-init makes is bulletproofsoftware.local/<32 hex>
+# (tests/unit/test_compliance_runtime.py ties the two).
+# Keys: path (one, starting with /), status (one or more 3-digit codes), contains (text).
+path /healthz
+status 200
+contains "origin":"bulletproofsoftware.local/

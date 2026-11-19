@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import math
 import os
 import sys
 from pathlib import Path
@@ -33,6 +34,20 @@ import secretfile  # noqa: E402
 
 SCHEMA = "bp-project-state/1"
 ENDPOINT = ("127.0.0.1", 8300)
+# What the line prints of the exporter's answer, which comes after it was sent the token
+# (whole-branch review 2, finding 1): a number only below LIMIT, else a fixed word.
+LIMIT = 10 ** 9
+
+
+def shown(value: object) -> str:
+    """A number the exporter chose, as the line may print it: below LIMIT, or a word."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return "some"
+    if isinstance(value, float) and not math.isfinite(value) or value < 0:
+        return "invalid"
+    if value >= LIMIT:
+        return "many"
+    return str(value) if isinstance(value, int) else f"{value:.3g}"
 
 
 def say(line: str, code: int) -> int:
@@ -60,9 +75,10 @@ def main() -> int:
         return say(f"GET /v1/summary failed: {exc.__class__.__name__}", 1)
     finally:
         conn.close()
+    # The status only, never the body: the exporter (or whatever answered) has the token by
+    # now, and its text could carry it into Docker's health log (whole-branch review, 4).
     if resp.status != 200:
-        return say(f"GET /v1/summary answered {resp.status}: "
-                   f"{body.decode('utf-8', 'replace').strip()[:200]}", 1)
+        return say(f"GET /v1/summary answered {resp.status}", 1)
     try:
         doc = json.loads(body)
         if doc.get("schema") != SCHEMA:
@@ -71,7 +87,7 @@ def main() -> int:
         return say("GET /v1/summary did not answer a bp-project-state/1 document", 1)
     current = "a current run" if doc.get("current") else "no run yet"
     return say(f"ok: the exporter read /work ({current}, "
-               f"{doc.get('skipped_total', 0)} skipped)", 0)
+               f"{shown(doc.get('skipped_total', 0))} skipped)", 0)
 
 
 if __name__ == "__main__":

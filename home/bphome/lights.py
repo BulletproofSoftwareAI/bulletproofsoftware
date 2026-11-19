@@ -50,6 +50,33 @@ LIGHTS: tuple[LightSpec, ...] = (
     LightSpec("a2a-gateway", "Agent gateway", "a2a-gateway",
               "Run docker compose logs a2a-gateway to see why, then docker compose up -d "
               "a2a-gateway"),
+    # Task 2.8: its line carries the security dashboard's figures (sessions, threats,
+    # quarantined writes), read by its own authenticated check in its container.
+    LightSpec("runtime-security", "Runtime security", "runtime-security",
+              "Run docker compose logs runtime-security to see why, then docker compose up -d "
+              "runtime-security"),
+    LightSpec("metrics-engine", "Metrics engine", "metrics-engine",
+              "Run docker compose logs metrics-engine to see why, then docker compose up -d "
+              "metrics-engine"),
+    # Task 2.3: bpcd's own check (the ledger readable, the summary gate on, timestamping off)
+    # through compliance's own container's gateway.
+    LightSpec("compliance", "Compliance", "compliance",
+              "Run docker compose logs compliance to see why, then docker compose up -d "
+              "compliance"),
+    LightSpec("docs-portal", "Documentation portal", "docs-portal",
+              "Run docker compose logs docs-portal to see why, then docker compose up -d "
+              "docs-portal"),
+    LightSpec("memory", "Memory", "memory",
+              "Run docker compose logs memory-setup and docker compose logs memory to see why, "
+              "then docker compose up -d memory"),
+    LightSpec("memory-dashboard", "Memory dashboard", "memory-dashboard",
+              "Run docker compose logs memory-dashboard to see why, then docker compose up -d "
+              "memory-dashboard"),
+    # memory's relay to the user's Ollama (Task 2.2, M10), in its own container since the
+    # merge of Milestone 3: green on or off (off is the default, no BP_OLLAMA_URL).
+    LightSpec("ollama-relay", "Ollama relay", "ollama-relay",
+              "Run docker compose logs ollama-relay to see why, then docker compose up -d "
+              "ollama-relay"),
     LightSpec("workspace", "Workspace", "workspace",
               "Run docker compose logs workspace to see why, then docker compose up -d "
               "workspace"),
