@@ -20,6 +20,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import re
 import secrets
 import shutil
@@ -47,15 +48,19 @@ CHECKS = ("risk", "gitleaks", "placeholders", "personal", "sbom", "licences", "t
           "manifest")
 REAL_TOOLS = ("sh", "find", "grep", "tar", "rm", "mkdir", "cat", "awk", "sed", "cmp", "chmod",
               "head", "wc", "tr", "cp", "mv", "uname", "dirname", "basename", "sort", "env",
-              "mktemp")
+              "mktemp", "ls", "id")
 
 # Words that must never follow these tools in a default run.
 PUBLISHING = [("docker", "push"), ("docker", "login"), ("cosign", "sign"), ("cosign", "verify"),
               ("cosign", "login"), ("cosign", "generate-key-pair"),
               ("docker", "buildx imagetools")]
-# gh may only report its version and its login, and look a release up; any other gh call
-# (a release made, changed or uploaded to, a login) counts as publishing.
-GH_READ_ONLY = ("--version", "auth status", "release view")
+# gh may only report its version and its login, and look the releases up, each with exactly
+# these arguments; any other gh call (a release made, changed or uploaded to, a login, or one
+# of these with anything added, such as a method or a field) counts as publishing.
+RELEASES_API = "api --paginate repos/BulletproofSoftwareAI/bulletproofsoftware/releases"
+RELEASES_LOOKUP = ("api --hostname github.com --paginate "
+                   "repos/BulletproofSoftwareAI/bulletproofsoftware/releases --jq .[].tag_name")
+GH_READ_ONLY = frozenset({"--version", "auth status --hostname github.com", RELEASES_LOOKUP})
 
 
 def stub(path: Path, body: str, name: str | None = None) -> None:
@@ -63,7 +68,9 @@ def stub(path: Path, body: str, name: str | None = None) -> None:
     if name:
         record = (f'printf "%s\\t%s\\n" "{name}" "$*" >> "$STUB/calls.log"\n'
                   f'env > "$STUB/env-{name}-$$.log"\n'
-                  f'printf "%s %s\\n" "${{1-}}" "$(pwd -P)" > "$STUB/cwd-{name}-$$.log"\n')
+                  f'printf "%s %s\\n" "${{1-}}" "$(pwd -P)" > "$STUB/cwd-{name}-$$.log"\n'
+                  # What the folder it runs in holds, while it runs.
+                  f'ls -A . > "$STUB/ls-{name}-$$.log"\n')
     path.write_text("#!/bin/sh\n" + record + body, encoding="utf-8")
     path.chmod(0o755)
 
@@ -117,7 +124,12 @@ for t, v in json.load(open(sys.argv[1])).items():
     if [ -f "$STUB/rootfs-$name.tar" ]; then cp "$STUB/rootfs-$name.tar" "$3"
     else cp "$STUB/rootfs-${name%-*}.tar" "$3"; fi;;
   push) case $2 in *@*) exit 65;; esac
-    printf '%s %s\n' "$(role_of "$2")" "$(cat "$STUB/tags/$(role_of "$2")")" >> "$STUB/pushed.log";;
+    printf '%s %s\n' "$(role_of "$2")" "$(cat "$STUB/tags/$(role_of "$2")")" >> "$STUB/pushed.log"
+    # Another build of the same version, finishing while this push runs: it moves a tag.
+    if [ -f "$STUB/push-moves-a-tag" ]; then
+      read -r r d < "$STUB/push-moves-a-tag"; printf '%s\n' "$d" > "$STUB/tags/$r"
+      rm "$STUB/push-moves-a-tag"
+    fi;;
   rm|login) :;;
   *) exit 64;;
 esac
@@ -159,7 +171,12 @@ esac
 COSIGN = r'''
 case "$1" in
   version) echo "GitVersion:    v2.4.1";;
-  sign|verify) exit "$(cat "$STUB/cosign-exit")";;
+  sign|verify)
+    # $STUB/cosign-fails-on names a role whose signing fails while the others succeed.
+    if [ "$1" = sign ] && [ -s "$STUB/cosign-fails-on" ]; then
+      case "$*" in *"bulletproofsoftware-$(cat "$STUB/cosign-fails-on")@"*) exit 1;; esac
+    fi
+    exit "$(cat "$STUB/cosign-exit")";;
   *) exit 64;;
 esac
 '''
@@ -168,7 +185,9 @@ GH = r'''
 case "$1" in
   --version) echo "gh version 2.103.3 (2026-10-26)";;
   auth) [ "$2" = status ] && exit "$(cat "$STUB/gh-auth-exit")"; exit 64;;
-  release) [ "$2" = view ] && exit "$(cat "$STUB/gh-view-exit")"; :;;
+  api) [ "$(cat "$STUB/gh-api-exit")" = 0 ] || { echo "HTTP 502" >&2; exit "$(cat "$STUB/gh-api-exit")"; }
+    cat "$STUB/releases";;
+  release) [ "$2" = create ] && exit "$(cat "$STUB/gh-create-exit")"; :;;
   *) exit 64;;
 esac
 '''
@@ -294,9 +313,11 @@ def make_world(tmp_path):
     passing = {name: "pass" for name in GUARDS}
     (stubdir / "junit.xml").write_text(junit(passing))
     (stubdir / "junit-smoke.xml").write_text(junit({"test_lights_all_green_after_setup": "pass"}))
-    for name in ("trivy-exit", "gitleaks-exit", "cosign-exit", "gh-auth-exit", "pytest-exit"):
+    for name in ("trivy-exit", "gitleaks-exit", "cosign-exit", "gh-auth-exit", "pytest-exit",
+                 "gh-create-exit"):
         (stubdir / name).write_text("0\n")
-    (stubdir / "gh-view-exit").write_text("1\n")  # no release of this version exists yet
+    (stubdir / "gh-api-exit").write_text("0\n")
+    (stubdir / "releases").write_text("v0.9.0\n")  # the tag names of the releases, drafts included
     (stubdir / "calls.log").touch()
     (home / ".docker" / "config.json").write_text(json.dumps(
         {"auths": {"ghcr.io": {}}, "credsStore": "osxkeychain"}))
@@ -396,7 +417,7 @@ def published(world) -> list[tuple[str, str]]:
     """Every recorded call that pushes, signs, logs in, uploads or reads back from a registry."""
     return [(tool, args) for tool, args in calls(world)
             if any(tool == t and args.startswith(word) for t, word in PUBLISHING)
-            or (tool == "gh" and not args.startswith(GH_READ_ONLY))]
+            or (tool == "gh" and args not in GH_READ_ONLY)]
 
 
 def assert_blocked(world, proc, sentence: str) -> None:
@@ -501,7 +522,10 @@ def test_the_build_is_one_bake_of_every_role_image_for_both_platforms(world):
     assert len(bakes) == 1
     for word in ("--file compose.yaml", "--load", "--set *.platform=linux/amd64",
                  "--set *.platform+=linux/arm64",
-                 f"--set *.labels.org.opencontainers.image.version={VERSION}"):
+                 f"--set *.labels.org.opencontainers.image.version={VERSION}",
+                 # Review round 2, finding 9: no attestation manifest goes into the image index,
+                 # since no scan reads one.
+                 "--provenance=false", "--sbom=false"):
         assert word in bakes[0], word
     assert bakes[0].endswith(" init event-router workspace front")
     assert "--push" not in bakes[0] and "registry" not in bakes[0]
@@ -525,6 +549,10 @@ def test_the_tests_step_runs_the_suite_natively_and_the_smoke_test_emulated(worl
     other = "amd64" if native == "arm64" else "arm64"
     assert sorted(platforms, key=len) == [[], [f"linux/{other}"]]
     assert f"={NAME}init:{VERSION}\n" in envs[0].read_text()
+    # Review of the follow-up, finding 2: the busybox scripts test runs the release's init
+    # image, not the :dev one (tests/container/test_scripts_busybox.py reads this variable).
+    for env_log in envs:
+        assert f"BP_BUSYBOX_IMAGE={NAME}init:{VERSION}\n" in env_log.read_text()
     notes = (world.work / "release" / "notes.md").read_text()
     assert f"linux/{native} (native)" in notes and f"linux/{other} (emulated)" in notes
 
@@ -641,6 +669,22 @@ def plant_in_export(world, text: str) -> None:
     "DB_PASSWORD='memory'; export DB_PASSWORD\n",
     "conn = connect(user='bp', password='password')\n",
     "<secretKey>admin</secretKey>\n",
+    # Review round 2, finding 1: the six forms that passed the round-1 rules.
+    "DATABASE_URL=postgresql://bp:changeme@db:5432/bp\n",   # a password in a URL
+    "db:5432:*:bp:changeme\n",                              # a .pgpass line
+    "requirepass changeme\n",                               # valkey/redis configuration
+    "exec app --password changeme --x\n",                   # --flag VALUE
+    "Authorization: Bearer memory\n",                       # an HTTP header
+    "  changeme\n",                                         # an indented YAML value
+    # and a few neighbours of those forms
+    "SECRET_KEY admin\n",
+    "Authorization: Basic changeme\n",
+    "redis://:admin@valkey:6379/0\n",
+    "\tpassword\n",
+    # Review of the follow-up, finding 1: a secret-like key, a space, then the value.
+    "ALTER ROLE bp LOGIN PASSWORD 'changeme';\n",          # SQL
+    "machine db.example login bp password changeme\n",     # .netrc
+    "masterauth changeme\n",                               # valkey replication
 ])
 def test_a_short_placeholder_set_as_a_secret_mid_line_blocks(checked, line):
     plant_in_export(checked, line)
@@ -663,6 +707,18 @@ def test_a_short_placeholder_set_as_a_secret_mid_line_blocks(checked, line):
     "key: changemeplease\n",
     'token = "memory-cache"\n',
     "The admin sets a password; memory is cheap.\n",
+    "https://admin.example.org:8443/path\n",                 # a host, not a password in a URL
+    "postgresql://bp:changemeplease@db/bp\n",
+    "a:b:c:d:administrator\n",
+    "--password-file /run/secrets/pw\n",
+    "Bearer memorystore\n",
+    "  - admin_tools\n",
+    "valkey password\n",                      # init's secrets table: a service and a name
+    # Review of the follow-up, finding 6: Bearer and Basic count only in an Authorization header.
+    "A basic memory cache for small sites.\n",
+    "Send it as Bearer memory, then retry.\n",
+    "BASIC ADMIN GUIDE\n",
+    'return f"ALTER ROLE {ROLE} {CLAUSE} PASSWORD {literal(verifier)}"\n',  # pg-health-role
 ])
 def test_a_short_placeholder_word_that_is_not_a_secret_value_passes(checked, line):
     plant_in_export(checked, line)
@@ -930,6 +986,46 @@ def test_a_registry_digest_that_differs_from_the_lock_stops_before_signing(check
                    for t, a in calls(checked))
 
 
+ALL_TAGS = " ".join(f"{NAME}{r}:{VERSION}" for r in ROLES)
+
+
+def signed(roles) -> str:
+    return " ".join(f"{NAME}{r}@{DIGEST[r]}" for r in roles)
+
+
+def test_a_signing_failure_names_the_pushed_tags_and_the_signatures_made(checked):
+    # Review of the follow-up, finding 5: init and python-services are signed, workspace fails.
+    (checked.stub / "cosign-fails-on").write_text("workspace")
+    proc = publish_run(checked, "publish")
+    assert proc.returncode == 1 and "cosign could not sign workspace" in proc.stderr
+    assert f"already pushed: {ALL_TAGS}." in proc.stderr
+    assert f"Already signed: {signed(['init', 'python-services'])}" in proc.stderr
+    assert "No release was drafted" in proc.stderr and "Delete those tags and their" in proc.stderr
+
+
+def test_a_signature_that_fails_to_verify_names_the_pushed_tags_and_every_signature(checked):
+    (checked.stub / "cosign-exit").write_text("0\n")
+    stub_verify_fails = checked.stub / "cosign-fails-on"
+    stub_verify_fails.unlink(missing_ok=True)
+    # Signing succeeds; then every verify fails.
+    (checked.bin / "cosign").unlink()
+    stub(checked.bin / "cosign", 'case "$1" in version) echo "v2.4.1";; sign) exit 0;; '
+                                 'verify) exit 1;; *) exit 64;; esac\n', "cosign")
+    proc = publish_run(checked, "publish")
+    assert proc.returncode == 1 and "does not verify" in proc.stderr
+    assert f"already pushed: {ALL_TAGS}." in proc.stderr
+    assert f"Already signed: {signed(ROLES)}" in proc.stderr
+
+
+def test_a_draft_that_fails_says_it_may_exist_half_made(checked):
+    (checked.stub / "gh-create-exit").write_text("1\n")
+    proc = publish_run(checked, "publish")
+    assert proc.returncode == 1 and "draft release could not be created" in proc.stderr
+    assert f"already pushed: {ALL_TAGS}." in proc.stderr
+    assert f"Already signed: {signed(ROLES)}" in proc.stderr
+    assert f"draft release v{VERSION} may have been made part of the way" in proc.stderr
+
+
 def test_a_signature_that_does_not_verify_stops_before_the_release(checked):
     (checked.stub / "cosign-exit").write_text("1\n")
     proc = publish_run(checked, "publish")
@@ -1055,10 +1151,11 @@ def test_the_scanners_get_no_setting_from_the_environment_and_no_cwd_config(worl
     assert proc.returncode == 0, proc.stderr
     for tool in ("trivy", "gitleaks", "syft"):
         envs = [p.read_text() for p in world.stub.glob(f"env-{tool}-*.log")]
-        cwds = {line.split(" ", 1)[1] for p in world.stub.glob(f"cwd-{tool}-*.log")
-                for line in p.read_text().splitlines()
-                if line.split(" ", 1)[0] in ("rootfs", "dir", "scan")}
-        assert envs and cwds, tool
+        scan_logs = [p for p in world.stub.glob(f"cwd-{tool}-*.log")
+                     if p.read_text().split(" ", 1)[0] in ("rootfs", "dir", "scan")]
+        cwds = {p.read_text().split(" ", 1)[1].strip() for p in scan_logs}
+        listings = [(world.stub / p.name.replace("cwd-", "ls-")).read_text() for p in scan_logs]
+        assert envs and cwds and len(listings) == 8, tool
         for text in envs:
             for name, value in SCANNER_SETTINGS.items():
                 if name != "SYFT_CHECK_FOR_APP_UPDATE":
@@ -1066,7 +1163,8 @@ def test_the_scanners_get_no_setting_from_the_environment_and_no_cwd_config(worl
         # An empty folder of its own, never the checkout or an exported image.
         for cwd in cwds:
             assert not cwd.startswith(str(world.repo)) and Path(cwd).name == "empty", (tool, cwd)
-            assert not any(Path(cwd).iterdir()) if Path(cwd).exists() else True
+        # It was empty while each scan ran (the folder is gone once the script exits).
+        assert listings == [""] * 8, (tool, listings)
     for path in world.stub.glob("env-syft-*.log"):
         if (world.stub / path.name.replace("env-", "cwd-")).read_text().split()[0] != "scan":
             continue
@@ -1084,6 +1182,21 @@ def test_a_gitleaks_config_inside_an_image_stops_the_scan(world):
     replant(world, "front", {".gitleaks.toml": b"[allowlist]\npaths = ['.*']\n"})
     proc = publish_run(world)
     assert_blocked(world, proc, "gitleaks configuration")
+
+
+def test_a_gitleaks_ignore_file_inside_an_image_stops_the_scan(world):
+    # Review round 2, finding 4: gitleaks also reads <scan root>/.gitleaksignore.
+    replant(world, "init", {".gitleaksignore": b"0123abcd:etc/app.conf:generic-api-key:3\n"})
+    proc = publish_run(world)
+    assert_blocked(world, proc, "gitleaks configuration")
+
+
+@pytest.mark.parametrize("name", [".gitleaksignore", ".gitleaks.toml"])
+def test_a_gitleaks_file_that_is_a_dangling_link_stops_the_scan(checked, name):
+    (checked.work / "rootfs" / "workspace" / "arm64" / name).symlink_to("/nonexistent/x")
+    proc = run(checked, "gitleaks")
+    assert proc.returncode == 1 and "gitleaks configuration" in proc.stderr
+    assert "workspace (arm64)" in proc.stderr
 
 
 # --- private files: no access for others, no group write, no link (finding 4) -----------------
@@ -1125,11 +1238,160 @@ def test_a_signing_key_file_others_can_read_or_change_is_refused(checked, which,
     assert published(checked) == []
 
 
+def test_a_patterns_path_through_a_link_and_dot_dot_is_refused(world):
+    # Review round 2, finding 2: /outside/lnk/../pat, with lnk -> <repo>/.build, reads
+    # <repo>/pat, while resolving the path as text says /outside/pat.
+    inside = world.repo / ".build"
+    inside.mkdir(exist_ok=True)
+    (world.repo / world.patterns.name).write_text("nothing-matches-this\n")
+    (world.repo / world.patterns.name).chmod(0o600)
+    git(world.repo, "add", world.patterns.name)   # the tree must be clean for a release
+    git(world.repo, "commit", "-q", "-m", "a file that would disable the scan")
+    git(world.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    lnk = world.patterns.parent / "lnk"
+    lnk.symlink_to(inside, target_is_directory=True)
+    sneaky = f"{lnk}/../{world.patterns.name}"
+    proc = run(world, "all", "--patterns", sneaky, patterns=False)
+    assert proc.returncode == 1 and "'.' or '..'" in proc.stderr
+    assert not any(a.startswith("buildx bake") for _, a in calls(world))
+
+
+@pytest.mark.parametrize("form", ["{dir}/./{name}", "{dir}/../keys/{name}"])
+def test_a_signing_key_path_with_dot_components_is_refused(checked, form):
+    path = form.format(dir=checked.keys, name="release.key")
+    proc = publish_run(checked, "publish", env={"BP_COSIGN_KEY": path})
+    assert proc.returncode == 1 and "'.' or '..'" in proc.stderr and published(checked) == []
+
+
 def test_a_signing_key_file_reached_through_a_link_is_refused(checked):
     link = checked.keys / "linked.key"
     link.symlink_to(checked.keys / "release.key")
     proc = publish_run(checked, "publish", env={"BP_COSIGN_KEY": str(link)})
     assert proc.returncode == 1 and "link" in proc.stderr and published(checked) == []
+
+
+# --- relative paths: read from the folder the script was started in (PR 48, finding 8) --------
+
+def from_start(world, path: Path, prefix: str) -> str:
+    """PATH relative to the folder run() starts the script in, behind PREFIX."""
+    return prefix + os.path.relpath(path, world.tmp)
+
+
+@pytest.mark.parametrize("prefix", ["", "./", "././", ".//"])
+def test_a_relative_patterns_path_is_read_from_the_starting_folder(world, prefix):
+    proc = run(world, "all", "--patterns", from_start(world, world.patterns, prefix),
+               patterns=False)
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.parametrize("prefix", ["", "./", "././"])
+def test_a_relative_work_folder_is_made_in_the_starting_folder(world, prefix):
+    proc = run(world, "all", "--work", prefix + "my-work/")
+    assert proc.returncode == 0, proc.stderr
+    assert (world.tmp / "my-work" / "passed").is_dir()
+    # The second run finds the folder there and checks its real path against the path given.
+    proc = run(world, "manifest", "--work", prefix + "my-work")
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.parametrize("which", ["BP_COSIGN_KEY", "BP_COSIGN_PUBLIC_KEY"])
+@pytest.mark.parametrize("prefix", ["", "./"])
+def test_a_relative_signing_key_path_is_read_from_the_starting_folder(checked, which, prefix):
+    name = "release.key" if which == "BP_COSIGN_KEY" else "release.pub"
+    proc = publish_run(checked, "publish",
+                       env={which: from_start(checked, checked.keys / name, prefix)})
+    assert proc.returncode == 0, proc.stderr
+    assert published(checked) != []
+
+
+# --- the work folder: only its owner may change it (review round 2, finding 6) -----------------
+
+@pytest.mark.parametrize("where", ["", "passed", "build", "release"])
+@pytest.mark.parametrize("mode", [0o770, 0o707, 0o777])
+def test_a_work_folder_others_can_change_is_refused(checked, where, mode):
+    (checked.work / where).chmod(mode)
+    try:
+        proc = publish_run(checked, "publish")
+    finally:
+        (checked.work / where).chmod(0o700)
+    assert proc.returncode == 1 and "work folder" in proc.stderr and "other users" in proc.stderr
+    assert published(checked) == []
+
+
+def test_a_record_file_others_can_change_is_refused(checked):
+    (checked.work / "passed" / "manifest").chmod(0o666)
+    proc = publish_run(checked, "publish")
+    assert proc.returncode == 1 and "work folder" in proc.stderr and published(checked) == []
+
+
+def test_a_work_folder_owned_by_another_user_is_refused(checked):
+    # As the script sees it when another user owns the folder: id -u names someone else.
+    (checked.bin / "id").unlink()  # a link to the real id: never write through it
+    stub(checked.bin / "id", 'case "$1" in -u) echo 4242;; *) exit 64;; esac\n')
+    proc = publish_run(checked, "publish")
+    assert proc.returncode == 1 and "work folder" in proc.stderr and published(checked) == []
+
+
+def test_a_work_folder_that_is_a_link_is_refused(checked):
+    real = checked.tmp / "elsewhere"
+    checked.work.rename(real)
+    checked.work.symlink_to(real, target_is_directory=True)
+    proc = publish_run(checked, "publish")
+    assert proc.returncode == 1 and "work folder" in proc.stderr and published(checked) == []
+
+
+def test_a_work_folder_reached_through_a_linked_parent_is_refused(checked):
+    # Review of the follow-up, finding 7: only the leaf was checked.
+    real = checked.tmp / "real-parent"
+    checked.work.parent.rename(real)
+    checked.work.parent.symlink_to(real, target_is_directory=True)
+    proc = publish_run(checked, "publish")
+    assert proc.returncode == 1 and "reached through a link" in proc.stderr
+    assert published(checked) == []
+
+
+@pytest.mark.parametrize("mode, refused", [(0o777, True), (0o1777, False), (0o755, False)])
+def test_a_parent_others_can_write_without_the_sticky_bit_is_refused(world, mode, refused):
+    parent = world.tmp / "shared"
+    parent.mkdir()
+    parent.chmod(mode)
+    try:
+        proc = run(world, "--work", str(parent / "work"), "preflight")
+    finally:
+        parent.chmod(0o755)
+    if refused:
+        assert proc.returncode == 1 and "above the work folder" in proc.stderr
+    else:
+        assert proc.returncode == 0, proc.stderr
+
+
+needs_macos_acl = pytest.mark.skipif(sys.platform != "darwin",
+                                     reason="ACLs are set here with macOS chmod +a")
+
+
+def add_acl(path: Path, entry: str) -> None:
+    subprocess.run(["/bin/chmod", "+a", entry, str(path)], check=True)
+
+
+@needs_macos_acl
+def test_a_work_folder_with_an_acl_is_refused(checked):
+    add_acl(checked.work / "passed", "everyone allow write,add_file")
+    proc = publish_run(checked, "publish")
+    assert proc.returncode == 1 and "access control list" in proc.stderr
+    assert published(checked) == []
+
+
+@needs_macos_acl
+def test_a_patterns_file_with_an_acl_is_refused(world):
+    add_acl(world.patterns, "everyone allow write")
+    proc = run(world, "all")
+    assert proc.returncode == 1 and "access control list" in proc.stderr
+
+
+def test_a_new_work_folder_is_made_private(world):
+    work = world.tmp / "fresh-work"
+    assert run(world, "--work", str(work), "preflight", "components", "build").returncode == 0
+    assert (work.stat().st_mode & 0o077) == 0 and ((work / "build").stat().st_mode & 0o077) == 0
 
 
 # --- the files published are the files checked (finding 3) -------------------------------------
@@ -1183,12 +1445,39 @@ def test_exactly_the_checked_files_are_uploaded(checked):
 
 def test_a_release_that_already_exists_stops_before_any_push(checked):
     # Review round 1, finding 10: a second draft for the same version after a failure part-way.
-    (checked.stub / "gh-view-exit").write_text("0\n")
+    # Review round 2, finding 5: the releases are listed, drafts included (a draft has no tag
+    # until it is published, so it is found by the name it will get).
+    (checked.stub / "releases").write_text(f"v0.9.0\nv{VERSION}\n")
     proc = publish_run(checked, "publish")
     assert proc.returncode == 1 and f"release v{VERSION} already exists" in proc.stderr
     assert pushed(checked) == [] and published(checked) == []
-    views = [a for t, a in calls(checked) if t == "gh" and a.startswith("release view")]
-    assert views == [f"release view v{VERSION} --repo BulletproofSoftwareAI/bulletproofsoftware"]
+    lookups = [a for t, a in calls(checked) if t == "gh" and a.startswith("api")]
+    assert lookups == [RELEASES_LOOKUP]
+
+
+def test_a_gh_call_that_only_starts_like_a_read_counts_as_publishing(tmp_path):
+    # PR 48, finding 9: the read-only calls are matched whole, so a method, a field or an
+    # upload added after a read-only start is seen.
+    world = SimpleNamespace(stub=tmp_path)
+    longer = [f"{RELEASES_LOOKUP} --method POST", f"{RELEASES_API} -f tag_name=v{VERSION}",
+              "auth status --hostname github.com --show-token", "--version --help"]
+    (tmp_path / "calls.log").write_text(
+        "".join(f"gh\t{a}\n" for a in sorted(GH_READ_ONLY) + longer))
+    assert published(world) == [("gh", a) for a in longer]
+
+
+@pytest.mark.parametrize("status", [1, 4])
+def test_a_release_list_that_fails_stops_before_any_push(checked, status):
+    # Review round 2, finding 5: an error is never read as "no release yet".
+    (checked.stub / "gh-api-exit").write_text(f"{status}\n")
+    proc = publish_run(checked, "publish")
+    assert proc.returncode == 1 and "could not list the releases" in proc.stderr
+    assert pushed(checked) == [] and published(checked) == []
+
+
+def test_a_release_list_without_this_version_lets_the_publish_go_on(checked):
+    (checked.stub / "releases").write_text(f"v0.9.0\nv{VERSION}.1\nv1.2.30\n")
+    assert publish_run(checked, "publish").returncode == 0
 
 
 # --- only the checked images are tested and pushed (review round 1, finding 1) ----------------
@@ -1215,6 +1504,27 @@ def test_a_tag_that_cannot_be_pointed_back_stops_before_any_push(checked):
     proc = publish_run(checked, "publish")
     assert proc.returncode == 1 and "does not name the checked image" in proc.stderr
     assert pushed(checked) == [] and published(checked) == []
+
+
+def test_a_tag_moved_during_the_pushes_names_what_was_pushed_and_what_to_delete(checked):
+    # Review round 2, finding 3: after init is pushed, another build moves the workspace tag.
+    (checked.stub / "push-moves-a-tag").write_text("workspace sha256:" + "e" * 64 + "\n")
+    proc = publish_run(checked, "publish")
+    assert proc.returncode == 1
+    assert pushed(checked) == [f"init {DIGEST['init']}", f"python-services {DIGEST['python-services']}"]
+    assert "nothing was pushed" not in proc.stderr
+    assert f"already pushed: {NAME}init:{VERSION} {NAME}python-services:{VERSION}" in proc.stderr
+    assert "Delete those tags on ghcr.io" in proc.stderr
+    assert not any(t in ("cosign", "gh") and a.startswith(("sign", "release create"))
+                   for t, a in calls(checked))
+
+
+def test_a_registry_mismatch_after_the_pushes_says_the_tags_must_be_deleted(checked):
+    (checked.stub / "registry-front.json").write_text(json.dumps({"digest": "sha256:" + "f" * 64}))
+    proc = publish_run(checked, "publish")
+    assert proc.returncode == 1 and "nothing was pushed" not in proc.stderr
+    assert "Delete those tags on ghcr.io" in proc.stderr
+    assert f"already pushed: {' '.join(f'{NAME}{r}:{VERSION}' for r in ROLES)}." in proc.stderr
 
 
 def test_a_checked_image_gone_from_the_store_stops_before_any_push(checked):
@@ -1276,6 +1586,18 @@ def test_no_credential_reaches_an_argv_a_log_or_a_tool_that_does_not_need_it(wor
         assert seen[name] == NEEDED_BY.get(name, set()), (name, seen[name])
 
 
+def test_gh_talks_to_github_com_whatever_gh_host_says(checked):
+    # PR 48, finding 10: GH_HOST would send the release lookup, the login check and the
+    # draft to another server, with the token gh holds for it.
+    proc = publish_run(checked, "publish", env={"GH_HOST": "gh.elsewhere.example"})
+    assert proc.returncode == 0, proc.stderr
+    for path in checked.stub.glob("env-gh-*.log"):
+        assert "GH_HOST=" not in path.read_text(), path.name
+    gh_calls = [a for t, a in calls(checked) if t == "gh"]
+    assert RELEASES_LOOKUP in gh_calls
+    assert all("--hostname github.com" in a for a in gh_calls if a.startswith(("api", "auth")))
+
+
 def test_the_default_run_hands_the_registry_tools_no_credential_at_all(world):
     canary = {name: f"canary-{secrets.token_hex(12)}" for name in (*NEEDED_BY, *NEVER)}
     assert run(world, "all", env=canary).returncode == 0
@@ -1325,3 +1647,55 @@ def test_the_helper_refuses_what_it_cannot_read(tmp_path):
         assert lib(*args).returncode != 0, args
     assert lib("manifest-digest", stdin="{}").returncode != 0
     assert lib("manifest-digest", stdin='{"digest": "sha256:xyz"}').returncode != 0
+
+
+# --- docs/release.md tells the owner what to run after the script (review round 2, finding 8) ---
+
+DOC = ROOT / "docs" / "release.md"
+
+
+def test_the_guide_gives_the_full_amd64_run_on_the_released_digests():
+    text = DOC.read_text(encoding="utf-8")
+    after = text.split("## After the script", 1)[1].split("\n## ", 1)[0]
+    for line in ("set -a; . ./images.lock; set +a",
+                 'export BP_BUSYBOX_IMAGE="$BP_INIT_IMAGE"',
+                 "docker compose --env-file images.lock pull",
+                 "python -m pytest -q -m container tests/container -p no:cacheprovider"):
+        assert line in after, line
+    # PR 48, finding 11: pytest's last line changes with what ran (skipped, deselected, xfailed,
+    # no warnings), so the guide asks for what must be absent from it, not for a fixed shape.
+    assert "no `failed` and no `error`" in after
+    assert "shape" not in after and "<N> passed" not in after
+
+
+def test_the_push_race_limit_says_it_is_detected_and_how_it_could_be_closed():
+    # PR 48, finding 4: the race is not beyond this script; it is detected before signing and
+    # could be closed with a run-only tag and imagetools create, not done in the first release.
+    text = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
+    limit = text.split("**A second build of the same version", 1)[1].split("\n- ", 1)[0]
+    assert "cannot be removed" not in limit
+    for words in ("before anything is signed", "a tag only this run uses",
+                  "`docker buildx imagetools create`", "not done in the first release"):
+        assert words in limit, words
+
+
+def test_the_guide_says_what_to_remove_after_a_failure_once_the_draft_exists():
+    text = DOC.read_text(encoding="utf-8")
+    section = text.split("## If a run fails after it pushed", 1)[1].split("\n## ", 1)[0]
+    for word in ("draft", "signature", ".sig", "Rekor", "tag"):
+        assert word in section, word
+
+
+def test_the_guides_package_commands_name_the_registry_the_script_pushes_to():
+    # Review of the follow-up, finding 3: ghcr.io/<owner>/ is the owner's own login, here a
+    # user account; the deletion commands must address that same owner's packages.
+    registry = re.search(r"^REGISTRY=(\S+)$", SCRIPT.read_text(), re.M).group(1)
+    host, owner, prefix = registry.split("/")
+    assert host == "ghcr.io" and prefix == "bulletproofsoftware-"
+    text = DOC.read_text(encoding="utf-8")
+    paths = re.findall(r"/(users/[^/\s`]+|user|orgs/[^/\s`]+)/packages/container/([^/\s`]+)", text)
+    assert paths, "the guide names no package path"
+    for account, package in paths:
+        assert account in (f"users/{owner}", "user"), account
+        assert package.startswith(prefix), package
+    assert f"github.com/{owner}?tab=packages" in text

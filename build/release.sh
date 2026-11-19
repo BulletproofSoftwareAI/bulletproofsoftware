@@ -116,7 +116,8 @@ strip_credentials() {
         }' </dev/null); do
         unset "$_name"
     done
-    unset DOCKER_DEFAULT_PLATFORM
+    # GH_HOST would point gh, and the token it holds for that host, at another server.
+    unset DOCKER_DEFAULT_PLATFORM GH_HOST
 }
 
 run_stage() {
@@ -164,21 +165,30 @@ role_var() {
 }
 
 # with_images <command...>: the command, with the four own-image variables naming this
-# release's images by tag (what compose.yaml and the container harness read).
+# release's images by tag (what compose.yaml and the container harness read), and
+# BP_BUSYBOX_IMAGE naming its init image (tests/container/test_scripts_busybox.py would
+# otherwise run the :dev one).
 with_images() {
     env "BP_INIT_IMAGE=${REGISTRY}init:$version" \
         "BP_PYTHON_SERVICES_IMAGE=${REGISTRY}python-services:$version" \
         "BP_WORKSPACE_IMAGE=${REGISTRY}workspace:$version" \
-        "BP_FRONT_IMAGE=${REGISTRY}front:$version" "$@"
+        "BP_FRONT_IMAGE=${REGISTRY}front:$version" \
+        "BP_BUSYBOX_IMAGE=${REGISTRY}init:$version" "$@"
 }
 
 digest_of() { awk -v role="$1" '$1 == role { print $2 }' "$work/build/digests"; }
 
 # tag_is_checked ROLE WHEN: the local tag <name>:<version> names the checked image of ROLE.
+# Use it only where nothing has been pushed yet: it says so when it stops.
 tag_is_checked() {
-    _named=$(docker image inspect --format '{{.Id}}' "${REGISTRY}$1:$version" 2>/dev/null) || _named=
-    [ "$_named" = "$(digest_of "$1")" ] ||
+    tag_names_checked "$1" ||
         die "The tag ${REGISTRY}$1:$version does not name the checked image $(digest_of "$1") $2; nothing was pushed."
+}
+
+# tag_names_checked ROLE: true when the local tag <name>:<version> names the checked image.
+tag_names_checked() {
+    _named=$(docker image inspect --format '{{.Id}}' "${REGISTRY}$1:$version" 2>/dev/null) || _named=
+    [ "$_named" = "$(digest_of "$1")" ]
 }
 
 # pin_tags WHEN: point every role's tag <name>:<version> back at the image that was checked,
@@ -252,6 +262,11 @@ check_tree() {
 # another user can rewrite can be swapped for one that disables a check or signs with
 # another key.
 check_private_file() {
+    # A '..' after a linked folder is resolved by text in cd's logical path but by the link
+    # when the file is read, so the two checks below could look at different folders.
+    case /$2/ in
+        */./* | */../*) die "$1 is named with a '.' or '..' folder in its path; name it by its real path." ;;
+    esac
     if [ ! -f "$2" ] || [ -L "$2" ] || [ ! -r "$2" ]; then
         die "$1 cannot be read (it must be a regular file, not a link)."
     fi
@@ -264,21 +279,95 @@ check_private_file() {
         die "$1 cannot be read."
     [ -z "$_open" ] ||
         die "$1 can be read or changed by other users; make it private with chmod 600."
+    # shellcheck disable=SC2012  # one named file; only the ACL markers are read, never the name
+    _acl=$(ls "$(acl_ls_flags)" -- "$2" | acl_lines) || die "$1 cannot be read."
+    [ -z "$_acl" ] ||
+        die "$1 has an access control list that may let other users read or change it; remove it (chmod -N on macOS)."
+}
+
+# acl_ls_flags: the ls flags that show access control lists. On Linux ls puts a "+" after
+# the mode; macOS shows "@" there when the file also has extended attributes, so there the
+# entries themselves are listed with -e, each on its own line as " 0: group:everyone allow write".
+acl_ls_flags() {
+    if [ "$(uname -s)" = Darwin ]; then
+        printf '%s\n' -lde
+    else
+        printf '%s\n' -ld
+    fi
+}
+
+# acl_lines: from that ls output on stdin, print the lines that show an access control list.
+acl_lines() {
+    awk '/^ [0-9]+: / || substr($1, 11, 1) == "+"'
+}
+
+# from_start PATH: PATH made absolute. A relative path is read from the folder the script was
+# started in (it runs from the repository root), without the leading "./" that a shell's
+# completion adds: "./x" would otherwise reach the '.'-folder and real-path checks as "<start>/./x".
+from_start() {
+    _path=$1
+    case $_path in
+        /*) printf '%s\n' "$_path"; return 0 ;;
+    esac
+    while :; do
+        case $_path in
+            ./*) _path=${_path#./} ;;
+            /*) _path=${_path#/} ;;
+            *) break ;;
+        esac
+    done
+    case $_path in
+        '' | .) printf '%s\n' "$start_dir" ;;
+        *) printf '%s/%s\n' "$start_dir" "$_path" ;;
+    esac
 }
 
 # check_patterns: the personal-data patterns are a readable file outside this repository.
 check_patterns() {
     [ -n "$patterns" ] ||
         die "The personal-data scan needs its patterns, which are kept outside this repository; pass --patterns FILE or set BP_SCRUB_PATTERNS."
-    case $patterns in
-        /*) ;;
-        *) patterns=$start_dir/$patterns ;;
-    esac
+    patterns=$(from_start "$patterns")
     check_private_file "The personal-data patterns file" "$patterns"
     _where=$(CDPATH='' cd -- "$(dirname -- "$patterns")" && pwd -P)
     case $_where/ in
         "$root"/*) die "The personal-data patterns file is inside this repository; keep it outside." ;;
     esac
+}
+
+# check_work: the work folder holds the build record and the pass records, which are plain
+# checksums anyone could recompute. They are trusted only because no one but this user can
+# change the folder: it must not be a link, and it, its folders and its files down to the
+# records (two levels; the exported images below are scanned, not trusted) must belong to this
+# user and give no write permission to the group or to others. A folder the script makes is
+# private already (umask 077).
+check_work() {
+    # No folder above it that others can write without the sticky bit: there, another user
+    # could rename the work folder away and put one of their own in its place.
+    _above=$work
+    while [ "$_above" != / ] && [ -n "$_above" ]; do
+        _above=$(dirname -- "$_above")
+        [ -e "$_above" ] || continue
+        _open=$(find "$_above" -prune -perm -0002 ! -perm -1000 -print) ||
+            die "The folders above the work folder $work could not be read."
+        [ -z "$_open" ] ||
+            die "The folder $_above, above the work folder, can be changed by other users (no sticky bit); use a --work folder under one only you can change."
+    done
+    [ -e "$work" ] || [ -L "$work" ] || return 0
+    if [ -L "$work" ] || [ ! -d "$work" ]; then
+        die "The work folder $work is a link or not a folder; name a private folder of your own."
+    fi
+    _physical=$(CDPATH='' cd -- "$work" && pwd -P) || die "The work folder $work could not be read."
+    [ "$_physical" = "$work" ] ||
+        die "The work folder $work is reached through a link (its real path is $_physical); name it by its real path."
+    _uid=$(id -u) || die "id could not name this user."
+    _open=$(find "$work" -maxdepth 2 \( ! -user "$_uid" -o -perm -0020 -o -perm -0002 \) -print) ||
+        die "The work folder $work could not be read."
+    [ -z "$_open" ] ||
+        die "The work folder $work, or something in it, belongs to or can be changed by other users; use a folder only you can change (chmod -R go-w, or a new --work folder)."
+    _acl=$(find "$work" -maxdepth 2 -exec ls "$(acl_ls_flags)" {} + | acl_lines) ||
+        die "The work folder $work could not be read."
+    [ -z "$_acl" ] ||
+        die "The work folder $work, or something in it, has an access control list that may let other users change it; remove it (chmod -R -N on macOS)."
 }
 
 need_tmpdir() {
@@ -392,7 +481,11 @@ step_build() {
     # A new build makes new images: every earlier export and every earlier pass is void.
     rm -rf "$work/passed" "$work/rootfs" "$work/release"
     rm -f "$work/build/digests" "$work/build/metadata.json"
-    set -- docker buildx bake --file compose.yaml --metadata-file "$work/build/metadata.json" --load
+    # No provenance or SBOM attestation in the image index: no scan reads one, and a provenance
+    # record would carry this machine's build details to the registry. (buildx's own --print
+    # shows both as "disabled" with these two options; checked 2026-11-18, buildx 0.38.1.)
+    set -- docker buildx bake --file compose.yaml --metadata-file "$work/build/metadata.json" --load \
+        --provenance=false --sbom=false
     _first=1
     for _platform in $PLATFORMS; do
         if [ "$_first" = 1 ]; then
@@ -467,9 +560,13 @@ step_risk() {
 
 gitleaks_one() {
     note "$1 ($2)"
-    # gitleaks would read a .gitleaks.toml at the root of what it scans: the image's own.
-    [ ! -e "$3/.gitleaks.toml" ] ||
-        die "The image $1 ($2) holds a gitleaks configuration at its root, which would decide its own scan; nothing was published."
+    # gitleaks would read a .gitleaks.toml and a .gitleaksignore at the root of what it scans:
+    # the image's own. Either, as a file or as a link (even a dangling one), stops the run.
+    for _own in .gitleaks.toml .gitleaksignore; do
+        if [ -e "$3/$_own" ] || [ -L "$3/$_own" ]; then
+            die "The image $1 ($2) holds a gitleaks configuration ($_own) at its root, which would decide its own scan; nothing was published."
+        fi
+    done
     (cd "$tmpdir/empty" && gitleaks dir --no-banner --redact --exit-code 1 --ignore-gitleaks-allow \
         --gitleaks-ignore-path "$tmpdir/empty" --report-format json \
         --report-path "$work/gitleaks/$1-$2.json" "$3") ||
@@ -534,11 +631,32 @@ step_placeholders() {
             # where it stands as a value: a whole line; the value of a secret-like key
             # (pass, pw, secret, token, key, auth, cred, in any case), quoted and followed by
             # anything, or unquoted and followed by a space, ;, #, & or the line's end; or the
-            # whole text of an element with such a name. Not as a quoted word in code or an
-            # HTML attribute such as type="password", which this repo's own home app ships.
-            printf '^["%s]?%s["%s]?[[:space:]]*$\n' "$_quote" "$_value" "$_quote" \
-                >>"$tmpdir/placeholders.value"
+            # whole text of an element with such a name. Also: the password of a URL
+            # (://user:VALUE@), the last field of a line of five or more fields split by
+            # colons (a .pgpass line), and VALUE after requirepass, Bearer, Basic, SECRET_KEY
+            # or a --flag with a secret-like name, separated by spaces. Not as a quoted word in
+            # code or an HTML attribute such as type="password", which this repo's own home
+            # app ships.
             {
+                printf '^[[:space:]]*["%s]?%s["%s]?[[:space:]]*$\n' "$_quote" "$_value" "$_quote"
+                printf '://[^/@:[:space:]]*:%s@\n' "$_value"
+                printf '^([^:]*:){4,}["%s]?%s["%s]?[[:space:]]*$\n' "$_quote" "$_value" "$_quote"
+                # Bearer and Basic only as the scheme of an Authorization header, in the case
+                # the header uses: not the words of prose ("a basic memory cache").
+                printf '([Aa]uthorization|AUTHORIZATION)["%s]?[[:space:]]*[=:][[:space:]]*["%s]?(Bearer|Basic)[[:space:]]+%s([^A-Za-z0-9_-]|$)\n' \
+                    "$_quote" "$_quote" "$_value"
+            } >>"$tmpdir/placeholders.value"
+            {
+                printf '(SECRET_KEY|requirepass)[[:space:]]+["%s]?%s([^A-Za-z0-9_-]|$)\n' \
+                    "$_quote" "$_value"
+                printf -- '--[A-Za-z0-9_.-]*%s[[:space:]]+["%s]?%s([^A-Za-z0-9_-]|$)\n' "$SECRET_KEY" \
+                    "$_quote" "$_value"
+                # A secret keyword as a whole word, spaces, then the value: SQL (PASSWORD 'x'),
+                # .netrc (password x), valkey (masterauth x, requirepass x). Only these whole
+                # words, not every secret-like stem: init's own secrets table has the line
+                # "valkey password", where "key" is part of a name.
+                printf '(^|[^A-Za-z0-9_])(password|passwd|pass|pwd|secret|token|auth|masterauth|requirepass)[[:space:]]+["%s]?%s["%s]?([^A-Za-z0-9_-]|$)\n' \
+                    "$_quote" "$_value" "$_quote"
                 printf '%s["%s]?[[:space:]]*[=:][[:space:]]*["%s]%s["%s]\n' "$SECRET_KEY" \
                     "$_quote" "$_quote" "$_value" "$_quote"
                 printf '%s["%s]?[[:space:]]*[=:][[:space:]]*%s([[:space:];#&]|$)\n' "$SECRET_KEY" \
@@ -769,8 +887,9 @@ verify_release_files() {
     cmp -s "$tmpdir/images.lock" "$_out/images.lock" ||
         die "images.lock in $_out is not the lock of the images that were checked; run the manifest step again."
     _record=$(cat "$work/passed/manifest")
-    [ -f "$_out/SHA256SUMS" ] && [ "$(py sha256 "$_out/SHA256SUMS")" = "${_record#* }" ] ||
+    if [ ! -f "$_out/SHA256SUMS" ] || [ "$(py sha256 "$_out/SHA256SUMS")" != "${_record#* }" ]; then
         die "A release file in $_out changed after the checks; run the manifest step again."
+    fi
     py sums "$_out" >"$tmpdir/SHA256SUMS"
     cmp -s "$tmpdir/SHA256SUMS" "$_out/SHA256SUMS" ||
         die "A release file in $_out changed after the checks; run the manifest step again."
@@ -787,11 +906,13 @@ signing_config() {
         key)
             case ${BP_COSIGN_KEY-} in
                 awskms://* | gcpkms://* | azurekms://* | hashivault://* | k8s://*) ;;
-                *) if [ -z "${BP_COSIGN_KEY-}" ] || [ ! -e "$BP_COSIGN_KEY" ]; then
+                *) [ -z "${BP_COSIGN_KEY-}" ] || BP_COSIGN_KEY=$(from_start "$BP_COSIGN_KEY")
+                if [ -z "${BP_COSIGN_KEY-}" ] || [ ! -e "$BP_COSIGN_KEY" ]; then
                     die "Signing with a key pair needs BP_COSIGN_KEY to name your private key's file or key service (docs/release.md, 'Signing')."
                 fi
                 check_private_file "The private key's file (BP_COSIGN_KEY)" "$BP_COSIGN_KEY" ;;
             esac
+            [ -z "${BP_COSIGN_PUBLIC_KEY-}" ] || BP_COSIGN_PUBLIC_KEY=$(from_start "$BP_COSIGN_PUBLIC_KEY")
             if [ -z "${BP_COSIGN_PUBLIC_KEY-}" ] || [ ! -e "$BP_COSIGN_PUBLIC_KEY" ]; then
                 die "Signing with a key pair needs BP_COSIGN_PUBLIC_KEY to name your public key's file (docs/release.md, 'Signing')."
             fi
@@ -808,12 +929,43 @@ signing_config() {
 # and checked again right before its own push.
 push_images() {
     pin_tags "before the push"
+    pushed_tags=
+    signed_refs=
     for _role in $ROLES; do
         say "Pushing ${REGISTRY}$_role:$version"
-        tag_is_checked "$_role" "right before its push"
-        docker push "${REGISTRY}$_role:$version" ||
-            die "The push of $_role failed; nothing was signed and no release was drafted."
+        if ! tag_names_checked "$_role"; then
+            [ -n "$pushed_tags" ] || tag_is_checked "$_role" "right before its push"
+            die_after_push "The tag ${REGISTRY}$_role:$version no longer names the checked image $(digest_of "$_role"): another build of v$version ran meanwhile (run one release at a time)"
+        fi
+        if ! docker push "${REGISTRY}$_role:$version"; then
+            [ -n "$pushed_tags" ] ||
+                die "The push of $_role failed; nothing else was pushed, nothing was signed and no release was drafted. If the push of $_role got part of the way, delete its v$version tag on ghcr.io before running this again (docs/release.md, 'If a run fails after it pushed')."
+            die_after_push "The push of $_role failed, perhaps part of the way"
+        fi
+        pushed_tags="$pushed_tags ${REGISTRY}$_role:$version"
     done
+}
+
+# die_after_push WHAT [draft]: stop once tags are on ghcr.io. Say which tags, which images are
+# signed (each signature is a version tagged sha256-<digest>.sig in the same package), whether
+# a draft release may exist, and that all of it must go. Every stop after the first push comes
+# through here.
+die_after_push() {
+    _what="$1; already pushed:$pushed_tags."
+    if [ -n "$signed_refs" ]; then
+        _what="$_what Already signed:$signed_refs."
+    else
+        _what="$_what Nothing was signed."
+    fi
+    if [ "${2-}" = draft ]; then
+        _what="$_what A draft release v$version may have been made part of the way: delete it on GitHub."
+    else
+        _what="$_what No release was drafted."
+    fi
+    if [ -n "$signed_refs" ]; then
+        die "$_what Delete those tags and their signatures' .sig versions on ghcr.io before running this again (docs/release.md, 'If a run fails after it pushed')."
+    fi
+    die "$_what Delete those tags on ghcr.io before running this again (docs/release.md, 'If a run fails after it pushed')."
 }
 
 # verify_registry_digests: what the registry now serves under each tag is the manifest list
@@ -822,9 +974,9 @@ verify_registry_digests() {
     for _role in $ROLES; do
         _served=$(docker buildx imagetools inspect --format '{{json .Manifest}}' \
             "${REGISTRY}$_role:$version" | py manifest-digest) ||
-            die "The registry did not return a digest for $_role; nothing was signed."
+            die_after_push "The registry did not return a digest for $_role"
         [ "$_served" = "$(digest_of "$_role")" ] ||
-            die "The registry serves another digest for $_role than images.lock names; nothing was signed."
+            die_after_push "The registry serves another digest for $_role than images.lock names"
         note "$_role: the registry serves $_served"
     done
 }
@@ -834,11 +986,12 @@ sign_images() {
         say "Signing ${REGISTRY}$_role@$(digest_of "$_role")"
         if [ "$BP_COSIGN_MODE" = key ]; then
             run_cosign sign --yes --key "$BP_COSIGN_KEY" "${REGISTRY}$_role@$(digest_of "$_role")" ||
-                die "cosign could not sign $_role; no release was drafted."
+                die_after_push "cosign could not sign $_role (perhaps part of the way)"
         else
             run_cosign sign --yes "${REGISTRY}$_role@$(digest_of "$_role")" ||
-                die "cosign could not sign $_role; no release was drafted."
+                die_after_push "cosign could not sign $_role (perhaps part of the way)"
         fi
+        signed_refs="$signed_refs ${REGISTRY}$_role@$(digest_of "$_role")"
     done
 }
 
@@ -847,12 +1000,12 @@ verify_signatures() {
         if [ "$BP_COSIGN_MODE" = key ]; then
             run_cosign verify --key "$BP_COSIGN_PUBLIC_KEY" \
                 "${REGISTRY}$_role@$(digest_of "$_role")" >/dev/null ||
-                die "The signature of $_role does not verify; no release was drafted."
+                die_after_push "The signature of $_role does not verify"
         else
             run_cosign verify --certificate-identity "$BP_COSIGN_IDENTITY" \
                 --certificate-oidc-issuer "$BP_COSIGN_ISSUER" \
                 "${REGISTRY}$_role@$(digest_of "$_role")" >/dev/null ||
-                die "The signature of $_role does not verify; no release was drafted."
+                die_after_push "The signature of $_role does not verify"
         fi
         note "$_role: signature verified"
     done
@@ -879,7 +1032,7 @@ draft_release() {
     fi
     run_gh release create "v$version" --repo "$GH_REPO" --draft --target "$commit" \
         --title "v$version" --notes-file "$_out/notes.md" "$@" ||
-        die "The draft release could not be created; the images are pushed and signed."
+        die_after_push "The draft release could not be created" draft
 }
 
 step_publish() {
@@ -909,8 +1062,13 @@ step_publish() {
     run_gh auth status --hostname github.com >/dev/null 2>&1 ||
         die "gh has no login for github.com; sign gh in yourself (docs/release.md, 'Before the first release'), then run this again."
     # A release of this version, draft or not, may be one an earlier run left half-made: never
-    # make a second one beside it.
-    if run_gh release view "v$version" --repo "$GH_REPO" >/dev/null 2>&1; then
+    # make a second one beside it. Every release is listed, drafts included (a draft has no tag
+    # yet, only the name it will get); any error of the listing stops the run, so a failure is
+    # never read as "no release yet".
+    need_tmpdir
+    run_gh api --hostname github.com --paginate "repos/$GH_REPO/releases" --jq '.[].tag_name' >"$tmpdir/releases" ||
+        die "gh could not list the releases of $GH_REPO, so a release v$version may already exist; nothing was pushed. Run this again when GitHub answers."
+    if grep -Fqx "v$version" "$tmpdir/releases"; then
         die "A release v$version already exists on $GH_REPO (perhaps a draft an earlier run left half-made); delete it on GitHub or choose the next version, then run this again."
     fi
     push_images
@@ -945,7 +1103,7 @@ while [ "$#" -gt 0 ]; do
         *) steps="$steps $1"; shift ;;
     esac
 done
-[ -n "$steps" ] && [ "$version_given" = 1 ] || usage
+if [ -z "$steps" ] || [ "$version_given" != 1 ]; then usage; fi
 if ! check_version; then
     printf 'release.sh: the version must be X.Y.Z, three numbers without a leading v or zero.\n' >&2
     exit 2
@@ -977,9 +1135,15 @@ cd "$root"
 commit=$(git rev-parse HEAD) || die "This is not a git checkout."
 case $work in
     '') work=$root/.build/release/$version ;;
-    /*) ;;
-    *) work=$start_dir/$work ;;
+    *) work=$(from_start "$work") ;;
 esac
+while :; do
+    case $work in
+        ?*/) work=${work%/} ;;
+        *) break ;;
+    esac
+done
+check_work
 state=
 
 for _step in $run_steps; do
