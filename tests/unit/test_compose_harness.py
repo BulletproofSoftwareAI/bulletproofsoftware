@@ -324,6 +324,24 @@ def test_a_stack_that_ran_a_tool_is_torn_down_with_the_tools_profile(monkeypatch
     assert calls[-1] == ("--profile", "tools", "down", "-v", "--remove-orphans")
 
 
+def test_the_upgrade_command_names_its_profile_and_so_does_the_teardown(monkeypatch):
+    """Task 8.1: the upgrade is `--profile upgrade up -d`, never built or pulled; a stack
+    that ran it is torn down with that profile, so its exited one-shots go too."""
+    assert ch.upgrade_args() == ["--profile", "upgrade", "up", "-d", "--no-build", "--pull",
+                                 "never"]
+    assert ch.down_args(upgrade=True) == ["--profile", "upgrade", "down", "-v",
+                                          "--remove-orphans"]
+    assert ch.down_args(tools=True, upgrade=True) == [
+        "--profile", "tools", "--profile", "upgrade", "down", "-v", "--remove-orphans"]
+    stack = ch.Stack("bp-test-0123456789ab")
+    calls: list = []
+    monkeypatch.setattr(stack, "compose", lambda *args, **kw: calls.append(args))
+    stack.upgrade()
+    assert calls[-1] == tuple(ch.upgrade_args())
+    stack.down()
+    assert calls[-1] == ("--profile", "upgrade", "down", "-v", "--remove-orphans")
+
+
 def test_stack_problems_leaves_exited_tool_containers_alone():
     """Task 8.2: a run of a tool leaves its exited dependencies; they are no problem of the
     stack when the caller names the tools, whatever their exit code, unless one still runs.

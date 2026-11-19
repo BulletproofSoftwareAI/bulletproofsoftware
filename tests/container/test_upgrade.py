@@ -1,0 +1,320 @@
+"""Plan Task 8.1 in the real stack: upgrades, a failed migration, and a refused downgrade.
+
+There is no previous release tag yet. "Previous" here is the same tree built with an older
+BP_VERSION, 0.0.0-0.prev: a pre-release whose first identifier is numeric, so it sorts below
+dev.env's 0.0.0-dev (semantic-version precedence; "0.0.0-prev" would sort above it, because
+"prev" comes after "dev" as text). Only the init image is built again (``previous_image``,
+once per module, from the build cache of the development build): /opt/bp/etc/version of the
+init image is the one version every Task 8.1 check reads (init, firststart and the
+pre-upgrade one-shots all run it). Switching a stack between the two is switching
+BP_INIT_IMAGE, with `docker compose down` (volumes kept) in between, as an owner stops the
+old release and starts the new one.
+
+The upgrade itself is the owner's command (docs/backup.md, "Upgrades"):
+docker compose --profile upgrade up -d (Stack.upgrade). The failed-migration test injects
+test-only migrations into the state volume and points firststart at them with
+BP_MIGRATIONS_DIR in an override of its own; the image ships no migration (Task 8.1).
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import re
+import subprocess
+import tarfile
+
+import compression.zstd as zstd
+import pytest
+
+from compose_harness import (REPO_ROOT, HarnessError, dev_images, dev_version, down_args,
+                             up_args)
+
+PREV_VERSION = "0.0.0-0.prev"
+PREV_TAG = "test-prev"
+ARCHIVE = f"pre-upgrade-{PREV_VERSION}.tar.zst"
+UPGRADE = "docker compose --env-file images.lock --profile upgrade up -d"
+# The services that wait for firststart (compose.yaml): nothing of them starts while first
+# start has not succeeded.
+AFTER_FIRSTSTART = ("memory-setup", "memory", "memory-dashboard")
+
+# Run in a throwaway init container as 7000 with the state volume at /mnt/volume
+# (Stack.read_volume): the data's version, the pre-upgrade records, the migrations'
+# markers, and the test migrations' witness. No secret is in this volume.
+READ_STATE = r"""
+import json, os
+root = "/mnt/volume"
+def text(path):
+    return open(path).read() if os.path.exists(path) else None
+def names(path, suffix=""):
+    return sorted(n for n in os.listdir(path) if n.endswith(suffix)) if os.path.isdir(path) else []
+pre = os.path.join(root, "pre-upgrade")
+print(json.dumps({
+    "version": text(os.path.join(root, "version")),
+    "pre-upgrade": {n: text(os.path.join(pre, n)) for n in names(pre)},
+    "markers": names(os.path.join(root, "migrations"), ".done"),
+    "witness": (text(os.path.join(root, "test-witness")) or "").splitlines()}))
+"""
+
+# The same container, any volume: every entry with its mode and, for a file, its size and
+# SHA-256. Only hashes leave the container, never what a file holds.
+HASH_VOLUME = r"""
+import hashlib, json, os, stat
+root = "/mnt/volume"
+out = {}
+for folder, dirs, files in os.walk(root):
+    for name in sorted(dirs + files):
+        path = os.path.join(folder, name)
+        info = os.lstat(path)
+        entry = [oct(info.st_mode), info.st_uid, info.st_gid]
+        if stat.S_ISREG(info.st_mode):
+            with open(path, "rb") as f:
+                entry += [info.st_size, hashlib.sha256(f.read()).hexdigest()]
+        out[os.path.relpath(path, root)] = entry
+print(json.dumps(out, sort_keys=True))
+"""
+# The volumes a downgrade must leave as they were, each read as its owner (volume-owners).
+VOLUME_OWNERS = {"secrets": "7000:7000", "state": "7000:7000", "postgres-data": "999:999",
+                 "qdrant-data": "1000:1000", "bphome-data": "7108:7108", "work": "7400:7300",
+                 "event-router-data": "7100:7100"}
+
+# The test-only migrations (failed-migration test), written into the state volume as 7000.
+SEED_MIGRATIONS = f"""set -eu
+d=/state/test-migrations
+mkdir -p "$d"
+cat > "$d/10-test-upgrade.sh" <<'EOF'
+# component: bulletproofsoftware
+# Test only (tests/container/test_upgrade.py): records that it ran, and whether the backup
+# was recorded before it, then fails while /state/test-migrations/fail exists.
+if [ -f /state/pre-upgrade/{PREV_VERSION} ]; then b=backed-up; else b=not-backed-up; fi
+echo "test-upgrade $b" >> /state/test-witness
+if [ -e /state/test-migrations/fail ]; then
+  echo "test-upgrade: failing on purpose" >&2
+  exit 3
+fi
+EOF
+cat > "$d/20-test-after.sh" <<'EOF'
+# component: bulletproofsoftware
+echo test-after >> /state/test-witness
+EOF
+: > "$d/fail"
+"""
+KEEP = "printf 'kept across versions\\n' > /work/keep.txt"
+
+
+@pytest.fixture(scope="module")
+def previous_image() -> str:
+    """The init image of this tree built with BP_VERSION=0.0.0-0.prev, tagged :test-prev
+    (the build cache of the development build makes it quick; nothing is pulled)."""
+    dev = dev_images()["BP_INIT_IMAGE"]
+    ref = f"{dev.rpartition(':')[0]}:{PREV_TAG}"
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("BP_", "COMPOSE_"))}
+    env.update(BP_INIT_IMAGE=ref, BP_VERSION=PREV_VERSION)
+    proc = subprocess.run(["docker", "compose", "--env-file", "dev.env", "-f", "compose.yaml",
+                           "build", "init"], cwd=REPO_ROOT, env=env, capture_output=True,
+                          text=True, timeout=1800)
+    assert proc.returncode == 0, proc.stderr[-3000:]
+    shown = subprocess.run(["docker", "run", "--rm", "--pull", "never", "--network", "none",
+                            "--read-only", "--cap-drop", "ALL", "--security-opt",
+                            "no-new-privileges:true", "--user", "7000:7000", "--entrypoint",
+                            "/bin/cat", ref, "/opt/bp/etc/version"],
+                           capture_output=True, text=True, timeout=120)
+    assert shown.stdout == f"{PREV_VERSION}\n", shown.stderr
+    return ref
+
+
+def with_image(ref: str) -> dict[str, str]:
+    return {**os.environ, "BP_INIT_IMAGE": ref}
+
+
+def stop(stack) -> None:
+    """`docker compose down` with the volumes kept: the old release is stopped (with the
+    containers of the profiles the stack has used, as Stack.down removes them)."""
+    stack._front = None
+    args = [a for a in down_args(tools=stack._tools_used, upgrade=stack._upgrade_used)
+            if a != "-v"]
+    proc = stack.compose(*args, timeout_s=600)
+    if proc.returncode != 0:
+        raise HarnessError(f"`docker compose down` exited {proc.returncode}: {proc.stderr}")
+
+
+def state(stack) -> dict:
+    return json.loads(stack.read_volume("state", "7000:7000", READ_STATE))
+
+
+def archives(stack) -> list[str]:
+    proc = stack.tool("archive", "list")
+    assert proc.returncode == 0, proc.stderr.decode(errors="replace")
+    return [line.split()[0] for line in proc.stdout.decode().splitlines() if line.strip()]
+
+
+def manifest_of(stack, name: str) -> dict:
+    """The manifest of an archive, read here with the standard library (not bp's reader)."""
+    proc = stack.tool("archive", "get", name)
+    assert proc.returncode == 0, proc.stderr.decode(errors="replace")
+    with tarfile.open(fileobj=io.BytesIO(zstd.decompress(proc.stdout)), mode="r:") as tar:
+        first = tar.next()
+        assert first is not None and first.name == "manifest.json"
+        return json.loads(tar.extractfile(first).read())
+
+
+def profiled_logs(stack, service: str) -> str:
+    proc = stack.compose("--profile", "upgrade", "logs", "--no-color", "--no-log-prefix",
+                         service, check=True, timeout_s=120)
+    return proc.stdout + proc.stderr
+
+
+def states(stack) -> dict[str, str]:
+    return {str(r.get("Service")): str(r.get("State")) for r in stack.ps()}
+
+
+def read_kept(stack) -> str:
+    return stack.read_volume("work", "7400:7300",
+                             "print(open('/mnt/volume/keep.txt').read(), end='')")
+
+
+def test_upgrade_from_previous_tag_keeps_data(stack_factory, previous_image):
+    """The previous build installs and records its version; its data is kept. A plain `up`
+    of the new build refuses the older data, changes nothing, and names the upgrade
+    command. The upgrade command backs the data up as pre-upgrade-0.0.0-0.prev (a manifest
+    of the data's version), records it, runs the (empty) migrations, writes the new
+    version and starts the whole stack, with the old data and the old admin. Run again, it
+    backs up nothing."""
+    stack = stack_factory(env=with_image(previous_image))
+    stack.wait_healthy()
+    stack.seed_work(KEEP)
+    assert state(stack)["version"] == f"{PREV_VERSION}\n"
+    stop(stack)
+
+    stack.env["BP_INIT_IMAGE"] = dev_images()["BP_INIT_IMAGE"]
+    plain = stack.compose(*up_args())
+    assert plain.returncode != 0 and "firststart" in plain.stderr, plain.stderr[-2000:]
+    assert stack.wait_exited("firststart") == 8
+    refused = (f"init: the data of this install is version {PREV_VERSION} and this image is "
+               f"{dev_version()}: it needs an upgrade, and no backup of it was made for one; "
+               f"nothing was changed. Upgrade with: {UPGRADE} (it backs the data up into the "
+               f"backups volume first; docs/backup.md, \"Upgrades\")")
+    assert refused in stack.logs("firststart").splitlines()
+    assert state(stack)["version"] == f"{PREV_VERSION}\n"
+    assert state(stack)["pre-upgrade"] == {}
+    assert archives(stack) == []
+
+    up = stack.upgrade()
+    assert up.returncode == 0, up.stderr[-3000:]
+    assert stack.wait_exited("firststart") == 0
+    after = state(stack)
+    assert after["version"] == f"{dev_version()}\n"
+    assert list(after["pre-upgrade"]) == [PREV_VERSION]
+    assert re.fullmatch(rf"{re.escape(ARCHIVE)} [0-9a-f]{{64}}\n",
+                        after["pre-upgrade"][PREV_VERSION])
+    assert archives(stack) == [ARCHIVE]
+    manifest = manifest_of(stack, ARCHIVE)
+    assert (manifest["name"], manifest["version"]) == (ARCHIVE[:-len(".tar.zst")], PREV_VERSION)
+    assert {row["service"] for row in manifest["rows"]} >= {"init", "postgres", "qdrant",
+                                                           "bphome", "workspace"}
+    log = stack.logs("firststart")
+    assert (f"init: upgrading the data from version {PREV_VERSION} to {dev_version()}; its "
+            f"backup is {ARCHIVE} in the backups volume") in log
+    assert f"init: version {dev_version()} recorded (upgraded from {PREV_VERSION})" in log
+    stack.wait_healthy()
+    assert read_kept(stack) == "kept across versions\n"
+
+    again = stack.upgrade()
+    assert again.returncode == 0, again.stderr[-3000:]
+    assert stack.wait_exited("firststart") == 0
+    assert archives(stack) == [ARCHIVE]
+    assert (f"nothing to back up before this start: the data is at this image's version, "
+            f"{dev_version()}") in profiled_logs(stack, "pre-upgrade-begin")
+    stack.wait_healthy()
+
+
+def test_failed_migration_stops_and_keeps_backup(stack_factory, previous_image, tmp_path):
+    """A migration that fails stops first start with its code: the data keeps its old
+    version, the backup stays, the migration after it does not run, and nothing that
+    waits for firststart starts. The same command again resumes: the failed migration runs
+    again in full, the next one runs, the version is written, nothing is backed up twice,
+    and the stack comes up with its data."""
+    stack = stack_factory(env=with_image(previous_image))
+    stack.wait_healthy()
+    stack.seed_work(KEEP)
+    stack.seed("state", SEED_MIGRATIONS)
+    stop(stack)
+
+    override = tmp_path / "test-migrations.json"
+    override.write_text(json.dumps({"services": {"firststart": {
+        "environment": {"BP_MIGRATIONS_DIR": "/state/test-migrations"}}}}))
+    stack.files.append(override)
+    stack.env["BP_INIT_IMAGE"] = dev_images()["BP_INIT_IMAGE"]
+    failed = stack.upgrade()
+    assert failed.returncode != 0 and "firststart" in failed.stderr, failed.stderr[-2000:]
+    assert stack.wait_exited("firststart") == 3
+    log = stack.logs("firststart")
+    assert "test-upgrade: failing on purpose" in log
+    assert (f"init: 10-test-upgrade.sh failed with exit code 3; first start stopped; the data "
+            f"stays at version {PREV_VERSION} and its backup {ARCHIVE} is kept in the backups "
+            f"volume. Run {UPGRADE} again to resume once the cause is fixed, or restore that "
+            f"backup with version {PREV_VERSION} (docs/backup.md, \"Upgrades\")") in log
+    now = state(stack)
+    assert now["version"] == f"{PREV_VERSION}\n"
+    assert list(now["pre-upgrade"]) == [PREV_VERSION]
+    assert now["witness"] == ["test-upgrade backed-up"]
+    assert now["markers"] == []
+    assert archives(stack) == [ARCHIVE]
+    running = states(stack)
+    for service in AFTER_FIRSTSTART:
+        assert running.get(service) in (None, "created"), (service, running)
+
+    stack.seed("state", "rm -f /state/test-migrations/fail")
+    resumed = stack.upgrade()
+    assert resumed.returncode == 0, resumed.stderr[-3000:]
+    assert stack.wait_exited("firststart") == 0
+    now = state(stack)
+    assert now["version"] == f"{dev_version()}\n"
+    assert now["witness"] == ["test-upgrade backed-up", "test-upgrade backed-up", "test-after"]
+    assert now["markers"] == ["test-after.done", "test-upgrade.done"]
+    assert archives(stack) == [ARCHIVE]
+    assert (f"the data of version {PREV_VERSION} was backed up for this upgrade already, as "
+            f"{ARCHIVE}") in profiled_logs(stack, "pre-upgrade-begin")
+    assert "init: migrations complete (2 migrations: 2 run, 0 skipped)" in stack.logs("firststart")
+    stack.wait_healthy()
+    assert read_kept(stack) == "kept across versions\n"
+
+
+def snapshot(stack) -> dict[str, dict]:
+    return {volume: json.loads(stack.read_volume(volume, user, HASH_VOLUME))
+            for volume, user in VOLUME_OWNERS.items()}
+
+
+def test_downgrade_refused_and_data_untouched(stack_factory, previous_image):
+    """Review Focus 3. The data of this build, started with the previous (older) init
+    image: init refuses before it touches anything, with one line naming both versions
+    and what to do, and nothing else starts, because everything waits for init. Every
+    volume is as it was, byte for byte, and this build starts on it again."""
+    stack = stack_factory()
+    stack.wait_healthy()
+    stack.seed_work(KEEP)
+    assert state(stack)["version"] == f"{dev_version()}\n"
+    stop(stack)
+    before = snapshot(stack)
+
+    stack.env["BP_INIT_IMAGE"] = previous_image
+    down = stack.compose(*up_args())
+    assert down.returncode != 0 and "init" in down.stderr, down.stderr[-2000:]
+    assert stack.wait_exited("init") == 7
+    assert stack.logs("init").splitlines() == [
+        f"init: the data of this install was written by version {dev_version()}, which is "
+        f"newer than this image ({PREV_VERSION}); nothing was changed and nothing else starts. "
+        f"Start it with version {dev_version()} or later, or restore into fresh volumes a "
+        f"backup that version {PREV_VERSION} wrote (docs/backup.md, \"Upgrades\")"]
+    rows = stack.ps()
+    assert [r.get("Service") for r in rows if r.get("State") == "running"] == [], rows
+    assert {r.get("Service") for r in rows if r.get("State") == "exited"} == {"init"}, rows
+    assert snapshot(stack) == before
+
+    stop(stack)
+    stack.env["BP_INIT_IMAGE"] = dev_images()["BP_INIT_IMAGE"]
+    stack.up()
+    stack.wait_healthy()
+    assert read_kept(stack) == "kept across versions\n"
+    assert state(stack)["version"] == f"{dev_version()}\n"

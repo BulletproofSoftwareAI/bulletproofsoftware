@@ -43,6 +43,8 @@ SERVICE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 FRONT_SERVICE = "front"
 # The compose profile of bp backup, bp restore and bp doctor (Task 8.2).
 TOOLS_PROFILE = "tools"
+# The compose profile of the upgrade command (Task 8.1): the backup before the migrations.
+UPGRADE_PROFILE = "upgrade"
 FRONT_PORT = 8080
 DEV_ENV_FILE = "dev.env"
 OWN_IMAGE_VARS = ("BP_INIT_IMAGE", "BP_PYTHON_SERVICES_IMAGE", "BP_NODE_SERVICES_IMAGE",
@@ -372,11 +374,20 @@ def seed_command(project: str, image: str, script: str, suffix: str | None = Non
             "--entrypoint", "/bin/sh", image, "-c", script]
 
 
-def down_args(tools: bool = False) -> list[str]:
+def down_args(tools: bool = False, upgrade: bool = False) -> list[str]:
     """Arguments of ``docker compose`` that remove the project: containers, volumes,
-    networks. With ``tools``, the tools profile's containers too (Task 8.2)."""
+    networks. With ``tools``, the tools profile's containers too (Task 8.2); with
+    ``upgrade``, the upgrade profile's (Task 8.1)."""
     profile = ["--profile", TOOLS_PROFILE] if tools else []
+    profile += ["--profile", UPGRADE_PROFILE] if upgrade else []
     return [*profile, "down", "-v", "--remove-orphans"]
+
+
+def upgrade_args() -> list[str]:
+    """Arguments of ``docker compose`` for the upgrade command as the owner runs it
+    (docs/backup.md, "Upgrades"): the whole stack with the profile upgrade, never built
+    and never pulled."""
+    return ["--profile", UPGRADE_PROFILE, "up", "-d", "--no-build", "--pull", "never"]
 
 
 def tool_args(service: str, args: tuple[str, ...] | list[str] = ()) -> list[str]:
@@ -533,6 +544,8 @@ class Stack:
     # Task 8.2: set on the instance by tool(); down and wait_healthy then count the tools
     # profile in. A class attribute, so a stack that never runs a tool is as it was.
     _tools_used = False
+    # Task 8.1: the same for the upgrade profile, set by upgrade().
+    _upgrade_used = False
 
     def __init__(self, project: str, *, root: Path = REPO_ROOT,
                  extra_files: tuple[Path, ...] | list[Path] = (),
@@ -582,14 +595,20 @@ class Stack:
         # fails at once instead of starting a download.
         self.compose(*up_args(services), check=True)
 
+    def upgrade(self) -> subprocess.CompletedProcess:
+        """The upgrade command (Task 8.1, ``upgrade_args``); the finished process, which the
+        test reads: a refused or failed upgrade makes compose exit non-zero."""
+        self._upgrade_used = True
+        self._front = None
+        return self.compose(*upgrade_args())
+
     def down(self) -> subprocess.CompletedProcess:
         self._front = None
-        if self._tools_used:
-            # Task 8.2: a run of a tool leaves the exited containers of the one-shots it
-            # depends on, and they hold the volumes until they are removed. Compose leaves
-            # a profiled service's container alone unless its profile is named.
-            return self.compose(*down_args(tools=True))
-        return self.compose(*down_args())
+        # Task 8.2: a run of a tool leaves the exited containers of the one-shots it
+        # depends on, and they hold the volumes until they are removed. Compose leaves a
+        # profiled service's container alone unless its profile is named (Task 8.1: the
+        # upgrade profile's one-shots too).
+        return self.compose(*down_args(tools=self._tools_used, upgrade=self._upgrade_used))
 
     def leftovers(self) -> list[str]:
         """Containers, volumes and networks still carrying this project's name or label."""
@@ -621,6 +640,11 @@ class Stack:
     def tool_services(self) -> frozenset[str]:
         """The services only the tools profile has (Task 8.2)."""
         return frozenset(self.config(TOOLS_PROFILE)["services"]) - frozenset(
+            self.config()["services"])
+
+    def upgrade_services(self) -> frozenset[str]:
+        """The services only the upgrade profile has (Task 8.1)."""
+        return frozenset(self.config(UPGRADE_PROFILE)["services"]) - frozenset(
             self.config()["services"])
 
     def ps(self) -> list[dict]:
@@ -939,6 +963,9 @@ class Stack:
         last = "no attempt"
         config = self.config()
         tools = self.tool_services() if self._tools_used else frozenset()
+        if self._upgrade_used:
+            # Task 8.1: the upgrade command leaves its exited one-shots, as a tool does.
+            tools = tools | self.upgrade_services()
         while True:
             try:
                 status, body = self.http("/healthz")
