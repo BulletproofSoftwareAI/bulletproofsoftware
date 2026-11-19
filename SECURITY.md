@@ -146,6 +146,41 @@ Two findings were looked at again and left as they are, each for the reason give
 - Why accepted: setup must refuse an Ollama that does not answer, the light must say when the Ollama the stack depends on stops answering, and the check has to run from inside the stack to see what the stack will see.
 - What would close it: an egress rule that lets `bphome` reach only the configured address, or a separate checker container that alone is on `edge`.
 
+### From the review of the governance approvals (Task 5.2)
+
+Two review rounds (fresh Claude stage of `review-any.sh`, 2026-11-18): round 1 found one Medium and seven Low, all fixed; round 2 found no High, one Medium and five Low. The round-2 Medium and two Lows were fixed after the round, with tests (marked "fixed"); the others are accepted here.
+
+**Fixed after round 2: a deeply nested request file took the overview down.**
+
+- File: `home/bphome/approvals.py`, `_parse`.
+- The limit was: a request file nested deeply enough makes `json.loads` raise `RecursionError`, which escaped every listing, so `/`, `/approvals` and `/approvals/events` would answer 500 while the file was there. Measured 2026-11-18: Python 3.11 raises it for 64 KiB of `[`; Python 3.14, the image's, raises `JSONDecodeError` for that and `RecursionError` only for about 300,000 levels, beyond the 64 KiB cap, so the shipped build was not reachable. The error is now caught and the file skipped like any unreadable request (`test_deeply_nested_request_is_skipped_not_raised` injects the error).
+
+**A decision is not replaced only because the app checks first.**
+
+- File: `home/bphome/approvals.py`, `decide` (`os.rename`).
+- The limit: the rename would replace an existing decision; "never replaced" rests on the existence check under an in-process lock, with one uvicorn worker.
+- Why accepted: the home app runs one worker and is the decisions directory's only writer.
+- What would close it: publishing with `os.link` (fails if the decision exists) and unlinking the temporary name.
+
+**The audit log can show a decision that was not made.**
+
+- File: `home/bphome/app.py` (`decide`), `home/bphome/approvals.py`.
+- The limit: the decision's line is written before the decision is published. If bphome is killed between the two, or the rename fails and the `approval-not-saved` line cannot be written either, `audit.log` holds `approval-approve` or `approval-deny` for a decision that does not exist. (The accepted stdout case, a line that reached the container's log while the file append failed, is the same kind.)
+- Why accepted: it fails safe: with no decision file the hook denies when the request expires. The opposite order would let a decision take effect with no line at all.
+- What would close it: a second line after publishing ("published"), so that a decision line without it reads as not made.
+
+**Each open approvals page polls the requests directory.**
+
+- File: `home/bphome/approvals.py` (`pending`), `home/bphome/app.py` (`approval_events`).
+- The limit: every open event stream lists the requests every 2 s, reading up to 4 MiB (`MAX_LISTING_BYTES`) and parsing up to 50 files; there is no cap on the number of open streams.
+- Why accepted: each listing is bounded and the home app is for one admin; this is load, not a hang.
+- What would close it: one shared poller, or a listing cached by the directory's change time.
+
+**Fixed after round 2: the real audit failure path had no test; the README said more than this build does.**
+
+- Files: `tests/unit/test_bphome_approvals.py` (`test_audit_store_failure_leaves_no_decision_and_answers_503`), `README.md`.
+- The README now says the list needs the workspace's side (its requests volume mounted in `bphome`, and the approver config), which another task adds.
+
 ## Known limitations (release pipeline, Milestone 9)
 
 From the second and last independent review of `build/release.sh` (pull request 46, 2026-11-18). Seven of its nine findings were fixed in the follow-up pull request (branch `task/9-release-followups`): `.` and `..` in the patterns and key paths, `.gitleaksignore` at a scan root, the release lookup (now a listing of every release, drafts included, that stops on any error), the work folder's owner and mode, the assertion that could not fail, the owner's steps after the script, and the attestation manifests (the images are built with `--provenance=false --sbom=false`). The other two were fixed in part and remain below; nothing has been published with this script, and each must be accepted by the owner before the first release.

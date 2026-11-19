@@ -68,6 +68,26 @@ def home_routes() -> list[str]:
     return [p for p in paths if not p.endswith("*")] + ["/healthz"]
 
 
+# Task 5.2: the approvals list (home/bphome/app.py EVENTS_PATH), one of the gate's @home
+# paths. It is server-sent events, not a page: a GET without "Accept: text/event-stream"
+# gets the list once as one event and the answer ends.
+EVENTS_PATH = "/approvals/events"
+
+
+def assert_opened(path: str, status: int, headers: list[tuple[str, str]], body: str) -> None:
+    """PATH, asked with the session after setup, answers as it does when it is open: a page
+    (200, HTML), or for EVENTS_PATH the pending list (200, text/event-stream)."""
+    if path == EVENTS_PATH:
+        ctype = {k.lower(): v for k, v in headers}.get("content-type", "")
+        assert status == 200 and ctype.startswith("text/event-stream"), (path, status, ctype)
+        # One event, its data a JSON list (the pending requests), and nothing else.
+        head, _, data = body.partition("\ndata: ")
+        assert head == "event: pending" and data.endswith("\n\n"), (path, body[:200])
+        assert isinstance(json.loads(data), list), (path, body[:200])
+    else:
+        assert status == 200 and "<html" in body.lower(), (path, status)
+
+
 def parse_lights(html: str) -> dict[str, dict[str, str]]:
     out = {}
     for name, state, body in LIGHT.findall(html):
@@ -242,9 +262,10 @@ def test_bphome_runs_under_its_gateway_as_7108(stack):
     assert (proc.returncode, proc.stdout.split()) == (0, ["bphome"]), proc
     mounts = sorted((m["Destination"], m["RW"]) for m in
                     json.loads(inspect(stack, "bphome", "{{json .Mounts}}")))
-    # Its data (the admin record, Task 3.1) is the one mount it can write.
-    assert mounts == [("/data/bphome", True), ("/secrets/bphome", False),
-                      ("/state/firststart", False)], mounts
+    # Its data (the admin record, Task 3.1) and the approval decisions it writes (Task 5.2,
+    # compose.yaml's approval-decisions volume, 7108 7108 0750) are the mounts it can write.
+    assert mounts == [("/data/approvals/decisions", True), ("/data/bphome", True),
+                      ("/secrets/bphome", False), ("/state/firststart", False)], mounts
     proc = stack.exec("bphome", ["stat", "-c", "%u %g %a", "/data/bphome", "/data/bphome/admin.json"])
     assert proc.stdout.split("\n")[:2] == ["7108 7108 700", "7108 7108 400"], proc
     # The home app listens on loopback only (8001 = 1F41); the gateway's relay (8180 =

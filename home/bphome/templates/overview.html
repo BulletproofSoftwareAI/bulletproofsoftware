@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% block head %}<script src="/static/approvals.js" defer></script>{% endblock %}
 {% block main %}
 {% include "band.html" %}
 <div class="grid">
@@ -15,7 +16,13 @@
 {% else %}
 <section class="panel {{ span }}" data-panel="{{ key }}">
 <header><span class="dot" data-state="none" aria-hidden="true"></span><h2>{{ heading }}</h2>{% if key in opens %}<a class="open" href="{{ opens[key] }}" aria-label="Open {{ heading }}">Open</a>{% endif %}</header>
+{% if key == "needs-you" %}
+{% set none_word = word %}
+{% set none_line = line %}
+{% include "approvals_list.html" %}
+{% else %}
 <div class="empty"><span class="word" data-state="none">{{ word }}</span><p>{{ line }}</p></div>
+{% endif %}
 </section>
 {% endif %}
 {% endfor %}
