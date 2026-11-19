@@ -301,3 +301,11 @@ None is High. By the review rules each is recorded here, and the first two are f
 - **Low.** `written_by` in an archive's manifest is not authenticated: a hand-edited manifest can claim this release wrote any older archive. The archive comes from the owner, so this is not a privilege boundary, but the restore's message says more than it proves.
 - **Low.** On older data `pre-init` needs only the read-only `/state` mount, yet it has init's mounts and groups (the whole `secrets` volume read-write, 15 groups).
 - **Low, unconfirmed.** A container whose image and settings did not change between releases (a pinned store) is not recreated by `up`; it keeps running and writing while `pre-init` and the backup run. Follow-up: say `docker compose down` before the upgrade command in "Upgrades", or test that it is not needed.
+
+### From the review of the merge of Task 8.2's new head into Task 8.1 (7e7b2d1)
+
+The review passed. These Low findings stay open:
+
+- **Low (tests).** The test harness's `compose_verb` skips only leading `--profile <name>` pairs written as two words. A `--profile=upgrade` written as one word, or another global option before the verb (`--progress`, `--ansi`, `--parallel`, `--env-file`, `-f`), is read as the verb, and the command then runs without the explicit test subnets. No current caller does this.
+- **Low (docs).** The claude-install comment in compose.yaml says init gives the empty claude-code volume its owner. pre-init mounts it first on a fresh install. The result is the same, because both images pre-create the folder with that owner.
+- **Low (tests).** The stack-18 half of `test_the_upgrade_command_is_addressed_as_up_is` passes without the fix too. Only its fresh-project half tests the fix.
