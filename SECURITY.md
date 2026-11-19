@@ -192,3 +192,21 @@ The review passed with no High and no Medium finding. The Low and unconfirmed it
 - **Unconfirmed.** Restore phase two now runs after pull request 39's first-start steps. Those steps create the `memory` database with its extensions and an empty Qdrant collection. Reading the code, the freshness checks still pass. Whether a restore that was killed and run again still finds the targets fresh has not been run.
 - **Unconfirmed.** The four new SQLite rows (metrics-engine, runtime-security, compliance, memory) are read on a read-only mount. Some of them keep their database in WAL mode. Whether SQLite opens these live databases read-only there has not been run. If it cannot, the backup stops and names the file.
 - **Low (not security).** The docstring of `tests/build/test_check_images_lock.py` says "the four variables"; there are five.
+
+## Upgrades (Task 8.1)
+
+The upgrade command and what it prints are in [docs/backup.md](docs/backup.md), "Upgrades". The choices behind these entries were made autonomously on 2026-11-19 and are pending the owner's review (`docs/plan.md`, the note under Task 8.1).
+
+**Every upgrade command runs the backup's one-shots, with the backup's mounts.** (Owner to confirm.)
+
+- File: `compose.yaml`, the profile `upgrade`; `tests/unit/test_compose_config.py` (`VOLUME_WRITER_EXCEPTIONS`); `tests/unit/test_backup_compose.py` (`SECRET_MOUNTS`).
+- The limit: `docker compose --profile upgrade up -d` starts twelve one-shots each time, also when there is nothing to upgrade. They are the `backup-<row>` blocks of the tools profile under other names, so the entries above, "During a backup or a restore, the one-shots share one staging folder" and "The tools mount more than a service does", hold for them as well: `pre-upgrade-init` mounts the whole `secrets` volume read-only as user 7000, `pre-upgrade-postgres` reads the Postgres superuser's password, `pre-upgrade-qdrant` reads first start's copy of Qdrant's key, and all of them carry group 7020 and share `/backups/.staging`. When the data is not older than the images, they open a run with nothing to do and end without reading their volumes. One more: `pre-upgrade` writes the `state` volume (the record `/state/pre-upgrade/<old>`), as user 7000, the volume's owner; it is the only writer of that volume beside `firststart`.
+- Why accepted: a migration must not run on data that was not backed up first, and the backup needs what `bp backup` needs, without the owner at the keyboard. A plain `docker compose up -d` never starts these one-shots, and no long-running service gains a mount or a group.
+- What would close it: a compose condition that starts the exporters only when the data is older. Compose has none, so the one-shots run and decide for themselves.
+
+**The downgrade check relies on the state volume.**
+
+- File: `images/init/rootfs/opt/bp/bin/init`; `images/init/rootfs/opt/bp/lib/bpbackup/upgrade.py`.
+- The limit: `init` knows the version of the data only from `/state/version`. If the `state` volume is removed or replaced and the other volumes are kept, the data has no version. First start then takes it for a new install: it marks every migration done without running it and records its own version, whatever release wrote the data. An older release would then start on newer data, and a newer one would skip the migrations. `bp restore` refuses an archive of another version. Files copied into the volumes by hand are not checked.
+- Why accepted: the stores hold no version of their own that every release can read, and the state volume is where first start already keeps what it has done.
+- What would close it: a version written into each store and volume as well (a Postgres table, a Qdrant collection, a file per volume), compared with `/state/version` on every start.
