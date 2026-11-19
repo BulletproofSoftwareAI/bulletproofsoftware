@@ -545,8 +545,9 @@ def test_a_binary_entry_has_no_noarch_file(tmp_path):
 
 def test_the_repo_lock_is_valid_and_cooled():
     data = fv.load(LOCK)
+    # Task 2.2: better-sqlite3's prebuilt binding, for memory (one file per architecture).
     assert set(data) == {"s6-overlay", "go", "plex-sans", "plex-sans-condensed", "ttyd", "xterm",
-                         "xterm-addon-fit"}
+                         "xterm-addon-fit", "better-sqlite3"}
     for name, entry in data.items():
         published = dt.date.fromisoformat(entry["published"])
         pinned = dt.date.fromisoformat(entry["pinned"])
@@ -602,3 +603,50 @@ def test_the_repo_lock_is_valid_and_cooled():
         assert entry["source"] == f"https://www.npmjs.com/package/@xterm/{package}/v/{version}"
     for name in ("ttyd", "xterm", "xterm-addon-fit"):
         assert data[name]["pinned"] == "2026-11-18", name
+
+
+# --- the optional size of a file (Task 2.2: better-sqlite3's release assets) -------------
+
+
+def sized_lock(tmp_path: Path, blobs: dict[str, bytes], sizes: dict[str, object]) -> Path:
+    lock = write_lock(tmp_path, blobs)
+    text = lock.read_text()
+    for key, size in sizes.items():
+        anchor = f'tool-{key}.tar.gz"\n'
+        text = text.replace(anchor, anchor + f"size = {size}\n")
+    lock.write_text(text)
+    return lock
+
+
+def test_a_file_with_a_size_must_be_exactly_that_long(tmp_path):
+    blobs = {"amd64": tarball({"bin/x": b"amd"}), "arm64": tarball({"bin/x": b"arm"})}
+    lock = sized_lock(tmp_path, blobs, {k: len(v) for k, v in blobs.items()})
+    assert fv.fetch(lock, "tool", "arm64", tmp_path / "ok", None, get=getter(blobs)) == ["bin/x"]
+    lock = sized_lock(tmp_path, blobs, {"amd64": len(blobs["amd64"]), "arm64": len(blobs["arm64"]) + 1})
+    dest = tmp_path / "out"
+    with pytest.raises(fv.FetchError, match="bytes, the lock says"):
+        fv.fetch(lock, "tool", "arm64", dest, None, get=getter(blobs))
+    assert not dest.exists()
+
+
+@pytest.mark.parametrize("size", ["0", "-5", '"12"', "1.5", "true"])
+def test_a_size_is_a_positive_whole_number(tmp_path, size):
+    blobs = {"amd64": tarball({"bin/x": b"amd"}), "arm64": tarball({"bin/x": b"arm"})}
+    with pytest.raises(fv.LockError, match="size must be a positive whole number of bytes"):
+        fv.load(sized_lock(tmp_path, blobs, {"arm64": size}))
+
+
+def test_the_better_sqlite3_pin_is_the_glibc_node_147_release_asset():
+    """Task 2.2 (conductor's ruling): better-sqlite3's own prebuilt binding, v12.11.1 for Node
+    ABI 147 on glibc Linux, one sized and hashed asset per architecture."""
+    entry = fv.load(LOCK)["better-sqlite3"]
+    assert (entry["version"], entry["rule"], entry["license"]) == ("12.11.1", "cooled", "MIT")
+    assert entry["source"] == "https://github.com/WiseLibs/better-sqlite3/releases/tag/v12.11.1"
+    names = {"arm64": "linux-arm64", "amd64": "linux-x64"}
+    assert set(entry["files"]) == set(names)
+    for arch, f in entry["files"].items():
+        assert f["url"] == ("https://github.com/WiseLibs/better-sqlite3/releases/download/v12.11.1/"
+                            f"better-sqlite3-v12.11.1-node-v147-{names[arch]}.tar.gz"), arch
+        assert isinstance(f["size"], int) and f["size"] > 0, arch
+    assert entry["files"]["arm64"]["size"] == 1074678
+    assert entry["files"]["amd64"]["size"] == 1114012

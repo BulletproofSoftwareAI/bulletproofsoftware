@@ -45,7 +45,8 @@ Endpoint. The passwords go only to the stack's own Postgres, postgres:5432 (ENDP
 a constant): nothing in the environment can point them elsewhere.
 
 Environment: BP_SECRET (default /opt/bp/lib/secret; the helper's own variables pass
-through).
+through). The resolver's own variables (RESOLVER) are removed first, so they choose
+neither where postgres resolves nor anything the helper does.
 
 Output: one line on stderr. Exit codes: 0 done (or, for --check, bp_health logs in and
 matches CLAUSE); 1 Postgres refused or could not be reached, or (--check) the role
@@ -73,6 +74,9 @@ CLAUSE = ("LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOB
           "CONNECTION LIMIT 4")
 # The only place either password is ever sent: the compose service on the internal network.
 ENDPOINT = ("postgres", 5432)
+# The C resolver's (glibc) own variables, which could resolve the name postgres to another host:
+# cleared before anything else, so neither the lookup nor the reader sees them.
+RESOLVER = ("LOCALDOMAIN", "RES_OPTIONS", "HOSTALIASES", "RESOLV_HOST_CONF")
 # CLAUSE's keywords and the pg_roles column each one sets; CONNECTION LIMIT <n> sets
 # rolconnlimit. expected_attributes() reads CLAUSE through this table, so the check and
 # the statements share one source.
@@ -329,6 +333,8 @@ def check() -> int:
 
 
 def main(argv: list[str]) -> int:
+    for name in RESOLVER:
+        os.environ.pop(name, None)
     if argv not in ([], ["--check"]):
         say("usage: pg-health-role [--check]")
         return 2

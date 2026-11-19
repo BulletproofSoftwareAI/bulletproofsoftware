@@ -1,0 +1,189 @@
+#!/usr/bin/python3 -I
+"""memory-setup: memory's store setup, the one-shot (Task 2.2, M6).
+
+The entrypoint of the memory-setup container (compose, `restart: "no"`), which runs after
+init, once Postgres and Qdrant are healthy and firststart has completed (step
+30-memory-postgres made role and database `memory`), and before memory. As user
+memory-setup (7502, the image's one-shots table), with only its own secrets directory,
+/secrets/memory-setup: init's copies of memory's Postgres password (memory-pg-password) and
+Qdrant's API key (qdrant-api-key). It never holds the governance key.
+
+For postgres, then qdrant, it runs memory's initialiser (`bulletproof-memory-init`,
+dist/store-init.js of memory v1.1.20; docs/ADMINISTRATOR.md "Initialising the stores without
+bash"):
+  1. `<store> --check` (catalog reads only): 0, the store is set up and is not applied
+     again; 1, something is missing: go on; any other status stops the run with it;
+  2. `<store>`, the apply (idempotent, one transaction per SQL file under an advisory lock),
+     which must exit 0;
+  3. `<store> --check` again, which must exit 0.
+So a run killed at any point is resumed by the next `up`, and memory, whose data/check runs
+the same --check for both stores, stays red until this has completed.
+
+Retry: a step whose initialiser exits 3 (a store failed or is unreachable: on a loaded
+machine, often only for a moment; the stores were healthy before this started) is run again,
+up to ATTEMPTS times in all, after PAUSES_S between them, and only within the step's own time
+limit (CHECK_TIMEOUT_S, APPLY_TIMEOUT_S), which covers every attempt and pause. That is safe
+because every step is: --check only reads, and the apply skips what exists and commits or
+rolls back each file whole. Any other status, a step that runs out of time, and an
+initialiser that cannot be started are final at once. Each retry is one line: the store, the
+step, the attempt and the status. The secrets are read once, before any store.
+
+Credentials: each is read first through /opt/bp/lib/secret (the stack's one reader and its
+placeholder list; it must also be one base64url key), then handed to the initialiser only as
+<NAME>_FILE, the path the reader checked: never a value in an argv, an environment or a log.
+Each run gets only its own store's file.
+
+Fixed destinations (owner ruling): the initialiser, the interpreter, the reader and every
+endpoint are constants, and each Node process gets an environment built only from them
+(BPM_INIT_ALLOWED_HOSTS=postgres,qdrant: memory refuses any other host before it reads a
+file). Nothing of this process's environment is passed on, so no proxy, resolver,
+NODE_OPTIONS or endpoint variable can move a credential or load other code; the reader runs
+with PATH alone, so no BP_* variable chooses its root, its placeholder list or its Python.
+
+Output: this launcher's own lines and the initialiser's, which name objects and exit codes,
+never a backend's text or a credential. Exit status: 0 both stores set up; 1 a secret is not
+usable, or a store is still incomplete after its apply; otherwise the initialiser's own (2 a
+configuration refusal, 3 a store failed or is unreachable on every attempt, a step ran out of
+time, or the initialiser could not be started).
+"""
+
+from __future__ import annotations
+
+import re
+import subprocess
+import sys
+import time
+
+HELPER = "/opt/bp/lib/secret"
+NODE = "/usr/bin/node"
+INIT = "/opt/bp/memory/dist/store-init.js"
+SECRETS = "/secrets/memory-setup"
+SERVICE = "memory-setup"
+KEY_SHAPE = re.compile(r"[A-Za-z0-9_-]{43,}")
+HELPER_ENV = {"PATH": "/usr/bin:/bin"}
+BASE_ENV = {
+    "PATH": "/usr/bin:/bin",
+    "HOME": "/nonexistent",
+    "NODE_ENV": "production",
+    "BPM_INIT_ALLOWED_HOSTS": "postgres,qdrant",
+    "QDRANT_URL": "http://qdrant:6333",
+    "CLAUDE_MEMORY_PG_HOST": "postgres",
+    "CLAUDE_MEMORY_PG_PORT": "5432",
+    "CLAUDE_MEMORY_PG_USER": "memory",
+    "CLAUDE_MEMORY_PG_DB": "memory",
+}
+# store: (its secret in SECRETS, the variable memory reads it from, BPM_REQUIRED_VARS)
+STORES = {
+    "postgres": ("memory-pg-password", "CLAUDE_MEMORY_PG_PASSWORD",
+                 "CLAUDE_MEMORY_PG_PASSWORD CLAUDE_MEMORY_PG_USER CLAUDE_MEMORY_PG_DB"),
+    "qdrant": ("qdrant-api-key", "QDRANT_API_KEY", "QDRANT_API_KEY"),
+}
+CHECK_TIMEOUT_S = 120
+APPLY_TIMEOUT_S = 900
+# A step whose initialiser exits 3 runs at most ATTEMPTS times, PAUSES_S apart: 30 s of
+# pauses, a quarter of a check's limit, so four quick failures (the initialiser's own limits
+# are 10 s to connect to Postgres, 15 s per Qdrant request) still fit inside it.
+STORE_ERROR = 3
+ATTEMPTS = 5
+PAUSES_S = (2, 4, 8, 16)
+# The pause between attempts and the clock of a step's time limit.
+PAUSE = time.sleep
+CLOCK = time.monotonic
+
+
+def say(msg: str) -> None:
+    print(f"{SERVICE}: {msg}", flush=True)
+
+
+def fail(msg: str) -> None:
+    print(f"{SERVICE}: {msg}", file=sys.stderr, flush=True)
+
+
+def usable(name: str) -> bool:
+    """True when the reader returns one base64url key for SECRETS/<name>; the value is
+    dropped at once (memory reads the file itself)."""
+    try:
+        proc = subprocess.run([HELPER, SERVICE, name], capture_output=True, text=True,
+                              timeout=15, stdin=subprocess.DEVNULL, env=HELPER_ENV)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        fail(f"cannot run the secret helper: {exc.__class__.__name__}")
+        return False
+    if proc.returncode != 0:
+        reason = (proc.stderr.strip().splitlines() or [f"exit code {proc.returncode}"])[0]
+        fail(f"the {SERVICE} {name} secret is not usable: {reason}")
+        return False
+    if not KEY_SHAPE.fullmatch(proc.stdout.strip()):
+        fail(f"the {SERVICE} {name} secret is not usable: not one base64url key")
+        return False
+    return True
+
+
+def store_env(store: str) -> dict[str, str]:
+    secret, variable, required = STORES[store]
+    return {**BASE_ENV, f"{variable}_FILE": f"{SECRETS}/{secret}", "BPM_REQUIRED_VARS": required}
+
+
+def run_initialiser(store: str, check: bool, timeout: float) -> int | None:
+    """The initialiser's exit status; None when it did not finish within `timeout` or could
+    not be started (reported here, never retried)."""
+    argv = [NODE, INIT, store] + (["--check"] if check else [])
+    try:
+        return subprocess.run(argv, stdin=subprocess.DEVNULL, env=store_env(store),
+                              timeout=timeout).returncode
+    except subprocess.TimeoutExpired:
+        fail(f"{store}: the initialiser did not finish in time")
+        return None
+    except OSError as exc:
+        fail(f"{store}: cannot run the initialiser: {exc.__class__.__name__}")
+        return None
+
+
+def initialise(store: str, check: bool, step: str) -> int:
+    """One step (`step` names it in a retry line): its status, after up to ATTEMPTS runs
+    when the initialiser exits STORE_ERROR, all within the step's one time limit."""
+    deadline = CLOCK() + (CHECK_TIMEOUT_S if check else APPLY_TIMEOUT_S)
+    attempt = 1
+    while True:
+        rc = run_initialiser(store, check, deadline - CLOCK())
+        if rc is None:
+            return STORE_ERROR
+        if rc != STORE_ERROR or attempt == ATTEMPTS:
+            return rc
+        pause = PAUSES_S[attempt - 1]
+        tried = f"{store}: {step} exited {rc} (attempt {attempt} of {ATTEMPTS})"
+        if CLOCK() + pause >= deadline:
+            fail(f"{tried}; no time is left in this step to try again")
+            return rc
+        fail(f"{tried}; trying again in {pause} s")
+        PAUSE(pause)
+        attempt += 1
+
+
+def main() -> int:
+    for secret, _, _ in STORES.values():
+        if not usable(secret):
+            return 1
+    for store in STORES:
+        rc = initialise(store, check=True, step="the check before the run")
+        if rc == 0:
+            say(f"{store}: already set up")
+            continue
+        if rc != 1:
+            fail(f"{store}: the check before the run exited {rc}; nothing was applied")
+            return rc
+        say(f"{store}: setting up")
+        rc = initialise(store, check=False, step="the run")
+        if rc != 0:
+            fail(f"{store}: the initialiser exited {rc}")
+            return rc
+        rc = initialise(store, check=True, step="the check after the run")
+        if rc != 0:
+            fail(f"{store}: still incomplete after the run (the check exited {rc})")
+            return rc
+        say(f"{store}: set up")
+    say("done: postgres and qdrant are set up")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

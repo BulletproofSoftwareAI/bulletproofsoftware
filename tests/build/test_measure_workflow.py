@@ -166,6 +166,21 @@ def test_stages_builds_measures_and_reports_in_order():
     assert begin < script.index('cat "$RUNNER_TEMP/measure.json"') < end
 
 
+def test_every_built_component_is_staged_before_the_build():
+    """Each component with a build/components/NAME.files is in a role image, so the
+    measurement stages it at its lock commit before the compose build (Task 2.5 added
+    metrics-engine)."""
+    names = sorted(p.name.removesuffix(".files")
+                   for p in (REPO_ROOT / "build" / "components").glob("*.files"))
+    assert "event-router" in names and "metrics-engine" in names
+    joined = "\n".join(steps(text()))
+    build = joined.index("docker compose --env-file dev.env build")
+    for name in names:
+        line = f"python -I build/stage_component.py {name}\n"
+        assert joined.count(line) == 1, name
+        assert joined.index(line) < build, name
+
+
 def test_outputs_stay_out_of_the_checkout():
     measure = next(s for s in steps(text()) if MEASURE_CALL in s)
     assert '--json "$RUNNER_TEMP/measure.json"' in measure

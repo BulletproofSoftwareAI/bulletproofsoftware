@@ -338,7 +338,7 @@ def test_workspace_runs_one_child_under_the_gateway(stack):
     settings = json.loads(stack.exec(SERVICE, ["cat", "/data/claude/settings.json"], user="7400").stdout)
     seed = json.loads(stack.exec(SERVICE, ["cat", "/opt/bp/claude-seed/settings.json"], user="7400").stdout)
     assert set(seed) <= set(settings), (sorted(seed), sorted(settings))
-    assert stack.http("/healthz") == healthz_answer(11)
+    assert stack.http("/healthz") == healthz_answer(18)
 
 
 def test_workspace_reaches_front_only_as_an_unauthenticated_client(stack):

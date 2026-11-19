@@ -7,6 +7,12 @@ result. These tests run offline: the installer is driven with a fake `apk`
 (BP_APK) whose `update` writes an APKINDEX fixture (BP_APK_INDEX_DIR) and a fake
 `python3` on PATH. The real index check runs in every image build
 (tests/container/test_images.py and the compose builds).
+
+build/wolfi-node.lock (Task 2.2) is the Node 26 runtime of the -node-services role image,
+a further lock on top of build/wolfi-python.lock: the owner's ruling (plan Revision 8,
+answer 3) puts the stack's one Python in the Node image too, so the Node lock carries only
+what Node adds and the installer checks `node --version` when a lock pins nodejs-26 (a
+fake `node` on PATH here).
 """
 
 from __future__ import annotations
@@ -24,6 +30,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LOCK = REPO_ROOT / "build" / "wolfi-python.lock"
 SCRIPT = REPO_ROOT / "build" / "install_wolfi_python.sh"
+NODE_LOCK = REPO_ROOT / "build" / "wolfi-node.lock"
 LINE = re.compile(r"^(?P<name>[a-z0-9.+_-]+)=(?P<ver>[A-Za-z0-9._+-]+-r[0-9]+) "
                   r"(?P<rule>cooled|security) built=(?P<built>\d{4}-\d{2}-\d{2})"
                   r"(?: fixes=(?P<fixes>CVE-[0-9]+-[0-9]+(?:,CVE-[0-9]+-[0-9]+)*))?"
@@ -218,6 +225,13 @@ def fake(tmp_path: Path):
     py = bin_dir / "python3"
     py.write_text(f'#!/bin/sh\ncat "{state}/pyver"\n')
     py.chmod(0o755)
+    # node: answers only --version, and records that it was asked; no nodever file means
+    # there is no node (the shell's "not found", exit 127).
+    node = bin_dir / "node"
+    node.write_text(f'#!/bin/sh\n[ "$*" = "--version" ] || exit 9\n: > "{state}/node-ran"\n'
+                    f'[ -f "{state}/nodever" ] || {{ echo "node: not found" >&2; exit 127; }}\n'
+                    f'cat "{state}/nodever"\n')
+    node.chmod(0o755)
     # date(1): the installer asks only `date -u +%s`, the build time.
     date = bin_dir / "date"
     date.write_text(f'#!/bin/sh\n[ "$*" = "-u +%s" ] || exit 9\ncat "{state}/now"\n')
@@ -231,11 +245,24 @@ def fake(tmp_path: Path):
         def run(self, lock_text: str, installed: list[str], pyver: str = "Python 3.14.8",
                 add_rc: int = 0, index: list[tuple[str, str, int]] | bytes | None = INDEX,
                 update_rc: int = 0, now: str = NOW,
-                add_index: str = "keep") -> subprocess.CompletedProcess:
+                add_index: str = "keep",
+                extra: tuple[str, ...] = (),
+                nodever: str | None = "v26.12.1") -> subprocess.CompletedProcess:
             lock = tmp_path / "test.lock"
             lock.write_text(lock_text)
+            # Further locks (a role's own packages, Task 2.10), installed with the first.
+            extra_paths = []
+            for i, text in enumerate(extra, 1):
+                path = tmp_path / f"extra-{i}.lock"
+                path.write_text(text)
+                extra_paths.append(str(path))
             (state / "installed").write_text("".join(f"{p}\n" for p in installed))
             (state / "pyver").write_text(pyver + "\n")
+            for name in ("nodever", "node-ran"):
+                if (state / name).exists():
+                    (state / name).unlink()
+            if nodever is not None:
+                (state / "nodever").write_text(nodever + "\n")
             (state / "add-rc").write_text(str(add_rc))
             (state / "update-rc").write_text(str(update_rc))
             (state / "add-index").write_text(add_index)
@@ -248,14 +275,17 @@ def fake(tmp_path: Path):
                 blob.write_bytes(index if isinstance(index, bytes) else apkindex(index))
             env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "BP_APK": str(apk),
                    "BP_APK_INDEX_DIR": str(index_dir)}
-            return subprocess.run(["sh", str(SCRIPT), str(lock)], capture_output=True, text=True,
-                                  env=env, timeout=60)
+            return subprocess.run(["sh", str(SCRIPT), str(lock), *extra_paths],
+                                  capture_output=True, text=True, env=env, timeout=60)
 
         def add_args(self) -> list[str]:
             return (state / "add-args").read_text().split()
 
         def apk_ran_add(self) -> bool:
             return (state / "add-args").exists()
+
+        def node_ran(self) -> bool:
+            return (state / "node-ran").exists()
 
     return Fake()
 
@@ -598,3 +628,207 @@ def test_script_is_posix_sh_and_clean_under_shellcheck():
     proc = subprocess.run(["shellcheck", "-s", "sh", str(SCRIPT)], capture_output=True, text=True,
                           timeout=60)
     assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+# --- further locks: a role's own packages on top of the runtime (Task 2.10) ------------
+#
+# -python-services also needs WeasyPrint's Pango and fonts (docs-portal), which no other
+# role carries. They come from a second lock, build/wolfi-weasyprint.lock, given after the
+# runtime's: each lock keeps its own cutoff, and the installed set must be the union.
+
+EXTRA = ("cutoff=2026-11-01\n"
+         "pango=1.58.2-r1 cooled built=2026-08-29\n"
+         "harfbuzz=15.0.0-r3 cooled built=2026-10-30\n")
+EXTRA_SET = ["pango-1.58.2-r1", "harfbuzz-15.0.0-r3"]
+EXTRA_INDEX = INDEX + [("pango", "1.58.2-r1", stamp("2026-08-29")),
+                       ("harfbuzz", "15.0.0-r3", stamp("2026-10-30", "08:00:00")),
+                       ("harfbuzz", "15.0.0-r4", stamp("2026-11-03"))]
+EXTRA_NOW = "2026-11-15T12:00:00"
+
+
+def test_a_further_lock_adds_its_pins_and_the_set_is_the_union(fake):
+    proc = fake.run(GOOD, GOOD_SET + EXTRA_SET, index=EXTRA_INDEX, now=EXTRA_NOW, extra=(EXTRA,))
+    assert proc.returncode == 0, proc.stderr
+    assert fake.add_args() == ["--cache-max-age", "525600", "busybox=1.38.0-r3",
+                               "python-3.14=3.14.8_git20261021-r2", "py3-pip-wheel=26.2.2-r2",
+                               "pango=1.58.2-r1", "harfbuzz=15.0.0-r3"]
+    assert proc.stdout == ("install_wolfi_python: signed APKINDEX: 5 pins and 1 rebuild_of builds "
+                           "listed with the recorded build dates (cutoff 2026-10-25, 2026-11-01)\n"
+                           "install_wolfi_python: 5 packages installed as locked; Python 3.14.8\n")
+
+
+@pytest.mark.parametrize("installed, needle", [
+    (GOOD_SET, "locked but not installed: [harfbuzz-15.0.0-r3\npango-1.58.2-r1]"),
+    (GOOD_SET + EXTRA_SET + ["cairo-1.18.6-r1"], "not in the lock: [cairo-1.18.6-r1]"),
+])
+def test_a_further_lock_must_be_installed_exactly(fake, installed, needle):
+    proc = fake.run(GOOD, installed, index=EXTRA_INDEX, now=EXTRA_NOW, extra=(EXTRA,))
+    assert proc.returncode == 1, proc.stderr
+    assert needle in proc.stderr.replace("\n]", "]"), proc.stderr
+
+
+@pytest.mark.parametrize("text, code, needle", [
+    # Each lock has its own cutoff line, first.
+    ("pango=1.58.2-r1 cooled built=2026-08-29\n", 2,
+     "line 1: the lock must start with cutoff=YYYY-MM-DD"),
+    ("cutoff=2026-11-01\n", 2, "extra-1.lock pins no package"),
+    # Its cutoff binds its own pins, not the first lock's.
+    ("cutoff=2026-11-01\nharfbuzz=15.0.0-r4 cooled built=2026-11-03\n", 2,
+     "harfbuzz 15.0.0-r4 is marked cooled but was built 2026-11-03, after the cutoff 2026-11-01"),
+    # And it must itself be 14 days before the build.
+    ("cutoff=2026-11-02\npango=1.58.2-r1 cooled built=2026-08-29\n", 2,
+     "the cutoff 2026-11-02 is less than 14 days before this build"),
+    # A package pinned in two locks is refused, whichever version.
+    ("cutoff=2026-11-01\nbusybox=1.38.0-r2 cooled built=2026-09-01\n", 2, "busybox is pinned twice"),
+    # Python belongs to the runtime lock only.
+    ("cutoff=2026-11-01\npython-3.14=3.14.8_git20261021-r2 cooled built=2026-10-23\n", 2,
+     "python-3.14 is pinned twice"),
+    # Its dates are checked against the signed index like the first lock's.
+    ("cutoff=2026-11-01\npango=1.58.2-r1 cooled built=2026-08-30\n", 1,
+     "pin pango=1.58.2-r1: the signed APKINDEX dates it 2026-08-29, the lock says 2026-08-30"),
+])
+def test_a_further_lock_follows_every_rule_on_its_own(fake, text, code, needle):
+    proc = fake.run(GOOD, GOOD_SET + EXTRA_SET, index=EXTRA_INDEX, now=EXTRA_NOW, extra=(text,))
+    assert proc.returncode == code, proc.stderr
+    assert needle in proc.stderr, proc.stderr
+    assert not fake.apk_ran_add()
+
+
+def test_a_missing_further_lock_stops_the_build(fake, tmp_path):
+    lock = tmp_path / "only.lock"
+    lock.write_text(GOOD)
+    proc = subprocess.run(["sh", str(SCRIPT), str(lock), str(tmp_path / "absent.lock")],
+                          capture_output=True, text=True, timeout=60,
+                          env={"PATH": "/usr/bin:/bin", "BP_APK": "/bin/false"})
+    assert proc.returncode == 2
+    assert f"lock {tmp_path}/absent.lock is missing or unreadable" in proc.stderr
+
+
+# --- build/wolfi-node.lock: Node 26 on top of the Python runtime (Task 2.2) ----------
+#
+# The -node-services role image installs `install_wolfi_python.sh wolfi-python.lock
+# wolfi-node.lock`: the stack's one Python (the gateway and the health checks are the
+# Python image's own files, owner's answer 3 in plan Revision 8) and Node 26 for the
+# services. The Node lock pins only what Node adds; a package is pinned in one lock only.
+
+# The nodejs-26=26.12.1-r2 closure on the pinned base, minus what wolfi-python.lock
+# already pins (read from `apk add` in a throwaway container on 2026-11-15, the build dates
+# from the signed APKINDEX of apk.cgr.dev/chainguard, the same on aarch64 and x86_64).
+NODE_ADDS = {"c-ares", "icu78-data-full", "libicu78", "libnghttp2-14", "libuv", "nodejs-26"}
+
+
+def node_rows() -> list[re.Match]:
+    return lock_rows(NODE_LOCK.read_text())
+
+
+def test_node_lock_rows_follow_the_cooldown_rules():
+    text = NODE_LOCK.read_text()
+    rows = node_rows()
+    assert rule_problems(rows, lock_cutoff(text)) == []
+    # No exception is needed: every Node package is cooled.
+    assert [m["name"] for m in rows if m["rule"] != "cooled"] == []
+
+
+def test_node_lock_pins_node_26_on_top_of_the_python_runtime():
+    pins = {m["name"]: m["ver"] for m in node_rows()}
+    assert pins["nodejs-26"] == "26.12.1-r2"
+    assert set(pins) == NODE_ADDS
+    assert not [n for n in pins if n.startswith(("python", "py3"))], "Python belongs to its lock"
+    assert not [n for n in pins if n in ("npm", "corepack", "yarn", "pnpm")
+                or n.startswith(("npm-", "nodejs-26-npm"))], "a package manager in the runtime"
+    # One base package set for the stack: nothing the Python runtime lock pins is pinned
+    # again here (the installer refuses that too), so the shared libraries are one build.
+    assert not set(pins) & {m["name"] for m in lock_rows()}
+
+
+def test_real_node_lock_passes_the_installer_with_the_runtime_lock(fake):
+    """Both real locks against an index that lists their pins at their recorded dates
+    (the real signed index is checked by the -node-services build)."""
+    rows = lock_rows() + node_rows()
+    index = [(m["name"], m["ver"], stamp(m["built"])) for m in rows]
+    index += [(m["name"], m["rb_ver"], stamp(m["rb_built"])) for m in rows if m["rb_ver"]]
+    installed = [f"{m['name']}-{m['ver']}" for m in rows]
+    pyver = "Python " + next(m["ver"] for m in rows if m["name"] == "python-3.14").split("_")[0]
+    # The build runs when the Python lock's cutoff (2026-11-02, the libexpat1 re-pin) is 14
+    # days old, as in test_real_lock_passes_the_installer.
+    proc = fake.run(LOCK.read_text(), installed, pyver=pyver, index=index,
+                    extra=(NODE_LOCK.read_text(),), now="2026-11-16T12:00:00")
+    assert proc.returncode == 0, proc.stderr
+    assert len(fake.add_args()) == len(rows) + 2
+    assert proc.stdout.endswith(f"install_wolfi_python: {len(rows)} packages installed as "
+                                f"locked; {pyver}, node v26.12.1\n"), proc.stdout
+
+
+NODE = "cutoff=2026-10-25\nnodejs-26=26.12.1-r2 cooled built=2026-10-21\n"
+NODE_SET = GOOD_SET + ["nodejs-26-26.12.1-r2"]
+NODE_INDEX = INDEX + [("nodejs-26", "26.12.1-r2", stamp("2026-10-21", "20:31:00"))]
+
+
+def test_installer_checks_the_locked_node_version(fake):
+    proc = fake.run(GOOD, NODE_SET, index=NODE_INDEX, extra=(NODE,))
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.endswith("4 packages installed as locked; Python 3.14.8, node v26.12.1\n"), \
+        proc.stdout
+    proc = fake.run(GOOD, NODE_SET, index=NODE_INDEX, extra=(NODE,), nodever="v26.11.0")
+    assert proc.returncode == 1
+    assert "node reports 'v26.11.0', lock pins 26.12.1" in proc.stderr, proc.stderr
+    proc = fake.run(GOOD, NODE_SET, index=NODE_INDEX, extra=(NODE,), nodever=None)
+    assert proc.returncode == 1
+    assert "node does not run: node: not found" in proc.stderr, proc.stderr
+
+
+def test_node_is_not_asked_when_no_lock_pins_it(fake):
+    """A Python-only role prints exactly what it printed before, and never runs node."""
+    proc = fake.run(GOOD, GOOD_SET, nodever=None)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == INDEX_OK + "install_wolfi_python: 3 packages installed as locked; Python 3.14.8\n"
+    assert not fake.node_ran()
+
+
+def test_the_python_runtime_is_still_checked_beside_node(fake):
+    proc = fake.run(GOOD, NODE_SET, index=NODE_INDEX, extra=(NODE,), pyver="Python 3.14.7")
+    assert proc.returncode == 1
+    assert "python3 reports 'Python 3.14.7', lock pins 3.14.8" in proc.stderr, proc.stderr
+
+
+# --- build/wolfi-npm.lock: npm for the -node-services BUILDER stage only (Task 2.6) ---------
+#
+# The builder stage installs `install_wolfi_python.sh wolfi-python.lock wolfi-node.lock
+# wolfi-npm.lock` and runs `npm ci` there; the runtime stage installs the first two only, so no
+# package manager ships (tests/unit/test_node_services_image.py pins the stages).
+
+NPM_LOCK = REPO_ROOT / "build" / "wolfi-npm.lock"
+# `apk add --simulate npm-12=12.2.1-r1` on the pinned base with both runtime locks installed
+# adds exactly these (2026-11-17, linux/arm64; the same builds and dates in both indexes).
+NPM_ADDS = {"node-gyp": "13.1.0-r1", "npm-12": "12.2.1-r1"}
+
+
+def npm_rows() -> list[re.Match]:
+    return lock_rows(NPM_LOCK.read_text())
+
+
+def test_npm_lock_rows_follow_the_cooldown_rules():
+    text = NPM_LOCK.read_text()
+    rows = npm_rows()
+    assert rule_problems(rows, lock_cutoff(text)) == []
+    assert [m["name"] for m in rows if m["rule"] != "cooled"] == []
+
+
+def test_npm_lock_pins_only_npm_and_what_it_adds():
+    pins = {m["name"]: m["ver"] for m in npm_rows()}
+    assert pins == NPM_ADDS
+    # One base package set: nothing either runtime lock pins is pinned again here.
+    assert not set(pins) & ({m["name"] for m in lock_rows()} | {m["name"] for m in node_rows()})
+
+
+def test_real_npm_lock_passes_the_installer_with_both_runtime_locks(fake):
+    rows = lock_rows() + node_rows() + npm_rows()
+    index = [(m["name"], m["ver"], stamp(m["built"])) for m in rows]
+    index += [(m["name"], m["rb_ver"], stamp(m["rb_built"])) for m in rows if m["rb_ver"]]
+    installed = [f"{m['name']}-{m['ver']}" for m in rows]
+    pyver = "Python " + next(m["ver"] for m in rows if m["name"] == "python-3.14").split("_")[0]
+    proc = fake.run(LOCK.read_text(), installed, pyver=pyver, index=index,
+                    extra=(NODE_LOCK.read_text(), NPM_LOCK.read_text()), now="2026-11-16T12:00:00")
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.endswith(f"install_wolfi_python: {len(rows)} packages installed as "
+                                f"locked; {pyver}, node v26.12.1\n"), proc.stdout

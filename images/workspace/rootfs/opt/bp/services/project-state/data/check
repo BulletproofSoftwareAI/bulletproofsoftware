@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import math
 import os
 import sys
 from pathlib import Path
@@ -46,6 +47,20 @@ import secretfile  # noqa: E402
 SCHEMA = "bp-project-state/1"
 ENDPOINT = ("127.0.0.1", 8300)
 MAX_BODY = 512 * 1024
+# What the line prints of the exporter's answer, which comes after it was sent the token
+# (whole-branch review 2, finding 1): a number only below LIMIT, else a fixed word.
+LIMIT = 10 ** 9
+
+
+def shown(value: object) -> str:
+    """A number the exporter chose, as the line may print it: below LIMIT, or a word."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return "some"
+    if isinstance(value, float) and not math.isfinite(value) or value < 0:
+        return "invalid"
+    if value >= LIMIT:
+        return "many"
+    return str(value) if isinstance(value, int) else f"{value:.3g}"
 
 
 def fail(reason: str) -> int:
@@ -79,9 +94,10 @@ def main() -> int:
     finally:
         conn.close()
         token = ""
+    # The status only, never the body: the exporter (or whatever answered) has the token by
+    # now, and its text could carry it into Docker's health log (whole-branch review, 4).
     if resp.status != 200:
-        first = (body.decode("utf-8", "replace").strip().splitlines() or [""])[0][:200]
-        return fail(f"GET /v1/summary answered {resp.status}: {first}")
+        return fail(f"GET /v1/summary answered {resp.status}")
     try:
         doc = json.loads(body)
         if doc.get("schema") != SCHEMA:
@@ -89,9 +105,8 @@ def main() -> int:
     except (ValueError, AttributeError):
         return fail("GET /v1/summary did not answer a bp-project-state/1 document")
     current = "a current run" if doc.get("current") else "no run yet"
-    skipped = doc.get("skipped_total", 0)
     print(f"project-state: ok: the exporter read /work ({current}, "
-          f"{skipped if type(skipped) is int else 0} skipped)", flush=True)
+          f"{shown(doc.get('skipped_total', 0))} skipped)", flush=True)
     return 0
 
 

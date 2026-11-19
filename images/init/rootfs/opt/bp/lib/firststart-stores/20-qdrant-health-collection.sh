@@ -14,8 +14,8 @@
 #   20-qdrant-health-collection.sh
 #
 # Environment:
-#   BP_PYTHON             the interpreter, default /usr/bin/python3
-#   BP_QDRANT_COLLECTION  the script, default /opt/bp/lib/qdrant-collection
+#   The interpreter and the script are constants (PYTHON= and SCRIPT= below; Task
+#   2.10 review 1): no variable selects the code that runs with the key.
 #   BP_SECRET and the secret helper's own variables pass through to the script,
 #   which always talks to qdrant:6333 (no endpoint variable).
 #
@@ -29,8 +29,8 @@ LC_ALL=C
 export LC_ALL
 
 PROG=20-qdrant-health-collection
-PYTHON=${BP_PYTHON:-/usr/bin/python3}
-SCRIPT=${BP_QDRANT_COLLECTION:-/opt/bp/lib/qdrant-collection}
+PYTHON=/usr/bin/python3
+SCRIPT=/opt/bp/lib/qdrant-collection
 
 die() {
   code=$1

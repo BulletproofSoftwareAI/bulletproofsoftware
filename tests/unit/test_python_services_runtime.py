@@ -242,6 +242,71 @@ def test_router_check_and_launcher_have_one_fixed_endpoint():
     assert "host=ENDPOINT[0], port=ENDPOINT[1]" in serve
 
 
+ROUTER_CONFIG = ROOTFS / "opt" / "bp" / "event-router" / "config"
+# The handlers event-router v1.1.3 runs without a network call (app/main.py _dispatch_direct).
+LOCAL_ACTIONS = {"log_event", "broadcast_ws"}
+# Every key through which a v1.1.3 handler reaches out or writes elsewhere: a webhook's
+# address (`url`, `endpoint`, or `url_env`, which reads ANY environment variable), a
+# registry `target` (N8N_BASE_URL/webhook/<target>), and a conductor handler's state file.
+REACHING_KEYS = ("url", "endpoint", "url_env", "target", "target_directory", "field")
+
+
+def routing_violations(text: str) -> list[str]:
+    """What in a routing-rules.yaml would make event-router send or write anything beyond its
+    own log and websocket. A text check over the lines that are not comments (the tests have no
+    YAML parser, and the shipped file is plain block style); YAML anchors, aliases, merge keys
+    and tags are refused outright, since they could carry a handler past it."""
+    body = "\n".join(line.split(" #", 1)[0] for line in text.splitlines()
+                     if not line.lstrip().startswith("#"))
+    out = []
+    if re.search(r"<<|![A-Za-z!]|&[A-Za-z]|(?<![\"'.\w])\*[A-Za-z]", body):
+        out.append("an anchor, alias, merge key or tag")
+    for key in REACHING_KEYS:
+        if re.search(rf"(?<![\w-]){key}\s*:", body):
+            out.append(f"a handler key {key!r}")
+    types = re.findall(r"(?<![\w-])type\s*:\s*[\"']?([\w-]*)", body)
+    actions = re.findall(r"(?<![\w-])action\s*:\s*[\"']?([\w-]*)", body)
+    out += [f"a {kind!r} handler" for kind in types if kind != "direct"]
+    out += [f"the action {act!r}" for act in actions if act not in LOCAL_ACTIONS]
+    if not types or len(types) != len(actions):
+        out.append(f"{len(types)} handler types for {len(actions)} actions")
+    return out
+
+
+def test_routing_rules_reach_no_other_service():
+    """Task 2.4 (2026-11-17) and Revision 9, open call 11 (a): no bridge is wired. event-router
+    v1.1.3 posts a webhook with no header at all, so a webhook could never carry a target's
+    token, and `url_env` would let the environment choose where events go. The shipped rules
+    use only the direct handlers (log_event, broadcast_ws): nothing goes to metrics-engine,
+    runtime-security or agent-economics, nothing fills the DLQ for a consumer that does not
+    ship, and the run script hands the app no bridge variable."""
+    rules = (ROUTER_CONFIG / "routing-rules.yaml").read_text()
+    assert routing_violations(rules) == []
+    assert "economics" not in rules.lower().split("routes:", 1)[1]
+    registry = (ROUTER_CONFIG / "workflow-registry.yaml").read_text()
+    assert re.search(r"^workflows:\s*\{\}\s*$", registry, re.M), "the registry names a workflow"
+    run = ROUTER_RUN.read_text()
+    assert re.findall(r"^export (.*)$", run, re.M) == [
+        "EVENTS_DIR DLQ_PATH EVENT_ARCHIVE_DIR PYTHONDONTWRITEBYTECODE"], run
+
+
+@pytest.mark.parametrize("handler, needle", [
+    ("      - type: webhook\n        url: http://metrics-engine:8180/api/events/ingest\n",
+     "'webhook'"),
+    ("      - type: webhook\n        url_env: ECONOMICS_EVENTS_URL\n", "'url_env'"),
+    ("      - {type: n8n_webhook, target: wf}\n", "'target'"),
+    ("      - type: conductor\n        action: set\n        target_directory: /work\n",
+     "'conductor'"),
+    ("      - type: direct\n        action: send_email\n", "'send_email'"),
+    ("      - type: direct\n", "1 handler types for 0 actions"),
+    ("      - &h {type: direct, action: log_event}\n      - *h\n", "anchor, alias"),
+])
+def test_routing_rule_check_catches_a_reaching_handler(handler, needle):
+    """Negative controls for routing_violations: each shape that reaches out is caught."""
+    text = ("version: \"1.0\"\nroutes:\n  - event: \"cost.*\"\n    handlers:\n" + handler)
+    assert any(needle in v for v in routing_violations(text)), routing_violations(text)
+
+
 INIT_SECRET = IMAGE.parent / "init" / "rootfs" / "opt" / "bp" / "lib" / "secret"
 PLACEHOLDERS = IMAGE.parent / "init" / "rootfs" / "opt" / "bp" / "etc" / "placeholders.txt"
 
@@ -318,10 +383,15 @@ def test_services_table_lists_every_shipped_service_with_its_own_uid():
     """Call 2: one row per service, ``<service> <uid>``, in the Python image's 7100 range,
     no uid twice, and exactly the services that ship a directory under /opt/bp/services."""
     table = services_table()
-    # bphome, the home app, joined the image in Milestone 3 (slice S1) with the uid
-    # after the reserved Milestone 2 rows. Task 4.10: egress, 7109 (spec M4, section 2 table).
-    assert table == {"event-router": "7100", "a2a-gateway": "7101", "bphome": "7108",
-                     "egress": "7109"}
+    # Task 2.2, M8: memory-dashboard 7106 (the row the header reserves for it). bphome, the
+    # home app, joined the image in Milestone 3 (slice S1) with the uid after the reserved
+    # Milestone 2 rows (7107 stays scheduler's); the Ollama relay, in its own container since
+    # the merge of Milestone 3, the uid after it. Task 4.10: egress, 7110 (spec M4, section 2
+    # table; 7109 until the merge of Milestone 2 gave it to ollama-relay, conductor 2026-11-19).
+    assert table == {"event-router": "7100", "a2a-gateway": "7101", "runtime-security": "7102",
+                     "metrics-engine": "7103", "compliance": "7104", "docs-portal": "7105",
+                     "memory-dashboard": "7106", "bphome": "7108", "ollama-relay": "7109",
+                     "egress": "7110"}
     assert len(set(table.values())) == len(table)
     for name, uid in table.items():
         assert re.fullmatch(r"[a-z0-9][a-z0-9-]*", name), name
@@ -539,11 +609,12 @@ def start_gateway(tmp_path):
     """start(service, services_dir, target_port, **env) -> Gateway; every
     gateway is stopped with SIGTERM afterwards and must exit 0. With ``wait`` it returns
     once the health port answers and the child was started. The child counts healthy at
-    once (BP_GATEWAY_SETTLE=0) unless a test sets the settle time itself."""
+    once (BP_GATEWAY_SETTLE=0) unless a test sets the settle time itself. ``script`` runs a
+    test copy of the gateway instead of the shipped one (Task 2.11: ``gateway_reading``)."""
     procs: list[subprocess.Popen] = []
 
     def start(service: str | None, services: Path, target: int = 1, wait: bool = True,
-              **extra: str) -> Gateway:
+              script: Path = GATEWAY, **extra: str) -> Gateway:
         relay, health = free_port(), free_port()
         env = {"PATH": os.environ["PATH"], "BP_GATEWAY_FORWARD": f"{relay}:{target}",
                "BP_GATEWAY_HEALTH": str(health), "BP_GATEWAY_LISTEN": "127.0.0.1",
@@ -553,7 +624,7 @@ def start_gateway(tmp_path):
             env["BP_SERVICE"] = service
         log = tmp_path / f"gateway-{len(procs)}.log"
         with log.open("w") as err:
-            proc = subprocess.Popen([sys.executable, "-I", str(GATEWAY)], env=env, stderr=err,
+            proc = subprocess.Popen([sys.executable, "-I", str(script)], env=env, stderr=err,
                                     stdout=subprocess.DEVNULL, text=True)
         procs.append(proc)
         gw = Gateway(proc, relay, health, log)
@@ -593,6 +664,17 @@ def get(port: int, path: str, method: str = "GET") -> tuple[int, str]:
 def services_report(gw: Gateway) -> tuple[int, dict]:
     status, body = get(gw.health, "/healthz/services")
     return status, json.loads(body)
+
+
+def quiet(entry: dict) -> dict:
+    """The entry without its "oom" block (Task 2.11), after checking that block says no OOM
+    kill happened: these tests run the shipped gateway, which reads the host's own cgroup
+    (none on macOS, so "unknown"), and no test here makes one."""
+    entry = dict(entry)
+    oom = entry.pop("oom")
+    assert oom["kills"] in (0, None) and oom["service_kills"] == 0, oom
+    assert oom["last_at"] is None, oom
+    return entry
 
 
 def wait_until(predicate, timeout_s: float = 20, interval_s: float = 0.05):
@@ -671,7 +753,7 @@ def test_gateway_restarts_its_child_and_reports_it(start_gateway, tmp_path):
     assert report["schema"] == "bp-service-health/1"
     assert len(report["services"]) == 1
     entry = report["services"][0]
-    assert set(entry) == {"name", "state", "reason", "restarts", "last_exit"}
+    assert set(entry) == {"name", "state", "reason", "restarts", "last_exit", "oom"}
     assert (entry["name"], entry["last_exit"]) == ("svc", "exited with code 3")
     assert re.fullmatch(r"svc: not running: exited with code 3; restarted \d+ times?; next start "
                         r"in \d+ s", entry["reason"]), entry
@@ -727,8 +809,9 @@ def test_gateway_reports_the_last_exit_after_a_restart_that_holds(start_gateway,
 
     status, report = wait_until(green, timeout_s=20)
     assert status == 200
-    assert report["services"] == [{"name": "svc", "state": "green", "reason": "svc: ok: fine",
-                                   "restarts": 1, "last_exit": "killed by signal 9 (SIGKILL)"}]
+    assert [quiet(e) for e in report["services"]] == [
+        {"name": "svc", "state": "green", "reason": "svc: ok: fine", "restarts": 1,
+         "last_exit": "killed by signal 9 (SIGKILL)"}]
     assert runs.read_text().split() == ["run", "run"]
 
 
@@ -877,6 +960,7 @@ def test_healthz_services_answers_the_one_service(start_gateway, tmp_path, route
     gw = one_entry_gateway(start_gateway, tmp_path, router, check)
     got_status, report = services_report(gw)
     assert got_status == status, report
+    report["services"] = [quiet(e) for e in report["services"]]
     assert report == {"schema": "bp-service-health/1", "services": [
         {"name": "svc", "state": state, "reason": reason, "restarts": 0, "last_exit": None}]}
 
@@ -955,8 +1039,10 @@ def test_relay_probe_green_only_with_this_service_s_answer(relay_gateway, router
     service's /health) is red, though the service check passes."""
     gw, _ = relay_gateway
     _, b = router
-    assert entry_of(gw) == (200, {"name": "svc", "state": "green", "reason": "svc: ok: fine",
-                                  "restarts": 0, "last_exit": None})
+    status, entry = entry_of(gw)
+    assert (status, quiet(entry)) == (200, {"name": "svc", "state": "green",
+                                            "reason": "svc: ok: fine", "restarts": 0,
+                                            "last_exit": None})
     for behaviour, want in (({"health_status": 503}, "HTTP 503, expected 200"),
                             ({"health_status": 404}, "HTTP 404, expected 200"),
                             ({"plain": True}, "does not hold taxonomy_loaded")):
@@ -1672,3 +1758,491 @@ def test_one_verdict_run_answers_every_surface(start_gateway, tmp_path, router):
         "Docker's check runs the service check itself instead of asking the gateway"
     assert not [line for line in SELF_CHECK.read_text().splitlines() if "def read_probe" in line], \
         "the self-check still parses the relay probe itself"
+
+
+# --- Task 2.11: out of memory, from the container's own memory.events ---------------------
+#
+# The gateway reads its container's cgroup v2 memory.events (oom_kill, oom_group_kill), the
+# file /proc/self/cgroup names under /sys/fs/cgroup. Both paths are constants, one line each,
+# and no environment variable can point the shipped gateway at another file. These tests reach
+# a fake cgroup through a copy of the script whose two lines name it (Task 2.1's pattern, step
+# A review 5); the image never ships such a copy. The fake counter is raised the way the
+# kernel raises it, by the process about to be killed (or by another one), with real processes
+# and real signals.
+
+SHIPPED_PROC_CGROUP = 'PROC_SELF_CGROUP = "/proc/self/cgroup"\n'
+SHIPPED_CGROUP_MOUNT = 'CGROUP_MOUNT = "/sys/fs/cgroup"\n'
+EVENTS = "low 0\nhigh 0\nmax 4\noom 0\noom_kill {kill}\noom_group_kill 0\n"
+ISO = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"
+GATEWAY_VARIABLES = ["BP_GATEWAY_ALLOW", "BP_GATEWAY_FORWARD", "BP_GATEWAY_HEALTH",
+                     "BP_GATEWAY_LISTEN", "BP_GATEWAY_SETTLE", "BP_GATEWAY_STABLE_RUN",
+                     "BP_GATEWAY_STOP_GRACE", "BP_SERVICE", "BP_SERVICES_DIR"]
+BUMP = """\
+import os, sys
+path = sys.argv[1]
+rows = [line.split() for line in open(path).read().splitlines()]
+rows = [[k, str(int(v) + 1) if k in ("oom", "oom_kill") else v] for k, v in rows]
+with open(path + ".tmp", "w") as f:
+    f.write("".join(f"{k} {v}\\n" for k, v in rows))
+os.replace(path + ".tmp", path)
+"""
+
+
+class FakeCgroup:
+    """A container's cgroup as the gateway sees it: /proc/self/cgroup and the cgroup2 mount
+    with memory.events. ``bump`` is a shell command that adds one OOM kill, as the kernel
+    does when it kills a process of the cgroup."""
+
+    def __init__(self, root: Path, proc: str | None = "0::/\n",
+                 events: str | None = EVENTS.format(kill=0)):
+        self.proc = root / "proc-self-cgroup"
+        self.mount = root / "sys-fs-cgroup"
+        self.events = self.mount / "memory.events"
+        self.mount.mkdir(parents=True)
+        if proc is not None:
+            self.proc.write_text(proc)
+        if events is not None:
+            self.write(events)
+        script = root / "bump.py"
+        script.write_text(BUMP)
+        self.bump = f"{sys.executable} -I {script} {self.events}"
+
+    def write(self, text: str) -> None:
+        """Replace memory.events at once, so the gateway never reads half a file."""
+        tmp = self.events.with_name(".memory.events.tmp")
+        tmp.write_text(text)
+        os.replace(tmp, self.events)
+
+    def raise_count(self) -> None:
+        subprocess.run(self.bump, shell=True, check=True, timeout=30)
+
+
+def gateway_reading(tmp_path: Path, cg: FakeCgroup) -> Path:
+    """A test copy of the shipped gateway whose two cgroup paths are the fake's."""
+    text = GATEWAY.read_text()
+    assert text.count(SHIPPED_PROC_CGROUP) == 1, "the gateway's /proc/self/cgroup line moved"
+    assert text.count(SHIPPED_CGROUP_MOUNT) == 1, "the gateway's cgroup mount line moved"
+    text = text.replace(SHIPPED_PROC_CGROUP, f"PROC_SELF_CGROUP = {str(cg.proc)!r}\n")
+    text = text.replace(SHIPPED_CGROUP_MOUNT, f"CGROUP_MOUNT = {str(cg.mount)!r}\n")
+    dest = tmp_path / "stack-gateway-test-copy"
+    dest.write_text(text)
+    dest.chmod(0o755)
+    return dest
+
+
+def oom_gateway(start_gateway, tmp_path, router, cg: FakeCgroup, **kwargs):
+    """surface_gateway (all four surfaces) on the test copy that reads ``cg``."""
+    return surface_gateway(start_gateway, tmp_path, router,
+                           script=gateway_reading(tmp_path, cg), **kwargs)
+
+
+def test_the_oom_counter_paths_are_fixed_constants():
+    """No environment variable can point the shipped gateway at another memory.events: the
+    two paths are one constant line each, amain builds the watch without arguments, and the
+    gateway reads only its documented variables, none of which names a file of the cgroup."""
+    text = GATEWAY.read_text()
+    assert text.count(SHIPPED_PROC_CGROUP) == 1 and text.count(SHIPPED_CGROUP_MOUNT) == 1
+    assert sorted(set(re.findall(r"env\.get\(\s*\"([A-Z0-9_]+)\"", text))) == GATEWAY_VARIABLES
+    assert text.count("os.environ") == 1 and "env = os.environ" in text
+    assert "getenv" not in text and "environ[" not in text
+    assert re.search(r"^    watch = OomWatch\(\)$", text, re.M), "amain must use the constants"
+    assert len(re.findall(r"\bOomWatch\(", text)) == 1
+
+
+def test_the_shipped_gateway_ignores_variables_that_name_a_cgroup(start_gateway, tmp_path):
+    """Behaviour, not only text: variables that look like a way to move the counter do not.
+    The shipped gateway reads the real /proc/self/cgroup (none on macOS: "unknown"; on Linux
+    the runner's own cgroup), never the fake one these variables name."""
+    cg = FakeCgroup(tmp_path / "cg", events=EVENTS.format(kill=987654))
+    services = tmp_path / "services"
+    write_service(services, "svc", "exec sleep 600")
+    names = {"BP_PROC_SELF_CGROUP": str(cg.proc), "BP_CGROUP_MOUNT": str(cg.mount),
+             "PROC_SELF_CGROUP": str(cg.proc), "CGROUP_MOUNT": str(cg.mount),
+             "BP_MEMORY_EVENTS": str(cg.events), "BP_GATEWAY_MEMORY_EVENTS": str(cg.events)}
+    gw = start_gateway("svc", services, **names)
+    oom = services_report(gw)[1]["services"][0]["oom"]
+    assert oom["counter"] != str(cg.events) and oom["before_start"] != 987654, oom
+    assert oom["counter"] is None or oom["counter"].startswith("/sys/fs/cgroup/"), oom
+    if not sys.platform.startswith("linux"):
+        assert oom["unknown"] == "cannot read /proc/self/cgroup: FileNotFoundError", oom
+
+
+@pytest.mark.parametrize("proc, files, want, why", [
+    ("0::/\n", ["memory.events"], "memory.events", None),
+    ("0::/docker/abc\n", ["docker/abc/memory.events", "memory.events"],
+     "docker/abc/memory.events", None),
+    # A private cgroup namespace's mount shows the container's own cgroup as its root.
+    ("0::/docker/abc\n", ["memory.events"], "memory.events", None),
+    ("0::/\n", [], "memory.events", None),  # named; the read then says it is not there
+    ("12:memory:/docker/abc\n1:name=systemd:/docker/abc\n", ["memory.events"], None,
+     "cgroup v1: the memory controller has no memory.events"),
+    ("12:memory:/x\n0::/x\n", ["memory.events"], None,
+     "cgroup v1: the memory controller has no memory.events"),
+    ("1:name=systemd:/x\n", [], None, "{proc} names no cgroup v2 hierarchy"),
+    ("", [], None, "{proc} names no cgroup v2 hierarchy"),
+    ("0::/../../etc\n", [], None, "{proc} names an unusable cgroup path"),
+    ("0::relative\n", [], None, "{proc} names an unusable cgroup path"),
+    (None, [], None, "cannot read {proc}: FileNotFoundError"),
+])
+def test_the_counter_s_file_comes_from_proc_self_cgroup(tmp_path, proc, files, want, why):
+    gw_mod = load_gateway()
+    proc_file, mount = tmp_path / "cgroup", tmp_path / "mount"
+    if proc is not None:
+        proc_file.write_text(proc)
+    for name in files:
+        (mount / name).parent.mkdir(parents=True, exist_ok=True)
+        (mount / name).write_text(EVENTS.format(kill=0))
+    got = gw_mod.memory_events_file(proc_file, mount)
+    assert got == ((mount / want) if want else None,
+                   why.format(proc=proc_file) if why else None)
+
+
+@pytest.mark.parametrize("text, want", [
+    (EVENTS.format(kill=3), (3, 0)),
+    ("oom_kill 2\noom_group_kill 1\n", (2, 1)),
+    ("low 0\noom_kill 7\n", (7, 0)),  # kernels before 5.17 have no oom_group_kill
+    ("oom 3\n", "no oom_kill line"),
+    ("oom_kill many\n", "oom_kill is not a count"),
+    ("oom_kill -1\n", "oom_kill is not a count"),
+    ("oom_kill 1\noom_kill 2\n", "oom_kill given twice"),
+    ("oom_kill 1\noom_group_kill x\n", "oom_group_kill is not a count"),
+    ("", "no oom_kill line"),
+])
+def test_memory_events_parsing(text, want):
+    gw_mod = load_gateway()
+    if isinstance(want, tuple):
+        assert gw_mod.parse_memory_events(text) == want
+    else:
+        with pytest.raises(ValueError, match=f"^{want}$"):
+            gw_mod.parse_memory_events(text)
+
+
+@pytest.mark.parametrize("end, plain", [("kill -9 $$", "killed by signal 9 (SIGKILL)"),
+                                        ("exit 137", "exited with code 137")])
+def test_an_oom_killed_child_is_out_of_memory_on_every_surface(start_gateway, tmp_path, router,
+                                                               end, plain):
+    """Review Focus 4: the child dies by SIGKILL (or a shell's 137) while the container's
+    oom_kill rose in its run. Every surface says "out of memory", none is green, and the
+    gateway keeps answering while the child crash-loops."""
+    cg = FakeCgroup(tmp_path / "cg")
+    gw, env = oom_gateway(start_gateway, tmp_path, router, cg, run=f"{cg.bump}; {end}")
+    wait_until(lambda: f"svc out of memory ({plain}); restart 1 in 1 s" in gw.stderr(),
+               timeout_s=30)
+
+    def red():
+        status, report = services_report(gw)
+        entry = report["services"][0]
+        return (status, entry) if entry["state"] == "red" else None
+
+    status, entry = wait_until(red, timeout_s=30)
+    assert status == 503
+    assert entry["last_exit"] == f"out of memory ({plain})", entry
+    assert re.fullmatch(
+        rf"svc: not running: out of memory \({re.escape(plain)}\); restarted \d+ times?; next "
+        rf"start in \d+ s; note: out of memory \d+ times? since the gateway started, \d+ of "
+        rf"them the service; last {ISO}",
+        entry["reason"]), entry
+    oom = entry["oom"]
+    assert oom["counter"] == str(cg.events) and oom["unknown"] is None, oom
+    assert oom["before_start"] == 0 and oom["kills"] >= 1, oom
+    assert 1 <= oom["service_kills"] <= oom["kills"], oom
+    assert re.fullmatch(ISO, oom["last_at"]), oom
+    for _ in range(3):
+        seen = surfaces(gw, env)
+        assert [s for s, (green, _) in seen.items() if green] == [], seen
+        assert all("out of memory" in text for _, text in seen.values()), seen
+        time.sleep(0.3)
+    assert gw.proc.poll() is None
+
+
+def test_a_sigkill_without_a_rise_is_a_plain_kill(start_gateway, tmp_path, router):
+    """The counter did not rise: SIGKILL from someone else, not the kernel's OOM killer."""
+    cg = FakeCgroup(tmp_path / "cg")
+    gw, env = oom_gateway(start_gateway, tmp_path, router, cg, run="kill -9 $$")
+    wait_until(lambda: "svc killed by signal 9 (SIGKILL); restart 1 in 1 s" in gw.stderr(),
+               timeout_s=30)
+    seen = surfaces(gw, env)
+    assert [s for s, (green, _) in seen.items() if green] == [], seen
+    assert not [s for s, (_, text) in seen.items() if "out of memory" in text], seen
+    entry = services_report(gw)[1]["services"][0]
+    assert entry["last_exit"] == "killed by signal 9 (SIGKILL)", entry
+    assert entry["oom"] == {"counter": str(cg.events), "unknown": None, "kills": 0,
+                            "before_start": 0, "service_kills": 0, "last_at": None}, entry
+
+
+def test_a_rise_while_the_child_runs_is_a_note_only(start_gateway, tmp_path, router):
+    """A grandchild is OOM-killed and the child survives: the surfaces stay green (the
+    service's check decides), each with the note, so the kill is not hidden."""
+    cg = FakeCgroup(tmp_path / "cg")
+    flag = tmp_path / "go"
+    # The grandchild waits for the test's go, raises the counter and kills itself (SIGKILL),
+    # as the kernel's OOM killer would; the child (exec sleep) runs on.
+    grandchild = (f"sh -c 'while [ ! -e {flag} ]; do sleep 0.05; done; {cg.bump}; kill -9 $$' & "
+                  "exec sleep 600")
+    gw, env = oom_gateway(start_gateway, tmp_path, router, cg, run=grandchild)
+    seen = surfaces(gw, env)
+    assert all(green for green, _ in seen.values()), seen
+    assert not [s for s, (_, text) in seen.items() if "out of memory" in text], seen
+    flag.touch()
+    wait_until(lambda: "note: out of memory" in services_report(gw)[1]["services"][0]["reason"],
+               timeout_s=10)
+    seen = surfaces(gw, env)
+    assert all(green for green, _ in seen.values()), seen
+    note = (r"note: out of memory 1 time since the gateway started, 0 of them the service; "
+            rf"last {ISO}")
+    for surface in ("/healthz", "/healthz/child", "/healthz/services"):
+        assert re.search(rf"; {note}$", seen[surface][1]), (surface, seen[surface])
+    docker = seen["docker"][1]
+    assert re.search(note, docker) or docker.startswith("healthcheck: ok"), seen
+    entry = services_report(gw)[1]["services"][0]
+    assert (entry["state"], entry["restarts"], entry["last_exit"]) == ("green", 0, None), entry
+    assert (entry["oom"]["kills"], entry["oom"]["service_kills"]) == (1, 0), entry
+    assert "out of memory: the container's oom_kill rose to 1 (1 since the gateway started)" \
+        in gw.stderr(), gw.stderr()
+
+
+def test_the_last_oom_stays_as_a_note_after_a_restart_that_holds(start_gateway, tmp_path):
+    """After the OOM-killed run, a run that holds is green again by step A's settle rules,
+    and every surface still carries the count and the time until the gateway restarts."""
+    cg = FakeCgroup(tmp_path / "cg")
+    port = free_port()
+    services = tmp_path / "services"
+    runs = tmp_path / "runs"
+    write_service(services, "svc", f'echo run >> {runs}; [ "$(wc -l < {runs})" -gt 1 ] || '
+                                   f'{{ {cg.bump}; kill -9 $$; }}; {serving(tmp_path, port)}',
+                  check="echo 'svc: ok: fine'", probe=True)
+    gw = start_gateway("svc", services, target=port, BP_GATEWAY_STABLE_RUN="1",
+                       script=gateway_reading(tmp_path, cg))
+    # No request before the first run's exit is classified: with BP_GATEWAY_SETTLE=0 a
+    # request runs the check at once, and a check that starts before the fake's bump and
+    # ends before its `kill -9` claims the rise, as the gateway must for any rise seen while
+    # a check ran (Task 2.11 review 1). The fake leaves that gap (the bump's Python exits,
+    # then the shell kills itself); the kernel raises oom_kill in the call that sends the
+    # SIGKILL. The Linux runner lost this race on 2026-11-18.
+    wait_until(lambda: "; restart 1 in " in gw.stderr(), timeout_s=20)
+
+    def green():
+        status, report = services_report(gw)
+        entry = report["services"][0]
+        return (status, entry) if entry["state"] == "green" and entry["restarts"] else None
+
+    status, entry = wait_until(green, timeout_s=20)
+    note = (r"note: out of memory 1 time since the gateway started, 1 of them the service; "
+            rf"last {ISO}")
+    assert status == 200
+    assert (entry["restarts"], entry["last_exit"]) == (
+        1, "out of memory (killed by signal 9 (SIGKILL))"), entry
+    assert re.fullmatch(rf"svc: ok: fine; {note}", entry["reason"]), entry
+    assert (entry["oom"]["kills"], entry["oom"]["service_kills"]) == (1, 1), entry
+    status, body = get(gw.health, "/healthz")
+    assert status == 200 and re.search(rf"; {note}\n$", body), body
+    status, body = get(gw.health, "/healthz/child")
+    assert status == 200 and re.fullmatch(rf"stack-gateway: child ok: svc up \d+ s \(run 2\); "
+                                          rf"{note}\n", body), body
+
+
+def test_a_check_killed_out_of_memory_is_not_the_service_s(start_gateway, tmp_path, router):
+    """The counter rose because the gateway's own check was OOM-killed: the check is red
+    with that reason, and a later SIGKILL of the service in the same run is a plain kill."""
+    cg = FakeCgroup(tmp_path / "cg")
+    gw, env = oom_gateway(start_gateway, tmp_path, router, cg,
+                          check=f"{cg.bump}; kill -9 $$")
+    status, report = services_report(gw)
+    entry = report["services"][0]
+    assert (status, entry["state"]) == (503, "red"), entry
+    assert entry["reason"].startswith("svc: its check was killed by signal 9 (SIGKILL): out of "
+                                      "memory; note: out of memory 1 time since"), entry
+    pid = int(re.search(r"started svc \(pid (\d+)\)", gw.stderr()).group(1))
+    os.kill(pid, signal.SIGKILL)
+    wait_until(lambda: "svc killed by signal 9 (SIGKILL); restart 1 in 1 s" in gw.stderr(),
+               timeout_s=30)
+    entry = services_report(gw)[1]["services"][0]
+    assert entry["last_exit"] == "killed by signal 9 (SIGKILL)", entry
+    assert entry["oom"]["service_kills"] == 0 and entry["oom"]["kills"] >= 1, entry
+
+
+@pytest.mark.parametrize("case", ["no memory.events", "malformed", "no oom_kill line",
+                                  "cgroup v1", "no /proc/self/cgroup", "goes bad later"])
+def test_an_unknown_counter_is_reported_never_a_crash(start_gateway, tmp_path, router, case):
+    """Missing, malformed or cgroup v1: the gateway runs on, says the counter is unknown and
+    why, and never calls a kill "out of memory" it cannot see."""
+    root = tmp_path / "cg"
+    events = root / "sys-fs-cgroup" / "memory.events"
+    proc = root / "proc-self-cgroup"
+    kwargs, why = {
+        "no memory.events": (dict(events=None), f"cannot read {events}: FileNotFoundError"),
+        "malformed": (dict(events="oom_kill many\n"), f"{events}: oom_kill is not a count"),
+        "no oom_kill line": (dict(events="oom 3\n"), f"{events}: no oom_kill line"),
+        "cgroup v1": (dict(proc="12:memory:/docker/x\n1:name=systemd:/docker/x\n"),
+                      "cgroup v1: the memory controller has no memory.events"),
+        "no /proc/self/cgroup": (dict(proc=None), f"cannot read {proc}: FileNotFoundError"),
+        "goes bad later": ({}, f"{events}: oom_kill is not a count"),
+    }[case]
+    cg = FakeCgroup(root, **kwargs)
+    flag = tmp_path / "go"
+    run = f"while [ ! -e {flag} ]; do sleep 0.05; done; kill -9 $$"
+    gw, _ = oom_gateway(start_gateway, tmp_path, router, cg, run=run)
+    if case == "goes bad later":
+        assert "out-of-memory counter: " + str(cg.events) + " (oom_kill 0)" in gw.stderr()
+        cg.write("oom_kill many\n")
+        time.sleep(1.5)  # the gateway polls once a second
+    else:
+        assert f"out-of-memory counter: unknown: {why}" in gw.stderr(), gw.stderr()
+    flag.touch()
+    wait_until(lambda: "; restart 1 in 1 s" in gw.stderr(), timeout_s=30)
+    entry = services_report(gw)[1]["services"][0]
+    # The last exit is step A's plain text; the oom block says the counter is unknown, and why.
+    assert entry["last_exit"] == "killed by signal 9 (SIGKILL)", entry
+    assert entry["oom"]["unknown"] == why, entry
+    assert entry["oom"]["service_kills"] == 0, entry
+    assert "out of memory" not in entry["reason"], entry
+    assert gw.proc.poll() is None
+
+
+def once(tmp_path: Path, then: str) -> str:
+    """A check that does ``then`` on its first run only, and passes on every later one."""
+    mark = tmp_path / "check-ran"
+    return f'if [ ! -e {mark} ]; then : > {mark}; {then}; fi; echo "svc: ok: fine"'
+
+
+def plain_kill_of_the_service(gw) -> dict:
+    """SIGKILL the service from outside (no OOM) and return its entry once it restarted."""
+    pid = int(re.search(r"started svc \(pid (\d+)\)", gw.stderr()).group(1))
+    os.kill(pid, signal.SIGKILL)
+    wait_until(lambda: "svc killed by signal 9 (SIGKILL); restart 1 in 1 s" in gw.stderr()
+               or "svc out of memory (killed by signal 9 (SIGKILL))" in gw.stderr(), timeout_s=30)
+    return services_report(gw)[1]["services"][0]
+
+
+def test_a_check_that_takes_several_oom_kills_claims_them_all(start_gateway, tmp_path, router):
+    """Task 2.11 review 1, finding 2: a check whose process tree is OOM-killed twice claims
+    both kills, so a later plain SIGKILL of the service in the same run is not "out of
+    memory"."""
+    cg = FakeCgroup(tmp_path / "cg")
+    gw, _ = oom_gateway(start_gateway, tmp_path, router, cg,
+                        check=once(tmp_path, f"{cg.bump}; {cg.bump}; kill -9 $$"))
+    status, report = services_report(gw)
+    entry = report["services"][0]
+    assert entry["reason"].startswith("svc: its check was killed by signal 9 (SIGKILL): out of "
+                                      "memory; note: out of memory 2 times since"), entry
+    entry = plain_kill_of_the_service(gw)
+    assert entry["last_exit"] == "killed by signal 9 (SIGKILL)", entry
+    assert (entry["oom"]["kills"], entry["oom"]["service_kills"]) == (2, 0), entry
+
+
+@pytest.mark.parametrize("case", ["unknown during the check", "went down during the check"])
+def test_a_check_interval_the_counter_cannot_measure_attributes_nothing(start_gateway, tmp_path,
+                                                                        router, case):
+    """Finding 2, the conservative side: while a check ran, the counter rose and then was
+    unreadable (or went down, a reset), so the check's share cannot be told. No kill of the
+    service run that spans that check is then attributed to memory, even after the counter
+    reads again with the rise."""
+    start = 0 if case == "unknown during the check" else 2
+    cg = FakeCgroup(tmp_path / "cg", events=EVENTS.format(kill=start))
+    tmp = cg.events.with_name(".check.tmp")
+    bad = "oom_kill many" if case == "unknown during the check" else f"oom_kill {start - 1}"
+    spoil = f"{cg.bump}; printf '{bad}\\n' > {tmp}; mv {tmp} {cg.events}; sleep 1.2"
+    gw, _ = oom_gateway(start_gateway, tmp_path, router, cg, check=once(tmp_path, spoil))
+    services_report(gw)
+    assert "out-of-memory counter: unknown: " in gw.stderr(), gw.stderr()
+    cg.write(EVENTS.format(kill=start + 1))  # readable again, holding the check's rise
+    wait_until(lambda: "readable again" in gw.stderr(), timeout_s=10)
+    entry = plain_kill_of_the_service(gw)
+    assert entry["last_exit"] == "killed by signal 9 (SIGKILL)", entry
+    assert entry["oom"]["service_kills"] == 0, entry
+
+
+COUNTER_READ_CAP = 64 * 1024
+
+
+@pytest.mark.parametrize("target", ["memory.events", "proc-self-cgroup"])
+@pytest.mark.parametrize("kind", ["symlink", "fifo", "directory", "oversized", "unreadable"])
+def test_an_unusable_cgroup_file_is_an_unknown_counter(start_gateway, tmp_path, router, target,
+                                                       kind):
+    """Task 2.11 review 1, finding 1: the two cgroup inputs are opened without following a
+    link and without blocking, must be regular files, and are read up to 64 KiB. A link
+    (even to a forged memory.events whose count rises), a FIFO (which would block the
+    gateway's start), a directory, a file over the cap or an unreadable one is an unknown
+    counter: the gateway starts and keeps serving, says why, and calls no kill "out of
+    memory". The gateway's start is bounded by the start_gateway fixture (15 s)."""
+    if kind == "unreadable" and os.geteuid() == 0:
+        pytest.skip("root reads a file of mode 000")
+    root = tmp_path / "cg"
+    cg = FakeCgroup(root)
+    path = cg.events if target == "memory.events" else cg.proc
+    good = EVENTS.format(kill=0) if target == "memory.events" else "0::/\n"
+    forged = root / "forged"
+    forged.write_text(good)
+    bump_forged = f"{sys.executable} -I {root / 'bump.py'} {forged}; "
+    path.unlink()
+    if kind == "symlink":
+        path.symlink_to(forged)
+    elif kind == "fifo":
+        os.mkfifo(path)
+    elif kind == "directory":
+        path.mkdir()
+    elif kind == "oversized":
+        filler = "x 0\n" if target == "memory.events" else "1:name=x:/\n"
+        path.write_text(good + filler * (COUNTER_READ_CAP // len(filler) + 1))
+        assert path.stat().st_size > COUNTER_READ_CAP
+    else:
+        path.write_text(good)
+        path.chmod(0)
+    why = {"symlink": f"{path}: a symbolic link, not read",
+           "fifo": f"{path}: not a regular file",
+           "directory": f"{path}: not a regular file",
+           "oversized": f"{path}: larger than {COUNTER_READ_CAP} bytes",
+           "unreadable": f"cannot read {path}: PermissionError"}[kind]
+    flag = tmp_path / "go"
+    # The run raises the forged counter (what a link could fake) and is killed by SIGKILL.
+    run = f"while [ ! -e {flag} ]; do sleep 0.05; done; {bump_forged}kill -9 $$"
+    gw, _ = oom_gateway(start_gateway, tmp_path, router, cg, run=run)
+    assert f"out-of-memory counter: unknown: {why}" in gw.stderr(), gw.stderr()
+    flag.touch()
+    wait_until(lambda: "; restart 1 in 1 s" in gw.stderr(), timeout_s=30)
+    for _ in range(2):
+        entry = services_report(gw)[1]["services"][0]
+        assert entry["last_exit"] == "killed by signal 9 (SIGKILL)", entry
+        assert entry["oom"]["unknown"] == why, entry
+        assert (entry["oom"]["kills"], entry["oom"]["service_kills"]) == (None, 0), entry
+        assert "out of memory" not in entry["reason"], entry
+    assert gw.proc.poll() is None
+
+
+def test_the_counter_reader_reads_size_zero_pseudo_files(tmp_path):
+    """cgroup and proc pseudo-files are regular files that report size 0: the reader reads
+    to the end of the file, never by its size."""
+    gw_mod = load_gateway()
+    small = tmp_path / "events"
+    small.write_text("oom_kill 3\n")
+    assert gw_mod.read_counter_file(small) == "oom_kill 3\n"
+    assert gw_mod.COUNTER_READ_CAP == COUNTER_READ_CAP
+    exact = tmp_path / "exact"
+    exact.write_text("x" * COUNTER_READ_CAP)
+    assert len(gw_mod.read_counter_file(exact)) == COUNTER_READ_CAP
+    if sys.platform.startswith("linux"):
+        assert os.stat("/proc/self/cgroup").st_size == 0
+        assert gw_mod.read_counter_file(Path("/proc/self/cgroup")).strip()
+
+
+def test_the_child_s_oom_score_is_raised_above_the_gateway_s():
+    """The gateway must outlive an OOM to report it: its child (and what the child starts)
+    gets oom_score_adj 500 above the gateway's own, never past the kernel's 1000."""
+    gw_mod = load_gateway()
+    assert gw_mod.CHILD_OOM_SCORE_BONUS == 500
+    assert [gw_mod.child_oom_score_adj(own) for own in (0, 300, 600, -1000, -200)] == [
+        500, 800, 1000, -500, 300]
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="oom_score_adj is Linux's")
+def test_the_child_runs_with_the_raised_oom_score(start_gateway, tmp_path):
+    services = tmp_path / "services"
+    seen = tmp_path / "adj"
+    # The gateway raises the score right after the start; a process forked before that keeps
+    # the gateway's (documented), so this one is forked a moment later.
+    write_service(services, "svc", f"sleep 0.5; cat /proc/self/oom_score_adj > {seen}; "
+                                   "exec sleep 600")
+    start_gateway("svc", services)
+    own = int(Path("/proc/self/oom_score_adj").read_text())
+    wait_until(lambda: seen.exists() and seen.read_text().strip())
+    assert int(seen.read_text()) == min(1000, own + 500)

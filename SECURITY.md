@@ -63,6 +63,15 @@ The finding numbers here are the full review's own, not the early review's above
 - Why accepted: it needs the removed admin's password and code at the moment the owner resets, and gives no session that opens anything.
 - What would close it: a lock both processes take (a lock file in the data directory held by the reset and by the step's write), or the admin id inside the step file, which is a new file format.
 
+### From the merge of Milestone 2 and Milestone 3
+
+**A second container reaches the network outside the stack: the Ollama relay.** (Decision made autonomously on 2026-11-18, pending the owner's review. Owner to confirm.)
+
+- File: `images/python-services/rootfs/opt/bp/libexec/ollama-relay`; `compose.yaml`, the `ollama-relay` block; `docs/design.md`, "The Ollama relay after Milestone 3".
+- The limit: memory and memory-dashboard reach the user's Ollama only through `ollama-relay`, which Milestone 2 ran inside `-front`. Milestone 3 made `-front` Caddy alone, so the relay now has a container of its own on `edge`, beside `bphome`, which is on `edge` for its own Ollama check (its entry under "Accepted for release one"). The relay forwards to exactly one address, `BP_OLLAMA_URL` (empty and off by default), refuses stack names, loopback, link-local and multicast addresses and any address a stack name resolves to, forwards six Ollama API routes with `Content-Type` and `Accept` only, and serves only loopback peers: its gateway, which lets in `memory`, `memory-dashboard` and `bphome` (the light). `bphome` can reach Ollama through it, as it already can directly. The relay's address and the address the setup page stores are two settings: the Ollama light, and the memory light that follows it, check the setup page's address, not the relay's.
+- Why accepted: the relay held these limits inside `-front`; its own container holds them with no secret, no volume and its own uid, so a fault in it reaches less than it did. Moving it into `-bphome` would have meant a second listener there, or letting memory reach the home app's gateway (the design note says why both were refused).
+- What would close it: one Ollama setting, read by one outbound container: the relay forwarding to the address setup stores, and the home app's check going through it, so that `bphome` leaves `edge`.
+
 ### From the Low findings the reviews left open
 
 Two findings were looked at again and left as they are, each for the reason given.

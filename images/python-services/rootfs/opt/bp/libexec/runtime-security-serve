@@ -1,0 +1,107 @@
+#!/opt/bp/runtime-security/venv/bin/python3 -I
+"""runtime-security-serve: run runtime-security on 127.0.0.1:8093 with its two secrets.
+
+Started by /opt/bp/services/runtime-security/run, which the container's gateway runs
+as its one child, as the container's own non-root user (7102). The admin token (the control API's bearer token) and the JWT
+secret (which signs the agent credentials it issues) come from the secrets
+bulletproofsoftware-init wrote under /secrets/runtime-security, read through
+/opt/bp/lib/secret, which refuses a missing, empty, malformed or known-placeholder
+value. The component reads both only from its environment, once, at import
+(app/main.py and app/config.py), so the values are put in os.environ in this
+process only, never in an argv or the environment the process was started with
+(so not in /proc/<pid>/environ), and are removed once the app module has read
+them, so no child process can inherit them. Two equal values are refused: each
+must be its own secret.
+
+The audit forwarder (GOVERNANCE_AUDIT_INGEST_URL and its HMAC secret) is an HTTP
+client to a receiver outside this service. It is off in this build (owner ruling
+2026-11-15: no outbound traffic but Ollama), so both settings are removed before
+the app reads them, whatever the start environment holds.
+
+Address (step A review 5): always 127.0.0.1:8093 (ENDPOINT, a constant), the one
+destination its data/check sends the admin token to, so no variable can move the
+service and leave that address to another listener; the app is always imported
+from APP_ROOT.
+
+Environment (set by the run script): SQLITE_PATH, AUDIT_DB_PATH and
+GUARDIAN_AUTONOMY for the app; BP_SECRET (default /opt/bp/lib/secret; the
+helper's own variables pass through).
+
+Exit codes: 1 a secret is not usable (the gateway restarts the service with backoff,
+and its light reports red with the restart count meanwhile); otherwise uvicorn's.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+
+SERVICE = "runtime-security"
+APP_ROOT = "/opt/bp/runtime-security"
+ENDPOINT = ("127.0.0.1", 8093)
+SECRETS = (("admin-token", "RUNTIME_SECURITY_ADMIN_TOKEN"),
+           ("jwt-secret", "RUNTIME_SECURITY_JWT_SECRET"))
+FORWARDER = ("GOVERNANCE_AUDIT_INGEST_URL", "GOVERNANCE_AUDIT_INGEST_HMAC_SECRET")
+
+
+def fail(message: str) -> int:
+    print(f"runtime-security-serve: {message}", file=sys.stderr)
+    return 1
+
+
+def read_secret(name: str) -> tuple[str | None, str | None]:
+    """(value, None) or (None, the reason it is not usable)."""
+    helper = os.environ.get("BP_SECRET", "/opt/bp/lib/secret")
+    label = f"{SERVICE}/{name}"
+    # The helper gets PATH and the stack's own BP_* settings, nothing else: no credential
+    # the start environment carried, and not the secret read just before this one.
+    helper_env = {k: v for k, v in os.environ.items() if k == "PATH" or k.startswith("BP_")}
+    try:
+        proc = subprocess.run([helper, SERVICE, name], capture_output=True, text=True,
+                              timeout=15, stdin=subprocess.DEVNULL, env=helper_env)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return None, f"cannot run the secret helper for {label}: {exc.__class__.__name__}"
+    if proc.returncode != 0:
+        reason = (proc.stderr.strip().splitlines() or [f"exit code {proc.returncode}"])[0]
+        return None, f"{label} is not usable: {reason}"
+    value = proc.stdout.strip()
+    if not value:
+        return None, f"{label} is empty"
+    return value, None
+
+
+def main() -> int:
+    # First, before any child process exists: the forwarder's two variables (forwarding is
+    # off in this build) and any stale copy of the service's own two leave this process.
+    for var in (*FORWARDER, *(var for _, var in SECRETS)):
+        os.environ.pop(var, None)
+    values = {}
+    for name, var in SECRETS:
+        value, reason = read_secret(name)
+        if value is None:
+            return fail(reason)
+        values[var] = value
+    if len(set(values.values())) != len(values):
+        values.clear()
+        return fail(f"{SERVICE}/admin-token and {SERVICE}/jwt-secret are equal; each must be "
+                    f"its own secret")
+
+    for var in FORWARDER:
+        os.environ.pop(var, None)
+    os.environ.update(values)
+    sys.path.insert(0, APP_ROOT)
+    try:
+        import uvicorn  # noqa: E402  (after the secrets, which the app reads at import)
+        from app.main import app  # noqa: E402
+    finally:
+        for _, var in SECRETS:
+            os.environ.pop(var, None)
+        values.clear()
+    uvicorn.run(app, host=ENDPOINT[0], port=ENDPOINT[1], workers=1, proxy_headers=False,
+                server_header=False, log_level="info")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

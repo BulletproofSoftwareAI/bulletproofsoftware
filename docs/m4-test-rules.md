@@ -120,7 +120,7 @@ amd64 was not built.
 Open calls relied on: 7 (a) an egress proxy container, 8 (a) the proxy lands before the
 install, 9 (a) fixtures in every container run.
 
-What it adds: the `egress` container (the `-python-services` image, uid 7109, one child
+What it adds: the `egress` container (the `-python-services` image, uid 7110, one child
 `services/egress/run` under `stack-gateway`, the proxy on the constant `127.0.0.1:3128`, relay
 `8180:3128`), the networks `install` and `agent` (both `internal: true`), the image's
 allow-list `/opt/bp/etc/egress/allow` (root 0644), and the tests. Nothing uses the proxy yet:
@@ -153,13 +153,13 @@ entry for entry.
 | Rule | Before | After | Why |
 |---|---|---|---|
 | `SERVICES` (also `tests/unit/test_compose_golden.py`) | nine services | plus `egress` | The new container. |
-| `SERVICE_UIDS`, `LOOPBACK_PORTS` | event-router, a2a-gateway | plus `egress: 7109`, `3128` | Spec section 2 table: 7109 is the next uid after M3's bphome 7108. `test_service_uids_are_distinct_and_match_the_image_table` still pins compose against the image's table. |
+| `SERVICE_UIDS`, `LOOPBACK_PORTS` | event-router, a2a-gateway | plus `egress: 7110`, `3128` | Spec section 2 table: 7110 (7109, the next uid after M3's bphome 7108, until the merge of Milestone 2 gave it to ollama-relay; see that merge's section). `test_service_uids_are_distinct_and_match_the_image_table` still pins compose against the image's table. |
 | `REACH` | event-router, a2a-gateway | plus `egress: front, workspace, claude-install` | The spec names `workspace,claude-install`. front comes first, as for every service: the home app's light for every long-running container reads the gateway's `:8099`, which the same allow list guards, and front already has its own route out on `edge`, so the relay gives it nothing new. |
 | `test_reachability_matches_the_design` | every service container on `internal` only | `SERVICE_NETWORKS`: egress on `edge`, `install`, `agent`; every other one still on `internal` only | The one way out has to reach outside; it joins no network with a store or the exporter. |
 | `test_stores_only_on_internal_network` | front, workspace, init, firststart, the rest on `internal` | plus `egress: {edge, install, agent}` | As above; every other branch unchanged. |
 | `test_one_service_per_container` | exactly one own `/secrets/<svc>` mount | the same, except `CREDENTIAL_FREE = {egress}`: no secrets mount at all, no `SECRET_DIRS` row, no group | Spec section 2 table: egress "holds no credential". This is stricter for egress, not an exemption: zero mounts and zero groups. `test_init_mounts_secrets_read_write_and_others_read_only_subpaths` and `test_secret_groups_reach_only_their_owner_and_init` already require exactly that of a container without a `SECRET_DIRS` row, unchanged. |
 | `DEPENDS` (`test_dependencies`) | a row per container | plus `egress: {}` | No volume, no secret, nothing init writes: it waits for nothing. |
-| `tests/unit/test_python_services_runtime.py::test_services_table_lists_every_shipped_service_with_its_own_uid` | two rows | plus `egress 7109` | The image's table. |
+| `tests/unit/test_python_services_runtime.py::test_services_table_lists_every_shipped_service_with_its_own_uid` | two rows | plus `egress 7110` | The image's table. |
 | `tests/unit/test_python_services_runtime.py::test_every_service_declares_a_relay_probe_only_it_answers` | every probe asks for a 2xx | the same, except `REFUSING_PROBES`: egress's probe must be exactly `GET /`, `405`, `bp-egress: refused` | The proxy serves CONNECT only and refuses every other request with one fixed body, as the brief requires; there is no 2xx answer to a GET. The rule's point, that the relay reached this service and nothing else, holds: the marker is the fixed body's own words (`test_the_relay_probe_asks_for_the_fixed_refusal` pins it to `REFUSAL_BODY`). The exception names one service and one exact probe. |
 | `tests/unit/test_python_services_runtime.py::test_scripts_are_executable_with_the_image_interpreters` | the existing scripts | plus `egress-proxy`, egress's `data/check` and `run` | New scripts. |
 | `tests/unit/test_bphome.py` light counts, `fake_sources()`, `test_default_sources_cover_every_light` | 8 lights | 9, with `egress` ("Outbound proxy") after `a2a-gateway` | Plan Revision 8, call 6: one light per long-running container. |
@@ -181,7 +181,7 @@ entry for entry.
   (`egress_violations`, in `RULES` as `egress`): no volume of any kind (nothing can mount over
   the list), no group, exactly the gateway's three variables, no `extra_hosts`, `dns`,
   `configs`, `secrets`, `entrypoint`, `command`, `sysctls`, ports or capabilities, user
-  7109:7109, `/tmp` its only tmpfs; no service in the shipped or test stack mounts anything under
+  7110:7110, `/tmp` its only tmpfs; no service in the shipped or test stack mounts anything under
   `/opt/bp`; the proxy's code reads no argument and no environment. Mutants: a secrets mount,
   a tmpfs over the list's directory, an extra variable, `extra_hosts`, a `command`.
 - Mutant `egress-health-exit-0` on egress's own block (the step B rule: one per block).
@@ -1958,3 +1958,123 @@ review):
 - **Finding 5.** The `SECRETISH` loop over workspace's environment runs after the exact
   comparison, so it never fails alone. `WORKSPACE_SECRET_GID not in {...}` compares two
   constants. Neither weakens a rule.
+
+## Merge of Milestone 2 (main 9c6f52f, #39) into the Milestone 4 head (lane 1, 2026-11-19)
+
+Main at 9c6f52f holds Milestone 3 (already merged here through lane 4's 9ee3180) and Milestone 2
+(#39): runtime-security, metrics-engine, compliance, docs-portal, memory, memory-setup,
+memory-dashboard and ollama-relay. It was merged into `task/4.8-managed-guards` after 9ee3180.
+28 files conflicted; every conflict was both sides adding to the same list, and each was joined
+as the union, except the one uid below, which both sides had given away. Where the two
+milestones' rules met, the rule below changed, and nothing else did.
+
+| Rule | Milestone 4 head | Main | After the merge | Why |
+|---|---|---|---|---|
+| egress uid | 7109 | 7109 is ollama-relay's | egress uid 7109 → 7110 | Milestone 2 (on main) gave 7109 to ollama-relay; the branch not yet on main renumbers (conductor, 2026-11-19). 7107 stays the scheduler's. Changed: the image's services table, compose `user`, `SERVICE_UIDS`, the services-table test, `egress_violations`, `tests/container/test_workspace_egress.py` `UID`, and the spec's section 2 table. No filter matches egress by uid (no `--uid-owner`, `meta skuid` or uid check in the proxy); the image makes its users from the table. |
+| `OUTSIDE` (`outside_access_violations`) | `edge` holds front, bphome and egress | ollama-relay joins `edge` and `internal` (M10, owner ruling: memory's only way to Ollama) | `edge` holds front, bphome, egress and ollama-relay, exactly | Both rules stand. Still exact, so a fifth member fails. egress's gateway does not let ollama-relay in, and egress refuses its addresses (`STACK_NAMES`). |
+| egress-proxy `STACK_NAMES`; `home/bphome/ollama.py` and ollama-relay's `STACK_NAMES` | without Milestone 2's services | without egress and claude-install | every compose service in all three | Each list's own test requires every compose service. |
+| `tests/unit/test_resolver_variables.py` `PROGRAMS` | (absent) | every program of the images classified | plus egress-proxy, egress's run and check, bp-claude-install, bp-claude-plugins and bp-guard-run, each `NO_CREDENTIAL` | Main's rule: a program fails until it is classified, and its class is checked on the file. The rule's own pattern finds no credential in the six, and compose gives egress and claude-install none (the same class main gives ollama-relay). |
+| `SERVICES`, `ONE_SHOT`, `SERVICE_UIDS`, `LOOPBACK_PORTS`, `REACH`, `SERVICE_NETWORKS`, `VOLUMES`, `RULES`, the image's services table, init's `volume-owners` and `volume-mounts`, `SERVICE_COMMANDS`, `STAGED_NAMES`, measure.yml's staged components | each side's additions | each side's additions | the union | No `BP_GATEWAY_ALLOW` was widened: no Milestone 2 service calls egress, and no Milestone 4 service calls a Milestone 2 one. |
+| `CREDENTIAL_FREE` (egress) and `MOUNTS_NOTHING` (ollama-relay) | egress: no secrets directory, no secret group | ollama-relay: no volume at all | both rules, each on its own service | |
+| `tests/unit/test_bphome.py::test_every_service_has_a_light` | a one-shot in `UNWAITED_ONE_SHOTS` (claude-install) is waited for by nothing; no health check key | every one-shot is waited for to complete; the health check absent or disabled (memory-setup) | both: claude-install is waited for by nothing, every other one-shot is waited for to complete, and none runs a health check | |
+| Light counts (the unit tests of bphome; the container tests of the home page, the gate, first start and the gateways) | 10 of the stack (`/healthz`), 11 on the page | 16 of the stack, 17 on the page | 17 of the stack, 18 on the page | One light per long-running container plus first-start; Ollama is outside the stack. After firststart is killed, egress stays healthy (it waits for nothing): 14 of 17. |
+| The goldens | | | regenerated with `regen.py --i-reviewed-the-diff` | Read structurally against both parents: every service equals the side that changed it, except egress's `user` (7110) and init's mounts (the union, 13); the networks `agent` and `install` and the `claude-code` volume from the head, Milestone 2's four volumes from main. |
+
+### Static audit of tests/container/ after the merge (stale expectations, from the product)
+
+| Expectation | Before | After | The product line it follows |
+|---|---|---|---|
+| `test_memory.py:379`, `test_metrics_engine.py:550` `/healthz` | `15 of 16` | `16 of 17` | `home/bphome/lights.py`: 17 stack lights (Milestone 2's 16 plus egress) |
+| `test_docs_portal.py:50`, `test_runtime_security.py:44` `LIGHTS` | 16 | 17 | the same |
+| `test_event_router.py:370` `SHIPPED_LIGHTS` | without egress | plus `egress` | `lights.py`'s `LightSpec("egress", ...)`; the page shows every light |
+| `test_workspace_egress.py::test_existing_containers_gained_no_route_to_egress` | event-router, a2a-gateway, workspace; the docstring: only the front door shares edge | plus runtime-security, metrics-engine, compliance, docs-portal, memory, memory-dashboard; the docstring names the Ollama relay | compose: those six are on `internal` only; `ollama-relay: networks: [edge, internal]` |
+
+Checked and not stale: every `(allowed: ...)` text equals its service's merged `BP_GATEWAY_ALLOW` (none changed); `SERVICE_COMMANDS` names every row of the services table; each container's own `/secrets` listing (Milestone 4 added no secret directory); the network names (`internal`, `work`, `edge`, `install`, `agent`, unchanged); the workspace tests' literals.
+
+### Container run r1 on the merged head (2026-11-19, lock 15:58 to 17:20)
+
+`docker compose --env-file dev.env build` (exit 0), then the three workspace files and the five the audit changed, one pytest call with `-rf`: `5 failed, 81 passed, 1 warning in 4233.67s (1:10:33)`. The five were `test_workspace_egress.py`'s first fixture-stack tests, each `HarnessError: /healthz did not return 200 within 300s; last result: /healthz 200, but: ...-claude-install: one-shot is running with exit code 0; ...`.
+
+| Rule | Before | After | Why |
+|---|---|---|---|
+| `compose.egress-fixtures.yaml`: the fixture anchor and the paused claude-install caller | `restart: "no"` | `restart: unless-stopped` | Since lane 4's merge of Milestone 3 (9ee3180) the harness's `one_shot_services` counts every `restart: "no"` service as a one-shot that must have exited 0, so `wait_healthy` waited out its 300 s on the running fixtures. Shown on a live fixture stack with the harness's own `stack_problems`: four problems with the old file, none with the new. Test-only; no assert or harness rule changed. The tests that built their stack after the fix passed in the same run. |
+
+## Merge of #38's candidate (4922955) into Task 4.4 (lane 4, 2026-11-19)
+
+Lane 1's #38 candidate (Milestone 4 with 9ee3180 and main 9c6f52f, Milestone 2) was merged into
+Task 4.4's head (S7, S8, the terminal tools, S9). 37 files conflicted. Each conflict was resolved
+as the union. Where both sides changed one value, S8 and S9 decided what `workspace` means (the
+terminal; the exporter is `project-state`), and Milestone 2 decided its own uids, services and
+routes (egress keeps 7110). Where the two sides' rules met, the rule below changed, and nothing
+else did. No forward_auth `uri` was changed: the terminal's route asks `/auth/check` and the
+Milestone 2 API routes ask `/auth/ready`, as each side set them.
+
+| Rule | Lane 4 | #38 | After | Why |
+|---|---|---|---|---|
+| Light counts (`test_bphome*.py`; the container tests of the home page, the gate, first start, event-router, a2a-gateway, docs-portal, runtime-security, metrics-engine and memory) | 11 of the stack (`/healthz`), 12 on the page | 17 of the stack, 18 on the page | 18 of the stack, 19 on the page | One light per long-running container (17: the stores, event-router, a2a-gateway, egress, project-state, runtime-security, metrics-engine, compliance, docs-portal, memory, memory-dashboard, ollama-relay, bphome, front, workspace) plus first-start. Ollama is outside the stack. `lights.py`: Project state after Outbound proxy, Terminal last of the stack. |
+| A whole test stack's `/healthz` (#38's container tests) | `healthz_answer`: 503, the terminal alone amber (claude-install at 0) | 200 "ok" | `healthz_answer(18, ...)` everywhere; `test_runtime_security.py` gains `wait_for_body`; `test_memory.py`'s "not whole" is any answer but the whole stack's | #38's stack has no terminal. Its new 200 expectations could never pass on the union. |
+| `test_every_service_has_a_light` | whoever waits for a one-shot waits for it to complete; only `workspace` waits for claude-install | every one-shot is waited for to complete | both | Each is stricter than neither alone. memory-setup is waited for by memory and memory-dashboard. |
+| `/work` (`WORK_READERS`, `test_work_is_written_by_the_terminal_only_and_never_reaches_front`, `test_volume_owners_match_each_writer`) | written by workspace (bp), read by project-state | read by workspace (then the exporter) and docs-portal, written by nobody | written by workspace only; read, read-only, by project-state and docs-portal (group 7300) | #38's `workspace` entry was the exporter, now `project-state`. |
+| Group rule (`test_secret_groups_reach_only_their_owner_and_init`) | `READ_GROUPS`: workspace adds 7401 | a /work reader whose gid is not 7300 adds 7300 | both | |
+| `ROLE_BUILDER`; python-services' containers (`test_role_images...`) | workspace's key on project-state; python-services = `set(SERVICE_UIDS)` | node-services' key on memory; the explicit list | both keys; #38's explicit list | `SERVICE_UIDS` now holds memory (7500), a node-services container, so lane 4's equality cannot hold. |
+| `OUTSIDE`, `NETWORK_MEMBERS` | agent: egress, workspace, front, bphome | ollama-relay on edge | both | Still exact. |
+| compose `front` networks | `[edge, internal, agent]` | `[edge, internal]`, more relay targets | `[edge, internal, agent]`, the comment names both | |
+| `STACK_NAMES` (egress-proxy, `home/bphome/ollama.py`, ollama-relay) | with project-state and workspace | with Milestone 2's eight, without project-state | every compose service (21) in all three | ollama-relay's list merged without a conflict and lacked project-state. |
+| Caddyfile; `test_front_routes.py` counts | `/terminal/ws` | four Milestone 2 API routes | all five; counts from `SERVICE_ROUTES` plus the terminal (`bphome:8180` 11, `X-Bp-` 12, `header_up -Cookie` 7, `Cookie` 8) | |
+| The exporter's check | `services/project-state/data/check` (S8), the old `/opt/bp/bin/healthcheck` deleted | the old file: status only on a non-200, `shown()` for `skipped_total` (whole-branch reviews) | the old file stays deleted; both fixes are in `data/check`; `test_peer_text.py` checks it as `project-state` | The review's fixes follow the code to where S8 moved it. |
+| `GATEWAY_HEALTHCHECK` (`test_dockerfiles.py`) | `{workspace}`, the copy in the last stage, exactly | node-services detected by its COPY | `{workspace, node-services}` with lane 4's exact rule | |
+| `default_sources`, the band | `band_source` (`BAND_ENTRY`) | outcomes and memory panels | all three, none a light | |
+| `test_resolver_variables.py` `PROGRAMS` | (absent: S8 and S9 came after it) | every program classified; the exporter's check is `bin/healthcheck`, `LOOPBACK` | `services/project-state/data/check` `LOOPBACK`, its `run` via the gateway; the terminal's `run` and `data/check`, `bp-claude-seed` and `static/terminal.js` `NO_CREDENTIAL`; the `bin/healthcheck` entry is gone | #38's rule: every program fails until it is classified, and the class is checked on the file. Each class above passes that check. |
+| The project-state mutants (`project-state-extra-variable`, `-token-file-variable`, `-allows-front`, `-allow-list-dropped`, `-gateway-health-variable`, `-work-read-write`, `-mounts-the-binary`) | anchored on `BP_GATEWAY_ALLOW: "bphome"}` and on the read-only `/work` mount | memory and memory-dashboard end with the same allow list; docs-portal mounts `/work` read-only | each anchor also names project-state's relay (`8180:8300`) or its secrets mount, so it is unique again | The same mutation, on the same service; each is still killed. |
+| `test_every_verified_fetch_names_a_lock_entry_and_the_builds_architecture` | every lock entry is fetched in some Dockerfile, but s6-overlay | better-sqlite3 is fetched inside `build/components/memory.sh` | the Dockerfile rule, but s6-overlay and better-sqlite3; and memory.sh's one `fetch_verified.py ... better-sqlite3 "$ARCH"` call is asserted | |
+| The goldens | | | regenerated with `regen.py --i-reviewed-the-diff` | Read structurally against both parents: bphome, front, project-state and workspace equal lane 4's; every Milestone 2 service, egress and event-router equal #38's; init's mounts and the volumes are the union. |
+
+The container tests were not run (lane 1 holds the suite slot); their changed expectations are
+static, from the product. The offline suite: see the run below.
+
+## Merge of Task 4.4 13f9acf into Task 4.5 (lane 4, 2026-11-19)
+
+Task 4.4's new head 13f9acf (#38's candidate merged in: Milestone 4 and main 9c6f52f,
+Milestone 2) was merged into Task 4.5's head eeb4374 (slice S10). 10 files conflicted, 22
+hunks. Each was resolved as the union, under the rules of the merge above: lane 4's
+`workspace` (the terminal) and `project-state` (the exporter), Milestone 2's services, uids
+and gids as main set them, and S10's gid 7014 kept (free on 13f9acf's side). No check of
+either side was loosened. Where the two sides met, the rule below changed, and nothing else.
+
+| Rule | 4.5 | 13f9acf | After | Why |
+|---|---|---|---|---|
+| init `group_add` (compose) | 7001 to 7008, 7014 | 7001 to 7013, 7015, 7017 | every gid of both, in numeric order: 7001 to 7015 and 7017 (16) | init chgrps every secret, and makes secret-dirs' directories, with its service's group. |
+| init's `secret-groups` | plus `workspace 7014` | plus Milestone 2's seven rows | every row; 7014's comment now says 7009 to 7013, 7015 and 7017 are Milestone 2's, above | |
+| bphome `group_add` | `["7005", "7400"]` | `["7005"]` | `["7005", "7400"]`; the comment names the Milestone 2 copies (metrics-engine's API token, memory-dashboard's read token) and 7400's reason (bp's requests, no secret group) | |
+| `create_app`, `/` | `approvals` parameter and `approvals.sweep()`; the overview gets `waiting` and `decide_token` | `outcomes` and `memory` caches; the overview gets `live` and `mem` | every parameter, cache and route of both; the overview gets all four | `overview.html` merged cleanly and reads all four. |
+| `test_bphome.py`, the "Not installed in this build" panels | memory, codehardener, compliance, docs, economics (Needs you lists approvals) | needs-you, memory, codehardener, economics (Documentation and Compliance are live) | memory, codehardener, economics | Each side made other panels live; neither panel may say "Not installed". |
+| `test_bphome.py`, the views not checked as absent | `/`, `/system`, the terminal, `/approvals` | `/`, `/system`, `/docs`, `/compliance`, the terminal | all six | |
+| `SECRET_DIRS` (`test_compose_config.py`) | plus `workspace` | plus Milestone 2's seven | the union | |
+| `READ_GROUPS` | workspace 7401 and 7108, bphome 7400 | workspace 7401; the comment names docs-portal's 7300 (`WORK_READERS`) | 4.5's values; both comments | 13f9acf's 7300 is checked through `WORK_READERS`, not here. |
+| The per-volume rule of the service containers | approval-decisions (bphome, read-write) and approval-requests (bphome, read-only) | docs-portal's whole `/work`, read-only | all three branches | |
+| `VOLUMES` | plus approval-decisions and approval-requests | plus metrics-engine-data, memory-data, runtime-security-data, compliance-data | the union (17) | |
+| The mutants `requests-on-project-state` and `other-volume-under-approvals` | anchored on project-state's read-only `/work` line | docs-portal mounts the same line | each anchor also names project-state's next mount (`/secrets/project-state`), so it is unique again; both are still killed | The same fix the merge above made for the project-state mutants. |
+| init's test environment (`test_init_scripts.py`) | `secret-dirs` table, `BP_SECRET_DIRS`, `BP_QDRANT_TOKEN`; secret-groups adds `workspace` | `prefixed-secrets` table, `BP_PREFIXED_SECRETS`, no `BP_QDRANT_TOKEN` (the wrappers' `libs`); secret-groups adds `memory-dashboard` | both tables and both variables; `BP_QDRANT_TOKEN` gone as 13f9acf removed it; both groups | No first-start file reads `BP_QDRANT_TOKEN` (`CODE_VARIABLES`, Task 2.10 review 1). |
+| The first-start line | `first start complete (5 steps)` (12-secret-dirs.sh) | `(5 steps)` (15-prefixed-secrets.sh) | `(6 steps)`, measured | The runner ran six steps (00, 10, 12, 15, 20, 30) in `test_runner_runs_the_real_steps`, and its last line said 6. |
+| The table rows | derived-secrets is `[bphome qdrant-token]`; secret-dirs is `[workspace]`; `workspace 7014` in secret-groups | derived-secrets is every `TOKENS` row plus compliance's two prefixed tokens | 13f9acf's derived-secrets rows, and 4.5's two asserts | |
+| The shellcheck list | plus `DIRS_STEP` | plus `PREFIX_STEP` | both | |
+| `test_resolver_variables.py` `PROGRAMS` | (S10's programs not in it: 4.5 had no such rule) | every program of the images and the home app classified | plus `12-secret-dirs.sh` (an init step, via init) and `home/bphome/approvals.py` and `static/approvals.js` (`NO_CREDENTIAL`) | 13f9acf's rule: a program fails until it is classified, and its class is checked on the file. Each class above passes that check. |
+| docs/design.md, "Trust inside the container" | the approvals and tokens as built | docs-portal's read-only `/work` | both texts | |
+| The goldens | | | regenerated with `regen.py --i-reviewed-the-diff` | Read structurally against both parents: bphome and workspace equal 4.5's; every Milestone 2 service, egress and event-router equal 13f9acf's; every other service equals both; init differs from both only by `group_add` (above) and its mounts (the union of both, 17); the volumes are the union. |
+
+### Container tests (static, not run)
+
+| Expectation | Before | After | The product line it follows |
+|---|---|---|---|
+| `test_probe_credentials.py::test_shared_secret_copies_match`, bphome's `id -G` | `["7108", "7005"]` | `["7108", "7005", "7400"]` | compose bphome `group_add: ["7005", "7400"]` (Task 4.5) |
+| `test_workspace_privilege.py::test_workspace_tokens_are_scoped` | shared-secrets, secrets and derived-secrets hold no workspace row | and prefixed-secrets holds none | Task 2.3's table also stores into a service's directory |
+| `test_terminal.py:341` `/healthz` | `healthz_answer(11)` (both parents) | `healthz_answer(18)` | `lights.py`: 18 stack lights; the merge above changed every other count to 18 and missed this one |
+
+Checked and not changed: `test_workspace_privilege.py` reads the services from `secret-groups`, so
+Milestone 2's services and project-state are in its sweep already; `STORES` names the stores
+(Milestone 2 adds none); 13f9acf's lists of containers that must not see a service's secrets
+already name `workspace` and `project-state`.
+
+Not resolved (a 4.5 fault, not this merge's): `test_terminal.py::test_workspace_reaches_front_only_as_an_unauthenticated_client`
+asserts `"/secrets" not in` workspace's `/proc/self/mounts`, but since S10 workspace mounts
+`/secrets/workspace`. Left as it is, for the slice's owner.
