@@ -111,7 +111,7 @@ The offline tests run with `python -m pytest -m "not container"`. The container 
 
 ## Releasing
 
-A release is cut by the owner from his Mac with one script. It builds the four role images for linux/amd64 and linux/arm64, runs every check that blocks publishing, and publishes nothing unless it is told twice:
+A release is cut by the owner from his Mac with one script. It builds the five role images for linux/amd64 and linux/arm64, runs every check that blocks publishing, and publishes nothing unless it is told twice:
 
 ```sh
 sh build/release.sh --version 1.0.0 --patterns /path/outside/the/repo/patterns all

@@ -1,5 +1,5 @@
 # The release pipeline of docs/plan.md Tasks 9.1 and 9.2, on a tag `v*`. It runs the SAME script
-# the owner runs on his Mac, build/release.sh, with every step: build of the four role images for
+# the owner runs on his Mac, build/release.sh, with every step: build of the five role images for
 # linux/amd64 and linux/arm64, the checks that block publishing, the release files.
 #
 # This workflow CANNOT publish. By the owner's ruling of 2026-11-18 a release is built and

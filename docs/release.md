@@ -21,7 +21,7 @@ It ends with these lines and exit status 0, and has pushed nothing:
 ```
 ==> Publish plan for v1.0.0 (commit <40 hex>)
     would push ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:1.0.0  sha256:<64 hex>  (linux/amd64 linux/arm64)
-    ... one "would push" line and one "would sign" line per image: init, python-services, workspace, front
+    ... one "would push" line and one "would sign" line per image: init, python-services, node-services, workspace, front
     would create the DRAFT release v1.0.0 on BulletproofSoftwareAI/bulletproofsoftware at <commit>, with the files in <repo>/.build/release/1.0.0/release
 ==> Dry run: nothing was pushed, signed or uploaded.
     To publish, run this again with: --publish --confirm-publish v1.0.0
@@ -54,18 +54,18 @@ starting `release.sh:` and a non-zero exit status; the steps after it do not run
 |---|---|---|---|
 | preflight | `==> Preflight for v1.0.0 at commit ...` | Clean working tree; HEAD is a commit of `origin/main`; the version is `X.Y.Z`; no tag `v1.0.0` on another commit; every tool at its minimum version; Docker uses the containerd image store. | yes |
 | components | `==> Staging the component sources at their components.lock commits` | `build/stage_component.py` for each component that is built from source. | yes |
-| build | `==> Building the role images for linux/amd64 linux/arm64 (nothing is pushed)` | One `docker buildx bake` over `compose.yaml`: init, python-services, workspace, front, both platforms, loaded into the local image store, with no provenance or SBOM attestation (`--provenance=false --sbom=false`), so the pushed index holds only the image manifests the scans read. Prints each image's digest. | yes |
-| export | `==> Exporting each image's filesystem, per platform` | Eight filesystems under `.build/release/<version>/rootfs/`. | yes |
+| build | `==> Building the role images for linux/amd64 linux/arm64 (nothing is pushed)` | One `docker buildx bake` over `compose.yaml`: init, python-services, node-services, workspace, front (the roles of `build/check_images_lock.py`, each built by the one compose service whose build context is `images/<role>`), both platforms, loaded into the local image store, with no provenance or SBOM attestation (`--provenance=false --sbom=false`), so the pushed index holds only the image manifests the scans read. Prints each image's digest. | yes |
+| export | `==> Exporting each image's filesystem, per platform` | Ten filesystems under `.build/release/<version>/rootfs/`. | yes |
 | risk | `==> image-risk: no fixable HIGH or CRITICAL (trivy)` | `trivy rootfs --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed` on each; also fails when trivy detected no operating system. | yes |
 | gitleaks | `==> gitleaks over each exported filesystem` | `gitleaks dir --redact` on each. | yes |
 | placeholders | `==> Placeholder scan: no placeholders.txt value outside that file` | Every value of `images/init/rootfs/opt/bp/etc/placeholders.txt`; the list's own installed copy is allowed only when it is byte-for-byte the list. | yes |
 | personal | `==> Personal-data scan (patterns from outside this repository)` | Your patterns against file contents and path names. Prints counts only, never a pattern or a match. | yes |
-| sbom | `==> SBOM per image and platform (syft, SPDX)` | Eight SPDX files, each named `bulletproofsoftware-<role>` with paths relative to the image (`--source-name`, `--base-path`), never after the folder it was scanned in; fails on one with no package. | yes |
+| sbom | `==> SBOM per image and platform (syft, SPDX)` | Ten SPDX files, each named `bulletproofsoftware-<role>` with paths relative to the image (`--source-name`, `--base-path`), never after the folder it was scanned in; fails on one with no package. | yes |
 | licences | `==> Licence inventory from the SBOMs` | Writes `licences.md`; the first table is everything not known to be permissive, for you to read. It lists, it does not judge: a non-permissive licence does not stop the run. | on an empty SBOM |
 | tests | `==> Container suite and smoke test, on this release's images` | All of `tests/container` on this machine's architecture, then the smoke test (start, setup, lights green) on the other architecture under emulation. | yes |
 | guard | `==> Release guard: the login tests exist, ran and passed` | `test_login_requires_totp` and `test_all_paths_redirect_to_setup_before_complete` exist, ran in that suite and passed (plan Revision 4). | yes |
 | manifest | `==> Release files: images.lock, compose.yaml and its checksum, SBOMs, notes` | Writes `.build/release/<version>/release/`: `images.lock` (digests only, checked by `build/check_images_lock.py`), `compose.yaml`, `compose.yaml.sha256`, the SBOMs, `licences.md`, `notes.md`, `SHA256SUMS`. Then it reads every one of those files and stops if one holds a path of this machine (the checkout, the work folder, your home folder) or a match of your personal-data patterns; it prints only the file's name. | yes |
-| publish | `==> Publish plan ...` or `==> Publishing v1.0.0 ...` | Last. Dry run by default. With both switches: stop if GitHub already has a release `v1.0.0` (a draft an earlier run left half-made included; delete it there first), then push the four images by version tag, read each digest back from the registry and compare it with `images.lock`, sign each image by digest, verify each signature, create a **draft** GitHub release with the release files. | yes |
+| publish | `==> Publish plan ...` or `==> Publishing v1.0.0 ...` | Last. Dry run by default. With both switches: stop if GitHub already has a release `v1.0.0` (a draft an earlier run left half-made included; delete it there first), then push the five images by version tag, read each digest back from the registry and compare it with `images.lock`, sign each image by digest, verify each signature, create a **draft** GitHub release with the release files. | yes |
 
 Any step can be run alone by name, for example `sh build/release.sh --version 1.0.0 --patterns
 <file> placeholders`. Running a step alone never weakens the publish step: each check that passes
@@ -175,7 +175,7 @@ option that changes that.
    python -m pytest -q -m container tests/container -p no:cacheprovider
    ```
 
-   The first line exports the four image variables, each `ghcr.io/...@sha256:<digest>`, which
+   The first line exports the five image variables, each `ghcr.io/...@sha256:<digest>`, which
    the container tests use instead of the `:dev` images. The second names the release's init
    image for the BusyBox scripts test, which otherwise looks for the `:dev` init image and fails
    on a machine that has none. The third fetches the images and the stores. Read the run's last
@@ -186,7 +186,7 @@ option that changes that.
    after it pushed". None of this has been run yet against pushed images.
 2. Open the draft release on GitHub, read `notes.md` and `licences.md`, press "Publish release".
    That creates the tag `v<version>`; the script never creates or pushes a tag.
-3. On GitHub, Packages: confirm each of the four packages is private (GitHub's default for a
+3. On GitHub, Packages: confirm each of the five packages is private (GitHub's default for a
    first publish) and that invited members can read it.
 4. Task 9.1's check, by hand, once: `docker pull` as an invited member whose key has only
    `read:packages`.
@@ -332,7 +332,7 @@ Everything above was tested offline, with stand-ins for docker, trivy, gitleaks,
 and gh (`tests/build/test_release.py`, `tests/build/test_release_workflow.py`). No image was
 built and no registry was reached. Open until the first real run:
 
-- that `docker buildx bake --file compose.yaml` builds all four images for both platforms on
+- that `docker buildx bake --file compose.yaml` builds all five images for both platforms on
   this Mac (only `--print` was run), how long the emulated amd64 half takes, and whether the
   workspace image builds under emulation at all;
 - that the metadata file's `containerimage.digest` is the manifest-list digest, that
