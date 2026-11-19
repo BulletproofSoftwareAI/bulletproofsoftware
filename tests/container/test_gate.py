@@ -42,24 +42,33 @@ ODD = ("/no-such-page", "//system", "/SYSTEM", "/%2Fsystem", "/system/", "/stati
        "/api/a2a-gateway/health", "/api/event-router")
 FORGED = {"X-Forwarded-Uri": "/static/x", "X-Forwarded-Method": "GET",
           "X-Bp-Client-Ip": "127.0.0.1", "Cookie": "bp_session=anything"}
-# The four signed-in service APIs (owner's ruling of 2026-11-19, "Sign-in on 4, keep 2"): a
-# method and path of each that its own token check leaves open (health, readiness, the
-# backfill route) or closes (its API), and the spellings Caddy's matcher takes for them.
-SIGNED_IN_APIS = (("GET", "/api/runtime-security/health"),
-                  ("GET", "/api/runtime-security/api/security/dashboard"),
-                  ("GET", "/api/metrics-engine/health"),
-                  ("GET", "/api/metrics-engine/api/outcomes?period=24h"),
-                  ("POST", "/api/metrics-engine/api/backfill/costs"),
-                  ("GET", "/api/docs-portal/healthz"),
-                  ("GET", "/api/docs-portal/"),
-                  ("GET", "/api/compliance/readyz"),
-                  ("GET", "/api/compliance/v1/summary"),
-                  ("GET", "/API/Runtime-Security/health"),
-                  ("GET", "//api/metrics-engine/health"),
-                  ("GET", "/api/docs-portal//healthz"),
-                  ("GET", "/api/%63ompliance/readyz"))
+# The four signed-in service APIs (owner's ruling of 2026-11-19, "Sign-in on 4, keep 2"): the
+# service, then a method and path that its own token check leaves open (health, readiness,
+# the backfill route) or closes (its API), the spellings Caddy's matcher takes for them, and
+# paths that climb out of event-router's prefix into theirs (Caddy's matcher cleans "..",
+# encoded or not, so the signed-in route is the one that answers). The service is named,
+# not read from the path, so every pair is sent with that service's own token too.
+SIGNED_IN_APIS = (("runtime-security", "GET", "/api/runtime-security/health"),
+                  ("runtime-security", "GET", "/api/runtime-security/api/security/dashboard"),
+                  ("metrics-engine", "GET", "/api/metrics-engine/health"),
+                  ("metrics-engine", "GET", "/api/metrics-engine/api/outcomes?period=24h"),
+                  ("metrics-engine", "POST", "/api/metrics-engine/api/backfill/costs"),
+                  ("docs-portal", "GET", "/api/docs-portal/healthz"),
+                  ("docs-portal", "GET", "/api/docs-portal/"),
+                  ("compliance", "GET", "/api/compliance/readyz"),
+                  ("compliance", "GET", "/api/compliance/v1/summary"),
+                  ("runtime-security", "GET", "/API/Runtime-Security/health"),
+                  ("metrics-engine", "GET", "//api/metrics-engine/health"),
+                  ("docs-portal", "GET", "/api/docs-portal//healthz"),
+                  ("compliance", "GET", "/api/%63ompliance/readyz"),
+                  ("runtime-security", "GET", "/api/event-router/../runtime-security/health"),
+                  ("runtime-security", "GET",
+                   "/api/event-router/%2e%2e/runtime-security/health"),
+                  ("metrics-engine", "POST",
+                   "/api/event-router/../metrics-engine/api/backfill/costs"))
 # event-router's token-free routes, closed by Caddy: the paths, a trailing slash, other
-# cases, doubled slashes and encoded letters (Caddy's path matcher reads the decoded path).
+# cases, doubled slashes, encoded letters (Caddy's path matcher reads the decoded path) and
+# dot segments, plain or encoded, that land on them (the matcher cleans the path).
 ROUTER_CLOSED = ("/api/event-router/metrics", "/api/event-router/metrics/",
                  "/api/event-router/metrics?format=json", "/api/event-router/static",
                  "/api/event-router/static/", "/api/event-router/static/x",
@@ -67,7 +76,10 @@ ROUTER_CLOSED = ("/api/event-router/metrics", "/api/event-router/metrics/",
                  "/api/event-router//metrics", "//api/event-router/metrics",
                  "/api/event-router//static/x", "/api/event-router/%6detrics",
                  "/api/event-router/%6Detrics%2F", "/api/event-router%2Fmetrics",
-                 "/api/event-router/%73tatic/x")
+                 "/api/event-router/%73tatic/x", "/api/event-router/./metrics",
+                 "/api/event-router/x/../metrics", "/api/event-router/static/../metrics",
+                 "/api/event-router/static/%2e%2e/metrics",
+                 "/api/event-router/static/%2E%2E/metrics")
 CADDY_404 = (404, "Not found")
 
 
@@ -210,7 +222,7 @@ def test_api_paths_closed_until_setup(stack):
     assert stack.request("GET", "/api/a2a-gateway/api/v1/agents", {"X-API-Key": "k" * 43}) == closed
     assert stack.http("/api/a2a-gateway/api/v1/agents") == closed
     assert stack.http("/api/event-router/metrics") == closed
-    for method, target in SIGNED_IN_APIS:
+    for _, method, target in SIGNED_IN_APIS:
         for headers in ({}, {"Authorization": "Bearer " + "x" * 43}):
             status, got, body = stack.raw(method, target, headers)
             assert (status, got.get("location"), body) == (302, "/setup", ""), \
@@ -357,19 +369,20 @@ def test_four_service_apis_need_the_sign_in(stack):
     answer their token with no session: event-router routes an event, a2a-gateway lists its
     agents."""
     stack.wait_healthy()
-    tokens = {"/api/runtime-security": {"X-Security-Token": runtime_secret(stack, "admin-token")},
-              "/api/metrics-engine": {"Authorization": "Bearer "
-                                      + read_secret(stack, "metrics-engine", "api-token")},
-              "/api/docs-portal": {"X-Docs-Token": portal_token(stack)},
-              "/api/compliance": {"Authorization": f"Bearer {summary_token(stack)}"}}
-    for method, target in SIGNED_IN_APIS:
-        own = next((h for prefix, h in tokens.items() if target.startswith(prefix + "/")), {})
+    tokens = {"runtime-security": {"X-Security-Token": runtime_secret(stack, "admin-token")},
+              "metrics-engine": {"Authorization": "Bearer "
+                                 + read_secret(stack, "metrics-engine", "api-token")},
+              "docs-portal": {"X-Docs-Token": portal_token(stack)},
+              "compliance": {"Authorization": f"Bearer {summary_token(stack)}"}}
+    assert {service for service, _, _ in SIGNED_IN_APIS} == set(tokens)
+    for service, method, target in SIGNED_IN_APIS:
+        own = tokens[service]
+        assert own and all(own.values()), (service, target)
         for headers in ({}, {"Cookie": "bp_session=anything"}, own, {**own, **FORGED}):
             status, got, body = stack.raw(method, target, {**JSON, **headers})
             assert (status, got.get("location"), body) == (302, "/login", ""), \
                 (method, target, sorted(headers), status, body[:200])
             assert "set-cookie" not in got, (method, target)
-    assert all(any(t.startswith(p + "/") for _, t in SIGNED_IN_APIS) for p in tokens)
 
     token = router_token(stack)
     good = {**JSON, "Authorization": f"Bearer {token}"}
