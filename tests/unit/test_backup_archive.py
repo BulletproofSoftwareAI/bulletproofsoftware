@@ -1187,7 +1187,8 @@ def test_what_the_owner_is_shown_is_printed_by_the_command_he_runs(site, fresh):
 # Every file of Task 8.2 whose strings reach the owner: the init image's bp and its library,
 # and bp status in the home app.
 HINT_SOURCES = sorted((be.BP_ROOT / "lib" / "bpbackup").glob("*.py")) + [
-    be.BP_ROOT / "bin" / "bp", be.REPO_ROOT / "home" / "bphome" / "status.py"]
+    be.BP_ROOT / "bin" / "bp", be.REPO_ROOT / "home" / "bphome" / "status.py",
+    be.REPO_ROOT / "images" / "python-services" / "rootfs" / "opt" / "bp" / "libexec" / "bp"]
 ENV_FILE = " --env-file images.lock"
 
 
