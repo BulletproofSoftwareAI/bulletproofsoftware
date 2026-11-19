@@ -54,7 +54,7 @@ RUN --mount=type=bind,from=bpbuild,source=install_wolfi_python.sh,target=/tmp/bp
 
 # governance at the components.lock commit (tests/build/test_claude_seed_build.py ties this pin
 # to the lock and to the seed plan; governance.sh refuses any other staged commit).
-ARG GOVERNANCE_COMMIT=f5f9547defb62ea326f2947e8e51bd3881f10f36
+ARG GOVERNANCE_COMMIT=45de0494326d3ee3bba05e5dbe021f5c4782678a
 RUN --mount=type=bind,from=bpcomponents,target=/tmp/bp-src \
     --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
     umask 022 \
