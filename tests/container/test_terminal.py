@@ -21,7 +21,7 @@ import time
 
 import pytest
 
-from compose_harness import EXPECTED_AMBER, SESSION_COOKIE, healthz_answer
+from compose_harness import EXPECTED_AMBER, REPO_ROOT, SESSION_COOKIE, healthz_answer
 
 pytestmark = pytest.mark.container
 
@@ -234,7 +234,12 @@ def test_terminal_relay_gets_no_cookie(stack):
                                    recorder], user="7400")
     assert started.returncode == 0, started.stderr
     time.sleep(1)
-    status, headers, conn = upgrade(stack, extra={"Authorization": "Bearer EXAMPLE-not-a-token"})
+    try:
+        status, headers, conn = upgrade(stack, extra={"Authorization": "Bearer EXAMPLE-not-a-token"})
+    except TimeoutError:
+        rec_log = stack.exec(SERVICE, ["cat", "/tmp/rec.log"], user="7400").stdout
+        procs = stack.exec(SERVICE, ["ps", "-o", "pid,ppid,args"], user="7400").stdout
+        pytest.fail(f"no answer to the upgrade; recorder log: {rec_log!r}; processes: {procs!r}")
     seen = stack.exec(SERVICE, ["cat", "/tmp/seen-head"], user="7400").stdout
     rec_log = stack.exec(SERVICE, ["cat", "/tmp/rec.log"], user="7400").stdout
     assert seen.startswith("GET /terminal/ws HTTP/1.1"), (seen, rec_log)
@@ -261,7 +266,13 @@ def test_terminal_page_loads_nothing_outside(stack):
                 "/static/terminal.js"):
         assert ref in refs, ref
         got_status, got_headers, got = stack.fetch("GET", ref)
-        assert got_status == 200 and "ttyd" not in got[:2000].lower(), ref
+        # Not ttyd's own page (terminal.js names ttyd in its comments, so the word alone says
+        # nothing): no HTML document, no ttyd title.
+        assert got_status == 200 and "<title>ttyd" not in got.lower(), ref
+        assert "<html" not in got[:500].lower() and "<!doctype" not in got[:500].lower(), ref
+    # And terminal.js is byte for byte the home app's file in this repository.
+    served = stack.fetch("GET", "/static/terminal.js")[2]
+    assert served == (REPO_ROOT / "home/bphome/static/terminal.js").read_text(encoding="utf-8")
     assert "<title>ttyd" not in body
 
 
