@@ -232,7 +232,10 @@ def test_project_state_is_untrusted(stack):
         ("ok", "pass")]
     assert '<span class="gname">free</span>' not in body
     status, page = stack.http("/")
-    assert re.findall(r"<script\b", page) == ["<script"]
+    # The page's own scripts only (theme.js; approvals.js, Task 5.2), from this origin; the
+    # hostile project state added none.
+    assert re.findall(r"<script\b", page) == ["<script"] * 2
+    assert re.findall(r'<script src="([^"]*)"', page) == ["/static/theme.js", "/static/approvals.js"]
     assert not [h for h in re.findall(r'href="([^"]*)"', page) if not h.startswith(("/", "#main"))]
     skipped = dict(re.findall(r"<li>([a-z]+): ([^<]+)</li>", body))
     assert skipped == {"huge": "larger than 2 MB", "tokenlink": "a symbolic link",

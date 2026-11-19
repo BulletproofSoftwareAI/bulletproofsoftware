@@ -1004,17 +1004,27 @@ Slice S9 wires it into `run` before ttyd.
 6. A write: a new temp file in the same directory, `.settings.json.bp-claude-seed.<16 hex>.tmp`,
    `O_CREAT|O_EXCL|O_NOFOLLOW`, mode 0600 whatever the umask. It is written, fsynced and renamed
    onto the target, then the directory is fsynced. The target is never opened for writing. A
-   temp file that a killed run left (exact name, a regular file of bp's) is removed at the next
-   start. If the target changed between the read and the rename, the temp file is removed, the
-   target is left to the other writer, and the exit is 1.
+   run holds an exclusive `flock` on the directory from before its cleanup until it ends; a
+   second run that finds the lock held is refused (exit 1, the target untouched). So a temp file
+   that a killed run left (exact name, a regular file of bp's) is removed at the next start, and
+   a running start's never is. If the target changed between the read and the rename (device,
+   inode, mode, size, mtime or ctime), the temp file is removed, the target is left to the other
+   writer, and the exit is 1. Strings keep their text: a lone surrogate escape (`"\ud800"`) is
+   written back as the same escape, and every other character as UTF-8. If a step after the
+   rename fails (the directory's fsync, or the stdout line itself), the exit is 1 with one
+   stderr line that says the file WAS written and what was added.
 7. Refused with exit 1 and one stderr line, the target untouched: a symbolic link (also a
    dangling one), a directory, a FIFO (opened non-blocking) or any other file that is not
    regular. Also refused: invalid JSON as Claude Code's parser would read it (empty, truncated,
    a trailing comma, comments, a byte-order mark, invalid UTF-8, two values, `NaN`, `Infinity`,
-   a number beyond a double), plus a duplicate key (a rewrite would lose one); a top level that
-   is not an object; more than 1 MiB; an unreadable file; nesting deeper than 32 levels; a
-   rewrite over 4 MiB; a directory that is a link, is missing (it is not created), is not bp's
-   or is writable by group or others.
+   a number beyond a double, integers included: from `2**1024 - 2**970`, which a double rounds
+   to Infinity), plus a duplicate key (a rewrite would lose one); a top level that is not an
+   object; more than 1 MiB; an unreadable file; nesting deeper than 32 levels; a rewrite over
+   4 MiB; a directory that is a link, is missing (it is not created), is not bp's, is writable
+   by group or others, or has any 0o007 bit (it holds bp's whole Claude Code configuration).
+   A file holding an integer `-0` (minus zero to Claude Code's parser, 0 to Python) is refused
+   when it needs a write, because the write would make it `0`; with nothing to add it is not
+   written and not refused.
 8. Exit 2, with nothing read or written in bp's directory: an argument, another uid, or a
    damaged seed (a link, not regular, not root's, writable by group or others, not JSON, not an
    object, or hooks not in Claude Code's shape).
@@ -1092,6 +1102,28 @@ The plugin sources were read at their `components.lock` commits, staged in
   runnable by bp; `test_statusline_configured_after_a_start`; `test_user_values_survive_a_restart`
   (a start is a throwaway container as bp on a test volume at `/data/claude`, 7400 0700, and a
   restart is the next one); a link refused; uids 7300 and 7401 refused.
+
+### Review 1 fixes (round 2, 2026-11-19)
+
+Nine Lows from `installer/review-m4s7-claude1.out`, tests first (`a6aea3e`: 140 offline tests, 16 failed against
+`6e6aabc`'s program), then the program.
+
+| Low | Fix | Choice and why |
+|---|---|---|
+| 1 | `encode()`: `ensure_ascii=False`, then UTF-8 with `backslashreplace` | Not `ensure_ascii=True`: that would rewrite every non-ASCII character the user wrote as an escape. A lone surrogate can only have come in as an escape (raw, it is invalid UTF-8 and refused), and `backslashreplace` writes it back as exactly that escape. |
+| 2 | `float(int)` overflow is out of range; `parse_int` reads `-0` as `NegativeZero` | Python's int-to-float rounding and JavaScript's agree on the threshold (checked with node). `-0` is refused at a write, not kept: json cannot write `-0` back, and refusing keeps the user's value as written. With nothing to add, no refusal. |
+| 3 | `Written`: the directory fsync and the stdout line after the rename | Exit stays 1. After a stdout failure, stdout's descriptor goes to `/dev/null`, so the interpreter's flush at exit adds no second line. |
+| 4 | `flock(LOCK_EX \| LOCK_NB)` on the checked directory fd, before the cleanup | Exact, needs no clock. A second run is refused rather than waiting, so a start cannot hang. Adds `fcntl` (stdlib) to `test_the_program_reads_no_environment_and_runs_nothing`'s import list. |
+| 5 | The directory is refused with any 0o007 bit | Rather than a warning about the target: the directory guards every file in `claude-config`, credentials included; a warning on exit 0 lights nothing; the `claude-config` row S9 adds to volume-owners is `7400 7400 0700`, so a correct stack never trips it. No file's mode is changed. |
+| 6 | `identity()` adds `st_ctime_ns` | |
+| 7 | The FIFO test runs as a real process, `timeout=10` | Same asserts. |
+| 8 | `COMMAND_KEY` (a `command` key, or one ending in Helper, Refresh or Export): every such value in the seed is an absolute, normalised, shell-free path under `/opt/bp/`; the container test checks each is root's | No name was added to `NEVER_KEYS`: Claude Code 2.1.317 is not in the image (the installer downloads it) and is not an npm package, so no local source of the pinned release exists to confirm one. |
+| 9 | The link test's target is `/data/claude/elsewhere.json` on the test volume | Its bytes, inode, mode and mtime are compared before and after. |
+
+The merge of main (`b9e5afe`) brought `tests/unit/test_resolver_variables.py`, whose table must
+classify every program of the images. `bp-claude-seed` joins it as `NO_CREDENTIAL` (the
+table's own scan finds no credential in its code; it opens no connection), beside
+`bp-claude-plugins`. Nothing else in that test changed.
 
 ### What later slices must change
 
@@ -1823,3 +1855,36 @@ Milestone 2 API routes ask `/auth/ready`, as each side set them.
 
 The container tests were not run (lane 1 holds the suite slot); their changed expectations are
 static, from the product. The offline suite: see the run below.
+
+## Merge of the trial base (main e5f1487 + PRs 47, 55, 44) into Task 4.4 (lane 4, 2026-11-19)
+
+A local trial, not pushed: `trial/base` (de6821e: main e5f1487 with no-ff merges of 244fe6e,
+PR 47, Task 5.2's approvals and governance 0.3.8; 5627474, PR 55, the route fix; 9396575, PR 44,
+the S7 fix) merged into Task 4.4's head 7538b7d. 12 files and 16 hunks conflicted, every one the
+terminal (S9) and the approvals (5.2) adding to the same list. Each was resolved as the union,
+with Task 4.5's earlier resolution of lane 5's branch (0d45f86) as the reference. No check of
+either side was loosened. The governance pins (0.3.8, 45de049, the marketplace c733d91,
+claude-seed.json, GOVERNANCE_COMMIT, the catalogue fixture) were lane 1's alone: Task 4.4 still
+held main's 0.3.6, so they merged without a conflict and are lane 1's values.
+
+| Rule | Lane 4 | Lane 1/5 | After | Why |
+|---|---|---|---|---|
+| init's read-only volume mounts (`compose.yaml`), `volume-mounts`, `volume-owners` | claude-config, workspace-home (7400 7400 0700) | approval-decisions (7108 7108 0750) | all three: 16 top-level volumes, 16 init mounts, 16 rows in each table | Each side added its own volumes. |
+| `VOLUMES` (`test_compose_config.py`) | 15, with claude-config and workspace-home | 14, with approval-decisions | 16, the union | The compose model above. |
+| bphome `ABSENT` and the absent-view loop (`home/bphome/app.py`) | `/approvals` absent; the loop skips `/terminal` | `/terminal` absent; the loop skips `/approvals` | neither is absent; the loop skips `/`, `/system`, `TERMINAL_PATH` and `APPROVALS_PATH` | Both pages exist. |
+| The page script rule (`test_bphome.py`) and the panel rule | the terminal's three scripts on `/terminal`; `/terminal` skipped | approvals.js on `/` and `/approvals`; `/approvals` skipped | both, as Task 4.5 has them | |
+| The template script rule (`test_bphome_look.py`) | 4 tags, in order | theme.js and approvals.js twice, sorted; base.html theme.js only | 6 tags, sorted; base.html theme.js only; none inline | |
+| The S7 section of this file | 4.3's text before review 1 | PR 44's text (the review 1 fixes) | PR 44's text, at lane 4's place in the file | PR 44 is the later version of the same section. |
+| SECURITY.md | Milestone 4's section | lane 5's subsection | lane 5's under Milestone 3's heading, then Milestone 4's | As Task 4.5. |
+| `uri /auth/check` count (`test_four_service_apis_need_the_sign_in`) | the site's question and the terminal's: 2 | the four signed-in routes and the site's: 5 | 6, `len(SIGNED_IN_ROUTES) + 2` | Not a textual conflict: PR 55's count did not know the terminal's route. Still exact. |
+| `test_the_terminal_route_s_checks_can_fail` | the terminal's `forward_auth` block is unique in the file | four service routes ask the same block at the same depth | the removed block is anchored on `route @terminal_ws {`, so it is unique again; the route still differs from `TERMINAL` without it | Not a textual conflict. The same mutation, on the same route. |
+| `test_gate.py` imports (container) | `healthz_answer` | PR 55's token helpers | both | Each is used. |
+| bphome's mounts (`test_home.py`, container) | 3 | 3 (stale: PR 47 added the mount) | 4, `/data/approvals/decisions` read-write added | From compose: the home app writes the decisions. |
+| The goldens | | | regenerated with `regen.py --i-reviewed-the-diff` | The diff from lane 4's goldens was exactly bphome's and init's mounts of approval-decisions and the volume. |
+
+Lights are unchanged by the trial base (`home/bphome/lights.py` is lane 4's: 19 on the page,
+18 in `/healthz`). bp-claude-seed, `test_claude_seed.py` and `test_workspace_settings.py`
+merged without a conflict (their merge base is 6e6aabc, Task 4.3's S7 commit): lane 4's one
+change to the program (the light goes amber, not red, when it fails, as `services/workspace/run`
+does it) and to the container test (the image read from project-state, S8) are kept beside
+PR 44's review 1 fixes and its stack-overflow refusal. The container tests were not run.

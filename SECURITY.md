@@ -90,6 +90,25 @@ Two findings were looked at again and left as they are, each for the reason give
 - Why accepted: the fix that suggests itself is to keep a `bp_csrf` cookie the request already brought and mint one only when none arrives, and that is weaker. The cookie is 32 random bytes with no signature, so "one that verifies" can only mean "one of the right shape", and a signature would not help: anyone can ask the dashboard for a form and gets a real cookie with its token. Another local port can also set a cookie for the host name: its server answers with `Set-Cookie` for the same name and path, with an expiry of its own choosing. A kept cookie would let that port choose, once and for as long as its cookie lives, the value that every later form of the owner, and the owner's setup in progress, is bound to, and it would hold the matching token. Its server could then post "Start again" or five wrong codes for the owner's setup at any later time. Today it can do that only while the owner's browser is talking to it, because it has to read the cookie of the moment (a cookie is sent to every port, as the entry on the session cookie says), and each new form takes the binding back. The origin check stops a browser's cross-origin post either way; the token is the second check, and a new cookie with each form keeps what it is bound to the server's own choice. This is standard cookie behaviour and was not measured in a browser.
 - What would narrow it: not setting a cookie on an answer the browser marks as no page (`Sec-Fetch-Dest` other than `document`), which accepts nothing the request brought. A page on another port can still navigate itself or a window to the form, so this would stop the silent case only. What would close it: a host name of the dashboard's own that no other local service is opened under, as for the session cookie above.
 
+### From the first Codex audit of main (2026-11-19)
+
+**Service APIs and the sign-in.** (Codex audit run 1 of main, HIGH; owner's ruling of 2026-11-19, "Sign-in on 4, keep 2".)
+
+- File: `images/front/rootfs/etc/caddy/Caddyfile`, the six service routes; `docs/trust.md`, "The session gate does not cover every routed path"; `images/python-services/rootfs/opt/bp/libexec/metrics-engine-serve`.
+- The limit: two service APIs are token-only by design, for machine clients: `/api/event-router/*` (event-router's token) and the keyed `/api/a2a-gateway/` routes (`X-API-Key`). Caddy asks the home app only whether setup is complete (`/auth/ready`), not for a session. So event-router's `/health` still gives its version and counters to any local caller with no token and no session; a2a-gateway's own `/health` and agent card are not routed (404 after the sign-in gate), and its keyed routes answer only a request that carries a key. event-router's `/metrics` and `/static/*`, which need no token, are closed at the front door: Caddy answers them 404 itself, in any spelling its path matcher takes for them, before the relay. The four other service APIs, `/api/runtime-security/*`, `/api/metrics-engine/*`, `/api/docs-portal/*` and compliance's `/api/compliance/readyz` and `/api/compliance/v1/summary`, ask `/auth/check`: after setup a request without the admin's session is sent to `/login`, and with one it still needs the service's own token (their health and readiness answers, which need no token, so need the session). Every relay to a service drops the `Cookie` header. metrics-engine's backfill route, `POST /api/backfill/costs`, is exempt from its bearer token in the component (`app/api_auth.py:23` at the pinned commit `a29de4d`) and has its own HMAC check instead; it is shut here only because the launcher never passes `METRICS_BACKFILL_HMAC_SECRET` (`metrics-engine-serve:63`, `NEVER_PASSED`), so the route answers 503 "backfill endpoint disabled" (`app/main.py:384`). Behind the front door it is now behind the session as well.
+- Why accepted: event-router and a2a-gateway are called by programs that hold a token or key and no browser session (`docs/trust.md`); the front door is published on `127.0.0.1` only; and each relay lets in only the containers its `BP_GATEWAY_ALLOW` names.
+- What would close it: a token on event-router's `/health` and `/metrics` in the component (the upstream item in `docs/base-images.md`), and, in the metrics-engine repository, the backfill route under the bearer token as well as its HMAC check, so that a launcher change cannot open it. Neither is changed here.
+
+**a2a-gateway v1.2.15 known limitations.** (Owner's ruling relayed by the coordinator on 2026-11-19: these ship in release one as known limitations, with a v1.2.16 patch after release one.)
+
+- File: bulletproof-a2a-gateway at the pinned commit `d61014a` (tag `v1.2.15`, `components.lock`), `src/main.py`.
+- The limit: three behaviours of the component, read at that commit:
+  - `GET /api/v1/jobs/{job_id}` (`src/main.py:428-454`) checks only that the API key is valid (`Depends(require_api_key)`), not that the job belongs to the caller: any holder of a key who knows a job id reads that job's result.
+  - The invoke rate limit is keyed on `caller_id` from the request body (`src/main.py:361-362`, `rate_limiter.check(request.caller_id)`), so a caller that changes `caller_id` on each request is not limited.
+  - `_jobs` (`src/main.py:84`) is an in-memory dict with no cap and no eviction: every invocation adds a record (`src/main.py:399`) and nothing removes one, so memory grows until the process restarts.
+- Why accepted: the gateway listens on `127.0.0.1:8100` inside its own container, reached only through its relay on `:8180`, which lets in only `front` and `bphome` (`compose.yaml`, `BP_GATEWAY_ALLOW`); the front door is published on `127.0.0.1` only and relays the keyed routes only with an `X-API-Key` header; and there is one API key, generated by `init` (`API_KEYS` holds that one value, `a2a-gateway-serve`), so every caller is the same principal. No agent is registered in this release, so an invocation is refused (404) before a job is created.
+- What would close it: a2a-gateway v1.2.16: a job bound to the key that created it, the rate limit keyed on the key rather than the body, and a bounded job table with eviction.
+
 ### Accepted for release one
 
 **Cookies carry no `Secure` attribute.**
@@ -126,6 +145,41 @@ Two findings were looked at again and left as they are, each for the reason give
 - The limit: to check the Ollama address, the `bphome` container is on `edge`, the stack's only network with a way out, and sends one `GET <address>/api/tags` on three occasions: when step 1 of setup is posted, for the address typed there; when `bphome-admin ollama-url` runs, for the address it is given; and, since the Ollama light (Task 3.5), on every collector round for the address that is stored, about every 10 seconds (`INTERVAL_S`) for as long as the container runs. The stored address is written only by step 2 of setup, with a right code, and by `bphome-admin ollama-url`; without one the light sends nothing. Each time it is the same check: it refuses reserved and stack addresses, follows no redirect and reads at most 1 MiB in 5 seconds. Nothing else in the home app opens an outbound connection, but the network would allow it.
 - Why accepted: setup must refuse an Ollama that does not answer, the light must say when the Ollama the stack depends on stops answering, and the check has to run from inside the stack to see what the stack will see.
 - What would close it: an egress rule that lets `bphome` reach only the configured address, or a separate checker container that alone is on `edge`.
+
+### From the review of the governance approvals (Task 5.2)
+
+Two review rounds (fresh Claude stage of `review-any.sh`, 2026-11-18): round 1 found one Medium and seven Low, all fixed; round 2 found no High, one Medium and five Low. The round-2 Medium and two Lows were fixed after the round, with tests (marked "fixed"); the others are accepted here.
+
+**Fixed after round 2: a deeply nested request file took the overview down.**
+
+- File: `home/bphome/approvals.py`, `_parse`.
+- The limit was: a request file nested deeply enough makes `json.loads` raise `RecursionError`, which escaped every listing, so `/`, `/approvals` and `/approvals/events` would answer 500 while the file was there. Measured 2026-11-18: Python 3.11 raises it for 64 KiB of `[`; Python 3.14, the image's, raises `JSONDecodeError` for that and `RecursionError` only for about 300,000 levels, beyond the 64 KiB cap, so the shipped build was not reachable. The error is now caught and the file skipped like any unreadable request (`test_deeply_nested_request_is_skipped_not_raised` injects the error).
+
+**A decision is not replaced only because the app checks first.**
+
+- File: `home/bphome/approvals.py`, `decide` (`os.rename`).
+- The limit: the rename would replace an existing decision; "never replaced" rests on the existence check under an in-process lock, with one uvicorn worker.
+- Why accepted: the home app runs one worker and is the decisions directory's only writer.
+- What would close it: publishing with `os.link` (fails if the decision exists) and unlinking the temporary name.
+
+**The audit log can show a decision that was not made.**
+
+- File: `home/bphome/app.py` (`decide`), `home/bphome/approvals.py`.
+- The limit: the decision's line is written before the decision is published. If bphome is killed between the two, or the rename fails and the `approval-not-saved` line cannot be written either, `audit.log` holds `approval-approve` or `approval-deny` for a decision that does not exist. (The accepted stdout case, a line that reached the container's log while the file append failed, is the same kind.)
+- Why accepted: it fails safe: with no decision file the hook denies when the request expires. The opposite order would let a decision take effect with no line at all.
+- What would close it: a second line after publishing ("published"), so that a decision line without it reads as not made.
+
+**Each open approvals page polls the requests directory.**
+
+- File: `home/bphome/approvals.py` (`pending`), `home/bphome/app.py` (`approval_events`).
+- The limit: every open event stream lists the requests every 2 s, reading up to 4 MiB (`MAX_LISTING_BYTES`) and parsing up to 50 files; there is no cap on the number of open streams.
+- Why accepted: each listing is bounded and the home app is for one admin; this is load, not a hang.
+- What would close it: one shared poller, or a listing cached by the directory's change time.
+
+**Fixed after round 2: the real audit failure path had no test; the README said more than this build does.**
+
+- Files: `tests/unit/test_bphome_approvals.py` (`test_audit_store_failure_leaves_no_decision_and_answers_503`), `README.md`.
+- The README now says the list needs the workspace's side (its requests volume mounted in `bphome`, and the approver config), which another task adds.
 
 ## Known limitations (Milestone 4: the terminal, slice S9)
 

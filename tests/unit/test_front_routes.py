@@ -4,9 +4,10 @@ slice S1: Caddy and the home app are two containers; Task 3.1: the setup-only ga
 Caddy runs every request through one ordered "route" block (Milestone 3 spec 2.2): it
 removes X-Bp-* headers, refuses a Host that is not this stack's, answers /healthz/front
 itself and /auth/* with 404, relays the open paths to the home app (the three form paths
-with a body of at most 8 KB), asks the home app's /auth/ready before relaying a service
-API path and its /auth/check before anything else, and only then relays the home routes or
-answers 404. The order is the rule,
+with a body of at most 8 KB), asks the home app's /auth/ready before relaying one of the two
+token-only service APIs (event-router, the keyed a2a-gateway routes) and its /auth/check
+before every other path, the four signed-in service APIs included, and only then relays the
+home routes or answers 404. The order is the rule,
 so these tests pin the block statement by statement. tests/container/test_gate.py and
 test_home.py check the same through the running stack.
 
@@ -76,23 +77,26 @@ def ask(uri: str) -> list[str]:
 
 
 # Milestone 2's service API routes (Tasks 2.8, 2.5, 2.10, 2.3), merged into Milestone 3's
-# gate on 2026-11-18: each is a route after the a2a-gateway one, asks /auth/ready first, as
-# the two service routes of Milestone 3 do, strips its prefix and relays to its own
-# container's gateway without the browser's Cookie. metrics-engine's own root page stays 404
-# (it loads a third-party script); compliance passes GET and HEAD only.
+# gate on 2026-11-18: each is a route after the a2a-gateway one, strips its prefix and relays
+# to its own container's gateway without the browser's Cookie. Since the owner's ruling of
+# 2026-11-19 ("Sign-in on 4, keep 2", Codex audit run 1 of main, HIGH) each first asks the
+# home app's /auth/check, the question every page is asked: after setup a request without a
+# session is sent to /login, and the service's own token is still needed after it.
+# metrics-engine's own root page stays 404 (it loads a third-party script); compliance passes
+# GET and HEAD only.
 MILESTONE_2_ROUTES = [
     ("@runtime_security path /api/runtime-security/*", []),
-    ("route @runtime_security {", [*ask("/auth/ready"), "uri strip_prefix /api/runtime-security",
+    ("route @runtime_security {", [*ask("/auth/check"), "uri strip_prefix /api/runtime-security",
                                    *to_service("runtime-security:8180")]),
     ("@metrics_engine path /api/metrics-engine/*", []),
-    ("route @metrics_engine {", [*ask("/auth/ready"), "uri strip_prefix /api/metrics-engine",
+    ("route @metrics_engine {", [*ask("/auth/check"), "uri strip_prefix /api/metrics-engine",
                                  "@metrics_ui path /", 'respond @metrics_ui "Not found" 404',
                                  *to_service("metrics-engine:8180")]),
     ("@docs_portal path /api/docs-portal/*", []),
-    ("route @docs_portal {", [*ask("/auth/ready"), "uri strip_prefix /api/docs-portal",
+    ("route @docs_portal {", [*ask("/auth/check"), "uri strip_prefix /api/docs-portal",
                               *to_service("docs-portal:8180")]),
     ("@compliance path /api/compliance/readyz /api/compliance/v1/summary", []),
-    ("route @compliance {", [*ask("/auth/ready"), "@compliance_write not method GET HEAD",
+    ("route @compliance {", [*ask("/auth/check"), "@compliance_write not method GET HEAD",
                              'header @compliance_write Allow "GET, HEAD"',
                              'respond @compliance_write "method not allowed" 405',
                              "uri strip_prefix /api/compliance",
@@ -105,6 +109,19 @@ SERVICE_ROUTES = [("route @event_router {", "event-router:8180"),
                   ("route @metrics_engine {", "metrics-engine:8180"),
                   ("route @docs_portal {", "docs-portal:8180"),
                   ("route @compliance {", "compliance:8180")]
+# The two token-only service APIs (docs/trust.md): machine clients with event-router's token
+# or a2a-gateway's X-API-Key, so Caddy asks only whether setup is complete. Every other
+# service route is a signed-in one.
+TOKEN_ONLY_ROUTES = ("route @event_router {", "route @a2a_keyed {")
+SIGNED_IN_ROUTES = tuple(name for name, _ in SERVICE_ROUTES if name not in TOKEN_ONLY_ROUTES)
+# event-router's two token-free routes (its _PUBLIC_PATHS and its static mount), closed at
+# the front door: Caddy answers them 404 itself, after the setup question and before the
+# prefix is stripped, so its path matcher reads the path the client sent (any case, slashes
+# merged, percent-encoding decoded) exactly as it read it for the route itself.
+ROUTER_CLOSED = ("/api/event-router/metrics /api/event-router/metrics/* "
+                 "/api/event-router/static /api/event-router/static/*")
+ROUTER_CLOSED_LINES = [f"@router_closed path {ROUTER_CLOSED}",
+                       'respond @router_closed "Not found" 404']
 
 
 def code_of(text: str) -> str:
@@ -144,10 +161,11 @@ def test_every_request_goes_through_the_gate_in_order():
         ('respond @auth "Not found" 404', []),
         ("@open path /healthz /static/*", []),
         ("handle @open {", [*READ_ONLY, *TO_HOME]),
-        ("@forms path /setup /login /logout", []),
+        ("@forms path /setup /login /logout /approvals/decide", []),
         ("handle @forms {", [*FORMS, *BODY_LIMIT, *TO_HOME]),
         ("@event_router path /api/event-router/*", []),
-        ("route @event_router {", [*ask("/auth/ready"), "uri strip_prefix /api/event-router",
+        ("route @event_router {", [*ask("/auth/ready"), *ROUTER_CLOSED_LINES,
+                                   "uri strip_prefix /api/event-router",
                                    *to_service("event-router:8180")]),
         (f"@a2a_keyed path {KEYED}", []),
         ("route @a2a_keyed {", [*ask("/auth/ready"), "@a2a_no_key not header X-API-Key *",
@@ -176,9 +194,11 @@ def test_the_open_paths_are_the_gate_s_own():
     forms = next(first for first in rows if first.startswith("@forms path ")).split()[2:]
     opened = read_only + forms
     assert set(forms) == set(home_gate.FORM_PATHS) == set(home_app.FORM_METHODS)
-    assert set(opened) - {"/logout"} == (
+    # /logout and (Task 5.2) /approvals/decide need a session; the app asks for it.
+    assert set(opened) - {"/logout", "/approvals/decide"} == (
         set(home_gate.OPEN_PATHS) - {home_app.HEALTH_ROUTE}) | {"/static/*"}
     assert "/logout" not in home_gate.OPEN_PATHS, "sign-out needs the session it ends"
+    assert "/approvals/decide" not in home_gate.OPEN_PATHS, "a decision needs a session"
     assert home_gate.STATIC_PREFIX == "/static/"
     # POST passes in one block only; every other block that reaches the home app is GET
     # and HEAD.
@@ -268,12 +288,15 @@ def test_caddy_answers_healthz_front_itself():
 def test_each_service_api_goes_to_its_own_gateway():
     """Plan Revision 8, call 9: /api/<svc>/* goes to that service's own container, through its
     gateway's relay on :8180 (the prefix is stripped); no route names the old shared
-    container. Task 3.1 (spec open call 16): only after the home app's /auth/ready said 204,
-    so nothing is relayed before setup is complete, whatever token the request carries."""
+    container. Task 3.1 (spec open call 16): only after the home app said 204, so nothing is
+    relayed before setup is complete, whatever token the request carries: /auth/ready for the
+    two token-only APIs, /auth/check (setup complete and signed in) for the four others since
+    the owner's ruling of 2026-11-19."""
     rows = dict(statements())
     for name, upstream in SERVICE_ROUTES:
         inner = rows[name]
-        assert inner[:4] == ask("/auth/ready"), name
+        assert inner[:4] == ask("/auth/ready" if name in TOKEN_ONLY_ROUTES else "/auth/check"), \
+            name
         assert inner[-3:] == to_service(upstream), name
         assert sum(1 for line in inner if line.startswith("reverse_proxy ")) == 1, name
     text = CADDYFILE.read_text()
@@ -379,14 +402,17 @@ def test_the_terminal_route_s_checks_can_fail():
     """The reader sees a terminal route that lost its question, its origin check or its exact
     path check."""
     text = CADDYFILE.read_text()
-    for gone in ("\t\t\t@terminal_foreign not header Origin http://{http.request.hostport}\n"
-                 "\t\t\trespond @terminal_foreign \"forbidden origin\" 403\n",
-                 "\t\t\tforward_auth bphome:8180 {\n\t\t\t\turi /auth/check\n"
-                 "\t\t\t\theader_up X-Bp-Client-Ip {remote_host}\n\t\t\t}\n",
-                 "\t\t\trespond @terminal_not_exact \"Not found\" 404\n",
-                 "\t\t\t\theader_up -Authorization\n"):
+    # The question is anchored on the route's own first line: since PR 55 the four signed-in
+    # service routes ask the same /auth/check block, at the same depth.
+    opener = "\t\troute @terminal_ws {\n"
+    for gone, kept in (("\t\t\t@terminal_foreign not header Origin http://{http.request.hostport}\n"
+                        "\t\t\trespond @terminal_foreign \"forbidden origin\" 403\n", ""),
+                       (opener + "\t\t\tforward_auth bphome:8180 {\n\t\t\t\turi /auth/check\n"
+                        "\t\t\t\theader_up X-Bp-Client-Ip {remote_host}\n\t\t\t}\n", opener),
+                       ("\t\t\trespond @terminal_not_exact \"Not found\" 404\n", ""),
+                       ("\t\t\t\theader_up -Authorization\n", "")):
         assert text.count(gone) == 1, gone
-        assert dict(statements(text.replace(gone, "", 1)))["route @terminal_ws {"] != TERMINAL
+        assert dict(statements(text.replace(gone, kept, 1)))["route @terminal_ws {"] != TERMINAL
 
 
 def test_the_gate_statements_can_fail():
@@ -400,8 +426,7 @@ def test_the_gate_statements_can_fail():
     open_api = text.replace("\t\t\tforward_auth bphome:8180 {\n\t\t\t\turi /auth/ready\n"
                             "\t\t\t\theader_up X-Bp-Client-Ip {remote_host}\n\t\t\t}\n", "", 1)
     assert open_api != text
-    assert dict(statements(open_api))["route @event_router {"][0] == \
-        "uri strip_prefix /api/event-router"
+    assert dict(statements(open_api))["route @event_router {"][0] == ROUTER_CLOSED_LINES[0]
 
 
 def test_front_health_check_asks_healthz_front():
@@ -417,12 +442,13 @@ def test_caddy_sends_only_bpcd_s_two_read_paths_to_its_own_gateway():
     Compliance panel will show. GET and HEAD only (405 with Allow here otherwise). The
     ingest route, the portal and every other bpcd path answer 404 here: /compliance stays
     the home app's page until the portal can be framed (finding 8). Since the merge of
-    Milestone 3 the route asks /auth/ready first and drops the browser's Cookie, like every
-    service route."""
+    Milestone 3 the route asks the home app first and drops the browser's Cookie, like every
+    service route; since the owner's ruling of 2026-11-19 it asks /auth/check, so the summary
+    needs a session as well as bpcd's token."""
     rows = dict(statements())
     assert rows["@compliance path /api/compliance/readyz /api/compliance/v1/summary"] == []
     inner = rows["route @compliance {"]
-    assert inner[:4] == ask("/auth/ready")
+    assert inner[:4] == ask("/auth/check")
     assert inner[4:7] == ["@compliance_write not method GET HEAD",
                           'header @compliance_write Allow "GET, HEAD"',
                           'respond @compliance_write "method not allowed" 405']
@@ -437,3 +463,67 @@ def test_caddy_sends_only_bpcd_s_two_read_paths_to_its_own_gateway():
     firsts = [first for first, _ in statements()]
     assert firsts.index("route @compliance {") < firsts.index("forward_auth bphome:8180 {")
     assert "/api/compliance/readyz, /api/compliance/v1/summary" in text.split("{", 1)[0]
+
+
+def test_four_service_apis_need_the_sign_in():
+    """Codex audit run 1 of main, HIGH, and the owner's ruling of 2026-11-19 ("Sign-in on 4,
+    keep 2"): runtime-security, metrics-engine, docs-portal and compliance ask the home app's
+    /auth/check, so after setup a request without a session gets the same 302 /login as
+    every other signed-in path, and each service's own token is still needed after it.
+    event-router and the keyed a2a-gateway routes are the only questions to /auth/ready:
+    machine clients, by token or X-API-Key (docs/trust.md). Every relay to a service still
+    drops the Cookie, and no question to the home app does: /auth/check reads the
+    bp_session cookie, as the site's last question does."""
+    rows = statements()
+    by_name = dict(rows)
+    assert set(SIGNED_IN_ROUTES) == {"route @runtime_security {", "route @metrics_engine {",
+                                     "route @docs_portal {", "route @compliance {"}
+    for name in SIGNED_IN_ROUTES:
+        assert by_name[name][:4] == ask("/auth/check"), name
+    ready = [first for first, inner in rows if inner[:4] == ask("/auth/ready")]
+    assert ready == list(TOKEN_ONLY_ROUTES), ready
+    code = code_of(CADDYFILE.read_text())
+    assert code.count("uri /auth/ready") == 2, "a third route asks only whether setup is done"
+    # The four, the site's last question, and the terminal's socket route (M4 slice S9).
+    assert code.count("uri /auth/check") == len(SIGNED_IN_ROUTES) + 2
+    for name, upstream in SERVICE_ROUTES:
+        inner = by_name[name]
+        assert inner[-3:] == to_service(upstream), name
+        assert "Cookie" not in " ".join(inner[:4]), name
+    # The test can fail: one signed-in route put back on /auth/ready is a third.
+    text = CADDYFILE.read_text()
+    block = ("\t\troute @docs_portal {\n\t\t\tforward_auth bphome:8180 {\n"
+             "\t\t\t\turi /auth/check\n")
+    assert text.count(block) == 1
+    spoiled = statements(text.replace(block, block.replace("/auth/check", "/auth/ready"), 1))
+    assert [first for first, inner in spoiled if inner[:4] == ask("/auth/ready")] == [
+        *TOKEN_ONLY_ROUTES, "route @docs_portal {"]
+
+
+def test_event_router_metrics_and_static_are_closed_before_the_relay():
+    """The owner's ruling of 2026-11-19: event-router's two routes that need no token, its
+    /metrics (counters, its _PUBLIC_PATHS) and /static/*, answer Caddy's own 404 at the
+    front door, even with the token, and are never relayed. The matcher is Caddy's path
+    matcher on the client's path (before strip_prefix), the one that chose the route, so
+    every spelling it takes for /api/event-router/metrics (case, doubled slashes, an
+    encoded letter) is closed with it; a trailing slash is closed by /metrics/*. It comes
+    after the /auth/ready question (before setup the route is 503, as every service path is)
+    and before the prefix is stripped and the request relayed."""
+    inner = dict(statements())["route @event_router {"]
+    assert inner == [*ask("/auth/ready"), *ROUTER_CLOSED_LINES,
+                     "uri strip_prefix /api/event-router", *to_service("event-router:8180")]
+    closed = ROUTER_CLOSED_LINES[0].split()[2:]
+    assert closed == ["/api/event-router/metrics", "/api/event-router/metrics/*",
+                      "/api/event-router/static", "/api/event-router/static/*"]
+    assert inner.index(ROUTER_CLOSED_LINES[1]) < inner.index("uri strip_prefix /api/event-router")
+    assert inner.index(ROUTER_CLOSED_LINES[1]) < inner.index("reverse_proxy event-router:8180 {")
+    code = code_of(CADDYFILE.read_text())
+    assert code.count("@router_closed") == 2
+    # The test can fail: the 404 moved after the relay is another statement list.
+    text = CADDYFILE.read_text()
+    lines = "".join(f"\t\t\t{line}\n" for line in ROUTER_CLOSED_LINES)
+    assert text.count(lines) == 1
+    relay = ("\t\t\treverse_proxy event-router:8180 {\n\t\t\t\theader_up -Cookie\n"
+             "\t\t\t}\n")
+    late = text.replace(lines, "", 1).replace(relay, relay + lines, 1)
+    assert dict(statements(late))["route @event_router {"][-2:] == ROUTER_CLOSED_LINES

@@ -125,6 +125,7 @@ services:
       - {type: volume, source: bphome-data, target: /mnt/volumes/bphome-data, read_only: true}
       - {type: volume, source: claude-config, target: /mnt/volumes/claude-config, read_only: true}
       - {type: volume, source: workspace-home, target: /mnt/volumes/workspace-home, read_only: true}
+      - {type: volume, source: approval-decisions, target: /mnt/volumes/approval-decisions, read_only: true}
 
   # firststart (Task 2.1): the second one-shot, on the init image. `init stores`
   # runs each store step (/opt/bp/lib/firststart-stores/NN-<name>.sh) once and
@@ -627,10 +628,16 @@ services:
     # bphome-data (Task 3.1, Milestone 3 spec 2.3): the home app's own data, /data/bphome,
     # root 7108:7108 mode 0700 (volume-owners). It holds the admin record, admin.json:
     # setup is complete when it exists. Only this container mounts it read-write.
+    # approval-decisions (Task 5.2): the governance approvals the admin decides here,
+    # /data/approvals/decisions, root 7108:7108 mode 0750 (volume-owners); each decision
+    # file is 0640. The governance hook in the workspace reads it read-only through group
+    # 7108 and accepts only a file this uid owns (bphome/approvals.py). Nothing else is
+    # written to it.
     volumes:
       - {type: volume, source: secrets, target: /secrets/bphome, read_only: true, volume: {subpath: bphome}}
       - {type: volume, source: state, target: /state/firststart, read_only: true, volume: {subpath: firststart}}
       - {type: volume, source: bphome-data, target: /data/bphome}
+      - {type: volume, source: approval-decisions, target: /data/approvals/decisions}
     # internal: the stores and the service gateways the lights probe, and front, which the
     # front light asks. work: the project-state exporter's container, project-state, and
     # nothing else (plan Revision 6, call 19). edge (Task 3.3, Milestone 3 spec 2.5): the one network
@@ -859,3 +866,5 @@ volumes:
   # the sign-in, and bp's home. Written by workspace only (7400:7400 0700, volume-owners).
   claude-config: {}
   workspace-home: {}
+  # The governance approvals decided in the home app (Task 5.2). Written by bphome only.
+  approval-decisions: {}

@@ -37,3 +37,6 @@ bphome-data 7108 7108 0700
 # workspace (7400) only; nobody else mounts them.
 claude-config 7400 7400 0700
 workspace-home 7400 7400 0700
+# /data/approvals/decisions (Task 5.2): the home app writes the decisions; the
+# workspace reads them through group 7108 (0750; each file 0640).
+approval-decisions 7108 7108 0750
