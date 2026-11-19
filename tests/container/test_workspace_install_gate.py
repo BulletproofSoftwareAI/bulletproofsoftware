@@ -1044,12 +1044,18 @@ def test_unverifiable_install_installs_nothing(image, gate, case):
         assert_passes(ask(gate, command), ("control", case, command))
     if case == "registry-without-date":
         commands = [pip("bpfix-undated==1.0.0")]
-    because = {
+    # Every case names its own cause, so a deny for another reason (the lock, the allow-list)
+    # fails the test. registry-unreachable: the release's three ways of not reaching the
+    # registry (_fetch at governance--v0.3.8): the error through the proxy, the proxy's own
+    # 5xx answer for the stopped fixture, or the budget spent waiting.
+    because: str | tuple[str, ...] = {
         "registry-without-date": "the registry gave no publication date for "
                                  "pypi:bpfix-undated==1.0.0",
+        "registry-unreachable": ("the registry is unreachable (", "the registry answered HTTP 5",
+                                 "the registry could not be asked in time"),
         "lock-unreadable": f"install-gate policy refused: cannot open {fx.POLICY_DIR}/lock ",
         "allow-unreadable": f"install-gate policy refused: cannot open {fx.POLICY_DIR}/allow ",
-    }.get(case, "")
+    }[case]
     before = snapshot(gate)
     try:
         if case == "registry-unreachable":

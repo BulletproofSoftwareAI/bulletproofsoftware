@@ -228,6 +228,12 @@ CASES = [
     ("secret-output", hook_input("Bash", command="cat .env"), "allow"),
     ("secret-output", hook_input("Bash", command="cat .env &"), "deny"),
     ("secret-output", hook_input("Bash", command="ls"), None),
+    # Task 4.9 step 3: the fourth registered command. A command that mentions no install tool
+    # is no business of the gate's; an npm install is denied without a registry lookup
+    # (governance--v0.3.8 passes no npm form on its own, and this container has no approver).
+    # The no-mark check covers the gate's own path too: it loads web_approval.py by __file__.
+    ("install-gate", hook_input("Bash", command="ls -la /work"), None),
+    ("install-gate", hook_input("Bash", command="npm install left-pad"), "deny"),
 ]
 
 

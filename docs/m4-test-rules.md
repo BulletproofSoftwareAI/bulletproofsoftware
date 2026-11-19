@@ -2348,3 +2348,19 @@ live one; `test_workspace_guards.py`; `test_workspace_egress.py` with the count 
 `test_dispatch_refuses_unverified_install` may fail with the sign-in finding (open call 2, then
 row 4.1). Not checked by any run here: the image build itself (the new Dockerfile block, the
 seven guard files under `managed_guards.py verify`).
+
+### Review of step 3 (2026-11-19, `review-49-step3-c1`: PASS, 4 LOW)
+
+A fresh Claude reviewer read `9b53e6d..5443c76` and passed it with four Lows. Lane 4 fixed the first three
+before the merges that follow (made autonomously on 2026-11-19, pending Marc's review: cheap, and they make tests stricter):
+
+1. `test_unverifiable_install_installs_nothing`, case `registry-unreachable`: it had no reason prefix
+   (`startswith("")`). It now requires one of the release's three ways of not reaching the registry
+   (`_fetch` at governance--v0.3.8): "the registry is unreachable (", "the registry answered HTTP 5",
+   "the registry could not be asked in time". Each case names its cause, and an unknown case is a KeyError.
+2. `test_workspace_guards.py` `CASES`: the hostile-environment test now covers the install gate too. A command
+   without an install tool gets no answer; `npm install left-pad` is a deny. Its no-mark check covers the gate,
+   which loads `web_approval.py` by `__file__`.
+3. SECURITY.md: the egress allow-list is shared by all of egress's peers (bphome, workspace, claude-install),
+   so `pypi.org` is reachable from all three. This is a documentation gap only.
+4. The image build and the container tests have not run. This closes with the container runs.
