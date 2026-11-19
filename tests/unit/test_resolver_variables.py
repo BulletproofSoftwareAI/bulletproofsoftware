@@ -102,6 +102,10 @@ PROGRAMS: dict[str, object] = {
     "home/bphome/collector.py": NO_CREDENTIAL,
     "home/bphome/lights.py": NO_CREDENTIAL,
     "home/bphome/static/theme.js": NO_CREDENTIAL,
+    # Task 5.2: the browser's live list (EventSource on the same origin, no credential)
+    # and the approvals files the home app reads and writes in its own process.
+    "home/bphome/static/approvals.js": NO_CREDENTIAL,
+    "home/bphome/approvals.py": via(HOME_APP, "it runs in the home app's process"),
     "home/bphome/memory.py": via(HOME_APP, "it runs in the home app's process"),
     "home/bphome/outcomes.py": via(HOME_APP, "it runs in the home app's process"),
     "home/bphome/project.py": via(HOME_APP, "it runs in the home app's process"),
