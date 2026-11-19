@@ -349,3 +349,11 @@ The review passed: the High is closed. The Low and unconfirmed items below are r
 - **Low.** The owner check used for the id folder and file rejects only group and other write bits; other-read and other-execute pass. The id is not a secret.
 - **Low.** `restore-stores` with no restore open, or after a kill that came after the rename, now stops on compose's own mount error instead of the one-line "phase one ... not complete"; the docs explain this only for "Go back". A kill after the rename leaves `.restore.tmp.<pid>`, which holds the unpacked secrets, until the next backup or restore-begin; neither `bp status` nor `bp doctor` reports it.
 - **Low.** The container check that `restore-store-steps` sees no archive and no `.restore` has not run yet and has no case for a planted link; the compose unit test and its four mutants pin the mount's shape.
+
+### From the review of the merge of Task 8.2's new head into Task 8.1 (7e7b2d1)
+
+The review passed. These Low findings stay open:
+
+- **Low (tests).** The test harness's `compose_verb` skips only leading `--profile <name>` pairs written as two words. A `--profile=upgrade` written as one word, or another global option before the verb (`--progress`, `--ansi`, `--parallel`, `--env-file`, `-f`), is read as the verb, and the command then runs without the explicit test subnets. No current caller does this.
+- **Low (docs).** The claude-install comment in compose.yaml says init gives the empty claude-code volume its owner. pre-init mounts it first on a fresh install. The result is the same, because both images pre-create the folder with that owner.
+- **Low (tests).** The stack-18 half of `test_the_upgrade_command_is_addressed_as_up_is` passes without the fix too. Only its fresh-project half tests the fix.
