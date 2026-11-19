@@ -157,6 +157,20 @@ def test_stack_problems_running_one_shot_and_restarting_service():
     assert len(problems) == 3
 
 
+def test_a_service_scaled_to_zero_must_have_no_container():
+    """compose.test.yaml scales claude-install to 0 (Task 4.1): the stack is up without it, and
+    a container of it left running is a problem, not ignored."""
+    config = {"services": {**CONFIG["services"], "installer": {"scale": 0, "restart": "no"}},
+              "volumes": CONFIG["volumes"]}
+    rows = [_row("init", "exited"), _row("postgres", "running", "healthy"),
+            _row("front", "running")]
+    assert ch.stack_problems(config, rows) == []
+    problems = ch.stack_problems(config, rows + [_row("installer", "running")])
+    assert problems == ["p-installer-1: the config scales installer to 0, but it has a container"]
+    assert ch.stack_problems({"services": {**CONFIG["services"], "installer": {"scale": 1}},
+                              "volumes": CONFIG["volumes"]}, rows) == ["installer: no container"]
+
+
 def test_stack_problems_empty_config():
     assert ch.stack_problems({"services": {}}, []) == ["the compose config defines no services"]
 
@@ -266,6 +280,25 @@ def test_up_args_never_build_or_pull():
 def test_up_args_rejects_bad_or_duplicate_services(services):
     with pytest.raises(ValueError):
         ch.up_args(services)
+
+
+def test_run_holds_the_service_name_only_when_asked(monkeypatch):
+    """`docker compose run` gives its container no service alias unless --use-aliases is
+    passed. A peer that a gateway admits by its compose name (claude-install through egress's
+    BP_GATEWAY_ALLOW) must therefore be run with aliases, as `up` starts it in a user's stack;
+    every other one-off keeps no alias, so it never answers for the running service."""
+    calls: list[tuple[str, ...]] = []
+    monkeypatch.setattr(ch.Stack, "compose", lambda self, *args, **kw: calls.append(args))
+    st = ch.Stack("bp-test-0123456789ab", env={})
+    st.run("claude-install", [], aliases=True)
+    st.run("init", ["true"])
+    st.run("init", ["true"], user="0", entrypoint="/bin/sh", aliases=True)
+    assert calls == [
+        ("run", "--rm", "--no-deps", "-T", "--use-aliases", "claude-install"),
+        ("run", "--rm", "--no-deps", "-T", "init", "true"),
+        ("run", "--rm", "--no-deps", "-T", "-u", "0", "--entrypoint", "/bin/sh", "--use-aliases",
+         "init", "true"),
+    ]
 
 
 @pytest.mark.parametrize("service", ["", "-u", "a b", "x;y", "../front"])

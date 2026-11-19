@@ -1,0 +1,60 @@
+{
+  "marketplace": {
+    "branch": "main",
+    "commit": "fc2212ce208fc790dd6c5b9deffddd3ba392b0aa",
+    "component": "marketplace",
+    "name": "bulletproof",
+    "repo": "BulletproofSoftwareAI/bulletproof-marketplace"
+  },
+  "plugins": [
+    {
+      "commit": "17dcc0bf16285188593f3335bdeb4ec9091073e0",
+      "component": "conductor-kernel",
+      "name": "conductor-kernel",
+      "repo": "BulletproofSoftwareAI/bulletproof-conductor-kernel",
+      "tag": "conductor-kernel--v0.2.10",
+      "version": "0.2.10"
+    },
+    {
+      "commit": "df1b2fa157129a0c7db7f86ace20acf3d949289e",
+      "component": "conductor-dev",
+      "name": "conductor-dev",
+      "repo": "BulletproofSoftwareAI/bulletproof-conductor-dev",
+      "tag": "conductor-dev--v1.2.10",
+      "version": "1.2.10"
+    },
+    {
+      "commit": "fa35b396431844e7c664478f5ed9632f93fb36d5",
+      "component": "context-guard",
+      "name": "context-guard",
+      "repo": "BulletproofSoftwareAI/bulletproof-context-guard",
+      "tag": "context-guard--v3.8.3",
+      "version": "3.8.3"
+    },
+    {
+      "commit": "bb6a65dc16bdf7c68a5fcd04c00baf9570989287",
+      "component": "governance",
+      "name": "governance",
+      "repo": "BulletproofSoftwareAI/bulletproof-governance-plugin",
+      "tag": "governance--v0.3.6",
+      "version": "0.3.6"
+    },
+    {
+      "commit": "f78d64e33841a6ced7803d39d30ea42073c9e98e",
+      "component": "orchestrator",
+      "name": "bulletproof-orchestrator",
+      "repo": "BulletproofSoftwareAI/bulletproof-orchestrator",
+      "tag": "bulletproof-orchestrator--v0.2.13",
+      "version": "0.2.13"
+    },
+    {
+      "commit": "b2a0d3902461c820dc8ab0605061b89bb29f61a2",
+      "component": "validation-gate",
+      "name": "validation-gate",
+      "repo": "BulletproofSoftwareAI/bulletproof-validation-gate",
+      "tag": "validation-gate--v0.3.12",
+      "version": "0.3.12"
+    }
+  ],
+  "schema": "bp-claude-seed-plan/1"
+}

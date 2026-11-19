@@ -46,8 +46,9 @@ GROUPS = {"7015", "7300"}
 # added docs-portal's (with 2.7's a2a-gateway, 2.5's metrics-engine, 2.8's runtime-security,
 # 2.3's compliance and Task 2.2's memory and memory-dashboard: 8 + 3 + 1 + 2 = 14).
 # Milestone 3, slice S1 added bphome's and the merge of Milestone 3 the Ollama relay's
-# (its own container): 16. The user's Ollama light is not a stack light.
-LIGHTS = 16
+# (its own container): 16; Task 4.10 egress's (the merge of main into the M4 head): 17.
+# The user's Ollama light is not a stack light.
+LIGHTS = 17
 README = b"# Demo project\n\nHello from **the work folder**.\n"
 GUIDE = b"# Guide\n\n<script>alert(1)</script>\n\n[click](javascript:alert(1))\n"
 SEED = "set -eu; mkdir -p /work/demo-project/docs; cat > /work/demo-project/{name}"

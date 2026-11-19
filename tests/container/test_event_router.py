@@ -41,9 +41,10 @@ UID = "7100"
 # added a2a-gateway's, Task 2.5 metrics-engine's, Task 2.10 docs-portal's, Task 2.8
 # runtime-security's, Task 2.3 compliance's, Task 2.2 memory's and memory-dashboard's:
 # 8 + 3 + 1 + 2 = 14. Milestone 3, slice S1 added bphome's (the home app's own container):
-# 15; the merge of Milestone 3 the Ollama relay's (its own container): 16. The user's
-# Ollama light is not one of the stack's, and /healthz does not count it.
-LIGHTS = 16
+# 15; the merge of Milestone 3 the Ollama relay's (its own container): 16; Task 4.10
+# egress's (Outbound proxy): 17. The user's Ollama light is not one of the stack's, and
+# /healthz does not count it.
+LIGHTS = 17
 
 
 def router_token(stack) -> str:
@@ -367,7 +368,7 @@ QUIET_WINDOW_S = 65
 # and the Ollama relay's (its own container since the merge of Milestone 3). The page's
 # seventeenth, ollama, is not a stack light and /healthz does not count it.
 SHIPPED_LIGHTS = {"first-start", "postgres", "qdrant", "valkey", "event-router", "a2a-gateway",
-                  "runtime-security", "metrics-engine", "compliance", "docs-portal", "memory",
+                  "egress", "runtime-security", "metrics-engine", "compliance", "docs-portal", "memory",
                   "memory-dashboard", "ollama-relay", "workspace", "bphome", "front"}
 ANY_LIGHT = re.compile(r'<li class="light" data-light="([a-z0-9-]+)" data-state="([a-z]+)">')
 # The app's own log format (app/main.py: "%(asctime)s %(levelname)s %(name)s %(message)s").
@@ -472,8 +473,16 @@ def test_up_prints_one_line_per_container_and_names_the_orphan(stack_factory, tm
     first_out = first.stdout + first.stderr
     assert first.returncode == 0, first_out
     assert old in first_out and "orphan" in first_out.lower(), first_out
-    for name in sorted(stack.config()["services"]):
+    # A service the test config scales to 0 (compose.test.yaml's claude-install, Task 4.1) has
+    # no container, so `up` names it nowhere; every other service has its line.
+    services = stack.config()["services"]
+    scaled_out = sorted(name for name, spec in services.items() if spec.get("scale") == 0)
+    containers = sorted(name for name in services if name not in scaled_out)
+    assert scaled_out == ["claude-install"], scaled_out
+    for name in containers:
         assert f"{stack.project}-{name}" in first_out, (name, first_out)
+    for name in scaled_out:
+        assert f"{stack.project}-{name}" not in first_out, (name, first_out)
     second = stack.compose("up", "-d", "--no-build", "--pull", "never", "--remove-orphans")
     second_out = second.stdout + second.stderr
     assert second.returncode == 0, second_out
@@ -486,7 +495,7 @@ def test_up_prints_one_line_per_container_and_names_the_orphan(stack_factory, tm
     assert third.returncode == 0 and "orphan" not in third_out.lower(), third_out
     per_container = {name: [line for line in third_out.splitlines()
                             if f"{stack.project}-{name}" in line]
-                     for name in sorted(stack.config()["services"])}
+                     for name in containers}
     print("--- docker compose up -d, with the old python-services container left over:")
     print(first_out.replace(stack.project, "bulletproofsoftware"))
     print("--- docker compose up -d --remove-orphans:")

@@ -10,6 +10,7 @@
 /mnt/volumes/memory-data
 /mnt/volumes/work
 /mnt/volumes/state
+/mnt/volumes/claude-code
 /mnt/volumes/runtime-security-data
 /mnt/volumes/compliance-data
 /mnt/volumes/bphome-data

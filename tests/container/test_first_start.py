@@ -331,7 +331,7 @@ def test_first_start_resumes_after_kill(stack_factory, tmp_path):
         # minute: never 200, and by the end it names first-start, not an accident of some
         # other light. memory and memory-dashboard wait for firststart (owner ruling
         # 2026-11-18), so after the kill they were never started and their lights are not
-        # healthy either; every other light is.
+        # healthy either; every other light is (egress, Task 4.10, waits for nothing).
         statuses: list[int] = []
         bodies: list[str] = []
         deadline = time.monotonic() + 60
@@ -344,7 +344,7 @@ def test_first_start_resumes_after_kill(stack_factory, tmp_path):
                 stack._front = None
             time.sleep(2)
         assert statuses and 200 not in statuses, statuses
-        assert bodies[-1] == ("healthz: 13 of 16 services healthy; not healthy: first-start, "
+        assert bodies[-1] == ("healthz: 14 of 17 services healthy; not healthy: first-start, "
                               "memory, memory-dashboard\n"), bodies[-3:]
         assert_closed(stack, "firststart was killed")
         # The reason is the gate, not an accident of some other light. The kill lands inside step
