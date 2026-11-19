@@ -11,18 +11,23 @@ A part with no "complete" was not finished and nothing is made from it.
 The archive, <name>.tar.zst, mode 0600, is a tar (strictar) compressed with zstd:
   manifest.json                    first
   parts/<service>/<file> ...       in the manifest's order
-The manifest names the format, the version that wrote it, the time, every part file with its
-size and SHA-256, and every row that is not in the archive with its reason.
+The manifest names the format, the version of the data in it ("version"), the version whose
+image and table wrote it ("written_by"), the time, every part file with its size and
+SHA-256, and every row that is not in the archive with its reason. The two versions are the
+same, except in the archive the upgrade profile writes before an upgrade (Task 8.1): the new
+release's exporters and table save the data of the old release, so "version" is the old
+one and "written_by" the new one (review 1 of Task 8.1, finding 3).
 
 Reading an archive (``unpack``) trusts nothing in it. Its name must be a plain file name in
 the backups volume. The manifest comes first and is at most MAX_MANIFEST bytes; the stream is
 cut off as soon as it has given more bytes than the manifest accounts for, so a file that
 expands without end is refused early. Every member must be a regular file the manifest
 lists, in its order, with its size; each is hashed while it is written to <backups>/.restore,
-and one wrong hash removes everything that was unpacked. An archive written by a newer
-version than this image is refused: this image does not know what that version saved. So
-is one written by an older version (Task 8.1): a restore does not migrate, so the version
-that wrote an archive restores it, and the install is upgraded from there.
+and one wrong hash removes everything that was unpacked. An archive is restored only by the
+version whose table wrote it ("written_by"): another table may not save the same rows. Its
+data must be of that version or, for the archive of an upgrade, older (docs/backup.md, "Go
+back"); a restore does not migrate. Every other archive is refused: one of newer data, one
+another version wrote (restore it with that version, then upgrade).
 """
 
 from __future__ import annotations
@@ -130,7 +135,7 @@ def hold_run(backups: str) -> Iterator[None]:
 
 
 def begin(backups: str, version: str, now: float, name: str | None = None,
-          skip: bool = False) -> dict:
+          skip: bool = False, extra: dict | None = None) -> dict:
     """Open a backup run: clear the leftovers of a killed one and make the parts folder
     with the run's record. ``name`` is the archive's name without .tar.zst (default
     bp-<version>-<UTC>). ``skip`` opens a run with nothing to do: every exporter and the
@@ -148,8 +153,8 @@ def begin(backups: str, version: str, now: float, name: str | None = None,
     removed = clear_leftovers(backups)
     staging = os.path.join(backups, STAGING)
     make_dir(staging)
-    run = {"name": name, "version": version, "created": utc_text(now), "skip": bool(skip),
-           "removed": removed}
+    run = {**(extra or {}), "name": name, "version": version, "created": utc_text(now),
+           "skip": bool(skip), "removed": removed}
     write_atomic(staging, RUN, (json.dumps(run, sort_keys=True) + "\n").encode())
     if skip:
         write_atomic(staging, SKIP, b"")
@@ -247,12 +252,20 @@ class _Hashing:
         return data
 
 
-def assemble(backups: str, rows: list[Row], uid: int | None = None) -> dict:
+def assemble(backups: str, rows: list[Row], uid: int | None = None,
+             written_by: str | None = None) -> dict:
     """Make <backups>/<name>.tar.zst from the finished parts of the open run, then remove
     the parts. Returns {"name", "path", "size", "sha256", "manifest"}. Nothing is published
     unless every saved row's part is there and complete; a part that changes between the
-    manifest and the archive stops the run."""
+    manifest and the archive stops the run. ``written_by`` is the version of the image
+    that assembles (and whose table ``rows`` is), default the run's version."""
     run = read_run(backups)
+    written_by = run["version"] if written_by is None else written_by
+    try:
+        version_key(run["version"]), version_key(written_by)
+    except ValueError:
+        raise BpError("the record of the backup run cannot be used; start the backup again",
+                      2) from None
     uid = os.geteuid() if uid is None else uid
     final = os.path.join(backups, run["name"] + SUFFIX)
     if os.path.lexists(final):
@@ -269,7 +282,7 @@ def assemble(backups: str, rows: list[Row], uid: int | None = None) -> dict:
                       "files": entries})
     manifest = {
         "format": FORMAT, "name": run["name"], "version": run["version"],
-        "created": run["created"], "rows": saved,
+        "written_by": written_by, "created": run["created"], "rows": saved,
         "not_included": [{"service": r.service, "target": r.target, "reason": r.reason}
                          for r in rows if not r.saved]}
     text = (json.dumps(manifest, indent=1, sort_keys=True) + "\n").encode()
@@ -459,21 +472,31 @@ def check_manifest(manifest: object, version: str) -> dict:
     if type(manifest) is not dict or manifest.get("format") != FORMAT:
         raise Refused(f"the archive's manifest is not a {FORMAT} manifest")
     theirs = manifest.get("version")
+    # An archive of Task 8.2's first format names one version: its data's and its writer's.
+    writer = manifest.get("written_by", theirs)
     try:
         newer = version_key(theirs) > version_key(version)
         older = version_key(theirs) < version_key(version)
+        mine = version_key(writer) == version_key(version)
+        backwards = version_key(writer) < version_key(theirs)
     except (ValueError, TypeError, AttributeError):
         raise Refused("the archive's manifest names no usable version") from None
+    if backwards:
+        raise Refused("the archive's manifest names a writer older than its data")
     if newer:
         raise Refused(f"the archive was written by version {theirs}, which is newer than this "
                       f"image ({version}); restore it with that version or a later one")
-    # Task 8.1: the state volume is not in an archive, so a restore records this image's
-    # version for the data. Data of an older version would then never be migrated: it is
-    # restored by the version that wrote it, and upgraded from there.
-    if older:
-        raise Refused(f"the archive was written by version {theirs}, which is older than this "
-                      f"image ({version}); restore it with version {theirs}, then upgrade "
-                      f"(docs/backup.md, \"Upgrades\")")
+    # Task 8.1: only the table that wrote an archive restores it; this one saves other rows
+    # or the same rows another way (review 1, finding 3). And a restore does not migrate.
+    if not mine:
+        if writer != theirs:
+            raise Refused(f"the archive holds the data of version {theirs} and was written by "
+                          f"version {writer} before an upgrade; only version {writer} "
+                          f"restores it (docs/backup.md, \"Go back\")")
+        if older:
+            raise Refused(f"the archive was written by version {theirs}, which is older than "
+                          f"this image ({version}); restore it with version {theirs}, then "
+                          f"upgrade (docs/backup.md, \"Upgrades\")")
     # bp restore prints it: only the form utc_text writes, never the maker's own text.
     created = manifest.get("created")
     if type(created) is not str or not UTC_TEXT.fullmatch(created):

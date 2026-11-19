@@ -309,9 +309,11 @@ def import_store(backups: str, row: Row, say: Callable[[str], None],
     return "restored"
 
 
-def finish_stores(backups: str, rows: list[Row]) -> dict:
-    """The end of phase two: every store row is done. Removes .restore and returns
-    {"archive", "stores"}."""
+def finish_stores(backups: str, rows: list[Row],
+                  on_complete: Callable[[dict], None] | None = None) -> dict:
+    """The end of phase two: every store row is done. Calls ``on_complete`` with the
+    restore's record (bp records a restore of older data as loaded: Task 8.1), then removes
+    .restore and returns {"archive", "sha256", "stores"}."""
     record = archive.read_verified(backups)
     store_rows = [r for r in rows if r.kind in STORE_KINDS]
     if not _has(backups, PHASE_ONE):
@@ -320,5 +322,7 @@ def finish_stores(backups: str, rows: list[Row]) -> dict:
     missing = [r.service for r in store_rows if not _has(backups, r.service + DONE)]
     if missing:
         raise BpError(f"the restore is not complete for: {', '.join(missing)}")
+    if on_complete is not None:
+        on_complete(record)
     remove_tree(os.path.join(backups, RESTORE))
-    return {"archive": record["archive"], "stores": store_rows}
+    return {"archive": record["archive"], "sha256": record["sha256"], "stores": store_rows}

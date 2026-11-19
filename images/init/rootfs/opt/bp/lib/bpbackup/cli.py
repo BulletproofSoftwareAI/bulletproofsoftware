@@ -30,9 +30,17 @@ and what those one-shots and the ones they depend on run:
   bp doctor
   bp version
   bp upgrade begin         open the pre-upgrade run when the data in /state is older than
-                           this image, else a run with nothing to do (pre-upgrade-begin)
+                           this image and not backed up as it is now, else a run with
+                           nothing to do (pre-upgrade-begin)
   bp upgrade backup        make pre-upgrade-<old>.tar.zst from the parts, then record it in
-                           /state/pre-upgrade/<old> for first start (pre-upgrade)
+                           /state/pre-upgrade/<old>, bound to the data as it is now, for
+                           init and first start (pre-upgrade)
+
+restore begin, restore and restore stores also read /state (restore and restore stores
+write it) when the archive holds data older than this image (an archive this image wrote
+before an upgrade: docs/backup.md, "Go back"): the restore then records that version in
+/state/restored, so that this image refuses to start on the data and that version starts
+on it as on a restore of its own.
 
 bp status is not here: the lights and their collector live in the home app, so it runs in
 bphome's container (docker compose --env-file images.lock exec -T bphome
@@ -117,6 +125,26 @@ def _say_removed(run: dict, say) -> None:
             say(f"removed what an earlier, unfinished backup left: {_plain(name)}")
 
 
+def _older_note(manifest: dict) -> str:
+    """How a restore names an archive of the data of an older version than its writer."""
+    return (f"the data of version {manifest.get('version')}, written by version "
+            f"{manifest.get('written_by')} before an upgrade")
+
+
+def _state_fresh(ctx: Context, sha256: str) -> None:
+    """A restore of older data records its version in /state: refused unless the state
+    volume holds no version and no record of another restore (this restore's own, from a
+    run that was killed, is taken up again)."""
+    if upgrade.data_version(ctx.state) is not None:
+        raise Refused(f"the state volume holds the version of other data ({ctx.state}/"
+                      f"{upgrade.VERSION_NAME}); restore only goes into fresh volumes, the "
+                      f"state volume too; nothing was restored")
+    found = upgrade.restored(ctx.state)
+    if found is not None and found.sha256 != sha256:
+        raise Refused("the state volume records a restore of another archive; restore only "
+                      "goes into fresh volumes, the state volume too; nothing was restored")
+
+
 def _backup_begin(ctx: Context, say) -> int:
     rows = table.load(ctx.table)
     version = read_version(ctx.version_file)
@@ -133,33 +161,44 @@ def _backup_begin(ctx: Context, say) -> int:
 
 
 def _upgrade_begin(ctx: Context, say) -> int:
-    """Task 8.1, before first start: when the data is older than this image and no backup
-    of it was recorded for the upgrade, open the run pre-upgrade-<old> (its manifest names
-    the data's version, so the version that wrote the data can restore it); otherwise open
-    a run with nothing to do, so every exporter and the assembler end at once."""
+    """Task 8.1, before init and first start: when the data is older than this image and
+    no backup of it as it is now was recorded for the upgrade, open the run
+    pre-upgrade-<old> (its manifest names the data's version and this image as its
+    writer); otherwise open a run with nothing to do, so every exporter and the assembler
+    end at once."""
     rows = table.load(ctx.table)
     image = read_version(ctx.version_file)
-    data = upgrade.data_version(ctx.state)
-    rel = upgrade.relation(image, data)
+    rel, data = upgrade.standing(image, ctx.state)
     now = ctx.clock()
     if rel == "newer":
         raise Refused(f"the data of this install was written by version {data}, which is "
                       f"newer than this image ({image}); nothing was backed up")
+    if rel == "restored":
+        raise Refused(f"the data of this install is a restore of the data of version {data} "
+                      f"(docs/backup.md, \"Go back\"); start version {data} on it first, then "
+                      f"upgrade; nothing was backed up")
     if rel == "older":
-        found = upgrade.evidence(ctx.state, data)
-        if found is None:
+        status, found = upgrade.backup_status(ctx.state, data)
+        if status != "current":
             name = f"pre-upgrade-{data}"
             if os.path.lexists(os.path.join(ctx.backups, name + SUFFIX)):
-                # An archive of an earlier upgrade from the same version (an install that
-                # was restored since): never overwritten, so this one carries the time too.
+                # An archive of an earlier backup of the same version (a stale one, or an
+                # install that was restored since): never overwritten, so this one carries
+                # the time too.
                 name = f"{name}-{utc_stamp(now)}"
-            run = archive.begin(ctx.backups, data, now, name)
+            run = archive.begin(ctx.backups, data, now, name,
+                                extra={"fingerprint": upgrade.fingerprint(ctx.state)})
             _say_removed(run, say)
+            if status == "stale":
+                say(f"the backup {found.archive} no longer matches the data (a start since "
+                    f"then changed it); it is kept, and a new one is made")
             say(f"started {name}: the data of version {data}, before the upgrade to "
                 f"{image}; to save: {_rows_text([r for r in rows if r.saved])}")
             return 0
         why = (f"the data of version {data} was backed up for this upgrade already, as "
-               f"{found[0]}")
+               f"{found.archive}, and has not changed since")
+    elif rel == "restoring":
+        why = f"a restore of the data of version {data} is loading its stores"
     elif rel == "same":
         why = f"the data is at this image's version, {image}"
     else:
@@ -183,11 +222,26 @@ def _upgrade_backup(ctx: Context, say) -> int:
     if not run["name"].startswith("pre-upgrade-"):
         raise BpError(f"the open backup run is {run['name']}, not one opened for an upgrade; "
                       f"start the upgrade again: {COMPOSE} --profile upgrade up -d", USAGE)
+    # The run's record is in the backups volume, which every one-shot of group 7020 can
+    # write: the version it names is checked against /state itself (review 1, finding 5),
+    # and so is the data, which must not have changed since the run began.
+    image = read_version(ctx.version_file)
+    rel, data = upgrade.standing(image, ctx.state)
+    if rel != "older" or data != run["version"]:
+        raise Refused(f"the open backup run names the data's version as {run['version']}, "
+                      f"but the state volume does not hold older data of that version; "
+                      f"nothing was recorded. Start the upgrade again: "
+                      f"{COMPOSE} --profile upgrade up -d")
+    now_print = upgrade.fingerprint(ctx.state)
+    if run.get("fingerprint") != now_print:
+        raise Refused(f"the data changed while it was backed up (first start's log is not "
+                      f"what it was when the backup began); nothing was recorded. Start the "
+                      f"upgrade again: {COMPOSE} --profile upgrade up -d")
     with archive.hold_run(ctx.backups):
-        made = archive.assemble(ctx.backups, rows)
-    upgrade.write_evidence(ctx.state, run["version"], made["name"], made["sha256"])
+        made = archive.assemble(ctx.backups, rows, written_by=image)
+    upgrade.write_evidence(ctx.state, data, made["name"], made["sha256"], now_print)
     say(f"wrote {made['name']} ({made['size']} bytes) to the backups volume: the data of "
-        f"version {run['version']}, before the upgrade")
+        f"version {data}, before the upgrade to {image}")
     say(f"sha256 {made['sha256']}")
     say(f"saved: {_rows_text([r for r in rows if r.saved])}")
     say(SECRET_NOTE)
@@ -238,7 +292,7 @@ def _backup(ctx: Context, say) -> int:
         say(f"{run['name']}: nothing to do; no archive was written")
         return 0
     with archive.hold_run(ctx.backups):
-        made = archive.assemble(ctx.backups, rows)
+        made = archive.assemble(ctx.backups, rows, written_by=read_version(ctx.version_file))
     say(f"wrote {made['name']} ({made['size']} bytes) to the backups volume")
     say(f"sha256 {made['sha256']}")
     say(f"saved: {_rows_text([r for r in rows if r.saved])}")
@@ -256,12 +310,18 @@ def _restore_begin(ctx: Context, say) -> int:
                       f"--rm restore ({TOOLS} run --rm -T archive list shows the archives in "
                       f"the backups volume)", USAGE)
     rows = table.load(ctx.table)
-    record, continued = restore.begin(ctx.backups, name, read_version(ctx.version_file), rows)
+    image = read_version(ctx.version_file)
+    record, continued = restore.begin(ctx.backups, name, image, rows)
     manifest = record["manifest"]
+    older = upgrade.relation(image, manifest.get("version")) == "older"
+    if older:
+        # Checked before any volume is written (restore-begin mounts /state read-only).
+        _state_fresh(ctx, record["sha256"])
     count = sum(len(row["files"]) for row in manifest["rows"])
-    say(f"{'continuing with' if continued else 'accepted'} {name}: written by version "
-        f"{manifest.get('version')} at {manifest.get('created')}, {count} part files, every "
-        f"SHA-256 as its manifest states")
+    what = (_older_note(manifest) if older
+            else f"written by version {manifest.get('version')}")
+    say(f"{'continuing with' if continued else 'accepted'} {name}: {what} at "
+        f"{manifest.get('created')}, {count} part files, every SHA-256 as its manifest states")
     say(f"sha256 {record['sha256']}")
     return 0
 
@@ -274,7 +334,15 @@ def _import(ctx: Context, service: str, say) -> int:
 
 
 def _restore(ctx: Context, say) -> int:
+    image = read_version(ctx.version_file)
     done = restore.finish_files(ctx.backups, table.load(ctx.table))
+    if upgrade.relation(image, done["version"]) == "older":
+        # "Go back": the data is of an older version than this image, so the state volume
+        # says so before anything starts on it (init, first start and this image's other
+        # services refuse it; that version starts on it as on a restore of its own).
+        _state_fresh(ctx, done["sha256"])
+        upgrade.write_restored(ctx.state, done["version"], done["sha256"], "loading")
+        say(f"recorded in the state volume: the data of version {done['version']}, restored")
     say(f"{done['archive']} (version {done['version']}, written {done['created']})")
     # restore-begin printed it too, but compose run does not show a dependency's lines.
     say(f"sha256 {done['sha256']}")
@@ -291,8 +359,24 @@ def _import_store(ctx: Context, service: str, say) -> int:
 
 
 def _restore_stores(ctx: Context, say) -> int:
-    done = restore.finish_stores(ctx.backups, table.load(ctx.table))
+    image = read_version(ctx.version_file)
+    older: list[str] = []
+
+    def loaded(record: dict) -> None:
+        # "Go back": recorded as loaded before .restore goes, so a killed run never leaves
+        # a finished restore that this image would start on.
+        version = record["manifest"].get("version")
+        if upgrade.relation(image, version) == "older":
+            upgrade.write_restored(ctx.state, version, record["sha256"], "loaded")
+            older.append(version)
+
+    done = restore.finish_stores(ctx.backups, table.load(ctx.table), loaded)
     say(f"loaded: {_rows_text(done['stores'])}")
+    if older:
+        say(f"the restore of {done['archive']} is complete: the data of version {older[0]}, "
+            f"which this image ({image}) does not start. Put the compose.yaml and images.lock "
+            f"of version {older[0]} in this folder, then: {COMPOSE} up -d")
+        return 0
     say(f"the restore of {done['archive']} is complete; start the stack: "
         f"{COMPOSE} up -d")
     return 0

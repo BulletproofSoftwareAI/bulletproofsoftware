@@ -45,6 +45,7 @@ compliance        sqlite       compliance-data
 # Plan Task 2.2: the proof engine's SQLite database and its Ed25519 key pair. memory's
 # memories are in Postgres (database memory) and Qdrant, saved by their rows.
 memory            sqlite       memory-data
+pre-init          none         -            init's twin (Task 8.1): it writes the same secrets, which the init row saves
 docs-portal       none         -            keeps no state: it reads the documents in /work, which the workspace row saves
 memory-setup      none         -            a one-shot with no volume: it makes memory's schema and collections again on every start, and they are in the postgres and qdrant rows
 memory-dashboard  none         -            writes no file: it reads memory's stores, which the postgres and qdrant rows save

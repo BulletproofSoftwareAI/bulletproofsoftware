@@ -54,6 +54,12 @@ x-after-init: &after-init
   init:
     condition: service_completed_successfully
 
+# What Postgres, Qdrant and the backup before an upgrade wait for (Task 8.1, review 1):
+# pre-init, which on older data writes nothing, where init waits for that backup.
+x-after-pre-init: &after-pre-init
+  pre-init:
+    condition: service_completed_successfully
+
 # Every container of the -python-services image (plan Revision 8, calls 1, 3 and 4):
 # one service per container, all from the one role image. stack-gateway, the image's
 # entrypoint, runs the service BP_SERVICE names as its one child and is the container's
@@ -119,10 +125,47 @@ x-node-service: &node-service
     # Asks the gateway's one verdict (child, BP_SERVICE's data/check, relay probe) as well.
     test: ["CMD", "/opt/bp/bin/healthcheck"]
 
+# init's block (Task 2.1) without its build and its name, which pre-init shares (Task 8.1,
+# review 1): the init image as init's user, with every secret group and every volume.
+x-init-base: &init-base
+  <<: *hardening
+  image: ${BP_INIT_IMAGE:?use --env-file images.lock for a release or --env-file dev.env for a local build}
+  restart: "no"
+  # init's uid; group_add holds every secret group (secret-groups) so it can
+  # chgrp each secret to its service.
+  user: "7000:7000"
+  group_add: ["7001", "7002", "7003", "7004", "7005", "7006", "7007", "7008", "7009", "7010",
+              "7011", "7012", "7013", "7015", "7017"]
+  # init touches no service over the network: it generates the secrets the
+  # stores read, so it ends before they start. The steps that talk to a store
+  # run in firststart, below.
+  network_mode: none
+  tmpfs:
+    - /tmp
+  # init mounts every stack volume: secrets read-write (it writes them), the
+  # rest read-only for 00-volume-check.sh (volume-mounts). Its image pre-creates
+  # each mount point with the owner in volume-owners, so the first mount of an
+  # empty volume copies the store's ownership into it. The one exception is the
+  # backups volume (Task 8.2): init runs as 7000, the owner of every archive, on every
+  # start, so it does not mount it. Only the tools profile does, at /backups, which the
+  # image pre-creates the same way; doctor makes the bind-mount check of it.
+  volumes:
+    - {type: volume, source: secrets, target: /secrets}
+    - {type: volume, source: postgres-data, target: /mnt/volumes/postgres-data, read_only: true}
+    - {type: volume, source: qdrant-data, target: /mnt/volumes/qdrant-data, read_only: true}
+    - {type: volume, source: valkey-data, target: /mnt/volumes/valkey-data, read_only: true}
+    - {type: volume, source: event-router-data, target: /mnt/volumes/event-router-data, read_only: true}
+    - {type: volume, source: metrics-engine-data, target: /mnt/volumes/metrics-engine-data, read_only: true}
+    - {type: volume, source: memory-data, target: /mnt/volumes/memory-data, read_only: true}
+    - {type: volume, source: work, target: /mnt/volumes/work, read_only: true}
+    - {type: volume, source: state, target: /mnt/volumes/state, read_only: true}
+    - {type: volume, source: runtime-security-data, target: /mnt/volumes/runtime-security-data, read_only: true}
+    - {type: volume, source: compliance-data, target: /mnt/volumes/compliance-data, read_only: true}
+    - {type: volume, source: bphome-data, target: /mnt/volumes/bphome-data, read_only: true}
+
 services:
   init:
-    <<: *hardening
-    image: ${BP_INIT_IMAGE:?use --env-file images.lock for a release or --env-file dev.env for a local build}
+    <<: *init-base
     build:
       context: images/init
       # build/check_arch.sh, the architecture guard every Dockerfile runs first.
@@ -130,38 +173,30 @@ services:
         bpbuild: ./build
       args: *build-args
     container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-init
-    restart: "no"
-    # init's uid; group_add holds every secret group (secret-groups) so it can
-    # chgrp each secret to its service.
-    user: "7000:7000"
-    group_add: ["7001", "7002", "7003", "7004", "7005", "7006", "7007", "7008", "7009", "7010",
-                "7011", "7012", "7013", "7015", "7017"]
-    # init touches no service over the network: it generates the secrets the
-    # stores read, so it ends before they start. The steps that talk to a store
-    # run in firststart, below.
-    network_mode: none
-    tmpfs:
-      - /tmp
-    # init mounts every stack volume: secrets read-write (it writes them), the
-    # rest read-only for 00-volume-check.sh (volume-mounts). Its image pre-creates
-    # each mount point with the owner in volume-owners, so the first mount of an
-    # empty volume copies the store's ownership into it. The one exception is the
-    # backups volume (Task 8.2): init runs as 7000, the owner of every archive, on every
-    # start, so it does not mount it. Only the tools profile does, at /backups, which the
-    # image pre-creates the same way; doctor makes the bind-mount check of it.
-    volumes:
-      - {type: volume, source: secrets, target: /secrets}
-      - {type: volume, source: postgres-data, target: /mnt/volumes/postgres-data, read_only: true}
-      - {type: volume, source: qdrant-data, target: /mnt/volumes/qdrant-data, read_only: true}
-      - {type: volume, source: valkey-data, target: /mnt/volumes/valkey-data, read_only: true}
-      - {type: volume, source: event-router-data, target: /mnt/volumes/event-router-data, read_only: true}
-      - {type: volume, source: metrics-engine-data, target: /mnt/volumes/metrics-engine-data, read_only: true}
-      - {type: volume, source: memory-data, target: /mnt/volumes/memory-data, read_only: true}
-      - {type: volume, source: work, target: /mnt/volumes/work, read_only: true}
-      - {type: volume, source: state, target: /mnt/volumes/state, read_only: true}
-      - {type: volume, source: runtime-security-data, target: /mnt/volumes/runtime-security-data, read_only: true}
-      - {type: volume, source: compliance-data, target: /mnt/volumes/compliance-data, read_only: true}
-      - {type: volume, source: bphome-data, target: /mnt/volumes/bphome-data, read_only: true}
+    # Task 8.1 (review 1, finding 1): init runs its every-start steps after pre-init and,
+    # with the profile upgrade, after the backup that profile makes (pre-upgrade): on data
+    # older than the image it runs none of them, and exits 8, unless that backup is
+    # recorded and the data has not changed since (bin/init). Every service but the two
+    # stores waits for init, so none of them starts on older data that was not backed up.
+    # Not required: without the profile pre-upgrade does not exist, and a plain `up` must
+    # stay a valid project.
+    depends_on:
+      <<: *after-pre-init
+      pre-upgrade:
+        condition: service_completed_successfully
+        required: false
+
+  # pre-init (Task 8.1, review 1, finding 1): init's twin, `init early`, the same image,
+  # user, groups and mounts, with no build and no other dependency. Postgres and Qdrant
+  # wait for it, not for init: on a new install it makes their secrets first, as init
+  # does; on older data it runs no step at all, so the two stores start on the old secrets
+  # and the backup before the upgrade (the profile upgrade) can read them while init still
+  # waits for that backup. The every-start steps are idempotent, so init running them
+  # again after it changes nothing on a new install.
+  pre-init:
+    <<: *init-base
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-pre-init
+    command: ["early"]
 
   # firststart (Task 2.1): the second one-shot, on the init image. `init stores`
   # runs each store step (/opt/bp/lib/firststart-stores/NN-<name>.sh) once and
@@ -196,9 +231,10 @@ services:
       qdrant:
         condition: service_healthy
       # Task 8.1: with the profile upgrade (the upgrade command, docs/backup.md), the
-      # backup of the data before any migration. Not required, so a plain `up` without the
-      # profile still starts: first start itself refuses older data that has no record of
-      # that backup in /state/pre-upgrade, whatever compose started or skipped.
+      # backup of the data before any migration (init waits for it too). Not required, so
+      # a plain `up` without the profile still starts: first start itself refuses older
+      # data that has no current record of that backup in /state/pre-upgrade, whatever
+      # compose started or skipped.
       pre-upgrade:
         condition: service_completed_successfully
         required: false
@@ -269,7 +305,7 @@ services:
       - {type: volume, source: secrets, target: /secrets/postgres, read_only: true, volume: {subpath: postgres}}
     networks: [internal]
     depends_on:
-      <<: *after-init
+      <<: *after-pre-init
     healthcheck:
       <<: *health
       # An authenticated query over TCP (SCRAM), not a port probe. M1 checks as
@@ -328,7 +364,7 @@ services:
       - {type: volume, source: secrets, target: /secrets/qdrant, read_only: true, volume: {subpath: qdrant}}
     networks: [internal]
     depends_on:
-      <<: *after-init
+      <<: *after-pre-init
     healthcheck:
       <<: *health
       # An authenticated GET /collections that must answer 200.
@@ -1008,8 +1044,12 @@ services:
     group_add: ["7020"]
     command: ["restore", "begin"]
     environment: {BP_RESTORE_FILE: "${BP_RESTORE_FILE:-}"}
+    # /state, read-only (Task 8.1, review 1, finding 3): an archive of older data (one this
+    # image wrote before an upgrade: docs/backup.md, "Go back") goes only into a fresh state
+    # volume as well, checked before any volume is written.
     volumes:
       - {type: volume, source: backups, target: /backups}
+      - {type: volume, source: state, read_only: true, target: /state}
 
   # One restore-<service> per saved row, each as its volume's uid with the volume at init's
   # own mount point (so an empty volume takes the owner volume-owners gives it). Each
@@ -1140,8 +1180,12 @@ services:
     user: "7000:7000"
     group_add: ["7020"]
     command: ["restore"]
+    # /state (Task 8.1, review 1, finding 3): for an archive of older data, the record
+    # /state/restored, "loading", so that init and first start of this image load the
+    # stores and start nothing on the data ("Go back", docs/backup.md).
     volumes:
       - {type: volume, source: backups, target: /backups}
+      - {type: volume, source: state, target: /state}
     depends_on:
       restore-init: {condition: service_completed_successfully}
       restore-postgres: {condition: service_completed_successfully}
@@ -1154,8 +1198,8 @@ services:
       restore-compliance: {condition: service_completed_successfully}
       restore-memory: {condition: service_completed_successfully}
 
-  # Restore, phase two: compose starts init (on the restored secrets), the stores and
-  # first start for these, and then the dumps and snapshots go in over the internal network.
+  # Restore, phase two: compose starts pre-init and init (on the restored secrets), the
+  # stores and first start for these, and then the dumps and snapshots go in over the internal network.
   # restore-stores-postgres is backup-postgres's counterpart, with the same pgpass file.
   # Every database of the archive must be absent or without a table, a view, an index or
   # a sequence of its own, checked for all before the first pg_restore; each pg_restore is
@@ -1271,8 +1315,11 @@ services:
     user: "7000:7000"
     group_add: ["7020"]
     command: ["restore", "stores"]
+    # /state (Task 8.1, review 1, finding 3): an archive of older data is then recorded as
+    # "loaded", and this image refuses to start on it.
     volumes:
       - {type: volume, source: backups, target: /backups}
+      - {type: volume, source: state, target: /state}
     depends_on:
       restore-stores-postgres: {condition: service_completed_successfully}
       restore-stores-qdrant: {condition: service_completed_successfully}
@@ -1321,18 +1368,23 @@ services:
   # docker compose --env-file images.lock --profile upgrade up -d (docs/backup.md,
   # "Upgrades"). The profile adds the one-shots below to the whole stack: the exporters of
   # the tools profile, each the same block as its backup-<row> with another name and
-  # profile, chained in front of firststart. When /state/version is older than the image,
+  # profile, chained in front of init (Task 8.1, review 1, finding 1). When /state/version
+  # is older than the image and no backup of the data as it is now is recorded,
   # pre-upgrade-begin opens the run pre-upgrade-<old>, the exporters save their parts and
   # pre-upgrade writes /backups/pre-upgrade-<old>.tar.zst, then records it in
-  # /state/pre-upgrade/<old>; only then does firststart run the migrations. Otherwise
-  # pre-upgrade-begin opens a run with nothing to do and every one ends at once. A plain
-  # `up -d` leaves them out: firststart then refuses older data (no record), and says to
-  # run the upgrade command. Each writes the backups volume, and pre-upgrade the state
+  # /state/pre-upgrade/<old> with the data's fingerprint; only then does init run its
+  # steps, and firststart the migrations. Otherwise pre-upgrade-begin opens a run with
+  # nothing to do and every one ends at once. A plain `up -d` leaves them out: init then
+  # refuses older data (no current record) before any of its steps, nothing but pre-init
+  # and the two stores starts, and init's log names the upgrade command. Each writes the backups volume, and pre-upgrade the state
   # volume, as a named exception (tests/unit/test_compose_config.py,
   # VOLUME_WRITER_EXCEPTIONS); they carry the tools' group 7020 and no other service of
   # `up` does.
 
-  # Opens the run: reads /state/version (init's uid owns the state volume; read-only here).
+  # Opens the run: reads /state (init's uid owns the state volume; read-only here). The
+  # whole chain runs before init, which waits for pre-upgrade, so no step of the new
+  # release has touched the data when the exporters read it. Only the two stores they dump
+  # have started, after pre-init, which runs no step on older data.
   pre-upgrade-begin:
     <<: *bp-tool
     profiles: [upgrade]
@@ -1343,7 +1395,8 @@ services:
     volumes:
       - {type: volume, source: backups, target: /backups}
       - {type: volume, source: state, read_only: true, target: /state}
-    depends_on: {<<: *after-init}
+    # Not init: init waits for this backup (Task 8.1, review 1, finding 1).
+    depends_on: {<<: *after-pre-init}
 
   pre-upgrade-init:
     <<: *backup-init
@@ -1453,8 +1506,9 @@ volumes:
   memory-data: {}
   work: {}
   # firststart's markers and log (Task 2.1), and the data's version and its migrations'
-  # markers (Task 8.1): written by firststart; the one other writer is the upgrade profile's
-  # pre-upgrade, which records there the backup it made.
+  # markers (Task 8.1): written by firststart; the other writers are the upgrade profile's
+  # pre-upgrade, which records there the backup it made, and the tools profile's restore and
+  # restore-stores, which record a restore of older data (Task 8.1, review 1, finding 3).
   state: {}
   # runtime-security's SQLite databases and reports (Task 2.8).
   runtime-security-data: {}

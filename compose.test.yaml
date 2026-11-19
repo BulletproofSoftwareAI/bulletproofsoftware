@@ -11,6 +11,8 @@
 services:
   init:
     pull_policy: never
+  pre-init:
+    pull_policy: never
   firststart:
     pull_policy: never
   # Task 8.2: the tools profile's one-shots on the init image (every one but the two on

@@ -261,10 +261,12 @@ def test_runner_refuses_no_steps_a_missing_dir_and_arguments(env, steps):
     log = env.tmp / "log"
     write_step(steps, "00-a.sh", f"echo a >> {log}")
     env.extra["BP_FIRSTSTART_DIR"] = str(steps)
+    # Task 8.1, review 1: and `early` (pre-init), alone.
     for args in (["extra"], ["stores", "extra"], ["--stores"], ["STORES"], ["stores", "stores"],
-                 [""]):
+                 [""], ["early", "extra"], ["early", "stores"], ["EARLY"], ["--early"]):
         proc = env.run(RUNNER, *args)
-        assert proc.returncode == 2 and "takes no arguments other than stores" in proc.stderr, args
+        assert proc.returncode == 2 and "takes no arguments other than stores or early" \
+            in proc.stderr, args
     assert not log.exists(), "a refused call ran a step"
     state = env.tmp / "state"
     state.mkdir()

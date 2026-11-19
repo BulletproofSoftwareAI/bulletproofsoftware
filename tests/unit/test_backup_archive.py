@@ -980,6 +980,29 @@ def test_versions_compare_as_semantic_versions():
             layout.version_key(bad)
 
 
+def test_only_the_version_whose_table_wrote_an_archive_restores_it():
+    """Task 8.1, review 1, finding 3: "written_by" names the writer; "version" the data. An
+    archive of older data is taken only by its writer (the archive of an upgrade); an
+    archive without "written_by" (Task 8.2's first manifests) was written by its version."""
+    accept = [("1.4.0", None), ("1.4.0", "1.4.0"), ("1.3.0", "1.4.0"), ("1.4.0-dev", "1.4.0")]
+    refuse = [("1.3.0", None, "older than this image"), ("1.3.0", "1.3.0", "older than this image"),
+              ("1.4.0", "1.5.0", "only version 1.5.0 restores it"),
+              ("1.3.0", "1.3.5", "only version 1.3.5 restores it"),
+              ("1.5.0", "1.5.0", "newer than this image"), ("1.5.0", "1.4.0", "writer older"),
+              ("1.4.0", "1.4", "no usable version"), ("1.4.0", 140, "no usable version")]
+    for data, writer in accept:
+        manifest = manifest_for(GOOD, version=data)
+        if writer is not None:
+            manifest["written_by"] = writer
+        assert archive.check_manifest(manifest, "1.4.0")["version"] == data
+    for data, writer, message in refuse:
+        manifest = manifest_for(GOOD, version=data)
+        if writer is not None:
+            manifest["written_by"] = writer
+        with pytest.raises(layout.Refused, match=message):
+            archive.check_manifest(manifest, "1.4.0")
+
+
 # --- review round 1 ----------------------------------------------------------------------
 
 

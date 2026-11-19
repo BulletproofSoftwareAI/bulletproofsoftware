@@ -11,6 +11,7 @@ in the init image in tests/container/test_upgrade.py.
 from __future__ import annotations
 
 import io
+import json
 import os
 import re
 import stat
@@ -137,16 +138,20 @@ def test_the_data_version_is_none_when_no_file_is_recorded(tmp_path):
 
 def test_the_pre_upgrade_record_is_written_atomically_and_read_strictly(tmp_path):
     assert upgrade.evidence(str(tmp_path), "1.3.0") is None
+    assert upgrade.backup_status(str(tmp_path), "1.3.0") == ("none", None)
     upgrade.write_evidence(str(tmp_path), "1.3.0", "pre-upgrade-1.3.0.tar.zst", SHA)
     record = tmp_path / "pre-upgrade" / "1.3.0"
-    assert record.read_text() == f"pre-upgrade-1.3.0.tar.zst {SHA}\n"
+    # No first-start log yet: the fingerprint says so (review 1, finding 2).
+    assert record.read_text() == f"pre-upgrade-1.3.0.tar.zst {SHA} log=none\n"
     assert stat.S_IMODE(record.stat().st_mode) == 0o600
     assert stat.S_IMODE(record.parent.stat().st_mode) == 0o700
     assert not [p for p in record.parent.iterdir() if p.name.startswith(".")]
-    assert upgrade.evidence(str(tmp_path), "1.3.0") == ("pre-upgrade-1.3.0.tar.zst", SHA)
+    assert upgrade.evidence(str(tmp_path), "1.3.0") == ("pre-upgrade-1.3.0.tar.zst", SHA, "none")
     assert upgrade.evidence(str(tmp_path), "1.2.0") is None
-    for bad in ("bp-1.3.0-x.tar.zst " + SHA, "pre-upgrade-1.3.0.tar.zst short",
-                "pre-upgrade-../x.tar.zst " + SHA, ""):
+    for bad in ("bp-1.3.0-x.tar.zst " + SHA + " log=none", "pre-upgrade-1.3.0.tar.zst short",
+                "pre-upgrade-../x.tar.zst " + SHA + " log=none",
+                f"pre-upgrade-1.3.0.tar.zst {SHA}", f"pre-upgrade-1.3.0.tar.zst {SHA} log=x:1",
+                ""):
         record.write_text(bad + "\n")
         with pytest.raises(layout.Refused):
             upgrade.evidence(str(tmp_path), "1.3.0")
@@ -154,6 +159,119 @@ def test_the_pre_upgrade_record_is_written_atomically_and_read_strictly(tmp_path
         upgrade.write_evidence(str(tmp_path), "1.3.0", "bp-1.3.0.tar.zst", SHA)
     with pytest.raises(layout.Refused):
         upgrade.evidence(str(tmp_path), "../x")
+
+
+def test_a_record_is_bound_to_the_data_as_it_is_now(tmp_path):
+    """Review 1, finding 2: the record carries the size and time of first start's log,
+    which every start appends to; one more start makes it stale. rebind (first start of the
+    new release, when it stops early) binds it to the log again."""
+    log = tmp_path / "firststart" / "log"
+    log.parent.mkdir()
+    log.write_text("2026-11-01T00:00:00Z bp-health-role skipped\n")
+    upgrade.write_evidence(str(tmp_path), "1.3.0", "pre-upgrade-1.3.0.tar.zst", SHA)
+    info = log.stat()
+    assert upgrade.evidence(str(tmp_path), "1.3.0").fingerprint == \
+        f"{info.st_size}:{info.st_mtime_ns}"
+    assert upgrade.backup_status(str(tmp_path), "1.3.0")[0] == "current"
+    with log.open("a") as f:
+        f.write("2026-11-02T00:00:00Z bp-health-role skipped\n")
+    assert upgrade.backup_status(str(tmp_path), "1.3.0")[0] == "stale"
+    upgrade.rebind(str(tmp_path), "1.3.0")
+    info = log.stat()
+    # The same size with another time is a change too.
+    os.utime(log, ns=(info.st_atime_ns, info.st_mtime_ns + 1))
+    assert upgrade.backup_status(str(tmp_path), "1.3.0")[0] == "stale"
+    found = upgrade.rebind(str(tmp_path), "1.3.0")
+    assert found.archive == "pre-upgrade-1.3.0.tar.zst" and found.sha256 == SHA
+    assert upgrade.backup_status(str(tmp_path), "1.3.0")[0] == "current"
+    with pytest.raises(layout.Refused):
+        upgrade.rebind(str(tmp_path), "1.2.0")
+    log.unlink()
+    log.mkdir()
+    with pytest.raises(layout.Refused):
+        upgrade.fingerprint(str(tmp_path))
+
+
+@pytest.mark.parametrize("what", ["version", "record", "restored", "folder"])
+def test_a_file_that_decides_what_runs_is_refused_unless_it_is_this_user_s_alone(tmp_path,
+                                                                                 what):
+    """Review 1, finding 4: the version file, the record of the backup and of a restore,
+    and the record's folder, each refused when another user owns it or it is writable by
+    the group or others."""
+    state = str(tmp_path)
+    if what == "version":
+        path = tmp_path / "version"
+        path.write_text("1.3.0\n")
+
+        def read(uid=None):
+            return upgrade.data_version(state, uid)
+    elif what == "restored":
+        upgrade.write_restored(state, "1.3.0", SHA, "loading")
+        path = tmp_path / "restored"
+
+        def read(uid=None):
+            return upgrade.restored(state, uid)
+    else:
+        upgrade.write_evidence(state, "1.3.0", "pre-upgrade-1.3.0.tar.zst", SHA)
+        path = tmp_path / "pre-upgrade"
+        if what == "record":
+            path = path / "1.3.0"
+
+        def read(uid=None):
+            return upgrade.evidence(state, "1.3.0", uid)
+    assert read() is not None
+    with pytest.raises(layout.Refused, match="is owned by user"):
+        read(os.geteuid() + 1)
+    mode = stat.S_IMODE(path.stat().st_mode)
+    for bit in (0o020, 0o002):
+        os.chmod(path, mode | bit)
+        with pytest.raises(layout.Refused, match="can be written by others than its owner"):
+            read()
+    os.chmod(path, mode)
+    assert read() is not None
+
+
+def test_a_record_that_cannot_be_read_is_refused_with_one_line(tmp_path):
+    """Review 1, finding 4: an OSError other than "absent" (here the state path is a file:
+    NotADirectoryError) is refused with a message, never a traceback that bin/init would
+    read as "no backup"."""
+    not_a_folder = tmp_path / "state"
+    not_a_folder.write_text("")
+    with pytest.raises(layout.Refused, match="cannot be read"):
+        upgrade.evidence(str(not_a_folder), "1.3.0")
+    (tmp_path / "pre-upgrade").write_text("")
+    with pytest.raises(layout.Refused, match="is not a directory"):
+        upgrade.evidence(str(tmp_path), "1.3.0")
+    proc = tool("evidence", str(not_a_folder), "1.3.0")
+    assert proc.returncode == 7 and proc.stdout == "", proc
+    assert proc.stderr.count("\n") == 1 and proc.stderr.startswith("init: ")
+    assert "Traceback" not in proc.stderr
+
+
+def test_the_record_of_a_restore_of_older_data_gives_the_data_s_version(tmp_path):
+    """Review 1, finding 3 ("Go back"): with no version file, /state/restored gives the
+    data's version; this image sees "restoring", then "restored"; the release the data is of
+    sees a restore of its own ("none"); an older one sees newer data."""
+    state = str(tmp_path)
+    assert upgrade.standing("1.4.0", state) == ("none", None)
+    upgrade.write_restored(state, "1.3.0", SHA, "loading")
+    assert (tmp_path / "restored").read_text() == f"1.3.0 {SHA} loading\n"
+    assert stat.S_IMODE((tmp_path / "restored").stat().st_mode) == 0o600
+    assert upgrade.standing("1.4.0", state) == ("restoring", "1.3.0")
+    upgrade.write_restored(state, "1.3.0", SHA, "loaded")
+    assert upgrade.standing("1.4.0", state) == ("restored", "1.3.0")
+    assert upgrade.standing("1.3.0", state) == ("none", None)
+    assert upgrade.standing("1.2.0", state) == ("newer", "1.3.0")
+    # A version file wins: the record is history once a release recorded its version.
+    (tmp_path / "version").write_text("1.3.0\n")
+    assert upgrade.standing("1.4.0", state) == ("older", "1.3.0")
+    (tmp_path / "version").unlink()
+    for bad in ("1.3.0 short loading", f"1.3 {SHA} loading", f"1.3.0 {SHA} done", ""):
+        (tmp_path / "restored").write_text(bad + "\n")
+        with pytest.raises(layout.Refused):
+            upgrade.standing("1.4.0", state)
+    with pytest.raises(layout.Refused):
+        upgrade.write_restored(state, "1.3.0", SHA, "done")
 
 
 def tool(*args: str) -> subprocess.CompletedProcess:
@@ -180,9 +298,23 @@ def test_the_version_tool_answers_bin_init(tmp_path):
     image.write_text("latest\n")
     (state / "version").write_text("1.4.0\n")
     assert tool("relation", str(image), str(state)).returncode == 7
-    assert tool("evidence", str(state), "1.3.0").returncode == 1
+    assert tool("evidence", str(state), "1.3.0").stdout == "none\n"
     upgrade.write_evidence(str(state), "1.3.0", "pre-upgrade-1.3.0.tar.zst", SHA)
-    assert tool("evidence", str(state), "1.3.0").stdout == f"pre-upgrade-1.3.0.tar.zst {SHA}\n"
+    assert tool("evidence", str(state), "1.3.0").stdout == \
+        f"current pre-upgrade-1.3.0.tar.zst {SHA}\n"
+    (state / "firststart").mkdir()
+    (state / "firststart" / "log").write_text("a start of the old release\n")
+    assert tool("evidence", str(state), "1.3.0").stdout == \
+        f"stale pre-upgrade-1.3.0.tar.zst {SHA}\n"
+    assert tool("rebind", str(state), "1.3.0").returncode == 0
+    assert tool("evidence", str(state), "1.3.0").stdout.startswith("current ")
+    assert tool("rebind", str(state), "1.2.0").returncode == 7
+    image.write_text("1.4.0\n")
+    (state / "version").unlink()
+    upgrade.write_restored(str(state), "1.3.0", SHA, "loading")
+    assert tool("relation", str(image), str(state)).stdout == "restoring 1.4.0 1.3.0\n"
+    upgrade.write_restored(str(state), "1.3.0", SHA, "loaded")
+    assert tool("relation", str(image), str(state)).stdout == "restored 1.4.0 1.3.0\n"
     assert tool("relation").returncode == 2 and tool("nothing", "a", "b").returncode == 2
 
 
@@ -231,16 +363,111 @@ def test_init_refuses_newer_data_before_any_step(every_start):
     assert snapshot(env.tmp) == before, "init changed something on newer data"
 
 
-@pytest.mark.parametrize("data", ["1.4.0", "1.3.0", "1.4.0-dev", None])
-def test_init_runs_its_steps_on_data_of_this_or_an_older_version(every_start, data):
+STEPS = ["00-volume-check.sh", "10-secrets.sh", "20-more.sh"]
+
+
+@pytest.mark.parametrize("mode", [[], ["early"]])
+@pytest.mark.parametrize("data", ["1.4.0", None])
+def test_init_and_pre_init_run_their_steps_on_new_data_or_data_of_this_version(every_start,
+                                                                               data, mode):
     env, state, witness = every_start
     if data is not None:
         (state / "version").write_text(data + "\n")
+    proc = env.run(RUNNER, *mode)
+    assert proc.returncode == 0, proc.stderr
+    assert witness.read_text().split() == STEPS
+    # Neither writes the state volume.
+    assert sorted(p.name for p in state.iterdir()) == ([] if data is None else ["version"])
+
+
+def backed_up(state: Path, old: str) -> None:
+    upgrade.write_evidence(str(state), old, f"pre-upgrade-{old}.tar.zst", SHA)
+
+
+@pytest.mark.parametrize("data", ["1.3.0", "1.4.0-dev"])
+def test_init_runs_no_step_on_older_data_until_its_backup_is_recorded(every_start, data):
+    """Review 1, finding 1: init refuses older data before any step (exit 8) without a
+    current record of its backup; pre-init runs no step on it and exits 0, so the stores
+    start for that backup. With the record, init runs every step and pre-init still none."""
+    env, state, witness = every_start
+    (state / "version").write_text(data + "\n")
+    before = snapshot(env.tmp)
+    proc = env.run(RUNNER)
+    assert proc.returncode == 8, proc.stderr
+    assert proc.stderr.splitlines() == [
+        f"init: the data of this install is version {data} and this image is 1.4.0: it needs "
+        "an upgrade, and no backup of it was made for one; nothing was changed. Upgrade "
+        "with: docker compose --env-file images.lock --profile upgrade up -d (it backs the "
+        "data up into the backups volume first; docs/backup.md, \"Upgrades\"). If that was "
+        "the command, its backup failed: docker compose --env-file images.lock --profile "
+        "upgrade logs pre-upgrade"]
+    early = env.run(RUNNER, "early")
+    assert early.returncode == 0, early.stderr
+    assert early.stderr.splitlines() == [
+        f"init: the data of this install is version {data} and this image is 1.4.0: no step "
+        "runs before the data is backed up; init runs them after the backup, or refuses"]
+    assert not witness.exists(), "a step ran on older data before its backup"
+    assert snapshot(env.tmp) == before, "init or pre-init changed something on older data"
+    # A record for another version does not count; a current one for this data does.
+    backed_up(state, "1.2.0")
+    assert env.run(RUNNER).returncode == 8 and not witness.exists()
+    backed_up(state, data)
     proc = env.run(RUNNER)
     assert proc.returncode == 0, proc.stderr
-    assert witness.read_text().split() == ["00-volume-check.sh", "10-secrets.sh", "20-more.sh"]
-    # init never writes the state volume.
-    assert sorted(p.name for p in state.iterdir()) == ([] if data is None else ["version"])
+    assert witness.read_text().split() == STEPS
+    assert env.run(RUNNER, "early").returncode == 0
+    assert witness.read_text().split() == STEPS, "pre-init ran a step on older data"
+
+
+def test_init_refuses_older_data_whose_backup_is_stale(every_start):
+    """Review 1, finding 2: one more start of the old release after the backup (its first
+    start appended to the log) makes the record stale: init refuses, exit 8, and says the
+    upgrade command takes a new backup."""
+    env, state, witness = every_start
+    (state / "version").write_text("1.3.0\n")
+    (state / "firststart").mkdir()
+    log = state / "firststart" / "log"
+    log.write_text("2026-11-01T00:00:00Z bp-health-role skipped\n")
+    backed_up(state, "1.3.0")
+    with log.open("a") as f:
+        f.write("2026-11-02T00:00:00Z bp-health-role skipped\n")
+    proc = env.run(RUNNER)
+    assert proc.returncode == 8, proc.stderr
+    assert proc.stderr.splitlines() == [
+        "init: the data of this install is version 1.3.0 and this image is 1.4.0: it needs "
+        "an upgrade, and its backup pre-upgrade-1.3.0.tar.zst no longer matches it (a start "
+        "since then changed the data); nothing was changed. Upgrade with: docker compose "
+        "--env-file images.lock --profile upgrade up -d (it takes a new backup first; "
+        "docs/backup.md, \"Upgrades\")"]
+    assert not witness.exists()
+
+
+@pytest.mark.parametrize("mode", [[], ["early"]])
+def test_init_on_a_restore_of_older_data(every_start, mode):
+    """Review 1, finding 3 ("Go back"): while that restore loads its stores, init and
+    pre-init run their steps (phase two of the restore needs them); once it is loaded,
+    init refuses (exit 8) and pre-init runs no step."""
+    env, state, witness = every_start
+    upgrade.write_restored(str(state), "1.3.0", SHA, "loading")
+    proc = env.run(RUNNER, *mode)
+    assert proc.returncode == 0, proc.stderr
+    assert witness.read_text().split() == STEPS
+    witness.unlink()
+    upgrade.write_restored(str(state), "1.3.0", SHA, "loaded")
+    proc = env.run(RUNNER, *mode)
+    assert not witness.exists()
+    if mode:
+        assert proc.returncode == 0, proc.stderr
+        assert proc.stderr.splitlines() == [
+            "init: the data of this install is a restore of the data of version 1.3.0 and "
+            "this image is 1.4.0: no step runs; init refuses it"]
+    else:
+        assert proc.returncode == 8, proc.stderr
+        assert proc.stderr.splitlines() == [
+            "init: the data of this install is a restore of the data of version 1.3.0 "
+            "(docs/backup.md, \"Go back\") and this image is 1.4.0; nothing was changed and "
+            "nothing else starts. Start version 1.3.0 on it (its compose.yaml and "
+            "images.lock); upgrade from there later"]
 
 
 @pytest.mark.parametrize("content", ["latest\n", "1.4\n", "1.4.0\n1.5.0\n", "\x1b]0;x\x07\n"])
@@ -368,7 +595,9 @@ def test_older_data_without_its_backup_is_refused_with_nothing_changed(up):
         "init: the data of this install is version 1.3.0 and this image is 1.4.0: it needs an "
         "upgrade, and no backup of it was made for one; nothing was changed. Upgrade with: "
         "docker compose --env-file images.lock --profile upgrade up -d (it backs the data up "
-        "into the backups volume first; docs/backup.md, \"Upgrades\")"]
+        "into the backups volume first; docs/backup.md, \"Upgrades\"). If that was the "
+        "command, its backup failed: docker compose --env-file images.lock --profile upgrade "
+        "logs pre-upgrade"]
     assert snapshot(up.env.tmp) == before
     # A backup recorded for another version does not count.
     up.backed_up("1.2.0")
@@ -384,6 +613,54 @@ def test_newer_data_is_refused_by_first_start_too(up):
     assert proc.returncode == 7, proc.stderr
     assert "written by version 2.0.0, which is newer than this image (1.4.0)" in proc.stderr
     assert snapshot(up.env.tmp) == before
+
+
+def test_first_start_refuses_older_data_whose_backup_is_stale(up):
+    """Review 1, finding 2: a start of the old release after the backup (its first start
+    appended to the log) makes the record stale: first start refuses too, exit 8, with
+    nothing changed."""
+    up.data("1.3.0")
+    up.step("10-store.sh")
+    up.migration("10-memory-one.sh")
+    up.marks.mkdir()
+    up.log.write_text("2026-11-01T00:00:00Z store skipped\n")
+    up.backed_up("1.3.0")
+    with up.log.open("a") as f:
+        f.write("2026-11-02T00:00:00Z store skipped\n")
+    before = snapshot(up.env.tmp)
+    proc = up.run()
+    assert proc.returncode == 8, proc.stderr
+    assert "its backup pre-upgrade-1.3.0.tar.zst no longer matches it" in proc.stderr
+    assert snapshot(up.env.tmp) == before
+    assert (up.runs("store"), up.runs("memory-one")) == (0, 0)
+
+
+def test_first_start_on_a_restore_of_older_data_records_nothing_of_its_own(up):
+    """Review 1, finding 3 ("Go back"): while that restore loads the stores, first start
+    runs the store steps and neither marks a migration nor records a version, so that the
+    release the data is of starts on it as on a restore of its own. Once it is loaded, first
+    start refuses; the release the data is of records its version and drops the record."""
+    up.step("10-store.sh")
+    up.migration("10-memory-one.sh")
+    upgrade.write_restored(str(up.state), "1.3.0", SHA, "loading")
+    proc = up.run()
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stderr.splitlines()[-1] == (
+        "init: the restored data is of version 1.3.0: no migration was marked and no version "
+        "recorded, so that version 1.3.0 starts on it as on a restore of its own")
+    assert (up.runs("store"), up.runs("memory-one")) == (1, 0)
+    assert up.version() is None and not up.mig_marks.exists()
+    upgrade.write_restored(str(up.state), "1.3.0", SHA, "loaded")
+    before = snapshot(up.env.tmp)
+    proc = up.run()
+    assert proc.returncode == 8 and "a restore of the data of version 1.3.0" in proc.stderr
+    assert snapshot(up.env.tmp) == before
+    # Release 1.3.0 (this runner with that image version) on the same state volume.
+    up.env.version.write_text("1.3.0\n")
+    proc = up.run()
+    assert proc.returncode == 0, proc.stderr
+    assert up.version() == "1.3.0\n" and not (up.state / "restored").exists()
+    assert up.mig_events() == [("memory-one", "baseline")]
 
 
 def test_older_data_runs_the_store_steps_then_every_migration_in_order(up):
@@ -427,9 +704,12 @@ def test_a_failed_migration_stops_keeps_the_old_version_and_a_rerun_resumes(up):
         "init: 20-memory-two.sh failed with exit code 4; first start stopped; the data stays "
         "at version 1.3.0 and its backup pre-upgrade-1.3.0.tar.zst is kept in the backups "
         "volume. Run docker compose --env-file images.lock --profile upgrade up -d again to "
-        "resume once the cause is fixed, or restore that backup with version 1.3.0 "
-        "(docs/backup.md, \"Upgrades\")")
+        "resume once the cause is fixed, or go back to version 1.3.0 with that backup "
+        "(docs/backup.md, \"Go back\")")
     assert up.version() == "1.3.0\n"
+    # Its own log lines are no start of the old release: on its way out it bound the
+    # record to the data again (review 1, finding 2), so the same command resumes.
+    assert upgrade.backup_status(str(up.state), "1.3.0")[0] == "current"
     assert (up.runs("memory-one"), up.runs("memory-two"), up.runs("memory-three")) == (1, 1, 0)
     assert up.mig_marker("memory-one").exists() and not up.mig_marker("memory-two").exists()
     assert up.mig_events()[-1] == ("memory-two", "failed 4")
@@ -592,13 +872,11 @@ class Install:
     def __init__(self, root: Path, version: str = backup_env.VERSION):
         self.site = backup_env.Site(root, version=version)
         self.site.seed()
-        self.state = root / "state"
-        self.state.mkdir()
+        self.state = self.site.state
 
     def bp(self, *args: str) -> tuple[int, str]:
         out = io.StringIO()
         ctx = self.site.ctx()
-        ctx.state = str(self.state)
         ctx.stdout = ctx.stderr = out
         return cli.main(["bp", *args], ctx), out.getvalue()
 
@@ -641,16 +919,19 @@ def test_older_data_is_backed_up_as_pre_upgrade_old_and_recorded_for_first_start
     assert "bp upgrade: wrote pre-upgrade-1.3.0.tar.zst (" in out
     sha = re.search(r"bp upgrade: sha256 ([0-9a-f]{64})\n", out).group(1)
     manifest, _members = backup_env.read_archive(install.site.backups / "pre-upgrade-1.3.0.tar.zst")
-    # The manifest names the data's version: version 1.3.0 restores it.
-    assert (manifest["name"], manifest["version"]) == ("pre-upgrade-1.3.0", "1.3.0")
-    assert upgrade.evidence(str(install.state), "1.3.0") == ("pre-upgrade-1.3.0.tar.zst", sha)
+    # The manifest names the data's version and its writer, this image (review 1, finding 3).
+    assert (manifest["name"], manifest["version"], manifest["written_by"]) == (
+        "pre-upgrade-1.3.0", "1.3.0", "1.4.0")
+    assert upgrade.evidence(str(install.state), "1.3.0") == (
+        "pre-upgrade-1.3.0.tar.zst", sha, upgrade.fingerprint(str(install.state)))
     assert not (install.site.backups / layout.STAGING).exists()
     # The same command again (a migration failed, the owner reruns it): the backup of this
     # data before any migration is the one already made; nothing is saved again.
     again = install.pre_upgrade()
     assert all(code == 0 for _name, code, _out in again), again
     assert "nothing to back up before this start: the data of version 1.3.0 was backed up " \
-           "for this upgrade already, as pre-upgrade-1.3.0.tar.zst" in again[0][2]
+           "for this upgrade already, as pre-upgrade-1.3.0.tar.zst, and has not changed " \
+           "since" in again[0][2]
     assert "no archive was written" in again[-1][2]
     assert sorted(p.name for p in install.site.backups.iterdir()) == ["pre-upgrade-1.3.0.tar.zst"]
 
@@ -693,20 +974,131 @@ def test_the_pre_upgrade_assembler_only_finishes_a_pre_upgrade_run(install):
     assert not (install.state / "pre-upgrade").exists()
 
 
-def test_restore_takes_only_an_archive_of_its_own_version(tmp_path, install):
-    """An archive of an older version is refused (the restored state records the image's
-    version, so its data would never be migrated); the version that wrote it restores it."""
+def start_of_the_old_release(state: Path) -> None:
+    """What every start of the old release does to the state volume: its first start
+    appends to first start's log."""
+    log = state / "firststart" / "log"
+    log.parent.mkdir(exist_ok=True)
+    with log.open("a") as f:
+        f.write("2026-11-20T00:00:00Z bp-health-role skipped\n")
+
+
+def test_a_start_after_the_backup_makes_the_upgrade_take_a_new_archive(install):
+    """Review 1, finding 2: a record, then one more start of the old release (an upgrade
+    that failed, then weeks on the old release), then the upgrade: a NEW archive of the
+    data as it is now, recorded in place of the stale one, which is kept."""
+    install.data("1.3.0")
+    start_of_the_old_release(install.state)
+    assert all(code == 0 for _n, code, _o in install.pre_upgrade())
+    first = upgrade.evidence(str(install.state), "1.3.0")
+    assert first.archive == "pre-upgrade-1.3.0.tar.zst"
+    start_of_the_old_release(install.state)
+    assert upgrade.backup_status(str(install.state), "1.3.0")[0] == "stale"
+    steps = install.pre_upgrade()
+    assert all(code == 0 for _n, code, _o in steps), steps
+    assert ("bp upgrade: the backup pre-upgrade-1.3.0.tar.zst no longer matches the data (a "
+            "start since then changed it); it is kept, and a new one is made") in steps[0][2]
+    stamped = f"pre-upgrade-1.3.0-{layout.utc_stamp(backup_env.NOW)}.tar.zst"
+    second = upgrade.evidence(str(install.state), "1.3.0")
+    assert second.archive == stamped, (first, second)
+    assert upgrade.backup_status(str(install.state), "1.3.0")[0] == "current"
+    assert sorted(p.name for p in install.site.backups.iterdir()) == sorted(
+        ["pre-upgrade-1.3.0.tar.zst", stamped])
+
+
+def test_the_assembler_checks_the_run_against_the_state_volume(install):
+    """Review 1, finding 5: the run's record is in the backups volume, which every tool can
+    write, so the version it names is checked against /state; and the data must not have
+    changed between the begin and the end of the backup."""
+    install.data("1.3.0")
+    assert install.bp("upgrade", "begin")[0] == 0
+    run_path = install.site.backups / layout.STAGING / "run"
+    run = json.loads(run_path.read_text())
+    run_path.write_text(json.dumps({**run, "version": "1.2.0"}))
+    code, out = install.bp("upgrade", "backup")
+    assert code == 3, out
+    assert ("the open backup run names the data's version as 1.2.0, but the state volume "
+            "does not hold older data of that version; nothing was recorded") in out
+    assert not (install.state / "pre-upgrade").exists()
+    run_path.write_text(json.dumps(run))
+    start_of_the_old_release(install.state)
+    code, out = install.bp("upgrade", "backup")
+    assert code == 3 and "the data changed while it was backed up" in out, out
+    assert not (install.state / "pre-upgrade").exists()
+    assert not list(install.site.backups.glob("*.tar.zst"))
+
+
+def test_a_restore_of_older_data_is_refused_by_the_upgrade_command(install):
+    install.data("1.3.0")
+    (install.state / "version").unlink()
+    upgrade.write_restored(str(install.state), "1.3.0", SHA, "loaded")
+    code, out = install.bp("upgrade", "begin")
+    assert code == 3 and "start version 1.3.0 on it first, then upgrade" in out, out
+    upgrade.write_restored(str(install.state), "1.3.0", SHA, "loading")
+    code, out = install.bp("upgrade", "begin")
+    assert code == 0 and "a restore of the data of version 1.3.0 is loading its stores" in out
+
+
+def test_go_back_the_pre_upgrade_archive_is_restored_by_the_table_that_wrote_it(tmp_path,
+                                                                             install):
+    """Review 1, finding 3: the archive the upgrade profile writes holds the data of 1.3.0,
+    saved by 1.4.0's exporters and table. 1.4.0's restore takes it (its own writer), puts the
+    data back and records it in the state volume as 1.3.0's, restoring, then restored; no
+    other version restores it; an archive 1.3.0 itself wrote is still refused by 1.4.0."""
     install.data("1.3.0")
     assert all(code == 0 for _n, code, _o in install.pre_upgrade())
     name = "pre-upgrade-1.3.0.tar.zst"
+    fresh = backup_env.Site(tmp_path / "fresh")
+    install.site.copy_archive_to(fresh, name)
+    fresh.restore(name)
+    assert fresh.rows_of_events() == install.site.rows_of_events()
+    assert backup_env.tree(fresh.volume("home-data")) == \
+        backup_env.tree(install.site.volume("home-data"))
+    found = upgrade.restored(str(fresh.state))
+    assert (found.version, found.phase) == ("1.3.0", "loaded")
+    assert upgrade.standing("1.4.0", str(fresh.state)) == ("restored", "1.3.0")
+    assert upgrade.standing("1.3.0", str(fresh.state)) == ("none", None)
+    out = fresh.log.getvalue()
+    assert ("bp restore: accepted pre-upgrade-1.3.0.tar.zst: the data of version 1.3.0, "
+            "written by version 1.4.0 before an upgrade at ") in out
+    assert "bp restore: recorded in the state volume: the data of version 1.3.0, restored" in out
+    assert ("the data of version 1.3.0, which this image (1.4.0) does not start. Put the "
+            "compose.yaml and images.lock of version 1.3.0 in this folder, then: docker "
+            "compose --env-file images.lock up -d") in out
+    # No other table restores it: not 1.3.0's (whose data it holds), not 1.5.0's.
+    for version in ("1.3.0", "1.5.0"):
+        other = backup_env.Site(tmp_path / version, version=version)
+        install.site.copy_archive_to(other, name)
+        code, out = other.bp("restore", "begin", env={"BP_RESTORE_FILE": name})
+        assert code == 3, out
+        assert ("the archive holds the data of version 1.3.0 and was written by version 1.4.0 "
+                "before an upgrade; only version 1.4.0 restores it") in out
+        assert not (other.backups / layout.RESTORE).exists()
+    # Choice 5 otherwise: an archive 1.3.0 wrote of its own data is 1.3.0's to restore.
+    old = backup_env.Site(tmp_path / "old", version="1.3.0")
+    old.seed()
+    own = old.backup()
     newer = backup_env.Site(tmp_path / "newer")
-    install.site.copy_archive_to(newer, name)
-    code, out = newer.bp("restore", "begin", env={"BP_RESTORE_FILE": name})
+    old.copy_archive_to(newer, own)
+    code, out = newer.bp("restore", "begin", env={"BP_RESTORE_FILE": own})
     assert code == 3, out
     assert ("the archive was written by version 1.3.0, which is older than this image "
             "(1.4.0); restore it with version 1.3.0, then upgrade") in out
-    assert not (newer.backups / layout.RESTORE).exists()
-    same = backup_env.Site(tmp_path / "same", version="1.3.0")
-    install.site.copy_archive_to(same, name)
-    same.restore(name)
-    assert same.rows_of_events() == install.site.rows_of_events()
+    old.live.close()
+
+
+def test_go_back_needs_a_fresh_state_volume(tmp_path, install):
+    install.data("1.3.0")
+    assert all(code == 0 for _n, code, _o in install.pre_upgrade())
+    name = "pre-upgrade-1.3.0.tar.zst"
+    fresh = backup_env.Site(tmp_path / "fresh")
+    install.site.copy_archive_to(fresh, name)
+    (fresh.state / "version").write_text("1.4.0\n")
+    code, out = fresh.bp("restore", "begin", env={"BP_RESTORE_FILE": name})
+    assert code == 3 and "the state volume holds the version of other data" in out, out
+    (fresh.state / "version").unlink()
+    upgrade.write_restored(str(fresh.state), "1.3.0", "cd" * 32, "loaded")
+    code, out = fresh.bp("restore", "begin", env={"BP_RESTORE_FILE": name})
+    assert code == 3 and "records a restore of another archive" in out, out
+    # Refused at restore-begin: no volume was written.
+    assert not [p for t in ("home-data", "secrets") for p in fresh.volume(t).iterdir()]

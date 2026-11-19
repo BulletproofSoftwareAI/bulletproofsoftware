@@ -3,18 +3,23 @@
 
 Usage:
   bpversion relation IMAGE_VERSION_FILE STATE_DIR
-      Prints "<relation> <image version> <data version>", the data version "-" when
-      STATE_DIR/version is absent; <relation> is none, same, older or newer
-      (lib/bpbackup/upgrade.py: semantic-version precedence, a pre-release below its
-      release).
+      Prints "<relation> <image version> <data version>", the data version "-" when none
+      is recorded; <relation> is none, same, older, newer, restoring or restored
+      (lib/bpbackup/upgrade.py, standing: semantic-version precedence, a pre-release below
+      its release; restoring and restored: the restore of older data, "Go back").
   bpversion evidence STATE_DIR OLD_VERSION
-      Prints "<archive> <sha256>" of the backup taken of the data at OLD_VERSION before an
-      upgrade (STATE_DIR/pre-upgrade/OLD_VERSION); exit 1 when none was recorded.
+      Prints "current <archive> <sha256>" when the backup taken of the data at OLD_VERSION
+      before an upgrade (STATE_DIR/pre-upgrade/OLD_VERSION) is recorded and the data has not
+      changed since; "stale <archive> <sha256>" when it has (a start after the backup);
+      "none" when no backup was recorded.
+  bpversion rebind STATE_DIR OLD_VERSION
+      Binds that record to the data as it is now (first start, when it stops before the
+      upgrade is complete).
 
 A version is printed only after it matched x.y.z or x.y.z-tag, and an archive name only in
 the form bp writes, so nothing read from a volume reaches the log as it stands.
-Exit codes: 0 answered; 1 (evidence) no backup recorded; 2 usage; 7 a version or a record
-that cannot be read or used: the message is one line on stderr, "init: ...".
+Exit codes: 0 answered; 2 usage; 7 a version or a record that cannot be read or used: the
+message is one line on stderr, "init: ...".
 """
 
 from __future__ import annotations
@@ -26,7 +31,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 from bpbackup.layout import BpError, read_version  # noqa: E402
-from bpbackup.upgrade import data_version, evidence, relation  # noqa: E402
+from bpbackup.upgrade import backup_status, rebind, standing  # noqa: E402
 
 REFUSED = 7
 
@@ -36,20 +41,25 @@ def main(argv: list[str]) -> int:
     try:
         if len(args) == 3 and args[0] == "relation":
             image = read_version(args[1])
-            data = data_version(args[2])
-            print(f"{relation(image, data)} {image} {data or '-'}")
+            rel, data = standing(image, args[2])
+            print(f"{rel} {image} {data or '-'}")
             return 0
         if len(args) == 3 and args[0] == "evidence":
-            found = evidence(args[1], args[2])
-            if found is None:
-                return 1
-            print(f"{found[0]} {found[1]}")
+            status, found = backup_status(args[1], args[2])
+            print(status if found is None else f"{status} {found.archive} {found.sha256}")
+            return 0
+        if len(args) == 3 and args[0] == "rebind":
+            rebind(args[1], args[2])
             return 0
     except BpError as exc:
         print(f"init: {exc}; nothing was changed", file=sys.stderr)
         return REFUSED
+    except OSError as exc:
+        print(f"init: the state volume cannot be read or written: "
+              f"{exc.strerror or exc.__class__.__name__}; nothing was changed", file=sys.stderr)
+        return REFUSED
     print("usage: bpversion relation IMAGE_VERSION_FILE STATE_DIR | "
-          "evidence STATE_DIR OLD_VERSION", file=sys.stderr)
+          "evidence STATE_DIR OLD_VERSION | rebind STATE_DIR OLD_VERSION", file=sys.stderr)
     return 2
 
 

@@ -577,7 +577,7 @@ def test_archives_are_out_of_reach_of_every_service_and_doctor_reports(stack):
             capture_output=True, text=True, timeout=120)
         assert probe.stdout.split() == ["0"], (service, probe.stdout)
         assert probe.stderr.count("Permission denied") == 2, (service, probe.stderr)
-    for service in ("init", "firststart"):
+    for service in ("init", "pre-init", "firststart"):
         assert service in config["services"], service
         mounts = json.loads(inspect(stack, service, "{{json .Mounts}}"))
         assert mounts, (service, "no mount at all: not the container that ran")

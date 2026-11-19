@@ -1662,6 +1662,16 @@
       ],
       "command": null,
       "container_name": "bulletproofsoftware-init",
+      "depends_on": {
+        "pre-init": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
+        "pre-upgrade": {
+          "condition": "service_completed_successfully",
+          "required": false
+        }
+      },
       "entrypoint": null,
       "group_add": [
         "7001",
@@ -1686,6 +1696,7 @@
         "cap_drop",
         "command",
         "container_name",
+        "depends_on",
         "entrypoint",
         "group_add",
         "image",
@@ -2231,7 +2242,7 @@
       "command": null,
       "container_name": "bulletproofsoftware-postgres",
       "depends_on": {
-        "init": {
+        "pre-init": {
           "condition": "service_completed_successfully",
           "required": true
         }
@@ -2306,6 +2317,134 @@
           "volume": {
             "subpath": "postgres"
           }
+        }
+      ]
+    },
+    "pre-init": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": [
+        "early"
+      ],
+      "container_name": "bulletproofsoftware-pre-init",
+      "entrypoint": null,
+      "group_add": [
+        "7001",
+        "7002",
+        "7003",
+        "7004",
+        "7005",
+        "7006",
+        "7007",
+        "7008",
+        "7009",
+        "7010",
+        "7011",
+        "7012",
+        "7013",
+        "7015",
+        "7017"
+      ],
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "entrypoint",
+        "group_add",
+        "image",
+        "network_mode",
+        "pull_policy",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "network_mode": "none",
+      "pull_policy": "never",
+      "read_only": true,
+      "restart": "no",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7000:7000",
+      "volumes": [
+        {
+          "source": "secrets",
+          "target": "/secrets",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "postgres-data",
+          "target": "/mnt/volumes/postgres-data",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "qdrant-data",
+          "target": "/mnt/volumes/qdrant-data",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "valkey-data",
+          "target": "/mnt/volumes/valkey-data",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "event-router-data",
+          "target": "/mnt/volumes/event-router-data",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "metrics-engine-data",
+          "target": "/mnt/volumes/metrics-engine-data",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "memory-data",
+          "target": "/mnt/volumes/memory-data",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "work",
+          "target": "/mnt/volumes/work",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "state",
+          "target": "/mnt/volumes/state",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "runtime-security-data",
+          "target": "/mnt/volumes/runtime-security-data",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "compliance-data",
+          "target": "/mnt/volumes/compliance-data",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "bphome-data",
+          "target": "/mnt/volumes/bphome-data",
+          "type": "volume"
         }
       ]
     },
@@ -2422,7 +2561,7 @@
       ],
       "container_name": "bulletproofsoftware-pre-upgrade-begin",
       "depends_on": {
-        "init": {
+        "pre-init": {
           "condition": "service_completed_successfully",
           "required": true
         }
@@ -3184,7 +3323,7 @@
       "command": null,
       "container_name": "bulletproofsoftware-qdrant",
       "depends_on": {
-        "init": {
+        "pre-init": {
           "condition": "service_completed_successfully",
           "required": true
         }
@@ -3350,6 +3489,11 @@
           "source": "backups",
           "target": "/backups",
           "type": "volume"
+        },
+        {
+          "source": "state",
+          "target": "/state",
+          "type": "volume"
         }
       ]
     },
@@ -3408,6 +3552,12 @@
         {
           "source": "backups",
           "target": "/backups",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "state",
+          "target": "/state",
           "type": "volume"
         }
       ]
@@ -4094,6 +4244,11 @@
         {
           "source": "backups",
           "target": "/backups",
+          "type": "volume"
+        },
+        {
+          "source": "state",
+          "target": "/state",
           "type": "volume"
         }
       ]

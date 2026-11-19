@@ -182,7 +182,11 @@ class Site:
         self.volumes = self.root / "volumes"
         self.table_path = self.root / "backup-table"
         self.version_path = self.root / "version"
+        # The state volume (Task 8.1): bp reads it before an upgrade and for a restore of
+        # older data; never the host's /state.
+        self.state = self.root / "state"
         self.backups.mkdir(parents=True)
+        self.state.mkdir()
         os.chmod(self.backups, 0o2770)
         self.volumes.mkdir()
         self.table_path.write_text(table_text)
@@ -205,7 +209,8 @@ class Site:
             wait_s: float = 20.0) -> cli.Context:
         return cli.Context(
             backups=str(self.backups), table=str(self.table_path),
-            version_file=str(self.version_path), volume=lambda t: str(self.volumes / t),
+            version_file=str(self.version_path), state=str(self.state),
+            volume=lambda t: str(self.volumes / t),
             env=dict(env or {}), stdout=self.log, stderr=self.log, stdin=stdin,
             binary_out=binary_out, clock=lambda: NOW, qdrant_client=self.qdrant.client,
             wait_s=wait_s)

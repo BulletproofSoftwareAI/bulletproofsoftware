@@ -81,13 +81,14 @@ def test_the_tools_are_behind_the_profile_and_never_started_by_up():
         assert not spec.get("healthcheck"), name
         assert not spec.get("ports") and not spec.get("expose"), name
     # No service of the stack waits for a tool, so `up` never pulls one in. firststart
-    # waits for pre-upgrade only as an optional dependency (Task 8.1; test_compose_config.py,
+    # and init wait for pre-upgrade only as an optional dependency (Task 8.1, review 1,
+    # finding 1; test_compose_config.py,
     # test_first_start_waits_for_the_pre_upgrade_backup_only_by_choice).
     for name, spec in services(base()).items():
         deps = spec.get("depends_on") or {}
         assert not set(deps) & TOOL_SERVICES, name
         assert [d for d in deps if d in UPGRADE_SERVICES] == (
-            ["pre-upgrade"] if name == "firststart" else []), name
+            ["pre-upgrade"] if name in ("firststart", "init") else []), name
 
 
 @pytest.mark.parametrize("files", [("compose.yaml",), ("compose.yaml", "compose.test.yaml")])

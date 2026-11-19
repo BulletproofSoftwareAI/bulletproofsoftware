@@ -37,10 +37,15 @@ SERVICE_TREES = {"python-services": PY_SERVICES, "node-services": NODE_SERVICES}
 # memory's dashboard, memory-dashboard, on the -python-services image.
 # Milestone 3, slice S1: the front door is two containers, front (Caddy alone) and bphome
 # (the home app, a -python-services service).
-SERVICES = {"init", "firststart", "postgres", "qdrant", "valkey", "event-router", "a2a-gateway",
-            "runtime-security", "metrics-engine", "compliance", "docs-portal", "memory",
+# Task 8.1 review 1, finding 1: pre-init, init's twin (`init early`), which the two stores
+# wait for, so that init can wait for the backup before an upgrade.
+SERVICES = {"init", "pre-init", "firststart", "postgres", "qdrant", "valkey", "event-router",
+            "a2a-gateway", "runtime-security", "metrics-engine", "compliance", "docs-portal", "memory",
             "memory-setup", "memory-dashboard", "ollama-relay", "bphome", "workspace", "front"}
-ONE_SHOT = {"init", "firststart", "memory-setup"}
+ONE_SHOT = {"init", "pre-init", "firststart", "memory-setup"}
+# init and its twin pre-init (Task 8.1, review 1, finding 1): one block, two commands
+# (init_twin_violations); what a rule says of init's mounts and groups holds for both.
+INIT_TWINS = ("init", "pre-init")
 STORES = {"postgres", "qdrant", "valkey"}
 OWN_ROLES = {"init", "python-services", "node-services", "workspace", "front"}
 # The one container of each role image that carries its build: key (Revision 8, call 11): the
@@ -427,8 +432,9 @@ def test_stores_only_on_internal_network():
             assert not spec.get("ports") and not spec.get("expose")
         elif name == "workspace":
             assert nets == {"work"}
-        elif name == "init":
-            # init generates the secrets the stores read, so it runs before them, offline.
+        elif name in INIT_TWINS:
+            # init generates the secrets the stores read, so it runs before them, offline;
+            # pre-init, its twin, before the stores (Task 8.1).
             assert spec.get("network_mode") == "none" and not nets
         elif name == "firststart":
             # The store steps talk to Postgres and Qdrant (Task 2.1, spec call 1, rule split).
@@ -475,7 +481,7 @@ def test_work_is_read_only_and_never_reaches_front():
                                    (vol.get("volume") or {}).get("subpath"))
                 assert vol.get("target") != "/work" or name in WORK_READERS, name
         assert users == {**{n: (t, True, None) for n, t in WORK_READERS.items()},
-                         "init": ("/mnt/volumes/work", True, None)}
+                         **{n: ("/mnt/volumes/work", True, None) for n in INIT_TWINS}}
         # Neither half of the front door: not the home app, not Caddy.
         for name in ("bphome", "front"):
             assert all(v.get("source") != "work"
@@ -508,11 +514,12 @@ def test_secret_groups_file():
 
 def test_init_mounts_secrets_read_write_and_others_read_only_subpaths():
     cfg = base()
-    init = secret_mounts(services(cfg)["init"])
-    assert len(init) == 1 and init[0]["target"] == "/secrets"
-    assert not init[0].get("read_only") and not (init[0].get("volume") or {}).get("subpath")
+    for twin in INIT_TWINS:
+        init = secret_mounts(services(cfg)[twin])
+        assert len(init) == 1 and init[0]["target"] == "/secrets"
+        assert not init[0].get("read_only") and not (init[0].get("volume") or {}).get("subpath")
     for name, spec in services(cfg).items():
-        if name == "init":
+        if name in INIT_TWINS:
             continue
         mounts = secret_mounts(spec)
         if name not in SECRET_DIRS:
@@ -526,10 +533,11 @@ def test_init_mounts_secrets_read_write_and_others_read_only_subpaths():
 def test_secret_groups_reach_only_their_owner_and_init():
     groups = dict(read_table("secret-groups"))
     cfg = base()
-    init_groups = set(services(cfg)["init"].get("group_add") or [])
-    assert init_groups == set(groups.values())
+    for twin in INIT_TWINS:
+        init_groups = set(services(cfg)[twin].get("group_add") or [])
+        assert init_groups == set(groups.values()), twin
     for name, spec in services(cfg).items():
-        if name == "init":
+        if name in INIT_TWINS:
             continue
         added = set(spec.get("group_add") or [])
         primary = spec["user"].split(":")[1]
@@ -861,7 +869,7 @@ def test_compliance_data_is_its_own_volume():
             if vol.get("source") == "compliance-data":
                 users[name] = (vol["target"], bool(vol.get("read_only")))
     assert users == {"compliance": ("/data/compliance", False),
-                     "init": ("/mnt/volumes/compliance-data", True)}
+                     **{n: ("/mnt/volumes/compliance-data", True) for n in INIT_TWINS}}
     owners = {r[0]: tuple(r[1:]) for r in read_table("volume-owners")}
     assert owners["compliance-data"] == ("7104", "7104", "0750")
     assert ["/mnt/volumes/compliance-data"] in read_table("volume-mounts")
@@ -1042,7 +1050,7 @@ SERVICE_NETWORKS = {"bphome": {"edge", "internal", "work"}, "ollama-relay": {"ed
 # at all (the merge of Milestone 3): the Ollama relay reads no credential and sends none.
 MOUNTS_NOTHING = {"ollama-relay"}
 # One-shots that share a uid by design (Revision 7): both are the init image as 7000.
-SHARED_UID = {"init", "firststart"}
+SHARED_UID = {"init", "pre-init", "firststart"}
 
 
 def table_of(path: Path) -> dict[str, str]:
@@ -1236,10 +1244,13 @@ VOLUME_WRITER_EXCEPTIONS: dict[str, list[tuple[str, str]]] = {
     "restore-begin": [("backups", "unpacks the checked archive into the backups volume")],
     "restore-postgres": [("backups", _MARK)],
     "restore-qdrant": [("backups", _MARK)],
-    "restore": [("backups", "marks phase one of a restore complete")],
+    "restore": [("backups", "marks phase one of a restore complete"),
+                ("state", "records a restore of older data in /state/restored (Task 8.1, "
+                          "review 1, finding 3: Go back), as uid 7000, the volume's owner")],
     "restore-stores-postgres": [("backups", "marks each database it has loaded")],
     "restore-stores-qdrant": [("backups", "marks each collection it has loaded")],
-    "restore-stores": [("backups", "removes the unpacked parts when the restore is complete")],
+    "restore-stores": [("backups", "removes the unpacked parts when the restore is complete"),
+                       ("state", "records that restore as loaded, as uid 7000")],
     "archive": [("backups", "bp archive put stores an archive the owner copies in")],
     # Task 8.1, the profile upgrade: the same exporters, in front of firststart.
     "pre-upgrade-begin": [("backups", "opens the pre-upgrade run, or one with nothing to do")],
@@ -1292,6 +1303,9 @@ def volume_writer_violations(cfg: dict, raw: dict | None = None) -> list[str]:
         writers = [n for n, sp in services(cfg).items()
                    if any(v.get("source") == vol and not v.get("read_only")
                           for v in sp.get("volumes") or [])]
+        # pre-init is init's block with another command (init_twin_violations pins it):
+        # one writer with init, not a second one.
+        writers = [n for n in writers if not (n == "pre-init" and "init" in writers)]
         regular = []
         for name in writers:
             spec = services(cfg)[name]
@@ -1333,13 +1347,15 @@ def test_volume_owners_match_each_writer():
         writers = [n for n, s in services(cfg).items()
                    if any(v.get("source") == vol and not v.get("read_only")
                           for v in s.get("volumes") or [])]
+        # pre-init writes the secrets volume as init's twin (init_twin_violations).
+        writers = [n for n in writers if not (n == "pre-init" and "init" in writers)]
         if vol == "work":
             # No service writes /work in this build; its owner is the terminal's user bp
             # (Milestone 4), and its group is the exporter's (0750); docs-portal reads it
             # through that group (Task 2.10).
             assert writers == [], (vol, writers)
             assert (uid, gid, mode) == WORK_OWNER
-            readers = [n for n, s in services(cfg).items() if n != "init"
+            readers = [n for n, s in services(cfg).items() if n not in INIT_TWINS
                        and any(v.get("source") == vol for v in s.get("volumes") or [])]
             assert set(readers) == set(WORK_READERS), readers
             # Each reader has the volume's group: the exporter as its own gid, docs-portal
@@ -1408,7 +1424,7 @@ def test_state_volume_has_one_writer_and_the_init_image_owns_it():
                  for n, s in services(cfg).items() for v in s.get("volumes") or []
                  if v.get("source") == "state"}
         assert users == {"firststart": ("/state", False, None),
-                         "init": ("/mnt/volumes/state", True, None),
+                         **{n: ("/mnt/volumes/state", True, None) for n in INIT_TWINS},
                          "bphome": ("/state/firststart", True, "firststart")}
     assert ["state", "7000", "7000", "0700"] in read_table("volume-owners")
     dockerfile = (REPO_ROOT / "images" / "init" / "Dockerfile").read_text()
@@ -1443,19 +1459,105 @@ def test_first_start_waits_for_the_pre_upgrade_backup_only_by_choice():
     profiled_names = set(services(upgrading())) - up_names
     assert profiled_names >= UPGRADE_CHAIN
     for name, spec in services(upgrading()).items():
-        if name == "firststart" or name in profiled_names:
+        if name in profiled_names:
+            continue
+        # Review 1, finding 1: init waits for the backup too, optionally, as firststart does.
+        if name in ("firststart", "init"):
+            dep = spec["depends_on"]["pre-upgrade"]
+            assert dep == {"condition": DONE, "required": False}, name
+            assert set(spec["depends_on"]) & profiled_names == {"pre-upgrade"}, name
             continue
         assert not set(spec.get("depends_on") or {}) & profiled_names, name
     for name in profiled_names:
         spec = services(upgrading())[name]
         assert spec["profiles"] == [UPGRADE_PROFILE] and spec["restart"] == "no", name
-    # The chain: init, then pre-upgrade-begin, then each exporter, then pre-upgrade.
+    # The chain: pre-init, then pre-upgrade-begin, then each exporter, then pre-upgrade, and
+    # only then init (review 1, finding 1).
     assert services(upgrading())["pre-upgrade-begin"]["depends_on"] == {
-        "init": {"condition": DONE, "required": True}}
+        "pre-init": {"condition": DONE, "required": True}}
     exporters = profiled_names - UPGRADE_CHAIN
     assert set(services(upgrading())["pre-upgrade"]["depends_on"]) == exporters
     for name in exporters:
         assert services(upgrading())[name]["depends_on"]["pre-upgrade-begin"]["condition"] == DONE
+
+
+def init_twin_violations(cfg: dict, raw: dict | None = None) -> list[str]:
+    """pre-init (Task 8.1, review 1, finding 1) is init's own block (x-init-base): the same
+    image, user, groups, network, tmpfs, mounts and hardening. Only these differ: init alone
+    carries the build and waits for pre-init (and the backup before an upgrade); pre-init has
+    its own name, the one argument early, and waits for nothing."""
+    out = []
+    spec = services(cfg)
+    if "pre-init" not in spec:
+        return ["there is no pre-init"]
+    init, twin = spec["init"], spec["pre-init"]
+    own = {"build", "container_name", "command", "depends_on"}
+    for key in sorted((set(init) | set(twin)) - own):
+        if key == "keys":
+            continue
+        if init.get(key) != twin.get(key):
+            out.append(f"pre-init's {key} is not init's: {twin.get(key)!r} != {init.get(key)!r}")
+    if twin.get("command") != ["early"] or init.get("command"):
+        out.append(f"pre-init runs {twin.get('command')!r} and init {init.get('command')!r}")
+    if "build" in twin or twin.get("depends_on"):
+        out.append("pre-init has a build or a dependency of its own")
+    if set(init.get("depends_on") or {}) != {"pre-init", "pre-upgrade"}:
+        out.append(f"init waits for {sorted(init.get('depends_on') or {})}")
+    return out
+
+
+def test_pre_init_is_init_s_block_with_the_argument_early():
+    for cfg in (base(), merged(), upgrading(), profiled(),
+                config("compose.yaml", env_file=None, **own_digest_env())):
+        assert init_twin_violations(cfg) == []
+        assert services(cfg)["pre-init"]["container_name"].endswith("-pre-init")
+
+
+# Review 1, finding 1: what may start on older data before its backup, and why. Everything
+# else that mounts a volume waits, directly or through other services, for init, which on
+# older data runs no step and exits 8 until that backup is recorded and current.
+BEFORE_THE_GATE = {
+    "pre-init": "runs no step on older data (bin/init, `init early`)",
+    "init": "the gate itself: it decides before any of its steps",
+    "postgres": "the backup before an upgrade dumps it, so it must be running (pg_dump)",
+    "qdrant": "the backup before an upgrade snapshots it through its API",
+}
+
+
+def _waits_for_init(spec: dict[str, dict], name: str, seen: frozenset = frozenset()) -> bool:
+    deps = spec[name].get("depends_on") or {}
+    if deps.get("init", {}).get("condition") == DONE and deps["init"].get("required", True):
+        return True
+    return any(_waits_for_init(spec, d, seen | {name}) for d in deps
+               if d in spec and d not in seen and deps[d].get("required", True))
+
+
+def test_nothing_that_mounts_a_volume_starts_on_older_data_before_its_backup():
+    """Every service of `up`, with and without the profile upgrade, that mounts a volume
+    waits (with required dependencies only) for init to complete, except BEFORE_THE_GATE
+    and the profile's own one-shots, which must run before init and write only the backups
+    volume and the record in /state (VOLUME_WRITER_EXCEPTIONS)."""
+    for cfg in (base(), merged(), upgrading()):
+        spec = services(cfg)
+        profiled_names = {n for n, sp in spec.items() if sp.get("profiles")}
+        for name, sp in spec.items():
+            if not any(v.get("type") == "volume" for v in sp.get("volumes") or []):
+                continue
+            if name in BEFORE_THE_GATE:
+                assert not _waits_for_init(spec, name), name
+                continue
+            if name in profiled_names:
+                assert sp["profiles"] == [UPGRADE_PROFILE], name
+                assert not _waits_for_init(spec, name), f"{name} waits for init: a cycle"
+                for v in sp.get("volumes") or []:
+                    if not v.get("read_only"):
+                        assert v["source"] in {"backups", "state"}, (name, v["source"])
+                continue
+            assert _waits_for_init(spec, name), f"{name} can start before init's gate"
+    # The stores that start early mount only their own data and their own secrets.
+    for store in ("postgres", "qdrant"):
+        assert {v["source"] for v in services(base())[store]["volumes"]} == {
+            f"{store}-data", "secrets"}
 
 
 def test_the_upgrade_profile_reads_and_records_in_the_state_volume_as_its_owner():
@@ -1468,6 +1570,7 @@ def test_the_upgrade_profile_reads_and_records_in_the_state_volume_as_its_owner(
              for n, s in services(cfg).items() for v in s.get("volumes") or []
              if v.get("source") == "state"}
     assert users == {"firststart": ("/state", False), "init": ("/mnt/volumes/state", True),
+                     "pre-init": ("/mnt/volumes/state", True),
                      "bphome": ("/state/firststart", True), "pre-upgrade-begin": ("/state", True),
                      "pre-upgrade": ("/state", False)}
     commands = {"pre-upgrade-begin": ["upgrade", "begin"], "pre-upgrade": ["upgrade", "backup"]}
@@ -1491,7 +1594,8 @@ def bphome_data_violations(cfg: dict, raw: dict | None = None) -> list[str]:
     volume check; no other service mounts it at all, and nobody mounts a part of it."""
     out = []
     want = {"bphome": ("/data/bphome", False, None),
-            "init": ("/mnt/volumes/bphome-data", True, None)}
+            "init": ("/mnt/volumes/bphome-data", True, None),
+            "pre-init": ("/mnt/volumes/bphome-data", True, None)}
     got = {name: (v.get("target"), bool(v.get("read_only")), (v.get("volume") or {}).get("subpath"))
            for name, spec in services(cfg).items() for v in spec.get("volumes") or []
            if v.get("source") == "bphome-data"}
@@ -1651,12 +1755,17 @@ DONE, HEALTHY = "service_completed_successfully", "service_healthy"
 # a store or a store step's output. Every row is pinned exactly, so a component task adds its
 # own row (step B, call 10 d).
 DEPENDS = {
-    "init": {},
+    # Task 8.1, review 1, finding 1: init waits for pre-init and, as an optional dependency,
+    # for the backup before an upgrade; it runs no step on older data without that backup.
+    # pre-init waits for nothing, and the two stores wait for it, so that the backup can
+    # read them while init waits.
+    "init": {"pre-init": DONE, "pre-upgrade": DONE},
+    "pre-init": {},
     # Task 8.1: and the pre-upgrade backup, an optional dependency (only the profile upgrade
     # has the service; test_first_start_waits_for_the_pre_upgrade_backup_only_by_choice).
     "firststart": {"init": DONE, "postgres": HEALTHY, "qdrant": HEALTHY, "pre-upgrade": DONE},
-    "postgres": {"init": DONE},
-    "qdrant": {"init": DONE},
+    "postgres": {"pre-init": DONE},
+    "qdrant": {"pre-init": DONE},
     "valkey": {"init": DONE},
     # SQLite on its own volume, nothing else at start.
     "event-router": {"init": DONE},
@@ -1708,6 +1817,7 @@ def test_dependencies():
             assert {s: d["condition"] for s, d in deps.items()} == DEPENDS[name], name
     cfg = base()
     assert services(cfg)["init"]["restart"] == "no"
+    assert services(cfg)["pre-init"]["restart"] == "no"
     assert services(cfg)["firststart"]["restart"] == "no"
     assert services(cfg)["memory-setup"]["restart"] == "no"
     # Task 2.1, spec calls 1 and 2 (Revision 8, call 7): firststart waits for init and the
@@ -1850,7 +1960,7 @@ def test_each_role_image_is_built_by_one_container_and_shared_by_the_rest():
                 assert ("build" in spec) is (name == ROLE_BUILDER[role]), (role, name)
         own = {n for c in roles.values() for n in c}
         assert own == set(services(cfg)) - STORES, own
-    assert set(role_containers(base())["init"]) == {"init", "firststart"}
+    assert set(role_containers(base())["init"]) == {"init", "pre-init", "firststart"}
     assert set(role_containers(base())["python-services"]) == {"event-router", "a2a-gateway",
                                                                 "runtime-security",
                                                                 "metrics-engine", "compliance",
@@ -2109,11 +2219,17 @@ def state_mount_violations(cfg: dict, raw: dict | None = None) -> list[str]:
                 continue
             got = (v.get("target"), bool(v.get("read_only")), (v.get("volume") or {}).get("subpath"))
             # Task 8.1, the profile upgrade: pre-upgrade-begin reads the data's version, and
-            # pre-upgrade records the backup it made (VOLUME_WRITER_EXCEPTIONS).
+            # pre-upgrade records the backup it made (VOLUME_WRITER_EXCEPTIONS); review 1,
+            # finding 3: a restore of older data checks the state volume is fresh
+            # (restore-begin) and records the data's version there (restore, restore-stores).
             want = {"firststart": ("/state", False, None),
                     "init": ("/mnt/volumes/state", True, None),
+                    "pre-init": ("/mnt/volumes/state", True, None),
                     "pre-upgrade-begin": ("/state", True, None),
-                    "pre-upgrade": ("/state", False, None)}.get(
+                    "pre-upgrade": ("/state", False, None),
+                    "restore-begin": ("/state", True, None),
+                    "restore": ("/state", False, None),
+                    "restore-stores": ("/state", False, None)}.get(
                         name, ("/state/firststart", True, "firststart"))
             if got != want:
                 out.append(f"{name} mounts state as {got}, expected {want}")
@@ -2150,9 +2266,17 @@ RULES = {
     "bridge": bridge_violations,
     "bphome-data": bphome_data_violations,
     "writers": volume_writer_violations,
+    "init-twin": init_twin_violations,
     "ollama-relay": relay_mount_violations,
 }
 MUTANTS = [
+    # Task 8.1, review 1, finding 1: pre-init is init's block and nothing more.
+    ("pre-init-gains-a-group", '    command: ["early"]\n',
+     '    command: ["early"]\n    group_add: ["7020"]\n', "init-twin"),
+    ("init-stops-waiting-for-the-backup",
+     "      <<: *after-pre-init\n      pre-upgrade:\n        condition: "
+     "service_completed_successfully\n        required: false\n",
+     "      <<: *after-pre-init\n", "init-twin"),
     # finding 1: a literal secret in a script
     ("qdrant-api-key-literal", 'api_key: "%s"', 'api_key: "hunter2hunter2"', "literal"),
     ("valkey-requirepass-literal", 'requirepass "%s"', 'requirepass "hunter2hunter2"', "literal"),
