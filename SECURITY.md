@@ -183,3 +183,12 @@ None is High. By the review rules each is recorded here and fixed in a follow-up
 - **Low.** A restore killed while it writes the Postgres "loading" mark can leave an empty mark, and every later run then refuses with "another archive" instead of going on.
 - **Low.** Three tests cannot fail as written: the "outside" check of the link cases, the lock test (it never tries the assembler) and the hostile parts (each stops before reaching the restore's own guard).
 - **Unconfirmed.** Whether SQLite can open the event-router's live database read-only on a read-only mount; if it cannot, every backup stops while event-router runs, with a message saying so.
+
+### From the review of Task 8.2 after pull request 39 was merged into it
+
+The review passed with no High and no Medium finding. The Low and unconfirmed items below are recorded here and fixed in a follow-up pull request. No container test had run when they were written.
+
+- **Low.** Every part except the secrets part is written 0640 with group 7020, and every backup tool carries group 7020. Two parts that pull request 39 adds hold private keys: `compliance-data` (the compliance service's keys) and `memory-data` (the proof engine's signing key). While a backup runs, or while a restore's unpacked parts are on disk, any other tool can read them; `backup-runtime-security`, for example, runs as 7102.
+- **Unconfirmed.** Restore phase two now runs after pull request 39's first-start steps. Those steps create the `memory` database with its extensions and an empty Qdrant collection. Reading the code, the freshness checks still pass. Whether a restore that was killed and run again still finds the targets fresh has not been run.
+- **Unconfirmed.** The four new SQLite rows (metrics-engine, runtime-security, compliance, memory) are read on a read-only mount. Some of them keep their database in WAL mode. Whether SQLite opens these live databases read-only there has not been run. If it cannot, the backup stops and names the file.
+- **Low (not security).** The docstring of `tests/build/test_check_images_lock.py` says "the four variables"; there are five.
