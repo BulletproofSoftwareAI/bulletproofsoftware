@@ -23,7 +23,7 @@ from compose_harness import HarnessError
 from test_event_router import JSON, event, router_token
 from test_first_start import (STEPS, STEPS_IN_ORDER, assert_closed, blocked_first_start,
                               container, step_words, wait_setup_page)
-from test_home import home_routes
+from test_home import EVENTS_PATH, assert_opened, home_routes
 
 pytestmark = pytest.mark.container
 
@@ -56,7 +56,7 @@ def test_all_paths_redirect_to_setup_before_complete(stack):
     setup opens the same routes (so the redirect is the gate's, not a broken stack's)."""
     stack.wait_healthy(setup=False)
     pages = [p for p in home_routes() if p != "/healthz"]
-    assert "/" in pages and "/system" in pages
+    assert "/" in pages and "/system" in pages and EVENTS_PATH in pages
     for target in (*pages, *ODD, "/system?next=/static/x"):
         for method in ("GET", "HEAD"):
             for headers in ({}, FORGED):
@@ -98,7 +98,7 @@ def test_all_paths_redirect_to_setup_before_complete(stack):
     wait_open(stack)
     for path in pages:
         status, headers, body = stack.fetch("GET", path)
-        assert status == 200 and "<html" in body.lower(), (path, status)
+        assert_opened(path, status, headers, body)
     # Setup is over: /setup sends the browser on to the sign-in page, or to the overview
     # when it carries the session.
     status, headers, body = stack.fetch("GET", "/setup", session=False)
