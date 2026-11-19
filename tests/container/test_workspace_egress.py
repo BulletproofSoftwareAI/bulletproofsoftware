@@ -2,10 +2,11 @@
 
 egress is a container of the -python-services image (uid 7109, the services table's row). Its
 gateway, stack-gateway, runs the proxy, /opt/bp/libexec/egress-proxy, as its one child on the
-constant 127.0.0.1:3128 and relays :8180 to it for the peers BP_GATEWAY_ALLOW names (front,
+constant 127.0.0.1:3128 and relays :8180 to it for the peers BP_GATEWAY_ALLOW names (bphome,
 workspace, claude-install). The proxy opens CONNECT tunnels to port 443 of the names in the
 image's /opt/bp/etc/egress/allow (root 0644) and refuses everything else with one fixed body.
-egress joins edge (the one network with a route out, which only front shares), install and
+egress joins edge (the one network with a route out, which only the front door, front and
+bphome, shares), install and
 agent (both internal); it holds no credential and mounts nothing.
 
 Nothing uses it yet: this slice attaches neither the terminal nor the installer (slices S3 and
@@ -122,7 +123,7 @@ def inspect(stack, service: str, fmt: str) -> str:
     return proc.stdout.strip()
 
 
-HEALTH_FROM_FRONT = ("import http.client as h, sys; c = h.HTTPConnection('egress', 8099, "
+HEALTH_FROM_HOME = ("import http.client as h, sys; c = h.HTTPConnection('egress', 8099, "
                      "timeout=10); c.request('GET', sys.argv[1]); r = c.getresponse(); "
                      "print(r.status); sys.stdout.write(r.read().decode())")
 
@@ -135,7 +136,7 @@ def test_egress_health_check_passes(stack):
     probe, which gets the proxy's fixed refusal of a GET through :8180."""
     stack.wait_healthy()
     assert inspect(stack, SERVICE, "{{.State.Health.Status}}") == "healthy"
-    proc = stack.exec("front", ["python3", "-I", "-c", HEALTH_FROM_FRONT, "/healthz"])
+    proc = stack.exec("bphome", ["python3", "-I", "-c", HEALTH_FROM_HOME, "/healthz"])
     assert proc.returncode == 0, proc.stderr
     status, body = proc.stdout.split("\n", 1)
     assert (int(status), body) == (
@@ -202,8 +203,8 @@ def test_egress_allow_list_is_the_pinned_one_and_immutable(stack):
 
 
 def test_egress_listens_on_loopback_and_only_its_callers_reach_it(stack_factory):
-    """3128 is bound to egress's loopback only; the relay answers front (the proxy's fixed
-    refusal of a GET) and the claude-install caller; a container on the same network with no
+    """3128 is bound to egress's loopback only; the relay answers bphome, the home app's
+    container (the proxy's fixed refusal of a GET), and the claude-install caller; a container on the same network with no
     allowed name gets the connection closed with no answer, and the gateway logs it."""
     stack = fixture_stack(stack_factory)
     proc = stack.exec(SERVICE, ["sh", "-c",
@@ -212,11 +213,11 @@ def test_egress_listens_on_loopback_and_only_its_callers_reach_it(stack_factory)
     # 3128 is 0C38; the gateway's 8180 (1FF4) and 8099 (1FA3).
     assert "0100007F:0C38" in listening, listening
     assert {a.rsplit(":", 1)[1] for a in listening} == {"0C38", "1FF4", "1FA3"}, listening
-    front = stack.exec("front", ["python3", "-I", "-c",
+    home = stack.exec("bphome", ["python3", "-I", "-c",
                                  "import http.client as h; c = h.HTTPConnection('egress', 8180, "
                                  "timeout=5); c.request('GET', '/'); r = c.getresponse(); "
                                  "print(r.status, r.read().decode().strip())"])
-    assert front.stdout.startswith(f"405 {REFUSAL_MARK}"), front
+    assert home.stdout.startswith(f"405 {REFUSAL_MARK}"), home
     assert connect(stack, f"{UNLISTED}:443")["status"] == 403
     stranger = connect(stack, f"{UNLISTED}:443", caller="egress-stranger")
     assert stranger.get("status", 0) == 0 and not stranger.get("body"), stranger
@@ -352,7 +353,8 @@ def test_outside_name_does_not_resolve_on_an_internal_only_network(stack_factory
 
 
 def test_existing_containers_gained_no_route_to_egress(stack):
-    """Only front shares a network with egress (edge); every other container of the stack
+    """Only the front door (front, bphome) shares a network with egress (edge); every other
+    container of the stack
     cannot even resolve it, so none gained a way out (the compose rule
     test_only_egress_and_front_join_a_network_with_outside_access, driven for real)."""
     stack.wait_healthy()

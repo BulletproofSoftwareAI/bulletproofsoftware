@@ -78,7 +78,8 @@ PORT = 443
 # compose.yaml's), as front's Ollama relay does: an answer equal to an address one of these
 # names resolves to is refused, even when Docker's address pool is public.
 STACK_NAMES = frozenset({"init", "firststart", "postgres", "qdrant", "valkey", "event-router",
-                         "a2a-gateway", "workspace", "front", "egress", "claude-install"})
+                         "a2a-gateway", "bphome", "workspace", "front", "egress",
+                         "claude-install"})
 # This service's own compose name: SELF_NAME.<network> must resolve to egress's own address
 # on that network before a network name learned from a reverse answer is used.
 SELF_NAME = "egress"

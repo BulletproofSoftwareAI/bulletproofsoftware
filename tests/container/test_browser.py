@@ -39,7 +39,7 @@ pytestmark = pytest.mark.container
 # before 2026-11-14 is 2026-10-31), pinned by its manifest-list digest.
 PLAYWRIGHT_IMAGE = "mcr.microsoft.com/playwright/python:v1.64.1-noble@sha256:330d401ae23c905896a0c26c66c36fc971b621519e7b11b435a8328d7bf6e031"
 BASE = "http://front:8080"
-CSP = "default-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'"
+CSP = "default-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'"
 WORDS = {"green": "Healthy", "amber": "Degraded", "red": "Down", "checking": "Checking",
          "stale": "Stale"}
 LIGHT_PAPER = "rgb(248, 250, 252)"
@@ -68,18 +68,26 @@ def page_paths() -> list[str]:
     return [p for p in paths if not p.endswith("*") and not p.startswith("/healthz")]
 
 
-def inputs() -> bytes:
+def inputs(session: str | None = None, setup_password: str | None = None) -> bytes:
+    """The files streamed into the browser container. Task 3.2: the stack's session cookie
+    goes in as a file beside the probe (session.json), never as an argument: an argv is
+    readable by every process of the host. Task 3.3: so does the password the probe types
+    into the setup form."""
+    files = [(name, path.read_bytes()) for path, name in (
+        (PROBE, "browser_probe.py"), (REQUIREMENTS, "requirements-browser.txt"))]
+    files.append(("session.json", json.dumps({"bp_session": session,
+                                              "setup_password": setup_password}).encode()))
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w") as tar:
-        for path, name in ((PROBE, "browser_probe.py"), (REQUIREMENTS, "requirements-browser.txt")):
-            data = path.read_bytes()
+        for name, data in files:
             info = tarfile.TarInfo(name)
             info.size, info.mode = len(data), 0o644
             tar.addfile(info, io.BytesIO(data))
     return buf.getvalue()
 
 
-def run_browser(stack, mode: str, arg, timeout_s: float = 900) -> dict:
+def run_browser(stack, mode: str, arg, timeout_s: float = 900,
+                setup_password: str | None = None) -> dict:
     """Run browser_probe.py MODE in a Playwright container on the stack's edge network."""
     network = f"{stack.project}_edge"
     script = ("set -eu; mkdir /tmp/in; tar -x -C /tmp/in; "
@@ -91,7 +99,8 @@ def run_browser(stack, mode: str, arg, timeout_s: float = 900) -> dict:
            "--network", network, "--read-only", "--tmpfs", "/tmp:exec,size=1g",
            "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true", "--user", "pwuser",
            "-e", "HOME=/tmp", PLAYWRIGHT_IMAGE, "sh", "-c", script, mode, BASE, json.dumps(arg)]
-    proc = subprocess.run(cmd, input=inputs(), capture_output=True, timeout=timeout_s)
+    proc = subprocess.run(cmd, input=inputs(stack.session, setup_password),
+                          capture_output=True, timeout=timeout_s)
     if proc.returncode != 0:
         raise HarnessError(f"the browser container exited {proc.returncode}:\n"
                            f"{proc.stderr.decode('utf-8', 'replace')[-3000:]}")
@@ -194,7 +203,10 @@ def test_the_page_in_a_browser(stack):
     assert theme["after_reload"] == ["dark", DARK_PAPER, "Light theme"], theme
     assert theme["back_to_light"] == ["light", LIGHT_PAPER], theme
     assert theme["dark_system"] == [DARK_PAPER, "Light theme"], theme
-    assert out["cookies"] == [], out["cookies"]
+    # The theme is never a cookie: the only one is the session the test brought (Task 3.2),
+    # which no script of the page can read.
+    assert [(c["name"], c["httpOnly"]) for c in out["cookies"]] == [("bp_session", True)], \
+        [c["name"] for c in out["cookies"]]
 
 
 def inside(box, bar, start: float, end: float) -> bool:
@@ -251,3 +263,35 @@ def test_no_outside_requests(stack):
         assert base64.b64decode(png)[:8] == b"\x89PNG\r\n\x1a\n"
     assert out["requests"]
     assert [u for u in out["requests"] if not u.startswith(BASE + "/")] == []
+
+
+def test_qr_rendered_locally(stack_factory):
+    """Milestone 3 spec 2.5 and S4: step 2 of the setup form in a real browser. The QR code
+    is an inline <svg> with a real box, the page loads nothing from anywhere but the front
+    door's origin (no request leaves the stack to draw the code), the content security
+    policy is not violated, and at 400 px nothing scrolls sideways."""
+    import secrets
+
+    from compose_harness import OLLAMA_STUB_FILE, OLLAMA_STUB_URL
+
+    stack = stack_factory(extra_files=[OLLAMA_STUB_FILE])
+    stack.wait_healthy(setup=False)
+    out = run_browser(stack, "setup", {"ollama": OLLAMA_STUB_URL},
+                      setup_password=secrets.token_urlsafe(18))
+    assert out["status"] == 200, out
+    qr = out["qr"]
+    assert qr["step"] == "code" and qr["h1"] == "Scan this code with your authenticator app"
+    assert len(qr["codes"]) == 1 and qr["paths"] == [2] and qr["key"] == 32, qr
+    width, height = qr["codes"][0]
+    assert width == height and width >= 150, qr["codes"]
+    assert qr["loaded"] == 0
+    assert out["requests"] and [u for u in out["requests"] if not u.startswith(BASE + "/")] == []
+    assert out["violations"] == [], out["violations"]
+    assert [m for m in out["console"] if m[0] in ("error", "pageerror")] == [], out["console"]
+    document, body, inner, scroll_x = out["scroll"]
+    assert document <= inner and body <= inner and scroll_x == 0, out["scroll"]
+    narrow = out["qr_narrow"][0]
+    assert narrow[0] == narrow[1] and 150 <= narrow[0] <= 400, narrow
+    # Nothing was set up by looking: the stack still has no admin.
+    assert stack.fetch("GET", "/", session=False)[0] == 302
+

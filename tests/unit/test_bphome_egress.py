@@ -4,7 +4,7 @@ egress is a long-running container, so it has a System light like every other (p
 Revision 8, call 6): one row in the System panel and the overview's System card, filled from
 egress's own gateway (its /healthz/services entry: the proxy's check and the relay probe), the
 word beside the colour, and a fix line naming that container when it is not green. Its gateway
-lets front through for that, as every service's does (tests/unit/test_compose_config.py REACH).
+lets bphome, the home app's container, through for that, as every service's does (tests/unit/test_compose_config.py REACH).
 """
 
 from __future__ import annotations
@@ -63,4 +63,6 @@ def test_outbound_proxy_light_red_with_its_reason_and_fix_and_the_rest_unchanged
         assert lights[name]["word"] == before[name]["word"] == "Healthy", name
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert f"egress: down: {reason}" in r.text.splitlines()
+    # /healthz names the light and no reason (Milestone 3 spec, open call 10); the reason is on
+    # the System page, asserted above.
+    assert r.text == "healthz: 9 of 10 services healthy; not healthy: egress\n"

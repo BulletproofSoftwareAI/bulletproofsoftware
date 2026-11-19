@@ -1,9 +1,0 @@
-#!/bin/sh
-# bphome (s6-rc longrun): the home app on 127.0.0.1:8001, behind Caddy. Its
-# collector reads the probe credentials in /secrets/bphome (read-only, group
-# 7005) at every probe. See /opt/bp/libexec/bphome-serve.
-exec 2>&1
-BP_HOME_SECRETS=/secrets/bphome
-PYTHONDONTWRITEBYTECODE=1
-export BP_HOME_SECRETS PYTHONDONTWRITEBYTECODE
-exec /opt/bp/libexec/bphome-serve
