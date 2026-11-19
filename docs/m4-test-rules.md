@@ -1179,3 +1179,11 @@ milestones' rules met, the rule below changed, and nothing else did.
 | `test_workspace_egress.py::test_existing_containers_gained_no_route_to_egress` | event-router, a2a-gateway, workspace; the docstring: only the front door shares edge | plus runtime-security, metrics-engine, compliance, docs-portal, memory, memory-dashboard; the docstring names the Ollama relay | compose: those six are on `internal` only; `ollama-relay: networks: [edge, internal]` |
 
 Checked and not stale: every `(allowed: ...)` text equals its service's merged `BP_GATEWAY_ALLOW` (none changed); `SERVICE_COMMANDS` names every row of the services table; each container's own `/secrets` listing (Milestone 4 added no secret directory); the network names (`internal`, `work`, `edge`, `install`, `agent`, unchanged); the workspace tests' literals.
+
+### Container run r1 on the merged head (2026-11-19, lock 15:58 to 17:20)
+
+`docker compose --env-file dev.env build` (exit 0), then the three workspace files and the five the audit changed, one pytest call with `-rf`: `5 failed, 81 passed, 1 warning in 4233.67s (1:10:33)`. The five were `test_workspace_egress.py`'s first fixture-stack tests, each `HarnessError: /healthz did not return 200 within 300s; last result: /healthz 200, but: ...-claude-install: one-shot is running with exit code 0; ...`.
+
+| Rule | Before | After | Why |
+|---|---|---|---|
+| `compose.egress-fixtures.yaml`: the fixture anchor and the paused claude-install caller | `restart: "no"` | `restart: unless-stopped` | Since lane 4's merge of Milestone 3 (9ee3180) the harness's `one_shot_services` counts every `restart: "no"` service as a one-shot that must have exited 0, so `wait_healthy` waited out its 300 s on the running fixtures. Shown on a live fixture stack with the harness's own `stack_problems`: four problems with the old file, none with the new. Test-only; no assert or harness rule changed. The tests that built their stack after the fix passed in the same run. |
