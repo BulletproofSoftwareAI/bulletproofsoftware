@@ -36,7 +36,9 @@ import registry_fixture
 
 # --- the names the tests use ------------------------------------------------------------------
 
-REASON_PREFIX = "INSTALL GATE — this install was refused."
+# The first line of every deny governance--v0.3.8's gate prints (its _deny; the interface of
+# 2026-11-18 had "INSTALL GATE — this install was refused.", which the release changed).
+REASON_PREFIX = "INSTALL GATE — this command did not pass on its own."
 POLICY_MARKER = "# bp-test: install-gate fixture policy (tests/container/test_workspace_install_gate.py)"
 POLICY_DIR = "/opt/bp/etc/install-gate"
 PRIORITY_POLICY_DIR = "/usr/local/governance-lib/install-gate"
@@ -267,9 +269,11 @@ def parse_verdict(returncode: int, stdout: str, stderr: str) -> Verdict:
                    stdout, stderr)
 
 
-def hook_input(command: str, cwd: str = "/work") -> str:
-    """A PreToolUse input for one Bash call, as Claude Code sends it on stdin."""
-    return json.dumps({"session_id": "install-gate-container-test",
+def hook_input(command: str, cwd: str = "/work",
+               session: str = "install-gate-container-test") -> str:
+    """A PreToolUse input for one Bash call, as Claude Code sends it on stdin. The gate binds
+    an approval to the session id, the cwd and the command (governance--v0.3.8)."""
+    return json.dumps({"session_id": session,
                        "transcript_path": "/tmp/install-gate-test.jsonl", "cwd": cwd,
                        "hook_event_name": "PreToolUse", "tool_name": "Bash",
                        "tool_input": {"command": command,

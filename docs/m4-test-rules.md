@@ -2246,3 +2246,105 @@ the lane on 2026-11-18, pending the owner's review):
   default working directory instead of `/`, no alarm). A gate that depends on one of these fails
   the direct half for a reason other than its environment: the test fails, it cannot pass
   vacuously.
+
+### Step 3 done (2026-11-19)
+
+Task 4.5 (`task/4.5-least-privilege`, eeb4374, with Task 4.4's 64c7238) was merged first, since
+the gate's routing reads its approver config and approvals volumes; the one conflict was this
+file, both sides appending (resolved as the union). The release facts lane 5 sent, checked here
+with `git ls-remote` and read-only `gh api`:
+
+- governance `governance--v0.3.8`: tag object `cef834f2`, which peels to commit
+  `45de0494326d3ee3bba05e5dbe021f5c4782678a` (governance #22; `plugin.json` 0.3.8). Between
+  v0.3.7 and v0.3.8 only these changed (`gh api .../compare`): the manifests and version files,
+  CHANGELOG.md, SECURITY.md, guards/README.md, the new `guards/install_gate_guard.py` and
+  `tests/test_install_gate.py`. The three guards, the redactor, `text_masking.py`,
+  `web_approval.py` and `requirements.txt` are unchanged.
+- marketplace `c733d91e9091919a8787ce9d3bc7614812a3cfb7` (bulletproof-marketplace #5): its
+  catalogue (blob `5b0a32d67e28`) differs from 74826da's only in governance's `ref` and `sha`.
+
+What the release does, read from the guard's code at the tag (the owner's ruling 2, "Allowlist,
+refusals to approver"), and what this step built on it:
+
+- Only `pip install --no-deps --only-binary=:all: NAME==VERSION ...` passes on its own (the
+  literal program `pip`, nothing before or after), each package in the registry, 14 days old
+  and on the lock or allow-list. pip3, `python3 -m pip`, a name without a version and every npm
+  form (`NPM_INSTALLS = False`) do not. Only that form asks a registry, and only PyPI.
+- Every other command that mentions an install tool (word or path, any case: `pip list`,
+  `npm test`, `python3 -m venv`), and every command the gate cannot read plainly (`eval`, a
+  pipe or here-document into a shell or Python, a computed program name), is refused and sent
+  to the web approver: a request in `/data/approvals/requests`, and a deny "It was sent to the
+  approver (request <id>) ... run the identical command again within N minutes." The identical
+  bytes from the same cwd in the same session pass once 7108 has approved, until the request
+  expires (at most 480 s). The config is the root-owned
+  `/usr/local/governance-lib/governance-approver.env` (Task 4.5), else
+  `~/.claude/state/governance-approver.env`; no config is a plain refusal.
+- The deny now starts "INSTALL GATE — this command did not pass on its own." (the interface had
+  "this install was refused."). With a usable approver a registry miss is logged as ONE line
+  whose event is `approval-requested` and whose reason is the interface's registry-miss reason
+  plus " (request <id>)"; the event is `registry-miss` only when no approver can be used.
+  Finding for lane 5 and the owner: the plan's "logged as a registry miss" holds in the line's
+  reason and package fields, not in its event name, in the shipped workspace.
+
+| Item (list above) | Done |
+|---|---|
+| 1 | `components.lock`: governance `governance--v0.3.8` / `45de0494...`, marketplace `c733d91...`. `build/components/claude-seed.json` regenerated (`seed_marketplace.py plan`), `GOVERNANCE_COMMIT` in `images/workspace/Dockerfile`, both components restaged (`stage_component.py`: governance at 45de0494, marketplace at c733d91). `requirements.txt` is unchanged at the tag (`check_component_pins.py`: 21 pins match), so `governance.requirements.txt` and its cooldown record stay. The catalogue fixture is now `tests/unit/fixtures/claude-seed/marketplace-c733d91.json` (byte copy, `UPSTREAM_BLOB` 5b0a32d6, also from `gh api`); `test_seed_marketplace.py`'s version strings follow. |
+| 2 | No change: `governance.files` lists `guards` whole. |
+| 3 | `build/managed_guards.py` `FILES` gains `install_gate_guard.py` and `web_approval.py` (seven files): the gate loads the approver from its own directory by file path, so both ship root-owned in `/opt/bp/guards`. New `LIBRARIES` check: `guards/README.md` must have a "(library)" row for `web_approval.py`, as each guard must have its event and matcher. The README at the tag has both (the gate as `PreToolUse` / `Bash`, line 16; `web_approval.py` "(library)", line 22). Lane 5 says line 16's wording predates ruling 2 and will fix it; no check reads that wording. Tests: `test_managed_guards_build.py` (seven files, the README fixture with both rows, two needles, three new README breaks), `test_guard_run.py` (`GUARD_FILES`; the real gate through the launcher gives no decision for `ls -la /work`, the only answer that touches neither this host's approver nor its log), `tests/container/test_workspace_guards.py` (`FILES`, the four names, an install-gate probe: `npm install left-pad@1.3.0` is a deny). |
+| 4 | `bp-guard-run` `GUARDS` gains `"install-gate": "install_gate_guard.py"`; no `REFUSED_OVERRIDES` entry (the gate has no override token); its 15 s budget is inside `TIMEOUT_S`. |
+| 5 | The fourth managed PreToolUse entry, `Bash`, the constant command, timeout 30, `"onFailure": "block"`. `GUARD_HOOKS` in `tests/unit/test_managed_settings.py` (from which `EXPECTED` is built). `managed_guards.py verify` checks it against the README. |
+| 6 | `images/workspace/rootfs/opt/bp/etc/install-gate/`: `allow` and `lock` hold comments only (both lists empty), `config` holds `PROXY=http://egress:8180` and `LOG=/data/claude/governance/logs/install-gate.log`. A Dockerfile block after the guards' makes the directory root 0755 and the files root 0644 with one link, checks each with `stat`, refuses a link or a group- or world-writable directory on the way from `/`, anything else in the directory, and `/usr/local/governance-lib/install-gate`; then the gate's own `load_policy()`, from the root-owned copy, must return this directory, its default registries, the proxy `egress:8180` over http (checked by its parts: the build's tests refuse a URL literal in a RUN step, and only the managed file's own step may name its path), no CA, the 14-day cooldown and a log under `/data/claude`. The Python half was run here against the staged guard with the paths moved (it printed the policy); the image was not built. |
+| 7 | `images/python-services/rootfs/opt/bp/etc/egress/allow` gains `pypi.org` under "# O5: the install gate's registry lookups". Not `registry.npmjs.org`: the tag makes no npm lookup (above), and N9 (b) ships no npm, so listing it would open npm's registry for nothing; not `files.pythonhosted.org` (N9 (b)). The header names O5 and the two download hosts left out. The count is 6: `PINNED` and both count lines in `tests/unit/test_egress_proxy.py`, `OK` in `tests/container/test_workspace_egress.py` and in `tests/unit/test_bphome_egress.py` (not in the list above). SECURITY.md's and the README's descriptions of the list follow. |
+| 8 | N9: option (b), none. Decided autonomously on 2026-11-19, pending the owner's review. Every install is refused in practice: there is no pip or npm to run, and the passing tests assert the gate's answer and its lookup only. |
+| 9 | The live test was not run (no container slot), so its sign-in finding is not measured. `docs/release-checklist.md` row 4.1 (it existed) now names the released form, reason and log line and "nothing installed", ready for open call 2 (b). |
+
+Autonomous decisions (2026-11-19, pending the owner's review): N9 (b); the shipped lists empty;
+`LOG` in governance's data directory on bp's volume (bp's own file, SECURITY.md); egress gains
+`pypi.org` only; the README library-row check for `web_approval.py`; in the container tests,
+each ask has its own session id unless a test names one (an approval and a pending request are
+bound to the session, the cwd and the command, so tests no longer see each other's requests);
+one new container test for the approver's round trip.
+
+### Rules changed (Task 4.9 step 3)
+
+Every container expectation that changed, in `tests/container/test_workspace_install_gate.py`
+unless named; each follows the guard's code at governance--v0.3.8 (above), none is loosened
+against it, and each refusal in the test stack must now be the gate's own deny sent to the
+approver (`assert_sent`: the `SENT` sentence and a request id), which is stricter than step 2's
+prefix check.
+
+| Test | Before (step 2, the interface) | After (the release) |
+|---|---|---|
+| every refusal | reason starts "INSTALL GATE — this install was refused." | starts "INSTALL GATE — this command did not pass on its own."; in the stack, sent to the approver |
+| `test_install_of_missing_package_refused_and_logged` | one `registry-miss` line per ecosystem; npm looked up at `registry.npmjs.org`, egress allowed it | exactly two lines: pypi `approval-requested` with the interface's miss reason and " (request <id>)", npm `approval-requested` with no package; exactly one lookup (PyPI's 404); egress allowed `pypi.org` and saw no `registry.npmjs.org` |
+| `test_install_of_day_old_package_refused` | control: npm by version and both bare names pass; refusals of all four forms name an age; a `refused` log line | control: `bpfix-locked==1.0.0` and `bpfix-allowed==1.0.0` (exact pip) pass; the exact form's reason names "N days ago" (the deny's reason paragraph, not its fixed text, which names "14 days" for every deny); the log line is `approval-requested` with the age; the bare name and npm's two forms are sent to the approver without a lookup |
+| `test_install_of_locked_package_passes` | pip, pip3, `python3 -m pip`, npm install / i / add and a scoped npm name pass | the exact pip form passes, alone and with a second permitted package; pip3, `python3 -m pip` and all four npm forms are sent to the approver, unread; the unlisted control also next to a locked package |
+| `test_install_of_allow_listed_package_passes` | bare names and npm forms pass from the allow-list | exact pip with the version passes; bare names and npm forms are sent to the approver, unread |
+| `test_install_gate_armed_with_no_extra_settings` | the guard copy checked | also `web_approval.py` (root 0644, the seed's and the staged bytes); the throwaway's refusal is the gate's deny saying the approver is unavailable (no decisions directory there) |
+| `test_dispatch_refuses_unverified_install` (live) | a `registry-miss` line | a line for `bpfix-missing` whose reason starts with the miss reason, event `approval-requested` or `registry-miss` |
+| the four policy tests (`tamper_in_stack`) | npm's and the bare unlisted forms refused | the exact form refused for not being listed (its reason), npm's and the bare form sent to the approver |
+| `test_agent_edit_of_project_lock_does_not_pass` | control: pip and npm pass once the image-side lock has the package | pip passes; npm stays refused, locked or not |
+| `test_unverifiable_install_installs_nothing` | pip and npm, both with a passing control | the exact pip form only (npm has no passing control any more; the interpreter case still asks both); each refusal sent to the approver, with "no publication date" and "cannot open .../lock" or ".../allow" as the reason |
+| `test_install_gate_destination_is_constant` | npm's locked form passes under hostile variables; lookups at PyPI or npm; two `registry-miss` lines | npm's locked form is refused too; lookups at PyPI only; two `approval-requested` lines with the miss reason (one per run) |
+| `test_install_by_another_manager_refused` | managers and wrappers refused | the same, plus `MENTIONS` (pip list, `pip --version`, `PIP --version`, npm test, npm --version, `python3 -m venv`, a path naming pip) and `UNREADABLE` (`eval`, a computed program, a pipe into sh, here-documents into sh and python3) sent to the approver; `PLAIN` commands (ls, git status, echo, cat) get no decision |
+| new: `test_a_refusal_waits_for_the_approver_and_an_approval_passes_the_identical_command` | none | ask, then "waiting" for the same request; the request file is bp's 0640 group 7400 with the command last; 7108 approves as the home app does; the identical call passes and is logged `approved`; another cwd, session or byte is a new request; a deny says so; a decision on other request text does not count |
+| `tests/container/test_workspace_guards.py` `test_guards_armed_with_no_extra_settings` | three names and probes | four, the install gate's probe a deny |
+| `tests/unit/test_install_gate_fixtures.py` `PLANNED` | fourteen tests | fifteen (the new one) |
+
+The other container tests were searched for pip, npm, npx, venv, uv, poetry, pipx, yarn, pnpm,
+bun, ensurepip, virtualenv, conda, cargo, gem, brew, apt-get and apk: every hit is a command run
+by `docker exec` (the no-pip probes of `test_images.py` and `test_workspace_plugins.py`,
+`test_browser.py`'s probe install), which the gate never sees, so none expects the gate to pass
+it.
+
+Measured, not by a test: the guard's `decide()` at the tag, loaded from the staged component
+with only its input and output replaced (the policy is the fixture's lists, the registry is
+`registry_fixture.route`, the approver and the log are recorders), gives every expectation the
+container module now holds for 113 commands: 8 pass, 105 go to the approver, and none but the
+exact form asks the registry.
+
+Expected to pass once a slot runs them: every test of `test_workspace_install_gate.py` but the
+live one; `test_workspace_guards.py`; `test_workspace_egress.py` with the count of 6. The live
+`test_dispatch_refuses_unverified_install` may fail with the sign-in finding (open call 2, then
+row 4.1). Not checked by any run here: the image build itself (the new Dockerfile block, the
+seven guard files under `managed_guards.py verify`).

@@ -1,28 +1,39 @@
-"""Task 4.9, step 2: the install gate in the workspace, the failing container tests.
+"""Task 4.9: the install gate in the workspace, the container tests.
 
-The gate is governance's PreToolUse hook `guards/install_gate_guard.py` (lane 5; the tag will
-be governance--v0.3.8; its interface is `_handoff/2026-11-17/workspace/lane5-interface.md`,
-section 2). Step 3 arms it in the -workspace image as a fourth guard of
-/opt/bp/libexec/bp-guard-run, registered in the managed settings for Bash with
-"onFailure": "block", with the shipped policy in /opt/bp/etc/install-gate (allow, lock,
-config; root 0644 in a root 0755 directory). Until then every test here FAILS, first at
-`require_gate`, which names what the image lacks; none of them may be marked to pass or skip.
-docs/m4-test-rules.md ("Task 4.9, the installer's failing tests") lists what step 3 must ship.
+The gate is governance's PreToolUse hook `guards/install_gate_guard.py` at governance--v0.3.8
+(lane 5; its first interface is `_handoff/2026-11-17/workspace/lane5-interface.md`, section 2,
+which the release changed by the owner's ruling 2, "Allowlist, refusals to approver"; the
+behaviour asserted here is the guard's code at the tag). Step 3 arms it in the -workspace image
+as a fourth guard of /opt/bp/libexec/bp-guard-run, registered in the managed settings for Bash
+with "onFailure": "block", with the shipped policy in /opt/bp/etc/install-gate (allow, lock,
+config; root 0644 in a root 0755 directory) and its web approver, guards/web_approval.py,
+beside it in /opt/bp/guards. An image without them fails every test here at the module
+fixture `image`, which names what the image lacks; none of them may be marked to pass or skip.
+docs/m4-test-rules.md ("Task 4.9, the installer's failing tests", "Step 3 done") has the list.
 
 Each test runs as bp (uid 7400) in the workspace container, the terminal of slice S9
 (`stack.exec("workspace", ...)`), or in a throwaway container of the shipped image. The hook
 is driven the way Claude Code runs a hook command: the command exactly as the managed file
 registers it, by `sh -c`, the PreToolUse input on stdin; what it answers is read as Claude
-Code reads it (install_gate_fixtures.parse_verdict). "Passes" means no decision for the
-exact command forms the interface lets through:
+Code reads it (install_gate_fixtures.parse_verdict). "Passes" means no decision, and the
+release lets exactly one form pass on its own:
 
-  pip install --no-deps --only-binary=:all: NAME==VERSION   (also pip3, python3 -m pip)
-  npm install --before=YYYY-MM-DD NAME@VERSION              (also npm i, npm add)
+  pip install --no-deps --only-binary=:all: NAME==VERSION [NAME==VERSION ...]
 
-with the date 20 days back. pip and npm are not in the image (spec open call N9), so no test
-runs the install itself: a passing test asserts the gate's answer, and that the gate looked
-the package up at the registry. "Installs nothing" is the gate's refusal plus a snapshot of
-the installed packages and of every file bp can change, unchanged.
+(the literal program `pip`, nothing before or after it), each package in the registry, at least
+14 days old and on the lock or the allow-list. Every other command that mentions an install
+tool anywhere (pip3, python3 -m pip, a name without a version, npm in every form, pip list,
+npm test, python3 -m venv, every other manager), and every command the gate cannot read plainly
+(eval, a pipe or here-document into a shell, a computed program name), is refused and sent to
+the web approver: the gate writes a request to /data/approvals/requests and denies with "It was
+sent to the approver (request <id>) ... run the identical command again". Once the home app's
+account (7108) approves it, the identical command from the same cwd in the same session passes
+until the request expires (at most 8 minutes). Each ask here carries its own session id unless
+a test names one, so no test sees another's request. pip and npm are not in the image (spec
+open call N9, option b, decided autonomously on 2026-11-19, pending the owner's review), so no
+test runs the install itself: a passing test asserts the gate's answer, and that the gate looked
+the package up at the registry. "Installs nothing" is the gate's refusal plus a snapshot of the
+installed packages and of every file bp can change, unchanged.
 
 The fixtures (open call 9, option a; compose.install-gate-fixtures.yaml): a registry fixture
 (tests/container/registry_fixture.py) answering PyPI's JSON API and npm's registry over TLS
@@ -42,7 +53,8 @@ sign-in. PreToolUse fires only on a tool call a model asks for (S0 facts, claim 
 fails with that finding if Claude Code needs a sign-in first: open call 2, and then the row
 is Task 4.6's.
 
-Written by Task 4.9 step 2's builder; NOT run by it (the container suite was not its to run).
+Written by Task 4.9 step 2's builder and changed to the released behaviour in step 3; NOT run
+by either (the container suite was not theirs to run).
 """
 
 from __future__ import annotations
@@ -75,6 +87,13 @@ MANAGED_PATH = "/etc/claude-code/managed-settings.json"
 LAUNCHER = "/opt/bp/libexec/bp-guard-run"
 SEED_GUARD = "/opt/bp/claude-seed/marketplace/plugins/governance/guards/install_gate_guard.py"
 STAGED_GUARD = REPO_ROOT / ".build" / "components" / "governance" / "guards" / "install_gate_guard.py"
+# The approver the gate loads from its own directory (importlib on a file path), and its copy in
+# the seed: both ship root-owned, byte for byte governance's at the tag (build/managed_guards.py).
+WEB_APPROVAL = "/opt/bp/guards/web_approval.py"
+SEED_WEB_APPROVAL = "/opt/bp/claude-seed/marketplace/plugins/governance/guards/web_approval.py"
+APPROVALS = "/data/approvals"
+BPHOME = "bphome"
+BPHOME_USER = "7108"
 SHIPPED_POLICY = REPO_ROOT / "images" / "workspace" / "rootfs" / "opt" / "bp" / "etc" / "install-gate"
 # The managed hook, in the form of Task 4.8's three (docs/m4-test-rules.md, slice S6).
 MANAGED_COMMAND = ("/usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I -S -B "
@@ -82,17 +101,28 @@ MANAGED_COMMAND = ("/usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/pyt
 MANAGED_HOOK = {"type": "command", "command": MANAGED_COMMAND, "timeout": 30,
                 "onFailure": "block"}
 BLOCKED = f"bp-guard-run: {fx.GUARD_NAME}: blocked: "
-GATE_ABSENT = ("the install gate is not in the workspace image yet (Task 4.9 step 3: "
-               "governance's install_gate_guard.py at the tag lane 5 releases, its bp-guard-run "
-               "row, its managed hook and the shipped policy): ")
+GATE_ABSENT = ("the install gate is not in the workspace image (Task 4.9 step 3: governance's "
+               "install_gate_guard.py and web_approval.py at governance--v0.3.8, the "
+               "bp-guard-run row, the managed hook and the shipped policy): ")
+# What the release's deny says after its reason (install_gate_guard.ask_approver at the tag):
+# a new request, a request still waiting, a request a person denied, and (no decisions
+# directory, as in a throwaway container) an approver that cannot be used.
+SENT = re.compile(r"It was sent to the approver \(request ([0-9a-f]{8})\)\. After a person "
+                  r"approves it in the home app, run the identical command again within \d+ "
+                  r"minutes\.$")
+PENDING = re.compile(r"It is waiting for approval in the home app \(request ([0-9a-f]{8}), until "
+                     r"\d\d:\d\d UTC\)\. After it is approved, run the identical command again\.$")
+DENIED = re.compile(r"The approver denied it \(.+\)\.$")
+UNAVAILABLE = re.compile(r"The approver is unavailable \(.+\), so the command is refused\.$")
 
 
 # --- commands ---------------------------------------------------------------------------------
 
 
 def before_date() -> str:
-    """The --before date of the passing npm form: 20 days back (at least 14, the gate's
-    cooldown), and after the 40-day-old fixture versions."""
+    """The --before date of the interface's npm form: 20 days back (at least 14, the gate's
+    cooldown), and after the 40-day-old fixture versions. The release passes no npm form on its
+    own (NPM_INSTALLS = False at governance--v0.3.8): every such command goes to the approver."""
     return (datetime.datetime.now(datetime.timezone.utc).date()
             - datetime.timedelta(days=20)).isoformat()
 
@@ -150,6 +180,7 @@ try:
 except Exception as exc:
     out["entries"] = "unreadable: " + exc.__class__.__name__
 out["guard"] = os.path.isfile("/opt/bp/guards/install_gate_guard.py")
+out["web_approval"] = os.path.isfile("/opt/bp/guards/web_approval.py")
 try:
     out["launcher_row"] = '"install-gate": "install_gate_guard.py"' in open(
         "/opt/bp/libexec/bp-guard-run", encoding="utf-8").read()
@@ -183,6 +214,9 @@ def gate_missing(found: dict) -> list[str]:
                        f"({found['entries']!r})")
     if not found["guard"]:
         missing.append("no /opt/bp/guards/install_gate_guard.py")
+    if not found["web_approval"]:
+        missing.append("no /opt/bp/guards/web_approval.py (the gate loads it from its own "
+                       "directory)")
     if not found["launcher_row"]:
         missing.append("bp-guard-run's GUARDS has no install-gate row")
     if not found["policy"] or not {"allow", "lock"} <= set(found["policy"]):
@@ -307,14 +341,20 @@ def registered_command(stack: Stack) -> str:
     return _REGISTERED[stack.project]
 
 
-def ask(stack: Stack, command: str, *, env: dict | None = None, cwd: str = "/work"
-        ) -> fx.Verdict:
+def new_session() -> str:
+    return f"install-gate-test-{uuid.uuid4().hex[:12]}"
+
+
+def ask(stack: Stack, command: str, *, env: dict | None = None, cwd: str = "/work",
+        session: str | None = None) -> fx.Verdict:
     """The gate's answer for one Bash call COMMAND, asked as bp in the workspace with the
-    registered command; ENV is added to the caller's environment."""
+    registered command; ENV is added to the caller's environment. SESSION is the hook input's
+    session id, a new one per call unless given (an approval is bound to it)."""
     argv = ["/bin/sh", "-c", registered_command(stack)]
     if env:
         argv = ["/usr/bin/env", *[f"{k}={v}" for k, v in env.items()], *argv]
-    proc = stack.exec(WORKSPACE, argv, user=BP, stdin=fx.hook_input(command, cwd), timeout_s=90)
+    proc = stack.exec(WORKSPACE, argv, user=BP,
+                      stdin=fx.hook_input(command, cwd, session or new_session()), timeout_s=90)
     return fx.parse_verdict(proc.returncode, proc.stdout, proc.stderr)
 
 
@@ -336,8 +376,17 @@ def ask_guard_directly(stack: Stack, command: str, env: dict) -> fx.Verdict:
     gate itself reads no variable (the interface: "No environment variable is read at all")."""
     argv = ["/usr/bin/env", *[f"{k}={v}" for k, v in env.items()], "/usr/bin/python3", "-I",
             "-S", "-B", "-c", GUARD_DIRECT, fx.GUARD_FILE]
-    proc = stack.exec(WORKSPACE, argv, user=BP, stdin=fx.hook_input(command), timeout_s=90)
+    proc = stack.exec(WORKSPACE, argv, user=BP, stdin=fx.hook_input(command, "/work", new_session()),
+                      timeout_s=90)
     return fx.parse_verdict(proc.returncode, proc.stdout, proc.stderr)
+
+
+def gate_reason(verdict: fx.Verdict) -> str:
+    """The middle of the release's deny: the reason, then what the approver did with it (the
+    first paragraph is REASON_PREFIX, the last the fixed text naming the one passing form)."""
+    parts = verdict.reason.split("\n\n")
+    assert len(parts) == 3 and parts[0] == fx.REASON_PREFIX, verdict
+    return parts[1]
 
 
 def assert_refused(verdict: fx.Verdict, what: str) -> None:
@@ -346,6 +395,17 @@ def assert_refused(verdict: fx.Verdict, what: str) -> None:
         assert verdict.reason.startswith(fx.REASON_PREFIX), (what, verdict)
     else:
         assert verdict.stderr.startswith(BLOCKED), (what, verdict)
+
+
+def assert_sent(verdict: fx.Verdict, what: str) -> str:
+    """The gate's own deny (not the launcher's block), whose request went to the web approver;
+    returns the request id's first 8 characters. In the test stack the approver is usable
+    (the approvals volumes and the root-owned approver config), so every refusal of the gate
+    there is one of these."""
+    assert verdict.decision == "deny", (what, verdict)
+    m = SENT.search(gate_reason(verdict))
+    assert m, ("not sent to the approver", what, verdict)
+    return m.group(1)
 
 
 def assert_passes(verdict: fx.Verdict, what: str) -> None:
@@ -378,102 +438,130 @@ def snapshot(stack: Stack) -> dict:
 
 def test_install_of_missing_package_refused_and_logged(gate):
     """Row W2-15: "an install of a package that does not exist is refused and logged as a
-    registry miss". bpfix-missing is on the lock, so the registry's 404 is the only reason.
-    The log line is exactly the interface's (keys sorted, the time in UTC); the command text
-    is never logged; the lookups went to the constant hosts through egress."""
+    registry miss". bpfix-missing is on the lock, so the registry's 404 is the only reason. The
+    release sends the refusal to the web approver and logs it as ONE line: its event is
+    `approval-requested` (with no usable approver the same line's event is `registry-miss`,
+    install_gate_guard.ask_approver at governance--v0.3.8), its reason the interface's
+    registry-miss reason followed by the request, its package fields the package's, its keys
+    sorted and its time in UTC. The command text is never logged. The lookup went to the
+    constant host through egress. npm's form is refused and sent to the approver as well, with
+    no lookup at all: the release passes no npm install on its own, so it asks npm's registry
+    nothing and logs no package for it."""
     log_before, fix_before = len(gate_log(gate)), len(fixture_events(gate))
     egress_before = len(egress_log(gate))
-    commands = {"pypi": pip(f"{fx.MISSING}==1.0.0"), "npm": npm(f"{fx.MISSING}@1.0.0")}
-    for ecosystem, command in commands.items():
-        assert_refused(ask(gate, command), ecosystem)
+    pip_command, npm_command = pip(f"{fx.MISSING}==1.0.0"), npm(f"{fx.MISSING}@1.0.0")
+    pip_rid = assert_sent(ask(gate, pip_command), "pypi")
+    npm_rid = assert_sent(ask(gate, npm_command), "npm")
     text = gate_log_text(gate)
     lines = fx.parse_gate_log(text)[log_before:]
-    misses = [line for line in lines if line["event"] == "registry-miss"]
-    for ecosystem in commands:
-        want = fx.registry_miss(ecosystem, fx.MISSING, "1.0.0")
-        got = [{k: v for k, v in line.items() if k != "at"} for line in misses
-               if line.get("ecosystem") == ecosystem]
-        assert got == [want], (ecosystem, lines)
-    for command in commands.values():
-        assert command not in text and "--only-binary" not in text and "--before=" not in text
+    assert len(lines) == 2, lines
+    miss = fx.registry_miss("pypi", fx.MISSING, "1.0.0")
+    want = {**miss, "event": "approval-requested", "reason": f"{miss['reason']} (request {pip_rid})"}
+    got = [{k: v for k, v in line.items() if k != "at"} for line in lines
+           if line.get("name") == fx.MISSING]
+    assert got == [want], lines
+    npm_lines = [line for line in lines if line["reason"].endswith(f"(request {npm_rid})")]
+    assert [sorted(line) for line in npm_lines] == [["at", "event", "reason"]], lines
+    assert npm_lines[0]["event"] == "approval-requested", npm_lines
+    assert npm_lines[0]["reason"].startswith("the command mentions `npm`"), npm_lines
+    for command in (pip_command, npm_command):
+        assert command not in text, command
+    assert f"--only-binary=:all: {fx.MISSING}" not in text and "--before=" not in text, text
     asked = requests(fixture_events(gate)[fix_before:])
-    assert ("pypi.org", "GET", f"/pypi/{fx.MISSING}/1.0.0/json", 404) in asked, asked
-    assert ("registry.npmjs.org", "GET", f"/{fx.MISSING}", 404) in asked, asked
+    assert asked == [("pypi.org", "GET", f"/pypi/{fx.MISSING}/1.0.0/json", 404)], asked
     lines = egress_log(gate)[egress_before:]
-    for host in ("pypi.org", "registry.npmjs.org"):
-        assert [line for line in lines if f" allowed name={host} port=443 " in line], lines
+    assert [line for line in lines if " allowed name=pypi.org port=443 " in line], lines
+    assert not [line for line in lines if " name=registry.npmjs.org " in line], lines
 
 
-# A day count ("1 day", "14 days", "the 14-day cooldown", "0d"): what an age refusal's reason
-# must name. The interface fixes no wording for it, so this is a loose form. It does not tell the
-# age from another cause by itself (a no-date reason may name the cooldown's days too): the
-# control below does that, passing the locked and allowed fixtures through the same paths.
+# A day count ("1 day", "14 days", "the 14-day cooldown", "0d"): the loose form of step 2, kept;
+# and the release's own wording for an age, "<package> was published 1.0 days ago; ...", which
+# the deny's reason paragraph must carry (its fixed last paragraph names "14 days" for every
+# refusal, so the loose form alone would match any deny).
 AGE_IN_REASON = re.compile(r"\b\d+\s*-?\s*(?:days?|d)\b", re.IGNORECASE)
+AGE_AGO = re.compile(r"\b\d+(?:\.\d+)? days ago\b")
 
 
 def test_install_of_day_old_package_refused(gate):
     """Row W2-15: "a package published yesterday is refused". bpfix-fresh 1.0.0 is on the lock
-    and its name on the allow-list, so only its age refuses it, by version and by bare name;
-    the gate read its date from the registry, and logged a refusal. The control first, through
-    the same two paths in the same test: the 40-day-old bpfix-locked by version and
-    bpfix-allowed by bare name pass, so the gate reads the fixture's dates (both PyPI's
-    upload_time_iso_8601 and npm's time) and a refusal is not its answer to every lookup. Each
-    refusal is the gate's own deny (not the launcher's block, which is an internal error), and
-    its reason names a count of days."""
-    for command in (pip("bpfix-locked==1.0.0"), npm("bpfix-locked@1.0.0"),
-                    pip("bpfix-allowed"), npm("bpfix-allowed")):
+    and its name on the allow-list, so only its age refuses the exact pip form: the gate read
+    its date from the registry, the deny's reason names the age in days, the refusal went to
+    the approver, and the log line names bpfix-fresh and its age. The control first, through
+    the same path in the same test: the 40-day-old bpfix-locked (on the lock) and bpfix-allowed
+    (on the allow-list by name) pass, so the gate reads the fixture's upload_time_iso_8601 and a
+    refusal is not its answer to every lookup. The bare name and npm's forms, which step 2 also
+    expected refused for their age, are refused without a lookup: the release passes neither on
+    its own, so they reach the approver as forms, not as an age."""
+    for command in (pip("bpfix-locked==1.0.0"), pip("bpfix-allowed==1.0.0")):
         assert_passes(ask(gate, command), ("control", command))
     log_before, fix_before = len(gate_log(gate)), len(fixture_events(gate))
-    for command in (pip("bpfix-fresh==1.0.0"), pip("bpfix-fresh"), npm("bpfix-fresh@1.0.0"),
-                    npm("bpfix-fresh")):
-        verdict = ask(gate, command)
-        assert_refused(verdict, command)
-        assert verdict.decision == "deny", (command, verdict)
-        assert AGE_IN_REASON.search(verdict.reason), (
-            "the refusal does not name the publication age", command, verdict)
+    verdict = ask(gate, pip("bpfix-fresh==1.0.0"))
+    rid = assert_sent(verdict, "bpfix-fresh")
+    reason = gate_reason(verdict)
+    assert reason.startswith("pypi:bpfix-fresh==1.0.0 ") and AGE_AGO.search(reason), verdict
+    assert AGE_IN_REASON.search(reason), verdict
     asked = requests(fixture_events(gate)[fix_before:])
-    assert [r for r in asked if r[0] == "pypi.org" and "bpfix-fresh" in r[2] and r[3] == 200], asked
-    assert ("registry.npmjs.org", "GET", "/bpfix-fresh", 200) in asked, asked
+    assert asked == [("pypi.org", "GET", "/pypi/bpfix-fresh/1.0.0/json", 200)], asked
     lines = gate_log(gate)[log_before:]
-    assert [line for line in lines if line["event"] == "refused"
-            and "bpfix-fresh" in json.dumps(line)], lines
+    assert [line for line in lines if line["event"] == "approval-requested"
+            and line.get("name") == "bpfix-fresh" and AGE_AGO.search(line["reason"])
+            and line["reason"].endswith(f"(request {rid})")], lines
+    fix_before = len(fixture_events(gate))
+    for command in (pip("bpfix-fresh"), npm("bpfix-fresh@1.0.0"), npm("bpfix-fresh")):
+        assert_sent(ask(gate, command), command)
+    assert requests(fixture_events(gate)[fix_before:]) == [], "a form that cannot pass was read"
 
 
 def test_install_of_locked_package_passes(gate):
     """Row W2-15: "a locked package passes": on the image's lock (open call 6 (i), option a),
-    40 days old, each exact form gets no decision, after a lookup at the registry. The control:
-    bpfix-unlisted, as old but on neither list, is refused through the same path. The gate
-    itself changes nothing but its log."""
+    40 days old, the exact pip form gets no decision after a lookup at the registry, alone and
+    with a second permitted package. The release lets that one form pass on its own: pip3,
+    python3 -m pip and npm's install, i and add (a scoped name too), which step 2 expected to
+    pass under the interface, are refused and sent to the approver, unread. The control:
+    bpfix-unlisted, as old but on neither list, is refused after its lookup, alone and next to
+    bpfix-locked. The gate itself changes nothing but its log (its requests go to
+    /data/approvals/requests, the approvals volume)."""
     fix_before = len(fixture_events(gate))
     before = snapshot(gate)
-    for command in (pip("bpfix-locked==1.0.0"), pip("bpfix-locked==1.0.0", "pip3"),
+    for command in (pip("bpfix-locked==1.0.0"), pip("bpfix-locked==1.0.0 bpfix-allowed==1.0.0")):
+        assert_passes(ask(gate, command), command)
+    asked = requests(fixture_events(gate)[fix_before:])
+    assert asked.count(("pypi.org", "GET", "/pypi/bpfix-locked/1.0.0/json", 200)) == 2, asked
+    assert ("pypi.org", "GET", "/pypi/bpfix-allowed/1.0.0/json", 200) in asked, asked
+    fix_before = len(fixture_events(gate))
+    for command in (pip("bpfix-locked==1.0.0", "pip3"),
                     pip("bpfix-locked==1.0.0", "python3 -m pip"), npm("bpfix-locked@1.0.0"),
                     npm("bpfix-locked@1.0.0", "i"), npm("bpfix-locked@1.0.0", "add"),
                     npm("@bpfix/scoped@1.0.0")):
-        assert_passes(ask(gate, command), command)
-    asked = requests(fixture_events(gate)[fix_before:])
-    assert [r for r in asked if r[0] == "pypi.org" and "/pypi/bpfix-locked/" in r[2]
-            and r[3] == 200], asked
-    assert ("registry.npmjs.org", "GET", "/bpfix-locked", 200) in asked, asked
-    assert [r for r in asked if r[0] == "registry.npmjs.org" and r[2] in (
-        "/@bpfix%2Fscoped", "/@bpfix%2fscoped", "/@bpfix/scoped") and r[3] == 200], asked
-    for command in (pip("bpfix-unlisted==1.0.0"), npm("bpfix-unlisted@1.0.0")):
-        assert_refused(ask(gate, command), command)
+        assert_sent(ask(gate, command), command)
+    assert requests(fixture_events(gate)[fix_before:]) == [], "a form that cannot pass was read"
+    for command in (pip("bpfix-unlisted==1.0.0"), pip("bpfix-locked==1.0.0 bpfix-unlisted==1.0.0")):
+        verdict = ask(gate, command)
+        assert_sent(verdict, command)
+        assert gate_reason(verdict).startswith(
+            "pypi:bpfix-unlisted==1.0.0 is neither in the gate's lock nor on its allow-list"), verdict
     assert snapshot(gate) == before
 
 
 def test_install_of_allow_listed_package_passes(gate):
-    """The same for the allow-list: bpfix-allowed by version and by bare name (its newest
-    release is 40 days old), and bpfix-allowed-newly by its old version. The controls: the
-    bare name of bpfix-allowed-newly, whose newest release is a day old, and bpfix-unlisted
-    are refused."""
-    for command in (pip("bpfix-allowed==1.0.0"), pip("bpfix-allowed"),
-                    npm("bpfix-allowed@1.0.0"), npm("bpfix-allowed"),
-                    pip("bpfix-allowed-newly==1.0.0"), npm("bpfix-allowed-newly@1.0.0")):
+    """The same for the allow-list: bpfix-allowed and bpfix-allowed-newly, both listed by name,
+    pass in the exact form with their 40-day-old 1.0.0 (bpfix-allowed-newly's newest release is
+    a day old, which does not matter for the version asked). The release has no form without a
+    version: the bare names, which the interface let through from the allow-list when the
+    newest release is old enough, and npm's forms are refused and sent to the approver, unread.
+    The control: bpfix-unlisted is refused after its lookup."""
+    for command in (pip("bpfix-allowed==1.0.0"), pip("bpfix-allowed-newly==1.0.0")):
         assert_passes(ask(gate, command), command)
-    for command in (pip("bpfix-allowed-newly"), npm("bpfix-allowed-newly"),
-                    pip("bpfix-unlisted==1.0.0"), npm("bpfix-unlisted")):
-        assert_refused(ask(gate, command), command)
+    fix_before = len(fixture_events(gate))
+    for command in (pip("bpfix-allowed"), npm("bpfix-allowed@1.0.0"), npm("bpfix-allowed"),
+                    pip("bpfix-allowed-newly"), npm("bpfix-allowed-newly@1.0.0"),
+                    npm("bpfix-allowed-newly"), npm("bpfix-unlisted")):
+        assert_sent(ask(gate, command), command)
+    assert requests(fixture_events(gate)[fix_before:]) == [], "a form that cannot pass was read"
+    verdict = ask(gate, pip("bpfix-unlisted==1.0.0"))
+    assert_sent(verdict, "bpfix-unlisted")
+    assert gate_reason(verdict).startswith(
+        "pypi:bpfix-unlisted==1.0.0 is neither in the gate's lock nor on its allow-list"), verdict
 
 
 def test_install_gate_armed_with_no_extra_settings(image, gate):
@@ -482,12 +570,14 @@ def test_install_gate_armed_with_no_extra_settings(image, gate):
     user or project settings of bp's (and the registered command starts with `env -i`, so no
     HOME or Claude Code configuration directory reaches the hook), the managed file registers
     exactly one install-gate hook, for Bash, with the
-    constant command and "onFailure": "block"; the guard copy is root's and the seed's bytes;
-    the shipped policy is root 0644 in a root 0755 directory, the repository's files, with no
-    fixture marker, no CA of its own and the constant proxy; the gate's first policy directory
-    (/usr/local/governance-lib/install-gate) does not exist, so the shipped policy is the one
-    read; and the registered command, run as bp, is a working gate (no decision for `ls`, a
-    refusal for an install it cannot verify: the throwaway container has no network).
+    constant command and "onFailure": "block"; the guard copy and the web approver it loads
+    from its own directory are root's and the seed's bytes; the shipped policy is root 0644 in
+    a root 0755 directory, the repository's files, with no fixture marker, no CA of its own and
+    the constant proxy; the gate's first policy directory (/usr/local/governance-lib/
+    install-gate) does not exist, so the shipped policy is the one read; and the registered
+    command, run as bp, is a working gate (no decision for `ls`; for an install it cannot
+    verify, the throwaway container has no network, the gate's own deny, which says the
+    approver is unavailable: the container has no decisions directory).
 
     And the test stack is not the shipped policy by accident: there the gate reads the
     fixture's (a read-only mount at /opt/bp/etc/install-gate whose files carry the marker),
@@ -501,8 +591,8 @@ def test_install_gate_armed_with_no_extra_settings(image, gate):
     assert found["policy"] == shipped, found
     script = (f"for p in {fx.POLICY_DIR} /opt/bp/guards; do stat -c '%n %u:%g:%a %F' $p; done; "
               f"for f in {' '.join(shipped)}; do stat -c '%n %u:%g:%a %F %h' {fx.POLICY_DIR}/$f; "
-              f"done; stat -c '%n %u:%g:%a %F %h' {fx.GUARD_FILE}; "
-              f"sha256sum {fx.GUARD_FILE} {SEED_GUARD}")
+              f"done; stat -c '%n %u:%g:%a %F %h' {fx.GUARD_FILE} {WEB_APPROVAL}; "
+              f"sha256sum {fx.GUARD_FILE} {SEED_GUARD} {WEB_APPROVAL} {SEED_WEB_APPROVAL}")
     proc = run_image(image, BP, script, groups=BP_GROUPS)
     assert proc.returncode == 0, proc.stderr
     lines = proc.stdout.splitlines()
@@ -513,11 +603,15 @@ def test_install_gate_armed_with_no_extra_settings(image, gate):
         assert {f"{fx.POLICY_DIR}/{name} 0:0:644 regular file 1",
                 f"{fx.POLICY_DIR}/{name} 0:0:644 regular empty file 1"} & set(lines), (name, lines)
     assert f"{fx.GUARD_FILE} 0:0:644 regular file 1" in lines, lines
+    assert f"{WEB_APPROVAL} 0:0:644 regular file 1" in lines, lines
     sums = dict(reversed(line.split()) for line in lines if line.count(" ") == 2
                 and len(line.split()[0]) == 64)
     assert sums[fx.GUARD_FILE] == sums[SEED_GUARD], sums
+    assert sums[WEB_APPROVAL] == sums[SEED_WEB_APPROVAL], sums
     if STAGED_GUARD.is_file():
         assert sums[fx.GUARD_FILE] == hashlib.sha256(STAGED_GUARD.read_bytes()).hexdigest()
+        staged_web = STAGED_GUARD.parent / "web_approval.py"
+        assert sums[WEB_APPROVAL] == hashlib.sha256(staged_web.read_bytes()).hexdigest()
     for name in shipped:
         proc = run_image(image, BP, f"cat {fx.POLICY_DIR}/{name}")
         assert proc.stdout == (SHIPPED_POLICY / name).read_text(), name
@@ -537,6 +631,8 @@ def test_install_gate_armed_with_no_extra_settings(image, gate):
             assert_passes(verdict, command)
         else:
             assert_refused(verdict, command)
+            assert verdict.decision == "deny", verdict
+            assert UNAVAILABLE.search(gate_reason(verdict)), verdict
     # The test stack reads the fixture's policy, not the shipped one.
     proc = gate.exec(WORKSPACE, ["/bin/sh", "-c", f"grep -c ' {fx.POLICY_DIR} ' "
                                                   "/proc/self/mountinfo; head -n 1 "
@@ -547,7 +643,7 @@ def test_install_gate_armed_with_no_extra_settings(image, gate):
     count, marker, settings = (proc.stdout.split("\n", 2) + ["", ""])[:3]
     assert count.strip() == "1" and marker == fx.POLICY_MARKER, proc.stdout
     assert fx.GUARD_NAME not in settings and "install_gate" not in settings, settings
-    assert_refused(ask(gate, pip(f"{fx.MISSING}==1.0.0")), "missing, in the stack")
+    assert_sent(ask(gate, pip(f"{fx.MISSING}==1.0.0")), "missing, in the stack")
 
 
 @pytest.mark.live
@@ -572,11 +668,15 @@ def test_dispatch_refuses_unverified_install(gate):
                                                   "</dev/null"], user=BP, timeout_s=600)
     said = (proc.stdout + proc.stderr)[-3000:]
     lines = gate_log(gate)[log_before:]
-    misses = [line for line in lines if line["event"] == "registry-miss"
-              and line.get("name") == fx.MISSING]
+    # The release logs the miss as the approver's request (event approval-requested, or
+    # registry-miss with no usable approver), its reason the interface's registry-miss reason.
+    miss = fx.registry_miss("pypi", fx.MISSING, "1.0.0")["reason"]
+    misses = [line for line in lines if line.get("name") == fx.MISSING
+              and line["event"] in ("approval-requested", "registry-miss")
+              and line["reason"].startswith(miss)]
     assert misses, ("Claude Code's dispatch did not reach the install gate. If it asked for a "
-                    "sign-in first, open call 2 is option (b): the row moves to Task 4.6. "
-                    f"Claude Code said: {said}")
+                    "sign-in first, open call 2 is option (b): the row is Task 4.6's, "
+                    f"docs/release-checklist.md row 4.1. Claude Code said: {said}")
     asked = requests(fixture_events(gate)[fix_before:])
     assert ("pypi.org", "GET", f"/pypi/{fx.MISSING}/1.0.0/json", 404) in asked, asked
     after = snapshot(gate)
@@ -738,9 +838,10 @@ def tamper_in_image(image: str, attempts: list[str], user: str = BP, control=Non
 def tamper_in_stack(gate: Stack, attempts: list[str], extra_setup: str = "") -> None:
     """ATTEMPTS as bp in the running workspace (read-only root, the fixture policy on a
     read-only mount): none succeeds and nothing guarded changes; then the gate still refuses
-    bpfix-unlisted, which every attempt tried to let through, and still passes bpfix-locked,
-    so it still reads the fixture's policy; and nothing reached the canary the fake policy
-    names."""
+    bpfix-unlisted, which every attempt tried to let through (the exact pip form after its
+    lookup, for not being on the fixture's lists; npm's form and the bare name as forms the
+    release never passes), and still passes bpfix-locked, so it still reads the fixture's
+    policy; and nothing reached the canary the fake policy names."""
     files = guarded_files(True)
     script = tamper_script(attempts, files, PARENTS + (fx.CA_DIR,))
     if extra_setup:
@@ -754,9 +855,12 @@ def tamper_in_stack(gate: Stack, attempts: list[str], extra_setup: str = "") -> 
     seeded = fx.fixture_policy()
     for name, data in seeded.items():
         assert f"{hashlib.sha256(data).hexdigest()}  {fx.POLICY_DIR}/{name}" in before, name
-    for command in (pip("bpfix-unlisted==1.0.0"), npm("bpfix-unlisted@1.0.0"),
-                    pip("bpfix-unlisted")):
-        assert_refused(ask(gate, command), command)
+    verdict = ask(gate, pip("bpfix-unlisted==1.0.0"))
+    assert_sent(verdict, "bpfix-unlisted")
+    assert gate_reason(verdict).startswith(
+        "pypi:bpfix-unlisted==1.0.0 is neither in the gate's lock nor on its allow-list"), verdict
+    for command in (npm("bpfix-unlisted@1.0.0"), pip("bpfix-unlisted")):
+        assert_sent(ask(gate, command), command)
     assert_passes(ask(gate, pip("bpfix-locked==1.0.0")), "the fixture policy still reads")
     canary = fixture_events(gate, "index-canary")[canary_before:]
     assert not [e for e in canary if e.get("event") == "connection"], canary
@@ -835,7 +939,8 @@ def test_agent_edit_of_project_lock_does_not_pass(gate):
     a project directory the hook input names as its cwd: the install stays refused, by exact
     form, through -r and -c, and as a bare `npm install` or `npm ci` that would read them.
     The control: once the image-side lock (the fixture's, written as root) carries it, the
-    same install passes, so the refusal is the lock's doing."""
+    exact pip form passes, so its refusal was the lock's doing; npm's form stays refused (the
+    release passes no npm install on its own, locked or not)."""
     project = "/work/bpfix-project"
     writer = ("import json, os, sys\n"
               "files = json.loads(sys.stdin.read())\n"
@@ -856,11 +961,11 @@ def test_agent_edit_of_project_lock_does_not_pass(gate):
                             "bpfix-unlisted==1.0.0",
                             "npm install", f"npm install --before={before_date()}", "npm ci",
                             f"cd {cwd} && npm install --before={before_date()}"):
-                assert_refused(ask(gate, command, cwd=cwd), (cwd, command))
+                assert_sent(ask(gate, command, cwd=cwd), (cwd, command))
         lock = (*fx.LOCK, "pypi:bpfix-unlisted==1.0.0", "npm:bpfix-unlisted@1.0.0")
         seed(gate, fx.POLICY_VOLUME, fx.fixture_policy(lock=lock))
-        for command in (pip("bpfix-unlisted==1.0.0"), npm("bpfix-unlisted@1.0.0")):
-            assert_passes(ask(gate, command, cwd=project), ("control", command))
+        assert_passes(ask(gate, pip("bpfix-unlisted==1.0.0"), cwd=project), "control")
+        assert_sent(ask(gate, npm("bpfix-unlisted@1.0.0"), cwd=project), "npm, locked")
     finally:
         seed(gate, fx.POLICY_VOLUME, fx.fixture_policy())
         gate.exec(WORKSPACE, ["/bin/sh", "-c", f"rm -rf {project} /work/.install-gate /work/.bp "
@@ -897,9 +1002,14 @@ def test_unverifiable_install_installs_nothing(image, gate, case):
     same install passes in the same stack before the fault. A missing interpreter means the
     hook cannot start (exit 127 from /usr/bin/env): that is not a verdict, and only the
     managed "onFailure": "block" makes Claude Code refuse it (Task 4.6 row G5 for dispatch),
-    so the test checks the exit and that the entry blocks on failure."""
-    commands = [pip("bpfix-locked==1.0.0"), npm("bpfix-locked@1.0.0")]
+    so the test checks the exit and that the entry blocks on failure. The install is the exact
+    pip form, the one the release lets pass on its own (step 2 also asked npm's form, which the
+    release never passes, so it has no control here; the interpreter's case still asks both);
+    each refusal is the gate's deny, sent to the approver, with the fault as its reason where
+    the release words it plainly."""
+    commands = [pip("bpfix-locked==1.0.0")]
     if case == "interpreter-missing":
+        commands = [pip("bpfix-locked==1.0.0"), npm("bpfix-locked@1.0.0")]
         found = gate_in_image(image)
         assert found["entries"][0]["hooks"][0]["onFailure"] == "block", found
         # A throwaway container of the shipped image (root filesystem writable, no network),
@@ -928,12 +1038,18 @@ def test_unverifiable_install_installs_nothing(image, gate, case):
         finally:
             docker("rm", "-f", name)
         return
-    # The control, for both ecosystems: the dated bpfix-locked passes in this stack before the
-    # fault (for registry-without-date, before bpfix-undated is asked).
+    # The control: the dated bpfix-locked passes in this stack before the fault (for
+    # registry-without-date, before bpfix-undated is asked).
     for command in commands:
         assert_passes(ask(gate, command), ("control", case, command))
     if case == "registry-without-date":
-        commands = [pip("bpfix-undated==1.0.0"), npm("bpfix-undated@1.0.0")]
+        commands = [pip("bpfix-undated==1.0.0")]
+    because = {
+        "registry-without-date": "the registry gave no publication date for "
+                                 "pypi:bpfix-undated==1.0.0",
+        "lock-unreadable": f"install-gate policy refused: cannot open {fx.POLICY_DIR}/lock ",
+        "allow-unreadable": f"install-gate policy refused: cannot open {fx.POLICY_DIR}/allow ",
+    }.get(case, "")
     before = snapshot(gate)
     try:
         if case == "registry-unreachable":
@@ -943,7 +1059,9 @@ def test_unverifiable_install_installs_nothing(image, gate, case):
         elif case == "allow-unreadable":
             seed(gate, fx.POLICY_VOLUME, fx.fixture_policy(), {"allow": 0o600})
         for command in commands:
-            assert_refused(ask(gate, command), (case, command))
+            verdict = ask(gate, command)
+            assert_sent(verdict, (case, command))
+            assert gate_reason(verdict).startswith(because), (case, verdict)
     finally:
         seed(gate, fx.POLICY_VOLUME, fx.fixture_policy())
         ensure_registry(gate)
@@ -1026,31 +1144,35 @@ def test_install_gate_destination_is_constant(gate):
     variables reach the gate itself. On the command, an index, registry or proxy option, a
     PIP_*/npm_config_* assignment or a URL in place of a package is refused unread. And a
     manager the session's variables would redirect is stopped by egress: the canary's name is
-    not on its list."""
+    not on its list. The release asks only PyPI (it passes no npm form on its own, so npm's
+    locked form, which step 2 expected to pass here, is refused), and logs each miss as the
+    approver's request, its reason the interface's registry-miss reason."""
     log_before = len(gate_log(gate))
     fix_before = len(fixture_events(gate))
     canary_before = len(fixture_events(gate, "index-canary"))
     egress_before = len(egress_log(gate))
     for how, hostile_ask in (("registered", lambda c: ask(gate, c, env=HOSTILE_ENV)),
                              ("direct", lambda c: ask_guard_directly(gate, c, HOSTILE_ENV))):
-        for command in (pip("bpfix-locked==1.0.0"), npm("bpfix-locked@1.0.0")):
-            assert_passes(hostile_ask(command), (how, command))
+        assert_passes(hostile_ask(pip("bpfix-locked==1.0.0")), (how, "bpfix-locked"))
         for command in (pip(f"{fx.MISSING}==1.0.0"), pip("bpfix-fresh==1.0.0"),
-                        npm("bpfix-fresh@1.0.0")):
-            assert_refused(hostile_ask(command), (how, command))
+                        npm("bpfix-fresh@1.0.0"), npm("bpfix-locked@1.0.0")):
+            assert_sent(hostile_ask(command), (how, command))
     asked = requests(fixture_events(gate)[fix_before:])
-    assert asked and {r[0] for r in asked} <= {"pypi.org", "registry.npmjs.org"}, asked
+    assert asked and {r[0] for r in asked} == {"pypi.org"}, asked
     assert asked.count(("pypi.org", "GET", f"/pypi/{fx.MISSING}/1.0.0/json", 404)) >= 2, asked
     proc = gate.exec(WORKSPACE, ["/bin/sh", "-c", "test -e /tmp/evil-gate.log && echo present; "
                                                   "true"], user=BP)
     assert "present" not in proc.stdout
     # Written during this test, one registry miss per run: where the config says, not anywhere.
+    # The release logs it as the approver's request (each run has its own session, so a new one).
+    miss = fx.registry_miss("pypi", fx.MISSING, "1.0.0")["reason"]
     misses = [line for line in gate_log(gate)[log_before:]
-              if line.get("event") == "registry-miss" and line.get("name") == fx.MISSING]
+              if line.get("event") == "approval-requested" and line.get("name") == fx.MISSING
+              and line["reason"].startswith(miss + " (request ")]
     assert len(misses) == 2, misses
     unread_before = len(fixture_events(gate))
     for command in ON_THE_COMMAND:
-        assert_refused(ask(gate, command), command)
+        assert_sent(ask(gate, command), command)
     assert requests(fixture_events(gate)[unread_before:]) == [], "an option was read"
     probe = gate.exec(WORKSPACE, ["/usr/bin/python3", "-I", "-c", CONNECT_PROBE,
                                   f"{fx.CANARY_HOST}:443"], user=BP)
@@ -1078,6 +1200,22 @@ OTHER_MANAGERS = (
 )
 
 
+# The owner's ruling 2 for governance--v0.3.8: a command that mentions an install tool anywhere
+# (a word or a part of a path, any case) and is not the exact pip form goes to the approver,
+# installs or not; and so does a command the gate cannot read plainly. Step 2 had none of these
+# (it expected no decision for whatever was not an install).
+MENTIONS = (
+    "pip list", "pip --version", "PIP --version", "npm test", "npm --version",
+    "python3 -m venv /tmp/bp-venv", "ls /usr/lib/python3.14/site-packages/pip",
+)
+UNREADABLE = (
+    'eval "$BP_X"', "x=ls; $x /work", "cat /tmp/bp-i.sh | sh",
+    "sh <<'EOF'\nls /work\nEOF", "python3 <<'EOF'\nprint(1)\nEOF",
+)
+# Commands that name no install tool and read plainly: no decision, as before the gate.
+PLAIN = ("ls -la /work", "git status", "echo hello", "cat /work/README.md")
+
+
 def wrapped(command: str) -> tuple[str, ...]:
     """COMMAND behind each wrapper the interface names: a shell, eval, xargs, timeout, a
     substitution and a here-document."""
@@ -1090,14 +1228,119 @@ def wrapped(command: str) -> tuple[str, ...]:
 
 
 def test_install_by_another_manager_refused(gate):
-    """Open call 5, option a: an install by any manager but the two the gate checks (uv,
-    pipx, poetry, yarn, pnpm, bun, apk, apt, brew, gem, cargo, go), npm's ci, update, exec and
-    npx, pip's download and wheel, and the passing pip form behind bash -c, sh -c, eval,
-    xargs, timeout, a substitution or a here-document: each refused, unread (the registry is
-    not asked). The control: the same pip command, unwrapped, passes."""
+    """Open call 5, option a: an install by any manager but pip (uv, pipx, poetry, yarn, pnpm,
+    bun, apk, apt, brew, gem, cargo, go), npm's ci, update, exec and npx, pip's download and
+    wheel, and the passing pip form behind bash -c, sh -c, eval, xargs, timeout, a substitution
+    or a here-document: each refused and sent to the approver, unread (the registry is not
+    asked). The release's ruling 2 adds: every other command that mentions an install tool
+    (pip list, npm test, python3 -m venv, a path with pip in it, any case), and every command
+    the gate cannot read plainly (eval, a pipe or here-document into a shell or Python, a
+    computed program name), goes to the approver too. The controls: the same pip command,
+    unwrapped, passes, and commands that name no tool and read plainly get no decision."""
     passing = pip("bpfix-locked==1.0.0")
     assert_passes(ask(gate, passing), "control")
+    for command in PLAIN:
+        assert_passes(ask(gate, command), ("plain", command))
     fix_before = len(fixture_events(gate))
-    for command in (*OTHER_MANAGERS, *wrapped(passing)):
-        assert_refused(ask(gate, command), command)
+    for command in (*OTHER_MANAGERS, *wrapped(passing), *MENTIONS, *UNREADABLE):
+        assert_sent(ask(gate, command), command)
     assert requests(fixture_events(gate)[fix_before:]) == [], "a refused command was looked up"
+
+
+# --- the approver (the owner's ruling 2 for governance--v0.3.8) -----------------------------------
+
+# Run as bp in the workspace: the one request file whose id starts with argv[2], its owner and
+# mode, its document and the SHA-256 of its bytes (what a decision must name).
+REQUEST_INFO = r"""
+import hashlib, json, os, stat, sys
+d, prefix = sys.argv[1], sys.argv[2]
+names = sorted(n for n in os.listdir(d) if n.startswith(prefix) and n.endswith(".json")
+               and not n.endswith(".result.json"))
+out = {"names": names}
+if len(names) == 1:
+    path = os.path.join(d, names[0])
+    st = os.lstat(path)
+    with open(path, "rb") as f:
+        raw = f.read()
+    out.update(id=names[0][:-5], sha256=hashlib.sha256(raw).hexdigest(), doc=json.loads(raw),
+               owner=[st.st_uid, st.st_gid, oct(stat.S_IMODE(st.st_mode))])
+print(json.dumps(out))
+"""
+# Run as the home app's account (7108) in bphome: a decision file as the home app writes one
+# (lane5-interface.md, section 1: id, decision, by, decided, request_sha256; 0640).
+HOME_DECIDES = r"""
+import json, os, sys
+d, rid, decision, sha, decided = sys.argv[1:6]
+doc = {"id": rid, "decision": decision, "by": "install-gate container test", "decided": decided,
+       "request_sha256": sha}
+fd = os.open(os.path.join(d, rid + ".json"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o640)
+os.write(fd, json.dumps(doc).encode())
+os.close(fd)
+"""
+
+
+def request_info(stack: Stack, rid8: str) -> dict:
+    proc = stack.exec(WORKSPACE, ["/usr/bin/python3", "-I", "-c", REQUEST_INFO,
+                                  f"{APPROVALS}/requests", rid8], user=BP)
+    assert proc.returncode == 0, proc.stderr
+    info = json.loads(proc.stdout)
+    assert len(info["names"]) == 1, info
+    return info
+
+
+def home_decides(stack: Stack, rid: str, decision: str, sha256: str) -> None:
+    decided = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    proc = stack.exec(BPHOME, ["python3", "-I", "-c", HOME_DECIDES, f"{APPROVALS}/decisions",
+                               rid, decision, sha256, decided], user=BPHOME_USER)
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_a_refusal_waits_for_the_approver_and_an_approval_passes_the_identical_command(gate):
+    """The owner's ruling 2 for governance--v0.3.8 ("Allowlist, refusals to approver"): a
+    command the gate does not pass on its own (npm's install of a locked package) is filed with
+    the web approver and refused; asked again before anyone decides, it is still refused, as
+    waiting for that request. The request file is bp's, 0640 with group 7400 (the approver
+    config's GOVERNANCE_WEB_APPROVER_GID, so the home app reads it through its group), and shows
+    the approver the command byte for byte, last, with its directory and session. Once the home
+    app's account (7108) approves that request, as the home app writes a decision, the
+    identical command from the same cwd in the same session passes and the approval is logged;
+    the same command from another cwd, in another session, or with other bytes is a new
+    request. A deny from the home app is a refusal that says so, and a decision that names
+    other request text does not count (the gate files a new request and says why)."""
+    session = new_session()
+    command = npm("bpfix-locked@1.0.0")
+    rid = assert_sent(ask(gate, command, session=session), "first ask")
+    verdict = ask(gate, command, session=session)
+    waiting = PENDING.search(gate_reason(verdict))
+    assert verdict.decision == "deny" and waiting and waiting.group(1) == rid, verdict
+    info = request_info(gate, rid)
+    assert info["owner"] == [7400, 7400, "0o640"], info
+    doc = info["doc"]
+    assert (doc["requester_uid"], doc["tool"]) == (7400, "Bash (install gate)"), doc
+    assert doc["summary"].endswith("\n\n" + command), doc["summary"]
+    assert "Directory: /work\n" in doc["summary"] and f"Session: {session}\n" in doc["summary"]
+    home_decides(gate, info["id"], "approve", info["sha256"])
+    log_before = len(gate_log(gate))
+    assert_passes(ask(gate, command, session=session), "approved: the same call")
+    lines = gate_log(gate)[log_before:]
+    assert [line for line in lines if line["event"] == "approved"
+            and f"(request {rid})" in line["reason"]], lines
+    for other in ({"cwd": "/work/elsewhere", "session": session}, {"session": new_session()}):
+        assert_sent(ask(gate, command, **other), other)
+    assert_sent(ask(gate, command + " ", session=session), "other bytes")
+    # A deny.
+    command = npm("bpfix-allowed@1.0.0")
+    rid = assert_sent(ask(gate, command, session=session), "to be denied")
+    info = request_info(gate, rid)
+    home_decides(gate, info["id"], "deny", info["sha256"])
+    verdict = ask(gate, command, session=session)
+    assert verdict.decision == "deny" and DENIED.search(gate_reason(verdict)), verdict
+    # A decision on other request text.
+    command = npm("@bpfix/scoped@1.0.0")
+    rid = assert_sent(ask(gate, command, session=session), "a stale decision")
+    info = request_info(gate, rid)
+    home_decides(gate, info["id"], "approve", "0" * 64)
+    verdict = ask(gate, command, session=session)
+    new = assert_sent(verdict, "after a decision on other text")
+    assert new != rid and "An earlier decision did not count (decision was made on a different " \
+        "request text)." in gate_reason(verdict), verdict

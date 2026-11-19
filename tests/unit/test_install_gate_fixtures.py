@@ -595,6 +595,8 @@ PLANNED = (
     "test_unverifiable_install_installs_nothing",
     "test_install_gate_destination_is_constant",
     "test_install_by_another_manager_refused",
+    # Task 4.9 step 3: governance--v0.3.8's routing to the web approver (the owner's ruling 2).
+    "test_a_refusal_waits_for_the_approver_and_an_approval_passes_the_identical_command",
 )
 
 
