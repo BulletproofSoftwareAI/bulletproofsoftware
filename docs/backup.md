@@ -288,6 +288,7 @@ What this sees, and what it does not (`SECURITY.md`, "Upgrades"):
 - The `state` volume, every entry. First start of every release writes its log and its markers there, so a start of version 1.3.0 that reaches first start is always seen.
 - The file volumes as user 7000 sees them, the user `init` and `pre-upgrade-begin` run as. 7000 owns none of them, so that is each volume's own folder: it changes when a file is made, removed or renamed directly in it. A SQLite database kept there does that when its journal or write-ahead log is made or removed, as when a service opens it after it was closed. A file changed in place, or anything further down, is not seen.
 - Not Postgres, Qdrant, the secrets or Valkey. The two stores run through the backup, which reads them through their servers. `init` of the new release writes the secrets after its check. Valkey's volume is not in the archive.
+- Change times only (`st_ctime`), which the file system sets and no owner can. A file's modification time is whatever its owner or a restore sets, so it is not read. A record whose time is later than the clock is refused. No link is followed: each folder is opened through the one that holds it.
 
 After a plain `up -d` on older data, the log of `pre-init` says that it ran no step, and the log of `init` is one line:
 
@@ -335,6 +336,12 @@ Going back to the old release means restoring the backup made before the upgrade
    bp restore: the restore of pre-upgrade-1.3.0.tar.zst is complete: the data of version 1.3.0, which this image (1.4.0) does not start. Put the compose.yaml and images.lock of version 1.3.0 in this folder, then: docker compose --env-file images.lock up -d
    ```
 
+   If step 3 was killed after it recorded the restore as loaded and before it ended, run step 3 again. `restore-store-steps` then sees that the restore still open in the `backups` volume is the one recorded as loaded, runs no step, and its log is one line; step 3 then ends as above:
+
+   ```
+   init: the restore of the data of version 1.3.0 has loaded its stores; no step runs, and restore-stores finishes it
+   ```
+
 4. Put the old release's `compose.yaml` and `images.lock` in the folder, then `docker compose --env-file images.lock up -d`. Release 1.3.0 takes the data as a restore of its own: it records its version and marks its own migrations done.
 
 From then on, release 1.4.0 refuses to start on this data (`init`, exit 8) until version 1.3.0 has started on it. Upgrade again from there.
@@ -355,7 +362,7 @@ This release ships none; the set is empty. The rules a migration follows are in 
 
 - A migration is `NN-<name>.sh` in that folder. First start runs them only for older data, after the store steps and the backup, in the order of their names.
 - The order is component by component, in the order of `components.lock`, the stack's own first. Each file names its component on one line, `# component: <name>`; `tests/unit/test_migrations.py` checks it.
-- The store steps' rules apply. Each migration runs once and is then marked done in `/state/migrations/<name>.done`. The first one that fails stops first start. A migration that was killed runs again in full, so it must be safe to repeat.
+- The store steps' rules apply. Each migration runs once and is then marked done in `/state/migrations/<name>.done`. First start and `restore-store-steps` hold a lock on the `state` volume, `/state/.lock`, while they run; a second one refuses (exit 9) with `init: another first start is running on this state volume (it holds /state/.lock); nothing was changed. Run this again once it has ended`. The lock is released when the one that holds it ends, even when it is killed. The first one that fails stops first start. A migration that was killed runs again in full, so it must be safe to repeat.
 - A new install or a restore marks every migration done without running it (`baseline` in `/state/migrations/log`).
 - A migration runs as first start's user with first start's mounts. It can change Postgres and Qdrant, but not another service's volume.
 
@@ -490,3 +497,19 @@ Review 2 of Task 8.1 changed these, each because it changed what the rule descri
 | `tests/container/test_upgrade.py` | the record's form | as above; new test: a plain `up` between the two steps of "Go back" starts nothing on the data, and the second step finishes | findings 1 and 2 |
 | `tests/unit/test_init_scripts.py` | the arguments `init` refuses | its usage line names `stores-for-restore` too | finding 1: the mode of `restore-store-steps` |
 | `tests/build/test_check_images_lock.py`, `tests/unit/test_bphome_ollama.py` | the service lines they find in `compose.yaml` | `firststart`'s line may carry its anchor, `&firststart` | finding 1: `restore-store-steps` merges `firststart`'s block |
+
+Review round 1 of the Task 8.1 follow-ups changed these, each because it changed what the rule describes. None was relaxed.
+
+| File | Rule | Change | Why |
+|---|---|---|---|
+| `tests/unit/test_migrations.py` | a change "after the record" | made for real once the clock has moved (`later()` sets a file's mode or owner to itself until its change time is later than the clock), not by setting a future modification time, which the fingerprint no longer reads | finding 1 |
+| same (new) | `test_a_time_set_by_the_owner_hides_no_change` | an entry stamped in 2100 leaves the record below 2100, and a change in a volume's root after it makes the record stale | finding 1 |
+| same (new) | `test_a_restore_killed_after_it_recorded_the_stores_loaded_finishes_on_a_rerun` | killed between recording the restore as loaded and removing `.restore`, `init stores-for-restore` exits 0 with no step and `restore-stores` again finishes it; another archive's record, or no restore open, is refused (exit 8) | finding 2 |
+| same (new) | `test_a_half_written_record_of_the_restore_is_no_other_data` | a regular file `.restored.tmp.<digits>` counts as fresh and is removed by the restore; other names and a folder do not | finding 3 |
+| same (new) | `test_one_runner_of_the_store_modes_at_a_time`, `test_a_killed_runner_leaves_no_lock_held` | a held lock: exit 9, one line, nothing changed; a link as the lock: exit 5; a runner killed while its step runs leaves the lock free | finding 4 |
+| same | the dot-names in the state volume | `.lock` (an empty regular file, 0600) is the one allowed | finding 4 |
+| same (new) | `test_a_fingerprint_later_than_the_clock_is_refused` | `state=99999999999999999999` refused when written and when read, by the version tool too (exit 7) | finding 5 |
+| same (new) | `test_a_folder_swapped_for_a_link_during_the_walk_is_refused`; `test_the_fingerprint_follows_no_link_and_lists_only_what_it_can` | links to folders in a volume, deep in one and in the state volume are not followed; a folder made a link during the walk is refused; the folder that cannot be listed is write and search only, so a test reaches into it | finding 6 |
+| `tests/unit/test_compose_config.py` | `restore_chain_violations` | `restore-store-steps` mounts `firststart`'s volumes plus the backups volume read-only; new mutant `store-steps-write-the-backups` | finding 2 |
+| `tests/unit/test_backup_compose.py` | `restore-store-steps` mounts no `/backups` | it mounts `/backups` read-only, still with no 7020 | finding 2: it reads which restore is open |
+| `tests/container/test_upgrade.py` | "Go back" between the two steps | user 7000 with no other group reads the open restore's sha256 from the backups volume | finding 2 |
