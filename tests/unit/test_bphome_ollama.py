@@ -711,9 +711,12 @@ def test_stack_names_are_the_compose_services():
     blocks = dict(re.findall(r"^  ([A-Za-z0-9][A-Za-z0-9_.-]*):\s*(?:#.*)?\n((?:(?:    .*)?\n)+)",
                              block, re.M))
     tools = {name for name, body in blocks.items()
-             if re.search(r"^    (?:<<: \*bp-tool(?:-base)?|profiles: \[tools\])$", body, re.M)}
+             if re.search(r"^    (?:<<: \*bp-tool(?:-base)?|profiles: \[(?:tools|upgrade)\])$",
+                          body, re.M)}
     assert tools and not tools & set(STACK_NAMES)
-    assert all(name.startswith(("backup", "restore", "archive", "doctor")) for name in tools)
+    # Task 8.1: and the one-shots of the profile upgrade, on the same terms.
+    assert all(name.startswith(("backup", "restore", "archive", "doctor", "pre-upgrade"))
+               for name in tools)
     services -= tools
     assert services | {"bphome"} == set(STACK_NAMES)
     assert isinstance(STACK_NAMES, tuple) and len(set(STACK_NAMES)) == len(STACK_NAMES)

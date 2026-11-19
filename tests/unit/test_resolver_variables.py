@@ -138,7 +138,7 @@ PROGRAMS: dict[str, object] = {
     f"{INIT}/bin/bp": CLEARS,
     **{f"{INIT}/lib/bpbackup/{module}.py": via(f"{INIT}/bin/bp", "it runs in bp's process")
        for module in ("__init__", "archive", "cli", "doctor", "files", "layout", "qdrant",
-                      "restore", "strictar", "table")},
+                      "restore", "strictar", "table", "upgrade")},
     f"{PY}/libexec/bp": CLEARS,
     "home/bphome/status.py": via(f"{PY}/libexec/bp", "it runs in bp status's process"),
     **{f"{INIT}/lib/firststart-stores/{step}.{kind}": via(f"{INIT}/bin/init", "an init step")
@@ -149,6 +149,8 @@ PROGRAMS: dict[str, object] = {
        for step in ("00-volume-check", "10-secrets", "15-prefixed-secrets", "20-shared-secrets",
                     "30-qdrant-token")},
     f"{INIT}/lib/run-bounded": NO_CREDENTIAL,
+    # Task 8.1: compares two version files for bin/init; it opens no connection.
+    f"{INIT}/lib/bpversion": NO_CREDENTIAL,
     f"{INIT}/lib/secret": LOCAL,
     f"{INIT}/lib/secretfile.py": LOCAL,
     f"{NODE}/services/memory/run": via(GATEWAY, "it execs memory-serve"),
@@ -544,9 +546,14 @@ def test_init_runs_its_steps_without_the_resolver_variables(tmp_path, shell):
     steps.mkdir()
     facts = tmp_path / "facts"
     (steps / "00-env.sh").write_text(f"#!/bin/sh\nenv | sed 's/=.*//' > '{facts}'\n")
+    # Task 8.1: init compares the data's version with the image's before any step.
+    version = tmp_path / "version"
+    version.write_text("1.0.0\n")
     proc = subprocess.run([shell, str(REPO / INIT / "bin" / "init")],
                           env={"PATH": os.environ["PATH"], "BP_FIRSTSTART_DIR": str(steps),
-                               **PLANTED}, capture_output=True, text=True, timeout=60)
+                               "BP_VERSION_FILE": str(version), "BP_PYTHON": sys.executable,
+                               "BP_STATE_DIR": str(tmp_path / "state"), **PLANTED},
+                          capture_output=True, text=True, timeout=60)
     assert proc.returncode == 0, proc.stderr
     assert names_in(facts) == []
 

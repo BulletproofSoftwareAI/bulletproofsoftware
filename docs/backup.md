@@ -403,3 +403,5 @@ Task 8.1 changed these rules, each because it changed what the rule describes. N
 | same | no interpreter: a check cannot be bounded (exit 6) | the missing supervisor is tested with `BP_RUN_BOUNDED`; with no interpreter at all, the version check, which comes first, stops `init stores` with exit 7 | the version is compared before anything else |
 | `tests/unit/test_backup_archive.py` | an archive of a newer version is refused | so is one of an older version | a restore does not migrate |
 | `tests/container/compose_harness.py` | `down` and `wait_healthy` count the `tools` profile in after a tool ran | the `upgrade` profile too, after `Stack.upgrade()` | the upgrade command leaves its exited one-shots |
+| `tests/unit/test_bphome_ollama.py` | `STACK_NAMES` is every service except the `tools` profile's one-shots | except the `upgrade` profile's too | they listen on no port, as the tools do |
+| `tests/unit/test_resolver_variables.py` | init runs its steps without the resolver variables | the test names the image's version file and the interpreter; `lib/bpversion` and `bpbackup/upgrade.py` are classified | init compares the versions before any step |
