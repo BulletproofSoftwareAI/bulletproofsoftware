@@ -18,11 +18,18 @@ There is no user agent, path, field value or reason text. The events are the spe
 plus two: login-failures-reset reason=corrupt, written by ratelimit.py when the failed
 sign-in counter could not be read and was started again, and admin-reset, written by the
 reset command (admin.py) before it removes the admin record.
+
+Task 5.2 adds the governance approvals. A decision's line also names the request and the
+admin who decided, each checked against its fixed shape (a request id is 32 hex digits, an
+admin id the store's 22 characters), so it is still no text a client typed:
+
+    <UTC time> bphome approval-approve id=<request id> by=<admin id> ip=<address>
 """
 
 from __future__ import annotations
 
 import ipaddress
+import re
 import sys
 import time
 from typing import TextIO
@@ -48,12 +55,29 @@ SETUP_REFUSED_CODE = "setup-refused reason=code"
 OLLAMA_URL_SET = "ollama-url-set"
 LOGIN_FAILURES_RESET = "login-failures-reset reason=corrupt"
 ADMIN_RESET = "admin-reset"
+APPROVAL_APPROVE = "approval-approve"
+APPROVAL_DENY = "approval-deny"
+APPROVAL_REFUSED_CSRF = "approval-refused reason=csrf"
+APPROVAL_REFUSED_MALFORMED = "approval-refused reason=malformed"
+APPROVAL_REFUSED_STALE = "approval-refused reason=not-waiting"
+APPROVAL_REFUSED_CHANGED = "approval-refused reason=changed"
+APPROVAL_REFUSED_NOT_SAVED = "approval-refused reason=not-saved"
+# A decision whose line was written and which then could not be saved: this line follows
+# it, naming the same request and admin, so the log never shows a decision that was not
+# made without saying so.
+APPROVAL_NOT_SAVED = "approval-not-saved"
+# The events whose line names the request and the approver (write(..., rid=, by=)).
+DECISIONS = frozenset({APPROVAL_APPROVE, APPROVAL_DENY, APPROVAL_NOT_SAVED})
+_REQUEST_ID = re.compile(r"[0-9a-f]{32}")
+_ADMIN_ID = re.compile(r"[A-Za-z0-9_-]{22}")
 
 EVENTS = frozenset({
     LOGIN_OK, LOGIN_FAILED_CREDENTIALS, LOGIN_FAILED_RATE_LIMITED, LOGIN_FAILED_CSRF,
     LOGIN_FAILED_MALFORMED, LOGOUT, SETUP_COMPLETE, SETUP_REFUSED_ALREADY_DONE,
     SETUP_REFUSED_FIRST_START, SETUP_REFUSED_CSRF, SETUP_REFUSED_CODE, OLLAMA_URL_SET,
-    LOGIN_FAILURES_RESET, ADMIN_RESET})
+    LOGIN_FAILURES_RESET, ADMIN_RESET, APPROVAL_APPROVE, APPROVAL_DENY, APPROVAL_REFUSED_CSRF,
+    APPROVAL_REFUSED_MALFORMED, APPROVAL_REFUSED_STALE, APPROVAL_REFUSED_CHANGED,
+    APPROVAL_REFUSED_NOT_SAVED, APPROVAL_NOT_SAVED})
 
 
 def client_ip(text: object) -> str:
@@ -77,14 +101,24 @@ class Audit:
         self.store = store
         self.stream = stream
 
-    def write(self, event: str, ip: object, now: float) -> str:
-        """Write one line and return it. ValueError when ``event`` is not in EVENTS;
-        StoreError when the log file cannot be appended to (the line has reached the
-        stream by then)."""
+    def write(self, event: str, ip: object, now: float, rid: str | None = None,
+              by: str | None = None) -> str:
+        """Write one line and return it. ValueError when ``event`` is not in EVENTS, or
+        when ``rid`` and ``by`` are not given exactly for a decision (DECISIONS) in their
+        fixed shapes; StoreError when the log file cannot be appended to (the line has
+        reached the stream by then)."""
         if type(event) is not str or event not in EVENTS:
             raise ValueError("not an audit event")
+        named = ""
+        if event in DECISIONS:
+            if type(rid) is not str or not _REQUEST_ID.fullmatch(rid) \
+                    or type(by) is not str or not _ADMIN_ID.fullmatch(by):
+                raise ValueError("a decision's line needs the request id and the admin id")
+            named = f" id={rid} by={by}"
+        elif rid is not None or by is not None:
+            raise ValueError("only a decision's line names a request")
         stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
-        line = f"{stamp} {SERVICE} {event} ip={client_ip(ip)}\n"
+        line = f"{stamp} {SERVICE} {event}{named} ip={client_ip(ip)}\n"
         stream = sys.stdout if self.stream is None else self.stream
         stream.write(line)
         stream.flush()

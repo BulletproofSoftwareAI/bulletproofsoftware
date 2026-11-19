@@ -81,20 +81,22 @@ import unicodedata
 import jinja2
 import markupsafe
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, PlainTextResponse, Response
+from fastapi.responses import HTMLResponse, PlainTextResponse, Response, StreamingResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.staticfiles import StaticFiles
 
+from . import approvals as approvals_module
 from . import audit, csrf, ollama, setupform, totp
 from . import gate as gates
 from . import health
 from . import sessions as session_cookies
+from .approvals import Approvals, DecisionRefused
 from .audit import Audit
 from .auth import (Auth, HashFailed, PasswordError, StepNotRecorded, WrongCode,
                    accept_sign_in, refuse_sign_in, sign_in)
 from .collector import Collector, ProbeError
-from .gate import (AUTH_CHECK, AUTH_READY, LOGIN_PATH, LOGOUT_PATH, SETUP_PATH, Access, Gate,
-                   GateMiddleware)
+from .gate import (AUTH_CHECK, AUTH_READY, DECIDE_PATH, LOGIN_PATH, LOGOUT_PATH, SETUP_PATH,
+                   Access, Gate, GateMiddleware)
 from .lights import BY_NAME, LIGHTS, WORDS
 from .memory import MemoryCache
 from .memory import panel_view as memory_panel_view
@@ -112,9 +114,9 @@ STALE_FIX = ("This light has not been refreshed. Run docker compose logs bphome,
 HOST = "127.0.0.1"
 PORT = 8001
 ALLOWED = ("GET", "HEAD")
-# The methods of the three form paths (gate.FORM_PATHS); every other path is ALLOWED.
+# The methods of the form paths (gate.FORM_PATHS); every other path is ALLOWED.
 FORM_METHODS = {SETUP_PATH: ("GET", "HEAD", "POST"), LOGIN_PATH: ("GET", "HEAD", "POST"),
-                LOGOUT_PATH: ("POST",)}
+                LOGOUT_PATH: ("POST",), DECIDE_PATH: ("POST",)}
 # form-action 'self' since Task 3.2 (spec D14): the forms post to this origin, nowhere else.
 CSP = "default-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'"
 STATIC_DIR = Path(__file__).with_name("static")
@@ -149,7 +151,6 @@ ABSENT = {
     "/compliance": "The compliance portal: controls, evidence, gates and documents.",
     "/docs": "The documentation portal's pages: every project's documents, and search.",
     "/economics": "Agent economics: the value figure, its trend and any anomalies.",
-    "/approvals": "Governance approvals and sign-offs that wait on you.",
     "/terminal": "A terminal into the workspace, in this browser tab.",
 }
 ABSENT_NEXT = ("This build does not include it yet. When it does, it opens on this page, "
@@ -185,9 +186,10 @@ DOCS_GAP = ("Recently changed documents and search appear here once the document
 COMPLIANCE_GAP = ("Controls with current evidence and open gates appear here once the front "
                   "door can read compliance's summary.")
 PANELS = (
-    ("needs-you", "Needs you", NOT_INSTALLED,
-     "Approvals and decisions that wait on you are collected here once governance approvals "
-     "are part of this build.", "c5"),
+    # Task 5.2: the governance approvals that wait, listed live (approvals_list.html).
+    ("needs-you", "Needs you", "Nothing waits on you",
+     "A governance approval appears here as soon as the workspace asks for one, and stays "
+     "until it is answered or expires.", "c5"),
     ("activity", "Activity", NOT_CONNECTED,
      "One feed of what every part of BPS.ai did appears here once the front door can read "
      "the event router.", "c7"),
@@ -215,10 +217,31 @@ OPENS = {"needs-you": "/approvals", "memory": "/memory", "codehardener": "/codeh
 # This container's own health, asked on loopback by data/check and through the relay by
 # the gateway's probe; never sent here by Caddy.
 HEALTH_ROUTE = "/healthz/home"
+# Task 5.2: the approvals view, and the list it and the overview keep live: server-sent
+# events. A browser's EventSource asks with "Accept: text/event-stream" and gets the list,
+# then each change, for at most STREAM_SECONDS (the gateway's relay drops a connection
+# that sends nothing for 300 s one way; EventSource opens a new one after RETRY_MS); any
+# other GET gets the list once and the answer ends.
+APPROVALS_PATH = "/approvals"
+EVENTS_PATH = "/approvals/events"
+STREAM_SECONDS = 120.0
+STREAM_POLL_S = 2.0
+KEEPALIVE_S = 15.0
+RETRY_MS = 3000
+APPROVALS_TITLE = "Approvals"
+DECISION_NOT_SAVED = ("The decision could not be recorded: the home app cannot write its data "
+                      "directory. Nothing was decided. Run docker compose logs bphome.")
+# The audit reason of each refusal by approvals.decide (DecisionRefused.kind).
+REFUSAL_EVENTS = {"malformed": audit.APPROVAL_REFUSED_MALFORMED,
+                  "not-waiting": audit.APPROVAL_REFUSED_STALE,
+                  "changed": audit.APPROVAL_REFUSED_CHANGED,
+                  "not-saved": audit.APPROVAL_REFUSED_NOT_SAVED}
+NOT_A_DECISION = "That is not an approval or a denial."
 # The routes Caddy sends to this app (tests/unit/test_front_routes.py pins its matcher to
 # these), and every route the app answers.
 FRONT_ROUTES: tuple[str, ...] = ("/", "/system", "/healthz",
-                                 *(path for path, _ in NAV if path not in ("/", "/system")))
+                                 *(path for path, _ in NAV if path not in ("/", "/system")),
+                                 EVENTS_PATH)
 ROUTES: tuple[str, ...] = (*FRONT_ROUTES, HEALTH_ROUTE)
 
 # /setup (Milestone 3 spec 2.2 and 2.5). While first start runs: the progress view, with
@@ -326,7 +349,8 @@ def client_ip(request: Request) -> str | None:
 
 class ReadOnly:
     """GET and HEAD only, on every path, before routing (plan Revision 6, call 11), and a
-    form post on exactly /setup, /login and /logout, by the exact path (FORM_METHODS);
+    form post on exactly /setup, /login, /logout and (Task 5.2) /approvals/decide, by the
+    exact path (FORM_METHODS);
     the common headers on every response; no body on HEAD."""
 
     def __init__(self, app):
@@ -367,7 +391,8 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                gate: Gate | None = None, session_key: bytes | None = None,
                placeholders: Iterable[str] = (), hasher=None,
                audit_stream: TextIO | None = None,
-               ollama_check: Callable[[str], ollama.OllamaAnswer] = ollama.check) -> FastAPI:
+               ollama_check: Callable[[str], ollama.OllamaAnswer] = ollama.check,
+               approvals: Approvals | None = None) -> FastAPI:
     """The app. ``memory``: the Memory panel's cache (Task 2.2, M11), filled by its source;
     None keeps the panel "Not installed in this build". ``session_key`` signs sessions and
     form tokens: serve() passes the stack's
@@ -376,8 +401,11 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
     placeholder list (serve() reads the image's; a password equal to one is refused at
     setup) and ``hasher`` argon2 at another cost: tests pass a cheap one, and the default is
     the production hasher (auth.py). ``ollama_check`` is the setup form's address check;
-    tests pass one that needs no network."""
+    tests pass one that needs no network. ``approvals`` holds the two approvals
+    directories (approvals.py); the default is the stack's."""
     project = project if project is not None else ProjectCache()
+    approvals = approvals if approvals is not None else Approvals()
+    approvals.sweep()
     outcomes = outcomes if outcomes is not None else OutcomesCache()
     # The real data directory and markers unless a test names others: never "no gate".
     gate = gate if gate is not None else Gate()
@@ -421,6 +449,7 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
     app.state.sessions = sessions
     app.state.auth = auth
     app.state.pending = pending
+    app.state.approvals = approvals
     # Added first, so it runs inside ReadOnly: a write method is 405 before the gate, and
     # the gate's own redirect carries the common headers.
     app.add_middleware(GateMiddleware, access=access, static_dir=STATIC_DIR)
@@ -530,8 +559,98 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         band = band_view(collector.entries.get("workspace"), project, clock(), when,
                          BY_NAME["workspace"].fix)
         mem = memory_panel_view(memory, clock(), when) if memory is not None else None
+        waiting = await asyncio.to_thread(approvals.pending)
         return page("overview.html", "/", "Overview", request=request, panels=PANELS,
-                    opens=OPENS, band=band, band_empty=BAND_EMPTY, live=LIVE_PANELS, mem=mem)
+                    opens=OPENS, band=band, band_empty=BAND_EMPTY, live=LIVE_PANELS, mem=mem,
+                    waiting=waiting, decide_token=None)
+
+    async def approvals_page(request: Request, message: str | None = None,
+                             status: int = 200) -> HTMLResponse:
+        """The requests that wait, each with Approve and Deny (a form bound to the session,
+        as sign-out is)."""
+        session = access.session(request.scope)
+        waiting = await asyncio.to_thread(approvals.pending)
+        return page("approvals.html", APPROVALS_PATH, APPROVALS_TITLE, status=status,
+                    request=request, panels=PANELS, waiting=waiting, message=message,
+                    decide_token=csrf.token(key, session[0]) if session else None)
+
+    @route(APPROVALS_PATH)
+    async def approvals_view(request: Request) -> HTMLResponse:
+        return await approvals_page(request)
+
+    @route(EVENTS_PATH)
+    async def approval_events(request: Request) -> Response:
+        if access.session(request.scope) is None:  # the gate has answered this already
+            return Response(status_code=302, headers={"location": LOGIN_PATH})
+        first = await asyncio.to_thread(approvals.pending)
+        live = request.method == "GET" and any(
+            "text/event-stream" in value for value in request.headers.getlist("accept"))
+        if not live:
+            return Response(approvals_module.as_event(first), media_type="text/event-stream")
+
+        async def stream():
+            yield f"retry: {RETRY_MS}\n\n" + approvals_module.as_event(first)
+            last, started = first, time.monotonic()
+            quiet = started
+            while time.monotonic() - started < STREAM_SECONDS:
+                await asyncio.sleep(STREAM_POLL_S)
+                # Signed out (or the admin record replaced) since: the stream ends, and the
+                # reconnect meets the gate.
+                if access.session(request.scope) is None:
+                    return
+                now_waiting = await asyncio.to_thread(approvals.pending)
+                if now_waiting != last:
+                    last, quiet = now_waiting, time.monotonic()
+                    yield approvals_module.as_event(now_waiting)
+                elif time.monotonic() - quiet >= KEEPALIVE_S:
+                    quiet = time.monotonic()
+                    yield ": waiting\n\n"
+
+        return StreamingResponse(stream(), media_type="text/event-stream")
+
+    @app.post(DECIDE_PATH, include_in_schema=False)
+    async def decide(request: Request) -> Response:
+        """One approval or denial, by the signed-in admin. The audit line is written before
+        the decision is published (approvals.decide's ``record``): a decision that cannot be
+        logged is not made."""
+        session = access.session(request.scope)
+        if session is None:  # the gate has answered this already; never trust one check
+            return Response(status_code=302, headers={"location": LOGIN_PATH})
+        ip, now = client_ip(request), clock()
+        try:
+            form = await read_form(request, session[0],
+                                   frozenset({"csrf", "id", "sha", "decision"}))
+        except FormRefused as refused:
+            note(audit.APPROVAL_REFUSED_CSRF if refused.kind == "csrf"
+                 else audit.APPROVAL_REFUSED_MALFORMED, ip, now)
+            return notice(refused.status, APPROVALS_TITLE, refused.line, APPROVALS_PATH,
+                          "Open the approvals")
+        if form["decision"] not in ("approve", "deny"):
+            note(audit.APPROVAL_REFUSED_MALFORMED, ip, now)
+            return notice(400, APPROVALS_TITLE, NOT_A_DECISION, APPROVALS_PATH,
+                          "Open the approvals")
+        approve = form["decision"] == "approve"
+        event = audit.APPROVAL_APPROVE if approve else audit.APPROVAL_DENY
+
+        def record() -> None:
+            log.write(event, ip, now, rid=form["id"], by=session[1])
+
+        try:
+            await asyncio.to_thread(approvals.decide, form["id"], approve, session[1],
+                                    form["sha"], record)
+        except DecisionRefused as refused:
+            if refused.recorded:
+                # The decision's own line is in the log: say that it was not saved.
+                with contextlib.suppress(StoreError, ValueError):
+                    log.write(audit.APPROVAL_NOT_SAVED, ip, now, rid=form["id"], by=session[1])
+            else:
+                note(REFUSAL_EVENTS.get(refused.kind, audit.APPROVAL_REFUSED_STALE), ip, now)
+            status = 503 if refused.kind == "not-saved" else 400 if refused.kind == "malformed" \
+                else 409
+            return await approvals_page(request, message=refused.line, status=status)
+        except StoreError:
+            return await approvals_page(request, message=DECISION_NOT_SAVED, status=503)
+        return Response(status_code=303, headers={"location": APPROVALS_PATH})
 
     @route("/system")
     async def system(request: Request) -> HTMLResponse:
@@ -549,7 +668,7 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         return absent
 
     for path, label in NAV:
-        if path not in ("/", "/system"):
+        if path not in ("/", "/system", APPROVALS_PATH):
             route(path)(absent_view(path, label))
 
     @route("/healthz")

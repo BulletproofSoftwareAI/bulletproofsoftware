@@ -251,6 +251,10 @@ FORMS = {
                          ['<button type="submit" class="action">']),
                         ('<form method="post" action="/setup" class="again">',
                          ['<button type="submit" class="theme">'])],
+    # Task 5.2: Approve and Deny on each waiting governance request (the approvals view).
+    "approvals_list.html": [('<form method="post" action="/approvals/decide" class="decide">',
+                             ['<button type="submit" name="decision" value="approve" class="action">',
+                              '<button type="submit" name="decision" value="deny" class="theme">'])],
 }
 THEME_BUTTON = '<button type="button" id="theme" class="theme" hidden>'
 
@@ -258,7 +262,12 @@ THEME_BUTTON = '<button type="button" id="theme" class="theme" hidden>'
 def test_templates_carry_one_script_file_and_only_the_named_forms():
     base = (TEMPLATES / "base.html").read_text()
     allt = "".join(p.read_text() for p in TEMPLATES.glob("*.html"))
-    assert re.findall(r"<script\b[^>]*>", allt) == ['<script src="/static/theme.js">']
+    # theme.js in base.html; Task 5.2: approvals.js, the live approvals list, on the two
+    # pages that show it (overview.html, approvals.html). No other script file, no inline one.
+    assert sorted(re.findall(r"<script\b[^>]*>", allt)) == sorted(
+        ['<script src="/static/theme.js">'] + ['<script src="/static/approvals.js" defer>'] * 2)
+    assert re.findall(r"<script\b[^>]*>", (TEMPLATES / "base.html").read_text()) == [
+        '<script src="/static/theme.js">']
     found = {}
     buttons_in_forms = 0
     for path in sorted(TEMPLATES.glob("*.html")):
@@ -270,8 +279,8 @@ def test_templates_carry_one_script_file_and_only_the_named_forms():
         assert text.count("<form") == len(forms), path.name
         for tag, body in forms:
             # Each form posts to this origin, carries its token, and labels what it asks.
-            assert re.fullmatch(r'<form method="post" action="/(setup|login|logout)" class="[a-z]+">',
-                                tag), tag
+            assert re.fullmatch(r'<form method="post" action="/(setup|login|logout|approvals/decide)" '
+                                r'class="[a-z]+">', tag), tag
             assert body.count('<input type="hidden" name="csrf" value="{{') == 1, (path.name, tag)
             for field in re.findall(r"<input\b[^>]*>", body):
                 if 'type="hidden"' in field:

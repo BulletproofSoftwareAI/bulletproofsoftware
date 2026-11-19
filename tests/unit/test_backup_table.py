@@ -25,6 +25,9 @@ from test_compose_golden import TOOL_SERVICES  # noqa: E402
 
 TABLE_FILE = ETC / "backup-table"
 BEGIN = {"condition": "service_completed_successfully", "required": True}
+# A row for a service's second volume, named <service>-<what>, and the service that writes
+# that volume. Task 5.2: bphome writes bphome-data and approval-decisions.
+SECOND_VOLUME_ROWS = {"bphome-approvals": "bphome"}
 
 
 # --- the parser --------------------------------------------------------------------------
@@ -111,20 +114,26 @@ def test_every_volume_and_every_service_has_a_row():
     named = {r.service for r in rows()}
     missing = sorted(set(services(cfg)) - named)
     assert not missing, f"services without a row in etc/backup-table: {missing}"
-    # A row names a service of the stack, or the backup tool itself (the archives' volume).
-    assert named - set(services(cfg)) == {"backup"}
-    assert set(named) <= set(services(everything))
+    # A row names a service of the stack, the backup tool itself (the archives' volume), or
+    # a service's second volume (SECOND_VOLUME_ROWS).
+    assert named - set(services(cfg)) == {"backup", *SECOND_VOLUME_ROWS}
+    assert set(SECOND_VOLUME_ROWS.values()) <= named & set(services(cfg))
+    assert set(named) - set(SECOND_VOLUME_ROWS) <= set(services(everything))
     assert by_target["backups"] == Row("backup", "none", "backups", "the archives live here")
     for row in rows():
         if not row.saved:
             assert len(row.reason) >= 15, row
-    # A service's row is its own volume: the one it writes, when it writes one.
+    # A service's row is its own volume: the one it writes, when it writes one. A second
+    # volume it writes has a row of its own (SECOND_VOLUME_ROWS).
+    targets: dict[str, list[str]] = {}
     for row in rows():
         if row.target == table.NO_TARGET or row.service in ("backup", "init", "workspace"):
             continue
-        writes = [v["source"] for v in services(cfg)[row.service].get("volumes") or []
+        targets.setdefault(SECOND_VOLUME_ROWS.get(row.service, row.service), []).append(row.target)
+    for writer, covered in targets.items():
+        writes = [v["source"] for v in services(cfg)[writer].get("volumes") or []
                   if v.get("type") == "volume" and not v.get("read_only")]
-        assert writes == [row.target], (row, writes)
+        assert sorted(writes) == sorted(covered), (writer, writes, covered)
 
 
 def test_the_saved_rows_are_what_the_plan_names():
@@ -142,7 +151,9 @@ def test_the_saved_rows_are_what_the_plan_names():
         "valkey", "firststart", "a2a-gateway", "front", "backup", "docs-portal",
         "memory-setup", "memory-dashboard", "ollama-relay",
         # Milestone 4 (main): egress keeps nothing; claude-install's volume is reinstalled.
-        "egress", "claude-install"}
+        "egress", "claude-install",
+        # Task 5.2: a decision answers a hook that waits; the audit log (bphome) has its line.
+        "bphome-approvals"}
 
 
 def volume_mounts(spec: dict) -> dict[str, tuple[str, bool]]:

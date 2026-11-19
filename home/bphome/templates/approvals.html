@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block head %}<script src="/static/approvals.js" defer></script>{% endblock %}
+{% block main %}
+<section class="panel view" data-view="{{ current }}">
+<header><span class="dot" data-state="{{ 'amber' if waiting else 'none' }}" aria-hidden="true"></span><h2>{{ title }}</h2></header>
+{% if message %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
+{% set none_word = panels[0][2] %}
+{% set none_line = panels[0][3] %}
+{% include "approvals_list.html" %}
+</section>
+{% endblock %}

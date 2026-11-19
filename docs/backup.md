@@ -21,7 +21,7 @@ Compose prints its own lines about the containers it starts before and between t
 
 No container of the stack can read every volume, none runs as root, and none can start another. So each volume's owner saves and restores its own data: a one-shot container with that owner's user id, behind the compose profile `tools`, which `docker compose up -d` never starts. Compose chains the one-shots.
 
-What is saved is one table in the init image, `images/init/rootfs/opt/bp/etc/backup-table`: one row per service that keeps data and one row per volume. `bp` holds no service name of its own. A compose volume or a service without a row fails the offline suite (`tests/unit/test_backup_table.py`).
+What is saved is one table in the init image, `images/init/rootfs/opt/bp/etc/backup-table`: one row per service that keeps data and one row per volume. A service that writes a second volume names that volume's row `<service>-<what>`, for example `bphome-approvals`. `bp` holds no service name of its own. A compose volume or a service without a row fails the offline suite (`tests/unit/test_backup_table.py`).
 
 While a run is open its parts are in `.staging` (backup) or `.restore` (restore) of the same volume: 0640 with group 7020, except the part that holds every secret, which is 0600 in a folder only user 7000 can open.
 
@@ -60,6 +60,7 @@ The manifest also records the format (`bp-backup/1`), the version that wrote the
 | `ollama-relay` | It holds no secret and keeps no state. The Ollama address is in the file you give to `--env-file`. |
 | `egress` | It keeps nothing on disk. Its allow-list is in the image. |
 | `claude-code` (the installed Claude Code) | `claude-install` downloads the pinned release again, from the image's lock, when it finds the volume empty. |
+| `approval-decisions` (the governance decisions, row `bphome-approvals`) | A decision answers a request that the workspace's governance hook waits on, and no hook waits on one after a restore. Each decision's line is in the home app's audit log, which the `bphome` row saves. |
 | `backups` | An archive never holds another archive. |
 | A SQLite database's `-wal`, `-shm` and `-journal` files | SQLite's backup already read what they hold. |
 | Postgres roles | `pg_dump` saves a database, not the server's roles. The roles the stack uses are made again from the restored secrets when Postgres initialises and when first start runs. A role that anything else created is not restored. |
@@ -86,6 +87,7 @@ bp backup: wrote bp-1.4.0-20261118T110640Z.tar.zst (48211 bytes) to the backups 
 bp backup: sha256 6f1c...e2a9
 bp backup: saved: init (secrets), postgres (postgres-data), qdrant (qdrant-data), event-router (event-router-data), bphome (bphome-data), workspace (work), metrics-engine (metrics-engine-data), runtime-security (runtime-security-data), compliance (compliance-data), memory (memory-data)
 bp backup: not saved: valkey (valkey-data): nothing built so far keeps data in Valkey that a restore needs; which service will is not settled (docs/backup.md)
+bp backup: not saved: bphome-approvals (approval-decisions): a decision answers a request the workspace's governance hook waits on, and no hook waits on one after a restore; each decision's line is in bphome's audit log, which the bphome row saves
 bp backup: not saved: firststart (state): first start runs again on the restored stores and its steps are safe to repeat; the archive's manifest records the version
 bp backup: not saved: claude-install (claude-code): the installed Claude Code: claude-install downloads the pinned release again, from the image's lock, when it finds the volume empty
 bp backup: not saved: backup (backups): the archives live here
@@ -290,6 +292,7 @@ Each rule changed because Task 8.2 changed what it describes. None was relaxed f
 | `tests/unit/test_compose_config.py` | one writer per volume (`test_volume_owners_match_each_writer`, new rule `writers`) | The rule is unchanged. `VOLUME_WRITER_EXCEPTIONS` names each tool one-shot that writes a volume, with the volume and the reason. A row is valid only for a service behind the `tools` profile with `restart: "no"`; a row nothing uses fails. Three mutants pin it. | Restore must write a service's volume, as that volume's own user. Every tool writes `backups`. |
 | same | `VOLUMES`, `volume-owners` modes | `backups` added; its mode `2770` is the one four-digit mode, and it has no writer among the services `up` starts | the archives' volume; the setgid bit gives every part the tools' group |
 | same | `test_dev_env_names_exactly_the_three_local_dev_images` | `dev.env` also sets `BP_VERSION=0.0.0-dev` | decision 10: one version, one build argument |
+| `tests/unit/test_backup_table.py` | a service's row is the one volume it writes | a service that writes two volumes has a second row, `<service>-<what>`, named in `SECOND_VOLUME_ROWS`; the volumes a service writes must be exactly its rows' targets | Task 5.2 (pull request 47): `bphome` also writes `approval-decisions` |
 | `tests/unit/test_compose_golden.py` | "exactly these services" | the 29 tool services are named in `TOOL_SERVICES` and pinned in full; all are profiled, and no other profiled service is allowed | the tools exist |
 | same | mutant `build-args` | adds a second build argument instead of a first `args:` key | every own image now has the one argument `BP_VERSION` |
 | `tests/build/test_check_images_lock.py` | `BP_INIT_IMAGE` is read twice | read three times: the third is the `x-bp-tool-base` anchor, which has no `build:` | the tools run the init image |
