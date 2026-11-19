@@ -1,0 +1,24 @@
+# Paths of bulletproof-context-guard that build/stage_component.py exports for the workspace image
+# (Task 4.2, M4 slice S5): the plugin as Claude Code loads it. Left out: tests/, media/ and
+# docs/media/ (images), .github/ and the repository's development files.
+.claude-plugin
+plugin.json
+.mcp.json
+commands
+hooks
+mcp
+scripts
+audit.example.json
+README.md
+CHANGELOG.md
+SECURITY.md
+LICENSE
+NOTICE
+docs/ADMINISTRATOR.md
+docs/CONFIGURATION.md
+docs/context-guard.cyclonedx.json
+docs/HOW-TO-USE.md
+docs/INSTALL.md
+docs/OVERVIEW.md
+docs/SBOM.md
+docs/scan

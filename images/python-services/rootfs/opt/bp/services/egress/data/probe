@@ -1,0 +1,10 @@
+# The relay probe of egress (read by /opt/bp/libexec/stack-gateway).
+# The gateway's verdict sends GET <path> through its own relay (BP_GATEWAY_FORWARD) and is
+# green only when the answer has one of these statuses and its body holds the marker.
+# The proxy serves CONNECT only and refuses every other request with one fixed body, so the
+# probe declares that refusal: 405 and the body's own words, which no other service answers
+# (Task 4.10; tests/unit/test_python_services_runtime.py REFUSING_PROBES).
+# Keys: path (one, starting with /), status (one or more 3-digit codes), contains (text).
+path /
+status 405
+contains bp-egress: refused

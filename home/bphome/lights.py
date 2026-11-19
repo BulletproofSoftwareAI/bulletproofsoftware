@@ -2,7 +2,8 @@
 
 Every long-running compose service has a light, and since plan Revision 8 every service
 runs in its own container, so there is no s6 bundle to expand and no light covers another.
-The one-shots init and firststart have none (tests/unit/test_bphome.py states that rule).
+The one-shots init, firststart and claude-install have none (tests/unit/test_bphome.py states
+that rule).
 One light is not a container: first-start, green only when every store step the init
 image ships has its marker on the state volume (plan Revision 8, step A), so the stack is
 never reported healthy while first start is unfinished.
@@ -50,6 +51,9 @@ LIGHTS: tuple[LightSpec, ...] = (
     LightSpec("a2a-gateway", "Agent gateway", "a2a-gateway",
               "Run docker compose logs a2a-gateway to see why, then docker compose up -d "
               "a2a-gateway"),
+    # egress: the workspace's one way out (Task 4.10), its own container's gateway.
+    LightSpec("egress", "Outbound proxy", "egress",
+              "Run docker compose logs egress to see why, then docker compose up -d egress"),
     # Task 2.8: its line carries the security dashboard's figures (sessions, threats,
     # quarantined writes), read by its own authenticated check in its container.
     LightSpec("runtime-security", "Runtime security", "runtime-security",

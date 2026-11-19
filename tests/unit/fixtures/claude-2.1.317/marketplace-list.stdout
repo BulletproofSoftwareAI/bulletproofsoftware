@@ -1,0 +1,8 @@
+[
+  {
+    "name": "bulletproof",
+    "source": "directory",
+    "path": "/opt/bp/claude-seed/marketplace",
+    "installLocation": "/opt/bp/claude-seed/marketplace"
+  }
+]

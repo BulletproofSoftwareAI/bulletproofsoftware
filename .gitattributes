@@ -1,0 +1,3 @@
+# Anthropic's signed Claude Code release records, kept byte for byte (no end-of-line conversion),
+# so the committed manifest.json still verifies against manifest.json.sig on every checkout.
+build/claude-code/** -text

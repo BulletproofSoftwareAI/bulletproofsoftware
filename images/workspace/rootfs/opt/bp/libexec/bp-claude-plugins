@@ -1,0 +1,344 @@
+#!/usr/bin/python3 -I
+"""bp-claude-plugins: install the Bulletproof plugins from the image's seed, offline (Task 4.2,
+M4 slice S5).
+
+The terminal's start (services/workspace/run, slice S9, Task 4.4) runs this as bp, uid 7400,
+before it starts the terminal server; nothing runs it before then. It installs the six
+release-one plugins from the marketplace the image carries at SEED (build/seed_marketplace.py:
+root's, read-only, every file in SEED/manifest.json) into bp's Claude Code configuration, with
+no network:
+
+  1. read the seed manifest: a regular file, root's, not writable by group or others, naming
+     the marketplace "bulletproof" and the six plugins with their versions (exit 2 otherwise);
+  2. CLAUDE plugin marketplace add SEED/marketplace --scope user --json
+     (a repeat add of the same directory exits 0: "already on disk");
+  3. CLAUDE plugin marketplace list --json: the marketplace named "bulletproof" must be the
+     seed's directory source and nothing else, so a marketplace of that name added from
+     anywhere else (GitHub, say) is refused before anything is installed from it;
+  4. CLAUDE plugin install <name>@bulletproof --scope user --json, for each plugin in the
+     manifest's order (conductor-kernel first: conductor-dev depends on it; a repeat install
+     exits 0: "already installed");
+  5. CLAUDE plugin list --json: each of the six is installed at user scope, enabled, at the
+     manifest's version, with no load error, and loads from the seed: either in place from
+     its seed directory (readFromFolder; Anthropic's docs: a relative-path plugin of a
+     marketplace added from a local directory loads in place), or from a copy whose every
+     file has the seed manifest's SHA-256 and which has no other file.
+Claude Code's answers are read strictly, in the form the pinned version (2.1.317) prints them
+(measured in the -workspace image with no network, docs/m4-test-rules.md): the whole of stdout
+is one JSON document, a one-line object {"command", "outcome", "message", ...} for add and
+install ("command" is "marketplace-add" or "install", "pluginId" the plugin asked for) and an
+indented array of objects for the two lists. Anything else (no JSON, a progress line before it,
+text after it, another command's answer) is a failure, never read as success.
+A plugin that is not what the seed holds is reported and the exit is 1. This program does
+not reinstall or repair anything: whether a reinstall replaces a changed file of an installed
+copy is not documented (S0 facts, claim 5), and in place there is no copy to change.
+
+Constants, not settings: the program, the seed and the environment of every command below are
+this file's. No argument is accepted and no environment variable is read; each command runs
+with exactly CLAUDE_ENV (CLAUDE_CONFIG_DIR=/data/claude, HOME=/home/bp; no proxy, so there is
+no way out even if Claude Code tried one; CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, with which
+the docs say Claude Code skips the refresh before an install), stdin closed, a time limit, and
+never through a shell. No credential is involved: plugin commands need no sign-in (that is what
+tests/container/test_workspace_plugins.py checks, with no network at all).
+
+Output: one line per stage on stdout, failures on stderr, each starting "bp-claude-plugins: ".
+Exit codes: 0 the six are installed from the seed; 1 Claude Code is missing, a command failed or
+a plugin is not the seed's; 2 an argument, the wrong user, or a damaged seed manifest.
+"""
+
+import dataclasses
+import hashlib
+import json
+import os
+import stat
+import subprocess
+import sys
+
+PROG = "bp-claude-plugins"
+CLAUDE = "/usr/local/bin/claude"
+SEED = "/opt/bp/claude-seed"
+MARKETPLACE = "bulletproof"
+SCHEMA = "bp-claude-seed/1"
+BP_UID = 7400
+CLAUDE_ENV = {
+    "PATH": "/usr/bin:/bin",
+    "LANG": "C.UTF-8",
+    "HOME": "/home/bp",
+    "CLAUDE_CONFIG_DIR": "/data/claude",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+}
+STEP_TIMEOUT_S = 300.0
+MAX_MANIFEST_BYTES = 16 * 1024 * 1024
+MAX_OUTPUT_CHARS = 300
+
+
+class UsageError(Exception):
+    """Exit 2."""
+
+
+class PluginError(Exception):
+    """Exit 1."""
+
+
+@dataclasses.dataclass(frozen=True)
+class Settings:
+    """What the program uses. main() always uses the defaults (it takes no argument and reads
+    no variable); tests construct other values."""
+    claude: str = CLAUDE
+    seed: str = SEED
+    uid: int = BP_UID
+    owner: int = 0
+    env: tuple = tuple(sorted(CLAUDE_ENV.items()))
+    timeout: float = STEP_TIMEOUT_S
+
+
+def say(text: str) -> None:
+    print(f"{PROG}: {text}", flush=True)
+
+
+def complain(text: str) -> None:
+    print(f"{PROG}: {text}", file=sys.stderr, flush=True)
+
+
+def printable(text: str) -> str:
+    """Claude Code's own message, on one line, without control characters, cut short."""
+    flat = " ".join("".join(c if c.isprintable() else " " for c in text).split())
+    return flat if len(flat) <= MAX_OUTPUT_CHARS else flat[:MAX_OUTPUT_CHARS] + "..."
+
+
+def read_manifest(settings: Settings) -> dict:
+    path = os.path.join(settings.seed, "manifest.json")
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError as exc:
+        raise UsageError(f"cannot open the seed manifest {path}: {exc.strerror}") from None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise UsageError(f"the seed manifest {path} is not a regular file")
+        if st.st_uid != settings.owner or stat.S_IMODE(st.st_mode) & 0o022:
+            raise UsageError(f"the seed manifest {path} is not root's and read-only")
+        if st.st_size > MAX_MANIFEST_BYTES:
+            raise UsageError(f"the seed manifest {path} is too large")
+        with os.fdopen(fd, "rb", closefd=False) as f:
+            raw = f.read(MAX_MANIFEST_BYTES + 1)
+    finally:
+        os.close(fd)
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise UsageError(f"the seed manifest {path} is not JSON") from None
+    if not isinstance(data, dict) or data.get("schema") != SCHEMA:
+        raise UsageError(f"the seed manifest's schema is not {SCHEMA}")
+    market = data.get("marketplace")
+    if not isinstance(market, dict) or market.get("name") != MARKETPLACE \
+            or market.get("path") != "marketplace":
+        raise UsageError(f"the seed manifest does not name the marketplace {MARKETPLACE}")
+    plugins = data.get("plugins")
+    files = data.get("files")
+    if not isinstance(plugins, list) or not plugins or not isinstance(files, dict):
+        raise UsageError("the seed manifest lists no plugins or no files")
+    names = set()
+    for p in plugins:
+        if not isinstance(p, dict) or not isinstance(p.get("name"), str) \
+                or not isinstance(p.get("version"), str) \
+                or p.get("path") != f"marketplace/plugins/{p.get('name')}" \
+                or not p["name"] or not all(c.islower() or c.isdigit() or c == "-"
+                                            for c in p["name"]):
+            raise UsageError(f"the seed manifest has a malformed plugin entry: {p!r}")
+        names.add(p["name"])
+    if len(names) != len(plugins):
+        raise UsageError("the seed manifest lists a plugin twice")
+    for rel, entry in files.items():
+        if not isinstance(entry, dict) or not isinstance(entry.get("sha256"), str):
+            raise UsageError(f"the seed manifest has a malformed file entry: {rel!r}")
+    return data
+
+
+def run_claude(settings: Settings, args: list) -> subprocess.CompletedProcess:
+    argv = [settings.claude, *args]
+    try:
+        return subprocess.run(argv, env=dict(settings.env), stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, errors="replace",
+                              timeout=settings.timeout, cwd="/", shell=False)
+    except subprocess.TimeoutExpired:
+        raise PluginError(f"`claude {' '.join(args[:3])}` did not finish in "
+                          f"{settings.timeout:.0f} s") from None
+    except OSError as exc:
+        raise PluginError(f"cannot run {settings.claude}: {exc.strerror}") from None
+
+
+def json_output(stdout: str) -> object:
+    """The one JSON document that is the whole of Claude Code's stdout, or None (no JSON, or
+    anything before or after it)."""
+    text = stdout.strip()
+    if not text:
+        return None
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        return None
+
+
+def why(proc: subprocess.CompletedProcess) -> str:
+    result = json_output(proc.stdout)
+    if isinstance(result, dict) and isinstance(result.get("message"), str):
+        return printable(result["message"])
+    tail = [line for line in (proc.stderr or proc.stdout or "").splitlines() if line.strip()]
+    return printable(tail[-1]) if tail else f"exit {proc.returncode}"
+
+
+def checked(settings: Settings, args: list, what: str, command: str,
+            plugin_id=None) -> dict:
+    """Run a command that answers with one object; its answer when it is ``command``'s "ok"
+    (for an install, of ``plugin_id``), PluginError otherwise."""
+    proc = run_claude(settings, args)
+    result = json_output(proc.stdout)
+    if proc.returncode != 0 or (isinstance(result, dict) and result.get("outcome") == "failed"):
+        raise PluginError(f"{what} failed (exit {proc.returncode}): {why(proc)}")
+    if not isinstance(result, dict) or result.get("command") != command \
+            or result.get("outcome") != "ok" \
+            or (plugin_id is not None and result.get("pluginId") != plugin_id):
+        shown = printable(proc.stdout) or "nothing"
+        raise PluginError(f"{what}: Claude Code printed an answer of an unknown shape: {shown}")
+    return result
+
+
+def listed(settings: Settings, args: list, what: str) -> list:
+    proc = run_claude(settings, args)
+    if proc.returncode != 0:
+        raise PluginError(f"{what} failed (exit {proc.returncode}): {why(proc)}")
+    result = json_output(proc.stdout)
+    if not isinstance(result, list) or not all(isinstance(e, dict) for e in result):
+        raise PluginError(f"{what} printed no JSON list (its whole output must be one array)")
+    return result
+
+
+def sha256(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def same_dir(a: str, b: str) -> bool:
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
+def tree_problems(copy: str, plugin: dict, manifest: dict) -> list:
+    """Differences between an installed copy and the plugin's files in the seed manifest."""
+    prefix = plugin["path"] + "/"
+    want = {rel[len(prefix):]: e["sha256"] for rel, e in manifest["files"].items()
+            if rel.startswith(prefix)}
+    got, problems = {}, []
+    if os.path.islink(copy) or not os.path.isdir(copy):
+        return [f"{copy} is not a directory"]
+    for dirpath, dirs, names in os.walk(copy, followlinks=False):
+        for name in dirs + names:
+            p = os.path.join(dirpath, name)
+            rel = os.path.relpath(p, copy)
+            st = os.lstat(p)
+            if stat.S_ISDIR(st.st_mode):
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                problems.append(f"{rel} is not a regular file")
+                continue
+            got[rel] = sha256(p)
+    problems += [f"{rel} is not in the seed" for rel in sorted(set(got) - set(want))]
+    problems += [f"{rel} is missing" for rel in sorted(set(want) - set(got))]
+    problems += [f"{rel} differs from the seed" for rel in sorted(set(got) & set(want))
+                 if got[rel] != want[rel]]
+    return problems
+
+
+def check_installed(entries: list, plugin: dict, manifest: dict, settings: Settings) -> str:
+    pid = f"{plugin['name']}@{MARKETPLACE}"
+    mine = [e for e in entries if e.get("id") == pid and e.get("scope") == "user"]
+    if len(mine) != 1:
+        raise PluginError(f"{pid} is not installed at user scope (claude plugin list shows "
+                          f"{len(mine)} entries)")
+    e = mine[0]
+    if e.get("version") != plugin["version"]:
+        raise PluginError(f"{pid} is installed at version {e.get('version')!r}, the seed holds "
+                          f"{plugin['version']}")
+    if e.get("enabled") is not True:
+        raise PluginError(f"{pid} is installed but not enabled")
+    if e.get("errors"):
+        raise PluginError(f"{pid} has load errors: "
+                          + printable("; ".join(str(x) for x in e["errors"])))
+    seed_dir = os.path.join(settings.seed, plugin["path"])
+    folder = e.get("readFromFolder")
+    if folder is not None:
+        if not isinstance(folder, str) or not same_dir(folder, seed_dir):
+            raise PluginError(f"{pid} loads from {folder!r}, not from the seed {seed_dir}")
+        if e.get("folderVersion", plugin["version"]) != plugin["version"]:
+            raise PluginError(f"{pid} loads version {e.get('folderVersion')!r} from the seed, "
+                              f"not {plugin['version']}")
+        return f"in place from {seed_dir}"
+    path = e.get("installPath")
+    if not isinstance(path, str) or not path:
+        raise PluginError(f"{pid} has no install path")
+    if same_dir(path, seed_dir):
+        return f"in place from {seed_dir}"
+    problems = tree_problems(path, plugin, manifest)
+    if problems:
+        raise PluginError(f"{pid} is installed at {path}, which is not the seed's copy: "
+                          + "; ".join(problems[:10]))
+    return f"from a copy at {path} equal to the seed"
+
+
+def install(settings: Settings) -> int:
+    if os.getuid() != settings.uid:
+        raise UsageError(f"runs as uid {settings.uid} only, not {os.getuid()}")
+    manifest = read_manifest(settings)
+    marketplace = os.path.join(settings.seed, "marketplace")
+    if not os.path.isfile(settings.claude) or not os.access(settings.claude, os.X_OK):
+        raise PluginError(f"Claude Code is not installed: {settings.claude} is not an executable "
+                          "file (the claude-install one-shot has not run)")
+    checked(settings, ["plugin", "marketplace", "add", marketplace, "--scope", "user", "--json"],
+            f"adding the marketplace {marketplace}", "marketplace-add")
+    known = [e for e in listed(settings, ["plugin", "marketplace", "list", "--json"],
+                               "listing the marketplaces") if e.get("name") == MARKETPLACE]
+    if len(known) != 1 or known[0].get("source") != "directory" \
+            or not same_dir(str(known[0].get("path", "")), marketplace):
+        shown = [(e.get("source"), e.get("path") or e.get("repo") or e.get("url")) for e in known]
+        raise PluginError(f"the marketplace {MARKETPLACE} is not the seed: {shown!r}; remove it "
+                          f"with `claude plugin marketplace remove {MARKETPLACE}` and restart")
+    say(f"marketplace {MARKETPLACE} is the seed at {marketplace}")
+    for plugin in manifest["plugins"]:
+        pid = f"{plugin['name']}@{MARKETPLACE}"
+        checked(settings, ["plugin", "install", pid, "--scope", "user", "--json"],
+                f"installing {pid}", "install", pid)
+        say(f"installed {plugin['name']}@{MARKETPLACE}")
+    entries = listed(settings, ["plugin", "list", "--json"], "listing the plugins")
+    for plugin in manifest["plugins"]:
+        where = check_installed(entries, plugin, manifest, settings)
+        say(f"{plugin['name']}@{MARKETPLACE} {plugin['version']} loads {where}")
+    say(f"{len(manifest['plugins'])} plugins installed at their locked versions, offline")
+    return 0
+
+
+def main(argv: list) -> int:
+    if argv:
+        complain("takes no argument: everything it uses is a constant of the image")
+        return 2
+    return run(Settings())
+
+
+def run(settings: Settings) -> int:
+    try:
+        return install(settings)
+    except UsageError as exc:
+        complain(str(exc))
+        return 2
+    except PluginError as exc:
+        complain(str(exc))
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

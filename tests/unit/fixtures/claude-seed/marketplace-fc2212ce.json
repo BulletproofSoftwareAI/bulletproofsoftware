@@ -1,0 +1,70 @@
+{
+  "name": "bulletproof",
+  "description": "Bulletproof Software plugins for Claude Code: governance guards, a two-tier delivery conductor, an adversarial completion gate, a context-window monitor and an orchestrator posture.",
+  "owner": {
+    "name": "bulletproofsoftware-ai",
+    "url": "https://github.com/BulletproofSoftwareAI"
+  },
+  "plugins": [
+    {
+      "name": "conductor-kernel",
+      "description": "Phase-gated delivery workflow kernel: risk tiers, gate contract, audit trail.",
+      "source": {
+        "source": "github",
+        "repo": "BulletproofSoftwareAI/bulletproof-conductor-kernel",
+        "ref": "conductor-kernel--v0.2.10",
+        "sha": "17dcc0bf16285188593f3335bdeb4ec9091073e0"
+      }
+    },
+    {
+      "name": "conductor-dev",
+      "description": "Software-delivery conductor built on conductor-kernel: /conductor-dev:conduct runs intent to verified release.",
+      "source": {
+        "source": "github",
+        "repo": "BulletproofSoftwareAI/bulletproof-conductor-dev",
+        "ref": "conductor-dev--v1.2.10",
+        "sha": "df1b2fa157129a0c7db7f86ace20acf3d949289e"
+      }
+    },
+    {
+      "name": "context-guard",
+      "description": "Context-window monitor: tiered warnings, state-save verification and compaction recovery.",
+      "source": {
+        "source": "github",
+        "repo": "BulletproofSoftwareAI/bulletproof-context-guard",
+        "ref": "context-guard--v3.8.3",
+        "sha": "fa35b396431844e7c664478f5ed9632f93fb36d5"
+      }
+    },
+    {
+      "name": "governance",
+      "description": "Governance framework: approval gates, audit trail and opt-in guard hooks (destructive actions, credentials, change impact).",
+      "source": {
+        "source": "github",
+        "repo": "BulletproofSoftwareAI/bulletproof-governance-plugin",
+        "ref": "governance--v0.3.6",
+        "sha": "bb6a65dc16bdf7c68a5fcd04c00baf9570989287"
+      }
+    },
+    {
+      "name": "bulletproof-orchestrator",
+      "description": "Orchestrator posture: scout, verifier and worker subagents with an enforced citation contract.",
+      "source": {
+        "source": "github",
+        "repo": "BulletproofSoftwareAI/bulletproof-orchestrator",
+        "ref": "bulletproof-orchestrator--v0.2.13",
+        "sha": "f78d64e33841a6ced7803d39d30ea42073c9e98e"
+      }
+    },
+    {
+      "name": "validation-gate",
+      "description": "Completion gate: a judge model (local Ollama, your Claude subscription via the claude CLI, or an opt-in API) tries to disprove each done-claim; the turn is blocked until evidence is shown.",
+      "source": {
+        "source": "github",
+        "repo": "BulletproofSoftwareAI/bulletproof-validation-gate",
+        "ref": "validation-gate--v0.3.12",
+        "sha": "b2a0d3902461c820dc8ab0605061b89bb29f61a2"
+      }
+    }
+  ]
+}
