@@ -48,12 +48,13 @@ def test_ids_reject_bad_hex(bad):
 def test_the_own_image_variables_are_the_harness_s():
     assert sorted(mz.OWN_IMAGE_VAR.values()) == sorted(ch.OWN_IMAGE_VARS)
     assert tuple(mz.OWN_IMAGE_VAR) == mz.OWN_ROLES
-    assert mz.OWN_ROLES == ("init", "python-services", "workspace", "front")
+    # Task 2.2: -node-services, built by memory.
+    assert mz.OWN_ROLES == ("init", "python-services", "node-services", "workspace", "front")
     assert mz.TARGET_BYTES == 8 * 10 ** 9
 
 
-ROLE_BUILDERS = {"init": "init", "python-services": "event-router", "workspace": "workspace",
-                 "front": "front"}
+ROLE_BUILDERS = {"init": "init", "python-services": "event-router", "node-services": "memory",
+                 "workspace": "workspace", "front": "front"}
 
 
 def _services(extra: dict | None = None) -> tuple[dict, dict]:
@@ -73,8 +74,8 @@ def test_role_builders_find_the_one_container_that_builds_each_role():
     assert mz.role_builders(services, refs) == ROLE_BUILDERS
     assert mz.container_images(services, refs) == {
         "init": "init", "firststart": "init", "event-router": "python-services",
-        "a2a-gateway": "python-services", "workspace": "workspace", "front": "front",
-        "postgres": "postgres"}
+        "a2a-gateway": "python-services", "memory": "node-services", "workspace": "workspace",
+        "front": "front", "postgres": "postgres"}
 
 
 @pytest.mark.parametrize("extra, problem", [
@@ -274,8 +275,19 @@ def test_the_role_dockerfiles_parse():
 # --- staged components -------------------------------------------------------
 
 
-# Every component with a build/components/NAME.files listing (Task 2.7 added a2a-gateway).
-STAGED_NAMES = ["a2a-gateway", "event-router"]
+# Every component with a build/components/NAME.files listing (Task 2.7 added a2a-gateway,
+# Task 2.5 metrics-engine, Task 2.10 docs-portal, Task 2.8 runtime-security, Task 2.2
+# memory, Task 2.3 compliance: 5 + 1 + 1 = 7). Each is staged at its lock commit; the one
+# under test gets ``commit`` and ``skip``.
+STAGED_NAMES = ["a2a-gateway", "compliance", "docs-portal", "event-router", "memory",
+                "metrics-engine", "runtime-security"]
+STAGED = tuple(STAGED_NAMES)
+
+
+def _built() -> list[str]:
+    """Every component with a build/components/NAME.files (staged for the image build)."""
+    return sorted(p.name.removesuffix(".files")
+                  for p in (REPO_ROOT / "build" / "components").glob("*.files"))
 
 
 def _stage(tmp_path: Path, commit: str, skip: str | None = None,
@@ -307,6 +319,8 @@ def test_every_listed_component_is_staged():
 
 def test_check_staged_accepts_the_locked_commit(tmp_path):
     got = mz.check_staged(staged=_stage(tmp_path, _locked_commit()))
+    assert [g["name"] for g in got] == _built() and "metrics-engine" in _built()
+    assert [(g["name"], g["commit"]) for g in got] == [(n, _locked_commit(n)) for n in STAGED]
     assert got == [{"name": n, "ref": g["ref"], "commit": _locked_commit(n)}
                    for n, g in zip(STAGED_NAMES, got)]
     assert len(got) == len(STAGED_NAMES)
@@ -538,8 +552,8 @@ VENDOR = {"postgres": "pg/pg:16@sha256:" + "1" * 64, "qdrant": "q/q:1@sha256:" +
           "valkey": "v/v:8@sha256:" + "3" * 64}
 # Plan Revision 8: event-router builds the python-services image; a2a-gateway stands for a
 # second container of the same image (no build: key), measured on its own row.
-SERVICES = ("a2a-gateway", "event-router", "front", "init", "postgres", "qdrant", "valkey",
-            "workspace")
+SERVICES = ("a2a-gateway", "event-router", "front", "init", "memory", "postgres", "qdrant",
+            "valkey", "workspace")
 
 
 def config_for(env: dict) -> dict:
@@ -609,7 +623,8 @@ def assert_touched_only_its_own(docker: FakeDocker) -> None:
             assert call[call.index("-p") + 1] == PROJECT, call
 
 
-BUILD_SECONDS = {"init": 61.5, "event-router": 80.0, "workspace": 50.0, "front": 186.5}
+BUILD_SECONDS = {"init": 61.5, "event-router": 80.0, "memory": 120.0, "workspace": 50.0,
+                 "front": 186.5}
 
 
 def test_a_full_run_records_every_number_and_removes_what_it_built(fake, tmp_path):
@@ -640,14 +655,14 @@ def test_a_full_run_records_every_number_and_removes_what_it_built(fake, tmp_pat
     ram = result["idle_ram"]
     assert ram["not_running"] == ["init"]
     # One row per running container (plan Revision 8), each with its image.
-    assert sorted(ram["containers"]) == ["a2a-gateway", "event-router", "front", "postgres",
-                                         "qdrant", "valkey", "workspace"]
+    assert sorted(ram["containers"]) == ["a2a-gateway", "event-router", "front", "memory",
+                                         "postgres", "qdrant", "valkey", "workspace"]
     assert ram["images"] == {"a2a-gateway": "python-services", "event-router": "python-services",
-                             "front": "front", "postgres": "postgres", "qdrant": "qdrant",
-                             "valkey": "valkey", "workspace": "workspace"}
+                             "front": "front", "memory": "node-services", "postgres": "postgres",
+                             "qdrant": "qdrant", "valkey": "valkey", "workspace": "workspace"}
     assert ram["target_bytes"] == 8 * 10 ** 9
     assert len(ram["samples_bytes"]) == 3
-    assert ram["total"]["median_bytes"] == sum((10 + i) * MiB for i in range(7))
+    assert ram["total"]["median_bytes"] == sum((10 + i) * MiB for i in range(8))
     assert result["machine"]["docker"]["cpus"] == 8
     assert result["machine"]["host"]["cpu_model"] == "Apple M-test"
     # Builds ran one at a time, in order, without cache.
@@ -661,8 +676,10 @@ def test_a_full_run_records_every_number_and_removes_what_it_built(fake, tmp_pat
     assert md == mz.render_markdown(result)
     assert "| a2a-gateway | python-services | native |" in md
     assert "| event-router | python-services | native |" in md
+    assert "| memory | node-services | native |" in md
     assert "| Start to ready (s) | native | 18.0 |" in md
-    assert "| own images, total | own | | native |" in md and "| 378.0 |" in md
+    # The cold build seconds: 61.5 + 80.0 + 120.0 + 50.0 + 186.5 = 498.0 (memory added 120.0).
+    assert "| own images, total | own | | native |" in md and "| 498.0 |" in md
     # Neither output names the daemon's host, a home directory or a user.
     for text in (out_json.read_text(), md):
         assert "private-daemon-host" not in text
@@ -748,7 +765,7 @@ def test_a_build_that_times_out_fails_and_still_cleans_up(fake, tmp_path, capsys
     assert not out_json.exists()
     assert len(downs(docker)) == 1
     assert removed(docker) == [own_refs()["init"], own_refs()["python-services"],
-                               own_refs()["workspace"]]
+                               own_refs()["node-services"], own_refs()["workspace"]]
     assert not any(r.endswith(":" + TAG) for r in docker.images)
     assert_touched_only_its_own(docker)
 

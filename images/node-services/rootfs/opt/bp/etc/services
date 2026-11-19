@@ -1,0 +1,11 @@
+# The services of the -node-services image and their uids: "<service> <uid>"
+# (plan Revision 8, call 2). Each service runs in its own container, as its own user,
+# uid = gid; the image creates every user from this table and its build fails when a
+# service directory under /opt/bp/services has no row here, or a row has no directory.
+# compose.yaml gives each container `user: "<uid>:<uid>"` from the same row, and
+# tests/unit/test_compose_config.py pins the two equal and every uid distinct. The 7500
+# range is this image's; no uid here may equal a secret group (7001-7016) or a
+# -python-services uid (7100 range).
+# Rows are added by each component task (step B of Revision 8): memory (the governance
+# HTTP, Task 2.2) 7500. 7501 is allocated to a later Node service (plan Revision 8, call 2).
+memory 7500

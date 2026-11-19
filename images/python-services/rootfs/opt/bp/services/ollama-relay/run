@@ -1,0 +1,8 @@
+#!/bin/sh
+# ollama-relay: memory's and memory-dashboard's relay to the user's Ollama on
+# 127.0.0.1:11434, started (and restarted) by stack-gateway, the entrypoint of its own
+# container (plan Revision 8, call 1; Task 2.2, M10; its own container since the merge of
+# Milestone 3). It mounts no secret and reads one variable, BP_OLLAMA_URL, which compose
+# passes to this container only; empty, the relay is off. See /opt/bp/libexec/ollama-relay.
+exec 2>&1
+exec /opt/bp/libexec/ollama-relay
