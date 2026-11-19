@@ -365,3 +365,12 @@ The review passed. These Low findings stay open:
 - **Low (tests).** The exemption from "every service of up waits for init" is a hard-coded name set (`CREDENTIAL_FREE = {"egress"}`). It does not inspect the service. Today it is safe because egress's environment and mounts are pinned exactly elsewhere.
 - **Low (tests).** No committed mutant shows that an egress with a volume is flagged again.
 - **Low (tests).** The go-back test makes no claim either way about whether egress is running. This is intended under the owner's ruling of 2026-11-20.
+
+### From the review of Task 8.2's merge-train merge (fd2541d, pull request 49)
+
+The review passed. Its Low findings are recorded here, at the top of the stack, so that pull request 49's tested head stays unchanged:
+
+- **Low.** The backup table's reason for not saving `approval-decisions` assumes the workspace's side of Task 5.2, which this build does not have yet. Today only bphome, init and doctor mount that volume. The reviewer checked `home/bphome/approvals.py` and found not saving it sound: decisions are bound to their request's id and hash.
+- **Low.** Restore checks that only the volumes it saves are empty. A `none` volume such as `approval-decisions` (also `valkey-data` and `state`) is not checked, so old decisions can sit beside a restored `bphome-data`. They cannot take effect again. docs/backup.md says "all volumes empty".
+- **Low (tests, pre-existing).** `tests/unit/test_backup_table.py` still skips rows with no target, and the init, workspace and backup rows. A service whose row is `none -` and that writes `work`, `secrets` or `backups` is not caught there.
+- **Low (docs, pre-existing).** The comment on the `backups` volume in compose.yaml says init mounts it read-only. Init does not; doctor does.
