@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shlex
 import subprocess
 import uuid
 
@@ -363,7 +364,12 @@ def test_the_secret_rewrite_runs_and_redacts():
     rewrite = run_image("7400:7400", managed_commands()["secret-output"], stdin=data)
     command = json.loads(rewrite.stdout)["hookSpecificOutput"]["updatedInput"]["command"]
     token = "1234567890:" + "A" * 35
+    # run_image's own /bin/sh -c reads this line first: the rewrite goes to bash in single
+    # quotes (shlex.quote), as one word, so that sh expands nothing of it. In json.dumps's
+    # double quotes sh expanded "${PIPESTATUS[0]}" itself and failed, "bad substitution"
+    # (container suite m38-s44): a fault of this test, not of the product, where Claude Code's
+    # Bash tool hands the rewritten command to bash.
     proc = run_image("7400:7400", f"mkdir -p /tmp/w && echo 'BOT={token}' > /tmp/w/.env && "
-                     f"exec bash -c {json.dumps(command)}")
+                     f"exec bash -c {shlex.quote(command)}")
     assert proc.returncode == 0, proc.stderr
     assert token.encode() not in proc.stdout and b"<redacted:" in proc.stdout, proc.stdout

@@ -213,11 +213,16 @@ RUN install -d -o 7401 -g 7401 -m 0750 /opt/claude-code \
  && ln -s /opt/claude-code/current/claude /usr/local/bin/claude
 
 # The terminal's two volumes (slice S9): claude-config at /data/claude (CLAUDE_CONFIG_DIR) and
-# workspace-home at /home/bp, each with its owner and mode in volume-owners (7400:7400 0700),
-# so a fresh volume takes them whichever container mounts it first. Both stay empty here (the
-# settings search below covers /home and /data).
+# workspace-home at /home/bp, each with its owner and mode in volume-owners (7400:7400 0700).
+# init mounts both first (the terminal waits for it) and its image pre-creates their mount
+# points with that owner and mode, so a fresh volume takes them from init. /home/bp is made
+# here, empty, as bp's home. /data/claude is not in this image (container suite m38-s44): a
+# layer entry named claude is what the "no Claude Code in an image layer" test refuses, and a
+# fresh volume mounted there first took the image's 7400-owned directory, which a root
+# container with CAP_CHOWN alone may not chmod. Docker makes the mount point when it mounts
+# the volume. (The settings search below covers /home and /data.)
 RUN install -d -o 0 -g 0 -m 0755 /data \
- && install -d -o 7400 -g 7400 -m 0700 /data/claude /home/bp
+ && install -d -o 7400 -g 7400 -m 0700 /home/bp
 
 # The pin is the image's and nobody else's: root 0644, a regular file, not a link, and the
 # installer's own reader accepts it for this architecture, so an image with a lock the
@@ -364,17 +369,16 @@ RUN set -eu; t=/opt/bp/libexec/ttyd; \
 # --- end of Task 4.4's block ------------------------------------------------------------------
 
 # No Claude Code in the image: no regular file named claude anywhere, and the one entry of
-# that name is the link above (besides /data/claude, the terminal's empty mount point, which
-# must be exactly that: a directory, bp's, 0700, empty). Nothing under /opt/bp or /usr is
-# writable by the image's users (not by owner, group or world), so neither the exporter, the
-# terminal nor the installer can change a program the others run.
+# that name is the link above. /data/claude, the claude-config volume's mount point, is not in
+# the image at all (no exception for it: Docker makes it at mount time). Nothing under /opt/bp
+# or /usr is writable by the image's users (not by owner, group or world), so neither the
+# exporter, the terminal nor the installer can change a program the others run.
 RUN set -eu; \
-    [ -d /data/claude ] && [ ! -L /data/claude ] \
-      && [ "$(stat -c '%u:%g:%a' /data/claude)" = "7400:7400:700" ] \
-      && [ -z "$(ls -A /data/claude)" ] \
-      || { echo "/data/claude is not bp's empty 0700 mount point" >&2; exit 1; }; \
-    found=$(find / -xdev -name claude -not -path '/proc/*' -not -path '/sys/*' \
-      -not -path /data/claude) \
+    if [ -e /data/claude ] || [ -L /data/claude ]; then \
+      echo "/data/claude is in the image: the claude-config volume's mount point must not be" >&2; \
+      exit 1; \
+    fi; \
+    found=$(find / -xdev -name claude -not -path '/proc/*' -not -path '/sys/*') \
       || { echo "the claude search failed" >&2; exit 1; }; \
     [ "$found" = /usr/local/bin/claude ] && [ -L /usr/local/bin/claude ] \
       && [ "$(readlink /usr/local/bin/claude)" = /opt/claude-code/current/claude ] \

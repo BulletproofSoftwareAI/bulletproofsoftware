@@ -142,9 +142,17 @@ WORKSPACE_VERDICT = ("import http.client as h; c = h.HTTPConnection('workspace',
 
 def expected_amber(config: dict) -> dict[str, str]:
     """The lights a test stack of CONFIG shows amber by design, with their reasons' start:
-    the terminal's, when claude-install is scaled to 0 (EXPECTED_AMBER); none otherwise."""
+    the terminal's (EXPECTED_AMBER) when no installer run precedes it, that is when
+    claude-install is scaled to 0 (compose.test.yaml) or the terminal does not wait for
+    claude-install to complete (compose.egress-fixtures.yaml, whose claude-install is a paused
+    caller that never installs: container suite m38-s44); none otherwise."""
     services = config.get("services", {})
-    if "workspace" in services and (services.get("claude-install") or {}).get("scale") == 0:
+    if "workspace" not in services:
+        return {}
+    installer = services.get("claude-install") or {}
+    waits = ((services["workspace"].get("depends_on") or {}).get("claude-install") or {}).get(
+        "condition") == "service_completed_successfully"
+    if installer.get("scale") == 0 or not waits:
         return dict(EXPECTED_AMBER)
     return {}
 

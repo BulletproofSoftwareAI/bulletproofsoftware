@@ -16,8 +16,9 @@ The -workspace image gains what the terminal and the installer need, and no Clau
 The build fails if any regular file named claude is in the image, or if anything under
 /opt/bp or /usr is writable by 7300, 7400 or 7401. The entrypoint is the gateway, as the
 exporter's uid 7300 (slice S8). Slice S9 (Task 4.4) adds the terminal's service,
-rootfs/opt/bp/services/workspace (tests/unit/test_workspace_terminal.py), and its two mount
-points, /data/claude and /home/bp (7400:7400 0700).
+rootfs/opt/bp/services/workspace (tests/unit/test_workspace_terminal.py), and bp's home
+/home/bp (7400:7400 0700); the claude-config volume's mount point /data/claude is not in the
+image (container suite m38-s44).
 """
 
 from __future__ import annotations
@@ -217,18 +218,28 @@ def test_the_terminal_server_runs_only_as_the_workspace_service():
 
 
 def test_the_terminal_s_mount_points_are_bp_s_and_empty():
-    """Slice S9: /data/claude (claude-config) and /home/bp (workspace-home) with their
-    volume-owners rows (7400:7400 0700), made before the build's settings search and its
-    "nothing named claude" check, which requires /data/claude to be bp's empty 0700 directory."""
+    """Slice S9: /home/bp (workspace-home) with its volume-owners row (7400:7400 0700), made
+    before the build's settings search. /data/claude (claude-config) is NOT in the image
+    (container suite m38-s44): a layer entry named claude fails the layer test, and a fresh
+    volume took the image directory's 7400 owner, which a root container with CAP_CHOWN alone
+    could not chmod. init's image makes the volume's owner and mode (volume-owners), and the
+    build's "nothing named claude" check refuses the directory, with no exception for it."""
     text = re.sub(r"\\\n", " ", dockerfile())
     assert "install -d -o 0 -g 0 -m 0755 /data" in text
-    assert "install -d -o 7400 -g 7400 -m 0700 /data/claude /home/bp" in text
+    assert "install -d -o 7400 -g 7400 -m 0700 /home/bp" in text
+    made = [r for r in runs() if "install -d" in r and "/data/claude" in r]
+    assert made == [], made
+    assert not re.search(r"(mkdir|install|COPY|ADD|ln)[^\n]*/data/claude", text), \
+        "something in the Dockerfile makes /data/claude"
     step = next(r for r in runs() if "-name claude" in r)
-    assert "-not -path /data/claude" in step
-    assert "\"7400:7400:700\"" in step and '[ -z "$(ls -A /data/claude)" ]' in step
-    made = next(i for i, r in enumerate(runs()) if "/data/claude /home/bp" in r)
+    assert "-not -path /data/claude" not in step
+    assert "[ -e /data/claude ] || [ -L /data/claude ]" in step and "exit 1" in step
+    home = next(i for i, r in enumerate(runs()) if "-m 0700 /home/bp" in r)
     searched = next(i for i, r in enumerate(runs()) if "for top in /home /root /data /work" in r)
-    assert made < searched < runs().index(step)
+    assert home < searched < runs().index(step)
+    owners = (REPO_ROOT / "images" / "init" / "rootfs" / "opt" / "bp" / "etc" /
+              "volume-owners").read_text().splitlines()
+    assert "claude-config 7400 7400 0700" in owners
 
 
 def test_the_entrypoint_is_the_gateway_as_the_exporter_s_user():

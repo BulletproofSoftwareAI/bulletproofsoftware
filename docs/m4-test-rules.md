@@ -1888,3 +1888,36 @@ merged without a conflict (their merge base is 6e6aabc, Task 4.3's S7 commit): l
 change to the program (the light goes amber, not red, when it fails, as `services/workspace/run`
 does it) and to the container test (the image read from project-state, S8) are kept beside
 PR 44's review 1 fixes and its stack-overflow refusal. The container tests were not run.
+
+## Container suite m38-s44 (7538b7d, 2026-11-20): causes and fixes
+
+Lane 1's run of the container suite on Task 4.4's 7538b7d gave 14 failed, 245 passed and 4
+errors (`workspace/logs/m38-s44-container.log`); #38's run on 4922955, 4.4's base before,
+passed all 244, so each comes from 4.4's own changes. The fixes are on the local trial branch
+`trial/4.4` (merged into `trial/4.5` and `trial/4.9`), checked offline only: no container ran
+for them.
+
+| Test | Cause | Fix | Loosened? |
+|---|---|---|---|
+| `test_workspace_egress.py`, 9 tests (TimeoutExpired after 900 s in `up -d`) | Task 4.4 has `workspace` wait for `claude-install: service_completed_successfully`; `compose.egress-fixtures.yaml` scales `claude-install` back to 1 as a paused caller that never completes, so `up -d` waited for it until the limit. The harness's `up_args` puts the verb first (`up -d --no-build --pull never`, the logged argv): not the "--profile read as the verb" fault. | The fixture file overrides `workspace.depends_on` with `!override` to init alone, with a comment; `compose_harness.expected_amber` also counts a terminal that does not wait for `claude-install` to complete as amber by design (no installer run precedes it, as with the scale of 0), else `wait_healthy` would expect a green terminal in the fixture stack. New offline test `test_the_egress_fixtures_terminal_waits_for_init_only` renders both models. | No. The product's wait is unchanged (the shipped render still has it, and the test pins it), and the terminal's amber is still checked with its exact reason from its own gateway. |
+| `test_memory.py::test_memory_stays_red_until_a_killed_setup_has_completed`, `::test_memory_refuses_placeholder` | A whole test stack already answers 503 (the terminal is amber by design, `healthz_answer(18)`), so `wait_for(... == 503)` passed at once, before the home app had collected memory's red light; the next assertion read the stale answer. | Both wait for the exact answer, `healthz_answer(18, ("memory",))`. The first test's loop asserts that exact answer on every read, one clause (review 44-m38, Low 3: `status != 200` could not fail). | No. Stricter: the loop now fails on 200, on the whole stack's answer and on any other light going red. |
+| `test_project_band.py::test_home_cannot_read_work` | `c.endswith("/opt/bp/libexec/stack-gateway")` also matched docker-init's line, `/sbin/docker-init -- /opt/bp/libexec/stack-gateway` (`init: true`), so it counted 2. | Exactly one of each whole line: the docker-init line, `/usr/bin/python3 -I /opt/bp/libexec/stack-gateway` and `/usr/bin/python3 -I /opt/bp/libexec/bp-project-state`; and the suffix counts are exactly 2 and 1, so no other spelling of a gateway or exporter passes. | No. Stricter: whole lines, and docker-init is now checked too. |
+| `test_workspace_guards.py::test_the_secret_rewrite_runs_and_redacts` ("/bin/sh: bad substitution") | The test put the rewrite in `json.dumps`'s double quotes inside `run_image`'s outer `/bin/sh -c`, so that sh expanded `"${PIPESTATUS[0]}"` before bash saw it. | `shlex.quote`. No product file runs the rewrite: the guard builds it, `bp-guard-run` relays its answer byte for byte, and the managed settings register only `bp-guard-run`; Claude Code's Bash tool runs it (the managed `SHELL=/bin/sh` is not bash or zsh, so its auto-detection searches for zsh, then bash; this file, "The hook shell's variables"). | No. |
+| `test_workspace_settings.py`, 4 errors at setup ("chmod: /data/claude: Operation not permitted"); `test_workspace_claude_install.py::test_claude_code_not_in_image_layers` ("a file named claude is in an image layer: ['data/claude']") | `images/workspace/Dockerfile` made `/data/claude` (7400:7400 0700): a fresh volume mounted there took that owner, which root with CAP_CHOWN alone may not chmod, and the layer holds an entry named `claude`. | The image no longer makes `/data/claude` (`/data` root 0755 and `/home/bp` stay). The claude-config volume's owner and mode come from init (volume-owners `claude-config 7400 7400 0700`, init mounts it first); Docker makes the mount point. The build check now fails when `/data/claude` exists, and the "nothing named claude" search has no exception. `test_workspace_image.py` pins that; `test_compose_config.py`'s `test_the_terminal_volumes_are_bp_s_alone_and_both_images_premake_them` is now `..._and_init_premakes_them` and pins that the image makes `/home/bp` and not `/data/claude`. | No. The layer test is unchanged, with no exception for any name `claude`; the build check is stricter. |
+| Comments (none failed) | `bp-guard-run` said the guards were at governance v0.3.6, `home/bphome/approvals.py` (and its unit test's docstring) said 0.3.7; the pin is 0.3.8 (45de049). | 0.3.8; the three guards and `redact-secrets.py` are unchanged since v0.3.6 and `web_approval.py` since v0.3.7 (`git diff` of the governance tags). | No: comments only. |
+
+What else assumes `/data/claude` in the bare image: nothing that runs without its volume. The
+run script, `data/check`, `bp-claude-seed` and `bp-claude-plugins` name it only as
+`CLAUDE_CONFIG_DIR` or a path inside it, and compose always mounts claude-config there.
+`test_workspace_settings.py` mounts its test volume there (and its prep's chmod is now on a
+volume root that root owns); `test_workspace_plugins.py` mounts a tmpfs there;
+`test_terminal.py` uses the stack. Unverified until a container run: that Docker makes the
+missing mount point in those `--read-only` runs.
+
+Found, not fixed here (governance's, lane 5): the pinned secret-output guard
+(45de049, `guards/secret_output_guard.py`, the same since 0.3.4) rewrites a command as
+`{ CMD` + newline + `; } 2>&1 | python3 .../redact-secrets.py ; exit "${PIPESTATUS[0]}"`.
+bash refuses a line that starts with `;` ("syntax error near unexpected token `;'", bash 3.2
+and Homebrew bash 5.3.15, offline; zsh accepts it). So with the quoting fixed,
+`test_the_secret_rewrite_runs_and_redacts` is expected to fail next on bash's syntax error,
+and in the terminal every command the guard rewrites would fail the same way.

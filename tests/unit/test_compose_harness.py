@@ -171,10 +171,15 @@ def test_a_service_scaled_to_zero_must_have_no_container():
                               "volumes": CONFIG["volumes"]}, rows) == ["installer: no container"]
 
 
-def terminal_config(installer_scale):
+def terminal_config(installer_scale, waits=True):
+    """WAITS: the terminal waits for claude-install to complete, as compose.yaml has it."""
+    after = {"init": {"condition": "service_completed_successfully"}}
+    if waits:
+        after["claude-install"] = {"condition": "service_completed_successfully"}
     return {"services": {**CONFIG["services"],
                          "claude-install": {"scale": installer_scale, "restart": "no"},
-                         "workspace": {"healthcheck": {"test": ["CMD", "x"]}}},
+                         "workspace": {"healthcheck": {"test": ["CMD", "x"]},
+                                       "depends_on": after}},
             "volumes": CONFIG["volumes"]}
 
 
@@ -188,6 +193,10 @@ def test_the_terminal_without_claude_code_is_the_one_light_amber_by_design():
     scaled = terminal_config(0)
     assert ch.expected_amber(scaled) == {"workspace": "workspace: Claude Code is not installed ("}
     assert ch.expected_amber(terminal_config(1)) == {}
+    # Container suite m38-s44: the egress fixtures' paused claude-install never completes, so
+    # the terminal waits for init only and starts without Claude Code: amber by design too.
+    assert ch.expected_amber(terminal_config(1, waits=False)) == ch.EXPECTED_AMBER
+    assert ch.expected_amber(terminal_config(0, waits=False)) == ch.EXPECTED_AMBER
     for health in ("starting", "unhealthy"):
         assert ch.stack_problems(scaled, rows + [_row("workspace", "running", health)]) == []
     problems = ch.stack_problems(scaled, rows + [_row("workspace", "running", "healthy")])
@@ -226,6 +235,33 @@ def test_the_test_override_makes_the_terminal_amber_by_design():
         text=True, timeout=120, check=True).stdout)
     assert ch.expected_amber(cfg) == ch.EXPECTED_AMBER
     assert ch.SERVICE_COMMANDS["workspace"].startswith("/opt/bp/libexec/ttyd -i 127.0.0.1 ")
+
+
+def render(*files: str) -> dict:
+    args = ["docker", "compose", "--env-file", "dev.env"]
+    for name in files:
+        args += ["-f", name]
+    return json.loads(subprocess.run([*args, "config", "--format", "json"], cwd=REPO_ROOT,
+                                     capture_output=True, text=True, timeout=120,
+                                     check=True).stdout)
+
+
+def test_the_egress_fixtures_terminal_waits_for_init_only():
+    """Container suite m38-s44: compose.yaml has the terminal wait for claude-install to
+    complete; the egress fixtures scale claude-install back to 1 as a paused caller that never
+    completes, so their file overrides the terminal's depends_on to init alone (else `up -d`
+    waits until the harness's limit), and the harness then expects the terminal amber. The
+    shipped model alone keeps the wait and expects no light amber."""
+    shipped = render("compose.yaml")
+    assert shipped["services"]["workspace"]["depends_on"]["claude-install"]["condition"] == \
+        "service_completed_successfully"
+    assert ch.expected_amber(shipped) == {}
+    fixtures = render("compose.yaml", "compose.test.yaml", "compose.egress-fixtures.yaml")
+    assert sorted(fixtures["services"]["workspace"]["depends_on"]) == ["init"]
+    assert fixtures["services"]["workspace"]["depends_on"]["init"]["condition"] == \
+        "service_completed_successfully"
+    assert fixtures["services"]["claude-install"]["scale"] == 1
+    assert ch.expected_amber(fixtures) == ch.EXPECTED_AMBER
 
 
 def test_stack_problems_empty_config():
