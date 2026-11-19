@@ -109,7 +109,8 @@ def decide(stack, rid: str, item: dict[str, str], decision: str) -> None:
         "/approvals/decide",
         {"csrf": item["csrf"], "id": rid, "sha": item["sha"], "decision": decision},
         f"{SESSION_COOKIE}={stack.session}")
-    assert (status, dict(headers).get("Location")) == (303, "/approvals"), (status, page[-500:])
+    # Not the page: a refused decision renders /approvals again, with its form token.
+    assert (status, dict(headers).get("Location")) == (303, "/approvals"), status
 
 
 def audit_lines(stack) -> list[str]:
@@ -124,12 +125,14 @@ def run_round(stack, decision: str) -> tuple[dict, str]:
     before = set(pending(stack))
     hook = Hook(stack, marker)
     rid, item = wait_listed(stack, hook, before)
-    assert item["tool"] == TOOL, item
-    assert re.fullmatch(r"[0-9a-f]{64}", item["sha"]), item
+    # Messages name the tool and the hash only: never the form token or the item's markup.
+    assert item["tool"] == TOOL, item["tool"]
+    assert re.fullmatch(r"[0-9a-f]{64}", item["sha"]), item["sha"]
     assert item["csrf"], "the page offered no decision form"
     assert hook.running(), "the hook stopped waiting before the decision"
     decide(stack, rid, item, decision)
     answer = hook.answer()
+    # The home app's side: it stops listing a request once its decision file exists.
     assert rid not in pending(stack), "a decided request is still listed"
     lines = [ln for ln in audit_lines(stack) if f"id={rid}" in ln]
     assert any(f"approval-{decision} id={rid} by=" in ln for ln in lines), lines
@@ -142,16 +145,19 @@ def test_approve_unblocks_hook(stack):
     answer, rid = run_round(stack, "approve")
     decision = answer.get("hookSpecificOutput", {}).get("permissionDecision")
     assert decision != "deny", answer
-    assert answer.get("systemMessage"), answer
+    # This request, released by this decision (governance approval_gates.py and
+    # guards/web_approval.py: "released (approved in the web home by <admin>)").
+    assert (f"approval request {rid[:8]} released (approved in the web home by "
+            in answer.get("systemMessage", "")), answer
 
 
 def test_deny_blocks_hook(stack):
     """Deny on /approvals: the waiting hook denies the send at once, and says so."""
-    started = time.monotonic()
     answer, rid = run_round(stack, "deny")
     out = answer.get("hookSpecificOutput", {})
     assert out.get("permissionDecision") == "deny", answer
     assert out.get("permissionDecisionReason"), answer
-    assert answer.get("systemMessage"), answer
-    # Answered on the decision, not by running into the hook's own time limit.
-    assert time.monotonic() - started < 300, time.monotonic() - started
+    # This request, refused by this decision, not by the hook's own time limit or an
+    # early refusal (the same notice, "not released (denied in the web home by <admin>)").
+    assert (f"approval request {rid[:8]} not released (denied in the web home by "
+            in answer.get("systemMessage", "")), answer
