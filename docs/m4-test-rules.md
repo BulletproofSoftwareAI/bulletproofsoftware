@@ -1168,3 +1168,14 @@ milestones' rules met, the rule below changed, and nothing else did.
 | `tests/unit/test_bphome.py::test_every_service_has_a_light` | a one-shot in `UNWAITED_ONE_SHOTS` (claude-install) is waited for by nothing; no health check key | every one-shot is waited for to complete; the health check absent or disabled (memory-setup) | both: claude-install is waited for by nothing, every other one-shot is waited for to complete, and none runs a health check | |
 | Light counts (the unit tests of bphome; the container tests of the home page, the gate, first start and the gateways) | 10 of the stack (`/healthz`), 11 on the page | 16 of the stack, 17 on the page | 17 of the stack, 18 on the page | One light per long-running container plus first-start; Ollama is outside the stack. After firststart is killed, egress stays healthy (it waits for nothing): 14 of 17. |
 | The goldens | | | regenerated with `regen.py --i-reviewed-the-diff` | Read structurally against both parents: every service equals the side that changed it, except egress's `user` (7110) and init's mounts (the union, 13); the networks `agent` and `install` and the `claude-code` volume from the head, Milestone 2's four volumes from main. |
+
+### Static audit of tests/container/ after the merge (stale expectations, from the product)
+
+| Expectation | Before | After | The product line it follows |
+|---|---|---|---|
+| `test_memory.py:379`, `test_metrics_engine.py:550` `/healthz` | `15 of 16` | `16 of 17` | `home/bphome/lights.py`: 17 stack lights (Milestone 2's 16 plus egress) |
+| `test_docs_portal.py:50`, `test_runtime_security.py:44` `LIGHTS` | 16 | 17 | the same |
+| `test_event_router.py:370` `SHIPPED_LIGHTS` | without egress | plus `egress` | `lights.py`'s `LightSpec("egress", ...)`; the page shows every light |
+| `test_workspace_egress.py::test_existing_containers_gained_no_route_to_egress` | event-router, a2a-gateway, workspace; the docstring: only the front door shares edge | plus runtime-security, metrics-engine, compliance, docs-portal, memory, memory-dashboard; the docstring names the Ollama relay | compose: those six are on `internal` only; `ollama-relay: networks: [edge, internal]` |
+
+Checked and not stale: every `(allowed: ...)` text equals its service's merged `BP_GATEWAY_ALLOW` (none changed); `SERVICE_COMMANDS` names every row of the services table; each container's own `/secrets` listing (Milestone 4 added no secret directory); the network names (`internal`, `work`, `edge`, `install`, `agent`, unchanged); the workspace tests' literals.

@@ -368,7 +368,7 @@ QUIET_WINDOW_S = 65
 # and the Ollama relay's (its own container since the merge of Milestone 3). The page's
 # seventeenth, ollama, is not a stack light and /healthz does not count it.
 SHIPPED_LIGHTS = {"first-start", "postgres", "qdrant", "valkey", "event-router", "a2a-gateway",
-                  "runtime-security", "metrics-engine", "compliance", "docs-portal", "memory",
+                  "egress", "runtime-security", "metrics-engine", "compliance", "docs-portal", "memory",
                   "memory-dashboard", "ollama-relay", "workspace", "bphome", "front"}
 ANY_LIGHT = re.compile(r'<li class="light" data-light="([a-z0-9-]+)" data-state="([a-z]+)">')
 # The app's own log format (app/main.py: "%(asctime)s %(levelname)s %(name)s %(message)s").
