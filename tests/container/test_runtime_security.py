@@ -40,8 +40,9 @@ UID = "7102"
 # a2a-gateway, metrics-engine, docs-portal, compliance, memory and memory-dashboard
 # (8 + 3 + 1 + 2), 14.
 # Milestone 3, slice S1 added bphome's and the merge of Milestone 3 the Ollama relay's
-# (its own container): 16. The user's Ollama light is not a stack light.
-LIGHTS = 16
+# (its own container): 16; Task 4.10 egress's (the merge of main into the M4 head): 17.
+# The user's Ollama light is not a stack light.
+LIGHTS = 17
 API = "/api/runtime-security"
 DASHBOARD = f"{API}/api/security/dashboard"
 JSON = {"Content-Type": "application/json"}
@@ -122,7 +123,9 @@ def services_report(stack) -> tuple[int, dict]:
 def test_runtime_security_not_503_after_setup(stack):
     """Plan Task 2.8's test: after first start the control API is configured (its admin
     token is set, so nothing answers 503), anonymous requests get 401, and the token
-    from the secret helper opens it, in either header the service documents."""
+    from the secret helper opens it, in either header the service documents. Since the
+    owner's ruling of 2026-11-19 the route asks for the admin's session first: without one,
+    with the token or not, /health and the API are the sign-in gate's 302 /login."""
     stack.wait_healthy()
     status, body = stack.http(f"{API}/health")
     assert status == 200, body
@@ -134,6 +137,11 @@ def test_runtime_security_not_503_after_setup(stack):
     status, body = stack.http(DASHBOARD)
     assert status == 401, (status, body)
     token = secret(stack, "admin-token")
+    for headers in ({}, {"X-Security-Token": token}, {"Authorization": f"Bearer {token}"}):
+        for path in (f"{API}/health", DASHBOARD, f"{API}/"):
+            status, got, body = stack.fetch("GET", path, headers, session=False)
+            assert (status, dict(got).get("Location"), body) == (302, "/login", ""), \
+                (path, sorted(headers), status)
     for headers in ({"X-Security-Token": token}, {"Authorization": f"Bearer {token}"}):
         status, body = stack.request("GET", DASHBOARD, headers)
         assert status == 200, (status, body[:200])

@@ -46,8 +46,9 @@ GROUPS = {"7015", "7300"}
 # added docs-portal's (with 2.7's a2a-gateway, 2.5's metrics-engine, 2.8's runtime-security,
 # 2.3's compliance and Task 2.2's memory and memory-dashboard: 8 + 3 + 1 + 2 = 14).
 # Milestone 3, slice S1 added bphome's and the merge of Milestone 3 the Ollama relay's
-# (its own container): 16. The user's Ollama light is not a stack light.
-LIGHTS = 16
+# (its own container): 16; Task 4.10 egress's (the merge of main into the M4 head): 17.
+# The user's Ollama light is not a stack light.
+LIGHTS = 17
 README = b"# Demo project\n\nHello from **the work folder**.\n"
 GUIDE = b"# Guide\n\n<script>alert(1)</script>\n\n[click](javascript:alert(1))\n"
 SEED = "set -eu; mkdir -p /work/demo-project/docs; cat > /work/demo-project/{name}"
@@ -142,8 +143,17 @@ def test_docs_portal_health(stack):
 
 
 def test_docs_portal_requires_token(stack):
+    """A session without the portal's token is the portal's 401, and with it 200. Since the
+    owner's ruling of 2026-11-19 the route asks for the admin's session first: without one,
+    with the token or not, the portal and its /healthz are the sign-in gate's 302 /login."""
     stack.wait_healthy()
     token = portal_token(stack)
+    for headers in ({}, {"X-Docs-Token": token}, {"Authorization": f"Bearer {token}"}):
+        for path in ("/api/docs-portal/", "/api/docs-portal/healthz",
+                     "/api/docs-portal/p/demo-project/d/README.md"):
+            status, got, body = stack.fetch("GET", path, headers, session=False)
+            assert (status, dict(got).get("Location"), body) == (302, "/login", ""), \
+                (path, sorted(headers), status)
     for headers in ({}, {"X-Docs-Token": "x" * 43}, {"Authorization": "Bearer " + "x" * 43}):
         status, body = stack.request("GET", "/api/docs-portal/", headers)
         assert status == 401, f"{sorted(headers)}: {status} {body[:200]}"

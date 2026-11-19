@@ -1,0 +1,82 @@
+[
+  {
+    "id": "bulletproof-orchestrator@bulletproof",
+    "version": "0.2.13",
+    "scope": "user",
+    "enabled": true,
+    "installPath": "/data/claude/plugins/cache/bulletproof/bulletproof-orchestrator/0.2.13",
+    "readFromFolder": "/opt/bp/claude-seed/marketplace/plugins/bulletproof-orchestrator",
+    "folderVersion": "0.2.13",
+    "installedAt": "2026-11-18T08:01:31.645Z",
+    "lastUpdated": "2026-11-18T08:01:31.645Z",
+    "projectEnabled": false
+  },
+  {
+    "id": "conductor-dev@bulletproof",
+    "version": "1.2.10",
+    "scope": "user",
+    "enabled": true,
+    "installPath": "/data/claude/plugins/cache/bulletproof/conductor-dev/1.2.10",
+    "readFromFolder": "/opt/bp/claude-seed/marketplace/plugins/conductor-dev",
+    "folderVersion": "1.2.10",
+    "installedAt": "2026-11-18T08:01:31.262Z",
+    "lastUpdated": "2026-11-18T08:01:31.262Z",
+    "projectEnabled": false
+  },
+  {
+    "id": "conductor-kernel@bulletproof",
+    "version": "0.2.10",
+    "scope": "user",
+    "enabled": true,
+    "installPath": "/data/claude/plugins/cache/bulletproof/conductor-kernel/0.2.10",
+    "readFromFolder": "/opt/bp/claude-seed/marketplace/plugins/conductor-kernel",
+    "folderVersion": "0.2.10",
+    "installedAt": "2026-11-18T08:01:31.130Z",
+    "lastUpdated": "2026-11-18T08:01:31.130Z",
+    "projectEnabled": false
+  },
+  {
+    "id": "context-guard@bulletproof",
+    "version": "3.8.3",
+    "scope": "user",
+    "enabled": true,
+    "installPath": "/data/claude/plugins/cache/bulletproof/context-guard/3.8.3",
+    "readFromFolder": "/opt/bp/claude-seed/marketplace/plugins/context-guard",
+    "folderVersion": "3.8.3",
+    "installedAt": "2026-11-18T08:01:31.386Z",
+    "lastUpdated": "2026-11-18T08:01:31.386Z",
+    "mcpServers": {
+      "context-budget": {
+        "command": "python3",
+        "args": [
+          "${CLAUDE_PLUGIN_ROOT}/mcp/server.py"
+        ]
+      }
+    },
+    "projectEnabled": false
+  },
+  {
+    "id": "governance@bulletproof",
+    "version": "0.3.6",
+    "scope": "user",
+    "enabled": true,
+    "installPath": "/data/claude/plugins/cache/bulletproof/governance/0.3.6",
+    "readFromFolder": "/opt/bp/claude-seed/marketplace/plugins/governance",
+    "folderVersion": "0.3.6",
+    "installedAt": "2026-11-18T08:01:31.525Z",
+    "lastUpdated": "2026-11-18T08:01:31.525Z",
+    "projectEnabled": false
+  },
+  {
+    "id": "validation-gate@bulletproof",
+    "version": "0.3.12",
+    "scope": "user",
+    "enabled": true,
+    "installPath": "/data/claude/plugins/cache/bulletproof/validation-gate/0.3.12",
+    "readFromFolder": "/opt/bp/claude-seed/marketplace/plugins/validation-gate",
+    "folderVersion": "0.3.12",
+    "installedAt": "2026-11-18T08:01:31.756Z",
+    "lastUpdated": "2026-11-18T08:01:31.756Z",
+    "projectEnabled": false
+  }
+]

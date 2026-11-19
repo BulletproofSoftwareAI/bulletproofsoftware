@@ -1,0 +1,1 @@
+✘ Failed to install plugin "nonexistent-zz@bulletproof": Plugin "nonexistent-zz" not found in marketplace "bulletproof". Your local copy may be out of date — try `claude plugin marketplace update bulletproof`.

@@ -91,14 +91,19 @@ def test_the_variables_match_compose_yaml():
     # firststart (Task 2.1, spec call 1) runs the init image, so BP_INIT_IMAGE is read a
     # second time, by the service right after init. Plan Revision 8: the -python-services
     # image is read once, in the x-python-service anchor (before the services) that every
-    # Python service container merges. No other variable is ever shared.
+    # Python service container merges. Task 4.1 (M4 slice S3): claude-install runs the
+    # -workspace image, so BP_WORKSPACE_IMAGE is read a second time, by the service right after
+    # workspace. No other variable is ever shared.
     assert lines == [f"image: ${{{var}:?{COMPOSE_MESSAGE}}}"
                      for var in ("BP_PYTHON_SERVICES_IMAGE", "BP_NODE_SERVICES_IMAGE",
                                  "BP_INIT_IMAGE", "BP_INIT_IMAGE", "BP_WORKSPACE_IMAGE",
-                                 "BP_FRONT_IMAGE")]
+                                 "BP_WORKSPACE_IMAGE", "BP_FRONT_IMAGE")]
     firststart = text.split("\n  firststart:\n", 1)[1].split("\n  postgres:\n", 1)[0]
     assert f"image: ${{BP_INIT_IMAGE:?{COMPOSE_MESSAGE}}}" in firststart
     assert "build:" not in firststart
+    installer = text.split("\n  claude-install:\n", 1)[1].split("\n  front:\n", 1)[0]
+    assert f"image: ${{BP_WORKSPACE_IMAGE:?{COMPOSE_MESSAGE}}}" in installer
+    assert "build:" not in installer
     anchor = text.split("\nx-python-service: &python-service\n", 1)[1].split("\nservices:\n", 1)[0]
     assert f"image: ${{BP_PYTHON_SERVICES_IMAGE:?{COMPOSE_MESSAGE}}}" in anchor
     assert "build:" not in anchor

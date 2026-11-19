@@ -9,7 +9,11 @@
 #                                    # node-services, browser, init
 #   build      = "build/components/<name>.sh"   # optional; added by the task that creates the script
 #
+#   [tools.<name>]                   # third-party tools pinned outside the images (Task 4.1);
+#                                    # checked by build/check_tools_lock.py, see its table below
+#
 # Verify: python3 build/fetch_components.py --verify-only   ->  "all 17 commits resolve"
+#         python3 build/check_tools_lock.py                 ->  "claude-code <version> ... cooled"
 #
 # Each component is locked to its release tag's commit. Where a repo's main is ahead of its tag
 # (post-release CI, docs and dependency commits), main's SHA at lock time is recorded in a comment.
@@ -87,6 +91,7 @@ repo = "BulletproofSoftwareAI/bulletproof-governance-plugin"
 tag = "governance--v0.3.6"
 commit = "bb6a65dc16bdf7c68a5fcd04c00baf9570989287"
 containers = ["workspace"]
+build = "build/components/governance.sh"
 
 [components.markdown-for-agents]
 # main is at the tag commit
@@ -150,3 +155,49 @@ repo = "BulletproofSoftwareAI/bulletproof-validation-gate"
 tag = "validation-gate--v0.3.12"
 commit = "b2a0d3902461c820dc8ab0605061b89bb29f61a2"
 containers = ["workspace"]
+
+# --- Third-party tools ----------------------------------------------------------------------
+#
+# Claude Code (Task 4.1): the binary the claude-install one-shot downloads at first start
+# (never in an image), by version, URL, SHA-256 and size for each Linux glibc architecture.
+# Values are copied from Anthropic's release manifest, committed byte for byte with its
+# detached signature at build/claude-code/2.1.317/ (manifest.json, manifest.json.sig) and the
+# release key at build/claude-code/claude-code.asc (fingerprint 31DD DE24 DDFA B679 F42D 7BD2
+# BAA9 29FF 1A7E CACE, as code.claude.com/docs/en/setup documents it). On 2026-11-17 the
+# signature verified with that key (gpg VALIDSIG, signature created 2026-11-02T22:42:14Z), and
+# both binaries were downloaded and hashed: linux-x64 and linux-arm64 equal the manifest's
+# checksum and size. Nothing was executed.
+#
+# published: no Anthropic page documents a publication date (m4-s0 facts, claim 7), so the
+# date is the latest of four sources, all on 2026-11-02. Each one is a record of the release,
+# not an Anthropic-documented publication date:
+#   - registry.npmjs.org, @anthropic-ai/claude-code time["2.1.317"]: 2026-11-02T23:57:53Z
+#     (the latest; the package pulls the same native binary)
+#   - Last-Modified of manifest.json on downloads.claude.ai: 2026-11-02T23:50:01Z
+#     (linux-x64/claude 23:49:56Z, linux-arm64/claude 23:49:44Z)
+#   - the manifest's own buildDate (undocumented field): 2026-11-02T22:39:48Z
+#   - the detached signature's creation time: 2026-11-02T22:42:14Z
+# pinned 2026-11-17 (UTC): 2.1.317 is the newest release published at least 14 full days
+# before it (2.1.318 is dated 2026-11-03 by every source). npm's "stable" tag was 2.1.311 and
+# "latest" 2.1.326 on that day.
+# license: LicenseRef-Anthropic-Proprietary. The package's LICENSE.md reads "(c) Anthropic PBC.
+# All rights reserved. Use is subject to the Legal Agreements outlined here:
+# https://code.claude.com/docs/en/legal-and-compliance." The stack downloads Anthropic's own
+# artifact from Anthropic's host at first start; it redistributes nothing.
+[tools.claude-code]
+version = "2.1.317"
+published = "2026-11-02"
+pinned = "2026-11-17"
+rule = "cooled"
+license = "LicenseRef-Anthropic-Proprietary"
+source = "https://downloads.claude.ai/claude-code-releases/2.1.317/manifest.json"
+
+[tools.claude-code.files.amd64]
+url = "https://downloads.claude.ai/claude-code-releases/2.1.317/linux-x64/claude"
+sha256 = "eb224419e344575faa4a1f39b290b649425a10cd5ee2ef1d003480cd9ae57eb0"
+size = 331362672
+
+[tools.claude-code.files.arm64]
+url = "https://downloads.claude.ai/claude-code-releases/2.1.317/linux-arm64/claude"
+sha256 = "563a0d60ad0c223d9415768210997acb0f7134ea51dc3c238e88bc2e18ddeefa"
+size = 331212056

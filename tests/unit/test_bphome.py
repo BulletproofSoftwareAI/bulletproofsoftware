@@ -51,7 +51,14 @@ EXEMPT = {"init": "one-shot: it runs once at start and exits; it has no service 
           # Task 2.2, M6. Its outcome is memory's light: memory's check runs the initialiser's
           # --check for both stores, so it stays red until the setup has completed (M7).
           "memory-setup": "one-shot: it sets up memory's stores once at start and exits; it has "
-                          "no service to light"}
+                          "no service to light",
+          # Task 4.1 (M4 slice S3): the Claude Code installer. Its outcome shows on the
+          # terminal's light (slice S9), which checks the installed version; until then
+          # `docker compose logs claude-install` says what it did.
+          "claude-install": "one-shot: it installs Claude Code once per release and exits; it has "
+                            "no service to light"}
+# One-shots nothing waits for yet, and the slice whose service will (Task 4.1: the terminal).
+UNWAITED_ONE_SHOTS = {"claude-install": "S9, the terminal"}
 # Lights that are not a container (plan Revision 8, step A): first-start is green only when
 # every store step the init image ships has its marker on the state volume, so /healthz is
 # never 200 on a half-initialised stack, even when the front door is started by hand.
@@ -99,7 +106,7 @@ def fake_sources() -> dict[str, Fake]:
     return {"first-start": Fake(("first-start",)), "postgres": Fake(("postgres",)),
             "qdrant": Fake(("qdrant",)),
             "valkey": Fake(("valkey",)), "event-router": Fake(("event-router",)),
-            "a2a-gateway": Fake(("a2a-gateway",)),
+            "a2a-gateway": Fake(("a2a-gateway",)), "egress": Fake(("egress",)),
             "runtime-security": Fake(("runtime-security",)),
             "metrics-engine": Fake(("metrics-engine",)),
             "compliance": Fake(("compliance",)),
@@ -237,22 +244,30 @@ def expected_lights() -> set[str]:
 
 def test_every_service_has_a_light(home):
     services = compose_services()
-    # The exemption is a rule about one-shots, not a free pass: each must be one. Every
-    # container waits for init to complete; since Task 3.1 nothing built so far waits for
+    # The exemption is a rule about one-shots, not a free pass: each must be one. A one-shot
+    # never restarts and has no health check. Since Task 3.1 nothing built so far waits for
     # firststart (the home app shows its progress instead), so what makes it a one-shot is
     # that it is the init image's second run: restart "no", no health check, one command.
     # memory-setup (Task 2.2, M6), on the Node image, turns off the health check its anchor
     # carries (healthcheck: {disable: true}): no health check runs either way. Each one-shot
     # is still waited for to complete by some container (Milestone 2's rule; in the merged
-    # stack memory's containers wait for firststart and memory-setup, everyone for init).
+    # stack memory's containers wait for firststart and memory-setup, everyone for init),
+    # except one named in UNWAITED_ONE_SHOTS, which nothing may wait for, in any way.
     for name in EXEMPT:
         assert services[name].get("restart") == "no", name
         assert services[name].get("healthcheck", {"disable": True}) == {"disable": True}, name
-        assert any(d.get("condition") == "service_completed_successfully"
-                   for s in services.values() for k, d in (s.get("depends_on") or {}).items()
-                   if k == name), name
+        waits = [d.get("condition") for s in services.values()
+                 for k, d in (s.get("depends_on") or {}).items() if k == name]
+        if name in UNWAITED_ONE_SHOTS:
+            assert waits == [], (name, waits)
+        else:
+            assert "service_completed_successfully" in waits, (name, waits)
+    # Every container waits for init to complete, except egress, which needs nothing init
+    # writes (Task 4.10: no volume, no secret; DEPENDS in tests/unit/test_compose_config.py).
     assert all(s.get("depends_on", {}).get("init", {}).get("condition")
-               == "service_completed_successfully" for n, s in services.items() if n != "init")
+               == "service_completed_successfully"
+               for n, s in services.items() if n not in ("init", "egress"))
+    assert not services["egress"].get("depends_on")
     assert services["firststart"]["image"] == services["init"]["image"]
     assert services["firststart"]["command"] == ["stores"]
     assert set(NAMES) == expected_lights()
@@ -278,7 +293,7 @@ def test_checking_before_the_first_result(home):
     assert {v["state"] for v in lights.values()} == {"checking"}
     assert {v["word"] for v in lights.values()} == {"Checking"}
     page = client.get("/").text
-    assert "0 of 17 healthy" in page
+    assert "0 of 18 healthy" in page
 
 
 def test_no_stale_as_live(home):
@@ -298,7 +313,7 @@ def test_no_stale_as_live(home):
         assert "no result for 31 s" in light["reason"], light
         assert home_app.when(good_at) in light["body"], light
         assert "Healthy" not in light["body"]
-    assert "0 of 17 healthy" in page
+    assert "0 of 18 healthy" in page
     assert client.get("/healthz").status_code == 503
 
 
@@ -391,7 +406,7 @@ def test_amber_reads_degraded(home):
     run_round(collector)
     page = client.get("/").text
     assert lights_of(page)["valkey"]["word"] == "Degraded"
-    assert "16 of 17 healthy" in page
+    assert "17 of 18 healthy" in page
 
 
 # --- /healthz and /healthz/home (call 9; Milestone 3, slice S1) ---------------------------
@@ -406,14 +421,14 @@ def test_healthz_is_the_whole_stack_and_healthz_home_is_the_home_app(home):
     # Before the first round: nothing is known, so the stack is not green.
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text.splitlines()[0] == "healthz: 0 of 16 services healthy; not healthy: " + \
+    assert r.text.splitlines()[0] == "healthz: 0 of 17 services healthy; not healthy: " + \
         ", ".join(STACK_LIGHTS)
     collector.round_started_at = clock.t
     assert client.get("/healthz/home").status_code == 200
     assert client.get("/healthz/front").status_code == 404
     run_round(collector)
     r = client.get("/healthz")
-    assert (r.status_code, r.text) == (200, "healthz: ok: 16 of 16 services healthy\n")
+    assert (r.status_code, r.text) == (200, "healthz: ok: 17 of 17 services healthy\n")
     assert r.headers["content-type"].startswith("text/plain")
     fakes["valkey"].answer = {"valkey": Result("red", "valkey: PING did not answer PONG")}
     fakes["event-router"].answer = {"event-router": Result(
@@ -428,7 +443,7 @@ def test_healthz_is_the_whole_stack_and_healthz_home_is_the_home_app(home):
     assert r.status_code == 503
     # One line, names only (Milestone 3 spec, open call 10): the route is open, so the
     # reasons stay on the System page.
-    assert r.text == "healthz: 14 of 16 services healthy; not healthy: valkey, event-router\n"
+    assert r.text == "healthz: 15 of 17 services healthy; not healthy: valkey, event-router\n"
     assert "PING did not answer PONG" in htmllib.unescape(client.get("/system").text)
     # The home app's own check does not follow the other services...
     own = client.get("/healthz/home")
@@ -453,7 +468,7 @@ def test_healthz_is_not_200_until_first_start_is_complete(home):
     run_round(collector)
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text == "healthz: 15 of 16 services healthy; not healthy: first-start\n"
+    assert r.text == "healthz: 16 of 17 services healthy; not healthy: first-start\n"
     light = lights_of(client.get("/system").text)["first-start"]
     assert (light["state"], light["word"]) == ("red", "Down"), light
     assert f"Fix: {lights_module.BY_NAME['first-start'].fix}" in htmllib.unescape(light["body"])
@@ -470,7 +485,7 @@ def test_healthz_is_not_200_while_memory_s_setup_is_incomplete(home):
     run_round(collector)
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text == "healthz: 15 of 16 services healthy; not healthy: memory\n"
+    assert r.text == "healthz: 16 of 17 services healthy; not healthy: memory\n"
     assert reason not in r.text
     light = lights_of(client.get("/system").text)["memory"]
     assert (light["state"], light["word"], light["reason"]) == ("red", "Down", reason), light
@@ -1255,10 +1270,10 @@ def test_default_sources_cover_every_light(secrets_dir):
     covered = [n for s in sources for n in s.lights if n != "metrics-outcomes"]
     assert sorted(covered) == sorted(NAMES)
     assert {s.key for s in sources} == {"first-start", "postgres", "qdrant", "valkey",
-                                        "event-router", "a2a-gateway", "runtime-security",
-                                        "metrics-engine", "compliance", "docs-portal", "memory",
-                                        "memory-dashboard", "ollama-relay", "workspace",
-                                        "bphome", "front",
+                                        "event-router", "a2a-gateway", "egress",
+                                        "runtime-security", "metrics-engine", "compliance",
+                                        "docs-portal", "memory", "memory-dashboard",
+                                        "ollama-relay", "workspace", "bphome", "front",
                                         "ollama", "metrics-outcomes"}
     assert set(WORDS) == {"green", "amber", "red", "checking", "stale"}
 
@@ -1346,7 +1361,7 @@ def test_home_shows_runtime_security(home):
     assert lights["event-router"]["word"] == "Healthy"
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text.splitlines()[0] == ("healthz: 15 of 16 services healthy; not healthy: "
+    assert r.text.splitlines()[0] == ("healthz: 16 of 17 services healthy; not healthy: "
                                       "runtime-security")
     # One line, names only since Milestone 3 (open call 10): the reason is on System.
     assert "the admin token is not set" not in r.text

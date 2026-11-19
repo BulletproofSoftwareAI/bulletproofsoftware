@@ -131,6 +131,15 @@ PROGRAMS: dict[str, object] = {
     f"{PY}/libexec/ollama-relay": NO_CREDENTIAL,
     f"{PY}/services/ollama-relay/run": NO_CREDENTIAL,
     f"{PY}/services/ollama-relay/data/check": NO_CREDENTIAL,
+    # Milestone 4 (the merge of main 9c6f52f): egress holds no credential (no secrets
+    # directory, no secret group: compose); nor does claude-install; the workspace's plugin
+    # installer and guard runner read none (CREDENTIAL finds none in their code).
+    f"{PY}/libexec/egress-proxy": NO_CREDENTIAL,
+    f"{PY}/services/egress/run": NO_CREDENTIAL,
+    f"{PY}/services/egress/data/check": NO_CREDENTIAL,
+    f"{WORKSPACE}/libexec/bp-claude-install": NO_CREDENTIAL,
+    f"{WORKSPACE}/libexec/bp-claude-plugins": NO_CREDENTIAL,
+    f"{WORKSPACE}/libexec/bp-guard-run": NO_CREDENTIAL,
     f"{INIT}/bin/healthcheck": LOCAL,
     **{f"{INIT}/lib/firststart-stores/{step}.{kind}": via(f"{INIT}/bin/init", "an init step")
        for step in ("10-postgres-health-role", "20-qdrant-health-collection",

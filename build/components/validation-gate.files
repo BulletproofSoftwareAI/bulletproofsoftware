@@ -1,0 +1,23 @@
+# Paths of bulletproof-validation-gate that build/stage_component.py exports for the workspace image
+# (Task 4.2, M4 slice S5): the plugin as Claude Code loads it. Left out: tests/, media/ and
+# docs/media/ (images), .github/ and the repository's development files.
+.claude-plugin
+hooks
+completion_claim_gate.py
+subagent_completion_gate.py
+stop_chain.py
+config.example.json
+settings.snippet.json
+install.sh
+README.md
+CHANGELOG.md
+SECURITY.md
+LICENSE
+NOTICE
+docs/ADMINISTRATOR.md
+docs/bulletproof-validation-gate.cyclonedx.json
+docs/HOW-TO-USE.md
+docs/INSTALL.md
+docs/OVERVIEW.md
+docs/SBOM.md
+docs/scan

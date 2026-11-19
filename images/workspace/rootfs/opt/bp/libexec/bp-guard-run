@@ -1,0 +1,260 @@
+#!/usr/bin/python3 -I
+"""bp-guard-run: run one of governance's guards for Claude Code, closed on every failure
+(Task 4.8, M4 slice S6; spec open call N4, option a).
+
+Claude Code's managed settings (/etc/claude-code/managed-settings.json) register three
+PreToolUse hooks, one per guard, each with exactly this command (no `$`, no variable):
+
+  /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I -S -B \
+      /opt/bp/libexec/bp-guard-run <name>
+
+and "onFailure": "block". <name> is one of GUARDS below; it selects a root-owned copy in
+GUARD_DIR that the image build took from governance at its components.lock commit
+(build/managed_guards.py checks each copy's SHA-256 against the staged component). The
+terminal's user bp (7400) can write neither this program, the guards, their directory, nor the
+managed file, and no argument or variable can point this program at another script or another
+interpreter: the name is looked up in a constant table, and anything else is a refusal.
+
+What it does, for one hook call:
+  1. reads the hook input from stdin (at most MAX_INPUT_BYTES) and refuses anything that is
+     not one UTF-8 JSON object;
+  2. for destructive-action only: refuses a Bash command that carries the guard's own
+     override token, CONFIRMED_DESTRUCTIVE=1 (open call 3, option a: no override in the
+     shipped workspace; the guard's other override, the variable CLAUDE_CONFIRMED_DESTRUCTIVE,
+     cannot reach it because its environment is cleared);
+  3. checks that the guard is a regular file in a directory, both root's and writable by
+     nobody else;
+  4. runs `PYTHON -I -S -B -X utf8 -c RUNNER <guard> ALARM_S` with exactly GUARD_ENV as its
+     environment, "/" as its working directory, the input bytes unchanged on stdin, in its own
+     process group, killed after TIMEOUT_S. RUNNER first sets an alarm of ALARM_S seconds, so
+     the guard ends itself if Claude Code kills this program before it can. It then loads the
+     guard as a module and calls its main() without the guard's own `if __name__ ==
+     "__main__"` catch-all, so an exception in a guard is an exit 1 here instead of the silent
+     allow it is when the guard runs alone;
+  5. relays the guard's answer: exit 0 with nothing on stdout is "no decision" (two of the
+     three guards allow that way); exit 0 with one JSON object on stdout is relayed byte for
+     byte (a deny, or an allow, or the secret-output guard's rewritten command). Anything else
+     (output that is not one JSON object or is too large, any other exit status, a signal, a
+     timeout, a guard that cannot start) is a refusal.
+
+A refusal is exit 2 with one line on stderr, "bp-guard-run: <name>: blocked: <reason>": exit 2
+blocks a PreToolUse call whatever the hook's onFailure says, and Claude shows the line to the
+model (S0 facts, claim 12). The reasons are fixed texts; the input, which can hold a file's
+content, is never printed. When a guard itself exits 2 its own stderr is the reason, cut to
+MAX_REASON_CHARS. A failure of this program before it can answer (the interpreter missing, the
+program missing) is a hook that cannot start, which "onFailure": "block" turns into a refusal.
+
+Guards at governance--v0.3.6 (guards/README.md): destructive-action, matcher "" (every tool);
+credential-write, Write|Edit|MultiEdit|NotebookEdit; secret-output, Bash. Each is standard
+library Python; secret-output needs redact-secrets.py beside it, destructive-action uses
+text_masking.py beside it.
+"""
+
+import dataclasses
+import json
+import math
+import os
+import signal
+import stat
+import subprocess
+import sys
+
+PROG = "bp-guard-run"
+PYTHON = "/usr/bin/python3"
+GUARD_DIR = "/opt/bp/guards"
+OWNER_UID = 0
+GUARDS = {
+    "destructive-action": "destructive_action_guard.py",
+    "credential-write": "credential_write_guard.py",
+    "secret-output": "secret_output_guard.py",
+}
+GUARD_ENV = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
+# Tokens in a Bash command that make a guard let the command through, refused before the guard
+# runs (open call 3, option a).
+REFUSED_OVERRIDES = {"destructive-action": "CONFIRMED_DESTRUCTIVE=1"}
+TIMEOUT_S = 20.0
+REAP_S = 2.0
+# The guard's own limit, in whole seconds: this program's limit on it with both reaping waits,
+# rounded up (and below the managed hook timeout, 30). It ends the guard if Claude Code kills
+# this program first, since nothing else would: the guard is in its own process group.
+ALARM_S = math.ceil(TIMEOUT_S + 2 * REAP_S)
+MAX_INPUT_BYTES = 16 * 1024 * 1024
+MAX_OUTPUT_BYTES = 1024 * 1024
+MAX_REASON_CHARS = 2000
+BLOCK = 2
+# argv: [-c, <guard>, <alarm seconds>]; the alarm is taken off before the guard loads, so the
+# guard sees [-c, <guard>]. SIGALRM's default action is restored first, so an ignored SIGALRM
+# inherited from the caller cannot disarm it. Governance's guards set no signal handler and
+# start no process.
+RUNNER = (
+    "import importlib.util, signal, sys\n"
+    "signal.signal(signal.SIGALRM, signal.SIG_DFL)\n"
+    "signal.alarm(int(sys.argv.pop(2)))\n"
+    "spec = importlib.util.spec_from_file_location('bp_guard', sys.argv[1])\n"
+    "module = importlib.util.module_from_spec(spec)\n"
+    "sys.modules['bp_guard'] = module\n"
+    "spec.loader.exec_module(module)\n"
+    "module.main()\n"
+)
+
+
+@dataclasses.dataclass(frozen=True)
+class Settings:
+    """What the program uses. main() always uses the defaults (it reads no variable, and its
+    one argument only selects a row of GUARDS); tests construct other values."""
+    python: str = PYTHON
+    guard_dir: str = GUARD_DIR
+    owner: int = OWNER_UID
+    timeout: float = TIMEOUT_S
+    alarm: int = ALARM_S
+
+
+@dataclasses.dataclass(frozen=True)
+class Answer:
+    code: int
+    stdout: bytes = b""
+    stderr: str = ""
+
+
+def refuse(name: str, reason: str) -> Answer:
+    label = name if name in GUARDS else "unknown guard"
+    return Answer(BLOCK, b"", f"{PROG}: {label}: blocked: {reason}\n")
+
+
+def not_json(name: str) -> None:
+    """json's NaN, Infinity and -Infinity are not JSON (Claude Code's parser refuses them)."""
+    raise ValueError(f"{name} is not JSON")
+
+
+def one_json_object(data: bytes) -> object:
+    """The parsed object, or None if data is not exactly one UTF-8 JSON object."""
+    try:
+        value = json.loads(data.decode("utf-8"), parse_constant=not_json)
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def carries_override(name: str, payload: dict) -> bool:
+    """The guard's own test, read the guard's way: tool_name Bash and the token anywhere in
+    tool_input.command."""
+    token = REFUSED_OVERRIDES.get(name)
+    if token is None or payload.get("tool_name") != "Bash":
+        return False
+    tool_input = payload.get("tool_input")
+    command = tool_input.get("command") if isinstance(tool_input, dict) else None
+    return isinstance(command, str) and token in command
+
+
+def trusted(path: str, owner: int, want_dir: bool) -> bool:
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    kind_ok = stat.S_ISDIR(st.st_mode) if want_dir else stat.S_ISREG(st.st_mode)
+    return kind_ok and st.st_uid == owner and not stat.S_IMODE(st.st_mode) & 0o022
+
+
+def kill_group(proc: subprocess.Popen) -> None:
+    """Kill the guard and everything left in its process group."""
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except OSError:
+        pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+
+
+def reap(proc: subprocess.Popen) -> None:
+    """Collect a killed guard without waiting on a pipe a stray child still holds."""
+    try:
+        proc.communicate(timeout=REAP_S)
+    except subprocess.TimeoutExpired:
+        for pipe in (proc.stdin, proc.stdout, proc.stderr):
+            try:
+                if pipe is not None:
+                    pipe.close()
+            except OSError:
+                pass
+        try:
+            proc.wait(timeout=REAP_S)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def run(argv: list, data: bytes, settings: Settings = Settings()) -> Answer:
+    if len(argv) != 1 or argv[0] not in GUARDS:
+        return refuse("", "the hook command must name exactly one of the shipped guards")
+    name = argv[0]
+    if len(data) > MAX_INPUT_BYTES:
+        return refuse(name, f"the hook input is larger than {MAX_INPUT_BYTES} bytes")
+    payload = one_json_object(data)
+    if payload is None:
+        return refuse(name, "the hook input is not one JSON object")
+    if carries_override(name, payload):
+        return refuse(name, f"the override {REFUSED_OVERRIDES[name]} is not accepted in this "
+                            "workspace; a destructive command needs the operator to run it")
+    guard = os.path.join(settings.guard_dir, GUARDS[name])
+    if not trusted(settings.guard_dir, settings.owner, True) \
+            or not trusted(guard, settings.owner, False):
+        return refuse(name, "the guard is missing, or it or its directory is not root's and "
+                            "read-only")
+    try:
+        proc = subprocess.Popen(
+            [settings.python, "-I", "-S", "-B", "-X", "utf8", "-c", RUNNER, guard,
+             str(int(settings.alarm))],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env=dict(GUARD_ENV), cwd="/", close_fds=True, start_new_session=True)
+    except OSError:
+        return refuse(name, "the guard could not be started")
+    try:
+        out, err = proc.communicate(input=data, timeout=settings.timeout)
+    except subprocess.TimeoutExpired:
+        kill_group(proc)
+        reap(proc)
+        return refuse(name, f"the guard did not answer within {settings.timeout:g} seconds")
+    except BaseException:
+        kill_group(proc)
+        reap(proc)
+        raise
+    # A guard's own children must not outlive it.
+    kill_group(proc)
+    if proc.returncode < 0:
+        return refuse(name, f"the guard was killed by signal {-proc.returncode}")
+    if proc.returncode == BLOCK:
+        reason = " ".join(err.decode("utf-8", "replace").split())[:MAX_REASON_CHARS]
+        return refuse(name, f"the guard refused: {reason}" if reason else "the guard refused")
+    if proc.returncode != 0:
+        return refuse(name, f"the guard failed with exit status {proc.returncode}")
+    if len(out) > MAX_OUTPUT_BYTES:
+        return refuse(name, f"the guard's answer is larger than {MAX_OUTPUT_BYTES} bytes")
+    if out.strip() == b"":
+        return Answer(0)
+    if one_json_object(out) is None:
+        return refuse(name, "the guard's answer is not one JSON object")
+    return Answer(0, out)
+
+
+def main() -> int:
+    try:
+        data = sys.stdin.buffer.read(MAX_INPUT_BYTES + 1)
+        answer = run(sys.argv[1:], data)
+    except BaseException:
+        name = sys.argv[1] if len(sys.argv) == 2 else ""
+        answer = refuse(name, f"{PROG} failed")
+    try:
+        if answer.stdout:
+            sys.stdout.buffer.write(answer.stdout)
+            sys.stdout.buffer.flush()
+        if answer.stderr:
+            sys.stderr.write(answer.stderr)
+            sys.stderr.flush()
+    except BaseException:
+        return BLOCK
+    return answer.code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

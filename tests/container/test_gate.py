@@ -20,7 +20,12 @@ import uuid
 import pytest
 
 from compose_harness import HarnessError
+from test_a2a_gateway import gateway_key
+from test_compliance import summary_token
+from test_docs_portal import portal_token
 from test_event_router import JSON, event, router_token
+from test_metrics_engine import read_secret
+from test_runtime_security import secret as runtime_secret
 from test_first_start import (STEPS, STEPS_IN_ORDER, assert_closed, blocked_first_start,
                               container, step_words, wait_setup_page)
 from test_home import home_routes
@@ -37,6 +42,45 @@ ODD = ("/no-such-page", "//system", "/SYSTEM", "/%2Fsystem", "/system/", "/stati
        "/api/a2a-gateway/health", "/api/event-router")
 FORGED = {"X-Forwarded-Uri": "/static/x", "X-Forwarded-Method": "GET",
           "X-Bp-Client-Ip": "127.0.0.1", "Cookie": "bp_session=anything"}
+# The four signed-in service APIs (owner's ruling of 2026-11-19, "Sign-in on 4, keep 2"): the
+# service, then a method and path that its own token check leaves open (health, readiness,
+# the backfill route) or closes (its API), the spellings Caddy's matcher takes for them, and
+# paths that climb out of event-router's prefix into theirs (Caddy's matcher cleans "..",
+# encoded or not, so the signed-in route is the one that answers). The service is named,
+# not read from the path, so every pair is sent with that service's own token too.
+SIGNED_IN_APIS = (("runtime-security", "GET", "/api/runtime-security/health"),
+                  ("runtime-security", "GET", "/api/runtime-security/api/security/dashboard"),
+                  ("metrics-engine", "GET", "/api/metrics-engine/health"),
+                  ("metrics-engine", "GET", "/api/metrics-engine/api/outcomes?period=24h"),
+                  ("metrics-engine", "POST", "/api/metrics-engine/api/backfill/costs"),
+                  ("docs-portal", "GET", "/api/docs-portal/healthz"),
+                  ("docs-portal", "GET", "/api/docs-portal/"),
+                  ("compliance", "GET", "/api/compliance/readyz"),
+                  ("compliance", "GET", "/api/compliance/v1/summary"),
+                  ("runtime-security", "GET", "/API/Runtime-Security/health"),
+                  ("metrics-engine", "GET", "//api/metrics-engine/health"),
+                  ("docs-portal", "GET", "/api/docs-portal//healthz"),
+                  ("compliance", "GET", "/api/%63ompliance/readyz"),
+                  ("runtime-security", "GET", "/api/event-router/../runtime-security/health"),
+                  ("runtime-security", "GET",
+                   "/api/event-router/%2e%2e/runtime-security/health"),
+                  ("metrics-engine", "POST",
+                   "/api/event-router/../metrics-engine/api/backfill/costs"))
+# event-router's token-free routes, closed by Caddy: the paths, a trailing slash, other
+# cases, doubled slashes, encoded letters (Caddy's path matcher reads the decoded path) and
+# dot segments, plain or encoded, that land on them (the matcher cleans the path).
+ROUTER_CLOSED = ("/api/event-router/metrics", "/api/event-router/metrics/",
+                 "/api/event-router/metrics?format=json", "/api/event-router/static",
+                 "/api/event-router/static/", "/api/event-router/static/x",
+                 "/API/Event-Router/METRICS", "/api/event-router/Static/x",
+                 "/api/event-router//metrics", "//api/event-router/metrics",
+                 "/api/event-router//static/x", "/api/event-router/%6detrics",
+                 "/api/event-router/%6Detrics%2F", "/api/event-router%2Fmetrics",
+                 "/api/event-router/%73tatic/x", "/api/event-router/./metrics",
+                 "/api/event-router/x/../metrics", "/api/event-router/static/../metrics",
+                 "/api/event-router/static/%2e%2e/metrics",
+                 "/api/event-router/static/%2E%2E/metrics")
+CADDY_404 = (404, "Not found")
 
 
 def wait_open(stack, timeout_s: float = 60) -> None:
@@ -83,7 +127,7 @@ def test_all_paths_redirect_to_setup_before_complete(stack):
     assert "Not installed in this build" not in page and step_words(page) == {}
     assert '<form method="post" action="/setup" class="form">' in page
     assert 'http-equiv="refresh"' not in page
-    assert stack.http("/healthz") == (200, "healthz: ok: 16 of 16 services healthy\n")
+    assert stack.http("/healthz") == (200, "healthz: ok: 17 of 17 services healthy\n")
     assert stack.http("/static/bphome.css")[0] == 200
     assert stack.http("/healthz/front") == (200, "front: ok: caddy answers")
     for method in WRITE_METHODS:
@@ -163,7 +207,10 @@ def test_setup_shows_progress(stack_factory, tmp_path):
 def test_api_paths_closed_until_setup(stack):
     """Spec open call 16: before setup is complete the service API routes answer 503, with or
     without the service's own token or key (Caddy asks the home app's /auth/ready first and
-    relays nothing); after it, event-router answers its token as before."""
+    relays nothing); after it, event-router answers its token as before. The four signed-in
+    service APIs ask /auth/check (the owner's ruling of 2026-11-19), so before setup they
+    get its answer, 302 /setup, like every page; event-router's closed /metrics is 503 like
+    the rest of its route."""
     stack.wait_healthy(setup=False)
     token = router_token(stack)
     good = {**JSON, "Authorization": f"Bearer {token}"}
@@ -174,6 +221,12 @@ def test_api_paths_closed_until_setup(stack):
     assert stack.http("/api/event-router/health") == closed
     assert stack.request("GET", "/api/a2a-gateway/api/v1/agents", {"X-API-Key": "k" * 43}) == closed
     assert stack.http("/api/a2a-gateway/api/v1/agents") == closed
+    assert stack.http("/api/event-router/metrics") == closed
+    for _, method, target in SIGNED_IN_APIS:
+        for headers in ({}, {"Authorization": "Bearer " + "x" * 43}):
+            status, got, body = stack.raw(method, target, headers)
+            assert (status, got.get("location"), body) == (302, "/setup", ""), \
+                (method, target, status, body[:200])
     # Nothing reached event-router: its routing log has no such event once it is open.
     # (The service API needs setup to be complete, not a session: its own token is its key.)
     stack.complete_setup()
@@ -302,3 +355,56 @@ def test_home_enforces_the_gate_without_caddy(stack):
         assert (status, location, body) == (302, "/login", ""), (target, status, location)
     assert direct(stack, ("/auth/ready",))[0][1:3] == [204, None]
     assert direct(stack, ("/setup",))[0][1:3] == [303, "/login"]
+
+
+def test_four_service_apis_need_the_sign_in(stack):
+    """Codex audit run 1 of main (HIGH) and the owner's ruling of 2026-11-19, "Sign-in on 4,
+    keep 2". After setup, runtime-security, metrics-engine, docs-portal and compliance answer
+    a request without a session with the sign-in gate's 302 /login, as every signed-in path
+    does, whatever it carries: none of their health and readiness answers, and not
+    metrics-engine's open backfill route. The service's own token alone opens nothing (each
+    service file checks that a session without the token is the service's 401 and a session
+    with it is 200). event-router's /metrics and /static/* are Caddy's 404 in every spelling,
+    with the token and a session, so they are never relayed. The two token-only APIs still
+    answer their token with no session: event-router routes an event, a2a-gateway lists its
+    agents."""
+    stack.wait_healthy()
+    tokens = {"runtime-security": {"X-Security-Token": runtime_secret(stack, "admin-token")},
+              "metrics-engine": {"Authorization": "Bearer "
+                                 + read_secret(stack, "metrics-engine", "api-token")},
+              "docs-portal": {"X-Docs-Token": portal_token(stack)},
+              "compliance": {"Authorization": f"Bearer {summary_token(stack)}"}}
+    assert {service for service, _, _ in SIGNED_IN_APIS} == set(tokens)
+    for service, method, target in SIGNED_IN_APIS:
+        own = tokens[service]
+        assert own and all(own.values()), (service, target)
+        for headers in ({}, {"Cookie": "bp_session=anything"}, own, {**own, **FORGED}):
+            status, got, body = stack.raw(method, target, {**JSON, **headers})
+            assert (status, got.get("location"), body) == (302, "/login", ""), \
+                (method, target, sorted(headers), status, body[:200])
+            assert "set-cookie" not in got, (method, target)
+
+    token = router_token(stack)
+    good = {**JSON, "Authorization": f"Bearer {token}"}
+    for target in ROUTER_CLOSED:
+        for headers, session in (({}, False), (good, False), (good, True),
+                                 ({"X-Router-Token": token}, True)):
+            status, got, body = stack.raw("GET", target, headers, session=session)
+            assert (status, body) == CADDY_404, (target, sorted(headers), session, status,
+                                                 body[:200])
+    # The token-only APIs answer their token without a session, as before.
+    cid = f"bp-test-{uuid.uuid4().hex}"
+    status, _, body = stack.raw("POST", "/api/event-router/events/sync", good, body=event(cid))
+    assert status == 200 and json.loads(body)["status"] == "routed", (status, body[:300])
+    status, _, body = stack.raw("GET", f"/api/event-router/events?correlation_id={cid}",
+                                {"X-Router-Token": token})
+    assert status == 200 and json.loads(body)["count"] == 1, (status, body[:300])
+    assert stack.raw("POST", "/api/event-router/events/sync", JSON, body=event(cid))[0] == 401
+    status, _, body = stack.raw("GET", "/api/event-router/health")
+    assert status == 200 and json.loads(body)["status"] == "ok", (status, body[:300])
+    key = gateway_key(stack)
+    status, _, body = stack.raw("GET", "/api/a2a-gateway/api/v1/agents", {"X-API-Key": key})
+    assert (status, json.loads(body)) == (200, {"agents": [], "count": 0}), (status, body[:300])
+    assert stack.raw("GET", "/api/a2a-gateway/api/v1/agents")[0::2] == (401, "missing X-API-Key")
+    logs = stack.logs()
+    assert token not in logs and key not in logs, "a service token appears in the stack's logs"
