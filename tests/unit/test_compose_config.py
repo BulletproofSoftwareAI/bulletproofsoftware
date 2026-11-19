@@ -2247,9 +2247,10 @@ MUTANTS = [
      "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-archive\n",
      "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-archive\n"
      "    profiles: []\n    restart: unless-stopped\n", "writers"),
-    ("backups-written-by-a-service", "    networks: [edge, internal]\n",
+    # front (anchored on its Caddy comment: #39's ollama-relay is on edge and internal too).
+    ("backups-written-by-a-service", "    networks: [edge, internal]\n    # Caddy opens the port",
      "    networks: [edge, internal]\n    volumes:\n      - {type: volume, source: backups, "
-     "target: /backups}\n", "writers"),
+     "target: /backups}\n    # Caddy opens the port", "writers"),
 ]
 
 
