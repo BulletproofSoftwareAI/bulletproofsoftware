@@ -29,6 +29,7 @@ pytestmark = pytest.mark.container
 
 API = "/api/compliance"
 CADDY_404 = (404, "Not found")
+SECRET = "/opt/bp/lib/secret"
 PY = "/opt/bp/compliance/venv/bin/python3"
 LIGHT = re.compile(r'<li class="light" data-light="compliance" data-state="([a-z]+)">(.*?)</li>', re.S)
 SERVICE = "compliance"
@@ -119,6 +120,15 @@ def gateway_report(stack) -> dict:
     return report
 
 
+def summary_token(stack) -> str:
+    """bpcd's summary token, from the secret helper (read into this process only)."""
+    proc = stack.run("init", ["compliance", "summary-token"], entrypoint=SECRET)
+    assert proc.returncode == 0, "secret compliance summary-token failed (stderr withheld)"
+    token = proc.stdout.strip()
+    assert len(token) >= 43, "the compliance summary token is shorter than 43 characters"
+    return token
+
+
 def test_compliance_healthz(stack):
     """bpcd's own check is green through its gateway and says timestamping is off; the
     System page's Compliance light says the same; bpcd runs as 7104 on loopback only, with
@@ -148,7 +158,10 @@ def test_compliance_healthz(stack):
 def test_front_gives_bpcd_s_two_read_paths_and_nothing_else(stack):
     """Caddy's /api/compliance/ routes (Task 2.3 S4): readyz and the summary, GET and HEAD
     only, through compliance's own relay; the summary gate holds at the front door; every
-    other bpcd path, the ingest route and the portal included, is Caddy's 404."""
+    other bpcd path, the ingest route and the portal included, is Caddy's 404. Since the
+    owner's ruling of 2026-11-19 both paths ask for the admin's session first: without one,
+    with the summary token or not, they are the sign-in gate's 302 /login; with one, the
+    summary is bpcd's 401 without its token and its totals with it."""
     stack.wait_healthy()
     status, body = stack.http(f"{API}/readyz")
     assert status == 200, body[:300]
@@ -156,6 +169,17 @@ def test_front_gives_bpcd_s_two_read_paths_and_nothing_else(stack):
     assert (ready["ok"], ready["ledger"], ready["timestamping"]) == (True, "readable", "off")
     assert re.fullmatch(r"bulletproofsoftware\.local/[0-9a-f]{32}", ready["origin"])
     assert stack.http(f"{API}/v1/summary")[0] == 401
+    token = summary_token(stack)
+    status, body = stack.request("GET", f"{API}/v1/summary", {"Authorization": f"Bearer {token}"})
+    assert status == 200, (status, body[:300])
+    totals = json.loads(body)["totals"]
+    assert isinstance(totals["records"], int) and isinstance(totals["projects"], int), totals
+    for headers in ({}, {"Authorization": f"Bearer {token}"}):
+        for path in ("/readyz", "/v1/summary"):
+            status, got, body = stack.fetch("GET", f"{API}{path}", headers, session=False)
+            assert (status, dict(got).get("Location"), body) == (302, "/login", ""), \
+                (path, sorted(headers), status)
+    assert token not in stack.logs(), "the compliance summary token appears in the stack's logs"
     for method in ("POST", "PUT", "DELETE"):
         status, headers, _ = stack.fetch(method, f"{API}/readyz")
         assert status == 405, (method, status)

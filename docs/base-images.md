@@ -536,9 +536,15 @@ Found while wiring event-router v1.1.2 (commit `cde22489bbe70ec0f39c7068902a6b44
 the front door. They are the component's behaviour, so they go to its repository in Task 2.0
 together with the pydantic and pyyaml overrides.
 - **`/metrics` is public.** `app/main.py:849` lists it in `_PUBLIC_PATHS` with `/health`, so the
-  token check skips it. Through the front door it answers without a token at
-  `http://127.0.0.1:8080/api/event-router/metrics`. Publishing is loopback-only, so only this
-  machine reaches it, but any local process or browser page can read the counters.
+  token check skips it. Through the front door it answered without a token at
+  `http://127.0.0.1:8080/api/event-router/metrics`. Since the owner's ruling of 2026-11-19 (Codex
+  audit run 1 of main) the front door closes it: Caddy answers `/api/event-router/metrics` and
+  `/api/event-router/static/*` with its own 404, in any spelling its path matcher takes for them
+  and with or without the token, before the relay (`images/front/rootfs/etc/caddy/Caddyfile`,
+  `@router_closed`; `tests/container/test_gate.py::test_four_service_apis_need_the_sign_in`).
+  The component still serves `/metrics` without a token to whoever reaches its relay, which only
+  `front`, `bphome`, `a2a-gateway` and `metrics-engine` may (`BP_GATEWAY_ALLOW`); the upstream
+  fix is unchanged.
 - **The websocket accepts the token in the query string.** `app/main.py:1177` falls back to
   `?token=` on `/ws` when no header carries it. uvicorn's access log records the path with its
   query string (`uvicorn/protocols/websockets/websockets_impl.py:273`, `'%s - "WebSocket %s"
