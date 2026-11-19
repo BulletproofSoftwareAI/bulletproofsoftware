@@ -143,9 +143,10 @@ def test_terminal_requires_login(stack):
     assert (status, got.get("location")) == (302, "/login")
     # With the session: the page is the home app's, under its own policy.
     status, headers, body = stack.fetch("GET", "/terminal")
-    assert status == 200 and dict(headers)["content-security-policy"] == TERMINAL_CSP
+    # fetch keeps the header names as sent (Content-Security-Policy): compare them lower-cased.
+    assert status == 200 and {k.lower(): v for k, v in headers}["content-security-policy"] == TERMINAL_CSP
     assert '<script src="/static/terminal.js" defer></script>' in body
-    assert dict(stack.fetch("GET", "/system")[1])["content-security-policy"] == CSP
+    assert {k.lower(): v for k, v in stack.fetch("GET", "/system")[1]}["content-security-policy"] == CSP
 
 
 def test_terminal_runs_as_bp_in_work(stack):
@@ -204,9 +205,10 @@ def test_terminal_reachable_only_through_front(stack):
     for other in ("egress", "project-state", "event-router", "a2a-gateway"):
         out = stack.exec(other, ["python3", "-I", "-c", probe]).stdout.strip()
         assert out == "closed" or out.startswith("refused "), (other, out)
-    out = stack.exec("bphome", ["python3", "-I", "-c", probe]).stdout
-    assert out.startswith("HTTP/1.") and " 200 " in out.split("\r\n", 1)[0] + " ", out
-    assert out.split("\r\n\r\n", 1)[1].strip() == '{"token": ""}', out
+    # exec hands back text with plain newlines, so the reply's CRLF arrive as "\n".
+    out = stack.exec("bphome", ["python3", "-I", "-c", probe]).stdout.replace("\r\n", "\n")
+    assert out.startswith("HTTP/1.") and " 200 " in out.split("\n", 1)[0] + " ", out
+    assert "\n\n" in out and out.split("\n\n", 1)[1].strip() == '{"token": ""}', out
     ps = stack.compose("port", SERVICE, "8180", timeout_s=60)
     assert ps.returncode != 0 or not ps.stdout.strip(), ps.stdout
 
@@ -226,12 +228,16 @@ def test_terminal_relay_gets_no_cookie(stack):
     pids = stack.exec(SERVICE, ["sh", "-c", "pkill -STOP -f '^/opt/bp/libexec/ttyd ' ; "
                                 "pkill -KILL -f '^/opt/bp/libexec/ttyd '"], user="7400")
     assert pids.returncode in (0, 1), pids.stderr
-    stack.exec(SERVICE, ["sh", "-c", f"python3 -I -c {json.dumps(recorder)} >/tmp/rec.log 2>&1 &"],
-               user="7400")
+    # The code goes in as an argument ("$1"), not inside the shell string: in double quotes
+    # the shell keeps "\n" as two characters and Python would get one unparsable line.
+    started = stack.exec(SERVICE, ["sh", "-c", 'python3 -I -c "$1" >/tmp/rec.log 2>&1 &', "sh",
+                                   recorder], user="7400")
+    assert started.returncode == 0, started.stderr
     time.sleep(1)
     status, headers, conn = upgrade(stack, extra={"Authorization": "Bearer EXAMPLE-not-a-token"})
     seen = stack.exec(SERVICE, ["cat", "/tmp/seen-head"], user="7400").stdout
-    assert seen.startswith("GET /terminal/ws HTTP/1.1"), seen
+    rec_log = stack.exec(SERVICE, ["cat", "/tmp/rec.log"], user="7400").stdout
+    assert seen.startswith("GET /terminal/ws HTTP/1.1"), (seen, rec_log)
     lowered = seen.lower()
     assert "\ncookie:" not in lowered and "\nauthorization:" not in lowered, seen
     assert "set-cookie" not in headers, headers
@@ -247,7 +253,10 @@ def test_terminal_page_loads_nothing_outside(stack):
     status, headers, body = stack.fetch("GET", "/terminal")
     assert status == 200
     refs = re.findall(r'(?:src|href)="([^"]+)"', body)
-    assert all(r.startswith("/") and not r.startswith("//") for r in refs), refs
+    # Same-page anchors (base.html's skip link, "#main") load nothing; every other reference
+    # is a path on this origin.
+    assert all(r.startswith("#") or (r.startswith("/") and not r.startswith("//")) for r in refs), refs
+    assert any(r == "/static/terminal.js" for r in refs), refs
     for ref in ("/static/xterm/xterm.js", "/static/xterm/addon-fit.js", "/static/xterm/xterm.css",
                 "/static/terminal.js"):
         assert ref in refs, ref
@@ -265,7 +274,8 @@ def test_workspace_runs_one_child_under_the_gateway(stack):
                                 "$(tr '\\0' ' ' < $p/cmdline)\"; done"], user="7400")
     rows = [line.split(" ", 3) for line in proc.stdout.splitlines() if line.strip()]
     assert {uid for _, uid, _, _ in rows} == {"7400"}, rows
-    gateway = [r for r in rows if "/opt/bp/libexec/stack-gateway" in r[3]]
+    # The gateway itself, not docker-init, whose command line names it too.
+    gateway = [r for r in rows if r[3].startswith("/usr/bin/python3 -I /opt/bp/libexec/stack-gateway")]
     assert len(gateway) == 1, rows
     # The gateway is a child subreaper: a tmux server some earlier test started (ttyd's session
     # detaches it) is re-parented to it, so tmux rows are left out and the test does not depend
@@ -299,7 +309,10 @@ def test_workspace_reaches_front_only_as_an_unauthenticated_client(stack):
     rows = dict((line.split(" ", 1)[0], line.split(" ", 1)[1]) for line in proc.stdout.splitlines())
     for path in ("/", "/system", "/terminal", "/terminal/ws"):
         assert rows[path] == "302 /login", (path, rows)
-    assert not rows["/api/event-router/health"].startswith("200"), rows
+    # The event-router API is behind /auth/ready and event-router's own keys, not the session
+    # (Caddyfile, block 6), so from here it answers what it answers any client without one.
+    outside, _, _ = stack.raw("GET", "/api/event-router/health")
+    assert rows["/api/event-router/health"].split(" ", 1)[0] == str(outside), (rows, outside)
     # It holds no session to replay: nothing of the home app's data is mounted.
     mounts = stack.exec(SERVICE, ["cat", "/proc/self/mounts"], user="7400").stdout
     assert "/data/bphome" not in mounts and "/secrets" not in mounts, mounts
