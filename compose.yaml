@@ -521,6 +521,7 @@ services:
         bpinit: ./images/init/rootfs
         bpgateway: ./images/python-services/rootfs
         bpcomponents: ./.build/components
+      args: *build-args
     container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-memory
     user: "7500:7500"
     group_add: ["7009"]

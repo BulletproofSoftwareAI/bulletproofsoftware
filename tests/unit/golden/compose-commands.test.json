@@ -1475,6 +1475,9 @@
           "bpgateway": "images/python-services/rootfs",
           "bpinit": "images/init/rootfs"
         },
+        "args": {
+          "BP_VERSION": "0.0.0-dev"
+        },
         "context": "images/node-services",
         "dockerfile": "Dockerfile"
       },
