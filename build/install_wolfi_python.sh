@@ -2,9 +2,16 @@
 # install_wolfi_python.sh: install the role images' Python runtime from a lock.
 #
 # Usage (as root, in a Dockerfile RUN on the Wolfi base):
-#   install_wolfi_python.sh LOCKFILE
+#   install_wolfi_python.sh LOCKFILE [LOCKFILE...]
 #
-# LOCKFILE is build/wolfi-python.lock. Its first non-comment line is the
+# The first LOCKFILE is build/wolfi-python.lock, the runtime every role image
+# carries. A role that needs more packages names its own lock after it
+# (-python-services: build/wolfi-weasyprint.lock, WeasyPrint's Pango and fonts,
+# Task 2.10; -node-services: build/wolfi-node.lock, Node 26, Task 2.2). Each lock follows every rule below on its own, under its own
+# cutoff; a package may be pinned in only one of them, python-3.14 among them,
+# and the installed set must be exactly their union.
+#
+# Each LOCKFILE's first non-comment line is the
 # cooldown cutoff, "cutoff=<YYYY-MM-DD>"; then one "<name>=<version> <rule>
 # built=<date> [fixes=<CVE,...> rebuild_of=<version>@<date>]" per line, blank and
 # # lines ignored. <rule> is "cooled" (built on or before the cutoff), or
@@ -31,7 +38,8 @@
 # if the index files changed during the install. It fails unless `apk info -v`
 # lists exactly the locked set: a package the lock does not name, or one at
 # another version, stops the build. Finally `python3 --version` must report the
-# locked Python 3.14. The index files `apk update` cached are removed.
+# locked Python 3.14 and, when a lock pins nodejs-26, `node --version` the locked
+# Node 26. The index files `apk update` cached are removed.
 #
 # Environment: BP_APK (default apk) names the apk binary and BP_APK_INDEX_DIR
 # (default /var/cache/apk) where `apk update` leaves APKINDEX.*.tar.gz; tests
@@ -95,18 +103,27 @@ check_rebuild() {
     die 2 "line $1: $2 rebuild_of $rb_ver is dated $rb_date, after the cutoff $cutoff: it is not a cooled build"
 }
 
-[ "$#" -eq 1 ] || die 2 "usage: install_wolfi_python.sh LOCKFILE"
-LOCK=$1
-{ [ -f "$LOCK" ] && [ -r "$LOCK" ]; } || die 2 "lock $LOCK is missing or unreadable"
+[ "$#" -ge 1 ] || die 2 "usage: install_wolfi_python.sh LOCKFILE [LOCKFILE...]"
+FIRST=$1
+LOCKS=$*
+for LOCK in "$@"; do
+  { [ -f "$LOCK" ] && [ -r "$LOCK" ]; } || die 2 "lock $LOCK is missing or unreadable"
+done
 
-cutoff=
-cutoff_n=
+cutoffs=
 pins=
 want=
 checks=
 python_pin=
+node_pin=
 count=0
 rebuilds=0
+# One pass per lock; `set --` below reuses the positional parameters, which the
+# for list has already expanded.
+for LOCK in "$@"; do
+cutoff=
+cutoff_n=
+lock_count=0
 lineno=0
 while IFS= read -r line || [ -n "$line" ]; do
   lineno=$((lineno + 1))
@@ -181,23 +198,32 @@ while IFS= read -r line || [ -n "$line" ]; do
   if [ "$name" = python-3.14 ]; then
     python_pin=$version
   fi
+  if [ "$name" = nodejs-26 ]; then
+    node_pin=$version
+  fi
   pins="$pins $pin"
   want="$want$name-$version$NL"
   checks="$checks$name=$version $built pin $rule$NL"
   count=$((count + 1))
+  lock_count=$((lock_count + 1))
 done < "$LOCK"
 
 [ -n "$cutoff" ] || die 2 "lock $LOCK has no cutoff line"
-[ "$count" -gt 0 ] || die 2 "lock $LOCK pins no package"
-[ -n "$python_pin" ] || die 2 "lock $LOCK does not pin python-3.14"
+[ "$lock_count" -gt 0 ] || die 2 "lock $LOCK pins no package"
+cutoffs="${cutoffs:+$cutoffs }$cutoff"
+done
+
+[ -n "$python_pin" ] || die 2 "lock $FIRST does not pin python-3.14"
 
 # The build's own time, for the cooldown.
 now=$(date -u +%s 2>/dev/null) || now=
 case $now in
   '' | *[!0-9]*) die 1 "cannot read the build time from date -u +%s (got '$now')" ;;
 esac
-[ "$(epoch_day "$cutoff")" -le $((now / 86400 - 14)) ] ||
-  die 2 "the cutoff $cutoff is less than 14 days before this build: the lock is not cooled yet"
+for cutoff in $cutoffs; do
+  [ "$(epoch_day "$cutoff")" -le $((now / 86400 - 14)) ] ||
+    die 2 "the cutoff $cutoff is less than 14 days before this build: the lock is not cooled yet"
+done
 
 # The signed index: fetched and verified by apk, then read for build times.
 "$APK" update >/dev/null || die 1 "apk update failed: no verified APKINDEX to check the lock against"
@@ -258,7 +284,7 @@ if [ -n "$problems" ]; then
   die 1 "the lock does not match the signed APKINDEX:$NL$problems"
 fi
 printf '%s: signed APKINDEX: %s pins and %s rebuild_of builds listed with the recorded build dates (cutoff %s)\n' \
-  "$PROG" "$count" "$rebuilds" "$cutoff"
+  "$PROG" "$count" "$rebuilds" "$(printf '%s' "$cutoffs" | sed 's/ /, /g')"
 
 # Install from the index just checked: keep a byte copy, let apk use its cache
 # (a year's --cache-max-age, so it never refreshes), then require the same files
@@ -269,7 +295,9 @@ cp "$INDEX_DIR"/APKINDEX.*.tar.gz "$tmp/index-copy/" || die 1 "cannot copy the c
 "$APK" add --cache-max-age 525600 $pins || die 1 "apk add failed"
 same=yes
 for f in "$INDEX_DIR"/APKINDEX.*.tar.gz; do
-  [ -f "$f" ] && [ -f "$tmp/index-copy/${f##*/}" ] && cmp -s "$f" "$tmp/index-copy/${f##*/}" || same=no
+  if ! { [ -f "$f" ] && [ -f "$tmp/index-copy/${f##*/}" ] && cmp -s "$f" "$tmp/index-copy/${f##*/}"; }; then
+    same=no
+  fi
 done
 for f in "$tmp/index-copy"/APKINDEX.*.tar.gz; do
   [ -f "$INDEX_DIR/${f##*/}" ] || same=no
@@ -283,11 +311,18 @@ want=$(printf '%s' "$want" | sort)
 if [ "$have" != "$want" ]; then
   extra=$(printf '%s\n' "$have" | grep -vxF "$want" || true)
   missing=$(printf '%s\n' "$want" | grep -vxF "$have" || true)
-  die 1 "installed packages differ from $LOCK; not in the lock: [${extra:-none}]; locked but not installed: [${missing:-none}]"
+  die 1 "installed packages differ from $LOCKS; not in the lock: [${extra:-none}]; locked but not installed: [${missing:-none}]"
 fi
 
 pyver=$(python3 --version 2>&1) || die 1 "python3 does not run: $pyver"
 upstream=${python_pin%%_*}
 upstream=${upstream%%-r*}
 [ "$pyver" = "Python $upstream" ] || die 1 "python3 reports '$pyver', lock pins $upstream"
-printf '%s: %s packages installed as locked; %s\n' "$PROG" "$count" "$pyver"
+runtimes=$pyver
+if [ -n "$node_pin" ]; then
+  nodever=$(node --version 2>&1) || die 1 "node does not run: $nodever"
+  upstream=${node_pin%%-r*}
+  [ "$nodever" = "v$upstream" ] || die 1 "node reports '$nodever', lock pins $upstream"
+  runtimes="$runtimes, node $nodever"
+fi
+printf '%s: %s packages installed as locked; %s\n' "$PROG" "$count" "$runtimes"

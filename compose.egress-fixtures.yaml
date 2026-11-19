@@ -30,7 +30,11 @@ x-fixture: &fixture
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
   init: true
-  restart: "no"
+  # Long-running, as the stack's long-running services: since the merge of Milestone 3 the
+  # harness counts a service with restart "no" as a one-shot that must have exited 0, so
+  # wait_healthy would wait out its time limit on a running fixture. One that crashes shows
+  # as restarting, which wait_healthy still reports.
+  restart: unless-stopped
   tmpfs:
     - /tmp
 
@@ -83,6 +87,21 @@ services:
     scale: 1
     init: true
     entrypoint: ["/usr/bin/python3", "-I", "-c", "import signal; signal.pause()"]
+    # Here a long-running caller, like the fixtures above: the shipped one-shot's restart "no"
+    # would make the harness wait for it to exit.
+    restart: unless-stopped
+
+  # The terminal waits for init only here. compose.yaml (Task 4.4) has it wait for
+  # claude-install to complete (service_completed_successfully); the paused caller above never
+  # completes, so `docker compose up -d` would wait for it until the harness's 900 s limit
+  # (container suite m38-s44, nine TimeoutExpired). !override replaces compose.yaml's whole
+  # mapping (a merge would keep the claude-install entry). Without an installer run the
+  # terminal starts without Claude Code, amber by design, as in compose.test.yaml's stack
+  # (compose_harness.expected_amber reads this depends_on).
+  workspace:
+    depends_on: !override
+      init:
+        condition: service_completed_successfully
 
   egress-stranger:
     <<: *caller

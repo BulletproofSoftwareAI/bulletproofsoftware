@@ -20,8 +20,8 @@ LC_ALL=C
 export LC_ALL
 
 PROG=10-postgres-health-role.check
-PYTHON=${BP_PG_PYTHON:-/opt/bp/venv/bin/python3}
-SCRIPT=${BP_PG_ROLE:-/opt/bp/lib/pg-health-role}
+PYTHON=/opt/bp/venv/bin/python3
+SCRIPT=/opt/bp/lib/pg-health-role
 
 die() {
   code=$1

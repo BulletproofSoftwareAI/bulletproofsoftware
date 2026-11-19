@@ -1,0 +1,141 @@
+#!/usr/bin/python3 -I
+"""memory-dashboard-serve: run memory's dashboard on 127.0.0.1:8092 (Task 2.2, M8).
+
+Started by /opt/bp/services/memory-dashboard/run, which stack-gateway runs as the container's
+own non-root user, memory-dashboard (7106). memory v1.1.20's packages/dashboard is installed
+under /opt/bp/memory-dashboard (build/components/memory-dashboard.sh) and started with its
+venv's Python as `uvicorn main:app`, one worker, stdin /dev/null.
+
+Four credentials, all from this container's one directory, /secrets/memory-dashboard:
+  - memory-dashboard session-secret: signs the session cookie (SESSION_SECRET). No one can
+    log in (DASHBOARD_PASS_HASH is not set, so every login is refused, and the front door
+    routes nothing to the dashboard's pages); a fixed key keeps a restart from changing it;
+  - memory-dashboard read-token: the read-only credential the home app presents on GET
+    /api/stats, /api/recent and /api/decisions (DASHBOARD_READ_TOKEN, file only);
+  - memory-dashboard memory-pg-password: init's copy of role memory's Postgres password,
+    for the memory pool (MEMPG_PASSWORD) and the decisions pool (DECISIONS_PG_PASSWORD),
+    both role memory on database memory: nothing queries the decisions pool, but /health
+    is "ok" only while it is connected, so it is pointed at the one database there is;
+  - memory-dashboard qdrant-token: the read-only Qdrant token first start derives from
+    Qdrant's key (lib/qdrant-token, global read access), never the key itself: in the
+    stack the dashboard only reads (its write routes need a session no one can get).
+Each is read first through /opt/bp/lib/secret (the stack's one reader and its placeholder
+list; it must also have its kind's shape), which stops the start when one is not usable,
+and is then handed to the dashboard only as <NAME>_FILE, the path the reader checked, all
+named in BPM_REQUIRED_VARS. The dashboard reads each file itself (memory's rule: no link, no
+mode for others, not a placeholder) and does not copy a value into its environment. No
+value is ever in an argv or an environment, so not in /proc/<pid>/environ.
+
+Fixed destinations (owner ruling): the interpreter, the app, the reader and every endpoint
+are constants, and the dashboard's Python gets an environment built only from them; nothing
+of this process's environment is passed on. So no proxy, resolver (LOCALDOMAIN, RES_OPTIONS,
+HOSTALIASES), PYTHON*, PG*, UVICORN_* or dashboard endpoint variable (CONFIG_PATH,
+QDRANT_URL, MEMPG_HOST, MEMGRAPH_HOST, N8N_HEALTH_URL...) reaches it, and the reader runs
+with PATH alone. The constants:
+  - uvicorn binds ENDPOINT, 127.0.0.1:8092, the one destination data/check sends the read
+    token to; the gateway relays :8180 to it, for front only. No proxy headers are trusted;
+  - Qdrant http://qdrant:6333; Postgres postgres:5432, role and database memory (step
+    30-memory-postgres) for both pools (the dashboard sends each credential only to the
+    hosts its own rule allows: qdrant, postgres);
+  - Ollama http://ollama-relay:8180, the Ollama relay's own container (M10; front until
+    the merge of Milestone 3), the stack's only way out to it;
+  - MEMGRAPH_PROBE_ENABLED=false: the stack runs no graph tier, so /health dials nothing
+    for it and reports "disabled";
+  - CONFIG_PATH: the release's own config.yaml, installed beside the app.
+
+Exit codes: 1 a secret is not usable (the gateway restarts the service with backoff, and the
+health check reports red meanwhile); otherwise uvicorn's own.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import sys
+
+HELPER = "/opt/bp/lib/secret"
+PYTHON = "/opt/bp/memory-dashboard/venv/bin/python3"
+SECRETS = "/secrets/memory-dashboard"
+ENDPOINT = ("127.0.0.1", 8092)
+APP_DIR = "/opt/bp/memory-dashboard/app"
+SERVICE = "memory-dashboard"
+KEY_SHAPE = re.compile(r"[A-Za-z0-9_-]{43,}")
+TOKEN_SHAPE = re.compile(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}")
+HELPER_ENV = {"PATH": "/usr/bin:/bin"}
+# (secret in SECRETS, its shape, the variables the dashboard reads its file from)
+CREDENTIALS = (
+    ("session-secret", KEY_SHAPE, "one base64url key", ("SESSION_SECRET",)),
+    ("read-token", KEY_SHAPE, "one base64url key", ("DASHBOARD_READ_TOKEN",)),
+    ("qdrant-token", TOKEN_SHAPE, "one signed token", ("QDRANT_API_KEY",)),
+    ("memory-pg-password", KEY_SHAPE, "one base64url key",
+     ("MEMPG_PASSWORD", "DECISIONS_PG_PASSWORD")),
+)
+DASHBOARD_ENV = {
+    "PATH": "/usr/bin:/bin",
+    "HOME": "/nonexistent",
+    "CONFIG_PATH": "/opt/bp/memory-dashboard/config.yaml",
+    "QDRANT_URL": "http://qdrant:6333",
+    "OLLAMA_URL": "http://ollama-relay:8180",
+    "MEMPG_HOST": "postgres",
+    "MEMPG_PORT": "5432",
+    "MEMPG_USER": "memory",
+    "MEMPG_DB": "memory",
+    "DECISIONS_PG_HOST": "postgres",
+    "DECISIONS_PG_PORT": "5432",
+    "DECISIONS_PG_USER": "memory",
+    "DECISIONS_PG_DB": "memory",
+    "MEMGRAPH_PROBE_ENABLED": "false",
+    "BPM_REQUIRED_VARS": "SESSION_SECRET DASHBOARD_READ_TOKEN QDRANT_API_KEY MEMPG_PASSWORD "
+                         "DECISIONS_PG_PASSWORD MEMPG_USER MEMPG_DB DECISIONS_PG_USER "
+                         "DECISIONS_PG_DB",
+}
+ARGV = ["-I", "-B", "-m", "uvicorn", "--app-dir", APP_DIR, "--host", ENDPOINT[0],
+        "--port", str(ENDPOINT[1]), "--workers", "1", "--no-proxy-headers",
+        "--no-server-header", "--log-level", "info", "main:app"]
+
+
+def fail(msg: str) -> None:
+    print(f"memory-dashboard-serve: {msg}", file=sys.stderr, flush=True)
+
+
+def usable(name: str, shape: re.Pattern, kind: str) -> bool:
+    try:
+        proc = subprocess.run([HELPER, SERVICE, name], capture_output=True, text=True,
+                              timeout=15, stdin=subprocess.DEVNULL, env=HELPER_ENV)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        fail(f"cannot run the secret helper: {exc.__class__.__name__}")
+        return False
+    if proc.returncode != 0:
+        reason = (proc.stderr.strip().splitlines() or [f"exit code {proc.returncode}"])[0]
+        fail(f"the {SERVICE} {name} secret is not usable: {reason}")
+        return False
+    if not shape.fullmatch(proc.stdout.strip()):
+        fail(f"the {SERVICE} {name} secret is not usable: not {kind}")
+        return False
+    return True
+
+
+def main() -> int:
+    for name, shape, kind, _ in CREDENTIALS:
+        if not usable(name, shape, kind):
+            return 1
+    env = dict(DASHBOARD_ENV)
+    for name, _, _, variables in CREDENTIALS:
+        for var in variables:
+            env[f"{var}_FILE"] = f"{SECRETS}/{name}"
+    devnull = os.open("/dev/null", os.O_RDONLY)
+    os.dup2(devnull, 0)
+    os.close(devnull)
+    os.chdir("/")
+    sys.stdout.flush()
+    sys.stderr.flush()
+    try:
+        os.execve(PYTHON, [PYTHON, *ARGV], env)
+    except OSError as exc:
+        fail(f"cannot start the dashboard: {exc.__class__.__name__}")
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

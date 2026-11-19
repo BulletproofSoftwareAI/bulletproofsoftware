@@ -54,7 +54,7 @@ RUN --mount=type=bind,from=bpbuild,source=install_wolfi_python.sh,target=/tmp/bp
 
 # governance at the components.lock commit (tests/build/test_claude_seed_build.py ties this pin
 # to the lock and to the seed plan; governance.sh refuses any other staged commit).
-ARG GOVERNANCE_COMMIT=f5f9547defb62ea326f2947e8e51bd3881f10f36
+ARG GOVERNANCE_COMMIT=45de0494326d3ee3bba05e5dbe021f5c4782678a
 RUN --mount=type=bind,from=bpcomponents,target=/tmp/bp-src \
     --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
     umask 022 \
@@ -213,11 +213,16 @@ RUN install -d -o 7401 -g 7401 -m 0750 /opt/claude-code \
  && ln -s /opt/claude-code/current/claude /usr/local/bin/claude
 
 # The terminal's two volumes (slice S9): claude-config at /data/claude (CLAUDE_CONFIG_DIR) and
-# workspace-home at /home/bp, each with its owner and mode in volume-owners (7400:7400 0700),
-# so a fresh volume takes them whichever container mounts it first. Both stay empty here (the
-# settings search below covers /home and /data).
+# workspace-home at /home/bp, each with its owner and mode in volume-owners (7400:7400 0700).
+# init mounts both first (the terminal waits for it) and its image pre-creates their mount
+# points with that owner and mode, so a fresh volume takes them from init. /home/bp is made
+# here, empty, as bp's home. /data/claude is not in this image (container suite m38-s44): a
+# layer entry named claude is what the "no Claude Code in an image layer" test refuses, and a
+# fresh volume mounted there first took the image's 7400-owned directory, which a root
+# container with CAP_CHOWN alone may not chmod. Docker makes the mount point when it mounts
+# the volume. (The settings search below covers /home and /data.)
 RUN install -d -o 0 -g 0 -m 0755 /data \
- && install -d -o 7400 -g 7400 -m 0700 /data/claude /home/bp
+ && install -d -o 7400 -g 7400 -m 0700 /home/bp
 
 # The approvals (Task 4.5, lane 5's interface): /data/approvals is root's 0755, so bp can add
 # nothing beside requests/ and decisions/; the approval-requests volume's mount point carries
@@ -229,13 +234,14 @@ RUN install -d -o 0 -g 0 -m 0755 /data/approvals \
 
 # Governance's approver config (Task 4.5; lane 5's interface, CORRECTION section):
 # /usr/local/governance-lib/governance-approver.env, placed by COPY rootfs/ above. governance
-# 0.3.7's approval hook (guards/web_approval.py) reads this root-owned file, and nothing else,
-# whenever it exists, so the backend is chosen by the image and never by a variable: the web
-# approver, the approvals directory, the one accepted decision owner (the home app, 7108) and
-# the group a request file must carry to be written 0640 (bp's, 7400). The hook refuses a file
-# or directory that is not root's or is group- or world-writable, and then fails closed; the
-# build fails earlier: every directory up to / must be root's 0755 and no link, the directory
-# must hold this one file, root 0644, and its bytes must be exactly the four lines.
+# 0.3.8's approval hook (guards/web_approval.py, unchanged since 0.3.7) reads this root-owned
+# file, and nothing else, whenever it exists, so the backend is chosen by the image and never
+# by a variable: the web approver, the approvals directory, the one accepted decision owner
+# (the home app, 7108) and the group a request file must carry to be written 0640 (bp's,
+# 7400). The hook refuses a file or directory that is not root's or is group- or
+# world-writable, and then fails closed; the build fails earlier: every directory up to / must
+# be root's 0755 and no link, the directory must hold this one file, root 0644, and its bytes
+# must be exactly the four lines.
 RUN set -eu; d=/usr/local/governance-lib; f=$d/governance-approver.env; \
     chown 0:0 /usr/local/governance-lib "$f"; chmod 0755 /usr/local/governance-lib; chmod 0644 "$f"; \
     for p in / /usr /usr/local /usr/local/governance-lib; do \
@@ -394,20 +400,19 @@ RUN set -eu; t=/opt/bp/libexec/ttyd; \
 # --- end of Task 4.4's block ------------------------------------------------------------------
 
 # No Claude Code in the image: no regular file named claude anywhere, and the one entry of
-# that name is the link above (besides /data/claude, the terminal's empty mount point, which
-# must be exactly that: a directory, bp's, 0700, empty). Nothing under /opt/bp or /usr is
-# writable by the image's users (not by owner, group or world), so neither the exporter, the
-# terminal nor the installer can change a program the others run. Since Task 4.5 bp also holds
-# 7108 (the home app's group, for the decisions) and 7014 (its secret group): nothing under
-# /opt/bp, /usr (governance's approver config included) or /etc/claude-code is writable
-# through either.
+# that name is the link above. /data/claude, the claude-config volume's mount point, is not in
+# the image at all (no exception for it: Docker makes it at mount time). Nothing under /opt/bp
+# or /usr is writable by the image's users (not by owner, group or world), so neither the
+# exporter, the terminal nor the installer can change a program the others run. Since Task 4.5
+# bp also holds 7108 (the home app's group, for the decisions) and 7014 (its secret group):
+# nothing under /opt/bp, /usr (governance's approver config included) or /etc/claude-code is
+# writable through either.
 RUN set -eu; \
-    [ -d /data/claude ] && [ ! -L /data/claude ] \
-      && [ "$(stat -c '%u:%g:%a' /data/claude)" = "7400:7400:700" ] \
-      && [ -z "$(ls -A /data/claude)" ] \
-      || { echo "/data/claude is not bp's empty 0700 mount point" >&2; exit 1; }; \
-    found=$(find / -xdev -name claude -not -path '/proc/*' -not -path '/sys/*' \
-      -not -path /data/claude) \
+    if [ -e /data/claude ] || [ -L /data/claude ]; then \
+      echo "/data/claude is in the image: the claude-config volume's mount point must not be" >&2; \
+      exit 1; \
+    fi; \
+    found=$(find / -xdev -name claude -not -path '/proc/*' -not -path '/sys/*') \
       || { echo "the claude search failed" >&2; exit 1; }; \
     [ "$found" = /usr/local/bin/claude ] && [ -L /usr/local/bin/claude ] \
       && [ "$(readlink /usr/local/bin/claude)" = /opt/claude-code/current/claude ] \

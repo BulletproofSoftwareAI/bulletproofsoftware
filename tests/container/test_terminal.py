@@ -21,7 +21,7 @@ import time
 
 import pytest
 
-from compose_harness import EXPECTED_AMBER, SESSION_COOKIE, healthz_answer
+from compose_harness import EXPECTED_AMBER, REPO_ROOT, SESSION_COOKIE, healthz_answer
 
 pytestmark = pytest.mark.container
 
@@ -132,6 +132,44 @@ def verdict(stack) -> dict:
     return json.loads(proc.stdout)["services"][0]
 
 
+def test_terminal_volumes_are_bps_on_a_fresh_stack(stack):
+    """Since m38-s44's fix the -workspace image has no /data/claude (its build check fails if it
+    has one), so on a fresh stack, with the root file system read-only, the claude-config
+    volume's mount point comes from Docker and its owner and mode from init's volume-owners row
+    alone: both of the terminal's volumes must be bp's, 7400:7400 0700, real directories, and
+    bp must be able to write in them."""
+    stack.wait_healthy()
+    proc = stack.exec(SERVICE, ["sh", "-c", "for d in /data/claude /home/bp; do "
+                                "[ -d \"$d\" ] && [ ! -L \"$d\" ] || echo \"$d: not a directory\"; "
+                                "echo \"$d $(stat -c %u:%g:%a \"$d\")\"; done; "
+                                "t=/data/claude/.bp-probe-$$ && : > \"$t\" && rm \"$t\" && echo writable"],
+                      user="7400")
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.split("\n") == ["/data/claude 7400:7400:700", "/home/bp 7400:7400:700",
+                                       "writable", ""], proc.stdout
+    mounts = stack.exec(SERVICE, ["sh", "-c", "cat /proc/self/mountinfo"]).stdout.splitlines()
+    points = [line.split()[4] for line in mounts]
+    assert "/data/claude" in points and "/home/bp" in points, points
+    assert [line.split()[5].split(",")[0] for line in mounts if line.split()[4] == "/"] == ["ro"], mounts
+
+
+def test_the_bash_tools_pinned_shell_is_bash(stack):
+    """The managed env pins CLAUDE_CODE_SHELL=/bin/bash (governance's secret-output rewrite needs
+    bash or zsh; /bin/sh here is busybox ash): in the running terminal that path is a real bash
+    5.3, not a link to busybox, and the managed file there says so. That Claude Code's Bash tool
+    then runs it needs a signed-in Claude Code (Task 4.6 row G8)."""
+    stack.wait_healthy()
+    proc = stack.exec(SERVICE, ["/bin/sh", "-c", "[ -f /bin/bash ] && [ ! -L /bin/bash ] && "
+                                "[ -x /bin/bash ] && echo regular; "
+                                "/bin/bash -c 'echo \"bash=${BASH_VERSION}\"'"], user="7400")
+    lines = proc.stdout.splitlines()
+    assert proc.returncode == 0 and lines[:1] == ["regular"], (proc.stdout, proc.stderr)
+    assert len(lines) == 2 and lines[1].startswith("bash=5.3."), lines
+    managed = json.loads(stack.exec(SERVICE, ["cat", "/etc/claude-code/managed-settings.json"],
+                                    user="7400").stdout)
+    assert managed["env"]["CLAUDE_CODE_SHELL"] == "/bin/bash", managed["env"]
+
+
 def test_terminal_requires_login(stack):
     """No session, no socket: the route's forward_auth answers the login redirect, and no
     upgrade reaches the workspace container; the page itself is behind the same gate."""
@@ -143,9 +181,10 @@ def test_terminal_requires_login(stack):
     assert (status, got.get("location")) == (302, "/login")
     # With the session: the page is the home app's, under its own policy.
     status, headers, body = stack.fetch("GET", "/terminal")
-    assert status == 200 and dict(headers)["content-security-policy"] == TERMINAL_CSP
+    # fetch keeps the header names as sent (Content-Security-Policy): compare them lower-cased.
+    assert status == 200 and {k.lower(): v for k, v in headers}["content-security-policy"] == TERMINAL_CSP
     assert '<script src="/static/terminal.js" defer></script>' in body
-    assert dict(stack.fetch("GET", "/system")[1])["content-security-policy"] == CSP
+    assert {k.lower(): v for k, v in stack.fetch("GET", "/system")[1]}["content-security-policy"] == CSP
 
 
 def test_terminal_runs_as_bp_in_work(stack):
@@ -197,14 +236,21 @@ def test_terminal_reachable_only_through_front(stack):
     ports = {int(m.group(2), 16): m.group(1) for m in
              re.finditer(r"^\s*\d+: ([0-9A-F]+):([0-9A-F]{4}) [0-9A-F]+:0000 0A ", listen, re.M)}
     assert ports.get(7681) == "0100007F", ports  # 127.0.0.1 only
+    # The whole reply is read (to the close, at most 64 KiB): ttyd's headers alone fill the
+    # first hundred bytes, so a shorter read could not tell a relayed reply from a refusal.
     probe = ("import socket, sys\ntry:\n    s = socket.create_connection(('workspace', 8180), timeout=5)\n"
-             "    s.sendall(b'GET /terminal/token HTTP/1.0\\r\\n\\r\\n'); print(s.recv(100) or b'closed')\n"
+             "    s.sendall(b'GET /terminal/token HTTP/1.0\\r\\n\\r\\n'); data = b''\n"
+             "    while len(data) < 65536:\n        part = s.recv(65536)\n"
+             "        if not part:\n            break\n        data += part\n"
+             "    print(data.decode('latin-1') if data else 'closed')\n"
              "except OSError as e:\n    print('refused', e.__class__.__name__)\n")
     for other in ("egress", "project-state", "event-router", "a2a-gateway"):
-        proc = stack.exec(other, ["python3", "-I", "-c", probe])
-        assert "token" not in proc.stdout, (other, proc.stdout)
-    proc = stack.exec("bphome", ["python3", "-I", "-c", probe])
-    assert '{"token": ""}' in proc.stdout, proc.stdout
+        out = stack.exec(other, ["python3", "-I", "-c", probe]).stdout.strip()
+        assert out == "closed" or out.startswith("refused "), (other, out)
+    # exec hands back text with plain newlines, so the reply's CRLF arrive as "\n".
+    out = stack.exec("bphome", ["python3", "-I", "-c", probe]).stdout.replace("\r\n", "\n")
+    assert out.startswith("HTTP/1.") and " 200 " in out.split("\n", 1)[0] + " ", out
+    assert "\n\n" in out and out.split("\n\n", 1)[1].strip() == '{"token": ""}', out
     ps = stack.compose("port", SERVICE, "8180", timeout_s=60)
     assert ps.returncode != 0 or not ps.stdout.strip(), ps.stdout
 
@@ -215,21 +261,61 @@ def test_terminal_relay_gets_no_cookie(stack):
     controls. Measured at the relay: tcpdump is not in the image, so a stand-in listener
     replaces ttyd for one connection (the run script is stopped first)."""
     stack.wait_healthy()
-    recorder = ("import socket\ns = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\n"
-                "s.bind(('127.0.0.1', 7681)); s.listen(1); s.settimeout(60)\nc, _ = s.accept()\n"
-                "head = b''\nwhile b'\\r\\n\\r\\n' not in head:\n    head += c.recv(4096)\n"
-                "open('/tmp/seen-head', 'wb').write(head)\n"
-                "c.sendall(b'HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\n'"
-                " b'Sec-WebSocket-Accept: x\\r\\nSet-Cookie: bp_session=from-workspace\\r\\n\\r\\n')\nc.close()\n")
+    # The stand-in answers the relayed upgrade only. The gateway (its "does something still
+    # answer on the service's port" check before a restart) and the service check connect to
+    # 127.0.0.1:7681 too, and close without sending a request; a stand-in that took the first
+    # connection alone would spin on that one and never accept the upgrade. So it reads each
+    # connection to its blank line or its end, drops what is not the socket path, and goes on.
+    recorder = r"""
+import socket, time
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", 7681))
+s.listen(8)
+deadline = time.monotonic() + 60
+while time.monotonic() < deadline:
+    s.settimeout(max(0.1, deadline - time.monotonic()))
+    try:
+        c, _ = s.accept()
+    except socket.timeout:
+        break
+    c.settimeout(5)
+    head = b""
+    try:
+        while b"\r\n\r\n" not in head:
+            part = c.recv(4096)
+            if not part:
+                break
+            head += part
+    except OSError:
+        pass
+    if not head.startswith(b"GET /terminal/ws "):
+        c.close()
+        continue
+    open("/tmp/seen-head", "wb").write(head)
+    c.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+              b"Sec-WebSocket-Accept: x\r\nSet-Cookie: bp_session=from-workspace\r\n\r\n")
+    c.close()
+    break
+"""
     pids = stack.exec(SERVICE, ["sh", "-c", "pkill -STOP -f '^/opt/bp/libexec/ttyd ' ; "
                                 "pkill -KILL -f '^/opt/bp/libexec/ttyd '"], user="7400")
     assert pids.returncode in (0, 1), pids.stderr
-    stack.exec(SERVICE, ["sh", "-c", f"python3 -I -c {json.dumps(recorder)} >/tmp/rec.log 2>&1 &"],
-               user="7400")
+    # The code goes in as an argument ("$1"), not inside the shell string: in double quotes
+    # the shell keeps "\n" as two characters and Python would get one unparsable line.
+    started = stack.exec(SERVICE, ["sh", "-c", 'python3 -I -c "$1" >/tmp/rec.log 2>&1 &', "sh",
+                                   recorder], user="7400")
+    assert started.returncode == 0, started.stderr
     time.sleep(1)
-    status, headers, conn = upgrade(stack, extra={"Authorization": "Bearer EXAMPLE-not-a-token"})
+    try:
+        status, headers, conn = upgrade(stack, extra={"Authorization": "Bearer EXAMPLE-not-a-token"})
+    except TimeoutError:
+        rec_log = stack.exec(SERVICE, ["cat", "/tmp/rec.log"], user="7400").stdout
+        procs = stack.exec(SERVICE, ["ps", "-o", "pid,ppid,args"], user="7400").stdout
+        pytest.fail(f"no answer to the upgrade; recorder log: {rec_log!r}; processes: {procs!r}")
     seen = stack.exec(SERVICE, ["cat", "/tmp/seen-head"], user="7400").stdout
-    assert seen.startswith("GET /terminal/ws HTTP/1.1"), seen
+    rec_log = stack.exec(SERVICE, ["cat", "/tmp/rec.log"], user="7400").stdout
+    assert seen.startswith("GET /terminal/ws HTTP/1.1"), (seen, rec_log)
     lowered = seen.lower()
     assert "\ncookie:" not in lowered and "\nauthorization:" not in lowered, seen
     assert "set-cookie" not in headers, headers
@@ -245,12 +331,21 @@ def test_terminal_page_loads_nothing_outside(stack):
     status, headers, body = stack.fetch("GET", "/terminal")
     assert status == 200
     refs = re.findall(r'(?:src|href)="([^"]+)"', body)
-    assert all(r.startswith("/") and not r.startswith("//") for r in refs), refs
+    # Same-page anchors (base.html's skip link, "#main") load nothing; every other reference
+    # is a path on this origin.
+    assert all(r.startswith("#") or (r.startswith("/") and not r.startswith("//")) for r in refs), refs
+    assert any(r == "/static/terminal.js" for r in refs), refs
     for ref in ("/static/xterm/xterm.js", "/static/xterm/addon-fit.js", "/static/xterm/xterm.css",
                 "/static/terminal.js"):
         assert ref in refs, ref
         got_status, got_headers, got = stack.fetch("GET", ref)
-        assert got_status == 200 and "ttyd" not in got[:2000].lower(), ref
+        # Not ttyd's own page (terminal.js names ttyd in its comments, so the word alone says
+        # nothing): no HTML document, no ttyd title.
+        assert got_status == 200 and "<title>ttyd" not in got.lower(), ref
+        assert "<html" not in got[:500].lower() and "<!doctype" not in got[:500].lower(), ref
+    # And terminal.js is byte for byte the home app's file in this repository.
+    served = stack.fetch("GET", "/static/terminal.js")[2]
+    assert served == (REPO_ROOT / "home/bphome/static/terminal.js").read_text(encoding="utf-8")
     assert "<title>ttyd" not in body
 
 
@@ -263,9 +358,14 @@ def test_workspace_runs_one_child_under_the_gateway(stack):
                                 "$(tr '\\0' ' ' < $p/cmdline)\"; done"], user="7400")
     rows = [line.split(" ", 3) for line in proc.stdout.splitlines() if line.strip()]
     assert {uid for _, uid, _, _ in rows} == {"7400"}, rows
-    gateway = [r for r in rows if "/opt/bp/libexec/stack-gateway" in r[3]]
+    # The gateway itself, not docker-init, whose command line names it too.
+    gateway = [r for r in rows if r[3].startswith("/usr/bin/python3 -I /opt/bp/libexec/stack-gateway")]
     assert len(gateway) == 1, rows
-    children = [r for r in rows if r[2] == gateway[0][0] and "data/check" not in r[3]]
+    # The gateway is a child subreaper: a tmux server some earlier test started (ttyd's session
+    # detaches it) is re-parented to it, so tmux rows are left out and the test does not depend
+    # on test order.
+    children = [r for r in rows if r[2] == gateway[0][0] and "data/check" not in r[3]
+                and not r[3].startswith("tmux ")]
     assert [c[3].strip() for c in children] == [TTYD_LINE], rows
     entry = verdict(stack)
     assert entry["state"] == "amber" and entry["reason"].startswith(EXPECTED_AMBER[SERVICE]), entry
@@ -276,7 +376,7 @@ def test_workspace_runs_one_child_under_the_gateway(stack):
     settings = json.loads(stack.exec(SERVICE, ["cat", "/data/claude/settings.json"], user="7400").stdout)
     seed = json.loads(stack.exec(SERVICE, ["cat", "/opt/bp/claude-seed/settings.json"], user="7400").stdout)
     assert set(seed) <= set(settings), (sorted(seed), sorted(settings))
-    assert stack.http("/healthz") == healthz_answer(11)
+    assert stack.http("/healthz") == healthz_answer(18)
 
 
 def test_workspace_reaches_front_only_as_an_unauthenticated_client(stack):
@@ -293,7 +393,15 @@ def test_workspace_reaches_front_only_as_an_unauthenticated_client(stack):
     rows = dict((line.split(" ", 1)[0], line.split(" ", 1)[1]) for line in proc.stdout.splitlines())
     for path in ("/", "/system", "/terminal", "/terminal/ws"):
         assert rows[path] == "302 /login", (path, rows)
-    assert not rows["/api/event-router/health"].startswith("200"), rows
+    # The event-router API is behind /auth/ready and event-router's own keys, not the session
+    # (Caddyfile, block 6), so from here it answers what it answers any client without one.
+    outside, _, _ = stack.raw("GET", "/api/event-router/health")
+    assert rows["/api/event-router/health"].split(" ", 1)[0] == str(outside), (rows, outside)
     # It holds no session to replay: nothing of the home app's data is mounted.
+    # Since Task 4.5 (slice S10) its one secret mount is its own, /secrets/workspace (bp's
+    # scoped tokens, empty in release one); no other service's secrets directory is mounted.
     mounts = stack.exec(SERVICE, ["cat", "/proc/self/mounts"], user="7400").stdout
-    assert "/data/bphome" not in mounts and "/secrets" not in mounts, mounts
+    points = [line.split()[1] for line in mounts.splitlines() if len(line.split()) > 1]
+    assert not [p for p in points if p.startswith("/data/bphome")], mounts
+    assert [p for p in points if p == "/secrets" or p.startswith("/secrets/")] == [
+        "/secrets/workspace"], mounts

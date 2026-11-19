@@ -96,7 +96,27 @@ builds exist for most of them and were not taken: "Re-pin of libexpat1 (2026-11-
 
 The Node probe set, for the Node roles to come (`-node-services`, `-workspace`): the Python set
 plus `nodejs-26=26.12.1-r2`, `c-ares=1.34.9-r0`, `icu78-data-full=78.3-r4`, `libicu78=78.3-r4`,
-`libuv=1.53.0-r0` and `libnghttp2-14=1.70.0-r6`, all cooled.
+`libuv=1.53.0-r0` and `libnghttp2-14=1.70.0-r6`, all cooled. `build/wolfi-node.lock` (Task 2.2)
+pins exactly these six on top of `build/wolfi-python.lock`, and `install_wolfi_python.sh
+wolfi-python.lock wolfi-node.lock` installs both. The Node image, which carries the one Python
+too (plan Revision 8, owner's answer 3), waits for memory's release (`docs/plan.md`, Task 2.2, M2).
+
+memory's native addon (Task 2.2, conductor's ruling of 2026-11-17). memory's proof engine opens
+SQLite through `better-sqlite3`, a native addon. `npm ci --ignore-scripts` runs no install
+script, so it builds no binding, and the image carries no compiler and no Node headers (Wolfi
+ships no `nodejs-26-dev`) to build one. So the `-node-services` builder stage fetches the
+addon's own prebuilt binding: the asset `better-sqlite3-v<version>-node-v<ABI>-linux-<arm64|x64>.tar.gz`
+of its GitHub release (github.com/WiseLibs/better-sqlite3), which is the file its install script
+(prebuild-install) would download. It comes through `build/fetch_verified.py`, pinned in
+`build/third-party.lock` by URL, size and sha256 per architecture (12.11.1, Node ABI 147,
+glibc). The build refuses a pin whose version is not the one memory's `package-lock.json`
+locks, and an asset for another ABI than the builder's `process.versions.modules`, for musl or
+for the other architecture. Only `build/Release/better_sqlite3.node` is unpacked, into
+`node_modules/better-sqlite3`, and no script from the archive runs. The builder then opens an
+in-memory database with it, and the runtime stage checks the file is root-owned and writable by
+no one else. Nothing is fetched at run time. Measured 2026-11-17 on linux/arm64: "better-sqlite3
+opens a database (SQLite 3.53.2, Node ABI 147)". If memory replaces `better-sqlite3` with Node's
+own `node:sqlite`, the addon and this pin go away.
 
 How Wolfi's Python differs from the Debian base, and what the images do about it:
 - The interpreter is `/usr/bin/python3` (3.14.8, a git snapshot of the 3.14 branch, not a tagged
@@ -214,7 +234,8 @@ component pin moves or an override goes stale.
 
 **governance's venv** (in `-workspace`, Task 4.2) is built the same way, in the workspace image's
 builder stage `plugins`, by `build/components/governance.sh` from governance's `requirements.txt` at
-its `components.lock` commit (`bb6a65dc16bdf7c68a5fcd04c00baf9570989287`, tag governance--v0.3.6).
+its `components.lock` commit (`45de0494326d3ee3bba05e5dbe021f5c4782678a`, tag governance--v0.3.8; its
+requirements.in and requirements.txt are identical to governance--v0.3.6's, from which the lock was made).
 `build/components/governance.requirements.txt` pins the component's own 21 packages (PyYAML,
 httpx, numpy, qdrant-client and their dependencies) by version and wheel SHA-256 for aarch64 and
 x86_64, unchanged (`governance.overrides` is empty). Every wheel was uploaded on or before the
@@ -696,15 +717,43 @@ security policy. `xterm.js` creates `<style>` elements from script in four place
 `default-src 'self'` (`home/bphome/app.py`) blocks; S9 must measure this in a browser before it
 relies on the page.
 
+# bpcd's venv (Task 2.3, 2026-11-17)
+
+compliance's venv: `build/components/compliance.requirements.txt`, 47 packages (the
+component's dependencies, its `server` extra and its build-system requires), resolved with
+`uv pip compile --python-version 3.14 --python-platform {aarch64,x86_64}-manylinux_2_28
+--exclude-newer 2026-11-01T00:00:00Z --only-binary :all:` for both architectures (identical)
+and hashed by `build/lock_pypi.py --cutoff 2026-10-31`. Re-checked on 2026-11-17 for
+v0.1.0.dev11, whose `pyproject.toml` declares the same requirements as v0.1.0.dev10: uv 0.9.26
+gave the same 47 versions on both architectures and `lock_pypi.py` the same pins and hashes.
+The component declares ranges, not pins, so `build/check_component_ranges.py` replaces
+`check_component_pins.py` for it (11 declared requirements met). The component is built and
+installed as a real distribution (`--no-build-isolation --no-deps --no-index`), so documents
+record its version; then setuptools, wheel and pip are removed from the venv.
+
+bpcd refuses to serve without a PDF renderer (WeasyPrint, which loads Pango from the OS). The
+image already carries those libraries for docs-portal (`build/wolfi-weasyprint.lock`), so this
+task adds no apk lock. The runtime stage renders a page with bpcd's own `bpc.docs.pdf` (its
+deny-all fetcher, so nothing is fetched) and seals and validates it with `bpc.docs.seal`; the
+build fails otherwise. The image was not built by Task 2.3's builder (the conductor runs the one
+image build and container suite); its build line, scan and the compliance row of
+`docs/measurements.md` come from that run.
+
 # Known upstream items (event-router, Task 2.0)
 
 Found while wiring event-router v1.1.2 (commit `cde22489bbe70ec0f39c7068902a6b4434dae097`) behind
 the front door. They are the component's behaviour, so they go to its repository in Task 2.0
 together with the pydantic and pyyaml overrides.
 - **`/metrics` is public.** `app/main.py:849` lists it in `_PUBLIC_PATHS` with `/health`, so the
-  token check skips it. Through the front door it answers without a token at
-  `http://127.0.0.1:8080/api/event-router/metrics`. Publishing is loopback-only, so only this
-  machine reaches it, but any local process or browser page can read the counters.
+  token check skips it. Through the front door it answered without a token at
+  `http://127.0.0.1:8080/api/event-router/metrics`. Since the owner's ruling of 2026-11-19 (Codex
+  audit run 1 of main) the front door closes it: Caddy answers `/api/event-router/metrics` and
+  `/api/event-router/static/*` with its own 404, in any spelling its path matcher takes for them
+  and with or without the token, before the relay (`images/front/rootfs/etc/caddy/Caddyfile`,
+  `@router_closed`; `tests/container/test_gate.py::test_four_service_apis_need_the_sign_in`).
+  The component still serves `/metrics` without a token to whoever reaches its relay, which only
+  `front`, `bphome`, `a2a-gateway` and `metrics-engine` may (`BP_GATEWAY_ALLOW`); the upstream
+  fix is unchanged.
 - **The websocket accepts the token in the query string.** `app/main.py:1177` falls back to
   `?token=` on `/ws` when no header carries it. uvicorn's access log records the path with its
   query string (`uvicorn/protocols/websockets/websockets_impl.py:273`, `'%s - "WebSocket %s"

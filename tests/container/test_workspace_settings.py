@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import subprocess
 import uuid
 
@@ -39,6 +40,24 @@ PROGRAM = "/opt/bp/libexec/bp-claude-seed"
 TARGET = "/data/claude/settings.json"
 SEED = REPO_ROOT / "images" / "workspace" / "rootfs" / SEED_PATH.lstrip("/")
 STATUS_SCRIPT = "/opt/bp/claude-seed/marketplace/plugins/context-guard/scripts/statusline.sh"
+# The keys whose value Claude Code runs, by shape (tests/unit/test_claude_seed.py, the same
+# pattern): a `command`, or a key ending in Helper, Refresh or Export.
+COMMAND_KEY = re.compile(r"(?:^command|Helper|Refresh|Export)$")
+
+
+def seed_commands(value) -> list:
+    """Every value of a command-valued key in VALUE, at any depth, in order."""
+    found, stack = [], [value]
+    while stack:
+        v = stack.pop(0)
+        if isinstance(v, dict):
+            for k, child in v.items():
+                if COMMAND_KEY.search(k):
+                    found.append(child)
+                stack.append(child)
+        elif isinstance(v, list):
+            stack.extend(v)
+    return found
 
 
 def docker(*args: str, timeout: float = 300) -> subprocess.CompletedProcess:
@@ -117,31 +136,42 @@ def state(image: str, volume: str) -> dict:
 
 def test_the_seed_and_the_program_in_the_image():
     """As bp: the seed is the repo's file byte for byte, root 0644 and not writable; the program
-    is root 0755; the status line's command is a root-owned regular file bp can run and cannot
-    change, and every directory above it is root's and not writable by bp."""
+    is root 0755; every command the seed names (the status line's today) is a root-owned
+    regular file bp can run and cannot change, and every directory above it is root's and not
+    writable by bp."""
+    commands = seed_commands(json.loads(SEED.read_text(encoding="utf-8")))
+    assert commands == [STATUS_SCRIPT]
     script = r"""
-import hashlib, json, os, stat
+import hashlib, json, os, stat, sys
 def st(p):
     s = os.lstat(p)
     return [s.st_uid, s.st_gid, oct(stat.S_IMODE(s.st_mode)), stat.S_ISREG(s.st_mode)]
-sensor = "%s"
-parents, p = [], os.path.dirname(sensor)
-while p != "/":
-    parents.append([p, st(p), os.access(p, os.W_OK)])
-    p = os.path.dirname(p)
-print(json.dumps({"seed": st("%s"), "program": st("%s"), "sensor": st(sensor),
+sensors = {}
+for sensor in json.loads(sys.argv[1]):
+    parents, p = [], os.path.dirname(sensor)
+    while p != "/":
+        parents.append([p, st(p), os.access(p, os.W_OK)])
+        p = os.path.dirname(p)
+    sensors[sensor] = {"st": st(sensor), "x": os.access(sensor, os.X_OK),
+                       "w": os.access(sensor, os.W_OK), "parents": parents}
+print(json.dumps({"seed": st("%s"), "program": st("%s"), "sensors": sensors,
     "sha256": hashlib.sha256(open("%s", "rb").read()).hexdigest(),
-    "sensor_x": os.access(sensor, os.X_OK), "sensor_w": os.access(sensor, os.W_OK),
-    "seed_w": os.access("%s", os.W_OK), "parents": parents}))
-""" % (STATUS_SCRIPT, SEED_PATH, PROGRAM, SEED_PATH, SEED_PATH)
-    found = python_as_bp(workspace_image(), None, script)
+    "seed_w": os.access("%s", os.W_OK)}))
+""" % (SEED_PATH, PROGRAM, SEED_PATH, SEED_PATH)
+    proc = run_image(workspace_image(), ["/usr/bin/python3", "-I", "-B", "-c", script,
+                                         json.dumps(commands)])
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    found = json.loads(proc.stdout)
     assert found["sha256"] == hashlib.sha256(SEED.read_bytes()).hexdigest()
     assert found["seed"] == [0, 0, "0o644", True] and found["seed_w"] is False
     assert found["program"] == [0, 0, "0o755", True]
-    assert found["sensor"][:2] == [0, 0] and found["sensor"][3] is True, found["sensor"]
-    assert found["sensor_x"] is True and found["sensor_w"] is False
-    for path, (uid, _gid, _mode, _reg), writable in found["parents"]:
-        assert uid == 0 and writable is False, path
+    assert sorted(found["sensors"]) == sorted(commands)
+    for command, sensor in found["sensors"].items():
+        assert command.startswith("/opt/bp/"), command
+        assert sensor["st"][:2] == [0, 0] and sensor["st"][3] is True, (command, sensor["st"])
+        assert sensor["x"] is True and sensor["w"] is False, command
+        for path, (uid, _gid, _mode, _reg), writable in sensor["parents"]:
+            assert uid == 0 and writable is False, (command, path)
 
 
 def test_statusline_configured_after_a_start(claude_config):
@@ -202,21 +232,42 @@ def test_user_values_survive_a_restart(claude_config):
         assert again[key] == found[key], key
 
 
+LINKED = r"""
+import hashlib, json, os, stat
+e = "/data/claude/elsewhere.json"
+st = os.lstat(e)
+print(json.dumps({"link": os.readlink("/data/claude/settings.json"),
+                  "entries": sorted(os.listdir("/data/claude")),
+                  "bytes": open(e, "rb").read().decode("utf-8"),
+                  "sha256": hashlib.sha256(open(e, "rb").read()).hexdigest(),
+                  "file": [st.st_ino, stat.S_IMODE(st.st_mode), st.st_mtime_ns, st.st_size]}))
+"""
+
+
 def test_a_link_in_place_of_the_settings_is_refused(claude_config):
-    """bp's settings.json replaced by a link to a file elsewhere: the start exits 1 with one
-    stderr line, the link is still a link to the same place, and nothing was written there."""
+    """bp's settings.json replaced by a link to another file on the same volume: the start exits
+    1 with one stderr line, the link is still a link to the same place, and the file it points
+    at keeps its bytes, inode, mode and mtime (it lives on the volume, so it outlives the
+    containers and can be checked afterwards)."""
     image = workspace_image()
+    body = '{"elsewhere": true}\n'
     made = run_image(image, ["/usr/bin/python3", "-I", "-B", "-c",
-                             f"import os; os.symlink('/tmp/elsewhere.json', {TARGET!r})"],
+                             "import os; e = '/data/claude/elsewhere.json'; "
+                             f"open(e, 'w', encoding='utf-8').write({body!r}); "
+                             f"os.chmod(e, 0o600); os.symlink(e, {TARGET!r})"],
                      volume=claude_config)
     assert made.returncode == 0, made.stderr
+    before = python_as_bp(image, claude_config, LINKED)
+    assert before["bytes"] == body
+    assert before["sha256"] == hashlib.sha256(body.encode("utf-8")).hexdigest()
     proc = start(image, claude_config)
     assert proc.returncode == 1 and proc.stdout == "", proc.stdout + proc.stderr
     assert proc.stderr.count("\n") == 1 and "symbolic link" in proc.stderr, proc.stderr
-    found = python_as_bp(image, claude_config,
-                         "import json, os; print(json.dumps([os.readlink('/data/claude/settings.json'), "
-                         "sorted(os.listdir('/data/claude'))]))")
-    assert found == ["/tmp/elsewhere.json", ["settings.json"]]
+    found = python_as_bp(image, claude_config, LINKED)
+    assert found["link"] == "/data/claude/elsewhere.json"
+    assert found["entries"] == ["elsewhere.json", "settings.json"]
+    assert found["bytes"] == body and found["sha256"] == before["sha256"]
+    assert found["file"] == before["file"]
 
 
 def test_the_seed_step_runs_only_as_bp(claude_config):

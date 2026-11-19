@@ -246,12 +246,14 @@ def swapped(field: str, value) -> list[dict]:
     (swapped("id", "reviewer2"), "the agent card and discovery list different agents"),
     (swapped("id", "builder"), "GET /.well-known/agent.json did not answer the agent card"),
     (swapped("capabilities", ["code_review"]),
-     "the agent card's 'reviewer' differs from discovery in capabilities"),
+     "the agent card's entry for discovery's agent 1 of 2 differs from discovery in "
+     "capabilities"),
     (swapped("trust_level", "elevated"),
-     "the agent card's 'reviewer' differs from discovery in trust_level"),
+     "the agent card's entry for discovery's agent 1 of 2 differs from discovery in "
+     "trust_level"),
     (swapped("endpoint", "/api/v1/agents/builder/invoke"),
-     "the agent card's 'reviewer' has endpoint '/api/v1/agents/builder/invoke', not "
-     "'/api/v1/agents/reviewer/invoke'"),
+     "the agent card's entry for discovery's agent 1 of 2 has another endpoint than "
+     "/api/v1/agents/<its id>/invoke"),
     (swapped("capabilities", "code_review"), "GET /.well-known/agent.json did not answer the agent card"),
     ([card_of(a) for a in TWO] + [card_of(agent("extra", ["x"]))],
      "the agent card and discovery list different agents"),
@@ -276,8 +278,11 @@ def test_check_red_when_discovery_lists_an_agent_twice(gateway, secret_helper, r
 
 @pytest.mark.parametrize("behaviour, needle", [
     ({"health_status": 500}, "GET /health answered 500"),
-    ({"status": "starting"}, "GET /health reports status 'starting'"),
-    ({"service": "event-router"}, "GET /health is not a2a-gateway's: service 'event-router'"),
+    ({"status": "starting"}, "GET /health reports status unknown"),
+    ({"status": "degraded"}, "GET /health reports status 'degraded'"),
+    ({"service": "metrics-engine"},
+     "GET /health is not a2a-gateway's: service 'metrics-engine'"),
+    ({"service": "event-router"}, "GET /health is not a2a-gateway's: service unknown"),
     ({"gate_off": True}, "the API key gate is off: GET /api/v1/agents without a key answered 200"),
     ({"no_keys": True}, "the gateway has no API key configured (a wrong key answered 500)"),
     ({"key": "s" * 43}, "GET /api/v1/agents with the stack's key answered 403"),
@@ -402,7 +407,7 @@ def test_check_and_launcher_have_one_fixed_endpoint():
 FAKE_MAIN = '''
 import json, os
 AUDIT_URL_AT_IMPORT = os.environ.get("A2A_AUDIT_EVENT_ROUTER_URL")
-RESOLVER = ("HOSTALIASES", "LOCALDOMAIN", "RES_OPTIONS")
+RESOLVER = ("HOSTALIASES", "LOCALDOMAIN", "RES_OPTIONS", "RESOLV_HOST_CONF")
 
 async def audit():
     import httpx
@@ -555,8 +560,8 @@ def test_launcher_sends_the_audit_token_only_to_its_fixed_sink(fake_app, secret_
     the event-router token (init's copy) to the sink. Every variable that could have chosen
     where that POST goes points at a mimic: the old sink URL, the proxies httpx honours by
     default (any *_proxy, either case; the component's client keeps trust_env), the resolver's
-    own (LOCALDOMAIN, RES_OPTIONS, HOSTALIASES), and the launcher's old address and app root.
-    The app still loads from APP_ROOT, listens only on ENDPOINT, imports the sink as the
+    own (LOCALDOMAIN, RES_OPTIONS, HOSTALIASES, RESOLV_HOST_CONF), and the launcher's old
+    address and app root. The app still loads from APP_ROOT, listens only on ENDPOINT, imports the sink as the
     constant http://event-router:8180/events, sees none of those variables, and its POST
     reaches the mimic not once (offline, event-router does not resolve, so the POST fails)."""
     m, seen = mimic_sink
@@ -571,7 +576,8 @@ def test_launcher_sends_the_audit_token_only_to_its_fixed_sink(fake_app, secret_
     proxy = f"http://127.0.0.1:{m}"
     routing = {"HTTP_PROXY": proxy, "http_proxy": proxy, "HTTPS_PROXY": proxy,
                "https_proxy": proxy, "ALL_PROXY": proxy, "all_proxy": proxy,
-               "LOCALDOMAIN": "invalid", "RES_OPTIONS": "ndots:5", "HOSTALIASES": str(hosts)}
+               "LOCALDOMAIN": "invalid", "RES_OPTIONS": "ndots:5", "HOSTALIASES": str(hosts),
+               "RESOLV_HOST_CONF": str(hosts)}
     proc = start_serve(fake_app, secret_helper(), port, {
         "A2A_AUDIT_EVENT_ROUTER_URL": f"http://127.0.0.1:{m}/events",
         "BP_A2A_GATEWAY_URL": f"http://127.0.0.1:{m}", "BP_A2A_GATEWAY_HOST": "0.0.0.0",

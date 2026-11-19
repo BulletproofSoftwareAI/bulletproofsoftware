@@ -16,7 +16,8 @@ architecture stops with no file extracted. An entry lists files for both
 architectures (and optionally noarch), or a noarch file only (the npm packages:
 one archive for every architecture). Archives (.tar.xz, .tar.gz or .tgz) are extracted under DEST with tarfile's "tar" filter, which refuses members that
 would land outside DEST. With --member, only those members are extracted (and
-each must exist).
+each must exist). A file may also record its size in bytes; a download of any
+other length stops before the checksum, with nothing extracted.
 
 One entry is not an archive: ttyd (Task 4.4; Wolfi packages none, and the project
 releases bare static binaries). Its two files are
@@ -177,6 +178,8 @@ def load(lock: Path, today: dt.date | None = None) -> dict:
                 raise LockError(f"{name}.{key}: url does not name version {entry['version']}")
             if not SHA256.match(f.get("sha256", "")):
                 raise LockError(f"{name}.{key}: sha256 must be 64 lowercase hex characters")
+            if "size" in f and not (type(f["size"]) is int and f["size"] > 0):
+                raise LockError(f"{name}.{key}: size must be a positive whole number of bytes")
         arch_files = [a for a in ARCHES if a in entry["files"]]
         if not arch_files and "noarch" not in entry["files"]:
             raise LockError(f"{name}: needs a noarch file, or files for {', '.join(ARCHES)}")
@@ -262,6 +265,9 @@ def fetch(lock: Path, name: str, arch: str, dest: Path, members: list[str] | Non
     blobs = []
     for key in keys:
         blob = get(files[key]["url"])
+        if "size" in files[key] and len(blob) != files[key]["size"]:
+            raise FetchError(f"{name}.{key}: the download is {len(blob)} bytes, the lock says "
+                             f"{files[key]['size']}; nothing extracted")
         verify(blob, files[key]["sha256"], f"{name}.{key}")
         blobs.append(blob)
     if binary:  # load() allows a binary entry no other file, so this is its one blob

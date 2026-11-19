@@ -22,7 +22,7 @@ import pytest
 from compose_harness import (CSRF_COOKIE, SESSION_COOKIE, HarnessError, cookie_from, healthz_problem,
                              totp_code)
 from test_first_start import container
-from test_home import home_routes
+from test_home import EVENTS_PATH, assert_opened, home_routes
 
 pytestmark = pytest.mark.container
 
@@ -95,16 +95,22 @@ def test_login_requires_totp(stack):
 def test_setup_complete_unlocks_routes(stack):
     """Spec S5 (plan.md:674): after setup every page is 200 with the session and 302 /login
     without one, /setup is over (303 /login; 303 / with the session), and the sign-in page
-    itself is open (303 / with the session)."""
+    itself is open (303 / with the session). The approvals list (Task 5.2) is one of them:
+    what waits for approval is never readable without a session, live stream or not."""
     stack.wait_healthy()
     pages = [p for p in home_routes() if p != "/healthz"]
+    assert EVENTS_PATH in pages
     for path in pages:
         status, headers, body = stack.fetch("GET", path)
-        assert status == 200 and "<html" in body.lower(), (path, status)
-        status, headers, body = stack.fetch("GET", path, session=False)
-        assert (status, dict(headers).get("Location"), body) == (302, "/login", ""), (path, status)
-        status, headers, body = stack.fetch("GET", path, {"Cookie": "bp_session=anything"})
-        assert (status, dict(headers).get("Location")) == (302, "/login"), (path, status)
+        assert_opened(path, status, headers, body)
+        for accept in ({}, {"Accept": "text/event-stream"}):
+            status, headers, body = stack.fetch("GET", path, accept, session=False)
+            assert (status, dict(headers).get("Location"), body) == (302, "/login", ""), \
+                (path, accept, status)
+            status, headers, body = stack.fetch("GET", path,
+                                                {"Cookie": "bp_session=anything", **accept})
+            assert (status, dict(headers).get("Location"), body) == (302, "/login", ""), \
+                (path, accept, status)
     # /setup is over and the sign-in form is for someone who is not signed in: with the
     # session both send the browser to the overview.
     for session, location in ((True, "/"), (False, "/login")):
@@ -340,9 +346,10 @@ def test_no_secret_in_argv_environment_or_logs(stack):
 
 def test_bphome_holds_only_its_credentials(stack):
     """Replaces test_bphome_holds_only_probe_credentials on the running stack: bphome's
-    secrets folder holds the copies of the probe credentials, the derived Qdrant token and
-    its own session key, each 0440 with group 7005, and nothing else; no other container
-    has the session key."""
+    secrets folder holds the copies of the probe credentials, of metrics-engine's API
+    token and of memory-dashboard's read token (shared-secrets), the derived Qdrant token
+    (derived-secrets) and its own session key (secrets), each 0440 with group 7005
+    (secret-groups), and nothing else; no other container has the session key."""
     stack.wait_healthy(setup=False)
     listing = stack.exec("bphome", ["sh", "-c", "ls /secrets; echo --; cd /secrets/bphome && "
                                                 "stat -c '%n %a %g' *"])
@@ -350,8 +357,8 @@ def test_bphome_holds_only_its_credentials(stack):
     folders, files = listing.stdout.split("--\n")
     assert folders.split() == ["bphome"]
     assert files.splitlines() == [f"{name} 440 7005" for name in (
-        "postgres-bp-health", "project-state-token", "qdrant-token", "session-key",
-        "valkey-health")]
+        "memory-dashboard-read-token", "metrics-engine-api-token", "postgres-bp-health",
+        "project-state-token", "qdrant-token", "session-key", "valkey-health")]
     for service in ("front", "event-router", "a2a-gateway", "project-state"):
         proc = stack.exec(service, ["sh", "-c", "ls /secrets/bphome 2>/dev/null; true"])
         assert proc.stdout.strip() == "", (service, proc.stdout)

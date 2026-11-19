@@ -1,0 +1,11 @@
+#!/bin/sh
+# memory: memory's governance HTTP server on 127.0.0.1:5681, started (and restarted) by
+# stack-gateway, the container's entrypoint (plan Revision 8, call 1; Task 2.2, M4).
+# Its three credentials come from its own directory, /secrets/memory, through
+# /opt/bp/lib/secret, and reach memory only as *_FILE paths; every setting memory reads is
+# a constant of /opt/bp/libexec/memory-serve, which builds the server's whole environment
+# (nothing here is passed on). The proof engine's state lives on the memory-data volume at
+# /data/memory.
+exec 2>&1
+cd /
+exec /opt/bp/libexec/memory-serve

@@ -8,7 +8,10 @@ Every page renders from the collector's cache and never waits on a source. A
 light with no result yet reads "Checking"; a result older than 30 s reads "Stale"
 with its last-good time, never its old word. The current-project band (Task 1.8)
 renders the project-state exporter's summary from the same cache, under the same
-30 s rule (project.py). Every other panel and navigation view says truthfully that
+30 s rule (project.py), and so does the System view's task-outcomes panel from
+metrics-engine (outcomes.py, Task 2.5). The Documentation panel (Task 2.10) shows
+docs-portal's light from the same cache, and the /docs view says the portal's pages
+cannot open in this frame yet. Every other panel and navigation view says truthfully that
 it is not installed (or, for Activity, not connected) in this build. Every route answers GET and HEAD
 only, and any other method gets 405 before routing, except that exactly /setup, /login and
 /logout also take a form post. Pages carry no script and no style of their own, the only
@@ -95,6 +98,10 @@ from .collector import Collector, ProbeError
 from .gate import (AUTH_CHECK, AUTH_READY, DECIDE_PATH, LOGIN_PATH, LOGOUT_PATH, SETUP_PATH,
                    Access, Gate, GateMiddleware)
 from .lights import BY_NAME, LIGHTS, WORDS
+from .memory import MemoryCache
+from .memory import panel_view as memory_panel_view
+from .outcomes import KEY as OUTCOMES_KEY
+from .outcomes import OutcomesCache, panel_view
 from .project import BAND_ENTRY, ProjectCache, band_view
 from .ratelimit import RateLimit
 from .sessions import Sessions
@@ -113,6 +120,10 @@ FORM_METHODS = {SETUP_PATH: ("GET", "HEAD", "POST"), LOGIN_PATH: ("GET", "HEAD",
 # form-action 'self' since Task 3.2 (spec D14): the forms post to this origin, nowhere else.
 CSP = "default-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'"
 STATIC_DIR = Path(__file__).with_name("static")
+# The C resolver's (glibc) own variables: every probe sends its credential to a compose
+# name (postgres, qdrant, valkey, project-state, metrics-engine, memory-dashboard), so serve()
+# removes them before any source is built (whole-branch review, findings 1-3).
+RESOLVER = ("LOCALDOMAIN", "RES_OPTIONS", "HOSTALIASES", "RESOLV_HOST_CONF")
 # Referrer-Policy is same-origin, not no-referrer: under no-referrer a browser sends
 # "Origin: null" with a form post, even to the page's own origin (Fetch, "serializing a
 # request origin"; measured on Chrome), and csrf.check_origin rightly refuses that, so no
@@ -151,16 +162,41 @@ ABSENT = {
     "/memory": "Memory's own pages: totals, recent decisions, conflicts and search.",
     "/codehardener": "Code hardener's findings, its quality score and every scan.",
     "/compliance": "The compliance portal: controls, evidence, gates and documents.",
-    "/docs": "The documentation portal: every project's documents, and search.",
+    "/docs": "The documentation portal's pages: every project's documents, and search.",
     "/economics": "Agent economics: the value figure, its trend and any anomalies.",
 }
 ABSENT_NEXT = ("This build does not include it yet. When it does, it opens on this page, "
                "inside this frame, with the same navigation.")
+# The documentation portal runs in this build (Task 2.10), but its pages refuse to be
+# framed and link from the site root, so /docs stays this app's page and says so.
+DOCS_VIEW_WORD = "Not in this frame yet"
+DOCS_VIEW_NEXT = ("The documentation portal runs in this build, and its light on the System "
+                  "page shows its health. Its pages cannot open inside this frame yet; when "
+                  "they can, they open on this page, with the same navigation.")
+# compliance's bpcd runs in this build too (Task 2.3), and its portal refuses to be framed
+# (frame-ancestors 'none', X-Frame-Options: DENY), so /compliance says the same.
+COMPLIANCE_VIEW_NEXT = ("The compliance server runs in this build, and its light on the System "
+                        "page shows its health. Its portal cannot open inside this frame yet; "
+                        "when it can, it opens on this page, with the same navigation.")
+VIEW_WORDS = {"/docs": (DOCS_VIEW_WORD, DOCS_VIEW_NEXT),
+              "/compliance": (DOCS_VIEW_WORD, COMPLIANCE_VIEW_NEXT)}
 
 # The overview's panels other than System: (key, heading, word, what appears here, grid
 # span). The spans are the mockup's 12-column layout.
 NOT_INSTALLED = "Not installed in this build"
 NOT_CONNECTED = "Not connected in this build"
+# A live panel (Task 2.10) shows its service's light from the same cache, in full, with
+# no word of its own: the Documentation panel shows docs-portal's own check (its token
+# gate and its listing of /work). The portal offers no list of documents or search
+# to this page, so the panel says where those will appear and shows no sample data.
+# The Compliance panel (Task 2.3) shows bpcd's own check (the ledger, the summary gate,
+# timestamping off); the controls and gates come from bpcd's read-only summary, which this
+# app holds no token for in this build, so it says where they will appear.
+LIVE_PANELS = {"docs": "docs-portal", "compliance": "compliance"}
+DOCS_GAP = ("Recently changed documents and search appear here once the documentation "
+            "portal can hand them to this page.")
+COMPLIANCE_GAP = ("Controls with current evidence and open gates appear here once the front "
+                  "door can read compliance's summary.")
 PANELS = (
     # Task 5.2: the governance approvals that wait, listed live (approvals_list.html).
     ("needs-you", "Needs you", "Nothing waits on you",
@@ -175,12 +211,8 @@ PANELS = (
     ("codehardener", "Code hardener", NOT_INSTALLED,
      "The quality score and open findings appear here once code hardener is part of this "
      "build.", "c4"),
-    ("compliance", "Compliance", NOT_INSTALLED,
-     "Controls with current evidence and open gates appear here once compliance is part of "
-     "this build.", "c4"),
-    ("docs", "Documentation", NOT_INSTALLED,
-     "Recently changed documents appear here once the documentation portal is part of this "
-     "build.", "c6"),
+    ("compliance", "Compliance", None, COMPLIANCE_GAP, "c4"),
+    ("docs", "Documentation", None, DOCS_GAP, "c6"),
     ("economics", "Economics", NOT_INSTALLED,
      "The value figure for this month appears here once agent economics is part of this "
      "build.", "c6"),
@@ -370,12 +402,16 @@ class ReadOnly:
 
 def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                start_collector: bool = True, project: ProjectCache | None = None,
+               outcomes: OutcomesCache | None = None,
+               memory: MemoryCache | None = None,
                gate: Gate | None = None, session_key: bytes | None = None,
                placeholders: Iterable[str] = (), hasher=None,
                audit_stream: TextIO | None = None,
                ollama_check: Callable[[str], ollama.OllamaAnswer] = ollama.check,
                approvals: Approvals | None = None) -> FastAPI:
-    """The app. ``session_key`` signs sessions and form tokens: serve() passes the stack's
+    """The app. ``memory``: the Memory panel's cache (Task 2.2, M11), filled by its source;
+    None keeps the panel "Not installed in this build". ``session_key`` signs sessions and
+    form tokens: serve() passes the stack's
     own; without one a random key is made for this process, which is as good while it runs
     (sessions do not outlive the process anyway). ``placeholders`` are the lines of the
     placeholder list (serve() reads the image's; a password equal to one is refused at
@@ -386,6 +422,7 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
     project = project if project is not None else ProjectCache()
     approvals = approvals if approvals is not None else Approvals()
     approvals.sweep()
+    outcomes = outcomes if outcomes is not None else OutcomesCache()
     # The real data directory and markers unless a test names others: never "no gate".
     gate = gate if gate is not None else Gate()
     store = gate.store
@@ -537,10 +574,11 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
     async def overview(request: Request) -> HTMLResponse:
         band = band_view(collector.entries.get(BAND_ENTRY), project, clock(), when,
                          BY_NAME["project-state"].fix)
+        mem = memory_panel_view(memory, clock(), when) if memory is not None else None
         waiting = await asyncio.to_thread(approvals.pending)
         return page("overview.html", "/", "Overview", request=request, panels=PANELS,
-                    opens=OPENS, band=band, band_empty=BAND_EMPTY, waiting=waiting,
-                    decide_token=None)
+                    opens=OPENS, band=band, band_empty=BAND_EMPTY, live=LIVE_PANELS, mem=mem,
+                    waiting=waiting, decide_token=None)
 
     async def approvals_page(request: Request, message: str | None = None,
                              status: int = 200) -> HTMLResponse:
@@ -632,12 +670,16 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
 
     @route("/system")
     async def system(request: Request) -> HTMLResponse:
-        return page("system.html", "/system", "System", request=request)
+        panel = panel_view(collector.entries.get(OUTCOMES_KEY),
+                           collector.entries.get("metrics-engine"), outcomes, clock(), when)
+        return page("system.html", "/system", "System", request=request, outcomes=panel)
 
     def absent_view(path: str, label: str):
+        word, next_line = VIEW_WORDS.get(path, (NOT_INSTALLED, ABSENT_NEXT))
+
         async def absent(request: Request) -> HTMLResponse:
-            return page("absent.html", path, label, request=request, word=NOT_INSTALLED,
-                        holds=ABSENT[path], next_line=ABSENT_NEXT)
+            return page("absent.html", path, label, request=request, word=word,
+                        holds=ABSENT[path], next_line=next_line)
         absent.__name__ = f"absent_{label.lower().replace(' ', '_')}"
         return absent
 
@@ -949,6 +991,8 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
 
 def serve() -> int:
     """Run the home app on 127.0.0.1:8001 with the live sources (bphome-serve)."""
+    for name in RESOLVER:
+        os.environ.pop(name, None)
     import uvicorn
 
     from .probes import default_sources
@@ -977,8 +1021,12 @@ def serve() -> int:
               f"without the placeholder list", file=sys.stderr)
         return 1
     project = ProjectCache()
-    collector = Collector(default_sources(store, project), store)
-    app = create_app(collector, project=project, session_key=key, placeholders=placeholders)
+    outcomes = OutcomesCache()
+    memory_cache = MemoryCache()
+    collector = Collector(default_sources(store, project, outcomes=outcomes, memory=memory_cache),
+                          store)
+    app = create_app(collector, project=project, outcomes=outcomes, memory=memory_cache,
+                     session_key=key, placeholders=placeholders)
     uvicorn.run(app, host=HOST, port=PORT, workers=1, proxy_headers=False,
                 server_header=False, access_log=False, log_level="info", lifespan="on")
     return 0

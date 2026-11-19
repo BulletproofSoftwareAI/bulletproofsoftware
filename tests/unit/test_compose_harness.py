@@ -171,10 +171,15 @@ def test_a_service_scaled_to_zero_must_have_no_container():
                               "volumes": CONFIG["volumes"]}, rows) == ["installer: no container"]
 
 
-def terminal_config(installer_scale):
+def terminal_config(installer_scale, waits=True):
+    """WAITS: the terminal waits for claude-install to complete, as compose.yaml has it."""
+    after = {"init": {"condition": "service_completed_successfully"}}
+    if waits:
+        after["claude-install"] = {"condition": "service_completed_successfully"}
     return {"services": {**CONFIG["services"],
                          "claude-install": {"scale": installer_scale, "restart": "no"},
-                         "workspace": {"healthcheck": {"test": ["CMD", "x"]}}},
+                         "workspace": {"healthcheck": {"test": ["CMD", "x"]},
+                                       "depends_on": after}},
             "volumes": CONFIG["volumes"]}
 
 
@@ -188,6 +193,14 @@ def test_the_terminal_without_claude_code_is_the_one_light_amber_by_design():
     scaled = terminal_config(0)
     assert ch.expected_amber(scaled) == {"workspace": "workspace: Claude Code is not installed ("}
     assert ch.expected_amber(terminal_config(1)) == {}
+    # Container suite m38-s44: the egress fixtures' paused claude-install never completes, so
+    # the terminal waits for init only and starts without Claude Code: amber by design too.
+    assert ch.expected_amber(terminal_config(1, waits=False)) == ch.EXPECTED_AMBER
+    assert ch.expected_amber(terminal_config(0, waits=False)) == ch.EXPECTED_AMBER
+    # A model without claude-install (build/measure.py's tests) expects nothing amber, as before.
+    no_installer = terminal_config(1, waits=False)
+    del no_installer["services"]["claude-install"]
+    assert ch.expected_amber(no_installer) == {}
     for health in ("starting", "unhealthy"):
         assert ch.stack_problems(scaled, rows + [_row("workspace", "running", health)]) == []
     problems = ch.stack_problems(scaled, rows + [_row("workspace", "running", "healthy")])
@@ -228,6 +241,33 @@ def test_the_test_override_makes_the_terminal_amber_by_design():
     assert ch.SERVICE_COMMANDS["workspace"].startswith("/opt/bp/libexec/ttyd -i 127.0.0.1 ")
 
 
+def render(*files: str) -> dict:
+    args = ["docker", "compose", "--env-file", "dev.env"]
+    for name in files:
+        args += ["-f", name]
+    return json.loads(subprocess.run([*args, "config", "--format", "json"], cwd=REPO_ROOT,
+                                     capture_output=True, text=True, timeout=120,
+                                     check=True).stdout)
+
+
+def test_the_egress_fixtures_terminal_waits_for_init_only():
+    """Container suite m38-s44: compose.yaml has the terminal wait for claude-install to
+    complete; the egress fixtures scale claude-install back to 1 as a paused caller that never
+    completes, so their file overrides the terminal's depends_on to init alone (else `up -d`
+    waits until the harness's limit), and the harness then expects the terminal amber. The
+    shipped model alone keeps the wait and expects no light amber."""
+    shipped = render("compose.yaml")
+    assert shipped["services"]["workspace"]["depends_on"]["claude-install"]["condition"] == \
+        "service_completed_successfully"
+    assert ch.expected_amber(shipped) == {}
+    fixtures = render("compose.yaml", "compose.test.yaml", "compose.egress-fixtures.yaml")
+    assert sorted(fixtures["services"]["workspace"]["depends_on"]) == ["init"]
+    assert fixtures["services"]["workspace"]["depends_on"]["init"]["condition"] == \
+        "service_completed_successfully"
+    assert fixtures["services"]["claude-install"]["scale"] == 1
+    assert ch.expected_amber(fixtures) == ch.EXPECTED_AMBER
+
+
 def test_stack_problems_empty_config():
     assert ch.stack_problems({"services": {}}, []) == ["the compose config defines no services"]
 
@@ -261,6 +301,7 @@ def test_volume_targets():
 REGISTRY = "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-"
 DEV_IMAGES = {"BP_INIT_IMAGE": REGISTRY + "init:dev",
               "BP_PYTHON_SERVICES_IMAGE": REGISTRY + "python-services:dev",
+              "BP_NODE_SERVICES_IMAGE": REGISTRY + "node-services:dev",
               "BP_WORKSPACE_IMAGE": REGISTRY + "workspace:dev",
               "BP_FRONT_IMAGE": REGISTRY + "front:dev"}
 DEV_ENV_TEXT = "# comment\n\n" + "".join(f"{k}={v}\n" for k, v in DEV_IMAGES.items())
@@ -635,5 +676,34 @@ def test_signal_command_matches_only_the_service_process(tmp_path):
         (tmp_path / "proc" / pid).mkdir(parents=True)
         (tmp_path / "proc" / pid / "cmdline").write_text(text)
     proc = subprocess.run(["sh", "-c", fake, "signal", ch.SERVICE_COMMANDS["event-router"], "STOP"],
+                          capture_output=True, text=True, timeout=30)
+    assert (proc.returncode, proc.stdout.split()) == (0, ["22"]), proc.stderr
+
+
+def test_signal_command_knows_the_dashboard_process_its_launcher_execs(tmp_path):
+    """Task 2.2 (M14): memory-dashboard's row is the start of what its launcher execs (the
+    venv's python running uvicorn on the dashboard's app directory), so a container test
+    can freeze the dashboard and not its gateway or launcher."""
+    import importlib.machinery
+    import importlib.util
+    path = REPO_ROOT / "images/python-services/rootfs/opt/bp/libexec/memory-dashboard-serve"
+    loader = importlib.machinery.SourceFileLoader("memory_dashboard_serve_harness", str(path))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    launcher = importlib.util.module_from_spec(spec)
+    loader.exec_module(launcher)
+    execed = [launcher.PYTHON, *launcher.ARGV]
+    row = ch.SERVICE_COMMANDS["memory-dashboard"]
+    assert execed[:len(row.split(" "))] == row.split(" "), (row, execed)
+    assert row.endswith("--app-dir /opt/bp/memory-dashboard/app"), row
+    script = ch.signal_command("memory-dashboard", "STOP")[2]
+    fake = script.replace("/proc/", f"{tmp_path}/proc/").replace(
+        'kill -"$2" "$p" && echo "$p"', 'echo "$p"')
+    cmdlines = {"8": "/usr/bin/python3\0-I\0/opt/bp/libexec/stack-gateway\0",
+                "22": "\0".join(execed) + "\0",
+                "30": "/usr/bin/python3\0-I\0/opt/bp/services/memory-dashboard/data/check\0"}
+    for pid, text in cmdlines.items():
+        (tmp_path / "proc" / pid).mkdir(parents=True)
+        (tmp_path / "proc" / pid / "cmdline").write_text(text)
+    proc = subprocess.run(["sh", "-c", fake, "signal", row, "STOP"],
                           capture_output=True, text=True, timeout=30)
     assert (proc.returncode, proc.stdout.split()) == (0, ["22"]), proc.stderr

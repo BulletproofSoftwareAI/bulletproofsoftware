@@ -20,10 +20,15 @@ import uuid
 import pytest
 
 from compose_harness import HarnessError, healthz_answer
+from test_a2a_gateway import gateway_key
+from test_compliance import summary_token
+from test_docs_portal import portal_token
 from test_event_router import JSON, event, router_token
-from test_first_start import (STEPS, assert_closed, container, start_with_a_blocked_step,
-                              step_words, wait_setup_page)
-from test_home import home_routes
+from test_metrics_engine import read_secret
+from test_runtime_security import secret as runtime_secret
+from test_first_start import (STEPS, STEPS_IN_ORDER, assert_closed, blocked_first_start,
+                              container, step_words, wait_setup_page)
+from test_home import EVENTS_PATH, assert_opened, home_routes
 
 pytestmark = pytest.mark.container
 
@@ -37,6 +42,45 @@ ODD = ("/no-such-page", "//system", "/SYSTEM", "/%2Fsystem", "/system/", "/stati
        "/api/a2a-gateway/health", "/api/event-router")
 FORGED = {"X-Forwarded-Uri": "/static/x", "X-Forwarded-Method": "GET",
           "X-Bp-Client-Ip": "127.0.0.1", "Cookie": "bp_session=anything"}
+# The four signed-in service APIs (owner's ruling of 2026-11-19, "Sign-in on 4, keep 2"): the
+# service, then a method and path that its own token check leaves open (health, readiness,
+# the backfill route) or closes (its API), the spellings Caddy's matcher takes for them, and
+# paths that climb out of event-router's prefix into theirs (Caddy's matcher cleans "..",
+# encoded or not, so the signed-in route is the one that answers). The service is named,
+# not read from the path, so every pair is sent with that service's own token too.
+SIGNED_IN_APIS = (("runtime-security", "GET", "/api/runtime-security/health"),
+                  ("runtime-security", "GET", "/api/runtime-security/api/security/dashboard"),
+                  ("metrics-engine", "GET", "/api/metrics-engine/health"),
+                  ("metrics-engine", "GET", "/api/metrics-engine/api/outcomes?period=24h"),
+                  ("metrics-engine", "POST", "/api/metrics-engine/api/backfill/costs"),
+                  ("docs-portal", "GET", "/api/docs-portal/healthz"),
+                  ("docs-portal", "GET", "/api/docs-portal/"),
+                  ("compliance", "GET", "/api/compliance/readyz"),
+                  ("compliance", "GET", "/api/compliance/v1/summary"),
+                  ("runtime-security", "GET", "/API/Runtime-Security/health"),
+                  ("metrics-engine", "GET", "//api/metrics-engine/health"),
+                  ("docs-portal", "GET", "/api/docs-portal//healthz"),
+                  ("compliance", "GET", "/api/%63ompliance/readyz"),
+                  ("runtime-security", "GET", "/api/event-router/../runtime-security/health"),
+                  ("runtime-security", "GET",
+                   "/api/event-router/%2e%2e/runtime-security/health"),
+                  ("metrics-engine", "POST",
+                   "/api/event-router/../metrics-engine/api/backfill/costs"))
+# event-router's token-free routes, closed by Caddy: the paths, a trailing slash, other
+# cases, doubled slashes, encoded letters (Caddy's path matcher reads the decoded path) and
+# dot segments, plain or encoded, that land on them (the matcher cleans the path).
+ROUTER_CLOSED = ("/api/event-router/metrics", "/api/event-router/metrics/",
+                 "/api/event-router/metrics?format=json", "/api/event-router/static",
+                 "/api/event-router/static/", "/api/event-router/static/x",
+                 "/API/Event-Router/METRICS", "/api/event-router/Static/x",
+                 "/api/event-router//metrics", "//api/event-router/metrics",
+                 "/api/event-router//static/x", "/api/event-router/%6detrics",
+                 "/api/event-router/%6Detrics%2F", "/api/event-router%2Fmetrics",
+                 "/api/event-router/%73tatic/x", "/api/event-router/./metrics",
+                 "/api/event-router/x/../metrics", "/api/event-router/static/../metrics",
+                 "/api/event-router/static/%2e%2e/metrics",
+                 "/api/event-router/static/%2E%2E/metrics")
+CADDY_404 = (404, "Not found")
 
 
 def wait_open(stack, timeout_s: float = 60) -> None:
@@ -56,10 +100,10 @@ def test_all_paths_redirect_to_setup_before_complete(stack):
     setup opens the same routes (so the redirect is the gate's, not a broken stack's)."""
     stack.wait_healthy(setup=False)
     pages = [p for p in home_routes() if p != "/healthz"]
-    assert "/" in pages and "/system" in pages
+    assert "/" in pages and "/system" in pages and EVENTS_PATH in pages
     for target in (*pages, *ODD, "/system?next=/static/x"):
         for method in ("GET", "HEAD"):
-            for headers in ({}, FORGED):
+            for headers in ({}, FORGED, {"Accept": "text/event-stream"}):
                 status, got, body = stack.raw(method, target, headers)
                 assert (status, got.get("location"), body) == (302, "/setup", ""), \
                     (method, target, status, body[:200])
@@ -83,7 +127,7 @@ def test_all_paths_redirect_to_setup_before_complete(stack):
     assert "Not installed in this build" not in page and step_words(page) == {}
     assert '<form method="post" action="/setup" class="form">' in page
     assert 'http-equiv="refresh"' not in page
-    assert stack.http("/healthz") == healthz_answer(11)
+    assert stack.http("/healthz") == healthz_answer(18)
     assert stack.http("/static/bphome.css")[0] == 200
     assert stack.http("/healthz/front") == (200, "front: ok: caddy answers")
     for method in WRITE_METHODS:
@@ -98,7 +142,7 @@ def test_all_paths_redirect_to_setup_before_complete(stack):
     wait_open(stack)
     for path in pages:
         status, headers, body = stack.fetch("GET", path)
-        assert status == 200 and "<html" in body.lower(), (path, status)
+        assert_opened(path, status, headers, body)
     # Setup is over: /setup sends the browser on to the sign-in page, or to the overview
     # when it carries the session.
     status, headers, body = stack.fetch("GET", "/setup", session=False)
@@ -125,42 +169,48 @@ def test_setup_shows_progress(stack_factory, tmp_path):
     """Milestone 3 spec 2.2, "Progress view": with first start held inside the Qdrant step
     (the kill test's override), /setup is the progress page: the Postgres step "Done", the
     Qdrant step "Waiting", the two stores' lights, the refresh. Once first start has
-    finished the same page shows both steps "Done" and stops refreshing."""
-    stack = start_with_a_blocked_step(stack_factory, tmp_path)
-    page = wait_setup_page(stack, "1 of 2 steps done")
-    assert "<h1>Setting up BPS.ai</h1>" in page
-    assert ("<p>First start is preparing the databases. This page refreshes every 5 seconds."
-            "</p>") in page
-    assert page.count('<meta http-equiv="refresh" content="5">') == 1
-    assert step_words(page) == {"postgres-health-role": "Done",
-                                "qdrant-health-collection": "Waiting"}, page[-1500:]
-    assert "<p>If nothing changes for 5 minutes, run docker compose logs firststart.</p>" in page
-    for light in ("postgres", "qdrant"):
-        assert f'<li class="light" data-light="{light}" data-state="' in page, light
-    assert page.count('data-light="') == 2 and "<nav" not in page and "<form" not in page.lower()
-    assert_closed(stack, "first start is blocked")
-    # Task 3.3 (spec 2.2): no setup is taken while first start runs, whatever is posted.
-    status, got, body = stack.raw("POST", "/setup")
-    assert (status, body) == (409, "First start has not finished.\n"), (status, body[:200])
+    finished the same page shows both steps "Done" and stops refreshing. With memory
+    installed `up` waits for first start (owner ruling 2026-11-18), so the stack's `up` runs
+    in the background and has returned, failed, after the kill, before the next one."""
+    with blocked_first_start(stack_factory, tmp_path) as (stack, up):
+        page = wait_setup_page(stack, f"1 of {len(STEPS_IN_ORDER)} steps done")
+        assert "<h1>Setting up BPS.ai</h1>" in page
+        assert ("<p>First start is preparing the databases. This page refreshes every 5 seconds."
+                "</p>") in page
+        assert page.count('<meta http-equiv="refresh" content="5">') == 1
+        assert step_words(page) == {s: "Done" if s == "postgres-health-role" else "Waiting"
+                                    for s in STEPS_IN_ORDER}, page[-1500:]
+        assert "<p>If nothing changes for 5 minutes, run docker compose logs firststart.</p>" in page
+        for light in ("postgres", "qdrant"):
+            assert f'<li class="light" data-light="{light}" data-state="' in page, light
+        assert page.count('data-light="') == 2 and "<nav" not in page and "<form" not in page.lower()
+        assert_closed(stack, "first start is blocked")
+        # Task 3.3 (spec 2.2): no setup is taken while first start runs, whatever is posted.
+        status, got, body = stack.raw("POST", "/setup")
+        assert (status, body) == (409, "First start has not finished.\n"), (status, body[:200])
 
-    kill = subprocess.run(["docker", "kill", container(stack, "firststart")],
-                          capture_output=True, text=True, timeout=60)
-    assert kill.returncode == 0, kill.stderr
-    stack.up()
-    assert stack.wait_exited("firststart") == 0, stack.logs("firststart")
-    # Both steps done: the progress page is over and /setup is the setup form (Task 3.3).
-    page = wait_setup_page(stack, 'data-setup="password"')
-    assert step_words(page) == {} and "steps done" not in page, page[-1500:]
-    assert 'http-equiv="refresh"' not in page and "Not installed in this build" not in page
-    assert '<form method="post" action="/setup" class="form">' in page
-    assert stack.raw("POST", "/setup")[0] == 403
-    assert_closed(stack, "first start is done, nobody has set the stack up")
+        kill = subprocess.run(["docker", "kill", container(stack, "firststart")],
+                              capture_output=True, text=True, timeout=60)
+        assert kill.returncode == 0, kill.stderr
+        assert up.wait(120) != 0, up.output()[-2000:]
+        stack.up()
+        assert stack.wait_exited("firststart") == 0, stack.logs("firststart")
+        # Both steps done: the progress page is over and /setup is the setup form (Task 3.3).
+        page = wait_setup_page(stack, 'data-setup="password"')
+        assert step_words(page) == {} and "steps done" not in page, page[-1500:]
+        assert 'http-equiv="refresh"' not in page and "Not installed in this build" not in page
+        assert '<form method="post" action="/setup" class="form">' in page
+        assert stack.raw("POST", "/setup")[0] == 403
+        assert_closed(stack, "first start is done, nobody has set the stack up")
 
 
 def test_api_paths_closed_until_setup(stack):
     """Spec open call 16: before setup is complete the service API routes answer 503, with or
     without the service's own token or key (Caddy asks the home app's /auth/ready first and
-    relays nothing); after it, event-router answers its token as before."""
+    relays nothing); after it, event-router answers its token as before. The four signed-in
+    service APIs ask /auth/check (the owner's ruling of 2026-11-19), so before setup they
+    get its answer, 302 /setup, like every page; event-router's closed /metrics is 503 like
+    the rest of its route."""
     stack.wait_healthy(setup=False)
     token = router_token(stack)
     good = {**JSON, "Authorization": f"Bearer {token}"}
@@ -171,6 +221,12 @@ def test_api_paths_closed_until_setup(stack):
     assert stack.http("/api/event-router/health") == closed
     assert stack.request("GET", "/api/a2a-gateway/api/v1/agents", {"X-API-Key": "k" * 43}) == closed
     assert stack.http("/api/a2a-gateway/api/v1/agents") == closed
+    assert stack.http("/api/event-router/metrics") == closed
+    for _, method, target in SIGNED_IN_APIS:
+        for headers in ({}, {"Authorization": "Bearer " + "x" * 43}):
+            status, got, body = stack.raw(method, target, headers)
+            assert (status, got.get("location"), body) == (302, "/setup", ""), \
+                (method, target, status, body[:200])
     # Nothing reached event-router: its routing log has no such event once it is open.
     # (The service API needs setup to be complete, not a session: its own token is its key.)
     stack.complete_setup()
@@ -299,3 +355,56 @@ def test_home_enforces_the_gate_without_caddy(stack):
         assert (status, location, body) == (302, "/login", ""), (target, status, location)
     assert direct(stack, ("/auth/ready",))[0][1:3] == [204, None]
     assert direct(stack, ("/setup",))[0][1:3] == [303, "/login"]
+
+
+def test_four_service_apis_need_the_sign_in(stack):
+    """Codex audit run 1 of main (HIGH) and the owner's ruling of 2026-11-19, "Sign-in on 4,
+    keep 2". After setup, runtime-security, metrics-engine, docs-portal and compliance answer
+    a request without a session with the sign-in gate's 302 /login, as every signed-in path
+    does, whatever it carries: none of their health and readiness answers, and not
+    metrics-engine's open backfill route. The service's own token alone opens nothing (each
+    service file checks that a session without the token is the service's 401 and a session
+    with it is 200). event-router's /metrics and /static/* are Caddy's 404 in every spelling,
+    with the token and a session, so they are never relayed. The two token-only APIs still
+    answer their token with no session: event-router routes an event, a2a-gateway lists its
+    agents."""
+    stack.wait_healthy()
+    tokens = {"runtime-security": {"X-Security-Token": runtime_secret(stack, "admin-token")},
+              "metrics-engine": {"Authorization": "Bearer "
+                                 + read_secret(stack, "metrics-engine", "api-token")},
+              "docs-portal": {"X-Docs-Token": portal_token(stack)},
+              "compliance": {"Authorization": f"Bearer {summary_token(stack)}"}}
+    assert {service for service, _, _ in SIGNED_IN_APIS} == set(tokens)
+    for service, method, target in SIGNED_IN_APIS:
+        own = tokens[service]
+        assert own and all(own.values()), (service, target)
+        for headers in ({}, {"Cookie": "bp_session=anything"}, own, {**own, **FORGED}):
+            status, got, body = stack.raw(method, target, {**JSON, **headers})
+            assert (status, got.get("location"), body) == (302, "/login", ""), \
+                (method, target, sorted(headers), status, body[:200])
+            assert "set-cookie" not in got, (method, target)
+
+    token = router_token(stack)
+    good = {**JSON, "Authorization": f"Bearer {token}"}
+    for target in ROUTER_CLOSED:
+        for headers, session in (({}, False), (good, False), (good, True),
+                                 ({"X-Router-Token": token}, True)):
+            status, got, body = stack.raw("GET", target, headers, session=session)
+            assert (status, body) == CADDY_404, (target, sorted(headers), session, status,
+                                                 body[:200])
+    # The token-only APIs answer their token without a session, as before.
+    cid = f"bp-test-{uuid.uuid4().hex}"
+    status, _, body = stack.raw("POST", "/api/event-router/events/sync", good, body=event(cid))
+    assert status == 200 and json.loads(body)["status"] == "routed", (status, body[:300])
+    status, _, body = stack.raw("GET", f"/api/event-router/events?correlation_id={cid}",
+                                {"X-Router-Token": token})
+    assert status == 200 and json.loads(body)["count"] == 1, (status, body[:300])
+    assert stack.raw("POST", "/api/event-router/events/sync", JSON, body=event(cid))[0] == 401
+    status, _, body = stack.raw("GET", "/api/event-router/health")
+    assert status == 200 and json.loads(body)["status"] == "ok", (status, body[:300])
+    key = gateway_key(stack)
+    status, _, body = stack.raw("GET", "/api/a2a-gateway/api/v1/agents", {"X-API-Key": key})
+    assert (status, json.loads(body)) == (200, {"agents": [], "count": 0}), (status, body[:300])
+    assert stack.raw("GET", "/api/a2a-gateway/api/v1/agents")[0::2] == (401, "missing X-API-Key")
+    logs = stack.logs()
+    assert token not in logs and key not in logs, "a service token appears in the stack's logs"

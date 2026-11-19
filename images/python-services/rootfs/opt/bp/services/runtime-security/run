@@ -1,0 +1,15 @@
+#!/bin/sh
+# runtime-security: agent identity, behaviour and threat checks on 127.0.0.1:8093,
+# started (and restarted) by stack-gateway, the entrypoint of its own container (plan
+# Revision 8, call 1), as uid 7102. Its admin token and JWT secret come from /secrets/runtime-security
+# through /opt/bp/lib/secret (see /opt/bp/libexec/runtime-security-serve); its
+# SQLite databases (the security store and the audit-bus mirror) and its reports
+# live on the runtime-security-data volume at /data/runtime-security. The guardian
+# runs advisory: it records and recommends, and never suspends or revokes by itself.
+exec 2>&1
+SQLITE_PATH=/data/runtime-security/runtime_security.sqlite
+AUDIT_DB_PATH=/data/runtime-security/audit_bus.sqlite
+GUARDIAN_AUTONOMY=advisory
+PYTHONDONTWRITEBYTECODE=1
+export SQLITE_PATH AUDIT_DB_PATH GUARDIAN_AUTONOMY PYTHONDONTWRITEBYTECODE
+exec /opt/bp/libexec/runtime-security-serve

@@ -4,6 +4,16 @@
 {% include "band.html" %}
 <div class="grid">
 {% for key, heading, word, line, span in panels %}
+{% if key == "memory" and mem %}
+{% include "memory.html" %}
+{% elif key in live %}
+{# A live panel: its service's light from the cache, in full, then what is still to come. #}
+{% set light = lights|selectattr("name", "equalto", live[key])|first %}
+<section class="panel {{ span }}" data-panel="{{ key }}">
+<header><span class="dot" data-state="{{ light.state }}" aria-hidden="true"></span><h2>{{ heading }}</h2>{% if key in opens %}<a class="open" href="{{ opens[key] }}" aria-label="Open {{ heading }}">Open</a>{% endif %}</header>
+<div class="live" data-state="{{ light.state }}"><p><span class="word" data-state="{{ light.state }}">{{ light.word }}</span> <span class="reason">{{ light.reason }}</span></p>{% if light.checked %}<p class="checked">Checked: {{ light.checked }}</p>{% endif %}{% if light.last_good %}<p class="last-good">Last good: {{ light.last_good }}</p>{% endif %}{% if light.fix %}<p class="fix">Fix: {{ light.fix }}</p>{% endif %}<p class="gap">{{ line }}</p></div>
+</section>
+{% else %}
 <section class="panel {{ span }}" data-panel="{{ key }}">
 <header><span class="dot" data-state="none" aria-hidden="true"></span><h2>{{ heading }}</h2>{% if key in opens %}<a class="open" href="{{ opens[key] }}" aria-label="Open {{ heading }}">Open</a>{% endif %}</header>
 {% if key == "needs-you" %}
@@ -14,6 +24,7 @@
 <div class="empty"><span class="word" data-state="none">{{ word }}</span><p>{{ line }}</p></div>
 {% endif %}
 </section>
+{% endif %}
 {% endfor %}
 <section class="panel c12" data-panel="system">
 <header><span class="dot" data-state="{{ overall }}" aria-hidden="true"></span><h2>System</h2><span class="sub">{{ healthy }} of {{ total }} healthy</span><a class="open" href="{{ opens['system'] }}" aria-label="Open System">Open</a></header>

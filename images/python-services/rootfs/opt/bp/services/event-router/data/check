@@ -23,11 +23,55 @@ from __future__ import annotations
 
 import http.client
 import json
+import math
 import os
+import re
 import subprocess
 import sys
 
 ENDPOINT = ("127.0.0.1", 8085)
+
+
+# What the check prints of its service's answers, which come after the service was sent a
+# credential (whole-branch review, finding 4; whole-branch review 2, findings 1, 2 and 7): never the
+# peer's own text. A number prints only below LIMIT (else "many", or "invalid" when it is
+# negative or not finite); a word only when it is one of the values the component defines
+# (else "unknown");
+# a version only in the grammar of the pinned components' versions (digits and dots, an
+# optional PEP 440 pre-release suffix such as compliance's v0.1.0.dev11), 16 characters at
+# most, the one word of a line the peer chooses; so no answer, in one run or many, can hand the
+# credential back.
+LIMIT = 10 ** 9
+VERSION = re.compile(r"[0-9]{1,4}(?:\.[0-9]{1,4}){0,3}(?:(?:\.dev|a|b|rc)[0-9]{1,3})?")
+VERSION_MAX = 16
+# GET /health's status values in the stack's components (.build/components/): "healthy"
+# a2a-gateway src/main.py:327; "ok" docs-portal app.py:621, event-router app/main.py:889,
+# runtime-security app/main.py:308, metrics-engine app/main.py:219; "ok" or "degraded"
+# memory's dashboard packages/dashboard/app/main.py:723.
+STATUSES = ("ok", "healthy", "degraded")
+
+
+def shown(value: object, allowed: tuple[str, ...] = (), quote: bool = True) -> str:
+    """``value`` as a line may print it: None, a bool, a number below LIMIT, or a string of
+    ``allowed``; anything else is a fixed word."""
+    if value is None or isinstance(value, bool):
+        return repr(value)
+    if isinstance(value, int):
+        return str(value) if 0 <= value < LIMIT else "many" if value > 0 else "invalid"
+    if isinstance(value, float):
+        if not math.isfinite(value) or value < 0:
+            return "invalid"
+        return f"{value:.3g}" if value < LIMIT else "many"
+    if isinstance(value, str) and value in allowed:
+        return repr(value) if quote else value
+    return "unknown"
+
+
+def version_shown(value: object) -> str:
+    """A version as the ok line prints it: in VERSION's grammar, or "unknown"."""
+    if isinstance(value, str) and len(value) <= VERSION_MAX and VERSION.fullmatch(value):
+        return value
+    return "unknown"
 
 
 def fail(reason: str) -> int:
@@ -56,7 +100,7 @@ def main() -> int:
     try:
         status, body = request(target, "/health")
     except (OSError, http.client.HTTPException) as exc:
-        return fail(f"GET /health failed: {exc.__class__.__name__}: {exc} (is it running?)")
+        return fail(f"GET /health failed: {exc.__class__.__name__} (is it running?)")
     if status != 200:
         return fail(f"GET /health answered {status}")
     try:
@@ -64,10 +108,10 @@ def main() -> int:
     except ValueError:
         return fail("GET /health did not answer JSON")
     if health.get("status") != "ok":
-        return fail(f"GET /health reports status {health.get('status')!r}")
+        return fail(f"GET /health reports status {shown(health.get('status'), STATUSES)}")
     for key in ("taxonomy_loaded", "routes_loaded"):
         if health.get(key) is not True:
-            return fail(f"GET /health reports {key} = {health.get(key)!r}")
+            return fail(f"GET /health reports {key} = {shown(health.get(key))}")
 
     try:
         status, _ = request(target, "/events?limit=1")
@@ -100,8 +144,9 @@ def main() -> int:
         events = None
     if not isinstance(events, list):
         return fail("GET /events with the token did not return the routing log")
-    print(f"event-router: ok: version {health.get('version')}, token enforced, routing log "
-          f"readable, {health.get('dlq_pending')} DLQ entries pending")
+    print(f"event-router: ok: version {version_shown(health.get('version'))}, token "
+          f"enforced, routing log readable, {shown(health.get('dlq_pending'))} DLQ entries "
+          "pending")
     return 0
 
 

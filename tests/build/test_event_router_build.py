@@ -100,8 +100,66 @@ def test_pin_check_refuses_differences(tmp_path, component, locked, over, needle
     assert needle in proc.stderr, proc.stderr
 
 
+FLOORED = COMPONENT + "anyio>=4.14.2\n"
+
+
+@pytest.mark.parametrize("anyio, ok", [("4.14.2", True), ("4.16.0", True), ("5.0", True),
+                                       ("4.14.1", False), ("4.9.9", False)])
+def test_pin_check_holds_a_floor_against_the_lock(tmp_path, anyio, ok):
+    """A ">=" floor (runtime-security's anyio, Task 2.8): the locked version must meet it."""
+    locked = LOCKED + f"anyio=={anyio} \\\n    --hash=sha256:" + "d" * 64 + "\n"
+    proc = run_check(tmp_path, FLOORED, locked, OVER)
+    if ok:
+        assert proc.returncode == 0, proc.stderr
+        assert "4 component pins match the lock (1 reviewed overrides, 4 locked packages)" \
+            in proc.stdout
+    else:
+        assert proc.returncode == 1, proc.stdout
+        assert f"anyio: the component needs >=4.14.2, the lock has {anyio}" in proc.stderr
+
+
+@pytest.mark.parametrize("locked_line, needle", [
+    ("", "anyio: the component needs >=4.14.2, the lock has None"),
+    ("anyio==4.15.0rc1 \\\n    --hash=sha256:" + "d" * 64 + "\n",
+     "anyio: the lock's 4.15.0rc1 is not a plain release; compare it with >=4.14.2 by hand"),
+])
+def test_pin_check_refuses_a_floor_it_cannot_prove(tmp_path, locked_line, needle):
+    proc = run_check(tmp_path, FLOORED, LOCKED + locked_line, OVER)
+    assert proc.returncode == 1, proc.stdout
+    assert needle in proc.stderr, proc.stderr
+
+
+DROP = "qdrant-client 1.12.1 - the app never imports it\n"
+
+
+def test_pin_check_accepts_a_package_left_out(tmp_path):
+    """A stack version "-" (runtime-security's qdrant-client, Task 2.8): the package is
+    reviewed as not installed, so the lock must not carry it."""
+    proc = run_check(tmp_path, COMPONENT + "qdrant-client==1.12.1\n", LOCKED, OVER + DROP)
+    assert proc.returncode == 0, proc.stderr
+    assert "4 component pins match the lock (2 reviewed overrides, 3 locked packages)" \
+        in proc.stdout
+
+
+@pytest.mark.parametrize("component, locked, needle", [
+    (COMPONENT + "qdrant-client==1.12.1\n",
+     LOCKED + "qdrant-client==1.12.1 \\\n    --hash=sha256:" + "e" * 64 + "\n",
+     "qdrant-client: the override leaves it out, the lock has 1.12.1"),
+    (COMPONENT + "qdrant-client==1.13.0\n", LOCKED,
+     "qdrant-client: the component now pins 1.13.0, the override was written for 1.12.1"),
+])
+def test_pin_check_refuses_a_left_out_package_that_drifted(tmp_path, component, locked, needle):
+    proc = run_check(tmp_path, component, locked, OVER + DROP)
+    assert proc.returncode == 1, proc.stdout
+    assert needle in proc.stderr, proc.stderr
+
+
 @pytest.mark.parametrize("component, locked, over", [
-    ("fastapi>=0.140\n", LOCKED, OVER),
+    ("fastapi~=0.140\n", LOCKED, OVER),
+    ("fastapi<1\n", LOCKED, OVER),
+    ("fastapi>0.140\n", LOCKED, OVER),
+    ("fastapi>=0.140,<1\n", LOCKED, OVER),
+    ("fastapi>=0.140rc1\n", LOCKED, OVER),
     ("-r other.txt\n", LOCKED, OVER),
     (COMPONENT, LOCKED + LOCKED, OVER),
     (COMPONENT, LOCKED, "pydantic 2.10.4\n"),

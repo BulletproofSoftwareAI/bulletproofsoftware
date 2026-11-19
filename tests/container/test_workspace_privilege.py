@@ -153,11 +153,12 @@ def test_bp_cannot_read_other_service_secrets(stack):
     assert all(p == DECISIONS or p.startswith(DECISIONS + "/") for p in found), found
     # And its own secret group reaches its own directory alone.
     found = py(stack, SERVICE, GROUP_SWEEP, str(SECRET_GID))
-    assert set(found) <= {"/secrets/workspace"} | {
-        p for p in found if p.startswith("/secrets/workspace/")}, found
+    assert "/secrets/workspace" in found, found  # the sweep must see the directory itself
+    assert all(p == "/secrets/workspace" or p.startswith("/secrets/workspace/") for p in found), found
     # The other side of the same exchange: bphome holds bp's gid 7400 to read the requests,
     # and that group reaches nothing else in bphome's container.
     found = py(stack, "bphome", GROUP_SWEEP, "7400", user="7108")
+    assert REQUESTS in found, found  # the sweep must see the requests directory itself
     assert all(p == REQUESTS or p.startswith(REQUESTS + "/") for p in found), found
 
 
@@ -181,6 +182,9 @@ attempt("write", lambda: open(existing, "w").close())
 attempt("append", lambda: open(existing, "a").close())
 attempt("rename-over", lambda: os.rename(src, existing))
 attempt("rename-in", lambda: os.rename(src, os.path.join(d, "renamed.json")))
+# Inside the one mount (no EXDEV): an approval of one request moved or linked to another's id.
+attempt("rename-within", lambda: os.rename(existing, os.path.join(d, "other.json")))
+attempt("link-within", lambda: os.link(existing, os.path.join(d, "other-hard.json")))
 attempt("unlink", lambda: os.unlink(existing))
 attempt("mkdir", lambda: os.mkdir(os.path.join(d, "sub")))
 attempt("chmod-dir", lambda: os.chmod(d, 0o777))
@@ -225,18 +229,30 @@ def test_bp_cannot_write_approval_decisions(stack):
         tried = py(stack, SERVICE, WRITE_ATTEMPTS, DECISIONS, REQUESTS)
         assert "done" not in tried.values(), tried
         assert set(tried) == {"create", "write", "append", "rename-over", "rename-in", "unlink",
-                              "mkdir", "chmod-dir", "chmod-file", "symlink", "link"}, tried
+                              "mkdir", "chmod-dir", "chmod-file", "symlink", "link",
+                              "rename-within", "link-within"}, tried
+        # EXDEV only for the three whose source is the requests mount: Linux checks the mount
+        # before the permission, so those cannot tell a writable directory. Every other one
+        # must be refused for a reason that a writable directory would not give.
+        cross = {"rename-over", "rename-in", "link"}
         for name, code in tried.items():
-            assert code in {"EROFS", "EACCES", "EPERM", "EXDEV"}, (name, code)
+            allowed = {"EROFS", "EACCES", "EPERM"} | ({"EXDEV"} if name in cross else set())
+            assert code in allowed, (name, code)
         # The decision is still the home app's, unchanged.
         after = stack.exec("bphome", ["cat", DECISIONS + "/seeded.json"], user="7108")
         assert after.stdout == "{}", after
         # bp writes its requests: a file of its own, 0640 as the hook writes it.
         wrote = py(stack, SERVICE, "import json, os, stat\np = '/data/approvals/requests/.bp-probe'\n"
-                   "fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o640)\nos.close(fd)\n"
-                   "st = os.lstat(p)\nos.unlink(p)\n"
+                   "fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o640)\n"
+                   "os.write(fd, b'probe')\nos.close(fd)\nst = os.lstat(p)\n"
                    "print(json.dumps([st.st_uid, st.st_gid, oct(stat.S_IMODE(st.st_mode))]))")
-        assert wrote == [7400, 7400, "0o640"], wrote
+        try:
+            assert wrote == [7400, 7400, "0o640"], wrote
+            # And the home app, through its group 7400, reads what bp wrote.
+            seen = stack.exec("bphome", ["cat", REQUESTS + "/.bp-probe"], user="7108")
+            assert (seen.returncode, seen.stdout) == (0, "probe"), seen.stderr
+        finally:
+            stack.exec(SERVICE, ["rm", "-f", REQUESTS + "/.bp-probe"], user=BP)
     finally:
         stack.exec("bphome", ["python3", "-I", "-c",
                               "import os\nos.unlink('/data/approvals/decisions/seeded.json')"],
@@ -263,6 +279,8 @@ def test_workspace_tokens_are_scoped(stack):
     assert [r for r in table("shared-secrets") if r[2] == SERVICE] == []
     assert [r for r in table("secrets") if r[0] == SERVICE] == []
     assert [r for r in table("derived-secrets") if r[0] == SERVICE] == []
+    # Task 2.3's table (Milestone 2): no token is stored into it in its own format either.
+    assert [r for r in table("prefixed-secrets") if r[0] == SERVICE] == []
     stack.wait_healthy()
     meta = py(stack, SERVICE, "import json, os, stat\np = '/secrets/workspace'\nst = os.lstat(p)\n"
               "print(json.dumps([st.st_uid, st.st_gid, oct(stat.S_IMODE(st.st_mode)),"
