@@ -51,7 +51,15 @@ EXEMPT = {"init": "one-shot: it runs once at start and exits; it has no service 
           # Task 2.2, M6. Its outcome is memory's light: memory's check runs the initialiser's
           # --check for both stores, so it stays red until the setup has completed (M7).
           "memory-setup": "one-shot: it sets up memory's stores once at start and exits; it has "
-                          "no service to light"}
+                          "no service to light",
+          # Task 8.1, review 1, finding 1. init's twin with the argument early: it holds the
+          # version check that init holds, and runs no step on older data.
+          "pre-init": "one-shot: it checks the data's version once at start and exits; it has "
+                      "no service to light"}
+# Task 8.1, review 1, finding 1: the services that wait for pre-init in place of init, so
+# that they can run for the backup before an upgrade (tests/unit/test_compose_config.py,
+# BEFORE_THE_GATE). pre-init runs the same version check as init and refuses a downgrade.
+BEFORE_INIT = {"pre-init", "postgres", "qdrant"}
 # Lights that are not a container (plan Revision 8, step A): first-start is green only when
 # every store step the init image ships has its marker on the state volume, so /healthz is
 # never 200 on a half-initialised stack, even when the front door is started by hand.
@@ -238,7 +246,7 @@ def expected_lights() -> set[str]:
 def test_every_service_has_a_light(home):
     services = compose_services()
     # The exemption is a rule about one-shots, not a free pass: each must be one. Every
-    # container waits for init to complete; since Task 3.1 nothing built so far waits for
+    # container waits for init to complete (BEFORE_INIT for pre-init instead); since Task 3.1 nothing built so far waits for
     # firststart (the home app shows its progress instead), so what makes it a one-shot is
     # that it is the init image's second run: restart "no", no health check, one command.
     # memory-setup (Task 2.2, M6), on the Node image, turns off the health check its anchor
@@ -252,7 +260,12 @@ def test_every_service_has_a_light(home):
                    for s in services.values() for k, d in (s.get("depends_on") or {}).items()
                    if k == name), name
     assert all(s.get("depends_on", {}).get("init", {}).get("condition")
-               == "service_completed_successfully" for n, s in services.items() if n != "init")
+               == "service_completed_successfully" for n, s in services.items()
+               if n not in BEFORE_INIT | {"init"})
+    assert all(services[n]["depends_on"]["pre-init"]["condition"]
+               == "service_completed_successfully" for n in BEFORE_INIT - {"pre-init"})
+    assert services["pre-init"]["image"] == services["init"]["image"]
+    assert services["pre-init"]["command"] == ["early"]
     assert services["firststart"]["image"] == services["init"]["image"]
     assert services["firststart"]["command"] == ["stores"]
     assert set(NAMES) == expected_lights()

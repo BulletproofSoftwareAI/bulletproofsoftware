@@ -76,7 +76,7 @@ STATUS_ON = b"ollama-relay: on\n"
 STATUS_OFF = b"ollama-relay: off\n"
 # Every compose service of the stack (tests/unit/test_ollama_relay.py keeps it equal to
 # compose.yaml's), so the relay can never become a way from memory to another part of it.
-STACK_NAMES = frozenset({"init", "firststart", "postgres", "qdrant", "valkey", "event-router",
+STACK_NAMES = frozenset({"init", "pre-init", "firststart", "postgres", "qdrant", "valkey", "event-router",
                          "a2a-gateway", "runtime-security", "metrics-engine", "compliance",
                          "docs-portal", "memory", "memory-setup", "memory-dashboard",
                          "ollama-relay", "bphome", "workspace", "front"})
