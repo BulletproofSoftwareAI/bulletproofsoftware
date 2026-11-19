@@ -388,12 +388,21 @@ def test_setup_ollama_unreachable_message():
                    NO_ANSWER, "no-answer", "timeout")
     hold = threading.Event()
     with serving(lambda conn, _request: hold.wait(10)) as server:
+        # The clock runs at real speed until the server holds the whole request, then the
+        # 5 s limit passes at once: the stall is after the request, never a deadline that
+        # beat the send on a loaded runner (fast_clock here gave up after 50 ms of real time,
+        # sometimes before the GET was written: CI run 44629432627).
+        def stalls_after_the_request() -> float:
+            return time.monotonic() * (100 if server.requests else 1)
+
         started = time.monotonic()
-        answer = check(URL, resolver=FakeResolver(), connect=server.connect, clock=fast_clock)
+        answer = check(URL, resolver=FakeResolver(), connect=server.connect,
+                       clock=stalls_after_the_request)
         took = time.monotonic() - started
     hold.set()
     assert_failure(answer, NO_ANSWER, "no-answer", "timeout")
     assert took < 2 and len(server.requests) == 1
+    assert server.requests[0].startswith(b"GET /api/tags HTTP/1.1\r\n"), server.requests[0][:40]
 
     # Not JSON, with a body that must not be shown.
     page = f"<html><script>{BODY_MARK}</script></html>".encode()
