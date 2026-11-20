@@ -115,8 +115,8 @@ Two findings were looked at again and left as they are, each for the reason give
 
 - File: `images/front/rootfs/etc/caddy/Caddyfile`, the docs-portal route; `docs/trust.md`, "docs-portal: how the front door supplies the token".
 - The limit: Caddy redacts `Authorization`, `Cookie`, `Proxy-Authorization` and `Set-Cookie` in its logs, but not `X-Docs-Token`. At debug level, `reverse_proxy` and `forward_auth` log the headers of each request and response they relay, so they would write docs-portal's token to front's log twice per request.
-- Why accepted: the shipped Caddyfile has no `debug` and no `log` directive (`tests/unit/test_front_routes.py` pins "no log"), so the default level writes no headers.
-- What would close it: never turn on Caddy's debug logging in a running stack. Whoever adds a `log` or `debug` option must also redact `X-Docs-Token` in it and change the "no log" test with it.
+- Why accepted: the shipped Caddyfile has no `debug` and no `log` directive (`tests/unit/test_front_routes.py` pins "no log"), so no access log is written. Caddy's default logger still writes an `http.log.error` entry for a 5xx answer (for example a 502 while docs-portal is down), and that entry carries the request's headers. The PR 62 security review believes it is a copy of the request taken before the handlers run, which would hold only the client's own headers and never the injected token. That is not confirmed in Caddy's source, and no container test checks it yet.
+- What would close it: never turn on Caddy's debug logging in a running stack. Whoever adds a `log` or `debug` option must also redact `X-Docs-Token` in it and change the "no log" test with it. A container check that stops docs-portal, sends a signed-in request, and asserts the token is not in `front`'s log would settle the 5xx case (PR 62 security review, Low 3).
 
 **One stderr line per failed `/auth/docs-portal` answer.** (Review 1, Low 3.)
 
@@ -131,6 +131,20 @@ Two findings were looked at again and left as they are, each for the reason give
 - The limit: both read source text, so a change of formatting or a variable name breaks them, and a leak written as `print(token)` gets past the regex.
 - Why accepted: the behaviour tests next to them carry the weight. They check the 204, the 503s and that no page or header carries the value.
 - What would close it: a behaviour test that captures bphome's stderr after a 204 and after a 503 and asserts the example value is in neither.
+
+**The response strip of `X-Docs-Token` is pinned by text only.** (PR 62 security review, Low 2.)
+
+- File: `images/front/rootfs/etc/caddy/Caddyfile` (`header -X-Docs-Token`, the site's second statement); `tests/unit/test_front_door_trust.py`; `tests/container/test_docs_portal.py`.
+- The limit: in the running stack nothing puts `X-Docs-Token` on a response a client sees. bphome sends it only on the forward_auth 204, and docs-portal never sends it. So the container tests' `no_docs_header` checks would still pass without the strip, and only the offline text mutants pin the line.
+- Why accepted: the line is a site-wide deletion, and the text mutants catch it being removed, moved or narrowed. The lane's run of the pinned Caddy 2.11.7 against a stand-in portal that echoes the header (outside the repository) showed Caddy dropping it.
+- What would close it: a repository test that runs the pinned Caddy against a stand-in upstream answering with `X-Docs-Token`.
+
+**`serve()`'s token reader is pinned by a source match.** (PR 62 security review, Low 5; the same class as review 1's Low 4 above.)
+
+- File: `tests/unit/test_front_door_trust.py`; `home/bphome/app.py` (`serve()`).
+- The limit: the test builds its own reader rather than calling the one `serve()` passes, so `serve()`'s wiring is pinned only by a string match. The reader's refusal of a group-writable file or a symlink is asserted by the secret reader's own tests, not here.
+- Why accepted: the reader is the stack's one secret reader (`home/bphome/secretfile.py`), used the same way for bphome's other copies.
+- What would close it: call `serve()` with a patched `uvicorn.run`, take the `create_app` arguments it passes, and assert that its reader refuses 0460 and a symlink.
 
 ### Accepted for release one
 
