@@ -51,7 +51,10 @@ Real dispatch: `test_dispatch_refuses_unverified_install` (marked live: it needs
 Claude Code from the claude-install one-shot) drives the install through Claude Code with no
 sign-in. PreToolUse fires only on a tool call a model asks for (S0 facts, claim 10), so it
 fails with that finding if Claude Code needs a sign-in first: open call 2, and then the row
-is Task 4.6's.
+is Task 4.6's. It does (train 1's run, 2026-11-20: "Not logged in · Please run /login"), so it
+is also marked signin: a merge train's suite leaves it out. No automated run signs in inside
+this test's own stack, so it fails by design until a signed-in fixture exists; its claim is
+covered by hand in Task 4.6 (docs/release-checklist.md row 4.1). It still never skips.
 
 Written by Task 4.9 step 2's builder and changed to the released behaviour in step 3; NOT run
 by either (the container suite was not theirs to run).
@@ -427,8 +430,76 @@ def egress_log(stack: Stack) -> list[str]:
             if line.startswith("egress-proxy: ")]
 
 
-def snapshot(stack: Stack) -> dict:
-    proc = stack.exec(WORKSPACE, ["/usr/bin/python3", "-I", "-c", fx.SNAPSHOT, fx.LOG], user=BP)
+EGRESS_LINE_WAIT_S = 10.0
+
+
+EGRESS_STILL_S = 1.0
+
+
+def wait_egress_line(stack: Stack, start: int, needle: str) -> list[str]:
+    """egress's lines from index START once one holds NEEDLE and no line has come for
+    EGRESS_STILL_S; fails when either takes longer than EGRESS_LINE_WAIT_S in all."""
+    deadline = time.monotonic() + EGRESS_LINE_WAIT_S
+    lines = egress_log(stack)[start:]
+    while not [line for line in lines if needle in line]:
+        if time.monotonic() >= deadline:
+            raise AssertionError((f"no egress line with {needle!r} in {EGRESS_LINE_WAIT_S} s",
+                                  lines))
+        time.sleep(0.5)
+        lines = egress_log(stack)[start:]
+    still_since = time.monotonic()
+    while time.monotonic() - still_since < EGRESS_STILL_S:
+        if time.monotonic() >= deadline:
+            raise AssertionError((f"egress's log did not settle in {EGRESS_LINE_WAIT_S} s", lines))
+        time.sleep(0.25)
+        now = egress_log(stack)[start:]
+        if len(now) != len(lines):
+            lines, still_since = now, time.monotonic()
+    return lines
+
+
+# The gate's cut of a logged reason (safe_reason's [:300], which log_event applies, at
+# governance--v0.3.9).
+LOGGED_REASON_MAX = 300
+
+# The gate's own log when it has no policy to name one (log_event with no policy falls back
+# to install_gate_guard._default_log at the tag: governance's data directory, else
+# ~/.claude/governance/logs/install-gate.log; in train 1's run, 2026-11-20, a refusal for an
+# unreadable lock or allow-list changed that file in the snapshot). Asked of the gate itself, as bp
+# with bp-guard-run's environment and interpreter flags, so the path is the gate's, not a guess.
+DEFAULT_LOG_PROBE = (
+    "import importlib.util, sys\n"
+    "spec = importlib.util.spec_from_file_location('bp_guard', sys.argv[1])\n"
+    "module = importlib.util.module_from_spec(spec)\n"
+    "sys.modules['bp_guard'] = module\n"
+    "spec.loader.exec_module(module)\n"
+    "print(module._default_log())\n"
+)
+_FALLBACK_LOG: dict[str, str] = {}
+
+
+def gate_fallback_log(stack: Stack) -> str:
+    if stack.project not in _FALLBACK_LOG:
+        proc = stack.exec(WORKSPACE, ["/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "LANG=C.UTF-8",
+                                      "/usr/bin/python3", "-I", "-S", "-B", "-X", "utf8", "-c",
+                                      DEFAULT_LOG_PROBE, fx.GUARD_FILE], user=BP)
+        assert proc.returncode == 0, proc.stderr
+        path = proc.stdout.strip()
+        # One file, under a root the snapshot walks (else skipping it would hide nothing and
+        # this probe would be wrong), and not the policy's log.
+        assert (path.startswith(("/work/", "/home/bp/", "/data/claude/", "/tmp/"))
+                and path.endswith("/install-gate.log")), path
+        _FALLBACK_LOG[stack.project] = path
+    return _FALLBACK_LOG[stack.project]
+
+
+def snapshot(stack: Stack, *, no_policy: bool = False) -> dict:
+    """Every file bp can change and Python's packages, without the gate's log (the one its
+    policy names, fx.LOG). NO_POLICY: the test makes the policy unreadable, so the gate logs
+    its refusal to its fallback log instead (log_event with no policy), and that one file is
+    left out too. Everywhere else a write there is a gate bug, and the snapshot sees it."""
+    skip = [fx.LOG, gate_fallback_log(stack)] if no_policy else [fx.LOG]
+    proc = stack.exec(WORKSPACE, ["/usr/bin/python3", "-I", "-c", fx.SNAPSHOT, *skip], user=BP)
     assert proc.returncode == 0, proc.stderr
     return json.loads(proc.stdout)
 
@@ -451,7 +522,8 @@ def test_install_of_missing_package_refused_and_logged(gate):
     egress_before = len(egress_log(gate))
     pip_command, npm_command = pip(f"{fx.MISSING}==1.0.0"), npm(f"{fx.MISSING}@1.0.0")
     pip_rid = assert_sent(ask(gate, pip_command), "pypi")
-    npm_rid = assert_sent(ask(gate, npm_command), "npm")
+    npm_verdict = ask(gate, npm_command)
+    npm_rid = assert_sent(npm_verdict, "npm")
     text = gate_log_text(gate)
     lines = fx.parse_gate_log(text)[log_before:]
     assert len(lines) == 2, lines
@@ -460,17 +532,30 @@ def test_install_of_missing_package_refused_and_logged(gate):
     got = [{k: v for k, v in line.items() if k != "at"} for line in lines
            if line.get("name") == fx.MISSING]
     assert got == [want], lines
-    npm_lines = [line for line in lines if line["reason"].endswith(f"(request {npm_rid})")]
+    # The npm line is the one line with no package. The gate logs "<reason> (request <id>)" cut
+    # at LOGGED_REASON_MAX characters (log_event's safe_reason at governance--v0.3.9), and npm's
+    # reason alone is longer than that (measured 2026-11-20: 327 characters), so its request is
+    # cut off the log line (a lane 5 follow-up for governance 0.3.12); the deny still names it.
+    # The line must be exactly that cut of the deny's own reason with npm's request, so it is
+    # tied to this request whether or not the cut falls inside it.
+    npm_lines = [line for line in lines if "name" not in line]
     assert [sorted(line) for line in npm_lines] == [["at", "event", "reason"]], lines
     assert npm_lines[0]["event"] == "approval-requested", npm_lines
-    assert npm_lines[0]["reason"].startswith("the command mentions `npm`"), npm_lines
+    npm_reason = npm_lines[0]["reason"]
+    assert npm_reason.startswith("the command mentions `npm`"), npm_lines
+    denied, sep, _ = gate_reason(npm_verdict).rpartition(
+        f". It was sent to the approver (request {npm_rid})")
+    assert sep and denied, npm_verdict
+    assert npm_reason == f"{denied} (request {npm_rid})"[:LOGGED_REASON_MAX], (npm_rid, npm_lines)
     for command in (pip_command, npm_command):
         assert command not in text, command
     assert f"--only-binary=:all: {fx.MISSING}" not in text and "--before=" not in text, text
     asked = requests(fixture_events(gate)[fix_before:])
     assert asked == [("pypi.org", "GET", f"/pypi/{fx.MISSING}/1.0.0/json", 404)], asked
-    lines = egress_log(gate)[egress_before:]
-    assert [line for line in lines if " allowed name=pypi.org port=443 " in line], lines
+    # egress logs a request when its tunnel ends (egress-proxy's record()), so the pypi line is
+    # waited for, then the log until it is still (a later tunnel's line would come after it),
+    # at most EGRESS_LINE_WAIT_S in all.
+    lines = wait_egress_line(gate, egress_before, " allowed name=pypi.org port=443 ")
     assert not [line for line in lines if " name=registry.npmjs.org " in line], lines
 
 
@@ -647,6 +732,7 @@ def test_install_gate_armed_with_no_extra_settings(image, gate):
 
 
 @pytest.mark.live
+@pytest.mark.signin
 def test_dispatch_refuses_unverified_install(gate):
     """Revision 9, open call 2: the install of a package that does not exist, driven through
     Claude Code's real pre-execution hook dispatch, is refused and installs nothing. The
@@ -1056,7 +1142,8 @@ def test_unverifiable_install_installs_nothing(image, gate, case):
         "lock-unreadable": f"install-gate policy refused: cannot open {fx.POLICY_DIR}/lock ",
         "allow-unreadable": f"install-gate policy refused: cannot open {fx.POLICY_DIR}/allow ",
     }[case]
-    before = snapshot(gate)
+    no_policy = case in ("lock-unreadable", "allow-unreadable")
+    before = snapshot(gate, no_policy=no_policy)
     try:
         if case == "registry-unreachable":
             gate.compose("stop", "registry-fixture", check=True)
@@ -1071,7 +1158,7 @@ def test_unverifiable_install_installs_nothing(image, gate, case):
     finally:
         seed(gate, fx.POLICY_VOLUME, fx.fixture_policy())
         ensure_registry(gate)
-    assert snapshot(gate) == before, case
+    assert snapshot(gate, no_policy=no_policy) == before, case
 
 
 # --- the spec's additions -----------------------------------------------------------------------

@@ -531,8 +531,9 @@ def test_qdrant_collection_restored_after_volume_replaced(stack):
     again, the Postgres step is skipped, and the Qdrant light is green."""
     stack.wait_healthy()
     before = events(stack)
-    # init mounts qdrant-data too (read-only, for volume-owners), so both go.
-    rm = stack.compose("rm", "--stop", "--force", "qdrant", "init")
+    # init and its twin pre-init (Task 8.1) mount qdrant-data too (read-only, for
+    # volume-owners), so all three go.
+    rm = stack.compose("rm", "--stop", "--force", "qdrant", "init", "pre-init")
     assert rm.returncode == 0, rm.stderr
     vol = subprocess.run(["docker", "volume", "rm", f"{stack.project}_qdrant-data"],
                          capture_output=True, text=True, timeout=120)

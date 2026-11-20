@@ -191,6 +191,57 @@ Two review rounds (fresh Claude stage of `review-any.sh`, 2026-11-18): round 1 f
 - Files: `tests/unit/test_bphome_approvals.py` (`test_audit_store_failure_leaves_no_decision_and_answers_503`), `README.md`.
 - The README now says the list needs the workspace's side (its requests volume mounted in `bphome`, and the approver config), which another task adds.
 
+## Known limitations (release pipeline, Milestone 9)
+
+From the second and last independent review of `build/release.sh` (pull request 46, 2026-11-18). Seven of its nine findings were fixed in the follow-up pull request (branch `task/9-release-followups`): `.` and `..` in the patterns and key paths, `.gitleaksignore` at a scan root, the release lookup (now a listing of every release, drafts included, that stops on any error), the work folder's owner and mode, the assertion that could not fail, the owner's steps after the script, and the attestation manifests (the images are built with `--provenance=false --sbom=false`). The other two were fixed in part and remain below; nothing has been published with this script, and each must be accepted by the owner before the first release.
+
+- **Some short placeholder forms still pass the placeholder scan, by choice** (`build/release.sh`, the short-placeholder rules). Caught now: a password in a URL, a `.pgpass` line, `requirepass`, `Bearer` and `Basic` values, `--password VALUE`, and an indented value on its own line. Still passing: a short placeholder (`admin`, `password`, `memory`, `changeme`) as the value of a key that does not look like a secret (`x = changeme`, `user: admin`), inside a list, as a positional argument, or after a keyword not named; the full list is decision 6 of `docs/release.md`. Why: the rules that would catch those (any value after `=` or `:`, any quoted word) also match this repo's own home app (`type="password"`, `ACCOUNT = "admin"`), so no release could pass. The long placeholders are caught anywhere.
+- **A second build of the same version during the push can still push an unchecked image.** Each tag is checked again right before its push, but not atomically with it, because `docker push` takes a tag, not a digest. The race is detected before anything is signed: the registry check after the pushes compares each pushed tag's digest with the checked one and stops, and the script names every tag it pushed and says to delete it (`docs/release.md`, "If a run fails after it pushed"). It could be closed: push each image under a tag only this run uses, check that tag's digest in the registry, then make the version tag from the checked digest with `docker buildx imagetools create`, which takes a digest. That is not done in the first release; until it is, run one release at a time.
+
+From the last review of the follow-up pull request (#48, 2026-11-18), six Low findings, none fixed here; each is for a later pull request or for the owner to accept before the first release:
+
+- **Low.** The work folder's link check only runs once the folder exists: on a first run a `--work` path through a link (or under a folder others can write, reached through a link) passes. On macOS `/tmp` is a link, so `--work /tmp/w` passes the first run and is refused the next. Use the default work folder.
+- **Low.** Relative paths are resolved from the shell's linked path (`$PWD`), so from a folder reached through a link a relative `--patterns` or key path is refused.
+- **Low.** A few stops after the first push do not go through the message that lists the pushed tags (a `SHA256SUMS` name check, a failing `mkdir` or `cp`), and a signature that fails part of the way for the first role says "Nothing was signed" although a signature may exist. After any failure after a push, check the registry for tags and signatures yourself.
+- **Low, unconfirmed.** `gh release create --repo OWNER/REPO` uses gh's default host, which `GH_CONFIG_DIR` (not cleared) can choose; the draft could go to another server. The guide's "never lets the environment send gh to another server" is too strong.
+- **Low, unconfirmed.** The rule "secret keyword, space, value" is case-insensitive and runs over every exported file, so prose or a vendored file could block a release (it fails closed). Measure it on real exports before the first release.
+- **Low.** The access-control-list checks read the exit status of `awk`, not of `ls` or `find`, so a failing listing reads as "no list".
+
+### From the review of the fifth role image (node-services), 2026-11-19
+
+The review passed with no High and no Medium finding. These Low findings are recorded here and fixed in a follow-up pull request.
+
+- **Low.** The pass records are not bound to the role list. The list is read on every run from `build/check_images_lock.py` and `compose.yaml` in the working tree, and only `preflight` and `publish` check that the tree is clean. Between them, an uncommitted edit can change which roles a step sees. `publish` still rebuilds `images.lock` from the list and compares it byte for byte, so a changed list is refused there.
+- **Low.** `release_lib.py roles` does not refuse two variables that name the same role, or a variable that is not shaped `BP_*_IMAGE`. A duplicate would build malformed arguments; the manifest step most likely stops it.
+- **Low.** The compose parser in `release_lib.py` does not see a quoted `context:`, the short `build: images/x`, a nested context, a quoted service key, or a commented `services:` line. For a role this fails safe (no builder found, refused). For an image that is not a role, the check that refuses it is skipped.
+- **Low.** Loading `check_images_lock.py` writes `build/__pycache__/*.pyc`. The file is ignored by git, so the tree stays clean, but it sits in the build context that two Dockerfiles bind-mount into their build steps.
+- **Low (tests).** No test covers a role built by two services, and none runs `release.sh` against a bad `compose.yaml` to show the run stops before its first step.
+
+### From the review of the runner fixes of the release pipeline (7f7ecdc..9896f05)
+
+The review passed. These Low findings stay open:
+
+- **Low (tests).** On macOS, test_a_work_folder_reached_through_a_linked_parent_is_refused still passes without the new link check, because the later `pwd -P` check prints the same reason. Only Linux tells them apart. No test covers what only the new check does: a link above a work folder that does not exist yet, and a dangling link above it.
+- **Low, pre-existing, unconfirmed.** `check_work` runs once, before `mkdir -p` creates the missing folders, and it checks the folders above only for write access by others without the sticky bit, never for who owns them. Another local user who creates a sticky folder (1777) before your first run owns it, and can rename your work folder away between steps. On macOS they can also put a link there in advance, which `mkdir -p` follows.
+- **Low (tests).** The module's umask fixture covers its module fixtures. A session-scoped fixture added later would run under the runner's umask.
+- Fixed in the docs: docs/release.md said that `/tmp` is accepted. On macOS `/tmp` is a link, so it is refused, and the docs now say to name `/private/tmp`.
+
+### From the review of the release pipeline's merge-train merge (19c2ab6)
+
+The review passed. These items stay open:
+
+- **Low (docs).** The "From the review of the governance approvals (Task 5.2)" subsection sits under the Milestone 3 known limitations. Pull request 47 put it there; the merge kept its place.
+- **Low (docs).** The docstring at `tests/container/compose_harness.py` says "the four own-image variables", but there are five. The loop does go over every variable, so all five are overridden.
+- **Unconfirmed.** The review ran without a shell, so it checked the merged tree rather than each clean merge.
+
+
+### From the review of the release pipeline's merge of train/1 (5c7abde)
+
+The review passed. These Low findings stay open:
+
+- **Low.** Train/1 (Task 4.4) adds a vendored static binary to the workspace image, `/opt/bp/libexec/ttyd` 1.7.7. It has libwebsockets, MbedTLS, libuv, json-c and zlib built in. It has no package record and no Go or Rust build info, so release.sh's trivy `rootfs` and syft `dir:` scans most likely do not see those libraries. The risk step would then pass the workspace image without judging them. This is not confirmed by a run.
+- **Low (docs).** The Task 5.2 subsection still sits under the Milestone 3 heading.
+
 ## Known limitations (Milestone 4: the terminal, slice S9)
 
 The terminal runs Claude Code as `bp` in `bulletproofsoftware-workspace`, and the agent there is treated as untrusted (docs/design.md). These are what the terminal's slice leaves open; [docs/m4-test-rules.md](docs/m4-test-rules.md) ("Slice S9") has the tests.
@@ -340,6 +391,240 @@ governance--v0.3.10's install gate (unchanged since v0.3.8) runs before every Ba
 - Why accepted: the gate runs as `bp`, so any file it can append to, `bp` can change; the approval requests in `/data/approvals/requests` are `bp`'s too.
 - What would close it: shipping the log to a store `bp` cannot write.
 
+## Backup and restore (Task 8.2)
+
+The commands are in [docs/backup.md](docs/backup.md). The choices behind these entries were made on 2026-11-18 and are pending the owner's review (`docs/plan.md`, the note under Task 8.2). Each entry says what the limit is, where it lives, why it is accepted and what would close it.
+
+**An archive holds every secret of the install.** (Owner to confirm.)
+
+- File: `images/init/rootfs/opt/bp/etc/backup-table`, the `init` row; `images/init/rootfs/opt/bp/lib/bpbackup/archive.py`.
+- The limit: `bp backup` saves the whole `secrets` volume, as the plan says: the Postgres superuser's password, Qdrant's key, the session key, every service token. It also holds the admin record with the password hash and the authenticator key, every database, and the user's projects. Whoever can read one archive can restore the install somewhere else and sign in to it.
+- Why accepted: a restore that did not bring the secrets back could not open the restored stores, and the plan lists `/data/secrets` in the archive. In the stack the archive is mode 0600, owned by user 7000, in the `backups` volume, whose root is 7000:7020 mode 2770. No long-running service mounts that volume or carries group 7020 (`tests/unit/test_backup_compose.py`).
+- What would close it: nothing closes it for the archive itself; encryption (next entry) limits who can use a copy.
+
+**An archive is not encrypted.** (Owner to confirm.)
+
+- File: `images/init/rootfs/opt/bp/lib/bpbackup/archive.py`.
+- The limit: the archive is a plain zstd-compressed tar. `archive get` writes it to a file on the host with the permissions of the shell that ran the command. From then on it is protected only by what the owner does with that file. Anyone who can run `docker` on the host can also read the `backups` volume directly, as they can read every other volume.
+- Why accepted: there is no key management in release one, and a passphrase typed into a container would have to travel through an argv, an environment variable or a terminal that `docker compose run` does not offer safely. `bp backup` prints the limit every time it writes an archive.
+- What would close it: encryption to a public key the owner supplies (the private key never enters the stack), or to a passphrase read from a file the owner mounts.
+
+**During a backup or a restore, the one-shots share one staging folder.**
+
+- File: `compose.yaml`, the tools profile; `images/init/rootfs/opt/bp/lib/bpbackup/layout.py` (`MODE_DIR`, `MODE_PART`, `part_modes`).
+- The limit: the stack's rule is that a container reads only its own secrets directory and its own volume. While `backup` runs, each exporter writes its part into `/backups/.staging`, and every part but one is mode 0640 with group 7020. While `restore` runs, the unpacked parts are in `/backups/.restore` in the same way. Every one-shot of the `tools` profile carries group 7020. So for the length of a run, the one-shot that runs as the home app's user could read the part of another row, and so on for each pair. The exception is the part that holds every secret (`init`'s, target `secrets`): only uid 7000 writes and reads it, in backup and in restore, so it is 0600 in a 0700 folder of uid 7000 and no other one-shot can read it (review 1, finding 10). Another one-shot of group 7020 can still rename that folder inside its 2770 parent and put a folder of its own in its place, because the parent has no sticky bit; review 2 found this (finding 3, below). The one-shots are the init image running `/opt/bp/bin/bp` (two are the pinned Postgres image running a script written in `compose.yaml`); none runs a service's code, none has a published port, and all but the four that talk to a store have no network. The parts are removed when the archive is written, and a killed run's leftovers are removed by the next run; until then they stay in the volume.
+- Why accepted: no container may be root and none may start another, so the parts must meet in a place every exporter can write and the assembler can read. A folder per exporter with its own group would need one new group per service and would still let the assembler read everything.
+- What would close it: an assembler that pulls each part over a socket, or one group per exporter.
+
+**The tools mount more than a service does.**
+
+- File: `compose.yaml`, the tools profile; `tests/unit/test_backup_compose.py` (`SECRET_MOUNTS`); `tests/unit/test_compose_config.py` (`VOLUME_WRITER_EXCEPTIONS`).
+- The limit: these one-shots, and only these, go beyond "a container mounts only its own secrets directory and writes only its own volume". `backup-init` mounts the whole `secrets` volume read-only and `restore-init` mounts it read-write, both as user 7000 (init's own user). `backup-postgres` and `restore-stores-postgres` mount Postgres's secrets directory, as Postgres's user, to connect as the superuser. `backup-qdrant` and `restore-stores-qdrant` mount first start's copy of Qdrant's key, as first start's user. `restore-event-router`, `restore-bphome` and `restore-workspace` mount that service's volume read-write, as that volume's own user. `doctor` mounts every volume read-only as a user that can read none of them. Each is a named row in a test table with its reason; a tool outside the table, or a row for a service that is not a profile-gated one-shot, fails the offline suite.
+- Why accepted: these are the mounts backup and restore consist of. Each tool has the user of the data it handles and no more.
+- What would close it: nothing is planned.
+
+**The Postgres superuser's password is written to a file on tmpfs in two one-shots.**
+
+- File: `compose.yaml`, `backup-postgres` and `restore-stores-postgres`.
+- The limit: `pg_dump`, `pg_restore` and `psql` need the superuser. The script copies the password from its file into `/tmp/pgpass` (mode 0600, tmpfs, gone when the container exits) with the shell's own `printf`, checks its shape there, and points the clients at it with `PGPASSFILE`. The path is in the environment; the value is in no argv and no environment variable (`tests/unit/test_backup_compose.py` runs both scripts against stand-ins that record how each client was started).
+- Why accepted: it is the same technique the `postgres` service already uses for its first-start step.
+- What would close it: a backup role with only the rights `pg_dump` needs. A restore still needs the superuser.
+
+**A restore trusts what the archive's manifest says about itself, after checking it.**
+
+- File: `images/init/rootfs/opt/bp/lib/bpbackup/archive.py`, `strictar.py`, `files.py`, `restore.py`.
+- The limit: an archive is read as hostile. Absolute names, `.` and `..`, hard links, devices, FIFOs, pax headers, symbolic links anywhere but inside a files part (where they are made as links, never followed, and a member below one is refused), members the manifest does not list, a wrong size or SHA-256, too many members, too many bytes, and a newer version are all refused before anything is unpacked, and every target must be empty before any is written (`tests/unit/test_backup_archive.py`). But the hashes are inside the archive, so they show that it is intact, not who made it. Someone who can put a crafted archive into the `backups` volume, and have the owner restore it into an empty install, chooses that install's secrets, admin record and data. The dumps are loaded by `pg_restore` as the superuser and the snapshots by Qdrant: a crafted dump can run SQL as the superuser, and a crafted snapshot is parsed by Qdrant.
+- Why accepted: the same person could write the volumes directly; a restore is as trusted as the archive's source. `archive put` prints the archive's SHA-256 (and `restore-begin` writes it to its log), which the owner can compare with the line the backup printed.
+- What would close it: a signature over the manifest, checked against a key that is not in the archive.
+
+### From the second and last review of Task 8.2
+
+None is High. By the review rules each is recorded here and fixed in a follow-up pull request. No container test of Task 8.2 had run when these were written.
+
+- **Low.** `backup-postgres` does not take the run's lock, so while its `pg_dump` waits more than 120 seconds behind another lock, a second `backup` can clear `.staging`. In most cases that ends in a loud failure; a stall before the dump's folder is made could put the dump in the other run's staging.
+- **Low.** Two `backup` commands started within the same moment can both pass the check that refuses a second run: the check and the clearing of `.staging` are not one step.
+- **Low.** `.staging` and `.restore` are 2770 without a sticky bit, so a one-shot of group 7020 can replace the secrets part's folder during a run (see above); the restore does not check the owner of what it opens there.
+- **Low.** A restore killed while it writes the Postgres "loading" mark can leave an empty mark, and every later run then refuses with "another archive" instead of going on.
+- **Low.** Three tests cannot fail as written: the "outside" check of the link cases, the lock test (it never tries the assembler) and the hostile parts (each stops before reaching the restore's own guard).
+- **Unconfirmed.** Whether SQLite can open the event-router's live database read-only on a read-only mount; if it cannot, every backup stops while event-router runs, with a message saying so.
+
+### From the review of Task 8.2 after pull request 39 was merged into it
+
+The review passed with no High and no Medium finding. The Low and unconfirmed items below are recorded here and fixed in a follow-up pull request. No container test had run when they were written.
+
+- **Low.** Every part except the secrets part is written 0640 with group 7020, and every backup tool carries group 7020. Two parts that pull request 39 adds hold private keys: `compliance-data` (the compliance service's keys) and `memory-data` (the proof engine's signing key). While a backup runs, or while a restore's unpacked parts are on disk, any other tool can read them; `backup-runtime-security`, for example, runs as 7102.
+- **Unconfirmed.** Restore phase two now runs after pull request 39's first-start steps. Those steps create the `memory` database with its extensions and an empty Qdrant collection. Reading the code, the freshness checks still pass. Whether a restore that was killed and run again still finds the targets fresh has not been run.
+- **Unconfirmed.** The four new SQLite rows (metrics-engine, runtime-security, compliance, memory) are read on a read-only mount. Some of them keep their database in WAL mode. Whether SQLite opens these live databases read-only there has not been run. If it cannot, the backup stops and names the file.
+- **Low (not security).** The docstring of `tests/build/test_check_images_lock.py` says "the four variables"; there are five.
+
+### From the review of the merge of main into Task 8.2 and its two fixes
+
+The review passed. These Low findings stay open:
+
+- **Low.** event-router's run script says the files under `archives/` have no bits for others and no group write. Its start-time chmod covers only `dlq.sqlite` and its `-wal`, `-shm` and `-journal` files. Archive files that an older volume made under umask 022 stay 0644, and backup and restore keep them 0644. No one else can read them, because the volume root is 7100:7100 0750. The fix: narrow the comment, or also chmod the regular files in `archives/` (without following links).
+- **Low (tests).** Two mutants of the run script survive its unit test: dropping `-shm` from the loop (the fixture's `-shm` is only a link), and dropping the `exit 1` after a failed chmod (no case makes chmod fail).
+- **Low (tests).** The container test checks the source and restored `dlq.sqlite` only for other-bits (`& 0o007`), not for group write (`& 0o027`). The unit test does check `0o027`.
+- **Low (tests).** The status test lets the two "N s ago" readings differ by up to 5 s, so a real disagreement of 5 s or less between the page and `bp status` would pass.
+- **Unconfirmed.** The test harness renders the compose config without `--profile tools` when it sets explicit subnets. A network that only a tools-profile service used would get an address from Docker's default pools. No such network exists today.
+
+### From the review of Task 8.2's merge of train 1
+
+- **Fixed (High): a backup of `work` could not be restored.** The terminal writes `/work` as 7400:7400, and the root has no setgid bit, so most of `work` has group 7400. `restore-workspace` (7400:7300) had only the tools' group 7020 besides its own, and a restore gives an entry back only a group it is in (`lib/bpbackup/files.py`, `restorable_groups`), so phase one refused the first such member. It now also has 7400, bp's own group, which is no secret group. `tests/unit/test_backup_compose.py` (`restore_group_violations`, with two mutants) requires every restore of a files row to hold the group of every writer of its volume; the container round trip seeds files and a folder as the terminal and checks their group after the restore.
+- **Limit: a file in `work` in bp's other groups is refused by the restore.**
+  - File: `compose.yaml` (`restore-workspace`), `images/init/rootfs/opt/bp/lib/bpbackup/files.py` (`restorable_groups`).
+  - The limit: bp also has 7401 (claude-install's, to read Claude Code), 7108 (the home app's, to read the decisions) and 7014 (its secrets directory). A file bp moves to one of them with `chgrp` is saved, but the restore refuses the archive's `work` part and writes nothing.
+  - Why accepted: giving `restore-workspace` those groups would let it read the installed Claude Code, the governance decisions and bp's secrets; the failure is loud, names the file and its group, and nothing is written.
+  - What would close it: a restore that maps such a group to 7400 and says so, or a backup that refuses the file at backup time.
+- **Low (docs).** `docs/backup.md` now lists what a restore loses with `claude-config` and `workspace-home`, which are not saved: the sign-in, history and per-project memory of Claude Code, and `~/.gitconfig`, SSH keys, git credential helpers and shell history.
+
+## Upgrades (Task 8.1)
+
+The upgrade command and what it prints are in [docs/backup.md](docs/backup.md), "Upgrades". The choices behind these entries were made autonomously on 2026-11-19 and are pending the owner's review (`docs/plan.md`, the note under Task 8.1).
+
+**Every upgrade command runs the backup's one-shots, with the backup's mounts.** (Owner to confirm.)
+
+- File: `compose.yaml`, the profile `upgrade`; `tests/unit/test_compose_config.py` (`VOLUME_WRITER_EXCEPTIONS`); `tests/unit/test_backup_compose.py` (`SECRET_MOUNTS`).
+- The limit: `docker compose --profile upgrade up -d` starts twelve one-shots each time, also when there is nothing to upgrade. They are the `backup-<row>` blocks of the tools profile under other names, so the entries above, "During a backup or a restore, the one-shots share one staging folder" and "The tools mount more than a service does", hold for them as well: `pre-upgrade-init` mounts the whole `secrets` volume read-only as user 7000, `pre-upgrade-postgres` reads the Postgres superuser's password, `pre-upgrade-qdrant` reads first start's copy of Qdrant's key, and all of them carry group 7020 and share `/backups/.staging`. When the data is not older than the images, they open a run with nothing to do and end without reading their volumes. One more: `pre-upgrade` writes the `state` volume (the record `/state/pre-upgrade/<old>`), as user 7000, the volume's owner. Since review 1 (finding 3) the tools profile's `restore` and `restore-stores` write it too, as user 7000, for a restore of older data (`/state/restored`, "Go back" in docs/backup.md), and `restore-begin` reads it. Since review 2 (finding 1) so does `restore-store-steps`, `firststart`'s block for the restore's second phase. These are the only writers of that volume beside `firststart`. Since review 2 (finding 2) `pre-upgrade-begin` also mounts the archive's seven file volumes read-only, at `init`'s mount points, as user 7000, which owns none of them: it reads their roots' times and can list nothing below them.
+- Why accepted: a migration must not run on data that was not backed up first, and the backup needs what `bp backup` needs, without the owner at the keyboard. A plain `docker compose up -d` never starts these one-shots, and no long-running service gains a mount or a group.
+- What would close it: a compose condition that starts the exporters only when the data is older. Compose has none, so the one-shots run and decide for themselves.
+
+**Postgres and Qdrant start on older data before it is backed up.** (Owner to confirm; review 1 of Task 8.1, finding 1.)
+
+- File: `compose.yaml` (`pre-init`, `x-after-pre-init`, init's `depends_on`); `images/init/rootfs/opt/bp/bin/init` (`init early`); `tests/unit/test_compose_config.py` (`BEFORE_THE_GATE`).
+- The limit: the backup before an upgrade dumps Postgres and snapshots Qdrant through their own servers, so both must run before it, and so before `init`, which waits for that backup. They wait for `pre-init`, init's twin, which on older data runs no step: they start on the old secrets with the new release's `compose.yaml`. If a release changes the Postgres or Qdrant image, that image opens the old data before it is backed up (a Postgres major version refuses old data; a newer Qdrant may convert its storage as it starts), and the snapshot is then taken by the new Qdrant. After a plain `up -d` on older data the two stores also start and keep running while `init` refuses. Every other service, and every step of `init`, waits for the backup (`test_nothing_that_mounts_a_volume_starts_on_older_data_before_its_backup`).
+- Why accepted: the stores are pinned vendor images that change only with a release that says so; `pg_dump` and Qdrant's snapshots need a running server; and a store image is not new-release code of this stack.
+- What would close it: a release that changes a store image takes the backup with the old release's images first (the reviewer's alternative), or the backup reads the stores from a copy of their volumes made while they are stopped.
+
+**pre-init holds what init holds.** (Owner to confirm.)
+
+- File: `compose.yaml`, `x-init-base`; `tests/unit/test_compose_config.py` (`init_twin_violations`).
+- The limit: one more container runs on every start as user 7000 with every secret group and the `secrets` volume read-write: `pre-init` runs init's every-start steps on a new install or on data of its own version, before the stores start, and `init` runs them again after it (they are idempotent, so the second run keeps every secret). On older data it runs none.
+- Why accepted: it is init's own block, pinned equal to it by a rule with mutants; it has no network, starts nothing and exits.
+- What would close it: a compose condition that orders the stores after init on a new install and before it on older data. Compose has none.
+
+**The downgrade check relies on the state volume.**
+
+- File: `images/init/rootfs/opt/bp/bin/init`; `images/init/rootfs/opt/bp/lib/bpbackup/upgrade.py`.
+- The limit: `init` knows the version of the data only from `/state/version`. If the `state` volume is removed or replaced and the other volumes are kept, the data has no version. First start then takes it for a new install: it marks every migration done without running it and records its own version, whatever release wrote the data. An older release would then start on newer data, and a newer one would skip the migrations. `bp restore` refuses an archive of another version, except the archive its own release wrote of older data before an upgrade; that restore records the data's version in `/state/restored`, which only stands in for `/state/version` while the latter is absent, and every check reads it as this user's file that no one else can write. Files copied into the volumes by hand are not checked.
+- Why accepted: the stores hold no version of their own that every release can read, and the state volume is where first start already keeps what it has done.
+- What would close it: a version written into each store and volume as well (a Postgres table, a Qdrant collection, a file per volume), compared with `/state/version` on every start.
+
+**The record of the backup sees only what user 7000 sees.** (Owner to confirm; review 2 of Task 8.1, finding 2.)
+
+- File: `images/init/rootfs/opt/bp/lib/bpbackup/upgrade.py` (the fingerprint), `images/init/rootfs/opt/bp/bin/init`, `images/init/rootfs/opt/bp/lib/bpbackup/cli.py` (`bp upgrade begin`), `compose.yaml` (`pre-upgrade-begin`'s mounts); `tests/unit/test_migrations.py`, `tests/unit/test_compose_config.py` (`test_the_fingerprint_s_volumes_are_mounted_where_init_mounts_them`).
+- The limit: the record goes stale when an entry changes after the backup began, but only an entry that `init` and `pre-upgrade-begin` can see, as user 7000. That is every entry of the `state` volume but its root's own times and the records' folder, so every start of the older release that reaches first start; and, of the seven file volumes of the archive (`event-router-data`, `bphome-data`, `work`, `metrics-engine-data`, `runtime-security-data`, `compliance-data`, `memory-data`), each one's root alone, because 7000 owns none of them and is in none of their groups: a file made, removed or renamed directly in a root (a SQLite journal or write-ahead log there) is seen, a file changed in place or anything further down is not. Postgres and Qdrant are not covered (their servers run through the backup and keep writing their folders), nor the secrets (`init` of the newer release writes them after its check) nor `valkey-data` (not in the archive). The times are change times (`st_ctime`) alone, which no owner can set; a modification time is whatever the owner sets (a restore sets the archive's), so it is not read. A fingerprint later than the clock is refused when the record is written and when it is read. Each folder is opened through its parent's descriptor with `O_NOFOLLOW` and `O_DIRECTORY`, so no link is followed, even one put in a folder's place during the walk. A change in the same tick of the file system's clock as the newest one before the backup, or made after the clock was set back, is not seen. After first start of the newer release stopped and bound the record again, only the `state` volume is compared: the services that wait for `init` have written the file volumes by then. A walk of more than 100,000 entries is refused, not cut short.
+- Why accepted: a start of the older release that changes its data without first start (one service started alone, a container's own restart) is now seen whenever it touches a volume's root, as SQLite does when it makes a journal or write-ahead log beside a database kept there; giving 7000 the volumes' groups, or a backup one-shot per volume on every start, would hand `init` read access to every service's data.
+- What would close it: each service's own one-shot, as that volume's owner, recording the newest change of its volume (the pre-upgrade exporters already run as those owners), or a version marker written by every service.
+
+**The restore's second phase runs first start's steps without `init`.** (Review 2 of Task 8.1, finding 1.)
+
+- File: `compose.yaml` (`restore-store-steps`, `restore-stores-postgres`, `restore-stores-qdrant`); `images/init/rootfs/opt/bp/bin/init` (`init stores-for-restore`); `tests/unit/test_compose_config.py` (`restore_chain_violations`, five mutants).
+- The limit: `init` refuses a restore of older data while its stores load, so the second phase waits for `pre-init` and runs `restore-store-steps`, `firststart`'s block (pinned equal to it) behind the profile `tools`. `init`'s every-start steps then run only in `pre-init`, which runs the same steps on such data. `init stores-for-restore` takes the data only as a restore leaves it, or at its own version for a rerun, and refuses older data, so it never migrates past `init`'s gate.
+- Why accepted: the steps are the same files run by the same image and user; `firststart` itself still waits for `init` on every start.
+- Since review rounds 1 and 2 of the follow-ups: a second phase killed after it recorded the restore as loaded and before it removed `.restore` is finished by running `restore-stores` again. Of the backups volume, `restore-store-steps` mounts one folder, read-only, by subpath: `.restore/restore_id`, which holds the open restore's id (the archive's SHA-256 alone, 0600 in a 0700 folder). It never mounts the whole volume: it runs as 7000, the owner of every archive and of the secrets a restore unpacks into `.restore/init`, so a read-only mount without the tools' group would still have let every store step and migration read them. The folder and the id are read only as 7000's alone (no group or other write bit, no link). When the record in `/state/restored` (loaded) names that id, `init stores-for-restore` runs no step and exits 0. `bp restore stores` ends the restore with one rename of `.restore` (the id inside it goes with it), then removes what it renamed; a kill after the rename leaves no restore open, and the next `restore-begin` or backup removes the renamed folder (`.restore.tmp.<pid>`, the unpacked parts, secrets included, until then). Any other loaded restore is refused (exit 8) as before. The two store modes (`firststart`, `restore-store-steps`) hold an exclusive `flock` on `/state/.lock` from before their second check to their exit; the kernel releases it when the runner ends, however it ends, and no step inherits it. A second runner exits 9 with one line and changes nothing.
+
+### From the second and last review of Task 8.1
+
+None is High. By the review rules each is recorded here, and the first two are fixed in a follow-up pull request with its own review. No container test of Task 8.1 had run when these were written.
+
+Fixed in the follow-up pull request (review 2 follow-ups; `docs/plan.md`, Task 8.1, R8 to R12), no container test of it run:
+
+- The first Medium: `init` refuses (exit 8) a restore of older data while its stores load, naming the command that finishes it; the restore's second phase waits for `pre-init` and `restore-store-steps`, not `init` (above, "The restore's second phase runs first start's steps without `init`").
+- The second Medium: the record is bound to the newest change time of the `state` volume and of the archive's file volumes, not to first start's log alone; what that does not see is above, "The record of the backup sees only what user 7000 sees".
+- The Low on owners: the `state` volume's root, `firststart/` and its log are refused unless they are user 7000's and writable by no one else.
+- The Low on a fresh state volume: it must hold nothing but the empty folder `firststart`.
+- The Low, unconfirmed, on containers that are not recreated: docs/backup.md, "Upgrades", says to run `docker compose --env-file images.lock down` (without `-v`) before the upgrade command, and why.
+
+Fixed after review round 1 of those follow-ups (`docs/plan.md`, Task 8.1, R13 to R18, chosen on 2026-11-19 pending the owner's review), no container test of it run:
+
+- The first Medium: the fingerprint reads change times alone; an entry whose modification time is set in the future no longer hides a later change.
+- The second Medium: a second phase killed between recording the restore as loaded and removing `.restore` is finished by running `restore-stores` again (above, "The restore's second phase runs first start's steps without `init`").
+- The Low on a killed record: the freshness check takes `.restored.tmp.<pid>` (a regular file) for what a killed restore left, and the restore removes it before it writes its record.
+- The Low on two runners: the store modes take an exclusive lock on the state volume; a second runner refuses (exit 9).
+- The Low on a forged time: a fingerprint later than the clock is refused when written and when read.
+- The Low on a folder swapped for a link: the walk opens folders through directory descriptors and follows no link.
+
+### From the second and last review of the Task 8.1 follow-ups
+
+One High, fixed; four Low, of which one is closed by that fix and three are recorded here, not fixed (the choice made on 2026-11-19 pending the owner's review; `docs/plan.md`, Task 8.1, R19). No container test of it was run.
+
+- **High, fixed.** `restore-store-steps` mounted the whole backups volume read-only. It runs as 7000, which owns every archive (0600) and, during the second phase, the unpacked secrets in `.restore/init/` (0600 in 0700), so the owner bits let every store step and migration it runs read every secret of the stack and every archive. It now mounts `.restore/restore_id` alone (above, "The restore's second phase runs first start's steps without `init`"); `tests/unit/test_compose_config.py` (`test_restore_store_steps_mounts_no_other_part_of_the_backups_volume`, three mutants) and `tests/container/test_upgrade.py` (from inside the container: no archive, no `.restore`, no record) pin it.
+- **Low 2, closed by the fix above.** The record of the open restore was read with no owner or mode check, from a folder every tool one-shot can write. The id that replaces it is read only as 7000's alone, folder and file (`upgrade.open_restore_id`, which uses the same `_owned` rule as every file that decides what runs).
+- **Low 3, recorded.** A clock stepped back (a VM resumed, an NTP correction) after entries of the data were written leaves change times later than the clock. `bp upgrade begin` then refuses to write a record ("later than the clock") and says to start the upgrade again, which refuses the same way until real time passes those change times. It fails closed, but the instruction does not say that the clock is behind the data or by how much. Unconfirmed, not run. What would close it: the message names the newest change time and the clock, and `docs/backup.md` says to wait or set the clock right.
+- **Low 4, recorded.** `bin/init` checks that `/state/.lock` is no link, then opens it: a link swapped in between is followed. `bpversion lock` refuses anything but a regular file of 7000's, so the swap can make the lock another regular file of 7000's (`/state/version`, say), which is opened for append, written nothing and locked; a link to a path that does not exist makes an empty file there, as 7000, where 7000 can write. Only a writer of `/state` as 7000 can race this, and such a writer can change the data directly. What would close it: `bpversion lock 9 PATH` compares the descriptor's device and inode with `lstat(PATH)` and refuses a link.
+- **Low 5, recorded.** `exec 9>>"$LOCK" || die 5 ...`: under dash a failed redirection of the special built-in `exec` ends the shell at once (exit 2, dash's own message), so `die` is never reached. The subshell probe before it catches a read-only state volume (exit 5, one line); a failure between the probe and the `exec` (out of file descriptors, a volume remounted read-only) still exits 2 with dash's message. What would close it: open the lock in Python and pass the descriptor, or document exit 2.
+
+Still open:
+
+- **Medium, unconfirmed.** "Go back" loads the archive through the newer release's Postgres and Qdrant. If a release changes a store's major version, the older release's server may refuse the volume it then finds. No release has changed a store image yet. Until one does, the "Go back" steps hold; the release that changes a store image must refuse a go-back restore or load the stores with the older images.
+- **Low.** `written_by` in an archive's manifest is not authenticated: a hand-edited manifest can claim this release wrote any older archive. The archive comes from the owner, so this is not a privilege boundary, but the restore's message says more than it proves.
+- **Low.** On older data `pre-init` needs only the read-only `/state` mount, yet it has init's mounts and groups (the whole `secrets` volume read-write, 15 groups).
+
+### From the review of the fix for the follow-ups' High finding
+
+The review passed: the High is closed. The Low and unconfirmed items below are recorded here and fixed in a later pull request. No container test of the fix had run when they were written.
+
+- **Low, unconfirmed.** `.restore` and the backups volume's root are 2770 without a sticky bit, and several restore one-shots carry group 7020 with the volume writable (restore-postgres, restore-qdrant, restore-stores-postgres). Code running in one of them could replace `.restore/restore_id` with a link to `init` (or `.restore` with a link to `.`). If Docker's volume subpath follows a link that stays inside the volume, `restore-store-steps` would then see the unpacked secrets as 7000. Nothing in a normal second phase checks what was mounted. What would close it: `stores-for-restore` refuses unless `/restore-id` is a 0700 folder of 7000's holding exactly `sha256`, and `.restore` and the volume root become sticky (3770).
+- **Low.** restore-begin keeps an existing `restore_id` folder of 7000's and only resets its mode, so anything else inside it (a temporary file left by a killed write) stays and is mounted; the docstring, plan R19 and a test step say the folder is made anew.
+- **Low.** The owner check used for the id folder and file rejects only group and other write bits; other-read and other-execute pass. The id is not a secret.
+- **Low.** `restore-stores` with no restore open, or after a kill that came after the rename, now stops on compose's own mount error instead of the one-line "phase one ... not complete"; the docs explain this only for "Go back". A kill after the rename leaves `.restore.tmp.<pid>`, which holds the unpacked secrets, until the next backup or restore-begin; neither `bp status` nor `bp doctor` reports it.
+- **Low.** The container check that `restore-store-steps` sees no archive and no `.restore` has not run yet and has no case for a planted link; the compose unit test and its four mutants pin the mount's shape.
+
+### From the review of the merge of Task 8.2's new head into Task 8.1 (7e7b2d1)
+
+The review passed. These Low findings stay open:
+
+- **Low (tests).** The test harness's `compose_verb` skips only leading `--profile <name>` pairs written as two words. A `--profile=upgrade` written as one word, or another global option before the verb (`--progress`, `--ansi`, `--parallel`, `--env-file`, `-f`), is read as the verb, and the command then runs without the explicit test subnets. No current caller does this.
+- **Low (docs).** The claude-install comment in compose.yaml says init gives the empty claude-code volume its owner. pre-init mounts it first on a fresh install. The result is the same, because both images pre-create the folder with that owner.
+- **Low (tests).** The stack-18 half of `test_the_upgrade_command_is_addressed_as_up_is` passes without the fix too. Only its fresh-project half tests the fix.
+
+### From the review of the merge of Task 8.1's new head into the follow-ups (614882a)
+
+The review passed. These Low findings stay open:
+
+- **Low (tests).** The exemption from "every service of up waits for init" is a hard-coded name set (`CREDENTIAL_FREE = {"egress"}`). It does not inspect the service. Today it is safe because egress's environment and mounts are pinned exactly elsewhere.
+- **Low (tests).** No committed mutant shows that an egress with a volume is flagged again.
+- **Low (tests).** The go-back test makes no claim either way about whether egress is running. This is intended under the owner's ruling of 2026-11-20.
+
+### From the review of Task 8.2's merge-train merge (fd2541d, pull request 49)
+
+The review passed. Its Low findings are recorded here, at the top of the stack, so that pull request 49's tested head stays unchanged:
+
+- **Low.** The backup table's reason for not saving `approval-decisions` assumes the workspace's side of Task 5.2, which this build does not have yet. Today only bphome, init and doctor mount that volume. The reviewer checked `home/bphome/approvals.py` and found not saving it sound: decisions are bound to their request's id and hash.
+- **Low.** Restore checks that only the volumes it saves are empty. A `none` volume such as `approval-decisions` (also `valkey-data` and `state`) is not checked, so old decisions can sit beside a restored `bphome-data`. They cannot take effect again. docs/backup.md says "all volumes empty".
+- **Low (tests, pre-existing).** `tests/unit/test_backup_table.py` still skips rows with no target, and the init, workspace and backup rows. A service whose row is `none -` and that writes `work`, `secrets` or `backups` is not caught there.
+- **Low (docs, pre-existing).** The comment on the `backups` volume in compose.yaml says init mounts it read-only. Init does not; doctor does.
+
+### From the reviews of the merge-train merges of Task 8.1 (e8e4851, pull request 53) and of the follow-ups (9bcda16 and a76f67a, pull request 56)
+
+Both reviews passed. These Low findings are recorded here, at the top of the stack:
+
+- **Low (pull request 53).** In Task 8.1 without the follow-ups, the pre-upgrade record is only the size and mtime of `firststart/log`, so it cannot see a write by a long-running container. An older bphome can write `approval-decisions` after the record. That is acceptable: the archive does not contain that volume, and docs/backup.md records it as not saved. The follow-ups widen the record to the state volume and the archive's file volumes.
+- **Low (pull request 53).** pre-init now also mounts `approval-decisions` read-only, through the block it shares with init. uid 7000 is not in group 7108, so the 0750 root gives it nothing it can read.
+- **Low (pull request 53, tests).** No test pins every container that mounts `approval-decisions`, as one does for `claude-code`. The goldens and the rule that pre-init and init are twins still catch a change.
+- **Low (pull request 56, docs).** SECURITY.md and docs/backup.md list what the fingerprint does not cover as "Postgres, Qdrant, the secrets, Valkey". They do not name `approval-decisions` or `claude-code`, which it does not cover either.
+- **Unconfirmed (pull request 56).** The review ran without a shell. It judged from the tree that the pinned-store Low was fixed, not lost; the lane confirmed this in d4e8c5e's diff.
+
+### From the reviews of the train-3 heads of pull requests 49 and 53 (62bc411 and bfaf12c)
+
+Both reviews passed. Their Low findings are recorded here, at the top of the stack, so that the tested heads of 49 and 53 stay unchanged:
+
+- **Low (pull request 49, tests).** `restore_group_violations` compares only each writer's primary gid, and it skips services with profiles. That is enough today: `workspace` is the only non-profiled read-write mount of `work`.
+- **Low (pull request 49, not run).** The container round-trip assertions for the terminal's 7400:7400 files have only been py_compiled. They seed through `compose exec` into `workspace`, which test stacks start amber by design. Train 3's suite is their first run.
+- **Low (pull request 49, tests).** The mutant `restore-workspace-drops-7400` is killed by the `RESTORE_GROUPS` equality alone. The writer loop is proven by the other mutant.
+- **Low (pull request 53, not confirmed).** Inside `workspace`, bp is a member of 7401, 7108 and 7014, so it can move a file in `/work` to one of those groups. restore-workspace does not hold them, so a restore refuses such a file. docs/backup.md and SECURITY.md already say so.
+- **Low (pull request 53).** The pre-upgrade backup leaves out `claude-config`, `workspace-home` and `approval-requests`. They are "not saved" rows, so no backup holds them. That is harmless while `lib/migrations/` has no step that rewrites them.
+
+### From the review of the follow-ups on the train-3 base (bfaf12c..99dd2e1)
+
+The review passed. These Low findings stay open:
+
+- **Low (docs).** The fingerprint walk runs as uid 7000, which is not in `work`'s group 7300, so almost everything the terminal writes in `/work` is outside the fingerprint. Neither docs/backup.md nor this file says so for the terminal.
+- **Low (docs).** The lists of what the fingerprint does not cover name only Postgres, Qdrant, the secrets and Valkey. They leave out `claude-config`, `workspace-home`, `approval-requests` and the other "not saved" volumes.
+- **Low.** In `bin/init`, the comment says no step inherits fd 9, but after `exec 9>>"$LOCK"` the second `stores_gate` and the `rebind` call start `$PYTHON` without `9>&-`. These calls run to completion one after another, so the lock still dies with its holder.
+- **Low (tests).** The egress exemption still keys on the name (`CREDENTIAL_FREE`) plus "no volumes". workspace and project-state are not exempt; both wait for init.
+- **Low, not run.** `test_go_back_while_the_stores_load_starts_nothing_on_the_data` has never run on the train's stack. With `workspace` and `claude-install` present, its check that only the expected services are running may need them in `NO_DATA`.
+
 ## Process limits
 
 Owner's ruling 2026-11-20: "Limit workspace + claude-install (Recommended)". [docs/m4-test-rules.md](docs/m4-test-rules.md) ("Release-one rulings") has the tests; the container test is written and not yet run.
@@ -347,6 +632,6 @@ Owner's ruling 2026-11-20: "Limit workspace + claude-install (Recommended)". [do
 **Only the terminal and the installer have a process limit.**
 
 - File: `compose.yaml` (`pids_limit` on `workspace` and `claude-install`); `tests/unit/test_compose_config.py` (`pids_limit_violations`); `tests/container/test_pids_limit.py`.
-- The limit: `workspace` has `pids_limit: 2048`. It runs the untrusted agent as `bp`, so a fork loop there stops at 2048 tasks in that container (fork fails with EAGAIN) and cannot take the host's or the stack's process table; the rest of the stack stays up. `claude-install` has `pids_limit: 512`. That is a conservative value, not measured at the install's peak: container suite m44full1 sampled `docker stats` every 20 s and saw at most 3 tasks in 7 samples for the service and 1 for its one-off runs (`_handoff/2026-11-17/installer/pids-peaks-m44full1.tsv`), which is too thin to size it, because a short spike of the install could fall between two samples and the test stacks scale the service to 0, so the real download did not run there. Task 10.2's clean-machine run takes the measurement. No other service has a limit: the stack services (the stores, the Python and Node services, the home app, front, egress) run thread pools whose size follows the host's CPU count, so a fixed limit sized on one machine could stop one of them on a machine with more CPUs. A fork loop in one of them is not contained by a limit of its own; each runs only the stack's own code, as its own uid.
+- The limit: `workspace` has `pids_limit: 2048`. It runs the untrusted agent as `bp`, so a fork loop there stops at 2048 tasks in that container (fork fails with EAGAIN) and cannot take the host's or the stack's process table; the rest of the stack stays up. `claude-install` has `pids_limit: 512`. That is a conservative value, not measured at the install's peak: container suite m44full1 sampled `docker stats` every 20 s and saw at most 3 tasks in 7 samples for the service and 1 for its one-off runs (`_handoff/2026-11-17/installer/pids-peaks-m44full1.tsv`), which is too thin to size it, because a short spike of the install could fall between two samples and the test stacks scale the service to 0, so the real download did not run there. Task 10.2's clean-machine run takes the measurement. No other service has a limit: the stack services (the stores, the Python and Node services, the home app, front, egress) run thread pools whose size follows the host's CPU count, so a fixed limit sized on one machine could stop one of them on a machine with more CPUs. The one-shot tools of Tasks 8.1 and 8.2 (backup, restore, status, doctor and the upgrade gates) have no limit either: each runs one short job and exits. A fork loop in one of them is not contained by a limit of its own; each runs only the stack's own code, as its own uid.
 - Why accepted: the agent's container is the one where code nobody reviewed runs, and the installer's limit is generous for one download and one unpack.
 - What would close it: limits for the stack services sized from a measurement on the largest host the release supports, and the installer's own value from Task 10.2's measurement.

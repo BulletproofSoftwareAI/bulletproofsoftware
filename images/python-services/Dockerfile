@@ -338,7 +338,7 @@ RUN set -eu; \
              /opt/bp/compliance/venv/bin/python3 /opt/bp/compliance/venv/bin/bpcd \
              /opt/bp/libexec/ollama-relay \
              /opt/bp/bphome/venv/bin/python3 /opt/bp/libexec/bphome-serve \
-             /opt/bp/libexec/bphome-admin; do \
+             /opt/bp/libexec/bp /opt/bp/libexec/bphome-admin; do \
       [ -x "$f" ] || { echo "missing or not executable: $f" >&2; exit 1; }; \
     done; \
     left=$(find / -xdev \( -name pip -o -name 'pip[0-9]*' -o -name 'pip-*' -o -name setuptools \
@@ -347,7 +347,7 @@ RUN set -eu; \
       || { echo "the pip search failed" >&2; exit 1; }; \
     if [ -n "$left" ]; then echo "left behind: $left" >&2; exit 1; fi; \
     cd / && /opt/bp/bphome/venv/bin/python3 -I -B -c "import sys; \
-sys.path.insert(0, '/opt/bp/bphome/app'); import argon2, cffi, segno, bphome.app, bphome.admin, bphome.setupform; \
+sys.path.insert(0, '/opt/bp/bphome/app'); import argon2, cffi, segno, bphome.app, bphome.admin, bphome.setupform, bphome.status; \
 h = argon2.PasswordHasher(time_cost=1, memory_cost=8, parallelism=1); \
 assert h.verify(h.hash('import check'), 'import check'); \
 assert bphome.setupform.qr_svg('otpauth://totp/import:check').startswith('<svg '); \
@@ -385,6 +385,18 @@ RUN mkdir -p /data/bphome && chown 7108:7108 /data/bphome && chmod 0700 /data/bp
 # app's uid, 0750, its row in volume-owners.
 RUN mkdir -p /data/approvals/decisions && chown 7108:7108 /data/approvals/decisions \
  && chmod 0750 /data/approvals/decisions
+
+# The version (plan Task 8.2, decision 10): one file in every own image, from the one build
+# argument BP_VERSION. Its development value is in dev.env; a release build passes the
+# release's. bp names an archive after it and refuses to restore one written by a newer
+# version; Task 8.1 compares it with /state/version. The build fails without a version.
+ARG BP_VERSION
+RUN set -eu; \
+    printf '%s\n' "${BP_VERSION:-}" | grep -Eqx \
+      '(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?' \
+      || { echo "BP_VERSION must be x.y.z or x.y.z-tag (dev.env has the development value)" >&2; exit 1; }; \
+    mkdir -p /opt/bp/etc; printf '%s\n' "$BP_VERSION" > /opt/bp/etc/version; \
+    chmod 0644 /opt/bp/etc/version
 
 # The image's default user is the first service's; compose gives every container its own
 # (user:, from the same table). The gateway is the entrypoint and needs BP_SERVICE.

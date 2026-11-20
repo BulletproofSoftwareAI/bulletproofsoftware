@@ -52,6 +52,10 @@ EXEMPT = {"init": "one-shot: it runs once at start and exits; it has no service 
           # --check for both stores, so it stays red until the setup has completed (M7).
           "memory-setup": "one-shot: it sets up memory's stores once at start and exits; it has "
                           "no service to light",
+          # Task 8.1, review 1, finding 1. init's twin with the argument early: it holds the
+          # version check that init holds, and runs no step on older data.
+          "pre-init": "one-shot: it checks the data's version once at start and exits; it has "
+                      "no service to light",
           # Task 4.1 (M4 slice S3): the Claude Code installer. Its outcome shows on the
           # terminal's light (slice S9: "Terminal", the workspace container's), which checks
           # the installed version against the lock.
@@ -62,6 +66,10 @@ EXEMPT = {"init": "one-shot: it runs once at start and exits; it has no service 
           # refusal leaves the terminal down.
           "judge-dir": "one-shot: it makes bphome-data's judge/ when it is missing and exits; it "
                        "has no service to light"}
+# Task 8.1, review 1, finding 1: the services that wait for pre-init in place of init, so
+# that they can run for the backup before an upgrade (tests/unit/test_compose_config.py,
+# BEFORE_THE_GATE). pre-init runs the same version check as init and refuses a downgrade.
+BEFORE_INIT = {"pre-init", "postgres", "qdrant"}
 # One-shots nothing waits for yet, and the slice whose service will. Empty since M4 slice S9:
 # the terminal (workspace) waits for claude-install to complete.
 UNWAITED_ONE_SHOTS: dict[str, str] = {}
@@ -277,12 +285,17 @@ def test_every_service_has_a_light(home):
             assert set(waits) <= {"service_completed_successfully"}, (name, waits)
     assert [n for n, s in services.items() if "claude-install" in (s.get("depends_on") or {})] \
         == ["workspace"]
-    # Every container waits for init to complete, except egress, which needs nothing init
-    # writes (Task 4.10: no volume, no secret; DEPENDS in tests/unit/test_compose_config.py).
+    # Every container waits for init to complete, except BEFORE_INIT, which waits for
+    # pre-init instead (Task 8.1), and egress, which needs nothing init writes (Task 4.10: no
+    # volume, no secret; DEPENDS in tests/unit/test_compose_config.py).
     assert all(s.get("depends_on", {}).get("init", {}).get("condition")
-               == "service_completed_successfully"
-               for n, s in services.items() if n not in ("init", "egress"))
+               == "service_completed_successfully" for n, s in services.items()
+               if n not in BEFORE_INIT | {"init", "egress"})
     assert not services["egress"].get("depends_on")
+    assert all(services[n]["depends_on"]["pre-init"]["condition"]
+               == "service_completed_successfully" for n in BEFORE_INIT - {"pre-init"})
+    assert services["pre-init"]["image"] == services["init"]["image"]
+    assert services["pre-init"]["command"] == ["early"]
     assert services["firststart"]["image"] == services["init"]["image"]
     assert services["firststart"]["command"] == ["stores"]
     assert set(NAMES) == expected_lights()
