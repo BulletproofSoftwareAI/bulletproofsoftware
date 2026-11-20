@@ -135,7 +135,7 @@ def test_every_request_goes_through_the_gate_in_order():
         ('respond @auth "Not found" 404', []),
         ("@open path /healthz /static/*", []),
         ("handle @open {", [*READ_ONLY, *TO_HOME]),
-        ("@forms path /setup /login /logout", []),
+        ("@forms path /setup /login /logout /approvals/decide", []),
         ("handle @forms {", [*FORMS, *BODY_LIMIT, *TO_HOME]),
         ("@event_router path /api/event-router/*", []),
         ("route @event_router {", [*ask("/auth/ready"), *ROUTER_CLOSED_LINES,
@@ -166,9 +166,11 @@ def test_the_open_paths_are_the_gate_s_own():
     forms = next(first for first in rows if first.startswith("@forms path ")).split()[2:]
     opened = read_only + forms
     assert set(forms) == set(home_gate.FORM_PATHS) == set(home_app.FORM_METHODS)
-    assert set(opened) - {"/logout"} == (
+    # /logout and (Task 5.2) /approvals/decide need a session; the app asks for it.
+    assert set(opened) - {"/logout", "/approvals/decide"} == (
         set(home_gate.OPEN_PATHS) - {home_app.HEALTH_ROUTE}) | {"/static/*"}
     assert "/logout" not in home_gate.OPEN_PATHS, "sign-out needs the session it ends"
+    assert "/approvals/decide" not in home_gate.OPEN_PATHS, "a decision needs a session"
     assert home_gate.STATIC_PREFIX == "/static/"
     # POST passes in one block only; every other block that reaches the home app is GET
     # and HEAD.
