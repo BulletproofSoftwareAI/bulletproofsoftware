@@ -2967,3 +2967,75 @@ RULINGS (3)).
 - `bphome-admin ollama-url` rewrites `ollama.json` and leaves the judge's choice as it was; the
   seed checks the choice against the list stored with it, not against the new check.
 - The container tests were not run.
+## Release-one rulings: process limits and the G4 canary (lane 1, 2026-11-20)
+
+The owner's rulings of 2026-11-20 (about 08:25 to 08:40): pids "Limit workspace +
+claude-install (Recommended)", with the conductor's correction of the installer's value to 512;
+G4 "Canary file (Recommended)". Built on `train/1` (d2c6c2f), where `workspace` is the terminal
+(on `main` it was still the exporter). Checked offline only: no container ran for it.
+
+What it adds: `pids_limit: 2048` on `workspace` and `pids_limit: 512` on `claude-install` in
+`compose.yaml`, and on no other service; the secrets table row `workspace canary-token`, which
+`10-secrets.sh` generates like every secret (43 random base64url characters, init's uid, group
+7014, 0440, kept on a later start, made again when missing). The canary is a made-up value: no
+service reads or accepts it; Task 4.6 row G4 uses it.
+
+### Rules changed
+
+| Rule | Before | After | Why |
+|---|---|---|---|
+| `test_workspace_secret_directory_is_its_own_and_empty` | renamed | `..._and_holds_only_the_canary`: the workspace rows of `secrets` are exactly `[["workspace", "canary-token"]]` (they were none); copies and derived secrets still none; `secret-dirs` unchanged | The canary is the directory's one file. The `secret-dirs` row stays, so the directory does not depend on the canary's row. |
+| `tests/container/test_workspace_privilege.py::test_workspace_tokens_are_scoped` | the directory empty; no `secrets` row for workspace | the listing is `["canary-token"]`; the one `secrets` row is the canary's | As above. Not run. |
+| The goldens | | regenerated with `regen.py --i-reviewed-the-diff`: `pids_limit` 2048 on workspace and 512 on claude-install, in both, each with its key in the key list, and nothing else | Same commit as the compose change. |
+
+### Added
+
+- `pids_limit_violations` (rule `pids`): each service's `pids_limit` is exactly
+  `PIDS_LIMITS` (`workspace` 2048, `claude-install` 512, absent everywhere else), and no
+  service sets `deploy.resources.limits.pids`. Test
+  `test_pids_limits_are_the_terminal_s_and_the_installer_s_only` (the shipped stack, the test
+  stack and a release configuration). Six mutants: `workspace-pids-raised`,
+  `workspace-pids-removed`, `claude-install-pids-removed`, `claude-install-pids-unlimited`,
+  `project-state-gains-pids`, `bphome-gains-deploy-pids`. Each anchor matches once.
+- `tests/unit/test_init_scripts.py`: `test_the_canary_is_the_one_shipped_secret_of_the_terminal`
+  (the one `secrets` row for workspace, named as a canary, commented as "not a credential" in
+  the table and in `10-secrets.sh`; no copy, derived or prefixed row into the directory) and
+  `test_the_canary_is_generated_once_kept_and_recreated_if_missing` (under sh and dash, with
+  the shipped row: init's uid, the group, 0440, 43 base64url characters, at least 12; never in
+  the output; kept byte for byte on a rerun; made again, with a new value, once removed).
+- `tests/container/test_pids_limit.py::test_fork_loop_in_the_terminal_stops_at_the_limit`
+  (**not run**): as bp in workspace, a loop forks children that exec `sleep` until fork
+  fails: EAGAIN, "Resource temporarily unavailable", `pids.max` 2048, at least 2048 - 64
+  children; for the 30 s hold at the limit, every 3 s, `/healthz` is the healthy test stack's
+  answer (`healthz_problem`), every other service is up (`stack_problems`) and the terminal's
+  container still runs; the loop then frees 64 slots and the test kills its whole process
+  group from a second exec (the loop's exec exits 137); none of its processes is left and
+  `pids.current` is back to at most 64; then the whole stack is healthy again
+  (`wait_healthy`) and no container restarted (StartedAt and RestartCount unchanged). Bounded:
+  the loop forks for at most 120 s and to at most 2304 children, waits at most 120 s for the
+  kill and then kills its own children, and each child's sleep ends by itself; the host waits
+  for each line with a timeout and kills its client in a `finally`. A test stack scales
+  claude-install to 0, so only the terminal's limit is exercised.
+- `tests/container/test_workspace_privilege.py::test_bp_sees_the_canary` (**not run**): as
+  bp, `/secrets/workspace/canary-token` is a regular file, 7000:7014, 0440, at least 12
+  characters; only the length leaves the container.
+
+### What later slices must change
+
+- **Task 10.2** measures claude-install's peak on a clean machine (a real download) and sets
+  its `pids_limit` from it; `PIDS_LIMITS` and the two `claude-install-pids-*` mutants follow.
+- **Task 4.6 row G4** proves that governance 0.3.11 redacts the canary through Claude Code's
+  real dispatch.
+- The first container run must run `test_pids_limit.py` and the two changed or added tests of
+  `test_workspace_privilege.py`.
+
+### Seen failing before the code
+
+At `150896d` (tests only) against `train/1`'s code, over `test_compose_config.py`,
+`test_init_scripts.py` and `test_compose_golden.py`: 10 failed, 613 passed, 1 skipped. The
+failures: the renamed canary rule; the pids test, `test_rules_hold_on_compose_yaml[pids]` and
+the four mutants anchored on a `pids_limit` line (their anchors were not in `compose.yaml`
+yet); the two canary tests of `test_init_scripts.py` (three cases, sh and dash). The other two
+mutants, `project-state-gains-pids` and `bphome-gains-deploy-pids`, passed before the code: the
+rule already failed on the missing limits. `test_compose_golden.py` passed (compose unchanged).
+The container tests were collected (`--collect-only -m container`), not run.

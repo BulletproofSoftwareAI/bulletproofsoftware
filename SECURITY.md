@@ -146,6 +146,16 @@ Two findings were looked at again and left as they are, each for the reason give
 - Why accepted: setup must refuse an Ollama that does not answer, the light must say when the Ollama the stack depends on stops answering, and the check has to run from inside the stack to see what the stack will see.
 - What would close it: an egress rule that lets `bphome` reach only the configured address, or a separate checker container that alone is on `edge`.
 
+**Three services run with pins the stack overrides, not their own releases' (Task 2.0).** Owner's ruling 2026-11-20: "Ship with overrides, recorded (Recommended)".
+
+- File: `build/components/event-router.overrides`, `build/components/metrics-engine.overrides`, `build/components/runtime-security.overrides` (each override's line gives its reason); `build/check_component_pins.py`; `components.lock`.
+- The limit: the stack installs these components at their locked tags with pins of its own instead of the pins in their `requirements.txt`:
+  - event-router (v1.1.3) and metrics-engine (v1.3.0): pydantic 2.10.4 -> 2.14.1, pyyaml 6.0.2 -> 6.0.3;
+  - runtime-security (v2.0.9): the same two, plus numpy 2.2.1 -> 2.5.4, and qdrant-client dropped (the app never imports it, and its closure brings in setuptools, which the `-python-services` image refuses).
+  So what runs is not exactly what each component's own release was tested with. Task 2.0 asked for component releases carrying these pins; they are not made for release one (docs/plan.md, Task 2.0, deferred-with-record).
+- Why accepted: the old pins have no CPython 3.14 wheels, and every image runs Python 3.14. Each new pin is the same API on 3.14 (metrics-engine's suite, run with exactly its two pins on Python 3.14: 224 passed, 5 skipped, as its overrides file records), and `check_component_pins.py` fails the build if a component's pin moves or an override goes stale.
+- What would close it: three upstream PRs after release one, one per component, that move its pins to these; the owner merges and tags them; then a `components.lock` bump to those tags, which `check_component_pins.py` forces to be reviewed (each override line goes once the component's own pin matches the stack).
+
 ### From the review of the governance approvals (Task 5.2)
 
 Two review rounds (fresh Claude stage of `review-any.sh`, 2026-11-18): round 1 found one Medium and seven Low, all fixed; round 2 found no High, one Medium and five Low. The round-2 Medium and two Lows were fixed after the round, with tests (marked "fixed"); the others are accepted here.
@@ -268,7 +278,7 @@ The three reviews of Task 4.4 (slices S8 and S9 and the pinned terminal tools, 2
 **Whatever is in `/secrets/workspace` is the agent's to read and to print.**
 
 - File: `compose.yaml` (`workspace`, `/secrets/workspace`); `images/init/rootfs/opt/bp/etc/secret-dirs`, `shared-secrets`.
-- The limit: the directory is `bp`'s by design, so a token copied there can be read, printed or sent through egress by anything run in the terminal. Governance's secret-output guard (v0.3.10; its matching unchanged from v0.3.6, only its rewrite changed, in v0.3.9 and v0.3.10) does not match that path (`docs/release-checklist.md`, row G4). In release one the directory is empty.
+- The limit: the directory is `bp`'s by design, so a token copied there can be read, printed or sent through egress by anything run in the terminal. In release one the directory holds no token, only the G4 canary `canary-token` (the owner, 2026-11-20, "Canary file (Recommended)"): init generates it at first start like every secret (43 random base64url characters, 0440, group 7014, kept on a later start, made again if missing), and it is a made-up value that no service reads or accepts. Row G4 (`docs/release-checklist.md`) prints it in the terminal: once governance 0.3.11 or later is pinned, its value is shown as `<redacted:...>`; at the current pin (governance--v0.3.10, `components.lock`; its path matching unchanged since v0.3.6, only its rewrite changed, in v0.3.9 and v0.3.10) the secret-output guard does not match the path, so the value is printed and the row fails.
 - Why accepted: a token there is the agent's own, scoped to what the agent may do; nothing else is copied there.
 - What would close it: each token's scope test (`tests/container/test_workspace_privilege.py`, `test_workspace_tokens_are_scoped`), required with the row that adds it, keeps the damage to that scope; a guard rule for the path would stop the printing.
 
@@ -317,3 +327,14 @@ governance--v0.3.10's install gate (unchanged since v0.3.8) runs before every Ba
 - The limit: the registry misses and approver outcomes are written by the terminal's own account, which can edit or delete them.
 - Why accepted: the gate runs as `bp`, so any file it can append to, `bp` can change; the approval requests in `/data/approvals/requests` are `bp`'s too.
 - What would close it: shipping the log to a store `bp` cannot write.
+
+## Process limits
+
+Owner's ruling 2026-11-20: "Limit workspace + claude-install (Recommended)". [docs/m4-test-rules.md](docs/m4-test-rules.md) ("Release-one rulings") has the tests; the container test is written and not yet run.
+
+**Only the terminal and the installer have a process limit.**
+
+- File: `compose.yaml` (`pids_limit` on `workspace` and `claude-install`); `tests/unit/test_compose_config.py` (`pids_limit_violations`); `tests/container/test_pids_limit.py`.
+- The limit: `workspace` has `pids_limit: 2048`. It runs the untrusted agent as `bp`, so a fork loop there stops at 2048 tasks in that container (fork fails with EAGAIN) and cannot take the host's or the stack's process table; the rest of the stack stays up. `claude-install` has `pids_limit: 512`. That is a conservative value, not measured at the install's peak: container suite m44full1 sampled `docker stats` every 20 s and saw at most 3 tasks in 7 samples for the service and 1 for its one-off runs (`_handoff/2026-11-17/installer/pids-peaks-m44full1.tsv`), which is too thin to size it, because a short spike of the install could fall between two samples and the test stacks scale the service to 0, so the real download did not run there. Task 10.2's clean-machine run takes the measurement. No other service has a limit: the stack services (the stores, the Python and Node services, the home app, front, egress) run thread pools whose size follows the host's CPU count, so a fixed limit sized on one machine could stop one of them on a machine with more CPUs. A fork loop in one of them is not contained by a limit of its own; each runs only the stack's own code, as its own uid.
+- Why accepted: the agent's container is the one where code nobody reviewed runs, and the installer's limit is generous for one download and one unpack.
+- What would close it: limits for the stack services sized from a measurement on the largest host the release supports, and the installer's own value from Task 10.2's measurement.

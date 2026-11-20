@@ -242,6 +242,7 @@
         "entrypoint",
         "image",
         "networks",
+        "pids_limit",
         "read_only",
         "restart",
         "security_opt",
@@ -252,6 +253,7 @@
       "networks": {
         "install": null
       },
+      "pids_limit": 512,
       "read_only": true,
       "restart": "no",
       "security_opt": [
@@ -1788,6 +1790,7 @@
         "image",
         "init",
         "networks",
+        "pids_limit",
         "read_only",
         "restart",
         "security_opt",
@@ -1798,6 +1801,7 @@
       "networks": {
         "agent": null
       },
+      "pids_limit": 2048,
       "read_only": true,
       "restart": "unless-stopped",
       "security_opt": [

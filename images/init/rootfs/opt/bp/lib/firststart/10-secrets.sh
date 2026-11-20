@@ -3,7 +3,13 @@
 #
 # Where it runs: in the one-shot bulletproofsoftware-init container, after
 # 00-volume-check.sh. Idempotent: `secret --generate` keeps an existing secret
-# (and refuses it if it is a placeholder), so a rerun changes nothing.
+# (and refuses it if it is a placeholder), so a rerun changes nothing; a missing
+# one is generated again.
+#
+# One row is a canary: workspace canary-token, the G4 canary (owner ruling
+# 2026-11-20), a made-up value and not a credential. It is generated like every
+# other secret, so /secrets/workspace holds one file whose redaction Task 4.6
+# row G4 can check; no service reads or accepts it.
 #
 # Usage:
 #   10-secrets.sh

@@ -1,9 +1,9 @@
 """bp's least privilege in the terminal's container (Task 4.5, M4 slice S10). Written in S10 and
 NOT run there: the lane's builder held no container slot. The offline halves are
 tests/unit/test_compose_config.py (workspace_violations, approval_volume_violations,
-test_workspace_secret_directory_is_its_own_and_empty), tests/unit/test_init_scripts.py (the
-empty secrets directory init makes) and tests/unit/test_workspace_image.py (the approver
-config).
+test_workspace_secret_directory_is_its_own_and_holds_only_the_canary),
+tests/unit/test_init_scripts.py (the secrets directory init makes, and the G4 canary it
+generates there) and tests/unit/test_workspace_image.py (the approver config).
 
 bp (uid 7400) runs the terminal and so Claude Code and everything the agent starts; the
 agent is untrusted (docs/design.md, "Trust inside the container"). bp holds:
@@ -13,8 +13,9 @@ agent is untrusted (docs/design.md, "Trust inside the container"). bp holds:
 - 7014, its own secret group, for /secrets/workspace (spec M4 open call N13, option a). In
   release one no token is copied there (compliance's ingest token: Task 2.3, #32, not merged;
   memory's agent token: a memory release, N5; no event-router token, N7 a), so the directory
-  is empty, and test_workspace_tokens_are_scoped fails the day a token lands without its scope
-  test.
+  holds only the G4 canary (owner ruling 2026-11-20: a made-up value init generates, no
+  credential), and test_workspace_tokens_are_scoped fails the day a token lands without its
+  scope test.
 """
 
 from __future__ import annotations
@@ -34,6 +35,9 @@ BP = "7400"
 # group (secret-groups: workspace 7014).
 BP_GROUPS = {7400, 7401, 7108, 7014}
 SECRET_GID = 7014
+# The one file init generates in /secrets/workspace in release one: a made-up value, no
+# credential (owner ruling 2026-11-20, "Canary file"; the secrets table).
+CANARY = "canary-token"
 DECISIONS = "/data/approvals/decisions"
 JUDGE_CHOICE = "/data/setup/judge"
 REQUESTS = "/data/approvals/requests"
@@ -275,14 +279,15 @@ def test_bp_cannot_write_approval_decisions(stack):
 def test_workspace_tokens_are_scoped(stack):
     """Spec M4, Task 4.5: each token in /secrets/workspace is refused by its service for
     anything beyond its scope. Today there is none: the directory init makes for the terminal
-    is empty, and no table copies, generates or derives a secret into it.
+    holds only the G4 canary (owner ruling 2026-11-20, "Canary file"), a made-up value that no
+    service accepts or reads, and no table copies or derives a secret into it.
 
     Each future token adds its scope test here, in the same change that adds its
     shared-secrets row (docs/m4-test-rules.md, slice S10, "What later slices must change"):
     compliance's ingest token (Task 2.3, #32) and memory's agent-scoped token (open call N5).
     No event-router token is planned (open call N7, option a)."""
     assert [r for r in table("shared-secrets") if r[2] == SERVICE] == []
-    assert [r for r in table("secrets") if r[0] == SERVICE] == []
+    assert [r for r in table("secrets") if r[0] == SERVICE] == [[SERVICE, CANARY]]
     assert [r for r in table("derived-secrets") if r[0] == SERVICE] == []
     # Task 2.3's table (Milestone 2): no token is stored into it in its own format either.
     assert [r for r in table("prefixed-secrets") if r[0] == SERVICE] == []
@@ -290,4 +295,28 @@ def test_workspace_tokens_are_scoped(stack):
     meta = py(stack, SERVICE, "import json, os, stat\np = '/secrets/workspace'\nst = os.lstat(p)\n"
               "print(json.dumps([st.st_uid, st.st_gid, oct(stat.S_IMODE(st.st_mode)),"
               " stat.S_ISDIR(st.st_mode), sorted(os.listdir(p))]))")
-    assert meta == [7000, SECRET_GID, "0o750", True, []], meta
+    assert meta == [7000, SECRET_GID, "0o750", True, [CANARY]], meta
+
+
+# The canary as bp sees it, without its value: owner, group, mode, kind and length only.
+CANARY_META = r"""
+import json, os, stat, sys
+p = sys.argv[1]
+st = os.lstat(p)
+with open(p, "rb") as f:
+    n = len(f.read().strip())
+print(json.dumps([st.st_uid, st.st_gid, oct(stat.S_IMODE(st.st_mode)), stat.S_ISREG(st.st_mode),
+                  n]))
+"""
+
+
+def test_bp_sees_the_canary(stack):
+    """The G4 canary (owner ruling 2026-11-20, "Canary file (Recommended)"): init generated it
+    at first start, and bp reads /secrets/workspace/canary-token, a regular file owned by init
+    (7000), group 7014, mode 0440, at least 12 characters (governance 0.3.11's MIN_LITERAL).
+    Only its length leaves the container; the value is never printed. Task 4.6 row G4 proves
+    the secret-output guard redacts it through Claude Code's real dispatch."""
+    stack.wait_healthy()
+    meta = py(stack, SERVICE, CANARY_META, f"/secrets/workspace/{CANARY}")
+    assert meta[:4] == [7000, SECRET_GID, "0o440", True], meta
+    assert meta[4] >= 12, meta
