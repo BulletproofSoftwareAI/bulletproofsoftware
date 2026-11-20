@@ -595,7 +595,7 @@ run on this branch; the container tests were edited, compiled and are run by the
 | `tests/container/test_docs_portal.py::test_docs_portal_reachable_after_home_login_without_second_login` | after the home login the portal, its `/healthz` and a document answer 200 with no other credential; no answer carries `X-Docs-Token`; the token is in no body and no log. |
 | `tests/container/test_docs_portal.py::test_docs_portal_rejects_forged_header_from_outside` | TRUST HEADER GATE: seven forged `X-Docs-Token` and `Authorization` mixes (the real token or a guess): without a session 302 `/login` and never relayed; with one 200, so the client's bearer header was removed; `/auth/docs-portal` is 404 from outside. |
 | `tests/container/test_docs_portal.py::test_docs_portal_refuses_a_stack_container_without_the_token` | from front and bphome (the two peers docs-portal's relay lets in), no token or a guess is the portal's own 401. |
-| `tests/container/test_compliance.py`, `test_memory_dashboard.py`: `test_<svc>_reachable_after_home_login_without_second_login`, `test_<svc>_rejects_forged_header_from_outside` | skipped (not xfail) until compliance v0.1.0.dev12 and memory 1.1.22 are locked with their identity headers. |
+| `tests/container/test_compliance.py`, `test_memory_dashboard.py`: `test_<svc>_reachable_after_home_login_without_second_login`, `test_<svc>_rejects_forged_header_from_outside` | skipped (not xfail) until compliance v0.1.0.dev12 is locked with its identity header, and (memory, since the section below) until the owner decides how the dashboard is routed. |
 
 Review 1 of pull request 62 (Low 1) added a path and method guard to the docs-portal route, between the strips and the question:
 
@@ -618,3 +618,36 @@ portal saw only the front door's `X-Docs-Token`, no `Authorization` and no `Cook
 without forged headers; no answer carried `X-Docs-Token`, though the stand-in portal sent one;
 `/auth/docs-portal` was Caddy's 404. The same check on a mutant without the `Authorization`
 strip and the response strip failed 4 of its 10 cases.
+
+### Task 3.4, memory dashboard: v1.1.22 locked, its trusted-header mode off (branch `task/3.4-memory-1.1.22`, 2026-11-20)
+
+Coordinator ruling, 2026-11-20: `components.lock` moves to memory v1.1.22 (`a87dbf0`, tag
+object `227db5b`; it replaces v1.1.20 `ab84968`), and the dashboard's new trusted-header mode
+stays off: compose's memory-dashboard environment stays exactly `BP_SERVICE`,
+`BP_GATEWAY_FORWARD` and `BP_GATEWAY_ALLOW: "bphome"`, and the front door routes none of its
+pages. Routing it is the owner's open decision. The launcher was already compatible with
+1.1.22: it sets neither the mode's file nor `FORWARDED_ALLOW_IPS`, and runs uvicorn with
+`--no-proxy-headers`, as the release's own image does; it was not changed but for its notes.
+No image was built and no container test was run on this branch.
+
+#### Changed
+
+| Rule | Before | After | Why |
+|---|---|---|---|
+| `tests/unit/test_memory_in_stack.py::test_memory_is_locked_to_the_stack_integration_release` | v1.1.20 at `ab84968` | v1.1.22 at `a87dbf0` | The lock bump. |
+| `tests/build/test_memory_dashboard_build.py::test_every_locked_package_is_pinned_by_version_and_sha256`, `::test_the_component_s_own_pins_are_in_the_lock` | `python-multipart` 0.0.32 | 0.0.33 | v1.1.22's own pin; the wheel was uploaded on 2026-10-31, before the cutoff 2026-11-03. |
+| `test_memory_dashboard_build.py::test_the_committed_wheel_record_proves_the_cooldown` | record locked on 2026-11-17 | 2026-11-20 | Regenerated with `build/lock_pypi.py` (cutoff 2026-11-03, unchanged). |
+| `tests/unit/test_bphome_ollama.py::test_required_models_name_the_locked_commits` | memory's model read at `ab84968` | at `a87dbf0` (`index.ts:423`, `EMBED_MODEL`, unchanged) | The commit pin follows the lock. |
+| `tests/unit/test_memory_dashboard_runtime.py::test_launcher_starts_uvicorn_with_files_constants_and_stdin_dev_null` | `HOSTILE` without the mode's variables | `HOSTILE` also sets `DASHBOARD_TRUSTED_HEADER_FILE` and `DASHBOARD_TRUSTED_HEADER`; neither reaches the dashboard | The start environment cannot turn the mode on. |
+| `tests/container/test_memory_dashboard.py`: the two Task 3.4 scaffolding tests | reason "needs memory 1.1.22 with the identity header" | "memory 1.1.22 is locked with its trusted-header mode off; routing the dashboard awaits the owner's decision" | Still skipped; still no header name. |
+
+`build/components/memory.npm-cooldown` was re-recorded with `build/check_npm_cooldown.py record`
+(cutoff 2026-11-03): one row changed, `@modelcontextprotocol/sdk` 1.32.1 to 1.32.2 (published
+2026-10-23), 270 packages.
+
+#### Added
+
+| Test | What it pins |
+|---|---|
+| `tests/unit/test_memory_dashboard_runtime.py::test_the_trusted_header_mode_stays_off_in_the_launcher_and_compose` | the launcher's text and compose's resolved memory-dashboard environment name neither `DASHBOARD_TRUSTED_HEADER*` nor `FORWARDED_ALLOW_IPS` (nor uvicorn's `--forwarded-allow-ips` or `--proxy-headers`); the launcher keeps `--no-proxy-headers`; a start environment that sets the three variables starts the dashboard without them |
+| `test_memory_dashboard_runtime.py::test_the_off_rule_fails_when_the_mode_is_turned_on` | six mutants (the file setting or `FORWARDED_ALLOW_IPS` in the launcher's environment, `--proxy-headers`, `--forwarded-allow-ips`, and either variable in compose's environment): each is named by the rule |

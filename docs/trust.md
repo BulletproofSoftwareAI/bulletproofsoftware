@@ -27,21 +27,28 @@ Plan Task 3.4 gives three options per service, in this order:
 |---|---|---|---|
 | docs-portal (`docs-portal`, v0.2.6) | One shared token, sent as `Authorization: Bearer` or `X-Docs-Token`; a bearer header is read first; every path but `/healthz` is refused without it (its `app.py:81-112` at the locked commit `07d36d1`). | **1, through the front door.** The token is docs-portal's existing header option; only the front door path ever holds it (below). docs-portal's own code is unchanged. | **Yes, on this branch.** |
 | bpcd portal (`compliance`, v0.1.0.dev11) | Its only proxy option is `--trusted-proxy IP`, which takes the client *address* from `X-Forwarded-For` on that proxy's connections; it trusts an address, not an identity (`src/bpc/server/cli.py:234-236` at the locked commit `ff7c5f3`). | **2:** an identity header from the front relay, added in compliance v0.1.0.dev12, then locked here. | **No. Still to do.** Skipped scaffolding: `tests/container/test_compliance.py::test_compliance_reachable_after_home_login_without_second_login` and `::test_compliance_rejects_forged_header_from_outside`. |
-| memory dashboard (`memory`, v1.1.20) | Cookie login only: one auth middleware over every path but `/health`, `/login`, `/logout` (`packages/dashboard/app/main.py:562-647` at the locked commit `ab84968`). The front door routes none of its pages (`compose.yaml:567`, `BP_GATEWAY_ALLOW: "bphome"`). | **2:** a trusted-header session mode in memory v1.1.22. | **No. Still to do.** It is ready upstream (bulletproof-memory PR 32), tagged v1.1.22 on 2026-11-20 (commit `a87dbf0`); `components.lock` stays at v1.1.20 on this branch, and the lock bump and the dashboard's wiring are a separate step. Skipped scaffolding: `tests/container/test_memory_dashboard.py::test_memory_dashboard_reachable_after_home_login_without_second_login` and `::test_memory_dashboard_rejects_forged_header_from_outside`. |
+| memory dashboard (`memory`, v1.1.22) | Cookie login, and a trusted-header sign-in that is off unless `DASHBOARD_TRUSTED_HEADER_FILE` names its file: one auth middleware over every path but `/health`, `/login`, `/logout` (`packages/dashboard/app/main.py:601-695` at the locked commit `a87dbf0`; the mode's rules in `packages/dashboard/app/trusted_header.py`). In the stack the mode is off: neither the launcher nor compose sets `DASHBOARD_TRUSTED_HEADER_FILE` or `FORWARDED_ALLOW_IPS`, and uvicorn runs with `--no-proxy-headers` (`tests/unit/test_memory_dashboard_runtime.py::test_the_trusted_header_mode_stays_off_in_the_launcher_and_compose`). The front door routes none of its pages in release one (`compose.yaml:569`, `BP_GATEWAY_ALLOW: "bphome"`). | **2:** the trusted-header mode of memory v1.1.22, now locked; when the dashboard is routed, the front door's sign-in is the only one. | **No. Locked, mode off, not routed.** `components.lock` pins v1.1.22 (`a87dbf0`, coordinator ruling 2026-11-20). How the front door reaches the dashboard (not at all, its own loopback port, or path-prefix support upstream) is the owner's open decision, and the header's name is chosen with it. Skipped scaffolding: `tests/container/test_memory_dashboard.py::test_memory_dashboard_reachable_after_home_login_without_second_login` and `::test_memory_dashboard_rejects_forged_header_from_outside`. |
 
-The scaffolding tests are `pytest.mark.skip`, not xfail, with the reason "Task 3.4: needs
-`<component>` `<version>` with the identity header; see docs/trust.md". Neither names a
-header: each name is the component release's own and is chosen when that release is locked.
+The scaffolding tests are `pytest.mark.skip`, not xfail. compliance's reason is "Task 3.4:
+needs compliance v0.1.0.dev12 with the identity header; see docs/trust.md"; memory's, since
+the lock moved to v1.1.22, is "Task 3.4: memory 1.1.22 is locked with its trusted-header mode
+off; routing the dashboard awaits the owner's decision; see docs/trust.md". Neither names a
+header: each name is the component release's own, chosen when that service is wired.
 
-The memory dashboard's trusted-header mode, as PR 32 has it (to be checked against the v1.1.22
-tag when it is locked):
+The memory dashboard's trusted-header mode, as the locked v1.1.22 has it (checked at `a87dbf0`:
+`packages/dashboard/app/trusted_header.py`, `main.py:80-92`, `:262-283`, `:618-619`):
 - it is on only when `DASHBOARD_TRUSTED_HEADER_FILE` names a root-owned file that holds the
   header's name;
 - the header is honoured only from a loopback peer, and only for `DASHBOARD_USER`, which
   must be set explicitly;
 - in that mode password login and cookies are refused;
-- `FORWARDED_ALLOW_IPS` in the environment refuses the start, and uvicorn must run with
-  `--no-proxy-headers`.
+- with the mode on, `FORWARDED_ALLOW_IPS` in the environment refuses the start, and uvicorn
+  must run with `--no-proxy-headers` (the release's own image does, `packages/dashboard/Dockerfile:36`);
+- in the stack the mode is off (coordinator ruling, 2026-11-20): the launcher
+  (`images/python-services/rootfs/opt/bp/libexec/memory-dashboard-serve`) hands the dashboard an
+  environment of constants without its setting, and already runs uvicorn with
+  `--no-proxy-headers`, so 1.1.22 starts as 1.1.20 did, with cookie login only and no login
+  possible (no `DASHBOARD_PASS_HASH`).
 
 The economics and codehardener dashboards are release two (plan Revision 9) and are not in the
 stack.
@@ -86,7 +93,7 @@ environment (`images/python-services/rootfs/opt/bp/libexec/docs-portal-serve`).
    response, so it covers every answer, Caddy's own, the home app's and docs-portal's. The
    token is never in the Caddyfile's text, in a compose variable, in an argv or in a log line.
 6. **front still holds no secret.** No secret group, no secrets mount, no volume
-   (`compose.yaml:734-736`). The token passes through Caddy's memory for each relayed request,
+   (`compose.yaml:736-738`). The token passes through Caddy's memory for each relayed request,
    as the session cookie already does; it is never at rest in front.
 
 Why this design: bphome already reads its credentials through its own secrets subpath and

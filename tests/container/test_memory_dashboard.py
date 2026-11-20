@@ -1,7 +1,7 @@
 """Task 2.2 (M8, M10, M11, M12, M14): memory-dashboard in its own container, and what the user
 sees of it.
 
-memory v1.1.20's dashboard runs non-root (uid 7106, the -python-services image's table) on
+memory v1.1.22's dashboard runs non-root (uid 7106, the -python-services image's table) on
 127.0.0.1:8092 inside -memory-dashboard. Its gateway, stack-gateway, is the entrypoint: it
 starts the dashboard as its one child and is the container's only listener (relay :8180,
 health :8099), accepting only bphome (since the merge of Milestone 3). Its one secrets directory, /secrets/memory-dashboard
@@ -410,18 +410,20 @@ def test_the_ollama_relay_is_off_by_default(stack):
 
 
 # --- Task 3.4: trust between the front door and the dashboard (docs/trust.md) -------------
-# Not built. memory v1.1.20's dashboard has cookie login only (packages/dashboard/app/
-# main.py:562-647), so the plan is option 2: the trusted-header session mode of memory
-# 1.1.22 (bulletproof-memory PR 32, tagged 2026-11-20; components.lock stays at 1.1.20 until
-# the separate step that locks and wires it). As that pull request has it: the mode is on only when DASHBOARD_TRUSTED_HEADER_FILE
-# names a root-owned file that holds the header's name; the header is honoured only from a
-# loopback peer and only for DASHBOARD_USER, which must be set; in that mode password login
-# and cookies are refused; FORWARDED_ALLOW_IPS in the environment refuses the start, and
-# uvicorn runs with --no-proxy-headers. The header's name is chosen when the release is
-# locked; it is not chosen here. Skipped, not xfail: neither can run before then.
+# Not built. components.lock pins memory v1.1.22 (a87dbf0; Task 3.4, coordinator ruling
+# 2026-11-20), whose dashboard has cookie login and a trusted-header sign-in
+# (packages/dashboard/app/main.py:601-695, app/trusted_header.py): on only when
+# DASHBOARD_TRUSTED_HEADER_FILE names a root-owned file that holds the header's name; the
+# header is honoured only from a loopback peer and only for DASHBOARD_USER, which must be set;
+# in that mode password login and cookies are refused; with it on, FORWARDED_ALLOW_IPS in the
+# environment refuses the start, and uvicorn runs with --no-proxy-headers. In the stack the mode
+# is OFF (tests/unit/test_memory_dashboard_runtime.py pins it) and the front door routes none of
+# the dashboard's pages. How it is routed (not at all, its own loopback port, or path-prefix
+# support upstream) is the owner's open decision; the header's name is chosen with it, not
+# here. Skipped, not xfail: neither can run before then.
 
-TRUST_PENDING_MEMORY = ("Task 3.4: needs memory 1.1.22 with the identity header; "
-                        "see docs/trust.md")
+TRUST_PENDING_MEMORY = ("Task 3.4: memory 1.1.22 is locked with its trusted-header mode off; "
+                        "routing the dashboard awaits the owner's decision; see docs/trust.md")
 
 
 @pytest.mark.skip(reason=TRUST_PENDING_MEMORY)

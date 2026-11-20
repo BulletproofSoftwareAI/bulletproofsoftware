@@ -956,10 +956,15 @@ For each of the bpcd portal, the memory dashboard, the economics dashboard, docs
 > the relayed request only, and every response drops `X-Docs-Token`; `front` still holds no
 > secret. (2) bpcd, compliance v0.1.0.dev11 (`--trusted-proxy` trusts a client address, not
 > an identity, `src/bpc/server/cli.py:234-236`): option 2, an identity header from the front
-> relay in v0.1.0.dev12, **still to do**. (3) memory dashboard, memory v1.1.20 (cookie login
-> only, `packages/dashboard/app/main.py:562-647`): option 2, a trusted-header session mode in
-> v1.1.22 (bulletproof-memory PR 32, tagged 2026-11-20; the lock stays at 1.1.20 on this
-> branch, its bump is a separate step), **still to do**. The two tests of (2) and (3) are skipped scaffolding naming the release they need.
+> relay in v0.1.0.dev12, **still to do**. (3) memory dashboard: option 2, the trusted-header
+> session mode of memory v1.1.22 (bulletproof-memory PR 32). On branch
+> `task/3.4-memory-1.1.22` (stacked on PR 62; coordinator ruling 2026-11-20) `components.lock`
+> pins v1.1.22 (`a87dbf0`, replacing v1.1.20 `ab84968`), with its mode **off** in the stack:
+> neither the launcher nor compose sets `DASHBOARD_TRUSTED_HEADER_FILE` or `FORWARDED_ALLOW_IPS`
+> (`tests/unit/test_memory_dashboard_runtime.py`), and the front door routes none of its pages,
+> so release one has no dashboard sign-in through it. Routing it (not at all, its own loopback
+> port, or path-prefix support upstream) is the owner's open decision, **still to do**. The two
+> tests of (2) and (3) are skipped scaffolding naming what they wait for.
 > Decided autonomously on 2026-11-20 and accepted by the owner; the owner's TRUST HEADER GATE
 > asks of each trust change a test that a forged header from outside is refused and a
 > separate security review.
