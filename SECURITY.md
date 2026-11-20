@@ -191,6 +191,57 @@ Two review rounds (fresh Claude stage of `review-any.sh`, 2026-11-18): round 1 f
 - Files: `tests/unit/test_bphome_approvals.py` (`test_audit_store_failure_leaves_no_decision_and_answers_503`), `README.md`.
 - The README now says the list needs the workspace's side (its requests volume mounted in `bphome`, and the approver config), which another task adds.
 
+## Known limitations (release pipeline, Milestone 9)
+
+From the second and last independent review of `build/release.sh` (pull request 46, 2026-11-18). Seven of its nine findings were fixed in the follow-up pull request (branch `task/9-release-followups`): `.` and `..` in the patterns and key paths, `.gitleaksignore` at a scan root, the release lookup (now a listing of every release, drafts included, that stops on any error), the work folder's owner and mode, the assertion that could not fail, the owner's steps after the script, and the attestation manifests (the images are built with `--provenance=false --sbom=false`). The other two were fixed in part and remain below; nothing has been published with this script, and each must be accepted by the owner before the first release.
+
+- **Some short placeholder forms still pass the placeholder scan, by choice** (`build/release.sh`, the short-placeholder rules). Caught now: a password in a URL, a `.pgpass` line, `requirepass`, `Bearer` and `Basic` values, `--password VALUE`, and an indented value on its own line. Still passing: a short placeholder (`admin`, `password`, `memory`, `changeme`) as the value of a key that does not look like a secret (`x = changeme`, `user: admin`), inside a list, as a positional argument, or after a keyword not named; the full list is decision 6 of `docs/release.md`. Why: the rules that would catch those (any value after `=` or `:`, any quoted word) also match this repo's own home app (`type="password"`, `ACCOUNT = "admin"`), so no release could pass. The long placeholders are caught anywhere.
+- **A second build of the same version during the push can still push an unchecked image.** Each tag is checked again right before its push, but not atomically with it, because `docker push` takes a tag, not a digest. The race is detected before anything is signed: the registry check after the pushes compares each pushed tag's digest with the checked one and stops, and the script names every tag it pushed and says to delete it (`docs/release.md`, "If a run fails after it pushed"). It could be closed: push each image under a tag only this run uses, check that tag's digest in the registry, then make the version tag from the checked digest with `docker buildx imagetools create`, which takes a digest. That is not done in the first release; until it is, run one release at a time.
+
+From the last review of the follow-up pull request (#48, 2026-11-18), six Low findings, none fixed here; each is for a later pull request or for the owner to accept before the first release:
+
+- **Low.** The work folder's link check only runs once the folder exists: on a first run a `--work` path through a link (or under a folder others can write, reached through a link) passes. On macOS `/tmp` is a link, so `--work /tmp/w` passes the first run and is refused the next. Use the default work folder.
+- **Low.** Relative paths are resolved from the shell's linked path (`$PWD`), so from a folder reached through a link a relative `--patterns` or key path is refused.
+- **Low.** A few stops after the first push do not go through the message that lists the pushed tags (a `SHA256SUMS` name check, a failing `mkdir` or `cp`), and a signature that fails part of the way for the first role says "Nothing was signed" although a signature may exist. After any failure after a push, check the registry for tags and signatures yourself.
+- **Low, unconfirmed.** `gh release create --repo OWNER/REPO` uses gh's default host, which `GH_CONFIG_DIR` (not cleared) can choose; the draft could go to another server. The guide's "never lets the environment send gh to another server" is too strong.
+- **Low, unconfirmed.** The rule "secret keyword, space, value" is case-insensitive and runs over every exported file, so prose or a vendored file could block a release (it fails closed). Measure it on real exports before the first release.
+- **Low.** The access-control-list checks read the exit status of `awk`, not of `ls` or `find`, so a failing listing reads as "no list".
+
+### From the review of the fifth role image (node-services), 2026-11-19
+
+The review passed with no High and no Medium finding. These Low findings are recorded here and fixed in a follow-up pull request.
+
+- **Low.** The pass records are not bound to the role list. The list is read on every run from `build/check_images_lock.py` and `compose.yaml` in the working tree, and only `preflight` and `publish` check that the tree is clean. Between them, an uncommitted edit can change which roles a step sees. `publish` still rebuilds `images.lock` from the list and compares it byte for byte, so a changed list is refused there.
+- **Low.** `release_lib.py roles` does not refuse two variables that name the same role, or a variable that is not shaped `BP_*_IMAGE`. A duplicate would build malformed arguments; the manifest step most likely stops it.
+- **Low.** The compose parser in `release_lib.py` does not see a quoted `context:`, the short `build: images/x`, a nested context, a quoted service key, or a commented `services:` line. For a role this fails safe (no builder found, refused). For an image that is not a role, the check that refuses it is skipped.
+- **Low.** Loading `check_images_lock.py` writes `build/__pycache__/*.pyc`. The file is ignored by git, so the tree stays clean, but it sits in the build context that two Dockerfiles bind-mount into their build steps.
+- **Low (tests).** No test covers a role built by two services, and none runs `release.sh` against a bad `compose.yaml` to show the run stops before its first step.
+
+### From the review of the runner fixes of the release pipeline (7f7ecdc..9896f05)
+
+The review passed. These Low findings stay open:
+
+- **Low (tests).** On macOS, test_a_work_folder_reached_through_a_linked_parent_is_refused still passes without the new link check, because the later `pwd -P` check prints the same reason. Only Linux tells them apart. No test covers what only the new check does: a link above a work folder that does not exist yet, and a dangling link above it.
+- **Low, pre-existing, unconfirmed.** `check_work` runs once, before `mkdir -p` creates the missing folders, and it checks the folders above only for write access by others without the sticky bit, never for who owns them. Another local user who creates a sticky folder (1777) before your first run owns it, and can rename your work folder away between steps. On macOS they can also put a link there in advance, which `mkdir -p` follows.
+- **Low (tests).** The module's umask fixture covers its module fixtures. A session-scoped fixture added later would run under the runner's umask.
+- Fixed in the docs: docs/release.md said that `/tmp` is accepted. On macOS `/tmp` is a link, so it is refused, and the docs now say to name `/private/tmp`.
+
+### From the review of the release pipeline's merge-train merge (19c2ab6)
+
+The review passed. These items stay open:
+
+- **Low (docs).** The "From the review of the governance approvals (Task 5.2)" subsection sits under the Milestone 3 known limitations. Pull request 47 put it there; the merge kept its place.
+- **Low (docs).** The docstring at `tests/container/compose_harness.py` says "the four own-image variables", but there are five. The loop does go over every variable, so all five are overridden.
+- **Unconfirmed.** The review ran without a shell, so it checked the merged tree rather than each clean merge.
+
+
+### From the review of the release pipeline's merge of train/1 (5c7abde)
+
+The review passed. These Low findings stay open:
+
+- **Low.** Train/1 (Task 4.4) adds a vendored static binary to the workspace image, `/opt/bp/libexec/ttyd` 1.7.7. It has libwebsockets, MbedTLS, libuv, json-c and zlib built in. It has no package record and no Go or Rust build info, so release.sh's trivy `rootfs` and syft `dir:` scans most likely do not see those libraries. The risk step would then pass the workspace image without judging them. This is not confirmed by a run.
+- **Low (docs).** The Task 5.2 subsection still sits under the Milestone 3 heading.
+
 ## Known limitations (Milestone 4: the terminal, slice S9)
 
 The terminal runs Claude Code as `bp` in `bulletproofsoftware-workspace`, and the agent there is treated as untrusted (docs/design.md). These are what the terminal's slice leaves open; [docs/m4-test-rules.md](docs/m4-test-rules.md) ("Slice S9") has the tests.
