@@ -506,3 +506,13 @@ Both reviews passed. These Low findings are recorded here, at the top of the sta
 - **Low (pull request 53, tests).** No test pins every container that mounts `approval-decisions`, as one does for `claude-code`. The goldens and the rule that pre-init and init are twins still catch a change.
 - **Low (pull request 56, docs).** SECURITY.md and docs/backup.md list what the fingerprint does not cover as "Postgres, Qdrant, the secrets, Valkey". They do not name `approval-decisions` or `claude-code`, which it does not cover either.
 - **Unconfirmed (pull request 56).** The review ran without a shell. It judged from the tree that the pinned-store Low was fixed, not lost; the lane confirmed this in d4e8c5e's diff.
+
+### From the reviews of the train-3 heads of pull requests 49 and 53 (62bc411 and bfaf12c)
+
+Both reviews passed. Their Low findings are recorded here, at the top of the stack, so that the tested heads of 49 and 53 stay unchanged:
+
+- **Low (pull request 49, tests).** `restore_group_violations` compares only each writer's primary gid, and it skips services with profiles. That is enough today: `workspace` is the only non-profiled read-write mount of `work`.
+- **Low (pull request 49, not run).** The container round-trip assertions for the terminal's 7400:7400 files have only been py_compiled. They seed through `compose exec` into `workspace`, which test stacks start amber by design. Train 3's suite is their first run.
+- **Low (pull request 49, tests).** The mutant `restore-workspace-drops-7400` is killed by the `RESTORE_GROUPS` equality alone. The writer loop is proven by the other mutant.
+- **Low (pull request 53, not confirmed).** Inside `workspace`, bp is a member of 7401, 7108 and 7014, so it can move a file in `/work` to one of those groups. restore-workspace does not hold them, so a restore refuses such a file. docs/backup.md and SECURITY.md already say so.
+- **Low (pull request 53).** The pre-upgrade backup leaves out `claude-config`, `workspace-home` and `approval-requests`. They are "not saved" rows, so no backup holds them. That is harmless while `lib/migrations/` has no step that rewrites them.
