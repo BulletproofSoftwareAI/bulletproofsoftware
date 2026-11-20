@@ -3139,7 +3139,11 @@ The program (`images/init/rootfs/opt/bp/bin/judge-dir`, POSIX sh, init's style; 
 - `judge/` present: accepted only as a real directory (never a link, never followed), owned
   7108:7108, with no ACL mark and no group-write or other bit (0o027 clear: bp-claude-seed's own
   rule, so 0750, 0740, 0710 and the 0700 a home app killed between its `mkdir` and its `fchmod`
-  leaves are accepted). Anything else: one line on stderr and exit 5, and compose does not
+  leaves are accepted). The ACL mark is seen only where `ls` prints it: BusyBox's `ls` in the
+  init image does not, so there an ACL granting a write is refused through its mask in the
+  group bits, and a named user's read grant is not seen (review judgedir, Low 1). The same rule
+  holds for the directory judge-dir has just made (review judgedir, Low 2). Anything else: one
+  line on stderr and exit 5, and compose does not
   start the terminal. It never chmods, chowns or opens `judge/`, and never reads its contents.
 - Owner and mode are read with `ls -lnd` (the same in GNU, BusyBox and BSD; init's healthcheck
   reads modes that way), not `stat -c`, which BSD lacks.

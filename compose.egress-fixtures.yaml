@@ -98,9 +98,12 @@ services:
   # mapping (a merge would keep the claude-install entry). Without an installer run the
   # terminal starts without Claude Code, amber by design, as in compose.test.yaml's stack
   # (compose_harness.expected_amber reads this depends_on).
+  # judge-dir (Marc's ruling 6) is kept: it completes, so the terminal still waits for it here.
   workspace:
     depends_on: !override
       init:
+        condition: service_completed_successfully
+      judge-dir:
         condition: service_completed_successfully
 
   egress-stranger:

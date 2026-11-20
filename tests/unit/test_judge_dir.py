@@ -296,6 +296,7 @@ def test_a_missing_or_linked_volume_root_is_refused(vol, tmp_path):
     assert not vol.judge.exists()
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes a 0555 directory anyway")
 def test_a_root_it_cannot_write_is_refused_and_nothing_is_made(vol):
     vol.root.chmod(0o555)
     try:

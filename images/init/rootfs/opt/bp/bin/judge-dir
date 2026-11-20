@@ -16,7 +16,7 @@
 # What it does, every start:
 #   - judge/ missing: makes it, under umask 027, with one mkdir (no -p), as 7108 itself: the
 #     owner, the group and mode 0750 all come from that one call (no chown, no chmod step). It
-#     then checks the result (a directory, not a link, owned by uid:gid, exactly drwxr-x---).
+#     then checks the result by the same rule as a judge/ found in place (check_judge).
 #     When the mkdir fails because judge/ appeared meanwhile (the home app makes it too, when
 #     it stores a choice, and starts beside this one-shot), the directory is checked as an
 #     existing one.
@@ -155,8 +155,8 @@ if ! mkdir -- "$JUDGE" 2>/dev/null; then
   fi
   die 5 "cannot make $JUDGE (is bphome-data writable by uid $OWNER?)"
 fi
+# The directory just made is held to the same rule as one found in place (check_judge), so
+# a start that fails here fails the same way on the next start: a setgid bit or a default
+# ACL inherited from the volume root does not make the first start fail and the second pass.
 check_judge
-if [ "$perms" != drwxr-x--- ]; then
-  die 5 "made $JUDGE but its mode is $perms, not drwxr-x---; refused"
-fi
-printf '%s: made %s (%s:%s, drwxr-x---)\n' "$PROG" "$JUDGE" "$uid" "$gid" >&2
+printf '%s: made %s (%s:%s, %s)\n' "$PROG" "$JUDGE" "$uid" "$gid" "$perms" >&2
