@@ -168,7 +168,29 @@ def raced_mkdir_accepted(vol: Vol) -> None:
     assert mode_of(vol.judge) == 0o700
 
 
+def made_group_writable_refused(vol: Vol) -> None:
+    """The directory the program's own mkdir makes is held to the rule for one found in place:
+    a mkdir shim earlier on PATH makes it 0770 (group-writable), and the program refuses it,
+    exit 5, leaving it as it is."""
+    shim = vol.tmp / "shim"
+    shim.mkdir()
+    real = subprocess.run(["sh", "-c", "command -v mkdir"], capture_output=True, text=True,
+                          check=True).stdout.strip()
+    (shim / "mkdir").write_text(f'#!/bin/sh\nexec {real} -m 0770 "$@"\n')
+    (shim / "mkdir").chmod(0o755)
+    vol.path_prefix = str(shim)
+    r = vol.run()
+    assert r.returncode == 5, (r.returncode, r.stderr)
+    assert f"judge-dir: {vol.judge} has mode drwxrwx---" in r.stderr, r.stderr
+    assert mode_of(vol.judge) == 0o770
+
+
 # --- the tests -------------------------------------------------------------------------------
+
+
+def test_a_made_group_writable_judge_is_refused(vol):
+    made_group_writable_refused(vol)
+
 
 
 def test_missing_judge_is_made_0750_and_nothing_else_is_written(vol):
@@ -332,8 +354,8 @@ def test_the_program_is_init_style_posix_sh():
 
 
 MUTANTS = [
-    # mkdir -p succeeds on a judge/ made meanwhile, so the 0700 the home app left is refused
-    # as "made but not 0750".
+    # mkdir -p succeeds on a judge/ made meanwhile, so the program says it "made" the 0700
+    # directory the home app left; raced_mkdir_accepted requires "is in place" and fails.
     ("mkdir-p", 'if ! mkdir -- "$JUDGE" 2>/dev/null; then',
      'if ! mkdir -p -- "$JUDGE" 2>/dev/null; then', raced_mkdir_accepted),
     # A chmod of the root (to the volume's own 0700) is a write outside judge/.
@@ -341,6 +363,10 @@ MUTANTS = [
      made_when_missing),
     ("chmod-root-when-present", "JUDGE=$DATA/judge\n",
      'JUDGE=$DATA/judge\nchmod 0700 "$DATA"\n', kept_when_present),
+    # No rule applied to the directory the program just made (its owner and mode read only).
+    ("no-check-after-mkdir",
+     "the first start fail and the second pass.\ncheck_judge\n",
+     'the first start fail and the second pass.\nmeta "$JUDGE"\n', made_group_writable_refused),
     # A marker file in the root.
     ("marker-file", 'printf \'%s: made %s',
      ': > "$DATA/.judge-dir-ran"\nprintf \'%s: made %s', made_when_missing),

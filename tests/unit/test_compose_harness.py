@@ -250,20 +250,22 @@ def render(*files: str) -> dict:
                                      check=True).stdout)
 
 
-def test_the_egress_fixtures_terminal_waits_for_init_only():
+def test_the_egress_fixtures_terminal_waits_for_init_and_judge_dir_only():
     """Container suite m38-s44: compose.yaml has the terminal wait for claude-install to
     complete; the egress fixtures scale claude-install back to 1 as a paused caller that never
-    completes, so their file overrides the terminal's depends_on to init alone (else `up -d`
-    waits until the harness's limit), and the harness then expects the terminal amber. The
+    completes, so their file overrides the terminal's depends_on to init and judge-dir (the
+    one-shot of Marc's ruling 6, which completes) alone (else `up -d` waits until the harness's
+    limit), and the harness then expects the terminal amber. The
     shipped model alone keeps the wait and expects no light amber."""
     shipped = render("compose.yaml")
     assert shipped["services"]["workspace"]["depends_on"]["claude-install"]["condition"] == \
         "service_completed_successfully"
     assert ch.expected_amber(shipped) == {}
     fixtures = render("compose.yaml", "compose.test.yaml", "compose.egress-fixtures.yaml")
-    assert sorted(fixtures["services"]["workspace"]["depends_on"]) == ["init"]
-    assert fixtures["services"]["workspace"]["depends_on"]["init"]["condition"] == \
-        "service_completed_successfully"
+    assert sorted(fixtures["services"]["workspace"]["depends_on"]) == ["init", "judge-dir"]
+    for name in ("init", "judge-dir"):
+        assert fixtures["services"]["workspace"]["depends_on"][name]["condition"] == \
+            "service_completed_successfully", name
     assert fixtures["services"]["claude-install"]["scale"] == 1
     assert ch.expected_amber(fixtures) == ch.EXPECTED_AMBER
 

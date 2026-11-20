@@ -44,7 +44,7 @@
 #                       bp-claude-seed's CHOICE_UID)
 #   BP_JUDGE_GID        the gid judge/ must have, default 7108 (bp reads it through 7108)
 #
-# Output: one line on stderr, "judge-dir: made <dir> (<uid>:<gid>, drwxr-x---)" or
+# Output: one line on stderr, "judge-dir: made <dir> (<uid>:<gid>, <mode>)" or
 # "judge-dir: <dir> is in place (<uid>:<gid>, <mode>); left as it is", or the refusal.
 # Exit codes: 0 judge/ is in place; 2 usage error or a malformed BP_JUDGE_UID or
 # BP_JUDGE_GID; 5 refused (bphome-data missing or a link, judge/ a link, not a directory,

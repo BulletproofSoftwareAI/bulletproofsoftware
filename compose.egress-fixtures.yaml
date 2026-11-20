@@ -91,7 +91,7 @@ services:
     # would make the harness wait for it to exit.
     restart: unless-stopped
 
-  # The terminal waits for init only here. compose.yaml (Task 4.4) has it wait for
+  # The terminal waits for init and judge-dir only here. compose.yaml (Task 4.4) has it wait for
   # claude-install to complete (service_completed_successfully); the paused caller above never
   # completes, so `docker compose up -d` would wait for it until the harness's 900 s limit
   # (container suite m38-s44, nine TimeoutExpired). !override replaces compose.yaml's whole
