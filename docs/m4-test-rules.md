@@ -3066,3 +3066,40 @@ yet); the two canary tests of `test_init_scripts.py` (three cases, sh and dash).
 mutants, `project-state-gains-pids` and `bphome-gains-deploy-pids`, passed before the code: the
 rule already failed on the missing limits. `test_compose_golden.py` passed (compose unchanged).
 The container tests were collected (`--collect-only -m container`), not run.
+
+## Governance 0.3.11 (2026-11-20): /secrets redaction
+
+The pin: tag governance--v0.3.11 (tag object 8bb82436ff95, commit 59a9212e92f4) and marketplace
+550b0f939c7f (main, PR 8's merge, which pins governance at that ref and sha; its
+`.claude-plugin/marketplace.json` is blob 8ff376ec89c9, the fixture `marketplace-550b0f9.json`,
+`git hash-object` equal). Checked with `gh api` on 2026-11-20. v0.3.10...v0.3.11 is one commit:
+`guards/redact-secrets.py` (+126 -5), `guards/secret_output_guard.py` (+33 -8), the versions
+(plugin.json twice, marketplace.json, pyproject.toml), CHANGELOG, SECURITY, the second-workstation
+install script, `tests/test_secret_dir.py` (new) and `tests/test_secret_wrapper_shells.py`.
+
+What the staged guard holds (re-staged in wt/judge at 59a9212):
+
+- `WRAP_TEMPLATE` (`secret_output_guard.py:67`) is 0.3.10's text unchanged: `'{ eval %s\n} 2>&1 | %s
+  -I %s ; exit "${PIPESTATUS[0]:-${pipestatus[-2]}}"'`; `test_guard_run.py` keeps its equality.
+- `SECRETS_MOUNT` (`:79`): `(?i)(?:^|[\s'"=:<>({,@-])/secrets(?=/|[\s'";|&)<>},]|$)`, so `/secrets`
+  matches only at the start of a path (not `/work/secrets/x`, not `/secretsdir`).
+- `redact-secrets.py:108`: `SECRET_DIRS = ["/secrets"]`; the files under it (bounded: 256 files,
+  64 KiB each, 16 levels) are read and their values masked as literals.
+- New: without the redactor beside it the guard refuses (`_deny_unredactable`) instead of letting
+  the command through; `test_the_real_secret_guard_refuses_without_its_redactor` follows.
+
+Offline under /bin/bash (the Mac's 3.2), a fake 43-character base64url value (never printed):
+`/secrets` cannot be made here, so the file is `<tmp>/secrets/workspace/canary-token`, the guard
+decides on the literal `cat /secrets/workspace/canary-token` (the path its pattern matches), and
+the command it returns is run with that one path replaced; the 0.3.11 redactor copy has
+`SECRET_DIRS` set to `<tmp>/secrets`, its only change.
+- 0.3.11: rewritten, bash rc 0, the value absent, `<redacted:` present.
+- Negative control, 0.3.10's guard and redactor (`gh api` contents at governance--v0.3.10): not
+  rewritten, rc 0, the value printed.
+
+Container (written, not run; collected): `test_workspace_guards.py::test_g4_a_canary_under_secrets_comes_back_redacted`
+reads init's canary as bp in the stack's workspace (group 7014, 0440, 43 characters), runs the
+managed secret-output command on `cat /secrets/workspace/canary-token`, then bash on its rewrite:
+allow, rewritten as `{ eval 'cat /secrets/...`, rc 0, the value absent, `<redacted:` present. The
+"}" escape and exit-code cases stay in `test_the_secret_rewrite_runs_and_redacts`. SECURITY.md:
+G4 should pass at this pin; row G4 is still the live check.

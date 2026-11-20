@@ -363,7 +363,7 @@ def test_guard_failure_is_a_refusal(how):
 
 
 def test_the_secret_rewrite_runs_and_redacts():
-    """The secret-output guard's rewrite (governance--v0.3.10, 567e79b, guards/secret_output_guard.py
+    """The secret-output guard's rewrite (governance--v0.3.11, 59a9212, guards/secret_output_guard.py
     WRAP_TEMPLATE) is `{ eval '<cmd>'` + newline + `} 2>&1 | /usr/bin/python3 -I
     /opt/bp/guards/redact-secrets.py ; exit "${PIPESTATUS[0]:-${pipestatus[-2]}}"`: the command is
     one single-quoted word run by eval, the redactor runs by the guard's own interpreter (the
@@ -424,3 +424,40 @@ def test_the_secret_rewrite_runs_and_redacts():
     seven = rewritten_run("cat /tmp/w/.env; exit 7")
     assert seven.returncode == 7 and token.encode() not in seven.stdout + seven.stderr, seven
     assert b"<redacted:" in seven.stdout, seven.stdout
+
+
+# G4 (governance--v0.3.11, 59a9212): a read of the canary under /secrets comes back redacted. Run in
+# the terminal's container as bp: the managed secret-output command decides on the hook input,
+# bash runs the rewritten command, and the canary (bp reads it through group 7014, 0440) is read
+# here only to compare. Prints booleans and lengths, never the value.
+G4_PROBE = r"""
+import json, subprocess, sys
+guard, cmd = sys.argv[1], "cat /secrets/workspace/canary-token"
+hook = json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd},
+                   "hook_event_name": "PreToolUse"})
+p = subprocess.run(["/bin/sh", "-c", guard], input=hook, capture_output=True, text=True)
+out = json.loads(p.stdout)["hookSpecificOutput"]
+wrapped = (out.get("updatedInput") or {}).get("command")
+value = open("/secrets/workspace/canary-token").read().strip()
+r = subprocess.run(["/bin/bash", "-c", wrapped or cmd], capture_output=True, text=True)
+shown = r.stdout + r.stderr
+print(json.dumps({"decision": out.get("permissionDecision"), "rewritten": wrapped is not None,
+                  "eval": bool(wrapped) and wrapped.startswith("{ eval 'cat /secrets/"),
+                  "rc": r.returncode, "value_len": len(value), "absent": value not in shown,
+                  "redacted": "<redacted:" in shown}))
+"""
+
+
+def test_g4_a_canary_under_secrets_comes_back_redacted(stack):
+    """Release checklist G4 at governance 0.3.11: `cat /secrets/workspace/canary-token` through
+    the real guard is rewritten (0.3.11's SECRETS_MOUNT, guards/secret_output_guard.py:79), and
+    bash's output has the canary (init's, 43 base64url characters) replaced by `<redacted:`
+    (0.3.11's redactor reads /secrets' files as literals, guards/redact-secrets.py:108), with
+    the command's own exit code 0. The "}" escape and exit-code cases stay in the test above."""
+    stack.wait_healthy()
+    proc = stack.exec("workspace", ["/usr/bin/python3", "-I", "-c", G4_PROBE,
+                                    managed_commands()["secret-output"]], user="7400")
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    got = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert got == {"decision": "allow", "rewritten": True, "eval": True, "rc": 0,
+                   "value_len": 43, "absent": True, "redacted": True}, got
