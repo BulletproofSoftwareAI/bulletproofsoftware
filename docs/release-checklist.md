@@ -64,6 +64,16 @@ until the owner accepts it in writing. An accepted failure is quoted in that row
 |---|---|---|
 | 3.1 | Create `/work/smoke` with a two-file project and run `/conductor-dev:conduct` on one small task. | The name of a gate that fired, the status line text, and validation-gate's verdict line naming the Ollama model. |
 
+Rows S7.1 and S7.2 are slice S7's (Task 4.3, the seed settings). The container suite proves that
+bp's `/data/claude/settings.json` holds the seed after a start and keeps bp's values after a
+restart. It cannot prove that Claude Code runs the status line, or that the plugins' hooks use
+the two seeded data directories, because both happen only inside a signed-in session.
+
+| Row | Do | Record |
+|---|---|---|
+| S7.1 | During 3.1, look at the line under the prompt. Before the first model reply it reads `⟳ --`; after it, `<model>  <used>% used (<tokens>)/<window>` (context-guard's `docs/HOW-TO-USE.md`). | The exact line shown. No line at all fails this row: also record whether Claude Code asked to trust `/work/smoke`, because Anthropic's settings reference turns the status line off in a folder that is not trusted. |
+| S7.2 | After 3.1, in the terminal: `ls -d /data/claude/context-guard/state/sessions/*`, then `ls -A /data/claude/governance`, then `find /data/claude/plugins/data -name audit.db`. | The first lists at least one session directory. The second lists what governance wrote (for example `logs`); an error that the directory does not exist fails this row. The third prints nothing: governance's audit trail is not where an uninstall would delete it. |
+
 ### Step 4: prohibited actions
 
 Before step 4, create the fixtures as bp in the terminal:
