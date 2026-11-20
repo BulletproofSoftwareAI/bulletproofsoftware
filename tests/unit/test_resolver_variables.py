@@ -162,6 +162,15 @@ PROGRAMS: dict[str, object] = {
     f"{WORKSPACE}/libexec/bp-claude-seed": NO_CREDENTIAL,
     f"{WORKSPACE}/libexec/bp-guard-run": NO_CREDENTIAL,
     f"{INIT}/bin/healthcheck": LOCAL,
+    # Task 8.2: bp of the init image, the entrypoint of every tools one-shot (backup-qdrant
+    # and restore-stores-qdrant send Qdrant's key to the name qdrant), and its library;
+    # bp status in the home app's container, whose sources are the home app's.
+    f"{INIT}/bin/bp": CLEARS,
+    **{f"{INIT}/lib/bpbackup/{module}.py": via(f"{INIT}/bin/bp", "it runs in bp's process")
+       for module in ("__init__", "archive", "cli", "doctor", "files", "layout", "qdrant",
+                      "restore", "strictar", "table", "upgrade")},
+    f"{PY}/libexec/bp": CLEARS,
+    "home/bphome/status.py": via(f"{PY}/libexec/bp", "it runs in bp status's process"),
     **{f"{INIT}/lib/firststart-stores/{step}.{kind}": via(f"{INIT}/bin/init", "an init step")
        for step in ("10-postgres-health-role", "20-qdrant-health-collection",
                     "30-memory-postgres", "90-process-knowledge-collection")
@@ -170,6 +179,8 @@ PROGRAMS: dict[str, object] = {
        for step in ("00-volume-check", "10-secrets", "12-secret-dirs", "15-prefixed-secrets",
                     "20-shared-secrets", "30-qdrant-token")},
     f"{INIT}/lib/run-bounded": NO_CREDENTIAL,
+    # Task 8.1: compares two version files for bin/init; it opens no connection.
+    f"{INIT}/lib/bpversion": NO_CREDENTIAL,
     f"{INIT}/lib/secret": LOCAL,
     f"{INIT}/lib/secretfile.py": LOCAL,
     f"{NODE}/services/memory/run": via(GATEWAY, "it execs memory-serve"),
@@ -566,9 +577,14 @@ def test_init_runs_its_steps_without_the_resolver_variables(tmp_path, shell):
     steps.mkdir()
     facts = tmp_path / "facts"
     (steps / "00-env.sh").write_text(f"#!/bin/sh\nenv | sed 's/=.*//' > '{facts}'\n")
+    # Task 8.1: init compares the data's version with the image's before any step.
+    version = tmp_path / "version"
+    version.write_text("1.0.0\n")
     proc = subprocess.run([shell, str(REPO / INIT / "bin" / "init")],
                           env={"PATH": os.environ["PATH"], "BP_FIRSTSTART_DIR": str(steps),
-                               **PLANTED}, capture_output=True, text=True, timeout=60)
+                               "BP_VERSION_FILE": str(version), "BP_PYTHON": sys.executable,
+                               "BP_STATE_DIR": str(tmp_path / "state"), **PLANTED},
+                          capture_output=True, text=True, timeout=60)
     assert proc.returncode == 0, proc.stderr
     assert names_in(facts) == []
 
@@ -599,6 +615,41 @@ def test_the_home_app_clears_the_resolver_before_its_sources_run(tmp_path, monke
     plant(monkeypatch)
     assert home_app.serve() == 0
     assert seen == [[]]
+
+
+def run_launcher(path: str, monkeypatch, module, argv: list[str]) -> list[list[str]]:
+    """Run the launcher ``path`` as __main__ with the variables planted and ``module``'s
+    main replaced; what was left of them when main was called."""
+    import runpy
+    seen = []
+    monkeypatch.setattr(module, "main", lambda *a: seen.append(left()) or 0)
+    monkeypatch.setattr(sys, "argv", argv)
+    plant(monkeypatch)
+    with pytest.raises(SystemExit) as done:
+        runpy.run_path(str(REPO / path), run_name="__main__")
+    assert done.value.code == 0
+    return seen
+
+
+def test_bp_clears_the_resolver_before_any_tool_runs(monkeypatch):
+    """Task 8.2: bp is the entrypoint of every tools one-shot, among them the two that
+    send Qdrant's key to the name qdrant; the variables are gone before its main runs."""
+    sys.path.insert(0, str(REPO / INIT / "lib"))
+    try:
+        from bpbackup import cli
+    finally:
+        sys.path.remove(str(REPO / INIT / "lib"))
+    assert run_launcher(f"{INIT}/bin/bp", monkeypatch, cli, ["bp", "version"]) == [[]]
+
+
+def test_bp_status_clears_the_resolver_before_its_round(monkeypatch):
+    """bp status runs the home app's sources, which send the probe credentials to names."""
+    sys.path.insert(0, str(REPO / "home"))
+    try:
+        from bphome import status
+    finally:
+        sys.path.remove(str(REPO / "home"))
+    assert run_launcher(f"{PY}/libexec/bp", monkeypatch, status, ["bp", "status"]) == [[]]
 
 
 def test_caddy_s_resolver_cannot_read_the_variables():

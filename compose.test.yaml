@@ -11,7 +11,90 @@
 services:
   init:
     pull_policy: never
+  pre-init:
+    pull_policy: never
   firststart:
+    pull_policy: never
+  # Task 8.2: the tools profile's one-shots on the init image (every one but the two on
+  # the Postgres image, which is a vendor image like the store's).
+  backup-begin:
+    pull_policy: never
+  backup-init:
+    pull_policy: never
+  backup-qdrant:
+    pull_policy: never
+  backup-event-router:
+    pull_policy: never
+  backup-bphome:
+    pull_policy: never
+  backup-workspace:
+    pull_policy: never
+  backup-metrics-engine:
+    pull_policy: never
+  backup-runtime-security:
+    pull_policy: never
+  backup-compliance:
+    pull_policy: never
+  backup-memory:
+    pull_policy: never
+  backup:
+    pull_policy: never
+  restore-begin:
+    pull_policy: never
+  restore-init:
+    pull_policy: never
+  restore-postgres:
+    pull_policy: never
+  restore-qdrant:
+    pull_policy: never
+  restore-event-router:
+    pull_policy: never
+  restore-bphome:
+    pull_policy: never
+  restore-workspace:
+    pull_policy: never
+  restore-metrics-engine:
+    pull_policy: never
+  restore-runtime-security:
+    pull_policy: never
+  restore-compliance:
+    pull_policy: never
+  restore-memory:
+    pull_policy: never
+  restore:
+    pull_policy: never
+  restore-stores-qdrant:
+    pull_policy: never
+  restore-store-steps:
+    pull_policy: never
+  restore-stores:
+    pull_policy: never
+  archive:
+    pull_policy: never
+  doctor:
+    pull_policy: never
+  # Task 8.1: the upgrade profile's one-shots on the init image (all but pre-upgrade-postgres).
+  pre-upgrade-begin:
+    pull_policy: never
+  pre-upgrade-init:
+    pull_policy: never
+  pre-upgrade-qdrant:
+    pull_policy: never
+  pre-upgrade-event-router:
+    pull_policy: never
+  pre-upgrade-bphome:
+    pull_policy: never
+  pre-upgrade-workspace:
+    pull_policy: never
+  pre-upgrade-metrics-engine:
+    pull_policy: never
+  pre-upgrade-runtime-security:
+    pull_policy: never
+  pre-upgrade-compliance:
+    pull_policy: never
+  pre-upgrade-memory:
+    pull_policy: never
+  pre-upgrade:
     pull_policy: never
   judge-dir:
     pull_policy: never

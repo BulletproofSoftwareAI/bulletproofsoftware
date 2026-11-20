@@ -6,6 +6,7 @@ no real image.
 
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -15,6 +16,10 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 BUILD = REPO_ROOT / "build"
 sys.path.insert(0, str(BUILD))
 import check_images_lock as cil  # noqa: E402
+
+# The line of firststart's block in compose.yaml, with the anchor that restore-store-steps
+# merges (Task 8.1, review 2, finding 1).
+FIRSTSTART_LINE = r"\n  firststart:(?: &firststart)?\n"
 
 DIGEST = "sha256:" + "0123456789abcdef" * 4
 GOOD = {var: f"{cil.REGISTRY}{role}@{DIGEST}" for var, role in cil.ROLES.items()}
@@ -96,14 +101,20 @@ def test_the_variables_match_compose_yaml():
     # project-state (M4 slice S8: the exporter's container, which carries that image's build:
     # key; it was named workspace). M4 slice S9: the terminal, workspace, after claude-install,
     # reads it a third time. Marc's ruling (6), 2026-11-20: judge-dir, between claude-install and
-    # workspace, runs the init image, so BP_INIT_IMAGE is read a third time there. No other
+    # workspace, runs the init image, so BP_INIT_IMAGE is read once more there. No other
     # variable is ever shared.
+    # Task 8.2: the tools profile's one-shots (bp backup, restore, doctor) run the init
+    # image too, read once more in the x-bp-tool-base anchor (before the services) that
+    # every one of them merges.
     assert lines == [f"image: ${{{var}:?{COMPOSE_MESSAGE}}}"
-                     for var in ("BP_PYTHON_SERVICES_IMAGE", "BP_NODE_SERVICES_IMAGE",
-                                 "BP_INIT_IMAGE", "BP_INIT_IMAGE", "BP_WORKSPACE_IMAGE",
-                                 "BP_WORKSPACE_IMAGE", "BP_INIT_IMAGE", "BP_WORKSPACE_IMAGE",
-                                 "BP_FRONT_IMAGE")]
-    firststart = text.split("\n  firststart:\n", 1)[1].split("\n  postgres:\n", 1)[0]
+                     for var in ("BP_PYTHON_SERVICES_IMAGE", "BP_INIT_IMAGE",
+                                 "BP_NODE_SERVICES_IMAGE", "BP_INIT_IMAGE", "BP_INIT_IMAGE",
+                                 "BP_WORKSPACE_IMAGE", "BP_WORKSPACE_IMAGE", "BP_INIT_IMAGE",
+                                 "BP_WORKSPACE_IMAGE", "BP_FRONT_IMAGE")]
+    tools = text.split("\nx-bp-tool-base: &bp-tool-base\n", 1)[1].split("\nx-bp-tool:", 1)[0]
+    assert f"image: ${{BP_INIT_IMAGE:?{COMPOSE_MESSAGE}}}" in tools and "build:" not in tools
+    # firststart's line carries the anchor restore-store-steps merges (Task 8.1, review 2).
+    firststart = re.split(FIRSTSTART_LINE, text, maxsplit=1)[1].split("\n  postgres:\n", 1)[0]
     assert f"image: ${{BP_INIT_IMAGE:?{COMPOSE_MESSAGE}}}" in firststart
     assert "build:" not in firststart
     installer = text.split("\n  claude-install:\n", 1)[1].split("\n  front:\n", 1)[0]
@@ -124,6 +135,14 @@ def test_the_variables_match_compose_yaml():
             # The role's one build: is its first container's, which merges the anchor.
             block = text.split("\n  event-router:\n", 1)[1].split("\n  project-state:\n", 1)[0]
             assert "    <<: *python-service\n" in block and f"context: images/{role}\n" in block
+            assert text.count(f"context: images/{role}\n") == 1
+            continue
+        if var == "BP_INIT_IMAGE":
+            # Task 8.2: the variable is read first in the x-bp-tool-base anchor, which
+            # has no build: (asserted above). The role's one build: is init's own block.
+            block = re.split(FIRSTSTART_LINE, text.split("\n  init:\n", 1)[1], maxsplit=1)[0]
+            assert f"image: ${{{var}:?{COMPOSE_MESSAGE}}}" in block
+            assert f"context: images/{role}\n" in block
             assert text.count(f"context: images/{role}\n") == 1
             continue
         if var == "BP_NODE_SERVICES_IMAGE":
