@@ -13,6 +13,9 @@
   known and kept to its three routes). The token goes only to the dashboard's own endpoint.
 - the relay probe: the dashboard's unauthenticated /health, whose "claude_memory_pg" no other
   service's answer carries.
+- Task 3.4: memory v1.1.22's trusted-header sign-in stays off: neither the launcher nor
+  compose's memory-dashboard environment names its setting or uvicorn's forwarders, and
+  uvicorn keeps --no-proxy-headers; mutants that turn it on are each named.
 The tests reach their fakes through copies of the scripts whose constant lines (HELPER,
 PYTHON, SECRETS, ENDPOINT) name the fakes; the image never ships such a copy.
 tests/container/test_memory_dashboard.py runs the same pieces in the image.
@@ -94,6 +97,7 @@ HOSTILE = {
     "SESSION_SECRET": "x" * 43, "DASHBOARD_PASS_HASH": "x" * 43,
     "PGHOST": "evil", "PGPASSFILE": "/tmp/pgpass", "PGSSLMODE": "disable",
     "UVICORN_HOST": "0.0.0.0", "UVICORN_PORT": "9", "FORWARDED_ALLOW_IPS": "*",
+    "DASHBOARD_TRUSTED_HEADER_FILE": "/tmp/header", "DASHBOARD_TRUSTED_HEADER": "X-User",
     "BP_SECRET": "/tmp/evil-helper", "BP_SECRETS_DIR": "/tmp", "BP_PYTHON": "/tmp/evil-python",
     "BP_PLACEHOLDERS": "/dev/null",
 }
@@ -232,6 +236,85 @@ def test_launcher_refuses_a_missing_secret(world):
     assert "the memory-dashboard read-token secret is not usable" in proc.stderr
 
 
+# --- Task 3.4: the trusted-header sign-in stays off ----------------------------------------
+# memory v1.1.22's dashboard (packages/dashboard/app/trusted_header.py at a87dbf0) signs a
+# loopback request in from a header once DASHBOARD_TRUSTED_HEADER_FILE names a root-owned file
+# holding the header's name; with the mode on, FORWARDED_ALLOW_IPS refuses the start, and a
+# bare DASHBOARD_TRUSTED_HEADER is always refused. Its image runs uvicorn with
+# --no-proxy-headers. Coordinator ruling, 2026-11-20: the lock is v1.1.22 and the mode is OFF
+# in the stack; routing the dashboard through the front door is the owner's open decision. So
+# neither the launcher nor compose's memory-dashboard environment names any of these, and
+# uvicorn never takes the peer from X-Forwarded-For (no --proxy-headers, no forwarder list).
+HEADER_MODE = re.compile(r"DASHBOARD_TRUSTED_HEADER\w*|FORWARDED_ALLOW_IPS|forwarded-allow-ips"
+                         r"|--proxy-headers\b")
+
+
+def header_mode_problems(launcher: str, compose_env: dict[str, str]) -> list[str]:
+    """Every place the launcher's text or compose's environment for memory-dashboard turns
+    the trusted-header mode, or uvicorn's forwarded-peer handling, on; [] when both keep it
+    off."""
+    problems = [f"the launcher names {m.group(0)}" for m in HEADER_MODE.finditer(launcher)]
+    if "--no-proxy-headers" not in launcher:
+        problems.append("the launcher does not run uvicorn with --no-proxy-headers")
+    for key, value in compose_env.items():
+        for m in HEADER_MODE.finditer(f"{key}={value}"):
+            problems.append(f"compose's memory-dashboard environment names {m.group(0)}")
+    return problems
+
+
+def compose_dashboard_env() -> dict[str, str]:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from test_compose_config import base, services
+    return dict(services(base())["memory-dashboard"]["environment"])
+
+
+def test_the_trusted_header_mode_stays_off_in_the_launcher_and_compose(world):
+    launcher = SERVE.read_text()
+    env = compose_dashboard_env()
+    assert header_mode_problems(launcher, env) == [], header_mode_problems(launcher, env)
+    assert set(env) == {"BP_SERVICE", "BP_GATEWAY_FORWARD", "BP_GATEWAY_ALLOW"}, env
+    assert env["BP_GATEWAY_ALLOW"] == "bphome", env
+    assert not [k for k in DASHBOARD_ENV if HEADER_MODE.search(k)]
+    assert "--no-proxy-headers" in ARGV_TAIL and not any(HEADER_MODE.search(a) for a in ARGV_TAIL)
+    # A start environment that tries to turn the mode on reaches the dashboard without it.
+    assert {"DASHBOARD_TRUSTED_HEADER_FILE", "DASHBOARD_TRUSTED_HEADER",
+            "FORWARDED_ALLOW_IPS"} <= set(HOSTILE)
+    write_secrets(world.root, FILES)
+    r, w = os.pipe()
+    try:
+        proc = world.run(world.copy(SERVE), HOSTILE, stdin=r)
+    finally:
+        os.close(r)
+        os.close(w)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    (call,) = world.calls()
+    assert not [k for k in call["env"] if HEADER_MODE.search(k)], call["env"]
+    assert not [a for a in call["argv"] if HEADER_MODE.search(a)], call["argv"]
+
+
+@pytest.mark.parametrize("where, mutate", [
+    ("launcher", lambda t, e: (t.replace('    "MEMGRAPH_PROBE_ENABLED": "false",\n',
+                                         '    "MEMGRAPH_PROBE_ENABLED": "false",\n'
+                                         '    "DASHBOARD_TRUSTED_HEADER_FILE": "/opt/bp/h",\n'), e)),
+    ("launcher", lambda t, e: (t.replace('    "MEMGRAPH_PROBE_ENABLED": "false",\n',
+                                         '    "MEMGRAPH_PROBE_ENABLED": "false",\n'
+                                         '    "FORWARDED_ALLOW_IPS": "127.0.0.1",\n'), e)),
+    ("launcher", lambda t, e: (t.replace('"--no-proxy-headers"', '"--proxy-headers"'), e)),
+    ("launcher", lambda t, e: (t.replace('"--no-proxy-headers"',
+                                         '"--forwarded-allow-ips", "*", "--no-proxy-headers"'), e)),
+    ("compose", lambda t, e: (t, {**e, "DASHBOARD_TRUSTED_HEADER_FILE": "/opt/bp/h"})),
+    ("compose", lambda t, e: (t, {**e, "FORWARDED_ALLOW_IPS": "*"})),
+])
+def test_the_off_rule_fails_when_the_mode_is_turned_on(where, mutate):
+    """Mutants: each turns the mode (or uvicorn's forwarded peer) on in one place, and the rule
+    names it."""
+    launcher, env = SERVE.read_text(), compose_dashboard_env()
+    mutated, mutated_env = mutate(launcher, env)
+    assert (mutated, mutated_env) != (launcher, env), "the mutant changed nothing"
+    problems = header_mode_problems(mutated, mutated_env)
+    assert problems and all(where in p for p in problems), problems
+
+
 # --- data/check ------------------------------------------------------------------------
 
 
@@ -242,7 +325,7 @@ READ_ROUTES = ("/api/stats", "/api/recent", "/api/decisions")
 
 
 class FakeDashboard(http.server.BaseHTTPRequestHandler):
-    """memory v1.1.20's dashboard: the read token is classified first (GET on its three
+    """memory v1.1.22's dashboard: the read token is classified first (GET on its three
     routes only, 403 elsewhere, /health included); anything else falls to the session check
     (401 on /api/*), /health is public."""
     behaviour: dict = {}
