@@ -555,10 +555,11 @@ def test_no_service_token_in_browser(stack_factory):
     # Every file the merged stack puts in bphome's directory, from the tables: the
     # shared-secrets copies to bphome (postgres bp-health, valkey health, project-state's
     # token, Task 2.5's metrics-engine API token for the outcomes panel, Task 2.2's
-    # memory-dashboard read token for the Memory panel), the derived Qdrant token and its
-    # own session key (Task 3.2). Compliance (Task 2.3) copies nothing to bphome.
-    assert listing.stdout.split() == ["memory-dashboard-read-token", "metrics-engine-api-token",
-                                      "postgres-bp-health", "project-state-token",
+    # memory-dashboard read token for the Memory panel, Task 3.4's docs-portal token for the
+    # front door's /auth/docs-portal answer), the derived Qdrant token and its own session
+    # key (Task 3.2). Compliance (Task 2.3) copies nothing to bphome.
+    assert listing.stdout.split() == ["docs-portal-token", "memory-dashboard-read-token",
+                                      "metrics-engine-api-token", "postgres-bp-health", "project-state-token",
                                       "qdrant-token", "session-key", "valkey-health"], \
         listing.stdout
     values = dict(seeded)
@@ -568,7 +569,12 @@ def test_no_service_token_in_browser(stack_factory):
         proc = stack.run("init", ["bphome", name], entrypoint=SECRET)
         assert proc.returncode == 0, f"secret bphome {name}: exit {proc.returncode}"
         values[f"bphome/{name}"] = proc.stdout.strip()
-    # memory-dashboard's read token is init's own (not seeded): its source joins the search.
+    # memory-dashboard's read token and docs-portal's token are init's own (not seeded):
+    # their sources join the search. The search covers the home app's pages only, which
+    # never carry the docs-portal copy (it goes to Caddy on /auth/docs-portal alone).
+    proc = stack.run("init", ["docs-portal", "token"], entrypoint=SECRET)
+    assert proc.returncode == 0, f"secret docs-portal token: exit {proc.returncode}"
+    values["docs-portal/token"] = proc.stdout.strip()
     proc = stack.run("init", ["memory-dashboard", "read-token"], entrypoint=SECRET)
     assert proc.returncode == 0, f"secret memory-dashboard read-token: exit {proc.returncode}"
     values["memory-dashboard/read-token"] = proc.stdout.strip()
@@ -579,6 +585,7 @@ def test_no_service_token_in_browser(stack_factory):
         "copy differs"
     assert values["bphome/memory-dashboard-read-token"] == \
         values["memory-dashboard/read-token"], "copy differs"
+    assert values["bphome/docs-portal-token"] == values["docs-portal/token"], "copy differs"
     assert len(values["bphome/qdrant-token"].split(".")) == 3, "the token is not a JWT"
 
     paths = [*home_routes(), "/static/app.css", "/nowhere", "/api/event-router/health"]

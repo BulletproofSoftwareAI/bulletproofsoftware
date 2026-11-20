@@ -364,7 +364,8 @@ def test_four_service_apis_need_the_sign_in(stack):
     does, whatever it carries: none of their health and readiness answers, and not
     metrics-engine's open backfill route. The service's own token alone opens nothing (each
     service file checks that a session without the token is the service's 401 and a session
-    with it is 200). event-router's /metrics and /static/* are Caddy's 404 in every spelling,
+    with it is 200; docs-portal's, since Task 3.4, that the session alone is 200, the front
+    door supplying the token, and that a forged one is stripped). event-router's /metrics and /static/* are Caddy's 404 in every spelling,
     with the token and a session, so they are never relayed. The two token-only APIs still
     answer their token with no session: event-router routes an event, a2a-gateway lists its
     agents."""

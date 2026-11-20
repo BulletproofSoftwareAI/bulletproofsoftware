@@ -8,9 +8,10 @@ BP_GATEWAY_ALLOW names (front). The portal reads its token from /secrets/docs-po
 the launcher (never from the environment Docker passes), refuses every request without it,
 renders the Markdown under /work (the work volume, read-only, read through the work group
 7300; owner ruling 2026-11-15) as sanitised HTML and PDF, and fetches nothing from outside
-the stack. -front routes /api/docs-portal/* to the relay; the portal's own token check is
-the only authentication there. The home app's Documentation portal light and its
-Documentation panel read its gateway's one verdict (step A review 4): the child runs and has
+the stack. -front routes /api/docs-portal/* to the relay after the home app's sign-in
+gate; since Task 3.4 the front door supplies the portal's token for a signed-in session
+(docs/trust.md, option 1), and the portal's own token check refuses everyone else. The
+home app's Documentation portal light and its Documentation panel read its gateway's one verdict (step A review 4): the child runs and has
 settled, the portal's own check passes, and the relay reaches the portal (data/probe).
 
 The checks every service container gets (Revision 8, step B, call 10 f) are here for
@@ -142,26 +143,91 @@ def test_docs_portal_health(stack):
     assert '"GET /health HTTP/1.1"' not in logs
 
 
-def test_docs_portal_requires_token(stack):
-    """A session without the portal's token is the portal's 401, and with it 200. Since the
-    owner's ruling of 2026-11-19 the route asks for the admin's session first: without one,
-    with the token or not, the portal and its /healthz are the sign-in gate's 302 /login."""
+# --- Task 3.4: the front door supplies the portal's token (docs/trust.md, option 1) ----------
+
+
+def no_docs_header(headers) -> bool:
+    return not [k for k, _ in headers if k.lower() == "x-docs-token"]
+
+
+def test_docs_portal_reachable_after_home_login_without_second_login(stack):
+    """Task 3.4: after the home login, /api/docs-portal/... answers 200 with no other
+    credential: Caddy asks the home app's /auth/docs-portal, whose 204 carries the portal's
+    token, and copies it onto the relayed request only. The browser is never sent the token
+    (no X-Docs-Token in any answer, the value in no body) and it is in no log."""
+    stack.wait_healthy()
+    seed_demo(stack)
+    token = portal_token(stack)
+    for path in ("/api/docs-portal/", "/api/docs-portal/healthz",
+                 "/api/docs-portal/p/demo-project/d/README.md"):
+        status, headers, body = stack.fetch("GET", path)
+        assert status == 200, (path, status, body[:200])
+        assert no_docs_header(headers), path
+        assert token not in body and token not in json.dumps(headers), path
+    status, _, body = stack.fetch("GET", "/api/docs-portal/")
+    assert re.search(r"<h2>Projects \(\d+\)</h2>", body) and "demo-project" in body, body[:300]
+    assert token not in stack.logs(), "the docs-portal token appears in the stack's logs"
+
+
+# A guess at the token, shaped like init's values; never the real one.
+GUESS = "g" * 43
+
+
+def test_docs_portal_rejects_forged_header_from_outside(stack):
+    """Task 3.4, TRUST HEADER GATE: from outside the stack (the published port), a forged
+    X-Docs-Token or an Authorization bearer, the real token or a guess, is stripped by Caddy
+    and refused. Without a home session every one is the sign-in gate's 302 /login and the
+    portal is never asked (the request's own path is in none of its log lines). With a
+    session the forged value never replaces the injected one: the portal reads a bearer
+    header before X-Docs-Token (its app.py), so a guess that reached it would be its 401;
+    every request is 200, so the client's Authorization was removed and the token the portal
+    checked was the front door's. No answer carries X-Docs-Token."""
     stack.wait_healthy()
     token = portal_token(stack)
-    for headers in ({}, {"X-Docs-Token": token}, {"Authorization": f"Bearer {token}"}):
-        for path in ("/api/docs-portal/", "/api/docs-portal/healthz",
-                     "/api/docs-portal/p/demo-project/d/README.md"):
-            status, got, body = stack.fetch("GET", path, headers, session=False)
+    forged = ({"X-Docs-Token": token}, {"X-Docs-Token": GUESS},
+              {"Authorization": f"Bearer {token}"}, {"Authorization": f"Bearer {GUESS}"},
+              {"Authorization": f"Bearer {GUESS}", "X-Docs-Token": token},
+              {"Authorization": f"Bearer {token}", "X-Docs-Token": GUESS},
+              {"Authorization": "Basic Zm9yZ2VkOmZvcmdlZA=="})
+    marker = f"forged-{uuid.uuid4().hex[:12]}"
+    for headers in forged:
+        for cookie in (None, "bp_session=anything"):
+            sent = {**headers, **({"Cookie": cookie} if cookie else {})}
+            status, got, body = stack.fetch("GET", f"/api/docs-portal/p/{marker}/d/README.md",
+                                            sent, session=False)
             assert (status, dict(got).get("Location"), body) == (302, "/login", ""), \
-                (path, sorted(headers), status)
-    for headers in ({}, {"X-Docs-Token": "x" * 43}, {"Authorization": "Bearer " + "x" * 43}):
-        status, body = stack.request("GET", "/api/docs-portal/", headers)
-        assert status == 401, f"{sorted(headers)}: {status} {body[:200]}"
-    for headers in ({"X-Docs-Token": token}, {"Authorization": f"Bearer {token}"}):
-        status, body = stack.request("GET", "/api/docs-portal/", headers)
-        assert status == 200, f"{sorted(headers)} with the token: {status}"
+                (sorted(headers), cookie is not None, status)
+            assert no_docs_header(got), sorted(headers)
+    assert marker not in stack.logs(SERVICE), "a request without a session reached the portal"
+    for headers in forged:
+        status, got, body = stack.fetch("GET", "/api/docs-portal/", headers)
+        assert status == 200, f"{sorted(headers)} with a session: {status} {body[:200]}"
         assert re.search(r"<h2>Projects \(\d+\)</h2>", body), body[:300]
-    assert token not in stack.logs(), "the docs-portal token appears in the stack's logs"
+        assert no_docs_header(got), sorted(headers)
+        assert token not in body, sorted(headers)
+    # /auth/docs-portal itself is Caddy's 404 from outside, with a session too.
+    for session in (False, True):
+        status, got, body = stack.fetch("GET", "/auth/docs-portal", session=session)
+        assert status == 404 and no_docs_header(got) and token not in body, (session, status)
+
+
+DIRECT_CALL = ("import http.client as h, sys; c = h.HTTPConnection('docs-portal', 8180, "
+               "timeout=10); hd = dict(a.split(': ', 1) for a in sys.argv[1:]); "
+               "c.request('GET', '/', headers=hd); r = c.getresponse(); print(r.status); "
+               "print(r.getheader('X-Docs-Token') is None)")
+
+
+def test_docs_portal_refuses_a_stack_container_without_the_token(stack):
+    """Task 3.4: the token is the portal's own check, and the front door's copy is the only
+    other way to it. A direct call to docs-portal's relay from another stack container
+    (front and bphome, the two its gateway lets in) without the token, or with a guess, is
+    the portal's own 401; only the front door's question adds the token."""
+    stack.wait_healthy()
+    for container in ("front", "bphome"):
+        for headers in ([], [f"X-Docs-Token: {GUESS}"], [f"Authorization: Bearer {GUESS}"]):
+            proc = stack.exec(container, ["python3", "-I", "-c", DIRECT_CALL, *headers])
+            assert proc.returncode == 0, proc.stderr[-1000:]
+            assert proc.stdout.split() == ["401", "True"], (container, headers, proc.stdout)
 
 
 def test_healthz_services_reports_the_one_service_from_front(stack):

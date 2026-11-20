@@ -407,3 +407,38 @@ def test_the_ollama_relay_is_off_by_default(stack):
     assert direct.stdout.strip() == "ConnectionRefusedError", direct.stdout
     health = json.loads(dashboard(stack, "GET", "/health")[2])
     assert health["ollama"] == "unreachable" and health["status"] == "ok", health
+
+
+# --- Task 3.4: trust between the front door and the dashboard (docs/trust.md) -------------
+# Not built. memory v1.1.20's dashboard has cookie login only (packages/dashboard/app/
+# main.py:562-647), so the plan is option 2: the trusted-header session mode of memory
+# 1.1.22 (bulletproof-memory PR 32, tagged 2026-11-20; components.lock stays at 1.1.20 until
+# the separate step that locks and wires it). As that pull request has it: the mode is on only when DASHBOARD_TRUSTED_HEADER_FILE
+# names a root-owned file that holds the header's name; the header is honoured only from a
+# loopback peer and only for DASHBOARD_USER, which must be set; in that mode password login
+# and cookies are refused; FORWARDED_ALLOW_IPS in the environment refuses the start, and
+# uvicorn runs with --no-proxy-headers. The header's name is chosen when the release is
+# locked; it is not chosen here. Skipped, not xfail: neither can run before then.
+
+TRUST_PENDING_MEMORY = ("Task 3.4: needs memory 1.1.22 with the identity header; "
+                        "see docs/trust.md")
+
+
+@pytest.mark.skip(reason=TRUST_PENDING_MEMORY)
+def test_memory_dashboard_reachable_after_home_login_without_second_login(stack):
+    """After the home login, the dashboard's pages answer 200 with no dashboard login: the
+    front door's relay sets the trusted header for DASHBOARD_USER, which the dashboard
+    honours from its own loopback peer only."""
+    stack.wait_healthy()
+    pytest.fail(TRUST_PENDING_MEMORY)
+
+
+@pytest.mark.skip(reason=TRUST_PENDING_MEMORY)
+def test_memory_dashboard_rejects_forged_header_from_outside(stack):
+    """TRUST HEADER GATE: a request from outside the stack that carries the trusted header,
+    for DASHBOARD_USER or another name, is stripped by Caddy and refused, without and with a
+    home session (with one, the forged value never replaces the front door's); a direct call
+    from another stack container with the header is refused (not a loopback peer); password
+    login and cookies are refused in header mode."""
+    stack.wait_healthy()
+    pytest.fail(TRUST_PENDING_MEMORY)
