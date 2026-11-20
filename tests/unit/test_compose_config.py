@@ -2181,9 +2181,9 @@ def relay_mount_violations(cfg: dict, raw: dict | None = None) -> list[str]:
 def bphome_data_violations(cfg: dict, raw: dict | None = None) -> list[str]:
     """bphome-data (Task 3.1; Milestone 3 spec 2.3): the home app's data, the admin record
     first of all. bphome is its one writer, at /data/bphome; init, and pre-init, its twin,
-    mount it read-only for the volume check; since Marc's ruling of 2026-11-20 the terminal mounts its judge/ alone,
-    read-only, by subpath (JUDGE_CHOICE_MOUNT); no other service mounts it at all, and nobody
-    mounts another part of it."""
+    mount it read-only for the volume check; since Marc's ruling of 2026-11-20 the terminal
+    mounts its judge/ alone, read-only, by subpath (JUDGE_CHOICE_MOUNT); no other service
+    mounts it at all, and nobody mounts another part of it."""
     out = []
     want = {"bphome": ("/data/bphome", False, None),
             "init": ("/mnt/volumes/bphome-data", True, None),
