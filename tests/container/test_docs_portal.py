@@ -1,4 +1,4 @@
-"""Task 2.10, plan Revision 8: docs-portal v0.2.6 in its own container, serving /work.
+"""Task 2.10, plan Revision 8: docs-portal v0.2.7 in its own container, serving /work.
 
 docs-portal runs non-root (uid 7105) on 127.0.0.1:8094 inside -docs-portal, a container of
 the -python-services image. Its gateway, stack-gateway, is the entrypoint: it starts the
@@ -93,7 +93,7 @@ HEALTH_FROM_FRONT = ("import http.client as h, sys; c = h.HTTPConnection('docs-p
                      "print(r.status); sys.stdout.write(r.read().decode())")
 # The verdict's relay part (step A review 4): GET /healthz through :8180 answered with
 # docs-portal's own marker (data/probe).
-RELAY_OK = '; relay :8180 reaches docs-portal (GET /healthz: HTTP 200, "version":"0.2.6")\n'
+RELAY_OK = '; relay :8180 reaches docs-portal (GET /healthz: HTTP 200, "version":"0.2.7")\n'
 
 
 def gateway_health(stack, path: str) -> tuple[int, str]:

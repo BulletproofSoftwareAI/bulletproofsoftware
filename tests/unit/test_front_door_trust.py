@@ -1,7 +1,7 @@
 """Task 3.4, docs-portal: the front door supplies the service's token (docs/trust.md).
 
-docs-portal v0.2.6 checks one shared token, sent as ``Authorization: Bearer`` or
-``X-Docs-Token`` (its app.py:81-112; a bearer header is read first). Plan option 1 through the
+docs-portal v0.2.7 checks one shared token, sent as ``Authorization: Bearer`` or
+``X-Docs-Token`` (its app.py:211-242; a bearer header is read first). Plan option 1 through the
 front door: the token is docs-portal's own, and only the front door path ever holds it.
 
 - Caddy, on the one route that relays to docs-portal, first removes any ``Authorization`` and

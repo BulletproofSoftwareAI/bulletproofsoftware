@@ -1,6 +1,6 @@
 """The Documentation panel and view (Task 2.10; docs/dashboard.md, "The panels").
 
-docs-portal v0.2.6 serves HTML only: its one JSON route is /healthz. The panel's
+docs-portal v0.2.7 serves HTML only: its one JSON route is /healthz. The panel's
 source today is the portal's own function check (data/check: the token gate and the
 /work listing), which reaches the home app through docs-portal's own container's
 gateway (/healthz/services, plan Revision 8), the same cache the System light reads. So the panel shows what is true now:

@@ -35,7 +35,7 @@ TOKEN = "d" * 20 + "-docs-portal-EXAMPLE-0"
 
 
 class FakePortal(http.server.BaseHTTPRequestHandler):
-    """Answers like docs-portal v0.2.6; ``behaviour`` switches individual answers."""
+    """Answers like docs-portal v0.2.7; ``behaviour`` switches individual answers."""
 
     behaviour: dict = {}
 
@@ -53,7 +53,7 @@ class FakePortal(http.server.BaseHTTPRequestHandler):
         b = self.behaviour
         if self.path == "/healthz":
             # Compact, as Starlette's JSONResponse renders it (the relay probe's marker).
-            body = json.dumps({"status": b.get("status", "ok"), "version": "0.2.6"},
+            body = json.dumps({"status": b.get("status", "ok"), "version": "0.2.7"},
                               separators=(",", ":")).encode()
             self.reply(b.get("health_status", 200), body, "application/json")
             return
@@ -376,7 +376,7 @@ def test_relay_probe_asks_the_public_health_route_for_this_release():
     gateway's one verdict sends through the relay; the gateway itself reads it (review 4
     moved read_probe from stack-gateway-check into stack-gateway). docs-portal's one route
     without the token is /healthz, which answers {"status": "ok", "version": <release>}
-    (app.py at v0.2.6) and no other service's answer holds docs-portal's version field, so
+    (app.py at v0.2.7) and no other service's answer holds docs-portal's version field, so
     that field, at the components.lock release, is the marker. FastAPI renders the dict
     through Starlette's JSONResponse, without spaces, which is what the marker is matched
     against."""
@@ -521,19 +521,19 @@ def docs_verdict(tmp_path):
 
 def test_verdict_green_only_when_the_relay_reaches_docs_portal(docs_verdict, portal, other):
     """Step A review 4: the gateway's verdict is the one health judge. With the relay on
-    docs-portal (the fake portal's /healthz at v0.2.6) every surface is green; with the
+    docs-portal (the fake portal's /healthz at v0.2.7) every surface is green; with the
     relay on another service's /healthz (status ok, another release) or on nothing, every
     surface is red, though docs-portal's own check passes."""
     port, _ = portal
     relay, status, text, child, entry = docs_verdict(port)
     assert (status, child, entry["state"]) == (200, 200, "green"), (text, entry)
     assert text == (f'stack-gateway: ok: docs-portal: docs-portal: ok: fine; relay :{relay} '
-                    f'reaches docs-portal (GET /healthz: HTTP 200, "version":"0.2.6")\n'), text
+                    f'reaches docs-portal (GET /healthz: HTTP 200, "version":"0.2.7")\n'), text
     relay, status, text, child, entry = docs_verdict(other)
     assert (status, child, entry["state"]) == (503, 503, "red"), (text, entry)
     assert entry["reason"] == (
         f'stack-gateway: the relay :{relay} does not reach docs-portal: GET /healthz answered '
-        f'HTTP 200, but the answer does not hold "version":"0.2.6" (is BP_GATEWAY_FORWARD\'s '
+        f'HTTP 200, but the answer does not hold "version":"0.2.7" (is BP_GATEWAY_FORWARD\'s '
         f"target docs-portal's port?)"), entry
     relay, status, text, child, entry = docs_verdict(free_port())
     assert (status, child, entry["state"]) == (503, 503, "red"), (text, entry)
