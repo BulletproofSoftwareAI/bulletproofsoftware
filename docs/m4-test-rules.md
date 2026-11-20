@@ -1789,6 +1789,214 @@ fixtures (no `data/check`); its other 16 failed for the same reason. `test_compo
 `STACK_NAMES` to compose's services, and began to bind when compose gained `workspace`.
 No image was built, no stack was started and no container test was run.
 
+## Merge of Task 5.2 (lane 5) into Task 4.4 (lane 4, 2026-11-18)
+
+Lane 5's `origin/task/5.2-approvals` (ded9583: the `approval-decisions` volume, bphome's
+read-write mount of it, the home app's approvals code, governance 0.3.7 and the marketplace at
+74826da in `components.lock`) merged into Task 4.4's head 6650d30 (the terminal, the
+project-state exporter). Ten files conflicted; every conflict was both sides adding to the same
+list and was resolved as the union. No conflict needed a design choice. Where the two
+branches' rules met, the rule below changed, and nothing else did.
+
+| Rule | Task 4.4 head | Task 5.2 | After the merge | Why |
+|---|---|---|---|---|
+| `VOLUMES` (`test_compose_config.py`); compose `volumes:`; init's mounts; `volume-owners`; `volume-mounts` | adds `claude-config`, `workspace-home` | adds `approval-decisions` | all three (12 volumes); init mounts each read-only | Each side's volumes. |
+| The overview's band (`home/bphome/app.py`, `overview`) | reads `BAND_ENTRY` with `BY_NAME["project-state"].fix` (slice S8) | reads the entry `workspace` (the exporter's name before S8) and adds `waiting` | S8's band plus lane 5's `waiting` | The exporter is `project-state` since S8; `workspace` is the terminal now. |
+| `ABSENT`, the absent-view loop (`app.py`) | `/terminal` is built, `/approvals` absent | `/approvals` is built, `/terminal` absent | neither is absent; the loop skips `/`, `/system`, `TERMINAL_PATH`, `APPROVALS_PATH` | Both pages are built. |
+| `test_pages_have_no_inline_script_style_form_or_action` (`test_bphome.py`) | theme.js everywhere, plus the three terminal scripts on `/terminal` | theme.js, plus `approvals.js` on `/` and `/approvals` (`LIVE_LIST_PAGES`); the event stream skipped | both: theme.js, `approvals.js` on the live-list pages, the terminal scripts on `/terminal` | Each page keeps exactly its own scripts. |
+| `test_every_other_panel_tells_the_truth` (`test_bphome.py`) | skips `/terminal` | skips `/approvals` | skips both | Both are built; each has its own test file. |
+| `test_templates_carry_one_script_file_and_only_the_named_forms` (`test_bphome_look.py`) | four script tags in all templates, in glob order | theme.js and two `approvals.js`, compared sorted | six, compared sorted, `<script` count equal to `</script>` count; still no inline script | The union; the sorted comparison (lane 5's) does not depend on the templates' file order. |
+| The goldens | | | regenerated with `regen.py --i-reviewed-the-diff` from the head's: plus bphome's mount of `approval-decisions`, init's read-only mount of it and the volume, in both goldens, nothing else | Same commit as the merge. |
+| `SECURITY.md` | adds "Known limitations (Milestone 4: the terminal, slice S9)" | adds "From the review of the governance approvals (Task 5.2)" under Milestone 3's section | lane 5's subsection stays under Milestone 3's heading; lane 4's section follows it | A subsection must not fall under the terminal's heading. |
+| The governance 0.3.7 bump (`components.lock`, lane 5's, merged without a conflict) | the seed plan, the Dockerfile's `GOVERNANCE_COMMIT` and the catalogue fixture at governance 0.3.6 (bb6a65dc), marketplace fc2212ce | the lock at 0.3.7 (f5f9547), marketplace 74826da; nothing derived from it | `build/components/claude-seed.json` regenerated with `seed_marketplace.py plan`; `ARG GOVERNANCE_COMMIT=f5f9547d...`; `tests/unit/fixtures/claude-seed/marketplace-fc2212ce.json` replaced by `marketplace-74826da.json` (a byte copy of blob `99090f692017` at 74826da, which differs from fc2212ce's only in governance's `ref` and `sha`); `test_seed_marketplace.py`'s blob, version table and tag strings; the `other-tag` break now pins the previous tag, v0.3.6 (it pinned v0.3.7, now the lock's own) | The merge left five failures (`test_claude_seed_build.py` 2, `test_seed_marketplace.py` 3): the derived pins still named 0.3.6. Read from the tagged commits (`git show`, no checkout): governance's `requirements.txt` and the five guard files the image copies are byte-identical between bb6a65dc and f5f9547 (`git diff --quiet`), so governance's venv pins and `managed_guards.py verify` are unaffected; its `guards/README.md` gains one row, `web_approval.py` "(library)", which `documented_matchers` ignores (no event and matcher pair). `test_managed_guards_build.py`'s staged-governance test skips offline (nothing staged) and was not run against 0.3.7. |
+
+Merged without a conflict and checked by the offline suite: `components.lock` (governance
+0.3.7 at f5f9547, marketplace 74826da; with the row above), the Caddyfile (`/approvals/decide` among the
+form paths, `/approvals/events` among the home paths, beside `/terminal` and `@terminal_ws`),
+the python-services image's `/data/approvals/decisions` mount point, `tests/unit/conftest.py`.
+The workspace side of the approvals (the `approval-requests` volume, the workspace's read-only
+mount of the decisions, the approver config) is Task 4.5 (slice S10, below).
+
+## Slice S10: Task 4.5, bp least privilege (lane 4, 2026-11-18)
+
+Base: the merge above, `add5de9`. Tests first (`e812003`), then the code (`88f93bd`), then
+these docs. What it adds:
+
+- **`/secrets/workspace`** (spec M4 open call N13, option a; decided by the conductor, pending
+  the owner's review): the terminal's one secret mount, read-only by subpath, through the new
+  secret group `workspace 7014`, which init and the workspace hold. It **replaces** plan Task
+  4.5's `/home/bp/.config/bulletproof/tokens` mode 0600: no token is copied into `/home/bp`.
+  In release one **no token ships**, so no row of `secrets`, `shared-secrets` or
+  `derived-secrets` writes into it. A subpath must exist before Docker mounts it, so a new
+  init table, `etc/secret-dirs` (one service per line: `workspace`), a new helper form,
+  `secret --directory <service>` (group, 0750, no file; a link at the root, the directory or
+  above the root is refused), and a new every-start step, `12-secret-dirs.sh`, make the empty
+  directory; the init healthcheck checks each listed directory (a directory, no link,
+  `drwxr-x---`, its group).
+- **The approvals, the workspace side** (lane 5's CORRECTION rows, exactly): the volume
+  `approval-requests` (`volume-owners` `approval-requests 7400 7400 0750`, a `volume-mounts`
+  row, init's read-only mount, `VOLUMES`), read-write in `workspace` and read-only in `bphome`
+  at `/data/approvals/requests`; the workspace mounts `approval-decisions` read-only at
+  `/data/approvals/decisions`. `workspace` `group_add: ["7401", "7108", "7014"]`; `bphome`
+  `group_add: ["7005", "7400"]`. The `-workspace` image makes `/data/approvals` (root 0755)
+  and `/data/approvals/requests` (7400:7400 0750).
+- **The approver config**:
+  `images/workspace/rootfs/usr/local/governance-lib/governance-approver.env`, the four lines
+  `GOVERNANCE_APPROVER=web`, `GOVERNANCE_WEB_APPROVAL_DIR=/data/approvals`,
+  `GOVERNANCE_WEB_APPROVER_UIDS=7108`, `GOVERNANCE_WEB_APPROVER_GID=7400`. A new build step
+  makes it root 0644 in a root 0755 directory and fails unless `/`, `/usr`, `/usr/local` and the
+  directory are root 0755 and no link, the directory holds this file alone, and its bytes are
+  the four lines (`cmp`). Read against governance 0.3.7's `guards/web_approval.py`
+  (`config_source`, `load_config`): the root file wins whenever it exists, and must be root's
+  and neither group- nor world-writable, as must its directory.
+
+### Decisions where the spec left a choice
+
+- **gid 7014.** The brief: the first free gid that is not 7009 and not used on this branch or
+  main; on those two alone that would be 7010. Other lanes' branches already use 7009 to 7013,
+  7015 and 7017 (`origin/integrate/m2-release-one`: memory 7009, memory-dashboard 7010,
+  compliance 7011, metrics-engine 7012, runtime-security 7013, docs-portal 7015, memory-setup
+  7017), and the spec (section 2) names 7014 and 7016 as the free ones of the conductor's
+  allocation. The stricter choice, 7014, collides with no branch.
+- **An empty directory needs its own table.** Every directory so far came from a secret
+  written into it (`test_secrets_table_covers_every_secret_group`). The alternatives were a
+  placeholder file (a file that is no token, in a directory pinned empty) or the init image
+  carrying `/secrets/workspace` at its mount point (Docker copies that only into an empty
+  volume, so an existing install would never get it and the terminal would not start).
+- **The ownership check covers bp's new groups.** The brief asked whether the "nothing
+  writable by 7300, 7400, 7401" check covers `/usr/local/governance-lib`: it does (it walks
+  `/usr`) for those uids and their groups. bp now also holds 7108 and 7014, so the check also
+  refuses anything group-writable through either under `/opt/bp`, `/usr` and
+  `/etc/claude-code`. The "no other settings source" check is Claude Code's (names such as
+  `.claude`, `managed-settings*`); the approver file matches none of them, so governance-lib
+  gets its own "only this file" check instead.
+- **bphome's light, band and pages are unchanged**; the home app's approvals code is lane 5's.
+
+### Rules changed
+
+| Rule | Before | After | Why |
+|---|---|---|---|
+| `SECRET_DIRS` (`test_compose_config.py`) | no `workspace` | `"workspace": "workspace"` | The spec's Task 4.5 row. `test_init_mounts_secrets_...`, `test_secret_groups_file` and `test_no_secret_value_in_env_argv_or_labels` now bind the terminal too. |
+| `READ_GROUPS` | `{"workspace": {"7401"}}` | `{"workspace": {"7401", "7108"}, "bphome": {"7400"}}` | Lane 5's CORRECTION: each reader of an approval volume holds the writer's group. Still no secret gid among them. |
+| `workspace_violations` | `group_add == ["7401"]`; four volumes, "no secrets directory" | `WORKSPACE_GROUPS == ["7401", "7108", "7014"]`; seven volumes (`WORKSPACE_MOUNTS`: `/secrets/workspace` read-only by subpath `workspace`, the requests read-write, the decisions read-only); no variable whose name looks like a secret's (`SECRETISH`) | S9's "What later slices must change". |
+| `test_the_terminal_runs_under_the_gateway_...` | `secret_mounts(workspace) == []` | exactly `[("/secrets/workspace", True, "workspace")]` | As above. |
+| `test_claude_code_volume_has_one_writer_and_one_reader` | workspace `group_add == ["7401"]` | 7401 in it, and the list is `WORKSPACE_GROUPS` | The terminal's groups grew. |
+| `test_bphome_mounts_only_the_first_start_markers_read_only` | four mounts; `group_add == ["7005"]` | plus `approval-requests` read-only at `/data/approvals/requests`; `["7005", "7400"]` | Lane 5's interface: "whoever lands second merges the other's lines". |
+| `test_bphome_holds_only_its_credentials` | bphome `group_add == ["7005"]` | `["7005", "7400"]` (7400 is no secret group) | As above. |
+| `test_one_service_per_container` | bphome's only extra volumes: state, approval-decisions | also `approval-requests`, read-only, at its path | As above. |
+| `test_volume_owners_match_each_writer` | | also pins `approval-decisions 7108 7108 0750` and `approval-requests 7400 7400 0750` | Lane 5's rows, no setgid bit. The generic rule (one writer, its uid:gid the owner) binds the new volume. |
+| `test_secrets_table_covers_every_secret_group` | every group is written by `secrets`, `shared-secrets` or `derived-secrets` | or by `secret-dirs` (one field, a secret group, no duplicate) | The empty directory. |
+| `VOLUMES` | 12 | 13 (`approval-requests`) | As above. |
+| Mutant `workspace-secret-mount` | mounted `/secrets/workspace` (subpath firststart) | mounts `/secrets/bphome` (subpath bphome) | S9's instruction: the terminal's own directory is legitimate now. |
+| Mutants `workspace-secret-group`, `-no-claude-group`, `-no-docker-init`, `-exec-tmpfs` | anchored on `group_add: ["7401"]` | on `group_add: ["7401", "7108", "7014"]`; `-no-claude-group` drops 7401 only | The line changed; each anchor still matches once. |
+| `test_init_scripts.py` `Env`; `test_runner_runs_the_real_steps` | three tables; no `workspace` group; 4 steps | a `secret-dirs` table (`BP_SECRET_DIRS`, empty by default) and a `workspace` group; 5 steps, the directory made empty | The new step runs in every real run. |
+| `test_healthcheck_fails_on_a_missing_or_malformed_table` | shared, derived | also `dirs` | The healthcheck reads the new table. |
+| `test_shipped_tables_name_the_bphome_credentials` | | also `secret-dirs == [["workspace"]]` and `workspace 7014` | Pins the shipped rows. |
+| `tests/container/test_terminal.py::test_terminal_runs_as_bp_in_work` | `id -G` is exactly `7400,7401` | the same line, the groups compared as a set `{7400, 7401, 7108, 7014}` | The kernel sorts supplementary groups, so their order is not compose's. Not run. |
+
+### Added
+
+- `approval_volume_violations` (rule `approvals`): each approval volume mounted exactly as
+  lane 5's rows say (writer read-write, the other side read-only at the same path, init whole
+  and read-only), nothing else under `/data/approvals`, the reader groups present and held by
+  nobody else. Tests `test_the_approval_volumes_are_lane_5s_rows_and_mounts` and
+  `test_workspace_secret_directory_is_its_own_and_empty` (the offline half of
+  `test_workspace_tokens_are_scoped`: gid 7014, the one `secret-dirs` row, no row writing into
+  the directory, the mount, no tokens path, no secret variable).
+- 22 mutants: `workspace-secret-dir-of-another`, `-secret-dir-read-write`,
+  `-whole-secrets-volume`, `-no-secret-dir`, `-no-secret-group`, `-exporter-group`,
+  `-token-variable`, `-writes-decisions` (two rules), `-decisions-elsewhere`,
+  `-no-decisions`, `-requests-read-only`, `-requests-in-decisions`, `-no-decisions-group`,
+  `bphome-writes-requests`, `-no-requests`, `-no-requests-group`, `-reads-decisions-only`,
+  `init-writes-requests`, `requests-on-project-state`, `project-state-holds-bp-group`,
+  `requests-host-bind`. Each anchor matches once.
+- `test_secret.py`: 7 tests of `--directory` (made empty 0750 with its group; idempotent, files
+  kept; an unknown service; bad arguments; a linked directory refused and its target
+  untouched; a file in its place; no root), each under sh and dash.
+- `test_init_scripts.py`: `12-secret-dirs.sh` (made, idempotent, an empty table, a missing or
+  malformed table, the helper's code), the healthcheck's directory check (missing, mode, a
+  link), and the step under shellcheck.
+- `test_workspace_image.py`: `test_the_approver_config_is_exactly_lane_5s_four_lines`,
+  `test_the_build_makes_the_approver_config_root_s_and_checks_it`,
+  `test_the_ownership_check_covers_bp_s_added_groups`, `test_the_approvals_mount_points`.
+- `tests/container/test_workspace_privilege.py` (3, **not run**):
+  - `test_bp_cannot_read_other_service_secrets`: the gateway's uid, gid and groups from
+    `/proc`; `/secrets/workspace` the only secret mount, read-only; no other service's
+    `/secrets/<name>`; the stores' names do not resolve and their addresses, as bphome
+    resolves them, do not connect; a sweep of every path bp can reach whose group is 7108
+    finds only `/data/approvals/decisions` and its files, 7014 only `/secrets/workspace`, and,
+    in bphome, 7400 only `/data/approvals/requests`.
+  - `test_bp_cannot_write_approval_decisions` (pairs with Task 5.2, lane 5): with a decision
+    the home app wrote, bp's create, write, append, rename over and into, unlink, mkdir,
+    chmod, symlink and link in the decisions directory all fail with EROFS, EACCES, EPERM or
+    EXDEV; the mount is read-only, the directory 7108:7108 0750, the decision still the home
+    app's; bp reads it and writes a 0640 request of its own; no volume bphome writes is
+    mounted read-write in workspace.
+  - `test_workspace_tokens_are_scoped`: the directory is 7000:7014 0750 and empty, and no table
+    writes into it; each future token adds its scope test here.
+  - Lane 5 adds `test_approve_unblocks_hook` and `test_deny_blocks_hook` on top of this branch,
+    `task/4.5-least-privilege`.
+
+### What later slices must change
+
+- **Each token that ships to `/secrets/workspace`** adds, in the same change, its
+  `shared-secrets` row (`<service> <name> workspace`), its scope test in
+  `test_workspace_tokens_are_scoped` (the service refuses it for anything beyond its scope),
+  and a change to `test_workspace_secret_directory_is_its_own_and_empty` (which pins no row):
+  compliance's ingest token (Task 2.3, #32: `compliance ingest-token workspace`) and memory's
+  agent-scoped token (open call N5, a memory release). No event-router token (N7 a). The
+  `secret-dirs` row can then stay (harmless) or go.
+- **Task 4.9 (the install gate)**: its policy directory is
+  `/usr/local/governance-lib/install-gate` (lane 5's interface). The build's "the directory
+  holds the approver config alone" check must then allow exactly that directory, root-owned,
+  and `test_the_approver_config_is_exactly_lane_5s_four_lines` the extra entry.
+- **Lane 5** (`test_approve_unblocks_hook`, `test_deny_blocks_hook`) builds on these mounts and
+  this config; a change of a path, gid or line here changes theirs.
+- The first container run must run `test_workspace_privilege.py` and S9's `test_terminal.py`
+  (its group assertion changed), and see the init healthcheck pass with the new directory.
+- `docs/release-checklist.md` row G4 (the secret-output guard and `/secrets/workspace`) is
+  unchanged: the directory is empty, so the row still uses its `/work` file.
+
+### Seen failing before the code
+
+At `e812003` (tests only) against the merge's code, over the five offline files the slice
+touches or guards: 75 failed, 812 passed. `test_compose_config.py` 39 (16 rules: no group, no
+table row, no mount, no volume, the groups; 23 mutants: 19 new and the 4 re-anchored ones, whose anchors were not in compose.yaml yet; the other 3 new ones were killed already), `test_init_scripts.py`
+20 (no step, the healthcheck's table, the runner's count, the shipped rows, shellcheck),
+`test_secret.py` 12 (no `--directory`: usage error 2), `test_workspace_image.py` 4 (no file, no
+build step, the groups, the mount points); `test_compose_golden.py` passed (compose unchanged).
+`test_directory_refuses_bad_arguments` passed before and after (the helper already refused an
+unknown option with 2). No image was built, no stack was started and no container test was
+run; one throwaway `docker run --rm` (`bp-lane4-probe-cmp`, the pinned Wolfi base) measured
+`cmp -s -` and a root 0755 `/usr/local`.
+
+### Review round 1 (45-s10-c1, PASS, 5 Low)
+
+Fixed in the tests (the container file is still not run):
+
+- **Finding 1, write probes that could not fail.** `rename-over`, `rename-in` and `link` take
+  their source from the requests mount, so Linux answers EXDEV before it looks at permissions.
+  Two attempts inside the decisions mount, `rename-within` and `link-within`, now try the real
+  forgery: one request's approval moved or linked to another's id. EXDEV is accepted only for
+  the three cross-mount attempts.
+- **Finding 2, sweeps that passed on nothing.** The 7014 sweep must find `/secrets/workspace`,
+  and bphome's 7400 sweep must find `/data/approvals/requests`. bphome, as 7108, now reads a
+  request bp wrote.
+- **Finding 3, two branches of `approval_volume_violations` with no mutant of their own.** New
+  mutants `other-volume-under-approvals` (another volume under `/data/approvals`) and
+  `project-state-holds-decisions-group` (7108 on a third container), both under rule
+  `approvals`.
+
+Left as they are (two-round cap; decided by the lane on 2026-11-18, pending the owner's
+review):
+
+- **Finding 4.** The init healthcheck strips an ACL marker (`drwxr-x---+` passes as
+  `drwxr-x---`) and does not check the directory's owner. The file check at its line 77 has
+  the same pattern. Only init writes the volume. SECURITY.md lists it.
+- **Finding 5.** The `SECRETISH` loop over workspace's environment runs after the exact
+  comparison, so it never fails alone. `WORKSPACE_SECRET_GID not in {...}` compares two
+  constants. Neither weakens a rule.
+
 ## Merge of Milestone 2 (main 9c6f52f, #39) into the Milestone 4 head (lane 1, 2026-11-19)
 
 Main at 9c6f52f holds Milestone 3 (already merged here through lane 4's 9ee3180) and Milestone 2
@@ -1862,6 +2070,53 @@ Milestone 2 API routes ask `/auth/ready`, as each side set them.
 The container tests were not run (lane 1 holds the suite slot); their changed expectations are
 static, from the product. The offline suite: see the run below.
 
+## Merge of Task 4.4 13f9acf into Task 4.5 (lane 4, 2026-11-19)
+
+Task 4.4's new head 13f9acf (#38's candidate merged in: Milestone 4 and main 9c6f52f,
+Milestone 2) was merged into Task 4.5's head eeb4374 (slice S10). 10 files conflicted, 22
+hunks. Each was resolved as the union, under the rules of the merge above: lane 4's
+`workspace` (the terminal) and `project-state` (the exporter), Milestone 2's services, uids
+and gids as main set them, and S10's gid 7014 kept (free on 13f9acf's side). No check of
+either side was loosened. Where the two sides met, the rule below changed, and nothing else.
+
+| Rule | 4.5 | 13f9acf | After | Why |
+|---|---|---|---|---|
+| init `group_add` (compose) | 7001 to 7008, 7014 | 7001 to 7013, 7015, 7017 | every gid of both, in numeric order: 7001 to 7015 and 7017 (16) | init chgrps every secret, and makes secret-dirs' directories, with its service's group. |
+| init's `secret-groups` | plus `workspace 7014` | plus Milestone 2's seven rows | every row; 7014's comment now says 7009 to 7013, 7015 and 7017 are Milestone 2's, above | |
+| bphome `group_add` | `["7005", "7400"]` | `["7005"]` | `["7005", "7400"]`; the comment names the Milestone 2 copies (metrics-engine's API token, memory-dashboard's read token) and 7400's reason (bp's requests, no secret group) | |
+| `create_app`, `/` | `approvals` parameter and `approvals.sweep()`; the overview gets `waiting` and `decide_token` | `outcomes` and `memory` caches; the overview gets `live` and `mem` | every parameter, cache and route of both; the overview gets all four | `overview.html` merged cleanly and reads all four. |
+| `test_bphome.py`, the "Not installed in this build" panels | memory, codehardener, compliance, docs, economics (Needs you lists approvals) | needs-you, memory, codehardener, economics (Documentation and Compliance are live) | memory, codehardener, economics | Each side made other panels live; neither panel may say "Not installed". |
+| `test_bphome.py`, the views not checked as absent | `/`, `/system`, the terminal, `/approvals` | `/`, `/system`, `/docs`, `/compliance`, the terminal | all six | |
+| `SECRET_DIRS` (`test_compose_config.py`) | plus `workspace` | plus Milestone 2's seven | the union | |
+| `READ_GROUPS` | workspace 7401 and 7108, bphome 7400 | workspace 7401; the comment names docs-portal's 7300 (`WORK_READERS`) | 4.5's values; both comments | 13f9acf's 7300 is checked through `WORK_READERS`, not here. |
+| The per-volume rule of the service containers | approval-decisions (bphome, read-write) and approval-requests (bphome, read-only) | docs-portal's whole `/work`, read-only | all three branches | |
+| `VOLUMES` | plus approval-decisions and approval-requests | plus metrics-engine-data, memory-data, runtime-security-data, compliance-data | the union (17) | |
+| The mutants `requests-on-project-state` and `other-volume-under-approvals` | anchored on project-state's read-only `/work` line | docs-portal mounts the same line | each anchor also names project-state's next mount (`/secrets/project-state`), so it is unique again; both are still killed | The same fix the merge above made for the project-state mutants. |
+| init's test environment (`test_init_scripts.py`) | `secret-dirs` table, `BP_SECRET_DIRS`, `BP_QDRANT_TOKEN`; secret-groups adds `workspace` | `prefixed-secrets` table, `BP_PREFIXED_SECRETS`, no `BP_QDRANT_TOKEN` (the wrappers' `libs`); secret-groups adds `memory-dashboard` | both tables and both variables; `BP_QDRANT_TOKEN` gone as 13f9acf removed it; both groups | No first-start file reads `BP_QDRANT_TOKEN` (`CODE_VARIABLES`, Task 2.10 review 1). |
+| The first-start line | `first start complete (5 steps)` (12-secret-dirs.sh) | `(5 steps)` (15-prefixed-secrets.sh) | `(6 steps)`, measured | The runner ran six steps (00, 10, 12, 15, 20, 30) in `test_runner_runs_the_real_steps`, and its last line said 6. |
+| The table rows | derived-secrets is `[bphome qdrant-token]`; secret-dirs is `[workspace]`; `workspace 7014` in secret-groups | derived-secrets is every `TOKENS` row plus compliance's two prefixed tokens | 13f9acf's derived-secrets rows, and 4.5's two asserts | |
+| The shellcheck list | plus `DIRS_STEP` | plus `PREFIX_STEP` | both | |
+| `test_resolver_variables.py` `PROGRAMS` | (S10's programs not in it: 4.5 had no such rule) | every program of the images and the home app classified | plus `12-secret-dirs.sh` (an init step, via init) and `home/bphome/approvals.py` and `static/approvals.js` (`NO_CREDENTIAL`) | 13f9acf's rule: a program fails until it is classified, and its class is checked on the file. Each class above passes that check. |
+| docs/design.md, "Trust inside the container" | the approvals and tokens as built | docs-portal's read-only `/work` | both texts | |
+| The goldens | | | regenerated with `regen.py --i-reviewed-the-diff` | Read structurally against both parents: bphome and workspace equal 4.5's; every Milestone 2 service, egress and event-router equal 13f9acf's; every other service equals both; init differs from both only by `group_add` (above) and its mounts (the union of both, 17); the volumes are the union. |
+
+### Container tests (static, not run)
+
+| Expectation | Before | After | The product line it follows |
+|---|---|---|---|
+| `test_probe_credentials.py::test_shared_secret_copies_match`, bphome's `id -G` | `["7108", "7005"]` | `["7108", "7005", "7400"]` | compose bphome `group_add: ["7005", "7400"]` (Task 4.5) |
+| `test_workspace_privilege.py::test_workspace_tokens_are_scoped` | shared-secrets, secrets and derived-secrets hold no workspace row | and prefixed-secrets holds none | Task 2.3's table also stores into a service's directory |
+| `test_terminal.py:341` `/healthz` | `healthz_answer(11)` (both parents) | `healthz_answer(18)` | `lights.py`: 18 stack lights; the merge above changed every other count to 18 and missed this one |
+
+Checked and not changed: `test_workspace_privilege.py` reads the services from `secret-groups`, so
+Milestone 2's services and project-state are in its sweep already; `STORES` names the stores
+(Milestone 2 adds none); 13f9acf's lists of containers that must not see a service's secrets
+already name `workspace` and `project-state`.
+
+Not resolved (a 4.5 fault, not this merge's): `test_terminal.py::test_workspace_reaches_front_only_as_an_unauthenticated_client`
+asserts `"/secrets" not in` workspace's `/proc/self/mounts`, but since S10 workspace mounts
+`/secrets/workspace`. Left as it is, for the slice's owner.
+
 ## Merge of the trial base (main e5f1487 + PRs 47, 55, 44) into Task 4.4 (lane 4, 2026-11-19)
 
 A local trial, not pushed: `trial/base` (de6821e: main e5f1487 with no-ff merges of 244fe6e,
@@ -1895,6 +2150,32 @@ change to the program (the light goes amber, not red, when it fails, as `service
 does it) and to the container test (the image read from project-state, S8) are kept beside
 PR 44's review 1 fixes and its stack-overflow refusal. The container tests were not run.
 
+## Merge of trial/4.4 into Task 4.5 (lane 4, 2026-11-19)
+
+A local trial, not pushed: `trial/4.4` (Task 4.4 with the trial base, section above) merged into
+Task 4.5's head 0d45f86. 15 files conflicted. Two kinds of resolution were needed.
+
+The approvals volumes and lists: Task 4.5 already held the union with lane 5's branch, so each
+hunk was 4.5's `approval-requests` additions against nothing (compose.yaml, volume-mounts,
+volume-owners, `test_compose_config.py`) or a comment or statement order (`app.py`,
+`test_bphome.py`, SECURITY.md, this file). The merged compose.yaml is Task 4.5's byte for
+byte, so the goldens are 4.5's and `regen.py` reports both up to date.
+
+The governance pins, the one place the sides' values differed:
+
+| Rule | Lane 4 (Task 4.5) | Lane 1/5 (trial/4.4) | After | Why |
+|---|---|---|---|---|
+| `components.lock` governance | 0.3.7 (from lane 5's ded9583) | 0.3.8, 45de049 (PR 47's 244fe6e) | 0.3.8: git merged it without a conflict | ded9583 is in both histories, so only lane 1/5's side changed the line. |
+| `build/components/claude-seed.json`; workspace `GOVERNANCE_COMMIT`; the catalogue fixture; `test_seed_marketplace.py`, `test_claude_seed_build.py` | 0.3.7: f5f9547, marketplace 74826da, `marketplace-74826da.json` (blob 99090f692017) | 0.3.8: 45de049, marketplace c733d91, `marketplace-c733d91.json` (blob 5b0a32d67e28) | lane 1/5's 0.3.8 values; the 74826da fixture is gone | Derived from the lock above, which is 0.3.8; Task 4.9 (05015e1) pinned exactly these values for lane 4 too (claude-seed.json and the fixture are the same blobs there). |
+| bphome's mounts (`test_home.py`, container) | 3 (stale: 4.5 added requests) | 4 (approval-decisions, trial/4.4) | 5: `/data/approvals/decisions` read-write, `/data/approvals/requests` read-only | From compose. |
+
+Counts from the merged compose: 17 top-level volumes, 17 init mounts, 17 rows in volume-mounts
+and in volume-owners; bphome `group_add` 7005 and 7400, 5 mounts; workspace `group_add` 7401,
+7108 and 7014, 7 mounts; lights unchanged (19, 18 in `/healthz`). Comments that still name
+governance 0.3.7 (the approver config block in the workspace Dockerfile, `bp-guard-run`,
+`approvals.py`) merged without a conflict and were left as they are. The container tests were
+not run.
+
 ## Container suite m38-s44 (7538b7d, 2026-11-20): causes and fixes
 
 Lane 1's run of the container suite on Task 4.4's 7538b7d gave 14 failed, 245 passed and 4
@@ -1910,7 +2191,7 @@ for them.
 | `test_project_band.py::test_home_cannot_read_work` | `c.endswith("/opt/bp/libexec/stack-gateway")` also matched docker-init's line, `/sbin/docker-init -- /opt/bp/libexec/stack-gateway` (`init: true`), so it counted 2. | Exactly one of each whole line: the docker-init line, `/usr/bin/python3 -I /opt/bp/libexec/stack-gateway` and `/usr/bin/python3 -I /opt/bp/libexec/bp-project-state`; and the suffix counts are exactly 2 and 1, so no other spelling of a gateway or exporter passes. | No. Stricter: whole lines, and docker-init is now checked too. |
 | `test_workspace_guards.py::test_the_secret_rewrite_runs_and_redacts` ("/bin/sh: bad substitution") | The test put the rewrite in `json.dumps`'s double quotes inside `run_image`'s outer `/bin/sh -c`, so that sh expanded `"${PIPESTATUS[0]}"` before bash saw it. | `shlex.quote`. No product file runs the rewrite: the guard builds it, `bp-guard-run` relays its answer byte for byte, and the managed settings register only `bp-guard-run`; Claude Code's Bash tool runs it (the managed `SHELL=/bin/sh` is not bash or zsh, so its auto-detection searches for zsh, then bash; this file, "The hook shell's variables"). | No. |
 | `test_workspace_settings.py`, 4 errors at setup ("chmod: /data/claude: Operation not permitted"); `test_workspace_claude_install.py::test_claude_code_not_in_image_layers` ("a file named claude is in an image layer: ['data/claude']") | `images/workspace/Dockerfile` made `/data/claude` (7400:7400 0700): a fresh volume mounted there took that owner, which root with CAP_CHOWN alone may not chmod, and the layer holds an entry named `claude`. | The image no longer makes `/data/claude` (`/data` root 0755 and `/home/bp` stay). The claude-config volume's owner and mode come from init (volume-owners `claude-config 7400 7400 0700`, init mounts it first); Docker makes the mount point. The build check now fails when `/data/claude` exists, and the "nothing named claude" search has no exception. `test_workspace_image.py` pins that; `test_compose_config.py`'s `test_the_terminal_volumes_are_bp_s_alone_and_both_images_premake_them` is now `..._and_init_premakes_them` and pins that the image makes `/home/bp` and not `/data/claude`. | No. The layer test is unchanged, with no exception for any name `claude`; the build check is stricter. |
-| Comments (none failed) | `bp-guard-run` said the guards were at governance v0.3.6, `home/bphome/approvals.py` (and its unit test's docstring) said 0.3.7; the pin is 0.3.8 (45de049). | 0.3.8; the three guards and `redact-secrets.py` are unchanged since v0.3.6 and `web_approval.py` since v0.3.7 (`git diff` of the governance tags). | No: comments only. |
+| Comments (none failed) | `bp-guard-run` said the guards were at governance v0.3.6 (v0.3.7 on Task 4.5), `home/bphome/approvals.py` (and its unit test's docstring) and, on Task 4.5, the workspace Dockerfile's approver config block said 0.3.7; the pin is 0.3.8 (45de049). | 0.3.8; the three guards and `redact-secrets.py` are unchanged since v0.3.6 and `web_approval.py` since v0.3.7 (`git diff` of the governance tags). | No: comments only. |
 
 What else assumes `/data/claude` in the bare image: nothing that runs without its volume. The
 run script, `data/check`, `bp-claude-seed` and `bp-claude-plugins` name it only as

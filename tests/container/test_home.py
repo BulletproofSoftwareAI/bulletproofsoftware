@@ -287,9 +287,11 @@ def test_bphome_runs_under_its_gateway_as_7108(stack):
     mounts = sorted((m["Destination"], m["RW"]) for m in
                     json.loads(inspect(stack, "bphome", "{{json .Mounts}}")))
     # Its data (the admin record, Task 3.1) and the approval decisions it writes (Task 5.2,
-    # compose.yaml's approval-decisions volume, 7108 7108 0750) are the mounts it can write.
-    assert mounts == [("/data/approvals/decisions", True), ("/data/bphome", True),
-                      ("/secrets/bphome", False), ("/state/firststart", False)], mounts
+    # compose.yaml's approval-decisions volume, 7108 7108 0750) are the mounts it can write;
+    # bp's requests (Task 4.5, approval-requests) it reads only.
+    assert mounts == [("/data/approvals/decisions", True), ("/data/approvals/requests", False),
+                      ("/data/bphome", True), ("/secrets/bphome", False),
+                      ("/state/firststart", False)], mounts
     proc = stack.exec("bphome", ["stat", "-c", "%u %g %a", "/data/bphome", "/data/bphome/admin.json"])
     assert proc.stdout.split("\n")[:2] == ["7108 7108 700", "7108 7108 400"], proc
     # The home app listens on loopback only (8001 = 1F41); the gateway's relay (8180 =
