@@ -258,7 +258,9 @@ def test_the_managed_command_answers_as_bp_with_a_hostile_environment(name, data
         assert proc.stderr.decode().startswith(f"bp-guard-run: {name}: blocked: ")
     if name == "secret-output" and want == "allow":
         rewritten = json.loads(proc.stdout)["hookSpecificOutput"]["updatedInput"]["command"]
-        assert f"| python3 {GUARD_DIR}/redact-secrets.py ;" in rewritten, rewritten
+        # The redactor runs by the guard's own absolute interpreter with -I (the template since
+        # governance 0.3.10), as test_the_secret_rewrite_runs_and_redacts asserts.
+        assert f"| /usr/bin/python3 -I {GUARD_DIR}/redact-secrets.py ;" in rewritten, rewritten
 
 
 def test_guards_armed_with_no_extra_settings():

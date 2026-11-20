@@ -560,9 +560,11 @@ def test_the_judge_reaches_ollama_through_the_relay_and_nothing_new(stack_factor
         assert len(generate) == 1 and generate[0]["model"] == STUB_MODEL, seen
         for request in seen:
             assert request["host"] == f"{stub}:11434", request
+            # Accept-Encoding is Python urllib's own "identity" (train 2b, 2026-11-20): it names
+            # no one and carries nothing; a credential header would still fail here.
             assert set(request["headers"]) <= {"host", "content-type", "accept",
-                                               "content-length", "connection",
-                                               "user-agent"}, request
+                                               "accept-encoding", "content-length",
+                                               "connection", "user-agent"}, request
         # Directly, not through egress: egress answers a plain-HTTP request 405 and logs it;
         # its own health probe sends a GET, so only a POST would be the judge's.
         assert 'reason="method POST; only CONNECT is served"' not in stack.logs("egress")
