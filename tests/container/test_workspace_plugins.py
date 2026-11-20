@@ -50,10 +50,12 @@ pytestmark = pytest.mark.container
 LABEL = "bp-test-workspace-plugins"
 SEED = "/opt/bp/claude-seed"
 INSTALLER = "/opt/bp/libexec/bp-claude-plugins"
-# The two seeds the image's rootfs puts at the top of /opt/bp/claude-seed after the plugins stage
-# built and verified the manifest (images/workspace/Dockerfile:155-158): slice S7's settings and
-# Task 4.3's judge seed. The manifest does not list them, so the seed test checks each against
-# the repository's bytes; moving them into the manifest is a release-two follow-up (SECURITY.md).
+# The two seeds the image's rootfs (images/workspace/Dockerfile:170) puts at the top of
+# /opt/bp/claude-seed after the plugins stage built the manifest and the build verified it
+# (:155-160): slice S7's settings and Task 4.3's judge seed. The manifest does not list them, so
+# the seed test checks each against the repository's bytes, and that the rootfs holds nothing
+# else there (so nothing replaces the verified manifest); moving them into the manifest is a
+# release-two follow-up (SECURITY.md).
 ROOTFS_SEEDS = ("settings.json", "validation-gate-config.json")
 ROOTFS_SEED_DIR = REPO_ROOT / "images" / "workspace" / "rootfs" / SEED.lstrip("/")
 
@@ -67,7 +69,10 @@ def seed_differences(found: dict, manifest_files: dict) -> dict:
     """found (every regular file under the seed but manifest.json -> its sha256) against what
     the seed must hold: the manifest's files at the manifest's sha256 and the two rootfs seeds
     at the repository's. Empty lists when they agree; a stray, a missing or a changed file
-    each shows by name."""
+    each shows by name. The rootfs must hold exactly the two seeds at the seed's place, so it
+    cannot replace the manifest that the build verified."""
+    rootfs = sorted(p.name for p in ROOTFS_SEED_DIR.iterdir())
+    assert rootfs == sorted(ROOTFS_SEEDS), f"the rootfs seed directory holds {rootfs}"
     want = {rel: entry["sha256"] for rel, entry in manifest_files.items()}
     for name in ROOTFS_SEEDS:
         assert name not in want, f"the manifest lists {name}, a rootfs seed"
@@ -114,7 +119,9 @@ seed = "/opt/bp/claude-seed"
 out = {"bad": [], "writes": []}
 manifest = json.load(open(os.path.join(seed, "manifest.json")))
 files = {}
-for d, dirs, names in os.walk(seed):
+def unlistable(error):
+    raise error  # a directory bp cannot list would hide its files from the hash check
+for d, dirs, names in os.walk(seed, onerror=unlistable):
     for n in [""] + dirs + names:
         p = os.path.join(d, n) if n else d
         st = os.lstat(p)
