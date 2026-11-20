@@ -30,6 +30,7 @@ image build needs the seven components staged first (images/workspace/Dockerfile
 
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -49,11 +50,30 @@ pytestmark = pytest.mark.container
 LABEL = "bp-test-workspace-plugins"
 SEED = "/opt/bp/claude-seed"
 INSTALLER = "/opt/bp/libexec/bp-claude-plugins"
+# The two seeds the image's rootfs puts at the top of /opt/bp/claude-seed after the plugins stage
+# built and verified the manifest (images/workspace/Dockerfile:155-158): slice S7's settings and
+# Task 4.3's judge seed. The manifest does not list them, so the seed test checks each against
+# the repository's bytes; moving them into the manifest is a release-two follow-up (SECURITY.md).
+ROOTFS_SEEDS = ("settings.json", "validation-gate-config.json")
+ROOTFS_SEED_DIR = REPO_ROOT / "images" / "workspace" / "rootfs" / SEED.lstrip("/")
 
 
 def locked() -> dict:
     """name -> version for the six, from components.lock itself."""
     return {p["name"]: p["version"] for p in sm.plan_from_lock(REPO_ROOT / "components.lock")["plugins"]}
+
+
+def seed_differences(found: dict, manifest_files: dict) -> dict:
+    """found (every regular file under the seed but manifest.json -> its sha256) against what
+    the seed must hold: the manifest's files at the manifest's sha256 and the two rootfs seeds
+    at the repository's. Empty lists when they agree; a stray, a missing or a changed file
+    each shows by name."""
+    want = {rel: entry["sha256"] for rel, entry in manifest_files.items()}
+    for name in ROOTFS_SEEDS:
+        assert name not in want, f"the manifest lists {name}, a rootfs seed"
+        want[name] = hashlib.sha256((ROOTFS_SEED_DIR / name).read_bytes()).hexdigest()
+    return {"extra": sorted(set(found) - set(want)), "missing": sorted(set(want) - set(found)),
+            "changed": sorted(rel for rel in set(found) & set(want) if found[rel] != want[rel])}
 
 
 def workspace_image() -> str:
@@ -99,12 +119,13 @@ for d, dirs, names in os.walk(seed):
         p = os.path.join(d, n) if n else d
         st = os.lstat(p)
         rel = os.path.relpath(p, seed)
-        if stat.S_ISLNK(st.st_mode) or st.st_uid != 0 or st.st_gid != 0 or st.st_mode & 0o022:
+        if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)) or st.st_uid != 0 \
+                or st.st_gid != 0 or st.st_mode & 0o022:
             out["bad"].append([rel, oct(st.st_mode), st.st_uid, st.st_gid])
-        if stat.S_ISREG(st.st_mode) and rel not in ("manifest.json", "settings.json"):
+        if stat.S_ISREG(st.st_mode) and rel != "manifest.json":
             files[rel] = hashlib.sha256(open(p, "rb").read()).hexdigest()
-out["equal"] = files == {k: v["sha256"] for k, v in manifest["files"].items()}
-out["seed_settings"] = stat.S_ISREG(os.lstat(os.path.join(seed, "settings.json")).st_mode)
+out["files"] = files
+out["manifest_files"] = manifest["files"]
 out["plugins"] = {p["name"]: p["version"] for p in manifest["plugins"]}
 target = os.path.join(seed, "marketplace", "plugins", "governance", "hooks", "hooks.json")
 for attempt in ("append", "rename", "chmod", "create", "replace-catalogue"):
@@ -130,18 +151,19 @@ print(json.dumps(out))
 
 def test_seed_in_the_image_is_roots_read_only_and_the_lock(tmp_path):
     """As bp: every entry of /opt/bp/claude-seed is root:root, no link, nothing writable by
-    group or others; append, rename, chmod, create and replace all fail; every file has the
-    manifest's sha256 and nothing else is there but the manifest itself and slice S7's seed
-    settings (settings.json, root's like the rest; tests/container/test_workspace_settings.py
-    checks its bytes); the manifest names the six at the lock's versions."""
+    group or others, nothing but regular files and directories; append, rename, chmod, create
+    and replace all fail; every file has the manifest's sha256 but the two rootfs seeds
+    (slice S7's settings.json and Task 4.3's validation-gate-config.json, root's like the rest),
+    which have the repository's bytes, and nothing else is there but the manifest itself; the
+    manifest names the six at the lock's versions."""
     image = workspace_image()
     proc = python_in(image, SEED_PROBE)
     assert proc.returncode == 0, proc.stderr
     found = json.loads(proc.stdout)
     assert found["bad"] == [], found["bad"][:20]
     assert found["writes"] == [], found["writes"]
-    assert found["equal"] is True
-    assert found["seed_settings"] is True
+    assert seed_differences(found["files"], found["manifest_files"]) == {
+        "extra": [], "missing": [], "changed": []}
     assert found["plugins"] == locked()
 
 
