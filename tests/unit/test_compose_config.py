@@ -2528,20 +2528,21 @@ def test_the_approval_volumes_are_lane_5s_rows_and_mounts():
     assert "install -d -o 7400 -g 7400 -m 0750 /data/approvals/requests" in dockerfile
 
 
-def test_workspace_secret_directory_is_its_own_and_empty():
+def test_workspace_secret_directory_is_its_own_and_holds_only_the_canary():
     """Task 4.5 (spec M4 open call N13, option a; docs/m4-test-rules.md, slice S10): bp's tokens
     live in /secrets/workspace, read-only, the terminal's one secret mount, not in a copy under
     /home/bp. Its own secret group is the first free gid of the conductor's allocation, 7014
     (spec M4 section 2; 7009 to 7013, 7015 and 7017 are used on other branches). In release one
-    no token ships there: the directory comes from the secret-dirs table alone, and no table
-    generates, copies or derives a secret into it. A token added later must change this test,
-    with its scope test (tests/container/test_workspace_privilege.py,
-    test_workspace_tokens_are_scoped)."""
+    no token ships there: the one file init generates there is the G4 canary (owner ruling
+    2026-11-20, "Canary file"), a made-up value and no credential, and no table copies or
+    derives a secret into it. A token added later must change this test, with its scope test
+    (tests/container/test_workspace_privilege.py, test_workspace_tokens_are_scoped)."""
     groups = dict(read_table("secret-groups"))
     assert groups["workspace"] == WORKSPACE_SECRET_GID
     assert WORKSPACE_SECRET_GID not in {"7009", "7010", "7011", "7012", "7013", "7015", "7017"}
     assert read_table("secret-dirs") == [["workspace"]]
-    assert [r for r in read_table("secrets") if r[0] == "workspace"] == []
+    assert [r for r in read_table("secrets") if r[0] == "workspace"] == [
+        ["workspace", "canary-token"]]
     assert [r for r in read_table("shared-secrets") if r[2] == "workspace"] == []
     assert [r for r in read_table("derived-secrets") if r[0] == "workspace"] == []
     for cfg in (base(), merged()):
@@ -2554,6 +2555,42 @@ def test_workspace_secret_directory_is_its_own_and_empty():
         # compose names a tokens path, and no variable points at the directory.
         assert not [t for t in strings_of(spec) if "/.config/bulletproof" in t]
         assert not [k for k in (spec.get("environment") or {}) if SECRETISH.search(k)]
+
+
+# Process limits (owner ruling 2026-11-20, "Limit workspace + claude-install"): the terminal,
+# where the untrusted agent runs, gets 2048; the installer 512, a conservative value, not
+# measured at the install's peak (the conductor's correction of 2026-11-20: container suite
+# m44full1 sampled it every 20 s, peak 3 tasks in 7 samples and its one-off runs 1,
+# _handoff/2026-11-17/installer/pids-peaks-m44full1.tsv; Task 10.2's clean-machine run takes
+# the measurement). No other service gets one: the stack services' thread counts scale with
+# the host's CPUs (SECURITY.md, "Process limits").
+PIDS_LIMITS = {"workspace": 2048, "claude-install": 512}
+
+
+def pids_limit_violations(cfg: dict) -> list[str]:
+    """Each service's pids_limit is exactly PIDS_LIMITS' (absent for every other service), and
+    no service sets a process limit the other way, deploy.resources.limits.pids."""
+    out = []
+    for name, spec in services(cfg).items():
+        got, want = spec.get("pids_limit"), PIDS_LIMITS.get(name)
+        if got != want:
+            out.append(f"{name} pids_limit is {got!r}, expected {want!r}")
+        limits = ((spec.get("deploy") or {}).get("resources") or {}).get("limits") or {}
+        if "pids" in limits:
+            out.append(f"{name} sets deploy.resources.limits.pids {limits['pids']!r}")
+    return out
+
+
+def test_pids_limits_are_the_terminal_s_and_the_installer_s_only():
+    """workspace 2048 and claude-install 512, in the shipped stack, the test stack and a
+    release configuration; no other service sets a process limit, so none gains one by
+    accident."""
+    for cfg in (base(), merged(), config("compose.yaml", env_file=None, **own_digest_env())):
+        assert pids_limit_violations(cfg) == []
+        assert services(cfg)["workspace"]["pids_limit"] == 2048
+        assert services(cfg)["claude-install"]["pids_limit"] == 512
+        assert {n for n, s in services(cfg).items() if "pids_limit" in s} == {
+            "workspace", "claude-install"}
 
 
 # --- mutants that must stay killed ---------------------------------------------------
@@ -2580,6 +2617,7 @@ RULES = {
     "workspace": lambda cfg, raw: workspace_violations(cfg),
     "terminal-volumes": terminal_volume_violations,
     "approvals": approval_volume_violations,
+    "pids": lambda cfg, raw: pids_limit_violations(cfg),
 }
 # The terminal's health check lines in compose.yaml (M4 slice S9), the anchor of its mutants.
 WORKSPACE_HEALTH = (
@@ -3060,6 +3098,15 @@ MUTANTS = [
      "    networks: [edge, internal]\n", "outside"),
     ("project-state-on-agent-beside-the-terminal", "    networks: [work]\n",
      "    networks: [work, agent]\n", "project-state"),
+    # Process limits (owner ruling 2026-11-20): the two limits exactly, and no third one.
+    ("workspace-pids-raised", "    pids_limit: 2048\n", "    pids_limit: 4096\n", "pids"),
+    ("workspace-pids-removed", "    pids_limit: 2048\n", "", "pids"),
+    ("claude-install-pids-removed", "    pids_limit: 512\n", "", "pids"),
+    ("claude-install-pids-unlimited", "    pids_limit: 512\n", "    pids_limit: -1\n", "pids"),
+    ("project-state-gains-pids", '    group_add: ["7006"]\n',
+     '    group_add: ["7006"]\n    pids_limit: 4096\n', "pids"),
+    ("bphome-gains-deploy-pids", '    group_add: ["7005", "7400"]\n',
+     '    group_add: ["7005", "7400"]\n    deploy: {resources: {limits: {pids: 4096}}}\n', "pids"),
 ]
 
 

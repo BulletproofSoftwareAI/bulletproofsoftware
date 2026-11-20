@@ -742,6 +742,10 @@ services:
     entrypoint: ["/opt/bp/libexec/bp-claude-install"]
     tmpfs:
       - /tmp
+    # The process limit (owner ruling 2026-11-20): 512, a conservative value, not measured at
+    # the install's peak (container suite m44full1 sampled 3 tasks at most, every 20 s; Task
+    # 10.2's clean-machine run measures it; SECURITY.md, "Process limits").
+    pids_limit: 512
     volumes:
       - {type: volume, source: claude-code, target: /opt/claude-code}
     networks: [install]
@@ -764,8 +768,8 @@ services:
   # the 0640 governance decisions, mounted read-only, and nothing else of the home app's (its
   # data is 0700 and not mounted here); 7014, its own secret group, for /secrets/workspace,
   # its one secrets directory, read-only by subpath (spec M4 open call N13, option a), where
-  # bp's scoped tokens go as their components ship them (none in release one: it is empty;
-  # docs/m4-test-rules.md, slice S10). No token is copied into /home/bp. /work read-write (bp
+  # bp's scoped tokens go as their components ship them (none in release one: it holds only
+  # the G4 canary, a made-up value init generates, no credential; docs/m4-test-rules.md). No token is copied into /home/bp. /work read-write (bp
   # owns it; project-state reads it); claude-config (/data/claude, Claude Code's own
   # directory, the sign-in included) and workspace-home (/home/bp) are bp's alone, 7400:7400
   # 0700 (volume-owners). The approvals (Tasks 5.2 and 4.5): governance's hook, as bp, writes
@@ -785,6 +789,11 @@ services:
     init: true
     tmpfs:
       - /tmp
+    # The process limit (owner ruling 2026-11-20, "Limit workspace + claude-install"): the
+    # untrusted agent runs here, so a fork loop stops at 2048 tasks in this container and
+    # nothing else in the stack runs short (tests/container/test_pids_limit.py; SECURITY.md,
+    # "Process limits").
+    pids_limit: 2048
     environment: {BP_SERVICE: workspace, BP_GATEWAY_FORWARD: "8180:7681", BP_GATEWAY_ALLOW: "front,bphome"}
     volumes:
       - {type: volume, source: work, target: /work}
