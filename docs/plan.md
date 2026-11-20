@@ -1323,7 +1323,7 @@ Tests:
 - `bp backup` writes `/data/backups/bp-<version>-<utc>.tar.zst`, containing a `pg_dump` per database, Qdrant snapshots, the SQLite files, `/data/secrets`, `/data/home` and `/data/claude` (without session cookies).
 - `bp restore <file>` restores into a fresh volume.
 - `bp status` prints every light.
-- `bp doctor` prints the bind-mount, memory and Ollama checks. No pids-limit check: the process limits are `pids_limit` in compose, on `workspace` (2048) and `claude-install` (512), and on no other service (the owner, 2026-11-20; SECURITY.md, "Process limits").
+- `bp doctor` prints the bind-mount, memory and Ollama checks. No check of the other containers' pids limits (doctor shows its own): the process limits are `pids_limit` in compose, on `workspace` (2048) and `claude-install` (512), and on no other service (the owner, 2026-11-20; SECURITY.md, "Process limits").
 - Tests:
   - `test_backup_restore_into_fresh_volume_roundtrip`;
   - `test_status_matches_home_lights`.

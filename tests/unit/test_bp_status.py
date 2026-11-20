@@ -274,7 +274,7 @@ def test_doctor_prints_each_check_and_what_it_cannot_check(tmp_path):
         "Process limit:\n"
         "  this container's pids limit: none set\n"
         "  not checked: the other containers' pids limits (a container reads only its own; "
-        "compose.yaml sets none on any service)\n"
+        "compose.yaml sets pids_limit only on workspace, 2048, and claude-install, 512)\n"
         "\n"
         "Ollama:\n"
         "  not checked: doctor has no network. The Ollama check is the ollama line of:\n"

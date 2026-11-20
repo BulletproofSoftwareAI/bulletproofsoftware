@@ -423,7 +423,7 @@ Memory:
 
 Process limit:
   this container's pids limit: none set
-  not checked: the other containers' pids limits (a container reads only its own; compose.yaml sets none on any service)
+  not checked: the other containers' pids limits (a container reads only its own; compose.yaml sets pids_limit only on workspace, 2048, and claude-install, 512)
 
 Ollama:
   not checked: doctor has no network. The Ollama check is the ollama line of:

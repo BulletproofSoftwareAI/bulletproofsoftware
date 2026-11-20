@@ -11,9 +11,11 @@ init mounts them, a uid that can read none of them, and no network. It prints:
      Desktop) against the design's figure, 8 GB of Docker memory (docs/design.md,
      "Runs ... within 8 GB of Docker memory");
   3. this container's own memory and pids limits, as its cgroup states them. compose.yaml
-     sets neither on any service (owner's ruling, plan Revision 8: no per-container
-     mem_limit until the per-container figures are measured), so "none set" is the
-     truthful answer today, and a container cannot read another container's limits;
+     sets no memory limit on any service (owner's ruling, plan Revision 8: no per-container
+     mem_limit until the per-container figures are measured) and a pids_limit only on
+     workspace (2048) and claude-install (512) (owner, 2026-11-20; SECURITY.md "Process
+     limits"), so "none set" is the truthful answer for doctor's own container, and a
+     container cannot read another container's limits;
   4. where to read the Ollama check: doctor has no network, so it names bp status.
 
 Nothing is invented: a check that cannot be made prints "not checked: <why>".
@@ -132,7 +134,7 @@ def run(out: Callable[[str], None], version: str, volume_check: str = VOLUME_CHE
     out("Process limit:")
     out(f"  this container's pids limit: {limit(CGROUP_FILES['pids'], read)}")
     out("  not checked: the other containers' pids limits (a container reads only its own; "
-        "compose.yaml sets none on any service)")
+        "compose.yaml sets pids_limit only on workspace, 2048, and claude-install, 512)")
     out("")
     out("Ollama:")
     out("  not checked: doctor has no network. The Ollama check is the ollama line of:")
