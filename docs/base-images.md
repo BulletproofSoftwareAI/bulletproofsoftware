@@ -234,7 +234,7 @@ component pin moves or an override goes stale.
 
 **governance's venv** (in `-workspace`, Task 4.2) is built the same way, in the workspace image's
 builder stage `plugins`, by `build/components/governance.sh` from governance's `requirements.txt` at
-its `components.lock` commit (`45de0494326d3ee3bba05e5dbe021f5c4782678a`, tag governance--v0.3.8; its
+its `components.lock` commit (`b42d03508eabe97e95cb2c6e65e28172bde59827`, tag governance--v0.3.9; its
 requirements.in and requirements.txt are identical to governance--v0.3.6's, from which the lock was made).
 `build/components/governance.requirements.txt` pins the component's own 21 packages (PyYAML,
 httpx, numpy, qdrant-client and their dependencies) by version and wheel SHA-256 for aarch64 and

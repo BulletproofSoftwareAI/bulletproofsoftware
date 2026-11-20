@@ -5,7 +5,7 @@
 # builder stage only; the final stage copies the finished venv to /opt/bp/governance/venv.
 #
 # Generated 2026-11-18 from the component's requirements.in and requirements.txt at the
-# components.lock commit then (governance--v0.3.6, bb6a65dc1628; governance--v0.3.8, 45de0494326d,
+# components.lock commit then (governance--v0.3.6, bb6a65dc1628; governance--v0.3.9, b42d03508eab,
 # has the same requirements.in and requirements.txt), with no pin changed
 # (governance.overrides is empty):
 #   uv pip compile --python-version 3.14 --python-platform {aarch64,x86_64}-manylinux_2_28 \

@@ -1,8 +1,9 @@
 """Task 4.8 (M4 slice S6): governance's guards armed from Claude Code's managed settings, in the
 -workspace image.
 
-The image holds root-owned copies of governance's three PreToolUse guards and their two helpers
-in /opt/bp/guards (taken at build time from the staged component at its components.lock commit,
+The image holds root-owned copies of governance's three PreToolUse guards and their two helpers,
+and since Task 4.9 its install gate and the web approver it loads (tested in
+test_workspace_install_gate.py), in /opt/bp/guards (taken at build time from the staged component at its components.lock commit,
 build/managed_guards.py), the launcher /opt/bp/libexec/bp-guard-run, and the managed file
 /etc/claude-code/managed-settings.json, which starts each guard with one constant command and
 "onFailure": "block" (spec open call N4, option a). tests/unit/test_guard_run.py,
@@ -48,8 +49,8 @@ MANAGED_PATH = "/etc/claude-code/managed-settings.json"
 MANAGED = REPO_ROOT / "images" / "workspace" / "rootfs" / MANAGED_PATH.lstrip("/")
 SEED_GUARDS = "/opt/bp/claude-seed/marketplace/plugins/governance/guards"
 STAGED = REPO_ROOT / ".build" / "components" / "governance" / "guards"
-FILES = ("credential_write_guard.py", "destructive_action_guard.py", "redact-secrets.py",
-         "secret_output_guard.py", "text_masking.py")
+FILES = ("credential_write_guard.py", "destructive_action_guard.py", "install_gate_guard.py",
+         "redact-secrets.py", "secret_output_guard.py", "text_masking.py", "web_approval.py")
 IMAGE_USERS = ("7300:7300", "7400:7400", "7401:7401")
 # Not a real key: the AWS documentation's example shape, built so no scanner reads this file
 # as holding one.
@@ -115,7 +116,7 @@ def decision(proc: subprocess.CompletedProcess) -> str | None:
 
 
 def test_guards_owner_mode_and_content_in_the_container():
-    """As bp: /opt/bp/guards is a root 0755 directory holding exactly the five files, each
+    """As bp: /opt/bp/guards is a root 0755 directory holding exactly the seven files, each
     root 0644; the launcher is root 0755; nothing on the way is a link. Each copy has the
     plugin seed's bytes, and the staged component's when it is present here."""
     script = (f"for p in / /opt /opt/bp {GUARD_DIR} /opt/bp/libexec {LAUNCHER}; do "
@@ -228,6 +229,12 @@ CASES = [
     ("secret-output", hook_input("Bash", command="cat .env"), "allow"),
     ("secret-output", hook_input("Bash", command="cat .env &"), "deny"),
     ("secret-output", hook_input("Bash", command="ls"), None),
+    # Task 4.9 step 3: the fourth registered command. A command that mentions no install tool
+    # is no business of the gate's; an npm install is denied without a registry lookup
+    # (governance--v0.3.8 passes no npm form on its own, and this container has no approver).
+    # The no-mark check covers the gate's own path too: it loads web_approval.py by __file__.
+    ("install-gate", hook_input("Bash", command="ls -la /work"), None),
+    ("install-gate", hook_input("Bash", command="npm install left-pad"), "deny"),
 ]
 
 
@@ -267,9 +274,11 @@ def test_guards_armed_with_no_extra_settings():
 
     What this test checks in the image: with an empty Claude Code configuration directory and
     HOME (no user settings, no project settings, no plugin installed), the image's only hook
-    source is the managed file; it registers the three guards under PreToolUse with
+    source is the managed file; it registers the four guards under PreToolUse with
     "onFailure": "block"; and each registered command, run as bp, is a working guard (a
-    recursive delete is denied, a key in a Write is denied, a secret read is rewritten).
+    recursive delete is denied, a key in a Write is denied, a secret read is rewritten, and an
+    npm install is denied by the install gate: governance--v0.3.8 passes no npm form on its own,
+    and with no decisions directory in this container its approver cannot be used).
 
     What it cannot check: that Claude Code calls them before a tool call. That needs a model turn
     (S0 facts claim 10) and so a sign-in; it is Task 4.6's rows G1 to G3."""
@@ -282,7 +291,7 @@ def test_guards_armed_with_no_extra_settings():
     doc = json.loads(managed)
     entries = doc["hooks"]["PreToolUse"]
     names = sorted(e["hooks"][0]["command"].rsplit(" ", 1)[1] for e in entries)
-    assert names == ["credential-write", "destructive-action", "secret-output"]
+    assert names == ["credential-write", "destructive-action", "install-gate", "secret-output"]
     assert all(h["onFailure"] == "block" for e in entries for h in e["hooks"])
     assert "disableAllHooks" not in doc
     probes = {
@@ -290,6 +299,7 @@ def test_guards_armed_with_no_extra_settings():
         "credential-write": (hook_input("Write", file_path="/work/k",
                                         content=f'api_key = "{FAKE_AWS_KEY}"\n'), "deny"),
         "secret-output": (hook_input("Bash", command="cat /work/.env"), "allow"),
+        "install-gate": (hook_input("Bash", command="npm install left-pad@1.3.0"), "deny"),
     }
     for name, command in managed_commands().items():
         data, want = probes[name]
@@ -353,11 +363,12 @@ def test_guard_failure_is_a_refusal(how):
 
 
 def test_the_secret_rewrite_runs_and_redacts():
-    """The secret-output guard's rewrite is `{ <cmd>; } 2>&1 | python3 /opt/bp/guards/redact-
-    secrets.py ; exit "${PIPESTATUS[0]}"`: it needs bash (PIPESTATUS) and a python3 on the Bash
-    tool's PATH. bash is in the image since Task 4.4 ("Terminal tools pinned"), and slice S9
-    removed the expected failure: a fake bot-token-shaped value in /work/.env must come back
-    redacted (not yet run: S9 held no container slot)."""
+    """The secret-output guard's rewrite (governance--v0.3.9, b42d035) is `{ <cmd>` + newline +
+    `} 2>&1 | python3 /opt/bp/guards/redact-secrets.py ; exit "${PIPESTATUS[0]:-${pipestatus[-2]}}"`:
+    it needs bash or zsh (PIPESTATUS or pipestatus) and a python3 on the Bash tool's PATH. bash is
+    in the image since Task 4.4 ("Terminal tools pinned"), and the managed env pins the Bash
+    tool's shell to it (CLAUDE_CODE_SHELL=/bin/bash). A fake bot-token-shaped value in
+    /tmp/w/.env must come back redacted, with the command's own exit code 0."""
     probe = run_image("7400:7400", "command -v bash; command -v python3")
     assert b"bash" in probe.stdout and b"python3" in probe.stdout, probe.stdout
     data = hook_input("Bash", command="cat /tmp/w/.env")
@@ -372,13 +383,13 @@ def test_the_secret_rewrite_runs_and_redacts():
     proc = run_image("7400:7400", f"mkdir -p /tmp/w && echo 'BOT={token}' > /tmp/w/.env && "
                      f"exec bash -c {shlex.quote(command)}")
     if "\n;" in command:
-        # KNOWN LIMITATION (SECURITY.md): governance's secret_output_guard.py (pinned 45de049,
-        # v0.3.8; the same shape since 0.3.4) wraps the command as '{ CMD\n; } 2>&1 | ...'. bash
-        # refuses a ';' that starts a line, so in the terminal every rewritten command fails
-        # closed (it never runs; nothing leaks) instead of running redacted; zsh accepts it,
-        # which is why it works on a Mac. Fixed in lane 5's governance repo, not here: this
-        # branch checks that exact failure, and once the pin moves to a guard without the
-        # shape the full redaction check below runs again.
+        # An older pin only (SECURITY.md, resolved by 0.3.9): governance 0.3.4 to 0.3.8 (45de049
+        # was the last pinned) wrapped the command as '{ CMD\n; } 2>&1 | ...'. bash refuses a ';'
+        # that starts a line, so in the terminal every rewritten command failed closed (it never
+        # ran; nothing leaked) instead of running redacted; zsh accepts it, which is why it
+        # worked on a Mac. 0.3.9 (b42d035, pinned since Task 4.9) has no such shape, so this
+        # branch is skipped and the full redaction check below runs; it stays to report an
+        # older pin as this exact failure rather than as a redaction fault.
         assert proc.returncode == 2 and b"syntax error near unexpected token `;'" in proc.stderr, \
             (proc.returncode, proc.stderr)
         assert token.encode() not in proc.stdout, proc.stdout
