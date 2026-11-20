@@ -561,3 +561,45 @@ three paths that climb out of `/api/event-router/` answered 302 `/login` without
 signed-in route's answer, not the relay's). `/api/event-router/static/%2e%2e/x` is cleaned to
 `/api/event-router/x` and relayed to event-router as `/x`, an ordinary path of the token-only API,
 so it is not in the closed list.
+
+## Task 3.4, docs-portal: the front door supplies its token (branch `task/3.4-front-door-trust`, 2026-11-20)
+
+Plan option 1 through the front door (`docs/trust.md`): docs-portal's route removes the client's
+`Authorization` and `X-Docs-Token`, asks the home app's `/auth/docs-portal` (the `/auth/check`
+decision; with a session its 204 carries the token from bphome's own copy), copies
+`X-Docs-Token` onto the relayed request, and every response drops `X-Docs-Token`. A signed-in
+browser now reaches the portal with no token of its own, so the rules that said "a session
+without the token is the portal's 401" changed. No image was built and no container test was
+run on this branch; the container tests were edited, compiled and are run by the conductor.
+
+### Changed
+
+| Rule | Before | After | Why |
+|---|---|---|---|
+| `tests/unit/test_front_routes.py::test_every_request_goes_through_the_gate_in_order` | the site starts with `request_header -X-Bp-*`; `route @docs_portal` is the `/auth/check` question, `uri strip_prefix`, the relay | `header -X-Docs-Token` is the second statement; `route @docs_portal` starts with the two strips and asks `/auth/docs-portal` with `copy_headers X-Docs-Token` (`DOCS_STRIP`, `DOCS_ASK`) | Task 3.4. |
+| `test_front_routes.py::test_caddy_sends_exactly_the_home_routes_to_bphome` | no `copy_headers` in the file | exactly one, `copy_headers X-Docs-Token` | The token reaches the portal on the relayed request only. |
+| `test_front_routes.py::test_each_service_api_goes_to_its_own_gateway`, `::test_four_service_apis_need_the_sign_in` | every signed-in route's first four lines ask `/auth/check`; `uri /auth/check` five times; the mutant puts docs-portal back on `/auth/ready` | docs-portal's question (after its strips) is `DOCS_ASK`; `uri /auth/check` four times and `uri /auth/docs-portal` once; the mutant uses runtime-security | The docs route has its own question. |
+| `test_front_routes.py::test_the_gate_statements_can_fail` | the moved `X-Bp-*` strip lands at index 2 | index 3 | One more statement before it. |
+| `tests/unit/test_docs_portal_runtime.py::test_caddy_routes_the_docs_portal_api_to_its_own_gateway` | the route's regex has the `/auth/check` question and no `Docs-Token` | the two strips, `/auth/docs-portal` and `copy_headers X-Docs-Token`; the header's name twice in the route | Task 3.4. |
+| `tests/unit/test_compose_config.py::test_bphome_holds_only_its_credentials`, `test_init_scripts.py::test_shipped_tables_name_the_bphome_credentials` | five copies to bphome | six: and `docs-portal token bphome` | bphome's own copy of the token. |
+| `test_compose_config.py::test_docs_portal_token_is_its_own_and_reaches_no_other_container` | renamed `::test_docs_portal_token_is_its_own_and_reaches_only_bphome`; no copy of the token | one copy, to bphome | The owner stays docs-portal. |
+| `tests/unit/test_bphome_docs.py::test_no_docs_portal_token_reaches_the_home_app_or_a_page` | renamed `::test_no_docs_portal_token_reaches_a_page`; bphome's directory holds no docs-portal value | the fixture holds the copy, and no page carries it | The copy exists now. |
+| `tests/container/test_docs_portal.py::test_docs_portal_requires_token` | removed: with a session, 401 without the token, 200 with it | replaced by the three tests below | A session alone is now 200. |
+| `tests/container/test_home.py`, `test_login.py`, `test_probe_credentials.py` (bphome's directory) | seven files | eight: and `docs-portal-token`, equal to `docs-portal/token` | The copy. |
+
+### Added
+
+| Test | What it pins |
+|---|---|
+| `tests/unit/test_front_door_trust.py` | `docs_token_problems`, the Caddyfile rule (strip before the question on every route that relays to docs-portal; `copy_headers` and `/auth/docs-portal` there and nowhere else; `header -X-Docs-Token` the site's second statement; the header named nowhere else), with 17 mutants that each break it; `/auth/docs-portal` (302 `/setup`, 302 `/login`, 204 with the token only for a session, forged headers change nothing, 503 for an unreadable or unfit value); no other answer carries the token; serve() reads bphome's copy at every use; the compose and secret wiring (owner docs-portal, one copy to bphome, front without a secret). |
+| `tests/container/test_docs_portal.py::test_docs_portal_reachable_after_home_login_without_second_login` | after the home login the portal, its `/healthz` and a document answer 200 with no other credential; no answer carries `X-Docs-Token`; the token is in no body and no log. |
+| `tests/container/test_docs_portal.py::test_docs_portal_rejects_forged_header_from_outside` | TRUST HEADER GATE: seven forged `X-Docs-Token` and `Authorization` mixes (the real token or a guess): without a session 302 `/login` and never relayed; with one 200, so the client's bearer header was removed; `/auth/docs-portal` is 404 from outside. |
+| `tests/container/test_docs_portal.py::test_docs_portal_refuses_a_stack_container_without_the_token` | from front and bphome (the two peers docs-portal's relay lets in), no token or a guess is the portal's own 401. |
+| `tests/container/test_compliance.py`, `test_memory_dashboard.py`: `test_<svc>_reachable_after_home_login_without_second_login`, `test_<svc>_rejects_forged_header_from_outside` | skipped (not xfail) until compliance v0.1.0.dev12 and memory 1.1.22 are locked with their identity headers. |
+
+The new Caddyfile was measured offline with Caddy 2.11.7 built from `build/caddy` (no docker):
+`caddy validate` exit 0, and against loopback stand-ins for the home app and docs-portal the
+portal saw only the front door's `X-Docs-Token`, no `Authorization` and no `Cookie`, with and
+without forged headers; no answer carried `X-Docs-Token`, though the stand-in portal sent one;
+`/auth/docs-portal` was Caddy's 404. The same check on a mutant without the `Authorization`
+strip and the response strip failed 4 of its 10 cases.

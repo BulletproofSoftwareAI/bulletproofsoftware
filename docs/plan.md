@@ -947,6 +947,23 @@ For each of the bpcd portal, the memory dashboard, the economics dashboard, docs
 
 > **Note, 2026-11-17.** `docs/trust.md` exists as a record: none of the three release-one services is in the stack yet, so no trust is built and each row reads "to decide when the service lands", with the reason. It also lists what already holds (Caddy removes `X-Bp-*`, `/auth/*` is not routable, the home app's pages are behind the session gate) and what does not (the two service APIs are routed without a session).
 
+> **Note, 2026-11-20 (branch `task/3.4-front-door-trust`; partly built; `docs/trust.md`).** All
+> three release-one services are now in compose. Task 3.4 is **not finished**; one row of three
+> is built. (1) docs-portal v0.2.6 (token only, its `app.py:81-112`): option 1 through the
+> front door, **built**. Its route removes the client's `Authorization` and `X-Docs-Token`,
+> asks the home app's `/auth/docs-portal` (the `/auth/check` decision; with a session the 204
+> carries the token, read from bphome's own copy, one `shared-secrets` row), copies it onto
+> the relayed request only, and every response drops `X-Docs-Token`; `front` still holds no
+> secret. (2) bpcd, compliance v0.1.0.dev11 (`--trusted-proxy` trusts a client address, not
+> an identity, `src/bpc/server/cli.py:234-236`): option 2, an identity header from the front
+> relay in v0.1.0.dev12, **still to do**. (3) memory dashboard, memory v1.1.20 (cookie login
+> only, `packages/dashboard/app/main.py:562-647`): option 2, a trusted-header session mode in
+> v1.1.22 (bulletproof-memory PR 32, tagged 2026-11-20; the lock stays at 1.1.20 on this
+> branch, its bump is a separate step), **still to do**. The two tests of (2) and (3) are skipped scaffolding naming the release they need.
+> Decided autonomously on 2026-11-20 and accepted by the owner; the owner's TRUST HEADER GATE
+> asks of each trust change a test that a forged header from outside is refused and a
+> separate security review.
+
 ### Task 3.5: Health lights
 
 - `bphome.health.collect() -> list[Light]`, where each `Light` has `name`, `state` (green, amber or red) and `reason`. It runs every `data/check` with a 5 s timeout. Ollama gets its own light.
