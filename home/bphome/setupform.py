@@ -7,6 +7,15 @@
   admin behind and setup starts again from its first step.
 - ollama.json (schema bp-ollama/1): the checked address, when it was checked and the models
   it named. Written at setup, before the admin record, and by the admin command.
+- judge/model.json (schema bp-judge/1; Marc's ruling, 2026-11-20): validation-gate's judge
+  model, which the user picks on step 2 from the models their own Ollama listed in step 1's
+  check, and nothing else: no model is assumed, none is pre-selected unless a stored choice
+  is in that list, and a name not in it is refused with a fixed sentence that never repeats
+  it. The file holds the name and the list it was checked against; judge/ is 0750 and the
+  file 0640, so the terminal's container reads them through the home app's group (its
+  bp-claude-seed holds the file to its own rules). With no choice, or an Ollama that lists
+  no model, nothing is stored (an earlier file is removed) and the judge is `claude -p`.
+  Written after ollama.json, before the admin record.
 - The QR code of the otpauth address, as inline SVG made here by segno: no request leaves
   the page to draw it.
 - The lines that say what the Ollama check found, the same on the page and from the admin
@@ -19,6 +28,7 @@ import dataclasses
 import hashlib
 import io
 import json
+import os
 import threading
 import time
 
@@ -27,7 +37,7 @@ import segno
 from . import models
 from .auth import Enrollment
 from .ollama import OllamaAnswer
-from .store import Store
+from .store import Store, StoreError
 
 PENDING_S = 600
 MAX_PENDING = 16
@@ -37,6 +47,20 @@ OLLAMA_SCHEMA = "bp-ollama/1"
 PLACEHOLDERS_FILE = "/opt/bp/etc/placeholders.txt"
 QR_TITLE = "QR code for your authenticator app"
 PULL_LINE = "Run this on the machine that runs Ollama:"
+JUDGE_DIR = "judge"
+JUDGE_FILE = "model.json"
+JUDGE_SCHEMA = "bp-judge/1"
+JUDGE_DIR_MODE = 0o750
+JUDGE_FILE_MODE = 0o640
+# 500 names of 200 characters (ollama.MAX_MODELS, MAX_MODEL_NAME), twice, and the frame.
+JUDGE_MAX_BYTES = 256 * 1024
+JUDGE_LABEL = "Judge model"
+JUDGE_NONE = "None: the judge uses claude -p"
+JUDGE_HINT = ("validation-gate's judge checks Claude's claims that work is done, on this model "
+              "of your Ollama. With none, it uses claude -p on your own Claude login.")
+JUDGE_NO_MODELS = ("Your Ollama has no models, so validation-gate's judge uses claude -p on "
+                   "your own Claude login. No judge model is stored.")
+JUDGE_NOT_LISTED = "That judge model is not one your Ollama listed. Choose one from the list."
 
 
 @dataclasses.dataclass
@@ -124,6 +148,100 @@ def ollama_document(answer: OllamaAnswer, now: float) -> bytes:
 def write_ollama(store: Store, answer: OllamaAnswer, now: float) -> None:
     """Replace ollama.json (0600, atomically). StoreError when it cannot be written."""
     store.write(OLLAMA_FILE, ollama_document(answer, now))
+
+
+class JudgeRefused(ValueError):
+    """A judge model that is not in the list of the check made for this setup."""
+
+    message = JUDGE_NOT_LISTED
+
+
+def judge_choice(value: str, names: tuple[str, ...]) -> str | None:
+    """The form's judge field against the names of this setup's own Ollama check: "" is no
+    choice (None); a name of the list is the choice; anything else is JudgeRefused, whose
+    message never repeats it."""
+    if value == "":
+        return None
+    if value not in tuple(names):
+        raise JudgeRefused(JUDGE_NOT_LISTED)
+    return value
+
+
+def judge_document(model: str, names: tuple[str, ...]) -> bytes:
+    """judge/model.json for ``model``, one of ``names`` (the list it was checked against)."""
+    if model not in names:
+        raise ValueError("only a model of the list is stored")
+    doc = {"schema": JUDGE_SCHEMA, "model": model, "models": list(names)}
+    return json.dumps(doc, separators=(",", ":")).encode("ascii") + b"\n"
+
+
+def write_judge(store: Store, model: str | None, names: tuple[str, ...]) -> None:
+    """Store the choice as judge/model.json (0640, atomically, in judge/ 0750), or remove an
+    earlier one when there is no choice. A temp file a killed write left in judge/ goes first
+    (setup's finish lock keeps a second write away). StoreError when it cannot be done."""
+    if model is None and not os.path.lexists(store.root / JUDGE_DIR):
+        return  # nothing stored before, and nothing to store
+    judge = store.directory(JUDGE_DIR, JUDGE_DIR_MODE)
+    judge.sweep()
+    if model is None:
+        _remove_choice(judge)
+    else:
+        judge.write(JUDGE_FILE, judge_document(model, names), JUDGE_FILE_MODE)
+
+
+def _remove_choice(judge: Store) -> None:
+    """Delete judge/model.json, if it is there, through the store's own walk to judge/ (no
+    link followed), as admin.remove deletes reset's files: store.py has no call that does."""
+    dfd = judge._open_dir()
+    try:
+        try:
+            os.unlink(JUDGE_FILE, dir_fd=dfd)
+        except FileNotFoundError:
+            return
+        os.fsync(dfd)
+    except OSError as exc:
+        raise StoreError(f"cannot remove {JUDGE_DIR}/{JUDGE_FILE}: "
+                         f"{exc.strerror or exc.__class__.__name__}") from None
+    finally:
+        os.close(dfd)
+
+
+def read_judge(store: Store) -> str | None:
+    """The stored choice, only to pre-select it; None when there is none, or the file is
+    refused or is not a bp-judge/1 document."""
+    try:
+        data = Store(store.root / JUDGE_DIR).read(JUDGE_FILE, JUDGE_MAX_BYTES)
+    except StoreError:
+        return None
+    if data is None:
+        return None
+    try:
+        doc = json.loads(data.decode("ascii"))
+    except (ValueError, RecursionError):
+        return None
+    if type(doc) is not dict or doc.get("schema") != JUDGE_SCHEMA:
+        return None
+    model = doc.get("model")
+    return model if type(model) is str else None
+
+
+@dataclasses.dataclass(frozen=True)
+class JudgeView:
+    """The judge select on step 2: the names of this setup's Ollama check, in its order, and
+    the one pre-selected, which is only ever one of them."""
+
+    names: tuple[str, ...]
+    selected: str | None
+
+    label = JUDGE_LABEL
+    none = JUDGE_NONE
+    hint = JUDGE_HINT
+    no_models = JUDGE_NO_MODELS
+
+
+def judge_view(names: tuple[str, ...], preselect: str | None = None) -> JudgeView:
+    names = tuple(names)
+    return JudgeView(names, preselect if preselect in names else None)
 
 
 @dataclasses.dataclass(frozen=True)

@@ -99,21 +99,27 @@ def test_ollama_light_is_green_when_it_answers_with_every_required_model(data, t
     check = Check(answering("another-model:1b", *REQUIRED))
     entry = light(data, check, tmp_path)
     assert (entry.state, entry.fix) == ("green", None)
-    assert entry.reason == (f"ollama: ok: Ollama at {URL} answers and has the {len(REQUIRED)} "
-                            f"models this release needs")
+    assert entry.reason == f"ollama: ok: Ollama at {URL} answers and has the model this release needs"
+    # A table of another size says its count.
+    two = (("a", "x:1", "s"), ("b", "y:1", "s"))
+    entry = light(data, Check(answering("x:1", "y:1")), tmp_path, required=two)
+    assert entry.reason == f"ollama: ok: Ollama at {URL} answers and has the 2 models this release needs"
     # The stored address, as it was stored, and nothing else, is what is asked.
     assert check.asked == [URL]
 
 
 def test_ollama_light_is_amber_with_the_pull_line_for_a_missing_model(data, tmp_path):
     stored(data)
-    for lacking in (REQUIRED[:1], REQUIRED[1:], REQUIRED):
+    # memory's model is the one requirement since the judge became the user's pick (Marc's
+    # ruling, 2026-11-20); a table of two still names both lacking ones, in order.
+    assert len(REQUIRED) == 1
+    for lacking in (REQUIRED,):
         found = [name for name in REQUIRED if name not in lacking]
         entry = light(data, Check(answering("another-model:1b", *found)), tmp_path)
         assert entry.state == "amber", lacking
         assert entry.reason == (
-            f"ollama: degraded: Ollama at {URL} answers, but lacks {len(lacking)} of the "
-            f"{len(REQUIRED)} models this release needs: {', '.join(lacking)}")
+            f"ollama: degraded: Ollama at {URL} answers, but lacks the model this release "
+            f"needs: {', '.join(lacking)}")
         assert entry.fix == ("On the machine that runs Ollama, run "
                              + " and ".join(f"ollama pull {model}" for model in lacking))
         for model in found:
@@ -123,6 +129,12 @@ def test_ollama_light_is_amber_with_the_pull_line_for_a_missing_model(data, tmp_
     assert untagged, "the table has no name without a tag: this half of the test is empty"
     names = [f"{name}:latest" if name in untagged else name for name in REQUIRED]
     assert light(data, Check(answering(*names)), tmp_path).state == "green"
+    # A table of two, one lacking: the count of each, and only the lacking one's pull line.
+    two = (("a", "x:1", "s"), ("b", "y:1", "s"))
+    entry = light(data, Check(answering("x:1")), tmp_path, required=two)
+    assert entry.reason == (f"ollama: degraded: Ollama at {URL} answers, but lacks 1 of the 2 "
+                            "models this release needs: y:1")
+    assert entry.fix == "On the machine that runs Ollama, run ollama pull y:1"
 
 
 @pytest.mark.parametrize("answer", [
@@ -472,7 +484,7 @@ def test_the_dependency_table_names_the_components_that_need_a_model():
     models.REQUIRED_MODELS, each needing the Ollama light, so a component that gains a
     required model gains its row."""
     components = {component for component, _model, _source in models.REQUIRED_MODELS}
-    assert set(lights_module.NEEDS) == components == {"memory", "validation-gate"}
+    assert set(lights_module.NEEDS) == components == {"memory"}
     assert all(needs == ("ollama",) for needs in lights_module.NEEDS.values())
     assert "ollama" in lights_module.BY_NAME and "ollama" not in lights_module.NEEDS
     # health.py has no branch per service: it names none of them.

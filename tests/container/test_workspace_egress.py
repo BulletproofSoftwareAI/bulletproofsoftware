@@ -354,7 +354,8 @@ def test_outside_name_does_not_resolve_on_an_internal_only_network(stack_factory
 
 def test_existing_containers_gained_no_route_to_egress(stack):
     """Only the front door (front, bphome) and the Ollama relay share a network with egress
-    (edge; egress's gateway lets neither front nor the relay in); every other container of the
+    (edge, and since Task 4.3 agent, which the relay joined for the terminal's judge; egress's
+    gateway lets neither front nor the relay in); every other container of the
     stack cannot even resolve it, so none gained a way out (the compose rule
     test_only_egress_and_front_join_a_network_with_outside_access, driven for real)."""
     stack.wait_healthy()

@@ -12,6 +12,7 @@ import json
 import os
 import re
 import subprocess
+import urllib.parse
 from pathlib import Path
 
 import pytest
@@ -443,8 +444,10 @@ def test_stores_only_on_internal_network():
         elif name == "ollama-relay":
             # M10's relay to the user's Ollama, in its own container since the merge of
             # Milestone 3: edge, its way out, and internal, where memory and
-            # memory-dashboard reach its gateway. Not work; nothing published.
-            assert nets == {"edge", "internal"}
+            # memory-dashboard reach its gateway; since Task 4.3 agent too, where the
+            # terminal's judge reaches it (spec M4, open call N15 a). Not work; nothing
+            # published.
+            assert nets == {"edge", "internal", "agent"}
             assert not spec.get("ports") and not spec.get("expose")
         elif name == "project-state":
             # The exporter: the home app's network and no other (S8; it was workspace).
@@ -615,10 +618,12 @@ def test_stores_not_reachable_from_host_config():
 # light). Each later slice adds its member here, with its reason. The merge of Milestone 2
 # (main 9c6f52f): ollama-relay, memory's one way to the user's Ollama (Task 2.2, M10; owner
 # ruling), is on edge and internal on main (SERVICE_NETWORKS pins both), so it is the fourth
-# member of OUTSIDE, exactly.
+# member of OUTSIDE, exactly. Task 4.3 (spec M4, open call N15 a): ollama-relay joins agent, so
+# the terminal's validation-gate judge reaches the user's Ollama through it; agent is internal,
+# so the relay gains no route out (JUDGE_ROUTE pins its allow list and networks).
 OUTSIDE = {"front", "bphome", "egress", "ollama-relay"}
 NETWORK_MEMBERS = {"install": {"egress", "claude-install"},
-                   "agent": {"egress", "workspace", "front", "bphome"}}
+                   "agent": {"egress", "workspace", "front", "bphome", "ollama-relay"}}
 
 
 def outside_access_violations(cfg: dict, raw: dict | None = None) -> list[str]:
@@ -840,6 +845,8 @@ def test_init_mounts_secrets_read_write_and_others_read_only_subpaths():
 # installed Claude Code through claude-install's own group, 7401 (volume-owners: claude-code
 # 7401 7401 0750). Task 4.5 (slice S10, lane 5's approvals): the terminal reads the 0640
 # decisions through the home app's 7108 (approval-decisions 7108 7108 0750, read-only), and
+# since Marc's ruling of 2026-11-20 the judge's model choice through the same group
+# (bphome-data's judge/ 7108:7108 0750, by subpath, read-only, JUDGE_CHOICE_MOUNT), and
 # bphome reads the requests through bp's 7400 (approval-requests 7400 7400 0750, read-only).
 # No other container adds one, besides a /work reader's work group (WORK_READERS:
 # docs-portal's 7300, Task 2.10).
@@ -1360,7 +1367,8 @@ LOOPBACK_PORTS = {"event-router": 8085, "a2a-gateway": 8100, "runtime-security":
 # panel's numbers, M11), and Caddy routes none of their paths, so front left their lists
 # with the home app (the merge of Milestone 3, 2026-11-18).
 # ollama-relay (M10, its own container since the same merge): memory and memory-dashboard,
-# which call Ollama through it, and bphome, which reads its health for the light.
+# which call Ollama through it, and bphome, which reads its health for the light; since Task
+# 4.3 workspace, whose validation-gate judge calls Ollama through it (spec M4, N15 a).
 # egress (Task 4.10): the terminal and the Claude Code installer (spec M4, Task 4.10), and
 # bphome first: its light reads the gateway's :8099, which the same list guards, and bphome
 # already has its own route out on edge (Task 3.3), so the relay gives it nothing new. front
@@ -1371,14 +1379,15 @@ REACH = {"event-router": ["front", "bphome", "a2a-gateway", "metrics-engine"],
          "metrics-engine": ["front", "bphome"], "compliance": ["front", "bphome"],
          "docs-portal": ["front", "bphome"], "memory": ["bphome"],
          "memory-dashboard": ["bphome"], "bphome": ["front"],
-         "ollama-relay": ["bphome", "memory", "memory-dashboard"],
+         "ollama-relay": ["bphome", "memory", "memory-dashboard", "workspace"],
          "egress": ["bphome", "workspace", "claude-install"]}
 # The networks of a service container when they are not internal alone: the home app also
 # asks the exporter (project-state) on work and, since Task 3.3, the user's Ollama through edge,
 # and since slice S9 the terminal's light on agent. The Ollama relay (M10) reaches the user's
-# Ollama through edge, and nothing on work; egress is the workspace's way out (Task 4.10).
+# Ollama through edge, and nothing on work, and is on agent for the terminal's judge (Task
+# 4.3); egress is the workspace's way out (Task 4.10).
 SERVICE_NETWORKS = {"bphome": {"edge", "internal", "work", "agent"},
-                    "ollama-relay": {"edge", "internal"},
+                    "ollama-relay": {"edge", "internal", "agent"},
                     "egress": {"edge", "install", "agent"}}
 # The one service container that holds no secret and keeps no state, so it mounts nothing
 # at all (the merge of Milestone 3): the Ollama relay reads no credential and sends none.
@@ -1660,10 +1669,13 @@ def relay_mount_violations(cfg: dict, raw: dict | None = None) -> list[str]:
 def bphome_data_violations(cfg: dict, raw: dict | None = None) -> list[str]:
     """bphome-data (Task 3.1; Milestone 3 spec 2.3): the home app's data, the admin record
     first of all. bphome is its one writer, at /data/bphome; init mounts it read-only for the
-    volume check; no other service mounts it at all, and nobody mounts a part of it."""
+    volume check; since Marc's ruling of 2026-11-20 the terminal mounts its judge/ alone,
+    read-only, by subpath (JUDGE_CHOICE_MOUNT); no other service mounts it at all, and nobody
+    mounts another part of it."""
     out = []
     want = {"bphome": ("/data/bphome", False, None),
-            "init": ("/mnt/volumes/bphome-data", True, None)}
+            "init": ("/mnt/volumes/bphome-data", True, None),
+            "workspace": JUDGE_CHOICE_MOUNT[2:]}
     got = {name: (v.get("target"), bool(v.get("read_only")), (v.get("volume") or {}).get("subpath"))
            for name, spec in services(cfg).items() for v in spec.get("volumes") or []
            if v.get("source") == "bphome-data"}
@@ -1674,6 +1686,45 @@ def bphome_data_violations(cfg: dict, raw: dict | None = None) -> list[str]:
                                     for v in spec.get("volumes") or []):
             out.append(f"{name} mounts something at /data/bphome")
     return out
+
+
+# The terminal's one view of the home app's data (Marc's ruling, 2026-11-20): the user's choice
+# of validation-gate's judge model, bphome-data's judge/ (7108:7108 0750; made by the init
+# image), read-only, at the path bp-claude-seed reads (CHOICE_DIR).
+JUDGE_CHOICE_MOUNT = ("volume", "bphome-data", "/data/setup/judge", True, "judge")
+JUDGE_CHOICE_PREMADE = ("RUN mkdir /mnt/volumes/bphome-data/judge && chown 7108:7108 "
+                        "/mnt/volumes/bphome-data/judge \\\n && chmod 0750 "
+                        "/mnt/volumes/bphome-data/judge\n")
+
+
+def judge_choice_violations(cfg: dict, raw: dict | None = None) -> list[str]:
+    """workspace mounts bphome-data exactly once: judge/ by subpath, read-only, at
+    /data/setup/judge. A second mount of the volume, the whole volume, another subpath, another
+    path or a writable mount is a violation."""
+    spec = services(cfg).get("workspace") or {}
+    mounts = [(v.get("type"), v.get("source"), v.get("target"), bool(v.get("read_only")),
+               (v.get("volume") or {}).get("subpath")) for v in spec.get("volumes") or []
+              if v.get("source") == "bphome-data"]
+    if mounts != [JUDGE_CHOICE_MOUNT]:
+        return [f"workspace mounts bphome-data as {mounts}, expected [{JUDGE_CHOICE_MOUNT}]"]
+    return []
+
+
+def test_the_terminal_reads_only_the_judge_choice_of_the_home_app_s_data():
+    """The one bphome-data mount in workspace is judge/, read-only, by subpath; the init image
+    makes that directory with the home app's owner, 0750 (bp reads it through 7108 and cannot
+    write it), after the table's mount points, as it makes state's marker directory; the path is
+    the one bp-claude-seed reads, and the uid the one it requires."""
+    for cfg in (base(), merged(), config("compose.yaml", env_file=None, **own_digest_env())):
+        assert judge_choice_violations(cfg) == []
+        assert "7108" in services(cfg)["workspace"]["group_add"]
+        assert services(cfg)["bphome"]["user"] == "7108:7108"
+    dockerfile = (REPO_ROOT / "images" / "init" / "Dockerfile").read_text()
+    assert JUDGE_CHOICE_PREMADE in dockerfile, "the init image does not make bphome-data's judge/"
+    assert dockerfile.index("volume-owners creates") < dockerfile.index(JUDGE_CHOICE_PREMADE) \
+        < dockerfile.index("\nUSER 7000:7000\n")
+    seed = (WS_ROOTFS / "opt" / "bp" / "libexec" / "bp-claude-seed").read_text()
+    assert f'CHOICE_DIR = "{JUDGE_CHOICE_MOUNT[2]}"' in seed and "CHOICE_UID = 7108" in seed
 
 
 def test_bphome_data_has_one_writer_and_both_images_premake_it():
@@ -2339,7 +2390,9 @@ WORKSPACE_MOUNTS = [
     # requests read-write, the decisions read-only (CORRECTION section of lane 5's interface).
     ("volume", "secrets", "/secrets/workspace", True, "workspace"),
     ("volume", "approval-requests", "/data/approvals/requests", False, None),
-    ("volume", "approval-decisions", "/data/approvals/decisions", True, None)]
+    ("volume", "approval-decisions", "/data/approvals/decisions", True, None),
+    # Marc's ruling (2026-11-20): the user's choice of the judge's model, bphome-data's judge/.
+    ("volume", "bphome-data", "/data/setup/judge", True, "judge")]
 # bp's groups beside its own 7400 (Task 4.5): claude-install's 7401 (the installed Claude Code,
 # S9), the home app's 7108 (the 0640 decisions, read-only) and its own secret group 7014.
 WORKSPACE_GROUPS = ["7401", "7108", "7014"]
@@ -2352,7 +2405,7 @@ def workspace_violations(cfg: dict) -> list[str]:
     """The terminal's container: the -workspace image without a build key, as bp (7400:7400)
     with claude-install's group 7401, the home app's 7108 and its own secret group 7014 (Task
     4.5), the gateway's three settings and no other variable (none of them a secret's), agent
-    only, exactly its seven volumes (one secrets directory, its own, read-only), Docker's init
+    only, exactly its eight volumes (one secrets directory, its own, read-only), Docker's init
     and a plain /tmp, the image's entrypoint (the gateway) and check, and nothing that could
     move a name, an address or what runs (no host entry, resolver, alias, port, command or
     entrypoint). It waits for init and claude-install."""
@@ -2557,6 +2610,70 @@ def test_workspace_secret_directory_is_its_own_and_holds_only_the_canary():
         assert not [k for k in (spec.get("environment") or {}) if SECRETISH.search(k)]
 
 
+# --- Task 4.3: validation-gate's judge on the stack's Ollama relay ---------------------------
+
+# Spec M4, open call N15 (a): the terminal's validation-gate judge reaches the user's Ollama
+# through the stack's Ollama relay, workspace added to its callers, and never through egress
+# (Ollama is not on egress's list). stack-gateway lets a peer in only when its address is one
+# that a name of BP_GATEWAY_ALLOW resolves to (stack-gateway, Gateway.allowed), so the relay's
+# list is exactly these four names: egress and front, which share agent with it, are not on it
+# and get no answer. The relay joins exactly edge (its way out), internal (memory's and
+# memory-dashboard's) and agent (workspace's); agent and internal are internal networks, so
+# agent gives it no second way out, and egress's own list (EGRESS_ENV) does not name it.
+JUDGE_ROUTE_ALLOW = ["bphome", "memory", "memory-dashboard", "workspace"]
+JUDGE_ROUTE_NETWORKS = {"edge", "internal", "agent"}
+JUDGE_SEED = (REPO_ROOT / "images" / "workspace" / "rootfs" / "opt" / "bp" / "claude-seed"
+              / "validation-gate-config.json")
+
+
+def judge_route_violations(cfg: dict, raw: dict | None = None) -> list[str]:
+    """The relay's callers and networks are exactly the judge route's; workspace shares only
+    agent with it; nothing on either side sets an alias; egress's list never names the relay."""
+    out = []
+    relay = services(cfg).get("ollama-relay") or {}
+    env = relay.get("environment") or {}
+    allow = (env.get("BP_GATEWAY_ALLOW") or "").split(",")
+    if allow != JUDGE_ROUTE_ALLOW:
+        out.append(f"ollama-relay lets in {allow}, expected {JUDGE_ROUTE_ALLOW}")
+    if env.get("BP_GATEWAY_FORWARD") != "8180:11434":
+        out.append(f"ollama-relay relays {env.get('BP_GATEWAY_FORWARD')}, expected 8180:11434")
+    nets = relay.get("networks") or {}
+    if set(nets) != JUDGE_ROUTE_NETWORKS:
+        out.append(f"ollama-relay joins {sorted(nets)}, expected {sorted(JUDGE_ROUTE_NETWORKS)}")
+    workspace = services(cfg).get("workspace") or {}
+    for name, spec_nets in (("ollama-relay", nets), ("workspace", workspace.get("networks") or {})):
+        for net, opts in spec_nets.items():
+            if opts:
+                out.append(f"{name} sets {sorted(opts)} on {net}")
+    shared = set(workspace.get("networks") or {}) & set(nets)
+    if shared != {"agent"}:
+        out.append(f"workspace and ollama-relay share {sorted(shared)}, expected agent only")
+    if ((cfg.get("networks") or {}).get("agent") or {}).get("internal") is not True:
+        out.append("agent is not internal")
+    egress = ((services(cfg).get("egress") or {}).get("environment") or {})
+    if "ollama-relay" in (egress.get("BP_GATEWAY_ALLOW") or "").split(","):
+        out.append("egress lets ollama-relay in")
+    return out
+
+
+def test_the_judge_reaches_the_relay_and_nothing_else_new():
+    """The relay's allow list is exactly bphome, memory, memory-dashboard and workspace, its
+    networks exactly edge, internal and agent; egress's list and networks are unchanged; and
+    the URL the seed gives validation-gate is this relay's gateway (the compose service name
+    and the port its gateway listens on), so the seed and compose cannot drift apart."""
+    for cfg in (base(), merged()):
+        assert judge_route_violations(cfg) == []
+        relay = services(cfg)["ollama-relay"]
+        assert relay["environment"]["BP_GATEWAY_ALLOW"] == "bphome,memory,memory-dashboard,workspace"
+        assert set(relay["networks"]) == {"edge", "internal", "agent"}
+        assert services(cfg)["egress"]["environment"] == EGRESS_ENV
+        assert set(services(cfg)["egress"]["networks"]) == {"edge", "install", "agent"}
+        assert set(services(cfg)["workspace"]["networks"]) == {"agent"}
+    url = urllib.parse.urlsplit(json.loads(JUDGE_SEED.read_text(encoding="utf-8"))["OLLAMA_URL"])
+    listen = int(services(base())["ollama-relay"]["environment"]["BP_GATEWAY_FORWARD"].split(":")[0])
+    assert (url.scheme, url.hostname, url.port, url.path) == ("http", "ollama-relay", listen,
+                                                              "/api/generate")
+    assert url.hostname in services(base())
 # Process limits (owner ruling 2026-11-20, "Limit workspace + claude-install"): the terminal,
 # where the untrusted agent runs, gets 2048; the installer 512, a conservative value, not
 # measured at the install's peak (the conductor's correction of 2026-11-20: container suite
@@ -2617,13 +2734,32 @@ RULES = {
     "workspace": lambda cfg, raw: workspace_violations(cfg),
     "terminal-volumes": terminal_volume_violations,
     "approvals": approval_volume_violations,
+    "judge-route": judge_route_violations,
+    "judge-choice": judge_choice_violations,
     "pids": lambda cfg, raw: pids_limit_violations(cfg),
 }
 # The terminal's health check lines in compose.yaml (M4 slice S9), the anchor of its mutants.
 WORKSPACE_HEALTH = (
     "      # The gateway's one verdict on the terminal (child, data/check, relay probe).\n"
     '      test: ["CMD", "/opt/bp/bin/healthcheck"]')
+JUDGE_CHOICE_LINE = ("      - {type: volume, source: bphome-data, target: /data/setup/judge, "
+                     "read_only: true, volume: {subpath: judge}}\n")
 MUTANTS = [
+    # Marc's ruling (2026-11-20): the terminal's one view of the home app's data.
+    ("judge-choice-writable", JUDGE_CHOICE_LINE,
+     JUDGE_CHOICE_LINE.replace("read_only: true, ", ""), "judge-choice"),
+    ("judge-choice-whole-volume", JUDGE_CHOICE_LINE,
+     JUDGE_CHOICE_LINE.replace(", volume: {subpath: judge}", ""), "judge-choice"),
+    ("judge-choice-other-subpath", JUDGE_CHOICE_LINE,
+     JUDGE_CHOICE_LINE.replace("subpath: judge", "subpath: judge/.."), "judge-choice"),
+    ("judge-choice-other-path", JUDGE_CHOICE_LINE,
+     JUDGE_CHOICE_LINE.replace("/data/setup/judge", "/data/bphome"), "judge-choice"),
+    ("judge-choice-second-mount", JUDGE_CHOICE_LINE, JUDGE_CHOICE_LINE + JUDGE_CHOICE_LINE.replace(
+        "/data/setup/judge, read_only: true, volume: {subpath: judge}",
+        "/data/setup/all, read_only: true"), "judge-choice"),
+    ("judge-choice-gone", JUDGE_CHOICE_LINE, "", "judge-choice"),
+    ("judge-choice-on-bphome-data-rule", JUDGE_CHOICE_LINE,
+     JUDGE_CHOICE_LINE.replace("subpath: judge", "subpath: setup"), "bphome-data"),
     # finding 1: a literal secret in a script
     ("qdrant-api-key-literal", 'api_key: "%s"', 'api_key: "hunter2hunter2"', "literal"),
     ("valkey-requirepass-literal", 'requirepass "%s"', 'requirepass "hunter2hunter2"', "literal"),
@@ -3094,10 +3230,32 @@ MUTANTS = [
     ("requests-host-bind", "  approval-requests: {}",
      "  approval-requests: {driver: local, driver_opts: {type: none, o: bind, device: /root}}",
      "volumes"),
-    ("front-leaves-agent", "    networks: [edge, internal, agent]\n",
-     "    networks: [edge, internal]\n", "outside"),
+    ("front-leaves-agent", "    networks: [edge, internal, agent]\n    # Caddy opens the port",
+     "    networks: [edge, internal]\n    # Caddy opens the port", "outside"),
     ("project-state-on-agent-beside-the-terminal", "    networks: [work]\n",
      "    networks: [work, agent]\n", "project-state"),
+    # Task 4.3 (spec M4, N15 a): the judge's route is the relay, for workspace, and opens
+    # nothing else: the relay lets in no other agent member, keeps its three networks, and
+    # egress never lets the relay in.
+    ("relay-allows-egress", 'BP_GATEWAY_ALLOW: "bphome,memory,memory-dashboard,workspace"',
+     'BP_GATEWAY_ALLOW: "bphome,memory,memory-dashboard,workspace,egress"', "judge-route"),
+    ("relay-allows-front", 'BP_GATEWAY_ALLOW: "bphome,memory,memory-dashboard,workspace"',
+     'BP_GATEWAY_ALLOW: "front,bphome,memory,memory-dashboard,workspace"', "judge-route"),
+    ("relay-drops-workspace", 'BP_GATEWAY_ALLOW: "bphome,memory,memory-dashboard,workspace"',
+     'BP_GATEWAY_ALLOW: "bphome,memory,memory-dashboard"', "judge-route"),
+    ("relay-leaves-agent", "    networks: [edge, internal, agent]\n    extra_hosts",
+     "    networks: [edge, internal]\n    extra_hosts", "judge-route"),
+    ("relay-joins-install", "    networks: [edge, internal, agent]\n    extra_hosts",
+     "    networks: [edge, internal, agent, install]\n    extra_hosts", "judge-route"),
+    ("relay-alias-on-agent", "    networks: [edge, internal, agent]\n    extra_hosts",
+     "    networks: {edge: {}, internal: {}, agent: {aliases: [egress]}}\n    extra_hosts",
+     "judge-route"),
+    ("workspace-joins-internal-for-the-judge", "    networks: [agent]\n",
+     "    networks: [agent, internal]\n", "judge-route"),
+    ("egress-allows-the-relay", 'BP_GATEWAY_ALLOW: "bphome,workspace,claude-install"',
+     'BP_GATEWAY_ALLOW: "bphome,workspace,claude-install,ollama-relay"', "judge-route"),
+    ("egress-allows-the-relay-egress-rule", 'BP_GATEWAY_ALLOW: "bphome,workspace,claude-install"',
+     'BP_GATEWAY_ALLOW: "bphome,workspace,claude-install,ollama-relay"', "egress"),
     # Process limits (owner ruling 2026-11-20): the two limits exactly, and no third one.
     ("workspace-pids-raised", "    pids_limit: 2048\n", "    pids_limit: 4096\n", "pids"),
     ("workspace-pids-removed", "    pids_limit: 2048\n", "", "pids"),

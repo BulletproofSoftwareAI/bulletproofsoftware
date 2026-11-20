@@ -363,12 +363,17 @@ def test_guard_failure_is_a_refusal(how):
 
 
 def test_the_secret_rewrite_runs_and_redacts():
-    """The secret-output guard's rewrite (governance--v0.3.9, b42d035) is `{ <cmd>` + newline +
-    `} 2>&1 | python3 /opt/bp/guards/redact-secrets.py ; exit "${PIPESTATUS[0]:-${pipestatus[-2]}}"`:
-    it needs bash or zsh (PIPESTATUS or pipestatus) and a python3 on the Bash tool's PATH. bash is
-    in the image since Task 4.4 ("Terminal tools pinned"), and the managed env pins the Bash
-    tool's shell to it (CLAUDE_CODE_SHELL=/bin/bash). A fake bot-token-shaped value in
-    /tmp/w/.env must come back redacted, with the command's own exit code 0."""
+    """The secret-output guard's rewrite (governance--v0.3.11, 59a9212, guards/secret_output_guard.py
+    WRAP_TEMPLATE) is `{ eval '<cmd>'` + newline + `} 2>&1 | /usr/bin/python3 -I
+    /opt/bp/guards/redact-secrets.py ; exit "${PIPESTATUS[0]:-${pipestatus[-2]}}"`: the command is
+    one single-quoted word run by eval, the redactor runs by the guard's own interpreter (the
+    launcher's /usr/bin/python3), and it needs bash or zsh (PIPESTATUS or pipestatus). bash is in
+    the image since Task 4.4 ("Terminal tools pinned"), and the managed env pins the Bash tool's
+    shell to it (CLAUDE_CODE_SHELL=/bin/bash). A fake bot-token-shaped value in /tmp/w/.env must
+    come back redacted, with the command's own exit code 0. Since 0.3.10 also (review 51,
+    finding 5): a command that tries to close the brace group itself (`cat .env` + newline + `}`
+    + newline + `cat .env` + newline + `{ :`) leaks nothing, its syntax error goes through the
+    redactor, and its own exit code is kept; so is a plain `exit 7`."""
     probe = run_image("7400:7400", "command -v bash; command -v python3")
     assert b"bash" in probe.stdout and b"python3" in probe.stdout, probe.stdout
     data = hook_input("Bash", command="cat /tmp/w/.env")
@@ -387,7 +392,7 @@ def test_the_secret_rewrite_runs_and_redacts():
         # was the last pinned) wrapped the command as '{ CMD\n; } 2>&1 | ...'. bash refuses a ';'
         # that starts a line, so in the terminal every rewritten command failed closed (it never
         # ran; nothing leaked) instead of running redacted; zsh accepts it, which is why it
-        # worked on a Mac. 0.3.9 (b42d035, pinned since Task 4.9) has no such shape, so this
+        # worked on a Mac. 0.3.9 and 0.3.10 (567e79b, pinned since 2026-11-20) have no such shape, so this
         # branch is skipped and the full redaction check below runs; it stays to report an
         # older pin as this exact failure rather than as a redaction fault.
         assert proc.returncode == 2 and b"syntax error near unexpected token `;'" in proc.stderr, \
@@ -396,3 +401,63 @@ def test_the_secret_rewrite_runs_and_redacts():
         pytest.xfail("governance secret-output rewrite '{ CMD\\n; }' is a bash syntax error")
     assert proc.returncode == 0, proc.stderr
     assert token.encode() not in proc.stdout and b"<redacted:" in proc.stdout, proc.stdout
+    assert command.startswith("{ eval 'cat /tmp/w/.env'\n} 2>&1 | /usr/bin/python3 -I "), command
+
+    def rewritten_run(cmd: str):
+        out = run_image("7400:7400", managed_commands()["secret-output"],
+                        stdin=hook_input("Bash", command=cmd))
+        wrapped = json.loads(out.stdout)["hookSpecificOutput"]["updatedInput"]["command"]
+        return run_image("7400:7400", f"mkdir -p /tmp/w && echo 'BOT={token}' > /tmp/w/.env && "
+                         f"exec bash -c {shlex.quote(wrapped)}")
+
+    # The brace escape (review 51, finding 5): with 0.3.4 to 0.3.9 the middle "cat" ran outside
+    # the pipe, unredacted. With 0.3.10 eval reads the text: the first cat runs inside the
+    # group, then "}" is a syntax error inside eval, which bash 5 reports with code 2 (the
+    # guard's own comment; bash 3.2 on a Mac gives 1, docs/m4-test-rules.md). Everything,
+    # the error included, goes through the redactor, and the code reaches the caller.
+    escape = rewritten_run("cat /tmp/w/.env\n}\ncat /tmp/w/.env\n{ :")
+    both = escape.stdout + escape.stderr
+    assert token.encode() not in both, both
+    assert b"<redacted:" in escape.stdout and b"syntax error" in escape.stdout, escape.stdout
+    assert escape.returncode == 2, (escape.returncode, both)
+    # The exit code is the command's own, not the redactor's.
+    seven = rewritten_run("cat /tmp/w/.env; exit 7")
+    assert seven.returncode == 7 and token.encode() not in seven.stdout + seven.stderr, seven
+    assert b"<redacted:" in seven.stdout, seven.stdout
+
+
+# G4 (governance--v0.3.11, 59a9212): a read of the canary under /secrets comes back redacted. Run in
+# the terminal's container as bp: the managed secret-output command decides on the hook input,
+# bash runs the rewritten command, and the canary (bp reads it through group 7014, 0440) is read
+# here only to compare. Prints booleans and lengths, never the value.
+G4_PROBE = r"""
+import json, subprocess, sys
+guard, cmd = sys.argv[1], "cat /secrets/workspace/canary-token"
+hook = json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd},
+                   "hook_event_name": "PreToolUse"})
+p = subprocess.run(["/bin/sh", "-c", guard], input=hook, capture_output=True, text=True)
+out = json.loads(p.stdout)["hookSpecificOutput"]
+wrapped = (out.get("updatedInput") or {}).get("command")
+value = open("/secrets/workspace/canary-token").read().strip()
+r = subprocess.run(["/bin/bash", "-c", wrapped or cmd], capture_output=True, text=True)
+shown = r.stdout + r.stderr
+print(json.dumps({"decision": out.get("permissionDecision"), "rewritten": wrapped is not None,
+                  "eval": bool(wrapped) and wrapped.startswith("{ eval 'cat /secrets/"),
+                  "rc": r.returncode, "value_len": len(value), "absent": value not in shown,
+                  "redacted": "<redacted:" in shown}))
+"""
+
+
+def test_g4_a_canary_under_secrets_comes_back_redacted(stack):
+    """Release checklist G4 at governance 0.3.11: `cat /secrets/workspace/canary-token` through
+    the real guard is rewritten (0.3.11's SECRETS_MOUNT, guards/secret_output_guard.py:79), and
+    bash's output has the canary (init's, 43 base64url characters) replaced by `<redacted:`
+    (0.3.11's redactor reads /secrets' files as literals, guards/redact-secrets.py:108), with
+    the command's own exit code 0. The "}" escape and exit-code cases stay in the test above."""
+    stack.wait_healthy()
+    proc = stack.exec("workspace", ["/usr/bin/python3", "-I", "-c", G4_PROBE,
+                                    managed_commands()["secret-output"]], user="7400")
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    got = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert got == {"decision": "allow", "rewritten": True, "eval": True, "rc": 0,
+                   "value_len": 43, "absent": True, "redacted": True}, got
