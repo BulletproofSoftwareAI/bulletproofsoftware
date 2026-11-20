@@ -117,6 +117,14 @@ def stored_address(store: Store) -> OllamaUrl | None:
         raise Unreadable from None
 
 
+def needed(count: int) -> str:
+    """The models the table names, as the light says them: one model since validation-gate's
+    judge became the user's pick (Marc's ruling, 2026-11-20), so "the model", and "the N
+    models" for a table of another size."""
+    return ("the model this release needs" if count == 1
+            else f"the {count} models this release needs")
+
+
 def _pull_fix(lacking: list[tuple[str, str, str]]) -> str:
     return ("On the machine that runs Ollama, run "
             + " and ".join(command for _component, _model, command in lacking))
@@ -144,12 +152,12 @@ def ollama_result(store: Store, check: Callable[[str], OllamaAnswer],
     if lacking:
         return Result(
             "amber",
-            f"{LIGHT}: degraded: Ollama at {target.display} answers, but lacks {len(lacking)} "
-            f"of the {len(required)} models this release needs: "
-            + ", ".join(model for _component, model, _command in lacking),
+            f"{LIGHT}: degraded: Ollama at {target.display} answers, but lacks "
+            + (needed(1) if len(required) == 1 else f"{len(lacking)} of {needed(len(required))}")
+            + ": " + ", ".join(model for _component, model, _command in lacking),
             _pull_fix(lacking))
-    return Result("green", f"{LIGHT}: ok: Ollama at {target.display} answers and has the "
-                           f"{len(required)} models this release needs")
+    return Result("green", f"{LIGHT}: ok: Ollama at {target.display} answers and has "
+                           f"{needed(len(required))}")
 
 
 def ollama_source(store: Store | None = None,
