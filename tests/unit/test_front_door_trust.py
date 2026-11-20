@@ -396,7 +396,8 @@ def test_docs_portal_token_wiring():
             assert "7015" not in [str(g) for g in spec.get("group_add") or ()], name
             assert not [m for m in secret_mounts(spec)
                         if (m.get("volume") or {}).get("subpath") == "docs-portal"], name
-        assert svc["bphome"]["group_add"] == ["7005"]
+        # 7400 is no secret group: bp's, for the governance hook's requests (Task 4.5).
+        assert svc["bphome"]["group_add"] == ["7005", "7400"]
         assert [(m["target"], m.get("read_only"), (m.get("volume") or {}).get("subpath"))
                 for m in secret_mounts(svc["bphome"])] == [("/secrets/bphome", True, "bphome")]
         assert [(m["target"], m.get("read_only"), (m.get("volume") or {}).get("subpath"))
