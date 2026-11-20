@@ -3461,6 +3461,8 @@ MUTANTS = [
      '    user: "0:0"\n    network_mode: none\n', "writers"),
     ("judge-dir-long-running-writers-rule",
      '-judge-dir\n    restart: "no"\n', '-judge-dir\n    restart: unless-stopped\n', "writers"),
+    ("judge-dir-long-running",
+     '-judge-dir\n    restart: "no"\n', '-judge-dir\n    restart: unless-stopped\n', "judge-dir"),
     ("judge-dir-gains-a-capability", '    user: "7108:7108"\n    network_mode: none\n',
      '    user: "7108:7108"\n    cap_add: [CHOWN]\n    network_mode: none\n', "judge-dir"),
     ("judge-dir-writable-root", '    user: "7108:7108"\n    network_mode: none\n',

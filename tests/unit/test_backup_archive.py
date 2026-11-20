@@ -1467,6 +1467,16 @@ def test_premade_is_the_init_image_s_judge_folder():
     in_image = {(p.split("/")[3], "/".join(p.split("/")[4:]), int(m, 8))
                 for p, _u, _g, m in made if p.count("/") > 3 and p.split("/")[3] in restored}
     assert premade == in_image == {("bphome-data", "judge", 0o750)}, (premade, made)
+    # Nothing else puts an entry inside a mount point (review premade, LOW 1): every path
+    # below /mnt/volumes/<volume>/ or /secrets/ that a non-comment line names is one of the
+    # parsed mkdir lines, whatever the command (mkdir -p, install -d, COPY), and the rootfs
+    # has no tree there.
+    code = "\n".join(line for line in dockerfile.splitlines() if not line.lstrip().startswith("#"))
+    named = set(re.findall(r"(/mnt/volumes/[A-Za-z0-9_.-]+/[^\s\\;&|]+|/secrets/[^\s\\;&|]+)",
+                           code))
+    assert named == {p for p, *_ in made}, (named, made)
+    rootfs = be.REPO_ROOT / "images" / "init" / "rootfs"
+    assert not (rootfs / "mnt").exists() and not (rootfs / "secrets").exists()
     owners = {r[0]: r[1:3] for r in (line.split() for line in (
         be.REPO_ROOT / "images/init/rootfs/opt/bp/etc/volume-owners").read_text().splitlines())
         if r and not r[0].startswith("#")}
