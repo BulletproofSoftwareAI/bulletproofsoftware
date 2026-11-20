@@ -516,3 +516,13 @@ Both reviews passed. Their Low findings are recorded here, at the top of the sta
 - **Low (pull request 49, tests).** The mutant `restore-workspace-drops-7400` is killed by the `RESTORE_GROUPS` equality alone. The writer loop is proven by the other mutant.
 - **Low (pull request 53, not confirmed).** Inside `workspace`, bp is a member of 7401, 7108 and 7014, so it can move a file in `/work` to one of those groups. restore-workspace does not hold them, so a restore refuses such a file. docs/backup.md and SECURITY.md already say so.
 - **Low (pull request 53).** The pre-upgrade backup leaves out `claude-config`, `workspace-home` and `approval-requests`. They are "not saved" rows, so no backup holds them. That is harmless while `lib/migrations/` has no step that rewrites them.
+
+### From the review of the follow-ups on the train-3 base (bfaf12c..99dd2e1)
+
+The review passed. These Low findings stay open:
+
+- **Low (docs).** The fingerprint walk runs as uid 7000, which is not in `work`'s group 7300, so almost everything the terminal writes in `/work` is outside the fingerprint. Neither docs/backup.md nor this file says so for the terminal.
+- **Low (docs).** The lists of what the fingerprint does not cover name only Postgres, Qdrant, the secrets and Valkey. They leave out `claude-config`, `workspace-home`, `approval-requests` and the other "not saved" volumes.
+- **Low.** In `bin/init`, the comment says no step inherits fd 9, but after `exec 9>>"$LOCK"` the second `stores_gate` and the `rebind` call start `$PYTHON` without `9>&-`. These calls run to completion one after another, so the lock still dies with its holder.
+- **Low (tests).** The egress exemption still keys on the name (`CREDENTIAL_FREE`) plus "no volumes". workspace and project-state are not exempt; both wait for init.
+- **Low, not run.** `test_go_back_while_the_stores_load_starts_nothing_on_the_data` has never run on the train's stack. With `workspace` and `claude-install` present, its check that only the expected services are running may need them in `NO_DATA`.
