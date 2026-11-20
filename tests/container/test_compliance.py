@@ -376,12 +376,14 @@ def test_gateway_refuses_a_container_not_in_its_allow_list(stack):
 
 # --- Task 3.4: trust between the front door and bpcd (docs/trust.md) -------------------------
 # Not built. bpcd v0.1.0.dev11's only proxy option, --trusted-proxy, trusts the client
-# address, not an identity (src/bpc/server/cli.py:234-236), so the plan is option 2: an
-# identity header from the front relay, added in compliance v0.1.0.dev12 and locked here.
-# The header's name is that release's; it is not chosen here. Skipped, not xfail: neither can
-# run before the release is locked.
+# address, not an identity (src/bpc/server/cli.py:234-236). Owner's rulings, 2026-11-20:
+# Q1, "Skip for release one": no compliance v0.1.0.dev12, so bpcd's identity header is out
+# of Task 3.4; Q2, "Not in release one": the front door routes neither bpcd's portal UI nor
+# the memory dashboard's UI in release one, and the home page's panels cover both. The
+# header's name is chosen when the portal is routed, not here. Skipped, not xfail: neither
+# can run in release one.
 
-TRUST_PENDING_COMPLIANCE = ("Task 3.4: needs compliance v0.1.0.dev12 with the identity header; "
+TRUST_PENDING_COMPLIANCE = ("Task 3.4: not routed in release one (owner's ruling 2026-11-20); "
                             "see docs/trust.md")
 
 

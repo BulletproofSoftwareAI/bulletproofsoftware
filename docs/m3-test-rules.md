@@ -683,3 +683,27 @@ on this branch.
 Six mutants of the shipped files (the constant, the set line removed, `setdefault`, the environment
 read with a fallback, the line moved after the import, the Caddyfile's strip) were also applied in
 place, outside the suite: each failed the base path test, and the files were restored.
+
+### Task 3.4, done for release one: bpcd and the memory dashboard not routed (branch `task/3.4-followups`, 2026-11-20)
+
+The owner's rulings of 2026-11-20: Q1, "Skip for release one": no compliance v0.1.0.dev12.
+bpcd's identity header is out of Task 3.4. Q2, "Not in release one": the front door routes
+neither the memory dashboard's UI nor bpcd's portal UI. Home's panels cover both. Routing, and
+sub-path support for the memory dashboard, go to release two. So the four scaffolding tests no
+longer wait for a release or a decision in release one; they stay skipped with the ruling as
+their reason, and still name no header. No image was built and no container test was run on
+this branch.
+
+#### Changed
+
+| Rule | Before | After | Why |
+|---|---|---|---|
+| `tests/container/test_compliance.py`: `test_compliance_reachable_after_home_login_without_second_login`, `test_compliance_rejects_forged_header_from_outside` (`TRUST_PENDING_COMPLIANCE`) | skipped, reason "Task 3.4: needs compliance v0.1.0.dev12 with the identity header; see docs/trust.md" | skipped, reason "Task 3.4: not routed in release one (owner's ruling 2026-11-20); see docs/trust.md" | Rulings Q1 and Q2. |
+| `tests/container/test_memory_dashboard.py`: `test_memory_dashboard_reachable_after_home_login_without_second_login`, `test_memory_dashboard_rejects_forged_header_from_outside` (`TRUST_PENDING_MEMORY`) | skipped, reason "Task 3.4: memory 1.1.22 is locked with its trusted-header mode off; routing the dashboard awaits the owner's decision; see docs/trust.md" | skipped, reason "Task 3.4: not routed in release one (owner's ruling 2026-11-20); see docs/trust.md" | Ruling Q2. |
+| `tests/unit/test_docs_portal_runtime.py::test_the_launcher_hands_the_app_the_caddyfile_s_prefix_as_a_constant` (`caddy_docs_prefix`) | counted only `reverse_proxy X {` lines at exactly three tabs | counts every `reverse_proxy` in the route, at any depth, with or without a `{` block (`^\t+reverse_proxy (\S+)`); the relay to `docs-portal:8180` must be the only one | PR 67 review 2, Low 3. |
+
+#### Added
+
+| Test | What it pins |
+|---|---|
+| `tests/unit/test_docs_portal_runtime.py::test_the_base_path_rule_fails_on_each_mutant[caddy-second-blockless-relay]` | a second relay with no `{` block, `reverse_proxy other:80`, after the strip and the relay to `docs-portal:8180`, is named by the rule ("strips None"). It survived the old three-tab, block-only count, since the strip still sits right before that relay. The mutant test now holds 11 mutants: the eight above, the two of PR 67 review 2, Low 4 (`caddy-strip-after-relay`, `caddy-other-upstream`), and this one. |

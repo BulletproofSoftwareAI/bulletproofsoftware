@@ -1,18 +1,34 @@
 # Trust between the front door and each service's own login (plan Task 3.4)
 
-First written 2026-11-17 as a record. Refreshed 2026-11-20 on branch
-`task/3.4-front-door-trust` (base `2ce8910`, main). All three release-one services are now
-in compose: compliance's bpcd, the memory dashboard and docs-portal. This branch builds the
-trust for docs-portal only. **It does not finish Task 3.4:** the rows for bpcd and the memory
-dashboard need releases of those repositories that are not locked yet. Line numbers are those
-of this branch.
+First written 2026-11-17 as a record. Refreshed 2026-11-20, last on branch
+`task/3.4-followups` (stacked on pull request 67). **Task 3.4 is done for release one.** All
+three release-one services are in compose: compliance's bpcd, the memory dashboard and
+docs-portal.
+
+- **docs-portal has front-door trust:** option 1, built (pull request 62; its links under the
+  prefix, docs-portal v0.2.7, pull request 67).
+- **bpcd's portal and the memory dashboard are not routed** in release one, by the owner's
+  ruling of 2026-11-20 (below), so release one has no second sign-in to remove for either.
+- **The memory dashboard's trusted-header mode is locked and off:** `components.lock` pins
+  memory v1.1.22, and the stack never turns its mode on (pull request 64).
+
+Line numbers are those of this branch.
+
+The owner's rulings of 2026-11-20 (relayed by the coordinating session):
+
+- Q1, "Skip for release one": no compliance v0.1.0.dev12. bpcd's identity header is out of
+  Task 3.4.
+- Q2, "Not in release one": the front door routes neither the memory dashboard's UI nor
+  bpcd's portal UI. Home's panels cover both. Routing, and sub-path support for the memory
+  dashboard, go to release two.
 
 The choice for docs-portal was made autonomously on 2026-11-20, ruled by the coordinating
 session, and accepted by the owner. The owner's rule TRUST HEADER GATE applies to every trust
 change: (1) a test that a forged header sent from outside the stack is refused, and (2) a
-separate security review. This branch carries (1) for docs-portal
+separate security review. docs-portal carries (1)
 (`tests/container/test_docs_portal.py::test_docs_portal_rejects_forged_header_from_outside`);
-the lane runs (2).
+the lane runs (2). When bpcd's portal or the memory dashboard is routed, in release two, that
+change needs both.
 
 Plan Task 3.4 gives three options per service, in this order:
 
@@ -25,15 +41,14 @@ Plan Task 3.4 gives three options per service, in this order:
 
 | Service (component, locked release) | Its own login today, with the evidence | Option | Built? |
 |---|---|---|---|
-| docs-portal (`docs-portal`, v0.2.7) | One shared token, sent as `Authorization: Bearer` or `X-Docs-Token`; a bearer header is read first; every path but `/healthz` is refused without it (its `app.py:211-242` at the locked commit `29ca728`; the same gate as v0.2.6's `app.py:81-112` at `07d36d1`). | **1, through the front door.** The token is docs-portal's existing header option; only the front door path ever holds it (below). v0.2.7 changes no part of the gate; it adds the base path the launcher sets, `DOCS_BASE_PATH=/api/docs-portal` (below). | **Yes, on this branch.** |
-| bpcd portal (`compliance`, v0.1.0.dev11) | Its only proxy option is `--trusted-proxy IP`, which takes the client *address* from `X-Forwarded-For` on that proxy's connections; it trusts an address, not an identity (`src/bpc/server/cli.py:234-236` at the locked commit `ff7c5f3`). | **2:** an identity header from the front relay, added in compliance v0.1.0.dev12, then locked here. | **No. Still to do.** Skipped scaffolding: `tests/container/test_compliance.py::test_compliance_reachable_after_home_login_without_second_login` and `::test_compliance_rejects_forged_header_from_outside`. |
-| memory dashboard (`memory`, v1.1.22) | Cookie login, and a trusted-header sign-in that is off unless `DASHBOARD_TRUSTED_HEADER_FILE` names its file: one auth middleware over every path but `/health`, `/login`, `/logout` (`packages/dashboard/app/main.py:601-695` at the locked commit `a87dbf0`; the mode's rules in `packages/dashboard/app/trusted_header.py`). In the stack the mode is off: neither the launcher nor compose sets `DASHBOARD_TRUSTED_HEADER_FILE` or `FORWARDED_ALLOW_IPS`, and uvicorn runs with `--no-proxy-headers` (`tests/unit/test_memory_dashboard_runtime.py::test_the_trusted_header_mode_stays_off_in_the_launcher_and_compose`). The front door routes none of its pages in release one (`compose.yaml:569`, `BP_GATEWAY_ALLOW: "bphome"`). | **2:** the trusted-header mode of memory v1.1.22, now locked; when the dashboard is routed, the front door's sign-in is the only one. | **No. Locked, mode off, not routed.** `components.lock` pins v1.1.22 (`a87dbf0`, coordinator ruling 2026-11-20). How the front door reaches the dashboard (not at all, its own loopback port, or path-prefix support upstream) is the owner's open decision, and the header's name is chosen with it. Skipped scaffolding: `tests/container/test_memory_dashboard.py::test_memory_dashboard_reachable_after_home_login_without_second_login` and `::test_memory_dashboard_rejects_forged_header_from_outside`. |
+| docs-portal (`docs-portal`, v0.2.7) | One shared token, sent as `Authorization: Bearer` or `X-Docs-Token`; a bearer header is read first; every path but `/healthz` is refused without it (its `app.py:211-242` at the locked commit `29ca728`; the same gate as v0.2.6's `app.py:81-112` at `07d36d1`). | **1, through the front door.** The token is docs-portal's existing header option; only the front door path ever holds it (below). v0.2.7 changes no part of the gate; it adds the base path the launcher sets, `DOCS_BASE_PATH=/api/docs-portal` (below). | **Yes** (pull request 62; its base path, pull request 67). |
+| bpcd portal (`compliance`, v0.1.0.dev11) | Its only proxy option is `--trusted-proxy IP`, which takes the client *address* from `X-Forwarded-For` on that proxy's connections; it trusts an address, not an identity (`src/bpc/server/cli.py:234-236` at the locked commit `ff7c5f3`). | **None in release one.** Owner's rulings Q1 and Q2, 2026-11-20: no compliance v0.1.0.dev12, so bpcd's identity header is out of Task 3.4, and the front door does not route bpcd's portal UI; home's panels cover it. When the portal is routed (release two), the plan's option 2: an identity header from the front relay, added in a compliance release, then locked here. | **No: portal not routed in release one; one sign-in when it is** (owner's ruling Q2, 2026-11-20). bpcd's two routed API paths ask `/auth/check` and then need bpcd's own token (below). Skipped scaffolding: `tests/container/test_compliance.py::test_compliance_reachable_after_home_login_without_second_login` and `::test_compliance_rejects_forged_header_from_outside`. |
+| memory dashboard (`memory`, v1.1.22) | Cookie login, and a trusted-header sign-in that is off unless `DASHBOARD_TRUSTED_HEADER_FILE` names its file: one auth middleware over every path but `/health`, `/login`, `/logout` (`packages/dashboard/app/main.py:601-695` at the locked commit `a87dbf0`; the mode's rules in `packages/dashboard/app/trusted_header.py`). In the stack the mode is off: neither the launcher nor compose sets `DASHBOARD_TRUSTED_HEADER_FILE` or `FORWARDED_ALLOW_IPS`, and uvicorn runs with `--no-proxy-headers` (`tests/unit/test_memory_dashboard_runtime.py::test_the_trusted_header_mode_stays_off_in_the_launcher_and_compose`). The front door routes none of its pages in release one (`compose.yaml:569`, `BP_GATEWAY_ALLOW: "bphome"`). | **None in release one.** Owner's ruling Q2, 2026-11-20: the front door does not route the dashboard's UI; home's Memory panel covers it. When it is routed (release two, with sub-path support for the dashboard), the plan's option 2: the trusted-header mode of memory v1.1.22, already locked, with the front door's sign-in the only one. | **No: portal not routed in release one; one sign-in when it is** (owner's ruling Q2, 2026-11-20). Locked, mode off: `components.lock` pins v1.1.22 (`a87dbf0`, coordinator ruling 2026-11-20). The header's name is chosen when the dashboard is routed. Skipped scaffolding: `tests/container/test_memory_dashboard.py::test_memory_dashboard_reachable_after_home_login_without_second_login` and `::test_memory_dashboard_rejects_forged_header_from_outside`. |
 
-The scaffolding tests are `pytest.mark.skip`, not xfail. compliance's reason is "Task 3.4:
-needs compliance v0.1.0.dev12 with the identity header; see docs/trust.md"; memory's, since
-the lock moved to v1.1.22, is "Task 3.4: memory 1.1.22 is locked with its trusted-header mode
-off; routing the dashboard awaits the owner's decision; see docs/trust.md". Neither names a
-header: each name is the component release's own, chosen when that service is wired.
+The scaffolding tests are `pytest.mark.skip`, not xfail. Since the owner's ruling, both
+reasons are "Task 3.4: not routed in release one (owner's ruling 2026-11-20); see
+docs/trust.md". Neither names a header: each name is the component release's own, chosen when
+that service is routed.
 
 The memory dashboard's trusted-header mode, as the locked v1.1.22 has it (checked at `a87dbf0`:
 `packages/dashboard/app/trusted_header.py`, `main.py:80-92`, `:262-283`, `:618-619`):
@@ -109,7 +124,7 @@ environment (`images/python-services/rootfs/opt/bp/libexec/docs-portal-serve`).
    never read from it; compose and the run script do not name it.
    `tests/unit/test_docs_portal_runtime.py::test_the_launcher_hands_the_app_the_caddyfile_s_prefix_as_a_constant`
    pins the value, that it equals the route's `uri strip_prefix`, and that four hostile start
-   values change nothing the app sees. `::test_the_base_path_rule_fails_on_each_mutant` holds 8
+   values change nothing the app sees. `::test_the_base_path_rule_fails_on_each_mutant` holds 11
    mutants. A link a document writes itself with an absolute path still leaves the prefix
    (`SECURITY.md`, "A document's own absolute links leave the `/api/docs-portal/` prefix").
 
@@ -150,8 +165,9 @@ repository's own proof.
 
 - **No client can send a header that only Caddy sets.** `request_header -X-Bp-*` is the first
   statement of the one `route` block (`Caddyfile:146`). Caddy then sets `X-Bp-Client-Ip`
-  itself on every request it sends to the home app. A trust header for bpcd or the memory
-  dashboard must also be removed before its route's question, as docs-portal's two are.
+  itself on every request it sends to the home app. When bpcd's portal or the memory dashboard
+  is routed (release two), its trust header must also be removed before its route's question,
+  as docs-portal's two are.
 - **`/auth/*` is not routable from outside.** `@auth path /auth/*` answers 404 in Caddy
   (`Caddyfile:160`); the home app answers `/auth/check`, `/auth/ready` and `/auth/docs-portal`
   only as Caddy's `forward_auth` sub-requests. Container test
@@ -164,10 +180,12 @@ repository's own proof.
 
 ## What does not hold, and must not be assumed
 
-- **bpcd and the memory dashboard have no front-door trust.** bpcd's two routed paths ask
+- **bpcd's portal and the memory dashboard are not routed in release one, by the owner's
+  ruling (Q2, 2026-11-20), so neither has front-door trust.** bpcd's two routed paths ask
   `/auth/check` and then need bpcd's own token; its portal is not routed. The memory dashboard
-  is not routed at all. Until their releases are locked, each link leads to that service's own
-  login or to the home app's "not in this frame yet" page.
+  is not routed at all. Home's panels cover both; each link leads to that service's own login
+  or to the home app's "Not in this frame yet" page. Routing them, and with it their trust,
+  is release two.
 - **The session gate does not cover every routed path.** Routed without a session: `/healthz`
   and `/static/*`, `/setup`, `/login`, `/logout` (the home app checks each post itself),
   `/healthz/front`, and the two token-only service APIs, `/api/event-router/*` and the keyed
@@ -176,6 +194,7 @@ repository's own proof.
   `/api/runtime-security/*`, `/api/metrics-engine/*` and compliance's two paths ask
   `/auth/check` and then need the service's own token; `/api/docs-portal/*` asks
   `/auth/docs-portal` and needs nothing more.
-- **No identity header exists yet.** `/auth/check` answers 204 with no identity, and docs-portal's
-  token says only "the front door sent this", not who is signed in. The first identity header
-  comes with compliance v0.1.0.dev12 or memory v1.1.22.
+- **No identity header exists in release one.** `/auth/check` answers 204 with no identity, and
+  docs-portal's token says only "the front door sent this", not who is signed in. Memory
+  v1.1.22's trusted header stays off, and compliance v0.1.0.dev12 is skipped (owner's ruling
+  Q1, 2026-11-20); the first identity header comes when a portal is routed, in release two.

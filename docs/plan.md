@@ -982,6 +982,27 @@ For each of the bpcd portal, the memory dashboard, the economics dashboard, docs
 > review 2's Low 4; a document's own absolute links still leave the prefix (`SECURITY.md`).
 > The container test that follows the links is written and compiled, not run on this branch.
 
+> **Note, 2026-11-20 (as built; branch `task/3.4-followups`, stacked on
+> `task/3.4-docs-portal-0.2.7`; `docs/trust.md`). Task 3.4 is done for release one.** The
+> owner's rulings of 2026-11-20:
+> - Q1, "Skip for release one": no compliance v0.1.0.dev12. bpcd's identity header is out of
+>   Task 3.4.
+> - Q2, "Not in release one": the front door routes neither the memory dashboard's UI nor
+>   bpcd's portal UI. Home's panels cover both. Routing, and sub-path support for the memory
+>   dashboard, go to release two.
+>
+> So: (1) docs-portal has front-door trust, option 1, **built** (pull request #62, docs-portal
+> trust; pull request #67, the docs-portal v0.2.7 pin and its links under `/api/docs-portal`).
+> (2) bpcd and (3) the memory dashboard are **not routed in release one**, by the rulings; in
+> `docs/trust.md` each row reads "portal not routed in release one; one sign-in when it is".
+> Pull request #64 locks memory v1.1.22 with its trusted-header mode **off**. The four skipped
+> scaffolding tests of (2) and (3) stay `pytest.mark.skip`, name no header, and give the reason
+> "Task 3.4: not routed in release one (owner's ruling 2026-11-20); see docs/trust.md". This
+> branch's pull request (stacked on #67) records the close and makes the base path rule count
+> every `reverse_proxy` in the docs-portal route (PR 67 review 2, Low 3). Routing bpcd's portal
+> and the memory dashboard, each with its trust and the owner's TRUST HEADER GATE, is release
+> two.
+
 ### Task 3.5: Health lights
 
 - `bphome.health.collect() -> list[Light]`, where each `Light` has `name`, `state` (green, amber or red) and `reason`. It runs every `data/check` with a 5 s timeout. Ollama gets its own light.

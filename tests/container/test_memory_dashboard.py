@@ -418,12 +418,14 @@ def test_the_ollama_relay_is_off_by_default(stack):
 # in that mode password login and cookies are refused; with it on, FORWARDED_ALLOW_IPS in the
 # environment refuses the start, and uvicorn runs with --no-proxy-headers. In the stack the mode
 # is OFF (tests/unit/test_memory_dashboard_runtime.py pins it) and the front door routes none of
-# the dashboard's pages. How it is routed (not at all, its own loopback port, or path-prefix
-# support upstream) is the owner's open decision; the header's name is chosen with it, not
-# here. Skipped, not xfail: neither can run before then.
+# the dashboard's pages. Owner's ruling, 2026-11-20 (Q2, "Not in release one"): the front door
+# routes neither the memory dashboard's UI nor bpcd's portal UI in release one; the home
+# page's panels cover both. Routing, and sub-path support for the dashboard, go to release
+# two; the header's name is chosen then, not here. Skipped, not xfail: neither can run before
+# then.
 
-TRUST_PENDING_MEMORY = ("Task 3.4: memory 1.1.22 is locked with its trusted-header mode off; "
-                        "routing the dashboard awaits the owner's decision; see docs/trust.md")
+TRUST_PENDING_MEMORY = ("Task 3.4: not routed in release one (owner's ruling 2026-11-20); "
+                        "see docs/trust.md")
 
 
 @pytest.mark.skip(reason=TRUST_PENDING_MEMORY)
