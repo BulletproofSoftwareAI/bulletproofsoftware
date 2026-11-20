@@ -52,8 +52,9 @@ Claude Code from the claude-install one-shot) drives the install through Claude 
 sign-in. PreToolUse fires only on a tool call a model asks for (S0 facts, claim 10), so it
 fails with that finding if Claude Code needs a sign-in first: open call 2, and then the row
 is Task 4.6's. It does (train 1's run, 2026-11-20: "Not logged in · Please run /login"), so it
-is also marked signin: a merge train's suite leaves it out and Task 4.6's signed-in run
-(docs/release-checklist.md row 4.1) runs it; it still never skips.
+is also marked signin: a merge train's suite leaves it out. No automated run signs in inside
+this test's own stack, so it fails by design until a signed-in fixture exists; its claim is
+covered by hand in Task 4.6 (docs/release-checklist.md row 4.1). It still never skips.
 
 Written by Task 4.9 step 2's builder and changed to the released behaviour in step 3; NOT run
 by either (the container suite was not theirs to run).
