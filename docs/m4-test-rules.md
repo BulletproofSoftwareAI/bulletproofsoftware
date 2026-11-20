@@ -2713,9 +2713,12 @@ service reads or accepts it; Task 4.6 row G4 uses it.
   `sleep` until fork fails: EAGAIN, "Resource temporarily unavailable", `pids.max` 2048, at
   least 2048 - 64 children. For the whole 30 s hold at the limit, `/healthz` is the healthy test
   stack's answer (`healthz_problem`), every other service is up (`stack_problems`) and the
-  terminal's container still runs, with no window unchecked longer than 3 times the measured
-  check plus the 3 s line wait (at least 12 s, at most 20 s); the failure message gives every
-  gap and every check's duration. The loop then frees 64 slots and the test kills its whole
+  terminal's container still runs, with no window unchecked longer than 12 s and at least
+  ceil(30 / 12) + 1 = 4 checks in the hold; a stack whose timed check needs more (3 times the
+  check plus the 3 s line wait over 12 s) fails at once as too slow to prove the hold, and the
+  window is never widened; the failure message gives every gap and every check's duration. A
+  loop that cannot find the pids files prints an ERROR line at once, and the host fails on it
+  (or on the loop's output ending) without waiting. The loop then frees 64 slots and the test kills its whole
   process group from a second exec (the loop's exec exits 137); none of its processes is left
   and `pids.current` is back to at most 64; then the whole stack is healthy again
   (`wait_healthy`) and no container restarted (StartedAt and RestartCount unchanged). Bounded:

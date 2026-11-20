@@ -15,9 +15,10 @@ The pids files are the container's own cgroup's (PIDS_DIR): cgroup v2 (cgroup.co
 /sys/fs/cgroup, else /sys/fs/cgroup/pids.max itself (a private cgroup namespace). The test first
 fails, naming what it looked for, when there is none.
 
-The hold's checks are timed: one check (/healthz, then `docker compose ps`) is measured before
-the loop starts, and the longest window the hold may go unchecked is derived from it (gap_limit),
-so a slow but correct stack is not a failure, and no part of the hold goes unchecked longer.
+The hold's checks are timed: no part of the hold goes unchecked longer than GAP_MAX_S (12 s),
+and at least MIN_CHECKS checks fall in it. One check (/healthz, then `docker compose ps`) is
+timed before the loop starts; a stack too slow for that bound fails at once with that reason,
+and the bound is never widened.
 
 Every step is bounded: the loop forks for at most FORK_S and to at most CAP children, holds for
 HOLD_S, then waits at most WAIT_S for the test's kill before it kills its own children and exits
@@ -58,19 +59,20 @@ HTTP_S = 10
 # Between checks the test waits up to LINE_WAIT_S for the loop's next line.
 LINE_WAIT_S = 3
 # The longest the hold may go unchecked (from the LIMIT line to the first check, between two
-# checks, from the last check to the ROOM line): 3 times one check as measured before the loop
-# starts, plus the line wait, at least GAP_MIN_S and at most GAP_MAX_S, which is well under the
-# hold, so the hold always has a check inside it.
-GAP_MIN_S = 12
-GAP_MAX_S = 20
+# checks, from the last check to the ROOM line): GAP_MAX_S, never more (round 2's bound, 40%
+# of the hold). One check is timed before the loop starts; a stack whose check needs more than
+# that (3 times the check plus the line wait) fails early as too slow to prove the hold, and the
+# window is never widened. At least MIN_CHECKS checks fall in the hold.
+GAP_MAX_S = 12
+MIN_CHECKS = -(-HOLD_S // GAP_MAX_S) + 1
 
 
-def gap_limit(check_s: float) -> float:
-    return min(GAP_MAX_S, max(GAP_MIN_S, 3 * check_s + LINE_WAIT_S))
+def needed_gap(check_s: float) -> float:
+    return 3 * check_s + LINE_WAIT_S
+
+
 SLEEP_S = FORK_S + HOLD_S + WAIT_S + 60
 
-# argv: hold_s wait_s room cap sleep_s. Prints "LIMIT <json>" when fork fails (or CAP is
-# reached), "ROOM <json>" after freeing ROOM slots, and "UNKILLED" if the test never killed it.
 # The container's own cgroup directory for the pids files, or None and what was looked for.
 PIDS_DIR = r"""
 def pids_dir():
@@ -91,10 +93,19 @@ def pids_dir():
     return None, f"neither {own}/pids.max nor {root}/pids.max exists (0::{path})"
 """
 
+# argv: hold_s wait_s room cap sleep_s. Prints "LIMIT <json>" when fork fails (or CAP is
+# reached), "ROOM <json>" after freeing ROOM slots, and "UNKILLED" if the test never killed it;
+# "ERROR <why>" at once, before any fork, when it cannot find the pids files.
 LOOP = r"""
 import errno, json, os, signal, sys, time
 """ + PIDS_DIR + r"""
-PIDS, _ = pids_dir()
+try:
+    PIDS, why = pids_dir()
+except Exception as e:
+    PIDS, why = None, f"pids_dir failed: {type(e).__name__}: {e}"
+if PIDS is None:
+    print("ERROR " + why, flush=True)
+    sys.exit(5)
 hold_s, wait_s, room, cap, sleep_s = (float(sys.argv[1]), float(sys.argv[2]), int(sys.argv[3]),
                                       int(sys.argv[4]), sys.argv[5])
 SLEEP = next(p for p in ("/usr/bin/sleep", "/bin/sleep") if os.access(p, os.X_OK))
@@ -244,7 +255,10 @@ def test_fork_loop_in_the_terminal_stops_at_the_limit(stack):
     started_check = time.monotonic()
     assert others_up(stack, config) == []
     check_s = time.monotonic() - started_check
-    allowed = gap_limit(check_s)
+    assert needed_gap(check_s) <= GAP_MAX_S, (
+        f"stack too slow to prove the hold: one check took {check_s:.1f} s, so it needs "
+        f"windows of {needed_gap(check_s):.1f} s, more than the {GAP_MAX_S} s allowed")
+    allowed = GAP_MAX_S
     names = containers(stack)
     before = started(names)
 
@@ -264,6 +278,7 @@ def test_fork_loop_in_the_terminal_stops_at_the_limit(stack):
     def read() -> None:
         for line in proc.stdout:
             lines.put(line.rstrip("\n"))
+        lines.put(None)  # the loop's output ended: the host stops waiting at once
 
     reader = threading.Thread(target=read, daemon=True)
     reader.start()
@@ -271,6 +286,8 @@ def test_fork_loop_in_the_terminal_stops_at_the_limit(stack):
     try:
         line = next_line(lines, FORK_S + 60)
         at_limit = time.monotonic()
+        assert line is not None, f"the loop ended without a LIMIT line: {said()}"
+        assert not line.startswith("ERROR "), (line, said())
         assert line.startswith("LIMIT "), (line, said())
         report = json.loads(line[len("LIMIT "):])
         assert report["errno"] == "EAGAIN", report
@@ -279,8 +296,7 @@ def test_fork_loop_in_the_terminal_stops_at_the_limit(stack):
         assert LIMIT - BASELINE_MAX <= report["forked"] < LIMIT, report
 
         # During the loop: the container stays at its limit for HOLD_S, and every part of the
-        # hold is checked: no window longer than `allowed` (gap_limit of the measured check)
-        # goes without a passing check.
+        # hold is checked: no window longer than GAP_MAX_S goes without a passing check.
         checked, took = [at_limit], []
         room = None
         while room is None:
@@ -295,10 +311,12 @@ def test_fork_loop_in_the_terminal_stops_at_the_limit(stack):
                 pass
         checked.append(time.monotonic())
         gaps = [round(b - a, 1) for a, b in zip(checked, checked[1:])]
-        timing = (f"gaps {gaps} s, each check took {took} s, allowed {allowed:.1f} s "
-                  f"(the check before the loop took {check_s:.1f} s)")
+        timing = (f"gaps {gaps} s, each check took {took} s, allowed {allowed} s, at least "
+                  f"{MIN_CHECKS} checks (the check before the loop took {check_s:.1f} s)")
         assert checked[-1] - at_limit >= HOLD_S - 1, f"the hold ended early: {timing}"
-        assert took and max(gaps) <= allowed, f"a part of the hold went unchecked: {timing}"
+        assert len(took) >= MIN_CHECKS, f"too few checks in the hold: {timing}"
+        assert max(gaps) <= allowed, f"a part of the hold went unchecked: {timing}"
+        assert room is not None, f"the loop ended without a ROOM line: {said()}"
         assert room.startswith("ROOM "), room
 
         # The loop is killed: its whole process group, from a second exec as bp.
