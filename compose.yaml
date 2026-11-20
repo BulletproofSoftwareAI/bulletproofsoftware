@@ -1218,7 +1218,9 @@ services:
       - {type: volume, source: state, read_only: true, target: /state}
 
   # One restore-<service> per saved row, each as its volume's uid with the volume at init's
-  # own mount point (so an empty volume takes the owner volume-owners gives it). Each
+  # own mount point (so an empty volume takes the owner volume-owners gives it, and, for
+  # bphome-data, the init image's empty judge/, which restore.py's PREMADE counts as fresh
+  # and removes before the archive's own goes in). Each
   # checks that its volume is fresh, and none writes until all have (lib/bpbackup/
   # restore.py). These are the only containers besides a volume's own service that mount
   # it read-write (docs/backup.md, "Test rules that changed").
