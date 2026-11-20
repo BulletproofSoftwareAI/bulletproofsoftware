@@ -2705,18 +2705,25 @@ service reads or accepts it; Task 4.6 row G4 uses it.
   the shipped row: init's uid, the group, 0440, 43 base64url characters, at least 12; never in
   the output; kept byte for byte on a rerun; made again, with a new value, once removed).
 - `tests/container/test_pids_limit.py::test_fork_loop_in_the_terminal_stops_at_the_limit`
-  (**not run**): as bp in workspace, a loop forks children that exec `sleep` until fork
-  fails: EAGAIN, "Resource temporarily unavailable", `pids.max` 2048, at least 2048 - 64
-  children; for the 30 s hold at the limit, every 3 s, `/healthz` is the healthy test stack's
-  answer (`healthz_problem`), every other service is up (`stack_problems`) and the terminal's
-  container still runs; the loop then frees 64 slots and the test kills its whole process
-  group from a second exec (the loop's exec exits 137); none of its processes is left and
-  `pids.current` is back to at most 64; then the whole stack is healthy again
+  (**not run**): it first finds the pids files of the workspace container's own cgroup
+  (cgroup v2's `cgroup.controllers`, the `0::` line of `/proc/self/cgroup`, then `pids.max`
+  in that cgroup's directory or at `/sys/fs/cgroup`) and fails, naming what it looked for,
+  when there are none; it times one check (`/healthz` with the harness's 10 s, then
+  `docker compose ps`) before the loop. As bp in workspace, a loop forks children that exec
+  `sleep` until fork fails: EAGAIN, "Resource temporarily unavailable", `pids.max` 2048, at
+  least 2048 - 64 children. For the whole 30 s hold at the limit, `/healthz` is the healthy test
+  stack's answer (`healthz_problem`), every other service is up (`stack_problems`) and the
+  terminal's container still runs, with no window unchecked longer than 3 times the measured
+  check plus the 3 s line wait (at least 12 s, at most 20 s); the failure message gives every
+  gap and every check's duration. The loop then frees 64 slots and the test kills its whole
+  process group from a second exec (the loop's exec exits 137); none of its processes is left
+  and `pids.current` is back to at most 64; then the whole stack is healthy again
   (`wait_healthy`) and no container restarted (StartedAt and RestartCount unchanged). Bounded:
   the loop forks for at most 120 s and to at most 2304 children, waits at most 120 s for the
   kill and then kills its own children, and each child's sleep ends by itself; the host waits
-  for each line with a timeout and kills its client in a `finally`. A test stack scales
-  claude-install to 0, so only the terminal's limit is exercised.
+  for each line with a timeout and, on a failure path, kills the loop's group inside the
+  container (20 s), then its client; the client's stderr goes to a temporary file. A test
+  stack scales claude-install to 0, so only the terminal's limit is exercised.
 - `tests/container/test_workspace_privilege.py::test_bp_sees_the_canary` (**not run**): as
   bp, `/secrets/workspace/canary-token` is a regular file, 7000:7014, 0440, at least 12
   characters; only the length leaves the container.
