@@ -20,7 +20,7 @@ Every key comes from S0 facts claim 2, with that claim's corrections:
 - auto-update, telemetry, error reporting and non-essential traffic have no settings key: they
   are environment variables in the managed `env` block, as is the egress proxy address;
 - the managed hooks are slice S6's (Task 4.8, open call N4, option a): governance's three
-  PreToolUse guards, each started by one constant command through the root-owned launcher
+  PreToolUse guards, and since Task 4.9 its install gate as a fourth, each started by one constant command through the root-owned launcher
   /opt/bp/libexec/bp-guard-run, each with "onFailure": "block" (claim 12: a hook fails open
   unless that is set; it needs 2.1.295, the pin is 2.1.317). S6 also pins in `env` what reaches
   the hook's shell and loader before the launcher clears the environment. The hooks lock
@@ -80,13 +80,15 @@ NOT_SET = {"allowManagedHooksOnly"}
 # disableAllHooks must never be present: in the managed file it turns off the managed guards.
 NEVER = {"disableAllHooks"}
 
-# Slice S6: governance's guards at governance--v0.3.7 (unchanged since v0.3.6), by the launcher's names, with the event
+# Slice S6: governance's guards at governance--v0.3.8 (the first three unchanged since v0.3.6;
+# Task 4.9 adds the install gate), by the launcher's names, with the event
 # and matcher governance's guards/README.md documents for each (build/managed_guards.py checks
 # the matchers against the staged README in the image build).
 GUARD_HOOKS = (
     ("destructive-action", "destructive_action_guard.py", ""),
     ("credential-write", "credential_write_guard.py", "Write|Edit|MultiEdit|NotebookEdit"),
     ("secret-output", "secret_output_guard.py", "Bash"),
+    ("install-gate", "install_gate_guard.py", "Bash"),
 )
 LAUNCHER = "/opt/bp/libexec/bp-guard-run"
 GUARD_COMMAND = ("/usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I -S -B "
@@ -491,7 +493,7 @@ def test_the_hooks_lock_is_not_set(settings):
 
 
 def test_the_guards_are_registered_exactly(settings):
-    """`hooks` holds one event, PreToolUse (the event governance documents for all three guards
+    """`hooks` holds one event, PreToolUse (the event governance documents for all four guards
     and S0 facts claims 10 and 12 name), with one entry per guard, in GUARD_HOOKS' order: the
     matcher governance's README gives it and one command hook. Each hook has exactly the fields
     `type`, `command`, `timeout` and `onFailure` (claim 12, and the command-hook field table of

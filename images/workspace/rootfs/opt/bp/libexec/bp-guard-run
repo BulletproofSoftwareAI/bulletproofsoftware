@@ -2,7 +2,7 @@
 """bp-guard-run: run one of governance's guards for Claude Code, closed on every failure
 (Task 4.8, M4 slice S6; spec open call N4, option a).
 
-Claude Code's managed settings (/etc/claude-code/managed-settings.json) register three
+Claude Code's managed settings (/etc/claude-code/managed-settings.json) register four
 PreToolUse hooks, one per guard, each with exactly this command (no `$`, no variable):
 
   /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I -S -B \
@@ -31,8 +31,8 @@ What it does, for one hook call:
      guard as a module and calls its main() without the guard's own `if __name__ ==
      "__main__"` catch-all, so an exception in a guard is an exit 1 here instead of the silent
      allow it is when the guard runs alone;
-  5. relays the guard's answer: exit 0 with nothing on stdout is "no decision" (two of the
-     three guards allow that way); exit 0 with one JSON object on stdout is relayed byte for
+  5. relays the guard's answer: exit 0 with nothing on stdout is "no decision" (three of the
+     four guards allow that way); exit 0 with one JSON object on stdout is relayed byte for
      byte (a deny, or an allow, or the secret-output guard's rewritten command). Anything else
      (output that is not one JSON object or is too large, any other exit status, a signal, a
      timeout, a guard that cannot start) is a refusal.
@@ -44,10 +44,12 @@ content, is never printed. When a guard itself exits 2 its own stderr is the rea
 MAX_REASON_CHARS. A failure of this program before it can answer (the interpreter missing, the
 program missing) is a hook that cannot start, which "onFailure": "block" turns into a refusal.
 
-Guards at governance--v0.3.8 (guards/README.md; the three guards unchanged since v0.3.6): destructive-action, matcher "" (every tool);
-credential-write, Write|Edit|MultiEdit|NotebookEdit; secret-output, Bash. Each is standard
-library Python; secret-output needs redact-secrets.py beside it, destructive-action uses
-text_masking.py beside it.
+Guards at governance--v0.3.9 (guards/README.md; destructive-action and credential-write unchanged since v0.3.6, secret-output changed in v0.3.9, install-gate unchanged since v0.3.8): destructive-action, matcher "" (every tool);
+credential-write, Write|Edit|MultiEdit|NotebookEdit; secret-output, Bash; install-gate, Bash
+(Task 4.9). Each is standard library Python; secret-output needs redact-secrets.py beside it,
+destructive-action uses text_masking.py beside it, and install-gate loads web_approval.py from
+its own directory (the approver its refusals go to). The install gate keeps its own time budget
+(15 s, 8 s per registry request) inside TIMEOUT_S, and has no override token to refuse.
 """
 
 import dataclasses
@@ -67,6 +69,7 @@ GUARDS = {
     "destructive-action": "destructive_action_guard.py",
     "credential-write": "credential_write_guard.py",
     "secret-output": "secret_output_guard.py",
+    "install-gate": "install_gate_guard.py",
 }
 GUARD_ENV = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
 # Tokens in a Bash command that make a guard let the command through, refused before the guard

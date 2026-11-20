@@ -209,16 +209,17 @@ The terminal runs Claude Code as `bp` in `bulletproofsoftware-workspace`, and th
 **The terminal reaches the internet through egress.**
 
 - File: `compose.yaml` (`workspace` on `agent`, egress's `BP_GATEWAY_ALLOW`).
-- The limit: anything run in the terminal can open tunnels to the names on egress's allow-list (`images/python-services/rootfs/opt/bp/etc/egress/allow`: Claude Code's and Anthropic's hosts), with whatever `/work` holds.
-- Why accepted: Claude Code needs those hosts; the list is egress's (Task 4.10), not the terminal's.
+- The limit: anything run in the terminal can open tunnels to the names on egress's allow-list (`images/python-services/rootfs/opt/bp/etc/egress/allow`: Claude Code's and Anthropic's hosts, and since Task 4.9 `pypi.org`, the install gate's registry), with whatever `/work` holds. The allow-list is one list for all of egress's peers (`BP_GATEWAY_ALLOW` of egress in `compose.yaml`: bphome, workspace and claude-install), so `pypi.org` is reachable from bphome and claude-install too; nothing else was added for them.
+- Why accepted: Claude Code needs those hosts, and the install gate needs PyPI's JSON API (package files come from `files.pythonhosted.org`, which is not listed); the list is egress's (Task 4.10), not the terminal's.
 - What would close it: per-destination rules in egress, out of this slice.
 
-**A command the secret-output guard rewrites does not run in the terminal.**
+**A command the secret-output guard rewrites does not run in the terminal (resolved by governance 0.3.9, Task 4.9).**
 
-- File: governance's `guards/secret_output_guard.py` (pinned in `components.lock`: 45de049, v0.3.8; the same since 0.3.4), line 198; `tests/container/test_workspace_guards.py::test_the_secret_rewrite_runs_and_redacts`.
-- The limit: the guard wraps a command that may print a secret as `{ CMD` + newline + `; } 2>&1 | python3 …redact-secrets.py ; exit "${PIPESTATUS[0]}"`. bash refuses a `;` at the start of a line ("syntax error near unexpected token `;'", bash 3.2 and 5.3), and the terminal's Bash tool runs bash, so such a command fails with that error instead of running with its output redacted. zsh accepts the shape, which is why it works on a Mac. Found by container suite m38-s44 (2026-11-20).
-- Why accepted for now: it fails closed. The command never runs, so nothing is printed and nothing leaks. The test checks that exact failure (and that the value is not in the output) and is reported as an expected failure while the pinned guard has the shape; once the pin moves to a guard without it, the full redaction check runs again.
-- What would close it: a governance release whose rewrite is `{ CMD` + newline + `} 2>&1 | …` (lane 5's repository), pinned in `components.lock`. Governance 0.3.9 has it and supports bash and zsh only, so the managed `env` pins the Bash tool's shell, `CLAUDE_CODE_SHELL=/bin/bash` (the image's bash 5.3; `/bin/sh` here is busybox ash), instead of leaving it to auto-detection. That the Bash tool then runs `/bin/bash` is documented behaviour, proved live only at Task 4.6 row G8 (it needs a signed-in Claude Code).
+- File: governance's `guards/secret_output_guard.py` (pinned in `components.lock`: b42d035, v0.3.9; 45de049, v0.3.8, until 2026-11-20), `WRAP_TEMPLATE`, line 51; `tests/container/test_workspace_guards.py::test_the_secret_rewrite_runs_and_redacts`.
+- The limit, as it was (0.3.4 to 0.3.8): the guard wrapped a command that may print a secret as `{ CMD` + newline + `; } 2>&1 | python3 …redact-secrets.py ; exit "${PIPESTATUS[0]}"`. bash refuses a `;` at the start of a line ("syntax error near unexpected token `;'", bash 3.2 and 5.3), and the terminal's Bash tool runs bash, so such a command failed with that error instead of running with its output redacted. zsh accepts the shape, which is why it worked on a Mac. Found by container suite m38-s44 (2026-11-20).
+- Why it was accepted until then: it failed closed. The command never ran, so nothing was printed and nothing leaked. The test checked that exact failure (and that the value is not in the output) and reported it as an expected failure while the pinned guard had the shape.
+- How it is resolved: governance 0.3.9 (tag governance--v0.3.9, commit b42d035; marketplace d733bf9) rewrites the command as `{ CMD` + newline + `} 2>&1 | python3 …redact-secrets.py ; exit "${PIPESTATUS[0]:-${pipestatus[-2]}}"`, and it is pinned in `components.lock`. 0.3.9 supports bash and zsh only (a POSIX sh runs the command and the redactor, then fails at the `exit` with "Bad substitution", after the redacted output), so the managed `env` pins the Bash tool's shell, `CLAUDE_CODE_SHELL=/bin/bash` (the image's bash 5.3; `/bin/sh` here is busybox ash), instead of leaving it to auto-detection. The test's `"\n;"` branch now applies only to an older pin: with 0.3.9 it runs the full redaction check (exit 0, the value replaced by `<redacted:…>`); written, not yet run in a container. The staged guard's rewrite, run offline with the Mac's `/bin/bash` 3.2, exits 0 with the value redacted (docs/m4-test-rules.md, "Governance 0.3.9").
+- The live check: that the Bash tool then runs `/bin/bash` is documented behaviour, proved live only at Task 4.6 row G8 (it needs a signed-in Claude Code); row G8 is the live check of this fix.
 
 ### Low findings the reviews of Task 4.4 left open
 
@@ -242,7 +243,7 @@ The three reviews of Task 4.4 (slices S8 and S9 and the pinned terminal tools, 2
 **Whatever is in `/secrets/workspace` is the agent's to read and to print.**
 
 - File: `compose.yaml` (`workspace`, `/secrets/workspace`); `images/init/rootfs/opt/bp/etc/secret-dirs`, `shared-secrets`.
-- The limit: the directory is `bp`'s by design, so a token copied there can be read, printed or sent through egress by anything run in the terminal. Governance's secret-output guard (v0.3.7, unchanged from v0.3.6 there) does not match that path (`docs/release-checklist.md`, row G4). In release one the directory is empty.
+- The limit: the directory is `bp`'s by design, so a token copied there can be read, printed or sent through egress by anything run in the terminal. Governance's secret-output guard (v0.3.9; its matching unchanged from v0.3.6, only its rewrite changed in v0.3.9) does not match that path (`docs/release-checklist.md`, row G4). In release one the directory is empty.
 - Why accepted: a token there is the agent's own, scoped to what the agent may do; nothing else is copied there.
 - What would close it: each token's scope test (`tests/container/test_workspace_privilege.py`, `test_workspace_tokens_are_scoped`), required with the row that adds it, keeps the damage to that scope; a guard rule for the path would stop the printing.
 
@@ -266,3 +267,28 @@ The three reviews of Task 4.4 (slices S8 and S9 and the pinned terminal tools, 2
 - The limit: the mode is compared after the trailing `+` (an ACL) is cut off, so a directory with an ACL that grants other users access would pass as `drwxr-x---`; the directory's owner is not compared either.
 - Why accepted: only init writes the secrets volume, and nothing in the stack sets ACLs.
 - What would close it: failing on a trailing `+` and comparing the owner with 7000, in both checks.
+
+## Known limitations (Milestone 4: the install gate, Task 4.9)
+
+governance--v0.3.9's install gate (unchanged since v0.3.8) runs before every Bash call in the terminal (`/opt/bp/guards/install_gate_guard.py` through `bp-guard-run`, policy in `/opt/bp/etc/install-gate`). Only `pip install --no-deps --only-binary=:all: NAME==VERSION ...` passes on its own, for packages in the registry, at least 14 days old and on the shipped lock or allow-list, both empty in release one; every other command that mentions an install tool, and every command the gate cannot read plainly, is refused and sent to the home app's approver. pip and npm are not in the image (spec open call N9, option b, decided on 2026-11-19 pending the owner's review). [docs/m4-test-rules.md](docs/m4-test-rules.md) ("Step 3 done") has the tests; the container tests are written and not yet run.
+
+**An approval passes the identical command for up to eight minutes.**
+
+- File: governance's `guards/install_gate_guard.py` (`ask_approver`), `/usr/local/governance-lib/governance-approver.env`.
+- The limit: once the owner approves a request in the home app, the same command bytes from the same directory in the same session pass, as often as they are run, until the request expires (at most 480 s). The files the command reads (a requirements file, `package.json`) may change in that time; the approver's summary says so.
+- Why accepted: the approval names the exact command, and the gate has 20 s, which is too short for a person.
+- What would close it: a one-use approval, in governance.
+
+**The gate reads the command text, not the session.**
+
+- File: governance's `guards/install_gate_guard.py` (its docstring, "LIMITS").
+- The limit: exported variables, `pip.conf` and `.npmrc` can name another index, and an install hidden in a script file or an alias is not seen. A command that names no install tool and reads plainly gets no decision.
+- Why accepted: egress is the boundary: the workspace reaches `pypi.org` (lookups) and no package download host (`files.pythonhosted.org` and `registry.npmjs.org` are not listed), and the image ships no installer.
+- What would close it: nothing in the gate; the egress list is what holds.
+
+**The gate's log is `bp`'s file.**
+
+- File: `images/workspace/rootfs/opt/bp/etc/install-gate/config` (`LOG=/data/claude/governance/logs/install-gate.log`).
+- The limit: the registry misses and approver outcomes are written by the terminal's own account, which can edit or delete them.
+- Why accepted: the gate runs as `bp`, so any file it can append to, `bp` can change; the approval requests in `/data/approvals/requests` are `bp`'s too.
+- What would close it: shipping the log to a store `bp` cannot write.

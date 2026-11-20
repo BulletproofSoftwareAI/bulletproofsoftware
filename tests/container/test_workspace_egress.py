@@ -44,7 +44,7 @@ FIXTURES = REPO_ROOT / "compose.egress-fixtures.yaml"
 ALLOW = REPO_ROOT / "images" / "python-services" / "rootfs" / "opt" / "bp" / "etc" / "egress" / "allow"
 LIST_IN_IMAGE = "/opt/bp/etc/egress/allow"
 REFUSAL_MARK = "bp-egress: refused"
-OK = "egress: ok: 5 names on port 443; other methods and unlisted names refused"
+OK = "egress: ok: 6 names on port 443; other methods and unlisted names refused"
 LISTED = "api.anthropic.com"
 UNLISTED = "unlisted.egress-fixture.test"
 # A fixture marker standing for a credential a client might send; it is no credential.
