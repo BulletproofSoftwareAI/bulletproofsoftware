@@ -71,8 +71,9 @@ CLOSING = RESTORE + ".tmp."
 # with the volume at the same place, so it finds these in a volume nothing has written. Since
 # Task 4.3 (Marc's ruling, 2026-11-20) bphome-data's judge/, an empty folder 0750 of the
 # volume's owner (7108:7108, the restoring uid:gid). Exactly that counts as fresh and is
-# removed after the barrier, so the archive's own judge/ goes in with its own mode; anything
-# else of that name (a file, a link, another mode or owner, a folder with content) is not.
+# removed after the barrier (unless the archive holds nothing for the row, when it stays), so
+# the archive's own judge/ goes in with its own mode; anything else of that name (a file, a
+# link, another mode or owner, a folder with content) is not.
 PREMADE = {"bphome-data": {"judge": 0o750}}
 
 
