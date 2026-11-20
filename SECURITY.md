@@ -153,12 +153,12 @@ Two findings were looked at again and left as they are, each for the reason give
 - Why accepted: Go puts every header name in one standard spelling, and Caddy's `request_header -` deletes every copy of a name. The lane's run of the pinned Caddy 2.11.7 sent lower-case, upper-case and duplicate names with `http.client`. With a session the portal saw only the front door's value; without one the request never reached it.
 - What would close it: send those cases with `stack.raw(..., session=True)`, which uses http.client and sends names as written, and build one request by hand that carries a duplicate `X-Docs-Token` and a duplicate `Authorization`.
 
-**docs-portal v0.2.6 links leave the `/api/docs-portal/` prefix.** (PR 62 review 2, Low 4; not a security finding.)
+**A document's own absolute links leave the `/api/docs-portal/` prefix.** (The remainder of PR 62 review 2, Low 4; not a security finding. The finding itself is fixed: docs-portal v0.2.6 wrote every link as an absolute path, `/` and `/p/...`, so each one left the prefix and landed on the home app's 404. `components.lock` now pins v0.2.7 (`29ca728`), whose links and trailing-slash redirect carry `DOCS_BASE_PATH`, and the launcher sets it to `/api/docs-portal`, owner's ruling (8) of 2026-11-20.)
 
-- File: bulletproof-docs-portal v0.2.6 `app.py:464-549`, where every `href` is absolute.
-- The limit: behind the front door, a signed-in browser reaches the portal's first page with no second sign-in, but every link on it (`/`, `/p/...`) leaves the prefix and lands on the home app's 404.
-- Why accepted: none needed. The owner's ruling (8) of 2026-11-20 lets lane 3 patch docs-portal as v0.2.7, with a base path the installer sets (default `""`, from configuration only, never from a request header).
-- What would close it: docs-portal v0.2.7 and the installer's pin to it, with the base path `/api/docs-portal`, stacked on this change for train 3.
+- File: `images/python-services/rootfs/opt/bp/libexec/docs-portal-serve` (`BASE_PATH`); bulletproof-docs-portal v0.2.7 `app.py:73-133` (the base path, from configuration only, never from a request) and `app.py:421-432` (`_safe_url`, which keeps a document's relative and absolute-path links as written).
+- The limit: the base path goes in front of every URL the portal writes: the header link, the crumbs, the project list, the document links, the PDF, raw and ZIP buttons and the redirect's `Location` (`tests/container/test_docs_portal.py::test_docs_portal_reachable_after_home_login_without_second_login` follows them). A link inside a document is the document's own. One written with an absolute path, such as `[x](/p/other)` in Markdown, is rendered as written, so it leaves the prefix and opens the home app's page of that path, or its 404. A relative link (`other.md`) stays under the prefix.
+- Why accepted: the path is the document author's choice and stays on this site with the same session. It opens nothing a signed-in browser could not open from the home page, and it carries no token. The portal refuses scheme-relative (`//host`) links, and every scheme but http, https and mailto.
+- What would close it: docs-portal writing a document's absolute-path links under the base path as well. That is a change for its repository.
 
 ### Accepted for release one
 
