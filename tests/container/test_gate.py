@@ -298,12 +298,14 @@ def test_unknown_host_refused(stack):
 
 
 def test_auth_paths_not_routable(stack):
-    """The home app's /auth/check and /auth/ready are Caddy's own questions (forward_auth):
-    from outside, /auth/* is Caddy's 404 in every spelling, before and after setup, with no
-    Location: the gate's answer never leaves through this path."""
+    """The home app's /auth/check, /auth/ready and /auth/docs-portal (Task 3.4) are Caddy's
+    own questions (forward_auth): from outside, /auth/* is Caddy's 404 in every spelling,
+    before and after setup, with no Location: the gate's answer, and docs-portal's token,
+    never leave through this path (PR 62 security review, Low 1)."""
     stack.wait_healthy(setup=False)
     targets = ("/auth/check", "/auth/ready", "/auth/", "/auth/x", "//auth/check", "/AUTH/check",
-               "/%61uth/ready", "/auth/check?x=1")
+               "/%61uth/ready", "/auth/check?x=1", "/auth/docs-portal", "//auth/docs-portal",
+               "/AUTH/Docs-Portal", "/%61uth/docs-portal", "/auth/docs-portal?x=1")
     for done in (False, True):
         for target in targets:
             for method in ("GET", "HEAD", "POST"):

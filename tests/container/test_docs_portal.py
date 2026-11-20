@@ -163,6 +163,12 @@ def test_docs_portal_reachable_after_home_login_without_second_login(stack):
         status, headers, body = stack.fetch("GET", path)
         assert status == 200, (path, status, body[:200])
         assert no_docs_header(headers), path
+        if path.endswith(".md"):
+            # PR 62 security review, Low 4: a document from /work now renders on the home
+            # app's origin for a signed-in browser, so the portal's page policy must allow
+            # no script at all.
+            csp = dict(headers).get("Content-Security-Policy", "")
+            assert "default-src 'none'" in csp and "script-src" not in csp, csp
         assert token not in body and token not in json.dumps(headers), path
     status, _, body = stack.fetch("GET", "/api/docs-portal/")
     assert re.search(r"<h2>Projects \(\d+\)</h2>", body) and "demo-project" in body, body[:300]
@@ -199,7 +205,10 @@ def test_docs_portal_rejects_forged_header_from_outside(stack):
               {"Authorization": f"Bearer {token}"}, {"Authorization": f"Bearer {GUESS}"},
               {"Authorization": f"Bearer {GUESS}", "X-Docs-Token": token},
               {"Authorization": f"Bearer {token}", "X-Docs-Token": GUESS},
-              {"Authorization": "Basic Zm9yZ2VkOmZvcmdlZA=="})
+              {"Authorization": "Basic Zm9yZ2VkOmZvcmdlZA=="},
+              # PR 62 security review, Low 1: the names as a client may spell them.
+              {"x-docs-token": token}, {"authorization": f"Bearer {token}"},
+              {"X-DOCS-TOKEN": GUESS, "AUTHORIZATION": f"Bearer {GUESS}"})
     marker = f"forged-{uuid.uuid4().hex[:12]}"
     for headers in forged:
         for cookie in (None, "bp_session=anything"):
@@ -209,6 +218,17 @@ def test_docs_portal_rejects_forged_header_from_outside(stack):
             assert (status, dict(got).get("Location"), body) == (302, "/login", ""), \
                 (sorted(headers), cookie is not None, status)
             assert no_docs_header(got), sorted(headers)
+    # The same request in other spellings of the path, as sent (no session): never the
+    # portal's answer, and the portal never asked.
+    for target in (f"//api/docs-portal/p/{marker}/d/README.md",
+                   f"/API/Docs-Portal/p/{marker}/d/README.md",
+                   f"/api/docs-portal/p/{marker}/d/%2e%2e/README.md",
+                   f"/api/%64ocs-portal/p/{marker}/d/README.md",
+                   f"/api/docs-portal//p/{marker}/d/README.md"):
+        for headers in ({"X-Docs-Token": token}, {"Authorization": f"Bearer {token}"}):
+            status, got, body = stack.raw("GET", target, headers)
+            assert status in (302, 404) and "x-docs-token" not in got, (target, status)
+            assert "<h2>" not in body and token not in body, target
     assert marker not in stack.logs(SERVICE), "a request without a session reached the portal"
     for headers in forged:
         status, got, body = stack.fetch("GET", "/api/docs-portal/", headers)
