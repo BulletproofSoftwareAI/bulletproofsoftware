@@ -247,15 +247,23 @@ def _premade(volume: str, target: str, names: list[str]) -> list[str]:
         want = PREMADE.get(target, {}).get(name)
         if want is None:
             continue
-        path = os.path.join(volume, name)
+        # One descriptor, opened without following a link, for both the check and the
+        # listing (review premade, LOW 2): a link swapped in between cannot pass.
         try:
-            st = os.lstat(path)
-            if (stat.S_ISDIR(st.st_mode) and stat.S_IMODE(st.st_mode) == want
-                    and st.st_uid == os.geteuid() and st.st_gid == os.getegid()
-                    and not os.listdir(path)):
-                out.append(name)
+            fd = os.open(os.path.join(volume, name),
+                         os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         except OSError:
             continue
+        try:
+            st = os.fstat(fd)
+            if (stat.S_ISDIR(st.st_mode) and stat.S_IMODE(st.st_mode) == want
+                    and st.st_uid == os.geteuid() and st.st_gid == os.getegid()
+                    and not os.listdir(fd)):
+                out.append(name)
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
     return out
 
 
@@ -324,7 +332,8 @@ def import_row(backups: str, row: Row, volume: str, rows: list[Row],
         say(f"{row.service}: the archive holds nothing for {row.target}; it stays empty")
         return "restored"
     # The init image's own entries go now, after the barrier (so a refusal changes nothing)
-    # and before the flag: the archive's copy goes in with its own mode (PREMADE).
+    # and before the flag: the archive's copy goes in with its own mode (PREMADE). When the
+    # archive holds nothing for the row (above), they stay, as on a fresh install.
     names = files.entries(volume)
     for name in _premade(volume, row.target, names):
         try:

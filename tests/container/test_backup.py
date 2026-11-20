@@ -335,8 +335,7 @@ def _roundtrip(a, stack_factory, measure_files, router_rows, journal_mode, holde
     assert rows_before["journal_mode"] == journal_mode
     assert before["bphome-data"]["admin.json"][0] == "file"
     # The judge's directory (Marc's ruling, 2026-11-20): the init image or judge-dir makes it,
-    # 7108:7108 0750,
-    # and the restore below must bring it back as it was (judge-dir makes it on an older volume).
+    # 7108:7108 0750, and the restore below must bring it back as it was.
     assert before["bphome-data"]["judge"] == ["dir", 0o750, 7108, 7108, 0, ""], before["bphome-data"]
     assert len(before["secrets"]) > 10 and len(before["work"]) >= 8
     # The terminal's own entries: bp's uid and bp's group, one folder and one file at least.

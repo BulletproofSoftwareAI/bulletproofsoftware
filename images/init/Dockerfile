@@ -134,10 +134,11 @@ RUN mkdir /mnt/volumes/state/firststart && chown 7000:7000 /mnt/volumes/state/fi
 # terminal does not wait for the home app, so the directory is made here, as the state marker
 # directory above is: the home app's owner, 0750, so bp reads it through group 7108 and cannot
 # write it. Docker copies it into the empty volume at its first mount by a container of this
-# image at this path (pre-init or init at a start, restore-bphome in a restore, which accepts
-# exactly this empty folder as fresh: lib/bpbackup/restore.py PREMADE); a volume that already
-# has content is left as it is, so on a volume made before it existed judge-dir (compose.yaml,
-# /opt/bp/bin/judge-dir; Marc's ruling (6), 2026-11-20) makes it as the volume's owner.
+# image at this path (pre-init or init at a start; judge-dir, which waits for init, never
+# first; restore-bphome in a restore, which accepts exactly this empty folder as fresh:
+# lib/bpbackup/restore.py PREMADE); a volume that already has content is left as it is, so on
+# a volume made before it existed judge-dir (compose.yaml, /opt/bp/bin/judge-dir; Marc's
+# ruling (6), 2026-11-20) makes it as the volume's owner.
 RUN mkdir /mnt/volumes/bphome-data/judge && chown 7108:7108 /mnt/volumes/bphome-data/judge \
  && chmod 0750 /mnt/volumes/bphome-data/judge
 
