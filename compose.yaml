@@ -768,8 +768,12 @@ services:
   # environment: HOME, CLAUDE_CONFIG_DIR, PATH, TERM, LANG and SHELL are the run script's
   # constants. Its groups (Task 4.5, bp least privilege): 7401, claude-install's, so bp can
   # read the installed Claude Code and write none of it; 7108, the home app's, so bp can read
-  # the 0640 governance decisions, mounted read-only, and nothing else of the home app's (its
-  # data is 0700 and not mounted here); 7014, its own secret group, for /secrets/workspace,
+  # the 0640 governance decisions, mounted read-only, and, since Marc's ruling of 2026-11-20,
+  # the user's choice of validation-gate's judge model: bphome-data's judge/ alone, by subpath,
+  # read-only, at /data/setup/judge (7108:7108 0750, the file 0640; the init image makes the
+  # directory; bp-claude-seed refuses a link, another owner or a group or other write bit
+  # there), and nothing else of the home app's (the rest of its data is 0700 and not mounted
+  # here); 7014, its own secret group, for /secrets/workspace,
   # its one secrets directory, read-only by subpath (spec M4 open call N13, option a), where
   # bp's scoped tokens go as their components ship them (none in release one: it is empty;
   # docs/m4-test-rules.md, slice S10). No token is copied into /home/bp. /work read-write (bp
@@ -802,6 +806,7 @@ services:
       - {type: volume, source: secrets, target: /secrets/workspace, read_only: true, volume: {subpath: workspace}}
       - {type: volume, source: approval-requests, target: /data/approvals/requests}
       - {type: volume, source: approval-decisions, target: /data/approvals/decisions, read_only: true}
+      - {type: volume, source: bphome-data, target: /data/setup/judge, read_only: true, volume: {subpath: judge}}
     networks: [agent]
     depends_on:
       <<: *after-init

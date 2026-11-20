@@ -1848,6 +1848,15 @@
           "source": "approval-decisions",
           "target": "/data/approvals/decisions",
           "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "bphome-data",
+          "target": "/data/setup/judge",
+          "type": "volume",
+          "volume": {
+            "subpath": "judge"
+          }
         }
       ]
     }

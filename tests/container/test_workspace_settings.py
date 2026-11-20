@@ -44,6 +44,14 @@ SEED = REPO_ROOT / "images" / "workspace" / "rootfs" / SEED_PATH.lstrip("/")
 JUDGE_SEED_PATH = "/opt/bp/claude-seed/validation-gate-config.json"
 JUDGE_TARGET = "/data/claude/validation-gate/config.json"
 JUDGE_SEED = REPO_ROOT / "images" / "workspace" / "rootfs" / JUDGE_SEED_PATH.lstrip("/")
+# A start with no choice of the judge's model (no /data/setup/judge here; Marc's ruling,
+# 2026-11-20): the judge's seed, the judge on claude -p, and the record of the key it owns.
+OWNS = "bp-claude-seed:owns"
+
+
+def no_choice() -> dict:
+    return {**json.loads(JUDGE_SEED.read_text(encoding="utf-8")),
+            "VALIDATION_GATE_JUDGE": "claude-cli", OWNS: {"VALIDATION_GATE_JUDGE": "claude-cli"}}
 STATUS_SCRIPT = "/opt/bp/claude-seed/marketplace/plugins/context-guard/scripts/statusline.sh"
 # The keys whose value Claude Code runs, by shape (tests/unit/test_claude_seed.py, the same
 # pattern): a `command`, or a key ending in Helper, Refresh or Export.
@@ -211,9 +219,11 @@ def test_statusline_configured_after_a_start(claude_config):
     assert found["data"]["statusLine"] == {"type": "command", "command": STATUS_SCRIPT}
     assert (found["mode"], found["uid"], found["gid"], found["regular"]) == (0o600, 7400, 7400, True)
     assert found["entries"] == ["settings.json", "validation-gate"]
-    # The judge's config (Task 4.3): the judge seed, bp's 0600 in bp's 0700 directory.
+    # The judge's config (Task 4.3): the judge seed with no model chosen (claude -p), bp's 0600
+    # in bp's 0700 directory.
     judge = python_as_bp(image, claude_config, JUDGE_STATE)
-    assert judge["data"] == json.loads(JUDGE_SEED.read_text(encoding="utf-8"))
+    assert judge["data"] == no_choice()
+    assert "OLLAMA_VERIFIER_MODEL" not in judge["data"]
     assert judge["data"]["OLLAMA_URL"] == "http://ollama-relay:8180/api/generate"
     assert (judge["mode"], judge["uid"], judge["regular"]) == (0o600, 7400, True)
     assert (judge["dir_mode"], judge["dir_uid"]) == (0o700, 7400)

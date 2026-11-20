@@ -845,6 +845,8 @@ def test_init_mounts_secrets_read_write_and_others_read_only_subpaths():
 # installed Claude Code through claude-install's own group, 7401 (volume-owners: claude-code
 # 7401 7401 0750). Task 4.5 (slice S10, lane 5's approvals): the terminal reads the 0640
 # decisions through the home app's 7108 (approval-decisions 7108 7108 0750, read-only), and
+# since Marc's ruling of 2026-11-20 the judge's model choice through the same group
+# (bphome-data's judge/ 7108:7108 0750, by subpath, read-only, JUDGE_CHOICE_MOUNT), and
 # bphome reads the requests through bp's 7400 (approval-requests 7400 7400 0750, read-only).
 # No other container adds one, besides a /work reader's work group (WORK_READERS:
 # docs-portal's 7300, Task 2.10).
@@ -1667,10 +1669,13 @@ def relay_mount_violations(cfg: dict, raw: dict | None = None) -> list[str]:
 def bphome_data_violations(cfg: dict, raw: dict | None = None) -> list[str]:
     """bphome-data (Task 3.1; Milestone 3 spec 2.3): the home app's data, the admin record
     first of all. bphome is its one writer, at /data/bphome; init mounts it read-only for the
-    volume check; no other service mounts it at all, and nobody mounts a part of it."""
+    volume check; since Marc's ruling of 2026-11-20 the terminal mounts its judge/ alone,
+    read-only, by subpath (JUDGE_CHOICE_MOUNT); no other service mounts it at all, and nobody
+    mounts another part of it."""
     out = []
     want = {"bphome": ("/data/bphome", False, None),
-            "init": ("/mnt/volumes/bphome-data", True, None)}
+            "init": ("/mnt/volumes/bphome-data", True, None),
+            "workspace": JUDGE_CHOICE_MOUNT[2:]}
     got = {name: (v.get("target"), bool(v.get("read_only")), (v.get("volume") or {}).get("subpath"))
            for name, spec in services(cfg).items() for v in spec.get("volumes") or []
            if v.get("source") == "bphome-data"}
@@ -1681,6 +1686,45 @@ def bphome_data_violations(cfg: dict, raw: dict | None = None) -> list[str]:
                                     for v in spec.get("volumes") or []):
             out.append(f"{name} mounts something at /data/bphome")
     return out
+
+
+# The terminal's one view of the home app's data (Marc's ruling, 2026-11-20): the user's choice
+# of validation-gate's judge model, bphome-data's judge/ (7108:7108 0750; made by the init
+# image), read-only, at the path bp-claude-seed reads (CHOICE_DIR).
+JUDGE_CHOICE_MOUNT = ("volume", "bphome-data", "/data/setup/judge", True, "judge")
+JUDGE_CHOICE_PREMADE = ("RUN mkdir /mnt/volumes/bphome-data/judge && chown 7108:7108 "
+                        "/mnt/volumes/bphome-data/judge \\\n && chmod 0750 "
+                        "/mnt/volumes/bphome-data/judge\n")
+
+
+def judge_choice_violations(cfg: dict, raw: dict | None = None) -> list[str]:
+    """workspace mounts bphome-data exactly once: judge/ by subpath, read-only, at
+    /data/setup/judge. A second mount of the volume, the whole volume, another subpath, another
+    path or a writable mount is a violation."""
+    spec = services(cfg).get("workspace") or {}
+    mounts = [(v.get("type"), v.get("source"), v.get("target"), bool(v.get("read_only")),
+               (v.get("volume") or {}).get("subpath")) for v in spec.get("volumes") or []
+              if v.get("source") == "bphome-data"]
+    if mounts != [JUDGE_CHOICE_MOUNT]:
+        return [f"workspace mounts bphome-data as {mounts}, expected [{JUDGE_CHOICE_MOUNT}]"]
+    return []
+
+
+def test_the_terminal_reads_only_the_judge_choice_of_the_home_app_s_data():
+    """The one bphome-data mount in workspace is judge/, read-only, by subpath; the init image
+    makes that directory with the home app's owner, 0750 (bp reads it through 7108 and cannot
+    write it), after the table's mount points, as it makes state's marker directory; the path is
+    the one bp-claude-seed reads, and the uid the one it requires."""
+    for cfg in (base(), merged(), config("compose.yaml", env_file=None, **own_digest_env())):
+        assert judge_choice_violations(cfg) == []
+        assert "7108" in services(cfg)["workspace"]["group_add"]
+        assert services(cfg)["bphome"]["user"] == "7108:7108"
+    dockerfile = (REPO_ROOT / "images" / "init" / "Dockerfile").read_text()
+    assert JUDGE_CHOICE_PREMADE in dockerfile, "the init image does not make bphome-data's judge/"
+    assert dockerfile.index("volume-owners creates") < dockerfile.index(JUDGE_CHOICE_PREMADE) \
+        < dockerfile.index("\nUSER 7000:7000\n")
+    seed = (WS_ROOTFS / "opt" / "bp" / "libexec" / "bp-claude-seed").read_text()
+    assert f'CHOICE_DIR = "{JUDGE_CHOICE_MOUNT[2]}"' in seed and "CHOICE_UID = 7108" in seed
 
 
 def test_bphome_data_has_one_writer_and_both_images_premake_it():
@@ -2346,7 +2390,9 @@ WORKSPACE_MOUNTS = [
     # requests read-write, the decisions read-only (CORRECTION section of lane 5's interface).
     ("volume", "secrets", "/secrets/workspace", True, "workspace"),
     ("volume", "approval-requests", "/data/approvals/requests", False, None),
-    ("volume", "approval-decisions", "/data/approvals/decisions", True, None)]
+    ("volume", "approval-decisions", "/data/approvals/decisions", True, None),
+    # Marc's ruling (2026-11-20): the user's choice of the judge's model, bphome-data's judge/.
+    ("volume", "bphome-data", "/data/setup/judge", True, "judge")]
 # bp's groups beside its own 7400 (Task 4.5): claude-install's 7401 (the installed Claude Code,
 # S9), the home app's 7108 (the 0640 decisions, read-only) and its own secret group 7014.
 WORKSPACE_GROUPS = ["7401", "7108", "7014"]
@@ -2359,7 +2405,7 @@ def workspace_violations(cfg: dict) -> list[str]:
     """The terminal's container: the -workspace image without a build key, as bp (7400:7400)
     with claude-install's group 7401, the home app's 7108 and its own secret group 7014 (Task
     4.5), the gateway's three settings and no other variable (none of them a secret's), agent
-    only, exactly its seven volumes (one secrets directory, its own, read-only), Docker's init
+    only, exactly its eight volumes (one secrets directory, its own, read-only), Docker's init
     and a plain /tmp, the image's entrypoint (the gateway) and check, and nothing that could
     move a name, an address or what runs (no host entry, resolver, alias, port, command or
     entrypoint). It waits for init and claude-install."""
@@ -2654,12 +2700,30 @@ RULES = {
     "terminal-volumes": terminal_volume_violations,
     "approvals": approval_volume_violations,
     "judge-route": judge_route_violations,
+    "judge-choice": judge_choice_violations,
 }
 # The terminal's health check lines in compose.yaml (M4 slice S9), the anchor of its mutants.
 WORKSPACE_HEALTH = (
     "      # The gateway's one verdict on the terminal (child, data/check, relay probe).\n"
     '      test: ["CMD", "/opt/bp/bin/healthcheck"]')
+JUDGE_CHOICE_LINE = ("      - {type: volume, source: bphome-data, target: /data/setup/judge, "
+                     "read_only: true, volume: {subpath: judge}}\n")
 MUTANTS = [
+    # Marc's ruling (2026-11-20): the terminal's one view of the home app's data.
+    ("judge-choice-writable", JUDGE_CHOICE_LINE,
+     JUDGE_CHOICE_LINE.replace("read_only: true, ", ""), "judge-choice"),
+    ("judge-choice-whole-volume", JUDGE_CHOICE_LINE,
+     JUDGE_CHOICE_LINE.replace(", volume: {subpath: judge}", ""), "judge-choice"),
+    ("judge-choice-other-subpath", JUDGE_CHOICE_LINE,
+     JUDGE_CHOICE_LINE.replace("subpath: judge", "subpath: judge/.."), "judge-choice"),
+    ("judge-choice-other-path", JUDGE_CHOICE_LINE,
+     JUDGE_CHOICE_LINE.replace("/data/setup/judge", "/data/bphome"), "judge-choice"),
+    ("judge-choice-second-mount", JUDGE_CHOICE_LINE, JUDGE_CHOICE_LINE + JUDGE_CHOICE_LINE.replace(
+        "/data/setup/judge, read_only: true, volume: {subpath: judge}",
+        "/data/setup/all, read_only: true"), "judge-choice"),
+    ("judge-choice-gone", JUDGE_CHOICE_LINE, "", "judge-choice"),
+    ("judge-choice-on-bphome-data-rule", JUDGE_CHOICE_LINE,
+     JUDGE_CHOICE_LINE.replace("subpath: judge", "subpath: setup"), "bphome-data"),
     # finding 1: a literal secret in a script
     ("qdrant-api-key-literal", 'api_key: "%s"', 'api_key: "hunter2hunter2"', "literal"),
     ("valkey-requirepass-literal", 'requirepass "%s"', 'requirepass "hunter2hunter2"', "literal"),

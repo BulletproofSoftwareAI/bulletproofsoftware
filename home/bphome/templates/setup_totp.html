@@ -26,6 +26,21 @@
 <form method="post" action="/setup" class="form">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <input type="hidden" name="step" value="code">
+{% if judge.names %}
+<div class="field">
+<label for="judge">{{ judge.label }}</label>
+<select id="judge" name="judge" aria-describedby="judge-hint">
+<option value=""{% if judge.selected is none %} selected{% endif %}>{{ judge.none }}</option>
+{% for name in judge.names %}
+<option value="{{ name }}"{% if name == judge.selected %} selected{% endif %}>{{ name }}</option>
+{% endfor %}
+</select>
+<p id="judge-hint" class="hint">{{ judge.hint }}</p>
+</div>
+{% else %}
+<input type="hidden" name="judge" value="">
+<p>{{ judge.no_models }}</p>
+{% endif %}
 <div class="field">
 <label for="code">6-digit code</label>
 <input id="code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required>

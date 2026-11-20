@@ -2736,7 +2736,8 @@ Nothing stopped the work: the config can name `http://ollama-relay:8180`.
   the Dockerfile's seed step with `stat` and `read_judge_seed`): `VALIDATION_GATE_JUDGE` `auto`,
   `VALIDATION_GATE_ALLOW_METERED` `false`, `OLLAMA_URL` `http://ollama-relay:8180/api/generate`,
   `OLLAMA_VERIFIER_MODEL` `gemma4:26b` (home/bphome/models.py's row, the one place the model is
-  named), `VALIDATION_GATE_CLAUDE_CLI_CMD` `claude`.
+  named), `VALIDATION_GATE_CLAUDE_CLI_CMD` `claude`. Superseded the same day: the seed names no
+  model and the user picks it (the section "The judge model is the user's choice", below).
 - `bp-claude-seed` merges it into `/data/claude/validation-gate/config.json` after
   `settings.json`, in the same run, by the same rules: constant source and target, absent keys
   added and present ones never changed, no link followed (file and directory), temp file and
@@ -2857,3 +2858,112 @@ value never printed):
 - `cat <file>; exit 7`: exit 7, redacted, no leak.
 - Control, 0.3.9's template built by hand with the same redactor and the brace escape: exit 0 and
   the value printed, so the escape was real and 0.3.10 closes it.
+
+## The judge model is the user's choice (Marc, 2026-11-20)
+
+Marc's ruling, about 08:25: "Any given user might have different models in Ollama and should be
+able to select from what they have, not what I have currently". The product assumes no model,
+`gemma4:26b` included; a pre-selection is fine only when it is in that user's list; no alias trick
+(for Task 4.6 Marc picks a model from his own list). memory's row in `models.py`
+(`nomic-embed-text`, its pull line and its amber light) is unchanged (lane-rules.md:87, RELEASE-ONE
+RULINGS (3)).
+
+### What changed
+
+- `home/bphome/models.py`: the validation-gate row left `REQUIRED_MODELS`; memory's row is the
+  table. The pull lines and the Ollama light follow the table, so no judge name is ever "missing";
+  the light says "the model this release needs" for a table of one (`health.needed`), and
+  `lights.NEEDS` is memory alone.
+- Setup, step 2 (`setup_totp.html`, `setupform.judge_view`): a "Judge model" select whose options
+  are "None: the judge uses claude -p" and then exactly the names of this setup's own Ollama check
+  (`answer.models`, kept in the pending entry), in its order. Nothing is pre-selected, unless the
+  stored choice is one of them (a reset reopens setup and keeps `judge/`). An Ollama with no model
+  gives no select, a hidden empty field and the sentence "Your Ollama has no models, so
+  validation-gate's judge uses claude -p on your own Claude login. No judge model is stored."
+- The POST (`app.setup_code`): `judge` joins the step's exact field set. It is checked first,
+  against the pending entry's list (not any list, not the stub's latest answer): a name not in it
+  is a 400 with the fixed "That judge model is not one your Ollama listed. Choose one from the
+  list.", which never repeats it, and costs no try at the code. A wrong code shows the user's pick
+  again. CSRF, origin and every rule before are unchanged.
+- The store (`setupform.write_judge`): `judge/model.json`, bp-judge/1, exactly `schema`, `model`
+  and `models` (the list it was checked against), 0640, atomic (Store's temp file and rename), in
+  `judge/` 0750 (`Store.directory`, made with that mode, opened without following a link). It is
+  written after `ollama.json` and before the admin record, under the setup's finish lock, with
+  ollama.json's error handling (a `StoreError` is the 503 "Setup could not be saved"). No choice
+  (or no model) removes an earlier file and stores nothing; store.py still has no call that
+  deletes (`test_admin_file_has_no_other_writer`), so the removal is setupform's, as admin.py's
+  reset is admin.py's.
+- `compose.yaml`: workspace mounts `bphome-data` by subpath `judge`, read-only, at
+  `/data/setup/judge`; it is its only mount of that volume. bp reads it through group 7108,
+  which it already had for the decisions. No `pids_limit` (lane 1's PR).
+- `images/init/Dockerfile`: `/mnt/volumes/bphome-data/judge` 7108:7108 0750, made after the table's
+  mount points, as `state/firststart` is: Docker refuses a missing subpath, and the terminal does
+  not wait for the home app. Not in `volume-owners`/`volume-mounts`: those list volume roots, and
+  the tests pin each to the compose volumes and init's mount targets (a row there would also make
+  the volume check warn that `judge` is not a volume).
+- `bp-claude-seed`: the static seed lost `OLLAMA_VERIFIER_MODEL`; `read_judge_seed` refuses a seed
+  that names one (or the record) or lacks `VALIDATION_GATE_JUDGE`. `read_choice` opens
+  `/data/setup/judge` with `O_NOFOLLOW | O_DIRECTORY` and `model.json` relative to it with
+  `O_NOFOLLOW | O_NONBLOCK`, and refuses either when it is not a directory or a regular file, not
+  uid 7108's, or has a group or other write bit; then the file when it is over 1 MiB, not exactly
+  bp-judge/1, has a name outside 1 to 200 characters of 0x21-0x7e (bphome's `ollama.py` limits,
+  pinned equal), an empty list or one over 500, or a model not in its list. No directory or no file
+  is no choice, not a refusal. Two keys follow the choice (`follow`): with one,
+  `OLLAMA_VERIFIER_MODEL` the name and `VALIDATION_GATE_JUDGE` the seed's `auto`; without,
+  `VALIDATION_GATE_JUDGE` `claude-cli` and no model. Each changes only while it is absent or holds
+  the value recorded in `bp-claude-seed:owns`, an object in the same file (one rename changes keys
+  and record together; validation-gate drops object values). A value bp set is kept and the record
+  forgets it. A refused choice does not stop the run: both files are merged as for no choice, the
+  stdout line is printed, then one stderr line `refused: <path> ...; validation-gate's judge uses
+  claude -p` (exit 1, the light's amber reason). PR 44's fixes and every earlier rule are
+  untouched; the stdout line now says "added a, b, changed c, removed d" (key paths, never values).
+
+### Tests
+
+- `tests/unit/test_bphome_setup.py`: the select is the stub Ollama's list and only it (two lists,
+  an HTML-bearing name escaped, no table name added); the stored file, its modes and the write
+  order; a name of another browser's check, of no check, or in another case refused, with no try
+  used and nothing written; the empty list (sentence, no select, nothing stored); no choice
+  removes an earlier file; pre-selection only while listed, and after a wrong code.
+- `tests/unit/test_claude_seed.py`: the constants equal bphome's; the home app's own writer's file
+  reaches `config.json`; no file or no directory; a seed-owned value follows each new choice and
+  no choice; a hand-edited value is kept and forgotten; a record bp changed owns nothing (`True`
+  is not `1`); an unknown name; 18 malformed files; the limits accepted; links (file, dangling,
+  directory); another owner; group or other write bits on the directory and the file (and read
+  bits accepted); a FIFO and a directory as the file; a file too large; a refusal never blocks
+  `settings.json` or a later choice; a seed that names a model is a damaged seed. The existing
+  judge tests expect `claude-cli` with no choice (`NO_CHOICE`).
+- `tests/unit/test_compose_config.py`: `judge_choice_violations` (rule `judge-choice`), the init
+  image's directory and its order, the seed's path and uid; `WORKSPACE_MOUNTS` and
+  `bphome_data_violations` name the mount; seven mutants (writable, the whole volume, another
+  subpath, another path, a second mount, no mount, and the `bphome-data` rule's own).
+- `test_bphome_ollama.py`, `test_bphome_health.py`: one row; a table of two still counts.
+- Goldens: `regen.py --i-reviewed-the-diff`; in each file only workspace's `volumes` gains the
+  `bphome-data` mount (`read_only`, `/data/setup/judge`, subpath `judge`), 9 lines each.
+- Container (written, not run; collected): `test_terminal.py::test_a_judge_chosen_on_the_setup_page_reaches_the_terminal_after_a_restart`
+  (the real setup POST against compose.ollama-stub.yaml's stub, the files' owners and modes as bp
+  sees them, then `config.json` after `docker compose restart workspace`);
+  `test_the_judge_reaches_ollama_through_the_relay_and_nothing_new` now picks the stub's model on
+  the setup page and restarts the terminal first; `test_workspace_settings.py` expects
+  `claude-cli`; `test_workspace_privilege.py`'s 7108 sweep allows `/data/setup/judge`;
+  `test_lights.py`'s green sentence; the harness's step 2 sends `judge`.
+- Mutants, each applied to the product file and the named tests run, all 30 killed: the seed
+  accepting a name not in its list; the file, or the directory, opened following a link; no owner
+  check; no write-bit check; the directory not checked; no charset; no length limit; a hand edit
+  overwritten; ownership by `==`; no `claude-cli` without a choice; a refusal that stops the run,
+  or that is not reported; the static seed naming a model; the select gaining a fixed model;
+  pre-selection without the list check; the POST taking any name; the refusal echoing the name;
+  the POST checked against every pending list; the file 0600; `judge/` 0700; no removal of an
+  earlier file; the choice not stored; stored after the admin record; no sentence for an empty
+  list; the stored list cut to the model; validation-gate back in `REQUIRED_MODELS`, or in
+  `NEEDS`; init's directory not made, or 0755.
+
+### Not done here
+
+- A `bphome-data` volume made before this change has content, so Docker does not copy init's
+  `judge/` into it, and its subpath mount then fails: workspace does not start on such a volume
+  until `judge/` exists in it (7108:7108 0750). Fresh installs get it from init. Nothing here
+  creates it on an old volume (bphome makes it only when setup stores a choice).
+- `bphome-admin ollama-url` rewrites `ollama.json` and leaves the judge's choice as it was; the
+  seed checks the choice against the list stored with it, not against the new check.
+- The container tests were not run.

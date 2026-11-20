@@ -411,8 +411,10 @@ print("install gate policy:", p.directory, len(p.allow), "allowed,", len(p.lock)
 # Since Task 4.3's judge (2026-11-20; spec M4, open call N15 a) the same program also merges
 # /opt/bp/claude-seed/validation-gate-config.json (rootfs) into
 # /data/claude/validation-gate/config.json, validation-gate's per-user config: its judge on the
-# user's Ollama through the stack's relay (http://ollama-relay:8180/api/generate), the model
-# home/bphome/models.py names, and `claude -p` as the fallback. The seeds are root 0644 and the
+# user's Ollama through the stack's relay (http://ollama-relay:8180/api/generate) and `claude -p`
+# as the fallback; the model is the one the user chose on the setup page (Marc's ruling,
+# 2026-11-20), read from /data/setup/judge/model.json at each start, and with no choice the judge
+# is `claude -p`. The judge's seed names no model. The seeds are root 0644 and the
 # program root 0755, and the program's own readers accept the image's seeds, so an image whose
 # seeds the program would refuse cannot be built.
 RUN set -eu; seed=/opt/bp/claude-seed/settings.json; prog=/opt/bp/libexec/bp-claude-seed; \

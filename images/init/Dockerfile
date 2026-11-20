@@ -124,6 +124,16 @@ RUN mkdir -p /state && chown 7000:7000 /state && chmod 0700 /state
 RUN mkdir /mnt/volumes/state/firststart && chown 7000:7000 /mnt/volumes/state/firststart \
  && chmod 0755 /mnt/volumes/state/firststart
 
+# The terminal (workspace) mounts bphome-data's judge directory by subpath, read-only, for the
+# user's choice of validation-gate's judge model, which the home app writes there (Marc's ruling,
+# 2026-11-20; home/bphome/setupform.py). Docker refuses a subpath that does not exist and the
+# terminal does not wait for the home app, so the directory is made here, as the state marker
+# directory above is: the home app's owner, 0750, so bp reads it through group 7108 and cannot
+# write it. Docker copies it into the empty volume at init's first mount; a volume that already
+# has content is left as it is.
+RUN mkdir /mnt/volumes/bphome-data/judge && chown 7108:7108 /mnt/volumes/bphome-data/judge \
+ && chmod 0750 /mnt/volumes/bphome-data/judge
+
 USER 7000:7000
 ENTRYPOINT ["/opt/bp/bin/init"]
 CMD []

@@ -530,7 +530,9 @@ cs = importlib.util.module_from_spec(spec)
 loader.exec_module(cs)
 # The driver (not the program) reads the judge seed's path from its environment.
 settings = cs.Settings(source=sys.argv[2], target=sys.argv[3], uid=os.getuid(), owner=os.getuid(),
-                       judge_source=os.environ.get("BP_TEST_JUDGE_SEED") or None)
+                       judge_source=os.environ.get("BP_TEST_JUDGE_SEED") or None,
+                       choice_dir=os.environ.get("BP_TEST_CHOICE_DIR") or "/nonexistent/bp-test",
+                       choice_uid=os.getuid())
 if sys.argv[4] == "die-before-rename":
     def die(*a, **k):
         os._exit(137)
@@ -1252,44 +1254,66 @@ def test_the_seed_hash_is_what_the_container_suite_compares():
 # auto: Ollama when it answers and lists the model, else `claude -p` on the user's own login,
 # else a metered API only with VALIDATION_GATE_ALLOW_METERED, :2000-2049),
 # VALIDATION_GATE_ALLOW_METERED (:247, off) and VALIDATION_GATE_CLAUDE_CLI_CMD (:251, claude).
-# The model is home/bphome/models.py's, the one place the release names it.
+# No model: the judge's model is the user's choice from their own Ollama's list (Marc's ruling,
+# 2026-11-20), which the home app's setup form stores as /data/setup/judge/model.json
+# (bp-judge/1) and the program follows into OLLAMA_VERIFIER_MODEL; with none the judge is
+# claude-cli (`claude -p`).
 JUDGE_SEED = ROOTFS / "opt" / "bp" / "claude-seed" / "validation-gate-config.json"
 MODELS = REPO_ROOT / "home" / "bphome" / "models.py"
 JUDGE_TEMP = re.compile(r"^\.config\.json\.bp-claude-seed\.[0-9a-f]{16}\.tmp$")
 VALIDATION_GATE_COMMIT = "b2a0d3902461c820dc8ab0605061b89bb29f61a2"
-
-
-def judge_model() -> str:
-    loader = importlib.machinery.SourceFileLoader("bp_models_for_seed", str(MODELS))
-    spec = importlib.util.spec_from_loader("bp_models_for_seed", loader)
-    module = importlib.util.module_from_spec(spec)
-    loader.exec_module(module)
-    rows = [model for component, model, _ in module.REQUIRED_MODELS
-            if component == "validation-gate"]
-    assert len(rows) == 1, module.REQUIRED_MODELS
-    return rows[0]
-
+OWNS = "bp-claude-seed:owns"
 
 EXPECTED_JUDGE_SEED = {
     "VALIDATION_GATE_JUDGE": "auto",
     "VALIDATION_GATE_ALLOW_METERED": False,
     "OLLAMA_URL": "http://ollama-relay:8180/api/generate",
-    "OLLAMA_VERIFIER_MODEL": judge_model(),
     "VALIDATION_GATE_CLAUDE_CLI_CMD": "claude",
 }
+# What a start with no choice writes: the seed, the judge on claude -p, and the record of the
+# one key the program owns.
+NO_CHOICE = {**EXPECTED_JUDGE_SEED, "VALIDATION_GATE_JUDGE": "claude-cli",
+             OWNS: {"VALIDATION_GATE_JUDGE": "claude-cli"}}
+# A model of the user's that no table names, and the list their Ollama sent with it.
+PICK = "users-own-judge:7b"
+LISTED = ["example-model:1b", PICK]
+
+
+def chosen(model: str) -> dict:
+    """What a start with a valid choice of MODEL writes."""
+    return {**EXPECTED_JUDGE_SEED, "OLLAMA_VERIFIER_MODEL": model,
+            OWNS: {"VALIDATION_GATE_JUDGE": "auto", "OLLAMA_VERIFIER_MODEL": model}}
 
 
 @pytest.fixture()
 def judge_place(cs, place):
-    """place, with the judge's seed as well: the program as main() runs it, both files."""
+    """place, with the judge's seed as well: the program as main() runs it, both files. The
+    home app's judge directory (CHOICE_DIR, the read-only mount of bphome-data's judge/) is a
+    directory of this test's uid, 0750, with no choice in it until a test makes one."""
     judge_seed = place.seed.parent / "validation-gate-config.json"
     judge_seed.write_text(json.dumps(EXPECTED_JUDGE_SEED))
     os.chmod(judge_seed, 0o644)
-    place.settings = dataclasses.replace(place.settings, judge_source=str(judge_seed))
+    choice_dir = place.seed.parent.parent / "setup-judge"
+    choice_dir.mkdir()
+    os.chmod(choice_dir, 0o750)
+    place.settings = dataclasses.replace(place.settings, judge_source=str(judge_seed),
+                                         choice_dir=str(choice_dir), choice_uid=os.getuid())
     place.judge_seed = judge_seed
     place.judge_dir = place.dir / "validation-gate"
     place.judge = place.judge_dir / "config.json"
+    place.choice_dir = choice_dir
+    place.choice = choice_dir / "model.json"
     return place
+
+
+def choose(place, model, models=None, *, raw: bytes | None = None, mode: int = 0o640) -> None:
+    """The home app's file as its setup form writes it (bp-judge/1), or RAW."""
+    if raw is None:
+        raw = json.dumps({"schema": "bp-judge/1", "model": model,
+                          "models": LISTED if models is None else models},
+                         separators=(",", ":")).encode() + b"\n"
+    place.choice.write_bytes(raw)
+    os.chmod(place.choice, mode)
 
 
 def judge_of(place):
@@ -1300,14 +1324,15 @@ def judge_leftovers(place) -> list[str]:
     return sorted(n for n in os.listdir(place.judge_dir) if n != "config.json")
 
 
-def test_the_judge_seed_names_the_relay_the_models_model_and_claude_p_as_fallback():
-    """The shipped seed: Ollama through the stack's relay (spec M4, N15 a), the model of
-    home/bphome/models.py (so the two cannot drift: change the model there and this fails until
-    the seed follows), auto (Ollama, else `claude -p`), no metered API, the claude CLI by name."""
+def test_the_judge_seed_names_the_relay_no_model_and_claude_p_as_fallback():
+    """The shipped seed: Ollama through the stack's relay (spec M4, N15 a), auto (Ollama, else
+    `claude -p`), no metered API, the claude CLI by name, and no model: the product assumes
+    none, gemma4:26b included (Marc's ruling, 2026-11-20)."""
     shipped_judge = json.loads(JUDGE_SEED.read_text(encoding="utf-8"))
     assert shipped_judge == EXPECTED_JUDGE_SEED
     assert JUDGE_SEED.read_text(encoding="utf-8") == json.dumps(EXPECTED_JUDGE_SEED, indent=2) + "\n"
-    assert shipped_judge["OLLAMA_VERIFIER_MODEL"] == judge_model() == "gemma4:26b"
+    assert "OLLAMA_VERIFIER_MODEL" not in shipped_judge and OWNS not in shipped_judge
+    assert "gemma" not in JUDGE_SEED.read_text(encoding="utf-8")
     assert shipped_judge["OLLAMA_URL"] == "http://ollama-relay:8180/api/generate"
     assert shipped_judge["VALIDATION_GATE_JUDGE"] == "auto"
     assert shipped_judge["VALIDATION_GATE_ALLOW_METERED"] is False
@@ -1315,13 +1340,13 @@ def test_the_judge_seed_names_the_relay_the_models_model_and_claude_p_as_fallbac
 
 
 def test_the_judge_keys_were_read_at_the_locked_validation_gate():
-    """The key names and the config path above were read at validation-gate's locked commit;
-    models.py cites the same commit. A lock bump fails here until they are read again."""
+    """The key names and the config path above were read at validation-gate's locked commit.
+    A lock bump fails here until they are read again. models.py names no judge any more."""
     plan = json.loads(SEED_PLAN.read_text())
     gate = [p for p in plan["plugins"] if p["name"] == "validation-gate"]
     assert [(p["tag"], p["commit"]) for p in gate] == [("validation-gate--v0.3.12",
                                                         VALIDATION_GATE_COMMIT)]
-    assert f"bulletproof-validation-gate@{VALIDATION_GATE_COMMIT}:" in MODELS.read_text()
+    assert "validation-gate" not in MODELS.read_text().split("REQUIRED_MODELS: ")[1]
 
 
 def test_the_judge_seed_holds_no_secret_and_no_metered_backend():
@@ -1350,15 +1375,16 @@ def test_the_judge_constants(cs):
 
 
 def test_the_judge_config_is_written_on_a_first_start(cs, judge_place, capsys):
-    """No file at all: both are written, each 0600; the judge's directory is made bp's 0700
-    whatever the umask; one stdout line names what each got."""
+    """No file at all and no choice: both are written, each 0600; the judge's directory is
+    made bp's 0700 whatever the umask; the judge is claude-cli, owned; one stdout line names
+    what each got."""
     old = os.umask(0o277)
     try:
         rc, out, err = run(cs, judge_place, capsys)
     finally:
         os.umask(old)
     assert (rc, err) == (0, ""), err
-    assert judge_place.user() == EXPECTED_SEED and judge_of(judge_place) == EXPECTED_JUDGE_SEED
+    assert judge_place.user() == EXPECTED_SEED and judge_of(judge_place) == NO_CHOICE
     st = os.lstat(judge_place.judge_dir)
     assert stat.S_ISDIR(st.st_mode) and stat.S_IMODE(st.st_mode) == 0o700
     assert st.st_uid == os.getuid()
@@ -1366,8 +1392,8 @@ def test_the_judge_config_is_written_on_a_first_start(cs, judge_place, capsys):
     assert stat.S_ISREG(jst.st_mode) and stat.S_IMODE(jst.st_mode) == 0o600
     assert out.count("\n") == 1 and out.startswith("bp-claude-seed: ")
     assert f"{judge_place.target}: added statusLine, env" in out
-    assert f"{judge_place.judge}: added VALIDATION_GATE_JUDGE, VALIDATION_GATE_ALLOW_METERED, " \
-           "OLLAMA_URL, OLLAMA_VERIFIER_MODEL, VALIDATION_GATE_CLAUDE_CLI_CMD" in out
+    assert f"{judge_place.judge}: added VALIDATION_GATE_ALLOW_METERED, OLLAMA_URL, " \
+           f"VALIDATION_GATE_CLAUDE_CLI_CMD, VALIDATION_GATE_JUDGE, {OWNS}\n" in out
     assert "gemma4" not in out and "ollama-relay" not in out
     assert judge_leftovers(judge_place) == [] and judge_place.leftovers() == ["validation-gate"]
 
@@ -1406,7 +1432,7 @@ def test_a_present_judge_key_is_never_changed(cs, judge_place, capsys, mine):
     got = judge_of(judge_place)
     assert got["OLLAMA_URL"] == mine and type(got["OLLAMA_URL"]) is type(mine)
     assert {k: v for k, v in got.items() if k != "OLLAMA_URL"} == {
-        k: v for k, v in EXPECTED_JUDGE_SEED.items() if k != "OLLAMA_URL"}
+        k: v for k, v in NO_CHOICE.items() if k != "OLLAMA_URL"}
 
 
 def test_a_deleted_judge_key_comes_back(cs, judge_place, capsys):
@@ -1416,7 +1442,7 @@ def test_a_deleted_judge_key_comes_back(cs, judge_place, capsys):
     judge_place.judge.write_text(json.dumps(got))
     rc, out, _ = run(cs, judge_place, capsys)
     assert rc == 0 and f"{judge_place.judge}: added OLLAMA_URL" in out
-    assert judge_of(judge_place) == EXPECTED_JUDGE_SEED
+    assert judge_of(judge_place) == NO_CHOICE
 
 
 def test_a_symlink_judge_config_is_refused_and_not_followed(cs, judge_place, capsys, tmp_path):
@@ -1514,7 +1540,7 @@ def test_an_existing_judge_directory_keeps_its_mode(cs, judge_place, capsys):
     rc, _out, err = run(cs, judge_place, capsys)
     assert (rc, err) == (0, "")
     assert stat.S_IMODE(os.lstat(judge_place.judge_dir).st_mode) == 0o750
-    assert judge_of(judge_place) == EXPECTED_JUDGE_SEED
+    assert judge_of(judge_place) == NO_CHOICE
 
 
 @pytest.mark.parametrize("raw", [b'{"OLLAMA_URL": {"nested": 1}}', b'{"OLLAMA_URL": [1]}',
@@ -1575,8 +1601,10 @@ def test_the_judge_config_is_only_replaced_by_a_rename(cs, judge_place, capsys, 
     assert opened[0][2] & os.O_EXCL and opened[0][2] & os.O_NOFOLLOW
     assert [e for e in events if e[0] == "rename"] == [("rename", opened[0][1], "config.json")]
     dirs = [e for e in events if e[0] == "open" and e[2] & os.O_DIRECTORY]
-    assert len(dirs) == 2 and all(e[2] & os.O_NOFOLLOW for e in dirs), events
-    assert judge_of(judge_place) == {"mine": 1, **EXPECTED_JUDGE_SEED}
+    # TARGET's, the judge's and (read only) the home app's judge directory.
+    assert len(dirs) == 3 and all(e[2] & os.O_NOFOLLOW for e in dirs), events
+    assert [e[1] for e in dirs if e[2] & writes] == []
+    assert judge_of(judge_place) == {"mine": 1, **NO_CHOICE}
 
 
 def test_a_kill_before_the_judge_rename_leaves_it_whole_and_the_next_start_resumes(judge_place,
@@ -1594,7 +1622,8 @@ def test_a_kill_before_the_judge_rename_leaves_it_whole_and_the_next_start_resum
     argv = [sys.executable, "-I", "-B", str(driver), str(SCRIPT), str(judge_place.seed),
             str(judge_place.target)]
     # The driver, not the program, reads BP_TEST_JUDGE_SEED (-I ignores only PYTHON* variables).
-    env = {"PATH": "/usr/bin:/bin", "BP_TEST_JUDGE_SEED": str(judge_place.judge_seed)}
+    env = {"PATH": "/usr/bin:/bin", "BP_TEST_JUDGE_SEED": str(judge_place.judge_seed),
+           "BP_TEST_CHOICE_DIR": str(judge_place.choice_dir)}
     proc = subprocess.run([*argv, "die-before-rename"], capture_output=True, text=True,
                           timeout=60, env=env)
     assert proc.returncode == 137, proc.stderr
@@ -1603,11 +1632,11 @@ def test_a_kill_before_the_judge_rename_leaves_it_whole_and_the_next_start_resum
     assert len(left) == 1 and JUDGE_TEMP.match(left[0]), left
     tmp = judge_place.judge_dir / left[0]
     assert stat.S_IMODE(os.lstat(tmp).st_mode) == 0o600
-    assert json.loads(tmp.read_text()) == {"mine": 1, **EXPECTED_JUDGE_SEED}
+    assert json.loads(tmp.read_text()) == {"mine": 1, **NO_CHOICE}
     proc = subprocess.run([*argv, "normal"], capture_output=True, text=True, timeout=60, env=env)
     assert (proc.returncode, proc.stderr) == (0, ""), proc.stderr
     assert judge_leftovers(judge_place) == []
-    assert judge_of(judge_place) == {"mine": 1, **EXPECTED_JUDGE_SEED}
+    assert judge_of(judge_place) == {"mine": 1, **NO_CHOICE}
 
 
 def test_only_the_judge_configs_own_stale_temp_files_are_removed(cs, judge_place, capsys):
@@ -1631,7 +1660,8 @@ def test_a_second_start_is_refused_while_one_holds_the_lock_and_touches_no_judge
     driver = tmp_path / "driver.py"
     driver.write_text(DRIVER)
     ready, go = tmp_path / "ready", tmp_path / "go"
-    env = {"PATH": "/usr/bin:/bin", "BP_TEST_JUDGE_SEED": str(judge_place.judge_seed)}
+    env = {"PATH": "/usr/bin:/bin", "BP_TEST_JUDGE_SEED": str(judge_place.judge_seed),
+           "BP_TEST_CHOICE_DIR": str(judge_place.choice_dir)}
     argv = [sys.executable, "-I", "-B", str(driver), str(SCRIPT), str(judge_place.seed),
             str(judge_place.target)]
     a = subprocess.Popen([*argv, "pause-before-rename", str(ready), str(go)],
@@ -1652,7 +1682,7 @@ def test_a_second_start_is_refused_while_one_holds_the_lock_and_touches_no_judge
             a.kill()
             a.wait()
     assert (a.returncode, err) == (0, ""), err
-    assert judge_place.user() == EXPECTED_SEED and judge_of(judge_place) == EXPECTED_JUDGE_SEED
+    assert judge_place.user() == EXPECTED_SEED and judge_of(judge_place) == NO_CHOICE
 
 
 def test_the_image_build_checks_the_judge_seed_with_the_programs_own_reader():
@@ -1668,3 +1698,305 @@ def test_the_image_build_checks_the_judge_seed_with_the_programs_own_reader():
     for want in ("judge=/opt/bp/claude-seed/validation-gate-config.json", "read_judge_seed(",
                  '"$(stat -c \'%u:%g:%a\' "$judge")" = "0:0:644"', 'chmod 0644 "$seed" "$judge"'):
         assert want in step, want
+
+
+# --- the judge's model, the user's choice (Marc's ruling, 2026-11-20) --------------------------
+#
+# The home app's setup form stores the pick as judge/model.json in bphome-data (bp-judge/1: the
+# name and the list it was checked against; judge/ 0750 and the file 0640, the home app's uid
+# 7108); workspace mounts that subpath alone, read-only, at /data/setup/judge, and the program
+# follows it into OLLAMA_VERIFIER_MODEL, and into VALIDATION_GATE_JUDGE claude-cli without one.
+
+
+def home_modules():
+    sys.path.insert(0, str(REPO_ROOT / "home"))
+    try:
+        from bphome import ollama, setupform  # noqa: PLC0415
+        from bphome.store import Store  # noqa: PLC0415
+    finally:
+        sys.path.remove(str(REPO_ROOT / "home"))
+    return ollama, setupform, Store
+
+
+def assert_choice_refused(rc, out, err, place, why: str):
+    """The run went on (both files merged, the judge on claude -p, the stdout line), then one
+    stderr line said what was refused, naming the file or directory and never a model."""
+    assert rc == 1, (rc, out, err)
+    assert out.count("\n") == 1 and out.startswith("bp-claude-seed: "), out
+    assert err.count("\n") == 1 and err.startswith("bp-claude-seed: refused: "), err
+    assert err.endswith("; validation-gate's judge uses claude -p\n") and why in err, err
+    for name in (PICK, *LISTED, "gemma"):
+        assert name not in err, err
+    assert place.user() == EXPECTED_SEED and judge_of(place) == NO_CHOICE
+
+
+def test_the_choice_constants_are_the_home_apps(cs):
+    """The path, schema, uid and name limits are the home app's own: its file, its uid (the
+    compose user of bphome), and its check of Ollama's answer."""
+    ollama, setupform, _store = home_modules()
+    s = cs.Settings()
+    assert (s.choice_dir, s.choice_uid, s.choice_path) == (
+        cs.CHOICE_DIR, cs.CHOICE_UID, "/data/setup/judge/model.json")
+    assert (cs.CHOICE_DIR, cs.CHOICE_UID) == ("/data/setup/judge", 7108)
+    assert (cs.CHOICE_NAME, cs.CHOICE_SCHEMA) == (setupform.JUDGE_FILE, setupform.JUDGE_SCHEMA)
+    assert (cs.MAX_MODELS, cs.MAX_MODEL_NAME) == (ollama.MAX_MODELS, ollama.MAX_MODEL_NAME)
+    assert cs.OWNED_SETTINGS == ("VALIDATION_GATE_JUDGE", "OLLAMA_VERIFIER_MODEL")
+    assert (cs.OWNED_RECORD, cs.FALLBACK_JUDGE) == (OWNS, "claude-cli")
+
+
+def test_the_choice_the_home_app_stores_reaches_the_judge_config(cs, judge_place, capsys,
+                                                                  tmp_path):
+    """The setup form's own writer (setupform.write_judge into a Store) and this program's
+    reader agree: the stored pick becomes OLLAMA_VERIFIER_MODEL, with auto; the line names keys
+    and never the model."""
+    _ollama, setupform, Store = home_modules()
+    data = tmp_path / "bphome-data"
+    data.mkdir(mode=0o700)
+    setupform.write_judge(Store(data), PICK, tuple(LISTED))
+    settings = dataclasses.replace(judge_place.settings, choice_dir=str(data / "judge"))
+    rc = cs.main([], settings)
+    out, err = capsys.readouterr()
+    assert (rc, err) == (0, ""), err
+    assert judge_of(judge_place) == chosen(PICK)
+    assert "OLLAMA_VERIFIER_MODEL" in out and PICK not in out
+
+
+def test_no_choice_file_or_no_directory_is_claude_p_and_no_refusal(cs, judge_place, capsys):
+    rc, _out, err = run(cs, judge_place, capsys)
+    assert (rc, err) == (0, "") and judge_of(judge_place) == NO_CHOICE
+    os.rmdir(judge_place.choice_dir)
+    rc, out, err = run(cs, judge_place, capsys)
+    assert (rc, err) == (0, "") and judge_of(judge_place) == NO_CHOICE
+    assert out.endswith(f"{judge_place.judge}: nothing to add\n")
+
+
+def test_a_seed_owned_value_follows_each_new_choice(cs, judge_place, capsys):
+    """Choice, another choice, no choice: each start sets the two keys the program owns, the
+    record follows, a start with nothing new writes nothing."""
+    choose(judge_place, PICK)
+    rc, out, err = run(cs, judge_place, capsys)
+    assert (rc, err) == (0, "") and judge_of(judge_place) == chosen(PICK)
+    choose(judge_place, "example-model:1b")
+    rc, out, err = run(cs, judge_place, capsys)
+    assert (rc, err) == (0, "") and judge_of(judge_place) == chosen("example-model:1b")
+    assert out.endswith(f"{judge_place.judge}: changed OLLAMA_VERIFIER_MODEL, {OWNS}\n"), out
+    before = snapshot(judge_place.judge)
+    rc, out, err = run(cs, judge_place, capsys)
+    assert (rc, err) == (0, "") and out.endswith(f"{judge_place.judge}: nothing to add\n")
+    assert snapshot(judge_place.judge) == before
+    os.unlink(judge_place.choice)
+    rc, out, err = run(cs, judge_place, capsys)
+    assert (rc, err) == (0, "") and judge_of(judge_place) == NO_CHOICE
+    assert out.endswith(f"{judge_place.judge}: changed VALIDATION_GATE_JUDGE, {OWNS}, "
+                        "removed OLLAMA_VERIFIER_MODEL\n"), out
+
+
+def test_a_hand_edited_value_is_kept_and_forgotten_by_the_record(cs, judge_place, capsys):
+    """bp changes the model by hand: a new choice leaves it, the record drops it (so it is
+    never taken back), and the key the program still owns keeps following. A judge bp set by
+    hand is kept too."""
+    choose(judge_place, PICK)
+    assert run(cs, judge_place, capsys)[0] == 0
+    mine = judge_of(judge_place)
+    mine["OLLAMA_VERIFIER_MODEL"] = "my-own:3b"
+    judge_place.judge.write_text(json.dumps(mine))
+    choose(judge_place, "example-model:1b")
+    rc, _out, err = run(cs, judge_place, capsys)
+    assert (rc, err) == (0, "")
+    got = judge_of(judge_place)
+    assert got["OLLAMA_VERIFIER_MODEL"] == "my-own:3b"
+    assert got[OWNS] == {"VALIDATION_GATE_JUDGE": "auto"}
+    # The same value again is still bp's: the record never takes it back.
+    got["OLLAMA_VERIFIER_MODEL"] = "example-model:1b"
+    judge_place.judge.write_text(json.dumps(got))
+    assert run(cs, judge_place, capsys)[0] == 0
+    assert judge_of(judge_place)[OWNS] == {"VALIDATION_GATE_JUDGE": "auto"}
+    # No choice: the owned judge goes to claude-cli, bp's model stays.
+    os.unlink(judge_place.choice)
+    assert run(cs, judge_place, capsys)[0] == 0
+    got = judge_of(judge_place)
+    assert (got["VALIDATION_GATE_JUDGE"], got["OLLAMA_VERIFIER_MODEL"]) == ("claude-cli",
+                                                                           "example-model:1b")
+    # bp sets the judge by hand: it is kept whatever the choice, and nothing is owned.
+    got["VALIDATION_GATE_JUDGE"] = "ollama"
+    judge_place.judge.write_text(json.dumps(got))
+    choose(judge_place, PICK)
+    assert run(cs, judge_place, capsys)[0] == 0
+    got = judge_of(judge_place)
+    assert (got["VALIDATION_GATE_JUDGE"], got["OLLAMA_VERIFIER_MODEL"]) == ("ollama",
+                                                                           "example-model:1b")
+    assert OWNS not in got
+
+
+@pytest.mark.parametrize("record", [None, "x", [], 1, {"OLLAMA_VERIFIER_MODEL": True},
+                                    {"OLLAMA_VERIFIER_MODEL": 1.0}, {"VALIDATION_GATE_JUDGE": "y"}])
+def test_a_record_that_is_not_the_programs_owns_nothing(cs, judge_place, capsys, record):
+    """A record bp changed does not make bp's values the program's: only a value equal, and of
+    the same type, to the one recorded is."""
+    judge_place.judge_dir.mkdir(mode=0o700)
+    judge_place.judge.write_text(json.dumps({"OLLAMA_VERIFIER_MODEL": 1, OWNS: record,
+                                             "VALIDATION_GATE_JUDGE": "x"}))
+    os.chmod(judge_place.judge, 0o600)
+    choose(judge_place, PICK)
+    assert run(cs, judge_place, capsys)[0] == 0
+    got = judge_of(judge_place)
+    assert (got["OLLAMA_VERIFIER_MODEL"], got["VALIDATION_GATE_JUDGE"]) == (1, "x")
+    assert OWNS not in got
+
+
+def test_an_unknown_name_is_refused_at_the_seed(cs, judge_place, capsys):
+    """A model that is not in the list stored with it: refused, the judge on claude -p, the
+    terminal's start goes on and settings.json is written."""
+    choose(judge_place, "gemma4:26b")
+    rc, out, err = run(cs, judge_place, capsys)
+    assert_choice_refused(rc, out, err, judge_place,
+                          f"{judge_place.choice} names a model that is not in the list")
+    assert "added statusLine, env" in out
+
+
+LONG = "m" * 201
+
+
+@pytest.mark.parametrize("raw, why", [
+    (b"{not json", "is not valid JSON"),
+    (b"[]", "is not a bp-judge/1 object"),
+    (b'{"schema":"bp-judge/1","model":"users-own-judge:7b"}', "is not a bp-judge/1 object"),
+    (b'{"schema":"bp-judge/1","model":"users-own-judge:7b","models":["users-own-judge:7b"],'
+     b'"x":1}', "is not a bp-judge/1 object"),
+    (b'{"schema":"bp-judge/2","model":"users-own-judge:7b","models":["users-own-judge:7b"]}',
+     "is not bp-judge/1"),
+    (b'{"schema":"bp-judge/1","model":"users-own-judge:7b","models":[]}', "holds no list"),
+    (b'{"schema":"bp-judge/1","model":"users-own-judge:7b","models":"users-own-judge:7b"}',
+     "holds no list"),
+    (json.dumps({"schema": "bp-judge/1", "model": "m:1",
+                 "models": ["m:1"] + [f"m{i}" for i in range(500)]}).encode(), "holds no list"),
+    (b'{"schema":"bp-judge/1","model":"a b","models":["a b"]}', "not a model name"),
+    (b'{"schema":"bp-judge/1","model":"caf\\u00e9","models":["caf\\u00e9"]}', "not a model name"),
+    (b'{"schema":"bp-judge/1","model":"a\\nb","models":["a\\nb"]}', "not a model name"),
+    (b'{"schema":"bp-judge/1","model":"","models":[""]}', "not a model name"),
+    (json.dumps({"schema": "bp-judge/1", "model": LONG, "models": [LONG]}).encode(),
+     "not a model name"),
+    (b'{"schema":"bp-judge/1","model":7,"models":[7]}', "not a model name"),
+    (b'{"schema":"bp-judge/1","model":"m:1","models":["m:1","bad name"]}', "not a model name"),
+    (b'{"schema":"bp-judge/1","model":"m:1","model":"m:1","models":["m:1"]}', "not valid JSON"),
+    (b"[" * 40 + b"]" * 40, "is not a bp-judge/1 object"),
+    (b"[" * 200000 + b"]" * 200000, "is not valid JSON"),  # the parser runs out of stack
+], ids=lambda v: v[:40] if isinstance(v, bytes) else v)
+def test_a_choice_file_that_is_not_bp_judge_1_is_refused(cs, judge_place, capsys, raw, why):
+    choose(judge_place, None, raw=raw)
+    rc, out, err = run(cs, judge_place, capsys)
+    assert_choice_refused(rc, out, err, judge_place, why)
+    assert f"refused: {judge_place.choice} " in err, err
+
+
+def test_a_name_at_the_limits_is_accepted(cs, judge_place, capsys):
+    edge = "!" + "~" * 199
+    models = [edge] + [f"m{i}" for i in range(499)]
+    choose(judge_place, edge, models)
+    rc, _out, err = run(cs, judge_place, capsys)
+    assert (rc, err) == (0, "") and judge_of(judge_place) == chosen(edge)
+
+
+def test_a_symlinked_choice_file_is_refused_and_not_followed(cs, judge_place, capsys, tmp_path):
+    """A link in place of model.json, to a valid file of the right owner, or dangling."""
+    real = tmp_path / "elsewhere.json"
+    real.write_text(json.dumps({"schema": "bp-judge/1", "model": PICK, "models": LISTED}))
+    os.chmod(real, 0o640)
+    judge_place.choice.symlink_to(real)
+    assert_choice_refused(*run(cs, judge_place, capsys), judge_place, "is a symbolic link")
+    judge_place.choice.unlink()
+    judge_place.choice.symlink_to(tmp_path / "nowhere.json")
+    assert_choice_refused(*run(cs, judge_place, capsys), judge_place, "is a symbolic link")
+
+
+def test_a_symlinked_choice_directory_is_refused_and_not_followed(cs, judge_place, capsys,
+                                                                   tmp_path):
+    other = tmp_path / "other-judge"
+    other.mkdir(mode=0o750)
+    os.chmod(other, 0o750)
+    (other / "model.json").write_text(json.dumps({"schema": "bp-judge/1", "model": PICK,
+                                                  "models": LISTED}))
+    os.chmod(other / "model.json", 0o640)
+    os.rmdir(judge_place.choice_dir)
+    judge_place.choice_dir.symlink_to(other, target_is_directory=True)
+    assert_choice_refused(*run(cs, judge_place, capsys), judge_place,
+                          f"{judge_place.choice_dir} is not a directory")
+
+
+def test_a_choice_of_another_owner_is_refused(cs, judge_place, capsys):
+    """Not the home app's uid: the directory (checked first) and the file, by their stat."""
+    choose(judge_place, PICK)
+    other = dataclasses.replace(judge_place.settings, choice_uid=os.getuid() + 1)
+    rc = cs.main([], other)
+    out, err = capsys.readouterr()
+    assert_choice_refused(rc, out, err, judge_place,
+                          f"{judge_place.choice_dir} is not owned by uid {os.getuid() + 1}")
+    file_stat = os.stat(judge_place.choice)
+    assert cs.choice_problem(file_stat, other, directory=False) == (
+        f"is not owned by uid {os.getuid() + 1}")
+    assert cs.choice_problem(file_stat, judge_place.settings, directory=False) is None
+    assert cs.choice_problem(file_stat, judge_place.settings, directory=True) == (
+        "is not a directory")
+
+
+@pytest.mark.parametrize("which, mode", [("dir", 0o770), ("dir", 0o752), ("file", 0o660),
+                                         ("file", 0o642), ("file", 0o662)])
+def test_a_choice_writable_by_group_or_others_is_refused(cs, judge_place, capsys, which, mode):
+    choose(judge_place, PICK)
+    os.chmod(judge_place.choice_dir if which == "dir" else judge_place.choice, mode)
+    try:
+        where = judge_place.choice_dir if which == "dir" else judge_place.choice
+        assert_choice_refused(*run(cs, judge_place, capsys), judge_place,
+                              f"{where} is writable by group or others")
+    finally:
+        os.chmod(judge_place.choice_dir, 0o750)
+
+
+@pytest.mark.parametrize("mode", [0o640, 0o600, 0o644, 0o400])
+def test_a_choice_readable_by_group_or_others_but_not_writable_is_accepted(cs, judge_place,
+                                                                           capsys, mode):
+    choose(judge_place, PICK, mode=mode)
+    rc, _out, err = run(cs, judge_place, capsys)
+    assert (rc, err) == (0, "") and judge_of(judge_place) == chosen(PICK)
+
+
+def test_a_fifo_or_a_directory_as_the_choice_is_refused_without_blocking(cs, judge_place,
+                                                                          capsys):
+    os.mkfifo(judge_place.choice, 0o640)
+    assert_choice_refused(*run(cs, judge_place, capsys), judge_place, "is not a regular file")
+    os.unlink(judge_place.choice)
+    judge_place.choice.mkdir(mode=0o750)
+    assert_choice_refused(*run(cs, judge_place, capsys), judge_place, "is not a regular file")
+
+
+def test_a_choice_too_large_is_refused(cs, judge_place, capsys):
+    choose(judge_place, None, raw=b" " * (cs.MAX_BYTES + 1))
+    assert_choice_refused(*run(cs, judge_place, capsys), judge_place, "is too large")
+
+
+def test_a_refused_choice_never_blocks_settings_or_a_choice_made_later(cs, judge_place, capsys):
+    """A refused file does not stop the start: settings.json is merged on a first start, the
+    judge is claude-cli; once the home app's file is right again, the next start follows it."""
+    choose(judge_place, None, raw=b"{")
+    rc, out, err = run(cs, judge_place, capsys)
+    assert_choice_refused(rc, out, err, judge_place, "is not valid JSON")
+    assert f"{judge_place.target}: added statusLine, env" in out
+    choose(judge_place, PICK)
+    rc, _out, err = run(cs, judge_place, capsys)
+    assert (rc, err) == (0, "") and judge_of(judge_place) == chosen(PICK)
+
+
+@pytest.mark.parametrize("seed, why", [
+    ({**EXPECTED_JUDGE_SEED, "OLLAMA_VERIFIER_MODEL": "gemma4:26b"}, "the user's choice"),
+    ({**EXPECTED_JUDGE_SEED, OWNS: "x"}, "the user's choice"),
+    ({k: v for k, v in EXPECTED_JUDGE_SEED.items() if k != "VALIDATION_GATE_JUDGE"},
+     "names no VALIDATION_GATE_JUDGE"),
+    ({**EXPECTED_JUDGE_SEED, "VALIDATION_GATE_JUDGE": 1}, "names no VALIDATION_GATE_JUDGE"),
+])
+def test_a_judge_seed_that_names_a_model_is_a_damaged_seed(cs, judge_place, capsys, seed, why):
+    """The image cannot ship a model again: a seed with one (or the record, or without the
+    judge key) is exit 2 before anything is written."""
+    judge_place.judge_seed.write_text(json.dumps(seed))
+    rc, out, err = run(cs, judge_place, capsys)
+    assert rc == 2 and out == "" and why in err, (rc, out, err)
+    assert not judge_place.target.exists() and not judge_place.judge_dir.exists()
