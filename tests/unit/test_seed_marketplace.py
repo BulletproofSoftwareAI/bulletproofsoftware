@@ -230,7 +230,7 @@ def _cat(change):
 
 CATALOGUE_BREAKS = {
     # The marketplace pins a tag or commit the lock does not (the "STOP" case of the brief).
-    "other-tag": (_cat(lambda c: _entry(c, "governance")["source"].update(ref="governance--v0.3.7")),
+    "other-tag": (_cat(lambda c: _entry(c, "governance")["source"].update(ref="governance--v0.3.6")),
                   "pins governance to"),
     "other-commit": (_cat(lambda c: _entry(c, "context-guard")["source"].update(sha="0" * 40)),
                      "pins context-guard to"),

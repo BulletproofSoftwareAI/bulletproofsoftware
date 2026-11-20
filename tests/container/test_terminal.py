@@ -188,12 +188,16 @@ def test_terminal_requires_login(stack):
 
 
 def test_terminal_runs_as_bp_in_work(stack):
-    """Through the front door: the session is a login bash, as bp (7400:7400 with group 7401),
-    in /work, with exactly the run script's environment, inside tmux."""
+    """Through the front door: the session is a login bash, as bp (7400:7400 with groups 7401,
+    and since Task 4.5 7108 and 7014: tests/container/test_workspace_privilege.py), in /work,
+    with exactly the run script's environment, inside tmux."""
     stack.wait_healthy()
     out = run_in_terminal(stack, 'echo "R=$(id -u):$(id -g):$(id -G | tr " " ,):$(pwd):$SHELL:$HOME:'
                                  '$CLAUDE_CONFIG_DIR:${TMUX:+tmux}"', "done")
-    assert "R=7400:7400:7400,7401:/work:/bin/bash:/home/bp:/data/claude:tmux" in out, out[-800:]
+    found = re.search(r"R=7400:7400:([0-9,]+):/work:/bin/bash:/home/bp:/data/claude:tmux", out)
+    assert found, out[-800:]
+    # The kernel keeps the supplementary groups sorted, so compare them as a set.
+    assert set(found.group(1).split(",")) == {"7400", "7401", "7108", "7014"}, found.group(0)
     # The ttyd process: its argv and environment, read from /proc as bp.
     proc = stack.exec(SERVICE, ["sh", "-c", "for p in /proc/[0-9]*; do "
                                 "c=$(tr '\\0' ' ' < $p/cmdline 2>/dev/null); case $c in "
@@ -394,5 +398,10 @@ def test_workspace_reaches_front_only_as_an_unauthenticated_client(stack):
     outside, _, _ = stack.raw("GET", "/api/event-router/health")
     assert rows["/api/event-router/health"].split(" ", 1)[0] == str(outside), (rows, outside)
     # It holds no session to replay: nothing of the home app's data is mounted.
+    # Since Task 4.5 (slice S10) its one secret mount is its own, /secrets/workspace (bp's
+    # scoped tokens, empty in release one); no other service's secrets directory is mounted.
     mounts = stack.exec(SERVICE, ["cat", "/proc/self/mounts"], user="7400").stdout
-    assert "/data/bphome" not in mounts and "/secrets" not in mounts, mounts
+    points = [line.split()[1] for line in mounts.splitlines() if len(line.split()) > 1]
+    assert not [p for p in points if p.startswith("/data/bphome")], mounts
+    assert [p for p in points if p == "/secrets" or p.startswith("/secrets/")] == [
+        "/secrets/workspace"], mounts
