@@ -847,6 +847,17 @@ MUTANTS = {
         MATCHER, MATCHER.replace("/api/docs-portal", "/api/docs-portal2")).replace(
         STRIP, STRIP.replace("/api/docs-portal", "/api/docs-portal2")),
         "the Caddyfile's docs-portal route strips '/api/docs-portal2'"),
+    # PR 67 review 2, Low 4: the strip must be the statement right before the relay to
+    # docs-portal:8180, and that must be the route's one relay.
+    "caddy-strip-after-relay": ("caddyfile", lambda t: t.replace(
+        "\t\t\turi strip_prefix /api/docs-portal\n\t\t\treverse_proxy docs-portal:8180 {\n"
+        "\t\t\t\theader_up -Cookie\n\t\t\t}\n",
+        "\t\t\treverse_proxy docs-portal:8180 {\n\t\t\t\theader_up -Cookie\n\t\t\t}\n"
+        "\t\t\turi strip_prefix /api/docs-portal\n"),
+        "the Caddyfile's docs-portal route strips None"),
+    "caddy-other-upstream": ("caddyfile", lambda t: t.replace(
+        "\t\t\treverse_proxy docs-portal:8180 {\n", "\t\t\treverse_proxy other:8180 {\n"),
+        "the Caddyfile's docs-portal route strips None"),
 }
 
 
