@@ -1628,7 +1628,7 @@ def test_memory_dashboard_holds_its_own_secrets_and_only_read_credentials():
 def test_memory_dashboard_s_compose_block_sets_only_the_gateway_and_no_volume():
     """Task 2.2, M8: compose sets only the gateway's three settings (every endpoint the
     dashboard uses is a constant of its launcher, owner ruling), and the dashboard writes no
-    file (memory v1.1.20 reads its config and logs to stderr), so it has no volume but its
+    file (memory v1.1.22 reads its config and logs to stderr), so it has no volume but its
     secrets."""
     spec = services(base())["memory-dashboard"]
     # Its caller is the home app (the light, and the Memory panel's read token), in bphome's
