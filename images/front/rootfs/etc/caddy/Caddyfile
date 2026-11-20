@@ -27,14 +27,16 @@
 #                         whole stack's health (one line, no reasons) and the
 #                         stylesheet, script and fonts. GET and HEAD only (405
 #                         here otherwise).
-#      /setup, /login, /logout
+#      /setup, /login, /logout, /approvals/decide
 #                         bphome, without asking first, and the only paths on
 #                         which a POST passes (GET, HEAD and POST; 405 here
 #                         otherwise): the setup page, the sign-in form and the
-#                         sign-out control (Task 3.2). The home app checks each
+#                         sign-out control (Task 3.2), and an approval or a
+#                         denial of a governance request (Task 5.2: a session
+#                         is needed, as for sign-out). The home app checks each
 #                         post itself (origin, token, an 8 KiB body that
 #                         arrived whole) and asks for the session where one is
-#                         needed. A request body on these three paths is at
+#                         needed. A request body on these four paths is at
 #                         most 8 KB (413 above; request_body sits inside this
 #                         block and nowhere else). Caddy has relayed about
 #                         8000 bytes to the home app by the time it answers
@@ -151,7 +153,7 @@
 			}
 		}
 
-		@forms path /setup /login /logout
+		@forms path /setup /login /logout /approvals/decide
 		handle @forms {
 			@other not method GET HEAD POST
 			header @other Allow "GET, HEAD, POST"
@@ -250,7 +252,7 @@
 			header_up X-Bp-Client-Ip {remote_host}
 		}
 
-		@home path / /system /project /memory /codehardener /compliance /docs /economics /approvals /terminal
+		@home path / /system /project /memory /codehardener /compliance /docs /economics /approvals /terminal /approvals/events
 		handle @home {
 			@write not method GET HEAD
 			header @write Allow "GET, HEAD"

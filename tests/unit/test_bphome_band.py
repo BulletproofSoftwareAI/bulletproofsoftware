@@ -281,7 +281,9 @@ def test_project_state_is_untrusted(home, tmp_path, secrets_dir):
     assert state == "run"
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in band
     assert "<script" not in band and "<img" not in band and "<a " not in band
-    assert re.findall(r"<script\b", page) == ["<script"]
+    # theme.js, and (Task 5.2) approvals.js for the live approvals list: none from the band.
+    assert re.findall(r"<script\b[^>]*>", page) == ['<script src="/static/theme.js">',
+                                                    '<script src="/static/approvals.js" defer>']
     hrefs = re.findall(r'href="([^"]*)"', page)
     # Only the page's own links: the stylesheet, the skip link and the navigation.
     assert hrefs and not [h for h in hrefs if not h.startswith(("/", "#main"))], hrefs

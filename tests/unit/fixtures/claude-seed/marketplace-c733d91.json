@@ -42,8 +42,8 @@
       "source": {
         "source": "github",
         "repo": "BulletproofSoftwareAI/bulletproof-governance-plugin",
-        "ref": "governance--v0.3.6",
-        "sha": "bb6a65dc16bdf7c68a5fcd04c00baf9570989287"
+        "ref": "governance--v0.3.8",
+        "sha": "45de0494326d3ee3bba05e5dbe021f5c4782678a"
       }
     },
     {
