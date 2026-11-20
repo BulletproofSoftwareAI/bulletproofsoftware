@@ -3697,6 +3697,7 @@
         "/opt/bp/bin/bp"
       ],
       "group_add": [
+        "7400",
         "7020"
       ],
       "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",

@@ -141,6 +141,19 @@ os.symlink("../../../../secrets", "/work/roundtrip/leaves-the-volume")
 os.symlink("src", "/work/roundtrip/folder-link")
 '''
 
+# Runs in the terminal itself (the workspace service, bp, 7400:7400, umask 022 as its run
+# script sets for ttyd): what bp and Claude Code write in /work has group 7400, not the root's
+# 7300, as the volume's root has no setgid bit (review of the train 2 merge, finding 2).
+SEED_AS_TERMINAL = r'''
+import os
+os.umask(0o022)
+os.makedirs("/work/terminal/sub")
+for name in ("notes.md", "sub/made-by-claude.py"):
+    with open("/work/terminal/" + name, "w") as f:
+        f.write("written by bp in the terminal\n")
+'''
+TERMINAL_ENTRIES = ("terminal", "terminal/sub", "terminal/notes.md", "terminal/sub/made-by-claude.py")
+
 # Run in a throwaway firststart container (the internal network and its copy of Qdrant's
 # key, read by the image's own client). MODE is "seed" or "read"; prints, per collection,
 # [points, sha256 of every point with its payload and vector].
@@ -280,6 +293,8 @@ def test_backup_restore_into_fresh_volume_roundtrip(stack_factory):
     seeded = a.exec("event-router", ["python3", "-I", "-c", SEED_ROUTER])
     assert seeded.returncode == 0, seeded.stderr
     a.seed_work(f"exec python3 -I -c {shlex.quote(SEED_WORK)}", os.urandom(200_000))
+    as_bp = a.exec("workspace", ["python3", "-I", "-c", SEED_AS_TERMINAL])
+    assert as_bp.returncode == 0, as_bp.stderr
 
     def measure_files(stack) -> dict[str, dict[str, list]]:
         return {"secrets": tree(stack, "secrets"), "bphome-data": tree(stack, "bphome-data"),
@@ -320,6 +335,10 @@ def _roundtrip(a, stack_factory, measure_files, router_rows, journal_mode, holde
     assert rows_before["journal_mode"] == journal_mode
     assert before["bphome-data"]["admin.json"][0] == "file"
     assert len(before["secrets"]) > 10 and len(before["work"]) >= 8
+    # The terminal's own entries: bp's uid and bp's group, one folder and one file at least.
+    assert {k: before["work"][k][2:4] for k in TERMINAL_ENTRIES} == {
+        k: [7400, 7400] for k in TERMINAL_ENTRIES}, before["work"]
+    assert {before["work"][k][0] for k in TERMINAL_ENTRIES} == {"dir", "file"}
     links = {k: v[5] for k, v in before["work"].items() if v[0] == "link"}
     assert links == {"roundtrip/src/readme-link": "../README.md",
                      "roundtrip/absolute-link": "/etc/passwd",
@@ -421,6 +440,9 @@ def _roundtrip(a, stack_factory, measure_files, router_rows, journal_mode, holde
         assert not extra, f"{target}: the restore added {extra[:5]}"
     assert restored["secrets"] == before["secrets"]
     assert restored["work"] == before["work"]
+    # Each gid came back: bp's 7400 for the terminal's entries (the owner's seed is 7300, as
+    # before; restore-workspace carries 7400, and without it phase one refuses such a member).
+    assert {k: restored["work"][k][3] for k in TERMINAL_ENTRIES} == {k: 7400 for k in TERMINAL_ENTRIES}
     # The router's database: one file, no log beside it, and the rows SQLite's backup read.
     router = tree(b, "event-router-data")
     assert sorted(k for k in router if k.startswith("dlq.sqlite")) == ["dlq.sqlite"], sorted(router)

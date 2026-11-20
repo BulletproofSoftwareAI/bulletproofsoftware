@@ -38,7 +38,7 @@ An archive is named `bp-<version>-<UTC time>.tar.zst`, for example `bp-1.4.0-202
 | `qdrant` | every collection | one snapshot per collection through Qdrant's API, fetched and deleted one at a time |
 | `event-router` | the `event-router-data` volume: `dlq.sqlite` and `archives/` | files; each SQLite database goes through SQLite's online backup, so a running router is safe. If SQLite cannot open the database read-only and a `-wal`, `-shm` or `-journal` file is beside it, the backup stops and names the file: a read without SQLite's locks could save a torn copy |
 | `bphome` | the `bphome-data` volume: the admin record, the Ollama address, the audit log, the sign-in counters | every file and folder, read by user 7108 |
-| `workspace` | the `work` volume: your projects | every file and folder, read by user 7400 |
+| `workspace` | the `work` volume: your projects | every file and folder, read by user 7400. The restore runs as 7400 with the root's group 7300 and bp's own group 7400, so it gives back both groups that the files in `work` have: the terminal writes as 7400:7400 |
 | `metrics-engine` | the `metrics-engine-data` volume: its SQLite store | files; each SQLite database goes through SQLite's online backup, as for `event-router`, read by user 7103 |
 | `runtime-security` | the `runtime-security-data` volume: its SQLite databases and reports | files; each SQLite database goes through SQLite's online backup, as for `event-router`, read by user 7102 |
 | `compliance` | the `compliance-data` volume: bpcd's SQLite ledger, its keys and documents | files; each SQLite database goes through SQLite's online backup, as for `event-router`, read by user 7104 |
@@ -61,8 +61,8 @@ The manifest also records the format (`bp-backup/1`), the version that wrote the
 | `ollama-relay` | It holds no secret and keeps no state. The Ollama address is in the file you give to `--env-file`. |
 | `egress` | It keeps nothing on disk. Its allow-list is in the image. |
 | `claude-code` (the installed Claude Code) | `claude-install` downloads the pinned release again, from the image's lock, when it finds the volume empty. |
-| `claude-config` (Claude Code's own directory, `/data/claude`, row `workspace-claude`) | The terminal writes its settings and plugins again on every start (`bp-claude-seed`, `bp-claude-plugins`), and you sign in again after a restore. Whether an archive should carry the sign-in and Claude Code's history is not settled. Needs Marc. |
-| `workspace-home` (bp's home, `/home/bp`, row `workspace-home`) | What the shell and its tools make there. Your projects are in `work`, which the `workspace` row saves. |
+| `claude-config` (Claude Code's own directory, `/data/claude`, row `workspace-claude`) | The terminal writes its settings and plugins again on every start (`bp-claude-seed`, `bp-claude-plugins`), and you sign in again after a restore. Lost by a restore: Claude Code's sign-in, its history and its per-project memory. Whether an archive should carry the sign-in and Claude Code's history is not settled. Needs Marc. |
+| `workspace-home` (bp's home, `/home/bp`, row `workspace-home`) | What the shell and its tools make there. Your projects are in `work`, which the `workspace` row saves. Lost by a restore: `~/.gitconfig`, SSH keys made in the terminal, git credential helpers and the shell's history. After a restore, sign in to Claude Code again and make your git and SSH settings in `/home/bp` again. |
 | `approval-requests` (the governance hook's requests, row `workspace-approvals`) | A request is the hook's question while it waits, and no hook waits on one after a restore. |
 | `approval-decisions` (the governance decisions, row `bphome-approvals`) | A decision answers a request that the workspace's governance hook waits on, and no hook waits on one after a restore. Each decision's line is in the home app's audit log, which the `bphome` row saves. |
 | `backups` | An archive never holds another archive. |
@@ -72,6 +72,7 @@ The manifest also records the format (`bp-backup/1`), the version that wrote the
 
 Three limits to know:
 
+- **A file of `work` in another group of bp's is refused by the restore.** bp also has the groups 7401 (to read the installed Claude Code), 7108 (to read the governance decisions) and 7014 (its secrets directory). A file in `work` that bp moved to one of them (`chgrp`) is saved, but `restore` refuses it and restores nothing: it gives a file back only a group it is in, and `restore-workspace` has only 7300, 7400 and the tools' 7020. It is not given those three groups because each would let it read what that group guards. Give such a file back group 7400 (`chgrp 7400 <file>` in the terminal) before you back up.
 - **A special file stops the backup.** If a saved volume holds a device, a FIFO or a socket, `backup` fails, names what it met, and writes no archive. So does a file that does not belong to the volume's own user. A restore never runs as root, so it could not put either back as it was.
 - **The archive is not encrypted.** See `SECURITY.md`, "Backup and restore".
 - **Restore goes only into fresh volumes.** It never merges into, or overwrites, an install that holds data.

@@ -1212,7 +1212,10 @@ services:
     <<: *bp-tool
     container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-restore-workspace
     user: "7400:7300"
-    group_add: ["7020"]
+    # 7400, bp's own group (no secret group): the terminal writes /work as 7400:7400 under a
+    # root of group 7300 with no setgid bit, so most of /work has group 7400, and a restore
+    # gives an entry back only a group it is in (lib/bpbackup/files.py, restorable_groups).
+    group_add: ["7400", "7020"]
     command: ["import", "workspace"]
     volumes:
       - {type: volume, source: backups, target: /backups}
