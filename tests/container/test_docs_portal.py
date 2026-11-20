@@ -196,7 +196,8 @@ def test_docs_portal_rejects_forged_header_from_outside(stack):
     header before X-Docs-Token (its app.py), so a guess that reached it would be its 401;
     every request is 200, so the client's Authorization was removed and the token the portal
     checked was the front door's. No answer carries X-Docs-Token. (PR 62 review 1, Low 5:
-    copy_headers already replaces a client's X-Docs-Token, so this test cannot show the
+    copy_headers was observed to replace a client's X-Docs-Token (the lane's run of the
+    pinned Caddy 2.11.7; not checked in Caddy's source), so this test cannot show the
     explicit X-Docs-Token strip missing; tests/unit/test_front_door_trust.py pins that strip
     offline with mutants.)"""
     stack.wait_healthy()

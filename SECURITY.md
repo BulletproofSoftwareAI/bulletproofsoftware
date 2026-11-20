@@ -146,6 +146,20 @@ Two findings were looked at again and left as they are, each for the reason give
 - Why accepted: the reader is the stack's one secret reader (`home/bphome/secretfile.py`), used the same way for bphome's other copies.
 - What would close it: call `serve()` with a patched `uvicorn.run`, take the `create_app` arguments it passes, and assert that its reader refuses 0460 and a symlink.
 
+**The forged-header test's spellings of header names.** (PR 62 review 2, Lows 1 and 2.)
+
+- File: `tests/container/test_docs_portal.py::test_docs_portal_rejects_forged_header_from_outside`.
+- The limit: the cases with lower-case and upper-case header names go through `fetch`, which uses urllib. urllib stores each name as `Name.capitalize()`, so they reach the wire as `X-docs-token` and `Authorization`, not as written. The test also sends no duplicate or folded `X-Docs-Token` or `Authorization` line: the harness's header dict cannot carry duplicates.
+- Why accepted: Go puts every header name in one standard spelling, and Caddy's `request_header -` deletes every copy of a name. The lane's run of the pinned Caddy 2.11.7 sent lower-case, upper-case and duplicate names with `http.client`. With a session the portal saw only the front door's value; without one the request never reached it.
+- What would close it: send those cases with `stack.raw(..., session=True)`, which uses http.client and sends names as written, and build one request by hand that carries a duplicate `X-Docs-Token` and a duplicate `Authorization`.
+
+**docs-portal v0.2.6 links leave the `/api/docs-portal/` prefix.** (PR 62 review 2, Low 4; not a security finding.)
+
+- File: bulletproof-docs-portal v0.2.6 `app.py:464-549`, where every `href` is absolute.
+- The limit: behind the front door, a signed-in browser reaches the portal's first page with no second sign-in, but every link on it (`/`, `/p/...`) leaves the prefix and lands on the home app's 404.
+- Why accepted: none needed. The owner's ruling (8) of 2026-11-20 lets lane 3 patch docs-portal as v0.2.7, with a base path the installer sets (default `""`, from configuration only, never from a request header).
+- What would close it: docs-portal v0.2.7 and the installer's pin to it, with the base path `/api/docs-portal`, stacked on this change for train 3.
+
 ### Accepted for release one
 
 **Cookies carry no `Secure` attribute.**

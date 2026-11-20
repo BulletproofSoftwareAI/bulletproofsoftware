@@ -62,7 +62,7 @@ environment (`images/python-services/rootfs/opt/bp/libexec/docs-portal-serve`).
 
 1. **Stripping.** The one route that relays to docs-portal removes the client's
    `Authorization` and `X-Docs-Token` before anything else, before the `forward_auth` question
-   and before the relay (`images/front/rootfs/etc/caddy/Caddyfile:241-243`). No other route
+   and before the relay (`images/front/rootfs/etc/caddy/Caddyfile:242-243`). No other route
    relays to docs-portal. Next, still before the question, the route answers 404 for any path
    but the portal's pages and health (`/`, `/p/*`, `/healthz`) and 405 for any method but GET
    and HEAD (`Caddyfile:244-248`). The portal's `/docs`, `/redoc` and `/openapi.json` load a
