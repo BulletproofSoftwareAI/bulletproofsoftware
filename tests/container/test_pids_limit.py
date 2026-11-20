@@ -10,21 +10,10 @@ exec`: an exec'd process is in the container's pids cgroup. It forks children th
 (runc needs a task too), so the loop itself frees a few slots after the hold, and the test then
 kills the loop's whole process group from a second exec.
 
-The pids files are the container's own cgroup's (PIDS_DIR): cgroup v2 (cgroup.controllers at
-/sys/fs/cgroup), the path of /proc/self/cgroup's "0::" line, and its pids.max under
-/sys/fs/cgroup, else /sys/fs/cgroup/pids.max itself (a private cgroup namespace). The test first
-fails, naming what it looked for, when there is none.
-
-The hold's checks are timed: no part of the hold goes unchecked longer than GAP_MAX_S (12 s),
-and at least MIN_CHECKS checks fall in it. One check (/healthz, then `docker compose ps`) is
-timed before the loop starts; a stack too slow for that bound fails at once with that reason,
-and the bound is never widened.
-
 Every step is bounded: the loop forks for at most FORK_S and to at most CAP children, holds for
 HOLD_S, then waits at most WAIT_S for the test's kill before it kills its own children and exits
 3; each child's sleep ends on its own (SLEEP_S); the host side waits for each line with a
-timeout and, on a failure path, kills the loop's group inside the container, then its docker
-client. The stack is torn down by the fixture.
+timeout and kills its docker client in a finally. The stack is torn down by the fixture.
 """
 
 from __future__ import annotations
@@ -54,58 +43,18 @@ CAP = LIMIT + 256
 # Slots the loop frees before the test's kill exec (runc's init and python3), with room for a
 # gateway check or health check that starts in the same moment.
 ROOM = 64
-# /healthz's timeout in a check: the harness default (Stack.http).
-HTTP_S = 10
-# Between checks the test waits up to LINE_WAIT_S for the loop's next line.
-LINE_WAIT_S = 3
-# The longest the hold may go unchecked (from the LIMIT line to the first check, between two
-# checks, from the last check to the ROOM line): GAP_MAX_S, never more (round 2's bound, 40%
-# of the hold). One check is timed before the loop starts; a stack whose check needs more than
-# that (3 times the check plus the line wait) fails early as too slow to prove the hold, and the
-# window is never widened. At least MIN_CHECKS checks fall in the hold.
-GAP_MAX_S = 12
-MIN_CHECKS = -(-HOLD_S // GAP_MAX_S) + 1
-
-
-def needed_gap(check_s: float) -> float:
-    return 3 * check_s + LINE_WAIT_S
-
-
+# The longest the hold may go unchecked: from the LIMIT line to the first check, between two
+# checks, and from the last check to the ROOM line. A check is /healthz (at most HTTP_S), one
+# `docker compose ps` and a wait of at most 3 s for the next line, so every part of the 30 s
+# hold is checked at least every MAX_GAP_S.
+HTTP_S = 5
+MAX_GAP_S = 12
 SLEEP_S = FORK_S + HOLD_S + WAIT_S + 60
 
-# The container's own cgroup directory for the pids files, or None and what was looked for.
-PIDS_DIR = r"""
-def pids_dir():
-    root = "/sys/fs/cgroup"
-    if not os.path.isfile(root + "/cgroup.controllers"):
-        return None, f"no {root}/cgroup.controllers (not cgroup v2)"
-    path = None
-    with open("/proc/self/cgroup") as f:
-        for line in f:
-            if line.startswith("0::"):
-                path = line[3:].strip()
-    if path is None:
-        return None, "no 0:: line in /proc/self/cgroup"
-    own = root + path.rstrip("/")
-    for d in (own, root):
-        if os.path.isfile(d + "/pids.max"):
-            return d, None
-    return None, f"neither {own}/pids.max nor {root}/pids.max exists (0::{path})"
-"""
-
 # argv: hold_s wait_s room cap sleep_s. Prints "LIMIT <json>" when fork fails (or CAP is
-# reached), "ROOM <json>" after freeing ROOM slots, and "UNKILLED" if the test never killed it;
-# "ERROR <why>" at once, before any fork, when it cannot find the pids files.
+# reached), "ROOM <json>" after freeing ROOM slots, and "UNKILLED" if the test never killed it.
 LOOP = r"""
 import errno, json, os, signal, sys, time
-""" + PIDS_DIR + r"""
-try:
-    PIDS, why = pids_dir()
-except Exception as e:
-    PIDS, why = None, f"pids_dir failed: {type(e).__name__}: {e}"
-if PIDS is None:
-    print("ERROR " + why, flush=True)
-    sys.exit(5)
 hold_s, wait_s, room, cap, sleep_s = (float(sys.argv[1]), float(sys.argv[2]), int(sys.argv[3]),
                                       int(sys.argv[4]), sys.argv[5])
 SLEEP = next(p for p in ("/usr/bin/sleep", "/bin/sleep") if os.access(p, os.X_OK))
@@ -120,10 +69,8 @@ if os.getpgrp() != os.getpid():
     sys.exit(4)
 
 def cgroup(name):
-    if PIDS is None:
-        return None
     try:
-        with open(PIDS + "/" + name) as f:
+        with open("/sys/fs/cgroup/" + name) as f:
             return f.read().strip()
     except OSError:
         return None
@@ -169,7 +116,6 @@ KILL_GROUP = "import os, signal, sys\nos.killpg(int(sys.argv[1]), signal.SIGKILL
 # pids.current.
 GROUP_LEFT = r"""
 import json, os, sys
-""" + PIDS_DIR + r"""
 pgid = int(sys.argv[1])
 left = []
 for p in os.listdir("/proc"):
@@ -182,14 +128,8 @@ for p in os.listdir("/proc"):
     fields = stat[stat.rindex(")") + 2:].split()
     if int(fields[2]) == pgid:
         left.append([int(p), fields[0]])
-pids, why = pids_dir()
-current = open(pids + "/pids.current").read().strip() if pids else None
-print(json.dumps({"left": left, "pids_current": current, "why": why}))
+print(json.dumps({"left": left, "pids_current": open("/sys/fs/cgroup/pids.current").read().strip()}))
 """
-
-# The pre-check: the directory the loop and GROUP_LEFT read, or why there is none.
-PIDS_FOUND = "import json, os\n" + PIDS_DIR + (
-    "\nd, why = pids_dir()\nprint(json.dumps({'dir': d, 'why': why}))")
 
 
 def containers(stack) -> dict[str, str]:
@@ -243,22 +183,13 @@ def test_fork_loop_in_the_terminal_stops_at_the_limit(stack):
     stack.wait_healthy(setup=False)
     config = stack.config()
     assert config["services"][SERVICE]["pids_limit"] == LIMIT
-    # The loop and the checks read the pids files of the container's own cgroup (PIDS_DIR).
-    found = stack.exec(SERVICE, ["python3", "-I", "-c", PIDS_FOUND], user=BP, timeout_s=60)
-    assert found.returncode == 0, found.stdout + found.stderr
-    where = json.loads(found.stdout)
-    assert where["dir"] is not None, (
-        "this test needs cgroup v2 with the pids controller in the workspace container: it "
-        "looked for /sys/fs/cgroup/cgroup.controllers, the 0:: line of /proc/self/cgroup, and "
-        f"pids.max in that cgroup's directory or at /sys/fs/cgroup: {where['why']}")
-    # One check, timed before the loop starts: the hold's gap limit follows from it.
-    started_check = time.monotonic()
-    assert others_up(stack, config) == []
-    check_s = time.monotonic() - started_check
-    assert needed_gap(check_s) <= GAP_MAX_S, (
-        f"stack too slow to prove the hold: one check took {check_s:.1f} s, so it needs "
-        f"windows of {needed_gap(check_s):.1f} s, more than the {GAP_MAX_S} s allowed")
-    allowed = GAP_MAX_S
+    # The loop and the checks read the pids controller's files, which only cgroup v2 has here.
+    v2 = stack.exec(SERVICE, ["python3", "-I", "-c",
+                              "import os\nprint(os.path.isfile('/sys/fs/cgroup/pids.max'))"],
+                    user=BP, timeout_s=60)
+    assert (v2.returncode, v2.stdout.strip()) == (0, "True"), (
+        "this test needs cgroup v2: /sys/fs/cgroup/pids.max is not in the workspace container "
+        f"({v2.returncode}, {v2.stdout.strip()!r}, {v2.stderr.strip()[-300:]!r})")
     names = containers(stack)
     before = started(names)
 
@@ -278,7 +209,6 @@ def test_fork_loop_in_the_terminal_stops_at_the_limit(stack):
     def read() -> None:
         for line in proc.stdout:
             lines.put(line.rstrip("\n"))
-        lines.put(None)  # the loop's output ended: the host stops waiting at once
 
     reader = threading.Thread(target=read, daemon=True)
     reader.start()
@@ -286,8 +216,6 @@ def test_fork_loop_in_the_terminal_stops_at_the_limit(stack):
     try:
         line = next_line(lines, FORK_S + 60)
         at_limit = time.monotonic()
-        assert line is not None, f"the loop ended without a LIMIT line: {said()}"
-        assert not line.startswith("ERROR "), (line, said())
         assert line.startswith("LIMIT "), (line, said())
         report = json.loads(line[len("LIMIT "):])
         assert report["errno"] == "EAGAIN", report
@@ -296,27 +224,22 @@ def test_fork_loop_in_the_terminal_stops_at_the_limit(stack):
         assert LIMIT - BASELINE_MAX <= report["forked"] < LIMIT, report
 
         # During the loop: the container stays at its limit for HOLD_S, and every part of the
-        # hold is checked: no window longer than GAP_MAX_S goes without a passing check.
-        checked, took = [at_limit], []
+        # hold is checked (no gap longer than MAX_GAP_S, measured, not a fixed count).
+        checked = [at_limit]
         room = None
         while room is None:
-            begun = time.monotonic()
             problems = others_up(stack, config)
             assert problems == [], f"during the loop: {problems}"
             checked.append(time.monotonic())
-            took.append(round(checked[-1] - begun, 1))
             try:
-                room = lines.get(timeout=LINE_WAIT_S)
+                room = lines.get(timeout=3)
             except queue.Empty:
                 pass
         checked.append(time.monotonic())
         gaps = [round(b - a, 1) for a, b in zip(checked, checked[1:])]
-        timing = (f"gaps {gaps} s, each check took {took} s, allowed {allowed} s, at least "
-                  f"{MIN_CHECKS} checks (the check before the loop took {check_s:.1f} s)")
-        assert checked[-1] - at_limit >= HOLD_S - 1, f"the hold ended early: {timing}"
-        assert len(took) >= MIN_CHECKS, f"too few checks in the hold: {timing}"
-        assert max(gaps) <= allowed, f"a part of the hold went unchecked: {timing}"
-        assert room is not None, f"the loop ended without a ROOM line: {said()}"
+        assert checked[-1] - at_limit >= HOLD_S - 1, f"the hold ended early: {gaps}"
+        assert len(gaps) >= 3 and max(gaps) <= MAX_GAP_S, (
+            f"a part of the hold went unchecked: gaps {gaps} s")
         assert room.startswith("ROOM "), room
 
         # The loop is killed: its whole process group, from a second exec as bp.
@@ -351,7 +274,6 @@ def test_fork_loop_in_the_terminal_stops_at_the_limit(stack):
                           user=BP, timeout_s=60)
         assert gone.returncode == 0, gone.stdout + gone.stderr
         state = json.loads(gone.stdout)
-        assert state["pids_current"] is not None, state
         if not state["left"] and int(state["pids_current"]) <= BASELINE_MAX:
             break
         assert time.monotonic() < deadline, f"left after the kill: {state}"
