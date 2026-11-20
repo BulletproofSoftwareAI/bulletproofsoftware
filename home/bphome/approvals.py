@@ -1,0 +1,322 @@
+"""Governance approvals in the home app (Task 5.2).
+
+The governance plugin's `web` approver (bulletproof-governance-plugin 0.3.7,
+guards/web_approval.py) runs in the workspace as uid bp. Before an outward-facing tool call
+it writes a request, then waits for a decision:
+
+    /data/approvals/requests/<id>.json     the workspace writes (volume approval-requests);
+                                           this app mounts it read-only
+    /data/approvals/decisions/<id>.json    this app writes (volume approval-decisions, 0750,
+                                           7108:7108); the workspace mounts it read-only and
+                                           reads it through group 7108
+
+The hook accepts a decision only from a file another account owns (uid 7108, this app), in
+a directory the requester cannot write, with no permission bit for other, one link, and
+bound to the request's id and to the SHA-256 of the request file's bytes. This module writes
+exactly that file and nothing else onto a volume the workspace mounts.
+
+Everything under requests/ is written by the account the agent runs as, so it is untrusted
+here: a name that is not a request id is skipped, a file is read only when it is a regular
+file (a FIFO would otherwise hold this app), at most MAX_REQUEST_BYTES of it, at most
+MAX_LISTED requests are shown, and every field is shown as text, never markup. A request
+the agent forged, or rewrote after it was shown, cannot be approved into effect: the hook
+compares the decision's request_sha256 with the hash of the bytes IT wrote, and the form
+carries the hash of the bytes that were shown, which decide() checks again before it
+writes.
+"""
+
+from __future__ import annotations
+
+import calendar
+import hashlib
+import json
+import os
+import re
+import stat
+import threading
+import time
+from dataclasses import dataclass
+from typing import Callable
+
+REQUESTS_DIR = "/data/approvals/requests"
+DECISIONS_DIR = "/data/approvals/decisions"
+DECISION_MODE = 0o640
+MAX_REQUEST_BYTES = 64 * 1024
+MAX_LISTED = 50
+# The directory entries looked at in one listing: a directory the agent filled with names
+# cannot make a listing take long.
+MAX_SCANNED = 2000
+# The request bytes read in one listing: a directory full of large valid requests cannot
+# make each listing (every page load, every STREAM_POLL_S per open stream) read much.
+MAX_LISTING_BYTES = 4 * 1024 * 1024
+SUMMARY_CHARS = 2000
+_ID = re.compile(r"[0-9a-f]{32}")
+_SHA = re.compile(r"[0-9a-f]{64}")
+_BY = re.compile(r"[A-Za-z0-9_-]{22}")  # an admin id (store.py)
+_ISO = "%Y-%m-%dT%H:%M:%SZ"
+
+
+class DecisionRefused(Exception):
+    """decide() did not publish a decision. ``line`` says why, in words for the page;
+    ``kind`` says why for the audit line: "malformed" (not a request id, approver or hash),
+    "not-waiting" (expired, answered, or the hook stopped waiting), "changed" (the request
+    is not the one shown), "not-saved" (the decisions directory could not be written).
+    ``recorded`` is True when the audit line of the decision had been written before the
+    decision failed to be published: the caller writes a line that says so."""
+
+    def __init__(self, line: str, kind: str = "not-waiting", recorded: bool = False):
+        super().__init__(line)
+        self.line, self.kind, self.recorded = line, kind, recorded
+
+
+NOT_SAVED = ("The decision could not be saved: the home app cannot write the approvals "
+             "directory. Nothing was decided. Run docker compose logs bphome.")
+
+
+@dataclass(frozen=True)
+class Request:
+    id: str
+    created: str
+    expires: str
+    tool: str
+    summary: str
+    requester: str
+    request_sha256: str   # of the request file's bytes as read, what a decision binds to
+
+
+def valid_id(text: object) -> bool:
+    return isinstance(text, str) and _ID.fullmatch(text) is not None
+
+
+def _when(text: object) -> float | None:
+    if not isinstance(text, str):
+        return None
+    try:
+        return float(calendar.timegm(time.strptime(text, _ISO)))
+    except (ValueError, OverflowError):
+        return None
+
+
+def _text(value: object, limit: int) -> str:
+    """A field as one line of plain text (control characters become spaces)."""
+    if not isinstance(value, str):
+        return ""
+    return " ".join("".join(c if c.isprintable() else " " for c in value).split())[:limit]
+
+
+def _read_regular(dir_fd: int, name: str, limit: int) -> bytes | None:
+    """The bytes of ``name`` in the open directory, when it is a regular file of at most
+    ``limit`` bytes; None otherwise. Never blocks and never follows a link."""
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > limit:
+            return None
+        data = os.read(fd, limit + 1)
+        return None if len(data) > limit else data
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def _open_dir(path: str) -> int | None:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    return fd
+
+
+def _parse(rid: str, data: bytes, now: float) -> Request | None:
+    try:
+        doc = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        # RecursionError: 64 KiB of "[" is deeper than the parser goes. The file is the
+        # workspace's, so nothing it holds may escape as an error (every page lists it).
+        return None
+    if not isinstance(doc, dict) or doc.get("id") != rid:
+        return None
+    expires = _when(doc.get("expires"))
+    if expires is None or expires <= now:
+        return None
+    return Request(id=rid, created=_text(doc.get("created"), 40),
+                   expires=_text(doc.get("expires"), 40), tool=_text(doc.get("tool"), 200),
+                   summary=_text(doc.get("summary"), SUMMARY_CHARS),
+                   requester=_text(doc.get("requester"), 80),
+                   request_sha256=hashlib.sha256(data).hexdigest())
+
+
+class Approvals:
+    """The two directories. Tests pass their own; the app uses the stack's."""
+
+    def __init__(self, requests_dir: str | os.PathLike | None = None,
+                 decisions_dir: str | os.PathLike | None = None,
+                 clock: Callable[[], float] = time.time):
+        # The module's constants, read now (tests/unit/conftest.py points them at a test
+        # directory, so no test reads or sweeps a host's /data/approvals).
+        self.requests_dir = str(requests_dir if requests_dir is not None else REQUESTS_DIR)
+        self.decisions_dir = str(decisions_dir if decisions_dir is not None else DECISIONS_DIR)
+        self.clock = clock
+        self._lock = threading.Lock()
+
+    # -- reading ---------------------------------------------------------------------------
+
+    def _decided(self, rid: str) -> bool:
+        try:
+            os.lstat(os.path.join(self.decisions_dir, f"{rid}.json"))
+        except OSError:
+            return False
+        return True
+
+    @staticmethod
+    def _finished(dfd: int, rid: str) -> bool:
+        """The hook writes requests/<id>.result.json when it stops waiting."""
+        try:
+            os.lstat(f"{rid}.result.json", dir_fd=dfd)
+        except OSError:
+            return False
+        return True
+
+    def pending(self) -> list[Request]:
+        """The requests that wait on a decision, oldest first: not expired, not decided here,
+        not finished by the hook (it writes <id>.result.json when it stops waiting). No
+        requests directory (the workspace has not written one yet) means nothing waits."""
+        dfd = _open_dir(self.requests_dir)
+        if dfd is None:
+            return []
+        now = self.clock()
+        try:
+            names = []
+            with os.scandir(dfd) as entries:
+                for n, entry in enumerate(entries):
+                    if n >= MAX_SCANNED:
+                        break
+                    names.append(entry.name)
+            out, budget = [], MAX_LISTING_BYTES
+            for name in sorted(names):
+                rid = name[:-5] if name.endswith(".json") else ""
+                if not valid_id(rid) or self._finished(dfd, rid) or self._decided(rid):
+                    continue
+                data = _read_regular(dfd, name, min(MAX_REQUEST_BYTES, budget))
+                if data is None:
+                    continue
+                budget -= len(data)
+                request = _parse(rid, data, now)
+                if request is not None:
+                    out.append(request)
+                if budget <= 0:
+                    break
+        finally:
+            os.close(dfd)
+        out.sort(key=lambda r: (r.created, r.id))
+        return out[:MAX_LISTED]
+
+    def request(self, rid: str) -> Request | None:
+        """The waiting request ``rid``, read now; None when it is not one."""
+        if not valid_id(rid):
+            return None
+        dfd = _open_dir(self.requests_dir)
+        if dfd is None:
+            return None
+        try:
+            if self._finished(dfd, rid):
+                return None
+            data = _read_regular(dfd, f"{rid}.json", MAX_REQUEST_BYTES)
+        finally:
+            os.close(dfd)
+        return _parse(rid, data, self.clock()) if data is not None else None
+
+    # -- deciding --------------------------------------------------------------------------
+
+    def decide(self, id: str, approve: bool, by: str, shown_sha256: str | None = None,
+               record: Callable[[], None] | None = None) -> None:
+        """Write decisions/<id>.json: {id, decision, by, decided, request_sha256}, mode 0640,
+        owned by this app's uid, group-readable by the workspace (group 7108), written to a
+        temporary name and renamed. ``by`` is the signed-in admin's id. ``shown_sha256`` is
+        the hash of the request the page showed: when the file has changed since, nothing is
+        written. ``record`` (the audit line) runs after the decision is on disk under its
+        temporary name and before it is published; when it raises, the decision is removed
+        and the exception goes on, so no decision takes effect without its audit line.
+        DecisionRefused when there is nothing to decide."""
+        if not valid_id(id):
+            raise DecisionRefused("That is not a request.", "malformed")
+        if not isinstance(by, str) or not _BY.fullmatch(by):
+            raise DecisionRefused("The approver is not known.", "malformed")
+        if shown_sha256 is not None and (not isinstance(shown_sha256, str)
+                                         or not _SHA.fullmatch(shown_sha256)):
+            raise DecisionRefused("That is not a request.", "malformed")
+        with self._lock:
+            request = self.request(id)
+            if request is None:
+                raise DecisionRefused("This request is no longer waiting: it expired or "
+                                      "was answered.")
+            if shown_sha256 is not None and request.request_sha256 != shown_sha256:
+                raise DecisionRefused("This request changed after it was shown. Reload the "
+                                      "page and read it again.", "changed")
+            final = os.path.join(self.decisions_dir, f"{id}.json")
+            if self._decided(id):
+                raise DecisionRefused("This request has been answered already.")
+            doc = {"id": id, "decision": "approve" if approve else "deny", "by": by,
+                   "decided": time.strftime(_ISO, time.gmtime(self.clock())),
+                   "request_sha256": request.request_sha256}
+            data = (json.dumps(doc, sort_keys=True) + "\n").encode("ascii")
+            tmp = os.path.join(self.decisions_dir, f".{id}.{os.urandom(8).hex()}.tmp")
+            try:
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                             DECISION_MODE)
+            except OSError as exc:
+                raise DecisionRefused(NOT_SAVED, "not-saved") from exc
+            recorded = False
+            try:
+                try:
+                    os.fchmod(fd, DECISION_MODE)   # whatever the umask took away
+                    if os.write(fd, data) != len(data):
+                        raise OSError("short write")
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+                if record is not None:
+                    record()
+                    recorded = True
+                os.rename(tmp, final)
+            except BaseException as exc:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                if isinstance(exc, OSError):
+                    raise DecisionRefused(NOT_SAVED, "not-saved", recorded) from exc
+                raise
+            try:
+                dfd = os.open(self.decisions_dir, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(dfd)
+                finally:
+                    os.close(dfd)
+            except OSError:
+                pass
+
+    def sweep(self) -> None:
+        """Remove temporary files a killed decide() left (this app is their only writer)."""
+        try:
+            names = os.listdir(self.decisions_dir)
+        except OSError:
+            return
+        for name in names:
+            if name.startswith(".") and name.endswith(".tmp"):
+                try:
+                    os.unlink(os.path.join(self.decisions_dir, name))
+                except OSError:
+                    pass
+
+
+def as_event(requests: list[Request]) -> str:
+    """The list as one server-sent event: what the page's script renders, as text only."""
+    rows = [{"id": r.id, "created": r.created, "expires": r.expires, "tool": r.tool,
+             "summary": r.summary, "requester": r.requester, "sha": r.request_sha256}
+            for r in requests]
+    return "event: pending\ndata: " + json.dumps(rows, separators=(",", ":")) + "\n\n"
