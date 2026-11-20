@@ -29,7 +29,8 @@ from pathlib import Path
 
 import pytest
 
-from compose_harness import REPO_ROOT, HarnessError, Stack, signal_service, up_args
+from compose_harness import (EXPECTED_AMBER, REPO_ROOT, HarnessError, Stack, healthz_answer,
+                             signal_service, up_args)
 
 pytestmark = pytest.mark.container
 
@@ -42,9 +43,10 @@ UID = "7100"
 # runtime-security's, Task 2.3 compliance's, Task 2.2 memory's and memory-dashboard's:
 # 8 + 3 + 1 + 2 = 14. Milestone 3, slice S1 added bphome's (the home app's own container):
 # 15; the merge of Milestone 3 the Ollama relay's (its own container): 16; Task 4.10
-# egress's (Outbound proxy): 17. The user's Ollama light is not one of the stack's, and
-# /healthz does not count it.
-LIGHTS = 17
+# egress's (Outbound proxy): 17. M4 slice S8 the exporter's own container's (Project state):
+# 18; slice S9 moved the light "Workspace" to the terminal ("Terminal"), the same count. The
+# user's Ollama light is not one of the stack's, and /healthz does not count it.
+LIGHTS = 18
 
 
 def router_token(stack) -> str:
@@ -73,7 +75,7 @@ def test_event_router_health(stack):
     assert health["version"] == "1.1.3", health  # components.lock tag v1.1.3
     assert health["taxonomy_loaded"] is True and health["routes_loaded"] is True, health
     status, body = stack.http("/healthz")
-    assert (status, body) == (200, f"healthz: ok: {LIGHTS} of {LIGHTS} services healthy\n")
+    assert (status, body) == healthz_answer(LIGHTS)
 
 
 def test_event_router_requires_token(stack):
@@ -107,6 +109,21 @@ def test_event_router_requires_token(stack):
     assert uid == UID and int(size) > 0, db.stdout
 
     assert token not in stack.logs(), "the event-router token appears in the stack's logs"
+
+
+def wait_for_body(stack, path: str, want: str, timeout_s: float = 60) -> str:
+    """GET PATH until its body is WANT (M4 slice S9: /healthz of a test stack is never 200, the
+    terminal being amber by design, so the body tells the states apart)."""
+    deadline = time.monotonic() + timeout_s
+    last = ""
+    while True:
+        status, body = stack.http(path)
+        if body == want:
+            return body
+        last = f"{status} {body.strip()[:200]}"
+        if time.monotonic() >= deadline:
+            raise HarnessError(f"GET {path} did not answer {want!r} within {timeout_s}s; last: {last}")
+        time.sleep(2)
 
 
 def wait_for(stack, path: str, want: int, timeout_s: float = 60) -> str:
@@ -145,18 +162,14 @@ def test_front_healthz_follows_the_event_router_check(stack):
     stack.wait_healthy()
     assert signal_service(stack, SERVICE, "STOP")
     try:
-        body = wait_for(stack, "/healthz", 503)
         # metrics-engine pulls its events from event-router, so its own check turns amber
         # (exit 2, "degraded") a moment after event-router stops answering: two lights are
-        # not healthy, event-router down and metrics-engine degraded, and nothing else. Since
-        # Milestone 3 /healthz is one line, names only; the reasons are on the System page.
-        want = (f"healthz: {LIGHTS - 2} of {LIGHTS} services healthy; not healthy: "
-                "event-router, metrics-engine\n")
-        deadline = time.monotonic() + 60
-        while body != want:
-            assert time.monotonic() < deadline, body
-            time.sleep(2)
-            body = wait_for(stack, "/healthz", 503)
+        # not healthy, event-router down and metrics-engine degraded, besides the terminal,
+        # amber by design in a test stack (M4 slice S9, healthz_answer), and nothing else.
+        # Since Milestone 3 /healthz is one line, names only; the reasons are on the System page.
+        want = healthz_answer(LIGHTS, ("event-router", "metrics-engine"))[1]
+        body = wait_for_body(stack, "/healthz", want)
+        assert body == want, body
         status, page = stack.http("/system")
         assert status == 200 and "event-router: GET /health failed" in page, page[-2000:]
         # The page shows the light's own reason (no "<name>: <word>: " prefix, which only the
@@ -172,7 +185,7 @@ def test_front_healthz_follows_the_event_router_check(stack):
         assert report["services"][0]["restarts"] == 0, report
     finally:
         assert signal_service(stack, SERVICE, "CONT")
-    assert wait_for(stack, "/healthz", 200) == f"healthz: ok: {LIGHTS} of {LIGHTS} services healthy\n"
+    assert wait_for_body(stack, "/healthz", healthz_answer(LIGHTS)[1]) == healthz_answer(LIGHTS)[1]
 
 
 def test_healthz_services_reports_the_one_service_to_the_home_app(stack):
@@ -363,13 +376,16 @@ BRIDGE_VARIABLES = {"METRICS_ENGINE_BASE_URL", "METRICS_BACKFILL_HMAC_SECRET",
 # Longer than the slowest repeating worker of event-router v1.1.3 (the DLQ retry, every 60 s;
 # the config reload and the delayed dispatch run every 30 s), so a loop would log in it.
 QUIET_WINDOW_S = 65
-# The integrated release's 16 stack lights (LIGHTS): the services branch's 11, compliance's
-# (Task 2.3), memory's and memory-dashboard's (Task 2.2), bphome's (Milestone 3, slice S1)
-# and the Ollama relay's (its own container since the merge of Milestone 3). The page's
-# seventeenth, ollama, is not a stack light and /healthz does not count it.
+# The integrated release's 18 stack lights (LIGHTS): the services branch's 11, compliance's
+# (Task 2.3), memory's and memory-dashboard's (Task 2.2), bphome's (Milestone 3, slice S1),
+# the Ollama relay's (its own container since the merge of Milestone 3), egress's (Task 4.10)
+# and project-state's (M4 slice S8: the exporter's own container; slice S9 made workspace the
+# terminal's light). The page's nineteenth, ollama, is not a stack light and /healthz does
+# not count it.
 SHIPPED_LIGHTS = {"first-start", "postgres", "qdrant", "valkey", "event-router", "a2a-gateway",
-                  "egress", "runtime-security", "metrics-engine", "compliance", "docs-portal", "memory",
-                  "memory-dashboard", "ollama-relay", "workspace", "bphome", "front"}
+                  "egress", "project-state", "runtime-security", "metrics-engine", "compliance",
+                  "docs-portal", "memory", "memory-dashboard", "ollama-relay", "workspace", "bphome",
+                  "front"}
 ANY_LIGHT = re.compile(r'<li class="light" data-light="([a-z0-9-]+)" data-state="([a-z]+)">')
 # The app's own log format (app/main.py: "%(asctime)s %(levelname)s %(name)s %(message)s").
 APP_ERROR = re.compile(r"^\S+ \S+ (?:ERROR|CRITICAL) ", re.M)
@@ -437,10 +453,11 @@ def test_event_router_runs_without_the_economics_bridge(stack):
     assert set(lights) == SHIPPED_LIGHTS | {"ollama"} and len(lights) == LIGHTS + 1, sorted(lights)
     # Since the merge of Milestone 3 the page also shows the user's Ollama (Task 3.5): this
     # stack is set up by seeding the admin record, so no address is stored and it reads amber,
-    # "not set yet", and memory, which needs it (lights.NEEDS), reads amber with it. Every
-    # other light is green.
+    # "not set yet", and memory, which needs it (lights.NEEDS), reads amber with it; the
+    # terminal is amber by design in a test stack (M4 slice S9, EXPECTED_AMBER). Every other
+    # light is green.
     assert {name: state for name, state in lights.items() if state != "green"} == {
-        "ollama": "amber", "memory": "amber"}, lights
+        "ollama": "amber", "memory": "amber", **{n: "amber" for n in EXPECTED_AMBER}}, lights
     status, html = stack.http("/economics")
     assert status == 200, status
     assert "Not installed in this build" in html
@@ -448,7 +465,7 @@ def test_event_router_runs_without_the_economics_bridge(stack):
     # above; nothing on the page is red.
     assert 'data-state="red"' not in html, html[-2000:]
     assert html.count('data-state="amber"') == 1 and '<p class="health" data-state="amber">' in html
-    assert stack.http("/healthz") == (200, f"healthz: ok: {LIGHTS} of {LIGHTS} services healthy\n")
+    assert stack.http("/healthz") == healthz_answer(LIGHTS)
 
 
 def test_up_prints_one_line_per_container_and_names_the_orphan(stack_factory, tmp_path):

@@ -1,6 +1,12 @@
-"""Task 1.8 against the real stack: the project-state exporter in -workspace and the
-current-project band (plan Revision 6, calls 2, 8, 15, 16, 17, 19 and 20;
-docs/dashboard.md checks 2 to 6).
+"""Task 1.8 against the real stack: the project-state exporter and the current-project
+band (plan Revision 6, calls 2, 8, 15, 16, 17, 19 and 20; docs/dashboard.md checks 2 to 6).
+
+Milestone 4, slice S8: the exporter runs in its own container, project-state (the
+-workspace image, uid 7300), as the one child of stack-gateway. It binds 127.0.0.1:8300
+inside that container; the gateway relays project-state:8180 to it and lets only bphome
+in, and answers the container's health on :8099, which is the light "Project state". The
+band's own request (GET /v1/summary through the relay, with the token) is the band's entry
+"project-band".
 
 /work is seeded through a throwaway container from the locally built init image
 (Stack.seed_work), as the terminal's user will write it from Milestone 4 on. The band
@@ -60,17 +66,24 @@ for e in entries:
 print("seeded", len(entries))
 '''
 
-# Runs in a container (python3 -I -c): GET /v1/summary on workspace:8300 with the token on
-# stdin (or none), as raw HTTP, and prints JSON {label: first line or the error}.
+# Runs in a container (python3 -I -c): GET /v1/summary on project-state:8180, the relay of
+# the exporter's gateway, with the token on stdin (or none), as raw HTTP, and prints JSON
+# {label: first line or the error}. "direct" is the exporter's own port from outside its
+# container, where nothing may listen: the exporter binds its own loopback only.
 ASK = r'''
 import json, socket, sys
 token = sys.stdin.read().strip()
 out = {}
+try:
+    socket.create_connection(("project-state", 8300), timeout=8).close()
+    out["direct"] = ["connected", ""]
+except OSError as exc:
+    out["direct"] = ["error", exc.__class__.__name__]
 for label, header in (("token", f"Authorization: Bearer {token}\r\n"), ("none", ""),
                       ("wrong", "Authorization: Bearer not-the-token\r\n")):
     try:
-        s = socket.create_connection(("workspace", 8300), timeout=8)
-        s.sendall(f"GET /v1/summary HTTP/1.1\r\nHost: workspace\r\n{header}\r\n".encode())
+        s = socket.create_connection(("project-state", 8180), timeout=8)
+        s.sendall(f"GET /v1/summary HTTP/1.1\r\nHost: project-state\r\n{header}\r\n".encode())
         data = b""
         try:
             while chunk := s.recv(65536):
@@ -83,6 +96,15 @@ for label, header in (("token", f"Authorization: Bearer {token}\r\n"), ("none", 
     except OSError as exc:
         out[label] = ["error", exc.__class__.__name__]
 print(json.dumps(out))
+'''
+
+
+# Runs in bphome (python3 -I -c): the exporter's gateway's health report, as the light reads it.
+HEALTH = r'''
+import http.client
+conn = http.client.HTTPConnection("project-state", 8099, timeout=8)
+conn.request("GET", "/healthz/services")
+print(conn.getresponse().read().decode())
 '''
 
 
@@ -154,7 +176,11 @@ def test_band_shows_latest_run(stack):
             'pass</span>') in body
     # workflow_initiator holds free text, not a status: not a gate, and no chip for it.
     assert "workflow_initiator" not in body and "Text 325" not in body
-    assert light(stack, "workspace")[0] == "green"
+    state, reason = light(stack, "project-state")
+    # The light is the gateway's one verdict (child, the exporter's own check, relay probe);
+    # green, its reason is the check's line.
+    assert state == "green", reason
+    assert "project-state: ok: the exporter read /work (a current run, 0 skipped)" in reason, reason
 
     # The older run becomes the newest: the band follows within a collector round or two.
     seed(stack, [file_entry(f"older/{STATE}", {"project_name": "an older run"}, time.time())])
@@ -169,8 +195,8 @@ def test_band_empty_state_without_run(stack):
     body = wait_band(stack, "empty")
     assert '<span class="word" data-state="empty">No run yet</span>' in body
     assert BAND_EMPTY in body
-    state, reason = light(stack, "workspace")
-    assert state == "green" and "(no run yet)" in reason
+    state, reason = light(stack, "project-state")
+    assert state == "green" and "(no run yet" in reason, reason
 
 
 def test_project_state_is_untrusted(stack):
@@ -206,7 +232,10 @@ def test_project_state_is_untrusted(stack):
         ("ok", "pass")]
     assert '<span class="gname">free</span>' not in body
     status, page = stack.http("/")
-    assert re.findall(r"<script\b", page) == ["<script"]
+    # The page's own scripts only (theme.js; approvals.js, Task 5.2), from this origin; the
+    # hostile project state added none.
+    assert re.findall(r"<script\b", page) == ["<script"] * 2
+    assert re.findall(r'<script src="([^"]*)"', page) == ["/static/theme.js", "/static/approvals.js"]
     assert not [h for h in re.findall(r'href="([^"]*)"', page) if not h.startswith(("/", "#main"))]
     skipped = dict(re.findall(r"<li>([a-z]+): ([^<]+)</li>", body))
     assert skipped == {"huge": "larger than 2 MB", "tokenlink": "a symbolic link",
@@ -214,7 +243,7 @@ def test_project_state_is_untrusted(stack):
                        "hard": "more than one hard link", "real": "more than one hard link"}, skipped
     assert "Not read (6):" in body
     assert token not in page and token[:16] not in page
-    assert light(stack, "workspace")[0] == "green"
+    assert light(stack, "project-state")[0] == "green"
 
 
 def test_no_stale_as_live(stack):
@@ -223,7 +252,7 @@ def test_no_stale_as_live(stack):
     stack.wait_healthy()
     seed(stack, [file_entry(f"p/{STATE}", {"project_name": "paused run"}, time.time())])
     wait_band(stack, "run", "paused run")
-    stack.compose("pause", "workspace", check=True, timeout_s=60)
+    stack.compose("pause", "project-state", check=True, timeout_s=60)
     try:
         paused_at = time.monotonic()
         seen = []
@@ -234,23 +263,27 @@ def test_no_stale_as_live(stack):
                 assert state in ("down", "stale") and "paused run" not in body, seen
             time.sleep(2)
         assert seen[-1][1] == "down", seen
-        assert "workspace: no answer within 4 s" in body, body[:400]
+        assert "project-band: no answer within 4 s" in body, body[:400]
         assert re.search(r"Last good: \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC", body)
     finally:
-        stack.compose("unpause", "workspace", check=True, timeout_s=60)
+        stack.compose("unpause", "project-state", check=True, timeout_s=60)
     wait_band(stack, "run", "paused run")
 
 
 def test_band_says_when_the_exporter_is_down(stack):
-    """docs/dashboard.md check 2 for the band: -workspace stopped, the band says so with
-    a fix line, the other lights stay green and the page answers in under 2 s."""
+    """docs/dashboard.md check 2 for the band: project-state stopped, the band says so
+    with a fix line that names that container, its light reads Down, the other lights stay
+    green and the page answers in under 2 s."""
     stack.wait_healthy()
     seed(stack, [file_entry(f"p/{STATE}", {"project_name": "visible run"}, time.time())])
     wait_band(stack, "run", "visible run")
-    stack.compose("stop", "workspace", check=True, timeout_s=120)
+    stack.compose("stop", "project-state", check=True, timeout_s=120)
     try:
         body = wait_band(stack, "down", "not reachable")
-        assert "visible run" not in body and "Fix: Run docker compose logs workspace" in body
+        assert "visible run" not in body
+        assert ("Fix: Run docker compose logs project-state to see why, then docker compose "
+                "up -d project-state") in body
+        assert light(stack, "project-state")[0] == "red"
         began = time.monotonic()
         status, html = stack.http("/")
         assert status == 200 and time.monotonic() - began < 2
@@ -262,7 +295,7 @@ def test_band_says_when_the_exporter_is_down(stack):
         # stores no Ollama address, so its light follows the Ollama light: amber.
         assert light(stack, "memory")[0] == "amber"
     finally:
-        stack.compose("start", "workspace", check=True, timeout_s=300)
+        stack.compose("start", "project-state", check=True, timeout_s=300)
     wait_band(stack, "run", "visible run", timeout_s=120)
 
 
@@ -281,17 +314,63 @@ def test_home_cannot_read_work(stack):
         proc = stack.exec(service, ["sh", "-c", "ls /work; ls /var/run/docker.sock"])
         assert proc.returncode != 0, service
     # The exporter's own view is read-only.
-    proc = stack.exec("workspace", ["sh", "-c", "touch /work/x"])
+    proc = stack.exec("project-state", ["sh", "-c", "touch /work/x"])
     assert proc.returncode != 0 and "Read-only file system" in proc.stderr, proc.stderr
-    proc = stack.exec("workspace", ["id", "-u"])
+    proc = stack.exec("project-state", ["id", "-u"])
     assert proc.stdout.strip() == "7300"
+    # M4 slice S8: one process tree, the gateway's, all of it as 7300: docker-init, the
+    # gateway and its one child, the exporter (and nothing else: no shell left from run).
+    proc = stack.exec("project-state", ["sh", "-c", PROCESSES])
+    assert proc.returncode == 0, proc.stderr
+    seen = [line.split(" ", 1) for line in proc.stdout.splitlines()]
+    assert {uid for uid, _ in seen} == {"7300"}, seen
+    commands = sorted(cmd for _, cmd in seen)
+    # (A Docker health check may be running beside them; it is the gateway's healthcheck.)
+    # Whole command lines, not suffixes: with init: true (Task 4.4) docker-init's own line,
+    # "/sbin/docker-init -- /opt/bp/libexec/stack-gateway", also ends with the gateway's path,
+    # so a suffix counted two (container suite m38-s44).
+    for expected in ("/sbin/docker-init -- /opt/bp/libexec/stack-gateway",
+                     "/usr/bin/python3 -I /opt/bp/libexec/stack-gateway",
+                     "/usr/bin/python3 -I /opt/bp/libexec/bp-project-state"):
+        assert commands.count(expected) == 1, (expected, commands)
+    # And no other gateway or exporter by another spelling: the suffix counts are exactly
+    # those two lines and the one exporter (the health check's stack-gateway-check ends
+    # otherwise).
+    assert len([c for c in commands if c.endswith("/opt/bp/libexec/stack-gateway")]) == 2, commands
+    assert len([c for c in commands if c.endswith("/opt/bp/libexec/bp-project-state")]) == 1, \
+        commands
+    # Its environment holds the gateway's three settings and no other of the stack's.
+    proc = stack.exec("project-state", ["sh", "-c", "tr '\\0' '\\n' < /proc/1/environ | "
+                                                    "cut -d= -f1 | sort"])
+    names = proc.stdout.split()
+    assert [n for n in names if n.startswith("BP_")] == [
+        "BP_GATEWAY_ALLOW", "BP_GATEWAY_FORWARD", "BP_SERVICE"], names
+    assert not [n for n in names if "STATE" in n or "PROXY" in n.upper()], names
+
+
+# Runs in project-state (sh -c): "<uid> <command line>" of every process but this shell and
+# its own children, from /proc (the image has no ps).
+PROCESSES = r'''
+for d in /proc/[0-9]*; do
+  pid=${d#/proc/}
+  [ "$pid" = "$$" ] && continue
+  ppid=$(sed 's/.*) [A-Za-z] \([0-9]*\) .*/\1/' "$d/stat" 2>/dev/null) || continue
+  [ "$ppid" = "$$" ] && continue
+  uid=$(stat -c %u "$d" 2>/dev/null) || continue
+  cmd=$(tr '\0' ' ' < "$d/cmdline" 2>/dev/null | sed 's/ *$//')
+  [ -n "$cmd" ] && printf '%s %s\n' "$uid" "$cmd"
+done
+'''
 
 
 def test_the_exporter_answers_bphome_only(stack):
-    """Call 19 (Milestone 3, slice S1: the home app is bphome's container): from bphome with
-    the token, 200; without it or with a wrong one, 401. From another container on the
-    work network, with the right token, no answer at all; from -event-router and from
-    front (Caddy), which are not on that network, the name does not even resolve."""
+    """Call 19 (Milestone 3, slice S1: the home app is bphome's container; M4 slice S8: the
+    list is the gateway's): from bphome through the relay with the token, 200; without it or
+    with a wrong one, 401. From another container on the work network, with the right
+    token, no answer at all, and the gateway logs the refusal; from -event-router and from
+    front (Caddy), which are not on that network, the name does not even resolve. The
+    exporter's own port, 8300, is refused for everyone outside its container, bphome
+    included: it listens on that container's loopback only."""
     stack.wait_healthy()
     token = read_secret(stack, "project-state", "token")
     proc = stack.exec("bphome", ["sh", "-c", f"python3 -I -c {shlex.quote(ASK)} "
@@ -301,6 +380,13 @@ def test_the_exporter_answers_bphome_only(stack):
     assert out["token"][0] == "HTTP/1.1 200 OK", out["token"][0]
     assert json.loads(out["token"][1])["schema"] == "bp-project-state/1"
     assert out["none"][0] == out["wrong"][0] == "HTTP/1.1 401 Unauthorized", out
+    assert out["none"][1] == out["wrong"][1] == "bp-project-state: token refused\n", out
+    assert out["direct"] == ["error", "ConnectionRefusedError"], out["direct"]
+    # The gateway's health listener answers bphome too (the light), and nobody's token.
+    health = stack.exec("bphome", ["python3", "-I", "-c", HEALTH])
+    assert health.returncode == 0, health.stderr[-1000:]
+    report = json.loads(health.stdout)
+    assert [(e["name"], e["state"]) for e in report["services"]] == [("project-state", "green")]
 
     peer = f"{stack.project}-peer-{uuid.uuid4().hex[:8]}"
     cmd = ["docker", "run", "--rm", "-i", "--pull", "never", "--name", peer,
@@ -312,12 +398,17 @@ def test_the_exporter_answers_bphome_only(stack):
     refused = json.loads(other.stdout)
     for label in ("token", "none", "wrong"):
         assert refused[label] == ["", ""], (label, refused[label][0])
-    assert "refused a connection from" in stack.logs("workspace")
+    assert refused["direct"] == ["error", "ConnectionRefusedError"], refused["direct"]
+    assert "stack-gateway: refused a connection from" in stack.logs("project-state")
 
     for off_network in ("event-router", "front"):
         proc = stack.exec(off_network, ["python3", "-I", "-c", ASK], stdin="")
         assert proc.returncode == 0, (off_network, proc.stderr[-1000:])
         assert set(map(tuple, json.loads(proc.stdout).values())) == {("error", "gaierror")}, \
             off_network
-    logs = stack.logs("workspace")
+    logs = stack.logs("project-state")
     assert token not in logs and token[:16] not in logs
+    # A wrong token is logged by the exporter; the relay probe's request, which carries none,
+    # is not (one line per probe would bury everything else).
+    assert "bp-project-state: refused a request: wrong token" in logs
+    assert logs.count("bp-project-state: refused a request") < 20, "the probe is being logged"

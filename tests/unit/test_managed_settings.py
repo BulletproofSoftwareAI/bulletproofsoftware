@@ -20,7 +20,7 @@ Every key comes from S0 facts claim 2, with that claim's corrections:
 - auto-update, telemetry, error reporting and non-essential traffic have no settings key: they
   are environment variables in the managed `env` block, as is the egress proxy address;
 - the managed hooks are slice S6's (Task 4.8, open call N4, option a): governance's three
-  PreToolUse guards, each started by one constant command through the root-owned launcher
+  PreToolUse guards, and since Task 4.9 its install gate as a fourth, each started by one constant command through the root-owned launcher
   /opt/bp/libexec/bp-guard-run, each with "onFailure": "block" (claim 12: a hook fails open
   unless that is set; it needs 2.1.295, the pin is 2.1.317). S6 also pins in `env` what reaches
   the hook's shell and loader before the launcher clears the environment. The hooks lock
@@ -80,13 +80,15 @@ NOT_SET = {"allowManagedHooksOnly"}
 # disableAllHooks must never be present: in the managed file it turns off the managed guards.
 NEVER = {"disableAllHooks"}
 
-# Slice S6: governance's guards at governance--v0.3.6, by the launcher's names, with the event
+# Slice S6: governance's guards at governance--v0.3.8 (the first three unchanged since v0.3.6;
+# Task 4.9 adds the install gate), by the launcher's names, with the event
 # and matcher governance's guards/README.md documents for each (build/managed_guards.py checks
 # the matchers against the staged README in the image build).
 GUARD_HOOKS = (
     ("destructive-action", "destructive_action_guard.py", ""),
     ("credential-write", "credential_write_guard.py", "Write|Edit|MultiEdit|NotebookEdit"),
     ("secret-output", "secret_output_guard.py", "Bash"),
+    ("install-gate", "install_gate_guard.py", "Bash"),
 )
 LAUNCHER = "/opt/bp/libexec/bp-guard-run"
 GUARD_COMMAND = ("/usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I -S -B "
@@ -99,9 +101,11 @@ GUARD_TIMEOUT = 30
 # six are the spec's (Task 4.7, from governance's scripts/hook_env_wrap.py).
 # The three shell-choosing variables (S6 review): CLAUDE_CODE_SHELL_PREFIX wraps every
 # shell-form hook command (env-vars page), so a prefix that exits 0 would turn a managed guard
-# into no decision; pinned empty. CLAUDE_CODE_SHELL chooses the Bash tool's shell, and a value
-# that is not a working bash or zsh path is ignored (env-vars page), so empty is safe; pinned
-# empty in case it reaches hooks too. SHELL: the docs do not say an empty value is safe, so it is
+# into no decision; pinned empty. CLAUDE_CODE_SHELL chooses the Bash tool's shell (a value that
+# is not a working bash or zsh path is ignored, env-vars page): pinned to /bin/bash, so that the
+# Bash tool does not depend on auto-detection, since governance's secret-output rewrite works in
+# bash or zsh only and /bin/sh here is busybox (container suite m38-s44, 2026-11-20); a lower
+# file cannot change it, and if it reaches hooks too, it names the image's own bash. SHELL: the docs do not say an empty value is safe, so it is
 # pinned to /bin/sh, which the image has (busybox, build/wolfi-workspace.lock).
 HOOK_ENV = {
     "PATH": "/usr/local/bin:/usr/bin:/bin",
@@ -114,7 +118,7 @@ HOOK_ENV = {
     "SHELLOPTS": "",
     "PS4": "",
     "CLAUDE_CODE_SHELL_PREFIX": "",
-    "CLAUDE_CODE_SHELL": "",
+    "CLAUDE_CODE_SHELL": "/bin/bash",
     "PYTHONPATH": "",
 }
 
@@ -381,7 +385,7 @@ def test_env_pins_updates_telemetry_and_the_proxy(settings):
     # /usr; /usr/local/bin holds the claude link).
     assert env["PATH"].split(":") == ["/usr/local/bin", "/usr/bin", "/bin"]
     # (S6 review) Nothing a lower file sets can wrap or choose the hook's shell.
-    assert env["CLAUDE_CODE_SHELL_PREFIX"] == "" and env["CLAUDE_CODE_SHELL"] == ""
+    assert env["CLAUDE_CODE_SHELL_PREFIX"] == "" and env["CLAUDE_CODE_SHELL"] == "/bin/bash"
     assert env["SHELL"] == "/bin/sh"
     assert set(env) == set(EXPECTED["env"])
 
@@ -392,6 +396,15 @@ def test_the_pinned_shell_is_one_the_image_has():
     lock = (REPO_ROOT / "build" / "wolfi-workspace.lock").read_text()
     assert re.search(r"^busybox=\S+", lock, re.M), "busybox (/bin/sh) is not in the lock"
     assert HOOK_ENV["SHELL"] == "/bin/sh"
+
+
+def test_the_bash_tools_shell_is_the_images_bash():
+    """CLAUDE_CODE_SHELL names /bin/bash, which the workspace's apk lock installs (Task 4.4,
+    bash 5.3): governance's secret-output rewrite needs bash or zsh (governance 0.3.9 states a
+    POSIX sh is not supported), so the Bash tool's shell is pinned instead of auto-detected."""
+    lock = (REPO_ROOT / "build" / "wolfi-workspace.lock").read_text()
+    assert re.search(r"^bash=\S+", lock, re.M), "bash (/bin/bash) is not in the lock"
+    assert HOOK_ENV["CLAUDE_CODE_SHELL"] == "/bin/bash"
 
 
 def test_the_proxy_constant_is_the_egress_service():
@@ -480,7 +493,7 @@ def test_the_hooks_lock_is_not_set(settings):
 
 
 def test_the_guards_are_registered_exactly(settings):
-    """`hooks` holds one event, PreToolUse (the event governance documents for all three guards
+    """`hooks` holds one event, PreToolUse (the event governance documents for all four guards
     and S0 facts claims 10 and 12 name), with one entry per guard, in GUARD_HOOKS' order: the
     matcher governance's README gives it and one command hook. Each hook has exactly the fields
     `type`, `command`, `timeout` and `onFailure` (claim 12, and the command-hook field table of

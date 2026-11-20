@@ -7,7 +7,7 @@ build/components/claude-seed.json, is derived from components.lock (`seed_market
 
 These tests build seeds from small staged trees made here (each component: COMMIT, a plugin
 manifest, a script, a README; the marketplace: the real catalogue of the locked commit,
-tests/unit/fixtures/claude-seed/marketplace-fc2212ce.json, a byte copy of git blob 5098400972d6),
+tests/unit/fixtures/claude-seed/marketplace-d733bf9.json, a byte copy of git blob 080c26626038),
 then break them one way at a time: a wrong version, an extra or a missing plugin, a catalogue
 that pins another tag, commit or repository, a file writable by the terminal's user, a file
 owned by someone else, a symbolic link escaping the seed, special files and hard links. Every
@@ -33,9 +33,10 @@ BUILD = REPO_ROOT / "build"
 SCRIPT = BUILD / "seed_marketplace.py"
 PLAN_FILE = BUILD / "components" / "claude-seed.json"
 LOCK = REPO_ROOT / "components.lock"
-UPSTREAM = Path(__file__).resolve().parent / "fixtures" / "claude-seed" / "marketplace-fc2212ce.json"
-# `git ls-tree fc2212ce .claude-plugin/marketplace.json` in bulletproof-marketplace.
-UPSTREAM_BLOB = "5098400972d6e0bfaf85119733af69d63d363664"
+UPSTREAM = Path(__file__).resolve().parent / "fixtures" / "claude-seed" / "marketplace-d733bf9.json"
+# `git ls-tree d733bf9 .claude-plugin/marketplace.json` in bulletproof-marketplace (governance
+# 0.3.9, Task 4.9; c733d91's, the catalogue before it, differed only in governance's pin).
+UPSTREAM_BLOB = "080c26626038fab76b978218d233818c2f608623"
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(BUILD))
 import fetch_components as fc  # noqa: E402
@@ -133,7 +134,7 @@ def test_seed_marketplace_pins_equal_components_lock():
         assert "workspace" in comp.containers
     assert {p["name"]: p["version"] for p in the_plan["plugins"]} == {
         "conductor-kernel": "0.2.10", "conductor-dev": "1.2.10", "context-guard": "3.8.3",
-        "governance": "0.3.6", "bulletproof-orchestrator": "0.2.13", "validation-gate": "0.3.12"}
+        "governance": "0.3.9", "bulletproof-orchestrator": "0.2.13", "validation-gate": "0.3.12"}
 
 
 def test_the_plan_file_is_the_plan_command_output():
@@ -144,7 +145,7 @@ def test_the_plan_file_is_the_plan_command_output():
 
 
 def test_the_locked_marketplace_names_exactly_the_locked_tags():
-    """The marketplace's own catalogue at its locked commit (fc2212ce; the spec left it UNREAD
+    """The marketplace's own catalogue at its locked commit (d733bf9; the spec left it UNREAD
     whether it pins the lock's tags) lists exactly the six plugins, each pinned to the lock's
     repository, tag and commit. The fixture is a byte copy of that commit's file."""
     data = UPSTREAM.read_bytes()
@@ -153,7 +154,7 @@ def test_the_locked_marketplace_names_exactly_the_locked_tags():
 
 
 def test_a_lock_whose_plugin_is_not_on_a_release_tag_is_refused(tmp_path):
-    text = LOCK.read_text().replace('tag = "governance--v0.3.6"', 'branch = "main"')
+    text = LOCK.read_text().replace('tag = "governance--v0.3.9"', 'branch = "main"')
     lock = tmp_path / "components.lock"
     lock.write_text(text)
     shutil.copytree(BUILD, tmp_path / "build")
@@ -230,7 +231,7 @@ def _cat(change):
 
 CATALOGUE_BREAKS = {
     # The marketplace pins a tag or commit the lock does not (the "STOP" case of the brief).
-    "other-tag": (_cat(lambda c: _entry(c, "governance")["source"].update(ref="governance--v0.3.7")),
+    "other-tag": (_cat(lambda c: _entry(c, "governance")["source"].update(ref="governance--v0.3.6")),
                   "pins governance to"),
     "other-commit": (_cat(lambda c: _entry(c, "context-guard")["source"].update(sha="0" * 40)),
                      "pins context-guard to"),
@@ -294,7 +295,7 @@ def _unstaged(src: Path) -> None:
 
 STAGED_BREAKS = {
     "wrong-version": (lambda s: _plugin_json(s, "governance", version="0.3.5"),
-                      "plugin.json has version '0.3.5', the lock's tag governance--v0.3.6"),
+                      "plugin.json has version '0.3.5', the lock's tag governance--v0.3.9"),
     "wrong-name": (lambda s: _plugin_json(s, "orchestrator", name="orchestrator"),
                    "names 'orchestrator'"),
     "no-version": (lambda s: _plugin_json(s, "context-guard", version=None), "has version None"),
@@ -465,7 +466,7 @@ def test_verify_refuses_files_another_user_owns(seed):
 
 def test_verify_refuses_a_plan_the_seed_was_not_built_for(seed):
     other = copy.deepcopy(plan())
-    other["plugins"][3].update(version="0.3.7", tag="governance--v0.3.7", commit="1" * 40)
+    other["plugins"][3].update(version="0.3.9", tag="governance--v0.3.9", commit="1" * 40)
     with pytest.raises(sm.SeedError, match="the seed manifest's plugins are not the plan's"):
         sm.verify(seed, other, owner=os.getuid())
 

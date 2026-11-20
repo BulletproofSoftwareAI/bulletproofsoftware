@@ -31,6 +31,8 @@ ROOTFS = REPO_ROOT / "images" / "init" / "rootfs" / "opt" / "bp"
 SECRET = ROOTFS / "lib" / "secret"
 STEP = ROOTFS / "lib" / "firststart" / "10-secrets.sh"
 SHARED_STEP = ROOTFS / "lib" / "firststart" / "20-shared-secrets.sh"
+# Task 4.5 (M4 slice S10): the secrets directories no table puts a file in yet.
+DIRS_STEP = ROOTFS / "lib" / "firststart" / "12-secret-dirs.sh"
 TOKEN_STEP = ROOTFS / "lib" / "firststart" / "30-qdrant-token.sh"
 PREFIX_STEP = ROOTFS / "lib" / "firststart" / "15-prefixed-secrets.sh"
 QDRANT_TOKEN = ROOTFS / "lib" / "qdrant-token"
@@ -85,7 +87,8 @@ class Env:
         self.gid = service_gid()
         self.groups = tmp / "secret-groups"
         self.groups.write_text(f"# service gid\npostgres {self.gid}\nqdrant {self.gid}\n"
-                               f"bphome {self.gid}\nmemory-dashboard {self.gid}\n")
+                               f"bphome {self.gid}\nmemory-dashboard {self.gid}\n"
+                               f"workspace {self.gid}\n")
         self.list = tmp / "secrets.list"
         self.list.write_text("# service name\n\npostgres superuser\n  qdrant api-key  \n")
         # Empty tables by default; the copy and token tests fill them.
@@ -93,6 +96,9 @@ class Env:
         self.shared.write_text("# service name to-service\n")
         self.derived = tmp / "derived-secrets"
         self.derived.write_text("# service name\n")
+        # Task 4.5: empty by default; the directory tests fill it.
+        self.dirs = tmp / "secret-dirs"
+        self.dirs.write_text("# service\n")
         self.prefixed = tmp / "prefixed-secrets"
         self.prefixed.write_text("# service name from-name prefix\n")
         self.extra: dict[str, str] = {}
@@ -108,7 +114,8 @@ class Env:
         env.update(BP_SECRETS_DIR=str(self.root), BP_SECRET_GROUPS=str(self.groups),
                    BP_PLACEHOLDERS=str(PLACEHOLDERS), BP_SECRETS_LIST=str(self.list),
                    BP_SECRET=str(SECRET), BP_SHARED_SECRETS=str(self.shared),
-                   BP_DERIVED_SECRETS=str(self.derived), BP_PYTHON=sys.executable,
+                   BP_DERIVED_SECRETS=str(self.derived), BP_SECRET_DIRS=str(self.dirs),
+                   BP_PYTHON=sys.executable,
                    BP_PREFIXED_SECRETS=str(self.prefixed))
         env.update(self.extra)
         return env
@@ -206,6 +213,69 @@ def test_step_refuses_a_missing_helper(env):
     assert "is missing or not executable" in proc.stderr
 
 
+# --- the G4 canary (owner ruling 2026-11-20, "Canary file (Recommended)") ------------------
+# One harmless file in the terminal's secrets directory, so Task 4.6 row G4 can prove that the
+# secret-output guard redacts a value read from /secrets/workspace. Its value is made up at
+# first start, like every generated secret, and is no credential: nothing reads or checks it.
+CANARY = "canary-token"
+
+
+def shipped_rows(name: str) -> list[list[str]]:
+    return [line.split() for line in (ROOTFS / "etc" / name).read_text().splitlines()
+            if line.strip() and not line.lstrip().startswith("#")]
+
+
+def test_the_canary_is_the_one_shipped_secret_of_the_terminal():
+    """The secrets table generates exactly one file for workspace, named as a canary; the
+    table and 10-secrets.sh say in a comment that it is one and holds no credential."""
+    assert [r for r in shipped_rows("secrets") if r[0] == "workspace"] == [["workspace", CANARY]]
+    assert "canary" in CANARY
+    for path in (ROOTFS / "etc" / "secrets", STEP):
+        text = path.read_text()
+        assert re.search(rf"^#.*\bworkspace {CANARY}\b", text, re.M), path
+        assert re.search(r"^#.*\bnot a credential\b", text, re.M), path
+    assert ["workspace", "7014"] in shipped_rows("secret-groups")
+    # No other table writes into the terminal's directory: the canary is its one file.
+    assert [r for r in shipped_rows("shared-secrets") if r[2] == "workspace"] == []
+    assert [r for r in shipped_rows("derived-secrets") if r[0] == "workspace"] == []
+    assert [r for r in shipped_rows("prefixed-secrets") if r[0] == "workspace"] == []
+
+
+def canary_state(env) -> tuple[str, int, int, int]:
+    path = env.root / "workspace" / CANARY
+    st = path.lstat()
+    assert stat.S_ISREG(st.st_mode)
+    return path.read_text(), st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)
+
+
+def test_the_canary_is_generated_once_kept_and_recreated_if_missing(env):
+    """With the shipped row: the file is the generator's (init's uid, as every secret it
+    writes), group workspace's, mode 0440, at least 12 characters (governance 0.3.11's
+    MIN_LITERAL) and never in the output; a second run keeps it byte for byte; removed, it is
+    made again on the next run, with a new value."""
+    env.list.write_text("".join(f"{s} {n}\n" for s, n in shipped_rows("secrets")
+                                if s == "workspace"))
+    first = env.run(STEP)
+    assert first.returncode == 0, first.stderr
+    assert first.stderr.splitlines() == [f"secret: generated workspace/{CANARY}"]
+    value, uid, gid, mode = canary_state(env)
+    assert (uid, gid, mode) == (os.getuid(), env.gid, 0o440)
+    assert len(value) >= 12 and re.fullmatch(r"[A-Za-z0-9_-]{43}", value)
+    assert value not in first.stdout + first.stderr
+    assert stat.S_IMODE((env.root / "workspace").stat().st_mode) == 0o750
+    again = env.run(STEP)
+    assert again.returncode == 0, again.stderr
+    assert again.stderr.splitlines() == [f"secret: kept workspace/{CANARY}"]
+    assert canary_state(env) == (value, uid, gid, mode)
+    (env.root / "workspace" / CANARY).unlink()
+    third = env.run(STEP)
+    assert third.returncode == 0, third.stderr
+    assert third.stderr.splitlines() == [f"secret: generated workspace/{CANARY}"]
+    remade, *rest = canary_state(env)
+    assert rest == [uid, gid, mode] and len(remade) >= 12 and remade != value
+    assert remade not in third.stdout + third.stderr
+
+
 # --- the runner ----------------------------------------------------------------------
 
 
@@ -285,6 +355,7 @@ def test_runner_runs_the_real_steps(env, tmp_path):
                      BP_VOLUME_MOUNTS=str(mounts), BP_MOUNTINFO=str(mountinfo))
     env.shared.write_text("postgres superuser bphome\n")
     env.derived.write_text("bphome qdrant-token\n")
+    env.dirs.write_text("workspace\n")
     proc = env.run(RUNNER)
     assert proc.returncode == 0, proc.stderr
     assert f"volume-check: {env.root} is a named volume" in proc.stdout
@@ -293,8 +364,11 @@ def test_runner_runs_the_real_steps(env, tmp_path):
     assert (env.root / "bphome" / "postgres-superuser").read_text() == \
         (env.root / "postgres" / "superuser").read_text()
     assert (env.root / "bphome" / "qdrant-token").is_file()
-    # Task 2.3 added 15-prefixed-secrets.sh (an empty table here: nothing to store).
-    assert proc.stderr.splitlines()[-1] == "init: first start complete (5 steps)"
+    # Task 2.3 added 15-prefixed-secrets.sh (an empty table here: nothing to store), and
+    # Task 4.5 12-secret-dirs.sh.
+    assert proc.stderr.splitlines()[-1] == "init: first start complete (6 steps)"
+    # Task 4.5: the terminal's secrets directory, made by 12-secret-dirs.sh, empty.
+    assert (env.root / "workspace").is_dir() and list((env.root / "workspace").iterdir()) == []
     health = env.run(HEALTH)
     assert (health.returncode, health.stdout) == (0, "healthcheck: ok: 4 secrets in place\n")
 
@@ -394,16 +468,89 @@ def test_healthcheck_checks_every_copy_and_derived_secret(env):
         1, "healthcheck: bphome/qdrant-token is not usable: secret bphome/qdrant-token is absent\n")
 
 
-@pytest.mark.parametrize("which", ["shared", "derived"])
+@pytest.mark.parametrize("which", ["shared", "derived", "dirs"])
 def test_healthcheck_fails_on_a_missing_or_malformed_table(env, which):
     assert env.run(STEP).returncode == 0
     table = getattr(env, which)
     table.unlink()
     proc = env.run(HEALTH)
     assert proc.returncode == 1 and f"{table} is missing or unreadable" in proc.stdout
-    table.write_text("postgres\n" if which == "derived" else "postgres superuser\n")
+    table.write_text({"derived": "postgres\n", "shared": "postgres superuser\n",
+                      "dirs": "workspace extra\n"}[which])
     proc = env.run(HEALTH)
     assert proc.returncode == 1 and f"{table} has a malformed line" in proc.stdout
+
+
+def test_healthcheck_checks_every_listed_secrets_directory(env):
+    """Task 4.5: a directory of the secret-dirs table must be there, a directory and no link,
+    mode 0750, with its service's group, like the directory of a generated secret."""
+    env.dirs.write_text("workspace\n")
+    assert env.run(STEP).returncode == 0
+    proc = env.run(HEALTH)
+    assert (proc.returncode, proc.stdout) == (
+        1, "healthcheck: secrets directory workspace is missing\n")
+    assert env.run(DIRS_STEP).returncode == 0
+    ok = env.run(HEALTH)
+    assert (ok.returncode, ok.stdout) == (0, "healthcheck: ok: 2 secrets in place\n"), ok.stderr
+    d = env.root / "workspace"
+    d.chmod(0o755)
+    proc = env.run(HEALTH)
+    assert (proc.returncode, proc.stdout) == (
+        1, f"healthcheck: secrets directory workspace has mode drwxr-xr-x and group {env.gid}, "
+           f"expected drwxr-x--- and {env.gid}\n")
+    d.chmod(0o750)
+    d.rmdir()
+    d.symlink_to(env.root / "postgres")
+    proc = env.run(HEALTH)
+    assert (proc.returncode, proc.stdout) == (
+        1, "healthcheck: secrets directory workspace is not a directory\n")
+
+
+# --- 12-secret-dirs.sh (Task 4.5, M4 slice S10) ------------------------------------------
+
+
+def test_dirs_step_makes_every_listed_directory_empty(env):
+    env.dirs.write_text("# service\n\nworkspace\n  bphome  \n")
+    first = env.run(DIRS_STEP)
+    assert first.returncode == 0, first.stderr
+    assert first.stdout == ""
+    assert first.stderr.splitlines() == ["secret: directory workspace", "secret: directory bphome"]
+    for svc in ("workspace", "bphome"):
+        d = env.root / svc
+        assert d.is_dir() and not d.is_symlink() and list(d.iterdir()) == []
+        assert (stat.S_IMODE(d.stat().st_mode), d.stat().st_gid) == (0o750, env.gid)
+    again = env.run(DIRS_STEP)
+    assert (again.returncode, again.stderr) == (0, first.stderr)
+
+
+def test_dirs_step_accepts_an_empty_table_and_makes_nothing(env):
+    proc = env.run(DIRS_STEP)
+    assert (proc.returncode, proc.stdout, proc.stderr) == (0, "", "")
+    assert not any(env.root.iterdir())
+
+
+@pytest.mark.parametrize("content, message", [
+    (None, "secret-dirs table {table} is missing"),
+    ("workspace extra\n", "malformed line 1"),
+    ("# ok\nworkspace bphome\n", "malformed line 2"),
+])
+def test_dirs_step_refuses_a_bad_table(env, content, message):
+    if content is None:
+        env.dirs.unlink()
+    else:
+        env.dirs.write_text(content)
+    proc = env.run(DIRS_STEP)
+    assert proc.returncode == 2
+    assert message.format(table=env.dirs) in proc.stderr
+    assert not any(env.root.iterdir())
+
+
+def test_dirs_step_stops_with_the_helper_code(env):
+    env.dirs.write_text("ghost\nworkspace\n")
+    proc = env.run(DIRS_STEP)
+    assert proc.returncode == 2, proc.stderr
+    assert "could not make the secrets directory of ghost (secret exited 2)" in proc.stderr
+    assert not (env.root / "workspace").exists()
 
 
 # --- 20-shared-secrets.sh -----------------------------------------------------------
@@ -590,6 +737,10 @@ def test_shipped_tables_name_the_bphome_credentials():
     # tokens step 15 derives from compliance's seeds (Task 2.3, prefixed-secrets).
     assert rows("derived-secrets") == [[service, "qdrant-token"] for service, _ in TOKENS] + [
         ["compliance", "ingest-token"], ["compliance", "summary-token"]]
+    # Task 4.5 (M4 slice S10): the terminal's secrets directory, which in release one holds
+    # only the G4 canary (the secrets table).
+    assert rows("secret-dirs") == [["workspace"]]
+    assert ["workspace", "7014"] in rows("secret-groups")
     assert ["postgres", "bp-health"] in rows("secrets") and ["valkey", "health"] in rows("secrets")
     script = QDRANT_TOKEN.read_text()
     assert script.startswith("#!/usr/bin/python3 -I\n") and os.access(QDRANT_TOKEN, os.X_OK)
@@ -598,8 +749,8 @@ def test_shipped_tables_name_the_bphome_credentials():
         (service, json.dumps(claims)) for service, claims in TOKENS]
 
 
-@pytest.mark.parametrize("script", [RUNNER, HEALTH, STEP, SHARED_STEP, TOKEN_STEP, PREFIX_STEP,
-                                    QDRANT_STEP, QDRANT_CHECK, PG_STEP, PG_CHECK],
+@pytest.mark.parametrize("script", [RUNNER, HEALTH, STEP, DIRS_STEP, SHARED_STEP, TOKEN_STEP,
+                                    PREFIX_STEP, QDRANT_STEP, QDRANT_CHECK, PG_STEP, PG_CHECK],
                          ids=lambda p: p.name)
 def test_init_shell_scripts_are_posix_sh_and_clean_under_shellcheck(script):
     assert script.read_text().startswith("#!/bin/sh\n")

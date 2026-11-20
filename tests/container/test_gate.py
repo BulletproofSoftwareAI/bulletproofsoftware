@@ -19,7 +19,7 @@ import uuid
 
 import pytest
 
-from compose_harness import HarnessError
+from compose_harness import HarnessError, healthz_answer
 from test_a2a_gateway import gateway_key
 from test_compliance import summary_token
 from test_docs_portal import portal_token
@@ -28,7 +28,7 @@ from test_metrics_engine import read_secret
 from test_runtime_security import secret as runtime_secret
 from test_first_start import (STEPS, STEPS_IN_ORDER, assert_closed, blocked_first_start,
                               container, step_words, wait_setup_page)
-from test_home import home_routes
+from test_home import EVENTS_PATH, assert_opened, home_routes
 
 pytestmark = pytest.mark.container
 
@@ -100,10 +100,10 @@ def test_all_paths_redirect_to_setup_before_complete(stack):
     setup opens the same routes (so the redirect is the gate's, not a broken stack's)."""
     stack.wait_healthy(setup=False)
     pages = [p for p in home_routes() if p != "/healthz"]
-    assert "/" in pages and "/system" in pages
+    assert "/" in pages and "/system" in pages and EVENTS_PATH in pages
     for target in (*pages, *ODD, "/system?next=/static/x"):
         for method in ("GET", "HEAD"):
-            for headers in ({}, FORGED):
+            for headers in ({}, FORGED, {"Accept": "text/event-stream"}):
                 status, got, body = stack.raw(method, target, headers)
                 assert (status, got.get("location"), body) == (302, "/setup", ""), \
                     (method, target, status, body[:200])
@@ -127,7 +127,7 @@ def test_all_paths_redirect_to_setup_before_complete(stack):
     assert "Not installed in this build" not in page and step_words(page) == {}
     assert '<form method="post" action="/setup" class="form">' in page
     assert 'http-equiv="refresh"' not in page
-    assert stack.http("/healthz") == (200, "healthz: ok: 17 of 17 services healthy\n")
+    assert stack.http("/healthz") == healthz_answer(18)
     assert stack.http("/static/bphome.css")[0] == 200
     assert stack.http("/healthz/front") == (200, "front: ok: caddy answers")
     for method in WRITE_METHODS:
@@ -142,7 +142,7 @@ def test_all_paths_redirect_to_setup_before_complete(stack):
     wait_open(stack)
     for path in pages:
         status, headers, body = stack.fetch("GET", path)
-        assert status == 200 and "<html" in body.lower(), (path, status)
+        assert_opened(path, status, headers, body)
     # Setup is over: /setup sends the browser on to the sign-in page, or to the overview
     # when it carries the session.
     status, headers, body = stack.fetch("GET", "/setup", session=False)

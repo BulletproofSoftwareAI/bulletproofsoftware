@@ -145,3 +145,222 @@ Two findings were looked at again and left as they are, each for the reason give
 - The limit: to check the Ollama address, the `bphome` container is on `edge`, the stack's only network with a way out, and sends one `GET <address>/api/tags` on three occasions: when step 1 of setup is posted, for the address typed there; when `bphome-admin ollama-url` runs, for the address it is given; and, since the Ollama light (Task 3.5), on every collector round for the address that is stored, about every 10 seconds (`INTERVAL_S`) for as long as the container runs. The stored address is written only by step 2 of setup, with a right code, and by `bphome-admin ollama-url`; without one the light sends nothing. Each time it is the same check: it refuses reserved and stack addresses, follows no redirect and reads at most 1 MiB in 5 seconds. Nothing else in the home app opens an outbound connection, but the network would allow it.
 - Why accepted: setup must refuse an Ollama that does not answer, the light must say when the Ollama the stack depends on stops answering, and the check has to run from inside the stack to see what the stack will see.
 - What would close it: an egress rule that lets `bphome` reach only the configured address, or a separate checker container that alone is on `edge`.
+
+**Three services run with pins the stack overrides, not their own releases' (Task 2.0).** Owner's ruling 2026-11-20: "Ship with overrides, recorded (Recommended)".
+
+- File: `build/components/event-router.overrides`, `build/components/metrics-engine.overrides`, `build/components/runtime-security.overrides` (each override's line gives its reason); `build/check_component_pins.py`; `components.lock`.
+- The limit: the stack installs these components at their locked tags with pins of its own instead of the pins in their `requirements.txt`:
+  - event-router (v1.1.3) and metrics-engine (v1.3.0): pydantic 2.10.4 -> 2.14.1, pyyaml 6.0.2 -> 6.0.3;
+  - runtime-security (v2.0.9): the same two, plus numpy 2.2.1 -> 2.5.4, and qdrant-client dropped (the app never imports it, and its closure brings in setuptools, which the `-python-services` image refuses).
+  So what runs is not exactly what each component's own release was tested with. Task 2.0 asked for component releases carrying these pins; they are not made for release one (docs/plan.md, Task 2.0, deferred-with-record).
+- Why accepted: the old pins have no CPython 3.14 wheels, and every image runs Python 3.14. Each new pin is the same API on 3.14 (metrics-engine's suite, run with exactly its two pins on Python 3.14: 224 passed, 5 skipped, as its overrides file records), and `check_component_pins.py` fails the build if a component's pin moves or an override goes stale.
+- What would close it: three upstream PRs after release one, one per component, that move its pins to these; the owner merges and tags them; then a `components.lock` bump to those tags, which `check_component_pins.py` forces to be reviewed (each override line goes once the component's own pin matches the stack).
+
+### From the review of the governance approvals (Task 5.2)
+
+Two review rounds (fresh Claude stage of `review-any.sh`, 2026-11-18): round 1 found one Medium and seven Low, all fixed; round 2 found no High, one Medium and five Low. The round-2 Medium and two Lows were fixed after the round, with tests (marked "fixed"); the others are accepted here.
+
+**Fixed after round 2: a deeply nested request file took the overview down.**
+
+- File: `home/bphome/approvals.py`, `_parse`.
+- The limit was: a request file nested deeply enough makes `json.loads` raise `RecursionError`, which escaped every listing, so `/`, `/approvals` and `/approvals/events` would answer 500 while the file was there. Measured 2026-11-18: Python 3.11 raises it for 64 KiB of `[`; Python 3.14, the image's, raises `JSONDecodeError` for that and `RecursionError` only for about 300,000 levels, beyond the 64 KiB cap, so the shipped build was not reachable. The error is now caught and the file skipped like any unreadable request (`test_deeply_nested_request_is_skipped_not_raised` injects the error).
+
+**A decision is not replaced only because the app checks first.**
+
+- File: `home/bphome/approvals.py`, `decide` (`os.rename`).
+- The limit: the rename would replace an existing decision; "never replaced" rests on the existence check under an in-process lock, with one uvicorn worker.
+- Why accepted: the home app runs one worker and is the decisions directory's only writer.
+- What would close it: publishing with `os.link` (fails if the decision exists) and unlinking the temporary name.
+
+**The audit log can show a decision that was not made.**
+
+- File: `home/bphome/app.py` (`decide`), `home/bphome/approvals.py`.
+- The limit: the decision's line is written before the decision is published. If bphome is killed between the two, or the rename fails and the `approval-not-saved` line cannot be written either, `audit.log` holds `approval-approve` or `approval-deny` for a decision that does not exist. (The accepted stdout case, a line that reached the container's log while the file append failed, is the same kind.)
+- Why accepted: it fails safe: with no decision file the hook denies when the request expires. The opposite order would let a decision take effect with no line at all.
+- What would close it: a second line after publishing ("published"), so that a decision line without it reads as not made.
+
+**Each open approvals page polls the requests directory.**
+
+- File: `home/bphome/approvals.py` (`pending`), `home/bphome/app.py` (`approval_events`).
+- The limit: every open event stream lists the requests every 2 s, reading up to 4 MiB (`MAX_LISTING_BYTES`) and parsing up to 50 files; there is no cap on the number of open streams.
+- Why accepted: each listing is bounded and the home app is for one admin; this is load, not a hang.
+- What would close it: one shared poller, or a listing cached by the directory's change time.
+
+**Fixed after round 2: the real audit failure path had no test; the README said more than this build does.**
+
+- Files: `tests/unit/test_bphome_approvals.py` (`test_audit_store_failure_leaves_no_decision_and_answers_503`), `README.md`.
+- The README now says the list needs the workspace's side (its requests volume mounted in `bphome`, and the approver config), which another task adds.
+
+## Known limitations (release pipeline, Milestone 9)
+
+From the second and last independent review of `build/release.sh` (pull request 46, 2026-11-18). Seven of its nine findings were fixed in the follow-up pull request (branch `task/9-release-followups`): `.` and `..` in the patterns and key paths, `.gitleaksignore` at a scan root, the release lookup (now a listing of every release, drafts included, that stops on any error), the work folder's owner and mode, the assertion that could not fail, the owner's steps after the script, and the attestation manifests (the images are built with `--provenance=false --sbom=false`). The other two were fixed in part and remain below; nothing has been published with this script, and each must be accepted by the owner before the first release.
+
+- **Some short placeholder forms still pass the placeholder scan, by choice** (`build/release.sh`, the short-placeholder rules). Caught now: a password in a URL, a `.pgpass` line, `requirepass`, `Bearer` and `Basic` values, `--password VALUE`, and an indented value on its own line. Still passing: a short placeholder (`admin`, `password`, `memory`, `changeme`) as the value of a key that does not look like a secret (`x = changeme`, `user: admin`), inside a list, as a positional argument, or after a keyword not named; the full list is decision 6 of `docs/release.md`. Why: the rules that would catch those (any value after `=` or `:`, any quoted word) also match this repo's own home app (`type="password"`, `ACCOUNT = "admin"`), so no release could pass. The long placeholders are caught anywhere.
+- **A second build of the same version during the push can still push an unchecked image.** Each tag is checked again right before its push, but not atomically with it, because `docker push` takes a tag, not a digest. The race is detected before anything is signed: the registry check after the pushes compares each pushed tag's digest with the checked one and stops, and the script names every tag it pushed and says to delete it (`docs/release.md`, "If a run fails after it pushed"). It could be closed: push each image under a tag only this run uses, check that tag's digest in the registry, then make the version tag from the checked digest with `docker buildx imagetools create`, which takes a digest. That is not done in the first release; until it is, run one release at a time.
+
+From the last review of the follow-up pull request (#48, 2026-11-18), six Low findings, none fixed here; each is for a later pull request or for the owner to accept before the first release:
+
+- **Low.** The work folder's link check only runs once the folder exists: on a first run a `--work` path through a link (or under a folder others can write, reached through a link) passes. On macOS `/tmp` is a link, so `--work /tmp/w` passes the first run and is refused the next. Use the default work folder.
+- **Low.** Relative paths are resolved from the shell's linked path (`$PWD`), so from a folder reached through a link a relative `--patterns` or key path is refused.
+- **Low.** A few stops after the first push do not go through the message that lists the pushed tags (a `SHA256SUMS` name check, a failing `mkdir` or `cp`), and a signature that fails part of the way for the first role says "Nothing was signed" although a signature may exist. After any failure after a push, check the registry for tags and signatures yourself.
+- **Low, unconfirmed.** `gh release create --repo OWNER/REPO` uses gh's default host, which `GH_CONFIG_DIR` (not cleared) can choose; the draft could go to another server. The guide's "never lets the environment send gh to another server" is too strong.
+- **Low, unconfirmed.** The rule "secret keyword, space, value" is case-insensitive and runs over every exported file, so prose or a vendored file could block a release (it fails closed). Measure it on real exports before the first release.
+- **Low.** The access-control-list checks read the exit status of `awk`, not of `ls` or `find`, so a failing listing reads as "no list".
+
+### From the review of the fifth role image (node-services), 2026-11-19
+
+The review passed with no High and no Medium finding. These Low findings are recorded here and fixed in a follow-up pull request.
+
+- **Low.** The pass records are not bound to the role list. The list is read on every run from `build/check_images_lock.py` and `compose.yaml` in the working tree, and only `preflight` and `publish` check that the tree is clean. Between them, an uncommitted edit can change which roles a step sees. `publish` still rebuilds `images.lock` from the list and compares it byte for byte, so a changed list is refused there.
+- **Low.** `release_lib.py roles` does not refuse two variables that name the same role, or a variable that is not shaped `BP_*_IMAGE`. A duplicate would build malformed arguments; the manifest step most likely stops it.
+- **Low.** The compose parser in `release_lib.py` does not see a quoted `context:`, the short `build: images/x`, a nested context, a quoted service key, or a commented `services:` line. For a role this fails safe (no builder found, refused). For an image that is not a role, the check that refuses it is skipped.
+- **Low.** Loading `check_images_lock.py` writes `build/__pycache__/*.pyc`. The file is ignored by git, so the tree stays clean, but it sits in the build context that two Dockerfiles bind-mount into their build steps.
+- **Low (tests).** No test covers a role built by two services, and none runs `release.sh` against a bad `compose.yaml` to show the run stops before its first step.
+
+### From the review of the runner fixes of the release pipeline (7f7ecdc..9896f05)
+
+The review passed. These Low findings stay open:
+
+- **Low (tests).** On macOS, test_a_work_folder_reached_through_a_linked_parent_is_refused still passes without the new link check, because the later `pwd -P` check prints the same reason. Only Linux tells them apart. No test covers what only the new check does: a link above a work folder that does not exist yet, and a dangling link above it.
+- **Low, pre-existing, unconfirmed.** `check_work` runs once, before `mkdir -p` creates the missing folders, and it checks the folders above only for write access by others without the sticky bit, never for who owns them. Another local user who creates a sticky folder (1777) before your first run owns it, and can rename your work folder away between steps. On macOS they can also put a link there in advance, which `mkdir -p` follows.
+- **Low (tests).** The module's umask fixture covers its module fixtures. A session-scoped fixture added later would run under the runner's umask.
+- Fixed in the docs: docs/release.md said that `/tmp` is accepted. On macOS `/tmp` is a link, so it is refused, and the docs now say to name `/private/tmp`.
+
+### From the review of the release pipeline's merge-train merge (19c2ab6)
+
+The review passed. These items stay open:
+
+- **Low (docs).** The "From the review of the governance approvals (Task 5.2)" subsection sits under the Milestone 3 known limitations. Pull request 47 put it there; the merge kept its place.
+- **Low (docs).** The docstring at `tests/container/compose_harness.py` says "the four own-image variables", but there are five. The loop does go over every variable, so all five are overridden.
+- **Unconfirmed.** The review ran without a shell, so it checked the merged tree rather than each clean merge.
+
+
+### From the review of the release pipeline's merge of train/1 (5c7abde)
+
+The review passed. These Low findings stay open:
+
+- **Low.** Train/1 (Task 4.4) adds a vendored static binary to the workspace image, `/opt/bp/libexec/ttyd` 1.7.7. It has libwebsockets, MbedTLS, libuv, json-c and zlib built in. It has no package record and no Go or Rust build info, so release.sh's trivy `rootfs` and syft `dir:` scans most likely do not see those libraries. The risk step would then pass the workspace image without judging them. This is not confirmed by a run.
+- **Low (docs).** The Task 5.2 subsection still sits under the Milestone 3 heading.
+
+## Known limitations (Milestone 4: the terminal, slice S9)
+
+The terminal runs Claude Code as `bp` in `bulletproofsoftware-workspace`, and the agent there is treated as untrusted (docs/design.md). These are what the terminal's slice leaves open; [docs/m4-test-rules.md](docs/m4-test-rules.md) ("Slice S9") has the tests.
+
+**The Terminal light is the terminal's own report.**
+
+- File: `images/workspace/rootfs/opt/bp/services/workspace/data/check`, `run`; `home/bphome/lights.py` (`workspace`).
+- The limit: the gateway runs the check as the container's user, `bp`, who is also the terminal's user. Whatever runs in the terminal can change what the check reads (the start record in `/tmp/bp-workspace`, the sign-in file) or stop ttyd, so it can make the light say green, amber or red.
+- Why accepted: the light tells the owner what is wrong; it controls nothing. No gate, approval or decision reads it, and `/healthz` only counts it.
+- What would close it: a check run by a second uid that `bp` cannot signal or write for (a second container, or a gateway that drops to another uid for its check).
+
+**The agent can try the admin's password from inside the stack, with a sign-in limit of its own.**
+
+- File: `compose.yaml` (`workspace` and `front` on `agent`); `images/front/rootfs/etc/caddy/Caddyfile` (`X-Bp-Client-Ip {remote_host}`); `home/bphome/ratelimit.py`.
+- The limit: the workspace container reaches `front:8080` like any client, without a session (`tests/container/test_terminal.py::test_workspace_reaches_front_only_as_an_unauthenticated_client`). Caddy names its container address as the client, so its failed sign-ins lock that address and not the owner's: five guesses every 15 minutes, against a password and a TOTP code.
+- Why accepted: front must be on `agent` to relay the terminal's socket, the TOTP code is needed besides the password, and the lock still bounds guessing.
+- What would close it: a listener of Caddy's on `agent` that serves `/terminal/ws`'s relay only, or a front container for the terminal alone.
+
+**`/terminal` allows inline styles.**
+
+- File: `home/bphome/app.py` (`TERMINAL_CSP`, `PAGE_CSP`).
+- The limit: the Terminal page's policy adds `style-src 'self' 'unsafe-inline'`; every other response keeps the strict policy. xterm.js 6.0.0 styles the screen with a `<style>` element and style attributes it builds itself; Chromium 156 refused all 17 under the strict policy and the text was not visible (docs/base-images.md, "The Terminal page's policy").
+- Why accepted: scripts stay `'self'` only. Nothing the socket sends is inserted as markup: output goes to xterm.js's renderer, the title to `textContent`, and ttyd's preferences are ignored (`home/bphome/static/terminal.js`). xterm.js builds its colours from numbers it parsed, not from the socket's text.
+- What would close it: an xterm.js release that styles through the CSS object model only, or style hashes for a fixed set of rules.
+
+**The terminal reaches the internet through egress.**
+
+- File: `compose.yaml` (`workspace` on `agent`, egress's `BP_GATEWAY_ALLOW`).
+- The limit: anything run in the terminal can open tunnels to the names on egress's allow-list (`images/python-services/rootfs/opt/bp/etc/egress/allow`: Claude Code's and Anthropic's hosts, and since Task 4.9 `pypi.org`, the install gate's registry), with whatever `/work` holds. The allow-list is one list for all of egress's peers (`BP_GATEWAY_ALLOW` of egress in `compose.yaml`: bphome, workspace and claude-install), so `pypi.org` is reachable from bphome and claude-install too; nothing else was added for them.
+- Why accepted: Claude Code needs those hosts, and the install gate needs PyPI's JSON API (package files come from `files.pythonhosted.org`, which is not listed); the list is egress's (Task 4.10), not the terminal's.
+- What would close it: per-destination rules in egress, out of this slice.
+
+**A command the secret-output guard rewrites does not run in the terminal (resolved by governance 0.3.9, Task 4.9).**
+
+- File: governance's `guards/secret_output_guard.py` (pinned in `components.lock`: b42d035, v0.3.9; 45de049, v0.3.8, until 2026-11-20), `WRAP_TEMPLATE`, line 51; `tests/container/test_workspace_guards.py::test_the_secret_rewrite_runs_and_redacts`.
+- The limit, as it was (0.3.4 to 0.3.8): the guard wrapped a command that may print a secret as `{ CMD` + newline + `; } 2>&1 | python3 …redact-secrets.py ; exit "${PIPESTATUS[0]}"`. bash refuses a `;` at the start of a line ("syntax error near unexpected token `;'", bash 3.2 and 5.3), and the terminal's Bash tool runs bash, so such a command failed with that error instead of running with its output redacted. zsh accepts the shape, which is why it worked on a Mac. Found by container suite m38-s44 (2026-11-20).
+- Why it was accepted until then: it failed closed. The command never ran, so nothing was printed and nothing leaked. The test checked that exact failure (and that the value is not in the output) and reported it as an expected failure while the pinned guard had the shape.
+- How it is resolved: governance 0.3.9 (tag governance--v0.3.9, commit b42d035; marketplace d733bf9) rewrites the command as `{ CMD` + newline + `} 2>&1 | python3 …redact-secrets.py ; exit "${PIPESTATUS[0]:-${pipestatus[-2]}}"`, and it is pinned in `components.lock`. 0.3.9 supports bash and zsh only (a POSIX sh runs the command and the redactor, then fails at the `exit` with "Bad substitution", after the redacted output), so the managed `env` pins the Bash tool's shell, `CLAUDE_CODE_SHELL=/bin/bash` (the image's bash 5.3; `/bin/sh` here is busybox ash), instead of leaving it to auto-detection. The test's `"\n;"` branch now applies only to an older pin: with 0.3.9 it runs the full redaction check (exit 0, the value replaced by `<redacted:…>`); written, not yet run in a container. The staged guard's rewrite, run offline with the Mac's `/bin/bash` 3.2, exits 0 with the value redacted (docs/m4-test-rules.md, "Governance 0.3.9").
+- The live check: that the Bash tool then runs `/bin/bash` is documented behaviour, proved live only at Task 4.6 row G8 (it needs a signed-in Claude Code); row G8 is the live check of this fix.
+
+### Low findings the reviews of Task 4.4 left open
+
+The three reviews of Task 4.4 (slices S8 and S9 and the pinned terminal tools, 2026-11-18) passed with Low findings only. Five of them were test faults and were fixed in the tests (the relay probe now reads the whole reply; the one-child test leaves out the tmux server the gateway inherits; the tools test sets `SHELL`, reads `/proc/net/tcp6` and looks for `git-daemon` where git keeps it). Three were closed by S9 itself: egress's `BP_GATEWAY_ALLOW` names a service `workspace` that exists again, both `STACK_NAMES` lists name `workspace` again, and the exporter left the workspace container, so every process there is bp's (`tests/container/test_terminal.py::test_workspace_runs_one_child_under_the_gateway`) and no other uid shares ttyd's loopback port. One is closed by running the container files: their run is recorded in docs/m4-test-rules.md. These are the rest, left as they are (decided by the lane on 2026-11-18, pending the owner's review).
+
+- **A terminal nobody signed in to keeps `/healthz` at 503.** `home/bphome/lights.py` counts the Terminal light, which stays amber "not signed in" until `/login` in the terminal, so `/healthz` answers 503 and Docker calls `workspace` unhealthy for an owner who never uses the terminal. Recorded in docs/m4-test-rules.md ("12 lights, 11 in /healthz"). What would close it: leaving "not signed in" out of `/healthz`, as the Ollama light is.
+- **A Claude Code installed while the terminal runs is not checked.** `images/workspace/rootfs/opt/bp/services/workspace/data/check` and `run`: when the start finds no Claude Code, the terminal starts and the light says "not installed"; a later `docker compose up claude-install` gives bp a binary the start never hashed (the installer checks its own SHA-256). What would close it: the periodic check turning red ("restart workspace") when the start recorded "absent" and `current` now exists.
+- **No terminal without a download.** `compose.yaml`: `workspace` waits for `claude-install` to complete, so on a host whose download fails the terminal does not start and `docker compose up -d` may exit non-zero (not measured). It is the specification's order. What would close it: starting the terminal amber, "not installed".
+- **The check reads its state files without checking their owner and mode.** `data/check`, `read_small`: only the state directory is checked (bp's, 0700, not a link); bp and root alone can write in it. What would close it: an owner and mode check after each open.
+- **A token mismatch between bphome and the exporter shows on the band only.** `home/bphome/project.py` (`BAND_ENTRY`): the Project state light stays green and `/healthz` 200 while the band says "Refused" (a default S8 changed, recorded in docs/m4-test-rules.md, "Two entries"). What would close it: counting `project-band` when it is red with the token fix.
+- **The build checks most service files with `-x` alone.** `images/workspace/Dockerfile`: only project-state's `run` is checked as a regular file that is no link; a `data/check` that is a link to an executable would pass the build. Every such file comes from this repository.
+- **A stopped exporter's name may reach the host's resolver.** `home/bphome/project.py` (`EXPORTER`): bphome is also on `edge`, so while project-state is down the bare name might be answered by the host's resolver, and the band's bearer token sent there (not measured; the same class as the store probes, older than S8). What would close it: checking that the address is in network `work` before the header is sent.
+- **`BP_CHECK_REQUEST_TIMEOUT` accepts any float.** `images/workspace/rootfs/opt/bp/services/project-state/data/check`: `nan`, `inf`, 0 or a negative value make the check fail closed with a traceback instead of its one-line reason. Compose sets no value.
+- **The build-time fetcher leaves a partial file on a write error.** `build/fetch_verified.py`, `write_binary`: an `OSError` while writing is not a `FetchError`, and `dest.mkdir` follows a link. Build time only, in a throwaway layer.
+- **ttyd ships without its licence texts.** docs/base-images.md, "Not shipped: a licence text": the ttyd binary and the libraries built into it (libwebsockets 4.3.3, libuv, json-c, MbedTLS 2.28.5, zlib) carry no licence or notice file, and no CVE review of those libraries is recorded; MbedTLS 2.28 is past its end of support (ttyd runs without TLS). For the owner before a release.
+
+## Known limitations (Milestone 4: bp least privilege, slice S10)
+
+`bp` runs the terminal and so everything the agent starts. Task 4.5 gives it exactly its own group 7400, 7401 (read the installed Claude Code), 7108 (read the governance decisions) and 7014 (its secrets directory). [docs/m4-test-rules.md](docs/m4-test-rules.md) ("Slice S10") has the tests; the container tests are written and not yet run.
+
+**Whatever is in `/secrets/workspace` is the agent's to read and to print.**
+
+- File: `compose.yaml` (`workspace`, `/secrets/workspace`); `images/init/rootfs/opt/bp/etc/secret-dirs`, `shared-secrets`.
+- The limit: the directory is `bp`'s by design, so a token copied there can be read, printed or sent through egress by anything run in the terminal. In release one the directory holds no token, only the G4 canary `canary-token` (the owner, 2026-11-20, "Canary file (Recommended)"): init generates it at first start like every secret (43 random base64url characters, 0440, group 7014, kept on a later start, made again if missing), and it is a made-up value that no service reads or accepts. Row G4 (`docs/release-checklist.md`) prints it in the terminal: once governance 0.3.11 or later is pinned, its value is shown as `<redacted:...>`; at the current pin (governance--v0.3.9, `components.lock`) the secret-output guard does not match the path, so the value is printed and the row fails.
+- Why accepted: a token there is the agent's own, scoped to what the agent may do; nothing else is copied there.
+- What would close it: each token's scope test (`tests/container/test_workspace_privilege.py`, `test_workspace_tokens_are_scoped`), required with the row that adds it, keeps the damage to that scope; a guard rule for the path would stop the printing.
+
+**The home app reads files `bp` writes.**
+
+- File: `compose.yaml` (`bphome`, `group_add` 7400, `approval-requests` read-only); `home/bphome/approvals.py`.
+- The limit: through group 7400 the home app reads every request the agent writes, so their content is untrusted input to the home app (lane 5's parser bounds sizes, counts and nesting; SECURITY.md, Task 5.2). Group 7400 reaches nothing else in bphome's container (`test_bp_cannot_read_other_service_secrets` sweeps it).
+- Why accepted: the admin has to see the requests to decide them; read-only, and the decision is written by the home app alone.
+- What would close it: nothing planned beyond the parser's limits.
+
+**`bp` can fill the requests volume.**
+
+- File: `compose.yaml` (`approval-requests`, read-write in `workspace`).
+- The limit: no quota: the agent can write requests until the Docker disk is full, and every open approvals page lists the directory (bounded per listing, Task 5.2).
+- Why accepted: the same agent can already fill `/work`; one user per install.
+- What would close it: a size-limited volume or a quota per volume.
+
+**init's healthcheck reads past an ACL marker.** (Review 45-s10-c1, Low, unconfirmed.)
+
+- File: `images/init/rootfs/opt/bp/bin/healthcheck` (the secret directories' check, and the older file check at line 77, which uses the same pattern).
+- The limit: the mode is compared after the trailing `+` (an ACL) is cut off, so a directory with an ACL that grants other users access would pass as `drwxr-x---`; the directory's owner is not compared either.
+- Why accepted: only init writes the secrets volume, and nothing in the stack sets ACLs.
+- What would close it: failing on a trailing `+` and comparing the owner with 7000, in both checks.
+
+## Known limitations (Milestone 4: the install gate, Task 4.9)
+
+governance--v0.3.9's install gate (unchanged since v0.3.8) runs before every Bash call in the terminal (`/opt/bp/guards/install_gate_guard.py` through `bp-guard-run`, policy in `/opt/bp/etc/install-gate`). Only `pip install --no-deps --only-binary=:all: NAME==VERSION ...` passes on its own, for packages in the registry, at least 14 days old and on the shipped lock or allow-list, both empty in release one; every other command that mentions an install tool, and every command the gate cannot read plainly, is refused and sent to the home app's approver. pip and npm are not in the image (spec open call N9, option b, decided on 2026-11-19 pending the owner's review). [docs/m4-test-rules.md](docs/m4-test-rules.md) ("Step 3 done") has the tests; the container tests are written and not yet run.
+
+**An approval passes the identical command for up to eight minutes.**
+
+- File: governance's `guards/install_gate_guard.py` (`ask_approver`), `/usr/local/governance-lib/governance-approver.env`.
+- The limit: once the owner approves a request in the home app, the same command bytes from the same directory in the same session pass, as often as they are run, until the request expires (at most 480 s). The files the command reads (a requirements file, `package.json`) may change in that time; the approver's summary says so.
+- Why accepted: the approval names the exact command, and the gate has 20 s, which is too short for a person.
+- What would close it: a one-use approval, in governance.
+
+**The gate reads the command text, not the session.**
+
+- File: governance's `guards/install_gate_guard.py` (its docstring, "LIMITS").
+- The limit: exported variables, `pip.conf` and `.npmrc` can name another index, and an install hidden in a script file or an alias is not seen. A command that names no install tool and reads plainly gets no decision.
+- Why accepted: egress is the boundary: the workspace reaches `pypi.org` (lookups) and no package download host (`files.pythonhosted.org` and `registry.npmjs.org` are not listed), and the image ships no installer.
+- What would close it: nothing in the gate; the egress list is what holds.
+
+**The gate's log is `bp`'s file.**
+
+- File: `images/workspace/rootfs/opt/bp/etc/install-gate/config` (`LOG=/data/claude/governance/logs/install-gate.log`).
+- The limit: the registry misses and approver outcomes are written by the terminal's own account, which can edit or delete them.
+- Why accepted: the gate runs as `bp`, so any file it can append to, `bp` can change; the approval requests in `/data/approvals/requests` are `bp`'s too.
+- What would close it: shipping the log to a store `bp` cannot write.
+
+## Process limits
+
+Owner's ruling 2026-11-20: "Limit workspace + claude-install (Recommended)". [docs/m4-test-rules.md](docs/m4-test-rules.md) ("Release-one rulings") has the tests; the container test is written and not yet run.
+
+**Only the terminal and the installer have a process limit.**
+
+- File: `compose.yaml` (`pids_limit` on `workspace` and `claude-install`); `tests/unit/test_compose_config.py` (`pids_limit_violations`); `tests/container/test_pids_limit.py`.
+- The limit: `workspace` has `pids_limit: 2048`. It runs the untrusted agent as `bp`, so a fork loop there stops at 2048 tasks in that container (fork fails with EAGAIN) and cannot take the host's or the stack's process table; the rest of the stack stays up. `claude-install` has `pids_limit: 512`. That is a conservative value, not measured at the install's peak: container suite m44full1 sampled `docker stats` every 20 s and saw at most 3 tasks in 7 samples for the service and 1 for its one-off runs (`_handoff/2026-11-17/installer/pids-peaks-m44full1.tsv`), which is too thin to size it, because a short spike of the install could fall between two samples and the test stacks scale the service to 0, so the real download did not run there. Task 10.2's clean-machine run takes the measurement. No other service has a limit: the stack services (the stores, the Python and Node services, the home app, front, egress) run thread pools whose size follows the host's CPU count, so a fixed limit sized on one machine could stop one of them on a machine with more CPUs. A fork loop in one of them is not contained by a limit of its own; each runs only the stack's own code, as its own uid.
+- Why accepted: the agent's container is the one where code nobody reviewed runs, and the installer's limit is generous for one download and one unpack.
+- What would close it: limits for the stack services sized from a measurement on the largest host the release supports, and the installer's own value from Task 10.2's measurement.
