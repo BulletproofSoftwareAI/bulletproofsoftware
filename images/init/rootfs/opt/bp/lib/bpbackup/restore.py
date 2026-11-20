@@ -66,6 +66,14 @@ OPEN_ID_FILE = upgrade.OPEN_ID_FILE
 # What close renames .restore to before it removes it; a kill leaves it, and the next
 # begin, close or backup (archive.clear_leftovers: a dot-name with .tmp.) removes it.
 CLOSING = RESTORE + ".tmp."
+# What the init image itself holds at a volume's mount point (images/init/Dockerfile), which
+# Docker copies into an empty volume at its first mount: a restore one-shot runs that image
+# with the volume at the same place, so it finds these in a volume nothing has written. Since
+# Task 4.3 (Marc's ruling, 2026-11-20) bphome-data's judge/, an empty folder 0750 of the
+# volume's owner (7108:7108, the restoring uid:gid). Exactly that counts as fresh and is
+# removed after the barrier, so the archive's own judge/ goes in with its own mode; anything
+# else of that name (a file, a link, another mode or owner, a folder with content) is not.
+PREMADE = {"bphome-data": {"judge": 0o750}}
 
 
 def _mark(backups: str, name: str) -> str:
@@ -230,14 +238,38 @@ def _remove_own_flag(volume: str, record: dict) -> None:
     os.unlink(os.path.join(volume, files.IN_PROGRESS))
 
 
+def _premade(volume: str, target: str, names: list[str]) -> list[str]:
+    """The names among ``names`` that are the init image's own entries for ``target``
+    (PREMADE) exactly as Docker copies them: a real folder (no link followed), empty, of the
+    mode PREMADE names, owned by this process's uid and gid."""
+    out = []
+    for name in names:
+        want = PREMADE.get(target, {}).get(name)
+        if want is None:
+            continue
+        path = os.path.join(volume, name)
+        try:
+            st = os.lstat(path)
+            if (stat.S_ISDIR(st.st_mode) and stat.S_IMODE(st.st_mode) == want
+                    and st.st_uid == os.geteuid() and st.st_gid == os.getegid()
+                    and not os.listdir(path)):
+                out.append(name)
+        except OSError:
+            continue
+    return out
+
+
 def _check_fresh(backups: str, row: Row, volume: str, record: dict, uid: int | None) -> None:
     """Refused unless the row's volume is empty (or holds only this restore's own
-    half-written content, which is removed) and, for a file row, its part is acceptable."""
+    half-written content, which is removed, or the init image's own PREMADE entries) and,
+    for a file row, its part is acceptable."""
     names = files.entries(volume)
     if files.IN_PROGRESS in names and row.kind in FILE_KINDS:
         if _own_flag(volume, record):
             files.empty_volume(volume)
             names = files.entries(volume)
+    premade = _premade(volume, row.target, names)
+    names = [n for n in names if n not in premade]
     if names:
         shown = ", ".join(repr(n)[1:-1][:60] for n in names[:3])
         raise Refused(f"the volume {row.target} is not fresh: it holds {len(names)} "
@@ -291,6 +323,15 @@ def import_row(backups: str, row: Row, volume: str, rows: list[Row],
         _set(backups, row.service + DONE, {"entries": 0, "bytes": 0})
         say(f"{row.service}: the archive holds nothing for {row.target}; it stays empty")
         return "restored"
+    # The init image's own entries go now, after the barrier (so a refusal changes nothing)
+    # and before the flag: the archive's copy goes in with its own mode (PREMADE).
+    names = files.entries(volume)
+    for name in _premade(volume, row.target, names):
+        try:
+            os.rmdir(os.path.join(volume, name))
+        except OSError as exc:
+            raise BpError(f"cannot remove the image's {name} from {row.target}: "
+                          f"{exc.strerror or exc.__class__.__name__}") from None
     flag = os.path.join(volume, files.IN_PROGRESS)
     fd = os.open(flag, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "w", encoding="ascii") as f:
