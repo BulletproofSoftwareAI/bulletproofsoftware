@@ -1409,10 +1409,10 @@ SERVICE_NETWORKS = {"bphome": {"edge", "internal", "work", "agent"},
 MOUNTS_NOTHING = {"ollama-relay"}
 # Service containers that hold no credential and so mount no secrets directory (Task 4.10).
 CREDENTIAL_FREE = {"egress"}
-# One-shots that share a uid by design (Revision 7): both are the init image as 7000.
-# The uids two containers share: init's image's three (init, pre-init and firststart), and the home app's
-# with judge-dir (Marc's ruling (6), 2026-11-20: the owner of bphome-data's root makes its
-# judge/ as itself, so no chown step and no capability).
+# The uids containers share by design: the init image's three one-shots as 7000 (init,
+# pre-init and firststart; Revision 7 and Task 8.1), and the home app's with judge-dir (Marc's
+# ruling (6), 2026-11-20: the owner of bphome-data's root makes its judge/ as itself, so no
+# chown step and no capability).
 SHARED_UIDS = ({"init", "pre-init", "firststart"}, {"bphome", "judge-dir"})
 
 
@@ -2207,11 +2207,12 @@ def relay_mount_violations(cfg: dict, raw: dict | None = None) -> list[str]:
 
 def bphome_data_violations(cfg: dict, raw: dict | None = None) -> list[str]:
     """bphome-data (Task 3.1; Milestone 3 spec 2.3): the home app's data, the admin record
-    first of all. bphome is its one writer, at /data/bphome; init mounts it read-only for the
-    volume check; since Marc's ruling of 2026-11-20 the terminal mounts its judge/ alone,
-    read-only, by subpath (JUDGE_CHOICE_MOUNT); since his ruling (6) the same day judge-dir
-    mounts it read-write at init's mount point of it, to make judge/ (judge_dir_violations
-    pins the rest); no other service mounts it at all, and nobody mounts another part of it."""
+    first of all. bphome is its one writer, at /data/bphome; init, and pre-init, its twin,
+    mount it read-only for the volume check; since Marc's ruling of 2026-11-20 the terminal
+    mounts its judge/ alone, read-only, by subpath (JUDGE_CHOICE_MOUNT); since his ruling (6)
+    the same day judge-dir mounts it read-write at init's mount point of it, to make judge/
+    (judge_dir_violations pins the rest); no other service mounts it at all, and nobody mounts
+    another part of it."""
     out = []
     want = {"bphome": ("/data/bphome", False, None),
             "init": ("/mnt/volumes/bphome-data", True, None),
@@ -3454,6 +3455,12 @@ MUTANTS = [
     ("judge-dir-depends-on-gone", JUDGE_DIR_DEPENDS, "", "judge-dir"),
     ("judge-dir-as-root", '    user: "7108:7108"\n    network_mode: none\n',
      '    user: "0:0"\n    network_mode: none\n', "judge-dir"),
+    # Review m56-65, LOW 2: #56's one-writer rule allows judge-dir as bphome-data's second
+    # writer only as a one-shot as the volume's owner (OWNER_ONE_SHOTS).
+    ("judge-dir-as-root-writers-rule", '    user: "7108:7108"\n    network_mode: none\n',
+     '    user: "0:0"\n    network_mode: none\n', "writers"),
+    ("judge-dir-long-running-writers-rule",
+     '-judge-dir\n    restart: "no"\n', '-judge-dir\n    restart: unless-stopped\n', "writers"),
     ("judge-dir-gains-a-capability", '    user: "7108:7108"\n    network_mode: none\n',
      '    user: "7108:7108"\n    cap_add: [CHOWN]\n    network_mode: none\n', "judge-dir"),
     ("judge-dir-writable-root", '    user: "7108:7108"\n    network_mode: none\n',
