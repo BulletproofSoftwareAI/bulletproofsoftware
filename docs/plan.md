@@ -969,6 +969,19 @@ For each of the bpcd portal, the memory dashboard, the economics dashboard, docs
 > asks of each trust change a test that a forged header from outside is refused and a
 > separate security review.
 
+> **Note, 2026-11-20 (branch `task/3.4-docs-portal-0.2.7`, stacked on `task/3.4-memory-1.1.22`;
+> `docs/trust.md`, item 7).** Owner's ruling (8): docs-portal honours an installer-set base
+> path. `components.lock` pins docs-portal v0.2.7 (`29ca728`, tag object `cbbd4f2`; it replaces
+> v0.2.6 `07d36d1`), whose links and trailing-slash redirect carry `DOCS_BASE_PATH`, read once
+> at start from configuration only. Its `requirements.txt` is v0.2.6's, so the venv lock is
+> unchanged. The launcher `docs-portal-serve` sets `DOCS_BASE_PATH=/api/docs-portal`, a
+> constant equal to the prefix the Caddyfile's docs-portal route strips, over whatever the
+> start environment holds (`tests/unit/test_docs_portal_runtime.py`, with mutants); the
+> relay probe's marker is `"version":"0.2.7"`. The token gate and the route are unchanged. So
+> a signed-in browser can follow the portal's links behind the front door, which closes PR 62
+> review 2's Low 4; a document's own absolute links still leave the prefix (`SECURITY.md`).
+> The container test that follows the links is written and compiled, not run on this branch.
+
 ### Task 3.5: Health lights
 
 - `bphome.health.collect() -> list[Light]`, where each `Light` has `name`, `state` (green, amber or red) and `reason`. It runs every `data/check` with a 5 s timeout. Ollama gets its own light.

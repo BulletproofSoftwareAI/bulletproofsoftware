@@ -651,3 +651,35 @@ No image was built and no container test was run on this branch.
 |---|---|
 | `tests/unit/test_memory_dashboard_runtime.py::test_the_trusted_header_mode_stays_off_in_the_launcher_and_compose` | the launcher's text and compose's resolved memory-dashboard environment name neither `DASHBOARD_TRUSTED_HEADER*` nor `FORWARDED_ALLOW_IPS` (nor uvicorn's `--forwarded-allow-ips` or `--proxy-headers`); the launcher keeps `--no-proxy-headers`; a start environment that sets the three variables starts the dashboard without them |
 | `test_memory_dashboard_runtime.py::test_the_off_rule_fails_when_the_mode_is_turned_on` | six mutants (the file setting or `FORWARDED_ALLOW_IPS` in the launcher's environment, `--proxy-headers`, `--forwarded-allow-ips`, and either variable in compose's environment): each is named by the rule |
+
+### Task 3.4, docs-portal: v0.2.7 locked, its base path `/api/docs-portal` (branch `task/3.4-docs-portal-0.2.7`, 2026-11-20)
+
+Owner's ruling (8), 2026-11-20: `components.lock` moves to docs-portal v0.2.7 (`29ca728`, tag
+object `cbbd4f2`; it replaces v0.2.6 `07d36d1`), which writes `DOCS_BASE_PATH` in front of every
+link and of the trailing-slash redirect's `Location`. The launcher sets it to `/api/docs-portal`,
+a constant equal to the prefix the Caddyfile's docs-portal route strips, over whatever the start
+environment holds. v0.2.7's `requirements.txt` is v0.2.6's, so the venv lock is unchanged. The
+token gate, the route and compose are unchanged. No image was built and no container test was run
+on this branch.
+
+#### Changed
+
+| Rule | Before | After | Why |
+|---|---|---|---|
+| `tests/build/test_docs_portal_build.py::test_dockerfile_pins_the_lock_commit_and_the_lock_names_the_script` | `07d36d1` | `29ca728` | The lock bump. |
+| `tests/unit/test_docs_portal_runtime.py::test_relay_probe_asks_the_public_health_route_for_this_release`, `::test_verdict_green_only_when_the_relay_reaches_docs_portal`; `tests/container/test_docs_portal.py` (`RELAY_OK`) | marker and fake portal `"version":"0.2.6"` | `"version":"0.2.7"` | The probe's marker is the locked release's version field. |
+| `test_docs_portal_runtime.py::test_launcher_hands_the_token_to_the_app_only_and_binds_loopback` | the stand-in app records the token, the root and the PDF opt-in | and `DOCS_BASE_PATH`, which must be `/api/docs-portal` | The launcher sets it. |
+| `test_docs_portal_runtime.py::test_check_and_launcher_have_one_fixed_endpoint` | the launcher names `BP_SECRET`, `DOCS_PORTAL_TOKEN`, `DOCS_ROOT` | and `DOCS_BASE_PATH` (set, never read) | The launcher sets it. |
+| `tests/container/test_docs_portal.py::test_docs_portal_reachable_after_home_login_without_second_login` | the index, `/healthz` and one document answer 200 | also: the index's link to the project and that page's link to `README.md` are followed and answer 200 from the portal; every `href` starting with `/` starts with `/api/docs-portal/`; `/api/docs-portal/p/demo-project/` is a 307 whose `Location` starts with `/api/docs-portal/` | v0.2.6's links left the prefix (PR 62 review 2, Low 4). |
+| `tests/unit/test_memory_dashboard_runtime.py::test_the_trusted_header_mode_stays_off_in_the_launcher_and_compose` | two assertions on the test's own `DASHBOARD_ENV` and `ARGV_TAIL` | on the environment and argv captured from the run: no name or value and no argument turns the mode on; `--no-proxy-headers` is in the argv | PR 64 review, Low 1: the old two could not fail. |
+
+#### Added
+
+| Test | What it pins |
+|---|---|
+| `tests/unit/test_docs_portal_runtime.py::test_the_launcher_hands_the_app_the_caddyfile_s_prefix_as_a_constant` | `base_path_problems`: the Caddyfile's docs-portal route strips exactly `/api/docs-portal` under its own matcher; the launcher's `BASE_PATH` is that constant; no code line of the launcher names `DOCS_BASE_PATH` but the one that sets it; run with a stand-in app, the launcher hands the app `/api/docs-portal` at import and when uvicorn runs, with no `DOCS_BASE_PATH` in its start environment and with `/evil`, empty, `https://evil.example` and `/api/docs-portal/` |
+| `test_docs_portal_runtime.py::test_the_base_path_rule_fails_on_each_mutant` | eight mutants, each named by the rule: the constant with a trailing `/` or another prefix; the variable not set, set with `setdefault`, read from the environment with a fallback, or set only after the import; the Caddyfile stripping another prefix, or the route moved to another one. Every launcher mutant is named by a run. |
+
+Six mutants of the shipped files (the constant, the set line removed, `setdefault`, the environment
+read with a fallback, the line moved after the import, the Caddyfile's strip) were also applied in
+place, outside the suite: each failed the base path test, and the files were restored.

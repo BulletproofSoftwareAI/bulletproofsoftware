@@ -25,7 +25,7 @@ Plan Task 3.4 gives three options per service, in this order:
 
 | Service (component, locked release) | Its own login today, with the evidence | Option | Built? |
 |---|---|---|---|
-| docs-portal (`docs-portal`, v0.2.6) | One shared token, sent as `Authorization: Bearer` or `X-Docs-Token`; a bearer header is read first; every path but `/healthz` is refused without it (its `app.py:81-112` at the locked commit `07d36d1`). | **1, through the front door.** The token is docs-portal's existing header option; only the front door path ever holds it (below). docs-portal's own code is unchanged. | **Yes, on this branch.** |
+| docs-portal (`docs-portal`, v0.2.7) | One shared token, sent as `Authorization: Bearer` or `X-Docs-Token`; a bearer header is read first; every path but `/healthz` is refused without it (its `app.py:211-242` at the locked commit `29ca728`; the same gate as v0.2.6's `app.py:81-112` at `07d36d1`). | **1, through the front door.** The token is docs-portal's existing header option; only the front door path ever holds it (below). v0.2.7 changes no part of the gate; it adds the base path the launcher sets, `DOCS_BASE_PATH=/api/docs-portal` (below). | **Yes, on this branch.** |
 | bpcd portal (`compliance`, v0.1.0.dev11) | Its only proxy option is `--trusted-proxy IP`, which takes the client *address* from `X-Forwarded-For` on that proxy's connections; it trusts an address, not an identity (`src/bpc/server/cli.py:234-236` at the locked commit `ff7c5f3`). | **2:** an identity header from the front relay, added in compliance v0.1.0.dev12, then locked here. | **No. Still to do.** Skipped scaffolding: `tests/container/test_compliance.py::test_compliance_reachable_after_home_login_without_second_login` and `::test_compliance_rejects_forged_header_from_outside`. |
 | memory dashboard (`memory`, v1.1.22) | Cookie login, and a trusted-header sign-in that is off unless `DASHBOARD_TRUSTED_HEADER_FILE` names its file: one auth middleware over every path but `/health`, `/login`, `/logout` (`packages/dashboard/app/main.py:601-695` at the locked commit `a87dbf0`; the mode's rules in `packages/dashboard/app/trusted_header.py`). In the stack the mode is off: neither the launcher nor compose sets `DASHBOARD_TRUSTED_HEADER_FILE` or `FORWARDED_ALLOW_IPS`, and uvicorn runs with `--no-proxy-headers` (`tests/unit/test_memory_dashboard_runtime.py::test_the_trusted_header_mode_stays_off_in_the_launcher_and_compose`). The front door routes none of its pages in release one (`compose.yaml:569`, `BP_GATEWAY_ALLOW: "bphome"`). | **2:** the trusted-header mode of memory v1.1.22, now locked; when the dashboard is routed, the front door's sign-in is the only one. | **No. Locked, mode off, not routed.** `components.lock` pins v1.1.22 (`a87dbf0`, coordinator ruling 2026-11-20). How the front door reaches the dashboard (not at all, its own loopback port, or path-prefix support upstream) is the owner's open decision, and the header's name is chosen with it. Skipped scaffolding: `tests/container/test_memory_dashboard.py::test_memory_dashboard_reachable_after_home_login_without_second_login` and `::test_memory_dashboard_rejects_forged_header_from_outside`. |
 
@@ -98,6 +98,20 @@ environment (`images/python-services/rootfs/opt/bp/libexec/docs-portal-serve`).
 6. **front still holds no secret.** No secret group, no secrets mount, no volume
    (`compose.yaml:736-738`). The token passes through Caddy's memory for each relayed request,
    as the session cookie already does; it is never at rest in front.
+7. **Links under the prefix (docs-portal v0.2.7).** Caddy strips `/api/docs-portal` before the
+   relay (`Caddyfile:254`), so the portal must write that prefix into its own links. Owner's
+   ruling (8) of 2026-11-20: `components.lock` pins v0.2.7 (`29ca728`, replacing v0.2.6
+   `07d36d1`), which puts `DOCS_BASE_PATH` in front of every link and of the trailing-slash
+   redirect's `Location` (its `app.py:73-133`, `:179-200`, `:595-680`). The value comes from
+   configuration only, read once at start, never from a request header. The launcher sets it
+   to `BASE_PATH = "/api/docs-portal"`, a constant (`docs-portal-serve:50`), before the app is
+   imported (`docs-portal-serve:82`). It is set over whatever the start environment holds and
+   never read from it; compose and the run script do not name it.
+   `tests/unit/test_docs_portal_runtime.py::test_the_launcher_hands_the_app_the_caddyfile_s_prefix_as_a_constant`
+   pins the value, that it equals the route's `uri strip_prefix`, and that four hostile start
+   values change nothing the app sees. `::test_the_base_path_rule_fails_on_each_mutant` holds 8
+   mutants. A link a document writes itself with an absolute path still leaves the prefix
+   (`SECURITY.md`, "A document's own absolute links leave the `/api/docs-portal/` prefix").
 
 Why this design: bphome already reads its credentials through its own secrets subpath and
 already holds copies made the same way (metrics-engine's API token, memory-dashboard's read
@@ -106,9 +120,10 @@ fallback in the brief, a read-only secret-file mount on front, would have ended 
 no-secret rule and was not needed.
 
 What this means for a signed-in browser: `/api/docs-portal/...` answers with no second login
-and no credential of its own. A client-sent `X-Docs-Token` or bearer header, the real token or
-a guess, never reaches the portal: without a session the route is the gate's 302 `/login`;
-with one the portal checks the front door's value only. A call to docs-portal's relay from
+and no credential of its own, and the portal's links and redirects stay under the prefix. A
+client-sent `X-Docs-Token` or bearer header, the real token or a guess, never reaches the
+portal: without a session the route is the gate's 302 `/login`; with one the portal checks
+the front door's value only. A call to docs-portal's relay from
 another stack container without the token is the portal's own 401.
 
 Tests:
@@ -116,8 +131,12 @@ Tests:
   before the question on every docs route, `copy_headers` there and nowhere else, the header
   never in a response; the home app's answer; the compose and secret wiring);
   `tests/unit/test_front_routes.py` (the statement list); `tests/unit/test_compose_config.py`
-  and `tests/unit/test_init_scripts.py` (the tables);
-- container (not run in this lane): `tests/container/test_docs_portal.py::test_docs_portal_reachable_after_home_login_without_second_login`,
+  and `tests/unit/test_init_scripts.py` (the tables); `tests/unit/test_docs_portal_runtime.py`
+  (the base path, item 7, with mutants);
+- container (not run in this lane): `tests/container/test_docs_portal.py::test_docs_portal_reachable_after_home_login_without_second_login`
+  (since v0.2.7 it also follows the index's link to a project and that page's link to a
+  document, checks that every link starting with `/` is under `/api/docs-portal/`, and that the
+  trailing-slash redirect is a 307 to a path under the prefix),
   `::test_docs_portal_rejects_forged_header_from_outside`,
   `::test_docs_portal_refuses_a_stack_container_without_the_token`.
 
