@@ -51,7 +51,9 @@ Real dispatch: `test_dispatch_refuses_unverified_install` (marked live: it needs
 Claude Code from the claude-install one-shot) drives the install through Claude Code with no
 sign-in. PreToolUse fires only on a tool call a model asks for (S0 facts, claim 10), so it
 fails with that finding if Claude Code needs a sign-in first: open call 2, and then the row
-is Task 4.6's.
+is Task 4.6's. It does (train 1's run, 2026-11-20: "Not logged in · Please run /login"), so it
+is also marked signin: a merge train's suite leaves it out and Task 4.6's signed-in run
+(docs/release-checklist.md row 4.1) runs it; it still never skips.
 
 Written by Task 4.9 step 2's builder and changed to the released behaviour in step 3; NOT run
 by either (the container suite was not theirs to run).
@@ -729,6 +731,7 @@ def test_install_gate_armed_with_no_extra_settings(image, gate):
 
 
 @pytest.mark.live
+@pytest.mark.signin
 def test_dispatch_refuses_unverified_install(gate):
     """Revision 9, open call 2: the install of a package that does not exist, driven through
     Claude Code's real pre-execution hook dispatch, is refused and installs nothing. The
