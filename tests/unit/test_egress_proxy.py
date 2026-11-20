@@ -56,16 +56,19 @@ GATEWAY = ROOTFS / "opt" / "bp" / "libexec" / "stack-gateway"
 
 # The shipped allow-list (Task 4.10): only the hosts the S0 facts file (claim 8, "Network
 # access requirements") CONFIRMS Claude Code needs to download itself, sign in with a
-# subscription and reach the model API. Telemetry (Datadog), error reporting, update storage
+# subscription and reach the model API, and (Task 4.9) the one registry the install gate at
+# governance--v0.3.8 looks packages up in. Telemetry (Datadog), error reporting, update storage
 # before 2.1.116 (storage.googleapis.com), plugin and marketplace hosts (GitHub, npm,
-# raw.githubusercontent.com), connectors, documentation and SSO-organisation sign-in
-# (sso.claude.com) are not on it.
+# raw.githubusercontent.com), connectors, documentation, SSO-organisation sign-in
+# (sso.claude.com) and package downloads (O6: files.pythonhosted.org, registry.npmjs.org; no
+# pip or npm in the image, spec open call N9 (b)) are not on it.
 PINNED = {
     "downloads.claude.ai": "O2",   # the pinned binary and its manifest (Task 4.1)
     "claude.ai": "O3",             # claude.ai account sign-in
     "claude.com": "O3",            # sign-in opens a claude.com page that redirects to claude.ai
     "platform.claude.com": "O3",   # OAuth token exchange, refresh and revocation
     "api.anthropic.com": "O4",     # model requests
+    "pypi.org": "O5",              # the install gate's lookups (PyPI's JSON API; Task 4.9)
 }
 PUBLIC = "93.184.215.14"           # a globally reachable address the fake dialler maps
 PUBLIC6 = "2606:4700::6810:84e5"
@@ -1276,7 +1279,7 @@ def test_the_proxy_starts_with_the_shipped_list_and_stops_on_sigterm(tmp_path):
         code, out = stop(proc)
     assert code == 0, out
     first = out.splitlines()[0]
-    assert first.startswith(f"egress-proxy: listening on 127.0.0.1:{port}; 5 names on port 443: ")
+    assert first.startswith(f"egress-proxy: listening on 127.0.0.1:{port}; 6 names on port 443: ")
     for name in PINNED:
         assert name in first
 
@@ -1331,7 +1334,7 @@ def test_check_green_against_the_proxy(tmp_path):
     finally:
         stop(proc)
     assert (result.returncode, result.stdout) == (
-        0, "egress: ok: 5 names on port 443; other methods and unlisted names refused\n"), result
+        0, "egress: ok: 6 names on port 443; other methods and unlisted names refused\n"), result
 
 
 class Impostor(http.server.BaseHTTPRequestHandler):

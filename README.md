@@ -99,7 +99,7 @@ To put a project into `/work`, stream it in with tar (nothing on your machine is
 tar -c myproject | docker compose --env-file images.lock exec -T -u 7400 workspace tar -x -C /work
 ```
 
-`-u 7400` writes the files as `bp`, the terminal's user, who owns `/work`. `git clone` in the terminal does not work in this release: the workspace container reaches the internet only through `bulletproofsoftware-egress`, whose allow-list holds Claude Code's and Anthropic's own hosts and no git host.
+`-u 7400` writes the files as `bp`, the terminal's user, who owns `/work`. `git clone` in the terminal does not work in this release: the workspace container reaches the internet only through `bulletproofsoftware-egress`, whose allow-list holds Claude Code's and Anthropic's own hosts, `pypi.org` for the install gate's lookups (Task 4.9), and no git host.
 
 Since Milestone 4, slice S9 (2026-11-18) `bulletproofsoftware-workspace` is the terminal again. A development stack started between slices S8 and S9 has no such container, and `up -d` creates it; one started before slice S8 still has the exporter's old `workspace` container, and `up -d` replaces it with the terminal.
 

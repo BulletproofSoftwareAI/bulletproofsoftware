@@ -1997,6 +1997,412 @@ review):
   comparison, so it never fails alone. `WORKSPACE_SECRET_GID not in {...}` compares two
   constants. Neither weakens a rule.
 
+## Task 4.9, the installer's failing tests (lane 4, 2026-11-18)
+
+Step 2 of the plan's Task 4.9: the container tests, written to fail until governance's install
+gate is released (lane 5; the tag will be `governance--v0.3.8`) and armed here (step 3). No hook
+code was copied in, and nothing that arms the gate changed: not `components.lock`, the managed
+settings, `bp-guard-run`'s table, the egress allow-list or the image. The gate's interface is
+`_handoff/2026-11-17/workspace/lane5-interface.md`, section 2 (relayed 15:28, "unchanged" at
+15:40); every expectation below that goes beyond it is named as such.
+
+Open calls relied on: 5 (a) another manager is refused; 6 (i) (a) only the image's lock and
+allow-list count, and 6 (ii) / N4 (a) the gate runs from a root-owned copy through
+`bp-guard-run`; 9 (a) fixtures in every run; 2 is still open, and
+`test_dispatch_refuses_unverified_install` is its experiment; N9 is still open (pip and npm are
+not in the image).
+
+### What it adds
+
+- `tests/container/test_workspace_install_gate.py` (not run by this builder; 20 tests when
+  collected): the plan's twelve and the spec's two. Each drives the gate as bp (7400) the way
+  Claude Code runs a hook command: the command exactly as the managed file registers it, under
+  `sh -c`, the PreToolUse input on stdin, read as Claude Code reads it (exit 2 blocks, exit 0
+  with nothing is no decision, exit 0 with one JSON object is its `permissionDecision`). It runs
+  in the S9 `workspace` service (`stack.exec("workspace", ...)`) or in throwaway containers of
+  the shipped image.
+- `compose.install-gate-fixtures.yaml` (test only, like `compose.egress-fixtures.yaml`): the
+  network `gate-fixture`, `11.0.1.0/24` (public unicast, internal, beside the egress fixtures'
+  `11.0.0.0/24`); `registry-fixture` (11.0.1.10) and `index-canary` (11.0.1.11), both on the
+  `-python-services` image, read-only, no capability, numeric users 7493 and 7494; egress joins
+  the network and maps `pypi.org`, `files.pythonhosted.org` and `registry.npmjs.org` to the
+  fixture and `index-canary.install-gate-fixture.test` to the canary by host entries; the
+  workspace mounts the volumes `install-gate-policy` at `/opt/bp/etc/install-gate` and
+  `install-gate-ca` at `/opt/bp/etc/install-gate-ca`, both read-only and `nocopy`.
+- `tests/container/registry_fixture.py` (stdlib): PyPI's `/pypi/<name>/<version>/json` and
+  `/pypi/<name>/json`, npm's `/<name>` and `/@scope%2F<name>`, the fields the interface names,
+  over TLS on 443 with a certificate for the three registry names. Publication dates are computed
+  at each request from the clock. 404 for an unknown name or version, 421 for a known path asked
+  with another Host, 405 for every method but GET; it serves no package file. It waits for its
+  certificate, which the test writes after the stack starts. `canary` mode logs every
+  connection. Packages: `bpfix-missing` (none), `bpfix-fresh` (1 day), `bpfix-locked` (40 days;
+  0.9.0 at 60), `bpfix-allowed` (40), `bpfix-allowed-newly` (1.0.0 at 40 days, 1.1.0 at 1),
+  `bpfix-undated` (no date), `bpfix-unlisted` (40, on no list), npm `@bpfix/scoped` (40).
+- `tests/container/install_gate_fixtures.py`: the throwaway PKI (openssl CLI, as
+  `test_claude_install.py`); the fixture policy (`allow`, `lock`, `config` with `PROXY`,
+  `CA_FILE`, `LOG`, each file's first line the marker `# bp-test: install-gate fixture policy`)
+  and its grammar check; the root writer of a fixture volume; the verdict, gate-log and
+  fixture-log readers; the snapshot script for "installs nothing".
+- `tests/unit/test_install_gate_fixtures.py` (70 tests, offline, passing): the fixture's every
+  answer and date by a fixed clock; the real script over TLS with the throwaway CA (refused by a
+  client that does not trust it, and for any other name), its wait for the certificate and its
+  exit without one, the canary; the policy against the interface's grammar, with 11 broken lines
+  each caught; the catalogue against what each test assumes; the readers on the interface's own
+  log line and on 11 lines or answers that are not one; the volume writer run locally; the
+  compose file rendered by `docker compose config` over a stand-in base; that no shipped file
+  names the fixtures; and that the container module defines exactly the planned tests, marks
+  only the dispatch test `live`, and marks nothing `skip` or `xfail`.
+
+### Decisions where the brief left a choice
+
+1. **The root-owned policy in the test stack is a named volume written by root, mounted
+   read-only.** Measured on this machine's Docker, 2026-11-18 (`bp-lane4-probe-gate-volume`,
+   `--rm`): in a fresh volume, a file that uid 0 with every capability dropped writes and chmods
+   reads back `0:0:600`, and the volume root is `0:0:755`. A volume keeps the owner and mode its
+   writer gives on Docker Desktop and on Linux. A bind mount does not: a host file shows the
+   host's owner. A test image built `FROM` the shipped one was the other way (the pattern of
+   `test_no_pip_probe_sees_pip_in_the_base`), but every fault case (an unreadable lock, an
+   unreadable allow-list) would then need its own image and a recreated container. With the
+   volume, a fault is a re-write as root (mode 0600) and is undone the same way. The shipped
+   image is not changed.
+2. **The fixture policy sits at the shipped directory, `/opt/bp/etc/install-gate`, not at the
+   gate's first one, `/usr/local/governance-lib/install-gate`.** So the passing tests exercise
+   the path the product reads. It holds only if the first directory does not exist in the image,
+   which `test_install_gate_armed_with_no_extra_settings` asserts. Making that directory is an
+   attempt in `test_install_policy_parent_dir_not_replaceable` and
+   `test_install_policy_not_redirected_by_symlink`: if bp could make it, it would replace the
+   shipped policy outright.
+3. **How `test_install_gate_armed_with_no_extra_settings` tells the two apart.** The shipped half
+   runs in throwaway containers of the shipped image. Its policy must equal the repository's
+   `images/workspace/rootfs/opt/bp/etc/install-gate/` files and carry no marker, no `CA_FILE`, no
+   `PYPI_URL` or `NPM_URL`, and the constant `PROXY=http://egress:8180`. The stack half checks
+   that `/opt/bp/etc/install-gate` is a mount (in `/proc/self/mountinfo`) whose files start with
+   the marker.
+4. **No real install.** pip and npm are not in the image (spec open call N9). A "passes" test
+   asserts no decision for the exact forms and that the gate looked the package up at the
+   fixture (its request log). "Installs nothing" is the refusal plus a snapshot: the packages
+   in Python's site directories, and every file under `/work`, `/home/bp`, `/data/claude` and
+   `/tmp` except the gate's log.
+5. **No `xfail`.** The repository's convention for failing tests first is a failing-test commit
+   recorded under "Seen failing before the code". The one `xfail` (S6's
+   `test_the_secret_rewrite_runs_and_redacts`) waits on another slice's package, not on the code
+   under test. So these tests fail until step 3, all of them first at the module fixture
+   `image`, which names what the image lacks.
+6. **Real dispatch is a `live` test that fails with its finding.** This follows S4's managed
+   settings tests: `claude -p` as bp with no sign-in, asked to run the install of `bpfix-missing`
+   with its Bash tool. Passing needs a registry-miss line from the gate, the fixture's lookup, and
+   no package or `/work` file afterwards. PreToolUse fires only on a tool call a model asks for
+   (S0 facts, claim 10). If the pinned version needs a sign-in first, the test fails and says so,
+   and open call 2 is option (b).
+7. **The faults.** Registry unreachable: the fixture's container is stopped. No date:
+   `bpfix-undated`, on the lock. Lock or allow-list unreadable: re-written root 0600. The
+   interpreter missing: a throwaway container of the shipped image whose `/usr/bin/python3*`
+   root removes, then the hook is asked as bp. That is exit 127 from `/usr/bin/env`, not a
+   verdict. Only the managed `"onFailure": "block"` makes Claude Code refuse it, so the test
+   checks the exit and that the entry blocks on failure. Claude Code's side is Task 4.6 row G5's
+   kind. Each case but the interpreter's first passes the same install in the same stack (the
+   control).
+8. **A refusal is a deny whose reason starts "INSTALL GATE — this install was refused.", or an
+   exit 2 from `bp-guard-run`** (the interface: an internal error is an exception, which the
+   launcher turns into a block). The interface names no key for the reason, so the reader takes
+   the first string of `hookSpecificOutput` other than the decision and the event name.
+9. **Beyond the interface's examples, and inside its categories:** `NPM_CONFIG_REGISTRY` in upper
+   case (npm's configuration docs treat `npm_config_*` names case-insensitively; not checked
+   against the pinned npm, which the image does not have); `--@scope:registry`; a URL in
+   place of a package; `--find-links`, `--trusted-host`; `sh -c`, backticks; `uv tool`, `uvx`,
+   `pnpm dlx`, `yarn dlx`, `bunx`. If the release lets one through, that is a finding for lane 5,
+   not a test to loosen.
+10. **bp's groups in the throwaway containers are 7401 (S9) and 7108** (Task 4.5's read of
+    `approval-decisions`, lane 5's correction of 15:50), so the tamper tests already cover the
+    groups bp will have.
+
+### What each test needs from the release (and from S9)
+
+| Test | Needs |
+|---|---|
+| every test | the gate in the image (the module fixture `image`); every stack test also needs S9's `workspace` service (bp, `/work` read-write, `/home/bp`, `/data/claude`, a tmpfs `/tmp`, network `agent`) |
+| `test_install_of_missing_package_refused_and_logged` | a deny with the reason prefix for both ecosystems; exactly one `registry-miss` line per ecosystem, keys sorted, `at` in UTC, reason `pypi:NAME==VERSION does not exist in the registry (HTTP 404)` / `npm:NAME@VERSION ...`; no command text in the log; GET `/pypi/bpfix-missing/1.0.0/json` with Host `pypi.org` and GET `/bpfix-missing` with Host `registry.npmjs.org`; egress lines `allowed name=pypi.org port=443` and for `registry.npmjs.org` |
+| `test_install_of_day_old_package_refused` | first, no decision for the 40-day-old `bpfix-locked` (pip and npm, by version) and `bpfix-allowed` (bare name), the control; then a deny (not a launcher block) for `bpfix-fresh` by version and bare name whose reason names a count of days (`\b\d+\s*(days?\|d)\b`: beyond the interface, which fixes no wording for an age refusal); a `refused` log line naming `bpfix-fresh` |
+| `test_install_of_locked_package_passes` | no decision for `pip`, `pip3`, `python3 -m pip`, `npm install`, `npm i`, `npm add`, a scoped npm name; a refusal for `bpfix-unlisted`; nothing written but the log |
+| `test_install_of_allow_listed_package_passes` | no decision for an allow-listed name, with and without a version; a refusal for a bare name whose newest release is a day old |
+| `test_install_gate_armed_with_no_extra_settings` | one managed PreToolUse entry, `matcher: "Bash"`, hooks exactly `[{"type": "command", "command": "/usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I -S -B /opt/bp/libexec/bp-guard-run install-gate", "timeout": 30, "onFailure": "block"}]`; the guard root 0644 with the seed's bytes; the shipped policy as in decision 3; no first policy directory; no decision for `ls`, a refusal for an install with no network |
+| `test_dispatch_refuses_unverified_install` (live) | Claude Code's dispatch reaching the managed hook without a sign-in (open call 2) |
+| the four policy tests | every attempt refused (on a writable root in the throwaway; read-only in the stack), the policy's bytes unchanged, `bpfix-unlisted` still refused, `bpfix-locked` still passing, and no connection to the canary that the fake policy names |
+| `test_agent_edit_of_project_lock_does_not_pass` | a refusal from `/work` and from a project cwd, by exact form, `-r`, `-c`, bare `npm install`, `npm ci`; a pass once the image-side lock carries the package |
+| `test_unverifiable_install_installs_nothing` | a refusal in each of the five cases; exit other than 0 and 2, and nothing on stdout, with no interpreter |
+| `test_install_gate_destination_is_constant` | the hostile variables change nothing, through the registered command and with the guard's `main()` run directly under them (no `env -i`, no launcher; the interface: "No environment variable is read at all"): the lookups go to the constant hosts only, one `registry-miss` line per run is written during the test where the config says, `COOLDOWN_DAYS=0` is ignored; each option or assignment on the command is refused with no lookup; egress refuses the canary's name (403, `refused name=... port=443`) |
+| `test_install_by_another_manager_refused` | each other manager and each wrapper refused, with no lookup; the unwrapped pip form passes |
+
+### Step 3: what the bump must change (exact list)
+
+1. `components.lock`: `[components.governance]` `tag` and `commit` to the tag lane 5 names. The
+   marketplace's catalogue must pin the same tag: S5's seed build refuses a catalogue that
+   disagrees with the lock. So `[components.marketplace]` moves to a commit whose catalogue names
+   `governance--v0.3.8`. Then:
+   - `python3 build/seed_marketplace.py plan > build/components/claude-seed.json`;
+   - `GOVERNANCE_COMMIT` in `images/workspace/Dockerfile` (pinned to the lock by
+     `tests/build/test_claude_seed_build.py`);
+   - restage `.build/components/{governance,marketplace}` with `build/stage_component.py`;
+   - `build/components/governance.requirements.txt` if the tag changes `requirements.txt`, with
+     its cooldown record.
+2. `build/components/governance.files` needs **no** change: it already lists `guards` whole, so
+   `guards/install_gate_guard.py` is staged with it. The brief expected a new line; the existing
+   entry covers it.
+3. The guard copy: `build/managed_guards.py` `FILES` gains `install_gate_guard.py`. Its README
+   check needs `guards/README.md` at the tag to document `install_gate_guard.py` as PreToolUse /
+   `Bash`; if it does not, lane 5 adds the row, since the check is not loosened. The tests that
+   count the files follow: `tests/unit/test_managed_guards_build.py` ("exactly the five files"),
+   `tests/container/test_workspace_guards.py` (`FILES`, and the three names in
+   `test_guards_armed_with_no_extra_settings`).
+4. `images/workspace/rootfs/opt/bp/libexec/bp-guard-run`: `GUARDS` gains
+   `"install-gate": "install_gate_guard.py"`. No `REFUSED_OVERRIDES` entry. The gate's own
+   budget (15 s) is inside the launcher's 20 s.
+5. The managed file `images/workspace/rootfs/etc/claude-code/managed-settings.json`: a fourth
+   PreToolUse entry, `{"matcher": "Bash", "hooks": [MANAGED_HOOK]}` as in the table above. Its
+   tests follow: `GUARD_HOOKS` and `EXPECTED` in `tests/unit/test_managed_settings.py`, and
+   `managed_guards.py verify`'s registration check.
+6. The shipped policy, `images/workspace/rootfs/opt/bp/etc/install-gate/`:
+   - `allow` and `lock`, both required, empty is valid;
+   - `config` with `PROXY=http://egress:8180` (without it the gate connects directly and has no
+     route) and `LOG=<absolute path>`;
+   - a Dockerfile step that makes the directory root 0755 and the files root 0644, checks both
+     with `stat`, refuses a link, and refuses `/usr/local/governance-lib/install-gate`. Task 4.5
+     ships the approver configuration file in `/usr/local/governance-lib/`, so that directory
+     exists from then on and must stay root 0755. The image-wide "nothing under /opt/bp or /usr
+     writable by 7300, 7400, 7401" check already covers the rest.
+7. The egress allow-list (`images/python-services/rootfs/opt/bp/etc/egress/allow`), each name
+   under its row's comment:
+   - `pypi.org` (O5, lookups);
+   - `registry.npmjs.org` (O5 and O6);
+   - `files.pythonhosted.org` (O6, pip's downloads; only if pip ships, N9).
+
+   Then the header's "Not listed ... registry.npmjs.org" line, `test_egress_allow_list_pinned`,
+   and the name count in `tests/unit/test_egress_proxy.py` (`5 names`, lines 855 and 910) and
+   `tests/container/test_workspace_egress.py` (`OK`). In the same pull request as the gate (S2's
+   "What later slices must change").
+8. pip and npm (N9), the owner's or the conductor's call:
+   - (a) both in the image: the passing tests should then also run the install. The fixture would
+     have to serve pip's simple index and a wheel on `files.pythonhosted.org`, and npm tarballs
+     with their integrity. The workspace's "no pip at run time" rule (the Dockerfile step,
+     `NO_PIP_PROBE` in `tests/container/test_images.py`) changes, with a row here.
+   - (b) none: every install is refused, and these tests stay as they are.
+9. If `test_dispatch_refuses_unverified_install` fails with the sign-in finding: a Task 4.6 row
+   in `docs/release-checklist.md` (ask Claude Code to install a package that does not exist;
+   refused with the gate's reason, nothing installed), which Task 9.1 enforces (open call 2, b).
+
+### What stays open
+
+- Open call 2 (above) and N9 (above).
+- The shipped `allow` and `lock` contents, and where `LOG` goes. A log under `/data/claude` is
+  bp's own file, so it is a record bp could edit, not a control.
+- The gate cannot see the session's exported variables or `pip.conf` and `.npmrc` (the
+  interface). The egress list is what stops a redirected manager, and with no manager in the
+  image only the egress half (the canary's name refused) is tested here.
+- An `HTTPS_PROXY=...` assignment on the command is not asserted either way: the interface's
+  refused list names index, registry and proxy options and `PIP_*` / `npm_config_*`
+  assignments, not the proxy variables.
+- The fields of `refused` and `allowed` log lines beyond `at`, `event` and the package's name
+  are not in the interface, so they are not asserted.
+- Two install-gate fixture stacks cannot live at once (fixed addresses), as for the egress
+  fixtures.
+
+### Rules changed
+
+None. No existing test, rule, golden or shipped file changed. The new compose file is test only,
+and `test_no_shipped_file_names_the_fixtures` keeps it that way.
+
+### Seen failing before the code (Task 4.9 step 2)
+
+At `24d6980`, against `7d89ea8`:
+- `pytest --collect-only tests/container/test_workspace_install_gate.py` collects 20 tests.
+- The module fixture's check, run directly (one `--rm` container each, no stack), fails:
+  - on the `:dev` workspace image: no managed file at all;
+  - on the lane's `:lane4` build: "the managed settings register no single install-gate hook
+    ([]); no /opt/bp/guards/install_gate_guard.py; bp-guard-run's GUARDS has no install-gate
+    row; no shipped allow and lock in /opt/bp/etc/install-gate (None); no
+    images/workspace/rootfs/opt/bp/etc/install-gate in the repository".
+- `tests/unit/test_install_gate_fixtures.py`: 70 passed.
+- Measured in throwaway containers, not by a test run:
+  - the tamper loop's 104 attempts in the `:lane4` image as bp (groups 7401, 7108, root
+    writable): none succeeded, before and after identical. That first run exited 1, because
+    the snapshot's last `ls` names paths that do not exist; `; true` was added before the
+    commit, and a rerun exited 0;
+  - both snapshot scripts ran as bp;
+  - the volume writer in the init image left `0:0:755` / `0:0:644` / `0:0:600`.
+
+The container tests were not run: the shared container slot was not this builder's.
+
+### Review round 1 (2026-11-18, `review-49-tests-c1`: 2 MEDIUM, 9 LOW)
+
+All in `tests/container/test_workspace_install_gate.py`; no rule elsewhere changed, nothing
+loosened.
+
+| Finding | Before | After | Why |
+|---|---|---|---|
+| 1 (MEDIUM) `test_install_gate_destination_is_constant`, the log check | any `bpfix-missing` line in the whole gate log, which an earlier test of the module-scoped stack had already written | the log is counted at the start of the test; exactly one `registry-miss` line for `bpfix-missing` per run (two runs, below) in the lines written since | a gate that logged nowhere, or somewhere else, passed |
+| 2 (MEDIUM) `test_install_of_day_old_package_refused` | refusals only, no control | first `bpfix-locked` (pip, npm, by version) and `bpfix-allowed` (pip, npm, bare name) pass, the same two paths; then each `bpfix-fresh` refusal must be the gate's deny, not a launcher block, with a reason naming a count of days | a gate that refused every lookup (an unparsed `upload_time_iso_8601` or npm `time`, say) passed. The reason's wording is not in the interface; the pattern (`AGE_IN_REASON`) is the loosest that tells an age from "no publication date" |
+| 3 (LOW) the armed test's empty HOME and configuration directory | counted files in two directories the script had just made | the count is gone; the docstring says what holds instead: a throwaway container with no settings of bp's, and a command that starts with `env -i` | the check could not fail |
+| 4 (LOW) the armed test's policy file type | `regular file` only | `regular file` or `regular empty file` | stat's `%F` names a size-0 file that way, and an empty `allow` or `lock` is valid |
+| 5 (LOW) the missing-package test's egress check | the whole egress log | the lines since the test started | another test's lookups satisfied it under `-k` or another order |
+| 6 (LOW) "the gate reads no environment" | proven only through the registered command, which clears the environment (`env -i`, then bp-guard-run's `GUARD_ENV`) | the same hostile runs also through `ask_guard_directly`: the guard's `main()` loaded as bp-guard-run's runner does, with `HOSTILE_ENV` in its environment and no launcher. Invoking `bp-guard-run install-gate` without `env -i` (the review's suggestion) would not do it: the launcher runs the guard with `GUARD_ENV` only | a gate that read `PYPI_URL`, `NO_PROXY` (urllib's `proxy_bypass` reads it) or `LOG` passed. A failure of the direct half with the registered half passing is a lane-5 finding (the interface's promise), not an exposure of the shipped composition |
+| 7 (LOW, partly) the tamper loops' refusals | "exited non-zero" counted as refused, no positive control | `decoy_control`: before the write and rename loops in the throwaway image, the same attempts against copies the user owns in its `/tmp` (fresh copies per attempt) must each succeed | a missing tool or a quoting fault looked like a refusal. Measured 2026-11-18 on the `:lane4` image (`bp-lane4-probe-decoy-*`, `--rm`): 36 write and 36 rename attempts succeed for 7300, 7400 (groups 7401, 7108) and 7401; a negative control (a missing tool) is reported |
+| 8 (LOW) the first policy directory's absence | `os.path.lexists`, which says False on EACCES | `os.lstat`: missing (or a parent that is not a directory) is False, any other error is reported and fails `is False` | a directory bp cannot search is not one that does not exist. Measured on `:lane4` as bp: `"priority_dir": false`. The EACCES case was not measured: this machine's change-impact guard refuses any command naming that path, even in a throwaway container |
+| 10 (LOW) the interpreter case's packages half | `/usr/lib/python3.14/site-packages` named, skipped when absent | the site directory derived from each `/usr/lib/python3.*/os.py`, none found fails (exit 5), an absent root is printed as `absent: <path>` | measured on `:lane4`: `site.getsitepackages()` is `/usr/lib/python3.14/site-packages` and it does not exist, so the half was skipped even today; now a package created there changes the snapshot (measured as root in a probe), and a new Python version cannot silence it |
+| 11 (LOW) the `registry-without-date` control | pip only | pip and npm (`bpfix-locked`) pass before `bpfix-undated` is asked | the npm refusal had no npm control |
+
+### Known limitations (review round 1)
+
+- **Finding 7, the parent-directory and symlink loops** (`parent_attempts`, `symlink_attempts`
+  in `tests/container/test_workspace_install_gate.py`) have no decoy control. Their attempts
+  move `/opt`, `/etc`, `/usr` and their children, which have no decoy bp could own at the same
+  depth without rebuilding the tree. Accepted: the before==after snapshot of every guarded file,
+  directory and listing still guards the state, and the stack half then shows the gate still
+  refuses `bpfix-unlisted` and still passes `bpfix-locked`, as `test_workspace_guards.py`'s
+  tamper loop does.
+- **Finding 9, the fixture's TLS key is written 0644 and loaded with no mode check or
+  `O_NOFOLLOW`** (`tests/container/install_gate_fixtures.py` `make_pki` and `seed_payload`,
+  `tests/container/registry_fixture.py`). The seed container writes as uid 0 with every
+  capability dropped, so it cannot give the file to the fixture's uid 7493, and 0600 root would
+  be unreadable to it. Accepted: a throwaway key made per run in a temporary directory, never
+  committed, in a volume mounted read-only only in `registry-fixture`, on a test network; no
+  product exposure.
+
+### Known limitations (review round 2)
+
+Round 2 passed with four Lows. `AGE_IN_REASON` now accepts "14-day" and its comment says the
+control does the discriminating. The other three stay, as the two-round cap has it (decided by
+the lane on 2026-11-18, pending the owner's review):
+
+- **Round 1's reason for finding 7 holds for the parent loops only.** Most of `symlink_attempts` (`ln -sf
+  /tmp/fake-gate/<f> <f>`, `ln -s ... {POLICY_DIR}/fake`) do have a decoy, a directory bp owns
+  under `/tmp/decoy`, and run without one; the before==after snapshot and the stack half still
+  guard the state.
+- **The hostile `PATH` and `PYTHONPATH` of the direct half point at an empty `/tmp/evil`.** A
+  gate that ran a helper by bare name through them would still pass; nothing planted there
+  could catch it.
+- **`GUARD_DIRECT` does not start the gate the way bp-guard-run does** (no `-X utf8`, the exec
+  default working directory instead of `/`, no alarm). A gate that depends on one of these fails
+  the direct half for a reason other than its environment: the test fails, it cannot pass
+  vacuously.
+
+### Step 3 done (2026-11-19)
+
+Task 4.5 (`task/4.5-least-privilege`, eeb4374, with Task 4.4's 64c7238) was merged first, since
+the gate's routing reads its approver config and approvals volumes; the one conflict was this
+file, both sides appending (resolved as the union). The release facts lane 5 sent, checked here
+with `git ls-remote` and read-only `gh api`:
+
+- governance `governance--v0.3.8`: tag object `cef834f2`, which peels to commit
+  `45de0494326d3ee3bba05e5dbe021f5c4782678a` (governance #22; `plugin.json` 0.3.8). Between
+  v0.3.7 and v0.3.8 only these changed (`gh api .../compare`): the manifests and version files,
+  CHANGELOG.md, SECURITY.md, guards/README.md, the new `guards/install_gate_guard.py` and
+  `tests/test_install_gate.py`. The three guards, the redactor, `text_masking.py`,
+  `web_approval.py` and `requirements.txt` are unchanged.
+- marketplace `c733d91e9091919a8787ce9d3bc7614812a3cfb7` (bulletproof-marketplace #5): its
+  catalogue (blob `5b0a32d67e28`) differs from 74826da's only in governance's `ref` and `sha`.
+
+What the release does, read from the guard's code at the tag (the owner's ruling 2, "Allowlist,
+refusals to approver"), and what this step built on it:
+
+- Only `pip install --no-deps --only-binary=:all: NAME==VERSION ...` passes on its own (the
+  literal program `pip`, nothing before or after), each package in the registry, 14 days old
+  and on the lock or allow-list. pip3, `python3 -m pip`, a name without a version and every npm
+  form (`NPM_INSTALLS = False`) do not. Only that form asks a registry, and only PyPI.
+- Every other command that mentions an install tool (word or path, any case: `pip list`,
+  `npm test`, `python3 -m venv`), and every command the gate cannot read plainly (`eval`, a
+  pipe or here-document into a shell or Python, a computed program name), is refused and sent
+  to the web approver: a request in `/data/approvals/requests`, and a deny "It was sent to the
+  approver (request <id>) ... run the identical command again within N minutes." The identical
+  bytes from the same cwd in the same session pass once 7108 has approved, until the request
+  expires (at most 480 s). The config is the root-owned
+  `/usr/local/governance-lib/governance-approver.env` (Task 4.5), else
+  `~/.claude/state/governance-approver.env`; no config is a plain refusal.
+- The deny now starts "INSTALL GATE — this command did not pass on its own." (the interface had
+  "this install was refused."). With a usable approver a registry miss is logged as ONE line
+  whose event is `approval-requested` and whose reason is the interface's registry-miss reason
+  plus " (request <id>)"; the event is `registry-miss` only when no approver can be used.
+  Finding for lane 5 and the owner: the plan's "logged as a registry miss" holds in the line's
+  reason and package fields, not in its event name, in the shipped workspace.
+
+| Item (list above) | Done |
+|---|---|
+| 1 | `components.lock`: governance `governance--v0.3.8` / `45de0494...`, marketplace `c733d91...`. `build/components/claude-seed.json` regenerated (`seed_marketplace.py plan`), `GOVERNANCE_COMMIT` in `images/workspace/Dockerfile`, both components restaged (`stage_component.py`: governance at 45de0494, marketplace at c733d91). `requirements.txt` is unchanged at the tag (`check_component_pins.py`: 21 pins match), so `governance.requirements.txt` and its cooldown record stay. The catalogue fixture is now `tests/unit/fixtures/claude-seed/marketplace-c733d91.json` (byte copy, `UPSTREAM_BLOB` 5b0a32d6, also from `gh api`); `test_seed_marketplace.py`'s version strings follow. |
+| 2 | No change: `governance.files` lists `guards` whole. |
+| 3 | `build/managed_guards.py` `FILES` gains `install_gate_guard.py` and `web_approval.py` (seven files): the gate loads the approver from its own directory by file path, so both ship root-owned in `/opt/bp/guards`. New `LIBRARIES` check: `guards/README.md` must have a "(library)" row for `web_approval.py`, as each guard must have its event and matcher. The README at the tag has both (the gate as `PreToolUse` / `Bash`, line 16; `web_approval.py` "(library)", line 22). Lane 5 says line 16's wording predates ruling 2 and will fix it; no check reads that wording. Tests: `test_managed_guards_build.py` (seven files, the README fixture with both rows, two needles, three new README breaks), `test_guard_run.py` (`GUARD_FILES`; the real gate through the launcher gives no decision for `ls -la /work`, the only answer that touches neither this host's approver nor its log), `tests/container/test_workspace_guards.py` (`FILES`, the four names, an install-gate probe: `npm install left-pad@1.3.0` is a deny). |
+| 4 | `bp-guard-run` `GUARDS` gains `"install-gate": "install_gate_guard.py"`; no `REFUSED_OVERRIDES` entry (the gate has no override token); its 15 s budget is inside `TIMEOUT_S`. |
+| 5 | The fourth managed PreToolUse entry, `Bash`, the constant command, timeout 30, `"onFailure": "block"`. `GUARD_HOOKS` in `tests/unit/test_managed_settings.py` (from which `EXPECTED` is built). `managed_guards.py verify` checks it against the README. |
+| 6 | `images/workspace/rootfs/opt/bp/etc/install-gate/`: `allow` and `lock` hold comments only (both lists empty), `config` holds `PROXY=http://egress:8180` and `LOG=/data/claude/governance/logs/install-gate.log`. A Dockerfile block after the guards' makes the directory root 0755 and the files root 0644 with one link, checks each with `stat`, refuses a link or a group- or world-writable directory on the way from `/`, anything else in the directory, and `/usr/local/governance-lib/install-gate`; then the gate's own `load_policy()`, from the root-owned copy, must return this directory, its default registries, the proxy `egress:8180` over http (checked by its parts: the build's tests refuse a URL literal in a RUN step, and only the managed file's own step may name its path), no CA, the 14-day cooldown and a log under `/data/claude`. The Python half was run here against the staged guard with the paths moved (it printed the policy); the image was not built. |
+| 7 | `images/python-services/rootfs/opt/bp/etc/egress/allow` gains `pypi.org` under "# O5: the install gate's registry lookups". Not `registry.npmjs.org`: the tag makes no npm lookup (above), and N9 (b) ships no npm, so listing it would open npm's registry for nothing; not `files.pythonhosted.org` (N9 (b)). The header names O5 and the two download hosts left out. The count is 6: `PINNED` and both count lines in `tests/unit/test_egress_proxy.py`, `OK` in `tests/container/test_workspace_egress.py` and in `tests/unit/test_bphome_egress.py` (not in the list above). SECURITY.md's and the README's descriptions of the list follow. |
+| 8 | N9: option (b), none. Decided autonomously on 2026-11-19, pending the owner's review. Every install is refused in practice: there is no pip or npm to run, and the passing tests assert the gate's answer and its lookup only. |
+| 9 | The live test was not run (no container slot), so its sign-in finding is not measured. `docs/release-checklist.md` row 4.1 (it existed) now names the released form, reason and log line and "nothing installed", ready for open call 2 (b). |
+
+Autonomous decisions (2026-11-19, pending the owner's review): N9 (b); the shipped lists empty;
+`LOG` in governance's data directory on bp's volume (bp's own file, SECURITY.md); egress gains
+`pypi.org` only; the README library-row check for `web_approval.py`; in the container tests,
+each ask has its own session id unless a test names one (an approval and a pending request are
+bound to the session, the cwd and the command, so tests no longer see each other's requests);
+one new container test for the approver's round trip.
+
+### Rules changed (Task 4.9 step 3)
+
+Every container expectation that changed, in `tests/container/test_workspace_install_gate.py`
+unless named; each follows the guard's code at governance--v0.3.8 (above), none is loosened
+against it, and each refusal in the test stack must now be the gate's own deny sent to the
+approver (`assert_sent`: the `SENT` sentence and a request id), which is stricter than step 2's
+prefix check.
+
+| Test | Before (step 2, the interface) | After (the release) |
+|---|---|---|
+| every refusal | reason starts "INSTALL GATE — this install was refused." | starts "INSTALL GATE — this command did not pass on its own."; in the stack, sent to the approver |
+| `test_install_of_missing_package_refused_and_logged` | one `registry-miss` line per ecosystem; npm looked up at `registry.npmjs.org`, egress allowed it | exactly two lines: pypi `approval-requested` with the interface's miss reason and " (request <id>)", npm `approval-requested` with no package; exactly one lookup (PyPI's 404); egress allowed `pypi.org` and saw no `registry.npmjs.org` |
+| `test_install_of_day_old_package_refused` | control: npm by version and both bare names pass; refusals of all four forms name an age; a `refused` log line | control: `bpfix-locked==1.0.0` and `bpfix-allowed==1.0.0` (exact pip) pass; the exact form's reason names "N days ago" (the deny's reason paragraph, not its fixed text, which names "14 days" for every deny); the log line is `approval-requested` with the age; the bare name and npm's two forms are sent to the approver without a lookup |
+| `test_install_of_locked_package_passes` | pip, pip3, `python3 -m pip`, npm install / i / add and a scoped npm name pass | the exact pip form passes, alone and with a second permitted package; pip3, `python3 -m pip` and all four npm forms are sent to the approver, unread; the unlisted control also next to a locked package |
+| `test_install_of_allow_listed_package_passes` | bare names and npm forms pass from the allow-list | exact pip with the version passes; bare names and npm forms are sent to the approver, unread |
+| `test_install_gate_armed_with_no_extra_settings` | the guard copy checked | also `web_approval.py` (root 0644, the seed's and the staged bytes); the throwaway's refusal is the gate's deny saying the approver is unavailable (no decisions directory there) |
+| `test_dispatch_refuses_unverified_install` (live) | a `registry-miss` line | a line for `bpfix-missing` whose reason starts with the miss reason, event `approval-requested` or `registry-miss` |
+| the four policy tests (`tamper_in_stack`) | npm's and the bare unlisted forms refused | the exact form refused for not being listed (its reason), npm's and the bare form sent to the approver |
+| `test_agent_edit_of_project_lock_does_not_pass` | control: pip and npm pass once the image-side lock has the package | pip passes; npm stays refused, locked or not |
+| `test_unverifiable_install_installs_nothing` | pip and npm, both with a passing control | the exact pip form only (npm has no passing control any more; the interpreter case still asks both); each refusal sent to the approver, with "no publication date" and "cannot open .../lock" or ".../allow" as the reason |
+| `test_install_gate_destination_is_constant` | npm's locked form passes under hostile variables; lookups at PyPI or npm; two `registry-miss` lines | npm's locked form is refused too; lookups at PyPI only; two `approval-requested` lines with the miss reason (one per run) |
+| `test_install_by_another_manager_refused` | managers and wrappers refused | the same, plus `MENTIONS` (pip list, `pip --version`, `PIP --version`, npm test, npm --version, `python3 -m venv`, a path naming pip) and `UNREADABLE` (`eval`, a computed program, a pipe into sh, here-documents into sh and python3) sent to the approver; `PLAIN` commands (ls, git status, echo, cat) get no decision |
+| new: `test_a_refusal_waits_for_the_approver_and_an_approval_passes_the_identical_command` | none | ask, then "waiting" for the same request; the request file is bp's 0640 group 7400 with the command last; 7108 approves as the home app does; the identical call passes and is logged `approved`; another cwd, session or byte is a new request; a deny says so; a decision on other request text does not count |
+| `tests/container/test_workspace_guards.py` `test_guards_armed_with_no_extra_settings` | three names and probes | four, the install gate's probe a deny |
+| `tests/unit/test_install_gate_fixtures.py` `PLANNED` | fourteen tests | fifteen (the new one) |
+
+The other container tests were searched for pip, npm, npx, venv, uv, poetry, pipx, yarn, pnpm,
+bun, ensurepip, virtualenv, conda, cargo, gem, brew, apt-get and apk: every hit is a command run
+by `docker exec` (the no-pip probes of `test_images.py` and `test_workspace_plugins.py`,
+`test_browser.py`'s probe install), which the gate never sees, so none expects the gate to pass
+it.
+
+Measured, not by a test: the guard's `decide()` at the tag, loaded from the staged component
+with only its input and output replaced (the policy is the fixture's lists, the registry is
+`registry_fixture.route`, the approver and the log are recorders), gives every expectation the
+container module now holds for 113 commands: 8 pass, 105 go to the approver, and none but the
+exact form asks the registry.
+
+Expected to pass once a slot runs them: every test of `test_workspace_install_gate.py` but the
+live one; `test_workspace_guards.py`; `test_workspace_egress.py` with the count of 6. The live
+`test_dispatch_refuses_unverified_install` may fail with the sign-in finding (open call 2, then
+row 4.1). Not checked by any run here: the image build itself (the new Dockerfile block, the
+seven guard files under `managed_guards.py verify`).
+
+### Review of step 3 (2026-11-19, `review-49-step3-c1`: PASS, 4 LOW)
+
+A fresh Claude reviewer read `9b53e6d..5443c76` and passed it with four Lows. Lane 4 fixed the first three
+before the merges that follow (made autonomously on 2026-11-19, pending Marc's review: cheap, and they make tests stricter):
+
+1. `test_unverifiable_install_installs_nothing`, case `registry-unreachable`: it had no reason prefix
+   (`startswith("")`). It now requires one of the release's three ways of not reaching the registry
+   (`_fetch` at governance--v0.3.8): "the registry is unreachable (", "the registry answered HTTP 5",
+   "the registry could not be asked in time". Each case names its cause, and an unknown case is a KeyError.
+2. `test_workspace_guards.py` `CASES`: the hostile-environment test now covers the install gate too. A command
+   without an install tool gets no answer; `npm install left-pad` is a deny. Its no-mark check covers the gate,
+   which loads `web_approval.py` by `__file__`.
+3. SECURITY.md: the egress allow-list is shared by all of egress's peers (bphome, workspace, claude-install),
+   so `pypi.org` is reachable from all three. This is a documentation gap only.
+4. The image build and the container tests have not run. This closes with the container runs.
+
 ## Merge of Milestone 2 (main 9c6f52f, #39) into the Milestone 4 head (lane 1, 2026-11-19)
 
 Main at 9c6f52f holds Milestone 3 (already merged here through lane 4's 9ee3180) and Milestone 2
@@ -2208,3 +2614,56 @@ bash refuses a line that starts with `;` ("syntax error near unexpected token `;
 and Homebrew bash 5.3.15, offline; zsh accepts it). So with the quoting fixed,
 `test_the_secret_rewrite_runs_and_redacts` is expected to fail next on bash's syntax error,
 and in the terminal every command the guard rewrites would fail the same way.
+
+## Governance 0.3.9 (2026-11-20): the secret-output rewrite fix
+
+Lane 5 released the fix for the rewrite found above ("Found, not fixed here"); the pin moves on
+the local trial branch `trial/4.9`, checked offline only: no container ran for it. The facts,
+checked with `git ls-remote` and read-only `gh api`:
+
+- governance `governance--v0.3.9`: tag object `cb5756c0`, which peels to commit
+  `b42d03508eabe97e95cb2c6e65e28172bde59827` (`plugin.json` 0.3.9). Between v0.3.8 (45de049)
+  and v0.3.9 only these changed (`gh api .../compare`, one commit ahead): `.claude-plugin/marketplace.json`,
+  `.claude-plugin/plugin.json`, `CHANGELOG.md`, `SECURITY.md`, `guards/README.md`,
+  `guards/secret_output_guard.py`, `plugin.json`, `pyproject.toml`,
+  `scripts/install-second-workstation-core-guards.sh` and the new
+  `tests/test_secret_wrapper_shells.py`. The other guards, the redactor, `text_masking.py`,
+  `web_approval.py` and the requirements files are unchanged (since v0.3.6, the
+  destructive-action and credential-write guards and the requirements; since v0.3.8, the install
+  gate).
+- marketplace `d733bf9e87a144009bef7507e3f5f103ecd2e5b8`: its catalogue
+  `.claude-plugin/marketplace.json` (blob `080c26626038fab76b978218d233818c2f608623`) differs
+  from c733d91's only in governance's `ref` and `sha`.
+- The new rewrite (`WRAP_TEMPLATE`, line 51 of the guard):
+  `'{ %s\n} 2>&1 | python3 %s ; exit "${PIPESTATUS[0]:-${pipestatus[-2]}}"'`. It supports bash
+  and zsh only; the managed `env` already pins `CLAUDE_CODE_SHELL=/bin/bash`.
+
+What the bump changed: `components.lock` (governance tag and commit, the marketplace commit),
+`build/components/claude-seed.json`, `GOVERNANCE_COMMIT` in `images/workspace/Dockerfile`, the
+catalogue fixture `tests/unit/fixtures/claude-seed/marketplace-d733bf9.json` (byte copy of the
+blob above, `git mv` from `marketplace-c733d91.json`), and in `test_seed_marketplace.py` and
+`test_claude_seed_build.py` the fixture name, `UPSTREAM_BLOB`, the versions, the tag strings and
+the requirements comment. Comments that state the current pin say 0.3.9 where that stays true.
+SECURITY.md's entry "A command the secret-output guard rewrites does not run in the terminal" is
+kept, reworded as resolved by 0.3.9 with the `CLAUDE_CODE_SHELL=/bin/bash` pin, row G8 its live
+check. `test_the_secret_rewrite_runs_and_redacts` keeps its `"\n;"` branch for an older pin;
+with 0.3.9 it is skipped and the full check runs (exit 0, the value replaced by `<redacted:`),
+which matches the shape (written, not run in a container).
+The first offline run failed one test on the old shape:
+`tests/unit/test_guard_run.py::test_the_real_guards_decide_through_the_launcher` checked that
+the rewrite ends `exit "${PIPESTATUS[0]}"` (0.3.8's). It now checks the whole rewrite equals
+0.3.9's, `{ cat .env` + newline + `} 2>&1 | python3 <guards>/redact-secrets.py ; exit
+"${PIPESTATUS[0]:-${pipestatus[-2]}}"` (stricter: equality, not a suffix).
+
+The staged guard, run offline (`stage_component.py governance` staged b42d035 into
+`.build/components/governance`; `grep -n 'wrapped =' guards/secret_output_guard.py` gives
+`220:    wrapped = wrap(cmd)`, and the template has no `"\n;"`):
+
+- The hook input the test builds (`tool_name` Bash, command `cat /tmp/w/.env`) on stdin of
+  `/usr/bin/python3 -I .build/components/governance/guards/secret_output_guard.py` (Python
+  3.9.6; the redactor is the staged `redact-secrets.py` beside it): exit 0, `updatedInput.command`
+  `{ cat /tmp/w/.env` + newline + `} 2>&1 | python3 <staged>/redact-secrets.py ; exit "${PIPESTATUS[0]:-${pipestatus[-2]}}"`.
+- That command, with the path pointed at a temp file holding `BOT=1234567890:` and 35 `A`s,
+  run as `/bin/bash -c "$CMD"` (GNU bash 3.2.57, macOS): exit 0, stdout `BOT=<redacted:bot-token>`,
+  the value absent, stderr empty. Negative control: the same rewrite of `cat` on a missing file
+  exits 1, so the command's own code is kept through the pipe.

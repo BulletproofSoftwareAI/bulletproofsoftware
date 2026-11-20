@@ -1,0 +1,8 @@
+# The install gate's settings in the shipped workspace (Task 4.9). No registry URL and no CA of
+# its own: the gate asks its default, https://pypi.org, through the egress proxy, the
+# workspace's only route out (without a PROXY line it would connect directly and have no
+# route). The cooldown is the gate's own minimum, 14 days. LOG is governance's data directory
+# in bp's claude-config volume (GOVERNANCE_DATA_DIR in the seed settings): bp's own file, an
+# audit trail and not a control.
+PROXY=http://egress:8180
+LOG=/data/claude/governance/logs/install-gate.log
