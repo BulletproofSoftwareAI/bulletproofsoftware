@@ -714,13 +714,20 @@ HOSTILE_BASE_PATHS = ("/evil", "", "https://evil.example", f"{BASE_PATH}/")
 
 def caddy_docs_prefix(caddyfile: str) -> str | None:
     """The prefix the Caddyfile's docs-portal route strips before its relay; None unless the
-    route strips exactly one prefix and that is the one its own path matcher names."""
+    route strips exactly one prefix, that is the one its own path matcher names, and the strip
+    is the statement right before the relay to docs-portal:8180 (PR 67 review 1, Low 2: the
+    base path depends on that order)."""
     route = re.search(r"^\t\t@docs_portal path (\S+)\n\t\troute @docs_portal \{\n(.*?)^\t\t\}$",
                       caddyfile, re.M | re.S)
     if not route:
         return None
     strips = re.findall(r"^\t\t\turi strip_prefix (\S+)$", route.group(2), re.M)
     if len(strips) != 1 or route.group(1) != f"{strips[0]}/*":
+        return None
+    relays = re.findall(r"^\t\t\treverse_proxy (\S+) \{$", route.group(2), re.M)
+    if relays != ["docs-portal:8180"] or not re.search(
+            rf"^\t\t\turi strip_prefix {re.escape(strips[0])}\n\t\t\treverse_proxy docs-portal:8180 \{{$",
+            route.group(2), re.M):
         return None
     return strips[0]
 
