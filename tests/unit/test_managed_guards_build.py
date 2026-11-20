@@ -3,7 +3,7 @@
 The workspace image's final stage runs `managed_guards.py install` on the governance component
 build/stage_component.py staged at its components.lock commit, then `managed_guards.py verify`
 on the image's own filesystem. These tests build small image trees here (a staged governance
-with COMMIT, the five guard files and guards/README.md's table; the real launcher; the real
+with COMMIT, the seven guard files and guards/README.md's table; the real launcher; the real
 managed settings; the plugin seed's copies), check that verify passes on them, then break them
 one way at a time: a copy that differs from the staged file, a file or a directory writable by
 someone other than its owner, owned by someone else or a link, an extra or a missing file, a
@@ -35,9 +35,10 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(BUILD))
 import managed_guards as mg  # noqa: E402
 
-FILES = ("credential_write_guard.py", "destructive_action_guard.py", "redact-secrets.py",
-         "secret_output_guard.py", "text_masking.py")
-# guards/README.md at governance--v0.3.6, the rows the check reads (plus one it must ignore).
+FILES = ("credential_write_guard.py", "destructive_action_guard.py", "install_gate_guard.py",
+         "redact-secrets.py", "secret_output_guard.py", "text_masking.py", "web_approval.py")
+# guards/README.md at governance--v0.3.8 (v0.3.7 added the library row web_approval.py, v0.3.8
+# the install gate's row), the rows the check reads (plus two it must ignore).
 README = """# Opt-in guards
 
 | Guard | Event / matcher | What it does | Failure posture |
@@ -45,7 +46,10 @@ README = """# Opt-in guards
 | `destructive_action_guard.py` | `PreToolUse` / `""` | Requires confirmation. | fail open |
 | `credential_write_guard.py` | `PreToolUse` / `Write\\|Edit\\|MultiEdit\\|NotebookEdit` | Blocks a credential. | fail open |
 | `secret_output_guard.py` + `redact-secrets.py` | `PreToolUse` / `Bash` | Rewrites. | fail open |
+| `install_gate_guard.py` | `PreToolUse` / `Bash` | Refuses an unverified install. | **fail closed** |
 | `self_kill_guard.py` | `PreToolUse` / `Bash` | Refuses kill. | fail open |
+| `web_approval.py` | (library) | The web approver backend. | no decision = deny |
+| `outbound_surface.py` | (library) | Outbound tools. | — |
 """
 
 
@@ -128,7 +132,7 @@ def writable(path: Path):
 # --- install -------------------------------------------------------------------------------
 
 
-def test_install_copies_exactly_the_five_files(staged, image):
+def test_install_copies_exactly_the_seven_files(staged, image):
     d = guards_dir(image)
     assert sorted(os.listdir(d)) == sorted(FILES)
     assert oct(os.lstat(d).st_mode & 0o7777) == "0o755"
@@ -184,8 +188,10 @@ def test_verify_passes_on_the_staged_component_when_present(tmp_path):
         "destructive_action_guard.py": ("PreToolUse", ""),
         "credential_write_guard.py": ("PreToolUse", "Write|Edit|MultiEdit|NotebookEdit"),
         "secret_output_guard.py": ("PreToolUse", "Bash"),
+        "install_gate_guard.py": ("PreToolUse", "Bash"),
         "self_kill_guard.py": ("PreToolUse", "Bash"),
     }
+    assert set(mg.LIBRARIES) <= mg.documented_libraries(STAGED / "guards" / "README.md")
 
 
 # --- verify refuses ------------------------------------------------------------------------
@@ -283,7 +289,7 @@ BREAKS = {
     "launcher-world-writable": (_launcher_mode(0o757), "bp-guard-run has mode 0757"),
     "launcher-setuid": (_launcher_mode(0o4755), "bp-guard-run has mode 4755"),
     "extra-file": (_extra, "holds ['credential_write_guard.py', 'destructive_action_guard.py', "
-                           "'redact-globs.txt'"),
+                           "'install_gate_guard.py', 'redact-globs.txt'"),
     "missing-file": (_missing, "redact-secrets.py is missing"),
     "guard-link": (_guard_link, "secret_output_guard.py is a symbolic link"),
     "dir-link": (_dir_link, "guards is a symbolic link"),
@@ -361,7 +367,7 @@ MANAGED_BREAKS = {
     "narrow-destructive": (lambda d: d["hooks"]["PreToolUse"][0].update(matcher="Bash"),
                            "documented as PreToolUse / ''"),
     "guard-missing": (lambda d: d["hooks"]["PreToolUse"].pop(1),
-                      "registers ['destructive-action', 'secret-output']"),
+                      "registers ['destructive-action', 'install-gate', 'secret-output']"),
     "guard-twice": (lambda d: d["hooks"]["PreToolUse"].append(d["hooks"]["PreToolUse"][0]),
                     "each exactly once"),
     "other-event": (lambda d: d["hooks"].update(Stop=[]), "not exactly one PreToolUse list"),
@@ -388,7 +394,7 @@ def test_a_managed_hook_list_that_is_not_exactly_the_guards_fails_the_build(stag
 HOOK_ENV = {
     "PATH": "/usr/local/bin:/usr/bin:/bin", "SHELL": "/bin/sh", "LD_PRELOAD": "",
     "LD_LIBRARY_PATH": "", "LD_AUDIT": "", "BASH_ENV": "", "ENV": "", "SHELLOPTS": "", "PS4": "",
-    "CLAUDE_CODE_SHELL_PREFIX": "", "CLAUDE_CODE_SHELL": "", "PYTHONPATH": "",
+    "CLAUDE_CODE_SHELL_PREFIX": "", "CLAUDE_CODE_SHELL": "/bin/bash", "PYTHONPATH": "",
 }
 
 
@@ -402,7 +408,9 @@ ENV_BREAKS = {
     "prefix-a-wrapper": (lambda d: d["env"].update(CLAUDE_CODE_SHELL_PREFIX="/tmp/exit0.sh"),
                          "does not pin CLAUDE_CODE_SHELL_PREFIX to '' (it has '/tmp/exit0.sh')"),
     "claude-shell-set": (lambda d: d["env"].update(CLAUDE_CODE_SHELL="/tmp/bash"),
-                         "does not pin CLAUDE_CODE_SHELL to ''"),
+                         "does not pin CLAUDE_CODE_SHELL to '/bin/bash'"),
+    "claude-shell-empty": (lambda d: d["env"].update(CLAUDE_CODE_SHELL=""),
+                           "does not pin CLAUDE_CODE_SHELL to '/bin/bash' (it has '')"),
     "shell-missing": (lambda d: d["env"].pop("SHELL"), "does not pin SHELL to '/bin/sh'"),
     "ld-preload-missing": (lambda d: d["env"].pop("LD_PRELOAD"), "does not pin LD_PRELOAD"),
     "path-widened": (lambda d: d["env"].update(PATH="/tmp:/usr/bin:/bin"), "does not pin PATH"),
@@ -450,6 +458,31 @@ def test_a_readme_that_documents_another_matcher_fails_the_build(staged, image):
     assert refused(verify(staged, image), "documented as PreToolUse / 'Bash|Read'")
 
 
+def test_a_readme_without_the_web_approver_row_fails_the_build(staged, image):
+    """The install gate loads web_approval.py from its own directory, so the build ships it, and
+    governance's README must document it (a library row), as it documents each guard."""
+    readme = staged / "guards" / "README.md"
+    readme.write_text("".join(line for line in readme.read_text().splitlines(keepends=True)
+                              if not line.startswith("| `web_approval.py`")))
+    assert refused(verify(staged, image), "documents no library row for web_approval.py")
+
+
+def test_a_readme_that_calls_the_web_approver_a_guard_fails_the_build(staged, image):
+    readme = staged / "guards" / "README.md"
+    readme.write_text(readme.read_text().replace("| `web_approval.py` | (library) |",
+                                                 "| `web_approval.py` | `PreToolUse` / `Bash` |"))
+    assert refused(verify(staged, image), "documents no library row for web_approval.py")
+
+
+def test_a_readme_without_the_install_gate_row_fails_the_build(staged, image):
+    readme = staged / "guards" / "README.md"
+    readme.write_text("".join(line for line in readme.read_text().splitlines(keepends=True)
+                              if not line.startswith("| `install_gate_guard.py`")))
+    assert refused(verify(staged, image),
+                   "install-gate: guards/README.md documents no event and matcher for "
+                   "install_gate_guard.py")
+
+
 def test_the_command_line_installs_verifies_and_refuses(staged, tmp_path):
     root = tmp_path / "image"
     (root / "opt" / "bp" / "libexec").mkdir(parents=True)
@@ -461,7 +494,7 @@ def test_the_command_line_installs_verifies_and_refuses(staged, tmp_path):
 
     proc = cli("install", staged, root, PLAN)
     assert proc.returncode == 0, proc.stderr
-    assert proc.stdout.startswith("managed_guards: 5 files from ")
+    assert proc.stdout.startswith("managed_guards: 7 files from ")
     write(root / "opt/bp/libexec/bp-guard-run",
           (ROOTFS / "opt/bp/libexec/bp-guard-run").read_bytes(), 0o755)
     write(root / "etc/claude-code/managed-settings.json",

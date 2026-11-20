@@ -79,9 +79,12 @@ def test_secret_unreadable_by_other_users(stack):
     assert others, "no other long-running service to test from"
 
     attempts = [(svc, None) for svc in others]
-    if "workspace" in config["services"]:
-        # The terminal user runs the agent, which the design treats as untrusted.
-        attempts.append(("workspace", "bp"))
+    # The terminal user runs the agent, which the design treats as untrusted. Every
+    # container of the -workspace image carries that user: the exporter's (project-state,
+    # Milestone 4 slice S8) and, from slice S9 on, the terminal's (workspace).
+    as_bp = [svc for svc in ("workspace", "project-state") if svc in config["services"]]
+    assert as_bp, "no long-running container of the -workspace image to try as bp"
+    attempts += [(svc, "bp") for svc in as_bp]
     for svc, user in attempts:
         proc = stack.exec(svc, ["cat", "/secrets/postgres/superuser"], user=user)
         who = f"{svc} as {user or 'its default user'}"

@@ -1,0 +1,16 @@
+# The relay probe of project-state (read by /opt/bp/libexec/stack-gateway).
+# The gateway's verdict, behind /healthz, /healthz/child, /healthz/services and Docker's
+# health check, sends GET <path> through its own relay (BP_GATEWAY_FORWARD) and is green
+# only when the answer has one of these statuses and its body holds the marker, a text
+# only this service's answer carries. So a relay that reaches anything else (the gateway's
+# own listener, another port) is unhealthy, even while the service's own check, which asks
+# 127.0.0.1:8300 directly, passes.
+# The exporter answers nothing without its token, and the probe carries none (no credential
+# is sent through the relay for a health answer). So the probe declares the exporter's own
+# refusal: 401 and the body's own words, which no other service answers (Milestone 4, slice
+# S8; tests/unit/test_project_state.py pins the marker to the exporter's REFUSAL, as
+# egress's probe is pinned to its 405).
+# Keys: path (one, starting with /), status (one or more 3-digit codes), contains (text).
+path /v1/summary
+status 401
+contains bp-project-state: token refused

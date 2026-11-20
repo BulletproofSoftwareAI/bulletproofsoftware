@@ -93,11 +93,13 @@ def test_the_variables_match_compose_yaml():
     # image is read once, in the x-python-service anchor (before the services) that every
     # Python service container merges. Task 4.1 (M4 slice S3): claude-install runs the
     # -workspace image, so BP_WORKSPACE_IMAGE is read a second time, by the service right after
-    # workspace. No other variable is ever shared.
+    # project-state (M4 slice S8: the exporter's container, which carries that image's build:
+    # key; it was named workspace). M4 slice S9: the terminal, workspace, after claude-install,
+    # reads it a third time. No other variable is ever shared.
     assert lines == [f"image: ${{{var}:?{COMPOSE_MESSAGE}}}"
                      for var in ("BP_PYTHON_SERVICES_IMAGE", "BP_NODE_SERVICES_IMAGE",
                                  "BP_INIT_IMAGE", "BP_INIT_IMAGE", "BP_WORKSPACE_IMAGE",
-                                 "BP_WORKSPACE_IMAGE", "BP_FRONT_IMAGE")]
+                                 "BP_WORKSPACE_IMAGE", "BP_WORKSPACE_IMAGE", "BP_FRONT_IMAGE")]
     firststart = text.split("\n  firststart:\n", 1)[1].split("\n  postgres:\n", 1)[0]
     assert f"image: ${{BP_INIT_IMAGE:?{COMPOSE_MESSAGE}}}" in firststart
     assert "build:" not in firststart
@@ -117,7 +119,7 @@ def test_the_variables_match_compose_yaml():
     for var, role in cil.ROLES.items():
         if var == "BP_PYTHON_SERVICES_IMAGE":
             # The role's one build: is its first container's, which merges the anchor.
-            block = text.split("\n  event-router:\n", 1)[1].split("\n  workspace:\n", 1)[0]
+            block = text.split("\n  event-router:\n", 1)[1].split("\n  project-state:\n", 1)[0]
             assert "    <<: *python-service\n" in block and f"context: images/{role}\n" in block
             assert text.count(f"context: images/{role}\n") == 1
             continue

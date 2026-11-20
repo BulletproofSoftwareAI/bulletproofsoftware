@@ -56,7 +56,7 @@ def lock() -> dict:
 
 def workspace_image() -> str:
     services = Stack(new_project_name()).config()["services"]
-    return services["workspace"]["image"]
+    return services["project-state"]["image"]
 
 
 def docker(*args: str, timeout: float = 600, **kw) -> subprocess.CompletedProcess:

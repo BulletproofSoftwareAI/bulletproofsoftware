@@ -1,0 +1,11 @@
+# The relay probe of workspace, the browser terminal (read by /opt/bp/libexec/stack-gateway).
+# The gateway's verdict sends GET <path> through its own relay (BP_GATEWAY_FORWARD, :8180 to
+# ttyd on 127.0.0.1:7681) and is green only when the answer has this status and its body holds
+# the marker. ttyd answers its token path, under its base path /terminal, with exactly this
+# small body (measured on 1.7.7, docs/base-images.md, "ttyd (Task 4.4)"), and no other service
+# of the stack does; ttyd runs with no credential option, so the token is empty. Caddy never
+# relays this path: it relays /terminal/ws alone (the Caddyfile).
+# Keys: path (one, starting with /), status (one or more 3-digit codes), contains (text).
+path /terminal/token
+status 200
+contains {"token": ""}

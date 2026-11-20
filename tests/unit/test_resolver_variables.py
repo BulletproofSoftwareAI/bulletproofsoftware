@@ -93,9 +93,22 @@ PROGRAMS: dict[str, object] = {
     HOME_APP: CLEARS,
     "home/bphome/probes.py": via(HOME_APP, "its sources run in the home app's process"),
     f"{PY}/services/bphome/run": via(GATEWAY, "it execs the home app's launcher"),
-    # workspace
-    f"{WORKSPACE}/bin/healthcheck": LOOPBACK,
+    # workspace (the merge of #38's candidate into Task 4.4): the exporter runs in its own
+    # container, project-state, under the gateway (M4 slice S8), and its check is that
+    # service's data/check (it was the image's bin/healthcheck); the terminal (slice S9) is the
+    # service workspace, and reads no credential.
+    f"{WORKSPACE}/services/project-state/data/check": LOOPBACK,
+    f"{WORKSPACE}/services/project-state/run": via(GATEWAY, "it execs the exporter, which "
+                                                             "sends no credential"),
     f"{WORKSPACE}/libexec/bp-project-state": SENDS_NONE,
+    f"{WORKSPACE}/services/workspace/run": NO_CREDENTIAL,
+    f"{WORKSPACE}/services/workspace/data/check": NO_CREDENTIAL,
+    f"{WORKSPACE}/libexec/bp-claude-seed": NO_CREDENTIAL,
+    "home/bphome/static/terminal.js": NO_CREDENTIAL,
+    # Task 4.5 (the merge of 13f9acf into it): the approvals code of the home app and its page
+    # script read no credential (the requests and decisions are files, not secrets).
+    "home/bphome/approvals.py": NO_CREDENTIAL,
+    "home/bphome/static/approvals.js": NO_CREDENTIAL,
     # Every other program of the walk below (whole-branch review 2, finding 4): classified too, so a new
     # program fails here until someone says how it keeps the variables out.
     "home/bphome/__init__.py": NO_CREDENTIAL,
@@ -152,8 +165,8 @@ PROGRAMS: dict[str, object] = {
                     "30-memory-postgres", "90-process-knowledge-collection")
        for kind in ("sh", "check")},
     **{f"{INIT}/lib/firststart/{step}.sh": via(f"{INIT}/bin/init", "an init step")
-       for step in ("00-volume-check", "10-secrets", "15-prefixed-secrets", "20-shared-secrets",
-                    "30-qdrant-token")},
+       for step in ("00-volume-check", "10-secrets", "12-secret-dirs", "15-prefixed-secrets",
+                    "20-shared-secrets", "30-qdrant-token")},
     f"{INIT}/lib/run-bounded": NO_CREDENTIAL,
     f"{INIT}/lib/secret": LOCAL,
     f"{INIT}/lib/secretfile.py": LOCAL,
@@ -301,7 +314,8 @@ def test_the_walk_finds_the_programs_it_should():
     """The walk sees the programs the table started with, so an empty glob cannot pass."""
     walked = set(walked_programs())
     assert {GATEWAY, HOME_APP, f"{INIT}/bin/init", f"{PY}/services/compliance/data/check",
-            f"{NODE}/services/memory/data/check", f"{WORKSPACE}/bin/healthcheck"} <= walked
+            f"{NODE}/services/memory/data/check",
+            f"{WORKSPACE}/services/project-state/data/check"} <= walked
     assert len(walked) >= 60, len(walked)
 
 
