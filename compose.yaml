@@ -467,7 +467,8 @@ services:
 
   # docs-portal (Task 2.10) in its own container (plan Revision 8): the documentation
   # portal on 127.0.0.1:8094 inside it, reached only through its gateway's relay on :8180,
-  # by front (Caddy's /api/docs-portal/*) and by bphome, for its light. It keeps no state. It lists and renders the
+  # by front (Caddy's /api/docs-portal/*, with the token the home app gives Caddy for a
+  # signed-in session, Task 3.4) and by bphome, for its light. It keeps no state. It lists and renders the
   # documents of the projects in /work (its DOCS_ROOT; owner ruling 2026-11-15: "Docs
   # portal may read the workspace read-only"): the work volume, read-only, through the
   # work group 7300 (volume-owners: 7400:7300 0750). It treats every document as
@@ -608,9 +609,11 @@ services:
     # bphome's secrets (plan Revision 6, calls 1 and 8): copies of the probe-only store
     # passwords and of the exporter's token, the derived read-only Qdrant token, copies
     # of metrics-engine's API token (Task 2.5, the outcomes panel) and of
-    # memory-dashboard's read-only token (Task 2.2, M11, the Memory panel), and its own
-    # session key (Task 3.2), nothing else. The collector reads them for the lights, the
-    # band and the panels; the page never carries them (tests/container/test_home.py).
+    # memory-dashboard's read-only token (Task 2.2, M11, the Memory panel) and of
+    # docs-portal's token (Task 3.4: its /auth/docs-portal answer gives it to Caddy for the
+    # request relayed to the portal, docs/trust.md), and its own session key (Task 3.2),
+    # nothing else. The collector reads them for the lights, the band and the panels; the
+    # page never carries them (tests/container/test_home.py).
     group_add: ["7005"]
     environment: {BP_SERVICE: bphome, BP_GATEWAY_FORWARD: "8180:8001", BP_GATEWAY_ALLOW: "front"}
     # The first-start light (plan Revision 8, step A) and the setup gate (Task 3.1) read

@@ -657,22 +657,27 @@ CADDYFILE = (Path(__file__).resolve().parents[2] / "images" / "front" / "rootfs"
 def test_caddy_routes_the_docs_portal_api_to_its_own_gateway():
     """/api/docs-portal/* reaches the portal with the prefix stripped, through the relay of
     docs-portal's own container (docs-portal:8180, which relays to 127.0.0.1:8094 there).
-    Caddy adds and relaxes nothing: the portal enforces its own token (X-Docs-Token or a
-    bearer token), which the browser never holds. Since the merge of Milestone 3 the route
-    first asks the home app and drops the browser's Cookie, as every service route does; since
-    the owner's ruling of 2026-11-19 it asks /auth/check, so a request needs the admin's
-    session (302 /login without one) and then the portal's token."""
+    The portal enforces its own token (X-Docs-Token or a bearer token), which the browser
+    never holds. Since the merge of Milestone 3 the route first asks the home app and drops
+    the browser's Cookie, as every service route does; since the owner's ruling of
+    2026-11-19 a request needs the admin's session (302 /login without one). Since Task 3.4
+    (docs/trust.md) the front door supplies the token: the route removes the client's
+    Authorization and X-Docs-Token, asks /auth/docs-portal (the /auth/check decision, its 204
+    carrying the token) and copies X-Docs-Token onto the relayed request
+    (tests/unit/test_front_door_trust.py pins the rule with mutants)."""
     text = CADDYFILE.read_text()
     m = re.search(r"^\t\t@docs_portal path /api/docs-portal/\*\n"
                   r"\t\troute @docs_portal \{\n"
-                  r"\t\t\tforward_auth bphome:8180 \{\n\t\t\t\turi /auth/check\n"
-                  r"\t\t\t\theader_up X-Bp-Client-Ip \{remote_host\}\n\t\t\t\}\n"
+                  r"\t\t\trequest_header -Authorization\n\t\t\trequest_header -X-Docs-Token\n"
+                  r"\t\t\tforward_auth bphome:8180 \{\n\t\t\t\turi /auth/docs-portal\n"
+                  r"\t\t\t\theader_up X-Bp-Client-Ip \{remote_host\}\n"
+                  r"\t\t\t\tcopy_headers X-Docs-Token\n\t\t\t\}\n"
                   r"\t\t\turi strip_prefix /api/docs-portal\n"
                   r"\t\t\treverse_proxy (\S+) \{\n\t\t\t\theader_up -Cookie\n"
                   r"\t\t\t\}\n\t\t\}$", text, re.M)
     assert m, "no /api/docs-portal/* route in the Caddyfile"
     assert m.group(1) == "docs-portal:8180"
-    assert "Docs-Token" not in m.group(0) and text.count("docs-portal:8180") == 1
+    assert m.group(0).count("Docs-Token") == 2 and text.count("docs-portal:8180") == 1
     # /docs stays the home app's page: the portal's own pages are not routed there.
     assert "handle_path /docs" not in text and "handle /docs" not in text
     home = re.search(r"^\t\t@home path (.+)$", text, re.M)
