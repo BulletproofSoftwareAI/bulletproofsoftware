@@ -216,6 +216,69 @@ def test_step_refuses_a_missing_helper(env):
     assert "is missing or not executable" in proc.stderr
 
 
+# --- the G4 canary (owner ruling 2026-11-20, "Canary file (Recommended)") ------------------
+# One harmless file in the terminal's secrets directory, so Task 4.6 row G4 can prove that the
+# secret-output guard redacts a value read from /secrets/workspace. Its value is made up at
+# first start, like every generated secret, and is no credential: nothing reads or checks it.
+CANARY = "canary-token"
+
+
+def shipped_rows(name: str) -> list[list[str]]:
+    return [line.split() for line in (ROOTFS / "etc" / name).read_text().splitlines()
+            if line.strip() and not line.lstrip().startswith("#")]
+
+
+def test_the_canary_is_the_one_shipped_secret_of_the_terminal():
+    """The secrets table generates exactly one file for workspace, named as a canary; the
+    table and 10-secrets.sh say in a comment that it is one and holds no credential."""
+    assert [r for r in shipped_rows("secrets") if r[0] == "workspace"] == [["workspace", CANARY]]
+    assert "canary" in CANARY
+    for path in (ROOTFS / "etc" / "secrets", STEP):
+        text = path.read_text()
+        assert re.search(rf"^#.*\bworkspace {CANARY}\b", text, re.M), path
+        assert re.search(r"^#.*\bnot a credential\b", text, re.M), path
+    assert ["workspace", "7014"] in shipped_rows("secret-groups")
+    # No other table writes into the terminal's directory: the canary is its one file.
+    assert [r for r in shipped_rows("shared-secrets") if r[2] == "workspace"] == []
+    assert [r for r in shipped_rows("derived-secrets") if r[0] == "workspace"] == []
+    assert [r for r in shipped_rows("prefixed-secrets") if r[0] == "workspace"] == []
+
+
+def canary_state(env) -> tuple[str, int, int, int]:
+    path = env.root / "workspace" / CANARY
+    st = path.lstat()
+    assert stat.S_ISREG(st.st_mode)
+    return path.read_text(), st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)
+
+
+def test_the_canary_is_generated_once_kept_and_recreated_if_missing(env):
+    """With the shipped row: the file is the generator's (init's uid, as every secret it
+    writes), group workspace's, mode 0440, at least 12 characters (governance 0.3.11's
+    MIN_LITERAL) and never in the output; a second run keeps it byte for byte; removed, it is
+    made again on the next run, with a new value."""
+    env.list.write_text("".join(f"{s} {n}\n" for s, n in shipped_rows("secrets")
+                                if s == "workspace"))
+    first = env.run(STEP)
+    assert first.returncode == 0, first.stderr
+    assert first.stderr.splitlines() == [f"secret: generated workspace/{CANARY}"]
+    value, uid, gid, mode = canary_state(env)
+    assert (uid, gid, mode) == (os.getuid(), env.gid, 0o440)
+    assert len(value) >= 12 and re.fullmatch(r"[A-Za-z0-9_-]{43}", value)
+    assert value not in first.stdout + first.stderr
+    assert stat.S_IMODE((env.root / "workspace").stat().st_mode) == 0o750
+    again = env.run(STEP)
+    assert again.returncode == 0, again.stderr
+    assert again.stderr.splitlines() == [f"secret: kept workspace/{CANARY}"]
+    assert canary_state(env) == (value, uid, gid, mode)
+    (env.root / "workspace" / CANARY).unlink()
+    third = env.run(STEP)
+    assert third.returncode == 0, third.stderr
+    assert third.stderr.splitlines() == [f"secret: generated workspace/{CANARY}"]
+    remade, *rest = canary_state(env)
+    assert rest == [uid, gid, mode] and len(remade) >= 12 and remade != value
+    assert remade not in third.stdout + third.stderr
+
+
 # --- the runner ----------------------------------------------------------------------
 
 
@@ -682,7 +745,8 @@ def test_shipped_tables_name_the_bphome_credentials():
     # tokens step 15 derives from compliance's seeds (Task 2.3, prefixed-secrets).
     assert rows("derived-secrets") == [[service, "qdrant-token"] for service, _ in TOKENS] + [
         ["compliance", "ingest-token"], ["compliance", "summary-token"]]
-    # Task 4.5 (M4 slice S10): the terminal's secrets directory, empty in release one.
+    # Task 4.5 (M4 slice S10): the terminal's secrets directory, which in release one holds
+    # only the G4 canary (the secrets table).
     assert rows("secret-dirs") == [["workspace"]]
     assert ["workspace", "7014"] in rows("secret-groups")
     assert ["postgres", "bp-health"] in rows("secrets") and ["valkey", "health"] in rows("secrets")

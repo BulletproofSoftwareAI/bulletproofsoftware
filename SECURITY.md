@@ -146,6 +146,16 @@ Two findings were looked at again and left as they are, each for the reason give
 - Why accepted: setup must refuse an Ollama that does not answer, the light must say when the Ollama the stack depends on stops answering, and the check has to run from inside the stack to see what the stack will see.
 - What would close it: an egress rule that lets `bphome` reach only the configured address, or a separate checker container that alone is on `edge`.
 
+**Three services run with pins the stack overrides, not their own releases' (Task 2.0).** Owner's ruling 2026-11-20: "Ship with overrides, recorded (Recommended)".
+
+- File: `build/components/event-router.overrides`, `build/components/metrics-engine.overrides`, `build/components/runtime-security.overrides` (each override's line gives its reason); `build/check_component_pins.py`; `components.lock`.
+- The limit: the stack installs these components at their locked tags with pins of its own instead of the pins in their `requirements.txt`:
+  - event-router (v1.1.3) and metrics-engine (v1.3.0): pydantic 2.10.4 -> 2.14.1, pyyaml 6.0.2 -> 6.0.3;
+  - runtime-security (v2.0.9): the same two, plus numpy 2.2.1 -> 2.5.4, and qdrant-client dropped (the app never imports it, and its closure brings in setuptools, which the `-python-services` image refuses).
+  So what runs is not exactly what each component's own release was tested with. Task 2.0 asked for component releases carrying these pins; they are not made for release one (docs/plan.md, Task 2.0, deferred-with-record).
+- Why accepted: the old pins have no CPython 3.14 wheels, and every image runs Python 3.14. Each new pin is the same API on 3.14 (metrics-engine's suite, run with exactly its two pins on Python 3.14: 224 passed, 5 skipped, as its overrides file records), and `check_component_pins.py` fails the build if a component's pin moves or an override goes stale.
+- What would close it: three upstream PRs after release one, one per component, that move its pins to these; the owner merges and tags them; then a `components.lock` bump to those tags, which `check_component_pins.py` forces to be reviewed (each override line goes once the component's own pin matches the stack).
+
 ### From the review of the governance approvals (Task 5.2)
 
 Two review rounds (fresh Claude stage of `review-any.sh`, 2026-11-18): round 1 found one Medium and seven Low, all fixed; round 2 found no High, one Medium and five Low. The round-2 Medium and two Lows were fixed after the round, with tests (marked "fixed"); the others are accepted here.
@@ -180,6 +190,57 @@ Two review rounds (fresh Claude stage of `review-any.sh`, 2026-11-18): round 1 f
 
 - Files: `tests/unit/test_bphome_approvals.py` (`test_audit_store_failure_leaves_no_decision_and_answers_503`), `README.md`.
 - The README now says the list needs the workspace's side (its requests volume mounted in `bphome`, and the approver config), which another task adds.
+
+## Known limitations (release pipeline, Milestone 9)
+
+From the second and last independent review of `build/release.sh` (pull request 46, 2026-11-18). Seven of its nine findings were fixed in the follow-up pull request (branch `task/9-release-followups`): `.` and `..` in the patterns and key paths, `.gitleaksignore` at a scan root, the release lookup (now a listing of every release, drafts included, that stops on any error), the work folder's owner and mode, the assertion that could not fail, the owner's steps after the script, and the attestation manifests (the images are built with `--provenance=false --sbom=false`). The other two were fixed in part and remain below; nothing has been published with this script, and each must be accepted by the owner before the first release.
+
+- **Some short placeholder forms still pass the placeholder scan, by choice** (`build/release.sh`, the short-placeholder rules). Caught now: a password in a URL, a `.pgpass` line, `requirepass`, `Bearer` and `Basic` values, `--password VALUE`, and an indented value on its own line. Still passing: a short placeholder (`admin`, `password`, `memory`, `changeme`) as the value of a key that does not look like a secret (`x = changeme`, `user: admin`), inside a list, as a positional argument, or after a keyword not named; the full list is decision 6 of `docs/release.md`. Why: the rules that would catch those (any value after `=` or `:`, any quoted word) also match this repo's own home app (`type="password"`, `ACCOUNT = "admin"`), so no release could pass. The long placeholders are caught anywhere.
+- **A second build of the same version during the push can still push an unchecked image.** Each tag is checked again right before its push, but not atomically with it, because `docker push` takes a tag, not a digest. The race is detected before anything is signed: the registry check after the pushes compares each pushed tag's digest with the checked one and stops, and the script names every tag it pushed and says to delete it (`docs/release.md`, "If a run fails after it pushed"). It could be closed: push each image under a tag only this run uses, check that tag's digest in the registry, then make the version tag from the checked digest with `docker buildx imagetools create`, which takes a digest. That is not done in the first release; until it is, run one release at a time.
+
+From the last review of the follow-up pull request (#48, 2026-11-18), six Low findings, none fixed here; each is for a later pull request or for the owner to accept before the first release:
+
+- **Low.** The work folder's link check only runs once the folder exists: on a first run a `--work` path through a link (or under a folder others can write, reached through a link) passes. On macOS `/tmp` is a link, so `--work /tmp/w` passes the first run and is refused the next. Use the default work folder.
+- **Low.** Relative paths are resolved from the shell's linked path (`$PWD`), so from a folder reached through a link a relative `--patterns` or key path is refused.
+- **Low.** A few stops after the first push do not go through the message that lists the pushed tags (a `SHA256SUMS` name check, a failing `mkdir` or `cp`), and a signature that fails part of the way for the first role says "Nothing was signed" although a signature may exist. After any failure after a push, check the registry for tags and signatures yourself.
+- **Low, unconfirmed.** `gh release create --repo OWNER/REPO` uses gh's default host, which `GH_CONFIG_DIR` (not cleared) can choose; the draft could go to another server. The guide's "never lets the environment send gh to another server" is too strong.
+- **Low, unconfirmed.** The rule "secret keyword, space, value" is case-insensitive and runs over every exported file, so prose or a vendored file could block a release (it fails closed). Measure it on real exports before the first release.
+- **Low.** The access-control-list checks read the exit status of `awk`, not of `ls` or `find`, so a failing listing reads as "no list".
+
+### From the review of the fifth role image (node-services), 2026-11-19
+
+The review passed with no High and no Medium finding. These Low findings are recorded here and fixed in a follow-up pull request.
+
+- **Low.** The pass records are not bound to the role list. The list is read on every run from `build/check_images_lock.py` and `compose.yaml` in the working tree, and only `preflight` and `publish` check that the tree is clean. Between them, an uncommitted edit can change which roles a step sees. `publish` still rebuilds `images.lock` from the list and compares it byte for byte, so a changed list is refused there.
+- **Low.** `release_lib.py roles` does not refuse two variables that name the same role, or a variable that is not shaped `BP_*_IMAGE`. A duplicate would build malformed arguments; the manifest step most likely stops it.
+- **Low.** The compose parser in `release_lib.py` does not see a quoted `context:`, the short `build: images/x`, a nested context, a quoted service key, or a commented `services:` line. For a role this fails safe (no builder found, refused). For an image that is not a role, the check that refuses it is skipped.
+- **Low.** Loading `check_images_lock.py` writes `build/__pycache__/*.pyc`. The file is ignored by git, so the tree stays clean, but it sits in the build context that two Dockerfiles bind-mount into their build steps.
+- **Low (tests).** No test covers a role built by two services, and none runs `release.sh` against a bad `compose.yaml` to show the run stops before its first step.
+
+### From the review of the runner fixes of the release pipeline (7f7ecdc..9896f05)
+
+The review passed. These Low findings stay open:
+
+- **Low (tests).** On macOS, test_a_work_folder_reached_through_a_linked_parent_is_refused still passes without the new link check, because the later `pwd -P` check prints the same reason. Only Linux tells them apart. No test covers what only the new check does: a link above a work folder that does not exist yet, and a dangling link above it.
+- **Low, pre-existing, unconfirmed.** `check_work` runs once, before `mkdir -p` creates the missing folders, and it checks the folders above only for write access by others without the sticky bit, never for who owns them. Another local user who creates a sticky folder (1777) before your first run owns it, and can rename your work folder away between steps. On macOS they can also put a link there in advance, which `mkdir -p` follows.
+- **Low (tests).** The module's umask fixture covers its module fixtures. A session-scoped fixture added later would run under the runner's umask.
+- Fixed in the docs: docs/release.md said that `/tmp` is accepted. On macOS `/tmp` is a link, so it is refused, and the docs now say to name `/private/tmp`.
+
+### From the review of the release pipeline's merge-train merge (19c2ab6)
+
+The review passed. These items stay open:
+
+- **Low (docs).** The "From the review of the governance approvals (Task 5.2)" subsection sits under the Milestone 3 known limitations. Pull request 47 put it there; the merge kept its place.
+- **Low (docs).** The docstring at `tests/container/compose_harness.py` says "the four own-image variables", but there are five. The loop does go over every variable, so all five are overridden.
+- **Unconfirmed.** The review ran without a shell, so it checked the merged tree rather than each clean merge.
+
+
+### From the review of the release pipeline's merge of train/1 (5c7abde)
+
+The review passed. These Low findings stay open:
+
+- **Low.** Train/1 (Task 4.4) adds a vendored static binary to the workspace image, `/opt/bp/libexec/ttyd` 1.7.7. It has libwebsockets, MbedTLS, libuv, json-c and zlib built in. It has no package record and no Go or Rust build info, so release.sh's trivy `rootfs` and syft `dir:` scans most likely do not see those libraries. The risk step would then pass the workspace image without judging them. This is not confirmed by a run.
+- **Low (docs).** The Task 5.2 subsection still sits under the Milestone 3 heading.
 
 ## Known limitations (Milestone 4: the terminal, slice S9)
 
@@ -243,7 +304,7 @@ The three reviews of Task 4.4 (slices S8 and S9 and the pinned terminal tools, 2
 **Whatever is in `/secrets/workspace` is the agent's to read and to print.**
 
 - File: `compose.yaml` (`workspace`, `/secrets/workspace`); `images/init/rootfs/opt/bp/etc/secret-dirs`, `shared-secrets`.
-- The limit: the directory is `bp`'s by design, so a token copied there can be read, printed or sent through egress by anything run in the terminal. Governance's secret-output guard (v0.3.9; its matching unchanged from v0.3.6, only its rewrite changed in v0.3.9) does not match that path (`docs/release-checklist.md`, row G4). In release one the directory is empty.
+- The limit: the directory is `bp`'s by design, so a token copied there can be read, printed or sent through egress by anything run in the terminal. In release one the directory holds no token, only the G4 canary `canary-token` (the owner, 2026-11-20, "Canary file (Recommended)"): init generates it at first start like every secret (43 random base64url characters, 0440, group 7014, kept on a later start, made again if missing), and it is a made-up value that no service reads or accepts. Row G4 (`docs/release-checklist.md`) prints it in the terminal: once governance 0.3.11 or later is pinned, its value is shown as `<redacted:...>`; at the current pin (governance--v0.3.9, `components.lock`) the secret-output guard does not match the path, so the value is printed and the row fails.
 - Why accepted: a token there is the agent's own, scoped to what the agent may do; nothing else is copied there.
 - What would close it: each token's scope test (`tests/container/test_workspace_privilege.py`, `test_workspace_tokens_are_scoped`), required with the row that adds it, keeps the damage to that scope; a guard rule for the path would stop the printing.
 
@@ -526,3 +587,14 @@ The review passed. These Low findings stay open:
 - **Low.** In `bin/init`, the comment says no step inherits fd 9, but after `exec 9>>"$LOCK"` the second `stores_gate` and the `rebind` call start `$PYTHON` without `9>&-`. These calls run to completion one after another, so the lock still dies with its holder.
 - **Low (tests).** The egress exemption still keys on the name (`CREDENTIAL_FREE`) plus "no volumes". workspace and project-state are not exempt; both wait for init.
 - **Low, not run.** `test_go_back_while_the_stores_load_starts_nothing_on_the_data` has never run on the train's stack. With `workspace` and `claude-install` present, its check that only the expected services are running may need them in `NO_DATA`.
+
+## Process limits
+
+Owner's ruling 2026-11-20: "Limit workspace + claude-install (Recommended)". [docs/m4-test-rules.md](docs/m4-test-rules.md) ("Release-one rulings") has the tests; the container test is written and not yet run.
+
+**Only the terminal and the installer have a process limit.**
+
+- File: `compose.yaml` (`pids_limit` on `workspace` and `claude-install`); `tests/unit/test_compose_config.py` (`pids_limit_violations`); `tests/container/test_pids_limit.py`.
+- The limit: `workspace` has `pids_limit: 2048`. It runs the untrusted agent as `bp`, so a fork loop there stops at 2048 tasks in that container (fork fails with EAGAIN) and cannot take the host's or the stack's process table; the rest of the stack stays up. `claude-install` has `pids_limit: 512`. That is a conservative value, not measured at the install's peak: container suite m44full1 sampled `docker stats` every 20 s and saw at most 3 tasks in 7 samples for the service and 1 for its one-off runs (`_handoff/2026-11-17/installer/pids-peaks-m44full1.tsv`), which is too thin to size it, because a short spike of the install could fall between two samples and the test stacks scale the service to 0, so the real download did not run there. Task 10.2's clean-machine run takes the measurement. No other service has a limit: the stack services (the stores, the Python and Node services, the home app, front, egress) run thread pools whose size follows the host's CPU count, so a fixed limit sized on one machine could stop one of them on a machine with more CPUs. A fork loop in one of them is not contained by a limit of its own; each runs only the stack's own code, as its own uid.
+- Why accepted: the agent's container is the one where code nobody reviewed runs, and the installer's limit is generous for one download and one unpack.
+- What would close it: limits for the stack services sized from a measurement on the largest host the release supports, and the installer's own value from Task 10.2's measurement.

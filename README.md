@@ -181,3 +181,13 @@ Check the volumes, the memory Docker offers and this container's limits:
 ```sh
 docker compose --env-file images.lock --profile tools run --rm doctor
 ```
+
+## Releasing
+
+A release is cut by the owner from his Mac with one script. It builds the five role images for linux/amd64 and linux/arm64, runs every check that blocks publishing, and publishes nothing unless it is told twice:
+
+```sh
+sh build/release.sh --version 1.0.0 --patterns /path/outside/the/repo/patterns all
+```
+
+That is the dry run: it ends by printing what it would push and where. What to set up first, what each step prints, the two switches that publish, and what has not yet been proven against a real build are in [docs/release.md](docs/release.md).
