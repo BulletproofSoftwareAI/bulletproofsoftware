@@ -95,11 +95,14 @@ def test_the_variables_match_compose_yaml():
     # -workspace image, so BP_WORKSPACE_IMAGE is read a second time, by the service right after
     # project-state (M4 slice S8: the exporter's container, which carries that image's build:
     # key; it was named workspace). M4 slice S9: the terminal, workspace, after claude-install,
-    # reads it a third time. No other variable is ever shared.
+    # reads it a third time. Marc's ruling (6), 2026-11-20: judge-dir, between claude-install and
+    # workspace, runs the init image, so BP_INIT_IMAGE is read a third time there. No other
+    # variable is ever shared.
     assert lines == [f"image: ${{{var}:?{COMPOSE_MESSAGE}}}"
                      for var in ("BP_PYTHON_SERVICES_IMAGE", "BP_NODE_SERVICES_IMAGE",
                                  "BP_INIT_IMAGE", "BP_INIT_IMAGE", "BP_WORKSPACE_IMAGE",
-                                 "BP_WORKSPACE_IMAGE", "BP_WORKSPACE_IMAGE", "BP_FRONT_IMAGE")]
+                                 "BP_WORKSPACE_IMAGE", "BP_INIT_IMAGE", "BP_WORKSPACE_IMAGE",
+                                 "BP_FRONT_IMAGE")]
     firststart = text.split("\n  firststart:\n", 1)[1].split("\n  postgres:\n", 1)[0]
     assert f"image: ${{BP_INIT_IMAGE:?{COMPOSE_MESSAGE}}}" in firststart
     assert "build:" not in firststart

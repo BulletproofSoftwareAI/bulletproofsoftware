@@ -56,7 +56,12 @@ EXEMPT = {"init": "one-shot: it runs once at start and exits; it has no service 
           # terminal's light (slice S9: "Terminal", the workspace container's), which checks
           # the installed version against the lock.
           "claude-install": "one-shot: it installs Claude Code once per release and exits; it has "
-                            "no service to light"}
+                            "no service to light",
+          # Marc's ruling (6), 2026-11-20: it makes bphome-data's judge/ on an older volume. Its
+          # outcome shows on the terminal's light: workspace waits for it to complete, so a
+          # refusal leaves the terminal down.
+          "judge-dir": "one-shot: it makes bphome-data's judge/ when it is missing and exits; it "
+                       "has no service to light"}
 # One-shots nothing waits for yet, and the slice whose service will. Empty since M4 slice S9:
 # the terminal (workspace) waits for claude-install to complete.
 UNWAITED_ONE_SHOTS: dict[str, str] = {}

@@ -895,6 +895,51 @@
         }
       ]
     },
+    "judge-dir": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": null,
+      "container_name": "bulletproofsoftware-judge-dir",
+      "depends_on": {
+        "init": {
+          "condition": "service_completed_successfully",
+          "required": true
+        }
+      },
+      "entrypoint": [
+        "/opt/bp/bin/judge-dir"
+      ],
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "image",
+        "network_mode",
+        "read_only",
+        "restart",
+        "security_opt",
+        "user",
+        "volumes"
+      ],
+      "network_mode": "none",
+      "read_only": true,
+      "restart": "no",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "user": "7108:7108",
+      "volumes": [
+        {
+          "source": "bphome-data",
+          "target": "/mnt/volumes/bphome-data",
+          "type": "volume"
+        }
+      ]
+    },
     "memory": {
       "build": {
         "additional_contexts": {
@@ -1751,6 +1796,10 @@
           "required": true
         },
         "init": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
+        "judge-dir": {
           "condition": "service_completed_successfully",
           "required": true
         }

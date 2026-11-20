@@ -43,12 +43,14 @@ SERVICE_TREES = {"python-services": PY_SERVICES, "node-services": NODE_SERVICES}
 # (M4 slice S3) added claude-install, the Claude Code installer: a one-shot of the -workspace
 # image (open call N2, option a). M4 slice S8 (open call N1, option a): the project-state
 # exporter left the service named workspace for its own, project-state, under stack-gateway.
-# M4 slice S9 (Task 4.4): workspace is the browser terminal, bp under stack-gateway.
+# M4 slice S9 (Task 4.4): workspace is the browser terminal, bp under stack-gateway. Task 4.3
+# follow-up (Marc's ruling (6), 2026-11-20): judge-dir, the one-shot that makes bphome-data's
+# judge/ on an older volume.
 SERVICES = {"init", "firststart", "postgres", "qdrant", "valkey", "event-router", "a2a-gateway",
             "project-state", "runtime-security", "metrics-engine", "compliance", "docs-portal",
             "memory", "memory-setup", "memory-dashboard", "ollama-relay", "bphome", "front",
-            "egress", "claude-install", "workspace"}
-ONE_SHOT = {"init", "firststart", "memory-setup", "claude-install"}
+            "egress", "claude-install", "workspace", "judge-dir"}
+ONE_SHOT = {"init", "firststart", "memory-setup", "claude-install", "judge-dir"}
 STORES = {"postgres", "qdrant", "valkey"}
 OWN_ROLES = {"init", "python-services", "node-services", "workspace", "front"}
 # The one container of each role image that carries its build: key (Revision 8, call 11): the
@@ -461,6 +463,10 @@ def test_stores_only_on_internal_network():
             assert nets == {"agent"}
         elif name == "init":
             # init generates the secrets the stores read, so it runs before them, offline.
+            assert spec.get("network_mode") == "none" and not nets
+        elif name == "judge-dir":
+            # Marc's ruling (6), 2026-11-20: the one-shot that makes bphome-data's judge/
+            # reaches nothing.
             assert spec.get("network_mode") == "none" and not nets
         elif name == "firststart":
             # The store steps talk to Postgres and Qdrant (Task 2.1, spec call 1, rule split).
@@ -1395,7 +1401,10 @@ MOUNTS_NOTHING = {"ollama-relay"}
 # Service containers that hold no credential and so mount no secrets directory (Task 4.10).
 CREDENTIAL_FREE = {"egress"}
 # One-shots that share a uid by design (Revision 7): both are the init image as 7000.
-SHARED_UID = {"init", "firststart"}
+# The uids two containers share: init's image's two (init and firststart), and the home app's
+# with judge-dir (Marc's ruling (6), 2026-11-20: the owner of bphome-data's root makes its
+# judge/ as itself, so no chown step and no capability).
+SHARED_UIDS = ({"init", "firststart"}, {"bphome", "judge-dir"})
 
 
 def table_of(path: Path) -> dict[str, str]:
@@ -1492,7 +1501,7 @@ def test_service_uids_are_distinct_and_match_the_image_table():
             continue
         uids.setdefault(spec["user"].split(":")[0], []).append(name)
     for uid, holders in uids.items():
-        assert len(holders) == 1 or set(holders) == SHARED_UID, (uid, holders)
+        assert len(holders) == 1 or set(holders) in SHARED_UIDS, (uid, holders)
     gids = {gid for _, gid in read_table("secret-groups")}
     assert not gids & set(SERVICE_UIDS.values()) and not gids & set(ONESHOT_UIDS.values())
     assert not gids & set(uids), gids & set(uids)
@@ -1574,6 +1583,13 @@ def test_volume_owners_match_each_writer():
             for r in readers:
                 spec = services(cfg)[r]
                 assert gid in {spec["user"].split(":")[1], *(spec.get("group_add") or [])}, r
+            continue
+        if vol == "bphome-data":
+            # The home app, and since Marc's ruling (6) of 2026-11-20 judge-dir, the one-shot
+            # that makes judge/ on an older volume: both as the volume's owner.
+            assert sorted(writers) == ["bphome", "judge-dir"], (vol, writers)
+            for w in writers:
+                assert services(cfg)[w]["user"] == f"{uid}:{gid}", (vol, w)
             continue
         assert len(writers) == 1, (vol, writers)
         assert services(cfg)[writers[0]]["user"] == f"{uid}:{gid}", (vol, writers[0])
@@ -1670,11 +1686,13 @@ def bphome_data_violations(cfg: dict, raw: dict | None = None) -> list[str]:
     """bphome-data (Task 3.1; Milestone 3 spec 2.3): the home app's data, the admin record
     first of all. bphome is its one writer, at /data/bphome; init mounts it read-only for the
     volume check; since Marc's ruling of 2026-11-20 the terminal mounts its judge/ alone,
-    read-only, by subpath (JUDGE_CHOICE_MOUNT); no other service mounts it at all, and nobody
-    mounts another part of it."""
+    read-only, by subpath (JUDGE_CHOICE_MOUNT); since his ruling (6) the same day judge-dir
+    mounts it read-write at init's mount point of it, to make judge/ (judge_dir_violations
+    pins the rest); no other service mounts it at all, and nobody mounts another part of it."""
     out = []
     want = {"bphome": ("/data/bphome", False, None),
             "init": ("/mnt/volumes/bphome-data", True, None),
+            "judge-dir": ("/mnt/volumes/bphome-data", False, None),
             "workspace": JUDGE_CHOICE_MOUNT[2:]}
     got = {name: (v.get("target"), bool(v.get("read_only")), (v.get("volume") or {}).get("subpath"))
            for name, spec in services(cfg).items() for v in spec.get("volumes") or []
@@ -1744,6 +1762,77 @@ def test_bphome_data_has_one_writer_and_both_images_premake_it():
             "/data/bphome\n") in dockerfile
     store = (REPO_ROOT / "home" / "bphome" / "store.py").read_text()
     assert 'DATA_DIR = "/data/bphome"' in store and "environ" not in store
+
+
+# judge-dir (Task 4.3 follow-up; Marc's ruling (6), 2026-11-20, FINAL): the owner one-shot that
+# makes bphome-data's judge/ on a volume made before the judge's choice existed.
+JUDGE_DIR_MOUNT = ("volume", "bphome-data", "/mnt/volumes/bphome-data", False, None)
+JUDGE_DIR_KEYS = {"image", "container_name", "restart", "entrypoint", "command", "user",
+                  "network_mode", "volumes", "depends_on", "read_only", "cap_drop",
+                  "security_opt", "pull_policy"}
+
+
+def judge_dir_violations(cfg: dict, raw: dict | None = None) -> list[str]:
+    """judge-dir runs the init image's /opt/bp/bin/judge-dir once, as 7108:7108, cap_drop ALL,
+    no-new-privileges, a read-only root, network none, with bphome-data its one mount, read-write,
+    and nothing else (no environment, secret, group, tmpfs or other key); it waits for init alone
+    and the terminal waits for it to complete. Outside the home app it is the one read-write
+    mount of bphome-data, and init still mounts every volume but secrets read-only."""
+    out = []
+    every = services(cfg)
+    spec = every.get("judge-dir")
+    if spec is None:
+        return ["there is no judge-dir service"]
+    extra = sorted(k for k in spec if k not in JUDGE_DIR_KEYS and spec[k] not in (None, [], {}))
+    if extra:
+        out.append(f"judge-dir sets {extra}")
+    init = every.get("init") or {}
+    if spec.get("image") != init.get("image") or "build" in spec:
+        out.append(f"judge-dir runs {spec.get('image')}, not the init image without a build key")
+    for key, want in (("user", "7108:7108"), ("cap_drop", ["ALL"]),
+                      ("security_opt", ["no-new-privileges:true"]), ("read_only", True),
+                      ("network_mode", "none"), ("restart", "no"),
+                      ("entrypoint", ["/opt/bp/bin/judge-dir"]), ("command", None)):
+        if spec.get(key) != want:
+            out.append(f"judge-dir {key} is {spec.get(key)!r}, expected {want!r}")
+    if spec.get("networks"):
+        out.append(f"judge-dir joins {sorted(spec['networks'])}")
+    mounts = [(v.get("type"), v.get("source"), v.get("target"), bool(v.get("read_only")),
+               (v.get("volume") or {}).get("subpath")) for v in spec.get("volumes") or []]
+    if mounts != [JUDGE_DIR_MOUNT]:
+        out.append(f"judge-dir mounts {mounts}, expected [{JUDGE_DIR_MOUNT}]")
+    deps = {s: d.get("condition") for s, d in (spec.get("depends_on") or {}).items()}
+    if deps != {"init": DONE}:
+        out.append(f"judge-dir waits for {deps}")
+    ws = (every.get("workspace") or {}).get("depends_on") or {}
+    if (ws.get("judge-dir") or {}).get("condition") != DONE:
+        out.append(f"workspace waits for judge-dir as {ws.get('judge-dir')}")
+    writers = sorted(name for name, s in every.items() for v in s.get("volumes") or []
+                     if v.get("source") == "bphome-data" and not v.get("read_only"))
+    if writers != ["bphome", "judge-dir"]:
+        out.append(f"bphome-data is mounted read-write by {writers}")
+    for v in init.get("volumes") or []:
+        if v.get("source") != "secrets" and not v.get("read_only"):
+            out.append(f"init mounts {v.get('source')} read-write")
+    return out
+
+
+def test_judge_dir_is_the_owner_one_shot_that_makes_judge():
+    """Marc's ruling (6): judge_dir_violations on the shipped stack, the test stack and a release
+    configuration; the init image ships the program, executable, and its constants are the
+    ones compose relies on (compose sets no environment for it)."""
+    for cfg in (base(), merged(), config("compose.yaml", env_file=None, **own_digest_env())):
+        assert judge_dir_violations(cfg) == []
+    program = REPO_ROOT / "images" / "init" / "rootfs" / "opt" / "bp" / "bin" / "judge-dir"
+    assert os.access(program, os.X_OK)
+    text = program.read_text()
+    assert text.startswith("#!/bin/sh\n")
+    for line in ("DATA=${BP_BPHOME_DATA_DIR:-/mnt/volumes/bphome-data}\n",
+                 "OWNER=${BP_JUDGE_UID:-7108}\n", "GROUP=${BP_JUDGE_GID:-7108}\n",
+                 "umask 027\n"):
+        assert line in text, line
+    assert JUDGE_DIR_MOUNT[2] == "/mnt/volumes/bphome-data"
+    assert [JUDGE_DIR_MOUNT[2]] in read_table("volume-mounts")
 
 
 def test_firststart_holds_exactly_the_four_copies():
@@ -1924,8 +2013,12 @@ DEPENDS = {
     # healthy (its one way out). The terminal waits for it (slice S9).
     "claude-install": {"init": DONE, "egress": HEALTHY},
     # Task 4.4 (slice S9): init (the volumes' owners) and the installed Claude Code. It waits
-    # for no service it reaches: egress may be down, and the light says so.
-    "workspace": {"init": DONE, "claude-install": DONE},
+    # for no service it reaches: egress may be down, and the light says so. Since Marc's
+    # ruling (6) of 2026-11-20 judge-dir too, which reaches nothing (network none): judge/ is
+    # then in bphome-data for the terminal's subpath mount.
+    "workspace": {"init": DONE, "claude-install": DONE, "judge-dir": DONE},
+    # Marc's ruling (6): after init (the volume check), and nothing else; not the home app.
+    "judge-dir": {"init": DONE},
 }
 
 
@@ -2059,7 +2152,7 @@ def test_each_role_image_is_built_by_one_container_and_shared_by_the_rest():
                 assert ("build" in spec) is (name == ROLE_BUILDER[role]), (role, name)
         own = {n for c in roles.values() for n in c}
         assert own == set(services(cfg)) - STORES, own
-    assert set(role_containers(base())["init"]) == {"init", "firststart"}
+    assert set(role_containers(base())["init"]) == {"init", "firststart", "judge-dir"}
     assert set(role_containers(base())["python-services"]) == {"event-router", "a2a-gateway",
                                                                 "runtime-security",
                                                                 "metrics-engine", "compliance",
@@ -2397,7 +2490,7 @@ WORKSPACE_MOUNTS = [
 # S9), the home app's 7108 (the 0640 decisions, read-only) and its own secret group 7014.
 WORKSPACE_GROUPS = ["7401", "7108", "7014"]
 WORKSPACE_SECRET_GID = "7014"
-WORKSPACE_DEPENDS = {"init": DONE, "claude-install": DONE}
+WORKSPACE_DEPENDS = {"init": DONE, "claude-install": DONE, "judge-dir": DONE}
 TERMINAL_VOLUMES = {"claude-config": "/data/claude", "workspace-home": "/home/bp"}
 
 
@@ -2736,12 +2829,15 @@ RULES = {
     "approvals": approval_volume_violations,
     "judge-route": judge_route_violations,
     "judge-choice": judge_choice_violations,
+    "judge-dir": judge_dir_violations,
     "pids": lambda cfg, raw: pids_limit_violations(cfg),
 }
 # The terminal's health check lines in compose.yaml (M4 slice S9), the anchor of its mutants.
 WORKSPACE_HEALTH = (
     "      # The gateway's one verdict on the terminal (child, data/check, relay probe).\n"
     '      test: ["CMD", "/opt/bp/bin/healthcheck"]')
+JUDGE_DIR_LINE = "      - {type: volume, source: bphome-data, target: /mnt/volumes/bphome-data}\n"
+JUDGE_DIR_DEPENDS = "      judge-dir:\n        condition: service_completed_successfully\n"
 JUDGE_CHOICE_LINE = ("      - {type: volume, source: bphome-data, target: /data/setup/judge, "
                      "read_only: true, volume: {subpath: judge}}\n")
 MUTANTS = [
@@ -2760,6 +2856,37 @@ MUTANTS = [
     ("judge-choice-gone", JUDGE_CHOICE_LINE, "", "judge-choice"),
     ("judge-choice-on-bphome-data-rule", JUDGE_CHOICE_LINE,
      JUDGE_CHOICE_LINE.replace("subpath: judge", "subpath: setup"), "bphome-data"),
+    # Marc's ruling (6): judge-dir, the owner one-shot that makes judge/.
+    ("judge-dir-second-writable-mount", JUDGE_DIR_LINE, JUDGE_DIR_LINE
+     + "      - {type: volume, source: claude-config, target: /mnt/volumes/claude-config}\n",
+     "judge-dir"),
+    ("judge-dir-second-bphome-data-mount", JUDGE_DIR_LINE, JUDGE_DIR_LINE
+     + "      - {type: volume, source: bphome-data, target: /data/bphome}\n", "judge-dir"),
+    ("judge-dir-joins-a-network", "    network_mode: none\n    volumes:\n      - {type: volume, "
+     "source: bphome-data, target: /mnt/volumes/bphome-data}\n",
+     "    networks: [internal]\n    volumes:\n      - {type: volume, "
+     "source: bphome-data, target: /mnt/volumes/bphome-data}\n", "judge-dir"),
+    ("judge-dir-init-bphome-data-writable",
+     "target: /mnt/volumes/bphome-data, read_only: true}", "target: /mnt/volumes/bphome-data}",
+     "judge-dir"),
+    ("judge-dir-depends-on-started", JUDGE_DIR_DEPENDS,
+     JUDGE_DIR_DEPENDS.replace("service_completed_successfully", "service_started"),
+     "judge-dir"),
+    ("judge-dir-depends-on-started-workspace-rule", JUDGE_DIR_DEPENDS,
+     JUDGE_DIR_DEPENDS.replace("service_completed_successfully", "service_started"),
+     "workspace"),
+    ("judge-dir-depends-on-gone", JUDGE_DIR_DEPENDS, "", "judge-dir"),
+    ("judge-dir-as-root", '    user: "7108:7108"\n    network_mode: none\n',
+     '    user: "0:0"\n    network_mode: none\n', "judge-dir"),
+    ("judge-dir-gains-a-capability", '    user: "7108:7108"\n    network_mode: none\n',
+     '    user: "7108:7108"\n    cap_add: [CHOWN]\n    network_mode: none\n', "judge-dir"),
+    ("judge-dir-writable-root", '    user: "7108:7108"\n    network_mode: none\n',
+     '    user: "7108:7108"\n    read_only: false\n    network_mode: none\n', "judge-dir"),
+    ("judge-dir-new-privileges", '    user: "7108:7108"\n    network_mode: none\n',
+     '    user: "7108:7108"\n    security_opt: []\n    network_mode: none\n', "judge-dir"),
+    ("judge-dir-gains-environment", '    user: "7108:7108"\n    network_mode: none\n',
+     '    user: "7108:7108"\n    environment: {BP_BPHOME_DATA_DIR: /tmp}\n'
+     '    network_mode: none\n', "judge-dir"),
     # finding 1: a literal secret in a script
     ("qdrant-api-key-literal", 'api_key: "%s"', 'api_key: "hunter2hunter2"', "literal"),
     ("valkey-requirepass-literal", 'requirepass "%s"', 'requirepass "hunter2hunter2"', "literal"),

@@ -2991,9 +2991,9 @@ RULINGS (3)).
 - Low 3: the container test requires the seed's whole line for a first pick, `added
   OLLAMA_VERIFIER_MODEL, changed VALIDATION_GATE_JUDGE, bp-claude-seed:owns`.
 - Low 4 (SECURITY.md, Milestone 4): a `bphome-data` volume made before 09e8491 lacks `judge/`, so
-  the terminal does not start; fresh installs are unaffected and release one has no earlier
-  installs. The follow-up on `lane4/init-judge-dir` (init makes `judge/` at every start) must
-  land before the first publish.
+  the terminal would not start. Closed by judge-dir, an owner one-shot on the init image that
+  makes `judge/` when it is missing, on every start, and that workspace waits for (Marc's ruling
+  (6), section "judge-dir makes bphome-data's judge/"); init itself is unchanged and read-only.
 ## Release-one rulings: process limits and the G4 canary (lane 1, 2026-11-20)
 
 The owner's rulings of 2026-11-20 (about 08:25 to 08:40): pids "Limit workspace +
@@ -3103,3 +3103,92 @@ managed secret-output command on `cat /secrets/workspace/canary-token`, then bas
 allow, rewritten as `{ eval 'cat /secrets/...`, rc 0, the value absent, `<redacted:` present. The
 "}" escape and exit-code cases stay in `test_the_secret_rewrite_runs_and_redacts`. SECURITY.md:
 G4 should pass at this pin; row G4 is still the live check.
+
+## judge-dir makes bphome-data's judge/ (Marc's ruling 6, 2026-11-20)
+
+The ruling (release-one rulings (6), "Keep owner one-shot (Recommended)", FINAL): a one-shot
+service on the init image, user 7108, cap_drop ALL, only `bphome-data` mounted read-write; it
+makes `judge/` (0750) when it is missing, refuses links, never touches existing contents;
+workspace `depends_on` it `service_completed_successfully` (not on bphome). init stays read-only
+and the rule that the terminal waits for no service it reaches is unchanged (judge-dir has no
+network). This replaces the earlier plan of init making `judge/` at every start: init is uid 7000
+with no capability and mounts every volume but `secrets` read-only, and stays so.
+
+Why: #58 (09e8491) mounts `bphome-data`'s subpath `judge` read-only at `/data/setup/judge` in
+workspace. The directory is made only in the init image, and Docker copies a mount point's
+content into an empty volume alone, so on a volume made before 09e8491 there is no `judge/`,
+the subpath mount is refused and the terminal never starts.
+
+The service (`compose.yaml`, `judge-dir`): the init image, `entrypoint:
+["/opt/bp/bin/judge-dir"]`, `user: "7108:7108"`, the hardening anchor (`read_only`, `cap_drop:
+[ALL]`, `no-new-privileges`), `restart: "no"`, `network_mode: none`, one mount, `bphome-data` at
+`/mnt/volumes/bphome-data` (init's mount point of it, which the init image makes 7108:7108 0700
+from volume-owners, so an empty volume gets the same root whichever container meets it first),
+read-write; it waits for init. No environment, secret or added group.
+
+The program (`images/init/rootfs/opt/bp/bin/judge-dir`, POSIX sh, init's style; `BP_BPHOME_DATA_DIR`,
+`BP_JUDGE_UID`, `BP_JUDGE_GID` exist for the tests, defaults `/mnt/volumes/bphome-data`, 7108,
+7108, and compose sets none):
+
+- `judge/` missing: one `mkdir` (no `-p`) under umask 027, as 7108 itself, then the check below
+  and exactly `drwxr-x---`. Kill safety: a kill before the `mkdir` leaves nothing; a kill after
+  it leaves a correct 7108:7108 0750 directory, because the one call gives the owner, the group
+  and the mode (no chown, no chmod step); the next start accepts it. A `mkdir` that fails
+  because `judge/` appeared meanwhile (the home app makes it too, when setup stores a choice)
+  leads to the check of an existing directory.
+- `judge/` present: accepted only as a real directory (never a link, never followed), owned
+  7108:7108, with no ACL mark and no group-write or other bit (0o027 clear: bp-claude-seed's own
+  rule, so 0750, 0740, 0710 and the 0700 a home app killed between its `mkdir` and its `fchmod`
+  leaves are accepted). Anything else: one line on stderr and exit 5, and compose does not
+  start the terminal. It never chmods, chowns or opens `judge/`, and never reads its contents.
+- Owner and mode are read with `ls -lnd` (the same in GNU, BusyBox and BSD; init's healthcheck
+  reads modes that way), not `stat -c`, which BSD lacks.
+- Nothing else in `bphome-data` is written: not the root, no marker, no log.
+
+Tests:
+
+- `tests/unit/test_judge_dir.py`, under /bin/sh and /bin/dash against a temporary root (0755,
+  so a chmod to the volume's 0700 shows): missing (made 0750, empty, the root's entries and mode
+  exactly as before); run again (a no-op); present and correct with a `model.json` and old
+  mtimes (everything under the root byte-, mode- and mtime-equal after two runs); a link to a
+  directory that passes every other check (refused, link and target unchanged); a dangling link;
+  a file; eight refused modes (0770, 0752, 0755, 0751, 0754, 0757, 01750, 0777) and five accepted
+  ones (0750, 0700, 0740, 0710, 02750); another owner and another group (the test user is not
+  root, so it asks for an owner or group the directory lacks: the same comparison; a real chown
+  case runs only as root); an ACL mark (an `ls` shim adds the `+`); `judge/` made between the
+  check and the `mkdir` (a `mkdir` shim plays the home app: accepted, left 0700); a missing or
+  linked root; a root it cannot write; usage errors; no `mkdir -p`, chmod, chown, touch, rm, mv,
+  ln or stat in the code.
+- Script mutants, each applied to a copy and shown failing its scenario under both shells (the
+  real program passes the same scenario first): `mkdir -p` (the raced 0700 directory is refused
+  as "made but not 0750"); a chmod of the root, with `judge/` missing and with it present (the
+  root's mode changed); a marker file in the root (an extra entry); following a link (no link
+  check and `ls` through `judge/`: the link is accepted).
+- `tests/unit/test_compose_config.py`: `judge_dir_violations` (rule `judge-dir`): the user, cap_drop
+  ALL, no-new-privileges, `read_only`, network none and no networks, the init image without a
+  build key, the entrypoint, `restart: "no"`, exactly one mount (`bphome-data`, read-write, at
+  init's mount point), no other key, `depends_on` init alone, workspace waiting for it with
+  `service_completed_successfully`, `bphome` and `judge-dir` the only read-write mounts of
+  `bphome-data`, and init's every mount but `secrets` read-only. Twelve mutants, all killed: a
+  second writable mount; a second `bphome-data` mount; a network instead of `none`; init's
+  `bphome-data` mount writable; workspace's condition `service_started` (by this rule and by the
+  workspace rule); the dependency gone; root; a capability; a writable root; no-new-privileges
+  dropped; an environment variable. The existing invariants were widened by judge-dir alone:
+  `SERVICES`, `ONE_SHOT`, `DEPENDS` and `WORKSPACE_DEPENDS`, the init image's containers, the
+  uid 7108 shared by `bphome` and `judge-dir`, the two writers of `bphome-data` (both its owner),
+  `bphome_data_violations`' table, and network none in the network test. Elsewhere, the same
+  way: judge-dir joins the three lists of compose services an address may not name
+  (`home/bphome/ollama.py`, the `egress-proxy` and `ollama-relay` programs, each pinned
+  equal to compose's services), the goldens' service set, the lights' one-shot exemptions
+  (`tests/unit/test_bphome.py`: its outcome shows on the terminal's light, since the terminal
+  waits for it), the third read of `BP_INIT_IMAGE` (`tests/build/test_check_images_lock.py`)
+  and the resolver table (`judge-dir` reads no credential).
+- `tests/container/test_judge_dir_older_volume.py` (written, NOT run; collected: 2 tests): `up init` makes
+  `bphome-data`, the harness's seed container removes `judge/` and leaves a file of the home
+  app's (an older volume); then `up`: judge-dir exits 0 with "made", `judge/` is 7108:7108 750
+  and empty, the file is intact, the stack comes up, and as bp the terminal's `/data/setup/judge`
+  is a 7108:7108 0750 directory it lists and cannot write; a second run says "in place". And a
+  link at `judge/`: `up` fails, judge-dir exits 5, the terminal does not run, the link is left.
+- Goldens: `regen.py --i-reviewed-the-diff`: `compose-commands.json` +49 lines and
+  `compose-commands.test.json` +51 (the `judge-dir` service, the test file's with `pull_policy:
+  never`, and workspace's `depends_on` gaining `judge-dir`); nothing else changed.
