@@ -25,6 +25,7 @@ carry statuses and short bodies, never headers.
 
 from __future__ import annotations
 
+import html.parser
 import json
 import re
 import subprocess
@@ -150,11 +151,45 @@ def no_docs_header(headers) -> bool:
     return not [k for k, _ in headers if k.lower() == "x-docs-token"]
 
 
+class _Hrefs(html.parser.HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.found: list[str] = []
+
+    def handle_starttag(self, tag, attrs) -> None:
+        self.found += [value or "" for name, value in attrs if name == "href"]
+
+
+def hrefs(body: str) -> list[str]:
+    """Every href on a page, of any element, as a browser reads it (entities decoded)."""
+    parser = _Hrefs()
+    parser.feed(body)
+    parser.close()
+    return parser.found
+
+
+def links_leaving_prefix(body: str) -> list[str]:
+    """The hrefs of a portal page that start with "/" but not with /api/docs-portal/: each
+    one would leave the portal's route at the front door (a scheme-relative "//..." too)."""
+    return [h for h in hrefs(body) if h.startswith("/") and not h.startswith("/api/docs-portal/")]
+
+
+def is_portal_page(body: str, headers) -> bool:
+    """An HTML page of the portal itself (its title and its page policy), not the home app's."""
+    csp = dict(headers).get("Content-Security-Policy", "")
+    return ("— Docs Portal</title>" in body and "default-src 'none'" in csp
+            and dict(headers).get("Content-Type", "").startswith("text/html"))
+
+
 def test_docs_portal_reachable_after_home_login_without_second_login(stack):
     """Task 3.4: after the home login, /api/docs-portal/... answers 200 with no other
     credential: Caddy asks the home app's /auth/docs-portal, whose 204 carries the portal's
     token, and copies it onto the relayed request only. The browser is never sent the token
-    (no X-Docs-Token in any answer, the value in no body) and it is in no log."""
+    (no X-Docs-Token in any answer, the value in no body) and it is in no log. Since v0.2.7
+    (DOCS_BASE_PATH=/api/docs-portal, set by the launcher) the portal's links can be
+    followed: index to project page to document, each 200 from the portal, every link that
+    starts with "/" under /api/docs-portal/, and the trailing-slash redirect a 307 to a path
+    under the prefix."""
     stack.wait_healthy()
     seed_demo(stack)
     token = portal_token(stack)
@@ -172,6 +207,30 @@ def test_docs_portal_reachable_after_home_login_without_second_login(stack):
         assert token not in body and token not in json.dumps(headers), path
     status, _, body = stack.fetch("GET", "/api/docs-portal/")
     assert re.search(r"<h2>Projects \(\d+\)</h2>", body) and "demo-project" in body, body[:300]
+    # docs-portal v0.2.7 with the installer's DOCS_BASE_PATH=/api/docs-portal (owner's ruling
+    # (8), 2026-11-20): every link the portal writes stays under the prefix, so a browser can
+    # follow them through the front door. The index links to the project, the project page to
+    # the document; each answers 200 from the portal with the session alone.
+    assert links_leaving_prefix(body) == [], links_leaving_prefix(body)
+    project = "/api/docs-portal/p/demo-project"
+    assert project in hrefs(body), hrefs(body)
+    status, headers, page = stack.fetch("GET", project)
+    assert status == 200 and is_portal_page(page, headers), (project, status, page[:300])
+    assert links_leaving_prefix(page) == [], links_leaving_prefix(page)
+    doc = f"{project}/d/README.md"
+    assert doc in hrefs(page), hrefs(page)
+    status, headers, page = stack.fetch("GET", doc)
+    assert status == 200 and is_portal_page(page, headers), (doc, status, page[:300])
+    assert "Hello from <strong>the work folder</strong>" in page, page[:300]
+    assert links_leaving_prefix(page) == [], links_leaving_prefix(page)
+    assert f'href="{project}"' in page, "the document page does not link back to its project"
+    for text in (page, json.dumps(headers)):
+        assert token not in text, "the docs-portal token is in a followed page"
+    # The trailing-slash redirect is the portal's own (v0.2.7): a path, under the prefix.
+    status, headers, _ = stack.fetch("GET", f"{project}/")
+    location = dict(headers).get("Location", "")
+    assert status == 307 and location.startswith("/api/docs-portal/"), (status, location)
+    assert location == project and no_docs_header(headers), (status, location)
     # PR 62 review 1, Low 1: the session alone opens no API page (they load a CDN script on
     # this origin) and sends no write; Caddy answers before it asks the home app.
     for path in ("/api/docs-portal/docs", "/api/docs-portal/redoc",
