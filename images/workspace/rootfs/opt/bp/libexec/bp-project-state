@@ -1,6 +1,8 @@
 #!/usr/bin/python3 -I
-"""bp-project-state: the project-state exporter in -workspace (Task 1.8; plan Revision 6,
-calls 2, 15, 16 and 19; docs/dashboard.md, "The project-state exporter").
+"""bp-project-state: the project-state exporter of the -workspace image (Task 1.8; plan
+Revision 6, calls 2, 15, 16 and 19; docs/dashboard.md, "The project-state exporter").
+Since Milestone 4's slice S8 it runs in its own container, the compose service
+project-state, as the one child of stack-gateway (/opt/bp/services/project-state/run).
 
 The conductor writes its state to /work/<project>/conductor-state.json. The home app
 must never read /work (docs/design.md, "Trust inside the container"), so this small
@@ -14,7 +16,8 @@ fixed, small summary to the home app only:
                         "problems"},
      "other_runs": n, "more_runs": bool, "skipped": [{"folder", "reason"}],
      "skipped_total": n}
-  200 with the summary; 401 without the right token; 503 when /work or the token
+  200 with the summary; 401 without the right token ("bp-project-state: token refused",
+  the answer the gateway's relay probe declares, data/probe); 503 when /work or the token
   cannot be read (JSON {"schema", "error"} for /work). HEAD answers like GET without a
   body; any other method 405, any other path 404.
 
@@ -49,12 +52,13 @@ most 100 files per request (with a cache keyed by the file's identity and
 modification time); at most 200 tasks per list are examined; and the body stays
 under 512 KiB.
 
-Peers (call 19): the exporter listens on the dedicated internal network "work", which
-only -front and -workspace join, and answers only peers whose address is one the
-names in BP_STATE_ALLOW resolve to (default: "front"), plus loopback for this
-container's own health check. Peer addresses cannot be forged on the compose
-network: every container drops all capabilities, NET_RAW included. A refused peer
-gets no answer: the connection is closed, and one line is logged.
+Peers (call 19; Milestone 4, slice S8): the exporter listens on its own container's
+loopback only, so the one way to it from another container is the gateway that starts
+it, which relays project-state:8180 here. Who may use that relay is the gateway's list
+(compose.yaml: the home app's container, bphome, and nobody else) on the dedicated
+internal network "work", which only bphome and project-state join. The exporter keeps no
+list of its own any more: two lists could disagree. Every request, the gateway's and the
+container's own check included, still needs the token.
 
 Token (call 8): /secrets/project-state/token, generated once by init and copied to
 the home app's own directory through the shared-secrets table. It is read at every
@@ -62,15 +66,17 @@ request, so a rotated token is picked up without a restart; it never reaches a l
 It is read through /opt/bp/lib/secretfile.py, the stack's one secret reader: a link
 anywhere on the path, anything but a regular file, and a mode with a bit for others or
 group write are refused on the descriptor it is read from (step A reviews 4 and 5).
+A request with a wrong token is logged (one line, never the token). A request with no
+Authorization header at all is refused the same way and not logged: the gateway's relay
+probe is such a request, every few seconds for the life of the container.
 
-Environment:
+Environment (compose sets neither: the container gets the gateway's three settings only):
   BP_STATE_ROOT     the folder of runs, default /work
   BP_STATE_TOKEN    the token file, default /secrets/project-state/token
-  BP_STATE_ALLOW    comma-separated host names, default front
 
-Address (step A review 5): always 0.0.0.0:8300 (LISTEN, a constant), the port the
-health check sends the token to on loopback and the home app asks on workspace:8300,
-so no variable can move the exporter and leave that port to another listener.
+Address (step A review 5): always 127.0.0.1:8300 (LISTEN, a constant), the port the
+service's check sends the token to and the gateway relays to (BP_GATEWAY_FORWARD
+8180:8300), so no variable can move the exporter and leave that port to another listener.
 """
 
 from __future__ import annotations
@@ -78,12 +84,10 @@ from __future__ import annotations
 import asyncio
 import errno
 import hmac
-import ipaddress
 import json
 import os
 import re
 import signal
-import socket
 import stat
 import sys
 import time
@@ -97,7 +101,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 import secretfile  # noqa: E402
 
 SCHEMA = "bp-project-state/1"
-LISTEN = ("0.0.0.0", 8300)
+LISTEN = ("127.0.0.1", 8300)
+# The 401's body: the exporter's own words, which /opt/bp/services/project-state/data/probe
+# declares as the relay probe's marker (tests/unit/test_project_state.py pins the two equal).
+REFUSAL = b"bp-project-state: token refused\n"
 STATE_FILE = "conductor-state.json"
 MAX_FILE_BYTES = 2 * 1024 * 1024
 MAX_TEXT = 300
@@ -635,30 +642,12 @@ def read_token(path: str) -> bytes:
 
 
 class Exporter:
-    def __init__(self, root: str, token_path: str, allow: list[str]):
+    def __init__(self, root: str, token_path: str):
         self.root = root
         self.token_path = token_path
-        self.allow = allow
         self.cache: dict = {}
         self.slots = asyncio.Semaphore(CONNECTIONS)
         self.scan_task: asyncio.Task | None = None
-
-    async def allowed(self, peer: str) -> bool:
-        try:
-            ip = ipaddress.ip_address(peer.split("%", 1)[0])
-        except ValueError:
-            return False
-        if ip.is_loopback:
-            return True
-        loop = asyncio.get_running_loop()
-        for name in self.allow:
-            try:
-                infos = await loop.getaddrinfo(name, None, type=socket.SOCK_STREAM)
-            except OSError:
-                continue
-            if any(ipaddress.ip_address(info[4][0]) == ip for info in infos):
-                return True
-        return False
 
     def run_scan(self) -> tuple[int, bytes]:
         try:
@@ -672,30 +661,29 @@ class Exporter:
             self.scan_task = asyncio.ensure_future(asyncio.to_thread(self.run_scan))
         return await asyncio.shield(self.scan_task)
 
+    @staticmethod
+    def presented(headers: list[bytes]) -> bytes | None:
+        """The request's Authorization value (the last one); None when it has none."""
+        given = None
+        for line in headers:
+            name, sep, value = line.partition(b":")
+            if sep and name.strip().lower() == b"authorization":
+                given = value.strip()
+        return given
+
     def authorized(self, headers: list[bytes]) -> bool | None:
         """True or False for the request's token; None when the token cannot be read."""
         try:
             token = read_token(self.token_path)
         except OSError:
             return None
-        given = b""
-        for line in headers:
-            name, sep, value = line.partition(b":")
-            if sep and name.strip().lower() == b"authorization":
-                given = value.strip()
-        scheme, _, presented = given.partition(b" ")
+        scheme, _, presented = (self.presented(headers) or b"").partition(b" ")
         if scheme.lower() != b"bearer":
             return False
         return hmac.compare_digest(presented.strip(), token)
 
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         async with self.slots:
-            peer = (writer.get_extra_info("peername") or ("", 0))[0]
-            if not await self.allowed(peer):
-                log(f"refused a connection from {peer} (allowed: {', '.join(self.allow)} and "
-                    f"loopback)")
-                writer.close()
-                return
             try:
                 head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=5)
             except (asyncio.TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError,
@@ -723,8 +711,12 @@ class Exporter:
                 await self.respond(writer, 503, b"the exporter cannot read its token\n")
                 return
             if not ok:
-                log(f"refused a request from {peer}: wrong or missing token")
-                await self.respond(writer, 401, b"token refused\n")
+                # Every peer is this container's loopback (the gateway's relay or the
+                # service's check), so no address is worth logging. A request without any
+                # Authorization header is the gateway's relay probe: refused, not logged.
+                if self.presented(lines[1:]) is not None:
+                    log("refused a request: wrong token")
+                await self.respond(writer, 401, REFUSAL)
                 return
             status, body = await self.shared_scan()
             await self.respond(writer, status, body, head_only=method == "HEAD",
@@ -755,11 +747,10 @@ async def amain() -> int:
     root = os.environ.get("BP_STATE_ROOT", "/work")
     token = os.environ.get("BP_STATE_TOKEN", "/secrets/project-state/token")
     host, port = LISTEN
-    allow = [n.strip() for n in os.environ.get("BP_STATE_ALLOW", "front").split(",") if n.strip()]
-    exporter = Exporter(root, token, allow)
+    exporter = Exporter(root, token)
     server = await asyncio.start_server(exporter.handle, host, port, limit=HEADER_LIMIT)
-    log(f"serving the summary of {root} on {host}:{port}; allowed: {', '.join(allow)} and "
-        f"loopback")
+    log(f"serving the summary of {root} on {host}:{port}, this container's loopback; other "
+        f"containers reach it only through the gateway's relay")
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):

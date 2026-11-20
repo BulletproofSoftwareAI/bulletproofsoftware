@@ -16,16 +16,17 @@ says "out of memory" and its note keeps the count and the time; the light passes
 its fix line says to give Docker more memory. The home app's own light, bphome, is the same
 request to its own gateway, on loopback (Milestone 3, slice S1). The front light asks
 GET /healthz/front on front:8080, which Caddy, alone in the front container since that
-slice, answers itself. The workspace light is
-the project-state exporter's authenticated summary request (project.py), which also
-fills the current-project band. The first-start light is not a container: it reads the
+slice, answers itself. The project-state light is a service container's like the others
+(Milestone 4, slice S8: the exporter runs under its own gateway). The band's authenticated
+summary request (project.py) is one more source, which fills the current-project band and an
+entry of its own that is not a light. The first-start light is not a container: it reads the
 store steps' markers that firststart writes (/state/firststart/<name>.done, plan
 Revision 7 call 5) through bphome's read-only mount of that directory, and is green only
 when every store step this release ships is marked done (plan Revision 8, step A).
 The ollama light (Task 3.5) is not part of the stack: health.py runs the setup form's
 address check on the address setup stored, under a cap of its own.
-Two sources fill no light: metrics-engine's outcomes for the System view's panel
-(outcomes.py) and, in the running app, the Memory panel's (memory.py, Task 2.2).
+Three sources fill no light: the band's (above), metrics-engine's outcomes for the System
+view's panel (outcomes.py) and, in the running app, the Memory panel's (memory.py, Task 2.2).
 
 Each probe keeps its own time limits under the collector's 4 s cap, reads at most
 64 KiB, and returns Results; the collector turns an exception into a red light.
@@ -215,9 +216,9 @@ def qdrant_source(store, host: str = "qdrant", port: int = 6333) -> Source:
 
 # --- service containers, each through its own gateway (plan Revision 8, call 6) --------------
 
-# The lights whose probe is their own code above or in project.py; every other light is a
+# The lights whose probe is their own code above or in health.py; every other light is a
 # service container read through its gateway.
-OWN_PROBES = ("first-start", "postgres", "qdrant", "valkey", "workspace", "front", "ollama")
+OWN_PROBES = ("first-start", "postgres", "qdrant", "valkey", "front", "ollama")
 GATEWAY_HEALTH_PORT = 8099
 # How the gateway's last exit begins when the kernel killed the service for memory (Task 2.11).
 OUT_OF_MEMORY = "out of memory"
@@ -364,19 +365,19 @@ def front_source(store, host: str = FRONT_HEALTH[0], port: int = FRONT_HEALTH[1]
 
 
 def default_sources(store, project, outcomes=None, memory=None) -> list[Source]:
-    """One source per light: the stores', the exporter's and the front door's own probes,
-    the Ollama check on the stored address (health.py), and a gateway source for every
-    other light, each service container by its compose name (the app's own on loopback);
-    then the System view's task-outcomes panel (outcomes.py), which is not a light; with
-    ``memory`` (a MemoryCache), the Memory panel's source too (Task 2.2, M11), which has no
-    light either."""
+    """One source per light: the stores' and the front door's own probes, the Ollama check
+    on the stored address (health.py), and a gateway source for every other light, each
+    service container by its compose name (the app's own on loopback). Then the sources that
+    are no light's: the band's summary request to the exporter (project.py), the System
+    view's task-outcomes panel (outcomes.py) and, with ``memory`` (a MemoryCache), the Memory
+    panel's source (Task 2.2, M11)."""
     from . import health
     from .outcomes import OutcomesCache, outcomes_source
-    from .project import workspace_source
+    from .project import band_source
     outcomes = outcomes if outcomes is not None else OutcomesCache()
     own = {"first-start": firststart_source(),
            "postgres": postgres_source(store), "qdrant": qdrant_source(store),
-           "valkey": valkey_source(store), "workspace": workspace_source(store, project),
+           "valkey": valkey_source(store),
            "front": front_source(store), "ollama": health.ollama_source()}
     assert set(own) == set(OWN_PROBES)
     sources = []
@@ -386,6 +387,7 @@ def default_sources(store, project, outcomes=None, memory=None) -> list[Source]:
         else:
             host, port = gateway_target(spec.name)
             sources.append(gateway_source(store, spec.name, host, port))
+    sources.append(band_source(store, project))
     sources.append(outcomes_source(store, outcomes))
     if memory is not None:
         from .memory import memory_source

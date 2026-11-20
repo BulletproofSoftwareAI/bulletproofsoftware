@@ -181,7 +181,8 @@ def test_memory_dashboard_runs_as_its_user_and_sees_only_its_own_secrets(stack):
     assert read_secret(stack, "bphome", "memory-dashboard-read-token") == \
         read_secret(stack, SERVICE, "read-token")
     assert read_secret(stack, SERVICE, "qdrant-token") != read_secret(stack, "qdrant", "api-key")
-    for container in ("front", "workspace", "event-router", "a2a-gateway", "memory"):
+    for container in ("front", "workspace", "project-state", "event-router", "a2a-gateway",
+                      "memory"):
         proc = stack.exec(container, ["sh", "-c", "test -e /secrets/memory-dashboard"])
         assert proc.returncode != 0, f"{container} mounts memory-dashboard's secrets"
 
