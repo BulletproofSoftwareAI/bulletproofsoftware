@@ -4,15 +4,16 @@
 # build/components/memory-dashboard.sh installs it with pip --require-hashes
 # --only-binary=:all: --no-deps in the builder stage only.
 #
-# Generated 2026-11-17 from memory v1.1.20's packages/dashboard/app/requirements.txt (eight
-# version-only pins, none changed; memory-dashboard.overrides is empty) and their
+# Generated 2026-11-20 from memory v1.1.22's packages/dashboard/app/requirements.txt (eight
+# version-only pins, none changed; memory-dashboard.overrides is empty; v1.1.22 moved
+# python-multipart 0.0.32 to 0.0.33, the only pin that differs from v1.1.20's) and their
 # dependencies on CPython 3.14 (starlette, pydantic, pydantic-core, annotated-types,
 # annotated-doc, typing-extensions, typing-inspection, anyio, idna, certifi, httpcore, h11,
 # click, markupsafe), each at the version event-router, a2a-gateway or bphome already locks:
 #   python3 build/lock_pypi.py pins.txt --cutoff 2026-11-03 \
-#     --record build/components/memory-dashboard.wheels.json --locked-on 2026-11-17
+#     --record build/components/memory-dashboard.wheels.json --locked-on 2026-11-20
 # where pins.txt holds the 22 exact pins. The builder's `pip check` proves the set
-# consistent. The youngest wheel, certifi 2026.10.23, was uploaded on 2026-10-23.
+# consistent. The youngest wheel, python-multipart 0.0.33, was uploaded on 2026-10-31.
 # annotated-doc: aarch64 annotated_doc-0.0.5-py3-none-any.whl; x86_64 annotated_doc-0.0.5-py3-none-any.whl
 annotated-doc==0.0.5 \
     --hash=sha256:117bac03a25ede5df5440e855b32d556049ca169ead221505badf432fed4b101
@@ -64,9 +65,9 @@ pydantic==2.14.1 \
 pydantic-core==2.50.1 \
     --hash=sha256:0036473f5583e6a60e50b8b21651511564277a3f05cc5dab8cf579f552cd5f6c \
     --hash=sha256:42b54c2c90ad348b5e3a85e03e715d572c1fde357ef104cdfe3b03b697a404ea
-# python-multipart: aarch64 python_multipart-0.0.32-py3-none-any.whl; x86_64 python_multipart-0.0.32-py3-none-any.whl
-python-multipart==0.0.32 \
-    --hash=sha256:ff6d3f776f16878c894e52e107296ffc890e913c611b1a4ec6c44e2821fe2e23
+# python-multipart: aarch64 python_multipart-0.0.33-py3-none-any.whl; x86_64 python_multipart-0.0.33-py3-none-any.whl
+python-multipart==0.0.33 \
+    --hash=sha256:8f16c07b36add9da6b2ee87d3efcaf0a45a6de9c3d0a5dd94e9ccf7675a7bc45
 # pyyaml: aarch64 pyyaml-6.0.3-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl; x86_64 pyyaml-6.0.3-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl
 pyyaml==6.0.3 \
     --hash=sha256:501a031947e3a9025ed4405a168e6ef5ae3126c59f90ce0cd6f2bfc477be31b7 \
