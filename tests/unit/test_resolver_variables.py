@@ -93,9 +93,18 @@ PROGRAMS: dict[str, object] = {
     HOME_APP: CLEARS,
     "home/bphome/probes.py": via(HOME_APP, "its sources run in the home app's process"),
     f"{PY}/services/bphome/run": via(GATEWAY, "it execs the home app's launcher"),
-    # workspace
-    f"{WORKSPACE}/bin/healthcheck": LOOPBACK,
+    # workspace (the merge of #38's candidate into Task 4.4): the exporter runs in its own
+    # container, project-state, under the gateway (M4 slice S8), and its check is that
+    # service's data/check (it was the image's bin/healthcheck); the terminal (slice S9) is the
+    # service workspace, and reads no credential.
+    f"{WORKSPACE}/services/project-state/data/check": LOOPBACK,
+    f"{WORKSPACE}/services/project-state/run": via(GATEWAY, "it execs the exporter, which "
+                                                             "sends no credential"),
     f"{WORKSPACE}/libexec/bp-project-state": SENDS_NONE,
+    f"{WORKSPACE}/services/workspace/run": NO_CREDENTIAL,
+    f"{WORKSPACE}/services/workspace/data/check": NO_CREDENTIAL,
+    f"{WORKSPACE}/libexec/bp-claude-seed": NO_CREDENTIAL,
+    "home/bphome/static/terminal.js": NO_CREDENTIAL,
     # Every other program of the walk below (whole-branch review 2, finding 4): classified too, so a new
     # program fails here until someone says how it keeps the variables out.
     "home/bphome/__init__.py": NO_CREDENTIAL,
@@ -301,7 +310,8 @@ def test_the_walk_finds_the_programs_it_should():
     """The walk sees the programs the table started with, so an empty glob cannot pass."""
     walked = set(walked_programs())
     assert {GATEWAY, HOME_APP, f"{INIT}/bin/init", f"{PY}/services/compliance/data/check",
-            f"{NODE}/services/memory/data/check", f"{WORKSPACE}/bin/healthcheck"} <= walked
+            f"{NODE}/services/memory/data/check",
+            f"{WORKSPACE}/services/project-state/data/check"} <= walked
     assert len(walked) >= 60, len(walked)
 
 

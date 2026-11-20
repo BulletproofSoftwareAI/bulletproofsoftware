@@ -1,6 +1,6 @@
 """Governance approvals in the home app (Task 5.2).
 
-The governance plugin's `web` approver (bulletproof-governance-plugin 0.3.7,
+The governance plugin's `web` approver (bulletproof-governance-plugin 0.3.8,
 guards/web_approval.py) runs in the workspace as uid bp. Before an outward-facing tool call
 it writes a request, then waits for a decision:
 

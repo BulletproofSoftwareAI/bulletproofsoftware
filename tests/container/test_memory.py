@@ -34,7 +34,7 @@ import uuid
 
 import pytest
 
-from compose_harness import OLLAMA_STUB_FILE
+from compose_harness import OLLAMA_STUB_FILE, healthz_answer
 from test_home import OLLAMA_LIGHT, wait_light
 from test_lights import with_required_models
 
@@ -188,7 +188,8 @@ def test_memory_and_its_setup_see_only_their_own_secrets(stack):
         read_secret(stack, "memory", "pg-password")
     assert read_secret(stack, "memory-setup", "qdrant-api-key") == \
         read_secret(stack, "qdrant", "api-key") == read_secret(stack, "memory", "qdrant-api-key")
-    for container in ("front", "workspace", "event-router", "a2a-gateway", "memory-dashboard"):
+    for container in ("front", "workspace", "project-state", "event-router", "a2a-gateway",
+                      "memory-dashboard"):
         proc = stack.exec(container, ["sh", "-c", "test -e /secrets/memory"])
         assert proc.returncode != 0, f"{container} mounts memory's secrets"
 
@@ -295,8 +296,12 @@ def test_memory_stays_red_until_a_killed_setup_has_completed(stack):
     reason = "memory: memory-setup has not completed: qdrant: missing collection episodes"
     wait_for(lambda: reason in gateway_health(stack, "/healthz")[1], 90, "memory's red check")
     # The home app collects the lights on its own clock, so its /healthz follows the
-    # gateway's a moment later. From the first 503 on it must never read 200 again.
-    wait_for(lambda: stack.http("/healthz")[0] == 503, 60, "/healthz turning 503")
+    # gateway's a moment later. A whole test stack already answers 503 (the terminal is amber
+    # by design, M4 slice S9), so wait for the exact answer with memory red: waiting for a 503
+    # passed at once on the stale answer (container suite m38-s44). From then on it must
+    # read exactly that, never 200 and never the whole stack's answer.
+    red = healthz_answer(18, ("memory",))
+    wait_for(lambda: stack.http("/healthz") == red, 60, "/healthz naming memory")
 
     stack.compose("start", "memory-setup", check=True)
     time.sleep(0.2)
@@ -308,8 +313,11 @@ def test_memory_stays_red_until_a_killed_setup_has_completed(stack):
                    text=True, timeout=60, check=True)
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
-        status, body = stack.http("/healthz")
-        assert status != 200, body
+        # Memory still red and nothing else changed: 503 naming memory and the terminal (amber
+        # by design). One clause, which fails on 200, on the whole stack's answer
+        # (healthz_answer(18)) and on any other light going red (review 44-m38, Low 3).
+        answer = stack.http("/healthz")
+        assert answer == red, answer[1]
         time.sleep(3)
     assert reason in gateway_health(stack, "/healthz")[1]
 
@@ -318,7 +326,8 @@ def test_memory_stays_red_until_a_killed_setup_has_completed(stack):
              "memory-setup to finish")
     assert inspect(stack, "memory-setup", "{{.State.ExitCode}}") == "0", stack.logs("memory-setup")
     assert "memory-setup: qdrant: set up" in stack.logs("memory-setup")
-    wait_for(lambda: stack.http("/healthz")[0] == 200, 120, "/healthz to be 200 again")
+    wait_for(lambda: stack.http("/healthz") == healthz_answer(18), 120,
+             "/healthz to be the whole stack's answer again")
 
 
 def test_memory_setup_retries_a_store_that_fails_for_a_moment(stack):
@@ -374,10 +383,12 @@ def test_memory_refuses_placeholder(stack):
     assert "placeholder" in stack.logs(SERVICE)
     assert gateway_health(stack, "/healthz")[0] == 503
     # The home app collects the lights on its own clock: its /healthz follows a moment later.
-    wait_for(lambda: stack.http("/healthz")[0] == 503, 60, "/healthz turning 503")
+    # A whole test stack already answers 503 (the terminal is amber by design), so wait for
+    # the exact answer with memory red, not for a 503 (container suite m38-s44).
+    wait_for(lambda: stack.http("/healthz") == healthz_answer(18, ("memory",)), 60,
+             "/healthz naming memory")
     # One line, names only (Milestone 3 spec, open call 10); the reason is on the light.
-    assert stack.http("/healthz") == (503, "healthz: 16 of 17 services healthy; not healthy: "
-                                           "memory\n")
+    assert stack.http("/healthz") == healthz_answer(18, ("memory",))
 
     proc = stack.run("init", ["-c", WRITE_SECRET], entrypoint="sh",
                      stdin=secrets.token_urlsafe(32) + "\n")

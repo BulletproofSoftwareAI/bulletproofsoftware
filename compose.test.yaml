@@ -37,6 +37,11 @@ services:
     pull_policy: never
   ollama-relay:
     pull_policy: never
+  project-state:
+    pull_policy: never
+  # The terminal (slice S9). With claude-install at 0 it starts without Claude Code: its light
+  # is amber, "Claude Code is not installed", and the harness expects exactly that
+  # (tests/container/compose_harness.py, EXPECTED_AMBER).
   workspace:
     pull_policy: never
   # Scaled to 0: no test stack downloads the 316 MiB Claude Code release (spec M4, open call 9,

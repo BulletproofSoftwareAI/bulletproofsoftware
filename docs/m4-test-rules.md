@@ -586,9 +586,9 @@ the command makes it allow.
 - The managed file: `hooks.PreToolUse` with one entry per guard, each `{"type": "command",
   "command": "/usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I -S -B
   /opt/bp/libexec/bp-guard-run <name>", "timeout": 30, "onFailure": "block"}`. In `env`:
-  `PATH=/usr/local/bin:/usr/bin:/bin`, `SHELL=/bin/sh`, and the empty values `LD_PRELOAD`,
-  `LD_LIBRARY_PATH`, `LD_AUDIT`, `BASH_ENV`, `ENV`, `SHELLOPTS`, `PS4`,
-  `CLAUDE_CODE_SHELL_PREFIX`, `CLAUDE_CODE_SHELL`, `PYTHONPATH`. `managed_guards.py verify`
+  `PATH=/usr/local/bin:/usr/bin:/bin`, `SHELL=/bin/sh`, `CLAUDE_CODE_SHELL=/bin/bash` (since
+  2026-11-20, below), and the empty values `LD_PRELOAD`, `LD_LIBRARY_PATH`, `LD_AUDIT`,
+  `BASH_ENV`, `ENV`, `SHELLOPTS`, `PS4`, `CLAUDE_CODE_SHELL_PREFIX`, `PYTHONPATH`. `managed_guards.py verify`
   requires each of these pins (`HOOK_ENV`), so the image build fails without them. The managed
   `PATH` is intentionally `/usr/local/bin:/usr/bin:/bin` for every Claude Code session and
   everything it starts, overriding any PATH compose or bp gives and leaving out the sbin
@@ -602,9 +602,15 @@ the command makes it allow.
     no prefix. If it did not, every hook and Bash call would fail to start, which
     `"onFailure": "block"` turns into a refusal (closed, and visible at G1).
   - `CLAUDE_CODE_SHELL` chooses the Bash tool's shell. A value that is not a working bash or zsh
-    path is ignored, falling back to auto-detection, so empty is documented as safe. The hooks
-    page says shell-form hooks run with `sh -c` on Linux, so it should not reach hooks at all.
-    Pinned empty anyway, so that if it does, a lower file cannot choose the hook's shell.
+    path is ignored, falling back to auto-detection. It was pinned empty; since 2026-11-20 it is
+    pinned to `/bin/bash` (bash 5.3, `build/wolfi-workspace.lock`,
+    `test_the_bash_tools_shell_is_the_images_bash`). Why: governance's secret-output rewrite
+    needs bash or zsh (governance 0.3.9 states a POSIX sh is not supported, and container suite
+    m38-s44 showed /bin/sh here is busybox ash), so the Bash tool's shell must not rest on
+    auto-detection. The hooks page says shell-form hooks run with `sh -c` on Linux, so it should
+    not reach hooks; if it does, it names the image's own bash, and a lower file still cannot
+    choose the hook's shell. Unverified until Task 4.6 row G8 (it needs a signed-in Claude Code
+    making a model call, which no container test can do): that the Bash tool runs `/bin/bash`.
   - `SHELL`: used by the Bash tool's auto-detection (bash or zsh only, otherwise a search for
     zsh then bash). The docs do not say an empty value is safe, so it is pinned to `/bin/sh`,
     which busybox provides (`build/wolfi-workspace.lock`,
@@ -940,6 +946,489 @@ besides.
   route exists. Fixed below ("The offline probe").
 - `test_plugin_install_offline`, `test_six_plugins_installed`,
   `test_plugin_tamper_and_reinstall_experiment`: `bp-claude-plugins` stops at "listing the
+  marketplaces printed no JSON list". Claude Code 2.1.317's marketplace listing does not print
+  what S5 expected (S0 facts: NOT DOCUMENTED). This is a product finding for S5's owner, and
+  what it printed has not been captured yet.
+
+## Merge of Milestone 3 (main 6aedca1) into the S6 head (lane 4, 2026-11-18)
+
+Lane 4 (Tasks 4.4, 4.5 and the tests of 4.9) builds on Milestone 3's login, so main was merged
+into `task/4.8-managed-guards` at af4aff8 before any terminal work. Milestone 3 split the front
+door in two containers (front, Caddy alone; bphome, the home app, a `-python-services` service
+that also joins `edge` for the setup form's Ollama check). Every conflict was both sides adding
+to the same list; each was resolved as the union. Where the two milestones' rules met, the rule
+below changed, and nothing else did.
+
+| Rule | Milestone 4 head | Main | After the merge | Why |
+|---|---|---|---|---|
+| `REACH["egress"]`, compose `BP_GATEWAY_ALLOW` of egress | `front, workspace, claude-install` | no egress | `bphome, workspace, claude-install` | front was on the list only because the home app's light reads the gateway's `:8099` and the home app ran in front's container. The home app is bphome now, and Caddy relays nothing to egress, so front is taken off: narrower than either side. bphome has its own route out on `edge` already (Task 3.3), so the relay gives it nothing new. |
+| `OUTSIDE` (`outside_access_violations`, `test_only_egress_and_front_join_a_network_with_outside_access`) | `edge` holds front and egress | bphome joins `edge` (Task 3.3; `test_stores_only_on_internal_network`) | `edge` holds front, bphome and egress, exactly | Both rules stand: the front door is two containers. Still exact, so a fourth member fails. |
+| `SERVICES`, `ONE_SHOT`, `SERVICE_UIDS`, `LOOPBACK_PORTS`, `SERVICE_NETWORKS`, `DEPENDS`, `VOLUMES`, `RULES`, `MUTANTS`, `SERVICES` of `test_compose_golden.py`, the image's services table | each side's additions | each side's additions | the union | `front` waits for init and a healthy bphome (main's row); main's `bphome-state-root` mutant replaces the head's `front-state-root`, which named the same mount before the split. |
+| egress-proxy `STACK_NAMES`; `home/bphome/ollama.py` `STACK_NAMES` | without bphome; (file absent) | (file absent); without egress and claude-install | every compose service in both | Each list's own test requires every compose service (`test_stack_names_are_compose_services`, `test_stack_names_are_the_compose_services`). |
+| `tests/unit/test_bphome.py::test_every_service_has_a_light` | every exempt one-shot is waited for, except `UNWAITED_ONE_SHOTS` | every container waits for init | both: every container but egress waits for init (egress waits for nothing, `DEPENDS`); nothing waits for claude-install | main dropped the wait for firststart (Task 3.1), so "waited for" now holds for init only, through the all-containers line. |
+| Light counts (`test_bphome*.py`, `tests/container/test_home.py`, `test_event_router.py`, `test_a2a_gateway.py`, `test_first_start.py`, `test_gate.py`) | 9 with egress | 9 of the stack with bphome, 10 on the page with Ollama | 10 of the stack (`/healthz`), 11 on the page | One light per long-running container; Ollama is outside the stack and not counted by `/healthz`. |
+| `tests/unit/test_bphome_egress.py` | `/healthz` carries the red light's reason | `/healthz` is one line of names (Milestone 3 spec, open call 10) | main's form; the reason is asserted on the System page | `/healthz` is open, so it gives no reason. |
+| `tests/container/test_workspace_egress.py` | the health and relay probes run in `front` | front has no Python and is not a caller | they run in `bphome` | The caller moved. Not run by this merge's author before the commit; the single file runs when the suite lock is free. |
+| The goldens | | | regenerated with `regen.py --i-reviewed-the-diff`: main's goldens plus egress, claude-install, the networks `agent` and `install`, the `claude-code` volume and init's mount of it | Same commit as the merge. |
+## Slice S7: Task 4.3, the seed settings (2026-11-18)
+
+Open calls relied on: 10 (a) only what ships (no compliance, memory or MCP entry), N4 (a) the
+plugin tier is advisory (the seed is bp's own file and bp may change every value in it; nothing
+that enforces a control lives there), N7 (a) no event-router token, N15 (a) the judge goes
+through front's relay, so its entry waits for #31.
+
+What it adds: `images/workspace/rootfs/opt/bp/libexec/bp-claude-seed` (stdlib, constant source
+and target, no argument, no variable read), the seed
+`images/workspace/rootfs/opt/bp/claude-seed/settings.json`, and a build step after
+`COPY rootfs/ /` that makes the seed root 0644 and the program root 0755, checks both with
+`stat`, and loads the program to read the image's seed with its own reader.
+
+**Who runs it and when.** bp, uid 7400, at every start of the terminal: after the Claude Code
+version check, before `bp-claude-plugins` and ttyd (the spec's `run`, Task 4.4). It runs before
+the plugins because governance does not move an existing data directory (its README.md:66-72).
+The uid check is the program's own: any other uid exits 2. **Not wired yet:** nothing in this
+branch starts bp. The workspace container is still the exporter (uid 7300, `ENTRYPOINT
+bp-project-state`), and there is no `services/workspace/run` and no `claude-config` volume.
+Slice S9 wires it into `run` before ttyd.
+
+### The merge rules
+
+1. A key absent from bp's `/data/claude/settings.json` is added, at any depth (objects on both
+   sides merge by key). An empty object is present and gains absent keys inside it.
+2. A key present in bp's file is never changed, at any depth, whatever its value or type: null,
+   false, `""` and `[]` are values. A list belongs to bp whole, except:
+3. a hooks list (top-level `hooks`, then `<event>`) gains a seed entry only when no entry of bp's
+   list has the same command. The entry is appended after bp's entries and holds only the
+   commands bp's list lacks. A `hooks` or `<event>` value of another shape is bp's and is left
+   alone. Only the top-level `hooks` key gets this rule.
+4. **A seed key bp deleted comes back at the next start, because it is absent.** The program
+   cannot tell a deleted key from one that was never there. To keep a seed value away, set the
+   key to a value of your own. The spec words this as "a user-deleted key stays deleted only if
+   the user set it to a value". That is the same rule, and the tests pin it.
+5. Nothing to add: nothing is written. The file keeps its bytes, inode, mode and mtime, even if
+   its mode is not 0600 (the program does not chmod a file it does not write).
+6. A write: a new temp file in the same directory, `.settings.json.bp-claude-seed.<16 hex>.tmp`,
+   `O_CREAT|O_EXCL|O_NOFOLLOW`, mode 0600 whatever the umask. It is written, fsynced and renamed
+   onto the target, then the directory is fsynced. The target is never opened for writing. A
+   run holds an exclusive `flock` on the directory from before its cleanup until it ends; a
+   second run that finds the lock held is refused (exit 1, the target untouched). So a temp file
+   that a killed run left (exact name, a regular file of bp's) is removed at the next start, and
+   a running start's never is. If the target changed between the read and the rename (device,
+   inode, mode, size, mtime or ctime), the temp file is removed, the target is left to the other
+   writer, and the exit is 1. Strings keep their text: a lone surrogate escape (`"\ud800"`) is
+   written back as the same escape, and every other character as UTF-8. If a step after the
+   rename fails (the directory's fsync, or the stdout line itself), the exit is 1 with one
+   stderr line that says the file WAS written and what was added.
+7. Refused with exit 1 and one stderr line, the target untouched: a symbolic link (also a
+   dangling one), a directory, a FIFO (opened non-blocking) or any other file that is not
+   regular. Also refused: invalid JSON as Claude Code's parser would read it (empty, truncated,
+   a trailing comma, comments, a byte-order mark, invalid UTF-8, two values, `NaN`, `Infinity`,
+   a number beyond a double, integers included: from `2**1024 - 2**970`, which a double rounds
+   to Infinity), plus a duplicate key (a rewrite would lose one); a top level that is not an
+   object; more than 1 MiB; an unreadable file; nesting deeper than 32 levels; a rewrite over
+   4 MiB; a directory that is a link, is missing (it is not created), is not bp's, is writable
+   by group or others, or has any 0o007 bit (it holds bp's whole Claude Code configuration).
+   A file holding an integer `-0` (minus zero to Claude Code's parser, 0 to Python) is refused
+   when it needs a write, because the write would make it `0`; with nothing to add it is not
+   written and not refused.
+8. Exit 2, with nothing read or written in bp's directory: an argument, another uid, or a
+   damaged seed (a link, not regular, not root's, writable by group or others, not JSON, not an
+   object, or hooks not in Claude Code's shape).
+
+### What the seed holds, and where each key comes from
+
+The plugin sources were read at their `components.lock` commits, staged in
+`wt/m4s6/.build/components/`: context-guard `fa35b396` (v3.8.3) and governance `bb6a65dc`
+(v0.3.6). Nothing was copied from them.
+
+| Key | Value | Source |
+|---|---|---|
+| `statusLine` | `{"type": "command", "command": "/opt/bp/claude-seed/marketplace/plugins/context-guard/scripts/statusline.sh"}` | context-guard `docs/INSTALL.md:45-58` (the shape, in `$CLAUDE_CONFIG_DIR/settings.json`); Anthropic's settings reference, `statusLine` (an object with `type` `"command"` and a `command` string, any settings file; the S0 copy). The path is the seed's own copy: a relative-path plugin of a local-directory marketplace loads in place (S0 facts, claim 4; the `bp-claude-plugins` docstring, S5). |
+| `env` | object of string to string | S0 facts, claim 2 (the shape) and claim 12 (settings `env` reaches every subprocess Claude Code starts). |
+| `env.CONTEXT_GUARD_STATE_DIR` | `/data/claude/context-guard/state` | context-guard `docs/CONFIGURATION.md:10`, `hooks/state_dir.sh:13-26` (the override, and its default `${CLAUDE_CONFIG_DIR}/context-guard/state`, made explicit). |
+| `env.GOVERNANCE_DATA_DIR` | `/data/claude/governance` | governance `docs/CONFIGURATION.md:26` and `:72`, `hooks/lib/data-dir.sh:12-13`, `governance/lib/paths.py:122-124` (first match wins). The name is governance's own fallback, `${CLAUDE_CONFIG_DIR}/governance` (`paths.py:18`, `data-dir.sh:28`). `README.md:66-72` says to set it outside `plugins/data/` before the first session, because an uninstall deletes that directory. |
+
+### Left out, and why (open)
+
+- validation-gate's judge (`http://front:11434` and its model) waits for the relay (#31). In the
+  spec it is validation-gate's `config.json`, not a key of `settings.json`, so it may need a
+  second target. Decide that with #31.
+- Compliance's and memory's hooks and MCP servers belong to S11 and S12. S7 adds no MCP server.
+  context-guard's own `context-budget` server stays blocked by the empty `allowedMcpServers`
+  (S4's note).
+- `GOVERNANCE_APPROVAL_DIR`, `GOVERNANCE_OBSERVED_LOG` and `GOVERNANCE_PENDING_DIR` default to
+  paths under `~/.claude/state` (governance `docs/CONFIGURATION.md:97-102`). That is `/home/bp`,
+  the workspace-home volume of S9 (N16), not `/data/claude`. The approval gate's launcher takes
+  "NOTHING" from the environment for its interpreter (`hooks/approval_gate_run.sh:8-12`).
+  Whether a seeded variable reaches the gate is not verified, so none is seeded.
+- `GOVERNANCE_PYTHON` is never seeded (S5: the link `/usr/local/governance-venv`; S6: the guards
+  read nothing). `statusLine.padding` and `refreshInterval`: no plugin source asks for them.
+- The status line cannot run until S9: `statusline.sh` is `#!/bin/bash` and forks `jq`
+  (`scripts/statusline.sh:1-5, 18`), and the image has neither yet.
+
+### Decisions the owner may want to overrule
+
+- The status line runs the root-owned seed copy, not the plugin-cache path that context-guard's
+  INSTALL.md suggests (`:61-64`). A plugin loaded in place has no cache copy, and bp cannot
+  change the seed. If S5's live test finds that Claude Code copies the plugin instead, the seed
+  path still works and is the same locked version.
+- `GOVERNANCE_DATA_DIR` is set, so governance's audit trail is not in `plugins/data/`, where an
+  uninstall would delete it. The directory also holds governance's `audit.token`
+  (`docs/CONFIGURATION.md:44`), so a variable chooses where governance keeps that file. It is a
+  directory bp owns either way, not a host, port, URL, interpreter or script, so the ruling is
+  not touched.
+- A duplicate key is refused, not read last-wins. An unchanged file is not chmodded. A change
+  during the merge aborts instead of retrying. The caps are 1 MiB in, 32 levels and 4 MiB out.
+
+### Rules changed
+
+| Rule | Before | After | Why |
+|---|---|---|---|
+| `tests/unit/test_managed_settings.py::test_nothing_else_in_the_image_defines_claude_code_settings` | no file named `settings.json` anywhere in the rootfs | the same, except exactly `/opt/bp/claude-seed/settings.json` by full path, which must exist | Foreseen by S4 (its "What later slices must change"). Claude Code never reads that path (S0 facts, claim 11), and `test_seed_sets_nothing_the_managed_file_owns` checks its content. The image build's own search (`/home`, `/root`, `/data`, `/work`) is unchanged and does not reach `/opt`. |
+| `tests/container/test_workspace_plugins.py::test_seed_in_the_image_is_roots_read_only_and_the_lock` | every regular file under `/opt/bp/claude-seed` except `manifest.json` equals the manifest | `settings.json` is also excepted, and must be a regular file there | The seed settings are not a plugin file. That test's root-ownership, no-link and no-write checks still cover it, and `test_workspace_settings.py` checks its bytes. |
+
+### Added
+
+- `tests/unit/test_claude_seed.py` (118 tests). The merge: each rule at several depths and value
+  types; the hooks rule (an absent event, the same command under another matcher, partial
+  entries, odd shapes, only the top-level `hooks`); the deleted-key rule; idempotence (bytes,
+  inode, mode, mtime); 0600 whatever the umask. The write: every open and rename traced (only
+  the temp is written, then one rename, then fsyncs of the file and the directory); a real
+  process killed before its rename leaves the target whole and one complete 0600 temp, which the
+  next start removes; stale temps (only the exact pattern, only regular files); a concurrent
+  change. Every refusal of rules 7 and 8. The program reads no environment, starts no
+  subprocess and uses the stdlib only, and a hostile environment changes nothing. The shipped
+  seed: its exact content, the status line's path (absolute, no shell syntax, in the seed's
+  context-guard), the data directories under `/data/claude`. `test_seed_settings_hold_no_secret_value`
+  and `test_seed_sets_nothing_the_managed_file_owns` (the managed top-level keys except `env` and
+  `hooks`, every pinned `env` name, the managed hook commands, and a list of weakening keys at
+  any depth) each run against planted seeds too, so neither can pass vacuously. The build step.
+- `tests/container/test_workspace_settings.py` (not run by this slice's builder; needs no Claude
+  Code and no sign-in): the image's seed and program, and context-guard's sensor root's and
+  runnable by bp; `test_statusline_configured_after_a_start`; `test_user_values_survive_a_restart`
+  (a start is a throwaway container as bp on a test volume at `/data/claude`, 7400 0700, and a
+  restart is the next one); a link refused; uids 7300 and 7401 refused.
+
+### Review 1 fixes (round 2, 2026-11-19)
+
+Nine Lows from `installer/review-m4s7-claude1.out`, tests first (`a6aea3e`: 140 offline tests, 16 failed against
+`6e6aabc`'s program), then the program.
+
+| Low | Fix | Choice and why |
+|---|---|---|
+| 1 | `encode()`: `ensure_ascii=False`, then UTF-8 with `backslashreplace` | Not `ensure_ascii=True`: that would rewrite every non-ASCII character the user wrote as an escape. A lone surrogate can only have come in as an escape (raw, it is invalid UTF-8 and refused), and `backslashreplace` writes it back as exactly that escape. |
+| 2 | `float(int)` overflow is out of range; `parse_int` reads `-0` as `NegativeZero` | Python's int-to-float rounding and JavaScript's agree on the threshold (checked with node). `-0` is refused at a write, not kept: json cannot write `-0` back, and refusing keeps the user's value as written. With nothing to add, no refusal. |
+| 3 | `Written`: the directory fsync and the stdout line after the rename | Exit stays 1. After a stdout failure, stdout's descriptor goes to `/dev/null`, so the interpreter's flush at exit adds no second line. |
+| 4 | `flock(LOCK_EX \| LOCK_NB)` on the checked directory fd, before the cleanup | Exact, needs no clock. A second run is refused rather than waiting, so a start cannot hang. Adds `fcntl` (stdlib) to `test_the_program_reads_no_environment_and_runs_nothing`'s import list. |
+| 5 | The directory is refused with any 0o007 bit | Rather than a warning about the target: the directory guards every file in `claude-config`, credentials included; a warning on exit 0 lights nothing; the `claude-config` row S9 adds to volume-owners is `7400 7400 0700`, so a correct stack never trips it. No file's mode is changed. |
+| 6 | `identity()` adds `st_ctime_ns` | |
+| 7 | The FIFO test runs as a real process, `timeout=10` | Same asserts. |
+| 8 | `COMMAND_KEY` (a `command` key, or one ending in Helper, Refresh or Export): every such value in the seed is an absolute, normalised, shell-free path under `/opt/bp/`; the container test checks each is root's | No name was added to `NEVER_KEYS`: Claude Code 2.1.317 is not in the image (the installer downloads it) and is not an npm package, so no local source of the pinned release exists to confirm one. |
+| 9 | The link test's target is `/data/claude/elsewhere.json` on the test volume | Its bytes, inode, mode and mtime are compared before and after. |
+
+The merge of main (`b9e5afe`) brought `tests/unit/test_resolver_variables.py`, whose table must
+classify every program of the images. `bp-claude-seed` joins it as `NO_CREDENTIAL` (the
+table's own scan finds no credential in its code; it opens no connection), beside
+`bp-claude-plugins`. Nothing else in that test changed.
+
+### What later slices must change
+
+- S9 (terminal): run `bp-claude-seed` in `services/workspace/run` before `bp-claude-plugins` and
+  ttyd, with the `claude-config` volume (volume-owners `7400 7400 0700`) at `/data/claude`. Show
+  its stderr line on the light when it exits non-zero. Ship bash and jq. Point
+  `test_workspace_settings.py` at the real service, restarting the service for the restart test.
+- When #31 lands: the judge entry, read from validation-gate's own files at its locked commit.
+- S10, S11, S12: token file paths only, never a value; hooks go through rule 3. Extend
+  `EXPECTED_SEED` in `test_claude_seed.py`, and keep `test_seed_sets_nothing_the_managed_file_owns`.
+
+### Seen failing before the code (S7)
+
+At `6413862`, against `dc9f7b8`: 7 failed and 107 errors, and none passed (no program, no seed).
+One test changed after that commit. The invalid-JSON list had a case of 100 000 nested lists,
+which Python 3.14 reads and writes back, so it is valid JSON. Python writes it back indented,
+though, and that output grows with the square of the depth. So the code commit adds the depth
+and size caps, with three tests: 33, 1 000 and 100 000 levels refused, 32 merged, and a rewrite
+over the cap refused. No image was built and no container was run for this slice.
+
+## Slice S8: the exporter under the gateway in project-state (lane 4, 2026-11-18)
+
+Open call relied on: N1 (a). The compose service `workspace` becomes the terminal in S9; the
+project-state exporter moves under `stack-gateway` into its own container, `project-state`.
+
+What it adds:
+
+- The compose service `project-state`: the `-workspace` image, `user: "7300:7300"`,
+  `group_add: ["7006"]`, `init: true`, `tmpfs: [/tmp]`, network `work` only, `/work` and
+  `/secrets/project-state` read-only, waiting for init. Its environment is exactly
+  `BP_SERVICE: project-state`, `BP_GATEWAY_FORWARD: "8180:8300"`, `BP_GATEWAY_ALLOW: "bphome"`.
+  It carries the `-workspace` image's `build:` key; `claude-install` runs the same image.
+- **There is no service named `workspace` after this slice.** S9 adds the terminal under that
+  name. A development stack started earlier keeps the old container until
+  `--remove-orphans` (README).
+- `images/workspace/rootfs/opt/bp/services/project-state/{run,data/check,data/probe}`, in the
+  `-python-services` image's form. The image's entrypoint is `/opt/bp/libexec/stack-gateway`,
+  and `/opt/bp/bin/healthcheck` is the gateway's own file, through `bpgateway` (S3 foresaw
+  this). The exporter's old `rootfs/opt/bp/bin/healthcheck` is gone: its logic is `data/check`.
+- The exporter binds `127.0.0.1:8300` (the constant `LISTEN`). `BP_STATE_ALLOW`, the method
+  `Exporter.allowed` and every name lookup are removed: the gateway's list is the one allow
+  list. The token check is unchanged.
+- bphome: the light `workspace` ("Workspace") is now `project-state` ("Project state"), a
+  gateway light like the others, read from `project-state:8099`. The band asks
+  `project-state:8180` and keeps its outcome under a collector entry of its own,
+  `project-band`, which is not a light. Counts are unchanged: 10 of the stack, 11 on the page.
+- `STACK_NAMES` in `images/python-services/rootfs/opt/bp/libexec/egress-proxy` and in
+  `home/bphome/ollama.py`: `workspace` out, `project-state` in (both are pinned equal to
+  compose's services).
+
+### Decisions the owner or the conductor may want to overrule
+
+- **The relay probe is the exporter's own refusal.** The gateway's probe is a GET without a
+  credential, and the brief keeps the token check on every request, so no open health path
+  was added. `data/probe` declares `path /v1/summary`, `status 401`,
+  `contains bp-project-state: token refused`, as egress's probe declares its 405. For that
+  marker the 401's body changed from `token refused` to `bp-project-state: token refused`.
+  No caller reads the body (bphome reads the status).
+- **A request with no `Authorization` header is refused and not logged.** The relay probe is
+  such a request at every verdict (Docker's check and bphome's light, each every 10 s), so
+  logging it would write about 12 lines a minute for the life of the container. A wrong token
+  is still logged (`bp-project-state: refused a request: wrong token`). The peer address left
+  the log line: every peer is now the container's own loopback.
+- **Two entries, so the light and the band can disagree.** The light is the container's
+  verdict (the exporter reads `/work` with its own token file). The band's request uses
+  bphome's copy of the token. If the two copies differ, the light is green, the band says
+  "Refused" with the token fix line, and `/healthz` stays 200, because it counts lights.
+  Before S8 the same case turned the light red. The band's reasons now start `project-band:`.
+- **`data/check` keeps the exporter's token-file variable and gains
+  `BP_CHECK_REQUEST_TIMEOUT`** (default 3 s, under the gateway's 4 s cap; the other checks use
+  1.5 s, but this answer is a fresh read of `/work`). Compose sets neither, and the rule below
+  refuses any variable but the gateway's three. Neither names a host, port, URL, interpreter
+  or script: `ENDPOINT` is a constant.
+- **egress's allow list still names `workspace`** (`BP_GATEWAY_ALLOW:
+  "bphome,workspace,claude-install"`), though no such service exists until S9. Removing it
+  would change S2's and S4's rules for one slice. Until S9 the name resolves to nothing on
+  egress's internal networks; egress also joins `edge`, where Docker's resolver may forward an
+  unknown name to the host's resolver. Not measured here.
+- **The image's default `USER` stays `7300:7300`**: `test_final_user_is_the_compose_user`
+  ties it to the service that carries the `build:` key, which is `project-state`.
+## Terminal tools pinned (lane 4, 2026-11-18)
+
+Task 4.4's build inputs, before the terminal itself (slice S9): the pinned third-party pieces
+the browser terminal needs, and their tests. Nothing here starts a process, adds a compose
+service, a port, a volume or a route; `compose.yaml`, its tests and goldens, `home/bphome/*.py`
+and the workspace image's `USER`, `ENTRYPOINT` and gateway `COPY` lines are untouched (slice S8
+is moving the exporter at the same time).
+
+Open calls relied on: N12 (b) ttyd's release binary through `fetch_verified.py` (Wolfi packages
+none, measured); N11 as the lane decided it, not the spec's (a): the Terminal page's screen is
+xterm.js in the home app's static files, because the browser must never get a page from the
+workspace container.
+
+What it adds:
+
+- `build/wolfi-workspace.lock`: bash, tmux, git, jq and the 17 packages they need, cooled under
+  the unchanged cutoff, no existing pin changed.
+- `build/third-party.lock`: `ttyd` 1.7.7, `xterm` 6.0.0, `xterm-addon-fit` 0.11.0.
+- `build/fetch_verified.py`: one non-archive file, the ttyd binary, and two more npm packages.
+- `images/workspace/Dockerfile`: the builder stage `ttyd`, `/opt/bp/libexec/ttyd` (root 0755)
+  and a build check of its version and of the four tools.
+- `images/python-services/Dockerfile`: `static/xterm/{xterm.js,xterm.css,addon-fit.js}` in the
+  home app, served at `/static/xterm/...`, and both MIT licences.
+
+**Where the measured facts are.** `docs/base-images.md`, "ttyd (Task 4.4, 2026-11-18)": the pin,
+the start on Wolfi as a non-root uid on a read-only root, each option's measured behaviour, the
+HTTP answers, the origin check, the WebSocket protocol; "The terminal's apk packages": the 21
+pins, how each was chosen and proven on both architectures, the git and libcurl choices; and
+"xterm.js for the Terminal page": versions, members, served paths.
+
+### Decisions the owner may want to overrule
+
+- **libldap-2.7 and cyrus-sasl-mit-libs, not apk's defaults** (libldap-2.6, the Heimdal SASL
+  build). The defaults would add OpenSSL 3.6 beside the OpenSSL 4 the runtime pins, and a second
+  Kerberos (`heimdal-libs`, `lmdb`). The chosen pair gives 21 added packages instead of 25 and
+  one TLS library.
+- **git brings libcurl and its libraries** (Kerberos, LDAP, IDN, PSL, HTTP/2 and 3): 16 of the
+  21 packages are git's. Wolfi has no git without them. The alternative is no git in release one.
+- **A third stage in the workspace image** for ttyd, not a step in the `plugins` stage: the
+  fetch does not depend on the staged components, and the stage holds nothing else.
+- **The ttyd binary's file name and mode are constants of the fetcher** (`ttyd`, 0755), and its
+  URL rule names the one project. A second release binary would need a second rule, on purpose.
+- **xterm.js 6.0.0** is the newest release that is not a pre-release (5.5.0, of 2024-04-05, is
+  the one before it). Whether 6.0.0 runs under the home app's content security policy, and
+  whether it speaks to ttyd 1.7.7 without surprises, is not verified (see base-images.md): no
+  browser ran it. S9 measures both.
+
+### Rules changed
+
+| Rule | Before | After | Why |
+|---|---|---|---|
+| `SERVICES` in `test_compose_config.py` and `test_compose_golden.py`; the golden's build-context map | `workspace` | `project-state` | The rename. Both goldens regenerated: `workspace` out; `project-state` in with `init: true` and the gateway's three variables, everything else as `workspace` had it. |
+| `ROLE_BUILDER["workspace"]`; `test_each_role_image_is_built_by_one_container_and_shared_by_the_rest`; `test_the_workspace_image_takes_the_gateway_from_python_services`; `claude_install_violations` | the `-workspace` image is built by, and compared with, `workspace` | by `project-state`; the image's containers are `{project-state, claude-install}` | The `build:` key moved with the exporter. `claude-install` keeps the same image variable. |
+| `SECRET_DIRS` | `"workspace": "project-state"` | `"project-state": "project-state"` | Same directory, same group 7006, one read-only subpath mount; the service now has the directory's name. |
+| `test_stores_only_on_internal_network` | `workspace` joins exactly `work` | `project-state` joins exactly `work` | Same rule, new name. No branch for `workspace` is left. |
+| `test_work_network_joins_only_bphome_and_workspace` | members `{bphome, workspace}` | renamed `..._and_project_state`; members `{bphome, project-state}` | Same rule. |
+| `test_the_exporter_allows_only_bphome` | `workspace`'s environment is exactly `{BP_STATE_ALLOW: bphome}` | replaced by `test_the_exporter_runs_under_the_gateway_with_only_the_gateway_s_settings` and the rule `project_state_violations` | Stricter. The one caller is still bphome, now in the gateway's list; the environment is still pinned exactly; and the rule also pins user, group, mounts, network, init, tmpfs, the image's entrypoint and check, and the absence of every key that could move a name or an address. The test also searches compose, the image's rootfs, bphome and every test for the old variable. |
+| `test_work_is_read_only_and_never_reaches_front`; `test_volume_owners_match_each_writer` (the `work` branch); `test_the_exporter_token_is_generated_once_and_copied_to_bphome`; `DEPENDS` | name `workspace` | name `project-state` | Same rules: `/work` read-only in the exporter only, its reader's group is the volume's, user 7300 with group 7006, waits for init alone. |
+| Mutants `workspace-health-cmd-true`, `workspace-joins-agent`, `workspace-joins-install` | anchored on the `workspace` block | renamed `project-state-...`, anchored on the new block | Same mutations, same rules (`health`, `outside`). |
+| `tests/unit/test_dockerfiles.py::test_role_ships_an_executable_healthcheck` | every role has `rootfs/opt/bp/bin/healthcheck` | `-workspace` has none in its rootfs and exactly one `COPY --from=bpgateway opt/bp/bin/healthcheck /opt/bp/bin/healthcheck`; the file checked is the `-python-services` one; every other role has its own and no such COPY | One source for the gateway's files (spec M4, section 1.2). |
+| `tests/unit/test_workspace_image.py::test_the_gateway_comes_from_python_services_through_bpgateway` | three files through `bpgateway`, not the healthcheck; the rootfs has its own | four files, the healthcheck included, all copied before `COPY rootfs/ /`; the rootfs has none of them | S3's "What later slices must change". |
+| `tests/unit/test_workspace_image.py::test_the_process_is_still_the_exporter` | `ENTRYPOINT ["/opt/bp/libexec/bp-project-state"]` | renamed `test_the_entrypoint_is_the_gateway_as_the_exporter_s_user`: the gateway, `CMD []`, `USER 7300:7300`, no `ENV BP_*` | Plan Revision 8. |
+| `tests/unit/test_project_state.py::test_the_allow_list_accepts_loopback_and_front_only`, `::test_a_refused_peer_gets_no_answer` | the exporter's own peer list | removed; `test_the_exporter_keeps_no_allow_list_of_its_own` in their place | The list is the gateway's, tested in `test_python_services_runtime.py::test_allow_list_accepts_loopback_and_resolved_names_only` and pinned to bphome by the compose rule. The container test still sees a stranger on `work` get no answer. |
+| `tests/unit/test_project_state.py`: `SHIPPED_LISTEN`, the exporter's variables, the health check tests | `0.0.0.0:8300`; three variables; `bin/healthcheck` printing `healthcheck: ...` | `127.0.0.1:8300`; two variables (root and token file); `services/project-state/data/check` printing `project-state: ...`, and its variables are the token file and `BP_CHECK_REQUEST_TIMEOUT` | The move. The fixed-endpoint test now tries four variables, not one. |
+| `tests/unit/test_project_state.py::test_the_summary_needs_the_token` | 401 with any body that does not hold the run | 401 with exactly `bp-project-state: token refused` | The probe's marker. |
+| `tests/unit/test_secret_file_rule.py` (two tests) | run `bin/healthcheck`; prefix `healthcheck:` | run `services/project-state/data/check`; prefix `project-state:` | The same reader rules on the same code, at its new path. |
+| `tests/unit/test_bphome.py`: `OWN_PROBES`, `test_default_sources_cover_every_light`, `test_panel_isolated_when_source_down`, `fake_sources` | `workspace` is a probe of the app's own; the sources cover exactly the lights | `project-state` is a gateway light; the sources cover the lights plus `project-band`, which must not be a light | The light is the gateway's verdict; the band needs its own entry. |
+| `tests/unit/test_bphome_band.py` | `workspace_source` asks `workspace:8300`; reasons start `workspace:`; fix line names `workspace` | `band_source` asks `project-state:8180`; reasons start `project-band:`; fix lines name `project-state`; the token-refused case leaves the light green | As above. |
+| `tests/build/test_check_images_lock.py::test_the_variables_match_compose_yaml` | the python-services block ends at `workspace:` | at `project-state:` | The next service's name. |
+
+### Added
+
+- `project_state_violations` in `RULES`, with 27 mutants: an extra variable (three kinds,
+  the old allow variable among them), the allow list widened or dropped, the relay moved,
+  another service named, a second network (internal, edge), a network alias, a published
+  port, `/work` or the secrets mount read-write, the whole secrets volume, a second secrets
+  directory, the `claude-code` volume, another user, a second group, the exporter as
+  entrypoint, a command, a host entry, no Docker init, an exec `/tmp`, another check, the
+  check disabled, a wait for bphome. One more mutant under `outside` (joins `edge`).
+- `tests/unit/test_project_state.py`: the service directory's form; the probe read with the
+  gateway's parser and answered by the real exporter; the check's four outcomes;
+  `test_a_wrong_token_is_logged_and_a_request_without_one_is_not`; and
+  `test_the_gateway_carries_the_exporter`, which starts the real `stack-gateway` with the
+  real exporter as its child (copies whose one address line names a free port) and reads the
+  verdict, the relay with and without the token, and red on every surface once the token
+  file is gone.
+- `tests/unit/test_workspace_image.py::test_the_build_checks_every_service_directory`.
+- Container tests, written and **not run** (this builder held no container slot):
+  `test_project_band.py` asks the relay, checks that `project-state:8300` is refused from
+  outside the container, that the gateway's health answers bphome, the process tree and the
+  container's environment; `test_images.py::test_workspace_healthcheck_fails_closed` covers
+  `data/check`, the gateway's healthcheck (same bytes as `-python-services`) and a gateway
+  without a service; `test_secrets.py` tries user `bp` in `project-state` too. Every other
+  test that named or exec'd in `workspace` names `project-state`.
+
+### Measured, not by a test
+
+One throwaway container (`bp-lane4-probe-s8-exporter`, `--rm`, network none, image
+`...-workspace:lane4`, with this slice's exporter, service directory and the gateway's
+healthcheck mounted read-only over it, as 7300): the Dockerfile's service check passes; the
+gateway refuses to start without `BP_SERVICE` (exit 2); with it, `healthcheck` answers
+`healthcheck: ok: project-state stack-gateway` after the 5 s settle; the listeners are
+`0.0.0.0:8180`, `0.0.0.0:8099` and `127.0.0.1:8300`; relay and exporter answer 200 with the
+token and 401 without or with a wrong one; `/healthz/services` is green with the check's
+line; with the token file removed the check is red with the reason; SIGTERM ends the gateway
+with exit 0. The image itself was not rebuilt.
+
+### What later slices must change
+
+- S9 (terminal): add `workspace` back to `SERVICES` (both files), `DEPENDS`, `compose.test.yaml`
+  (`pull_policy: never`), both `STACK_NAMES`, bphome's `LIGHTS` (then 11 of the stack, 12 on
+  the page) and the container tests' light lists. `role_containers(...)["workspace"]` becomes
+  three containers; `ROLE_BUILDER["workspace"]` can stay `project-state`, and then the image's
+  `USER` stays 7300 and compose gives `workspace` 7400. Add `services/workspace` to
+  `test_the_build_checks_every_service_directory`, whose list of service directories is
+  exact. `test_work_is_read_only_and_never_reaches_front` and the `work` branch of
+  `test_volume_owners_match_each_writer` must admit `workspace` as the one writer.
+  `project_state_violations` must not change.
+- S9 or the owner: egress's allow list names `workspace` already (see the decisions above).
+- S10: `SECRET_DIRS["workspace"] = "workspace"`; `project-state` keeps its row.
+- Task 3.5 or lane 3: the band's entry `project-band` is outside `/healthz`. If a refused
+  token should count against the stack, that is a change in `home/bphome/`.
+
+### Seen failing before the code (S8)
+
+At `5191575`, against `cd2a13c`, on the nine changed offline files that collect: 56 failed,
+7 errors, 336 passed, 1 skipped. `tests/unit/test_bphome.py` did not import (no `BAND_ENTRY`),
+which also stops every file that imports it. Two tests changed after that commit:
+`test_panel_isolated_when_source_down` walks every source and now skips the band's entry,
+which is no light; and `test_project_band.py::test_band_shows_latest_run` expected the relay
+probe's words in the light's reason, but a green entry carries the check's line only (the
+probe run above showed it).
+| `build/fetch_verified.py` `URL` (`tests/build/test_fetch_verified.py`) | archives only: GitHub release `.tar.xz`/`.tar.gz`, Go toolchain archives, the two IBM Plex npm tarballs | the same, plus `https://github.com/tsl0922/ttyd/releases/download/<N.N.N>/ttyd.<x86_64\|aarch64>` and the npm tarballs of `@xterm/xterm` and `@xterm/addon-fit` | Spec open call N12 (b) foresaw the non-archive rule. Each new branch is as narrow as the fonts': one project, own file name, plain version. `test_the_one_release_binary_is_ttyd_for_the_two_architectures` (31 URLs) and `test_the_npm_registry_is_an_origin_for_the_two_xterm_packages_too` (17) pin them. |
+| the same pattern's end | `$` (also matches before a final newline) | `\Z` | Tightened for every branch: a URL with a trailing newline is refused. No lock entry had one. |
+| `fetch_verified.load`: what an entry's files may be | both architectures (and optionally noarch), or noarch only | the same; and an entry with a release binary has exactly the two architecture files, each naming its own machine, and no archive | A binary is written as one fixed file; an archive beside it would be extracted into the same place. `test_binary_lock_rules`, `test_a_binary_entry_has_no_noarch_file`. |
+| `fetch_verified.fetch`: what is written | members extracted with tarfile's `tar` filter | the same for archives; a binary is written as `DEST/ttyd`, 0755, with `O_CREAT\|O_EXCL\|O_NOFOLLOW`, never unpacked or run, `--member` refused | The file is a program, not an archive. Verification still comes before any write (`test_a_binary_with_a_wrong_checksum_writes_nothing`). |
+| `test_fetch_verified.py::test_the_repo_lock_is_valid_and_cooled` | the lock holds exactly `s6-overlay`, `go`, `plex-sans`, `plex-sans-condensed` | those and `ttyd`, `xterm`, `xterm-addon-fit`, each with its exact URL, SHA-256, licence and dates | Three new pins. |
+| `tests/unit/test_workspace_image.py::test_the_image_installs_from_its_own_lock` | two stages (`plugins`, final), each installing from the workspace lock | three (`plugins`, `ttyd`, final), each installing from the workspace lock | The ttyd builder stage. `test_one_python_base_across_the_roles` and the arch-guard rule apply to it unchanged. |
+| `tests/build/test_claude_seed_build.py::test_the_builder_stage_builds_the_seed_and_the_venv_from_the_staged_components` | the workspace Dockerfile has exactly two stages, `plugins` and the final one | three: `plugins`, `ttyd`, final; the `ttyd` stage mounts no component and names no governance pin | The same new stage. What the test says about `plugins` (its mounts, the seed before the venv, the pin) is unchanged. Found by the full offline suite after the code commits, not before: the tests commit missed it. |
+| `tests/build/test_wolfi_workspace_lock.py` `EXTRA` | empty: the workspace lock is exactly the Python runtime | 21 packages, each with its reason; "nothing else but EXTRA" is unchanged | S3 foresaw it ("Task 4.4 adds the terminal's tools"). Every `wolfi-python.lock` pin is still there at the same version, rule and date. |
+
+No rule was weakened: every earlier refusal of `fetch_verified.py` still has its test, and the
+workspace image's "no file named claude" and "nothing under /opt/bp or /usr writable by 7300,
+7400 or 7401" checks are unchanged and now cover ttyd and the tools.
+
+### Added
+
+- `tests/build/test_fetch_verified.py` (154 tests, 70 new). The binary: written as one file,
+  0755 under three umasks, only the build architecture downloaded; a wrong checksum or the other
+  architecture's bytes write nothing; a tarball served as the binary is written, not opened, and
+  nothing is executed (`tarfile.open`, `subprocess` and `os.exec*` are trapped); `--member`
+  refused; an existing file or link is not replaced; `main()`'s exit codes with the network
+  replaced under `urllib`; the lock rules (a version mismatch between the URL and the entry, a
+  machine under the wrong architecture, an architecture not listed, a path separator, an archive
+  beside a binary, a noarch binary, the cooldown).
+- `tests/build/test_wolfi_workspace_lock.py`: the four tools are cooled pins and every extra
+  package states its reason; `test_nothing_unwanted_came_with_the_tools` (one OpenSSL, no Heimdal,
+  no optional git subpackage, no ssh client, no `ttyd` line).
+- `tests/unit/test_workspace_image.py`: the `ttyd` stage (three RUNs: arch guard, locked Python,
+  the one fetch; no curl, wget or URL in the Dockerfile), the COPY placed before the ownership
+  check, the build check tied to the lock's version, and that nothing starts ttyd yet.
+- `tests/unit/test_dockerfiles.py::test_every_verified_fetch_names_a_lock_entry_and_the_builds_architecture`:
+  every `fetch_verified.py` call in any role image, and every lock entry fetched by some image
+  except `s6-overlay`.
+- `tests/unit/test_terminal_assets.py`: the xterm step (both packages, exactly their members,
+  fixed target names, the folder's exact content, both licences), no committed copy under
+  `home/`, and the home app's gate serving the three paths.
+- `tests/container/test_terminal_tools.py` (5 tests, **not run**: this slice's builder held no
+  container slot). The built workspace image: ttyd's SHA-256 against the lock for the machine,
+  root 0755, version; the four tools at the locked versions as bp on a read-only root; one TLS
+  library; ttyd under the design's options (the HTTP answers, the origin refusals, the `tty`
+  subprotocol, the first message, the three server frame types, input, resize, the loopback
+  listener, every process bp's). The home app's image: the three xterm files' SHA-256, root
+  0644, both licences. Its two scripts were run by hand in a throwaway container of the pinned
+  base with the lock installed and passed there.
+
+### What later slices must change
+
+- S9 (terminal): start `/opt/bp/libexec/ttyd -i 127.0.0.1 -p 7681 -b /terminal -W -O -m <n> -w
+  /work tmux new -A -s main` from `services/workspace/run` with a constant argv and a fixed
+  environment that sets `SHELL=/bin/bash` (bp's passwd shell is nologin: without it tmux starts
+  no usable shell). Never pass `-I`, `-a`, `-c` or `-t`. Caddy relays `/terminal/ws` exactly
+  (ttyd accepts any prefix of that path) and compares `Origin` itself (ttyd's `-O` ignores the
+  scheme). A refused upgrade is a closed connection, not a status: what Caddy answers the
+  browser then is S9's to measure. `data/probe`'s marker: `{"token": ""}` at `/terminal/token`, or
+  `<title>ttyd - Terminal</title>` at `/terminal/`.
+- S9: the Terminal page loads `/static/xterm/xterm.css`, `/static/xterm/xterm.js` and
+  `/static/xterm/addon-fit.js`, speaks subprotocol `tty`, sends
+  `{"AuthToken": "", "columns": c, "rows": r}` first, then `0`+input and `1`+JSON resize, reads
+  `0` output, `1` title, `2` preferences (ttyd pings every 5 s; a browser answers those itself).
+  It must measure xterm.js under the home app's content security policy first. `test_static_files_are_served_read_only`
+  and the image tests of `/static` keep passing: the folder is new, nothing else moved.
+- S9: `tests/container/test_workspace_guards.py`'s secret-output-guard test is an expected
+  failure "until bash is in the image". bash is in the lock now, so on the next container run it
+  must pass or be fixed; nobody has run it with bash yet.
+- S9 and `tests/unit/test_workspace_image.py::test_the_terminal_server_does_not_run_yet`: that
+  test goes when the service directory arrives.
+- S8 and S9 merges: `images/workspace/Dockerfile` gained a stage before the final `FROM` and a
+  block after Task 4.3's; `test_the_image_installs_from_its_own_lock` now counts three stages.
+- A re-pin of `build/wolfi-python.lock` re-pins the 21 too (same cutoff rule); tmux 3.8-r1, git
+  2.56.1 and jq 1.8.2-r5 are waiting for it.
+
+### Seen failing before the code
+
+At `ec812f3` (tests only), against `cd2a13c`: 60 failed and 148 passed over the five offline
+files. `fetch_verified` had no `BINARY` rule and its URL rule refused the ttyd and xterm URLs;
+`third-party.lock` had no such entry; `wolfi-workspace.lock` pinned none of `EXTRA`'s 21; the
+workspace Dockerfile had two stages and no ttyd; the home app's Dockerfile had no xterm step.
+`test_every_verified_fetch_names_a_lock_entry_and_the_builds_architecture` passed already and
+began to bind when the lock gained its entries (it failed until the xterm step existed).
+A third "two stages" rule, in `tests/build/test_claude_seed_build.py`, was found only by the
+full offline suite after the code commits (1 failed, 2977 passed) and changed then.
+Two tests changed after that commit, each named in its code commit: the `main()` test replaced
+`fv.download`, which `fetch()` had already bound as a default, so it reached GitHub once (the
+real binary's SHA-256 did not match the fake's and the test failed); it now replaces `urllib`'s
+`urlopen`. And the ttyd build-check test looked for a spelling its own other assertions
+contradicted. No full image was built, no stack was started and no container test was run;
+`docker buildx build --target ttyd` of the workspace image ran for linux/arm64 and linux/amd64,
+and throwaway `docker run` containers named `bp-lane4-probe-*` measured the facts above.
   marketplaces printed no JSON list". What Claude Code 2.1.317 prints is now measured, and
   `bp-claude-plugins` reads it: "S5 finding: what Claude Code 2.1.317 prints" below.
 
@@ -1127,26 +1616,178 @@ the probe; running the probe itself in a networked container is still to do (bel
   `test_workspace_plugins.py`, `test_workspace_claude_install.py`, and the probe of
   `test_plugin_install_offline` in a container with a network (the negative control).
 
-## Merge of Milestone 3 (main 6aedca1) into the S6 head (lane 4, 2026-11-18)
 
-Lane 4 (Tasks 4.4, 4.5 and the tests of 4.9) builds on Milestone 3's login, so main was merged
-into `task/4.8-managed-guards` at af4aff8 before any terminal work. Milestone 3 split the front
-door in two containers (front, Caddy alone; bphome, the home app, a `-python-services` service
-that also joins `edge` for the setup form's Ollama check). Every conflict was both sides adding
-to the same list; each was resolved as the union. Where the two milestones' rules met, the rule
-below changed, and nothing else did.
+## Slice S9: Task 4.4, the browser terminal (lane 4, 2026-11-18)
 
-| Rule | Milestone 4 head | Main | After the merge | Why |
-|---|---|---|---|---|
-| `REACH["egress"]`, compose `BP_GATEWAY_ALLOW` of egress | `front, workspace, claude-install` | no egress | `bphome, workspace, claude-install` | front was on the list only because the home app's light reads the gateway's `:8099` and the home app ran in front's container. The home app is bphome now, and Caddy relays nothing to egress, so front is taken off: narrower than either side. bphome has its own route out on `edge` already (Task 3.3), so the relay gives it nothing new. |
-| `OUTSIDE` (`outside_access_violations`, `test_only_egress_and_front_join_a_network_with_outside_access`) | `edge` holds front and egress | bphome joins `edge` (Task 3.3; `test_stores_only_on_internal_network`) | `edge` holds front, bphome and egress, exactly | Both rules stand: the front door is two containers. Still exact, so a fourth member fails. |
-| `SERVICES`, `ONE_SHOT`, `SERVICE_UIDS`, `LOOPBACK_PORTS`, `SERVICE_NETWORKS`, `DEPENDS`, `VOLUMES`, `RULES`, `MUTANTS`, `SERVICES` of `test_compose_golden.py`, the image's services table | each side's additions | each side's additions | the union | `front` waits for init and a healthy bphome (main's row); main's `bphome-state-root` mutant replaces the head's `front-state-root`, which named the same mount before the split. |
-| egress-proxy `STACK_NAMES`; `home/bphome/ollama.py` `STACK_NAMES` | without bphome; (file absent) | (file absent); without egress and claude-install | every compose service in both | Each list's own test requires every compose service (`test_stack_names_are_compose_services`, `test_stack_names_are_the_compose_services`). |
-| `tests/unit/test_bphome.py::test_every_service_has_a_light` | every exempt one-shot is waited for, except `UNWAITED_ONE_SHOTS` | every container waits for init | both: every container but egress waits for init (egress waits for nothing, `DEPENDS`); nothing waits for claude-install | main dropped the wait for firststart (Task 3.1), so "waited for" now holds for init only, through the all-containers line. |
-| Light counts (`test_bphome*.py`, `tests/container/test_home.py`, `test_event_router.py`, `test_a2a_gateway.py`, `test_first_start.py`, `test_gate.py`) | 9 with egress | 9 of the stack with bphome, 10 on the page with Ollama | 10 of the stack (`/healthz`), 11 on the page | One light per long-running container; Ollama is outside the stack and not counted by `/healthz`. |
-| `tests/unit/test_bphome_egress.py` | `/healthz` carries the red light's reason | `/healthz` is one line of names (Milestone 3 spec, open call 10) | main's form; the reason is asserted on the System page | `/healthz` is open, so it gives no reason. |
-| `tests/container/test_workspace_egress.py` | the health and relay probes run in `front` | front has no Python and is not a caller | they run in `bphome` | The caller moved. Not run by this merge's author before the commit; the single file runs when the suite lock is free. |
-| The goldens | | | regenerated with `regen.py --i-reviewed-the-diff`: main's goldens plus egress, claude-install, the networks `agent` and `install`, the `claude-code` volume and init's mount of it | Same commit as the merge. |
+Base `6a38a3e`. Tests first (`3ad4d70`), then the service (`b4fb41b`) and the front door and
+home app (`f929902`). What it adds:
+
+- The compose service `workspace`: the `-workspace` image as bp, `user: "7400:7400"`,
+  `group_add: ["7401"]` (claude-install's group, to read the installed binary), `init: true`,
+  `tmpfs: [/tmp]`, network `agent` only, no secrets directory. Its environment is exactly
+  `BP_SERVICE: workspace`, `BP_GATEWAY_FORWARD: "8180:7681"`, `BP_GATEWAY_ALLOW: "front,bphome"`.
+  Volumes: `work` read-write at `/work`, `claude-code` read-only at `/opt/claude-code`, and two
+  new ones, `claude-config` at `/data/claude` (`CLAUDE_CONFIG_DIR`, the sign-in included) and
+  `workspace-home` at `/home/bp`, each `7400 7400 0700` in `volume-owners`, with a
+  `volume-mounts` row, init's read-only mount and the image's mount point. It waits for init and
+  for `claude-install` to complete. `front` and `bphome` join `agent`.
+- `images/workspace/rootfs/opt/bp/services/workspace/{run,data/check,data/probe}`:
+  - `run` (sh, as bp, no network of its own): a uid or gid other than 7400 stops the terminal;
+    `data/check --start` checks Claude Code against `/opt/bp/etc/claude-code.lock`; then
+    `bp-claude-seed`, then `bp-claude-plugins` (skipped without Claude Code), each with
+    `env -i PATH=/usr/bin:/bin LANG=C.UTF-8`; then `exec /usr/bin/env -i HOME=/home/bp
+    CLAUDE_CONFIG_DIR=/data/claude PATH=/usr/local/bin:/usr/bin:/bin TERM=xterm-256color
+    LANG=C.UTF-8 SHELL=/bin/bash /opt/bp/libexec/ttyd -i 127.0.0.1 -p 7681 -b /terminal -W -O
+    -m 2 -w /work tmux new -A -s main`. Each step's result is written to `/tmp/bp-workspace`
+    (made fresh, bp's, 0700) for the check.
+  - `data/check`: the light (order, first match wins): red for a wrong user, a missing or
+    foreign start record, a recorded stop, a wrong Claude Code or one changed since the start
+    (another inode, size, mtime or ctime); amber while the start runs; red when ttyd does not
+    answer `GET /terminal/token` on loopback (amber for its first 5 s); amber without Claude
+    Code, after a seed or plugins failure (its first stderr line), and when not signed in
+    ("Claude Code is not signed in: open the terminal and run /login", from an `lstat` of
+    `/data/claude/.credentials.json`, never a read); green otherwise.
+  - `data/probe`: `GET /terminal/token`, 200, `{"token": ""}` (ttyd's own body).
+- Caddy: `route @terminal_ws` for exactly `/terminal/ws`, before the last question (header
+  item 7; "everything else" is 8). Measured: docs/base-images.md, "The terminal route".
+- The home app: `/terminal` is its own page (`templates/terminal.html`, `static/terminal.js`,
+  xterm.js 6.0.0 and its fit addon from `/static/xterm/`), under `TERMINAL_CSP` (CSP plus
+  `style-src 'self' 'unsafe-inline'`), and no longer an "absent" view. The light "Terminal"
+  (`workspace`, from its gateway) is after "Front door": 12 lights on the page, 11 in
+  `/healthz`. `STACK_NAMES` in `egress-proxy` and `home/bphome/ollama.py` gain `workspace`.
+- The image pre-makes `/data/claude` and `/home/bp`, its build check lists the new `run` and
+  `data/check`, and its "nothing named claude" check exempts exactly `/data/claude`, which it
+  requires to be bp's empty 0700 directory. `bp-claude-seed`'s docstring says amber, not red.
+
+### Decisions where the spec left a choice
+
+- **No page is served from the workspace container.** The page, its script and xterm.js are
+  the home app's; Caddy relays the socket alone. This departs from spec M4's open call N11
+  (a), which had the terminal's own page: bp controls every byte that container serves, and a
+  page from there would run in the dashboard's origin. The lane's design; the owner may
+  overrule.
+- **The build key stays on `project-state`.** The image's `USER` stays 7300 (the exporter's)
+  and compose gives the terminal 7400, as S8 recommended; moving the key would change the
+  image's default user for the exporter.
+- **Which failures stop the terminal:** a wrong uid or gid, and a Claude Code that is not the
+  locked release (or a lock the installer's reader refuses). The script does not exit then: the
+  gateway would show its own "not running: exited with code 1" and lose the reason, so it
+  records the reason in `/tmp/bp-workspace/stopped` and waits; the light is red with it, and
+  `docker compose restart workspace` starts it again.
+- **Amber and the terminal still starts:** no Claude Code (a test stack, which scales
+  `claude-install` to 0; the shipped stack waits for the install), a seed or plugins failure,
+  and not signed in. The user can see and repair each from the terminal.
+- **`-m 2`**, measured: two clients share the one tmux session, a third socket is closed. One
+  tab plus a reload's overlap.
+- **Claude Code is hashed once per start, not per check.** The start's check hashes the 316 MiB
+  binary (it runs outside the gateway's 4 s limit); the periodic check compares the file's
+  identity (device, inode, size, mtime, ctime) with the start's record. The volume is written by
+  claude-install only (7401, mode 0750), so bp cannot change it in place.
+- **The relay probe is `/terminal/token`**, whose small body only ttyd answers; Caddy never
+  relays it.
+- **Reconnect is a button, at most once per 5 s**, not an automatic retry; a reload also
+  reconnects.
+- **The light's place:** after "Front door", before the user's Ollama.
+
+### Rules changed
+
+| Rule | Before | After | Why |
+|---|---|---|---|
+| `SERVICES` (`test_compose_config.py`, `test_compose_golden.py`); goldens | no `workspace` | `workspace`; both goldens regenerated (additive: the service, `claude-config` and `workspace-home`, init's two mounts, `agent` on front and bphome) | The terminal. |
+| `NETWORK_MEMBERS["agent"]` | `{egress}` | `{egress, workspace, front, bphome}` | Caddy relays the socket (front), the home app reads the light (bphome). Still internal; mutants `front-leaves-agent`, `project-state-joins-agent`, `workspace-joins-edge`. |
+| `test_stores_only_on_internal_network`; `SERVICE_NETWORKS["bphome"]` | front `{edge, internal}`, bphome `{edge, internal, work}` | front adds `agent`, bphome adds `agent`; a `workspace` branch: exactly `{agent}` | As above. bphome's gateway still lets in front alone. |
+| `test_work_is_read_only_and_never_reaches_front` | no writer; project-state and init read-only | renamed `test_work_is_written_by_the_terminal_only_and_never_reaches_front`; `workspace` read-write is the one writer | bp writes `/work` (spec). Neither half of the front door mounts it. |
+| `test_volume_owners_match_each_writer` (`work`) | `writers == []` | `writers == ["workspace"]`, its uid the owner's (7400), the readers' gid the group (7300) | The owner row was already bp's; now its writer exists. The two new volumes must be `7400 7400 0700`. |
+| `test_claude_code_volume_has_one_writer_and_no_other_reader_yet` | readers: init only | renamed `..._one_writer_and_one_reader`: workspace read-only, with `group_add == ["7401"]` | The terminal reads Claude Code through the installer's group. |
+| `test_secret_groups_reach_only_their_owner_and_init` | `group_add` is exactly the service's secret group | minus `READ_GROUPS = {"workspace": {"7401"}}`, which must hold no secret group | 7401 is a volume's group, not a secret's. |
+| `DEPENDS`; `test_claude_install_..._constant_destinations`; `test_bphome.py` `UNWAITED_ONE_SHOTS` | nothing waits for claude-install | `workspace: {init, claude-install}` (completed); exactly `workspace` waits for it; `UNWAITED_ONE_SHOTS` empty, and every wait for a one-shot is "completed" | The spec's order. |
+| `VOLUMES`; `role_containers`; `test_each_role_image_...` | nine volumes; `-workspace` runs in `{project-state, claude-install}` | eleven; `{project-state, claude-install, workspace}` | As above. |
+| Mutant `bphome-data-on-front` | anchored on `networks: [edge, internal]` | on `networks: [edge, internal, agent]` | front's line changed; the anchor matches once. |
+| `test_front_routes.py`: the statement list, relays, counts | no terminal route; 6 `bphome:8180`, 7 `X-Bp-`, 2 `Cookie` | `@terminal_ws` and its route (`TERMINAL`, every line pinned); 7, 8; `header_up -Cookie` 3 times, `Cookie` 4 (with `header -Set-Cookie`); the workspace relay also drops `Authorization` | The one new route. Every relay to a container other than bphome must drop `Cookie` (now a loop, not a count). |
+| `test_workspace_image.py::test_the_terminal_server_does_not_run_yet` | no service directory names ttyd | replaced by `test_the_terminal_server_runs_only_as_the_workspace_service`: still no ENTRYPOINT, CMD, ENV or EXPOSE names it, and the workspace `run` is the one rootfs file that starts it | Requested by "Terminal tools pinned". |
+| `test_workspace_image.py::test_the_build_checks_every_service_directory` | services `[project-state]` | `[project-state, workspace]`; the build list includes both new files | The new service. |
+| `test_bphome*.py` light counts | 11 on the page, 10 in `/healthz` | 12 and 11; `fake_sources` gains `workspace`; `test_default_sources_cover_every_light`; the order ends `bphome, front, workspace, ollama`; S8's `"workspace" not in NAMES` becomes the Terminal light's own assertions | The new light. |
+| `test_pages_have_no_inline_script_style_form_or_action`; `test_templates_carry_one_script_file_...` (`test_bphome_look.py`) | one script (theme.js) and two buttons on every page; one button outside a form | `/terminal` also has `xterm.js`, `addon-fit.js`, `terminal.js` (all `/static`, `defer`, none inline) and Reconnect; two buttons outside forms | The page. Still no inline script, style or handler anywhere. |
+| `test_every_response_carries_the_strict_csp` | one policy everywhere | `PAGE_CSP` for GET and HEAD of `/terminal`; every other path and method (a 405 POST included) keeps CSP | Measured need (docs/base-images.md, "The Terminal page's policy"). |
+| `test_every_other_panel_tells_the_truth` | every navigation view is "not installed" | `/terminal` is left out (it is built) | `tests/unit/test_workspace_terminal.py` covers it. |
+| `tests/build/test_check_images_lock.py` | `BP_WORKSPACE_IMAGE` read twice | three times | The terminal's container. |
+| Container harness: `stack_problems`, `wait_healthy` | every long-running container healthy; `/healthz` 200 | in a stack that scales claude-install to 0 (`expected_amber`), `workspace` must be running and starting or unhealthy (healthy is a problem), `/healthz` must be exactly "N-1 of N ...; not healthy: workspace", and its gateway must report it amber "workspace: Claude Code is not installed (" | Amber by design (the brief); stricter than excusing it: any other light not green, or the terminal green without Claude Code, still fails. |
+| Container `/healthz` and light assertions (`test_home`, `test_lights`, `test_event_router`, `test_first_start`, `test_gate`, `test_a2a_gateway`, `test_browser`, `test_login`) | 200 "ok: 10 of 10", 503 "9 of 10 ...: X" | `healthz_answer(11, (X,))`: the same light named, then `workspace`; whole-stack checks use `healthz_problem`; `wait_all_healthy` wants the terminal Degraded with that reason; `test_browser` wants `TERMINAL_CSP` on `/terminal` | As above. `HEALTHY_LIGHTS` (all but the terminal) must read Healthy where `LIGHT_NAMES` did. |
+| `test_workspace_guards.py::test_the_secret_rewrite_runs_and_redacts` | xfail without bash | bash and python3 must be in the image | bash is in the lock ("Terminal tools pinned"). |
+
+### Added
+
+- `workspace_violations` and `terminal_volume_violations` in `RULES`, with 34 mutants (an extra
+  variable of four kinds, the relay moved, another peer allowed, another service, a secrets or
+  state mount, Claude Code writable, a secret group, no 7401, another uid, joining internal,
+  work or edge, an alias, a published port, a host entry, a resolver, ttyd as entrypoint, a
+  command, no init, an exec tmpfs, no wait for claude-install, another or a disabled health
+  check, `claude-config` on bphome, read-only or bound to the host, init writing
+  `workspace-home`, front leaving agent, project-state joining it). The `S9` test commit's
+  message says 36: it is 34. Tests `test_the_terminal_runs_under_the_gateway_as_bp_with_constant_destinations`
+  and `test_the_terminal_volumes_are_bp_s_alone_and_both_images_premake_them`.
+- `tests/unit/test_workspace_terminal.py` (39): `run` against fakes (the order, the exact ttyd
+  argv and environment, cwd, a fresh state directory, no Claude Code, a wrong Claude Code and a
+  wrong uid or gid holding with the reason, a seed and a plugins failure, no variable read and
+  no `-I`, `-a`, `-c`, `-t`, `-H`, `-u`, `-g`, `-S`, `-B`); `data/check` against a fake install
+  and lock read by the installer's own reader, and a fake ttyd (each light, the identity record,
+  the binary's mode untouched, the credentials never opened, another listener refused, no
+  variable read); `data/probe` through the gateway's reader; `terminal.js` and `terminal.html`
+  static rules (no markup sink, one same-origin socket with `tty`, no other URL, no inline
+  script or handler); the page and its policy through the app.
+- `test_front_routes.py::test_no_route_relays_a_page_or_a_static_file_from_workspace` and
+  `::test_the_terminal_route_s_checks_can_fail`.
+- `test_workspace_image.py::test_the_terminal_s_mount_points_are_bp_s_and_empty`.
+- `test_compose_harness.py`: three tests of the expected amber terminal.
+- `tests/container/test_terminal.py` (8, **not run**): `test_terminal_requires_login`,
+  `test_terminal_runs_as_bp_in_work`, `test_terminal_websocket_refuses_foreign_origin`,
+  `test_terminal_reachable_only_through_front`, `test_terminal_relay_gets_no_cookie`,
+  `test_terminal_page_loads_nothing_outside`, `test_workspace_runs_one_child_under_the_gateway`
+  (also: the real service's seed step merged the seed into bp's settings) and
+  `test_workspace_reaches_front_only_as_an_unauthenticated_client`.
+
+### Measured, not by a test
+
+- Caddy 2.11.7's route behaviour and the CSP in Chromium 156: docs/base-images.md, "The
+  terminal route" and "The Terminal page's policy".
+- Compose v5.7.0 does not wait for a dependency scaled to 0 (same section).
+
+### Residuals (SECURITY.md, "Milestone 4: the terminal")
+
+- The light is bp's own report (the check runs as bp); it gates nothing.
+- The workspace container reaches `front:8080` as an unauthenticated client, with a failed
+  sign-in limit of its own address.
+- `/terminal` allows inline styles.
+- Not measured: whether Claude Code needs an exec-able `/tmp` (the tmpfs is `noexec`), and the
+  whole terminal in a real stack (the container tests above).
+
+### What later slices must change
+
+- Task 4.5 (tokens): `/secrets/workspace` is a new secrets mount; `workspace_violations` pins
+  "no secrets directory" and `READ_GROUPS`, and the mutant `workspace-secret-mount` must then
+  mount a directory other than the terminal's own.
+- The Ghostty trial (docs/dashboard.md): another screen changes `terminal.js`, the static
+  rules in `test_workspace_terminal.py` and, if it needs `wasm-unsafe-eval`, `TERMINAL_CSP` and
+  its tests.
+- The managed settings, approvals and the egress list are unchanged here.
+- `tests/container/test_workspace_settings.py` and `test_workspace_plugins.py` still drive the
+  two programs in throwaway containers; the real service's seed step is now checked by
+  `test_workspace_runs_one_child_under_the_gateway`. A live test that installs Claude Code and
+  sees the plugins step "ok" in the real service is left to the next container run.
+- The first container run must look at `/healthz`'s new 503 in every test stack (expected) and
+  at the eight new tests; none has run.
+
+### Seen failing before the code
+
+At `3ad4d70` (tests only) against the base code, over the 16 offline files the slice touches or
+guards: 99 failed, 23 errors, 662 passed. The errors are `test_workspace_terminal.py`'s
+fixtures (no `data/check`); its other 16 failed for the same reason. `test_compose_config.py`
+52 (no service, 34 mutant anchors missing, the network, volume and dependency rules),
+`test_bphome*` 19 (counts, the light, the page), `test_front_routes.py` 6, `test_workspace_image.py`
+3, `test_compose_golden.py`, `test_compose_harness.py` and `test_check_images_lock.py` 1 each.
+`test_bphome_ollama.py` and `test_egress_proxy.py` passed before and after: they pin
+`STACK_NAMES` to compose's services, and began to bind when compose gained `workspace`.
+No image was built, no stack was started and no container test was run.
 
 ## Merge of Milestone 2 (main 9c6f52f, #39) into the Milestone 4 head (lane 1, 2026-11-19)
 
@@ -1188,182 +1829,101 @@ Checked and not stale: every `(allowed: ...)` text equals its service's merged `
 |---|---|---|---|
 | `compose.egress-fixtures.yaml`: the fixture anchor and the paused claude-install caller | `restart: "no"` | `restart: unless-stopped` | Since lane 4's merge of Milestone 3 (9ee3180) the harness's `one_shot_services` counts every `restart: "no"` service as a one-shot that must have exited 0, so `wait_healthy` waited out its 300 s on the running fixtures. Shown on a live fixture stack with the harness's own `stack_problems`: four problems with the old file, none with the new. Test-only; no assert or harness rule changed. The tests that built their stack after the fix passed in the same run. |
 
-## Slice S7: Task 4.3, the seed settings (2026-11-18)
+## Merge of #38's candidate (4922955) into Task 4.4 (lane 4, 2026-11-19)
 
-Open calls relied on: 10 (a) only what ships (no compliance, memory or MCP entry), N4 (a) the
-plugin tier is advisory (the seed is bp's own file and bp may change every value in it; nothing
-that enforces a control lives there), N7 (a) no event-router token, N15 (a) the judge goes
-through front's relay, so its entry waits for #31.
+Lane 1's #38 candidate (Milestone 4 with 9ee3180 and main 9c6f52f, Milestone 2) was merged into
+Task 4.4's head (S7, S8, the terminal tools, S9). 37 files conflicted. Each conflict was resolved
+as the union. Where both sides changed one value, S8 and S9 decided what `workspace` means (the
+terminal; the exporter is `project-state`), and Milestone 2 decided its own uids, services and
+routes (egress keeps 7110). Where the two sides' rules met, the rule below changed, and nothing
+else did. No forward_auth `uri` was changed: the terminal's route asks `/auth/check` and the
+Milestone 2 API routes ask `/auth/ready`, as each side set them.
 
-What it adds: `images/workspace/rootfs/opt/bp/libexec/bp-claude-seed` (stdlib, constant source
-and target, no argument, no variable read), the seed
-`images/workspace/rootfs/opt/bp/claude-seed/settings.json`, and a build step after
-`COPY rootfs/ /` that makes the seed root 0644 and the program root 0755, checks both with
-`stat`, and loads the program to read the image's seed with its own reader.
+| Rule | Lane 4 | #38 | After | Why |
+|---|---|---|---|---|
+| Light counts (`test_bphome*.py`; the container tests of the home page, the gate, first start, event-router, a2a-gateway, docs-portal, runtime-security, metrics-engine and memory) | 11 of the stack (`/healthz`), 12 on the page | 17 of the stack, 18 on the page | 18 of the stack, 19 on the page | One light per long-running container (17: the stores, event-router, a2a-gateway, egress, project-state, runtime-security, metrics-engine, compliance, docs-portal, memory, memory-dashboard, ollama-relay, bphome, front, workspace) plus first-start. Ollama is outside the stack. `lights.py`: Project state after Outbound proxy, Terminal last of the stack. |
+| A whole test stack's `/healthz` (#38's container tests) | `healthz_answer`: 503, the terminal alone amber (claude-install at 0) | 200 "ok" | `healthz_answer(18, ...)` everywhere; `test_runtime_security.py` gains `wait_for_body`; `test_memory.py`'s "not whole" is any answer but the whole stack's | #38's stack has no terminal. Its new 200 expectations could never pass on the union. |
+| `test_every_service_has_a_light` | whoever waits for a one-shot waits for it to complete; only `workspace` waits for claude-install | every one-shot is waited for to complete | both | Each is stricter than neither alone. memory-setup is waited for by memory and memory-dashboard. |
+| `/work` (`WORK_READERS`, `test_work_is_written_by_the_terminal_only_and_never_reaches_front`, `test_volume_owners_match_each_writer`) | written by workspace (bp), read by project-state | read by workspace (then the exporter) and docs-portal, written by nobody | written by workspace only; read, read-only, by project-state and docs-portal (group 7300) | #38's `workspace` entry was the exporter, now `project-state`. |
+| Group rule (`test_secret_groups_reach_only_their_owner_and_init`) | `READ_GROUPS`: workspace adds 7401 | a /work reader whose gid is not 7300 adds 7300 | both | |
+| `ROLE_BUILDER`; python-services' containers (`test_role_images...`) | workspace's key on project-state; python-services = `set(SERVICE_UIDS)` | node-services' key on memory; the explicit list | both keys; #38's explicit list | `SERVICE_UIDS` now holds memory (7500), a node-services container, so lane 4's equality cannot hold. |
+| `OUTSIDE`, `NETWORK_MEMBERS` | agent: egress, workspace, front, bphome | ollama-relay on edge | both | Still exact. |
+| compose `front` networks | `[edge, internal, agent]` | `[edge, internal]`, more relay targets | `[edge, internal, agent]`, the comment names both | |
+| `STACK_NAMES` (egress-proxy, `home/bphome/ollama.py`, ollama-relay) | with project-state and workspace | with Milestone 2's eight, without project-state | every compose service (21) in all three | ollama-relay's list merged without a conflict and lacked project-state. |
+| Caddyfile; `test_front_routes.py` counts | `/terminal/ws` | four Milestone 2 API routes | all five; counts from `SERVICE_ROUTES` plus the terminal (`bphome:8180` 11, `X-Bp-` 12, `header_up -Cookie` 7, `Cookie` 8) | |
+| The exporter's check | `services/project-state/data/check` (S8), the old `/opt/bp/bin/healthcheck` deleted | the old file: status only on a non-200, `shown()` for `skipped_total` (whole-branch reviews) | the old file stays deleted; both fixes are in `data/check`; `test_peer_text.py` checks it as `project-state` | The review's fixes follow the code to where S8 moved it. |
+| `GATEWAY_HEALTHCHECK` (`test_dockerfiles.py`) | `{workspace}`, the copy in the last stage, exactly | node-services detected by its COPY | `{workspace, node-services}` with lane 4's exact rule | |
+| `default_sources`, the band | `band_source` (`BAND_ENTRY`) | outcomes and memory panels | all three, none a light | |
+| `test_resolver_variables.py` `PROGRAMS` | (absent: S8 and S9 came after it) | every program classified; the exporter's check is `bin/healthcheck`, `LOOPBACK` | `services/project-state/data/check` `LOOPBACK`, its `run` via the gateway; the terminal's `run` and `data/check`, `bp-claude-seed` and `static/terminal.js` `NO_CREDENTIAL`; the `bin/healthcheck` entry is gone | #38's rule: every program fails until it is classified, and the class is checked on the file. Each class above passes that check. |
+| The project-state mutants (`project-state-extra-variable`, `-token-file-variable`, `-allows-front`, `-allow-list-dropped`, `-gateway-health-variable`, `-work-read-write`, `-mounts-the-binary`) | anchored on `BP_GATEWAY_ALLOW: "bphome"}` and on the read-only `/work` mount | memory and memory-dashboard end with the same allow list; docs-portal mounts `/work` read-only | each anchor also names project-state's relay (`8180:8300`) or its secrets mount, so it is unique again | The same mutation, on the same service; each is still killed. |
+| `test_every_verified_fetch_names_a_lock_entry_and_the_builds_architecture` | every lock entry is fetched in some Dockerfile, but s6-overlay | better-sqlite3 is fetched inside `build/components/memory.sh` | the Dockerfile rule, but s6-overlay and better-sqlite3; and memory.sh's one `fetch_verified.py ... better-sqlite3 "$ARCH"` call is asserted | |
+| The goldens | | | regenerated with `regen.py --i-reviewed-the-diff` | Read structurally against both parents: bphome, front, project-state and workspace equal lane 4's; every Milestone 2 service, egress and event-router equal #38's; init's mounts and the volumes are the union. |
 
-**Who runs it and when.** bp, uid 7400, at every start of the terminal: after the Claude Code
-version check, before `bp-claude-plugins` and ttyd (the spec's `run`, Task 4.4). It runs before
-the plugins because governance does not move an existing data directory (its README.md:66-72).
-The uid check is the program's own: any other uid exits 2. **Not wired yet:** nothing in this
-branch starts bp. The workspace container is still the exporter (uid 7300, `ENTRYPOINT
-bp-project-state`), and there is no `services/workspace/run` and no `claude-config` volume.
-Slice S9 wires it into `run` before ttyd.
+The container tests were not run (lane 1 holds the suite slot); their changed expectations are
+static, from the product. The offline suite: see the run below.
 
-### The merge rules
+## Merge of the trial base (main e5f1487 + PRs 47, 55, 44) into Task 4.4 (lane 4, 2026-11-19)
 
-1. A key absent from bp's `/data/claude/settings.json` is added, at any depth (objects on both
-   sides merge by key). An empty object is present and gains absent keys inside it.
-2. A key present in bp's file is never changed, at any depth, whatever its value or type: null,
-   false, `""` and `[]` are values. A list belongs to bp whole, except:
-3. a hooks list (top-level `hooks`, then `<event>`) gains a seed entry only when no entry of bp's
-   list has the same command. The entry is appended after bp's entries and holds only the
-   commands bp's list lacks. A `hooks` or `<event>` value of another shape is bp's and is left
-   alone. Only the top-level `hooks` key gets this rule.
-4. **A seed key bp deleted comes back at the next start, because it is absent.** The program
-   cannot tell a deleted key from one that was never there. To keep a seed value away, set the
-   key to a value of your own. The spec words this as "a user-deleted key stays deleted only if
-   the user set it to a value". That is the same rule, and the tests pin it.
-5. Nothing to add: nothing is written. The file keeps its bytes, inode, mode and mtime, even if
-   its mode is not 0600 (the program does not chmod a file it does not write).
-6. A write: a new temp file in the same directory, `.settings.json.bp-claude-seed.<16 hex>.tmp`,
-   `O_CREAT|O_EXCL|O_NOFOLLOW`, mode 0600 whatever the umask. It is written, fsynced and renamed
-   onto the target, then the directory is fsynced. The target is never opened for writing. A
-   run holds an exclusive `flock` on the directory from before its cleanup until it ends; a
-   second run that finds the lock held is refused (exit 1, the target untouched). So a temp file
-   that a killed run left (exact name, a regular file of bp's) is removed at the next start, and
-   a running start's never is. If the target changed between the read and the rename (device,
-   inode, mode, size, mtime or ctime), the temp file is removed, the target is left to the other
-   writer, and the exit is 1. Strings keep their text: a lone surrogate escape (`"\ud800"`) is
-   written back as the same escape, and every other character as UTF-8. If a step after the
-   rename fails (the directory's fsync, or the stdout line itself), the exit is 1 with one
-   stderr line that says the file WAS written and what was added.
-7. Refused with exit 1 and one stderr line, the target untouched: a symbolic link (also a
-   dangling one), a directory, a FIFO (opened non-blocking) or any other file that is not
-   regular. Also refused: invalid JSON as Claude Code's parser would read it (empty, truncated,
-   a trailing comma, comments, a byte-order mark, invalid UTF-8, two values, `NaN`, `Infinity`,
-   a number beyond a double, integers included: from `2**1024 - 2**970`, which a double rounds
-   to Infinity), plus a duplicate key (a rewrite would lose one); a top level that is not an
-   object; more than 1 MiB; an unreadable file; nesting deeper than 32 levels; a rewrite over
-   4 MiB; a directory that is a link, is missing (it is not created), is not bp's, is writable
-   by group or others, or has any 0o007 bit (it holds bp's whole Claude Code configuration).
-   A file holding an integer `-0` (minus zero to Claude Code's parser, 0 to Python) is refused
-   when it needs a write, because the write would make it `0`; with nothing to add it is not
-   written and not refused.
-8. Exit 2, with nothing read or written in bp's directory: an argument, another uid, or a
-   damaged seed (a link, not regular, not root's, writable by group or others, not JSON, not an
-   object, or hooks not in Claude Code's shape).
+A local trial, not pushed: `trial/base` (de6821e: main e5f1487 with no-ff merges of 244fe6e,
+PR 47, Task 5.2's approvals and governance 0.3.8; 5627474, PR 55, the route fix; 9396575, PR 44,
+the S7 fix) merged into Task 4.4's head 7538b7d. 12 files and 16 hunks conflicted, every one the
+terminal (S9) and the approvals (5.2) adding to the same list. Each was resolved as the union,
+with Task 4.5's earlier resolution of lane 5's branch (0d45f86) as the reference. No check of
+either side was loosened. The governance pins (0.3.8, 45de049, the marketplace c733d91,
+claude-seed.json, GOVERNANCE_COMMIT, the catalogue fixture) were lane 1's alone: Task 4.4 still
+held main's 0.3.6, so they merged without a conflict and are lane 1's values.
 
-### What the seed holds, and where each key comes from
+| Rule | Lane 4 | Lane 1/5 | After | Why |
+|---|---|---|---|---|
+| init's read-only volume mounts (`compose.yaml`), `volume-mounts`, `volume-owners` | claude-config, workspace-home (7400 7400 0700) | approval-decisions (7108 7108 0750) | all three: 16 top-level volumes, 16 init mounts, 16 rows in each table | Each side added its own volumes. |
+| `VOLUMES` (`test_compose_config.py`) | 15, with claude-config and workspace-home | 14, with approval-decisions | 16, the union | The compose model above. |
+| bphome `ABSENT` and the absent-view loop (`home/bphome/app.py`) | `/approvals` absent; the loop skips `/terminal` | `/terminal` absent; the loop skips `/approvals` | neither is absent; the loop skips `/`, `/system`, `TERMINAL_PATH` and `APPROVALS_PATH` | Both pages exist. |
+| The page script rule (`test_bphome.py`) and the panel rule | the terminal's three scripts on `/terminal`; `/terminal` skipped | approvals.js on `/` and `/approvals`; `/approvals` skipped | both, as Task 4.5 has them | |
+| The template script rule (`test_bphome_look.py`) | 4 tags, in order | theme.js and approvals.js twice, sorted; base.html theme.js only | 6 tags, sorted; base.html theme.js only; none inline | |
+| The S7 section of this file | 4.3's text before review 1 | PR 44's text (the review 1 fixes) | PR 44's text, at lane 4's place in the file | PR 44 is the later version of the same section. |
+| SECURITY.md | Milestone 4's section | lane 5's subsection | lane 5's under Milestone 3's heading, then Milestone 4's | As Task 4.5. |
+| `uri /auth/check` count (`test_four_service_apis_need_the_sign_in`) | the site's question and the terminal's: 2 | the four signed-in routes and the site's: 5 | 6, `len(SIGNED_IN_ROUTES) + 2` | Not a textual conflict: PR 55's count did not know the terminal's route. Still exact. |
+| `test_the_terminal_route_s_checks_can_fail` | the terminal's `forward_auth` block is unique in the file | four service routes ask the same block at the same depth | the removed block is anchored on `route @terminal_ws {`, so it is unique again; the route still differs from `TERMINAL` without it | Not a textual conflict. The same mutation, on the same route. |
+| `test_gate.py` imports (container) | `healthz_answer` | PR 55's token helpers | both | Each is used. |
+| bphome's mounts (`test_home.py`, container) | 3 | 3 (stale: PR 47 added the mount) | 4, `/data/approvals/decisions` read-write added | From compose: the home app writes the decisions. |
+| The goldens | | | regenerated with `regen.py --i-reviewed-the-diff` | The diff from lane 4's goldens was exactly bphome's and init's mounts of approval-decisions and the volume. |
 
-The plugin sources were read at their `components.lock` commits, staged in
-`wt/m4s6/.build/components/`: context-guard `fa35b396` (v3.8.3) and governance `bb6a65dc`
-(v0.3.6). Nothing was copied from them.
+Lights are unchanged by the trial base (`home/bphome/lights.py` is lane 4's: 19 on the page,
+18 in `/healthz`). bp-claude-seed, `test_claude_seed.py` and `test_workspace_settings.py`
+merged without a conflict (their merge base is 6e6aabc, Task 4.3's S7 commit): lane 4's one
+change to the program (the light goes amber, not red, when it fails, as `services/workspace/run`
+does it) and to the container test (the image read from project-state, S8) are kept beside
+PR 44's review 1 fixes and its stack-overflow refusal. The container tests were not run.
 
-| Key | Value | Source |
-|---|---|---|
-| `statusLine` | `{"type": "command", "command": "/opt/bp/claude-seed/marketplace/plugins/context-guard/scripts/statusline.sh"}` | context-guard `docs/INSTALL.md:45-58` (the shape, in `$CLAUDE_CONFIG_DIR/settings.json`); Anthropic's settings reference, `statusLine` (an object with `type` `"command"` and a `command` string, any settings file; the S0 copy). The path is the seed's own copy: a relative-path plugin of a local-directory marketplace loads in place (S0 facts, claim 4; the `bp-claude-plugins` docstring, S5). |
-| `env` | object of string to string | S0 facts, claim 2 (the shape) and claim 12 (settings `env` reaches every subprocess Claude Code starts). |
-| `env.CONTEXT_GUARD_STATE_DIR` | `/data/claude/context-guard/state` | context-guard `docs/CONFIGURATION.md:10`, `hooks/state_dir.sh:13-26` (the override, and its default `${CLAUDE_CONFIG_DIR}/context-guard/state`, made explicit). |
-| `env.GOVERNANCE_DATA_DIR` | `/data/claude/governance` | governance `docs/CONFIGURATION.md:26` and `:72`, `hooks/lib/data-dir.sh:12-13`, `governance/lib/paths.py:122-124` (first match wins). The name is governance's own fallback, `${CLAUDE_CONFIG_DIR}/governance` (`paths.py:18`, `data-dir.sh:28`). `README.md:66-72` says to set it outside `plugins/data/` before the first session, because an uninstall deletes that directory. |
+## Container suite m38-s44 (7538b7d, 2026-11-20): causes and fixes
 
-### Left out, and why (open)
+Lane 1's run of the container suite on Task 4.4's 7538b7d gave 14 failed, 245 passed and 4
+errors (`workspace/logs/m38-s44-container.log`); #38's run on 4922955, 4.4's base before,
+passed all 244, so each comes from 4.4's own changes. The fixes are on the local trial branch
+`trial/4.4` (merged into `trial/4.5` and `trial/4.9`), checked offline only: no container ran
+for them.
 
-- validation-gate's judge (`http://front:11434` and its model) waits for the relay (#31). In the
-  spec it is validation-gate's `config.json`, not a key of `settings.json`, so it may need a
-  second target. Decide that with #31.
-- Compliance's and memory's hooks and MCP servers belong to S11 and S12. S7 adds no MCP server.
-  context-guard's own `context-budget` server stays blocked by the empty `allowedMcpServers`
-  (S4's note).
-- `GOVERNANCE_APPROVAL_DIR`, `GOVERNANCE_OBSERVED_LOG` and `GOVERNANCE_PENDING_DIR` default to
-  paths under `~/.claude/state` (governance `docs/CONFIGURATION.md:97-102`). That is `/home/bp`,
-  the workspace-home volume of S9 (N16), not `/data/claude`. The approval gate's launcher takes
-  "NOTHING" from the environment for its interpreter (`hooks/approval_gate_run.sh:8-12`).
-  Whether a seeded variable reaches the gate is not verified, so none is seeded.
-- `GOVERNANCE_PYTHON` is never seeded (S5: the link `/usr/local/governance-venv`; S6: the guards
-  read nothing). `statusLine.padding` and `refreshInterval`: no plugin source asks for them.
-- The status line cannot run until S9: `statusline.sh` is `#!/bin/bash` and forks `jq`
-  (`scripts/statusline.sh:1-5, 18`), and the image has neither yet.
-
-### Decisions the owner may want to overrule
-
-- The status line runs the root-owned seed copy, not the plugin-cache path that context-guard's
-  INSTALL.md suggests (`:61-64`). A plugin loaded in place has no cache copy, and bp cannot
-  change the seed. If S5's live test finds that Claude Code copies the plugin instead, the seed
-  path still works and is the same locked version.
-- `GOVERNANCE_DATA_DIR` is set, so governance's audit trail is not in `plugins/data/`, where an
-  uninstall would delete it. The directory also holds governance's `audit.token`
-  (`docs/CONFIGURATION.md:44`), so a variable chooses where governance keeps that file. It is a
-  directory bp owns either way, not a host, port, URL, interpreter or script, so the ruling is
-  not touched.
-- A duplicate key is refused, not read last-wins. An unchanged file is not chmodded. A change
-  during the merge aborts instead of retrying. The caps are 1 MiB in, 32 levels and 4 MiB out.
-
-### Rules changed
-
-| Rule | Before | After | Why |
+| Test | Cause | Fix | Loosened? |
 |---|---|---|---|
-| `tests/unit/test_managed_settings.py::test_nothing_else_in_the_image_defines_claude_code_settings` | no file named `settings.json` anywhere in the rootfs | the same, except exactly `/opt/bp/claude-seed/settings.json` by full path, which must exist | Foreseen by S4 (its "What later slices must change"). Claude Code never reads that path (S0 facts, claim 11), and `test_seed_sets_nothing_the_managed_file_owns` checks its content. The image build's own search (`/home`, `/root`, `/data`, `/work`) is unchanged and does not reach `/opt`. |
-| `tests/container/test_workspace_plugins.py::test_seed_in_the_image_is_roots_read_only_and_the_lock` | every regular file under `/opt/bp/claude-seed` except `manifest.json` equals the manifest | `settings.json` is also excepted, and must be a regular file there | The seed settings are not a plugin file. That test's root-ownership, no-link and no-write checks still cover it, and `test_workspace_settings.py` checks its bytes. |
+| `test_workspace_egress.py`, 9 tests (TimeoutExpired after 900 s in `up -d`) | Task 4.4 has `workspace` wait for `claude-install: service_completed_successfully`; `compose.egress-fixtures.yaml` scales `claude-install` back to 1 as a paused caller that never completes, so `up -d` waited for it until the limit. The harness's `up_args` puts the verb first (`up -d --no-build --pull never`, the logged argv): not the "--profile read as the verb" fault. | The fixture file overrides `workspace.depends_on` with `!override` to init alone, with a comment; `compose_harness.expected_amber` also counts a terminal that does not wait for `claude-install` to complete as amber by design (no installer run precedes it, as with the scale of 0; only in a model that has both services, so `build/measure.py`'s test model, which has no `claude-install`, expects nothing amber as before), else `wait_healthy` would expect a green terminal in the fixture stack. New offline test `test_the_egress_fixtures_terminal_waits_for_init_only` renders both models. | No. The product's wait is unchanged (the shipped render still has it, and the test pins it), and the terminal's amber is still checked with its exact reason from its own gateway. |
+| `test_memory.py::test_memory_stays_red_until_a_killed_setup_has_completed`, `::test_memory_refuses_placeholder` | A whole test stack already answers 503 (the terminal is amber by design, `healthz_answer(18)`), so `wait_for(... == 503)` passed at once, before the home app had collected memory's red light; the next assertion read the stale answer. | Both wait for the exact answer, `healthz_answer(18, ("memory",))`. The first test's loop asserts that exact answer on every read, one clause (review 44-m38, Low 3: `status != 200` could not fail). | No. Stricter: the loop now fails on 200, on the whole stack's answer and on any other light going red. |
+| `test_project_band.py::test_home_cannot_read_work` | `c.endswith("/opt/bp/libexec/stack-gateway")` also matched docker-init's line, `/sbin/docker-init -- /opt/bp/libexec/stack-gateway` (`init: true`), so it counted 2. | Exactly one of each whole line: the docker-init line, `/usr/bin/python3 -I /opt/bp/libexec/stack-gateway` and `/usr/bin/python3 -I /opt/bp/libexec/bp-project-state`; and the suffix counts are exactly 2 and 1, so no other spelling of a gateway or exporter passes. | No. Stricter: whole lines, and docker-init is now checked too. |
+| `test_workspace_guards.py::test_the_secret_rewrite_runs_and_redacts` ("/bin/sh: bad substitution") | The test put the rewrite in `json.dumps`'s double quotes inside `run_image`'s outer `/bin/sh -c`, so that sh expanded `"${PIPESTATUS[0]}"` before bash saw it. | `shlex.quote`. No product file runs the rewrite: the guard builds it, `bp-guard-run` relays its answer byte for byte, and the managed settings register only `bp-guard-run`; Claude Code's Bash tool runs it (the managed `SHELL=/bin/sh` is not bash or zsh, so its auto-detection searches for zsh, then bash; this file, "The hook shell's variables"). | No. |
+| `test_workspace_settings.py`, 4 errors at setup ("chmod: /data/claude: Operation not permitted"); `test_workspace_claude_install.py::test_claude_code_not_in_image_layers` ("a file named claude is in an image layer: ['data/claude']") | `images/workspace/Dockerfile` made `/data/claude` (7400:7400 0700): a fresh volume mounted there took that owner, which root with CAP_CHOWN alone may not chmod, and the layer holds an entry named `claude`. | The image no longer makes `/data/claude` (`/data` root 0755 and `/home/bp` stay). The claude-config volume's owner and mode come from init (volume-owners `claude-config 7400 7400 0700`, init mounts it first); Docker makes the mount point. The build check now fails when `/data/claude` exists, and the "nothing named claude" search has no exception. `test_workspace_image.py` pins that; `test_compose_config.py`'s `test_the_terminal_volumes_are_bp_s_alone_and_both_images_premake_them` is now `..._and_init_premakes_them` and pins that the image makes `/home/bp` and not `/data/claude`. | No. The layer test is unchanged, with no exception for any name `claude`; the build check is stricter. |
+| Comments (none failed) | `bp-guard-run` said the guards were at governance v0.3.6, `home/bphome/approvals.py` (and its unit test's docstring) said 0.3.7; the pin is 0.3.8 (45de049). | 0.3.8; the three guards and `redact-secrets.py` are unchanged since v0.3.6 and `web_approval.py` since v0.3.7 (`git diff` of the governance tags). | No: comments only. |
 
-### Added
+What else assumes `/data/claude` in the bare image: nothing that runs without its volume. The
+run script, `data/check`, `bp-claude-seed` and `bp-claude-plugins` name it only as
+`CLAUDE_CONFIG_DIR` or a path inside it, and compose always mounts claude-config there.
+`test_workspace_settings.py` mounts its test volume there (and its prep's chmod is now on a
+volume root that root owns); `test_workspace_plugins.py` mounts a tmpfs there;
+`test_terminal.py` uses the stack. Unverified until a container run: that Docker makes the
+missing mount point in those `--read-only` runs.
 
-- `tests/unit/test_claude_seed.py` (118 tests). The merge: each rule at several depths and value
-  types; the hooks rule (an absent event, the same command under another matcher, partial
-  entries, odd shapes, only the top-level `hooks`); the deleted-key rule; idempotence (bytes,
-  inode, mode, mtime); 0600 whatever the umask. The write: every open and rename traced (only
-  the temp is written, then one rename, then fsyncs of the file and the directory); a real
-  process killed before its rename leaves the target whole and one complete 0600 temp, which the
-  next start removes; stale temps (only the exact pattern, only regular files); a concurrent
-  change. Every refusal of rules 7 and 8. The program reads no environment, starts no
-  subprocess and uses the stdlib only, and a hostile environment changes nothing. The shipped
-  seed: its exact content, the status line's path (absolute, no shell syntax, in the seed's
-  context-guard), the data directories under `/data/claude`. `test_seed_settings_hold_no_secret_value`
-  and `test_seed_sets_nothing_the_managed_file_owns` (the managed top-level keys except `env` and
-  `hooks`, every pinned `env` name, the managed hook commands, and a list of weakening keys at
-  any depth) each run against planted seeds too, so neither can pass vacuously. The build step.
-- `tests/container/test_workspace_settings.py` (not run by this slice's builder; needs no Claude
-  Code and no sign-in): the image's seed and program, and context-guard's sensor root's and
-  runnable by bp; `test_statusline_configured_after_a_start`; `test_user_values_survive_a_restart`
-  (a start is a throwaway container as bp on a test volume at `/data/claude`, 7400 0700, and a
-  restart is the next one); a link refused; uids 7300 and 7401 refused.
-
-### Review 1 fixes (round 2, 2026-11-19)
-
-Nine Lows from `installer/review-m4s7-claude1.out`, tests first (`a6aea3e`: 140 offline tests, 16 failed against
-`6e6aabc`'s program), then the program.
-
-| Low | Fix | Choice and why |
-|---|---|---|
-| 1 | `encode()`: `ensure_ascii=False`, then UTF-8 with `backslashreplace` | Not `ensure_ascii=True`: that would rewrite every non-ASCII character the user wrote as an escape. A lone surrogate can only have come in as an escape (raw, it is invalid UTF-8 and refused), and `backslashreplace` writes it back as exactly that escape. |
-| 2 | `float(int)` overflow is out of range; `parse_int` reads `-0` as `NegativeZero` | Python's int-to-float rounding and JavaScript's agree on the threshold (checked with node). `-0` is refused at a write, not kept: json cannot write `-0` back, and refusing keeps the user's value as written. With nothing to add, no refusal. |
-| 3 | `Written`: the directory fsync and the stdout line after the rename | Exit stays 1. After a stdout failure, stdout's descriptor goes to `/dev/null`, so the interpreter's flush at exit adds no second line. |
-| 4 | `flock(LOCK_EX \| LOCK_NB)` on the checked directory fd, before the cleanup | Exact, needs no clock. A second run is refused rather than waiting, so a start cannot hang. Adds `fcntl` (stdlib) to `test_the_program_reads_no_environment_and_runs_nothing`'s import list. |
-| 5 | The directory is refused with any 0o007 bit | Rather than a warning about the target: the directory guards every file in `claude-config`, credentials included; a warning on exit 0 lights nothing; the `claude-config` row S9 adds to volume-owners is `7400 7400 0700`, so a correct stack never trips it. No file's mode is changed. |
-| 6 | `identity()` adds `st_ctime_ns` | |
-| 7 | The FIFO test runs as a real process, `timeout=10` | Same asserts. |
-| 8 | `COMMAND_KEY` (a `command` key, or one ending in Helper, Refresh or Export): every such value in the seed is an absolute, normalised, shell-free path under `/opt/bp/`; the container test checks each is root's | No name was added to `NEVER_KEYS`: Claude Code 2.1.317 is not in the image (the installer downloads it) and is not an npm package, so no local source of the pinned release exists to confirm one. |
-| 9 | The link test's target is `/data/claude/elsewhere.json` on the test volume | Its bytes, inode, mode and mtime are compared before and after. |
-
-The merge of main (`b9e5afe`) brought `tests/unit/test_resolver_variables.py`, whose table must
-classify every program of the images. `bp-claude-seed` joins it as `NO_CREDENTIAL` (the
-table's own scan finds no credential in its code; it opens no connection), beside
-`bp-claude-plugins`. Nothing else in that test changed.
-
-### What later slices must change
-
-- S9 (terminal): run `bp-claude-seed` in `services/workspace/run` before `bp-claude-plugins` and
-  ttyd, with the `claude-config` volume (volume-owners `7400 7400 0700`) at `/data/claude`. Show
-  its stderr line on the light when it exits non-zero. Ship bash and jq. Point
-  `test_workspace_settings.py` at the real service, restarting the service for the restart test.
-- When #31 lands: the judge entry, read from validation-gate's own files at its locked commit.
-- S10, S11, S12: token file paths only, never a value; hooks go through rule 3. Extend
-  `EXPECTED_SEED` in `test_claude_seed.py`, and keep `test_seed_sets_nothing_the_managed_file_owns`.
-
-### Seen failing before the code (S7)
-
-At `6413862`, against `dc9f7b8`: 7 failed and 107 errors, and none passed (no program, no seed).
-One test changed after that commit. The invalid-JSON list had a case of 100 000 nested lists,
-which Python 3.14 reads and writes back, so it is valid JSON. Python writes it back indented,
-though, and that output grows with the square of the depth. So the code commit adds the depth
-and size caps, with three tests: 33, 1 000 and 100 000 levels refused, 32 merged, and a rewrite
-over the cap refused. No image was built and no container was run for this slice.
+Found, not fixed here (governance's, lane 5): the pinned secret-output guard
+(45de049, `guards/secret_output_guard.py`, the same since 0.3.4) rewrites a command as
+`{ CMD` + newline + `; } 2>&1 | python3 .../redact-secrets.py ; exit "${PIPESTATUS[0]}"`.
+bash refuses a line that starts with `;` ("syntax error near unexpected token `;'", bash 3.2
+and Homebrew bash 5.3.15, offline; zsh accepts it). So with the quoting fixed,
+`test_the_secret_rewrite_runs_and_redacts` is expected to fail next on bash's syntax error,
+and in the terminal every command the guard rewrites would fail the same way.

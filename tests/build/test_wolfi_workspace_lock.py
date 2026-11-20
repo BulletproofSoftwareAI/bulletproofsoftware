@@ -5,8 +5,13 @@ so the packages only it needs (Task 4.4: bash, tmux, git, jq, the terminal serve
 without touching the other role images. It must still carry the stack's one Python runtime:
 every pin of build/wolfi-python.lock is in it at the same version and build date, under the
 same cutoff, and every line follows the same cooldown rules (tests/build/test_wolfi_python_lock.py).
-In this slice it adds nothing: Claude Code's binary needs only glibc, which the Python runtime
-already pins (its exact need is measured by tests/container/test_workspace_claude_install.py).
+Claude Code's binary needs only glibc, which the Python runtime already pins (its exact need is
+measured by tests/container/test_workspace_claude_install.py).
+
+Since Task 4.4 ("Terminal tools pinned", docs/m4-test-rules.md) it adds the terminal's four
+tools, bash, tmux, git and jq, and the 17 packages they need that the runtime does not already
+pin: EXTRA below names each with the reason it is there. ttyd is not an apk package (Wolfi has
+none): it is build/third-party.lock's.
 """
 
 from __future__ import annotations
@@ -20,8 +25,42 @@ from test_wolfi_python_lock import fake  # noqa: F401  (the fixture)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LOCK = REPO_ROOT / "build" / "wolfi-workspace.lock"
-# The packages the workspace pins beyond the Python runtime, each with the slice that added it.
-EXTRA: dict[str, str] = {}
+# The packages the workspace pins beyond the Python runtime, each with the reason it is there
+# (all added by Task 4.4, "Terminal tools pinned"; measured against the signed aarch64 APKINDEX
+# and the x86_64 one on 2026-11-18, docs/base-images.md "The terminal's apk packages").
+TOOLS = ("bash", "tmux", "git", "jq")
+EXTRA: dict[str, str] = {
+    "bash": "the terminal's shell (Task 4.4); governance's secret-output guard rewrites a command "
+            "with PIPESTATUS, which needs bash",
+    "tmux": "the terminal's one session, `tmux new -A -s main` (Task 4.4)",
+    "git": "git for local repositories in /work (Task 4.4)",
+    "jq": "the terminal's JSON tool (Task 4.4); the plugins' shell hooks use it",
+    "libevent": "tmux needs libevent_core-2.1.so.7",
+    "oniguruma": "jq needs libonig.so.5",
+    "libpcre2-8-0": "git needs libpcre2-8.so.0",
+    "libcurl-openssl4": "git needs libcurl.so.4 (Wolfi's git links it; it is not a subpackage). "
+                        "The OpenSSL build, so the image keeps one TLS library",
+    "krb5-libs": "libcurl needs libgssapi_krb5.so.2",
+    "krb5-conf": "krb5-libs depends on it",
+    "keyutils-libs": "krb5-libs needs libkeyutils.so.1",
+    "libcom_err": "krb5-libs needs libcom_err.so.2",
+    "libverto": "krb5-libs needs libverto.so.1",
+    "libidn2": "libcurl needs libidn2.so.0",
+    "libunistring": "libidn2 and libpsl need libunistring.so.5",
+    "libpsl": "libcurl needs libpsl.so.5",
+    "libnghttp2-14": "libcurl needs libnghttp2.so.14",
+    "nghttp3": "libcurl needs libnghttp3.so.9",
+    "ngtcp2": "libcurl needs libngtcp2.so.16 and libngtcp2_crypto_ossl.so.0",
+    "libldap-2.7": "libcurl needs libldap.so.2 and liblber.so.2. 2.7, not apk's default 2.6: 2.7 "
+                   "links the OpenSSL 4 the runtime already pins, 2.6 would add OpenSSL 3.6",
+    "cyrus-sasl-mit-libs": "libldap needs libsasl2.so.3. The MIT Kerberos build, which uses the "
+                           "krb5-libs libcurl already needs; apk's default, the Heimdal build, "
+                           "would add heimdal-libs and lmdb",
+}
+# What must not arrive with them: a second OpenSSL or Kerberos, git's optional subpackages
+# (none is needed for local repositories), an ssh client or a second curl build.
+UNWANTED = re.compile(r"^(?:openssl-3|libcrypto3|libssl3|heimdal|cyrus-sasl-heimdal|lmdb|libldap-2\.6"
+                      r"|git-.+|openssh|libcurl-rustls|curl|perl|less|ttyd)")
 
 
 def rows(text: str) -> dict[str, re.Match]:
@@ -57,3 +96,26 @@ def test_the_real_workspace_lock_passes_the_installer(fake):  # noqa: F811
     assert proc.returncode == 0, proc.stderr
     assert len(fake.add_args()) == len(pins) + 2
     assert py_lock.lock_cutoff(text) <= dt.date(2026, 11, 17) - dt.timedelta(days=14)
+
+
+def test_the_terminal_tools_are_pinned_cooled_with_their_reasons():
+    """Task 4.4: bash, tmux, git and jq, each a cooled pin (no security exception is used for
+    them), and every package beyond the Python runtime says why it is there."""
+    mine = rows(LOCK.read_text())
+    for tool in TOOLS:
+        assert tool in mine and tool in EXTRA, tool
+    for name, why in EXTRA.items():
+        assert mine[name]["rule"] == "cooled", name
+        assert len(why) > 20, name
+    assert len(EXTRA) == 21 and len(mine) == 57
+
+
+def test_nothing_unwanted_came_with_the_tools():
+    """One OpenSSL (4.0, the runtime's), one Kerberos, no optional git subpackage, no ssh client,
+    and no ttyd line (Wolfi has no such package; it is build/third-party.lock's)."""
+    mine = rows(LOCK.read_text())
+    assert [n for n in mine if UNWANTED.match(n)] == []
+    assert sorted(n for n in mine if n.startswith("openssl-")) == [
+        "openssl-4.0-libcrypto", "openssl-4.0-libssl", "openssl-provider-legacy-allowed"]
+    assert UNWANTED.match("git-daemon") and UNWANTED.match("openssl-3.6-libcrypto")
+    assert not UNWANTED.match("git") and not UNWANTED.match("libcurl-openssl4")
