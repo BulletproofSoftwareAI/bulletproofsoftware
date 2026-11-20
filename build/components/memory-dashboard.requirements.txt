@@ -5,7 +5,7 @@
 # --only-binary=:all: --no-deps in the builder stage only.
 #
 # Generated 2026-11-20 from memory v1.1.22's packages/dashboard/app/requirements.txt (eight
-# version-only pins, none changed; memory-dashboard.overrides is empty; v1.1.22 moved
+# version-only pins, none overridden; memory-dashboard.overrides is empty; v1.1.22 moved
 # python-multipart 0.0.32 to 0.0.33, the only pin that differs from v1.1.20's) and their
 # dependencies on CPython 3.14 (starlette, pydantic, pydantic-core, annotated-types,
 # annotated-doc, typing-extensions, typing-inspection, anyio, idna, certifi, httpcore, h11,

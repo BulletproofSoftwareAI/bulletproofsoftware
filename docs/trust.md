@@ -44,6 +44,9 @@ The memory dashboard's trusted-header mode, as the locked v1.1.22 has it (checke
 - in that mode password login and cookies are refused;
 - with the mode on, `FORWARDED_ALLOW_IPS` in the environment refuses the start, and uvicorn
   must run with `--no-proxy-headers` (the release's own image does, `packages/dashboard/Dockerfile:36`);
+- a non-empty `DASHBOARD_TRUSTED_HEADER` in the environment refuses the start even with the
+  mode off: the header's name is read only from the file (`trusted_header.py:194-197`, checked
+  before the file setting);
 - in the stack the mode is off (coordinator ruling, 2026-11-20): the launcher
   (`images/python-services/rootfs/opt/bp/libexec/memory-dashboard-serve`) hands the dashboard an
   environment of constants without its setting, and already runs uvicorn with

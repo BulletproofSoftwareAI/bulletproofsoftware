@@ -274,8 +274,6 @@ def test_the_trusted_header_mode_stays_off_in_the_launcher_and_compose(world):
     assert header_mode_problems(launcher, env) == [], header_mode_problems(launcher, env)
     assert set(env) == {"BP_SERVICE", "BP_GATEWAY_FORWARD", "BP_GATEWAY_ALLOW"}, env
     assert env["BP_GATEWAY_ALLOW"] == "bphome", env
-    assert not [k for k in DASHBOARD_ENV if HEADER_MODE.search(k)]
-    assert "--no-proxy-headers" in ARGV_TAIL and not any(HEADER_MODE.search(a) for a in ARGV_TAIL)
     # A start environment that tries to turn the mode on reaches the dashboard without it.
     assert {"DASHBOARD_TRUSTED_HEADER_FILE", "DASHBOARD_TRUSTED_HEADER",
             "FORWARDED_ALLOW_IPS"} <= set(HOSTILE)
@@ -288,8 +286,13 @@ def test_the_trusted_header_mode_stays_off_in_the_launcher_and_compose(world):
         os.close(w)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     (call,) = world.calls()
-    assert not [k for k in call["env"] if HEADER_MODE.search(k)], call["env"]
+    # What the dashboard was really started with (PR 64 review, Low 1: not the test's own
+    # constants): no name or value of its environment and no argument turns the mode on, and
+    # uvicorn runs with --no-proxy-headers.
+    assert not [f"{k}={v}" for k, v in call["env"].items() if HEADER_MODE.search(f"{k}={v}")], \
+        call["env"]
     assert not [a for a in call["argv"] if HEADER_MODE.search(a)], call["argv"]
+    assert "--no-proxy-headers" in call["argv"], call["argv"]
 
 
 @pytest.mark.parametrize("where, mutate", [
