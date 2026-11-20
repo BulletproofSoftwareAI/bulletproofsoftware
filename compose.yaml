@@ -98,7 +98,7 @@ services:
     # chgrp each secret to its service.
     user: "7000:7000"
     group_add: ["7001", "7002", "7003", "7004", "7005", "7006", "7007", "7008", "7009", "7010",
-                "7011", "7012", "7013", "7015", "7017"]
+                "7011", "7012", "7013", "7014", "7015", "7017"]
     # init touches no service over the network: it generates the secrets the
     # stores read, so it ends before they start. The steps that talk to a store
     # run in firststart, below.
@@ -123,6 +123,10 @@ services:
       - {type: volume, source: runtime-security-data, target: /mnt/volumes/runtime-security-data, read_only: true}
       - {type: volume, source: compliance-data, target: /mnt/volumes/compliance-data, read_only: true}
       - {type: volume, source: bphome-data, target: /mnt/volumes/bphome-data, read_only: true}
+      - {type: volume, source: claude-config, target: /mnt/volumes/claude-config, read_only: true}
+      - {type: volume, source: workspace-home, target: /mnt/volumes/workspace-home, read_only: true}
+      - {type: volume, source: approval-decisions, target: /mnt/volumes/approval-decisions, read_only: true}
+      - {type: volume, source: approval-requests, target: /mnt/volumes/approval-requests, read_only: true}
 
   # firststart (Task 2.1): the second one-shot, on the init image. `init stores`
   # runs each store step (/opt/bp/lib/firststart-stores/NN-<name>.sh) once and
@@ -403,7 +407,7 @@ services:
   # no credential: no secrets directory, no secret group, no volume. It needs nothing init
   # writes, so it waits for nothing. Only front, bphome, egress and ollama-relay join edge, the one network with a
   # route out (tests/unit/test_compose_config.py, test_only_egress_and_front_join_a_network_with_outside_access).
-  # Until the slices that attach the installer and the terminal, nothing uses it.
+  # claude-install (slice S3) and the terminal (slice S9) use it.
   egress:
     <<: *python-service
     container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-egress
@@ -616,7 +620,10 @@ services:
     # request relayed to the portal, docs/trust.md), and its own session key (Task 3.2),
     # nothing else. The collector reads them for the lights, the band and the panels; the
     # page never carries them (tests/container/test_home.py).
-    group_add: ["7005"]
+    # 7400 is no secret group: bp's, through which the home app reads the governance
+    # hook's 0640 requests (approval-requests, below; Task 4.5), and nothing else here
+    # carries it.
+    group_add: ["7005", "7400"]
     environment: {BP_SERVICE: bphome, BP_GATEWAY_FORWARD: "8180:8001", BP_GATEWAY_ALLOW: "front"}
     # The first-start light (plan Revision 8, step A) and the setup gate (Task 3.1) read
     # the store steps' markers that firststart writes: the second mount is that one
@@ -630,17 +637,28 @@ services:
     # bphome-data (Task 3.1, Milestone 3 spec 2.3): the home app's own data, /data/bphome,
     # root 7108:7108 mode 0700 (volume-owners). It holds the admin record, admin.json:
     # setup is complete when it exists. Only this container mounts it read-write.
+    # approval-decisions (Task 5.2): the governance approvals the admin decides here,
+    # /data/approvals/decisions, root 7108:7108 mode 0750 (volume-owners); each decision
+    # file is 0640. The governance hook in the workspace reads it read-only through group
+    # 7108 and accepts only a file this uid owns (bphome/approvals.py). Nothing else is
+    # written to it. approval-requests (Task 4.5): the requests the hook writes as bp,
+    # /data/approvals/requests, 7400:7400 0750, each file 0640 with group 7400; read-only here,
+    # through group_add 7400.
     volumes:
       - {type: volume, source: secrets, target: /secrets/bphome, read_only: true, volume: {subpath: bphome}}
       - {type: volume, source: state, target: /state/firststart, read_only: true, volume: {subpath: firststart}}
       - {type: volume, source: bphome-data, target: /data/bphome}
+      - {type: volume, source: approval-decisions, target: /data/approvals/decisions}
+      - {type: volume, source: approval-requests, target: /data/approvals/requests, read_only: true}
     # internal: the stores and the service gateways the lights probe, and front, which the
-    # front light asks. work: the project-state exporter in -workspace, and nothing else
-    # (plan Revision 6, call 19). edge (Task 3.3, Milestone 3 spec 2.5): the one network
+    # front light asks. work: the project-state exporter's container, project-state, and
+    # nothing else (plan Revision 6, call 19). edge (Task 3.3, Milestone 3 spec 2.5): the one network
     # with a way out, for the setup form's Ollama check and nothing else; internal and
     # work have none. The check refuses loopback, link-local and this stack's own
-    # services (home/bphome/ollama.py). bphome publishes no port on it.
-    networks: [edge, internal, work]
+    # services (home/bphome/ollama.py). bphome publishes no port on it. agent (Task 4.4, M4
+    # slice S9): the terminal's network, for the light "Terminal", which reads workspace:8099;
+    # bphome's own gateway still lets in front alone, so the terminal reaches nothing of it.
+    networks: [edge, internal, work, agent]
     # The address the setup form suggests, http://host.docker.internal:11434: Docker
     # Desktop knows the name by itself; on Linux this line gives it the host's gateway
     # address (spec F6).
@@ -652,45 +670,57 @@ services:
     # keep the dashboard, and that service's red light, out of sight.
     depends_on: {<<: *after-init}
 
-  workspace:
+  # project-state (Task 1.8; Milestone 4, slice S8; spec M4, open call N1, option a): the
+  # project-state exporter in its own container, under stack-gateway like every service (plan
+  # Revision 8). Until slice S8 this was the service "workspace", with the exporter as the
+  # container's entrypoint, listening on every address and keeping an allow list of its own.
+  # Now the exporter binds 127.0.0.1:8300 inside this container and the gateway, the
+  # -workspace role's entrypoint, starts it as its one child (/opt/bp/services/project-state),
+  # relays :8180 to it and answers the container's health on :8099. The gateway's list is the
+  # only allow list: bphome, the home app's container, the exporter's one caller (the band
+  # asks project-state:8180 with the token; the light "Project state" reads :8099). Every
+  # request still needs the token, the gateway's relay probe and the service's own check
+  # included. This one carries the role's build key; claude-install and, since slice S9, the
+  # terminal (workspace, below) run the same image without one (slice S9 kept the key here:
+  # the image's default user is this service's, docs/m4-test-rules.md).
+  project-state:
     <<: *hardening
     image: ${BP_WORKSPACE_IMAGE:?use --env-file images.lock for a release or --env-file dev.env for a local build}
     build:
       context: images/workspace
       # build/check_arch.sh and the Python install, as for every role image. bpgateway:
-      # stack-gateway's files, the -python-services image's own (one source; Task 4.1).
+      # stack-gateway's files, the -python-services role's own (one source; Task 4.1).
       # bpcomponents: the marketplace and the six plugins staged at their components.lock
       # commits, for the plugin seed and governance's venv (Task 4.2; git-ignored).
       additional_contexts:
         bpbuild: ./build
         bpgateway: ./images/python-services/rootfs
         bpcomponents: ./.build/components
-    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-workspace
-    # bp-project-state, the project-state exporter (Task 1.8; plan Revision 6, calls
-    # 2, 15, 16 and 19), as its own user. It reads /work, read-only: the conductor's
-    # runs, which the terminal's user bp writes from Milestone 4 on. The volume's
-    # root is bp's (7400) with the exporter's group (7300), mode 0750
-    # (volume-owners). The home app never mounts /work (docs/dashboard.md).
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-project-state
+    # The exporter's own user (Task 1.8; plan Revision 6, calls 2, 15, 16 and 19). It reads
+    # /work, read-only: the conductor's runs, which the terminal's user bp writes from
+    # Milestone 4 on. The volume's root is bp's (7400) with the exporter's group (7300), mode
+    # 0750 (volume-owners). The home app never mounts /work (docs/dashboard.md).
     user: "7300:7300"
     # The exporter's token: generated by init in its own directory and copied to
     # bphome's (secrets, shared-secrets).
     group_add: ["7006"]
+    init: true
     tmpfs:
       - /tmp
-    # Who may ask the exporter: the home app's container (Milestone 3, slice S1; the
-    # exporter's own default is front, where the home app ran before).
-    environment: {BP_STATE_ALLOW: bphome}
+    # The gateway's three settings and nothing else (tests/unit/test_compose_config.py,
+    # project_state_violations): the exporter's own two paths keep their defaults, and no
+    # variable names a caller, a host or a port for it.
+    environment: {BP_SERVICE: project-state, BP_GATEWAY_FORWARD: "8180:8300", BP_GATEWAY_ALLOW: "bphome"}
     volumes:
       - {type: volume, source: work, target: /work, read_only: true}
       - {type: volume, source: secrets, target: /secrets/project-state, read_only: true, volume: {subpath: project-state}}
-    # Only the dedicated internal network "work", which bphome also joins; the
-    # exporter answers only bphome's address and its own loopback.
+    # Only the dedicated internal network "work", which bphome also joins.
     networks: [work]
-    depends_on:
-      <<: *after-init
+    depends_on: {<<: *after-init}
     healthcheck:
       <<: *health
-      # The exporter's own authenticated summary request.
+      # The gateway's one verdict on the exporter (child, data/check, relay probe).
       test: ["CMD", "/opt/bp/bin/healthcheck"]
 
   # claude-install (Task 4.1, M4 slice S3; spec M4, open call N2, option a): the one-shot that
@@ -704,9 +734,10 @@ services:
   # host, proxy, CA file and paths are constants of the image: nothing here (no variable, no
   # argument, no host entry) can move them, and it holds no credential (no secrets directory,
   # no secret group). A later start finds the version in place and makes no request. It waits
-  # for init (which gives the empty volume its owner) and for egress, its way out. Nothing
-  # waits for it yet; the terminal will (slice S9). Test stacks scale it to 0
-  # (compose.test.yaml), so no container test downloads the release unless it asks to.
+  # for init (which gives the empty volume its owner) and for egress, its way out. The
+  # terminal (workspace) waits for it to complete (slice S9). Test stacks scale it to 0
+  # (compose.test.yaml), so no container test downloads the release unless it asks to; Compose
+  # does not wait for a dependency scaled to 0 (measured on v5.7.0, docs/m4-test-rules.md).
   claude-install:
     <<: *hardening
     image: ${BP_WORKSPACE_IMAGE:?use --env-file images.lock for a release or --env-file dev.env for a local build}
@@ -716,6 +747,10 @@ services:
     entrypoint: ["/opt/bp/libexec/bp-claude-install"]
     tmpfs:
       - /tmp
+    # The process limit (owner ruling 2026-11-20): 512, a conservative value, not measured at
+    # the install's peak (container suite m44full1 sampled 3 tasks at most, every 20 s; Task
+    # 10.2's clean-machine run measures it; SECURITY.md, "Process limits").
+    pids_limit: 512
     volumes:
       - {type: volume, source: claude-code, target: /opt/claude-code}
     networks: [install]
@@ -723,6 +758,65 @@ services:
       <<: *after-init
       egress:
         condition: service_healthy
+
+  # workspace (Task 4.4, M4 slice S9): the browser terminal. The -workspace image as bp, uid
+  # 7400, under stack-gateway like every service (plan Revision 8): the gateway starts
+  # /opt/bp/services/workspace/run as its one child, which checks Claude Code against the
+  # image's lock, runs bp-claude-seed and bp-claude-plugins, then execs ttyd on
+  # 127.0.0.1:7681 with a constant argv and environment (tmux new -A -s main in /work). The
+  # gateway relays :8180 to ttyd for front and bphome only: Caddy sends it /terminal/ws and
+  # nothing else (the page, its script and xterm.js are the home app's own files), and bphome
+  # reads :8099 for the light "Terminal". The gateway's three settings are the whole
+  # environment: HOME, CLAUDE_CONFIG_DIR, PATH, TERM, LANG and SHELL are the run script's
+  # constants. Its groups (Task 4.5, bp least privilege): 7401, claude-install's, so bp can
+  # read the installed Claude Code and write none of it; 7108, the home app's, so bp can read
+  # the 0640 governance decisions, mounted read-only, and nothing else of the home app's (its
+  # data is 0700 and not mounted here); 7014, its own secret group, for /secrets/workspace,
+  # its one secrets directory, read-only by subpath (spec M4 open call N13, option a), where
+  # bp's scoped tokens go as their components ship them (none in release one: it holds only
+  # the G4 canary, a made-up value init generates, no credential; docs/m4-test-rules.md). No token is copied into /home/bp. /work read-write (bp
+  # owns it; project-state reads it); claude-config (/data/claude, Claude Code's own
+  # directory, the sign-in included) and workspace-home (/home/bp) are bp's alone, 7400:7400
+  # 0700 (volume-owners). The approvals (Tasks 5.2 and 4.5): governance's hook, as bp, writes
+  # its requests to /data/approvals/requests (approval-requests, bp's, 7400:7400 0750; bphome
+  # reads it) and reads the decisions the home app writes from /data/approvals/decisions,
+  # read-only (approval-decisions, 7108:7108 0750); the hook counts a decision only from a
+  # directory and a file bp cannot write. Which backend the hook uses is the image's
+  # root-owned /usr/local/governance-lib/governance-approver.env, never a variable. agent is
+  # its only network: egress, its one way out, and front and bphome, which reach it. It waits
+  # for init and for claude-install to complete.
+  workspace:
+    <<: *hardening
+    image: ${BP_WORKSPACE_IMAGE:?use --env-file images.lock for a release or --env-file dev.env for a local build}
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-workspace
+    user: "7400:7400"
+    group_add: ["7401", "7108", "7014"]
+    init: true
+    tmpfs:
+      - /tmp
+    # The process limit (owner ruling 2026-11-20, "Limit workspace + claude-install"): the
+    # untrusted agent runs here, so a fork loop stops at 2048 tasks in this container and
+    # nothing else in the stack runs short (tests/container/test_pids_limit.py; SECURITY.md,
+    # "Process limits").
+    pids_limit: 2048
+    environment: {BP_SERVICE: workspace, BP_GATEWAY_FORWARD: "8180:7681", BP_GATEWAY_ALLOW: "front,bphome"}
+    volumes:
+      - {type: volume, source: work, target: /work}
+      - {type: volume, source: claude-code, target: /opt/claude-code, read_only: true}
+      - {type: volume, source: claude-config, target: /data/claude}
+      - {type: volume, source: workspace-home, target: /home/bp}
+      - {type: volume, source: secrets, target: /secrets/workspace, read_only: true, volume: {subpath: workspace}}
+      - {type: volume, source: approval-requests, target: /data/approvals/requests}
+      - {type: volume, source: approval-decisions, target: /data/approvals/decisions, read_only: true}
+    networks: [agent]
+    depends_on:
+      <<: *after-init
+      claude-install:
+        condition: service_completed_successfully
+    healthcheck:
+      <<: *health
+      # The gateway's one verdict on the terminal (child, data/check, relay probe).
+      test: ["CMD", "/opt/bp/bin/healthcheck"]
 
   front:
     <<: *hardening
@@ -748,8 +842,9 @@ services:
       - /tmp
     # edge: the published port. internal: the containers Caddy relays to (bphome,
     # event-router, a2a-gateway, runtime-security, metrics-engine, docs-portal and
-    # compliance), each through its own gateway. Not work.
-    networks: [edge, internal]
+    # compliance), each through its own gateway. agent (slice S9): the terminal's relay,
+    # for /terminal/ws. Not work.
+    networks: [edge, internal, agent]
     # Caddy opens the port once the home app answers, so 8080 does not show a 502 while
     # the stack starts. That is before first start has finished (Task 3.1): the port
     # answers /setup's progress page, and Caddy asks the home app before it relays
@@ -769,12 +864,13 @@ networks:
   edge: {}
   internal:
     internal: true
-  # The exporter's network (Task 1.8): bphome (the home app) and -workspace only.
+  # The exporter's network (Task 1.8): bphome (the home app) and project-state only.
   work:
     internal: true
   # Task 4.10 (spec M4, section 2): the installer's way to egress, and the terminal's. Both
   # internal: a container on them reaches egress and nothing outside. install holds egress and
-  # claude-install (Task 4.1); agent holds egress alone until workspace and front are attached.
+  # claude-install (Task 4.1); agent holds egress, the terminal (workspace) and the two halves
+  # of the front door that reach it, front and bphome (slice S9).
   install:
     internal: true
   agent:
@@ -801,3 +897,12 @@ volumes:
   compliance-data: {}
   # The home app's data (Task 3.1): the admin record. Written by bphome only.
   bphome-data: {}
+  # The terminal's (slice S9): Claude Code's configuration directory, CLAUDE_CONFIG_DIR, with
+  # the sign-in, and bp's home. Written by workspace only (7400:7400 0700, volume-owners).
+  claude-config: {}
+  workspace-home: {}
+  # The governance approvals decided in the home app (Task 5.2). Written by bphome only.
+  approval-decisions: {}
+  # The governance approval requests (Task 4.5): written by bp in workspace only (7400:7400
+  # 0750, volume-owners); bphome reads them.
+  approval-requests: {}

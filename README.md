@@ -20,7 +20,7 @@ docker compose --env-file dev.env up -d --remove-orphans
 
 The stack needs five free networks from Docker's default address pools (edge, internal, work, install and agent). If Docker has no free range left, `up` stops with `failed to create network bulletproofsoftware_<name>: Error response from daemon: all predefined address pools have been fully subnetted`.
 
-Each service runs in its own container, named after it (plan Revision 8). event-router, which used to run inside `bulletproofsoftware-python-services`, now runs in `bulletproofsoftware-event-router`, from the same `python-services` image. A development stack started before that change still has the old `python-services` container, which compose no longer knows. `--remove-orphans` removes it; it is needed once. No release exists yet, so no installed stack is affected. Since Milestone 3, slice S1 (2026-11-17) the front door is two containers: `bulletproofsoftware-front` runs Caddy alone and `bulletproofsoftware-bphome` runs the home app, from the `python-services` image; the output below was recorded before that and has no `bphome` lines. Until the old container is removed, every `up -d` warns (after a `time=` field):
+Each service runs in its own container, named after it (plan Revision 8). event-router, which used to run inside `bulletproofsoftware-python-services`, now runs in `bulletproofsoftware-event-router`, from the same `python-services` image. A development stack started before that change still has the old `python-services` container, which compose no longer knows. `--remove-orphans` removes it; it is needed once. No release exists yet, so no installed stack is affected. Since Milestone 3, slice S1 (2026-11-17) the front door is two containers: `bulletproofsoftware-front` runs Caddy alone and `bulletproofsoftware-bphome` runs the home app, from the `python-services` image; the output below was recorded before that and has no `bphome` lines. Since Milestone 4, slice S8 (2026-11-18) the project-state exporter runs in `bulletproofsoftware-project-state`, from the `workspace` image; its container was `bulletproofsoftware-workspace` until then, which is the name the recorded output below still shows, and a development stack started before that slice needs `--remove-orphans` once more to remove it. Until the old container is removed, every `up -d` warns (after a `time=` field):
 
 ```
 level=warning msg="Found orphan containers (bulletproofsoftware-python-services) for this project. If you removed or renamed this service in your compose file, you can run this command with the --remove-orphans flag to clean it up."
@@ -70,6 +70,8 @@ Once setup is complete, every page asks for a session: without one the browser i
 
 Each sign-in, failed sign-in and sign-out leaves one line in `docker compose logs bphome` and in `audit.log` on the `bphome-data` volume: the time, what happened and the client address. No line holds a password or a code.
 
+Governance approvals: when the governance plugin in the workspace asks for approval before an outward-facing action (an email, a published page), the request appears in the home page's "Needs you" panel within a few seconds, and on the Approvals page with Approve and Deny. (This needs the workspace's side as well: its requests volume, mounted read-only in `bphome`, and the root-owned approver config. Until both are in the build, nothing is listed and no request waits on the home app.) A request that nobody answers is denied when it expires. Each decision leaves a line in the same audit log, `approval-approve` or `approval-deny`, with the request id and the admin who decided (`id=… by=…`).
+
 What a restart does: `docker compose restart bphome` (or `down` and `up` without `-v`) signs everyone out; the admin, the Ollama address, the failed sign-in count and the audit log stay. A setup that was between its two steps is forgotten: start it again. `docker compose down -v` removes everything, and setup starts again.
 
 ### The Ollama light
@@ -84,6 +86,22 @@ An amber Ollama light means one of these:
 - "... is not an address setup may use.": the stored address is one the setup form refuses (a loopback or link-local address, or one of this stack's own containers). It is not asked. Store another with `bphome-admin ollama-url`.
 
 The light turns "Healthy" again within about 10 seconds of the fix, without a restart. When a service that needs Ollama is part of the stack, its light is amber with the same line for as long as the Ollama light is, unless that service is down itself, which stays "Down" with its own reason.
+
+### The terminal
+
+"Terminal" in the navigation opens a terminal in the browser tab: a tmux session named `main`, as the user `bp`, in `/work`, inside the `bulletproofsoftware-workspace` container, where Claude Code is installed. Its page is the home app's own and needs the same sign-in; only the terminal's byte stream comes from the workspace container. If the tab loses its connection, the page says "The terminal is not connected." with a Reconnect button; the tmux session keeps running, and Reconnect (or a reload) attaches to it again.
+
+The System panel's "Terminal" light is "Degraded" until Claude Code is signed in, with the line "Claude Code is not signed in: open the terminal and run /login". Run `claude`, then `/login`, and sign in with your own Claude subscription; the light turns "Healthy" within about 10 seconds. The sign-in stays on the `claude-config` volume across restarts. The light is "Down" when the terminal does not start, with the reason: the Claude Code the volume holds is not the release this image pins (run `docker compose --env-file images.lock up -d claude-install`, then `docker compose --env-file images.lock restart workspace`), or the container runs as another user. A failure to merge the seed settings or to install the Bulletproof plugins is "Degraded" with that program's own line, and the terminal still opens so you can see and fix it.
+
+To put a project into `/work`, stream it in with tar (nothing on your machine is mounted into the stack). From the folder that holds the project:
+
+```
+tar -c myproject | docker compose --env-file images.lock exec -T -u 7400 workspace tar -x -C /work
+```
+
+`-u 7400` writes the files as `bp`, the terminal's user, who owns `/work`. `git clone` in the terminal does not work in this release: the workspace container reaches the internet only through `bulletproofsoftware-egress`, whose allow-list holds Claude Code's and Anthropic's own hosts, `pypi.org` for the install gate's lookups (Task 4.9), and no git host.
+
+Since Milestone 4, slice S9 (2026-11-18) `bulletproofsoftware-workspace` is the terminal again. A development stack started between slices S8 and S9 has no such container, and `up -d` creates it; one started before slice S8 still has the exporter's old `workspace` container, and `up -d` replaces it with the terminal.
 
 ### Changing the Ollama address, and a lost authenticator
 
@@ -110,3 +128,13 @@ Do not add `-u`: the command refuses to run as another user than the home app's 
 `docker compose up -d` no longer waits for `firststart`: it returns once the front door is up, while first start may still be running. `docker compose ps -a` shows `firststart` as exited with code 0 when it is done. The sample output above was recorded on 2026-11-16, before this change: its two last lines (`firststart Waiting`, `Exited`) come from that wait and have not been recorded again.
 
 The offline tests run with `python -m pytest -m "not container"`. The container tests (`-m container`) start their own `bp-test-*` stacks from the `:dev` images.
+
+## Releasing
+
+A release is cut by the owner from his Mac with one script. It builds the five role images for linux/amd64 and linux/arm64, runs every check that blocks publishing, and publishes nothing unless it is told twice:
+
+```sh
+sh build/release.sh --version 1.0.0 --patterns /path/outside/the/repo/patterns all
+```
+
+That is the dry run: it ends by printing what it would push and where. What to set up first, what each step prints, the two switches that publish, and what has not yet been proven against a real build are in [docs/release.md](docs/release.md).

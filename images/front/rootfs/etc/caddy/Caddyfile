@@ -30,14 +30,16 @@
 #                         whole stack's health (one line, no reasons) and the
 #                         stylesheet, script and fonts. GET and HEAD only (405
 #                         here otherwise).
-#      /setup, /login, /logout
+#      /setup, /login, /logout, /approvals/decide
 #                         bphome, without asking first, and the only paths on
 #                         which a POST passes (GET, HEAD and POST; 405 here
 #                         otherwise): the setup page, the sign-in form and the
-#                         sign-out control (Task 3.2). The home app checks each
+#                         sign-out control (Task 3.2), and an approval or a
+#                         denial of a governance request (Task 5.2: a session
+#                         is needed, as for sign-out). The home app checks each
 #                         post itself (origin, token, an 8 KiB body that
 #                         arrived whole) and asks for the session where one is
-#                         needed. A request body on these three paths is at
+#                         needed. A request body on these four paths is at
 #                         most 8 KB (413 above; request_body sits inside this
 #                         block and nowhere else). Caddy has relayed about
 #                         8000 bytes to the home app by the time it answers
@@ -122,7 +124,24 @@
 #                         Milestone 3: an event, an invoke or an MCP request
 #                         may be larger than a form, and each service decides
 #                         what it reads.
-#   7. everything else    forward_auth to bphome /auth/check: 204 lets the request
+#   7. /terminal/ws       the browser terminal's one socket (Task 4.4, M4 slice S9), and
+#                         the only thing the workspace container is sent: its page, script
+#                         and xterm.js are the home app's own (/terminal and /static/*), so
+#                         no page or static file comes from the container bp controls.
+#                         In order: forward_auth to bphome /auth/check (as in 8: no session,
+#                         no socket); GET only (405); the path exactly /terminal/ws with no
+#                         query (the path matcher above ignores case and merges slashes;
+#                         ttyd accepts any prefix of its socket path, so the exact
+#                         comparison is here: 404 otherwise); a WebSocket upgrade (404
+#                         otherwise); Origin exactly http://<the request's Host> (403
+#                         otherwise: ttyd's own -O ignores the scheme and reads past the
+#                         port). Then workspace through its stack-gateway relay on :8180,
+#                         with the request's Cookie and Authorization removed (no other
+#                         container is sent a live session) and any Set-Cookie of the answer
+#                         dropped (header -Set-Cookie: header_down does not reach a 101).
+#                         All measured on Caddy 2.11.7 (docs/base-images.md, "The terminal
+#                         route").
+#   8. everything else    forward_auth to bphome /auth/check: 204 lets the request
 #                         go on; any other answer (302 /setup until setup is
 #                         complete, then 302 /login without a session) goes
 #                         to the client with its Location unchanged. The
@@ -170,7 +189,7 @@
 			}
 		}
 
-		@forms path /setup /login /logout
+		@forms path /setup /login /logout /approvals/decide
 		handle @forms {
 			@other not method GET HEAD POST
 			header @other Allow "GET, HEAD, POST"
@@ -272,12 +291,39 @@
 			}
 		}
 
+		@terminal_ws path /terminal/ws
+		route @terminal_ws {
+			forward_auth bphome:8180 {
+				uri /auth/check
+				header_up X-Bp-Client-Ip {remote_host}
+			}
+			@terminal_not_get not method GET
+			header @terminal_not_get Allow "GET"
+			respond @terminal_not_get "method not allowed" 405
+			@terminal_not_exact not expression `{http.request.uri.path} == "/terminal/ws" && {http.request.uri.query} == ""`
+			respond @terminal_not_exact "Not found" 404
+			@terminal_not_upgrade not {
+				header Connection *Upgrade*
+				header Connection *upgrade*
+				header Upgrade websocket
+			}
+			respond @terminal_not_upgrade "Not found" 404
+			@terminal_foreign not header Origin http://{http.request.hostport}
+			respond @terminal_foreign "forbidden origin" 403
+			header -Set-Cookie
+			rewrite * /terminal/ws
+			reverse_proxy workspace:8180 {
+				header_up -Cookie
+				header_up -Authorization
+			}
+		}
+
 		forward_auth bphome:8180 {
 			uri /auth/check
 			header_up X-Bp-Client-Ip {remote_host}
 		}
 
-		@home path / /system /project /memory /codehardener /compliance /docs /economics /approvals /terminal
+		@home path / /system /project /memory /codehardener /compliance /docs /economics /approvals /terminal /approvals/events
 		handle @home {
 			@write not method GET HEAD
 			header @write Allow "GET, HEAD"

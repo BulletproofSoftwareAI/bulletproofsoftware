@@ -129,7 +129,8 @@
         "host.docker.internal=host-gateway"
       ],
       "group_add": [
-        "7005"
+        "7005",
+        "7400"
       ],
       "healthcheck": {
         "interval": "10s",
@@ -165,6 +166,7 @@
         "volumes"
       ],
       "networks": {
+        "agent": null,
         "edge": null,
         "internal": null,
         "work": null
@@ -202,6 +204,17 @@
           "source": "bphome-data",
           "target": "/data/bphome",
           "type": "volume"
+        },
+        {
+          "source": "approval-decisions",
+          "target": "/data/approvals/decisions",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "approval-requests",
+          "target": "/data/approvals/requests",
+          "type": "volume"
         }
       ]
     },
@@ -233,6 +246,7 @@
         "entrypoint",
         "image",
         "networks",
+        "pids_limit",
         "pull_policy",
         "read_only",
         "restart",
@@ -245,6 +259,7 @@
       "networks": {
         "install": null
       },
+      "pids_limit": 512,
       "pull_policy": "never",
       "read_only": true,
       "restart": "no",
@@ -713,6 +728,7 @@
         "user"
       ],
       "networks": {
+        "agent": null,
         "edge": null,
         "internal": null
       },
@@ -763,6 +779,7 @@
         "7011",
         "7012",
         "7013",
+        "7014",
         "7015",
         "7017"
       ],
@@ -871,6 +888,30 @@
           "read_only": true,
           "source": "bphome-data",
           "target": "/mnt/volumes/bphome-data",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "claude-config",
+          "target": "/mnt/volumes/claude-config",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "workspace-home",
+          "target": "/mnt/volumes/workspace-home",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "approval-decisions",
+          "target": "/mnt/volumes/approval-decisions",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "approval-requests",
+          "target": "/mnt/volumes/approval-requests",
           "type": "volume"
         }
       ]
@@ -1398,6 +1439,100 @@
         }
       ]
     },
+    "project-state": {
+      "build": {
+        "additional_contexts": {
+          "bpbuild": "build",
+          "bpcomponents": ".build/components",
+          "bpgateway": "images/python-services/rootfs"
+        },
+        "context": "images/workspace",
+        "dockerfile": "Dockerfile"
+      },
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": null,
+      "container_name": "bulletproofsoftware-project-state",
+      "depends_on": {
+        "init": {
+          "condition": "service_completed_successfully",
+          "required": true
+        }
+      },
+      "entrypoint": null,
+      "environment": {
+        "BP_GATEWAY_ALLOW": "bphome",
+        "BP_GATEWAY_FORWARD": "8180:8300",
+        "BP_SERVICE": "project-state"
+      },
+      "group_add": [
+        "7006"
+      ],
+      "healthcheck": {
+        "interval": "10s",
+        "retries": 6,
+        "start_period": "30s",
+        "test": [
+          "CMD",
+          "/opt/bp/bin/healthcheck"
+        ],
+        "timeout": "5s"
+      },
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-workspace:dev",
+      "init": true,
+      "keys": [
+        "build",
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "environment",
+        "group_add",
+        "healthcheck",
+        "image",
+        "init",
+        "networks",
+        "pull_policy",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "networks": {
+        "work": null
+      },
+      "pull_policy": "never",
+      "read_only": true,
+      "restart": "unless-stopped",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7300:7300",
+      "volumes": [
+        {
+          "read_only": true,
+          "source": "work",
+          "target": "/work",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "secrets",
+          "target": "/secrets/project-state",
+          "type": "volume",
+          "volume": {
+            "subpath": "project-state"
+          }
+        }
+      ]
+    },
     "qdrant": {
       "cap_drop": [
         "ALL"
@@ -1639,21 +1774,16 @@
       ]
     },
     "workspace": {
-      "build": {
-        "additional_contexts": {
-          "bpbuild": "build",
-          "bpcomponents": ".build/components",
-          "bpgateway": "images/python-services/rootfs"
-        },
-        "context": "images/workspace",
-        "dockerfile": "Dockerfile"
-      },
       "cap_drop": [
         "ALL"
       ],
       "command": null,
       "container_name": "bulletproofsoftware-workspace",
       "depends_on": {
+        "claude-install": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
         "init": {
           "condition": "service_completed_successfully",
           "required": true
@@ -1661,10 +1791,14 @@
       },
       "entrypoint": null,
       "environment": {
-        "BP_STATE_ALLOW": "bphome"
+        "BP_GATEWAY_ALLOW": "front,bphome",
+        "BP_GATEWAY_FORWARD": "8180:7681",
+        "BP_SERVICE": "workspace"
       },
       "group_add": [
-        "7006"
+        "7401",
+        "7108",
+        "7014"
       ],
       "healthcheck": {
         "interval": "10s",
@@ -1677,8 +1811,8 @@
         "timeout": "5s"
       },
       "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-workspace:dev",
+      "init": true,
       "keys": [
-        "build",
         "cap_drop",
         "command",
         "container_name",
@@ -1688,7 +1822,9 @@
         "group_add",
         "healthcheck",
         "image",
+        "init",
         "networks",
+        "pids_limit",
         "pull_policy",
         "read_only",
         "restart",
@@ -1698,8 +1834,9 @@
         "volumes"
       ],
       "networks": {
-        "work": null
+        "agent": null
       },
+      "pids_limit": 2048,
       "pull_policy": "never",
       "read_only": true,
       "restart": "unless-stopped",
@@ -1709,32 +1846,67 @@
       "tmpfs": [
         "/tmp"
       ],
-      "user": "7300:7300",
+      "user": "7400:7400",
       "volumes": [
         {
-          "read_only": true,
           "source": "work",
           "target": "/work",
           "type": "volume"
         },
         {
           "read_only": true,
+          "source": "claude-code",
+          "target": "/opt/claude-code",
+          "type": "volume"
+        },
+        {
+          "source": "claude-config",
+          "target": "/data/claude",
+          "type": "volume"
+        },
+        {
+          "source": "workspace-home",
+          "target": "/home/bp",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
           "source": "secrets",
-          "target": "/secrets/project-state",
+          "target": "/secrets/workspace",
           "type": "volume",
           "volume": {
-            "subpath": "project-state"
+            "subpath": "workspace"
           }
+        },
+        {
+          "source": "approval-requests",
+          "target": "/data/approvals/requests",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "approval-decisions",
+          "target": "/data/approvals/decisions",
+          "type": "volume"
         }
       ]
     }
   },
   "volumes": {
+    "approval-decisions": {
+      "name": "bulletproofsoftware_approval-decisions"
+    },
+    "approval-requests": {
+      "name": "bulletproofsoftware_approval-requests"
+    },
     "bphome-data": {
       "name": "bulletproofsoftware_bphome-data"
     },
     "claude-code": {
       "name": "bulletproofsoftware_claude-code"
+    },
+    "claude-config": {
+      "name": "bulletproofsoftware_claude-config"
     },
     "compliance-data": {
       "name": "bulletproofsoftware_compliance-data"
@@ -1768,6 +1940,9 @@
     },
     "work": {
       "name": "bulletproofsoftware_work"
+    },
+    "workspace-home": {
+      "name": "bulletproofsoftware_workspace-home"
     }
   }
 }

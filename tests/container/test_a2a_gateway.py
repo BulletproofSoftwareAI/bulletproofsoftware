@@ -37,7 +37,7 @@ import uuid
 
 import pytest
 
-from compose_harness import HarnessError, signal_service
+from compose_harness import HarnessError, healthz_answer, signal_service
 
 pytestmark = pytest.mark.container
 
@@ -219,7 +219,7 @@ def test_a2a_gateway_sees_only_its_own_secrets(stack):
         assert write.returncode != 0, f"the service could write its {name} file"
     proc = stack.exec("event-router", ["ls", "-A", "/secrets"])
     assert (proc.returncode, proc.stdout.split()) == (0, ["event-router"]), proc
-    for container in ("front", "bphome", "workspace", "event-router"):
+    for container in ("front", "bphome", "project-state", "event-router"):
         proc = stack.exec(container, ["sh", "-c", "test -e /secrets/a2a-gateway"])
         assert proc.returncode != 0, f"{container} mounts a2a-gateway's secrets"
     # The copy is event-router's token: read by init in both directories, compared here
@@ -461,8 +461,7 @@ def test_home_shows_a2a_gateway(stack):
         assert re.search(r'data-light="event-router" data-state="green"', html), "event-router"
         # One line, the light's name and no reason (Milestone 3 spec, open call 10).
         status, text = stack.http("/healthz")
-        assert (status, text) == (503, "healthz: 16 of 17 services healthy; not healthy: "
-                                       "a2a-gateway\n"), text
+        assert (status, text) == healthz_answer(18, ("a2a-gateway",)), text
     finally:
         assert signal_service(stack, SERVICE, "CONT")
     wait_light_state(stack, "green")

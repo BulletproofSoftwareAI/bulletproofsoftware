@@ -10,7 +10,9 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import io
+import os
 import re
+import stat
 import sys
 import tarfile
 from pathlib import Path
@@ -295,10 +297,257 @@ def test_names_version_is_exact(url, version, ok):
     assert fv.names_version(url, version) is ok
 
 
+@pytest.mark.parametrize("url, ok", [
+    ("https://registry.npmjs.org/@xterm/xterm/-/xterm-6.0.0.tgz", True),
+    ("https://registry.npmjs.org/@xterm/addon-fit/-/addon-fit-0.11.0.tgz", True),
+    # Exactly these two packages of the scope, each with its own file name.
+    ("https://registry.npmjs.org/@xterm/xterm/-/addon-fit-0.11.0.tgz", False),
+    ("https://registry.npmjs.org/@xterm/addon-fit/-/xterm-6.0.0.tgz", False),
+    ("https://registry.npmjs.org/@xterm/addon-webgl/-/addon-webgl-0.19.0.tgz", False),
+    ("https://registry.npmjs.org/@xterm/headless/-/headless-6.0.0.tgz", False),
+    ("https://registry.npmjs.org/xterm/-/xterm-5.3.0.tgz", False),
+    ("https://registry.npmjs.org/@evil/xterm/-/xterm-6.0.0.tgz", False),
+    ("https://registry.npmjs.org/@ibm/xterm/-/xterm-6.0.0.tgz", False),
+    ("https://registry.npmjs.org/@xterm/plex-sans/-/plex-sans-1.1.0.tgz", False),
+    ("http://registry.npmjs.org/@xterm/xterm/-/xterm-6.0.0.tgz", False),
+    ("https://registry.npmjs.org.example.net/@xterm/xterm/-/xterm-6.0.0.tgz", False),
+    ("https://registry.yarnpkg.com/@xterm/xterm/-/xterm-6.0.0.tgz", False),
+    ("https://registry.npmjs.org/@xterm/xterm/-/xterm-6.0.0.tar.gz", False),
+    ("https://registry.npmjs.org/@xterm/xterm/-/xterm-latest.tgz", False),
+    ("https://registry.npmjs.org/@xterm/xterm/-/xterm-6.1.0-beta.338.tgz", False),
+    ("https://registry.npmjs.org/@xterm/xterm/-/../../left-pad/-/xterm-6.0.0.tgz", False),
+])
+def test_the_npm_registry_is_an_origin_for_the_two_xterm_packages_too(url, ok):
+    """Task 4.4: the Terminal page's screen, @xterm/xterm and @xterm/addon-fit, as strict as the
+    fonts' branch: these two packages only, as .tgz files named by their own package and a
+    plain version."""
+    assert bool(fv.URL.match(url)) is ok
+
+
+# --- a single release binary: ttyd (Task 4.4; spec M4 open call N12, option b) ----------------
+
+TTYD = "https://github.com/tsl0922/ttyd/releases/download/1.7.7/ttyd"
+
+
+@pytest.mark.parametrize("url, ok", [
+    (f"{TTYD}.x86_64", True),
+    (f"{TTYD}.aarch64", True),
+    # An architecture the stack does not build for, or no architecture.
+    (f"{TTYD}.armhf", False), (f"{TTYD}.riscv64", False), (f"{TTYD}.i686", False),
+    (f"{TTYD}.win32.exe", False), (f"{TTYD}", False), (f"{TTYD}.", False),
+    (f"{TTYD}.x86_64.sig", False), (f"{TTYD}.x86_64 ", False), (f"{TTYD}.x86_64\n", False),
+    (f"{TTYD}.X86_64", False),
+    # A name with a path separator, encoded or not; a query; a fragment.
+    ("https://github.com/tsl0922/ttyd/releases/download/1.7.7/sub/ttyd.x86_64", False),
+    ("https://github.com/tsl0922/ttyd/releases/download/1.7.7/..%2fttyd.x86_64", False),
+    ("https://github.com/tsl0922/ttyd/releases/download/1.7.7/ttyd.x86_64/..", False),
+    ("https://github.com/tsl0922/ttyd/releases/download/1.7.7/ttyd.x86_64?x=1", False),
+    ("https://github.com/tsl0922/ttyd/releases/download/1.7.7/ttyd.x86_64#x", False),
+    # Another file of the release, another project, another host, another scheme.
+    ("https://github.com/tsl0922/ttyd/releases/download/1.7.7/SHA256SUMS", False),
+    ("https://github.com/tsl0922/ttyd/releases/download/1.7.7/other.x86_64", False),
+    ("https://github.com/tsl0922/ttyd/releases/download/1.7.7/ttyd2.x86_64", False),
+    ("https://github.com/evil/ttyd/releases/download/1.7.7/ttyd.x86_64", False),
+    ("https://github.com/tsl0922/other/releases/download/1.7.7/ttyd.x86_64", False),
+    ("https://github.com/o/r/releases/download/v1.2.3/tool.x86_64", False),
+    ("https://github.com/o/r/releases/download/v1.2.3/tool", False),
+    ("https://github.com.example.net/tsl0922/ttyd/releases/download/1.7.7/ttyd.x86_64", False),
+    ("https://raw.githubusercontent.com/tsl0922/ttyd/releases/download/1.7.7/ttyd.x86_64", False),
+    ("http://github.com/tsl0922/ttyd/releases/download/1.7.7/ttyd.x86_64", False),
+    # Not a release download, or a tag that is not a plain version.
+    ("https://github.com/tsl0922/ttyd/archive/1.7.7/ttyd.x86_64", False),
+    ("https://github.com/tsl0922/ttyd/releases/latest/download/ttyd.x86_64", False),
+    ("https://github.com/tsl0922/ttyd/releases/download/latest/ttyd.x86_64", False),
+    ("https://github.com/tsl0922/ttyd/releases/download/1.7.7-rc1/ttyd.x86_64", False),
+])
+def test_the_one_release_binary_is_ttyd_for_the_two_architectures(url, ok):
+    """Every origin but this one is an archive. The binary branch is one project's release,
+    a plain version as the tag and the file ttyd.<machine> for x86_64 or aarch64, nothing after."""
+    assert bool(fv.URL.match(url)) is ok
+    assert bool(fv.BINARY.match(url)) is ok
+    if not ok:  # and no other branch lets a non-archive through
+        assert not fv.URL.match(url)
+
+
+def binary_lock(tmp_path: Path, blobs: dict[str, bytes], edit=lambda text: text) -> Path:
+    lines = ["[ttyd]", 'version = "1.7.7"', 'published = "2024-03-30"', 'pinned = "2026-11-08"',
+             'rule = "cooled"', 'license = "MIT"',
+             'source = "https://github.com/tsl0922/ttyd/releases/tag/1.7.7"']
+    for key, blob in blobs.items():
+        machine = {"amd64": "x86_64", "arm64": "aarch64"}.get(key, key)
+        lines += [f"[ttyd.files.{key}]", f'url = "{TTYD}.{machine}"',
+                  f'sha256 = "{hashlib.sha256(blob).hexdigest()}"']
+    path = tmp_path / "third-party.lock"
+    path.write_text(edit("\n".join(lines) + "\n"))
+    return path
+
+
+def binary_getter(blobs: dict[str, bytes], asked: list[str] | None = None):
+    def get(url: str) -> bytes:
+        if asked is not None:
+            asked.append(url)
+        return blobs[{"x86_64": "amd64", "aarch64": "arm64"}[url.rsplit(".", 1)[1]]]
+    return get
+
+
+ELF = {"amd64": b"\x7fELF-amd64-" + b"a" * 64, "arm64": b"\x7fELF-arm64-" + b"b" * 64}
+
+
+@pytest.mark.parametrize("arch", ["amd64", "arm64"])
+@pytest.mark.parametrize("umask", [0o022, 0o077, 0o000])
+def test_a_binary_is_verified_then_written_as_one_file_0755(tmp_path, arch, umask):
+    """Only the build's architecture is downloaded; the file is DEST/ttyd, a regular file, mode
+    0755 whatever the umask, with exactly the verified bytes; nothing else is created."""
+    lock = binary_lock(tmp_path, ELF)
+    dest = tmp_path / "out" / "libexec"
+    asked: list[str] = []
+    old = os.umask(umask)
+    try:
+        names = fv.fetch(lock, "ttyd", arch, dest, None, get=binary_getter(ELF, asked))
+    finally:
+        os.umask(old)
+    assert names == ["ttyd"]
+    assert asked == [f"{TTYD}.{'x86_64' if arch == 'amd64' else 'aarch64'}"]
+    assert [p.name for p in dest.iterdir()] == ["ttyd"]
+    info = os.lstat(dest / "ttyd")
+    assert stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o755
+    assert (dest / "ttyd").read_bytes() == ELF[arch]
+
+
+def test_a_binary_with_a_wrong_checksum_writes_nothing(tmp_path):
+    lock = binary_lock(tmp_path, ELF)
+    tampered = {**ELF, "arm64": ELF["arm64"] + b"evil"}
+    dest = tmp_path / "out"
+    with pytest.raises(fv.FetchError, match="does not match the lock"):
+        fv.fetch(lock, "ttyd", "arm64", dest, None, get=binary_getter(tampered))
+    assert not dest.exists()
+    # The other architecture's bytes are not this one's either.
+    swapped = {"amd64": ELF["arm64"], "arm64": ELF["amd64"]}
+    with pytest.raises(fv.FetchError, match="does not match the lock"):
+        fv.fetch(lock, "ttyd", "amd64", dest, None, get=binary_getter(swapped))
+    assert not dest.exists()
+
+
+def test_a_binary_is_never_unpacked_or_run(tmp_path, monkeypatch):
+    """A tarball served as the binary is written as the one file, not extracted; no process is
+    started and tarfile is not opened."""
+    import subprocess
+    evil = tarball({"../escape": b"x", "ttyd": b"y"})
+    blobs = {"amd64": evil, "arm64": evil}
+    lock = binary_lock(tmp_path, blobs)
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("a binary must not be opened as an archive or executed")
+    for target, name in ((tarfile, "open"), (subprocess, "run"), (subprocess, "Popen"),
+                         (os, "system"), (os, "execv"), (os, "execve"), (os, "posix_spawn")):
+        monkeypatch.setattr(target, name, refuse)
+    dest = tmp_path / "out"
+    assert fv.fetch(lock, "ttyd", "amd64", dest, None, get=binary_getter(blobs)) == ["ttyd"]
+    assert (dest / "ttyd").read_bytes() == evil
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["out", "third-party.lock"]
+
+
+def test_a_binary_takes_no_member_and_never_replaces_a_file(tmp_path):
+    lock = binary_lock(tmp_path, ELF)
+    with pytest.raises(fv.LockError, match="--member"):
+        fv.fetch(lock, "ttyd", "arm64", tmp_path / "m", ["ttyd"], get=binary_getter(ELF))
+    assert not (tmp_path / "m").exists()
+    # An existing file, or a link (even a dangling one), at DEST/ttyd is not followed or replaced.
+    dest = tmp_path / "out"
+    dest.mkdir()
+    (dest / "ttyd").write_bytes(b"old")
+    with pytest.raises(fv.FetchError, match="already exists"):
+        fv.fetch(lock, "ttyd", "arm64", dest, None, get=binary_getter(ELF))
+    assert (dest / "ttyd").read_bytes() == b"old"
+    (dest / "ttyd").unlink()
+    (dest / "ttyd").symlink_to(tmp_path / "elsewhere")
+    with pytest.raises(fv.FetchError, match="already exists"):
+        fv.fetch(lock, "ttyd", "arm64", dest, None, get=binary_getter(ELF))
+    assert not (tmp_path / "elsewhere").exists()
+
+
+def served(monkeypatch, blobs: dict[str, bytes]) -> list[str]:
+    """Replace the network under fv.download (urllib's urlopen): no test reaches a host."""
+    asked: list[str] = []
+
+    class Response(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def urlopen(request, timeout=None):
+        asked.append(request.full_url)
+        return Response(binary_getter(blobs)(request.full_url))
+    monkeypatch.setattr(fv.urllib.request, "urlopen", urlopen)
+    return asked
+
+
+def test_main_reports_the_binary_and_exits_like_the_archives(tmp_path, capsys, monkeypatch):
+    lock = binary_lock(tmp_path, ELF)
+    asked = served(monkeypatch, ELF)
+    assert fv.main([str(lock), "ttyd", "arm64", str(tmp_path / "out")]) == 0
+    assert asked == [f"{TTYD}.aarch64"]
+    assert "ttyd 1.7.7 (arm64) verified" in capsys.readouterr().out
+    assert stat.S_IMODE(os.lstat(tmp_path / "out" / "ttyd").st_mode) == 0o755
+    served(monkeypatch, {**ELF, "arm64": b"other"})
+    assert fv.main([str(lock), "ttyd", "arm64", str(tmp_path / "bad")]) == 1
+    assert "does not match the lock" in capsys.readouterr().err
+    assert not (tmp_path / "bad").exists()
+    assert fv.main([str(lock), "ttyd", "riscv64", str(tmp_path / "bad")]) == 2
+    assert fv.main([str(lock), "ttyd", "arm64", str(tmp_path / "bad"), "--member", "ttyd"]) == 2
+    assert not (tmp_path / "bad").exists()
+
+
+@pytest.mark.parametrize("edit, message", [
+    # The URL and the entry disagree on the version (the tag, then the whole entry).
+    (lambda t: t.replace("download/1.7.7/ttyd.x86_64", "download/1.7.6/ttyd.x86_64"),
+     "ttyd.amd64: url does not name version 1.7.7"),
+    (lambda t: t.replace('version = "1.7.7"', 'version = "1.7.8"'),
+     "source must be an https URL naming version 1.7.8"),
+    (lambda t: t.replace('version = "1.7.7"', 'version = "1.7.8"').replace("tag/1.7.7", "tag/1.7.8"),
+     "ttyd.amd64: url does not name version 1.7.8"),
+    # Each architecture gets its own machine's file.
+    (lambda t: t.replace("ttyd.x86_64", "ttyd.aarch64"),
+     "ttyd.amd64: url names the aarch64 binary, not x86_64"),
+    (lambda t: t.replace("ttyd.aarch64", "ttyd.x86_64"),
+     "ttyd.arm64: url names the x86_64 binary, not aarch64"),
+    # An architecture that is not listed, a path separator, an archive beside a binary.
+    (lambda t: t.replace("ttyd.aarch64", "ttyd.armhf"), "ttyd.arm64: url must be"),
+    (lambda t: t.replace("1.7.7/ttyd.x86_64", "1.7.7/bin/ttyd.x86_64"), "ttyd.amd64: url must be"),
+    (lambda t: t.replace("1.7.7/ttyd.x86_64", "1.7.7/..%2fttyd.x86_64"), "ttyd.amd64: url must be"),
+    (lambda t: t.replace("download/1.7.7/ttyd.x86_64", "download/1.7.7/ttyd-1.7.7.tar.gz"),
+     "ttyd: a release binary needs one file for each of amd64, arm64 and no archive"),
+    (lambda t: t[:t.index("[ttyd.files.arm64]")], "ttyd: needs files for amd64, arm64"),
+    (lambda t: t.replace('pinned = "2026-11-08"', 'pinned = "2024-04-10"'),
+     "ttyd: a cooled pin must be published at least 14 full days before it is pinned"),
+])
+def test_binary_lock_rules(tmp_path, edit, message):
+    lock = binary_lock(tmp_path, ELF, edit)
+    with pytest.raises(fv.LockError, match=re.escape(message)):
+        fv.load(lock, today=TODAY)
+
+
+def test_a_binary_entry_has_no_noarch_file(tmp_path):
+    """A binary is one machine's: an entry cannot add a noarch file (an archive that would be
+    extracted beside it), nor be a noarch binary."""
+    extra = ('[ttyd.files.noarch]\nurl = "https://github.com/tsl0922/ttyd/releases/download/1.7.7/'
+             f'ttyd-1.7.7.tar.gz"\nsha256 = "{"0" * 64}"\n')
+    lock = binary_lock(tmp_path, ELF, lambda t: t + extra)
+    with pytest.raises(fv.LockError, match=re.escape(
+            "ttyd: a release binary needs one file for each of amd64, arm64 and no archive")):
+        fv.load(lock, today=TODAY)
+    lock = binary_lock(tmp_path, {"noarch": ELF["amd64"]})
+    with pytest.raises(fv.LockError, match=re.escape("ttyd.noarch: url must be")):
+        fv.load(lock, today=TODAY)
+
+
 def test_the_repo_lock_is_valid_and_cooled():
     data = fv.load(LOCK)
     # Task 2.2: better-sqlite3's prebuilt binding, for memory (one file per architecture).
-    assert set(data) == {"s6-overlay", "go", "plex-sans", "plex-sans-condensed", "better-sqlite3"}
+    assert set(data) == {"s6-overlay", "go", "plex-sans", "plex-sans-condensed", "ttyd", "xterm",
+                         "xterm-addon-fit", "better-sqlite3"}
     for name, entry in data.items():
         published = dt.date.fromisoformat(entry["published"])
         pinned = dt.date.fromisoformat(entry["pinned"])
@@ -326,6 +575,34 @@ def test_the_repo_lock_is_valid_and_cooled():
         assert entry["files"]["noarch"]["url"] == (
             f"https://registry.npmjs.org/@ibm/{name}/-/{name}-1.1.0.tgz")
         assert entry["source"] == f"https://www.npmjs.com/package/@ibm/{name}/v/1.1.0"
+    # The terminal server (Task 4.4; spec M4 open call N12, option b: Wolfi packages no ttyd):
+    # the upstream static binaries of release 1.7.7, one per architecture, MIT.
+    ttyd = data["ttyd"]
+    assert (ttyd["version"], ttyd["license"], ttyd["rule"], ttyd["published"]) == (
+        "1.7.7", "MIT", "cooled", "2024-03-30")
+    assert ttyd["source"] == "https://github.com/tsl0922/ttyd/releases/tag/1.7.7"
+    assert {arch: (f["url"], f["sha256"]) for arch, f in ttyd["files"].items()} == {
+        "amd64": (f"{TTYD}.x86_64",
+                  "8a217c968aba172e0dbf3f34447218dc015bc4d5e59bf51db2f2cd12b7be4f55"),
+        "arm64": (f"{TTYD}.aarch64",
+                  "b38acadd89d1d396a0f5649aa52c539edbad07f4bc7348b27b4f4b7219dd4165")}
+    # The Terminal page's screen (Task 4.4): xterm.js and its fit addon, MIT, one npm tarball
+    # each, no architecture; the two were published together and neither is a pre-release.
+    for name, package, version, sha256 in (
+            ("xterm", "xterm", "6.0.0",
+             "908e66e04af6c8dc6b00dd3b54de088e2e81e5ed866284fd6c2fb3c2d1c7a3f6"),
+            ("xterm-addon-fit", "addon-fit", "0.11.0",
+             "26003b4517a132b64e4ff228fd88a5fda3fff5e606c76093f6dcff772e9ecec0")):
+        entry = data[name]
+        assert (entry["version"], entry["license"], entry["rule"], entry["published"]) == (
+            version, "MIT", "cooled", "2025-12-22"), name
+        assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", entry["version"]), name
+        assert entry["files"] == {"noarch": {
+            "url": f"https://registry.npmjs.org/@xterm/{package}/-/{package}-{version}.tgz",
+            "sha256": sha256}}, name
+        assert entry["source"] == f"https://www.npmjs.com/package/@xterm/{package}/v/{version}"
+    for name in ("ttyd", "xterm", "xterm-addon-fit"):
+        assert data[name]["pinned"] == "2026-11-18", name
 
 
 # --- the optional size of a file (Task 2.2: better-sqlite3's release assets) -------------

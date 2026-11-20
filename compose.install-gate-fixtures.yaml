@@ -1,0 +1,95 @@
+# TEST ONLY (Task 4.9, step 2): the fixtures of tests/container/test_workspace_install_gate.py,
+# merged after compose.yaml and compose.test.yaml by the harness (Stack(extra_files=...)). A
+# user's stack never reads this file: compose reads only compose.yaml (and an override file,
+# which is never committed) unless -f names another. Open call 9 (a): a fixture registry in
+# every run, never the public ones.
+#
+# - gate-fixture: a network with a public-unicast subnet, 11.0.1.0/24 (beside the egress
+#   fixtures' 11.0.0.0/24, so the two files' fixed addresses never meet), so the proxy's
+#   private-address rule needs no test knob. internal: true, so nothing on it has a route out.
+# - registry-fixture (11.0.1.10): tests/container/registry_fixture.py, PyPI's JSON API and
+#   npm's registry over TLS on 443, with a certificate for pypi.org, registry.npmjs.org and
+#   files.pythonhosted.org from a throwaway CA the test makes. The test writes the certificate
+#   and key into the install-gate-tls volume after the stack starts; the fixture waits for them.
+# - index-canary (11.0.1.11): a TCP listener that logs every connection. It is the index a
+#   hostile variable or option names (index-canary.install-gate-fixture.test); a test passes
+#   only if nothing ever reached it.
+# - egress joins gate-fixture, and its host file maps the three registry names to
+#   registry-fixture and the canary's name to the canary. The proxy, its image and its
+#   allow-list are the shipped ones: a registry name reaches the fixture only once that list
+#   carries it (rows O5 and O6, Task 4.9 step 3).
+# - workspace (the terminal, slice S9): the gate's policy directory, /opt/bp/etc/install-gate,
+#   and the fixture CA's directory are named volumes, read-only, that the test writes as root
+#   (uid 0, no capability; tests/container/install_gate_fixtures.py, seed_command), so every
+#   file the gate reads is root-owned with the mode the test chose, as in the image, on every
+#   Docker. nocopy: the image's own policy is never copied into the volume, so what the gate
+#   reads here is only the test's (each file's first line is the fixture marker). The shipped
+#   image is not changed: test_install_gate_armed_with_no_extra_settings checks the shipped
+#   policy in the image itself.
+
+x-fixture: &fixture
+  image: ${BP_PYTHON_SERVICES_IMAGE:?use --env-file dev.env}
+  pull_policy: never
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  init: true
+  restart: unless-stopped
+  tmpfs:
+    - /tmp
+  # Port 443 without a capability.
+  sysctls:
+    net.ipv4.ip_unprivileged_port_start: "0"
+
+services:
+  registry-fixture:
+    <<: *fixture
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-registry-fixture
+    user: "7493:7493"
+    entrypoint: ["/usr/bin/python3", "-I", "/fixture/registry_fixture.py", "serve",
+                 "--port", "443", "--tls-dir", "/tls"]
+    volumes:
+      - {type: bind, source: ./tests/container/registry_fixture.py, target: /fixture/registry_fixture.py, read_only: true}
+      - {type: volume, source: install-gate-tls, target: /tls, read_only: true}
+    networks:
+      gate-fixture:
+        ipv4_address: 11.0.1.10
+
+  index-canary:
+    <<: *fixture
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-index-canary
+    user: "7494:7494"
+    entrypoint: ["/usr/bin/python3", "-I", "/fixture/registry_fixture.py", "canary",
+                 "--port", "443"]
+    volumes:
+      - {type: bind, source: ./tests/container/registry_fixture.py, target: /fixture/registry_fixture.py, read_only: true}
+    networks:
+      gate-fixture:
+        ipv4_address: 11.0.1.11
+
+  egress:
+    networks:
+      gate-fixture:
+        ipv4_address: 11.0.1.5
+    extra_hosts:
+      - "pypi.org:11.0.1.10"
+      - "files.pythonhosted.org:11.0.1.10"
+      - "registry.npmjs.org:11.0.1.10"
+      - "index-canary.install-gate-fixture.test:11.0.1.11"
+
+  workspace:
+    volumes:
+      - {type: volume, source: install-gate-policy, target: /opt/bp/etc/install-gate, read_only: true, volume: {nocopy: true}}
+      - {type: volume, source: install-gate-ca, target: /opt/bp/etc/install-gate-ca, read_only: true, volume: {nocopy: true}}
+
+networks:
+  gate-fixture:
+    internal: true
+    ipam:
+      config:
+        - subnet: 11.0.1.0/24
+
+volumes:
+  install-gate-policy: {}
+  install-gate-ca: {}
+  install-gate-tls: {}

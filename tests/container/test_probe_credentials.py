@@ -325,7 +325,8 @@ def test_shared_secret_copies_match(stack):
     assert files == ["docs-portal-token", "memory-dashboard-read-token",
                      "metrics-engine-api-token", "postgres-bp-health", "project-state-token",
                      "qdrant-token", "session-key", "valkey-health"], listing.stdout
-    assert groups == ["7108", "7005"], listing.stdout
+    # Task 4.5: and bp's 7400, to read the governance hook's 0640 requests (no secret group).
+    assert groups == ["7108", "7005", "7400"], listing.stdout
     # front, Caddy alone, has no secrets directory at all and only its own group.
     listing = stack.exec("front", ["sh", "-c", "ls -d /secrets 2>/dev/null; echo --; id -G"])
     assert listing.stdout.split("--\n") == ["", "7200\n"], listing.stdout
@@ -345,9 +346,9 @@ def test_shared_secret_copies_match(stack):
     assert "secret: kept bphome/qdrant-token" in rerun.stderr
     assert "secret: kept bphome/project-state-token" in rerun.stderr
     assert "secret: kept bphome/memory-dashboard-read-token" in rerun.stderr
-    # -workspace sees only its own directory, with its own group.
-    listing = stack.exec("workspace", ["sh", "-c", "ls /secrets; echo --; ls /secrets/project-state; "
-                                                   "echo --; id -G"])
+    # The exporter's container sees only its own directory, with its own group.
+    listing = stack.exec("project-state", ["sh", "-c", "ls /secrets; echo --; ls "
+                                                       "/secrets/project-state; echo --; id -G"])
     assert listing.returncode == 0, listing.stderr
     assert [part.split() for part in listing.stdout.split("--\n")] == [
         ["project-state"], ["token"], ["7300", "7006"]], listing.stdout

@@ -43,7 +43,7 @@ repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/plan.md (github.com/Bulle
 > [!important] Revision 3 (2026-11-08): resolutions from the conductor's spec-alignment check; read after Revision 2
 > **Owner rulings (2026-11-08):**
 > - **Cooldown:** first-party components (the BulletproofSoftwareAI repos) are exempt, and `components.lock` pins their release-tag commits immediately. Third-party bases, packages and tools keep the strict 14-day cooldown, with one exception (the owner, 2026-11-08, later): a same-vendor security rebuild (the base image's or OS package's own vendor rebuilding it to fix a CVE) skips the cooldown, still pinned by exact version plus digest. This lets Task 9.2's "no fixable HIGH or CRITICAL" hold. Evidence: `docs/base-images.md`.
-> - **Runtimes:** Python 3.14 and Node 26 in every image except `-browser`. `-browser` carries whatever the pinned Playwright image ships, and `test_single_python_and_node_versions` checks it separately. Task 2.0 moves the Python 3.12 services and agent-economics (Node 22) up. (Revision 9: agent-economics is deferred to release two, and its move with it.)
+> - **Runtimes:** Python 3.14 and Node 26 in every image except `-browser`. `-browser` carries whatever the pinned Playwright image ships, and `test_single_python_and_node_versions` checks it separately. Task 2.0 moves the Python 3.12 services and agent-economics (Node 22) up. (Revision 9: agent-economics is deferred to release two, and its move with it.) (2026-11-20: Task 2.0's upstream releases are deferred-with-record. The owner's ruling, "Ship with overrides, recorded (Recommended)": release one ships event-router, metrics-engine and runtime-security with the stack's pin overrides in `build/components/*.overrides`, recorded in SECURITY.md, "Accepted for release one".)
 > - **Auto-release:** the shipped weekly security rebuild may cut a patch release by itself when image-risk is clean (Task 8.3 stands). The "ask first" list in design §3.6 covers the conductor's own actions during the build.
 >
 > **Conductor calls within the design's limits (the owner approved recording them):**
@@ -294,7 +294,7 @@ repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/plan.md (github.com/Bulle
 > 3. Milestone 4, Claude Code inside with the conductor (conductor-kernel and conductor-dev), orchestrator, governance, validation-gate and context-guard plugins: Tasks 4.1 to 4.6, and the new Tasks 4.7 to 4.10, which start with Milestone 4.
 > 4. Then Task 2.3 (compliance), Tasks 2.4, 2.5, 2.7, 2.8, 2.10 and 2.11, Milestone 5, Tasks 8.1 and 8.2, and Milestones 9 and 10.
 >
-> The ruling does not name Task 2.0 (align runtimes), Task 2.1 (first start, which every later task runs on) or Task 8.3's release flow. All three stay in release one.
+> The ruling does not name Task 2.0 (align runtimes), Task 2.1 (first start, which every later task runs on) or Task 8.3's release flow. All three stay in release one. Task 2.0 is **deferred-with-record** (the owner, 2026-11-20: "Ship with overrides, recorded (Recommended)"): instead of the component releases this plan asks for, release one installs event-router v1.1.3, metrics-engine v1.3.0 and runtime-security v2.0.9 with the stack's overrides (`build/components/*.overrides`), listed in SECURITY.md, "Accepted for release one"; the three upstream PRs follow release one.
 >
 > **Count.** By the method of `docs/measurements.md` ("Remaining task count"): the 43 task headings of Milestones 2 to 10 before this revision, plus Task 2.0 (no heading), less Task 3.7 (not built) and Task 2.12 (conditional), make 42. Less the 11 deferred tasks (2.6, 2.9, 3.6, 6.1, 6.2, 6.3 and 7.0 to 7.4) leaves 31; Task 8.3 stays, without its banner. Plus Tasks 4.7 to 4.10 makes **35** (the headings now number 47). A task counts until it is merged on `main`. The program plan's "28 installer tasks remain of 45" (section 13) matches the tasks the ruling names, without Tasks 4.7 to 4.10 (2.2; 3.1 to 3.5; 4.1 to 4.6; 2.3, 2.4, 2.5, 2.7, 2.8, 2.10 and 2.11; 5.1 and 5.2; 8.1 and 8.2; 9.1 and 9.2; 10.1 to 10.3: 28). This count adds the four new tasks, Tasks 2.0 and 2.1, and Task 8.3's release flow. The program plan does not say where its 45 comes from. The estimate in `docs/measurements.md` is not re-done here.
 >
@@ -927,6 +927,8 @@ The form has three inputs:
 - **Admin password:** at least 12 characters, rejected if in `placeholders.txt`.
 - **TOTP:** shows the QR for both the home login and bpcd if they are separate (Task 3.4 decides), and confirms one code.
 - **Ollama URL:** validated by `GET <url>/api/tags`. It lists the models found and shows the exact `ollama pull <model>` line for each required model missing: memory's embedding model and validation-gate's judge model, names taken from those repos' configs.
+  - The embedding model stays fixed in release one (the owner, 2026-11-20: "Keep it fixed for release one (Recommended)"): `nomic-embed-text`, with the `ollama pull` hint and an amber light while it is missing. Release two adds the user's choice, with a re-embed path for what memory already holds.
+  - The judge model is the user's choice (the owner, 2026-11-20): see Task 4.3.
 
 Tests:
 - `test_setup_rejects_short_or_placeholder_password`;
@@ -1052,7 +1054,7 @@ For each of the bpcd portal, the memory dashboard, the economics dashboard, docs
 `/data/claude/settings.json` gets:
 - context-guard's `statusLine`;
 - the data directories for governance, context-guard and compliance;
-- validation-gate's `config.json`, with the judge on the user's Ollama and `claude -p` as fallback;
+- validation-gate's `config.json`, with the judge on the user's Ollama and `claude -p` as fallback. The judge model is chosen by the user on the setup page from the models present on their Ollama (the owner, 2026-11-20): no fixed model name; a name that is not in that list is refused; when the list is empty, the judge falls back to `claude -p`;
 - compliance's hooks;
 - memory's MCP server and hooks;
 - process-knowledge-mcp;
@@ -1335,7 +1337,7 @@ Tests:
 - `bp backup` writes `/data/backups/bp-<version>-<utc>.tar.zst`, containing a `pg_dump` per database, Qdrant snapshots, the SQLite files, `/data/secrets`, `/data/home` and `/data/claude` (without session cookies).
 - `bp restore <file>` restores into a fresh volume.
 - `bp status` prints every light.
-- `bp doctor` prints the bind-mount, memory, pids-limit and Ollama checks.
+- `bp doctor` prints the bind-mount, memory and Ollama checks. No pids-limit check: the process limits are `pids_limit` in compose, on `workspace` (2048) and `claude-install` (512), and on no other service (the owner, 2026-11-20; SECURITY.md, "Process limits").
 - Tests:
   - `test_backup_restore_into_fresh_volume_roundtrip`;
   - `test_status_matches_home_lights`.
@@ -1345,6 +1347,8 @@ Tests:
 ### Task 8.3: Update banner and release flow (the owner, 2026-11-07: "Great")
 
 (Revision 9: the release flow stays in release one; the banner and its four tests are deferred to release two.)
+
+(Note, 2026-11-18, as built: a release is cut by the owner from his Mac with `build/release.sh`, which ends at a **draft** GitHub release; the tag `vX.Y.Z` appears when he publishes the draft. A push to main still runs the tests only (`tests/build/test_release_workflow.py`). Not built, decided by the builder, owner to confirm: the bot pull request from each component repo (it needs a workflow in those repos) and the weekly rebuild that cuts a patch release by itself (the plan names three different triggers for it, no runner can build images today, and nothing may release before the owner's first release). Details: [release.md](release.md).)
 
 **Release flow:**
 - Users see only **releases**: a tag `vX.Y.Z` on `bulletproofsoftware`. A push to main runs the tests only.
@@ -1368,6 +1372,8 @@ Tests:
 
 ### Task 9.1: Multi-arch build and private publish
 
+(Note, 2026-11-18, as built: by the owner's ruling of that day, "Build and publish from Mac", the images are built for both platforms and published from his Mac by `build/release.sh`, not by CI on a tag. `.github/workflows/release.yml` still fires on a tag `v*` and calls the same script, but cannot publish: it is the dry run. What differs from the text below: on a Mac the full `tests/container` suite runs on arm64 and the smoke test on amd64 under emulation, the reverse of the two bullets; the push is to one image per role (Revision 2), by version tag only, with no `:latest`; the pull check as an invited member waits for the first release, and the key question is answered from GitHub's documentation (classic only), not yet by a pull; the release-checklist gate of the last bullet is not built while Revision 9's open call 2 is open. Decided by the builder, owner to confirm: no `:latest`, a draft release instead of a tag, and the rest of the list in [release.md](release.md).)
+
 - `.github/workflows/release.yml` runs on a tag `v*`:
   - buildx for amd64 and arm64;
   - component fetch with a read-only org key held as an Actions secret;
@@ -1378,6 +1384,8 @@ Tests:
 - (Revision 9, after review round 1: if Revision 9's open call 2 takes its option (b), the workflow refuses to publish a release unless `docs/release-checklist.md` holds a Task 4.6 record for that release's commit in which each of the prohibited actions Task 4.6 lists was refused through Claude Code's real hook dispatch.)
 
 ### Task 9.2: Supply-chain checks that block publishing
+
+(Note, 2026-11-18, as built: every check below is a step of `build/release.sh` that ends the run before the publish step, and the publish step refuses unless each one passed for the commit and the images being published. `test_pipeline_blocks_on_planted_placeholder` runs offline in `tests/build/test_release.py` against stand-in tools and a planted value in an exported filesystem, not on a throwaway branch: no runner can build images today. What differs from the text below, decided by the builder, owner to confirm: image-risk and the SBOM read the exported filesystem of each platform (`trivy rootfs`, `syft scan dir:`); the short generic placeholders (`admin`, `password`, `memory`, `changeme`) count only where they stand as a whole value; the licence inventory lists and does not block; cosign signing has both forms, key pair and keyless, and stops with one sentence until the owner has chosen. None of it has run against a real image yet: [release.md](release.md), "Not yet proven".)
 
 - image-risk: no fixable HIGH or CRITICAL.
 - gitleaks over the exported image filesystem.
@@ -1394,7 +1402,7 @@ Tests:
 
 ### Task 10.1: README and docs
 
-- A one-page install: `docker login`, the `docker run` line (named volume, `127.0.0.1:8080`, `--pids-limit`), and opening the page.
+- A one-page install: `docker login`, the `docker run` line (named volume, `127.0.0.1:8080`), and opening the page. No `--pids-limit`: the process limits are `pids_limit` in compose, on `workspace` and `claude-install` (the owner, 2026-11-20).
 - Ollama prerequisites, with the model names.
 - Reaching the install over an SSH tunnel.
 - Upgrade, backup and restore.

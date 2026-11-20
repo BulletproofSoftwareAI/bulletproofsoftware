@@ -28,7 +28,7 @@ import uuid
 
 import pytest
 
-from compose_harness import HarnessError, signal_service
+from compose_harness import HarnessError, healthz_answer, signal_service
 
 pytestmark = pytest.mark.container
 
@@ -41,8 +41,11 @@ UID = "7102"
 # (8 + 3 + 1 + 2), 14.
 # Milestone 3, slice S1 added bphome's and the merge of Milestone 3 the Ollama relay's
 # (its own container): 16; Task 4.10 egress's (the merge of main into the M4 head): 17.
+# M4 slice S8 (the merge of #38's candidate into Task 4.4) added project-state's (the
+# exporter's own container): 18. A test stack's terminal light is amber by design
+# (compose_harness.healthz_answer), so /healthz names it.
 # The user's Ollama light is not a stack light.
-LIGHTS = 17
+LIGHTS = 18
 API = "/api/runtime-security"
 DASHBOARD = f"{API}/api/security/dashboard"
 JSON = {"Content-Type": "application/json"}
@@ -87,6 +90,20 @@ def wait_for(stack, path: str, want: int, timeout_s: float = 60) -> str:
             return body
         if time.monotonic() >= deadline:
             raise HarnessError(f"GET {path} did not answer {want} within {timeout_s}s; last: "
+                               f"{status} {body.strip()[:200]}")
+        time.sleep(2)
+
+
+def wait_for_body(stack, path: str, want: str, timeout_s: float = 60) -> str:
+    """GET PATH until its body is WANT (M4 slice S9: /healthz of a test stack is never 200, the
+    terminal being amber by design, so the body tells the states apart)."""
+    deadline = time.monotonic() + timeout_s
+    while True:
+        status, body = stack.http(path)
+        if body == want:
+            return body
+        if time.monotonic() >= deadline:
+            raise HarnessError(f"GET {path} did not answer {want!r} within {timeout_s}s; last: "
                                f"{status} {body.strip()[:200]}")
         time.sleep(2)
 
@@ -153,7 +170,7 @@ def test_runtime_security_not_503_after_setup(stack):
     # The bundled HTML dashboard is behind the same token.
     assert stack.http(f"{API}/")[0] == 401
     status, body = stack.http("/healthz")
-    assert (status, body) == (200, f"healthz: ok: {LIGHTS} of {LIGHTS} services healthy\n")
+    assert (status, body) == healthz_answer(LIGHTS)
     # Its container's own health check (the one Docker runs) is green.
     assert inspect(stack, SERVICE, "{{.State.Health.Status}}") == "healthy"
 
@@ -370,16 +387,14 @@ def test_runtime_security_light_red_when_frozen(stack):
         assert reason.startswith("runtime-security: GET /health failed"), reason
         body = wait_for(stack, "/healthz", 503)
         lines = body.splitlines()
-        assert lines[0] == (f"healthz: {LIGHTS - 1} of {LIGHTS} services healthy; not healthy: "
-                            "runtime-security"), body
+        assert body == healthz_answer(LIGHTS, ("runtime-security",))[1], body
         # One line, names only (Milestone 3 spec, open call 10): the reason is on the light.
         assert body == lines[0] + "\n", body
         status, page = stack.http("/system")
         assert "docker compose logs runtime-security" in page
     finally:
         assert signal_service(stack, SERVICE, "CONT")
-    assert wait_for(stack, "/healthz", 200) == \
-        f"healthz: ok: {LIGHTS} of {LIGHTS} services healthy\n"
+    assert wait_for_body(stack, "/healthz", healthz_answer(LIGHTS)[1]) == healthz_answer(LIGHTS)[1]
 
 
 def test_gateway_restarts_runtime_security_and_reports_it(stack):

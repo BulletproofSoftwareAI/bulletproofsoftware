@@ -31,7 +31,7 @@ from pathlib import Path
 
 import pytest
 
-from compose_harness import REPO_ROOT, HarnessError
+from compose_harness import REPO_ROOT, HarnessError, healthz_problem
 
 pytestmark = pytest.mark.container
 
@@ -40,6 +40,10 @@ pytestmark = pytest.mark.container
 PLAYWRIGHT_IMAGE = "mcr.microsoft.com/playwright/python:v1.64.1-noble@sha256:330d401ae23c905896a0c26c66c36fc971b621519e7b11b435a8328d7bf6e031"
 BASE = "http://front:8080"
 CSP = "default-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'"
+# M4 slice S9: the Terminal page's own policy, CSP plus style-src 'unsafe-inline' for xterm.js
+# (measured: docs/base-images.md, "The Terminal page's policy").
+TERMINAL_CSP = ("default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'self'; "
+                "base-uri 'none'; form-action 'self'")
 WORDS = {"green": "Healthy", "amber": "Degraded", "red": "Down", "checking": "Checking",
          "stale": "Stale"}
 LIGHT_PAPER = "rgb(248, 250, 252)"
@@ -108,13 +112,16 @@ def run_browser(stack, mode: str, arg, timeout_s: float = 900,
 
 
 def wait_lights_settled(stack, timeout_s: float = 90) -> None:
+    """Until /healthz is a whole test stack's answer (M4 slice S9: every light green but the
+    terminal's, amber by design without Claude Code; compose_harness.healthz_problem)."""
     deadline = time.monotonic() + timeout_s
+    config = stack.config()
     while True:
         status, body = stack.http("/healthz")
-        if status == 200:
+        if healthz_problem(config, status, body) is None:
             return
         if time.monotonic() >= deadline:
-            raise HarnessError(f"/healthz not 200 within {timeout_s}s: {body[:300]}")
+            raise HarnessError(f"/healthz not settled within {timeout_s}s: {body[:300]}")
         time.sleep(1)
 
 
@@ -162,7 +169,8 @@ def test_the_page_in_a_browser(stack):
 
     for path in paths:
         assert out["status"][path] == 200, (path, out["status"][path])
-        assert out["csp"][path] == CSP, (path, out["csp"][path])
+        want = TERMINAL_CSP if path == "/terminal" else CSP
+        assert out["csp"][path] == want, (path, out["csp"][path])
     assert out["violations"] == [], out["violations"]
     problems = [m for m in out["console"] if m[0] in ("error", "warning", "pageerror")]
     assert problems == [], problems
