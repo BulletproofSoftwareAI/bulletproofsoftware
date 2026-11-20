@@ -1467,10 +1467,11 @@ def test_premade_is_the_init_image_s_judge_folder():
     in_image = {(p.split("/")[3], "/".join(p.split("/")[4:]), int(m, 8))
                 for p, _u, _g, m in made if p.count("/") > 3 and p.split("/")[3] in restored}
     assert premade == in_image == {("bphome-data", "judge", 0o750)}, (premade, made)
-    # Nothing else puts an entry inside a mount point (review premade, LOW 1): every path
-    # below /mnt/volumes/<volume>/ or /secrets/ that a non-comment line names is one of the
-    # parsed mkdir lines, whatever the command (mkdir -p, install -d, COPY), and the rootfs
-    # has no tree there.
+    # Every literal path below /mnt/volumes/<volume>/ or /secrets/ that a non-comment line
+    # names is one of the parsed mkdir lines (so a mkdir -p, install -d or COPY to such a
+    # path fails here), and the rootfs has no tree there. Not caught: an entry made through a
+    # variable, a WORKDIR or a COPY to the mount point itself; the container round trip
+    # (tests/container/test_backup.py) restores into fresh volumes and would fail on one.
     code = "\n".join(line for line in dockerfile.splitlines() if not line.lstrip().startswith("#"))
     named = set(re.findall(r"(/mnt/volumes/[A-Za-z0-9_.-]+/[^\s\\;&|]+|/secrets/[^\s\\;&|]+)",
                            code))
