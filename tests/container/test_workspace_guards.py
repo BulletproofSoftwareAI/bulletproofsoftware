@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shlex
 import subprocess
 import uuid
 
@@ -60,7 +61,8 @@ def docker(*args: str, timeout: float = 300, **kw) -> subprocess.CompletedProces
 
 
 def workspace_image() -> str:
-    return Stack(new_project_name()).config()["services"]["workspace"]["image"]
+    # The -workspace image, by the service that builds it (Milestone 4, slice S8).
+    return Stack(new_project_name()).config()["services"]["project-state"]["image"]
 
 
 def run_image(user: str, script: str, *, stdin: bytes = b"", env: dict | None = None,
@@ -353,18 +355,33 @@ def test_guard_failure_is_a_refusal(how):
 def test_the_secret_rewrite_runs_and_redacts():
     """The secret-output guard's rewrite is `{ <cmd>; } 2>&1 | python3 /opt/bp/guards/redact-
     secrets.py ; exit "${PIPESTATUS[0]}"`: it needs bash (PIPESTATUS) and a python3 on the Bash
-    tool's PATH. bash arrives with the terminal's tools (slice S9, Task 4.4). Until then this
-    test is an expected failure that says so; once bash is in the image it must pass: a fake
-    bot-token-shaped value in /work/.env comes back redacted."""
+    tool's PATH. bash is in the image since Task 4.4 ("Terminal tools pinned"), and slice S9
+    removed the expected failure: a fake bot-token-shaped value in /work/.env must come back
+    redacted (not yet run: S9 held no container slot)."""
     probe = run_image("7400:7400", "command -v bash; command -v python3")
-    if b"bash" not in probe.stdout:
-        pytest.xfail("no bash in the workspace image yet: the terminal slice (S9) adds it, "
-                     "and the secret-output guard's rewrite needs it")
+    assert b"bash" in probe.stdout and b"python3" in probe.stdout, probe.stdout
     data = hook_input("Bash", command="cat /tmp/w/.env")
     rewrite = run_image("7400:7400", managed_commands()["secret-output"], stdin=data)
     command = json.loads(rewrite.stdout)["hookSpecificOutput"]["updatedInput"]["command"]
     token = "1234567890:" + "A" * 35
+    # run_image's own /bin/sh -c reads this line first: the rewrite goes to bash in single
+    # quotes (shlex.quote), as one word, so that sh expands nothing of it. In json.dumps's
+    # double quotes sh expanded "${PIPESTATUS[0]}" itself and failed, "bad substitution"
+    # (container suite m38-s44): a fault of this test, not of the product, where Claude Code's
+    # Bash tool hands the rewritten command to bash.
     proc = run_image("7400:7400", f"mkdir -p /tmp/w && echo 'BOT={token}' > /tmp/w/.env && "
-                     f"exec bash -c {json.dumps(command)}")
+                     f"exec bash -c {shlex.quote(command)}")
+    if "\n;" in command:
+        # KNOWN LIMITATION (SECURITY.md): governance's secret_output_guard.py (pinned 45de049,
+        # v0.3.8; the same shape since 0.3.4) wraps the command as '{ CMD\n; } 2>&1 | ...'. bash
+        # refuses a ';' that starts a line, so in the terminal every rewritten command fails
+        # closed (it never runs; nothing leaks) instead of running redacted; zsh accepts it,
+        # which is why it works on a Mac. Fixed in lane 5's governance repo, not here: this
+        # branch checks that exact failure, and once the pin moves to a guard without the
+        # shape the full redaction check below runs again.
+        assert proc.returncode == 2 and b"syntax error near unexpected token `;'" in proc.stderr, \
+            (proc.returncode, proc.stderr)
+        assert token.encode() not in proc.stdout, proc.stdout
+        pytest.xfail("governance secret-output rewrite '{ CMD\\n; }' is a bash syntax error")
     assert proc.returncode == 0, proc.stderr
     assert token.encode() not in proc.stdout and b"<redacted:" in proc.stdout, proc.stdout

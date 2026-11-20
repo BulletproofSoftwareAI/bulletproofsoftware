@@ -39,11 +39,13 @@ REGEN = "python3 tests/unit/golden/regen.py --i-reviewed-the-diff"
 # added a2a-gateway's container, Task 2.5 metrics-engine's, Task 2.10 docs-portal's, Task
 # 2.8 runtime-security's, Task 2.3 compliance's; Task 2.2 memory's and its setup's (M4, M6)
 # and memory-dashboard's; Milestone 3, slice S1, bphome's (the home app left front);
-# Task 4.10 added egress; Task 4.1 added claude-install.
+# Task 4.10 added egress; Task 4.1 added claude-install. M4 slice S8: the exporter's container
+# is project-state (it was workspace, the name slice S9 gives the terminal). M4 slice S9: the
+# terminal, workspace.
 SERVICES = {"init", "firststart", "postgres", "qdrant", "valkey", "event-router", "a2a-gateway",
-            "runtime-security", "metrics-engine", "compliance", "docs-portal", "memory",
-            "memory-setup", "memory-dashboard", "ollama-relay", "bphome", "workspace", "front",
-            "egress", "claude-install"}
+            "project-state", "runtime-security", "metrics-engine", "compliance", "docs-portal",
+            "memory", "memory-setup", "memory-dashboard", "ollama-relay", "bphome", "front",
+            "egress", "claude-install", "workspace"}
 # The files `docker compose` reads on its own, next to compose.yaml, when no -f is given.
 OVERRIDE_FILES = ("compose.override.yaml", "compose.override.yml",
                   "docker-compose.override.yaml", "docker-compose.override.yml")
@@ -110,7 +112,7 @@ def test_goldens_cover_every_service_and_no_host_path():
         assert set(data["services"]) == SERVICES, name
         assert {k: v["build"]["context"] for k, v in data["services"].items() if "build" in v} == {
             "init": "images/init", "event-router": "images/python-services",
-            "memory": "images/node-services", "workspace": "images/workspace",
+            "memory": "images/node-services", "project-state": "images/workspace",
             "front": "images/front"}, name
         assert set(data) == {"name", "services", "networks", "volumes", "secrets", "configs"}, name
 

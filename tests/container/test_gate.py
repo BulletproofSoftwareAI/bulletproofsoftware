@@ -19,7 +19,7 @@ import uuid
 
 import pytest
 
-from compose_harness import HarnessError
+from compose_harness import HarnessError, healthz_answer
 from test_a2a_gateway import gateway_key
 from test_compliance import summary_token
 from test_docs_portal import portal_token
@@ -127,7 +127,7 @@ def test_all_paths_redirect_to_setup_before_complete(stack):
     assert "Not installed in this build" not in page and step_words(page) == {}
     assert '<form method="post" action="/setup" class="form">' in page
     assert 'http-equiv="refresh"' not in page
-    assert stack.http("/healthz") == (200, "healthz: ok: 17 of 17 services healthy\n")
+    assert stack.http("/healthz") == healthz_answer(18)
     assert stack.http("/static/bphome.css")[0] == 200
     assert stack.http("/healthz/front") == (200, "front: ok: caddy answers")
     for method in WRITE_METHODS:

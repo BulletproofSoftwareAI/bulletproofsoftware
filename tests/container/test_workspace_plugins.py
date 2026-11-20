@@ -57,7 +57,8 @@ def locked() -> dict:
 
 
 def workspace_image() -> str:
-    return Stack(new_project_name()).config()["services"]["workspace"]["image"]
+    # The -workspace image, by the service that builds it (Milestone 4, slice S8).
+    return Stack(new_project_name()).config()["services"]["project-state"]["image"]
 
 
 def docker(*args: str, timeout: float = 600) -> subprocess.CompletedProcess:

@@ -1,0 +1,114 @@
+#!/usr/bin/python3 -I
+"""data/check (project-state): does the project-state exporter do its job?
+
+The plan's health contract: exit 0 when the function works, 1 when it is broken, one line
+of reason on stdout. A function-level check, not a port test: it reads the exporter's
+token from this container's own secrets directory, asks GET /v1/summary on loopback with
+it, and passes only when the exporter answers 200 with a "bp-project-state/1" document, so
+/work was opened and read. stack-gateway runs it for its one verdict, which Docker's check
+(/opt/bp/bin/healthcheck) and the home app's light "Project state" both read (Milestone 4,
+slice S8; until then this was the image's own /opt/bp/bin/healthcheck).
+
+The token is read through /opt/bp/lib/secretfile.py, the stack's one secret reader
+(O_NOFOLLOW on every directory of the path and on the file; a regular file whose mode has
+no bit for others and no group write; step A reviews 4 and 5). It is read only into
+memory and sent in a header; it never reaches the command line, the environment or the
+output.
+
+Endpoint (step A review 5): the token goes only to the exporter itself, on 127.0.0.1:8300
+(ENDPOINT, a constant; bp-project-state binds the same constant). Nothing in the
+environment can point the check elsewhere, so another listener can never be handed the
+token. The relay through the gateway is not checked here: that is the gateway's relay
+probe (data/probe), the same verdict.
+
+Environment:
+  BP_STATE_TOKEN            the token file, default /secrets/project-state/token (the
+                            exporter's own variable and default)
+  BP_CHECK_REQUEST_TIMEOUT  seconds for the request, default 3: under the gateway's 4 s
+                            limit for a check, and longer than the other services' 1.5 s
+                            because the answer is a fresh read of /work
+"""
+
+from __future__ import annotations
+
+import http.client
+import json
+import math
+import os
+import sys
+from pathlib import Path
+
+# The stack's one secret reader, shipped at /opt/bp/lib/secretfile.py (a byte-identical
+# copy of the init image's; step A review 4): this file is /opt/bp/services/<name>/data/check.
+sys.dont_write_bytecode = True  # never a __pycache__ beside the shipped reader
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "lib"))
+import secretfile  # noqa: E402
+
+SCHEMA = "bp-project-state/1"
+ENDPOINT = ("127.0.0.1", 8300)
+MAX_BODY = 512 * 1024
+# What the line prints of the exporter's answer, which comes after it was sent the token
+# (whole-branch review 2, finding 1): a number only below LIMIT, else a fixed word.
+LIMIT = 10 ** 9
+
+
+def shown(value: object) -> str:
+    """A number the exporter chose, as the line may print it: below LIMIT, or a word."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return "some"
+    if isinstance(value, float) and not math.isfinite(value) or value < 0:
+        return "invalid"
+    if value >= LIMIT:
+        return "many"
+    return str(value) if isinstance(value, int) else f"{value:.3g}"
+
+
+def fail(reason: str) -> int:
+    print(f"project-state: {reason}", flush=True)
+    return 1
+
+
+def main() -> int:
+    try:
+        timeout = float(os.environ.get("BP_CHECK_REQUEST_TIMEOUT", "3"))
+    except ValueError:
+        return fail("BP_CHECK_REQUEST_TIMEOUT must be a number of seconds")
+    path = os.environ.get("BP_STATE_TOKEN", "/secrets/project-state/token")
+    try:
+        token = secretfile.read(path, path).decode("ascii").strip()
+    except secretfile.SecretFileError as exc:
+        why = exc.reason.removeprefix(f"secret {path} ").removeprefix("is ")
+        return fail(f"cannot read the token at {path}: {why}")
+    except UnicodeDecodeError:
+        return fail(f"cannot read the token at {path}: not ASCII")
+    if not token or any(c in token for c in "\r\n\0"):
+        return fail(f"cannot read the token at {path}: empty or malformed")
+    conn = http.client.HTTPConnection(*ENDPOINT, timeout=timeout)
+    try:
+        conn.request("GET", "/v1/summary", headers={"Authorization": f"Bearer {token}",
+                                                    "User-Agent": "bp-check"})
+        resp = conn.getresponse()
+        body = resp.read(MAX_BODY + 1)
+    except (OSError, http.client.HTTPException) as exc:
+        return fail(f"GET /v1/summary failed: {exc.__class__.__name__} (is it running?)")
+    finally:
+        conn.close()
+        token = ""
+    # The status only, never the body: the exporter (or whatever answered) has the token by
+    # now, and its text could carry it into Docker's health log (whole-branch review, 4).
+    if resp.status != 200:
+        return fail(f"GET /v1/summary answered {resp.status}")
+    try:
+        doc = json.loads(body)
+        if doc.get("schema") != SCHEMA:
+            raise ValueError
+    except (ValueError, AttributeError):
+        return fail("GET /v1/summary did not answer a bp-project-state/1 document")
+    current = "a current run" if doc.get("current") else "no run yet"
+    print(f"project-state: ok: the exporter read /work ({current}, "
+          f"{shown(doc.get('skipped_total', 0))} skipped)", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

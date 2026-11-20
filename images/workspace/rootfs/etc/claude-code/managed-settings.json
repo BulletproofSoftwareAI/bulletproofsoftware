@@ -31,7 +31,7 @@
     "SHELLOPTS": "",
     "PS4": "",
     "CLAUDE_CODE_SHELL_PREFIX": "",
-    "CLAUDE_CODE_SHELL": "",
+    "CLAUDE_CODE_SHELL": "/bin/bash",
     "PYTHONPATH": ""
   },
   "hooks": {

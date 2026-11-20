@@ -21,10 +21,11 @@ from pathlib import Path
 
 import pytest
 
-from compose_harness import OLLAMA_STUB_FILE, OLLAMA_STUB_URL, one_shot_services
+from compose_harness import (EXPECTED_AMBER, OLLAMA_STUB_FILE, OLLAMA_STUB_URL, healthz_answer,
+                             one_shot_services)
 from test_first_start import inspect
-from test_home import (LIGHT_NAMES, OLLAMA_LIGHT, page_lights, parse_lights, wait_all_healthy,
-                       wait_light)
+from test_home import (HEALTHY_LIGHTS, LIGHT_NAMES, OLLAMA_LIGHT, light_as_expected, page_lights,
+                       parse_lights, wait_all_healthy, wait_light)
 
 from bphome import lights as home_lights  # the harness put home/ on the path
 from bphome import models
@@ -39,7 +40,8 @@ GREEN = (f"ollama: ok: Ollama at {OLLAMA_STUB_URL} answers and has the {len(REQU
 # still answers one, nothing listens there: either way the check's own sentence.
 DOWN = (f"ollama: degraded: Ollama did not answer at {OLLAMA_STUB_URL} within 5 seconds.",
         f"ollama: degraded: {OLLAMA_STUB_URL} refused the connection.")
-HEALTHZ_OK = (200, f"healthz: ok: {len(LIGHT_NAMES)} of {len(LIGHT_NAMES)} services healthy\n")
+# M4 slice S9: the whole test stack's answer names the terminal alone, amber by design.
+HEALTHZ_OK = healthz_answer(len(LIGHT_NAMES))
 
 
 def with_required_models(tmp_path: Path) -> Path:
@@ -83,12 +85,16 @@ def test_lights_all_green_after_setup(set_up_stack):
         lights = parse_lights(page)
         assert sorted(lights) == sorted([*LIGHT_NAMES, OLLAMA_LIGHT]), path
         for name, light in lights.items():
+            if name in EXPECTED_AMBER:
+                # The terminal without Claude Code (M4 slice S9): amber, with its fix line.
+                assert light_as_expected(name, light, "Healthy"), (path, name, light)
+                continue
             assert (light["state"], light["word"]) == ("green", "Healthy"), (path, name, light)
             assert '<span class="fix">' not in light["body"], (path, name)
         assert html.unescape(lights[OLLAMA_LIGHT]["reason"]) == GREEN, lights[OLLAMA_LIGHT]
         assert '<span class="name">Ollama</span>' in lights[OLLAMA_LIGHT]["body"]
         total = len(LIGHT_NAMES) + 1
-        assert f"{total} of {total} healthy" in page, path
+        assert f"{total - len(EXPECTED_AMBER)} of {total} healthy" in page, path
     assert stack.http("/healthz") == HEALTHZ_OK
     # No model name is in a file the browser loads.
     status, css = stack.http("/static/bphome.css")
@@ -126,7 +132,7 @@ def test_ollama_down_turns_amber_not_crash(set_up_stack):
                 light = lights[name]
                 assert light["state"] == "amber", (name, light)
                 assert f'<span class="fix">Fix: {fix}</span>' in html.unescape(light["body"]), name
-            for name in set(LIGHT_NAMES) - set(needing):
+            for name in set(HEALTHY_LIGHTS) - set(needing):
                 assert lights[name]["word"] == "Healthy", (name, lights[name])
             assert stack.http("/healthz") == HEALTHZ_OK
             if time.monotonic() - stopped_at >= 60:
