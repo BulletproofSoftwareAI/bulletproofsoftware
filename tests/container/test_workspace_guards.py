@@ -363,13 +363,14 @@ def test_guard_failure_is_a_refusal(how):
 
 
 def test_the_secret_rewrite_runs_and_redacts():
-    """The secret-output guard's rewrite (governance--v0.3.11, 59a9212, guards/secret_output_guard.py
-    WRAP_TEMPLATE) is `{ eval '<cmd>'` + newline + `} 2>&1 | /usr/bin/python3 -I
-    /opt/bp/guards/redact-secrets.py ; exit "${PIPESTATUS[0]:-${pipestatus[-2]}}"`: the command is
-    one single-quoted word run by eval, the redactor runs by the guard's own interpreter (the
-    launcher's /usr/bin/python3), and it needs bash or zsh (PIPESTATUS or pipestatus). bash is in
-    the image since Task 4.4 ("Terminal tools pinned"), and the managed env pins the Bash tool's
-    shell to it (CLAUDE_CODE_SHELL=/bin/bash). A fake bot-token-shaped value in /tmp/w/.env must
+    """The secret-output guard's rewrite (governance--v0.3.12, a98e7c2,
+    guards/secret_output_guard.py WRAP_TEMPLATE, unchanged since v0.3.10) is `{ eval '<cmd>'` +
+    newline + `} 2>&1 | /usr/bin/python3 -I /opt/bp/guards/redact-secrets.py ; exit
+    "${PIPESTATUS[0]:-${pipestatus[-2]}}"`: the command is one single-quoted word run by eval,
+    the redactor runs by the guard's own interpreter (the launcher's /usr/bin/python3), and it
+    needs bash or zsh (PIPESTATUS or pipestatus). bash is in the image since Task 4.4 ("Terminal
+    tools pinned"), and the managed env pins the Bash tool's shell to it
+    (CLAUDE_CODE_SHELL=/bin/bash). A fake bot-token-shaped value in /tmp/w/.env must
     come back redacted, with the command's own exit code 0. Since 0.3.10 also (review 51,
     finding 5): a command that tries to close the brace group itself (`cat .env` + newline + `}`
     + newline + `cat .env` + newline + `{ :`) leaks nothing, its syntax error goes through the
@@ -426,10 +427,10 @@ def test_the_secret_rewrite_runs_and_redacts():
     assert b"<redacted:" in seven.stdout, seven.stdout
 
 
-# G4 (governance--v0.3.11, 59a9212): a read of the canary under /secrets comes back redacted. Run in
-# the terminal's container as bp: the managed secret-output command decides on the hook input,
-# bash runs the rewritten command, and the canary (bp reads it through group 7014, 0440) is read
-# here only to compare. Prints booleans and lengths, never the value.
+# G4 (since governance--v0.3.11; pinned: v0.3.12, a98e7c2): a read of the canary under /secrets
+# comes back redacted. Run in the terminal's container as bp: the managed secret-output command
+# decides on the hook input, bash runs the rewritten command, and the canary (bp reads it through
+# group 7014, 0440) is read here only to compare. Prints booleans and lengths, never the value.
 G4_PROBE = r"""
 import json, subprocess, sys
 guard, cmd = sys.argv[1], "cat /secrets/workspace/canary-token"
@@ -449,11 +450,12 @@ print(json.dumps({"decision": out.get("permissionDecision"), "rewritten": wrappe
 
 
 def test_g4_a_canary_under_secrets_comes_back_redacted(stack):
-    """Release checklist G4 at governance 0.3.11: `cat /secrets/workspace/canary-token` through
-    the real guard is rewritten (0.3.11's SECRETS_MOUNT, guards/secret_output_guard.py:79), and
-    bash's output has the canary (init's, 43 base64url characters) replaced by `<redacted:`
-    (0.3.11's redactor reads /secrets' files as literals, guards/redact-secrets.py:108), with
-    the command's own exit code 0. The "}" escape and exit-code cases stay in the test above."""
+    """Release checklist G4 at governance 0.3.12 (as at 0.3.11): `cat
+    /secrets/workspace/canary-token` through the real guard is rewritten (0.3.11's SECRETS_MOUNT,
+    guards/secret_output_guard.py:79), and bash's output has the canary (init's, 43 base64url
+    characters) replaced by `<redacted:` (0.3.11's redactor reads /secrets' files as literals,
+    guards/redact-secrets.py:110 at 0.3.12), with the command's own exit code 0. The "}" escape
+    and exit-code cases stay in the test above."""
     stack.wait_healthy()
     proc = stack.exec("workspace", ["/usr/bin/python3", "-I", "-c", G4_PROBE,
                                     managed_commands()["secret-output"]], user="7400")

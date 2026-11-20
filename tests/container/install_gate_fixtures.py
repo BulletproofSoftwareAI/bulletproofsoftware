@@ -283,11 +283,20 @@ def hook_input(command: str, cwd: str = "/work",
 # --- logs -----------------------------------------------------------------------------------------
 
 LOG_AT = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$")
+# The approver's four events. Since governance--v0.3.12 each one carries the approval request's
+# id (its first 8 characters, as the deny names it) in a field of its own, "request"
+# (install_gate_guard.log_event's request=, from ask_approver): the reason is cut at 300
+# characters, and the "(request <id>)" at its end was lost with a long reason. No other event
+# has the field.
+APPROVER_EVENTS = ("approval-requested", "approval-pending", "approved", "approver-denied")
+REQUEST_ID = re.compile(r"^[0-9a-f]{8}$")
 
 
 def parse_gate_log(text: str) -> list[dict]:
     """The gate's log: one JSON object per line, keys sorted (the interface), each with an
-    "at" time in UTC and an "event". Raises on any line that is not."""
+    "at" time in UTC and an "event"; an approver event (APPROVER_EVENTS) with its request id in
+    "request", and no other event with one (governance--v0.3.12). Raises on any line that is
+    not."""
     out = []
     for n, line in enumerate(text.splitlines(), 1):
         if not line.strip():
@@ -299,6 +308,12 @@ def parse_gate_log(text: str) -> list[dict]:
             raise AssertionError(f"log line {n} keys are not sorted: {line!r}")
         if not LOG_AT.match(str(doc.get("at", ""))) or not isinstance(doc.get("event"), str):
             raise AssertionError(f"log line {n} has no UTC 'at' or no 'event': {line!r}")
+        if (doc["event"] in APPROVER_EVENTS) != ("request" in doc):
+            raise AssertionError(f"log line {n}: an approver event has a 'request' field, and "
+                                 f"no other event has one: {line!r}")
+        if "request" in doc and not (isinstance(doc["request"], str)
+                                     and REQUEST_ID.match(doc["request"])):
+            raise AssertionError(f"log line {n}: 'request' is not 8 hex characters: {line!r}")
         out.append(doc)
     return out
 
@@ -308,6 +323,15 @@ def registry_miss(ecosystem: str, name: str, version: str) -> dict:
     spec = f"{ecosystem}:{name}=={version}" if ecosystem == "pypi" else f"npm:{name}@{version}"
     return {"ecosystem": ecosystem, "event": "registry-miss", "name": name,
             "reason": f"{spec} does not exist in the registry (HTTP 404)", "version": version}
+
+
+def approval_requested(miss: dict, request: str) -> dict:
+    """The line the gate logs for MISS (a registry_miss line) when its refusal goes to a usable
+    approver as request REQUEST (governance--v0.3.12, ask_approver): event
+    `approval-requested`, the miss's reason followed by " (request <id>)", and the id in its own
+    field, "request"."""
+    return {**miss, "event": "approval-requested",
+            "reason": f"{miss['reason']} (request {request})", "request": request}
 
 
 def parse_fixture_log(text: str) -> list[dict]:

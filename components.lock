@@ -88,8 +88,8 @@ build = "build/components/event-router.sh"
 [components.governance]
 # main is at the tag commit
 repo = "BulletproofSoftwareAI/bulletproof-governance-plugin"
-tag = "governance--v0.3.11"
-commit = "59a9212e92f47b90ef56117ab3a7a39086808fbd"
+tag = "governance--v0.3.12"
+commit = "a98e7c2af243979838fd7024d0d4d3e91e83bb4a"
 containers = ["workspace"]
 build = "build/components/governance.sh"
 
@@ -105,7 +105,7 @@ containers = ["browser"]
 # --verify-only checks that the commit stays in main's history. Replace with a tag once one is cut.
 repo = "BulletproofSoftwareAI/bulletproof-marketplace"
 branch = "main"
-commit = "550b0f939c7fd0f69480bdd09f41af613da8796c"
+commit = "140d6b892ee835f195c78198a789d2969604bb2f"
 containers = ["workspace"]
 
 [components.memory]
