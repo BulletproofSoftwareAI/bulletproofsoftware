@@ -369,6 +369,16 @@ The review passed. These Low findings stay open:
 - **Low (tests).** The status test lets the two "N s ago" readings differ by up to 5 s, so a real disagreement of 5 s or less between the page and `bp status` would pass.
 - **Unconfirmed.** The test harness renders the compose config without `--profile tools` when it sets explicit subnets. A network that only a tools-profile service used would get an address from Docker's default pools. No such network exists today.
 
+### From the review of Task 8.2's merge of train 1
+
+- **Fixed (High): a backup of `work` could not be restored.** The terminal writes `/work` as 7400:7400, and the root has no setgid bit, so most of `work` has group 7400. `restore-workspace` (7400:7300) had only the tools' group 7020 besides its own, and a restore gives an entry back only a group it is in (`lib/bpbackup/files.py`, `restorable_groups`), so phase one refused the first such member. It now also has 7400, bp's own group, which is no secret group. `tests/unit/test_backup_compose.py` (`restore_group_violations`, with two mutants) requires every restore of a files row to hold the group of every writer of its volume; the container round trip seeds files and a folder as the terminal and checks their group after the restore.
+- **Limit: a file in `work` in bp's other groups is refused by the restore.**
+  - File: `compose.yaml` (`restore-workspace`), `images/init/rootfs/opt/bp/lib/bpbackup/files.py` (`restorable_groups`).
+  - The limit: bp also has 7401 (claude-install's, to read Claude Code), 7108 (the home app's, to read the decisions) and 7014 (its secrets directory). A file bp moves to one of them with `chgrp` is saved, but the restore refuses the archive's `work` part and writes nothing.
+  - Why accepted: giving `restore-workspace` those groups would let it read the installed Claude Code, the governance decisions and bp's secrets; the failure is loud, names the file and its group, and nothing is written.
+  - What would close it: a restore that maps such a group to 7400 and says so, or a backup that refuses the file at backup time.
+- **Low (docs).** `docs/backup.md` now lists what a restore loses with `claude-config` and `workspace-home`, which are not saved: the sign-in, history and per-project memory of Claude Code, and `~/.gitconfig`, SSH keys, git credential helpers and shell history.
+
 ## Upgrades (Task 8.1)
 
 The upgrade command and what it prints are in [docs/backup.md](docs/backup.md), "Upgrades". The choices behind these entries were made autonomously on 2026-11-19 and are pending the owner's review (`docs/plan.md`, the note under Task 8.1).

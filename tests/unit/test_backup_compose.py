@@ -37,6 +37,14 @@ from test_compose_golden import TOOL_SERVICES, UPGRADE_SERVICES  # noqa: E402
 ONE_SHOTS = TOOL_SERVICES | UPGRADE_SERVICES
 PROFILE = {**{n: "tools" for n in TOOL_SERVICES}, **{n: "upgrade" for n in UPGRADE_SERVICES}}
 DOCTOR_USER = "7021:7021"
+# The groups a restore one-shot carries besides the tools' group, beyond its own uid's: a
+# restore gives an entry back only a group it is in (lib/bpbackup/files.py,
+# restorable_groups), so it needs the group each writer of its volume gives what it writes.
+# The terminal writes /work as bp, 7400:7400, under a root of group 7300 with no setgid bit
+# (review of the train 2 merge, finding 1): restore-workspace also carries 7400, bp's own
+# group, which is no secret group. A file bp moves to one of its added groups (7401, 7108,
+# 7014) is refused by the restore (docs/backup.md).
+RESTORE_GROUPS = {"restore-workspace": ["7400", BACKUP_GID]}
 POSTGRES_TOOLS = {"backup-postgres", "restore-stores-postgres", "pre-upgrade-postgres"}
 NETWORKED = POSTGRES_TOOLS | {"backup-qdrant", "restore-stores-qdrant", "pre-upgrade-qdrant"}
 # The tools that mount secrets, and exactly how: (target, read-only, subpath). Every other
@@ -203,8 +211,9 @@ def test_the_secret_mounts_of_the_tools_are_the_named_ones():
             assert added == {groups[SECRET_MOUNTS[name][2]]}, name
         else:
             # backup-init reads /secrets as its owner (uid 7000) and needs no group; no
-            # other tool has a secret group.
-            assert added == set(), (name, added)
+            # other tool has a secret group. RESTORE_GROUPS' extra groups are no secret group.
+            extra = set(RESTORE_GROUPS.get(name, [])) - {BACKUP_GID}
+            assert added == extra and not extra & set(groups.values()), (name, added)
     assert set(SECRET_MOUNTS) <= ONE_SHOTS
 
 
@@ -628,3 +637,51 @@ def test_restore_stores_postgres_refuses_a_loading_mark_of_another_archive(pg):
     assert "the database app was being loaded by a restore of another archive" in proc.stderr
     assert not [c for c in pg.children() if c["name"] == "pg_restore"]
     assert not [c for c in pg.children() if c["argv"][-1].startswith("DROP")]
+
+
+def restore_group_violations(cfg: dict) -> list[str]:
+    """Each saved files row's restore one-shot is in the group of every writer of its volume
+    (its own gid or an added one), so it can give each entry it restores its group back; and
+    RESTORE_GROUPS is exactly what those one-shots carry."""
+    from bpbackup import table
+    out = []
+    every = services(cfg)
+    for row in table.load(str(REPO_ROOT / "images" / "init" / "rootfs" / "opt" / "bp" / "etc"
+                              / "backup-table")):
+        if not row.saved or row.kind not in table.FILE_KINDS:
+            continue
+        load = every[f"restore-{row.service}"]
+        gids = {load["user"].split(":")[1], *(load.get("group_add") or [])}
+        for name, spec in every.items():
+            if spec.get("profiles"):
+                continue
+            if any(v.get("source") == row.target and not v.get("read_only")
+                   for v in spec.get("volumes") or []):
+                gid = spec["user"].split(":")[1]
+                if gid not in gids:
+                    out.append(f"restore-{row.service} cannot give back group {gid}, which "
+                               f"{name} gives what it writes in {row.target}")
+    for name, want in RESTORE_GROUPS.items():
+        if every[name].get("group_add") != want:
+            out.append(f"{name}: group_add {every[name].get('group_add')}, expected {want}")
+    return out
+
+
+def test_each_restore_can_give_back_its_writers_groups():
+    assert restore_group_violations(tools()) == []
+
+
+@pytest.mark.parametrize("old, new", [
+    # Finding 1 of the review of the train 2 merge: without 7400 no restore of /work works.
+    ('    group_add: ["7400", "7020"]\n    command: ["import", "workspace"]',
+     '    group_add: ["7020"]\n    command: ["import", "workspace"]'),
+    # The terminal writing as a group its restore does not hold.
+    ('    user: "7400:7400"\n    group_add: ["7401", "7108", "7014"]',
+     '    user: "7400:7401"\n    group_add: ["7401", "7108", "7014"]'),
+], ids=["restore-workspace-drops-7400", "terminal-writes-as-another-group"])
+def test_restore_groups_kill_mutant(tmp_path, old, new):
+    text = (REPO_ROOT / "compose.yaml").read_text()
+    assert text.count(old) == 1, old
+    mutated = tmp_path / "compose.yaml"
+    mutated.write_text(text.replace(old, new))
+    assert restore_group_violations(config(str(mutated), COMPOSE_PROFILES="tools")) != []
