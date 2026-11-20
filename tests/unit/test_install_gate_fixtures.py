@@ -614,9 +614,40 @@ def test_the_container_module_has_every_planned_test(module):
     for name in PLANNED:
         assert getattr(module, name).__doc__, name
     assert module.pytestmark.name == "container"
-    live = [m.name for m in getattr(module.test_dispatch_refuses_unverified_install,
-                                    "pytestmark", [])]
-    assert live == ["live"]
+    marks = [m.name for m in getattr(module.test_dispatch_refuses_unverified_install,
+                                     "pytestmark", [])]
+    assert sorted(marks) == ["live", "signin"]
+
+
+def _decorator_marks(node) -> set[str]:
+    """The names X of the `@pytest.mark.X` decorators on a function definition."""
+    out = set()
+    for dec in node.decorator_list:
+        target = dec.func if isinstance(dec, ast.Call) else dec
+        if (isinstance(target, ast.Attribute) and isinstance(target.value, ast.Attribute)
+                and target.value.attr == "mark"):
+            out.add(target.attr)
+    return out
+
+
+def test_every_signin_test_is_also_live_in_a_container_module():
+    """pytest.ini's `signin` says "always with container and live": a test that needs a
+    sign-in needs the real Claude Code (live) in a stack (container). Read from the source of
+    every container test file, so a new signin test without live fails here."""
+    found = []
+    for path in sorted(CONTAINER.glob("test_*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        module_marked = any(
+            isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "pytestmark"
+                                                 for t in node.targets)
+            and "container" in ast.unparse(node.value) for node in tree.body)
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                marks = _decorator_marks(node)
+                if "signin" in marks:
+                    found.append(path.name + "::" + node.name)
+                    assert "live" in marks and module_marked, (path.name, node.name, marks)
+    assert found == ["test_workspace_install_gate.py::test_dispatch_refuses_unverified_install"]
 
 
 def test_nothing_in_the_container_module_is_marked_to_pass_or_skip():
