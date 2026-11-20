@@ -1,0 +1,11 @@
+#!/bin/sh
+# project-state: the project-state exporter on 127.0.0.1:8300, started (and restarted) by
+# stack-gateway, the container's entrypoint (plan Revision 8, call 1; Milestone 4, slice S8).
+# It reads /work, mounted read-only, as uid 7300, and its token from
+# /secrets/project-state/token (group 7006) at every request, through
+# /opt/bp/lib/secretfile.py. Its listener is a constant of
+# /opt/bp/libexec/bp-project-state and its two paths are that program's defaults, so this
+# script sets nothing. Who may reach it through the relay is the gateway's list, in compose.
+exec 2>&1
+cd /
+exec /opt/bp/libexec/bp-project-state

@@ -129,7 +129,63 @@ SERVICE_COMMANDS: dict[str, str] = {
     # ollama-relay is a script for the image's own python (its shebang, Task 2.2, M10), in
     # its own container since the merge of Milestone 3.
     "ollama-relay": "/usr/bin/python3 -I /opt/bp/libexec/ollama-relay",
+    # M4 slice S9: the terminal's run script ends by exec'ing ttyd through env -i.
+    "workspace": "/opt/bp/libexec/ttyd -i 127.0.0.1 -p 7681 -b /terminal -W -O -m 2 -w /work "
+                 "tmux new -A -s main",
 }
+
+# M4 slice S9: a test stack scales claude-install to 0 (compose.test.yaml), so the terminal
+# (workspace) starts without Claude Code, by design: its light is amber with this reason and
+# its Docker health is not "healthy" (an amber verdict is a 503 from the gateway). That one
+# light is the only one a "healthy" test stack may show not green, and only with exactly this
+# reason (wait_healthy asks workspace's gateway itself). /healthz then reads
+# "healthz: N-1 of N services healthy; not healthy: workspace".
+EXPECTED_AMBER: dict[str, str] = {"workspace": "workspace: Claude Code is not installed ("}
+HEALTHZ_TERMINAL_AMBER = re.compile(
+    r"^healthz: ([0-9]+) of ([0-9]+) services healthy; not healthy: workspace\n$")
+# Run in bphome's container (on agent with workspace): the terminal's gateway verdict, JSON.
+WORKSPACE_VERDICT = ("import http.client as h; c = h.HTTPConnection('workspace', 8099, timeout=10); "
+                     "c.request('GET', '/healthz/services'); r = c.getresponse(); "
+                     "print(r.read().decode())")
+
+
+def expected_amber(config: dict) -> dict[str, str]:
+    """The lights a test stack of CONFIG shows amber by design, with their reasons' start:
+    the terminal's (EXPECTED_AMBER) when no installer run precedes it, that is when
+    claude-install is scaled to 0 (compose.test.yaml) or the terminal does not wait for
+    claude-install to complete (compose.egress-fixtures.yaml, whose claude-install is a paused
+    caller that never installs: container suite m38-s44); none otherwise, and none in a model
+    without both services (build/measure.py's tests build one)."""
+    services = config.get("services", {})
+    if "workspace" not in services or "claude-install" not in services:
+        return {}
+    installer = services["claude-install"] or {}
+    waits = ((services["workspace"].get("depends_on") or {}).get("claude-install") or {}).get(
+        "condition") == "service_completed_successfully"
+    if installer.get("scale") == 0 or not waits:
+        return dict(EXPECTED_AMBER)
+    return {}
+
+
+def healthz_answer(lights: int, down: tuple[str, ...] = ()) -> tuple[int, str]:
+    """What /healthz answers in a test stack of LIGHTS stack lights when DOWN (in page order)
+    are not healthy besides the terminal, which a test stack shows amber by design
+    (EXPECTED_AMBER): it is the last stack light on the page, so it is named last."""
+    names = [*down, *EXPECTED_AMBER]
+    return (503, f"healthz: {lights - len(names)} of {lights} services healthy; not healthy: "
+                 f"{', '.join(names)}\n")
+
+
+def healthz_problem(config: dict, status: int, body: str) -> str | None:
+    """None when /healthz's answer is that of a whole, healthy test stack of CONFIG: 200 "ok"
+    when no light is amber by design, else exactly N-1 of N with the terminal named alone."""
+    if not expected_amber(config):
+        return None if status == 200 else f"HTTP {status}: {body.strip()[:300]}"
+    m = HEALTHZ_TERMINAL_AMBER.match(body)
+    if status == 503 and m and int(m.group(1)) + 1 == int(m.group(2)):
+        return None
+    return (f"HTTP {status}: {body.strip()[:300]} (expected 503, every light healthy but the "
+            f"terminal's, amber without Claude Code)")
 SERVICE_SIGNALS = ("STOP", "CONT", "KILL", "TERM")
 
 # --- test-stack addressing (m4net) ---
@@ -328,7 +384,10 @@ def stack_problems(config: dict, ps_rows: list[dict],
 
     Long-running services must be ``running`` and, when they have a health check,
     ``healthy``. One-shot services must have exited with code 0. A service the config scales
-    to 0 (compose.test.yaml's claude-install, Task 4.1) must have no container at all.
+    to 0 (compose.test.yaml's claude-install, Task 4.1) must have no container at all. A light
+    that is amber by design (expected_amber: the terminal without Claude Code, M4 slice S9)
+    must be running and NOT healthy (starting or unhealthy): healthy there would mean a green
+    terminal with no Claude Code.
 
     ``tools`` (Task 8.2) names the services of the tools profile. They are not in
     ``config`` (compose leaves a profiled service out), and a run of one leaves the
@@ -340,6 +399,7 @@ def stack_problems(config: dict, ps_rows: list[dict],
     if not services:
         return ["the compose config defines no services"]
     one_shot = one_shot_services(config)
+    amber = expected_amber(config)
     by_service: dict[str, list[dict]] = {}
     for row in ps_rows:
         by_service.setdefault(str(row.get("Service", "")), []).append(row)
@@ -362,6 +422,10 @@ def stack_problems(config: dict, ps_rows: list[dict],
                     problems.append(f"{name}: one-shot is {state} with exit code {row.get('ExitCode')}")
             elif state != "running":
                 problems.append(f"{name}: state {state}, expected running")
+            elif svc in amber:
+                if health not in ("starting", "unhealthy"):
+                    problems.append(f"{name}: health {health or 'none'}, expected starting or "
+                                    f"unhealthy (amber by design: {amber[svc]}...)")
             elif health not in ("", "healthy"):
                 problems.append(f"{name}: health {health}, expected healthy")
     for svc in sorted(set(by_service) - set(services)):
@@ -1287,7 +1351,9 @@ class Stack:
 
     def wait_healthy(self, timeout_s: float = 300, interval_s: float = 2,
                      setup: bool = True) -> None:
-        """Poll until ``GET /healthz`` returns 200 and Docker reports the whole stack up;
+        """Poll until ``GET /healthz`` returns 200 and Docker reports the whole stack up (M4
+        slice S9: in a test stack without Claude Code, until /healthz names the terminal alone
+        and its gateway reports it amber "not installed": expected_amber, healthz_problem);
         then, unless ``setup`` is false, complete setup, sign in and wait until ``GET /``
         is 200 with the session.
 
@@ -1316,13 +1382,15 @@ class Stack:
         while True:
             try:
                 status, body = self.http("/healthz")
-                if status == 200:
-                    problems = stack_problems(config, self.ps(), tools)
+                wrong = healthz_problem(config, status, body)
+                if wrong is None:
+                    problems = (stack_problems(config, self.ps(), tools)
+                                + self.amber_problems(config))
                     if not problems:
                         break
-                    last = "/healthz 200, but: " + "; ".join(problems)
+                    last = f"/healthz {status}, but: " + "; ".join(problems)
                 else:
-                    last = f"HTTP {status}: {body.strip()[:300]}"
+                    last = wrong
             except HarnessError as exc:
                 self._front = None
                 last = str(exc)
@@ -1347,6 +1415,22 @@ class Stack:
                 raise HarnessError(f"GET / did not return 200 within {timeout_s}s of setup; "
                                    f"last result: {last}\n--- docker compose ps -a\n{self.ps_text()}")
             time.sleep(interval_s)
+
+    def amber_problems(self, config: dict) -> list[str]:
+        """Each light amber by design (expected_amber) as its own gateway reports it: amber,
+        with the expected reason. Asked from bphome's container, which reads it for the page."""
+        problems = []
+        for service, reason in expected_amber(config).items():
+            proc = self.exec("bphome", ["python3", "-I", "-c", WORKSPACE_VERDICT], timeout_s=60)
+            try:
+                entry = json.loads(proc.stdout)["services"][0]
+            except (ValueError, KeyError, IndexError, TypeError):
+                problems.append(f"{service}: no gateway verdict ({proc.stdout.strip()[:200]!r})")
+                continue
+            if entry.get("state") != "amber" or not str(entry.get("reason", "")).startswith(reason):
+                problems.append(f"{service}: {entry.get('state')}: {str(entry.get('reason'))[:200]} "
+                                f"(expected amber: {reason}...)")
+        return problems
 
     def wait_exited(self, service: str, timeout_s: float = 300, interval_s: float = 2) -> int:
         """Wait until every container of ``service`` has exited; return the highest exit code."""

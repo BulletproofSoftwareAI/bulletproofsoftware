@@ -56,12 +56,16 @@ The manifest also records the format (`bp-backup/1`), the version of the data (`
 | `postgres-data`, `qdrant-data` as raw folders | The dumps and snapshots cover them. A raw copy under a running store is not consistent. |
 | `a2a-gateway`, `front` | They keep nothing on disk. |
 | `docs-portal` | It keeps no state. It reads the documents in `work`, which the `workspace` row saves. |
+| `project-state` | It keeps nothing on disk. It reads `work`, which the `workspace` row saves. |
 | `memory-setup` | A one-shot with no volume. It makes memory's schema and collections again on every start, and they are in the `postgres` and `qdrant` rows. |
 | `memory-dashboard` | It writes no file. It reads memory's stores, which the `postgres` and `qdrant` rows save. |
 | `pre-init` | `init`'s twin (Task 8.1): it writes the same secrets, which the `init` row saves. |
 | `ollama-relay` | It holds no secret and keeps no state. The Ollama address is in the file you give to `--env-file`. |
 | `egress` | It keeps nothing on disk. Its allow-list is in the image. |
 | `claude-code` (the installed Claude Code) | `claude-install` downloads the pinned release again, from the image's lock, when it finds the volume empty. |
+| `claude-config` (Claude Code's own directory, `/data/claude`, row `workspace-claude`) | The terminal writes its settings and plugins again on every start (`bp-claude-seed`, `bp-claude-plugins`), and you sign in again after a restore. Whether an archive should carry the sign-in and Claude Code's history is not settled. Needs Marc. |
+| `workspace-home` (bp's home, `/home/bp`, row `workspace-home`) | What the shell and its tools make there. Your projects are in `work`, which the `workspace` row saves. |
+| `approval-requests` (the governance hook's requests, row `workspace-approvals`) | A request is the hook's question while it waits, and no hook waits on one after a restore. |
 | `approval-decisions` (the governance decisions, row `bphome-approvals`) | A decision answers a request that the workspace's governance hook waits on, and no hook waits on one after a restore. Each decision's line is in the home app's audit log, which the `bphome` row saves. |
 | `backups` | An archive never holds another archive. |
 | A SQLite database's `-wal`, `-shm` and `-journal` files | SQLite's backup already read what they hold. |
@@ -90,6 +94,9 @@ bp backup: sha256 6f1c...e2a9
 bp backup: saved: init (secrets), postgres (postgres-data), qdrant (qdrant-data), event-router (event-router-data), bphome (bphome-data), workspace (work), metrics-engine (metrics-engine-data), runtime-security (runtime-security-data), compliance (compliance-data), memory (memory-data)
 bp backup: not saved: valkey (valkey-data): nothing built so far keeps data in Valkey that a restore needs; which service will is not settled (docs/backup.md)
 bp backup: not saved: bphome-approvals (approval-decisions): a decision answers a request the workspace's governance hook waits on, and no hook waits on one after a restore; each decision's line is in bphome's audit log, which the bphome row saves
+bp backup: not saved: workspace-claude (claude-config): Claude Code's own directory, the sign-in included: the terminal writes its settings and plugins again on every start (bp-claude-seed, bp-claude-plugins) and you sign in again after a restore; whether an archive should carry the sign-in and Claude Code's history is not settled (docs/backup.md)
+bp backup: not saved: workspace-home (workspace-home): bp's home: what the shell and its tools make there; your projects are in /work, which the workspace row saves
+bp backup: not saved: workspace-approvals (approval-requests): a request is the governance hook's question while it waits, and no hook waits on one after a restore
 bp backup: not saved: firststart (state): first start runs again on the restored stores and its steps are safe to repeat; the archive's manifest records the version
 bp backup: not saved: claude-install (claude-code): the installed Claude Code: claude-install downloads the pinned release again, from the image's lock, when it finds the volume empty
 bp backup: not saved: backup (backups): the archives live here
@@ -405,7 +412,7 @@ Each of these gets a row in `backup-table`, and, when it brings a volume, a `bac
 
 | Service | Volume | Still to decide |
 |---|---|---|
-| Claude Code | under `/home/bp` | which files are session cookies and stay out of the archive. Needs Marc. |
+| Claude Code (the terminal, `workspace`) | `claude-config` (`/data/claude`; its row `workspace-claude` is `none` until this is decided) | which files are the sign-in and session cookies and stay out of the archive, and whether Claude Code's history is saved. Needs Marc. |
 | Valkey | `valkey-data` | whether any service keeps data there that a restore needs. Needs Marc. |
 
 A new secret group must also be added to `restore-init`'s `group_add` in `compose.yaml`; `tests/unit/test_backup_compose.py` fails until it is.
@@ -417,9 +424,11 @@ Each rule changed because Task 8.2 changed what it describes. None was relaxed f
 | File | Rule | Change | Why |
 |---|---|---|---|
 | `tests/unit/test_compose_config.py` | one writer per volume (`test_volume_owners_match_each_writer`, new rule `writers`) | The rule is unchanged. `VOLUME_WRITER_EXCEPTIONS` names each tool one-shot that writes a volume, with the volume and the reason. A row is valid only for a service behind the `tools` profile with `restart: "no"`; a row nothing uses fails. Three mutants pin it. | Restore must write a service's volume, as that volume's own user. Every tool writes `backups`. |
+| same | `volume_writer_violations`: `work` had no long-running writer (`NO_SERVICE_WRITER`) | `work`'s one writer is the terminal, `workspace`, as the owner's uid; its group is the exporter's (`WRITER_UID_ONLY`). `NO_SERVICE_WRITER` keeps `backups` alone. The mutant `backups-written-by-a-service` anchors on front's networks with `agent` | Milestone 4, slice S9 (train 1): bp writes `/work`, and front joined `agent` |
+| `tests/unit/test_bp_status.py` | the one source that fills no light is the outcomes panel's | the band's entry (`project.BAND_ENTRY`) is the second | Milestone 4, slice S8 (train 1): the band's summary is its own source |
 | same | `VOLUMES`, `volume-owners` modes | `backups` added; its mode `2770` is the one four-digit mode, and it has no writer among the services `up` starts | the archives' volume; the setgid bit gives every part the tools' group |
 | same | `test_dev_env_names_exactly_the_three_local_dev_images` | `dev.env` also sets `BP_VERSION=0.0.0-dev` | decision 10: one version, one build argument |
-| `tests/unit/test_backup_table.py` | a service's row is the one volume it writes | a service that writes two volumes has a second row, `<service>-<what>`, named in `SECOND_VOLUME_ROWS`; the volumes a service writes must be exactly its rows' targets | Task 5.2 (pull request 47): `bphome` also writes `approval-decisions` |
+| `tests/unit/test_backup_table.py` | a service's row is the one volume it writes | a service that writes two volumes has a second row, `<service>-<what>`, named in `SECOND_VOLUME_ROWS`; the volumes a service writes must be exactly its rows' targets | Task 5.2 (pull request 47): `bphome` also writes `approval-decisions`. Milestone 4 (train 1): the terminal, `workspace`, writes `work`, `claude-config`, `workspace-home` and `approval-requests` (rows `workspace`, `workspace-claude`, `workspace-home`, `workspace-approvals`), so `workspace` is no longer left out of the check |
 | `tests/unit/test_compose_golden.py` | "exactly these services" | the 29 tool services are named in `TOOL_SERVICES` and pinned in full; all are profiled, and no other profiled service is allowed | the tools exist |
 | same | mutant `build-args` | adds a second build argument instead of a first `args:` key | every own image now has the one argument `BP_VERSION` |
 | `tests/build/test_check_images_lock.py` | `BP_INIT_IMAGE` is read twice | read three times: the third is the `x-bp-tool-base` anchor, which has no `build:` | the tools run the init image |
@@ -460,5 +469,5 @@ Review 1 of Task 8.1 changed these, each because it changed what the rule descri
 | `tests/unit/test_migrations.py` | init runs its steps on older data | it runs none without a current record (exit 8); `pre-init` runs none and exits 0 | finding 1 |
 | same | the record's form | `<archive> <sha256> log=<size>:<mtime_ns>`; the version tool's `evidence` prints `current`, `stale` or `none` | finding 2 |
 | same | restore takes only its own version | and the archive of an upgrade that its own table wrote | finding 3 |
-| `tests/container/test_upgrade.py` | the downgrade compares seven volumes, without times | all 15 (with main's `claude-code` and pull request 47's `approval-decisions`), every entry's `st_mtime_ns` too; the plain `up` on older data compares all 15 but the two stores that start | finding 8 |
+| `tests/container/test_upgrade.py` | the downgrade compares seven volumes, without times | all 18 (with main's `claude-code`, pull request 47's `approval-decisions` and train 1's `claude-config`, `workspace-home` and `approval-requests`), every entry's `st_mtime_ns` too; the plain `up` on older data compares all 18 but the two stores that start | finding 8 |
 | `tests/container/test_first_start.py`, `tests/container/test_backup.py` | `init` alone mounts every volume | so does `pre-init`: removed with it, checked with it | finding 1 |

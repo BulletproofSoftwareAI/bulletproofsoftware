@@ -26,8 +26,11 @@ from test_compose_golden import TOOL_SERVICES, UPGRADE_SERVICES  # noqa: E402
 TABLE_FILE = ETC / "backup-table"
 BEGIN = {"condition": "service_completed_successfully", "required": True}
 # A row for a service's second volume, named <service>-<what>, and the service that writes
-# that volume. Task 5.2: bphome writes bphome-data and approval-decisions.
-SECOND_VOLUME_ROWS = {"bphome-approvals": "bphome"}
+# that volume. Task 5.2: bphome writes bphome-data and approval-decisions. Milestone 4 (slices
+# S9 and S10, Task 4.5): the terminal, workspace, writes work, claude-config, workspace-home
+# and approval-requests.
+SECOND_VOLUME_ROWS = {"bphome-approvals": "bphome", "workspace-claude": "workspace",
+                      "workspace-home": "workspace", "workspace-approvals": "workspace"}
 
 
 # --- the parser --------------------------------------------------------------------------
@@ -127,7 +130,7 @@ def test_every_volume_and_every_service_has_a_row():
     # volume it writes has a row of its own (SECOND_VOLUME_ROWS).
     targets: dict[str, list[str]] = {}
     for row in rows():
-        if row.target == table.NO_TARGET or row.service in ("backup", "init", "workspace"):
+        if row.target == table.NO_TARGET or row.service in ("backup", "init"):
             continue
         targets.setdefault(SECOND_VOLUME_ROWS.get(row.service, row.service), []).append(row.target)
     for writer, covered in targets.items():
@@ -155,7 +158,11 @@ def test_the_saved_rows_are_what_the_plan_names():
         # Milestone 4 (main): egress keeps nothing; claude-install's volume is reinstalled.
         "egress", "claude-install",
         # Task 5.2: a decision answers a hook that waits; the audit log (bphome) has its line.
-        "bphome-approvals"}
+        "bphome-approvals",
+        # Milestone 4: the terminal's other three volumes (its settings and plugins are
+        # written again on every start; whether to save the sign-in is not settled), and the
+        # exporter, which keeps nothing.
+        "workspace-claude", "workspace-home", "workspace-approvals", "project-state"}
 
 
 def volume_mounts(spec: dict) -> dict[str, tuple[str, bool]]:

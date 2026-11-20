@@ -8,7 +8,10 @@
 #   - shared-secrets: each copy "<service> <name> <to-service>", at
 #     <to-service>/<service>-<name>, which must also equal its source (a copy
 #     that did not follow a rotated source is a failure);
-#   - derived-secrets: each "<service> <name>" a first-start step derives.
+#   - derived-secrets: each "<service> <name>" a first-start step derives;
+#   - secret-dirs (Task 4.5): each "<service>" whose directory init makes with no file in
+#     it yet: /secrets/<service> is a directory (not a link), mode 0750, group the gid
+#     secret-groups maps <service> to. Its files, if any, come from the tables above.
 # For every file: /secrets/<service>/<name> is a regular file (not a link),
 # mode 0440, group the gid secret-groups maps <service> to, and `secret
 # <service> <name>` accepts it (present, readable, not empty, malformed or a
@@ -17,10 +20,10 @@
 #
 # Environment: BP_SECRETS_LIST (default /opt/bp/etc/secrets),
 # BP_SHARED_SECRETS (default /opt/bp/etc/shared-secrets), BP_DERIVED_SECRETS
-# (default /opt/bp/etc/derived-secrets), BP_SECRET (default
-# /opt/bp/lib/secret), and the helper's BP_SECRETS_DIR, BP_SECRET_GROUPS and
-# BP_PLACEHOLDERS. The secrets list must name at least one secret; the other two
-# tables must exist and may be empty.
+# (default /opt/bp/etc/derived-secrets), BP_SECRET_DIRS (default
+# /opt/bp/etc/secret-dirs), BP_SECRET (default /opt/bp/lib/secret), and the helper's
+# BP_SECRETS_DIR, BP_SECRET_GROUPS and BP_PLACEHOLDERS. The secrets list must name at
+# least one secret; the other three tables must exist and may be empty.
 #
 # Output: one line on stdout. Exit codes: 0 every secret is in place; 1 the
 # first problem found (printed as "healthcheck: <reason>").
@@ -32,6 +35,7 @@ export LC_ALL
 LIST=${BP_SECRETS_LIST:-/opt/bp/etc/secrets}
 SHARED=${BP_SHARED_SECRETS:-/opt/bp/etc/shared-secrets}
 DERIVED=${BP_DERIVED_SECRETS:-/opt/bp/etc/derived-secrets}
+DIRS=${BP_SECRET_DIRS:-/opt/bp/etc/secret-dirs}
 SECRET=${BP_SECRET:-/opt/bp/lib/secret}
 SECRETS_DIR=${BP_SECRETS_DIR:-/secrets}
 GROUPS_FILE=${BP_SECRET_GROUPS:-/opt/bp/etc/secret-groups}
@@ -44,6 +48,7 @@ fail() {
 [ -r "$LIST" ] || fail "secrets list $LIST is missing or unreadable"
 [ -r "$SHARED" ] || fail "shared-secrets table $SHARED is missing or unreadable"
 [ -r "$DERIVED" ] || fail "derived-secrets table $DERIVED is missing or unreadable"
+[ -r "$DIRS" ] || fail "secret-dirs table $DIRS is missing or unreadable"
 [ -r "$GROUPS_FILE" ] || fail "secret group map $GROUPS_FILE is missing or unreadable"
 [ -x "$SECRET" ] || fail "secret helper $SECRET is missing or not executable"
 
@@ -153,5 +158,39 @@ while IFS= read -r line <&3 || [ -n "$line" ]; do
   set +f
   check_file "$1" "$2"
 done 3< "$DERIVED"
+
+while IFS= read -r line <&3 || [ -n "$line" ]; do
+  case $line in
+    *[![:space:]]*) ;;
+    *) continue ;;
+  esac
+  line=${line#"${line%%[![:space:]]*}"}
+  case $line in
+    '#'*) continue ;;
+  esac
+  [ "$(fields "$line")" -eq 1 ] || fail "secret-dirs table $DIRS has a malformed line: $line"
+  set -f
+  # shellcheck disable=SC2086
+  set -- $line
+  set +f
+  dir_service=$1
+  d=$SECRETS_DIR/$dir_service
+  gid=$(awk -v s="$dir_service" '$1 == s && NF == 2 { print $2; n++ } END { exit n == 1 ? 0 : 1 }' \
+    "$GROUPS_FILE") || fail "no single group for $dir_service in $GROUPS_FILE"
+  if [ ! -e "$d" ] && [ ! -L "$d" ]; then
+    fail "secrets directory $dir_service is missing"
+  fi
+  if [ -L "$d" ] || [ ! -d "$d" ]; then
+    fail "secrets directory $dir_service is not a directory"
+  fi
+  meta=$(ls -lnd -- "$d") || fail "cannot list secrets directory $dir_service"
+  set -f
+  # shellcheck disable=SC2086
+  set -- $meta
+  set +f
+  perms=${1%[@+.]}
+  [ "$perms $4" = "drwxr-x--- $gid" ] || \
+    fail "secrets directory $dir_service has mode $perms and group $4, expected drwxr-x--- and $gid"
+done 3< "$DIRS"
 
 printf 'healthcheck: ok: %s secrets in place\n' "$count"

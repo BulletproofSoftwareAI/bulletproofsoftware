@@ -32,7 +32,7 @@ import uuid
 
 import pytest
 
-from compose_harness import HarnessError, signal_service
+from compose_harness import HarnessError, healthz_answer, signal_service
 
 pytestmark = pytest.mark.container
 
@@ -47,8 +47,11 @@ GROUPS = {"7015", "7300"}
 # 2.3's compliance and Task 2.2's memory and memory-dashboard: 8 + 3 + 1 + 2 = 14).
 # Milestone 3, slice S1 added bphome's and the merge of Milestone 3 the Ollama relay's
 # (its own container): 16; Task 4.10 egress's (the merge of main into the M4 head): 17.
+# M4 slice S8 (the merge of #38's candidate into Task 4.4) added project-state's (the
+# exporter's own container): 18. A test stack's terminal light is amber by design
+# (compose_harness.healthz_answer), so /healthz names it.
 # The user's Ollama light is not a stack light.
-LIGHTS = 17
+LIGHTS = 18
 README = b"# Demo project\n\nHello from **the work folder**.\n"
 GUIDE = b"# Guide\n\n<script>alert(1)</script>\n\n[click](javascript:alert(1))\n"
 SEED = "set -eu; mkdir -p /work/demo-project/docs; cat > /work/demo-project/{name}"
@@ -123,7 +126,7 @@ def test_docs_portal_health(stack):
     assert status == 200, body[:300]
     assert json.loads(body)["status"] == "ok", body[:300]
     status, body = stack.http("/healthz")
-    assert (status, body) == (200, f"healthz: ok: {LIGHTS} of {LIGHTS} services healthy\n")
+    assert (status, body) == healthz_answer(LIGHTS)
     assert inspect(stack, SERVICE, "{{.State.Health.Status}}") == "healthy"
     last = json.loads(inspect(stack, SERVICE, "{{json .State.Health.Log}}"))[-1]
     assert (last["ExitCode"], last["Output"].strip()) == (
@@ -438,8 +441,7 @@ def test_home_shows_docs_portal(stack):
         assert re.search(r'data-light="event-router" data-state="green"', html), "event-router"
         # One line, names only (Milestone 3 spec, open call 10); the reason is on the light.
         status, text = stack.http("/healthz")
-        assert (status, text) == (503, f"healthz: {LIGHTS - 1} of {LIGHTS} services healthy; "
-                                       "not healthy: docs-portal\n"), text
+        assert (status, text) == healthz_answer(LIGHTS, ("docs-portal",)), text
     finally:
         assert signal_service(stack, SERVICE, "CONT")
     wait_for(lambda: light_reading(stack, "green"), "the docs-portal light did not recover",
