@@ -1,0 +1,348 @@
+#!/usr/bin/python3 -I
+"""data/check (workspace): is the browser terminal there, and is it the stack's own?
+
+Task 4.4 (M4 slice S9). stack-gateway runs this check, as the container's user, for its one
+verdict, which Docker's check (/opt/bp/bin/healthcheck) and the home app's light "Terminal"
+both read. The gateway's contract: exit 0 green, 2 amber, anything else red; the first line of
+the output is the light's reason. Every line starts "workspace: ".
+
+Two modes:
+  check           the periodic check (the gateway's, under its 4 s limit): it hashes nothing
+                  and reads no file it does not own; it runs, in this order,
+                    red   this process is not bp (uid and gid 7400);
+                    red   the start's record (STATE, made fresh by the run script) is missing,
+                          a link, not bp's or open to anyone else;
+                    red   the run script stopped the terminal (STATE/stopped: its reason);
+                    red   the start found a Claude Code that is not the locked release, or the
+                          file it checked has changed since (another inode, size or time: the
+                          volume was written while the terminal ran);
+                    amber the start is still running (the Claude Code check, the seed settings,
+                          the plugins);
+                    red   ttyd does not answer GET /terminal/token on 127.0.0.1:7681 (amber for
+                          the first READY_GRACE_S seconds after the start handed over to it);
+                    amber Claude Code was not installed when the terminal started (test stacks
+                          scale claude-install to 0; the shipped stack waits for it);
+                    amber bp-claude-seed or bp-claude-plugins failed at the start (its line);
+                    amber Claude Code is not signed in: no CREDENTIALS file. A stat, never a
+                          read: this check never opens the credentials (S0 facts: the
+                          subscription sign-in is $CLAUDE_CONFIG_DIR/.credentials.json);
+                    green otherwise.
+  check --start   run once by the run script, before ttyd: the Claude Code the terminal will
+                  run is the release /opt/bp/etc/claude-code.lock pins for this machine. The
+                  lock is read with the installer's own reader (read_lock in
+                  /opt/bp/libexec/bp-claude-install, loaded as a module and never run: its
+                  installed() would change a file's mode); then
+                    CLAUDE_ROOT/current must be the link versions/<version>, the lock's;
+                    /usr/local/bin/claude must resolve to CLAUDE_ROOT/versions/<version>/claude
+                    and that must be a regular file of the lock's size and SHA-256.
+                  It writes STATE/claude (a small JSON record: ok with the file's identity,
+                  absent, or wrong with the reason) and exits 0 ok, 2 absent (no current link:
+                  nothing was installed), 1 wrong. The run script stops the terminal on 1.
+
+Constants, not settings: no environment variable is read; the paths are SETTINGS' defaults
+(tests construct other values). Nothing here is a credential, and nothing is sent anywhere
+but ttyd on loopback (no host, port or path comes from outside this file).
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import errno
+import hashlib
+import http.client
+import importlib.machinery
+import importlib.util
+import json
+import os
+import stat
+import sys
+import time
+
+sys.dont_write_bytecode = True  # never a __pycache__ beside the installer when it is loaded
+
+PROG = "workspace"
+BP_UID = 7400
+TTYD = ("127.0.0.1", 7681)
+TOKEN_PATH = "/terminal/token"
+REQUEST_TIMEOUT_S = 1.5
+READY_GRACE_S = 5
+CHUNK = 1024 * 1024
+MAX_RECORD_BYTES = 4096
+NOT_SIGNED_IN = "Claude Code is not signed in: open the terminal and run /login"
+
+
+@dataclasses.dataclass(frozen=True)
+class Settings:
+    """Where the check looks. The program itself only ever uses the defaults."""
+    uid: int = BP_UID
+    gid: int = BP_UID
+    state: str = "/tmp/bp-workspace"
+    lock: str = "/opt/bp/etc/claude-code.lock"
+    lock_owner: int = 0
+    installer: str = "/opt/bp/libexec/bp-claude-install"
+    claude_root: str = "/opt/claude-code"
+    claude_link: str = "/usr/local/bin/claude"
+    credentials: str = "/data/claude/.credentials.json"
+    ttyd: tuple[str, int] = TTYD
+    machine: str | None = None
+
+
+class Red(Exception):
+    """Exit 1, the reason in the message."""
+
+
+class Amber(Exception):
+    """Exit 2, the reason in the message."""
+
+
+def say(line: str) -> None:
+    print(f"{PROG}: {line}", flush=True)
+
+
+# --- the start: the locked Claude Code ---------------------------------------------------------
+
+
+def installer(settings: Settings):
+    """The installer's module, for its lock reader."""
+    loader = importlib.machinery.SourceFileLoader("bp_claude_install", settings.installer)
+    spec = importlib.util.spec_from_loader("bp_claude_install", loader)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["bp_claude_install"] = module
+    loader.exec_module(module)
+    return module
+
+
+def identity(st: os.stat_result) -> dict:
+    return {"dev": st.st_dev, "ino": st.st_ino, "size": st.st_size, "mtime_ns": st.st_mtime_ns,
+            "ctime_ns": st.st_ctime_ns}
+
+
+def claude_record(settings: Settings) -> dict:
+    """{"state": "ok"|"absent"|"wrong", ...}: the start's look at the installed Claude Code."""
+    module = installer(settings)
+    machine = settings.machine or os.uname().machine
+    try:
+        pin = module.read_lock(settings.lock, machine, settings.lock_owner)
+    except module.LockError as exc:
+        return {"state": "wrong", "reason": f"the image's Claude Code lock is refused: {exc}"}
+    current = os.path.join(settings.claude_root, "current")
+    want = f"versions/{pin.version}"
+    try:
+        target = os.readlink(current)
+    except FileNotFoundError:
+        return {"state": "absent", "version": pin.version,
+                "reason": f"Claude Code is not installed ({current} is missing): run docker "
+                          f"compose up claude-install, then docker compose restart workspace"}
+    except OSError as exc:
+        return {"state": "wrong",
+                "reason": f"{current} is not a link to a version ({errno.errorcode.get(exc.errno, exc.errno)})"}
+    if target != want:
+        return {"state": "wrong", "reason": f"{current} points at {target[:80]}, not {want} "
+                                            f"(the locked Claude Code {pin.version})"}
+    final = os.path.join(settings.claude_root, want, "claude")
+    resolved = os.path.realpath(settings.claude_link)
+    if resolved != final:
+        return {"state": "wrong", "reason": f"{settings.claude_link} resolves to "
+                                            f"{resolved[:120]}, not {final}"}
+    try:
+        fd = os.open(final, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as exc:
+        return {"state": "wrong", "reason": f"{final} cannot be opened "
+                                            f"({errno.errorcode.get(exc.errno, exc.errno)})"}
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return {"state": "wrong", "reason": f"{final} is not a regular file"}
+        if st.st_size != pin.size:
+            return {"state": "wrong", "reason": f"{final} is {st.st_size} bytes, not the locked "
+                                                f"{pin.size}"}
+        digest = hashlib.sha256()
+        while chunk := os.read(fd, CHUNK):
+            digest.update(chunk)
+        if digest.hexdigest() != pin.sha256:
+            return {"state": "wrong", "reason": f"{final} is not the locked Claude Code "
+                                                f"{pin.version} (its SHA-256 differs)"}
+        after = os.fstat(fd)
+    finally:
+        os.close(fd)
+    if identity(after) != identity(st):
+        return {"state": "wrong", "reason": f"{final} changed while it was checked"}
+    return {"state": "ok", "version": pin.version, "path": final, **identity(st)}
+
+
+def start(settings: Settings) -> int:
+    record = claude_record(settings)
+    path = os.path.join(state_dir(settings), "claude")
+    data = json.dumps(record, sort_keys=True).encode("utf-8")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        os.write(fd, data)
+    finally:
+        os.close(fd)
+    if record["state"] == "ok":
+        say(f"Claude Code {record['version']} is the locked release ({record['path']})")
+        return 0
+    say(record["reason"])
+    return 2 if record["state"] == "absent" else 1
+
+
+# --- the periodic check ------------------------------------------------------------------------
+
+
+def state_dir(settings: Settings) -> str:
+    """STATE, the run script's fresh directory: bp's own, 0700, not a link (Red otherwise)."""
+    try:
+        st = os.lstat(settings.state)
+    except FileNotFoundError:
+        raise Red(f"no start record at {settings.state} (the run script has not started)") from None
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        raise Red(f"{settings.state} is not a directory")
+    if st.st_uid != os.geteuid() or stat.S_IMODE(st.st_mode) != 0o700:
+        raise Red(f"{settings.state} is not this user's own 0700 directory")
+    return settings.state
+
+
+def read_small(directory: str, name: str) -> str | None:
+    """One file of STATE as text, None when it is absent; never through a link."""
+    try:
+        fd = os.open(os.path.join(directory, name), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise Red(f"{directory}/{name} cannot be read "
+                  f"({errno.errorcode.get(exc.errno, exc.errno)})") from None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise Red(f"{directory}/{name} is not a regular file")
+        return os.read(fd, MAX_RECORD_BYTES).decode("utf-8", "replace")
+    finally:
+        os.close(fd)
+
+
+def first_line(text: str) -> str:
+    return (text.strip().splitlines() or [""])[0].strip()[:240]
+
+
+def changed(record: dict, settings: Settings) -> str | None:
+    """Why the Claude Code the start checked is no longer that file, or None."""
+    current = os.path.join(settings.claude_root, "current")
+    want = f"versions/{record.get('version')}"
+    try:
+        if os.readlink(current) != want:
+            return f"{current} no longer points at {want}"
+        st = os.stat(record["path"], follow_symlinks=False)
+    except (OSError, KeyError, TypeError):
+        return f"Claude Code {record.get('version')} is gone from {settings.claude_root}"
+    keys = ("dev", "ino", "size", "mtime_ns", "ctime_ns")
+    if not stat.S_ISREG(st.st_mode) or any(identity(st)[k] != record.get(k) for k in keys):
+        return f"{record['path']} changed since the terminal started"
+    return None
+
+
+def ttyd_answers(settings: Settings) -> str | None:
+    """None when ttyd answers its token path on loopback, else why not."""
+    conn = http.client.HTTPConnection(*settings.ttyd, timeout=REQUEST_TIMEOUT_S)
+    try:
+        conn.request("GET", TOKEN_PATH, headers={"User-Agent": "bp-check"})
+        resp = conn.getresponse()
+        body = resp.read(4096)
+    except (OSError, http.client.HTTPException) as exc:
+        return f"GET {TOKEN_PATH} failed: {exc.__class__.__name__}"
+    finally:
+        conn.close()
+    try:
+        doc = json.loads(body)
+    except ValueError:
+        doc = None
+    if resp.status != 200 or not (isinstance(doc, dict) and "token" in doc):
+        return f"GET {TOKEN_PATH} answered HTTP {resp.status}, not ttyd's token"
+    return None
+
+
+def verdict(settings: Settings) -> str:
+    """The green line, or Red or Amber with the reason."""
+    if os.getuid() != settings.uid or os.getgid() != settings.gid:
+        raise Red(f"runs as uid {os.getuid()} gid {os.getgid()}, not bp ({settings.uid}:{settings.gid}): "
+                  f"the terminal does not start")
+    state = state_dir(settings)
+    stopped = read_small(state, "stopped")
+    if stopped is not None:
+        raise Red(f"the terminal is stopped: {first_line(stopped) or 'no reason given'}")
+    phase = first_line(read_small(state, "phase") or "")
+    raw = read_small(state, "claude")
+    record = None
+    if raw is not None:
+        try:
+            record = json.loads(raw)
+            if not isinstance(record, dict) or record.get("state") not in ("ok", "absent", "wrong"):
+                raise ValueError
+        except ValueError:
+            raise Red(f"{state}/claude is not a start record") from None
+    if record is not None and record["state"] == "wrong":
+        raise Red(f"the terminal is stopped: {record.get('reason', 'Claude Code is not the locked release')}")
+    if record is not None and record["state"] == "ok":
+        why = changed(record, settings)
+        if why:
+            raise Red(f"{why}: run docker compose restart workspace")
+    if phase == "starting":
+        raise Amber("starting: checking Claude Code, merging the seed settings and installing "
+                    "the plugins")
+    if phase != "ready" or record is None:
+        raise Red(f"{state} does not record a finished start (phase {phase[:40] or 'missing'})")
+    why = ttyd_answers(settings)
+    if why:
+        try:
+            since = time.time() - os.lstat(os.path.join(state, "phase")).st_mtime
+        except OSError:
+            since = READY_GRACE_S
+        if since < READY_GRACE_S:
+            raise Amber(f"starting: ttyd is not answering on {settings.ttyd[0]}:"
+                        f"{settings.ttyd[1]} yet")
+        raise Red(f"ttyd does not answer on {settings.ttyd[0]}:{settings.ttyd[1]}: {why}")
+    if record["state"] == "absent":
+        raise Amber(record.get("reason", "Claude Code is not installed"))
+    for name, what in (("seed", "the seed settings were not merged"),
+                       ("plugins", "the Bulletproof plugins are not installed")):
+        result = first_line(read_small(state, name) or "")
+        if result.startswith("failed"):
+            raise Amber(f"{what}: {result.removeprefix('failed').lstrip(': ') or 'no reason given'}")
+    try:
+        os.lstat(settings.credentials)
+    except FileNotFoundError:
+        raise Amber(NOT_SIGNED_IN) from None
+    except OSError as exc:
+        raise Amber(f"cannot tell whether Claude Code is signed in "
+                    f"({errno.errorcode.get(exc.errno, exc.errno)})") from None
+    return (f"ok: ttyd answers on {settings.ttyd[0]}:{settings.ttyd[1]}; Claude Code "
+            f"{record.get('version')}, signed in")
+
+
+def main(argv: list[str] | None = None, settings: Settings = Settings()) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    if args == ["--start"]:
+        try:
+            if os.getuid() != settings.uid or os.getgid() != settings.gid:
+                raise Red(f"runs as uid {os.getuid()} gid {os.getgid()}, not bp ({settings.uid}:{settings.gid})")
+            return start(settings)
+        except Red as exc:
+            say(str(exc))
+            return 1
+        except OSError as exc:
+            say(f"the Claude Code check failed: {exc.__class__.__name__}: {exc.strerror}")
+            return 1
+    if args:
+        say("usage: check [--start]")
+        return 1
+    try:
+        say(verdict(settings))
+        return 0
+    except Amber as exc:
+        say(str(exc))
+        return 2
+    except Red as exc:
+        say(str(exc))
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

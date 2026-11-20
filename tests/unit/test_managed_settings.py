@@ -99,9 +99,11 @@ GUARD_TIMEOUT = 30
 # six are the spec's (Task 4.7, from governance's scripts/hook_env_wrap.py).
 # The three shell-choosing variables (S6 review): CLAUDE_CODE_SHELL_PREFIX wraps every
 # shell-form hook command (env-vars page), so a prefix that exits 0 would turn a managed guard
-# into no decision; pinned empty. CLAUDE_CODE_SHELL chooses the Bash tool's shell, and a value
-# that is not a working bash or zsh path is ignored (env-vars page), so empty is safe; pinned
-# empty in case it reaches hooks too. SHELL: the docs do not say an empty value is safe, so it is
+# into no decision; pinned empty. CLAUDE_CODE_SHELL chooses the Bash tool's shell (a value that
+# is not a working bash or zsh path is ignored, env-vars page): pinned to /bin/bash, so that the
+# Bash tool does not depend on auto-detection, since governance's secret-output rewrite works in
+# bash or zsh only and /bin/sh here is busybox (container suite m38-s44, 2026-11-20); a lower
+# file cannot change it, and if it reaches hooks too, it names the image's own bash. SHELL: the docs do not say an empty value is safe, so it is
 # pinned to /bin/sh, which the image has (busybox, build/wolfi-workspace.lock).
 HOOK_ENV = {
     "PATH": "/usr/local/bin:/usr/bin:/bin",
@@ -114,7 +116,7 @@ HOOK_ENV = {
     "SHELLOPTS": "",
     "PS4": "",
     "CLAUDE_CODE_SHELL_PREFIX": "",
-    "CLAUDE_CODE_SHELL": "",
+    "CLAUDE_CODE_SHELL": "/bin/bash",
     "PYTHONPATH": "",
 }
 
@@ -381,7 +383,7 @@ def test_env_pins_updates_telemetry_and_the_proxy(settings):
     # /usr; /usr/local/bin holds the claude link).
     assert env["PATH"].split(":") == ["/usr/local/bin", "/usr/bin", "/bin"]
     # (S6 review) Nothing a lower file sets can wrap or choose the hook's shell.
-    assert env["CLAUDE_CODE_SHELL_PREFIX"] == "" and env["CLAUDE_CODE_SHELL"] == ""
+    assert env["CLAUDE_CODE_SHELL_PREFIX"] == "" and env["CLAUDE_CODE_SHELL"] == "/bin/bash"
     assert env["SHELL"] == "/bin/sh"
     assert set(env) == set(EXPECTED["env"])
 
@@ -392,6 +394,15 @@ def test_the_pinned_shell_is_one_the_image_has():
     lock = (REPO_ROOT / "build" / "wolfi-workspace.lock").read_text()
     assert re.search(r"^busybox=\S+", lock, re.M), "busybox (/bin/sh) is not in the lock"
     assert HOOK_ENV["SHELL"] == "/bin/sh"
+
+
+def test_the_bash_tools_shell_is_the_images_bash():
+    """CLAUDE_CODE_SHELL names /bin/bash, which the workspace's apk lock installs (Task 4.4,
+    bash 5.3): governance's secret-output rewrite needs bash or zsh (governance 0.3.9 states a
+    POSIX sh is not supported), so the Bash tool's shell is pinned instead of auto-detected."""
+    lock = (REPO_ROOT / "build" / "wolfi-workspace.lock").read_text()
+    assert re.search(r"^bash=\S+", lock, re.M), "bash (/bin/bash) is not in the lock"
+    assert HOOK_ENV["CLAUDE_CODE_SHELL"] == "/bin/bash"
 
 
 def test_the_proxy_constant_is_the_egress_service():

@@ -102,10 +102,14 @@ def test_the_lock_names_governances_build_script_and_the_plan_is_the_lock():
 
 def test_the_builder_stage_builds_the_seed_and_the_venv_from_the_staged_components():
     all_stages = stages()
-    assert len(all_stages) == 2
-    builder, final = all_stages
+    # Three since Task 4.4 ("Terminal tools pinned", docs/m4-test-rules.md): the stage "ttyd"
+    # between the two fetches the terminal server and takes nothing from the components.
+    assert len(all_stages) == 3
+    builder, ttyd, final = all_stages
     assert builder[0][1].endswith(" AS plugins")
-    assert not final[0][1].endswith(" AS plugins")
+    assert ttyd[0][1].endswith(" AS ttyd")
+    assert not [rest for _, rest in ttyd if "bpcomponents" in rest or "GOVERNANCE" in rest]
+    assert " AS " not in final[0][1]
     comp = fc.load_lock(REPO_ROOT / "components.lock", REPO_ROOT)["governance"]
     pins = re.findall(r"^ARG GOVERNANCE_COMMIT=([0-9a-f]{40})$", text(), re.M)
     assert pins == [comp.commit]

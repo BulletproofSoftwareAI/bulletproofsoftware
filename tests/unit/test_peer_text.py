@@ -232,7 +232,7 @@ def test_process_knowledge_names_a_known_shape_and_hides_any_other(tmp_path, ans
     assert proc.stdout.startswith(f"process-knowledge-collection: {line}; "), proc.stdout
 
 
-# --- the service checks and the workspace's health check -----------------------------------
+# --- the service checks and the project-state exporter's check -----------------------------
 
 SECRET_LITERAL = '"/opt/bp/lib/secret"'
 
@@ -253,12 +253,16 @@ def rel_path(rel: str) -> Path:
     return REPO / rel
 
 
-def workspace_check(tmp_path: Path, port: int) -> tuple[list[str], dict[str, str]]:
+def project_state_check(tmp_path: Path, port: int) -> tuple[list[str], dict[str, str]]:
+    # M4 slice S8 (the merge of #38's candidate into Task 4.4): the exporter's check is the
+    # service's data/check under stack-gateway, /opt/bp/services/project-state/data/check
+    # (it was the image's /opt/bp/bin/healthcheck); it finds the reader three levels up.
     base = tmp_path / "ws"
     (base / "lib").mkdir(parents=True)
     (base / "lib" / "secretfile.py").write_bytes((WORKSPACE / "lib" / "secretfile.py")
                                                  .read_bytes())
-    script = copy_of(WORKSPACE / "bin" / "healthcheck", base / "bin" / "healthcheck",
+    rel = Path("services") / "project-state" / "data" / "check"
+    script = copy_of(WORKSPACE / rel, base / rel,
                      {'ENDPOINT = ("127.0.0.1", 8300)\n': f'ENDPOINT = ("127.0.0.1", {port})\n'})
     token = tmp_path / "token"
     token.write_text(CREDENTIAL)
@@ -282,7 +286,7 @@ CHECKS = {
                                       'ENDPOINT = ("127.0.0.1", 8093)\n'),
     "memory": service_check("images/node-services/rootfs/opt/bp/services/memory/data/check",
                             'ENDPOINT = ("127.0.0.1", 5681)\n'),
-    "workspace": workspace_check,
+    "project-state": project_state_check,
 }
 
 
@@ -403,7 +407,7 @@ def memory_dashboard(v: dict):
     return answer
 
 
-def workspace(v: dict):
+def project_state(v: dict):
     def answer(method, path, head):
         return ok({"schema": "bp-project-state/1", "current": None,
                    "skipped_total": v.get("skipped", 0)})
@@ -460,7 +464,7 @@ SCENARIOS = [
      "qdrant unknown"),
     ("memory-dashboard", "memgraph-slice", memory_dashboard, {"memgraph": CREDENTIAL[:32]}, 1,
      "memgraph unknown"),
-    ("workspace", "skipped-integer", workspace, {"skipped": BIG}, 0, "many skipped"),
+    ("project-state", "skipped-integer", project_state, {"skipped": BIG}, 0, "many skipped"),
 ]
 
 

@@ -1,11 +1,14 @@
 """The current-project band (Task 1.8; plan Revision 6, calls 15, 17 and 19).
 
 "Current project" is the live conductor run (owner ruling, docs/dashboard.md). The home
-app never reads /work: bp-project-state in -workspace does, and serves a small summary
-on the internal network "work" behind a token (/secrets/bphome/project-state-token, a
-copy of the exporter's own). The collector asks for it every 10 s like any light; the
-same request is the workspace light. The page renders the band from this cache and
-never waits on the exporter.
+app never reads /work: bp-project-state, in its own container project-state, does, and
+serves a small summary on the internal network "work" behind a token
+(/secrets/bphome/project-state-token, a copy of the exporter's own). The collector asks for
+it every 10 s like any light, through that container's gateway (project-state:8180), and
+keeps the outcome under an entry of its own, BAND_ENTRY, which no page lists as a light:
+the light "Project state" is that container's gateway verdict, like every service light
+(Milestone 4, slice S8; until then this request was also the light, named workspace). The
+page renders the band from this cache and never waits on the exporter.
 
 Freshness (call 17): a summary older than 30 s is never shown as live. The band then
 says "Stale" with the time of its last good answer and shows none of the run's data.
@@ -34,6 +37,11 @@ from .sanitize import REDACTED, _forms
 
 SCHEMA = "bp-project-state/1"
 TOKEN = "project-state-token"
+# The collector entry of the band's own request: the band's, not a light.
+BAND_ENTRY = "project-band"
+# Where the exporter answers: its container's gateway relay, by its compose name. Constants,
+# as every address a credential is sent to (the token goes in this request's header).
+EXPORTER = ("project-state", 8180)
 MAX_TEXT = 300
 MAX_BODY = 512 * 1024
 MAX_ITEMS = 24
@@ -43,7 +51,7 @@ STALE_AFTER_S = 30
 STALE_FIX = ("The band has not been refreshed. Run docker compose logs bphome, then docker "
              "compose restart bphome")
 TOKEN_FIX = ("The home app and the exporter hold different tokens. Run docker compose up -d "
-             "--force-recreate init, then docker compose restart workspace bphome")
+             "--force-recreate init, then docker compose restart project-state bphome")
 TOKEN_REFUSED = "refused the home app's token"
 STATES = ("done", "current", "upcoming", "unknown")
 # The status words of a gate, by colour: the exporter's GATE_STATUSES (the kernel
@@ -262,18 +270,20 @@ def normalize(doc, secrets: list[str]) -> dict:
 # --- the source --------------------------------------------------------------------------
 
 
-def workspace_source(store, cache: ProjectCache, clock=time.time, host: str = "workspace",
-                     port: int = 8300) -> Source:
-    """The workspace light, and the band's data: GET /v1/summary with the token."""
+def band_source(store, cache: ProjectCache, clock=time.time, host: str = EXPORTER[0],
+                port: int = EXPORTER[1]) -> Source:
+    """The band's data, and the band's own entry (BAND_ENTRY): GET /v1/summary with the
+    token, through the exporter's gateway."""
     from .probes import _first_line, http_get
+    name = BAND_ENTRY
 
     async def probe() -> dict[str, Result]:
         token = store.read(TOKEN)
         status, body = await http_get(host, port, "/v1/summary",
                                       (("Authorization", f"Bearer {token}"),), limit=MAX_BODY)
         if status == 401:
-            return {"workspace": Result("red", f"workspace: the project-state exporter "
-                                               f"{TOKEN_REFUSED}", TOKEN_FIX)}
+            return {name: Result("red", f"{name}: the project-state exporter "
+                                        f"{TOKEN_REFUSED}", TOKEN_FIX)}
         if status == 503:
             try:
                 reason = json.loads(body)["error"]
@@ -281,10 +291,10 @@ def workspace_source(store, cache: ProjectCache, clock=time.time, host: str = "w
                     raise TypeError
             except (ValueError, KeyError, TypeError):
                 reason = _first_line(body)
-            return {"workspace": Result("red", f"workspace: the project-state exporter cannot "
-                                               f"answer: {reason}")}
+            return {name: Result("red", f"{name}: the project-state exporter cannot "
+                                        f"answer: {reason}")}
         if status != 200:
-            return {"workspace": Result("red", f"workspace: GET /v1/summary answered {status}")}
+            return {name: Result("red", f"{name}: GET /v1/summary answered {status}")}
         secrets = store.values()
         try:
             summary = normalize(json.loads(body), secrets)
@@ -292,10 +302,10 @@ def workspace_source(store, cache: ProjectCache, clock=time.time, host: str = "w
             raise ProbeError(f"the exporter's answer was refused: {exc}") from None
         cache.summary, cache.fetched_at = summary, clock()
         run = "a current run" if summary["current"] else "no run yet"
-        return {"workspace": Result("green", f"workspace: ok: the project-state exporter read "
-                                             f"/work ({run})")}
+        return {name: Result("green", f"{name}: ok: the project-state exporter read "
+                                      f"/work ({run})")}
 
-    return Source("workspace", ("workspace",), probe)
+    return Source(name, (name,), probe)
 
 
 # --- the band's view ---------------------------------------------------------------------
@@ -329,7 +339,8 @@ def tasks_line(tasks: dict) -> list[str]:
 
 
 def band_view(entry, cache: ProjectCache, now: float, when, spec_fix: str) -> dict:
-    """What the band shows now. ``entry`` is the workspace light's cache entry."""
+    """What the band shows now. ``entry`` is the collector's entry of the band's own
+    request (BAND_ENTRY)."""
     view = band_state(entry, cache, now, when, spec_fix)
     return {"skipped": [], "skipped_total": 0, "other_runs": 0, "more_runs": False, **view}
 

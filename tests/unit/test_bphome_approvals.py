@@ -1,6 +1,6 @@
 """Governance approvals in the home app (Task 5.2): bphome.approvals and its routes.
 
-The governance plugin's `web` approver (bulletproof-governance-plugin 0.3.7) writes
+The governance plugin's `web` approver (bulletproof-governance-plugin 0.3.8) writes
 requests/<id>.json from the workspace and accepts decisions/<id>.json only from another
 account, bound to the request's id and to the SHA-256 of the request file's bytes. These
 tests check this side: what is listed, what decide() writes, and that every decision has
