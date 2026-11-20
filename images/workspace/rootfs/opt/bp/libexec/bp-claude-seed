@@ -67,7 +67,8 @@ on the setup page). The home app stores the choice as CHOICE_DIR/CHOICE_NAME
 bp-judge/1, exactly {"schema", "model", "models"}: the name and the list it was checked
 against). It is read once per run, before TARGET, and refused (never followed, never trusted
 in part) when CHOICE_DIR or the file is a symbolic link or not a directory or a regular file,
-is not owned by uid CHOICE_UID (the home app's), or is writable by group or others; when the
+is not owned by uid CHOICE_UID (the home app's), or has a group write bit or any bit for
+others (the home app's own reader rule, as TARGET's directory has; group read is allowed); when the
 file is over MAX_BYTES or not that JSON object; when a name is not 1 to MAX_MODEL_NAME
 characters of 0x21-0x7e (the home app's check of Ollama's answer, home/bphome/ollama.py), the
 list is empty or longer than MAX_MODELS; or when the model is not in the list stored with it.
@@ -389,8 +390,9 @@ def choice_problem(st: os.stat_result, settings: Settings, directory: bool):
         return "is not a regular file"
     if st.st_uid != settings.choice_uid:
         return f"is not owned by uid {settings.choice_uid}"
-    if stat.S_IMODE(st.st_mode) & 0o022:
-        return "is writable by group or others"
+    if stat.S_IMODE(st.st_mode) & 0o027:
+        return (f"is writable by its group or open to others (mode "
+                f"{stat.S_IMODE(st.st_mode):04o})")
     return None
 
 

@@ -775,7 +775,7 @@ services:
   # the 0640 governance decisions, mounted read-only, and, since Marc's ruling of 2026-11-20,
   # the user's choice of validation-gate's judge model: bphome-data's judge/ alone, by subpath,
   # read-only, at /data/setup/judge (7108:7108 0750, the file 0640; the init image makes the
-  # directory; bp-claude-seed refuses a link, another owner or a group or other write bit
+  # directory; bp-claude-seed refuses a link, another owner, a group write bit or any other bit
   # there), and nothing else of the home app's (the rest of its data is 0700 and not mounted
   # here); 7014, its own secret group, for /secrets/workspace,
   # its one secrets directory, read-only by subpath (spec M4 open call N13, option a), where

@@ -1939,23 +1939,35 @@ def test_a_choice_of_another_owner_is_refused(cs, judge_place, capsys):
         "is not a directory")
 
 
-@pytest.mark.parametrize("which, mode", [("dir", 0o770), ("dir", 0o752), ("file", 0o660),
-                                         ("file", 0o642), ("file", 0o662)])
-def test_a_choice_writable_by_group_or_others_is_refused(cs, judge_place, capsys, which, mode):
+@pytest.mark.parametrize("which, mode", [("dir", 0o770), ("dir", 0o752), ("dir", 0o755),
+                                         ("dir", 0o751), ("dir", 0o754), ("file", 0o660),
+                                         ("file", 0o642), ("file", 0o662), ("file", 0o644),
+                                         ("file", 0o604), ("file", 0o641)])
+def test_a_choice_writable_by_group_or_open_to_others_is_refused(cs, judge_place, capsys, which,
+                                                                 mode):
+    """Review 2, MEDIUM: the stack's reader rule (home/bphome/secretfile.py), as the seed's own
+    check_directory: no group write bit and no bit at all for others; group read is allowed."""
     choose(judge_place, PICK)
     os.chmod(judge_place.choice_dir if which == "dir" else judge_place.choice, mode)
     try:
         where = judge_place.choice_dir if which == "dir" else judge_place.choice
         assert_choice_refused(*run(cs, judge_place, capsys), judge_place,
-                              f"{where} is writable by group or others")
+                              f"{where} is writable by its group or open to others "
+                              f"(mode {mode:04o})")
     finally:
         os.chmod(judge_place.choice_dir, 0o750)
 
 
-@pytest.mark.parametrize("mode", [0o640, 0o600, 0o644, 0o400])
-def test_a_choice_readable_by_group_or_others_but_not_writable_is_accepted(cs, judge_place,
-                                                                           capsys, mode):
+@pytest.mark.parametrize("mode", [0o640, 0o600, 0o400])
+def test_a_choice_readable_by_its_group_only_is_accepted(cs, judge_place, capsys, mode):
+    """The file 0640 (as the home app writes it), 0600 or 0400, in its 0750 directory (as the
+    init image makes it); 0700 and 0710 directories too."""
     choose(judge_place, PICK, mode=mode)
+    for dir_mode in (0o700, 0o710):
+        os.chmod(judge_place.choice_dir, dir_mode)
+        rc, _out, err = run(cs, judge_place, capsys)
+        assert (rc, err) == (0, "") and judge_of(judge_place) == chosen(PICK)
+    os.chmod(judge_place.choice_dir, 0o750)
     rc, _out, err = run(cs, judge_place, capsys)
     assert (rc, err) == (0, "") and judge_of(judge_place) == chosen(PICK)
 

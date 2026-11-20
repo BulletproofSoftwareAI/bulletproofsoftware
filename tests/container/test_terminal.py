@@ -718,4 +718,7 @@ def test_a_judge_chosen_on_the_setup_page_reaches_the_terminal_after_a_restart(s
     # The seed's line at that start named the keys and never the model, and refused nothing.
     logs = stack.logs(SERVICE)
     assert "bp-claude-seed: refused" not in logs
-    assert "changed VALIDATION_GATE_JUDGE" in logs or "added OLLAMA_VERIFIER_MODEL" in logs, logs[-2000:]
+    # Review 2, Low 3: the whole change of a first pick over the seed's own claude-cli
+    # (bp-claude-seed's describe(): added, then changed, key paths only).
+    assert ("/data/claude/validation-gate/config.json: added OLLAMA_VERIFIER_MODEL, changed "
+            "VALIDATION_GATE_JUDGE, bp-claude-seed:owns") in logs, logs[-2000:]

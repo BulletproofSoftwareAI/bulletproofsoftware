@@ -2905,7 +2905,8 @@ RULINGS (3)).
   that names one (or the record) or lacks `VALIDATION_GATE_JUDGE`. `read_choice` opens
   `/data/setup/judge` with `O_NOFOLLOW | O_DIRECTORY` and `model.json` relative to it with
   `O_NOFOLLOW | O_NONBLOCK`, and refuses either when it is not a directory or a regular file, not
-  uid 7108's, or has a group or other write bit; then the file when it is over 1 MiB, not exactly
+  uid 7108's, or has a group write bit or any bit for others (`& 0o027`, the stack's reader
+  rule; review 2); then the file when it is over 1 MiB, not exactly
   bp-judge/1, has a name outside 1 to 200 characters of 0x21-0x7e (bphome's `ollama.py` limits,
   pinned equal), an empty list or one over 500, or a model not in its list. No directory or no file
   is no choice, not a refusal. Two keys follow the choice (`follow`): with one,
@@ -2929,8 +2930,9 @@ RULINGS (3)).
   reaches `config.json`; no file or no directory; a seed-owned value follows each new choice and
   no choice; a hand-edited value is kept and forgotten; a record bp changed owns nothing (`True`
   is not `1`); an unknown name; 18 malformed files; the limits accepted; links (file, dangling,
-  directory); another owner; group or other write bits on the directory and the file (and read
-  bits accepted); a FIFO and a directory as the file; a file too large; a refusal never blocks
+  directory); another owner; a group write bit or any bit for others on the directory and the
+  file (0644, 0604, 0755 and 0751 included since review 2), and the file 0640, 0600 or 0400 accepted
+  (group read only); a FIFO and a directory as the file; a file too large; a refusal never blocks
   `settings.json` or a later choice; a seed that names a model is a damaged seed. The existing
   judge tests expect `claude-cli` with no choice (`NO_CHOICE`).
 - `tests/unit/test_compose_config.py`: `judge_choice_violations` (rule `judge-choice`), the init
@@ -2967,6 +2969,31 @@ RULINGS (3)).
 - `bphome-admin ollama-url` rewrites `ollama.json` and leaves the judge's choice as it was; the
   seed checks the choice against the list stored with it, not against the new check.
 - The container tests were not run.
+
+### Review round 2 (`review-judge-r2`, FAIL on one MEDIUM), fixed
+
+- MEDIUM: `choice_problem` refused only group and other write bits (`& 0o022`), so a 0644 file or
+  a 0755 directory passed. It now refuses a group write bit and every bit for others
+  (`& 0o027`), the stack's reader rule (`home/bphome/secretfile.py`) and the seed's own
+  `check_directory`; TARGET's and the seeds' rules are unchanged. Accepted: the file 0640, 0600
+  or 0400. Refused besides the earlier modes: the file 0644, 0604, 0641, the directory 0755,
+  0751, 0754. Mutant: back to `& 0o022` fails the refusal tests.
+- Low 2: the setup page checks the address in `ollama.json`; the judge's requests go through the
+  relay to `BP_OLLAMA_URL`, a separate setting. The pick takes effect only when the two name the
+  same Ollama; otherwise validation-gate's `auto` falls back to `claude -p` (README step 2,
+  SECURITY.md).
+- Known limitation for release one (SECURITY.md): that fallback, and every other one from the
+  chosen model to `claude -p` (`BP_OLLAMA_URL` empty or another Ollama, the model missing, the
+  relay off), is silent: the judge spends the user's Claude subscription instead of local compute,
+  and neither the setup page nor a light says which judge is in effect. Follow-up, the first after
+  #58, before the first publish: the setup page and a light show "Ollama <model>" or "claude -p
+  fallback: <reason>", and the seeded validation-gate config records the reason.
+- Low 3: the container test requires the seed's whole line for a first pick, `added
+  OLLAMA_VERIFIER_MODEL, changed VALIDATION_GATE_JUDGE, bp-claude-seed:owns`.
+- Low 4 (SECURITY.md, Milestone 4): a `bphome-data` volume made before 09e8491 lacks `judge/`, so
+  the terminal does not start; fresh installs are unaffected and release one has no earlier
+  installs. The follow-up on `lane4/init-judge-dir` (init makes `judge/` at every start) must
+  land before the first publish.
 ## Release-one rulings: process limits and the G4 canary (lane 1, 2026-11-20)
 
 The owner's rulings of 2026-11-20 (about 08:25 to 08:40): pids "Limit workspace +
