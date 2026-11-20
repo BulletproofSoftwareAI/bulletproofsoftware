@@ -54,7 +54,7 @@ RUN --mount=type=bind,from=bpbuild,source=install_wolfi_python.sh,target=/tmp/bp
 
 # governance at the components.lock commit (tests/build/test_claude_seed_build.py ties this pin
 # to the lock and to the seed plan; governance.sh refuses any other staged commit).
-ARG GOVERNANCE_COMMIT=45de0494326d3ee3bba05e5dbe021f5c4782678a
+ARG GOVERNANCE_COMMIT=b42d03508eabe97e95cb2c6e65e28172bde59827
 RUN --mount=type=bind,from=bpcomponents,target=/tmp/bp-src \
     --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
     umask 022 \
@@ -234,14 +234,15 @@ RUN install -d -o 0 -g 0 -m 0755 /data/approvals \
 
 # Governance's approver config (Task 4.5; lane 5's interface, CORRECTION section):
 # /usr/local/governance-lib/governance-approver.env, placed by COPY rootfs/ above. governance
-# 0.3.8's approval hook (guards/web_approval.py, unchanged since 0.3.7) reads this root-owned
-# file, and nothing else, whenever it exists, so the backend is chosen by the image and never
-# by a variable: the web approver, the approvals directory, the one accepted decision owner
-# (the home app, 7108) and the group a request file must carry to be written 0640 (bp's,
-# 7400). The hook refuses a file or directory that is not root's or is group- or
-# world-writable, and then fails closed; the build fails earlier: every directory up to / must
-# be root's 0755 and no link, the directory must hold this one file, root 0644, and its bytes
-# must be exactly the four lines.
+# 0.3.9's approval hook (guards/web_approval.py, unchanged since 0.3.7) reads this root-owned
+# file, and nothing else, whenever it exists (so does 0.3.9's install gate, Task 4.9, which
+# sends every command it does not pass on its own to this approver), so the backend is chosen
+# by the image and never by a variable: the web approver, the approvals directory, the one
+# accepted decision owner (the home app, 7108) and the group a request file must carry to be
+# written 0640 (bp's, 7400). The hook refuses a file or directory that is not root's or is
+# group- or world-writable, and then fails closed; the build fails earlier: every directory up
+# to / must be root's 0755 and no link, the directory must hold this one file, root 0644, and
+# its bytes must be exactly the four lines.
 RUN set -eu; d=/usr/local/governance-lib; f=$d/governance-approver.env; \
     chown 0:0 /usr/local/governance-lib "$f"; chmod 0755 /usr/local/governance-lib; chmod 0644 "$f"; \
     for p in / /usr /usr/local /usr/local/governance-lib; do \
@@ -327,9 +328,10 @@ assert isinstance(d, dict) and d, "the managed file is not a JSON object"' "$f";
     done
 
 # --- Task 4.8 (M4 slice S6): governance's guards, armed from the managed settings -------------
-# /opt/bp/guards: root-owned copies of governance's three PreToolUse guards
-# (destructive_action_guard.py, credential_write_guard.py, secret_output_guard.py) and the two
-# files they load beside them (redact-secrets.py, text_masking.py), taken here from the staged
+# /opt/bp/guards: root-owned copies of governance's four PreToolUse guards
+# (destructive_action_guard.py, credential_write_guard.py, secret_output_guard.py and, since
+# Task 4.9, install_gate_guard.py) and the three files they load beside them (redact-secrets.py,
+# text_masking.py, and the install gate's web approver web_approval.py), taken here from the staged
 # component at its components.lock commit (never a copy kept in this repo), outside the plugin
 # tree. The managed file above starts each through /opt/bp/libexec/bp-guard-run (rootfs) with one
 # constant command and "onFailure": "block"; the launcher clears the environment, uses a constant
@@ -350,6 +352,53 @@ RUN --mount=type=bind,from=bpcomponents,source=governance,target=/tmp/bp-governa
     python3 -I -B /tmp/bp-build/managed_guards.py verify /tmp/bp-governance / \
       /tmp/bp-build/components/claude-seed.json
 # --- end of Task 4.8's block ------------------------------------------------------------------
+
+# --- Task 4.9: the install gate's shipped policy ----------------------------------------------
+# /opt/bp/etc/install-gate/{allow,lock,config}, placed by COPY rootfs/ above. governance's
+# install gate (/opt/bp/guards/install_gate_guard.py, armed by the managed file above through
+# bp-guard-run) reads the first of /usr/local/governance-lib/install-gate and
+# /opt/bp/etc/install-gate that exists, and refuses a directory or file that is a link, not
+# root's, or group- or world-writable. The build makes the directory root 0755 and the three
+# files root 0644 (allow and lock are required, empty is valid), checks each with stat, refuses
+# a link on the way from /, anything else in the directory, and the first directory
+# /usr/local/governance-lib/install-gate, which would replace this policy outright (Task 4.5's
+# approver config keeps /usr/local/governance-lib: root 0755, holding only that file, checked
+# above). Then the gate's own reader, from the root-owned copy, must accept the policy as the
+# one it reads, with the egress proxy (egress:8180, as the managed env), its default registries,
+# no CA of its own and the 14-day cooldown, so an image whose policy the gate would refuse (every install refused) or read from
+# elsewhere cannot be built.
+RUN set -eu; d=/opt/bp/etc/install-gate; \
+    chown 0:0 "$d" "$d/allow" "$d/lock" "$d/config"; chmod 0755 "$d"; \
+    chmod 0644 "$d/allow" "$d/lock" "$d/config"; \
+    for p in / /opt /opt/bp /opt/bp/etc; do \
+      [ -d "$p" ] && [ ! -L "$p" ] && [ "$(stat -c '%u' "$p")" = 0 ] \
+        && [ -z "$(find "$p" -maxdepth 0 \( -perm -0020 -o -perm -0002 \))" ] \
+        || { echo "$p is not a root directory that only root can write" >&2; exit 1; }; \
+    done; \
+    [ -d "$d" ] && [ ! -L "$d" ] && [ "$(stat -c '%u:%g:%a' "$d")" = "0:0:755" ] \
+      || { echo "$d is not a root 0755 directory" >&2; exit 1; }; \
+    for f in allow lock config; do \
+      [ -f "$d/$f" ] && [ ! -L "$d/$f" ] && [ "$(stat -c '%u:%g:%a:%h' "$d/$f")" = "0:0:644:1" ] \
+        || { echo "$d/$f is not a regular root 0644 file with one link" >&2; exit 1; }; \
+    done; \
+    [ "$(ls -A "$d" | tr '\n' ' ')" = "allow config lock " ] \
+      || { echo "$d holds more than allow, config and lock" >&2; exit 1; }; \
+    if [ -e /usr/local/governance-lib/install-gate ] || [ -L /usr/local/governance-lib/install-gate ]; then \
+      echo "/usr/local/governance-lib/install-gate exists: it would replace the shipped policy" >&2; \
+      exit 1; \
+    fi; \
+    python3 -I -B -c 'import importlib.util, sys, urllib.parse; \
+spec = importlib.util.spec_from_file_location("bp_install_gate", "/opt/bp/guards/install_gate_guard.py"); \
+g = importlib.util.module_from_spec(spec); spec.loader.exec_module(g); \
+p = g.load_policy(); \
+u = urllib.parse.urlsplit(p.proxy); \
+assert (u.scheme, u.netloc, u.path) == ("http", "egress:8180", ""), p.proxy; \
+assert p.directory == "/opt/bp/etc/install-gate", p.directory; \
+assert (p.pypi, p.npm, p.ca_file) == (g.DEFAULT_PYPI, g.DEFAULT_NPM, ""), (p.pypi, p.npm, p.ca_file); \
+assert p.cooldown_days == g.MIN_COOLDOWN_DAYS == 14 and p.log.startswith("/data/claude/"), (p.cooldown_days, p.log); \
+print("install gate policy:", p.directory, len(p.allow), "allowed,", len(p.lock), "locked; proxy", p.proxy, "; log", p.log)' \
+      || { echo "the install gate refuses the shipped policy" >&2; exit 1; }
+# --- end of Task 4.9's block ------------------------------------------------------------------
 
 # --- Task 4.3 (M4 slice S7): the seed settings ------------------------------------------------
 # /opt/bp/claude-seed/settings.json (rootfs) is what /opt/bp/libexec/bp-claude-seed (rootfs)

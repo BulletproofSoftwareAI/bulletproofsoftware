@@ -1,0 +1,5 @@
+# The install gate's allow-list in the shipped workspace (Task 4.9). governance's
+# guards/install_gate_guard.py reads it from /opt/bp/etc/install-gate. One entry per line:
+# pypi:NAME, pypi:NAME==VERSION, npm:NAME or npm:NAME@VERSION. No entry: no package is
+# allow-listed (empty is valid; the file is required). Root 0644 in a root 0755 directory,
+# which the image build checks, so the terminal's user bp cannot change it.
