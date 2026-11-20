@@ -38,8 +38,14 @@ event-router  sqlite           event-router-data
 bphome        files            bphome-data
 # Task 5.2: the governance decisions, bphome's second volume.
 bphome-approvals  none         approval-decisions  a decision answers a request the workspace's governance hook waits on, and no hook waits on one after a restore; each decision's line is in bphome's audit log, which the bphome row saves
-# The user's projects, /work.
+# The user's projects, /work, which the terminal (workspace, bp) writes.
 workspace     files            work
+# Milestone 4, slices S9 and S10 and Task 4.5: the terminal's three other volumes.
+workspace-claude     none      claude-config      Claude Code's own directory, the sign-in included: the terminal writes its settings and plugins again on every start (bp-claude-seed, bp-claude-plugins) and you sign in again after a restore; whether an archive should carry the sign-in and Claude Code's history is not settled (docs/backup.md)
+workspace-home       none      workspace-home     bp's home: what the shell and its tools make there; your projects are in /work, which the workspace row saves
+workspace-approvals  none      approval-requests  a request is the governance hook's question while it waits, and no hook waits on one after a restore
+# Milestone 4, slice S8: the exporter, in its own container.
+project-state none             -            keeps nothing on disk: it reads /work, which the workspace row saves
 # Plan Task 2.5: its SQLite store (the routing log it pulls, the outcomes).
 metrics-engine    sqlite       metrics-engine-data
 # Plan Task 2.8: its SQLite databases and reports.

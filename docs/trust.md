@@ -53,6 +53,16 @@ test that pins it.
   1 was written for one container; since plan Revision 8 it reads "accepting only from `front`",
   and the relay's allow list is where that is enforced.
 
+- **The terminal's one route (M4 slice S9, 2026-11-18).** `route @terminal_ws` relays exactly
+  `/terminal/ws` to `workspace:8180`, after `forward_auth ... uri /auth/check` (the session gate),
+  GET only, an upgrade, and `Origin` equal to `http://` and the request's own host and port; the
+  relay removes `Cookie` and `Authorization`, and the route removes `Set-Cookie` from the answer.
+  No page, script or static file comes from the workspace container: `/terminal` and `/static/*`
+  are the home app's. Pinned offline by
+  `tests/unit/test_front_routes.py::test_no_route_relays_a_page_or_a_static_file_from_workspace`
+  and `::test_no_service_is_sent_the_browser_s_cookie` (every relay to a container other than
+  bphome drops `Cookie`); through the stack by `tests/container/test_terminal.py` (not run in S9).
+
 ## What does not hold, and must not be assumed
 
 - **The session gate does not cover every routed path.** These are routed without a session:
@@ -77,6 +87,11 @@ test that pins it.
   (`copy_headers` of the `forward_auth` block) and its two tests,
   `test_<svc>_reachable_after_home_login_without_second_login` and
   `test_<svc>_rejects_forged_header_from_outside`.
+
+- **The terminal's container is a client of the front door.** `workspace` and `front` share the
+  `agent` network, so the agent in the terminal can open `front:8080` without a session and try
+  the sign-in form, under a failed sign-in limit of its own address (SECURITY.md). It holds no
+  session, no cookie and no secret of the home app.
 
 ## Not read
 

@@ -1,8 +1,11 @@
-"""bp-project-state, the project-state exporter in -workspace (Task 1.8; plan Revision 6,
-calls 2, 15, 16 and 19; docs/dashboard.md, "The project-state exporter").
+"""bp-project-state, the project-state exporter of the -workspace image (Task 1.8; plan
+Revision 6, calls 2, 15, 16 and 19; docs/dashboard.md, "The project-state exporter"), and
+since Milestone 4's slice S8 its service directory under stack-gateway
+(/opt/bp/services/project-state: run, data/check, data/probe), in the compose service
+project-state.
 
 Offline: the script is loaded from images/workspace's rootfs and run against folders
-in tmp_path. The fixture conductor-state.json is a scrubbed copy of a real state file
+in tmp_path; the last test runs it as the child of the real stack-gateway. The fixture conductor-state.json is a scrubbed copy of a real state file
 (tests/unit/fixtures/project-state/scrub_state.py made it: every key and shape kept,
 every free text replaced). kernel-schema-fields.json holds the kernel schema's
 definitions of the fields the exporter reads, verbatim, at the components.lock commit.
@@ -30,7 +33,6 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ROOTFS = REPO_ROOT / "images" / "workspace" / "rootfs"
 EXPORTER = ROOTFS / "opt" / "bp" / "libexec" / "bp-project-state"
-CHECK = ROOTFS / "opt" / "bp" / "bin" / "healthcheck"
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "project-state"
 STATE = "conductor-state.json"
 MARKUP = "<script>alert(1)</script><img src=x onerror=alert(2)> javascript:alert(3) &amp;"
@@ -541,14 +543,14 @@ def test_a_changed_file_is_read_again(ps, tmp_path):
     assert ps.scan(tmp_path)["current"]["name"] == "second"
 
 
-# --- the HTTP side: token and peers (calls 8 and 19) -----------------------------------
+# --- the HTTP side: the token (call 8); the peers are the gateway's (M4 slice S8) ---------
 
 
 class Served:
     """The exporter on 127.0.0.1:<random> in a thread of its own."""
 
-    def __init__(self, ps, root: Path, token_file: Path, allow=("front",)):
-        self.exporter = ps.Exporter(str(root), str(token_file), list(allow))
+    def __init__(self, ps, root: Path, token_file: Path):
+        self.exporter = ps.Exporter(str(root), str(token_file))
         self.loop = asyncio.new_event_loop()
         self.ready = threading.Event()
         self.thread = threading.Thread(target=self._run, daemon=True)
@@ -589,7 +591,7 @@ def raw(port: int, request: bytes) -> bytes:
 
 def get(port: int, path: str = "/v1/summary", token: str | None = TOKEN,
         method: str = "GET", scheme: str = "Bearer") -> tuple[int, bytes]:
-    head = f"{method} {path} HTTP/1.1\r\nHost: workspace\r\n"
+    head = f"{method} {path} HTTP/1.1\r\nHost: project-state\r\n"
     if token is not None:
         head += f"Authorization: {scheme} {token}\r\n"
     data = raw(port, (head + "\r\n").encode())
@@ -609,14 +611,19 @@ def served(ps, tmp_path):
         yield s, work, token
 
 
+# What the exporter answers a request without the right token: the one answer to a GET that
+# only the exporter gives, so the gateway's relay probe declares it (data/probe).
+REFUSAL = b"bp-project-state: token refused\n"
+
+
 def test_the_summary_needs_the_token(served):
     s, _, token = served
     status, body = get(s.port)
     assert status == 200 and json.loads(body)["current"]["name"] == "served"
     for wrong in (None, "", TOKEN + "x", TOKEN[:-1], TOKEN.swapcase()):
         status, body = get(s.port, token=wrong)
-        assert status == 401 and b"served" not in body, wrong
-    assert get(s.port, scheme="Basic")[0] == 401
+        assert (status, body) == (401, REFUSAL), wrong
+    assert get(s.port, scheme="Basic") == (401, REFUSAL)
     assert get(s.port, method="HEAD") == (200, b"")
     assert get(s.port, method="POST")[0] == 405
     assert get(s.port, path="/v1/summary/x")[0] == 404
@@ -641,35 +648,21 @@ def test_a_malformed_request_is_refused(served):
     assert huge == b"" or huge.startswith(b"HTTP/1.1 400 "), huge[:80]
 
 
-def test_the_allow_list_accepts_loopback_and_front_only(ps, monkeypatch):
-    async def go() -> list[bool]:
-        ex = ps.Exporter("/work", "/secrets/project-state/token", ["front"])
-        loop = asyncio.get_running_loop()
-
-        async def fake_getaddrinfo(name, *args, **kwargs):
-            if name == "front":
-                return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.9.0.5", 0))]
-            raise OSError("unknown host")
-
-        monkeypatch.setattr(loop, "getaddrinfo", fake_getaddrinfo)
-        return [await ex.allowed(p) for p in
-                ("127.0.0.1", "::1", "10.9.0.5", "10.9.0.6", "not-an-ip", "")]
-
-    assert asyncio.run(go()) == [True, True, True, False, False, False]
-
-
-def test_a_refused_peer_gets_no_answer(ps, tmp_path, monkeypatch):
-    token = tmp_path / "token"
-    token.write_text(TOKEN)
-    token.chmod(0o640)  # the reader's rule (review 4)
-
-    async def never(self, peer):
-        return False
-
-    monkeypatch.setattr(ps.Exporter, "allowed", never)
-    with Served(ps, tmp_path, token) as s:
-        assert raw(s.port, f"GET /v1/summary HTTP/1.1\r\nAuthorization: Bearer {TOKEN}\r\n\r\n"
-                   .encode()) == b""
+def test_the_exporter_keeps_no_allow_list_of_its_own(ps):
+    """M4 slice S8: who may call the exporter is decided in one place, the gateway that
+    starts it (its BP_GATEWAY_ALLOW; tests/unit/test_python_services_runtime.py tests that
+    list, tests/unit/test_compose_config.py pins it to bphome). The exporter binds its own
+    loopback only, so nothing but that gateway and the container's own check can connect, and
+    it has no peer check, no list and no name lookup left: two lists could disagree."""
+    assert ps.LISTEN == ("127.0.0.1", 8300)
+    assert not hasattr(ps.Exporter, "allowed")
+    exporter = ps.Exporter("/work", "/secrets/project-state/token")
+    assert not hasattr(exporter, "allow")
+    with pytest.raises(TypeError):
+        ps.Exporter("/work", "/secrets/project-state/token", ["front"])
+    text = EXPORTER.read_text()
+    for gone in ("getaddrinfo", "ipaddress", "is_loopback", "peername", "_ALLOW", "0.0.0.0"):
+        assert gone not in text, gone
 
 
 def test_no_token_reaches_a_log_line(served, capfd):
@@ -680,7 +673,27 @@ def test_no_token_reaches_a_log_line(served, capfd):
     assert TOKEN not in out + err
 
 
-# --- the container's health check ------------------------------------------------------
+def test_a_wrong_token_is_logged_and_a_request_without_one_is_not(served, capfd):
+    """A wrong token is worth a line. A request that carries no Authorization header at all
+    is the gateway's relay probe, every few seconds for the life of the container (S8): it
+    is refused with the same 401 and not logged, so the log is not one line per probe."""
+    s, _, _ = served
+    capfd.readouterr()
+    assert get(s.port, token=None) == (401, REFUSAL)
+    assert capfd.readouterr().err == ""
+    assert get(s.port, token="not-the-token") == (401, REFUSAL)
+    assert get(s.port, scheme="Basic") == (401, REFUSAL)
+    err = capfd.readouterr().err
+    assert err.count("bp-project-state: refused a request: wrong token\n") == 2, err
+    assert "not-the-token" not in err and TOKEN not in err
+
+
+# --- the service under stack-gateway (M4 slice S8) ---------------------------------------
+
+SERVICE = ROOTFS / "opt" / "bp" / "services" / "project-state"
+CHECK = SERVICE / "data" / "check"
+PROBE = SERVICE / "data" / "probe"
+RUN = SERVICE / "run"
 
 
 def run_check(env: dict[str, str], script: Path = CHECK) -> subprocess.CompletedProcess:
@@ -690,31 +703,81 @@ def run_check(env: dict[str, str], script: Path = CHECK) -> subprocess.Completed
 
 # The shipped check sends the token only to the exporter's fixed port on loopback (step A
 # review 5): nothing in the environment can point it elsewhere. The tests reach a test
-# exporter through a copy of the check whose one ENDPOINT line names it, next to a copy of
-# the reader it imports from ../lib. The image never ships such a copy.
+# exporter through a copy of the image's tree (the check, the exporter and the reader both
+# import from /opt/bp/lib) whose ENDPOINT and LISTEN lines name a free port. The image never
+# ships such a copy.
 SHIPPED_CHECK_ENDPOINT = 'ENDPOINT = ("127.0.0.1", 8300)\n'
-SHIPPED_LISTEN = 'LISTEN = ("0.0.0.0", 8300)\n'
+SHIPPED_LISTEN = 'LISTEN = ("127.0.0.1", 8300)\n'
+SHEBANG = "#!/usr/bin/python3 -I\n"
+
+
+def tree_at(tmp_path: Path, port: int) -> Path:
+    """A copy of the image's /opt/bp with the exporter and its check on ``port``, each
+    started by this test run's Python: <copy>/services/project-state is what the gateway
+    runs."""
+    base = tmp_path / f"bp-{port}"
+    for sub in ("lib", "libexec", "services/project-state/data"):
+        (base / sub).mkdir(parents=True)
+    (base / "lib" / "secretfile.py").write_bytes(
+        (ROOTFS / "opt" / "bp" / "lib" / "secretfile.py").read_bytes())
+    here = f"#!{sys.executable} -I\n"
+    for src, dest, line in ((EXPORTER, base / "libexec" / "bp-project-state", SHIPPED_LISTEN),
+                            (CHECK, base / "services" / "project-state" / "data" / "check",
+                             SHIPPED_CHECK_ENDPOINT)):
+        text = src.read_text()
+        assert text.count(line) == 1, f"{src.name}: the fixed address line moved"
+        assert text.startswith(SHEBANG), src
+        text = here + text[len(SHEBANG):]
+        dest.write_text(text.replace(line, line.replace("8300", str(port))))
+        dest.chmod(0o755)
+    run = base / "services" / "project-state" / "run"
+    run.write_text(f"#!/bin/sh\nexec 2>&1\nexec {base / 'libexec' / 'bp-project-state'}\n")
+    run.chmod(0o755)
+    (base / "services" / "project-state" / "data" / "probe").write_bytes(PROBE.read_bytes())
+    return base
 
 
 def check_at(tmp_path: Path, port: int) -> Path:
-    text = CHECK.read_text()
-    assert text.count(SHIPPED_CHECK_ENDPOINT) == 1, "the check's fixed endpoint line moved"
-    base = tmp_path / f"check-{port}"
-    (base / "bin").mkdir(parents=True)
-    (base / "lib").mkdir()
-    (base / "lib" / "secretfile.py").write_bytes((ROOTFS / "opt" / "bp" / "lib" / "secretfile.py")
-                                                 .read_bytes())
-    dest = base / "bin" / "healthcheck"
-    dest.write_text(text.replace(SHIPPED_CHECK_ENDPOINT, f'ENDPOINT = ("127.0.0.1", {port})\n'))
-    dest.chmod(0o755)
-    return dest
+    return tree_at(tmp_path, port) / "services" / "project-state" / "data" / "check"
 
 
-def test_the_healthcheck_asks_for_the_summary_with_the_token(served, tmp_path):
+def test_the_service_directory_is_in_the_gateway_s_form():
+    """The form the -python-services image's services have (tests/unit/
+    test_python_services_runtime.py): exactly run, data/check and data/probe; run is a shell
+    script that sets nothing and execs the exporter; the check runs with the image's Python."""
+    files = sorted(str(p.relative_to(SERVICE)) for p in SERVICE.rglob("*") if p.is_file())
+    assert files == ["data/check", "data/probe", "run"], files
+    for script, shebang in ((RUN, "#!/bin/sh\n"), (CHECK, SHEBANG), (EXPORTER, SHEBANG)):
+        assert script.read_text().startswith(shebang), script
+        assert os.access(script, os.X_OK), script
+    assert not os.access(PROBE, os.X_OK)
+    code = [line for line in RUN.read_text().splitlines()[1:] if not line.startswith("#")]
+    assert code == ["exec 2>&1", "cd /", "exec /opt/bp/libexec/bp-project-state"], code
+    # The exporter's old check, the image's Docker check, is gone: /opt/bp/bin/healthcheck is
+    # the gateway's own now (tests/unit/test_workspace_image.py).
+    assert not (ROOTFS / "opt" / "bp" / "bin").exists()
+
+
+def test_the_probe_declares_the_answer_only_the_exporter_gives(served):
+    """data/probe, read with the gateway's own parser: GET /v1/summary without a token must
+    answer 401 with the exporter's own words. The real exporter answers exactly that; the
+    gateway's own listeners (404 "not found") and any other service do not."""
+    from test_python_services_runtime import load_gateway
+    gateway = load_gateway()
+    probe = gateway.read_probe(PROBE)
+    assert probe == gateway.Probe("/v1/summary", (401,), "bp-project-state: token refused")
+    s, _, _ = served
+    status, body = gateway.http_get(s.port, probe.path, 5)
+    assert status in probe.statuses and probe.contains.encode() in body
+    assert probe.contains.encode() in REFUSAL
+
+
+def test_the_check_asks_for_the_summary_with_the_token(served, tmp_path):
     s, work, token = served
     check = check_at(tmp_path, s.port)
     ok = run_check({"BP_STATE_TOKEN": str(token)}, check)
-    assert ok.returncode == 0 and ok.stdout.startswith("healthcheck: ok: "), ok
+    assert (ok.returncode, ok.stdout) == (
+        0, "project-state: ok: the exporter read /work (a current run, 0 skipped)\n"), ok
     wrong = tmp_path / "wrong"
     wrong.write_text("not-the-token")
     wrong.chmod(0o640)  # the reader's rule (review 4)
@@ -727,10 +790,11 @@ def test_the_healthcheck_asks_for_the_summary_with_the_token(served, tmp_path):
     assert down.returncode == 1 and "answered 503" in down.stdout, down
     for proc in (ok, bad, missing, down):
         assert TOKEN not in proc.stdout + proc.stderr
+        assert proc.stdout.startswith("project-state: ") and proc.stdout.count("\n") == 1, proc
 
 
 @pytest.mark.parametrize("body", [b'{"schema": "bp-service-health/1"}', b"ok", b"[]"])
-def test_the_healthcheck_needs_a_summary_not_just_a_200(tmp_path, body):
+def test_the_check_needs_a_summary_not_just_a_200(tmp_path, body):
     import http.server
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -755,21 +819,25 @@ def test_the_healthcheck_needs_a_summary_not_just_a_200(tmp_path, body):
     finally:
         server.shutdown()
     assert proc.returncode == 1
-    assert proc.stdout == "healthcheck: GET /v1/summary did not answer a bp-project-state/1 document\n"
+    assert proc.stdout == ("project-state: GET /v1/summary did not answer a bp-project-state/1 "
+                           "document\n")
 
 
-def test_the_healthcheck_fails_when_nothing_answers(tmp_path):
+def test_the_check_fails_when_nothing_answers(tmp_path):
     token = tmp_path / "token"
     token.write_text(TOKEN)
     token.chmod(0o640)  # the reader's rule (review 4)
     proc = run_check({"BP_STATE_TOKEN": str(token)}, check_at(tmp_path, 1))
-    assert proc.returncode == 1 and proc.stdout.startswith("healthcheck: "), proc
+    assert proc.returncode == 1 and proc.stdout.startswith("project-state: GET /v1/summary "
+                                                           "failed: "), proc
 
 
-def test_the_healthcheck_sends_the_token_only_to_the_exporter_s_fixed_port(tmp_path):
-    """Step A review 5, finding 1's pattern: the SHIPPED check, with BP_STATE_PORT pointing
-    at another loopback listener that answers like the exporter, sends that listener
-    nothing, so not the token."""
+@pytest.mark.parametrize("variable", ["BP_STATE_PORT", "BP_STATE_URL", "BP_STATE_HOST",
+                                      "BP_GATEWAY_FORWARD"])
+def test_the_check_sends_the_token_only_to_the_exporter_s_fixed_port(tmp_path, variable):
+    """Step A review 5, finding 1's pattern: the SHIPPED check, with a variable pointing at
+    another loopback listener that answers like the exporter, sends that listener nothing,
+    so not the token."""
     import http.server
 
     seen: list[str] = []
@@ -791,9 +859,11 @@ def test_the_healthcheck_sends_the_token_only_to_the_exporter_s_fixed_port(tmp_p
     token = tmp_path / "token"
     token.write_text(TOKEN)
     token.chmod(0o640)
+    port = server.server_address[1]
+    value = {"BP_STATE_PORT": str(port), "BP_STATE_URL": f"http://127.0.0.1:{port}",
+             "BP_STATE_HOST": f"127.0.0.1:{port}", "BP_GATEWAY_FORWARD": f"8180:{port}"}[variable]
     try:
-        proc = run_check({"BP_STATE_PORT": str(server.server_address[1]),
-                          "BP_STATE_TOKEN": str(token)})
+        proc = run_check({variable: value, "BP_STATE_TOKEN": str(token)})
     finally:
         server.shutdown()
         server.server_close()
@@ -807,19 +877,24 @@ def env_names(text: str) -> list[str]:
 
 def test_the_check_and_the_exporter_share_one_fixed_port():
     """By construction: the check's destination is one constant line on loopback, the
-    exporter listens on the same port as a constant, and neither reads a variable that
-    could move it. The check reads only BP_STATE_TOKEN (where the token file is); the
-    exporter only the folder, the token file and the peers it allows."""
+    exporter listens on the same address as a constant, and neither reads a variable that
+    could move it. The check reads only where the token file is and its request timeout;
+    the exporter only the folder and the token file (S8: no longer the peers it allows)."""
     check = CHECK.read_text()
     exporter = EXPORTER.read_text()
     assert check.count(SHIPPED_CHECK_ENDPOINT) == 1
-    assert env_names(check) == ["BP_STATE_TOKEN"], env_names(check)
+    assert env_names(check) == ["BP_CHECK_REQUEST_TIMEOUT", "BP_STATE_TOKEN"], env_names(check)
     assert exporter.count(SHIPPED_LISTEN) == 1
-    assert env_names(exporter) == ["BP_STATE_ALLOW", "BP_STATE_ROOT", "BP_STATE_TOKEN"], \
-        env_names(exporter)
+    assert env_names(exporter) == ["BP_STATE_ROOT", "BP_STATE_TOKEN"], env_names(exporter)
     for text in (check, exporter):
         assert "BP_STATE_PORT" not in text and "BP_STATE_LISTEN" not in text
-        assert "getenv" not in text
+        assert "getenv" not in text and "argv" not in text
+    # The run script sets nothing and passes nothing: the two defaults are the compose paths.
+    assert "BP_" not in "".join(line for line in RUN.read_text().splitlines()
+                                if not line.startswith("#"))
+    assert 'os.environ.get("BP_STATE_ROOT", "/work")' in exporter
+    for text in (check, exporter):
+        assert text.count('os.environ.get("BP_STATE_TOKEN", "/secrets/project-state/token")') == 1
 
 
 def test_the_scripts_import_the_standard_library_only():
@@ -830,3 +905,49 @@ def test_the_scripts_import_the_standard_library_only():
     reader = (ROOTFS / "opt" / "bp" / "lib" / "secretfile.py").read_text(encoding="utf-8")
     used = set(re.findall(r"^\s*(?:import|from)\s+([a-z_][a-z0-9_]*)", reader, re.M))
     assert used <= set(sys.stdlib_module_names) | {"__future__"}, used
+
+
+# --- the real gateway with the real exporter as its child --------------------------------
+
+from test_python_services_runtime import free_port, start_gateway, wait_until  # noqa: E402,F401
+from test_python_services_runtime import get as gateway_get  # noqa: E402
+
+
+def test_the_gateway_carries_the_exporter(start_gateway, tmp_path):
+    """S8, end to end without a container: the -python-services image's stack-gateway (the
+    file the -workspace image copies) starts the exporter as its one child, and its one
+    verdict is green only when the child runs, data/check read a summary with the token and
+    the relay probe got the exporter's own 401. Through the relay the summary needs the
+    token, exactly as on the exporter's own port; when the token file goes, every surface
+    turns red with the check's reason; no token reaches an answer or the gateway's log."""
+    work = tmp_path / "work"
+    work.mkdir()
+    put(work, "p", {"project_name": "through the relay"})
+    token = tmp_path / "token"
+    token.write_text(TOKEN + "\n")
+    token.chmod(0o640)  # the reader's rule (review 4)
+    port = free_port()
+    tree = tree_at(tmp_path, port)
+    gw = start_gateway("project-state", tree / "services", target=port,
+                       BP_STATE_ROOT=str(work), BP_STATE_TOKEN=str(token))
+    wait_until(lambda: gateway_get(gw.health, "/healthz")[0] == 200)
+    assert gateway_get(gw.health, "/healthz") == (
+        200, f"stack-gateway: ok: project-state: project-state: ok: the exporter read /work "
+             f"(a current run, 0 skipped); relay :{gw.relay} reaches project-state (GET "
+             f"/v1/summary: HTTP 401, bp-project-state: token refused)\n")
+    status, report = gateway_get(gw.health, "/healthz/services")
+    entry = json.loads(report)["services"]
+    assert status == 200 and [(e["name"], e["state"]) for e in entry] == [
+        ("project-state", "green")], report
+    # The relay is what bphome asks (project-state:8180 in the stack).
+    status, body = get(gw.relay)
+    assert status == 200 and json.loads(body)["current"]["name"] == "through the relay"
+    assert get(gw.relay, token=None) == (401, REFUSAL)
+    assert get(gw.relay, token="not-the-token") == (401, REFUSAL)
+    token.unlink()
+    status, line = gateway_get(gw.health, "/healthz")
+    assert status == 503 and line.startswith("project-state: cannot read the token at "), line
+    status, report = gateway_get(gw.health, "/healthz/services")
+    assert status == 503 and json.loads(report)["services"][0]["state"] == "red", report
+    assert get(gw.relay)[0] == 503
+    assert TOKEN not in gw.stderr() + line + report

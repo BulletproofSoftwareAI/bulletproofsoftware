@@ -17,6 +17,7 @@ Assertion messages never carry a credential: only names, statuses and paths.
 
 from __future__ import annotations
 
+import html
 import json
 import re
 import secrets
@@ -26,7 +27,8 @@ import urllib.parse
 
 import pytest
 
-from compose_harness import REPO_ROOT, SESSION_COOKIE, HarnessError, signal_service
+from compose_harness import (EXPECTED_AMBER, REPO_ROOT, SESSION_COOKIE, HarnessError,
+                             healthz_answer, signal_service)
 
 pytestmark = pytest.mark.container
 
@@ -34,9 +36,17 @@ SECRET = "/opt/bp/lib/secret"
 # Plan Revision 8: one light per long-running container (the python-services light is gone),
 # plus first-start, which reads the store steps' markers (step A). Milestone 3, slice S1:
 # bphome, the home app's own container, has its light ("Dashboard") beside front's.
+# Milestone 4, slice S8: the exporter's container and its light are project-state (they were
+# workspace, the name slice S9 gives the terminal). Slice S9: the terminal's light, workspace
+# ("Terminal"), after front. A test stack has no Claude Code (claude-install is scaled to 0), so
+# that light is amber by design with the reason EXPECTED_AMBER names (compose_harness.py);
+# HEALTHY_LIGHTS are the ones that must read Healthy in a whole stack.
 LIGHT_NAMES = ["first-start", "postgres", "qdrant", "valkey", "event-router", "a2a-gateway",
-               "egress", "runtime-security", "metrics-engine", "compliance", "docs-portal",
-               "memory", "memory-dashboard", "ollama-relay", "workspace", "bphome", "front"]
+               "egress", "project-state", "runtime-security", "metrics-engine", "compliance",
+               "docs-portal", "memory", "memory-dashboard", "ollama-relay", "bphome", "front",
+               "workspace"]
+TERMINAL_LIGHT = "workspace"
+HEALTHY_LIGHTS = [name for name in LIGHT_NAMES if name not in EXPECTED_AMBER]
 # Lights whose own check uses a store (Task 2.2, M7: memory runs the initialiser's --check for
 # both stores; M8: memory-dashboard's check needs its /health to see both connected), so
 # they go red with their own reason while that store is stopped.
@@ -121,15 +131,29 @@ def wait_light(stack, name: str, word: str, timeout_s: float = 60) -> dict[str, 
         time.sleep(1)
 
 
+def light_as_expected(name: str, light: dict[str, str], ollama: str) -> bool:
+    """The word a whole test stack shows for NAME: ``ollama`` for the Ollama light, Degraded
+    with the expected reason for a light amber by design (the terminal without Claude Code,
+    M4 slice S9), Healthy for every other. The lights that need the Ollama (NEEDS_OLLAMA)
+    read what it reads."""
+    if name in (OLLAMA_LIGHT, *NEEDS_OLLAMA):
+        return light["word"] == ollama
+    if name in EXPECTED_AMBER:
+        return (light["word"] == "Degraded"
+                and html.unescape(light["reason"]).startswith(EXPECTED_AMBER[name]))
+    return light["word"] == "Healthy"
+
+
 def wait_all_healthy(stack, timeout_s: float = 90, ollama: str = "Degraded") -> None:
-    """Every light of the stack reads Healthy, and the Ollama light reads ``ollama``:
-    "Degraded" in a stack with no stored address, "Healthy" after setup against the stub.
-    The lights that need the Ollama (NEEDS_OLLAMA) read what it reads."""
+    """Every light of the stack reads Healthy, but the terminal's, amber by design in a test
+    stack (EXPECTED_AMBER), and the Ollama light reads ``ollama``: "Degraded" in a stack with
+    no stored address, "Healthy" after setup against the stub. The lights that need the
+    Ollama (NEEDS_OLLAMA) read what it reads."""
     deadline = time.monotonic() + timeout_s
     while True:
         _, lights = page_lights(stack)
         bad = {n: f"{v['word']}: {v['reason']}" for n, v in lights.items()
-               if v["word"] != (ollama if n in (OLLAMA_LIGHT, *NEEDS_OLLAMA) else "Healthy")}
+               if not light_as_expected(n, v, ollama)}
         if not bad:
             return
         if time.monotonic() >= deadline:
@@ -263,9 +287,11 @@ def test_bphome_runs_under_its_gateway_as_7108(stack):
     mounts = sorted((m["Destination"], m["RW"]) for m in
                     json.loads(inspect(stack, "bphome", "{{json .Mounts}}")))
     # Its data (the admin record, Task 3.1) and the approval decisions it writes (Task 5.2,
-    # compose.yaml's approval-decisions volume, 7108 7108 0750) are the mounts it can write.
-    assert mounts == [("/data/approvals/decisions", True), ("/data/bphome", True),
-                      ("/secrets/bphome", False), ("/state/firststart", False)], mounts
+    # compose.yaml's approval-decisions volume, 7108 7108 0750) are the mounts it can write;
+    # bp's requests (Task 4.5, approval-requests) it reads only.
+    assert mounts == [("/data/approvals/decisions", True), ("/data/approvals/requests", False),
+                      ("/data/bphome", True), ("/secrets/bphome", False),
+                      ("/state/firststart", False)], mounts
     proc = stack.exec("bphome", ["stat", "-c", "%u %g %a", "/data/bphome", "/data/bphome/admin.json"])
     assert proc.stdout.split("\n")[:2] == ["7108 7108 700", "7108 7108 400"], proc
     # The home app listens on loopback only (8001 = 1F41); the gateway's relay (8180 =
@@ -326,11 +352,11 @@ print(json.dumps(out))
 
 def test_bphome_reachable_only_through_front(stack):
     """The home app's relay answers front and nobody else: from event-router, a2a-gateway (on
-    internal) and workspace (on work), a connection to bphome:8180 is closed without an
+    internal) and project-state (on work), a connection to bphome:8180 is closed without an
     answer (its gateway logs the refusal), and bphome:8001, bound to bphome's own loopback,
     is refused for everyone, front included."""
     stack.wait_healthy()
-    for peer in ("event-router", "a2a-gateway", "workspace"):
+    for peer in ("event-router", "a2a-gateway", "project-state"):
         proc = stack.exec(peer, ["python3", "-I", "-c", BPHOME_PEER])
         assert proc.returncode == 0, (peer, proc.stderr[-1000:])
         out = json.loads(proc.stdout)
@@ -381,7 +407,7 @@ def test_light_red_when_service_stopped(stack):
         _, lights = page_lights(stack)
         for name in NEEDS_OLLAMA:
             assert lights[name]["word"] == "Degraded", (name, lights[name])
-        for name in sorted(set(LIGHT_NAMES) - {"event-router", "metrics-engine"}
+        for name in sorted(set(HEALTHY_LIGHTS) - {"event-router", "metrics-engine"}
                            - set(NEEDS_OLLAMA)):
             assert lights[name]["word"] == "Healthy", (name, lights[name])
         assert lights["front"]["reason"] == "front: ok: caddy answers", lights["front"]
@@ -393,8 +419,8 @@ def test_light_red_when_service_stopped(stack):
         # open call 10); the reason is on the page, asserted above.
         status, body = stack.http("/healthz")
         # metrics-engine, amber above by its own check, is not healthy either (health.py).
-        assert (status, body) == (503, "healthz: 15 of 17 services healthy; not healthy: "
-                                       "event-router, metrics-engine\n"), body
+        assert (status, body) == healthz_answer(len(LIGHT_NAMES),
+                                                ("event-router", "metrics-engine")), body
         status, body = stack.http("/healthz/front")
         assert (status, body) == (200, "front: ok: caddy answers"), (status, body)
         # Docker's next check of -front reads /healthz/front, so it passes now.
@@ -410,7 +436,7 @@ def test_light_red_when_service_stopped(stack):
         assert signal_service(stack, "event-router", "CONT")
     wait_light(stack, "event-router", "Healthy")
     wait_all_healthy(stack)
-    assert stack.http("/healthz") == (200, "healthz: ok: 17 of 17 services healthy\n")
+    assert stack.http("/healthz") == healthz_answer(len(LIGHT_NAMES))
 
 
 def test_panel_isolated_when_source_down(stack):
@@ -423,11 +449,11 @@ def test_panel_isolated_when_source_down(stack):
     covers = {"postgres": ["postgres"], "qdrant": ["qdrant"], "valkey": ["valkey"],
               "event-router": ["event-router"], "a2a-gateway": ["a2a-gateway"],
               "egress": ["egress"],
+              "project-state": ["project-state"],
               "runtime-security": ["runtime-security"],
               "metrics-engine": ["metrics-engine"], "compliance": ["compliance"],
               "docs-portal": ["docs-portal"],
-              "memory": ["memory"], "memory-dashboard": ["memory-dashboard"],
-              "workspace": ["workspace"]}
+              "memory": ["memory"], "memory-dashboard": ["memory-dashboard"]}
     for service, names in covers.items():
         stack.compose("stop", service, check=True, timeout_s=120)
         try:
@@ -454,7 +480,7 @@ def test_panel_isolated_when_source_down(stack):
                 assert light["reason"].startswith(f"{name}: "), (service, light)
             if dependents or store_users:
                 _, lights = page_lights(stack)
-            for name in (set(LIGHT_NAMES) - set(names) - set(dependents) - set(store_users)
+            for name in (set(HEALTHY_LIGHTS) - set(names) - set(dependents) - set(store_users)
                          - set(NEEDS_OLLAMA)):
                 assert lights[name]["word"] == "Healthy", (service, name, lights[name])
         finally:
@@ -481,8 +507,7 @@ def test_no_stale_as_live(stack):
             time.sleep(2)
         assert seen[-1][2] == "valkey: no answer within 4 s", seen
         status, body = stack.http("/healthz")
-        assert (status, body) == (503, "healthz: 16 of 17 services healthy; not healthy: "
-                                       "valkey\n"), body
+        assert (status, body) == healthz_answer(len(LIGHT_NAMES), ("valkey",)), body
     finally:
         stack.compose("unpause", "valkey", check=True, timeout_s=60)
     wait_light(stack, "valkey", "Healthy")

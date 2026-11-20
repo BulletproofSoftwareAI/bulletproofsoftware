@@ -21,7 +21,7 @@ from bphome import probes  # noqa: E402
 from bphome.collector import Result  # noqa: E402
 from bphome.lights import BY_NAME  # noqa: E402
 
-OK = "egress: ok: 5 names on port 443; other methods and unlisted names refused"
+OK = "egress: ok: 6 names on port 443; other methods and unlisted names refused"
 FIX = "Run docker compose logs egress to see why, then docker compose up -d egress"
 
 
@@ -65,4 +65,4 @@ def test_outbound_proxy_light_red_with_its_reason_and_fix_and_the_rest_unchanged
     assert r.status_code == 503
     # /healthz names the light and no reason (Milestone 3 spec, open call 10); the reason is on
     # the System page, asserted above.
-    assert r.text == "healthz: 16 of 17 services healthy; not healthy: egress\n"
+    assert r.text == "healthz: 17 of 18 services healthy; not healthy: egress\n"

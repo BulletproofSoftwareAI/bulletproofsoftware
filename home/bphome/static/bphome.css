@@ -214,6 +214,14 @@ h1,h2,h3,p{margin:0}
 .view .empty{min-height:240px;font-size:15px}
 .view .empty strong{display:block;color:var(--ink);font-size:18px;margin-bottom:6px}
 
+/* the Terminal page (Task 4.4): xterm.js fills the content area; its own colours, set by
+   xterm.css and xterm.js, are the same in both themes */
+.panel.terminal{min-height:calc(100vh - 140px)}
+.terminal > header .sub{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink-3);font-size:13px}
+.terminal .screen{flex:1;min-height:320px;border-radius:10px;overflow:hidden;background:#000000;padding:6px}
+.terminal .closed{margin:14px 0 0;display:flex;align-items:center;gap:14px;flex-wrap:wrap;font-size:14.5px;color:var(--ink-2)}
+.terminal .closed[hidden]{display:none}
+
 /* forms: sign-in, setup and the sign-out control in the rail */
 .entry{max-width:520px}
 .entry > p{font-size:15px;color:var(--ink-2);margin:0 0 16px;overflow-wrap:anywhere}

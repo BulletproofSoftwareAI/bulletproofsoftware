@@ -171,6 +171,103 @@ def test_a_service_scaled_to_zero_must_have_no_container():
                               "volumes": CONFIG["volumes"]}, rows) == ["installer: no container"]
 
 
+def terminal_config(installer_scale, waits=True):
+    """WAITS: the terminal waits for claude-install to complete, as compose.yaml has it."""
+    after = {"init": {"condition": "service_completed_successfully"}}
+    if waits:
+        after["claude-install"] = {"condition": "service_completed_successfully"}
+    return {"services": {**CONFIG["services"],
+                         "claude-install": {"scale": installer_scale, "restart": "no"},
+                         "workspace": {"healthcheck": {"test": ["CMD", "x"]},
+                                       "depends_on": after}},
+            "volumes": CONFIG["volumes"]}
+
+
+def test_the_terminal_without_claude_code_is_the_one_light_amber_by_design():
+    """M4 slice S9: with claude-install scaled to 0, the terminal starts without Claude Code,
+    so its container must be running and not healthy (starting or unhealthy), /healthz must
+    name it alone, and nothing else is excused. With claude-install running, it is a service
+    like any other."""
+    rows = [_row("init", "exited"), _row("postgres", "running", "healthy"),
+            _row("front", "running")]
+    scaled = terminal_config(0)
+    assert ch.expected_amber(scaled) == {"workspace": "workspace: Claude Code is not installed ("}
+    assert ch.expected_amber(terminal_config(1)) == {}
+    # Container suite m38-s44: the egress fixtures' paused claude-install never completes, so
+    # the terminal waits for init only and starts without Claude Code: amber by design too.
+    assert ch.expected_amber(terminal_config(1, waits=False)) == ch.EXPECTED_AMBER
+    assert ch.expected_amber(terminal_config(0, waits=False)) == ch.EXPECTED_AMBER
+    # A model without claude-install (build/measure.py's tests) expects nothing amber, as before.
+    no_installer = terminal_config(1, waits=False)
+    del no_installer["services"]["claude-install"]
+    assert ch.expected_amber(no_installer) == {}
+    for health in ("starting", "unhealthy"):
+        assert ch.stack_problems(scaled, rows + [_row("workspace", "running", health)]) == []
+    problems = ch.stack_problems(scaled, rows + [_row("workspace", "running", "healthy")])
+    assert len(problems) == 1 and "expected starting or unhealthy" in problems[0], problems
+    assert ch.stack_problems(scaled, rows + [_row("workspace", "exited", "")]) == [
+        "p-workspace-1: state exited, expected running"]
+    # Another unhealthy container is still a problem in the same stack.
+    bad = [_row("init", "exited"), _row("postgres", "running", "unhealthy"),
+           _row("front", "running"), _row("workspace", "running", "unhealthy")]
+    assert ch.stack_problems(scaled, bad) == ["p-postgres-1: health unhealthy, expected healthy"]
+    unscaled = ch.stack_problems(terminal_config(1), rows + [
+        _row("claude-install", "exited"), _row("workspace", "running", "unhealthy")])
+    assert unscaled == ["p-workspace-1: health unhealthy, expected healthy"]
+
+
+def test_healthz_of_a_test_stack_names_the_terminal_alone():
+    scaled = terminal_config(0)
+    ok = "healthz: 10 of 11 services healthy; not healthy: workspace\n"
+    assert ch.healthz_problem(scaled, 503, ok) is None
+    for status, body in ((200, "healthz: ok: 11 of 11 services healthy\n"),
+                         (503, "healthz: 9 of 11 services healthy; not healthy: workspace\n"),
+                         (503, "healthz: 9 of 11 services healthy; not healthy: valkey, workspace\n"),
+                         (503, "healthz: 10 of 11 services healthy; not healthy: valkey\n"),
+                         (503, ok + "x")):
+        assert ch.healthz_problem(scaled, status, body), (status, body)
+    assert ch.healthz_problem(terminal_config(1), 200, "anything") is None
+    assert ch.healthz_problem(terminal_config(1), 503, ok)
+
+
+def test_the_test_override_makes_the_terminal_amber_by_design():
+    """The real merged model: compose.test.yaml scales claude-install to 0 and keeps workspace,
+    so the harness expects exactly the terminal amber."""
+    cfg = json.loads(subprocess.run(
+        ["docker", "compose", "--env-file", "dev.env", "-f", "compose.yaml", "-f",
+         "compose.test.yaml", "config", "--format", "json"], cwd=REPO_ROOT, capture_output=True,
+        text=True, timeout=120, check=True).stdout)
+    assert ch.expected_amber(cfg) == ch.EXPECTED_AMBER
+    assert ch.SERVICE_COMMANDS["workspace"].startswith("/opt/bp/libexec/ttyd -i 127.0.0.1 ")
+
+
+def render(*files: str) -> dict:
+    args = ["docker", "compose", "--env-file", "dev.env"]
+    for name in files:
+        args += ["-f", name]
+    return json.loads(subprocess.run([*args, "config", "--format", "json"], cwd=REPO_ROOT,
+                                     capture_output=True, text=True, timeout=120,
+                                     check=True).stdout)
+
+
+def test_the_egress_fixtures_terminal_waits_for_init_only():
+    """Container suite m38-s44: compose.yaml has the terminal wait for claude-install to
+    complete; the egress fixtures scale claude-install back to 1 as a paused caller that never
+    completes, so their file overrides the terminal's depends_on to init alone (else `up -d`
+    waits until the harness's limit), and the harness then expects the terminal amber. The
+    shipped model alone keeps the wait and expects no light amber."""
+    shipped = render("compose.yaml")
+    assert shipped["services"]["workspace"]["depends_on"]["claude-install"]["condition"] == \
+        "service_completed_successfully"
+    assert ch.expected_amber(shipped) == {}
+    fixtures = render("compose.yaml", "compose.test.yaml", "compose.egress-fixtures.yaml")
+    assert sorted(fixtures["services"]["workspace"]["depends_on"]) == ["init"]
+    assert fixtures["services"]["workspace"]["depends_on"]["init"]["condition"] == \
+        "service_completed_successfully"
+    assert fixtures["services"]["claude-install"]["scale"] == 1
+    assert ch.expected_amber(fixtures) == ch.EXPECTED_AMBER
+
+
 def test_stack_problems_empty_config():
     assert ch.stack_problems({"services": {}}, []) == ["the compose config defines no services"]
 

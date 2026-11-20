@@ -31,7 +31,7 @@
     "SHELLOPTS": "",
     "PS4": "",
     "CLAUDE_CODE_SHELL_PREFIX": "",
-    "CLAUDE_CODE_SHELL": "",
+    "CLAUDE_CODE_SHELL": "/bin/bash",
     "PYTHONPATH": ""
   },
   "hooks": {
@@ -64,6 +64,17 @@
           {
             "type": "command",
             "command": "/usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I -S -B /opt/bp/libexec/bp-guard-run secret-output",
+            "timeout": 30,
+            "onFailure": "block"
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I -S -B /opt/bp/libexec/bp-guard-run install-gate",
             "timeout": 30,
             "onFailure": "block"
           }
