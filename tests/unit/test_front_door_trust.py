@@ -38,7 +38,8 @@ from test_bphome import secrets_dir  # noqa: E402,F401
 from test_bphome_gate import (NOT_COMPLETE, ODD_PATHS, STEPS, World,  # noqa: E402
                               assert_sent_to_login, assert_sent_to_setup, call)
 from test_compose_config import base, merged, read_table, secret_mounts, services  # noqa: E402
-from test_front_routes import CADDYFILE, DOCS_ASK, DOCS_STRIP, code_of, statements  # noqa: E402
+from test_front_routes import (CADDYFILE, DOCS_ASK, DOCS_GUARD, DOCS_STRIP,  # noqa: E402
+                               code_of, statements)
 
 # Shaped like init's values (43 base64url characters); a fixture, never a real value.
 EXAMPLE = "D" * 20 + "-docs-portal-EXAMPLE-val"
@@ -57,7 +58,10 @@ def docs_token_problems(text: str) -> list[str]:
     (2) that question is /auth/docs-portal, and it alone copies X-Docs-Token onto the request;
     (3) no other statement asks /auth/docs-portal, copies a header or names X-Docs-Token;
     (4) the site removes X-Docs-Token from every response, as its second statement, before
-    anything can answer."""
+    anything can answer; (5) between the strips and the question the route answers 404 for
+    any path but the portal's pages and health and 405 for any method but GET and HEAD
+    (PR 62 review 1, Low 1), so the session cookie alone opens no API page and sends no
+    write."""
     rows = statements(text)
     problems: list[str] = []
     firsts = [first for first, _ in rows]
@@ -71,6 +75,9 @@ def docs_token_problems(text: str) -> list[str]:
             continue
         if inner[:len(DOCS_STRIP)] != DOCS_STRIP:
             problems.append(f"{first}: does not start by removing {DOCS_STRIP}")
+        guard = inner[len(DOCS_STRIP):len(DOCS_STRIP) + len(DOCS_GUARD)]
+        if guard != DOCS_GUARD:
+            problems.append(f"{first}: its path and method guard is {guard}, not {DOCS_GUARD}")
         for strip in DOCS_STRIP:
             if strip not in inner:
                 problems.append(f"{first}: never runs {strip}")
@@ -113,7 +120,7 @@ def test_the_caddyfile_keeps_the_docs_token_rule():
     text = CADDYFILE.read_text()
     assert docs_token_problems(text) == []
     inner = dict(statements())[DOCS_ROUTE]
-    assert inner == [*DOCS_STRIP, *DOCS_ASK, "uri strip_prefix /api/docs-portal",
+    assert inner == [*DOCS_STRIP, *DOCS_GUARD, *DOCS_ASK, "uri strip_prefix /api/docs-portal",
                      DOCS_RELAY, "header_up -Cookie", "}"]
     code = code_of(text)
     assert code.count("docs-portal:8180") == 1, "a second way to docs-portal"
@@ -130,6 +137,7 @@ def mutate(text: str, old: str, new: str) -> str:
 
 
 STRIP_FIRST, STRIP_SECOND = (f"\t\t\t{line}\n" for line in DOCS_STRIP)
+GUARD = "".join(f"\t\t\t{line}\n" for line in DOCS_GUARD)
 DOCS_QUESTION = ("\t\t\tforward_auth bphome:8180 {\n\t\t\t\turi /auth/docs-portal\n"
                  "\t\t\t\theader_up X-Bp-Client-Ip {remote_host}\n"
                  "\t\t\t\tcopy_headers X-Docs-Token\n\t\t\t}\n")
@@ -141,11 +149,12 @@ def test_the_strip_comes_before_the_question_on_every_docs_route():
     mutants = {
         "no Authorization strip": mutate(text, STRIP_FIRST, ""),
         "no X-Docs-Token strip": mutate(text, STRIP_SECOND, ""),
-        "strips after the question": mutate(text, STRIP_FIRST + STRIP_SECOND + DOCS_QUESTION,
-                                            DOCS_QUESTION + STRIP_FIRST + STRIP_SECOND),
+        "strips after the question": mutate(
+            text, STRIP_FIRST + STRIP_SECOND + GUARD + DOCS_QUESTION,
+            GUARD + DOCS_QUESTION + STRIP_FIRST + STRIP_SECOND),
         "Authorization strip after the question": mutate(
-            text, STRIP_FIRST + STRIP_SECOND + DOCS_QUESTION,
-            STRIP_SECOND + DOCS_QUESTION + STRIP_FIRST),
+            text, STRIP_FIRST + STRIP_SECOND + GUARD + DOCS_QUESTION,
+            STRIP_SECOND + GUARD + DOCS_QUESTION + STRIP_FIRST),
         "a second docs route without the strip": mutate(
             text, "\t\t@compliance path ",
             "\t\t@docs_two path /docs-two/*\n\t\troute @docs_two {\n"
@@ -154,6 +163,29 @@ def test_the_strip_comes_before_the_question_on_every_docs_route():
             "\t\t\treverse_proxy docs-portal:8180 {\n\t\t\t\theader_up -Cookie\n\t\t\t}\n"
             "\t\t}\n\n\t\t@compliance path "),
         "a docs relay with no question": mutate(text, DOCS_QUESTION, ""),
+    }
+    for name, mutant in mutants.items():
+        assert docs_token_problems(mutant), name
+
+
+def test_the_docs_route_opens_only_the_portal_s_pages_and_reads():
+    """PR 62 review 1, Low 1: with the token supplied, the session cookie is the route's only
+    credential, and SameSite=Strict still sends it from a page on another local port. The
+    route answers 404 for any path but the portal's pages and health and 405 for any method
+    but GET and HEAD, before it asks; mutants that drop, widen or move either guard are
+    caught."""
+    text = CADDYFILE.read_text()
+    paths = "not path /api/docs-portal/ /api/docs-portal/healthz /api/docs-portal/p/*"
+    mutants = {
+        "no path guard": mutate(text, "".join(GUARD.splitlines(True)[:2]), ""),
+        "no method guard": mutate(text, "".join(GUARD.splitlines(True)[2:]), ""),
+        "the API pages open": mutate(text, paths, paths + " /api/docs-portal/docs*"),
+        "every path open": mutate(text, paths, "not path /api/docs-portal/*"),
+        "POST allowed": mutate(text, "@docs_write not method GET HEAD",
+                               "@docs_write not method GET HEAD POST"),
+        "guard after the question": mutate(text, GUARD + DOCS_QUESTION, DOCS_QUESTION + GUARD),
+        "no 405": mutate(text, 'respond @docs_write "method not allowed" 405',
+                         'respond @docs_write "method not allowed" 200'),
     }
     for name, mutant in mutants.items():
         assert docs_token_problems(mutant), name

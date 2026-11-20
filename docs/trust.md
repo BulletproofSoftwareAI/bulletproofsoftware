@@ -55,10 +55,15 @@ environment (`images/python-services/rootfs/opt/bp/libexec/docs-portal-serve`).
 
 1. **Stripping.** The one route that relays to docs-portal removes the client's
    `Authorization` and `X-Docs-Token` before anything else, before the `forward_auth` question
-   and before the relay (`images/front/rootfs/etc/caddy/Caddyfile:234-236`). No other route
-   relays to docs-portal.
+   and before the relay (`images/front/rootfs/etc/caddy/Caddyfile:241-243`). No other route
+   relays to docs-portal. Next, still before the question, the route answers 404 for any path
+   but the portal's pages and health (`/`, `/p/*`, `/healthz`) and 405 for any method but GET
+   and HEAD (`Caddyfile:244-248`). The portal's `/docs`, `/redoc` and `/openapi.json` load a
+   CDN script, which must not run on this origin. The portal has no other method, and the
+   session cookie, now the route's only credential, must not send it work from a page on
+   another local port (`SameSite=Strict` still sends it there; PR 62 review 1, Low 1).
 2. **The question.** That route asks the home app `/auth/docs-portal`, not `/auth/check`
-   (`Caddyfile:237-241`). The home app answers it with exactly `/auth/check`'s decision, from
+   (`Caddyfile:249-253`). The home app answers it with exactly `/auth/check`'s decision, from
    its own state and the `bp_session` cookie only: 302 `/setup` before setup, 302 `/login`
    without a session (`home/bphome/app.py:845`, `auth_docs_portal`; `home/bphome/gate.py:58-59`).
    Only with a session is the answer 204, and only that 204 carries the token, in
@@ -72,11 +77,12 @@ environment (`images/python-services/rootfs/opt/bp/libexec/docs-portal-serve`).
    or is not one header value, keeps the route closed with 503 (`app.py:330`, `header_value`).
    bphome is not given docs-portal's group or directory.
 4. **Upstream only.** `copy_headers X-Docs-Token` puts the 204's value on the request Caddy
-   relays to docs-portal (`Caddyfile:240`). Caddy 2.11.7 also deletes a client copy of a
-   `copy_headers` field before it sets it; the explicit strip in (1) does not rely on that.
+   relays to docs-portal (`Caddyfile:252`). In the stand-in run on Caddy 2.11.7, a client
+   copy of a `copy_headers` field was replaced, not kept (observed, not checked in Caddy's
+   source). The explicit strip in (1) does not rely on that.
    The relay drops the `Cookie` header as before.
 5. **Never to a browser.** `header -X-Docs-Token` is the site's second statement
-   (`Caddyfile:140`), right after the `X-Bp-*` strip: Caddy defers a header deletion to the
+   (`Caddyfile:147`), right after the `X-Bp-*` strip: Caddy defers a header deletion to the
    response, so it covers every answer, Caddy's own, the home app's and docs-portal's. The
    token is never in the Caddyfile's text, in a compose variable, in an argv or in a log line.
 6. **front still holds no secret.** No secret group, no secrets mount, no volume
@@ -114,11 +120,11 @@ repository's own proof.
 ## What already holds
 
 - **No client can send a header that only Caddy sets.** `request_header -X-Bp-*` is the first
-  statement of the one `route` block (`Caddyfile:139`). Caddy then sets `X-Bp-Client-Ip`
+  statement of the one `route` block (`Caddyfile:146`). Caddy then sets `X-Bp-Client-Ip`
   itself on every request it sends to the home app. A trust header for bpcd or the memory
   dashboard must also be removed before its route's question, as docs-portal's two are.
 - **`/auth/*` is not routable from outside.** `@auth path /auth/*` answers 404 in Caddy
-  (`Caddyfile:153`); the home app answers `/auth/check`, `/auth/ready` and `/auth/docs-portal`
+  (`Caddyfile:160`); the home app answers `/auth/check`, `/auth/ready` and `/auth/docs-portal`
   only as Caddy's `forward_auth` sub-requests. Container test
   `tests/container/test_gate.py::test_auth_paths_not_routable`.
 - **The home app's pages are behind the session gate**, which it also applies itself on the

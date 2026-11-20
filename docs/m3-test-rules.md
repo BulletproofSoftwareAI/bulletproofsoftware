@@ -597,6 +597,21 @@ run on this branch; the container tests were edited, compiled and are run by the
 | `tests/container/test_docs_portal.py::test_docs_portal_refuses_a_stack_container_without_the_token` | from front and bphome (the two peers docs-portal's relay lets in), no token or a guess is the portal's own 401. |
 | `tests/container/test_compliance.py`, `test_memory_dashboard.py`: `test_<svc>_reachable_after_home_login_without_second_login`, `test_<svc>_rejects_forged_header_from_outside` | skipped (not xfail) until compliance v0.1.0.dev12 and memory 1.1.22 are locked with their identity headers. |
 
+Review 1 of pull request 62 (Low 1) added a path and method guard to the docs-portal route, between the strips and the question:
+
+- any path but `/`, `/p/*` and `/healthz` is 404, so the portal's `/docs`, `/redoc` and `/openapi.json`, which load a CDN script, stay closed;
+- any method but GET and HEAD is 405.
+
+Tests for the guard:
+
+| Test | What it pins |
+|---|---|
+| `tests/unit/test_front_door_trust.py::test_the_docs_route_opens_only_the_portal_s_pages_and_reads` | the guard is there, before the question, and no wider; 7 mutants |
+| `tests/unit/test_front_routes.py` (`DOCS_GUARD`), `test_docs_portal_runtime.py::test_caddy_routes_the_docs_portal_api_to_its_own_gateway` | the route's statements and its regex include the guard |
+| `tests/container/test_docs_portal.py::test_docs_portal_reachable_after_home_login_without_second_login` | with a session: the API pages are 404 (`DOCS` too), and a POST is 405 with `Allow: GET, HEAD` |
+
+The 10-case stand-in run below was made before the guard. The guard is pinned offline by the tests above, and the container tests check it in train 3.
+
 The new Caddyfile was measured offline with Caddy 2.11.7 built from `build/caddy` (no docker):
 `caddy validate` exit 0, and against loopback stand-ins for the home app and docs-portal the
 portal saw only the front door's `X-Docs-Token`, no `Authorization` and no `Cookie`, with and

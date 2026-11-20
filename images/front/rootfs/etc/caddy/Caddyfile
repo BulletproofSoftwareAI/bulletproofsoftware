@@ -87,8 +87,15 @@
 #                         (X-Docs-Token or a bearer token), which no browser
 #                         holds: since Task 3.4 the front door supplies it
 #                         (docs/trust.md, option 1). The route first removes any
-#                         Authorization and X-Docs-Token the client sent, then
-#                         asks /auth/docs-portal, which answers like /auth/check
+#                         Authorization and X-Docs-Token the client sent, answers
+#                         404 for any path but the portal's pages and health
+#                         (/, /p/* and /healthz: its /docs, /redoc and
+#                         /openapi.json load a CDN script and stay closed, as
+#                         metrics-engine's root page does) and 405 for any
+#                         method but GET and HEAD (the portal has no other; a
+#                         session cookie alone must not send it work from
+#                         another page), then asks /auth/docs-portal, which
+#                         answers like /auth/check
 #                         and, with a session, 204 carrying the token in
 #                         X-Docs-Token; copy_headers puts that on the relayed
 #                         request only. No other question returns it and no
@@ -234,6 +241,11 @@
 		route @docs_portal {
 			request_header -Authorization
 			request_header -X-Docs-Token
+			@docs_elsewhere not path /api/docs-portal/ /api/docs-portal/healthz /api/docs-portal/p/*
+			respond @docs_elsewhere "not found" 404
+			@docs_write not method GET HEAD
+			header @docs_write Allow "GET, HEAD"
+			respond @docs_write "method not allowed" 405
 			forward_auth bphome:8180 {
 				uri /auth/docs-portal
 				header_up X-Bp-Client-Ip {remote_host}

@@ -57,11 +57,21 @@ def ask(uri: str) -> list[str]:
 DOCS_STRIP = ["request_header -Authorization", "request_header -X-Docs-Token"]
 DOCS_ASK = ["forward_auth bphome:8180 {", "uri /auth/docs-portal",
             "header_up X-Bp-Client-Ip {remote_host}", "copy_headers X-Docs-Token", "}"]
+# Between the strips and the question (PR 62 review 1, Low 1): any path but the portal's pages
+# and health is 404 (its /docs, /redoc and /openapi.json load a CDN script on this origin), and
+# any method but GET and HEAD is 405 (the portal has no other; the session cookie alone must
+# not send it work from another page).
+DOCS_GUARD = ["@docs_elsewhere not path /api/docs-portal/ /api/docs-portal/healthz "
+              "/api/docs-portal/p/*",
+              'respond @docs_elsewhere "not found" 404',
+              "@docs_write not method GET HEAD", 'header @docs_write Allow "GET, HEAD"',
+              'respond @docs_write "method not allowed" 405']
 
 
 def question(name: str, inner: list[str]) -> list[str]:
-    """The forward_auth question of a service route, after the docs route's two strips."""
-    start = len(DOCS_STRIP) if name == "route @docs_portal {" else 0
+    """The forward_auth question of a service route, after the docs route's two strips and
+    its guards."""
+    start = len(DOCS_STRIP) + len(DOCS_GUARD) if name == "route @docs_portal {" else 0
     end = inner.index("}", start) + 1
     return inner[start:end]
 
@@ -83,7 +93,8 @@ MILESTONE_2_ROUTES = [
                                  "@metrics_ui path /", 'respond @metrics_ui "Not found" 404',
                                  *to_service("metrics-engine:8180")]),
     ("@docs_portal path /api/docs-portal/*", []),
-    ("route @docs_portal {", [*DOCS_STRIP, *DOCS_ASK, "uri strip_prefix /api/docs-portal",
+    ("route @docs_portal {", [*DOCS_STRIP, *DOCS_GUARD, *DOCS_ASK,
+                              "uri strip_prefix /api/docs-portal",
                               *to_service("docs-portal:8180")]),
     ("@compliance path /api/compliance/readyz /api/compliance/v1/summary", []),
     ("route @compliance {", [*ask("/auth/check"), "@compliance_write not method GET HEAD",

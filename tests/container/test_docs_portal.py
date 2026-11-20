@@ -166,6 +166,14 @@ def test_docs_portal_reachable_after_home_login_without_second_login(stack):
         assert token not in body and token not in json.dumps(headers), path
     status, _, body = stack.fetch("GET", "/api/docs-portal/")
     assert re.search(r"<h2>Projects \(\d+\)</h2>", body) and "demo-project" in body, body[:300]
+    # PR 62 review 1, Low 1: the session alone opens no API page (they load a CDN script on
+    # this origin) and sends no write; Caddy answers before it asks the home app.
+    for path in ("/api/docs-portal/docs", "/api/docs-portal/redoc",
+                 "/api/docs-portal/openapi.json", "/api/docs-portal/DOCS"):
+        status, headers, _ = stack.fetch("GET", path)
+        assert status == 404 and no_docs_header(headers), (path, status)
+    status, headers, _ = stack.fetch("POST", "/api/docs-portal/p/demo-project/zip")
+    assert status == 405 and dict(headers).get("Allow") == "GET, HEAD", (status, headers)
     assert token not in stack.logs(), "the docs-portal token appears in the stack's logs"
 
 
@@ -181,7 +189,10 @@ def test_docs_portal_rejects_forged_header_from_outside(stack):
     session the forged value never replaces the injected one: the portal reads a bearer
     header before X-Docs-Token (its app.py), so a guess that reached it would be its 401;
     every request is 200, so the client's Authorization was removed and the token the portal
-    checked was the front door's. No answer carries X-Docs-Token."""
+    checked was the front door's. No answer carries X-Docs-Token. (PR 62 review 1, Low 5:
+    copy_headers already replaces a client's X-Docs-Token, so this test cannot show the
+    explicit X-Docs-Token strip missing; tests/unit/test_front_door_trust.py pins that strip
+    offline with mutants.)"""
     stack.wait_healthy()
     token = portal_token(stack)
     forged = ({"X-Docs-Token": token}, {"X-Docs-Token": GUESS},
