@@ -42,7 +42,7 @@ NAME = "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-"
 # Each role image and the compose service (the bake target) that builds it, in the order of
 # build/check_images_lock.py's ROLES, which the script reads them from.
 ROLES = {"init": "init", "python-services": "event-router", "node-services": "memory",
-         "workspace": "workspace", "front": "front"}
+         "workspace": "project-state", "front": "front"}
 ARCHES = ("amd64", "arm64")
 DIGEST = {role: "sha256:" + hashlib.sha256(role.encode()).hexdigest() for role in ROLES}
 GUARDS = ("test_login_requires_totp", "test_all_paths_redirect_to_setup_before_complete")

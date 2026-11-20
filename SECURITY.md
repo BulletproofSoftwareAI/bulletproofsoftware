@@ -224,6 +224,14 @@ The review passed. These items stay open:
 - **Low (docs).** The docstring at `tests/container/compose_harness.py` says "the four own-image variables", but there are five. The loop does go over every variable, so all five are overridden.
 - **Unconfirmed.** The review ran without a shell, so it checked the merged tree rather than each clean merge.
 
+
+### From the review of the release pipeline's merge of train/1 (5c7abde)
+
+The review passed. These Low findings stay open:
+
+- **Low.** Train/1 (Task 4.4) adds a vendored static binary to the workspace image, `/opt/bp/libexec/ttyd` 1.7.7. It has libwebsockets, MbedTLS, libuv, json-c and zlib built in. It has no package record and no Go or Rust build info, so release.sh's trivy `rootfs` and syft `dir:` scans most likely do not see those libraries. The risk step would then pass the workspace image without judging them. This is not confirmed by a run.
+- **Low (docs).** The Task 5.2 subsection still sits under the Milestone 3 heading.
+
 ## Known limitations (Milestone 4: the terminal, slice S9)
 
 The terminal runs Claude Code as `bp` in `bulletproofsoftware-workspace`, and the agent there is treated as untrusted (docs/design.md). These are what the terminal's slice leaves open; [docs/m4-test-rules.md](docs/m4-test-rules.md) ("Slice S9") has the tests.
