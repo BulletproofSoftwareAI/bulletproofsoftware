@@ -234,3 +234,35 @@ The three reviews of Task 4.4 (slices S8 and S9 and the pinned terminal tools, 2
 - **`BP_CHECK_REQUEST_TIMEOUT` accepts any float.** `images/workspace/rootfs/opt/bp/services/project-state/data/check`: `nan`, `inf`, 0 or a negative value make the check fail closed with a traceback instead of its one-line reason. Compose sets no value.
 - **The build-time fetcher leaves a partial file on a write error.** `build/fetch_verified.py`, `write_binary`: an `OSError` while writing is not a `FetchError`, and `dest.mkdir` follows a link. Build time only, in a throwaway layer.
 - **ttyd ships without its licence texts.** docs/base-images.md, "Not shipped: a licence text": the ttyd binary and the libraries built into it (libwebsockets 4.3.3, libuv, json-c, MbedTLS 2.28.5, zlib) carry no licence or notice file, and no CVE review of those libraries is recorded; MbedTLS 2.28 is past its end of support (ttyd runs without TLS). For the owner before a release.
+
+## Known limitations (Milestone 4: bp least privilege, slice S10)
+
+`bp` runs the terminal and so everything the agent starts. Task 4.5 gives it exactly its own group 7400, 7401 (read the installed Claude Code), 7108 (read the governance decisions) and 7014 (its secrets directory). [docs/m4-test-rules.md](docs/m4-test-rules.md) ("Slice S10") has the tests; the container tests are written and not yet run.
+
+**Whatever is in `/secrets/workspace` is the agent's to read and to print.**
+
+- File: `compose.yaml` (`workspace`, `/secrets/workspace`); `images/init/rootfs/opt/bp/etc/secret-dirs`, `shared-secrets`.
+- The limit: the directory is `bp`'s by design, so a token copied there can be read, printed or sent through egress by anything run in the terminal. Governance's secret-output guard (v0.3.7, unchanged from v0.3.6 there) does not match that path (`docs/release-checklist.md`, row G4). In release one the directory is empty.
+- Why accepted: a token there is the agent's own, scoped to what the agent may do; nothing else is copied there.
+- What would close it: each token's scope test (`tests/container/test_workspace_privilege.py`, `test_workspace_tokens_are_scoped`), required with the row that adds it, keeps the damage to that scope; a guard rule for the path would stop the printing.
+
+**The home app reads files `bp` writes.**
+
+- File: `compose.yaml` (`bphome`, `group_add` 7400, `approval-requests` read-only); `home/bphome/approvals.py`.
+- The limit: through group 7400 the home app reads every request the agent writes, so their content is untrusted input to the home app (lane 5's parser bounds sizes, counts and nesting; SECURITY.md, Task 5.2). Group 7400 reaches nothing else in bphome's container (`test_bp_cannot_read_other_service_secrets` sweeps it).
+- Why accepted: the admin has to see the requests to decide them; read-only, and the decision is written by the home app alone.
+- What would close it: nothing planned beyond the parser's limits.
+
+**`bp` can fill the requests volume.**
+
+- File: `compose.yaml` (`approval-requests`, read-write in `workspace`).
+- The limit: no quota: the agent can write requests until the Docker disk is full, and every open approvals page lists the directory (bounded per listing, Task 5.2).
+- Why accepted: the same agent can already fill `/work`; one user per install.
+- What would close it: a size-limited volume or a quota per volume.
+
+**init's healthcheck reads past an ACL marker.** (Review 45-s10-c1, Low, unconfirmed.)
+
+- File: `images/init/rootfs/opt/bp/bin/healthcheck` (the secret directories' check, and the older file check at line 77, which uses the same pattern).
+- The limit: the mode is compared after the trailing `+` (an ACL) is cut off, so a directory with an ACL that grants other users access would pass as `drwxr-x---`; the directory's owner is not compared either.
+- Why accepted: only init writes the secrets volume, and nothing in the stack sets ACLs.
+- What would close it: failing on a trailing `+` and comparing the owner with 7000, in both checks.

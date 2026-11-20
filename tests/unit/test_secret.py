@@ -856,3 +856,72 @@ def test_script_is_executable_posix_sh_and_clean_under_shellcheck():
     proc = subprocess.run(["shellcheck", "-s", "sh", str(SCRIPT)], capture_output=True,
                           text=True, timeout=60)
     assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+# --- directory (Task 4.5, M4 slice S10) ----------------------------------------------
+# `secret --directory <service>`: init's 12-secret-dirs.sh makes a service's secrets directory
+# that no table puts a file in yet (the terminal's /secrets/workspace), so the container's
+# subpath mount finds it. Group <service>, mode 0750, no file, nothing removed.
+
+
+def test_directory_makes_an_empty_group_owned_0750_directory(sec):
+    proc = sec.run("--directory", "memory")
+    assert proc.returncode == 0, proc.stderr
+    assert (proc.stdout, proc.stderr) == ("", "secret: directory memory\n")
+    d = sec.root / "memory"
+    st = d.lstat()
+    assert stat.S_ISDIR(st.st_mode) and stat.S_IMODE(st.st_mode) == 0o750
+    assert st.st_gid == sec.gid
+    assert list(d.iterdir()) == []
+
+
+def test_directory_is_idempotent_and_keeps_what_is_there(sec):
+    assert sec.run("--generate", "memory", "token").returncode == 0
+    f = sec.path("memory", "token")
+    value = f.read_text()
+    os.chmod(f.parent, 0o777)
+    proc = sec.run("--directory", "memory")
+    assert proc.returncode == 0, proc.stderr
+    assert stat.S_IMODE(f.parent.stat().st_mode) == 0o750
+    assert f.read_text() == value and stat.S_IMODE(f.stat().st_mode) == 0o440
+    assert sorted(p.name for p in f.parent.iterdir()) == ["token"]
+
+
+def test_directory_refuses_an_unknown_service_and_makes_nothing(sec):
+    proc = sec.run("--directory", "ghost")
+    assert proc.returncode == 2
+    assert "has no group for service ghost" in proc.stderr
+    assert list(sec.root.iterdir()) == []
+
+
+@pytest.mark.parametrize("args", [("--directory",), ("--directory", "memory", "extra"),
+                                  ("--directory", "Memory"), ("--directory", "-memory"),
+                                  ("--directory", "../memory")])
+def test_directory_refuses_bad_arguments(sec, args):
+    proc = sec.run(*args)
+    assert proc.returncode == 2, (args, proc.stderr)
+    assert list(sec.root.iterdir()) == []
+
+
+def test_directory_refuses_a_symlinked_service_dir(sec, victim):
+    f, value, gid, mode = victim
+    (sec.root / "memory").symlink_to(f.parent)
+    proc = sec.run("--directory", "memory")
+    assert_refused(proc, value, "secret directory memory")
+    assert_untouched(f, value, gid, mode)
+
+
+def test_directory_refuses_a_file_in_its_place(sec):
+    (sec.root / "memory").write_text("not a directory\n")
+    proc = sec.run("--directory", "memory")
+    assert proc.returncode == 5
+    assert "cannot create" in proc.stderr
+    assert (sec.root / "memory").read_text() == "not a directory\n"
+
+
+def test_directory_needs_an_existing_root(sec, tmp_path):
+    sec.extra["BP_SECRETS_DIR"] = str(tmp_path / "absent")
+    proc = sec.run("--directory", "memory")
+    assert proc.returncode == 2
+    assert f"secrets root {tmp_path / 'absent'} does not exist" in proc.stderr
+    assert not (tmp_path / "absent").exists()

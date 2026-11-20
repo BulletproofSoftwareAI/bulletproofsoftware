@@ -37,7 +37,7 @@ import managed_guards as mg  # noqa: E402
 
 FILES = ("credential_write_guard.py", "destructive_action_guard.py", "redact-secrets.py",
          "secret_output_guard.py", "text_masking.py")
-# guards/README.md at governance--v0.3.6, the rows the check reads (plus one it must ignore).
+# guards/README.md at governance--v0.3.6 (v0.3.7 adds a library row, web_approval.py), the rows the check reads (plus one it must ignore).
 README = """# Opt-in guards
 
 | Guard | Event / matcher | What it does | Failure posture |
