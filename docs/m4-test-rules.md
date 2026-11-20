@@ -2801,3 +2801,59 @@ Nothing stopped the work: the config can name `http://ollama-relay:8180`.
   who set nothing. The coordinator's residual: the terminal reaches the same six `ROUTES` as every
   caller, model management is 403; per-caller narrowing is a decision for release two. Container
   test (written, not run): `test_the_relay_refuses_model_management_from_the_terminal`.
+
+## Governance 0.3.10 (2026-11-20): the brace escape fix
+
+Lane 5 released the fix for review 51's finding 5 (the wrap put the command's text between the
+braces as shell code, so a command that closes the group ran part of itself outside the
+redactor). The pin moves on `lane4/judge-config`, checked offline only: no container ran for it.
+The facts, checked with read-only `gh api`:
+
+- governance `governance--v0.3.10`: tag object `11e91ecf1b6cfccab13bb8c2ac8ed77e81cd8e28`, which
+  peels to commit `567e79b4b6314d256c43c565f0cc6969c1f1ff0b` (`plugin.json` 0.3.10; main is at
+  it). v0.3.9...v0.3.10 is one commit ahead, and these files changed: `.claude-plugin/marketplace.json`,
+  `.claude-plugin/plugin.json`, `CHANGELOG.md`, `SECURITY.md`, `guards/secret_output_guard.py`,
+  `plugin.json`, `pyproject.toml`, `scripts/install-second-workstation-core-guards.sh`,
+  `tests/test_secret_wrapper_shells.py`. The other guards, `guards/README.md`, the redactor, the
+  masking module, `web_approval.py` and the requirements files are unchanged. In the guard only the
+  rewrite and the deny hint changed; its matching (`RISKY`, `UNSAFE_TO_WRAP`) did not.
+- marketplace `a83730dbe06a6cc8e61f8f53a13983e6918b94e6` (main): its catalogue
+  `.claude-plugin/marketplace.json` (blob `c7bff640dd7928abaeb865c637c175a6e06adf6c`) differs
+  from d733bf9's only in governance's `ref` (governance--v0.3.10) and `sha` (567e79b).
+- The staged guard (`stage_component.py governance` staged 567e79b), line 65:
+  `WRAP_TEMPLATE = '{ eval %s\n} 2>&1 | %s -I %s ; exit "${PIPESTATUS[0]:-${pipestatus[-2]}}"'`,
+  filled with `shlex.quote` of the command, of `sys.executable` (the guard's own interpreter,
+  `/usr/bin/python3` through bp-guard-run) and of the redactor. When `sys.executable` is not an
+  absolute path the guard leaves the command alone (it fails open); in the image it is absolute.
+
+What the bump changed, as 4a72331 did for 0.3.9: `components.lock` (governance tag and commit,
+the marketplace commit), `build/components/claude-seed.json` (`seed_marketplace.py plan`),
+`ARG GOVERNANCE_COMMIT` in `images/workspace/Dockerfile`, the catalogue fixture
+`tests/unit/fixtures/claude-seed/marketplace-a83730d.json` (`git mv` from
+`marketplace-d733bf9.json`, a byte copy of the blob above), and in `test_seed_marketplace.py` and
+`test_claude_seed_build.py` the fixture name, `UPSTREAM_BLOB`, the versions, the tag strings and
+the requirements comment. Comments that state the current pin say 0.3.10 where that stays true
+(bp-guard-run: secret-output changed in v0.3.9 and v0.3.10). Pin comments that describe 0.3.8's
+install gate or approver behaviour stay as they are: that code is unchanged since 0.3.8.
+
+Tests:
+
+- `tests/unit/test_guard_run.py::test_the_real_guards_decide_through_the_launcher`: the rewrite of
+  `cat .env` must equal 0.3.10's whole: `{ eval 'cat .env'` + newline + `} 2>&1 | <interpreter> -I
+  <guards>/redact-secrets.py ; exit "${PIPESTATUS[0]:-${pipestatus[-2]}}"`, so 0.3.9's shape fails.
+- `tests/container/test_workspace_guards.py::test_the_secret_rewrite_runs_and_redacts` (written,
+  not run): besides the plain command, the brace escape (`cat /tmp/w/.env` + newline + `}` +
+  newline + `cat /tmp/w/.env` + newline + `{ :`) must leak nothing, its syntax error must come
+  through the redactor, and its code (2, bash 5.3, as the guard's own comment says) must reach the
+  caller; `cat /tmp/w/.env; exit 7` must exit 7, redacted.
+
+Run offline (the staged guard with `/usr/bin/python3 -I`, Python 3.9.6; each rewrite with
+`/bin/bash -c`, GNU bash 3.2.57, macOS; a temp file holding `BOT=1234567890:` and 35 `A`s; the
+value never printed):
+
+- plain `cat <file>`: the guard allows with the eval form; bash exit 0, redacted, no leak.
+- the brace escape: bash exit 1 (bash 3.2's code for the syntax error inside `eval`), redacted,
+  the syntax error in the redacted output, no leak.
+- `cat <file>; exit 7`: exit 7, redacted, no leak.
+- Control, 0.3.9's template built by hand with the same redactor and the brace escape: exit 0 and
+  the value printed, so the escape was real and 0.3.10 closes it.

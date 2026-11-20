@@ -26,6 +26,7 @@ import importlib.util
 import json
 import math
 import os
+import shlex
 import shutil
 import signal
 import stat
@@ -689,10 +690,15 @@ def test_the_real_guards_decide_through_the_launcher(real_guards):
     answer = gr.run(["secret-output"], hook_input(command="cat .env"), s)
     out = json.loads(answer.stdout)["hookSpecificOutput"]
     assert out["permissionDecision"] == "allow"
-    # governance--v0.3.9's rewrite (b42d035): "}" right after the newline (0.3.4 to 0.3.8 had
-    # "\n; }", a bash syntax error), the exit code from bash's PIPESTATUS or zsh's pipestatus.
+    # governance--v0.3.10's rewrite (567e79b, guards/secret_output_guard.py:65, WRAP_TEMPLATE):
+    # the command is one single-quoted word run by eval, so a line that is just "}" inside it
+    # cannot close the group (0.3.4 to 0.3.9 spliced the text in); the redactor runs by the
+    # guard's own interpreter with -I, not a "python3" from PATH; "}" right after the newline
+    # (0.3.4 to 0.3.8 had "\n; }", a bash syntax error); the exit code from bash's PIPESTATUS
+    # or zsh's pipestatus. Equality, so 0.3.9's "{ cat .env\n} 2>&1 | python3 ..." fails.
     assert out["updatedInput"]["command"] == (
-        f'{{ cat .env\n}} 2>&1 | python3 {real_guards}/redact-secrets.py ; '
+        f"{{ eval 'cat .env'\n}} 2>&1 | {shlex.quote(sys.executable)} -I "
+        f"{shlex.quote(str(real_guards / 'redact-secrets.py'))} ; "
         f'exit "${{PIPESTATUS[0]:-${{pipestatus[-2]}}}}"')
     assert decision(gr.run(["secret-output"], hook_input(command="cat .env &"), s)) == "deny"
     # The install gate: a command that names no install tool and reads plainly is no decision.
