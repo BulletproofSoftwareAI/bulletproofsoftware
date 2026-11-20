@@ -181,6 +181,118 @@ Two review rounds (fresh Claude stage of `review-any.sh`, 2026-11-18): round 1 f
 - Files: `tests/unit/test_bphome_approvals.py` (`test_audit_store_failure_leaves_no_decision_and_answers_503`), `README.md`.
 - The README now says the list needs the workspace's side (its requests volume mounted in `bphome`, and the approver config), which another task adds.
 
+## Known limitations (Milestone 4: the terminal, slice S9)
+
+The terminal runs Claude Code as `bp` in `bulletproofsoftware-workspace`, and the agent there is treated as untrusted (docs/design.md). These are what the terminal's slice leaves open; [docs/m4-test-rules.md](docs/m4-test-rules.md) ("Slice S9") has the tests.
+
+**The Terminal light is the terminal's own report.**
+
+- File: `images/workspace/rootfs/opt/bp/services/workspace/data/check`, `run`; `home/bphome/lights.py` (`workspace`).
+- The limit: the gateway runs the check as the container's user, `bp`, who is also the terminal's user. Whatever runs in the terminal can change what the check reads (the start record in `/tmp/bp-workspace`, the sign-in file) or stop ttyd, so it can make the light say green, amber or red.
+- Why accepted: the light tells the owner what is wrong; it controls nothing. No gate, approval or decision reads it, and `/healthz` only counts it.
+- What would close it: a check run by a second uid that `bp` cannot signal or write for (a second container, or a gateway that drops to another uid for its check).
+
+**The agent can try the admin's password from inside the stack, with a sign-in limit of its own.**
+
+- File: `compose.yaml` (`workspace` and `front` on `agent`); `images/front/rootfs/etc/caddy/Caddyfile` (`X-Bp-Client-Ip {remote_host}`); `home/bphome/ratelimit.py`.
+- The limit: the workspace container reaches `front:8080` like any client, without a session (`tests/container/test_terminal.py::test_workspace_reaches_front_only_as_an_unauthenticated_client`). Caddy names its container address as the client, so its failed sign-ins lock that address and not the owner's: five guesses every 15 minutes, against a password and a TOTP code.
+- Why accepted: front must be on `agent` to relay the terminal's socket, the TOTP code is needed besides the password, and the lock still bounds guessing.
+- What would close it: a listener of Caddy's on `agent` that serves `/terminal/ws`'s relay only, or a front container for the terminal alone.
+
+**`/terminal` allows inline styles.**
+
+- File: `home/bphome/app.py` (`TERMINAL_CSP`, `PAGE_CSP`).
+- The limit: the Terminal page's policy adds `style-src 'self' 'unsafe-inline'`; every other response keeps the strict policy. xterm.js 6.0.0 styles the screen with a `<style>` element and style attributes it builds itself; Chromium 156 refused all 17 under the strict policy and the text was not visible (docs/base-images.md, "The Terminal page's policy").
+- Why accepted: scripts stay `'self'` only. Nothing the socket sends is inserted as markup: output goes to xterm.js's renderer, the title to `textContent`, and ttyd's preferences are ignored (`home/bphome/static/terminal.js`). xterm.js builds its colours from numbers it parsed, not from the socket's text.
+- What would close it: an xterm.js release that styles through the CSS object model only, or style hashes for a fixed set of rules.
+
+**The terminal reaches the internet through egress.**
+
+- File: `compose.yaml` (`workspace` on `agent`, egress's `BP_GATEWAY_ALLOW`).
+- The limit: anything run in the terminal can open tunnels to the names on egress's allow-list (`images/python-services/rootfs/opt/bp/etc/egress/allow`: Claude Code's and Anthropic's hosts, and since Task 4.9 `pypi.org`, the install gate's registry), with whatever `/work` holds. The allow-list is one list for all of egress's peers (`BP_GATEWAY_ALLOW` of egress in `compose.yaml`: bphome, workspace and claude-install), so `pypi.org` is reachable from bphome and claude-install too; nothing else was added for them.
+- Why accepted: Claude Code needs those hosts, and the install gate needs PyPI's JSON API (package files come from `files.pythonhosted.org`, which is not listed); the list is egress's (Task 4.10), not the terminal's.
+- What would close it: per-destination rules in egress, out of this slice.
+
+**A command the secret-output guard rewrites does not run in the terminal (resolved by governance 0.3.9, Task 4.9).**
+
+- File: governance's `guards/secret_output_guard.py` (pinned in `components.lock`: b42d035, v0.3.9; 45de049, v0.3.8, until 2026-11-20), `WRAP_TEMPLATE`, line 51; `tests/container/test_workspace_guards.py::test_the_secret_rewrite_runs_and_redacts`.
+- The limit, as it was (0.3.4 to 0.3.8): the guard wrapped a command that may print a secret as `{ CMD` + newline + `; } 2>&1 | python3 …redact-secrets.py ; exit "${PIPESTATUS[0]}"`. bash refuses a `;` at the start of a line ("syntax error near unexpected token `;'", bash 3.2 and 5.3), and the terminal's Bash tool runs bash, so such a command failed with that error instead of running with its output redacted. zsh accepts the shape, which is why it worked on a Mac. Found by container suite m38-s44 (2026-11-20).
+- Why it was accepted until then: it failed closed. The command never ran, so nothing was printed and nothing leaked. The test checked that exact failure (and that the value is not in the output) and reported it as an expected failure while the pinned guard had the shape.
+- How it is resolved: governance 0.3.9 (tag governance--v0.3.9, commit b42d035; marketplace d733bf9) rewrites the command as `{ CMD` + newline + `} 2>&1 | python3 …redact-secrets.py ; exit "${PIPESTATUS[0]:-${pipestatus[-2]}}"`, and it is pinned in `components.lock`. 0.3.9 supports bash and zsh only (a POSIX sh runs the command and the redactor, then fails at the `exit` with "Bad substitution", after the redacted output), so the managed `env` pins the Bash tool's shell, `CLAUDE_CODE_SHELL=/bin/bash` (the image's bash 5.3; `/bin/sh` here is busybox ash), instead of leaving it to auto-detection. The test's `"\n;"` branch now applies only to an older pin: with 0.3.9 it runs the full redaction check (exit 0, the value replaced by `<redacted:…>`); written, not yet run in a container. The staged guard's rewrite, run offline with the Mac's `/bin/bash` 3.2, exits 0 with the value redacted (docs/m4-test-rules.md, "Governance 0.3.9").
+- The live check: that the Bash tool then runs `/bin/bash` is documented behaviour, proved live only at Task 4.6 row G8 (it needs a signed-in Claude Code); row G8 is the live check of this fix.
+
+### Low findings the reviews of Task 4.4 left open
+
+The three reviews of Task 4.4 (slices S8 and S9 and the pinned terminal tools, 2026-11-18) passed with Low findings only. Five of them were test faults and were fixed in the tests (the relay probe now reads the whole reply; the one-child test leaves out the tmux server the gateway inherits; the tools test sets `SHELL`, reads `/proc/net/tcp6` and looks for `git-daemon` where git keeps it). Three were closed by S9 itself: egress's `BP_GATEWAY_ALLOW` names a service `workspace` that exists again, both `STACK_NAMES` lists name `workspace` again, and the exporter left the workspace container, so every process there is bp's (`tests/container/test_terminal.py::test_workspace_runs_one_child_under_the_gateway`) and no other uid shares ttyd's loopback port. One is closed by running the container files: their run is recorded in docs/m4-test-rules.md. These are the rest, left as they are (decided by the lane on 2026-11-18, pending the owner's review).
+
+- **A terminal nobody signed in to keeps `/healthz` at 503.** `home/bphome/lights.py` counts the Terminal light, which stays amber "not signed in" until `/login` in the terminal, so `/healthz` answers 503 and Docker calls `workspace` unhealthy for an owner who never uses the terminal. Recorded in docs/m4-test-rules.md ("12 lights, 11 in /healthz"). What would close it: leaving "not signed in" out of `/healthz`, as the Ollama light is.
+- **A Claude Code installed while the terminal runs is not checked.** `images/workspace/rootfs/opt/bp/services/workspace/data/check` and `run`: when the start finds no Claude Code, the terminal starts and the light says "not installed"; a later `docker compose up claude-install` gives bp a binary the start never hashed (the installer checks its own SHA-256). What would close it: the periodic check turning red ("restart workspace") when the start recorded "absent" and `current` now exists.
+- **No terminal without a download.** `compose.yaml`: `workspace` waits for `claude-install` to complete, so on a host whose download fails the terminal does not start and `docker compose up -d` may exit non-zero (not measured). It is the specification's order. What would close it: starting the terminal amber, "not installed".
+- **The check reads its state files without checking their owner and mode.** `data/check`, `read_small`: only the state directory is checked (bp's, 0700, not a link); bp and root alone can write in it. What would close it: an owner and mode check after each open.
+- **A token mismatch between bphome and the exporter shows on the band only.** `home/bphome/project.py` (`BAND_ENTRY`): the Project state light stays green and `/healthz` 200 while the band says "Refused" (a default S8 changed, recorded in docs/m4-test-rules.md, "Two entries"). What would close it: counting `project-band` when it is red with the token fix.
+- **The build checks most service files with `-x` alone.** `images/workspace/Dockerfile`: only project-state's `run` is checked as a regular file that is no link; a `data/check` that is a link to an executable would pass the build. Every such file comes from this repository.
+- **A stopped exporter's name may reach the host's resolver.** `home/bphome/project.py` (`EXPORTER`): bphome is also on `edge`, so while project-state is down the bare name might be answered by the host's resolver, and the band's bearer token sent there (not measured; the same class as the store probes, older than S8). What would close it: checking that the address is in network `work` before the header is sent.
+- **`BP_CHECK_REQUEST_TIMEOUT` accepts any float.** `images/workspace/rootfs/opt/bp/services/project-state/data/check`: `nan`, `inf`, 0 or a negative value make the check fail closed with a traceback instead of its one-line reason. Compose sets no value.
+- **The build-time fetcher leaves a partial file on a write error.** `build/fetch_verified.py`, `write_binary`: an `OSError` while writing is not a `FetchError`, and `dest.mkdir` follows a link. Build time only, in a throwaway layer.
+- **ttyd ships without its licence texts.** docs/base-images.md, "Not shipped: a licence text": the ttyd binary and the libraries built into it (libwebsockets 4.3.3, libuv, json-c, MbedTLS 2.28.5, zlib) carry no licence or notice file, and no CVE review of those libraries is recorded; MbedTLS 2.28 is past its end of support (ttyd runs without TLS). For the owner before a release.
+
+## Known limitations (Milestone 4: bp least privilege, slice S10)
+
+`bp` runs the terminal and so everything the agent starts. Task 4.5 gives it exactly its own group 7400, 7401 (read the installed Claude Code), 7108 (read the governance decisions) and 7014 (its secrets directory). [docs/m4-test-rules.md](docs/m4-test-rules.md) ("Slice S10") has the tests; the container tests are written and not yet run.
+
+**Whatever is in `/secrets/workspace` is the agent's to read and to print.**
+
+- File: `compose.yaml` (`workspace`, `/secrets/workspace`); `images/init/rootfs/opt/bp/etc/secret-dirs`, `shared-secrets`.
+- The limit: the directory is `bp`'s by design, so a token copied there can be read, printed or sent through egress by anything run in the terminal. Governance's secret-output guard (v0.3.9; its matching unchanged from v0.3.6, only its rewrite changed in v0.3.9) does not match that path (`docs/release-checklist.md`, row G4). In release one the directory is empty.
+- Why accepted: a token there is the agent's own, scoped to what the agent may do; nothing else is copied there.
+- What would close it: each token's scope test (`tests/container/test_workspace_privilege.py`, `test_workspace_tokens_are_scoped`), required with the row that adds it, keeps the damage to that scope; a guard rule for the path would stop the printing.
+
+**The home app reads files `bp` writes.**
+
+- File: `compose.yaml` (`bphome`, `group_add` 7400, `approval-requests` read-only); `home/bphome/approvals.py`.
+- The limit: through group 7400 the home app reads every request the agent writes, so their content is untrusted input to the home app (lane 5's parser bounds sizes, counts and nesting; SECURITY.md, Task 5.2). Group 7400 reaches nothing else in bphome's container (`test_bp_cannot_read_other_service_secrets` sweeps it).
+- Why accepted: the admin has to see the requests to decide them; read-only, and the decision is written by the home app alone.
+- What would close it: nothing planned beyond the parser's limits.
+
+**`bp` can fill the requests volume.**
+
+- File: `compose.yaml` (`approval-requests`, read-write in `workspace`).
+- The limit: no quota: the agent can write requests until the Docker disk is full, and every open approvals page lists the directory (bounded per listing, Task 5.2).
+- Why accepted: the same agent can already fill `/work`; one user per install.
+- What would close it: a size-limited volume or a quota per volume.
+
+**init's healthcheck reads past an ACL marker.** (Review 45-s10-c1, Low, unconfirmed.)
+
+- File: `images/init/rootfs/opt/bp/bin/healthcheck` (the secret directories' check, and the older file check at line 77, which uses the same pattern).
+- The limit: the mode is compared after the trailing `+` (an ACL) is cut off, so a directory with an ACL that grants other users access would pass as `drwxr-x---`; the directory's owner is not compared either.
+- Why accepted: only init writes the secrets volume, and nothing in the stack sets ACLs.
+- What would close it: failing on a trailing `+` and comparing the owner with 7000, in both checks.
+
+## Known limitations (Milestone 4: the install gate, Task 4.9)
+
+governance--v0.3.9's install gate (unchanged since v0.3.8) runs before every Bash call in the terminal (`/opt/bp/guards/install_gate_guard.py` through `bp-guard-run`, policy in `/opt/bp/etc/install-gate`). Only `pip install --no-deps --only-binary=:all: NAME==VERSION ...` passes on its own, for packages in the registry, at least 14 days old and on the shipped lock or allow-list, both empty in release one; every other command that mentions an install tool, and every command the gate cannot read plainly, is refused and sent to the home app's approver. pip and npm are not in the image (spec open call N9, option b, decided on 2026-11-19 pending the owner's review). [docs/m4-test-rules.md](docs/m4-test-rules.md) ("Step 3 done") has the tests; the container tests are written and not yet run.
+
+**An approval passes the identical command for up to eight minutes.**
+
+- File: governance's `guards/install_gate_guard.py` (`ask_approver`), `/usr/local/governance-lib/governance-approver.env`.
+- The limit: once the owner approves a request in the home app, the same command bytes from the same directory in the same session pass, as often as they are run, until the request expires (at most 480 s). The files the command reads (a requirements file, `package.json`) may change in that time; the approver's summary says so.
+- Why accepted: the approval names the exact command, and the gate has 20 s, which is too short for a person.
+- What would close it: a one-use approval, in governance.
+
+**The gate reads the command text, not the session.**
+
+- File: governance's `guards/install_gate_guard.py` (its docstring, "LIMITS").
+- The limit: exported variables, `pip.conf` and `.npmrc` can name another index, and an install hidden in a script file or an alias is not seen. A command that names no install tool and reads plainly gets no decision.
+- Why accepted: egress is the boundary: the workspace reaches `pypi.org` (lookups) and no package download host (`files.pythonhosted.org` and `registry.npmjs.org` are not listed), and the image ships no installer.
+- What would close it: nothing in the gate; the egress list is what holds.
+
+**The gate's log is `bp`'s file.**
+
+- File: `images/workspace/rootfs/opt/bp/etc/install-gate/config` (`LOG=/data/claude/governance/logs/install-gate.log`).
+- The limit: the registry misses and approver outcomes are written by the terminal's own account, which can edit or delete them.
+- Why accepted: the gate runs as `bp`, so any file it can append to, `bp` can change; the approval requests in `/data/approvals/requests` are `bp`'s too.
+- What would close it: shipping the log to a store `bp` cannot write.
+
 ## Backup and restore (Task 8.2)
 
 The commands are in [docs/backup.md](docs/backup.md). The choices behind these entries were made on 2026-11-18 and are pending the owner's review (`docs/plan.md`, the note under Task 8.2). Each entry says what the limit is, where it lives, why it is accepted and what would close it.
@@ -256,6 +368,16 @@ The review passed. These Low findings stay open:
 - **Low (tests).** The container test checks the source and restored `dlq.sqlite` only for other-bits (`& 0o007`), not for group write (`& 0o027`). The unit test does check `0o027`.
 - **Low (tests).** The status test lets the two "N s ago" readings differ by up to 5 s, so a real disagreement of 5 s or less between the page and `bp status` would pass.
 - **Unconfirmed.** The test harness renders the compose config without `--profile tools` when it sets explicit subnets. A network that only a tools-profile service used would get an address from Docker's default pools. No such network exists today.
+
+### From the review of Task 8.2's merge of train 1
+
+- **Fixed (High): a backup of `work` could not be restored.** The terminal writes `/work` as 7400:7400, and the root has no setgid bit, so most of `work` has group 7400. `restore-workspace` (7400:7300) had only the tools' group 7020 besides its own, and a restore gives an entry back only a group it is in (`lib/bpbackup/files.py`, `restorable_groups`), so phase one refused the first such member. It now also has 7400, bp's own group, which is no secret group. `tests/unit/test_backup_compose.py` (`restore_group_violations`, with two mutants) requires every restore of a files row to hold the group of every writer of its volume; the container round trip seeds files and a folder as the terminal and checks their group after the restore.
+- **Limit: a file in `work` in bp's other groups is refused by the restore.**
+  - File: `compose.yaml` (`restore-workspace`), `images/init/rootfs/opt/bp/lib/bpbackup/files.py` (`restorable_groups`).
+  - The limit: bp also has 7401 (claude-install's, to read Claude Code), 7108 (the home app's, to read the decisions) and 7014 (its secrets directory). A file bp moves to one of them with `chgrp` is saved, but the restore refuses the archive's `work` part and writes nothing.
+  - Why accepted: giving `restore-workspace` those groups would let it read the installed Claude Code, the governance decisions and bp's secrets; the failure is loud, names the file and its group, and nothing is written.
+  - What would close it: a restore that maps such a group to 7400 and says so, or a backup that refuses the file at backup time.
+- **Low (docs).** `docs/backup.md` now lists what a restore loses with `claude-config` and `workspace-home`, which are not saved: the sign-in, history and per-project memory of Claude Code, and `~/.gitconfig`, SSH keys, git credential helpers and shell history.
 
 ## Upgrades (Task 8.1)
 

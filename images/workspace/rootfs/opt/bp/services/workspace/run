@@ -1,0 +1,88 @@
+#!/bin/sh
+# workspace: the browser terminal (Task 4.4, Milestone 4 slice S9), started (and restarted) by
+# stack-gateway, the container's entrypoint (plan Revision 8). The gateway relays :8180 to
+# ttyd on 127.0.0.1:7681 for front (Caddy relays exactly /terminal/ws to it, after the login
+# gate and an exact Origin check) and bphome (the light), and answers health on :8099 from
+# data/check. As bp (uid 7400), with no network of its own but agent (egress, front, bphome):
+#   1. refuse any uid or gid but bp's;
+#   2. data/check --start: the Claude Code the terminal runs is the release
+#      /opt/bp/etc/claude-code.lock pins (current link, size, SHA-256); a wrong one stops the
+#      terminal; none at all (a test stack, which scales claude-install to 0) does not;
+#   3. bp-claude-seed, then bp-claude-plugins (skipped without Claude Code); a failure of
+#      either is the light's amber reason, with the program's stderr line, and the terminal
+#      still starts: the user can see and repair it from there;
+#   4. exec ttyd with a constant argv and a fixed environment (env -i): bp's passwd shell is
+#      nologin, so SHELL is set (docs/base-images.md, "ttyd (Task 4.4)"). Never -I, -a, -c,
+#      -t: nothing a client or a variable sends can choose the page, the command or its
+#      arguments. -O is ttyd's own, weaker origin check; Caddy's exact one is the rule.
+# What each step found is written to STATE, made fresh at every start (bp's, 0700), for
+# data/check, which turns it into the light. A step that stops the terminal does not exit:
+# the gateway would show its own "not running" line and lose this one, so the script records
+# the reason and waits, and the check shows it red (the gateway restarts nothing while its
+# child runs). docker compose restart workspace starts it again.
+# Constants: nothing below reads a variable of the environment the gateway passes on.
+
+BP_UID=7400
+BP_GID=7400
+STATE=/tmp/bp-workspace
+CHECK=/opt/bp/services/workspace/data/check
+SEED=/opt/bp/libexec/bp-claude-seed
+PLUGINS=/opt/bp/libexec/bp-claude-plugins
+TTYD=/opt/bp/libexec/ttyd
+WORK=/work
+
+say() {
+	printf 'workspace: %s\n' "$1" >&2
+}
+
+hold() {
+	say "$1; the terminal does not start"
+	printf '%s\n' "$1" >"$STATE/stopped" 2>/dev/null
+	while :; do
+		sleep 3600
+	done
+}
+
+# step NAME PROGRAM: run one start program with a constant environment; record "ok" or
+# "failed: <its first stderr line>" in STATE/NAME, and pass both streams to the log.
+step() {
+	/usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 "$2" </dev/null \
+		>"$STATE/$1.out" 2>"$STATE/$1.err"
+	code=$?
+	cat "$STATE/$1.out" "$STATE/$1.err" >&2
+	if [ "$code" -eq 0 ]; then
+		printf 'ok\n' >"$STATE/$1"
+	else
+		line=$(sed -n '/[^[:space:]]/{p;q;}' "$STATE/$1.err")
+		printf 'failed: %s\n' "${line:-exited with code $code}" >"$STATE/$1"
+	fi
+}
+
+if [ "$(id -u)" != "$BP_UID" ] || [ "$(id -g)" != "$BP_GID" ]; then
+	hold "runs as uid $(id -u) gid $(id -g), not bp ($BP_UID:$BP_GID)"
+fi
+umask 077
+rm -rf "$STATE" && mkdir -m 0700 "$STATE" || hold "cannot make $STATE"
+printf 'starting\n' >"$STATE/phase"
+
+line=$("$CHECK" --start 2>&1)
+claude=$?
+printf '%s\n' "$line" >&2
+case $claude in
+	0 | 2) ;;
+	*) hold "${line#workspace: }" ;;
+esac
+
+step seed "$SEED"
+if [ "$claude" -eq 0 ]; then
+	step plugins "$PLUGINS"
+else
+	printf 'skipped: Claude Code is not installed\n' >"$STATE/plugins"
+fi
+
+cd "$WORK" || hold "cannot enter $WORK"
+printf 'ready\n' >"$STATE/phase"
+umask 022
+exec /usr/bin/env -i HOME=/home/bp CLAUDE_CONFIG_DIR=/data/claude \
+	PATH=/usr/local/bin:/usr/bin:/bin TERM=xterm-256color LANG=C.UTF-8 SHELL=/bin/bash \
+	"$TTYD" -i 127.0.0.1 -p 7681 -b /terminal -W -O -m 2 -w "$WORK" tmux new -A -s main

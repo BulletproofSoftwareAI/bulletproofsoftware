@@ -44,7 +44,7 @@ FIXTURES = REPO_ROOT / "compose.egress-fixtures.yaml"
 ALLOW = REPO_ROOT / "images" / "python-services" / "rootfs" / "opt" / "bp" / "etc" / "egress" / "allow"
 LIST_IN_IMAGE = "/opt/bp/etc/egress/allow"
 REFUSAL_MARK = "bp-egress: refused"
-OK = "egress: ok: 5 names on port 443; other methods and unlisted names refused"
+OK = "egress: ok: 6 names on port 443; other methods and unlisted names refused"
 LISTED = "api.anthropic.com"
 UNLISTED = "unlisted.egress-fixture.test"
 # A fixture marker standing for a credential a client might send; it is no credential.
@@ -365,7 +365,7 @@ def test_existing_containers_gained_no_route_to_egress(stack):
              "except OSError:\n"
              "    print('no answer')\n")
     # Milestone 2's containers off edge too (the merge of main into the M4 head).
-    for container in ("event-router", "a2a-gateway", "workspace", "runtime-security",
+    for container in ("event-router", "a2a-gateway", "project-state", "runtime-security",
                       "metrics-engine", "compliance", "docs-portal", "memory", "memory-dashboard"):
         proc = stack.exec(container, ["/usr/bin/python3", "-I", "-c", probe])
         assert (proc.returncode, proc.stdout.strip()) == (0, "no answer"), (container, proc)

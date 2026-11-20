@@ -81,7 +81,9 @@ STACK_NAMES = frozenset({"init", "pre-init", "firststart", "postgres", "qdrant",
                          "docs-portal", "memory", "memory-setup", "memory-dashboard",
                          "ollama-relay", "bphome", "workspace", "front",
                          # Milestone 4's (the merge of main 9c6f52f into the M4 head).
-                         "egress", "claude-install"})
+                         "egress", "claude-install",
+                         # Task 4.4's (slice S8): the exporter's own container.
+                         "project-state"})
 ROUTES = frozenset({("GET", "/api/tags"), ("GET", "/api/version"), ("POST", "/api/show"),
                     ("POST", "/api/embed"), ("POST", "/api/embeddings"),
                     ("POST", "/api/generate")})

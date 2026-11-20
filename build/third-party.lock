@@ -1,8 +1,10 @@
-# third-party.lock: the third-party release archives the role images download at build time.
+# third-party.lock: the third-party release archives (and one release binary, ttyd) the role
+# images download at build time.
 #
 # build/fetch_verified.py reads this file inside a Dockerfile builder stage: it downloads the
 # archives for "noarch" (when listed) and for the build's TARGETARCH, refuses any whose SHA-256
-# differs from the value here, and only then extracts them. Nothing is piped to a shell.
+# differs from the value here, and only then extracts them (ttyd: writes the one file).
+# Nothing is piped to a shell and nothing downloaded is run by the fetcher.
 #
 # Every entry obeys the 14-day cooldown (docs/base-images.md, "Third-party tools"): `published`
 # is the GitHub release date, and `rule` is "cooled" (published on or before 14 days before
@@ -84,6 +86,64 @@ source = "https://www.npmjs.com/package/@ibm/plex-sans-condensed/v/1.1.0"
 [plex-sans-condensed.files.noarch]
 url = "https://registry.npmjs.org/@ibm/plex-sans-condensed/-/plex-sans-condensed-1.1.0.tgz"
 sha256 = "2ebf09d0b32873692b14d34b6d7665c20c1ab8193d2f7e2fa290b0272a4f8868"
+
+# The terminal server (Task 4.4; spec M4 open call N12, option b): ttyd. Wolfi packages none
+# (`apk add --simulate ttyd` on the pinned base, 2026-11-18: "no such package"), so the image
+# takes the project's own static release binary, one bare file per machine (not an archive:
+# fetch_verified.py writes it as /opt/bp/libexec/ttyd, 0755, in the workspace image's builder
+# stage "ttyd"). published: the GitHub release's published_at, 2024-03-30T03:18:34Z; 1.7.7 is
+# still the project's latest release on 2026-11-18. The SHA-256 values were computed on
+# 2026-11-18 from the downloaded binaries and are equal to the lines for these two files in the
+# release's own SHA256SUMS asset. Measured facts: docs/base-images.md, "ttyd (Task 4.4)".
+[ttyd]
+version = "1.7.7"
+published = "2024-03-30"
+pinned = "2026-11-18"
+rule = "cooled"
+license = "MIT"
+source = "https://github.com/tsl0922/ttyd/releases/tag/1.7.7"
+
+[ttyd.files.amd64]
+url = "https://github.com/tsl0922/ttyd/releases/download/1.7.7/ttyd.x86_64"
+sha256 = "8a217c968aba172e0dbf3f34447218dc015bc4d5e59bf51db2f2cd12b7be4f55"
+
+[ttyd.files.arm64]
+url = "https://github.com/tsl0922/ttyd/releases/download/1.7.7/ttyd.aarch64"
+sha256 = "b38acadd89d1d396a0f5649aa52c539edbad07f4bc7348b27b4f4b7219dd4165"
+
+# The Terminal page's screen (Task 4.4): xterm.js and its fit addon, MIT, the files
+# lib/xterm.js, css/xterm.css and lib/addon-fit.js used unmodified from the npm registry
+# tarballs, in the home app's static folder (the page never comes from the workspace container).
+# Each is the newest version on 2026-11-18 that is not a pre-release (the registry's `latest`;
+# the newer ones are 6.1.0-beta.* and 0.12.0-beta.*). published: the registry's time for the
+# version (6.0.0: 2025-12-22T13:50:12Z; 0.11.0: 2025-12-22T13:50:25Z; the two were published
+# together). The SHA-256 values were computed on 2026-11-18 from the downloaded tarballs, after
+# checking each against the sha512 integrity value the registry publishes for it. One archive
+# serves every architecture, so each entry lists a noarch file only.
+
+[xterm]
+version = "6.0.0"
+published = "2025-12-22"
+pinned = "2026-11-18"
+rule = "cooled"
+license = "MIT"
+source = "https://www.npmjs.com/package/@xterm/xterm/v/6.0.0"
+
+[xterm.files.noarch]
+url = "https://registry.npmjs.org/@xterm/xterm/-/xterm-6.0.0.tgz"
+sha256 = "908e66e04af6c8dc6b00dd3b54de088e2e81e5ed866284fd6c2fb3c2d1c7a3f6"
+
+[xterm-addon-fit]
+version = "0.11.0"
+published = "2025-12-22"
+pinned = "2026-11-18"
+rule = "cooled"
+license = "MIT"
+source = "https://www.npmjs.com/package/@xterm/addon-fit/v/0.11.0"
+
+[xterm-addon-fit.files.noarch]
+url = "https://registry.npmjs.org/@xterm/addon-fit/-/addon-fit-0.11.0.tgz"
+sha256 = "26003b4517a132b64e4ff228fd88a5fda3fff5e606c76093f6dcff772e9ecec0"
 
 # better-sqlite3's prebuilt native binding (Task 2.2, conductor's ruling 2026-11-17), for
 # memory's proof engine: the addon's own release asset for Node ABI 147 (node-v147) on glibc
