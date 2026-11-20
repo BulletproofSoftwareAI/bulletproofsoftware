@@ -105,6 +105,10 @@ PROGRAMS: dict[str, object] = {
     f"{WORKSPACE}/services/workspace/data/check": NO_CREDENTIAL,
     f"{WORKSPACE}/libexec/bp-claude-seed": NO_CREDENTIAL,
     "home/bphome/static/terminal.js": NO_CREDENTIAL,
+    # Task 4.5 (the merge of 13f9acf into it): the approvals code of the home app and its page
+    # script read no credential (the requests and decisions are files, not secrets).
+    "home/bphome/approvals.py": NO_CREDENTIAL,
+    "home/bphome/static/approvals.js": NO_CREDENTIAL,
     # Every other program of the walk below (whole-branch review 2, finding 4): classified too, so a new
     # program fails here until someone says how it keeps the variables out.
     "home/bphome/__init__.py": NO_CREDENTIAL,
@@ -161,8 +165,8 @@ PROGRAMS: dict[str, object] = {
                     "30-memory-postgres", "90-process-knowledge-collection")
        for kind in ("sh", "check")},
     **{f"{INIT}/lib/firststart/{step}.sh": via(f"{INIT}/bin/init", "an init step")
-       for step in ("00-volume-check", "10-secrets", "15-prefixed-secrets", "20-shared-secrets",
-                    "30-qdrant-token")},
+       for step in ("00-volume-check", "10-secrets", "12-secret-dirs", "15-prefixed-secrets",
+                    "20-shared-secrets", "30-qdrant-token")},
     f"{INIT}/lib/run-bounded": NO_CREDENTIAL,
     f"{INIT}/lib/secret": LOCAL,
     f"{INIT}/lib/secretfile.py": LOCAL,

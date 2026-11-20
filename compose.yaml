@@ -98,7 +98,7 @@ services:
     # chgrp each secret to its service.
     user: "7000:7000"
     group_add: ["7001", "7002", "7003", "7004", "7005", "7006", "7007", "7008", "7009", "7010",
-                "7011", "7012", "7013", "7015", "7017"]
+                "7011", "7012", "7013", "7014", "7015", "7017"]
     # init touches no service over the network: it generates the secrets the
     # stores read, so it ends before they start. The steps that talk to a store
     # run in firststart, below.
@@ -126,6 +126,7 @@ services:
       - {type: volume, source: claude-config, target: /mnt/volumes/claude-config, read_only: true}
       - {type: volume, source: workspace-home, target: /mnt/volumes/workspace-home, read_only: true}
       - {type: volume, source: approval-decisions, target: /mnt/volumes/approval-decisions, read_only: true}
+      - {type: volume, source: approval-requests, target: /mnt/volumes/approval-requests, read_only: true}
 
   # firststart (Task 2.1): the second one-shot, on the init image. `init stores`
   # runs each store step (/opt/bp/lib/firststart-stores/NN-<name>.sh) once and
@@ -614,7 +615,10 @@ services:
     # memory-dashboard's read-only token (Task 2.2, M11, the Memory panel), and its own
     # session key (Task 3.2), nothing else. The collector reads them for the lights, the
     # band and the panels; the page never carries them (tests/container/test_home.py).
-    group_add: ["7005"]
+    # 7400 is no secret group: bp's, through which the home app reads the governance
+    # hook's 0640 requests (approval-requests, below; Task 4.5), and nothing else here
+    # carries it.
+    group_add: ["7005", "7400"]
     environment: {BP_SERVICE: bphome, BP_GATEWAY_FORWARD: "8180:8001", BP_GATEWAY_ALLOW: "front"}
     # The first-start light (plan Revision 8, step A) and the setup gate (Task 3.1) read
     # the store steps' markers that firststart writes: the second mount is that one
@@ -632,12 +636,15 @@ services:
     # /data/approvals/decisions, root 7108:7108 mode 0750 (volume-owners); each decision
     # file is 0640. The governance hook in the workspace reads it read-only through group
     # 7108 and accepts only a file this uid owns (bphome/approvals.py). Nothing else is
-    # written to it.
+    # written to it. approval-requests (Task 4.5): the requests the hook writes as bp,
+    # /data/approvals/requests, 7400:7400 0750, each file 0640 with group 7400; read-only here,
+    # through group_add 7400.
     volumes:
       - {type: volume, source: secrets, target: /secrets/bphome, read_only: true, volume: {subpath: bphome}}
       - {type: volume, source: state, target: /state/firststart, read_only: true, volume: {subpath: firststart}}
       - {type: volume, source: bphome-data, target: /data/bphome}
       - {type: volume, source: approval-decisions, target: /data/approvals/decisions}
+      - {type: volume, source: approval-requests, target: /data/approvals/requests, read_only: true}
     # internal: the stores and the service gateways the lights probe, and front, which the
     # front light asks. work: the project-state exporter's container, project-state, and
     # nothing else (plan Revision 6, call 19). edge (Task 3.3, Milestone 3 spec 2.5): the one network
@@ -752,18 +759,29 @@ services:
   # nothing else (the page, its script and xterm.js are the home app's own files), and bphome
   # reads :8099 for the light "Terminal". The gateway's three settings are the whole
   # environment: HOME, CLAUDE_CONFIG_DIR, PATH, TERM, LANG and SHELL are the run script's
-  # constants. No secrets directory and no secret group: 7401 is claude-install's group, so bp
-  # can read the installed Claude Code and write none of it. /work read-write (bp owns it;
-  # project-state reads it); claude-config (/data/claude, Claude Code's own directory, the
-  # sign-in included) and workspace-home (/home/bp) are bp's alone, 7400:7400 0700
-  # (volume-owners). agent is its only network: egress, its one way out, and front and
-  # bphome, which reach it. It waits for init and for claude-install to complete.
+  # constants. Its groups (Task 4.5, bp least privilege): 7401, claude-install's, so bp can
+  # read the installed Claude Code and write none of it; 7108, the home app's, so bp can read
+  # the 0640 governance decisions, mounted read-only, and nothing else of the home app's (its
+  # data is 0700 and not mounted here); 7014, its own secret group, for /secrets/workspace,
+  # its one secrets directory, read-only by subpath (spec M4 open call N13, option a), where
+  # bp's scoped tokens go as their components ship them (none in release one: it is empty;
+  # docs/m4-test-rules.md, slice S10). No token is copied into /home/bp. /work read-write (bp
+  # owns it; project-state reads it); claude-config (/data/claude, Claude Code's own
+  # directory, the sign-in included) and workspace-home (/home/bp) are bp's alone, 7400:7400
+  # 0700 (volume-owners). The approvals (Tasks 5.2 and 4.5): governance's hook, as bp, writes
+  # its requests to /data/approvals/requests (approval-requests, bp's, 7400:7400 0750; bphome
+  # reads it) and reads the decisions the home app writes from /data/approvals/decisions,
+  # read-only (approval-decisions, 7108:7108 0750); the hook counts a decision only from a
+  # directory and a file bp cannot write. Which backend the hook uses is the image's
+  # root-owned /usr/local/governance-lib/governance-approver.env, never a variable. agent is
+  # its only network: egress, its one way out, and front and bphome, which reach it. It waits
+  # for init and for claude-install to complete.
   workspace:
     <<: *hardening
     image: ${BP_WORKSPACE_IMAGE:?use --env-file images.lock for a release or --env-file dev.env for a local build}
     container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-workspace
     user: "7400:7400"
-    group_add: ["7401"]
+    group_add: ["7401", "7108", "7014"]
     init: true
     tmpfs:
       - /tmp
@@ -773,6 +791,9 @@ services:
       - {type: volume, source: claude-code, target: /opt/claude-code, read_only: true}
       - {type: volume, source: claude-config, target: /data/claude}
       - {type: volume, source: workspace-home, target: /home/bp}
+      - {type: volume, source: secrets, target: /secrets/workspace, read_only: true, volume: {subpath: workspace}}
+      - {type: volume, source: approval-requests, target: /data/approvals/requests}
+      - {type: volume, source: approval-decisions, target: /data/approvals/decisions, read_only: true}
     networks: [agent]
     depends_on:
       <<: *after-init
@@ -868,3 +889,6 @@ volumes:
   workspace-home: {}
   # The governance approvals decided in the home app (Task 5.2). Written by bphome only.
   approval-decisions: {}
+  # The governance approval requests (Task 4.5): written by bp in workspace only (7400:7400
+  # 0750, volume-owners); bphome reads them.
+  approval-requests: {}

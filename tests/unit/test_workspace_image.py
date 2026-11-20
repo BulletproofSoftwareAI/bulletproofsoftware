@@ -278,3 +278,72 @@ def test_the_build_checks_every_service_directory():
     services = IMAGE / "rootfs" / "opt" / "bp" / "services"
     assert sorted(p.name for p in services.iterdir()) == ["project-state", "workspace"]
     assert "ADD" not in [w for w, _ in instructions()]
+
+
+# --- Task 4.5 (M4 slice S10): the approver config and the approvals mount points ------------
+
+APPROVER = IMAGE / "rootfs" / "usr" / "local" / "governance-lib" / "governance-approver.env"
+# Lane 5's interface, CORRECTION section: the four lines, exactly. governance 0.3.7's
+# guards/web_approval.py reads this root-owned file and nothing else when it exists
+# (config_source): the backend, the approvals directory (required, never a variable), the one
+# accepted decision owner (the home app, 7108) and the group a request file must carry to be
+# written 0640 (bp's, 7400, which bphome reads through its group_add).
+APPROVER_LINES = (b"GOVERNANCE_APPROVER=web\n"
+                  b"GOVERNANCE_WEB_APPROVAL_DIR=/data/approvals\n"
+                  b"GOVERNANCE_WEB_APPROVER_UIDS=7108\n"
+                  b"GOVERNANCE_WEB_APPROVER_GID=7400\n")
+
+
+def test_the_approver_config_is_exactly_lane_5s_four_lines():
+    assert APPROVER.read_bytes() == APPROVER_LINES
+    assert not APPROVER.is_symlink() and not os.access(APPROVER, os.X_OK)
+    # The only file of its directory in the repo, so the build's "only this file" check holds.
+    assert sorted(p.name for p in APPROVER.parent.iterdir()) == ["governance-approver.env"]
+
+
+def test_the_build_makes_the_approver_config_root_s_and_checks_it():
+    """Root 0644 in a root 0755 directory, every directory up to / root's 0755 and no link (the
+    hook refuses the file otherwise and the gate fails closed), the directory holds this one
+    file, and its bytes are the four lines (the build compares them), so an image whose hook
+    would read another backend, directory or approver cannot be built."""
+    steps = [r for r in runs() if "governance-approver.env" in r]
+    assert len(steps) == 1, steps
+    step = steps[0]
+    for needle in ("set -eu;", "chown 0:0 /usr/local/governance-lib", "chmod 0755 /usr/local/governance-lib",
+                   "chmod 0644", "for p in / /usr /usr/local /usr/local/governance-lib; do",
+                   '"0:0:755"', '"0:0:644"', '[ ! -L "$p" ]', '[ ! -L "$f" ]',
+                   '[ "$(ls -A /usr/local/governance-lib)" = governance-approver.env ]',
+                   "cmp -s", "exit 1"):
+        assert needle in step, needle
+    for line in APPROVER_LINES.decode().splitlines():
+        assert line in step, line
+    # After the image's rootfs is copied, and before the ownership check at the end.
+    final = final_stage()
+    at = next(i for i, (w, r) in enumerate(final) if w == "RUN" and "governance-approver.env" in r)
+    rootfs = next(i for i, (w, r) in enumerate(final) if w == "COPY" and r == "rootfs/ /")
+    owner = next(i for i, (w, r) in enumerate(final) if w == "RUN" and "writable by" in r)
+    assert rootfs < at < owner
+
+
+def test_the_ownership_check_covers_bp_s_added_groups():
+    """Since Task 4.5 bp also holds 7108 (the decisions) and 7014 (its secret group): nothing
+    under /opt/bp, /usr or /etc/claude-code may be writable through either group, so neither
+    the approver config nor any program is bp's to change."""
+    owner = next(r for r in runs() if "writable by" in r)
+    for gid in ("7108", "7014"):
+        assert gid in owner, gid
+    assert "for gid in 7108 7014; do" in owner
+    assert "/usr/local/governance-lib" not in owner  # /usr covers it, -xdev included
+
+
+def test_the_approvals_mount_points():
+    """/data/approvals root 0755 (bp cannot add a sibling of requests/ or decisions/), and the
+    requests volume's mount point with its volume-owners row, 7400:7400 0750, so a fresh
+    approval-requests volume gets it whichever container mounts it first. The decisions' mount
+    point is the home app's image's (images/python-services/Dockerfile, Task 5.2)."""
+    text = re.sub(r"\\\n", " ", dockerfile())
+    assert "install -d -o 0 -g 0 -m 0755 /data/approvals " in text
+    assert "install -d -o 7400 -g 7400 -m 0750 /data/approvals/requests" in text
+    made = next(i for i, r in enumerate(runs()) if "/data/approvals/requests" in r)
+    searched = next(i for i, r in enumerate(runs()) if "for top in /home /root /data /work" in r)
+    assert made < searched
