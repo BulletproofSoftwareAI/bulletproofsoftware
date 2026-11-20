@@ -716,7 +716,9 @@ def caddy_docs_prefix(caddyfile: str) -> str | None:
     """The prefix the Caddyfile's docs-portal route strips before its relay; None unless the
     route strips exactly one prefix, that is the one its own path matcher names, and the strip
     is the statement right before the relay to docs-portal:8180 (PR 67 review 1, Low 2: the
-    base path depends on that order)."""
+    base path depends on that order). Every `reverse_proxy` in the route counts, at any depth
+    and with or without a `{` block, so that relay must be the route's only one (PR 67
+    review 2, Low 3)."""
     route = re.search(r"^\t\t@docs_portal path (\S+)\n\t\troute @docs_portal \{\n(.*?)^\t\t\}$",
                       caddyfile, re.M | re.S)
     if not route:
@@ -724,7 +726,7 @@ def caddy_docs_prefix(caddyfile: str) -> str | None:
     strips = re.findall(r"^\t\t\turi strip_prefix (\S+)$", route.group(2), re.M)
     if len(strips) != 1 or route.group(1) != f"{strips[0]}/*":
         return None
-    relays = re.findall(r"^\t\t\treverse_proxy (\S+) \{$", route.group(2), re.M)
+    relays = re.findall(r"^\t+reverse_proxy (\S+)", route.group(2), re.M)
     if relays != ["docs-portal:8180"] or not re.search(
             rf"^\t\t\turi strip_prefix {re.escape(strips[0])}\n\t\t\treverse_proxy docs-portal:8180 \{{$",
             route.group(2), re.M):
@@ -858,6 +860,14 @@ MUTANTS = {
     "caddy-other-upstream": ("caddyfile", lambda t: t.replace(
         "\t\t\treverse_proxy docs-portal:8180 {\n", "\t\t\treverse_proxy other:8180 {\n"),
         "the Caddyfile's docs-portal route strips None"),
+    # PR 67 review 2, Low 3: a second relay with no `{` block, after the strip and the relay
+    # to docs-portal:8180, so the strip still sits right before that relay; only the count of
+    # every reverse_proxy in the route names it.
+    "caddy-second-blockless-relay": ("caddyfile", lambda t: t.replace(
+        "\t\t\treverse_proxy docs-portal:8180 {\n\t\t\t\theader_up -Cookie\n\t\t\t}\n",
+        "\t\t\treverse_proxy docs-portal:8180 {\n\t\t\t\theader_up -Cookie\n\t\t\t}\n"
+        "\t\t\treverse_proxy other:80\n"),
+        "the Caddyfile's docs-portal route strips None"),
 }
 
 
@@ -866,7 +876,8 @@ def test_the_base_path_rule_fails_on_each_mutant(run_launcher_text, name):
     """Each mutant of the launcher or the Caddyfile breaks the rule, and the rule names it:
     a constant that is not the prefix, the variable left unset or taken from the start
     environment (setdefault, a read with a fallback), set only after the app read it at
-    import, or a Caddyfile whose docs-portal route strips another prefix. For every launcher
+    import, or a Caddyfile whose docs-portal route strips another prefix, strips after its
+    relay, relays to another upstream or relays a second time. For every launcher
     mutant the failure is the behaviour, not only the text: the app saw another value."""
     where, mutate, needle = MUTANTS[name]
     launcher, caddyfile = SERVE.read_text(), CADDYFILE.read_text()
