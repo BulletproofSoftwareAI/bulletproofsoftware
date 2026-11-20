@@ -734,8 +734,8 @@ def test_only_the_relay_is_reached_directly_and_everything_else_through_egress(s
                                                                              monkeypatch):
     """With the managed env's proxy variables as the whole environment, urllib's own
     ProxyHandler (the default handler validation-gate's judge_urlopen keeps) sends the judge's
-    URL, the seed's http://ollama-relay:8180/api/generate, directly, and every other http or
-    https URL to egress. A control without NO_PROXY sends the relay through egress too (where
+    URL, the seed's http://ollama-relay:8180/api/generate, and the relay's subdomains directly,
+    and every other http or https URL to egress. A control without NO_PROXY sends the relay through egress too (where
     the proxy would answer 405), so the check is not vacuous."""
     env = {k: v for k, v in settings["env"].items() if k.lower().endswith("_proxy")}
     assert set(env) == {"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY",
@@ -756,6 +756,10 @@ def test_only_the_relay_is_reached_directly_and_everything_else_through_egress(s
     egress = urllib.parse.urlsplit(PROXY).netloc
     assert route(env, "http://ollama-relay:8180/api/generate") == "direct"
     assert route(env, "http://ollama-relay:8180/api/tags") == "direct"
+    # NO_PROXY is a domain suffix (urllib's proxy_bypass_environment, as curl and Node read
+    # it): a subdomain of the relay's name goes direct too (observed). It opens no route: the
+    # terminal's only network, agent, is internal.
+    assert route(env, "http://x.ollama-relay:8180/") == "direct"
     for url in ("https://api.anthropic.com/v1/messages", "http://bphome:8180/",
                 "http://memory:8180/", "http://ollama-relay.example:8180/api/generate",
                 "http://x-ollama-relay:8180/", "http://host.docker.internal:11434/api/tags",

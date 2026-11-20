@@ -2723,7 +2723,8 @@ Nothing stopped the work: the config can name `http://ollama-relay:8180`.
   name resolves to (`ollama-relay`, `Relay.target`, `STACK_NAMES`, which already names every
   `agent` member). `ollama-relay`'s `ALLOW` constant and its log and light line name workspace.
 - The managed `env` gains `NO_PROXY` and `no_proxy`, both exactly `ollama-relay`, so the judge
-  (and only requests to that name) go direct rather than to egress. Measured offline with the
+  (and only requests to `ollama-relay` and its subdomains: urllib, curl and Node read a
+  `NO_PROXY` entry as a domain suffix, pinned by the routing test) go direct rather than to egress. Measured offline with the
   staged gate and the seeded config (a loopback stub standing for the relay, `NO_PROXY` set to it,
   `http_proxy` a dead port): `backend ollama, verdict PASS`, the stub saw `GET /api/tags` and
   `POST /api/generate` with model `gemma4:26b`; the control without `NO_PROXY` got `backend null`,
@@ -2783,3 +2784,20 @@ Nothing stopped the work: the config can name `http://ollama-relay:8180`.
 - Not checked here: Claude Code passing the managed `env` to plugin hooks is the repository's
   existing assumption (S6, `HOOK_ENV`), proved live only at Task 4.6; the container test is not
   run.
+
+### Review round 1 (`review-judge-r1`, PASS, 4 Low), fixed
+
+- Low 1: a bare `OSError` in the judge's step with nothing written yet named `settings.json`
+  (main()'s fallback). `run()` now raises `Refused("<judge file>: <strerror>; left as it is")`;
+  `test_a_write_error_in_the_judge_directory_names_the_judge_file` (a bp-owned 0500 directory)
+  fails on the old code (mutant killed).
+- Low 2: `NO_PROXY` covers `ollama-relay` and its subdomains (a domain suffix to urllib, curl
+  and Node); the routing test pins `http://x.ollama-relay:8180/` as direct (observed). No new
+  route: `agent` is internal.
+- Low 3: the relay's "off" light line adds that the terminal's judge falls back to `claude -p`;
+  its pin in `test_ollama_relay.py` follows.
+- Low 4: SECURITY.md says existing `BP_OLLAMA_URL` users now send the judge's prompts there with
+  no new opt-in, that the excerpt can quote session secrets, and that nothing changes for users
+  who set nothing. The coordinator's residual: the terminal reaches the same six `ROUTES` as every
+  caller, model management is 403; per-caller narrowing is a decision for release two. Container
+  test (written, not run): `test_the_relay_refuses_model_management_from_the_terminal`.

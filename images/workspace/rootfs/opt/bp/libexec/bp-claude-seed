@@ -650,10 +650,13 @@ def run(settings: Settings) -> int:
                     raise Written(f"{_written(done)}; then {exc}") from None
                 raise
             except (Refused, OSError) as exc:
-                if not done:
-                    raise
                 why = str(exc) if isinstance(exc, Refused) else (
                     f"{jpath}: {exc.strerror or exc}; left as it is")
+                if not done:
+                    # A bare OSError names the judge's file, not TARGET (main()'s fallback).
+                    if isinstance(exc, Refused):
+                        raise
+                    raise Refused(why) from None
                 raise Written(f"{_written(done)}, but then refused: {why}") from None
             reports.append(f"{jpath}: " + ("nothing to add" if what is None else f"added {what}"))
             if what is not None:

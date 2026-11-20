@@ -30,7 +30,7 @@ LINES = {b"ollama-relay: on\n": ("ollama-relay: ok: on, relaying for memory, "
                                  "memory-dashboard and workspace"),
          b"ollama-relay: off\n": ("ollama-relay: ok: off: no usable Ollama address is set "
                                   "(BP_OLLAMA_URL); memory and memory-dashboard run without "
-                                  "Ollama")}
+                                  "Ollama, and the terminal's judge falls back to claude -p")}
 
 
 def fail(reason: str) -> int:

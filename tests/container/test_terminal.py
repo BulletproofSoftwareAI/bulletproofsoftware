@@ -596,3 +596,60 @@ def test_the_judge_reaches_ollama_through_the_relay_and_nothing_new(stack_factor
         assert listed == repo and "ollama" not in listed.lower()
     finally:
         subprocess.run(["docker", "rm", "-f", stub], capture_output=True, text=True, timeout=120)
+
+
+# Run in the terminal's container as bp: one request per argument (METHOD PATH), each on its
+# own connection straight to the relay's gateway (http.client uses no proxy), with a JSON body;
+# prints [status, body] for each.
+RELAY_REQUESTS = r"""
+import http.client, json, sys
+out = []
+for item in sys.argv[1:]:
+    method, path = item.split(" ", 1)
+    body = json.dumps({"model": "gemma4:26b", "name": "gemma4:26b", "prompt": "x",
+                       "stream": False}).encode()
+    c = http.client.HTTPConnection("ollama-relay", 8180, timeout=30)
+    c.request(method, path, body=body, headers={"Content-Type": "application/json"})
+    r = c.getresponse()
+    out.append([r.status, r.read().decode("utf-8", "replace")])
+    c.close()
+print(json.dumps(out))
+"""
+
+
+def test_the_relay_refuses_model_management_from_the_terminal(stack_factory):
+    """Review 1 of Task 4.3 (SECURITY.md, the relay's residual): the terminal reaches the same
+    six routes through the relay as every caller (ollama-relay ROUTES) and nothing else. With a
+    stub Ollama behind the relay, DELETE /api/delete and POST /api/pull from the terminal are
+    refused 403 with the relay's fixed body and never reach the stub; POST /api/generate does."""
+    stack = stack_factory(start=False)
+    stub = f"{stack.project}-ollama-stub"
+    stack.env["BP_OLLAMA_URL"] = f"http://{stub}:11434"
+    stack.up()
+    try:
+        run = subprocess.run(["docker", "run", "-d", "--rm", "--pull", "never", "--name", stub,
+                              "--network", f"{stack.project}_edge", "--read-only",
+                              "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
+                              "--user", "7000:7000", "--entrypoint", "python3",
+                              stack.env["BP_INIT_IMAGE"], "-I", "-u", "-c", JUDGE_STUB],
+                             capture_output=True, text=True, timeout=120)
+        assert run.returncode == 0, run.stderr[-1000:]
+        stack.wait_healthy()
+        deadline = time.monotonic() + 60
+        while "ollama-relay: on: relaying" not in stack.logs("ollama-relay"):
+            assert time.monotonic() < deadline, "the relay did not turn on"
+            time.sleep(2)
+        proc = stack.exec(SERVICE, ["/usr/bin/python3", "-I", "-c", RELAY_REQUESTS,
+                                    "DELETE /api/delete", "POST /api/pull", "POST /api/generate"],
+                          user="7400")
+        assert proc.returncode == 0, proc.stderr[-2000:]
+        delete, pull, generate = json.loads(proc.stdout.strip().splitlines()[-1])
+        refusal = json.dumps({"error": "the relay forwards only Ollama's API"})
+        assert delete == [403, refusal], delete
+        assert pull == [403, refusal], pull
+        assert generate[0] == 200 and json.loads(generate[1])["done"] is True, generate
+        seen = [(r["method"], r["path"]) for r in stub_seen(stub)]
+        assert ("POST", "/api/generate") in seen, seen
+        assert not [s for s in seen if s[1] in ("/api/delete", "/api/pull")], seen
+    finally:
+        subprocess.run(["docker", "rm", "-f", stub], capture_output=True, text=True, timeout=120)

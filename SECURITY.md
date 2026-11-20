@@ -215,6 +215,12 @@ The terminal runs Claude Code as `bp` in `bulletproofsoftware-workspace`, and th
 
 **The terminal reaches the Ollama relay (Task 4.3, 2026-11-20).** `compose.yaml` (`ollama-relay` on `agent`, `workspace` in its `BP_GATEWAY_ALLOW`) lets validation-gate's judge, and anything else run in the terminal, call Ollama's API through the relay, so the user's Ollama sees prompts from the agent (the judged claim and transcript excerpt, or whatever the agent sends); the relay forwards only to the user's own `BP_OLLAMA_URL` (off while it is empty), never a credential header, and opens no other route.
 
+- No new opt-in: an operator who already set `BP_OLLAMA_URL` (for memory) now also sends the judge's prompts there, and that address may be a remote https Ollama.
+- What the prompts hold: the judged claim and a transcript excerpt, which can quote tool output and so a secret the session printed.
+- Nothing changes for a user who set none of these options: the relay is off (`/api/tags` answers 503), and the judge falls back to `claude -p`, as it did before (then through egress's 405).
+- Residual, what the terminal can reach through the relay: the same six routes as every caller (`images/python-services/rootfs/opt/bp/libexec/ollama-relay:89-91`, `ROUTES`), that is read-only model metadata (`/api/tags`, `/api/version`, `/api/show`) and compute (`/api/embed`, `/api/embeddings`, `/api/generate`). It cannot pull, push, create, copy or delete a model: every other route is refused 403 for every caller (`:343-346`), so the user's Ollama cannot be driven to fetch from elsewhere (`tests/container/test_terminal.py::test_the_relay_refuses_model_management_from_the_terminal`).
+- Why not narrower per caller: stack-gateway's forward is plain TCP, and the caller's identity is checked only at the gateway (`stack-gateway:928-943`), so the relay cannot tell the terminal from memory. Per-caller routes are a later decision for the owner, recommended for release two.
+
 **A command the secret-output guard rewrites does not run in the terminal (resolved by governance 0.3.9, Task 4.9).**
 
 - File: governance's `guards/secret_output_guard.py` (pinned in `components.lock`: b42d035, v0.3.9; 45de049, v0.3.8, until 2026-11-20), `WRAP_TEMPLATE`, line 51; `tests/container/test_workspace_guards.py::test_the_secret_rewrite_runs_and_redacts`.

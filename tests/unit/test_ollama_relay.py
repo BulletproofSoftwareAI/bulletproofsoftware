@@ -651,7 +651,8 @@ def test_off_by_default_and_on_a_refused_address_it_dials_nothing_and_says_off(
         check = check_copy(tmp_path, port)
         assert (check.returncode, check.stdout) == (0, (
             "ollama-relay: ok: off: no usable Ollama address is set (BP_OLLAMA_URL); memory "
-            "and memory-dashboard run without Ollama\n")), check
+            "and memory-dashboard run without Ollama, and the terminal's judge falls back to "
+            "claude -p\n")), check
         assert proc.poll() is None, "the relay must stay up"
     finally:
         proc.terminate()

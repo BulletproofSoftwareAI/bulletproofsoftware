@@ -1445,6 +1445,27 @@ def test_a_judge_refusal_with_nothing_else_written_is_a_plain_refusal(cs, judge_
     assert snapshot(judge_place.judge) == before and judge_leftovers(judge_place) == []
 
 
+def test_a_write_error_in_the_judge_directory_names_the_judge_file(cs, judge_place, capsys):
+    """Review 1, Low 1: settings.json complete, the judge's directory bp's but 0500 (the mode
+    check accepts it: no group or other bit), so the temp file cannot be made. The one stderr
+    line is a refusal that names the judge's file, not settings.json, which the light shows."""
+    if os.geteuid() == 0:
+        pytest.fail("this test needs a non-root user: root writes in a 0500 directory")
+    judge_place.write_user(EXPECTED_SEED)
+    settings_before = snapshot(judge_place.target)
+    judge_place.judge_dir.mkdir(mode=0o700)
+    os.chmod(judge_place.judge_dir, 0o500)
+    try:
+        rc, out, err = run(cs, judge_place, capsys)
+    finally:
+        os.chmod(judge_place.judge_dir, 0o700)
+    assert_refused(rc, out, err, f"refused: {judge_place.judge}: ")
+    assert os.strerror(errno.EACCES) in err and "left as it is" in err, err
+    assert str(judge_place.target) not in err, err
+    assert snapshot(judge_place.target) == settings_before
+    assert os.listdir(judge_place.judge_dir) == []
+
+
 def test_a_link_in_place_of_the_judge_directory_is_refused(cs, judge_place, capsys, tmp_path):
     """The judge's directory is opened without following a link: a link to another directory
     is refused, and nothing is made or written in the directory it names."""
