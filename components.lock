@@ -20,8 +20,8 @@
 # First-party components are exempt from the 14-day cooldown (owner, 2026-11-08); third-party
 # bases and tools are not. codehardener ships as its own stack (Q4) and .github is not a component.
 # Refs read from the remote with git ls-remote on 2026-11-14; process-knowledge-mcp's
-# again on 2026-11-17 (v1.0.5), compliance's on 2026-11-17 (v0.1.0.dev11), and memory's on
-# 2026-11-20 (v1.1.22).
+# again on 2026-11-17 (v1.0.5), compliance's on 2026-11-17 (v0.1.0.dev11), and memory's and
+# docs-portal's on 2026-11-20 (v1.1.22, v0.2.7).
 
 [components.a2a-gateway]
 # main 75ad8b1f6a19 is ahead of the tag
@@ -71,10 +71,14 @@ commit = "fa35b396431844e7c664478f5ed9632f93fb36d5"
 containers = ["workspace"]
 
 [components.docs-portal]
-# main is at the tag commit
+# main is at the tag commit (2026-11-20). v0.2.7 (Task 3.4, owner's ruling (8) of 2026-11-20):
+# the links and the trailing-slash redirect honour an installer-set base path, DOCS_BASE_PATH,
+# which docs-portal-serve sets to /api/docs-portal; its requirements.txt is v0.2.6's. It
+# replaces v0.2.6 (07d36d1, Task 2.10). Read with git ls-remote on 2026-11-20:
+# refs/tags/v0.2.7^{} is this commit.
 repo = "BulletproofSoftwareAI/bulletproof-docs-portal"
-tag = "v0.2.6"
-commit = "07d36d1ac966402e884d22e7a34fb3916123dbf0"
+tag = "v0.2.7"
+commit = "29ca72805c345b126e712e0b219d6a110768bbb4"
 containers = ["python-services"]
 build = "build/components/docs-portal.sh"
 
