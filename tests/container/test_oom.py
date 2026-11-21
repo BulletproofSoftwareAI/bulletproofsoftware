@@ -15,18 +15,24 @@ limited to the same value (memswap_limit), so the kernel kills instead of swappi
 Two variants, both deterministic:
 - test_oom_killed_service_reported: the limit is well below what the service needs to start
   and above what the gateway and a Docker health check need together, so the service itself
-  is killed during every start (a crash loop), by its own allocations. The gateway raises its
-  child's oom_score_adj by 500, so the child, not the gateway, is the kernel's choice even
-  while the child is still smaller than the gateway. Measured on Docker Desktop (cgroup v2,
-  private cgroup namespace, :dev-t211): the gateway's RSS is 27 MB, event-router's 65 MB
-  (45 MB anonymous). At 48m, 12 kills in two 60 s runs, every one event-router's (kernel
-  log: oom_score_adj 500), the gateway never, RestartCount 0. At 64m, where event-router
-  just fits, Docker's health-check exec tipped the container over and the kernel killed
-  event-router, then the gateway 0.2 ms later, then the exec (3 runs of 3): a limit that
-  barely fits is not deterministic, so this test does not use one.
-- test_oom_kill_of_another_process_is_a_note: the service runs within its limit; a process
-  exec'd into the container raises its own oom_score_adj to 1000 (allowed without a capability)
-  and allocates until the kernel kills it. The service survives: its light stays green and
+  is killed during every start (a crash loop), by its own allocations. The gateway sets its
+  child's and its checks' oom_score_adj to 1000, and Docker's health check sets its own, so
+  any of them, not the gateway, is the kernel's choice even while it is still smaller than
+  the gateway. Measured on Docker Desktop (cgroup v2, private cgroup namespace, :dev-t211):
+  the gateway's RSS is 27 MB, event-router's 65 MB (45 MB anonymous). At 48m, 12 kills in
+  two 60 s runs, every one event-router's (kernel log: oom_score_adj 500), the gateway never,
+  RestartCount 0. At 64m, where event-router just fits, Docker's health-check exec tipped
+  the container over and the kernel killed event-router, then the gateway 0.2 ms later, then
+  the exec (3 runs of 3): a limit that barely fits is not deterministic, so this test does
+  not use one. Train 2c's first run (2026-11-20) saw RestartCount 1 at 48m once: the old
+  +500 was worth only about 23 MB at that limit, less than the gateway's 27 MB, and the
+  health check ran at the gateway's own score. Since the 1000 scores the gateway's death
+  takes the limit itself (tests/unit/test_python_services_runtime.py, the kernel formula).
+- test_oom_kill_of_another_process_is_a_note: the service runs within its limit; first the
+  scores are read: Docker's init (PID 1) and the gateway at the container's base score, the
+  gateway's children and a running Docker health check at 1000. Then a process exec'd into
+  the container raises its own oom_score_adj to 1000 (allowed without a capability) and
+  allocates until the kernel kills it. The service survives: its light stays green and
   carries the note with the count, so the kill is visible.
 No allocation endpoint is shipped in the image: the allocator is the test's own exec.
 """
@@ -62,6 +68,42 @@ SERVICES_FROM_FRONT = ("import http.client as h; c = h.HTTPConnection('" + SERVI
                        "timeout=10); c.request('GET', '/healthz/services'); r = c.getresponse(); "
                        "print(r.status); print(r.read().decode())")
 ISO = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"
+# Every process's oom_score_adj in the container, read from /proc by an exec'd scan (its own
+# pid left out): PID 1, the gateway (the entrypoint, PID 1's child), the gateway's children,
+# and whatever Docker's health check runs (sh healthcheck, then python3 run-bounded, then
+# stack-gateway-check), waited for up to 30 s (it runs every 10 s). Prints one JSON line.
+SCORES = r'''
+import json, os, time
+me = os.getpid()
+def rows():
+    for name in os.listdir("/proc"):
+        if not name.isdigit() or int(name) == me:
+            continue
+        try:
+            with open(f"/proc/{name}/cmdline", "rb") as f:
+                cmd = f.read().replace(b"\0", b" ").decode("utf-8", "replace")
+            with open(f"/proc/{name}/oom_score_adj") as f:
+                adj = int(f.read())
+            with open(f"/proc/{name}/stat") as f:
+                ppid = int(f.read().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            continue
+        yield int(name), ppid, adj, cmd
+checks = []
+deadline = time.monotonic() + 30
+while time.monotonic() < deadline and not checks:
+    checks = [adj for _, _, adj, cmd in rows()
+              if "/opt/bp/bin/healthcheck" in cmd or "run-bounded" in cmd
+              or "stack-gateway-check" in cmd]
+    time.sleep(0.005)
+table = list(rows())
+gateway = [(pid, adj) for pid, ppid, adj, cmd in table if ppid == 1 and "stack-gateway" in cmd]
+pid1 = [adj for pid, _, adj, _ in table if pid == 1]
+gw_pid = gateway[0][0] if len(gateway) == 1 else None
+print(json.dumps({"pid1": pid1, "gateway": [adj for _, adj in gateway],
+                  "children": sorted({adj for _, ppid, adj, _ in table if ppid == gw_pid}),
+                  "checks": sorted(set(checks))}))
+'''
 
 
 def memory_override(tmp_path: Path, limit: str) -> Path:
@@ -160,6 +202,14 @@ def test_oom_kill_of_another_process_is_a_note(stack_factory, tmp_path):
     stack = stack_factory(extra_files=[memory_override(tmp_path, NOTE_LIMIT)])
     stack.wait_healthy()
     started = inspect(stack, "{{.State.StartedAt}}")
+    # Only the gateway (and Docker's init) are at the base score; nothing lowers a score
+    # (that needs CAP_SYS_RESOURCE): the gateway's children and the health check are at 1000.
+    proc = stack.exec(SERVICE, [PYTHON, "-I", "-c", SCORES], timeout_s=60)
+    assert proc.returncode == 0, proc.stderr[-500:]
+    scores = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert len(scores["pid1"]) == 1 and len(scores["gateway"]) == 1, scores
+    assert scores["pid1"] == scores["gateway"] and scores["gateway"][0] < 1000, scores
+    assert scores["children"] == [1000] and scores["checks"] == [1000], scores
     proc = stack.exec(SERVICE, [PYTHON, "-I", "-c", ALLOCATE], timeout_s=120)
     assert proc.returncode == 137, (proc.returncode, proc.stderr[-500:])
     deadline = time.monotonic() + 30

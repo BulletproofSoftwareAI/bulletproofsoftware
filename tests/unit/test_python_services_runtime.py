@@ -2225,13 +2225,39 @@ def test_the_counter_reader_reads_size_zero_pseudo_files(tmp_path):
         assert gw_mod.read_counter_file(Path("/proc/self/cgroup")).strip()
 
 
-def test_the_child_s_oom_score_is_raised_above_the_gateway_s():
-    """The gateway must outlive an OOM to report it: its child (and what the child starts)
-    gets oom_score_adj 500 above the gateway's own, never past the kernel's 1000."""
+def oom_badness(rss_pages: int, adj: int, total_pages: int) -> int:
+    """The kernel's choice under a memory limit (mm/oom_kill.c, oom_badness): rss, swap and
+    page tables (here all in rss_pages), plus `adj *= totalpages / 1000` (integer division
+    first). The process with the most is killed."""
+    return rss_pages + adj * (total_pages // 1000)
+
+
+def test_the_child_s_oom_score_is_the_kernel_s_highest():
+    """The gateway must outlive an OOM to report it: what it starts gets oom_score_adj 1000,
+    the kernel's highest, which never lowers a score (lowering needs CAP_SYS_RESOURCE)."""
     gw_mod = load_gateway()
-    assert gw_mod.CHILD_OOM_SCORE_BONUS == 500
-    assert [gw_mod.child_oom_score_adj(own) for own in (0, 300, 600, -1000, -200)] == [
-        500, 800, 1000, -500, 300]
+    assert gw_mod.CHILD_OOM_SCORE_ADJ == 1000
+    assert not hasattr(gw_mod, "CHILD_OOM_SCORE_BONUS")
+
+
+def test_the_gateway_is_never_the_kernel_s_choice_over_what_it_starts():
+    """test_oom's 48m limit (12288 pages, swap limited to the same value) and others: for a
+    gateway at the container's base score (0, compose sets none; or lower) and of any size
+    up to the limit less 4 MB, however small the child or a check is (a run's sh just after
+    exec), the kernel scores the child higher. With the old +500 a 1 MB child against the
+    measured 27 MB gateway scored 256 + 500 * 12 = 6256 pages against 6912, so the gateway
+    was the kernel's choice (test_oom RestartCount 1); this test fails on that value."""
+    gw_mod = load_gateway()
+    mb = 256  # pages
+    for limit_mb in (48, 64, 256, 4096):
+        total = limit_mb * mb
+        for own in (0, -500):
+            for gateway_mb in (1, 27, limit_mb // 2, limit_mb - 4):
+                for child_pages in (0, 1, mb, 3 * mb):
+                    child = oom_badness(child_pages, gw_mod.CHILD_OOM_SCORE_ADJ, total)
+                    gateway = oom_badness(gateway_mb * mb, own, total)
+                    assert child > gateway, (limit_mb, own, gateway_mb, child_pages,
+                                             child, gateway)
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="oom_score_adj is Linux's")
@@ -2245,4 +2271,23 @@ def test_the_child_runs_with_the_raised_oom_score(start_gateway, tmp_path):
     start_gateway("svc", services)
     own = int(Path("/proc/self/oom_score_adj").read_text())
     wait_until(lambda: seen.exists() and seen.read_text().strip())
-    assert int(seen.read_text()) == min(1000, own + 500)
+    assert own < 1000
+    assert int(seen.read_text()) == 1000
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="oom_score_adj is Linux's")
+def test_a_check_runs_with_the_raised_oom_score(start_gateway, tmp_path):
+    """The service's data/check, which the gateway runs beside itself, is the kernel's
+    choice before the gateway too (CHILD_OOM_SCORE_ADJ, run_bounded)."""
+    services = tmp_path / "services"
+    seen = tmp_path / "check-adj"
+    write_service(services, "svc", "exec sleep 600",
+                  check=f"sleep 0.5; cat /proc/self/oom_score_adj >> {seen}; echo 'svc: ok'")
+    gw = start_gateway("svc", services)
+
+    def checked():
+        services_report(gw)  # a report runs the check
+        return seen.exists() and seen.read_text().strip()
+
+    wait_until(checked, timeout_s=30)
+    assert {int(v) for v in seen.read_text().split()} == {1000}
