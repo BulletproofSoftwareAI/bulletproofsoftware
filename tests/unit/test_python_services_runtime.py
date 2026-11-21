@@ -2227,22 +2227,50 @@ def test_the_counter_reader_reads_size_zero_pseudo_files(tmp_path):
 
 def test_the_child_s_oom_score_is_raised_above_the_gateway_s():
     """The gateway must outlive an OOM to report it: its child (and what the child starts)
-    gets oom_score_adj 500 above the gateway's own, never past the kernel's 1000."""
+    gets oom_score_adj 1000 above the gateway's own, never past the kernel's 1000. The
+    kernel ranks a process by its memory plus adj/1000 of the container's limit, so a child
+    at 1000 outranks a gateway at 0 at ANY size: the gateway's memory is below the limit.
+    With 500 a child smaller than the gateway less half the limit lost to it (train 2c run 1,
+    2026-11-20: Docker restarted event-router's container once at 48m)."""
     gw_mod = load_gateway()
-    assert gw_mod.CHILD_OOM_SCORE_BONUS == 500
+    assert gw_mod.CHILD_OOM_SCORE_BONUS == 1000
     assert [gw_mod.child_oom_score_adj(own) for own in (0, 300, 600, -1000, -200)] == [
-        500, 800, 1000, -500, 300]
+        1000, 1000, 1000, 0, 800]
+
+
+def test_the_child_s_score_is_set_before_its_run_starts(tmp_path):
+    """The score is written by the child itself, before it execs the service's run, so the
+    service never runs (or forks) at the gateway's score: a write from the gateway after
+    the start left a window, longer under load, in which a growing service at the
+    gateway's score could make the kernel take the gateway. Off Linux the write fails
+    quietly and the run still starts."""
+    gw_mod = load_gateway()
+    run = tmp_path / "run"
+    run.write_text("#!/bin/sh\necho \"ran $1\"\n"
+                   "cat /proc/self/oom_score_adj 2>/dev/null || echo no-proc\n")
+    run.chmod(0o755)
+    argv = gw_mod.child_argv(run, 777)
+    assert argv[0] == "/bin/sh" and argv[-2:] == [str(run), "777"], argv
+    proc = subprocess.run(argv, capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0 and proc.stderr == "", proc
+    first, second = proc.stdout.splitlines()
+    assert first == "ran ", proc.stdout  # the run gets no argument of the wrapper's
+    if sys.platform.startswith("linux"):
+        own = int(Path("/proc/self/oom_score_adj").read_text())
+        assert int(second) == max(own, 777), proc.stdout  # raising needs no capability
+    else:
+        assert second == "no-proc", proc.stdout
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="oom_score_adj is Linux's")
 def test_the_child_runs_with_the_raised_oom_score(start_gateway, tmp_path):
     services = tmp_path / "services"
     seen = tmp_path / "adj"
-    # The gateway raises the score right after the start; a process forked before that keeps
-    # the gateway's (documented), so this one is forked a moment later.
-    write_service(services, "svc", f"sleep 0.5; cat /proc/self/oom_score_adj > {seen}; "
+    # The service's very first instruction already runs at the raised score: the child set
+    # it before it exec'd the run (no wait for the gateway's own write).
+    write_service(services, "svc", f"cat /proc/self/oom_score_adj > {seen}; "
                                    "exec sleep 600")
     start_gateway("svc", services)
     own = int(Path("/proc/self/oom_score_adj").read_text())
     wait_until(lambda: seen.exists() and seen.read_text().strip())
-    assert int(seen.read_text()) == min(1000, own + 500)
+    assert int(seen.read_text()) == min(1000, own + 1000)
