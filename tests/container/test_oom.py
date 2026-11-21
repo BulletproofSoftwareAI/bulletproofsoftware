@@ -15,25 +15,24 @@ limited to the same value (memswap_limit), so the kernel kills instead of swappi
 Two variants, both deterministic:
 - test_oom_killed_service_reported: the limit is well below what the service needs to start
   and above what the gateway and a Docker health check need together, so the service itself
-  is killed during every start (a crash loop), by its own allocations. The gateway sets its
-  child's and its checks' oom_score_adj to 1000, and Docker's health check sets its own, so
-  any of them, not the gateway, is the kernel's choice even while it is still smaller than
-  the gateway. Measured on Docker Desktop (cgroup v2, private cgroup namespace, :dev-t211):
-  the gateway's RSS is 27 MB, event-router's 65 MB (45 MB anonymous). At 48m, 12 kills in
-  two 60 s runs, every one event-router's (kernel log: oom_score_adj 500), the gateway never,
-  RestartCount 0. At 64m, where event-router just fits, Docker's health-check exec tipped
-  the container over and the kernel killed event-router, then the gateway 0.2 ms later, then
-  the exec (3 runs of 3): a limit that barely fits is not deterministic, so this test does
-  not use one. Train 2c's first run (2026-11-20) saw RestartCount 1 at 48m once: the old
-  +500 was worth only about 23 MB at that limit, less than the gateway's 27 MB, and the
-  health check ran at the gateway's own score. Since the 1000 scores the gateway's death
-  takes the limit itself (tests/unit/test_python_services_runtime.py, the kernel formula).
+  is killed during every start (a crash loop), by its own allocations. The child sets its own
+  oom_score_adj 1000 above the gateway's before its run starts, so the child, not the gateway,
+  is the kernel's choice at any size (with 500, written by the gateway after the start, train
+  2c's first suite on 2026-11-20 saw the gateway taken once). Each data/check is started the
+  same way, and Docker's health check raises its own score to 1000 first, so neither sits at
+  the gateway's score beside it. Measured on Docker Desktop (cgroup v2,
+  private cgroup namespace, :dev-t211): the gateway's RSS is 27 MB, event-router's 65 MB
+  (45 MB anonymous). At 48m, 12 kills in two 60 s runs, every one event-router's (kernel
+  log: oom_score_adj 500), the gateway never, RestartCount 0. At 64m, where event-router
+  just fits, Docker's health-check exec tipped the container over and the kernel killed
+  event-router, then the gateway 0.2 ms later, then the exec (3 runs of 3): a limit that
+  barely fits is not deterministic, so this test does not use one.
 - test_oom_kill_of_another_process_is_a_note: the service runs within its limit; first the
   scores are read: Docker's init (PID 1) and the gateway at the container's base score, the
-  gateway's children and a running Docker health check at 1000. Then a process exec'd into
-  the container raises its own oom_score_adj to 1000 (allowed without a capability) and
-  allocates until the kernel kills it. The service survives: its light stays green and
-  carries the note with the count, so the kill is visible.
+  gateway's children (the service, a data/check) and a running Docker health check at 1000.
+  Then a process exec'd into the container raises its own oom_score_adj to 1000 (allowed
+  without a capability) and allocates until the kernel kills it. The service survives: its
+  light stays green and carries the note with the count, so the kill is visible.
 No allocation endpoint is shipped in the image: the allocator is the test's own exec.
 """
 

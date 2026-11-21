@@ -2225,6 +2225,19 @@ def test_the_counter_reader_reads_size_zero_pseudo_files(tmp_path):
         assert gw_mod.read_counter_file(Path("/proc/self/cgroup")).strip()
 
 
+def test_the_child_s_oom_score_is_raised_above_the_gateway_s():
+    """The gateway must outlive an OOM to report it: its child (and what the child starts)
+    gets oom_score_adj 1000 above the gateway's own, never past the kernel's 1000. The
+    kernel ranks a process by its memory plus adj/1000 of the container's limit, so a child
+    at 1000 outranks a gateway at 0 at ANY size: the gateway's memory is below the limit.
+    With 500 a child smaller than the gateway less half the limit lost to it (train 2c run 1,
+    2026-11-20: Docker restarted event-router's container once at 48m)."""
+    gw_mod = load_gateway()
+    assert gw_mod.CHILD_OOM_SCORE_BONUS == 1000
+    assert [gw_mod.child_oom_score_adj(own) for own in (0, 300, 600, -1000, -200)] == [
+        1000, 1000, 1000, 0, 800]
+
+
 def oom_badness(rss_pages: int, adj: int, total_pages: int) -> int:
     """The kernel's choice under a memory limit (mm/oom_kill.c, oom_badness): rss, swap and
     page tables (here all in rss_pages), plus `adj *= totalpages / 1000` (integer division
@@ -2232,21 +2245,14 @@ def oom_badness(rss_pages: int, adj: int, total_pages: int) -> int:
     return rss_pages + adj * (total_pages // 1000)
 
 
-def test_the_child_s_oom_score_is_the_kernel_s_highest():
-    """The gateway must outlive an OOM to report it: what it starts gets oom_score_adj 1000,
-    the kernel's highest, which never lowers a score (lowering needs CAP_SYS_RESOURCE)."""
-    gw_mod = load_gateway()
-    assert gw_mod.CHILD_OOM_SCORE_ADJ == 1000
-    assert not hasattr(gw_mod, "CHILD_OOM_SCORE_BONUS")
-
-
 def test_the_gateway_is_never_the_kernel_s_choice_over_what_it_starts():
     """test_oom's 48m limit (12288 pages, swap limited to the same value) and others: for a
     gateway at the container's base score (0, compose sets none; or lower) and of any size
     up to the limit less 4 MB, however small the child or a check is (a run's sh just after
-    exec), the kernel scores the child higher. With the old +500 a 1 MB child against the
-    measured 27 MB gateway scored 256 + 500 * 12 = 6256 pages against 6912, so the gateway
-    was the kernel's choice (test_oom RestartCount 1); this test fails on that value."""
+    exec), the kernel scores it higher than the gateway. With the old bonus of 500 a 1 MB
+    child against the measured 27 MB gateway scored 256 + 500 * 12 = 6256 pages against
+    6912, so the gateway was the kernel's choice (train 2c run 1, RestartCount 1); this
+    test fails on that value."""
     gw_mod = load_gateway()
     mb = 256  # pages
     for limit_mb in (48, 64, 256, 4096):
@@ -2254,40 +2260,66 @@ def test_the_gateway_is_never_the_kernel_s_choice_over_what_it_starts():
         for own in (0, -500):
             for gateway_mb in (1, 27, limit_mb // 2, limit_mb - 4):
                 for child_pages in (0, 1, mb, 3 * mb):
-                    child = oom_badness(child_pages, gw_mod.CHILD_OOM_SCORE_ADJ, total)
+                    child = oom_badness(child_pages, gw_mod.child_oom_score_adj(own), total)
                     gateway = oom_badness(gateway_mb * mb, own, total)
                     assert child > gateway, (limit_mb, own, gateway_mb, child_pages,
                                              child, gateway)
+            # Never a lowering: that needs CAP_SYS_RESOURCE, which no container here has.
+            assert gw_mod.child_oom_score_adj(own) >= own
+
+
+def test_the_child_s_score_is_set_before_its_run_starts(tmp_path):
+    """The score is written by the child itself, before it execs the service's run, so the
+    service never runs (or forks) at the gateway's score: a write from the gateway after
+    the start left a window, longer under load, in which a growing service at the
+    gateway's score could make the kernel take the gateway. Off Linux the write fails
+    quietly and the run still starts."""
+    gw_mod = load_gateway()
+    run = tmp_path / "run"
+    run.write_text("#!/bin/sh\necho \"ran $1\"\n"
+                   "cat /proc/self/oom_score_adj 2>/dev/null || echo no-proc\n")
+    run.chmod(0o755)
+    argv = gw_mod.child_argv(run, 777)
+    assert argv[0] == "/bin/sh" and argv[-2:] == [str(run), "777"], argv
+    proc = subprocess.run(argv, capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0 and proc.stderr == "", proc
+    first, second = proc.stdout.splitlines()
+    assert first == "ran ", proc.stdout  # the run gets no argument of the wrapper's
+    if sys.platform.startswith("linux"):
+        own = int(Path("/proc/self/oom_score_adj").read_text())
+        assert int(second) == max(own, 777), proc.stdout  # raising needs no capability
+    else:
+        assert second == "no-proc", proc.stdout
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="oom_score_adj is Linux's")
 def test_the_child_runs_with_the_raised_oom_score(start_gateway, tmp_path):
     services = tmp_path / "services"
     seen = tmp_path / "adj"
-    # The gateway raises the score right after the start; a process forked before that keeps
-    # the gateway's (documented), so this one is forked a moment later.
-    write_service(services, "svc", f"sleep 0.5; cat /proc/self/oom_score_adj > {seen}; "
+    # The service's very first instruction already runs at the raised score: the child set
+    # it before it exec'd the run (no wait for the gateway's own write).
+    write_service(services, "svc", f"cat /proc/self/oom_score_adj > {seen}; "
                                    "exec sleep 600")
     start_gateway("svc", services)
     own = int(Path("/proc/self/oom_score_adj").read_text())
     wait_until(lambda: seen.exists() and seen.read_text().strip())
-    assert own < 1000
-    assert int(seen.read_text()) == 1000
+    assert int(seen.read_text()) == min(1000, own + 1000)
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="oom_score_adj is Linux's")
 def test_a_check_runs_with_the_raised_oom_score(start_gateway, tmp_path):
-    """The service's data/check, which the gateway runs beside itself, is the kernel's
-    choice before the gateway too (CHILD_OOM_SCORE_ADJ, run_bounded)."""
+    """The service's data/check, which the gateway runs beside itself, is started like the
+    child (child_argv): at the raised score from its first instruction."""
     services = tmp_path / "services"
     seen = tmp_path / "check-adj"
     write_service(services, "svc", "exec sleep 600",
-                  check=f"sleep 0.5; cat /proc/self/oom_score_adj >> {seen}; echo 'svc: ok'")
+                  check=f"cat /proc/self/oom_score_adj >> {seen}; echo 'svc: ok'")
     gw = start_gateway("svc", services)
+    own = int(Path("/proc/self/oom_score_adj").read_text())
 
     def checked():
         services_report(gw)  # a report runs the check
         return seen.exists() and seen.read_text().strip()
 
     wait_until(checked, timeout_s=30)
-    assert {int(v) for v in seen.read_text().split()} == {1000}
+    assert {int(v) for v in seen.read_text().split()} == {min(1000, own + 1000)}

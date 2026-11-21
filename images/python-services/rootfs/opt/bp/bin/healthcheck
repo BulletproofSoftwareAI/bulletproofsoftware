@@ -40,7 +40,7 @@ set -u
 # oom_score_adj. It raises its own to 1000 first (raising needs no capability; sh is small
 # here), and the Python it starts inherits it: under the container's memory limit the kernel
 # kills this check, which Docker reads as one unhealthy check, before the gateway (a gateway
-# killed ends the container; stack-gateway, CHILD_OOM_SCORE_ADJ). Off Linux, or if the write
+# killed ends the container; stack-gateway, CHILD_OOM_SCORE_BONUS). Off Linux, or if the write
 # fails, the check runs unchanged.
 { echo 1000 > /proc/self/oom_score_adj; } 2>/dev/null
 LC_ALL=C

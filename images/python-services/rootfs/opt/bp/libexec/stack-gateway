@@ -45,10 +45,12 @@ The child (calls 1 and 3):
     surface, green or not, until the gateway itself restarts: a crash loop is never hidden
     behind a run that holds. memory.events only counts; it never names the process the
     kernel killed. cgroup v1, a missing or malformed file: the counter is "unknown" and
-    nothing is called out of memory. The child, and every check the gateway runs (its
-    data/check), gets oom_score_adj 1000, the kernel's highest (raising needs no
-    capability), so under the container's limit the kernel picks any of them before the
-    gateway that reports it (the image's health check raises its own the same way);
+    nothing is called out of memory. The child gets an oom_score_adj 1000 above the
+    gateway's (at most 1000; raising needs no capability), written by the child itself
+    before it execs the run, so under the container's limit the kernel picks the service,
+    at any size, before the gateway that reports it. Each data/check the gateway runs is
+    started the same way, and the image's health check raises its own score first, so
+    neither is left at the gateway's score beside it;
   - SIGTERM or SIGINT goes to the child's group and every adopted process; after
     BP_GATEWAY_STOP_GRACE seconds whatever is left is killed; then the gateway exits 0;
   - the gateway exits non-zero only for its own failures (a listener it cannot open, a
@@ -172,15 +174,13 @@ OOM_POLL_S = 1.0     # how often memory.events is read besides the child's start
 # for the rise before it is called a plain kill.
 OOM_SETTLE_S = 0.25
 OOM_REASON = "out of memory"
-# The oom_score_adj of every process the gateway starts: the kernel's highest. The kernel's
-# choice under a memory limit is the process with the most rss + swap + page tables +
-# oom_score_adj * (the limit's pages / 1000), so at 1000 a process scores about the whole
-# limit, more than the gateway at the container's base score (0) can hold, whatever its own
-# size. A bonus over the gateway's own (500 until this change) was worth only half the
-# limit: at 48m, about 23 MB against the gateway's 27 MB, so a service just started, or a
-# check, lost to the gateway (test_oom, RestartCount 1). Only raised: lowering needs
-# CAP_SYS_RESOURCE, which no container here has, and 1000 is never lower than any value.
-CHILD_OOM_SCORE_ADJ = 1000
+# The oom_score_adj of the child and of each data/check, above the gateway's (at most 1000).
+# The kernel's choice under a memory limit is the process with the most rss + swap + page
+# tables + oom_score_adj * (the limit's pages / 1000), so at 1000 a process scores about the
+# whole limit, more than a gateway at the container's base score (0) can hold, whatever its
+# own size. 500 was worth only half the limit: at 48m about 23 MB against the gateway's
+# 27 MB. Never a lowering (own + 1000 >= own), which would need CAP_SYS_RESOURCE.
+CHILD_OOM_SCORE_BONUS = 1000
 NOTE_LIMIT = 200             # characters of the OOM note on a health line
 
 
@@ -517,17 +517,46 @@ class OomWatch:
             self.refresh()
 
 
+def child_oom_score_adj(own: int) -> int:
+    """The child's oom_score_adj: CHILD_OOM_SCORE_BONUS above the gateway's, within the
+    kernel's -1000..1000."""
+    return max(-1000, min(1000, own + CHILD_OOM_SCORE_BONUS))
+
+
+def own_oom_score_adj() -> int | None:
+    """The gateway's own oom_score_adj, or None where there is none to read (off Linux)."""
+    try:
+        with open("/proc/self/oom_score_adj", encoding="ascii") as f:
+            return int(f.read().strip())
+    except (OSError, ValueError):
+        return None
+
+
+# The child's first step: it writes its own score, then execs the service's run, so the
+# service never runs (or forks) at the gateway's score. Quiet when the write fails; the
+# gateway's raise_oom_score right after the start names why.
+CHILD_SCORE_SH = '{ echo "$1" > /proc/self/oom_score_adj; } 2>/dev/null; exec "$0"'
+
+
+def child_argv(run: Path, adj: int) -> list[str]:
+    """The argv that starts ``run`` with oom_score_adj ``adj`` from its first instruction.
+    The run itself gets no arguments, as before."""
+    return ["/bin/sh", "-c", CHILD_SCORE_SH, str(run), str(adj)]
+
+
 def raise_oom_score(pid: int) -> str | None:
-    """Raise ``pid``'s oom_score_adj to CHILD_OOM_SCORE_ADJ (Linux; raising needs no
-    capability): None when done, else why not. Until this runs, right after the start, the
-    process keeps the gateway's score; a process it forked before then keeps it too, and a
-    service's run execs its server, so there is none."""
+    """Raise child ``pid``'s oom_score_adj above the gateway's (Linux; raising needs no
+    capability): None when done, else why not. The child already wrote the same score
+    itself before its run started (child_argv); this second write confirms it holds and
+    gives the reason to log when it does not."""
     if not sys.platform.startswith("linux"):
         return f"not Linux: {sys.platform}"
     try:
+        with open("/proc/self/oom_score_adj", encoding="ascii") as f:
+            own = int(f.read().strip())
         with open(f"/proc/{pid}/oom_score_adj", "w", encoding="ascii") as f:
-            f.write(str(CHILD_OOM_SCORE_ADJ))
-    except OSError as exc:
+            f.write(str(child_oom_score_adj(own)))
+    except (OSError, ValueError) as exc:
         return f"{exc.__class__.__name__}: {getattr(exc, 'strerror', None) or exc}"
     return None
 
@@ -689,9 +718,6 @@ async def run_bounded(argv: list[str], timeout: float,
     proc = await spawn(
         *argv, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT, start_new_session=True)
-    # A check is the kernel's choice before the gateway, as the child is. Not logged: off
-    # Linux it cannot be, and a short check may be gone already.
-    raise_oom_score(proc.pid)
     pgid = proc.pid
     chunks: list[bytes] = []
 
@@ -812,8 +838,13 @@ class Child:
         try:
             # Its own session and process group, so a stop or a restart reaches every
             # process the service started that stays in it.
+            # The child raises its own OOM score before its run starts (child_argv). A run
+            # that cannot be executed is started as before, so it fails the same way.
+            own = own_oom_score_adj()
+            argv = ([str(self.run)] if own is None or not os.access(self.run, os.X_OK)
+                    else child_argv(self.run, child_oom_score_adj(own)))
             self.proc = await self.reaper.spawn(
-                str(self.run), stdin=asyncio.subprocess.DEVNULL, start_new_session=True)
+                *argv, stdin=asyncio.subprocess.DEVNULL, start_new_session=True)
         except OSError as exc:
             self.proc = None
             self.last_exit = f"could not start: {exc.__class__.__name__}"
@@ -825,7 +856,7 @@ class Child:
         why = raise_oom_score(self.proc.pid)
         if why is not None and not self.score_logged:
             self.score_logged = True
-            log(f"{self.name}'s oom_score_adj is not raised to {CHILD_OOM_SCORE_ADJ} ({why})")
+            log(f"{self.name}'s oom_score_adj is not raised above the gateway's ({why})")
 
     async def exit_reason(self, code: int) -> str:
         """The last exit's text: "out of memory (<how>)" for a SIGKILL (or 137) while the
@@ -1002,7 +1033,11 @@ class Gateway:
         since = watch.claims() if watch is not None else None
         oom = False
         try:
-            code, out = await run_bounded([str(check)], self.service_timeout, self.reaper)
+            # Started like the child (child_argv): at the raised score from its first
+            # instruction, so a check is the kernel's choice before the gateway.
+            own = own_oom_score_adj()
+            argv = [str(check)] if own is None else child_argv(check, child_oom_score_adj(own))
+            code, out = await run_bounded(argv, self.service_timeout, self.reaper)
             # A check the kernel killed for memory is the check's kill, not the service's.
             if watch is not None and code is not None and is_sigkill(code):
                 oom = bool(await watch.rose(before, since))
