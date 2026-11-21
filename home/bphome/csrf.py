@@ -26,6 +26,22 @@ plain number of at most 8 KiB, and exactly that many bytes must arrive. Caddy re
 start of a body it then refuses as too large (docs/base-images.md, "The gate"), so a body
 that ends short is never parsed.
 
+A form page is a document, and only a document gets a cookie (release-one blocker 0): a
+request that says it fetches anything else (Sec-Fetch-Dest present, once, and not
+"document"; or present twice) is answered 204 with no cookie (is_document). A browser asks
+/favicon.ico after a page, the gate sent that 302 to /setup, and the browser followed it as
+an image and stored that answer's new cookie, which voided the form on screen.
+
+A post that carries bp_csrf more than once (a stale cookie the browser keeps under another
+Path or host attribute, beside the one the form came with) is accepted only when exactly one
+of the distinct values carries the submitted token (cookie_values, match_cookie), and that
+value is then the request's ``bound``. This is no weaker than one cookie: a value validates
+only a token the server issued for it (an HMAC under the session key that no other site can
+compute), the origin check (rule 2) still runs first, and every value is compared, each with
+hmac.compare_digest. An extra value the request brings gives it nothing that one cookie with
+the same token would not; a request with no value of the token, or with two values that both
+validate it, is refused as before.
+
 No message here repeats a header, a body or a token.
 """
 
@@ -178,6 +194,54 @@ def is_navigation(headers: Mapping[str, str] | Iterable[tuple[str, str]]) -> boo
                 return False
             seen[name] = value
     return all(seen.get(name) in allowed for name, allowed in _NAVIGATION.items())
+
+
+def is_document(headers: Mapping[str, str] | Iterable[tuple[str, str]]) -> bool:
+    """True unless the request's headers say it fetches something other than a document:
+    False when Sec-Fetch-Dest is there and is not "document", or arrives more than once (as
+    is_navigation, a header sent twice is not believed). A form page is served, with a new
+    bp_csrf cookie, only to a document: a browser follows a sub-resource's redirect (the
+    favicon the gate sent to /setup) as an image and stores the cookie of that answer, and
+    the form on screen, still carrying the old cookie's token, would then be refused as
+    expired. A navigation from anywhere, and a client that sends no Sec-Fetch header, still
+    gets the form."""
+    pairs = headers.items() if isinstance(headers, Mapping) else headers
+    dests = [value for name, value in pairs if str(name).lower() == "sec-fetch-dest"]
+    return not dests or dests == ["document"]
+
+
+def cookie_values(scope) -> list[str]:
+    """Every bp_csrf value the request carries, in the order sent, from every Cookie header
+    of the ASGI ``scope``. gate.cookie, the generic reader, gives None for a name sent twice;
+    match_cookie chooses among these instead."""
+    found: list[str] = []
+    for key, value in scope.get("headers") or ():
+        if key.lower() != b"cookie":
+            continue
+        for part in value.decode("latin-1").split(";"):
+            name, sep, cookie_value = part.strip().partition("=")
+            if sep and name == COOKIE_NAME:
+                found.append(cookie_value)
+    return found
+
+
+def match_cookie(key: bytes, values: Iterable[str], submitted: object) -> str | None:
+    """The one distinct value of ``values`` (the request's bp_csrf cookies) whose token is
+    ``submitted``, or None when none is or more than one is. Equal values count once. Every
+    value is compared with hmac.compare_digest, with no early return, so the time taken does
+    not say which matched; a malformed value is compared with a value no token equals."""
+    if type(submitted) is not str:
+        return None
+    given = submitted.encode("utf-8", "replace")
+    matched: list[str] = []
+    for value in dict.fromkeys(values):
+        try:
+            expected, real = token(key, value).encode("ascii"), True
+        except ValueError:
+            expected, real = b"!" * len(given), False
+        if hmac.compare_digest(expected, given) and real:
+            matched.append(value)
+    return matched[0] if len(matched) == 1 else None
 
 
 def _is_form(content_type: object) -> bool:

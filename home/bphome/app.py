@@ -54,7 +54,9 @@ that address out before any hash is run; a success always lands on / (there is n
 address to redirect to). A request that already carries a live session gets 303 / from GET
 /login and from /setup, which is over, instead of the sign-in form. Each form is served with a new bp_csrf cookie and a token bound to
 it; a post must carry the token, come from this origin and be a URL-encoded body of at most
-8 KiB that arrived whole (csrf.py). The client address is the one Caddy reports in
+8 KiB that arrived whole (csrf.py). A form page fetched as anything but a document is 204
+with no cookie, and a post that carries bp_csrf twice is bound to the one value its token
+validates (csrf.py, release-one blocker 0). The client address is the one Caddy reports in
 X-Bp-Client-Ip, after removing any copy a client sent; a request that carries it twice or
 not at all shares the bucket "invalid". The session key is read once at start (serve) and
 the app does not start without it. Sessions live in this process's memory: a restart signs
@@ -517,24 +519,28 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
             return fn
         return register
 
-    def form_page(template: str, path: str, title: str, status: int = 200,
-                  **extra) -> HTMLResponse:
+    def form_page(template: str, path: str, title: str, request: Request, status: int = 200,
+                  **extra) -> Response:
         """A page with a form, served with a new bp_csrf cookie and the token bound to it:
         never a cookie the request brought, which another local port could have planted
-        (csrf.py)."""
+        (csrf.py). Only to a document (csrf.is_document): a request that says it fetches an
+        image, a script, a frame or anything else is answered 204 with no cookie, so the
+        browser keeps the cookie of the form on its screen (release-one blocker 0)."""
+        if not csrf.is_document(request.headers.items()):
+            return Response(status_code=204, headers={"cache-control": "no-store"})
         value = csrf.new_cookie()
         response = page(template, path, title, nav=(), status=status,
                         csrf=csrf.token(key, value), **extra)
         response.raw_headers.append((b"set-cookie", csrf.set_cookie(value).encode()))
         return response
 
-    def setup_form(message: str | None = None, address: str = "", status: int = 200,
-                   interrupted: bool = False) -> HTMLResponse:
+    def setup_form(request: Request, message: str | None = None, address: str = "",
+                   status: int = 200, interrupted: bool = False) -> Response:
         """Step 1 of setup (or, after an interruption, the one button that starts again).
         ``address`` is the Ollama address as ollama.parse_url rewrote it, or nothing: text
         that did not parse is never shown again (it may hold a credential), and neither is
         a password."""
-        return form_page("setup_form.html", SETUP_PATH, SETUP_TITLE, status=status,
+        return form_page("setup_form.html", SETUP_PATH, SETUP_TITLE, request, status=status,
                          message=message, address=address, interrupted=interrupted,
                          interrupted_line=SETUP_INTERRUPTED,
                          interrupted_next=SETUP_INTERRUPTED_NEXT, password_hint=PASSWORD_HINT,
@@ -562,8 +568,30 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                         fields: frozenset[str] | dict[str, frozenset[str]]) -> dict[str, str]:
         """The fields of a form post, when it comes from this origin, arrived whole, is
         exactly ``fields`` (or, for a table of them, the set its "step" field names) and
-        carries the token of ``bound`` (the bp_csrf cookie, or the session id for the
-        sign-out control). FormRefused otherwise; nothing is acted on."""
+        carries the token of ``bound`` (the session id, for the sign-out control and a
+        decision). FormRefused otherwise; nothing is acted on."""
+        form, _bound = await bound_form(
+            request, fields,
+            lambda submitted: bound if csrf.check_token(key, bound, submitted) else None)
+        return form
+
+    async def read_cookie_form(request: Request,
+                               fields: frozenset[str] | dict[str, frozenset[str]],
+                               ) -> tuple[dict[str, str], str]:
+        """read_form for a form bound to the bp_csrf cookie: (the fields, the cookie value
+        they are bound to). A request may carry the cookie more than once (a stale one the
+        browser keeps beside the new one); the value is the one distinct value whose token
+        the form carries (csrf.match_cookie), and FormRefused when none is or more than one
+        is."""
+        values = csrf.cookie_values(request.scope)
+        return await bound_form(request, fields,
+                                lambda submitted: csrf.match_cookie(key, values, submitted))
+
+    async def bound_form(request: Request, fields: frozenset[str] | dict[str, frozenset[str]],
+                         bind: Callable[[object], str | None]) -> tuple[dict[str, str], str]:
+        """The checks of read_form, in its order: (the fields, the value their token is bound
+        to). ``bind`` gives, for the form's csrf field, that value, or None for a token that
+        is not good."""
         if not csrf.check_origin(request.headers.items()):
             raise FormRefused("csrf")
         try:
@@ -576,13 +604,14 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
             form = csrf.parse_form(types[0] if len(types) == 1 else None, body)
         except csrf.FormError:
             raise FormRefused("malformed") from None
-        if not csrf.check_token(key, bound, form.get("csrf")):
+        bound = bind(form.get("csrf"))
+        if bound is None:
             raise FormRefused("csrf")
         if isinstance(fields, dict):
             fields = fields.get(form.get("step", ""), frozenset())
         if not fields or set(form) != fields:
             raise FormRefused("malformed")
-        return form
+        return form, bound
 
     def note(event: str, ip: str | None, now: float) -> None:
         """An audit line for a refusal. The line reaches the container's log first; when
@@ -755,7 +784,7 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
             return setup_state_page(state)
         bound = gates.cookie(request.scope, csrf.COOKIE_NAME)
         if pending.get(bound, clock()) is None:
-            return setup_form()
+            return setup_form(request)
         # A setup between its steps, met again by a GET. Its key was shown once and is not
         # shown again; the page offers "Start again" and says which of the two happened.
         if request.method == "GET" and csrf.is_navigation(request.headers.items()):
@@ -763,7 +792,7 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
             # in): the setup is dropped here, the page says it was interrupted, and the
             # button leads to a new form.
             pending.discard(bound)
-            return setup_form(interrupted=True)
+            return setup_form(request, interrupted=True)
         # Anything else that carries the cookie leaves the setup alone: an image, a frame
         # or a window of a page on another local port (the cookie reaches every port of the
         # host), or a client that sends no Sec-Fetch header. No new cookie either, which
@@ -800,9 +829,10 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         closed = setup_closed(gate.state(), request, ip, now)
         if closed is not None:
             return closed
-        bound = gates.cookie(request.scope, csrf.COOKIE_NAME)
         try:
-            form = await read_form(request, bound, SETUP_STEPS)
+            # The bp_csrf value the token is bound to: with a stale cookie beside it, the
+            # one that validates, and the setup in progress is kept under that one.
+            form, bound = await read_cookie_form(request, SETUP_STEPS)
         except FormRefused as refused:
             note(audit.SETUP_REFUSED_CSRF, ip, now)
             return notice(refused.status, SETUP_TITLE, refused.line, SETUP_PATH, "Open setup")
@@ -810,10 +840,11 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
             pending.discard(bound)
             return Response(status_code=303, headers={"location": SETUP_PATH})
         if form["step"] == "password":
-            return await setup_password(form, bound, now)
+            return await setup_password(request, form, bound, now)
         return await setup_code(request, form, bound, ip, now)
 
-    async def setup_password(form: dict[str, str], bound: str, now: float) -> Response:
+    async def setup_password(request: Request, form: dict[str, str], bound: str,
+                             now: float) -> Response:
         """Step 1: the checks in the order the form names them, then the Ollama check; on
         success the hash and a new key are kept in memory and step 2 is the answer."""
         try:
@@ -823,20 +854,20 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         try:
             text = auth.check_password(form["password"])
         except PasswordError as refused:
-            return setup_form(refused.message, address, 400)
+            return setup_form(request, refused.message, address, 400)
         if unicodedata.normalize("NFC", form["password2"]) != text:
-            return setup_form(PASSWORDS_DIFFER, address, 400)
+            return setup_form(request, PASSWORDS_DIFFER, address, 400)
         # In a thread: the check waits up to 5 s for the address to answer.
         answer = await asyncio.to_thread(ollama_check, form["ollama"])
         if not answer.ok:
             reason = (f" Reason: {answer.category}." if answer.kind == ollama.NOT_ALLOWED
                       and answer.category else "")
-            return setup_form(answer.message + reason, address, 400)
+            return setup_form(request, answer.message + reason, address, 400)
         try:
             async with one_sign_in:
                 enrollment = await asyncio.to_thread(auth.begin_enrollment, form["password"])
         except HashFailed:
-            return setup_form(HASH_FAILED, address, 503)
+            return setup_form(request, HASH_FAILED, address, 503)
         pending.put(bound, enrollment, answer, now)
         return code_page(bound, pending.get(bound, now))
 
@@ -847,12 +878,12 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         the record is linked setup is complete, whatever fails after it."""
         entry = pending.get(bound, now)
         if entry is None:
-            return setup_form(SETUP_TIMED_OUT, status=400)
+            return setup_form(request, SETUP_TIMED_OUT, status=400)
         async with one_finish:
             if totp.match(entry.enrollment.totp_secret, form["code"], now) is None:
                 note(audit.SETUP_REFUSED_CODE, ip, now)
                 if pending.wrong_code(bound):
-                    return setup_form(SETUP_TIMED_OUT, status=400)
+                    return setup_form(request, SETUP_TIMED_OUT, status=400)
                 return code_page(bound, message=WrongCode.message, status=400)
             # The state again, under the lock: it may have changed since the route read it.
             # Another browser finished first (its ollama.json is not replaced), or the
@@ -898,7 +929,7 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         if access.session(request.scope) is not None:
             # Signed in already: the form would only ask again.
             return Response(status_code=303, headers={"location": AFTER_SIGN_IN})
-        return form_page("login.html", LOGIN_PATH, LOGIN_TITLE, message=None)
+        return form_page("login.html", LOGIN_PATH, LOGIN_TITLE, request, message=None)
 
     @app.post(LOGIN_PATH, include_in_schema=False)
     async def login(request: Request) -> Response:
@@ -907,8 +938,8 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         does not say whether there is an admin."""
         ip, now = client_ip(request), clock()
         try:
-            form = await read_form(request, gates.cookie(request.scope, csrf.COOKIE_NAME),
-                                   frozenset({"csrf", "password", "code"}))
+            form, _bound = await read_cookie_form(request,
+                                                  frozenset({"csrf", "password", "code"}))
         except FormRefused as refused:
             note(audit.LOGIN_FAILED_CSRF if refused.kind == "csrf"
                  else audit.LOGIN_FAILED_MALFORMED, ip, now)
@@ -942,12 +973,12 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                           "Open the sign-in page")
         if result.retry_after:
             minutes = math.ceil(result.retry_after / 60)
-            response = form_page("login.html", LOGIN_PATH, LOGIN_TITLE, status=429,
+            response = form_page("login.html", LOGIN_PATH, LOGIN_TITLE, request, status=429,
                                  message=LOCKED_OUT.format(minutes=minutes))
             response.headers["retry-after"] = str(result.retry_after)
             return response
         if value is None:
-            return form_page("login.html", LOGIN_PATH, LOGIN_TITLE, status=401,
+            return form_page("login.html", LOGIN_PATH, LOGIN_TITLE, request, status=401,
                              message=WRONG_SIGN_IN)
         return Response(status_code=303, headers={
             "location": AFTER_SIGN_IN, "set-cookie": session_cookies.set_cookie(value)})
