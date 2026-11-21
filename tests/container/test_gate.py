@@ -298,12 +298,14 @@ def test_unknown_host_refused(stack):
 
 
 def test_auth_paths_not_routable(stack):
-    """The home app's /auth/check and /auth/ready are Caddy's own questions (forward_auth):
-    from outside, /auth/* is Caddy's 404 in every spelling, before and after setup, with no
-    Location: the gate's answer never leaves through this path."""
+    """The home app's /auth/check, /auth/ready and /auth/docs-portal (Task 3.4) are Caddy's
+    own questions (forward_auth): from outside, /auth/* is Caddy's 404 in every spelling,
+    before and after setup, with no Location: the gate's answer, and docs-portal's token,
+    never leave through this path (PR 62 security review, Low 1)."""
     stack.wait_healthy(setup=False)
     targets = ("/auth/check", "/auth/ready", "/auth/", "/auth/x", "//auth/check", "/AUTH/check",
-               "/%61uth/ready", "/auth/check?x=1")
+               "/%61uth/ready", "/auth/check?x=1", "/auth/docs-portal", "//auth/docs-portal",
+               "/AUTH/Docs-Portal", "/%61uth/docs-portal", "/auth/docs-portal?x=1")
     for done in (False, True):
         for target in targets:
             for method in ("GET", "HEAD", "POST"):
@@ -364,7 +366,8 @@ def test_four_service_apis_need_the_sign_in(stack):
     does, whatever it carries: none of their health and readiness answers, and not
     metrics-engine's open backfill route. The service's own token alone opens nothing (each
     service file checks that a session without the token is the service's 401 and a session
-    with it is 200). event-router's /metrics and /static/* are Caddy's 404 in every spelling,
+    with it is 200; docs-portal's, since Task 3.4, that the session alone is 200, the front
+    door supplying the token, and that a forged one is stripped). event-router's /metrics and /static/* are Caddy's 404 in every spelling,
     with the token and a session, so they are never relayed. The two token-only APIs still
     answer their token with no session: event-router routes an event, a2a-gateway lists its
     agents."""
