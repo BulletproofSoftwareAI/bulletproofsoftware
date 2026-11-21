@@ -498,7 +498,9 @@ def test_init_image_premakes_volume_mount_points():
                                       / "volume-owners").read_text().splitlines()
             if line.strip() and not line.lstrip().startswith("#")]
     for vol, uid, gid, mode in rows:
-        path = "/secrets" if vol == "secrets" else f"/mnt/volumes/{vol}"
+        # Task 8.2: the backups volume's mount point is the tools' /backups (init does not
+        # mount it).
+        path = {"secrets": "/secrets", "backups": "/backups"}.get(vol, f"/mnt/volumes/{vol}")
         proc = run_image(image, user, ["-c", f"stat -c '%u %g %a' {path}"])
         assert proc.returncode == 0, (vol, proc.stderr)
         assert proc.stdout.split() == [uid, gid, format(int(mode, 8), "o")], vol

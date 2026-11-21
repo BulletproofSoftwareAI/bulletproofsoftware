@@ -1,0 +1,34 @@
+#!/opt/bp/bphome/venv/bin/python3 -I
+"""bp status: print every light of the home page (plan Task 8.2).
+
+Run in the home app's container, as its own user (compose's exec runs it so):
+
+    docker compose --env-file images.lock exec -T bphome /opt/bp/libexec/bp status
+
+One line per light, `<name>: <colour> (<reason>)`, from the same table, sources and view as
+the page. The code is /opt/bp/bphome/app/bphome/status.py. backup, restore and doctor are
+not here: they are one-shots of the init image (docker compose --env-file images.lock
+--profile tools run --rm backup | restore | doctor; /opt/bp/bin/bp there).
+
+Exit codes: 0 every light is green; 1 one is not; 2 not called as the usage says, or the
+lights could not be read.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+
+sys.path.insert(0, "/opt/bp/bphome/app")
+
+from bphome.status import main  # noqa: E402
+
+# The resolver variables of glibc (tests/unit/test_resolver_variables.py): the lights'
+# sources send the probe credentials to names (postgres, qdrant, valkey, the services), as
+# the home app's do, so they are cleared before the round, as serve() clears them.
+RESOLVER = ("LOCALDOMAIN", "RES_OPTIONS", "HOSTALIASES", "RESOLV_HOST_CONF")
+
+if __name__ == "__main__":
+    for name in RESOLVER:
+        os.environ.pop(name, None)
+    sys.exit(main(sys.argv, sys.stdout, sys.stderr))
