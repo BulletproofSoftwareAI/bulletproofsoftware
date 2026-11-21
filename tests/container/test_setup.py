@@ -21,11 +21,12 @@ import secrets
 import subprocess
 import threading
 import time
+import urllib.parse
 
 import pytest
 
-from compose_harness import (OLLAMA_STUB_FILE, OLLAMA_STUB_MODELS, OLLAMA_STUB_URL, REPO_ROOT,
-                             SESSION_COOKIE, cookie_from, totp_code)
+from compose_harness import (CSRF_COOKIE, OLLAMA_STUB_FILE, OLLAMA_STUB_MODELS, OLLAMA_STUB_URL,
+                             REPO_ROOT, SESSION_COOKIE, cookie_from, totp_code)
 from test_first_start import container, wait_setup_page
 from test_login import AUDIT_LINE, PROC, audit_lines
 
@@ -43,6 +44,13 @@ WRONG_CODE = "That code is not right. Check the time on your phone and try again
 FOUND = (f"Ollama at {OLLAMA_STUB_URL}: {len(OLLAMA_STUB_MODELS)} "
          f"{'model' if len(OLLAMA_STUB_MODELS) == 1 else 'models'} found.")
 PULL = "Run this on the machine that runs Ollama:"
+EXPIRED = "This form expired. Reload the page and try again."
+CSRF_FIELD = re.compile(r'<input type="hidden" name="csrf" value="([A-Za-z0-9_-]{43})">')
+# What Chrome sends with an address typed in, and with an image on a page of this origin.
+NAVIGATE = {"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document", "Sec-Fetch-Site": "none",
+            "Sec-Fetch-User": "?1"}
+IMAGE = {"Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "image",
+         "Sec-Fetch-Site": "same-origin"}
 
 
 @pytest.fixture
@@ -97,6 +105,73 @@ def test_setup_rejects_short_or_placeholder_password(stub_stack):
     assert stack.fetch("GET", "/", session=False)[0] == 302
     logs = stack.logs()
     assert good not in logs and "EXAMPLE-11c" not in logs
+
+
+def step_1_fields(token: str, password: str) -> dict[str, str]:
+    return {"csrf": token, "step": "password", "password": password, "password2": password,
+            "ollama": OLLAMA_STUB_URL}
+
+
+def test_sub_resources_do_not_void_the_setup_form(stub_stack):
+    """Release-one blocker 0, as lane 1 captured it, through the front door: the browser
+    loads /setup, then asks /favicon.ico and an icon the gate redirects, as images, with the
+    form's cookie. Caddy answers the favicon itself (204, no cookie; 405 to a POST), and the
+    redirect chain of the other ends at a 204 from the home app that sets no bp_csrf. Step 1
+    posted with the first page's cookie and token is then not refused as expired."""
+    stack = stub_stack
+    status, headers, page = stack.fetch("GET", "/setup", NAVIGATE, session=False)
+    cookie, token = cookie_from(headers, CSRF_COOKIE), CSRF_FIELD.search(page)
+    assert status == 200 and cookie and token, (status, page[:300])
+    jar = {"Cookie": f"{CSRF_COOKIE}={cookie}"}
+    for method in ("GET", "HEAD"):
+        status, headers, body = stack.fetch(method, "/favicon.ico", {**IMAGE, **jar},
+                                            session=False)
+        assert (status, body) == (204, ""), (method, status, body[:200])
+        assert not any(name.lower() == "set-cookie" for name, _ in headers), (method, headers)
+    status, headers, _body = stack.fetch("POST", "/favicon.ico", {**jar}, b"", session=False)
+    assert status == 405 and dict(headers).get("Allow") == "GET, HEAD", (status, headers)
+    path, chain = "/apple-touch-icon.png", []
+    for _ in range(5):
+        status, headers, _body = stack.fetch("GET", path, {**IMAGE, **jar}, session=False)
+        chain.append((path, status))
+        assert cookie_from(headers, CSRF_COOKIE) is None, chain
+        location = dict(headers).get("Location")
+        if status not in (301, 302, 303, 307, 308) or not location:
+            break
+        path = urllib.parse.urlsplit(location).path or "/"
+    assert chain == [("/apple-touch-icon.png", 302), ("/setup", 204)], chain
+    status, _headers, page = stack.post_form(
+        "/setup", step_1_fields(token.group(1), secrets.token_urlsafe(18)),
+        f"{CSRF_COOKIE}={cookie}", {"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document",
+                                    "Sec-Fetch-Site": "same-origin"}, timeout_s=60)
+    assert status != 403 and EXPIRED not in html.unescape(page), (status, said(page))
+    assert status == 200 and stack.key_on(page), (status, said(page))
+
+
+def test_a_stale_csrf_cookie_does_not_block_setup(stub_stack):
+    """Lane 1's dup-cookie probe through the front door: a post that carries a stale bp_csrf
+    beside the form's own is accepted, and step 2 with the same two cookies makes the admin;
+    two values neither of which is the token's are refused as expired."""
+    stack = stub_stack
+    cookie, token = stack.form("/setup")
+    stale, _stale_token = stack.form("/setup")
+    other, _other_token = stack.form("/setup")
+    password = secrets.token_urlsafe(18)
+    status, _headers, page = stack.post_form(
+        "/setup", step_1_fields(token, password),
+        f"{CSRF_COOKIE}={stale}; {CSRF_COOKIE}={other}", timeout_s=60)
+    assert status == 403 and EXPIRED in html.unescape(page), (status, said(page))
+    both = f"{CSRF_COOKIE}={stale}; {CSRF_COOKIE}={cookie}"
+    status, _headers, page = stack.post_form("/setup", step_1_fields(token, password), both,
+                                             timeout_s=60)
+    key = stack.key_on(page)
+    assert status == 200 and key, (status, said(page))
+    status, headers, body = stack.post_form(
+        "/setup", {"csrf": token, "step": "code", "code": stack.next_code(key)}, both)
+    assert (status, dict(headers).get("Location")) == (303, "/"), (status, said(body))
+    assert cookie_from(headers, SESSION_COOKIE)
+    events = [line.split(" bphome ")[1].split(" ip=")[0] for line in audit_lines(stack)]
+    assert events == ["setup-refused reason=csrf", "setup-complete"], events
 
 
 def test_setup_ollama_unreachable_message(stub_stack):

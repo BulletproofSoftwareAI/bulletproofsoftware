@@ -749,7 +749,9 @@ def test_setup_form_checks_origin_token_and_fields(fresh):
         ({**good, "csrf": other_token}, jar, {}),
         ({**good, "csrf": ""}, jar, {}),
         ({k: v for k, v in good.items() if k != "csrf"}, jar, {}),
-        (good, f"{jar}; bp_csrf={other_cookie}", {}),
+        # Two values, neither the token's (one of them the token's is accepted: blocker 0,
+        # test_a_stale_csrf_cookie_does_not_block_setup).
+        (good, f"bp_csrf={other_cookie}; bp_csrf={csrf.new_cookie()}", {}),
     ]
     for fields, cookies, how in refusals:
         answer = fresh.post("/setup", fields, cookies, **how)
@@ -780,6 +782,192 @@ def test_setup_form_checks_origin_token_and_fields(fresh):
     assert fresh.files() == ["audit.log"]
     # The token is this cookie's, and it still works.
     assert fresh.post("/setup", good, jar).status == 200
+
+
+# ------------------------------------------------------------------ blocker 0: the bp_csrf cookie
+
+# Release-one blocker 0 (lane 1's packet capture and dup-cookie probe): Chrome asked for
+# /favicon.ico after GET /setup, the gate sent it 302 /setup, Chrome followed that as an image
+# and the form page's new bp_csrf cookie voided the form on screen; and a request with two
+# bp_csrf cookies was refused whatever it carried. What a browser sends for a sub-resource:
+IMAGE = [("Sec-Fetch-Mode", "no-cors"), ("Sec-Fetch-Dest", "image"),
+         ("Sec-Fetch-Site", "same-origin")]
+NOT_DOCUMENTS = [
+    IMAGE,
+    [("Sec-Fetch-Mode", "no-cors"), ("Sec-Fetch-Dest", "script"), ("Sec-Fetch-Site", "same-site")],
+    [("Sec-Fetch-Mode", "cors"), ("Sec-Fetch-Dest", "empty"), ("Sec-Fetch-Site", "same-origin")],
+    [("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Dest", "iframe"),
+     ("Sec-Fetch-Site", "same-origin")],
+    [("Sec-Fetch-Dest", "style")],
+    # A header that arrives twice is not believed (is_navigation's rule), even as document.
+    [*NAVIGATION, ("Sec-Fetch-Dest", "document")],
+    [("Sec-Fetch-Dest", "document"), ("Sec-Fetch-Dest", "image")],
+]
+# A navigation from anywhere, and a client that sends no Sec-Fetch-Dest at all (curl, these
+# tests), keep the form and its new cookie.
+DOCUMENTS = [
+    NAVIGATION,
+    [],
+    [("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Dest", "document"),
+     ("Sec-Fetch-Site", "cross-site")],
+    [("Sec-Fetch-Site", "same-origin")],
+]
+
+
+@pytest.fixture
+def signed_up(tmp_path, secrets_dir) -> Site:  # noqa: F811
+    """The app with an admin, beside ``fresh``: for /login."""
+    where = tmp_path / "signed-up"
+    where.mkdir()
+    return Site(where, secrets_dir)
+
+
+def assert_expired(answer: Answer, what: object) -> None:
+    assert answer.status == 403, (what, answer.status, answer.body[:200])
+    assert home_app.FORM_EXPIRED in answer.body and STEP_2 not in answer.body, what
+    assert_no_session(answer)
+
+
+def test_a_form_page_sets_its_cookie_only_for_a_document(fresh, signed_up):
+    """GET and HEAD of /setup and /login fetched as anything but a document (an image, a
+    script, a fetch, a frame; Sec-Fetch-Dest sent twice) answer 204 with no body and no
+    Set-Cookie, so the cookie of the form on screen stays the browser's. A navigation, from
+    anywhere, and a request without Sec-Fetch-Dest get the form and one new bp_csrf cookie,
+    as before."""
+    for app, path in ((fresh.app, "/setup"), (signed_up.app, "/login")):
+        for headers in NOT_DOCUMENTS:
+            for method in ("GET", "HEAD"):
+                answer = ask(app, method, path, headers)
+                assert (answer.status, answer.body) == (204, ""), (path, method, headers,
+                                                                   answer.cookies())
+                assert answer.cookies() == [], (path, method, headers)
+                assert answer.headers["cache-control"] == "no-store", (path, headers)
+        for headers in DOCUMENTS:
+            answer = ask(app, "GET", path, headers)
+            assert answer.status == 200 and CSRF_FIELD.search(answer.body), (path, headers)
+            assert len(answer.cookies()) == 1 and answer.cookie(CSRF_COOKIE), (path, headers)
+    for headers in NOT_DOCUMENTS:
+        assert csrf.is_document(headers) is False, headers
+        assert csrf.is_document([(name.upper(), value) for name, value in headers]) is False
+    for headers in DOCUMENTS:
+        assert csrf.is_document(headers) is True, headers
+    assert csrf.is_document({"SEC-FETCH-DEST": "document", "Cookie": "a=b"}) is True
+    assert csrf.is_document({"sec-fetch-dest": "image"}) is False
+
+
+def test_an_image_fetch_does_not_void_the_form_on_screen(fresh, signed_up):
+    """Lane 1's capture, offline: the browser loads the form, then follows the favicon's
+    redirect to the same path as an image with the cookie it holds, keeping any cookie that
+    answer sets, as a browser does. The form on screen is then posted with that jar and is
+    not refused as expired."""
+    jars = {}
+    for site, path in ((fresh, "/setup"), (signed_up, "/login")):
+        page = ask(site.app, "GET", path, NAVIGATION)
+        cookie, token = page.cookie(CSRF_COOKIE), CSRF_FIELD.search(page.body).group(1)
+        image = ask(site.app, "GET", path, [("Cookie", f"bp_csrf={cookie}"), *IMAGE])
+        jars[path] = (image.cookie(CSRF_COOKIE) or cookie, token)
+    jar, token = jars["/setup"]
+    answer = fresh.post("/setup", {"csrf": token, "step": "password", "password": PASSPHRASE,
+                                   "password2": PASSPHRASE, "ollama": URL}, f"bp_csrf={jar}")
+    assert answer.status != 403 and home_app.FORM_EXPIRED not in answer.body, answer.status
+    assert key_of(answer) and STEP_2 in answer.body
+    jar, token = jars["/login"]
+    answer = signed_up.post("/login", {"csrf": token, "password": PASSPHRASE,
+                                       "code": signed_up.code()}, f"bp_csrf={jar}")
+    assert answer.status != 403 and home_app.FORM_EXPIRED not in answer.body, answer.status
+    assert answer.status == 303 and answer.cookie(SESSION_COOKIE)
+
+
+def test_a_stale_csrf_cookie_does_not_block_setup(fresh):
+    """Lane 1's dup-cookie probe: a browser can hold a stale bp_csrf beside the new one (under
+    another Path or host attribute) and send both. The post is accepted when exactly one of
+    the distinct values carries the submitted token, and that value is the one the setup is
+    kept under for step 2. Two values neither of which is the token's are refused; a value
+    repeated counts once; a right value from another origin is still refused."""
+    cookie, token = fresh.form("/setup")
+    stale, _stale_token = fresh.form("/setup")
+    never_issued = csrf.new_cookie()
+
+    def step_1(token_: str) -> dict[str, str]:
+        return {"csrf": token_, "step": "password", "password": PASSPHRASE,
+                "password2": PASSPHRASE, "ollama": URL}
+
+    for jar in (f"bp_csrf={stale}; bp_csrf={never_issued}", f"bp_csrf={stale}; bp_csrf={stale}"):
+        assert_expired(fresh.post("/setup", step_1(token), jar), jar)
+    for how in ({"origin": "http://rebind.example:8180"}, {"origin": None}, {"origin": "null"},
+                {"extra": [("Origin", "http://bphome:8180")]}):
+        assert_expired(fresh.post("/setup", step_1(token), f"bp_csrf={stale}; bp_csrf={cookie}",
+                                  **how), how)
+    assert fresh.stub.asked == [] and fresh.pending() == 0
+
+    # One right value, sent twice, is one value.
+    repeated = fresh.post("/setup", step_1(token), f"bp_csrf={cookie}; bp_csrf={cookie}")
+    assert repeated.status == 200 and key_of(repeated) and STEP_2 in repeated.body
+    assert fresh.app.state.pending.get(cookie, fresh.clock()) is not None
+
+    # A GET /setup navigation with two cookies still gets a fresh form and a new cookie.
+    nav = ask(fresh.app, "GET", "/setup", [("Cookie", f"bp_csrf={stale}; bp_csrf={cookie}"),
+                                           *NAVIGATION])
+    assert nav.status == 200 and STEP_1 in nav.body and INTERRUPTED not in nav.body
+    assert nav.cookie(CSRF_COOKIE) not in (None, cookie, stale) and fresh.pending() == 1
+
+    # A stale value beside the right one: step 1 is accepted and kept under the right value,
+    # and step 2 finds it there, the two values in the other order, in two Cookie headers.
+    valid, valid_token = fresh.form("/setup")
+    shown = fresh.post("/setup", step_1(valid_token), f"bp_csrf={stale}; bp_csrf={valid}")
+    assert shown.status == 200 and STEP_2 in shown.body, (shown.status, shown.body[:200])
+    key = key_of(shown)
+    assert fresh.app.state.pending.get(valid, fresh.clock()) is not None
+    assert fresh.app.state.pending.get(stale, fresh.clock()) is None
+    done = fresh.post("/setup", fresh.code_fields(valid_token, fresh.code_of(key)), None,
+                      extra=[("Cookie", f"bp_csrf={valid}"), ("Cookie", f"bp_csrf={stale}")])
+    assert (done.status, done.headers["location"]) == (303, "/"), (done.status, done.body[:200])
+    assert done.cookie(SESSION_COOKIE)
+    events = audit_events(fresh)
+    assert events == ["setup-refused reason=csrf"] * 6 + ["setup-complete"], events
+
+
+def test_a_stale_csrf_cookie_does_not_block_sign_in(signed_up):
+    """The same rule on /login: a stale bp_csrf beside the form's own signs in; two values
+    neither of which is the token's, or the right one from another origin, do not."""
+    site = signed_up
+    cookie, token = site.form()
+    stale, _stale_token = site.form()
+    good = {"csrf": token, "password": PASSPHRASE, "code": site.code()}
+    for jar, how in ((f"bp_csrf={stale}; bp_csrf={csrf.new_cookie()}", {}),
+                     (f"bp_csrf={stale}; bp_csrf={cookie}", {"origin": "http://example.invalid"})):
+        answer = site.post("/login", good, jar, **how)
+        assert answer.status == 403 and home_app.FORM_EXPIRED in answer.body, (jar, how)
+        assert_no_session(answer)
+    assert site.hasher.verified == 0
+    answer = site.post("/login", good, f"bp_csrf={cookie}; bp_csrf={stale}")
+    assert answer.status == 303 and answer.cookie(SESSION_COOKIE), (answer.status,
+                                                                    answer.body[:200])
+
+
+def test_the_duplicate_cookie_rule(monkeypatch):
+    """csrf.cookie_values gives every bp_csrf value of the request, in order, from every
+    Cookie header; csrf.match_cookie gives the one distinct value whose token was submitted,
+    or None when none is or more than one is."""
+    first, second = csrf.new_cookie(), csrf.new_cookie()
+    scope = {"headers": [(b"cookie", f"a=1; bp_csrf={first}; bp_csrfx=2".encode()),
+                         (b"host", b"bphome:8180"),
+                         (b"Cookie", f" bp_csrf={second} ; bp_csrf={first}".encode())]}
+    assert csrf.cookie_values(scope) == [first, second, first]
+    assert csrf.cookie_values({"headers": []}) == []
+    token = csrf.token(SITE_KEY, second)
+    assert csrf.match_cookie(SITE_KEY, [first, second, first], token) == second
+    assert csrf.match_cookie(SITE_KEY, [second, second], token) == second
+    assert csrf.match_cookie(SITE_KEY, [first], token) is None
+    assert csrf.match_cookie(SITE_KEY, [], token) is None
+    assert csrf.match_cookie(SITE_KEY, [second, "not-a-cookie"], token) == second
+    assert csrf.match_cookie(SITE_KEY, [second], None) is None
+    assert csrf.match_cookie(SITE_KEY, [second], second) is None
+    # More than one distinct value that validates is refused (it cannot happen with HMAC-SHA256;
+    # a token function that validates every value stands in for it).
+    monkeypatch.setattr(csrf, "token", lambda _key, _bound: token)
+    assert csrf.match_cookie(SITE_KEY, [first, second], token) is None
+    assert csrf.match_cookie(SITE_KEY, [first, first], token) == first
 
 
 def test_setup_twice_keeps_first_admin(fresh):
