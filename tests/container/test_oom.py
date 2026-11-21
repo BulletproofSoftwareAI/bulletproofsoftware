@@ -15,9 +15,10 @@ limited to the same value (memswap_limit), so the kernel kills instead of swappi
 Two variants, both deterministic:
 - test_oom_killed_service_reported: the limit is well below what the service needs to start
   and above what the gateway and a Docker health check need together, so the service itself
-  is killed during every start (a crash loop), by its own allocations. The gateway raises its
-  child's oom_score_adj by 500, so the child, not the gateway, is the kernel's choice even
-  while the child is still smaller than the gateway. Measured on Docker Desktop (cgroup v2,
+  is killed during every start (a crash loop), by its own allocations. The child sets its own
+  oom_score_adj 1000 above the gateway's before its run starts, so the child, not the gateway,
+  is the kernel's choice at any size (with 500, written by the gateway after the start, train
+  2c's first suite on 2026-11-20 saw the gateway taken once). Measured on Docker Desktop (cgroup v2,
   private cgroup namespace, :dev-t211): the gateway's RSS is 27 MB, event-router's 65 MB
   (45 MB anonymous). At 48m, 12 kills in two 60 s runs, every one event-router's (kernel
   log: oom_score_adj 500), the gateway never, RestartCount 0. At 64m, where event-router
