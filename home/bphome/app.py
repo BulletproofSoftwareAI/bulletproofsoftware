@@ -42,7 +42,9 @@ the browser gets a session. Between the steps the new hash and key live in this 
 memory only (setupform.PendingTable), so a killed setup leaves no admin, and of two browsers
 that finish together exactly one makes the admin; the other is sent to /login.
 /auth/check and /auth/ready give Caddy's forward_auth the same decision; Caddy answers 404
-for /auth/* from outside.
+for /auth/* from outside. /auth/docs-portal (Task 3.4) is /auth/check's decision for the
+documentation portal's route, and with a session its 204 carries that portal's token, which
+Caddy hands to the portal only (docs/trust.md).
 
 Once setup is complete every page needs a session (Milestone 3 spec 2.3 and 2.4): the
 bp_session cookie, checked by the same middleware on the exact path, and without one the
@@ -95,8 +97,8 @@ from .audit import Audit
 from .auth import (Auth, HashFailed, PasswordError, StepNotRecorded, WrongCode,
                    accept_sign_in, refuse_sign_in, sign_in)
 from .collector import Collector, ProbeError
-from .gate import (AUTH_CHECK, AUTH_READY, DECIDE_PATH, LOGIN_PATH, LOGOUT_PATH, SETUP_PATH,
-                   Access, Gate, GateMiddleware)
+from .gate import (AUTH_CHECK, AUTH_DOCS_PORTAL, AUTH_READY, DECIDE_PATH, LOGIN_PATH,
+                   LOGOUT_PATH, SETUP_PATH, Access, Gate, GateMiddleware)
 from .lights import BY_NAME, LIGHTS, WORDS
 from .memory import MemoryCache
 from .memory import panel_view as memory_panel_view
@@ -307,6 +309,14 @@ AFTER_SIGN_IN = "/"
 CLIENT_IP_HEADER = "x-bp-client-ip"
 # The session key's file under /secrets/bphome (images/init's etc/secrets).
 KEY_FILE = "session-key"
+# Task 3.4 (docs/trust.md, option 1 through the front door): docs-portal's token, init's copy
+# in this app's own directory (shared-secrets), and the header its /auth/docs-portal answer
+# carries it in. Caddy copies that header onto the request it relays to docs-portal and
+# removes it from every response, so no browser is ever sent it.
+DOCS_PORTAL_TOKEN_FILE = "docs-portal-token"
+DOCS_TOKEN_HEADER = "x-docs-token"
+# Unreadable or unfit for a header: the answer names neither the file's content nor its path.
+DOCS_TOKEN_UNAVAILABLE = "the documentation portal's token cannot be read\n"
 
 _TEMPLATES = jinja2.Environment(
     loader=jinja2.FileSystemLoader(Path(__file__).with_name("templates")),
@@ -350,6 +360,13 @@ class FormRefused(Exception):
     def __init__(self, kind: str, status: int = 403, line: str = FORM_EXPIRED):
         super().__init__(kind)
         self.kind, self.status, self.line = kind, status, line
+
+
+def header_value(value: object) -> bool:
+    """Whether ``value`` is a non-empty run of visible ASCII (no space, no control
+    character): a token that can travel as one header value and nothing more."""
+    return (isinstance(value, str) and bool(value)
+            and all("!" <= ch <= "~" for ch in value))
 
 
 def client_ip(request: Request) -> str | None:
@@ -408,7 +425,8 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                placeholders: Iterable[str] = (), hasher=None,
                audit_stream: TextIO | None = None,
                ollama_check: Callable[[str], ollama.OllamaAnswer] = ollama.check,
-               approvals: Approvals | None = None) -> FastAPI:
+               approvals: Approvals | None = None,
+               docs_portal_token: Callable[[], str] | None = None) -> FastAPI:
     """The app. ``memory``: the Memory panel's cache (Task 2.2, M11), filled by its source;
     None keeps the panel "Not installed in this build". ``session_key`` signs sessions and
     form tokens: serve() passes the stack's
@@ -418,7 +436,9 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
     setup) and ``hasher`` argon2 at another cost: tests pass a cheap one, and the default is
     the production hasher (auth.py). ``ollama_check`` is the setup form's address check;
     tests pass one that needs no network. ``approvals`` holds the two approvals
-    directories (approvals.py); the default is the stack's."""
+    directories (approvals.py); the default is the stack's. ``docs_portal_token`` reads
+    docs-portal's token (serve() reads bphome's copy at every call, so a rotated value is
+    picked up); None, the default, and /auth/docs-portal never opens (503, Task 3.4)."""
     project = project if project is not None else ProjectCache()
     approvals = approvals if approvals is not None else Approvals()
     approvals.sweep()
@@ -946,8 +966,8 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         return Response(status_code=303, headers={
             "location": LOGIN_PATH, "set-cookie": session_cookies.clear_cookie()})
 
-    # Caddy's forward_auth asks these two before it relays a request (the Caddyfile); it
-    # answers 404 itself for /auth/* from outside. Neither reads anything of the request
+    # Caddy's forward_auth asks these before it relays a request (the Caddyfile); it
+    # answers 404 itself for /auth/* from outside. None of them reads anything of the request
     # that a client chooses but the session cookie: the decision is the gate's state and
     # the session table (gate.Access), and each Location is a constant.
     @route(AUTH_CHECK)
@@ -956,6 +976,29 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         if location is None:
             return Response(status_code=204)
         return Response(status_code=302, headers={"location": location})
+
+    # Task 3.4: the question in front of /api/docs-portal/*. The same decision as
+    # /auth/check, from the same state; only with a session does the 204 carry docs-portal's
+    # token, which Caddy copies onto the relayed request (copy_headers) and never to a
+    # client. A token that cannot be read, or is not one header value, keeps the route
+    # closed (503): the request is never relayed without it.
+    @route(AUTH_DOCS_PORTAL)
+    async def auth_docs_portal(request: Request) -> Response:
+        location = access.redirect(request.scope)
+        if location is not None:
+            return Response(status_code=302, headers={"location": location})
+        try:
+            if docs_portal_token is None:
+                raise ProbeError("no reader for the documentation portal's token")
+            token = docs_portal_token()
+        except ProbeError as exc:
+            print(f"bphome: {exc}", file=sys.stderr)
+            return PlainTextResponse(DOCS_TOKEN_UNAVAILABLE, status_code=503)
+        if not header_value(token):
+            print("bphome: the documentation portal's token is not one header value",
+                  file=sys.stderr)
+            return PlainTextResponse(DOCS_TOKEN_UNAVAILABLE, status_code=503)
+        return Response(status_code=204, headers={DOCS_TOKEN_HEADER: token})
 
     @route(AUTH_READY)
     async def auth_ready() -> Response:
@@ -1026,7 +1069,8 @@ def serve() -> int:
     collector = Collector(default_sources(store, project, outcomes=outcomes, memory=memory_cache),
                           store)
     app = create_app(collector, project=project, outcomes=outcomes, memory=memory_cache,
-                     session_key=key, placeholders=placeholders)
+                     session_key=key, placeholders=placeholders,
+                     docs_portal_token=lambda: store.read(DOCS_PORTAL_TOKEN_FILE))
     uvicorn.run(app, host=HOST, port=PORT, workers=1, proxy_headers=False,
                 server_header=False, access_log=False, log_level="info", lifespan="on")
     return 0

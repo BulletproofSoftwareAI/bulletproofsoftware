@@ -153,6 +153,18 @@ RUN set -eu; \
       || { echo "the ownership search failed" >&2; exit 1; }; \
     if [ -n "$writable" ]; then echo "writable by the service user: $writable" >&2; exit 1; fi
 
+# The version (plan Task 8.2, decision 10): one file in every own image, from the one build
+# argument BP_VERSION. Its development value is in dev.env; a release build passes the
+# release's. bp names an archive after it and refuses to restore one written by a newer
+# version; Task 8.1 compares it with /state/version. The build fails without a version.
+ARG BP_VERSION
+RUN set -eu; \
+    printf '%s\n' "${BP_VERSION:-}" | grep -Eqx \
+      '(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?' \
+      || { echo "BP_VERSION must be x.y.z or x.y.z-tag (dev.env has the development value)" >&2; exit 1; }; \
+    mkdir -p /opt/bp/etc; printf '%s\n' "$BP_VERSION" > /opt/bp/etc/version; \
+    chmod 0644 /opt/bp/etc/version
+
 # Caddy runs as this non-root user and is the container's one process (under Docker's
 # init). If it cannot start, the container stops and Docker's restart policy starts it
 # again. It keeps nothing on disk here: no admin API, no autosave, no certificates;

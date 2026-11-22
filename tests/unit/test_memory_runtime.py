@@ -556,7 +556,7 @@ def test_launcher_refuses_an_unusable_secret_before_node_runs(world, odd, mode, 
 
 
 class FakeMemory(http.server.BaseHTTPRequestHandler):
-    """memory 1.1.20's governance bridge: every route 401 {"error":"Unauthorized"} without
+    """memory 1.1.22's governance bridge: every route 401 {"error":"Unauthorized"} without
     the key; GET /governance/health 200 {"ok": true, "proof_engine": <bool>} with it."""
     behaviour: dict = {}
     seen_keys: list = []
@@ -734,7 +734,7 @@ def load_gateway():
 
 def test_relay_probe_asks_memory_s_own_unauthenticated_answer():
     """The relay probe carries no credential: memory's bridge answers every request without
-    the key 401 {"error":"Unauthorized"} (index.ts governanceRequestHandler at v1.1.20), a
+    the key 401 {"error":"Unauthorized"} (index.ts governanceRequestHandler at v1.1.22), a
     body no other service of the stack sends, so a relay that reaches anything else is red."""
     probe = load_gateway().read_probe(PROBE)
     assert (probe.path, probe.statuses, probe.contains) == (

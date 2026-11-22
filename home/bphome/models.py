@@ -8,7 +8,8 @@ Each row of ``REQUIRED_MODELS`` is (component, model, source). The source says w
 name was read, ``<repo>@<commit>:<file>:<line> (<variable>)``: the component's own example
 configuration, or its code default where the staged component has no example file, at the
 commit ``components.lock`` pins. Read on 2026-11-17; memory's row again on 2026-11-18 at
-the lock's v1.1.20 commit, whose staged tree has no example file (the merge of Milestone 2).
+the lock's v1.1.20 commit, whose staged tree has no example file (the merge of Milestone 2),
+and on 2026-11-20 at v1.1.22's (Task 3.4): the same name, at the same line.
 tests/unit/test_bphome_ollama.py pins each commit to the lock, so a lock bump fails until
 the name has been read again at the new commit.
 
@@ -27,7 +28,7 @@ __all__ = ["REQUIRED_MODELS", "missing"]
 REQUIRED_MODELS: tuple[tuple[str, str, str], ...] = (
     # memory's embedding model.
     ("memory", "nomic-embed-text",
-     "bulletproof-memory@ab84968d79b4564663e59901ccf3690882fed1d3:"
+     "bulletproof-memory@a87dbf0e83ab1042581c2db1eb8d04d29ff1630f:"
      "packages/mcp-server/src/index.ts:423 "
      "(EMBED_MODEL)"),
     # validation-gate's judge model.

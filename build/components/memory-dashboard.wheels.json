@@ -1,6 +1,6 @@
 {
   "cutoff": "2026-11-03",
-  "locked_on": "2026-11-17",
+  "locked_on": "2026-11-20",
   "python": "3.14",
   "schema": "bp-wheel-record/1",
   "source": "https://pypi.org/pypi/<name>/<version>/json",
@@ -213,11 +213,11 @@
         "aarch64",
         "x86_64"
       ],
-      "filename": "python_multipart-0.0.32-py3-none-any.whl",
+      "filename": "python_multipart-0.0.33-py3-none-any.whl",
       "name": "python-multipart",
-      "sha256": "ff6d3f776f16878c894e52e107296ffc890e913c611b1a4ec6c44e2821fe2e23",
-      "uploaded": "2026-06-04T16:18:57.319904Z",
-      "version": "0.0.32"
+      "sha256": "8f16c07b36add9da6b2ee87d3efcaf0a45a6de9c3d0a5dd94e9ccf7675a7bc45",
+      "uploaded": "2026-10-31T14:23:46.330089Z",
+      "version": "0.0.33"
     },
     {
       "arches": [

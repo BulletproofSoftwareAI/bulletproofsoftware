@@ -1,6 +1,6 @@
 """Task 2.2 (M4, M6, M7, M14): memory and memory-setup in their own containers.
 
-memory v1.1.20's governance HTTP server runs non-root (uid 7500, the -node-services image's
+memory v1.1.22's governance HTTP server runs non-root (uid 7500, the -node-services image's
 table) on 127.0.0.1:5681 inside -memory. Its gateway, stack-gateway, is the entrypoint: it
 starts the server as its one child (Docker's init is PID 1) and is the container's only
 listener (relay :8180, health :8099), accepting only bphome (the home app; since the merge of Milestone 3). Its one secrets directory,
