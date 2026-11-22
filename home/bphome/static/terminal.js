@@ -1,11 +1,17 @@
-/* terminal.js: the Terminal page's screen (Task 4.4, Milestone 4 slice S9).
+/* terminal.js: the Terminal page's screen (Task 4.4, Milestone 4 slice S9; since the owner's
+ * ruling W2, ghostty-web 0.4.0, Ghostty's terminal engine as WebAssembly).
  *
- * The page, this script and xterm.js are the home app's own files: the browser never gets a
- * page or a script from the workspace container, whose every byte the agent controls. The
+ * The page, this script and ghostty-web are the home app's own files: the browser never gets
+ * a page or a script from the workspace container, whose every byte the agent controls. The
  * one thing the page takes from there is the terminal's byte stream, over the one WebSocket
  * Caddy relays, /terminal/ws, after the login gate and an exact Origin check, to ttyd in the
- * workspace container. Loaded from the page's <head> as a file, after xterm.js and its fit
- * addon (the content security policy allows no inline script).
+ * workspace container. Loaded from the page's <head> as an ES module file, which imports
+ * ghostty-web's own module (the content security policy allows no inline script).
+ *
+ * The WebAssembly engine is loaded from this app, WASM_PATH, through Ghostty.load(path), and
+ * handed to the terminal: ghostty-web's init() takes no path and tries the copy inlined in
+ * ghostty-web.js as a data: URI first (coder/ghostty-web issue #188), so it is not called.
+ * Compiling it needs 'wasm-unsafe-eval' in this page's policy, and only that.
  *
  * ttyd's protocol, as measured on 1.7.7 (docs/base-images.md, "ttyd (Task 4.4)"):
  *   - subprotocol "tty"; nothing starts until the first message, the JSON
@@ -16,28 +22,40 @@
  *   - from the server, binary frames: "0" output, "1" the window title, "2" preferences.
  * Output goes to term.write only, the title to textContent only, and the preferences are
  * never applied: nothing the socket sends is evaluated or inserted as markup.
+ * Input is onData only. xterm.js also had onBinary, for mouse reports in the X10 encoding
+ * (bytes that are not UTF-8); ghostty-web 0.4.0 has no such event and sends no mouse report:
+ * everything it sends (keys, paste, the wheel as arrow keys on the alternate screen, the
+ * terminal's answers to queries) is a string through onData, so there is nothing to shim.
  * When the socket closes, one plain line says so with a Reconnect button. There is no
  * automatic retry, and the button cannot start a new connection sooner than RETRY_MS after
- * the last one. Clipboard and scrollback are xterm.js's defaults.
+ * the last one. Clipboard and scrollback are ghostty-web's defaults.
  */
-(function () {
-  "use strict";
-  var SOCKET_PATH = "/terminal/ws";
-  var RETRY_MS = 5000;
+import { FitAddon, Ghostty, Terminal } from "/static/ghostty/ghostty-web.js";
 
+var SOCKET_PATH = "/terminal/ws";
+var WASM_PATH = "/static/ghostty/ghostty-vt.wasm";
+var RETRY_MS = 5000;
+
+async function start() {
   var screen = document.getElementById("terminal-screen");
   var title = document.getElementById("terminal-title");
   var closed = document.getElementById("terminal-closed");
   var again = document.getElementById("terminal-reconnect");
-  if (!screen || !title || !closed || !again || typeof window.Terminal !== "function" ||
-      !window.FitAddon || typeof window.FitAddon.FitAddon !== "function") {
+  if (!screen || !title || !closed || !again || typeof Terminal !== "function" ||
+      typeof FitAddon !== "function" || !Ghostty || typeof Ghostty.load !== "function") {
     return;
+  }
+  var ghostty;
+  try {
+    ghostty = await Ghostty.load(WASM_PATH);
+  } catch (err) {
+    return;  // no engine, no screen: the page keeps its header and nothing else
   }
 
   var encoder = new TextEncoder();
   var decoder = new TextDecoder();
-  var term = new window.Terminal({ cursorBlink: true });
-  var fit = new window.FitAddon.FitAddon();
+  var term = new Terminal({ cursorBlink: true, ghostty: ghostty });
+  var fit = new FitAddon();
   term.loadAddon(fit);
   term.open(screen);
 
@@ -64,13 +82,6 @@
 
   term.onData(function (data) {
     send("0", encoder.encode(data));
-  });
-  term.onBinary(function (data) {
-    var bytes = new Uint8Array(data.length);
-    for (var i = 0; i < data.length; i += 1) {
-      bytes[i] = data.charCodeAt(i) & 255;
-    }
-    send("0", bytes);
   });
   term.onResize(function (size) {
     send("1", encoder.encode(JSON.stringify({ columns: size.cols, rows: size.rows })));
@@ -125,4 +136,6 @@
   }
   refit();
   connect();
-}());
+}
+
+start();

@@ -1,8 +1,8 @@
 # wolfi-workspace.lock: every apk package of the -workspace image (Task 4.1, M4 slice S3),
 # on the one base
 #   cgr.dev/chainguard/wolfi-base@sha256:d69a74aa929a006d05880a9287fbbf89aa278d55d7239955331f239122824ba6
-# The workspace has its own lock so that the packages only it needs (Task 4.4: bash, tmux, git,
-# jq and the terminal server) are added here without touching the other role images. It still
+# The workspace has its own lock so that the packages only it needs (Task 4.4: bash, git, jq
+# and the terminal server) are added here without touching the other role images. It still
 # carries the stack's one Python runtime: every line of build/wolfi-python.lock is here, at the
 # same version, rule and date, under the same cutoff (tests/build/test_wolfi_workspace_lock.py),
 # so a re-pin of that lock is a re-pin of this one. The Claude Code binary (installed at first
@@ -81,15 +81,18 @@ wolfi-keys=1-r14 cooled built=2026-10-22
 xz=5.8.4-r0 cooled built=2026-09-10
 zlib=1.3.2.1_rc20260921-r0 cooled built=2026-10-11
 #
-# The terminal's tools (Task 4.4, added 2026-11-18): bash, tmux, git and jq, and the 17
+# The terminal's tools (Task 4.4, added 2026-11-18): bash, git and jq, and the 16
 # packages they need that the runtime above does not already pin (each one's reason is in
 # tests/build/test_wolfi_workspace_lock.py, EXTRA). All are cooled under the same cutoff: for
 # each package the newest build dated on or before 2026-11-02 in the signed aarch64 APKINDEX
 # (read on 2026-11-18 in a container of the base above); the x86_64 APKINDEX lists the same
 # versions with the same build dates; and this whole lock installed with
 # build/install_wolfi_python.sh on linux/arm64 that day (57 packages). No security pin and no
-# change to a pin above. Newer builds exist and wait for the next re-pin (bash none; tmux
-# 3.8-r1, git 2.56.1-r1, jq 1.8.2-r5, all built after the cutoff).
+# change to a pin above. Newer builds exist and wait for the next re-pin (bash none;
+# git 2.56.1-r1, jq 1.8.2-r5, all built after the cutoff).
+# tmux and libevent, which only tmux needed, were removed on 2026-11-21 (the owner's ruling W2:
+# ttyd runs the shell directly); in the signed aarch64 and x86_64 APKINDEX read that day, no
+# other package of this lock depends on either. The 55 left were not installed again since.
 # git links libcurl in Wolfi (it is in the git package itself, not a subpackage), which brings
 # the Kerberos, LDAP, IDN, PSL and HTTP/2-3 libraries below even though the workspace reaches
 # no git host in release one. Two providers are chosen, not apk's defaults, so the image
@@ -108,7 +111,6 @@ krb5-conf=1.0-r10 cooled built=2026-10-04
 krb5-libs=1.22.2-r5 cooled built=2026-10-04
 libcom_err=1.47.4-r5 cooled built=2026-10-26
 libcurl-openssl4=8.23.0-r3 cooled built=2026-10-31
-libevent=2.1.13-r3 cooled built=2026-10-01
 libidn2=2.3.8-r12 cooled built=2026-10-26
 libldap-2.7=2.7.2-r0 cooled built=2026-10-22
 libnghttp2-14=1.71.0-r0 cooled built=2026-11-02
@@ -119,4 +121,3 @@ libverto=0.3.2-r11 cooled built=2026-10-26
 nghttp3=1.19.0-r0 cooled built=2026-11-02
 ngtcp2=1.26.0-r0 cooled built=2026-11-02
 oniguruma=6.9.10-r7 cooled built=2026-10-26
-tmux=3.8-r0 cooled built=2026-10-08

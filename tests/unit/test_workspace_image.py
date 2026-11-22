@@ -196,8 +196,10 @@ def test_ttyd_is_copied_into_the_final_stage_as_roots_and_checked():
     for needle in ("set -eu;", '[ -f "$t" ] && [ ! -L "$t" ]', "\"$(stat -c '%u:%g:%a' \"$t\")\" = \"0:0:755\"",
                    f'"ttyd version {version}-"*) ;;', "exit 1"):
         assert needle in check, needle
-    # The four apk tools must be there too, or the build stops.
-    assert "for tool in bash tmux git jq; do" in check and 'command -v "$tool"' in check
+    # The three apk tools must be there too, or the build stops (no tmux since the owner's
+    # ruling W2: ttyd runs the shell directly).
+    assert "for tool in bash git jq; do" in check and 'command -v "$tool"' in check
+    assert "tmux" not in check
     # The version in the Dockerfile is the lock's and no other.
     assert set(re.findall(r"ttyd version ([0-9][0-9.]*)", dockerfile())) == {version}
 

@@ -260,12 +260,12 @@ The terminal runs Claude Code as `bp` in `bulletproofsoftware-workspace`, and th
 - Why accepted: front must be on `agent` to relay the terminal's socket, the TOTP code is needed besides the password, and the lock still bounds guessing.
 - What would close it: a listener of Caddy's on `agent` that serves `/terminal/ws`'s relay only, or a front container for the terminal alone.
 
-**`/terminal` allows inline styles.**
+**`/terminal` allows WebAssembly to be compiled.**
 
 - File: `home/bphome/app.py` (`TERMINAL_CSP`, `PAGE_CSP`).
-- The limit: the Terminal page's policy adds `style-src 'self' 'unsafe-inline'`; every other response keeps the strict policy. xterm.js 6.0.0 styles the screen with a `<style>` element and style attributes it builds itself; Chromium 156 refused all 17 under the strict policy and the text was not visible (docs/base-images.md, "The Terminal page's policy").
-- Why accepted: scripts stay `'self'` only. Nothing the socket sends is inserted as markup: output goes to xterm.js's renderer, the title to `textContent`, and ttyd's preferences are ignored (`home/bphome/static/terminal.js`). xterm.js builds its colours from numbers it parsed, not from the socket's text.
-- What would close it: an xterm.js release that styles through the CSS object model only, or style hashes for a fixed set of rules.
+- The limit: since the owner's ruling W2 (2026-11-21) the Terminal page's screen is ghostty-web 0.4.0, Ghostty's terminal engine as WebAssembly, and the page's policy adds `script-src 'self' 'wasm-unsafe-eval'`; every other response keeps the strict policy. ghostty-web compiles `/static/ghostty/ghostty-vt.wasm` with `WebAssembly.compile`, which the strict policy refuses (docs/base-images.md, "The Terminal page's policy").
+- Why accepted: `'wasm-unsafe-eval'` allows no `eval` of JavaScript, and scripts stay this origin's files only. The one WebAssembly module compiled is the home app's own file, from the pinned tarball (build/third-party.lock), fetched from this origin; the copy inlined in `ghostty-web.js` as a `data:` URI is never loaded (`home/bphome/static/terminal.js`, `Ghostty.load(path)`). Nothing the socket sends is inserted as markup: output goes to ghostty-web's canvas renderer, the title to `textContent`, and ttyd's preferences are ignored. xterm.js's `style-src 'unsafe-inline'` went with it: ghostty-web builds no `<style>` element and sets no style attribute (read from the file; tests/container/test_browser.py measures it in Chromium).
+- What would close it: a browser policy keyword that allows one WebAssembly module by its hash, which CSP does not have.
 
 **The terminal reaches the internet through egress.**
 

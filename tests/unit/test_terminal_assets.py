@@ -2,12 +2,15 @@
 "Terminal tools pinned" in docs/m4-test-rules.md), offline.
 
 The browser never gets a page from the workspace container (the lane's design: bp controls every
-byte that container sends). So the Terminal page's screen is the home app's own static files:
-xterm.js and its fit addon, taken unmodified from their npm registry tarballs the way the IBM
-Plex fonts are (build/third-party.lock, build/fetch_verified.py), into
-/opt/bp/bphome/app/bphome/static/xterm/, which the app serves as
+byte that container sends). So the Terminal page's screen is the home app's own static files,
+taken unmodified from npm registry tarballs the way the IBM Plex fonts are
+(build/third-party.lock, build/fetch_verified.py):
+- since the owner's ruling W2, ghostty-web 0.4.0, into /opt/bp/bphome/app/bphome/static/ghostty/,
+  served as /static/ghostty/ghostty-web.js, /static/ghostty/ghostty-vt.wasm and
+  /static/ghostty/__vite-browser-external-2447137e.js (the module the first imports);
+- xterm.js 6.0.0 and its fit addon, the recorded fallback, still built into
+  /opt/bp/bphome/app/bphome/static/xterm/ and served, unused by the page, as
   /static/xterm/xterm.js   /static/xterm/xterm.css   /static/xterm/addon-fit.js
-This slice ships the files only: the page, its script and the route are slice S9's.
 """
 
 from __future__ import annotations
@@ -30,6 +33,13 @@ WANTED = {
     "xterm-addon-fit": {"package/LICENSE": None, "package/lib/addon-fit.js": "addon-fit.js"},
 }
 SERVED = ("/static/xterm/xterm.js", "/static/xterm/xterm.css", "/static/xterm/addon-fit.js")
+# ghostty-web's members the build takes -> where each lands under static/ghostty/
+GHOSTTY_WANTED = {"package/LICENSE": None, "package/dist/ghostty-web.js": "ghostty-web.js",
+                  "package/dist/ghostty-vt.wasm": "ghostty-vt.wasm",
+                  "package/dist/__vite-browser-external-2447137e.js":
+                      "__vite-browser-external-2447137e.js"}
+GHOSTTY_SERVED = ("/static/ghostty/ghostty-web.js", "/static/ghostty/ghostty-vt.wasm",
+                  "/static/ghostty/__vite-browser-external-2447137e.js")
 
 
 def stages() -> tuple[str, str]:
@@ -126,3 +136,96 @@ def test_the_home_app_serves_them_at_the_reported_paths(tmp_path):
     import mimetypes
     assert mimetypes.guess_type("xterm.js")[0] in ("text/javascript", "application/javascript")
     assert mimetypes.guess_type("xterm.css")[0] == "text/css"
+
+
+# --- ghostty-web, the screen since the owner's ruling W2 ------------------------------------
+
+
+def ghostty_step() -> str:
+    """The one RUN of the builder stage that fetches ghostty-web."""
+    builder, _ = stages()
+    runs = [line for line in builder.splitlines() if line.startswith("RUN ") and "ghostty" in line]
+    assert len(runs) == 1, runs
+    return runs[0]
+
+
+def test_ghostty_web_is_pinned_cooled_from_the_registry():
+    """0.4.0 exactly, coder's MIT build, published 2025-12-09 (the registry's time,
+    03:11:18.721Z), one noarch tarball checked by its SHA-256."""
+    import datetime as dt
+    entry = tomllib.loads(LOCK.read_text())["ghostty-web"]
+    assert (entry["version"], entry["license"], entry["rule"]) == ("0.4.0", "MIT", "cooled")
+    assert entry["files"] == {"noarch": {
+        "url": "https://registry.npmjs.org/ghostty-web/-/ghostty-web-0.4.0.tgz",
+        "sha256": "90bf473b6c7f43ab5e52ee98d8295e04fb1c6b07b928e9795489df1e8cb8802e"}}
+    assert entry["source"] == "https://www.npmjs.com/package/ghostty-web/v/0.4.0"
+    published, pinned = (dt.date.fromisoformat(entry[k]) for k in ("published", "pinned"))
+    assert published == dt.date(2025, 12, 9) and pinned - published >= dt.timedelta(days=15)
+
+
+def test_ghostty_web_is_fetched_verified_with_exactly_its_members():
+    run = ghostty_step()
+    assert "--mount=type=bind,from=bpbuild,source=fetch_verified.py,target=/tmp/bp-build/fetch_verified.py" in run
+    assert "--mount=type=bind,from=bpbuild,source=third-party.lock,target=/tmp/bp-build/third-party.lock" in run
+    assert run.split("target=/tmp/bp-build/third-party.lock", 1)[1].lstrip().startswith("set -eu;")
+    calls = re.findall(r"python3 -I /tmp/bp-build/fetch_verified\.py /tmp/bp-build/third-party\.lock "
+                       r"(\S+) \"\$TARGETARCH\" (\S+)((?: +--member \S+)*);", run)
+    assert [(c[0], c[1]) for c in calls] == [("ghostty-web", "/tmp/ghostty/ghostty-web")], calls
+    assert re.findall(r"--member (\S+)", calls[0][2]) == list(GHOSTTY_WANTED)
+    # Not the CommonJS build, the type declarations or the second copy of the WebAssembly at the
+    # package's root; no source map, and nothing fetched any other way.
+    assert ".cjs" not in run and ".d.ts" not in run and "package/ghostty-vt.wasm" not in run
+    assert ".map" not in run and "xterm" not in run
+    assert not re.search(r"\b(?:curl|wget|npm|npx|node|bun)\b|https?://", run)
+
+
+def test_ghostty_web_lands_in_the_static_folder_under_fixed_names_and_nothing_else():
+    run = ghostty_step()
+    assert "S=/opt/bp/bphome/app/bphome/static/ghostty; D=/tmp/ghostty/ghostty-web/package;" in run
+    assert 'mkdir "$S";' in run  # fails if the folder exists: the repo ships none (below)
+    for member, target in GHOSTTY_WANTED.items():
+        if target:
+            source = member.removeprefix("package/")
+            assert f'cp "$D/{source}" "$S/{target}";' in run, member
+    assert run.count('cp "$D/dist/') == 3, "a fourth file is copied"
+    assert '[ "$(ls -A "$S" | wc -l)" -eq 3 ]' in run
+    assert 'chmod 0644 "$S"/*; chmod 0755 "$S";' in run
+    # The WebAssembly is one: its magic number is read, and the build stops otherwise.
+    assert 'read(4) == b"\\0asm"' in run and '"$S/ghostty-vt.wasm"' in run
+    assert "for f in ghostty-web.js ghostty-vt.wasm __vite-browser-external-2447137e.js; do" in run
+    assert run.count("exit 1") >= 3
+
+
+def test_ghostty_web_ships_its_mit_licence():
+    run = ghostty_step()
+    assert "grep -q '^Permission is hereby granted, free of charge, to any person obtaining a copy$' " \
+           '"$D/LICENSE"' in run
+    assert 'cp "$D/LICENSE" /fonts/licenses/ghostty-web/LICENSE;' in run
+    _, runtime = stages()
+    assert "COPY --from=builder /fonts/licenses/ /usr/share/licenses/" in runtime
+
+
+def test_the_repository_holds_no_copy_of_ghostty_web():
+    assert not (STATIC / "ghostty").exists()
+    found = [p for p in (REPO_ROOT / "home").rglob("*")
+             if re.search(r"ghostty-(?:web|vt)|\.wasm$|__vite-browser-external", p.name, re.I)]
+    assert found == [], found
+
+
+def test_the_home_app_serves_ghostty_web_at_the_reported_paths(tmp_path):
+    """The same gate and static rules as /static/xterm/; the two modules are JavaScript to the
+    browser (a module script needs a JavaScript type under nosniff) and the engine is
+    WebAssembly."""
+    from bphome import gate
+    folder = tmp_path / "static"
+    (folder / "ghostty").mkdir(parents=True)
+    for path in GHOSTTY_SERVED:
+        (folder / path.removeprefix("/static/")).write_text("x")
+    for path in GHOSTTY_SERVED:
+        assert gate.static_file(folder, path), path
+    for path in ("/static/ghostty", "/static/ghostty/", "/static/ghostty/../ghostty/ghostty-web.js",
+                 "/static/ghostty/ghostty-web.umd.cjs", "/static/ghostty/index.d.ts"):
+        assert not gate.static_file(folder, path), path
+    import mimetypes
+    assert mimetypes.guess_type("ghostty-web.js")[0] in ("text/javascript", "application/javascript")
+    assert mimetypes.guess_type("ghostty-vt.wasm")[0] == "application/wasm"

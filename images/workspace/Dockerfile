@@ -19,7 +19,7 @@
 #   it for the home app's container, bphome, only, and answers the container's health on :8099.
 # - workspace (slice S9, Task 4.4), the browser terminal, as bp (uid 7400): the gateway starts
 #   /opt/bp/services/workspace/run, which checks Claude Code against the image's lock, runs
-#   bp-claude-seed and bp-claude-plugins, then execs ttyd on 127.0.0.1:7681 (tmux in /work);
+#   bp-claude-seed and bp-claude-plugins, then execs ttyd on 127.0.0.1:7681 (a login bash in /work);
 #   the gateway relays :8180 to it for front and bphome only.
 # - claude-install (compose's one-shot, uid 7401; spec M4, open call N2) runs
 #   /opt/bp/libexec/bp-claude-install, which downloads the Claude Code release pinned in
@@ -31,8 +31,8 @@
 # Base and Python: the same steps as images/init (one Wolfi base digest and one Python runtime
 # for every role image; docs/base-images.md), from the workspace's own apk lock,
 # build/wolfi-workspace.lock, which pins that runtime and, since Task 4.4, the terminal's
-# tools (bash, tmux, git, jq). The exporter, its health check and the installer use the
-# standard library only.
+# tools (bash, git, jq; tmux went with the owner's ruling W2). The exporter, its health check
+# and the installer use the standard library only.
 
 # --- Task 4.2 (M4 slice S5): the plugin seed and governance's venv, built here --------------
 # Stage the components first (git-ignored .build/components, the named context "bpcomponents"):
@@ -432,7 +432,7 @@ print("claude seed settings:", ", ".join(sorted(s)))' \
 # image and report the locked version (tests/unit/test_workspace_image.py ties the version here
 # to build/third-party.lock). Slice S9 runs it under stack-gateway, as bp (services/workspace/run),
 # on 127.0.0.1:7681 (the measured options and protocol: docs/base-images.md, "ttyd (Task 4.4)").
-# bash, tmux, git and jq come from the apk lock.
+# bash, git and jq come from the apk lock.
 COPY --from=ttyd /opt/bp/libexec/ttyd /opt/bp/libexec/ttyd
 RUN set -eu; t=/opt/bp/libexec/ttyd; \
     [ -f "$t" ] && [ ! -L "$t" ] && [ "$(stat -c '%u:%g:%a' "$t")" = "0:0:755" ] \
@@ -442,10 +442,10 @@ RUN set -eu; t=/opt/bp/libexec/ttyd; \
       "ttyd version 1.7.7-"*) ;; \
       *) echo "unexpected ttyd: $v" >&2; exit 1 ;; \
     esac; \
-    for tool in bash tmux git jq; do \
+    for tool in bash git jq; do \
       command -v "$tool" >/dev/null || { echo "$tool is not in the image" >&2; exit 1; }; \
     done; \
-    echo "terminal tools: $v; $(bash --version | head -n 1); $(tmux -V); $(git --version); $(jq --version)"
+    echo "terminal tools: $v; $(bash --version | head -n 1); $(git --version); $(jq --version)"
 # --- end of Task 4.4's block ------------------------------------------------------------------
 
 # No Claude Code in the image: no regular file named claude anywhere, and the one entry of

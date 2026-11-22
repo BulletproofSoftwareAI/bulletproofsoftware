@@ -190,6 +190,36 @@ RUN --mount=type=bind,from=bpbuild,source=fetch_verified.py,target=/tmp/bp-build
     for f in xterm.js xterm.css addon-fit.js; do \
       [ -s "$S/$f" ] || { echo "empty: $S/$f" >&2; exit 1; }; \
     done
+# The Terminal page's screen since the owner's ruling W2 (Task 4.4): ghostty-web 0.4.0, MIT,
+# Ghostty's terminal engine as WebAssembly, from its npm registry tarball, checked against its
+# SHA-256 in build/third-party.lock before anything is extracted. Only dist/ghostty-web.js (an
+# ES module), dist/ghostty-vt.wasm and the 41-byte module the first imports by its relative
+# name, dist/__vite-browser-external-2447137e.js (an empty object; without it the page would
+# log a 404), unmodified, go to static/ghostty/ (served as /static/ghostty/<name>), and the
+# licence to /usr/share/licenses/ghostty-web/. The page loads the WebAssembly from
+# /static/ghostty/ghostty-vt.wasm, never the copy inlined in ghostty-web.js. The xterm.js files
+# above stay in the image, unused, as the recorded fallback (docs/base-images.md).
+RUN --mount=type=bind,from=bpbuild,source=fetch_verified.py,target=/tmp/bp-build/fetch_verified.py \
+    --mount=type=bind,from=bpbuild,source=third-party.lock,target=/tmp/bp-build/third-party.lock \
+    set -eu; S=/opt/bp/bphome/app/bphome/static/ghostty; D=/tmp/ghostty/ghostty-web/package; \
+    python3 -I /tmp/bp-build/fetch_verified.py /tmp/bp-build/third-party.lock ghostty-web "$TARGETARCH" /tmp/ghostty/ghostty-web \
+      --member package/LICENSE --member package/dist/ghostty-web.js --member package/dist/ghostty-vt.wasm \
+      --member package/dist/__vite-browser-external-2447137e.js; \
+    mkdir "$S"; \
+    cp "$D/dist/ghostty-web.js" "$S/ghostty-web.js"; \
+    cp "$D/dist/ghostty-vt.wasm" "$S/ghostty-vt.wasm"; \
+    cp "$D/dist/__vite-browser-external-2447137e.js" "$S/__vite-browser-external-2447137e.js"; \
+    chmod 0644 "$S"/*; chmod 0755 "$S"; \
+    grep -q '^Permission is hereby granted, free of charge, to any person obtaining a copy$' "$D/LICENSE" \
+      || { echo "ghostty-web: the licence is not the MIT text" >&2; exit 1; }; \
+    mkdir -p /fonts/licenses/ghostty-web; \
+    cp "$D/LICENSE" /fonts/licenses/ghostty-web/LICENSE; \
+    [ "$(ls -A "$S" | wc -l)" -eq 3 ] \
+      || { echo "static/ghostty does not hold exactly the three files" >&2; exit 1; }; \
+    python3 -I -c 'import sys; sys.exit(0 if open(sys.argv[1], "rb").read(4) == b"\0asm" else "not a WebAssembly file: " + sys.argv[1])' "$S/ghostty-vt.wasm"; \
+    for f in ghostty-web.js ghostty-vt.wasm __vite-browser-external-2447137e.js; do \
+      [ -s "$S/$f" ] || { echo "empty: $S/$f" >&2; exit 1; }; \
+    done
 # The app is byte-compiled and must import with the venv's Python. Sign-in (Task 3.2)
 # needs argon2-cffi, whose bindings are a native wheel over cffi: both are imported and one
 # small hash is made and verified, so a wheel that installs but cannot load fails here.
@@ -254,7 +284,8 @@ RUN set -eu; python3 -I -c 'import os; [os.utime(d, ns=(os.stat(d).st_mtime_ns /
 
 # event-router, a2a-gateway, runtime-security, metrics-engine, docs-portal, memory-dashboard,
 # compliance and bphome (each its own venv, without pip; bphome's app with its fonts and
-# the Terminal page's xterm.js files, and the licences of both), and the shared secret helper with its
+# the Terminal page's ghostty-web files and the fallback xterm.js files, and the licences of
+# all), and the shared secret helper with its
 # reader (secretfile.py, which the helper runs for every read; step A review 4) and its
 # placeholder list (the one copy lives in the init image's rootfs).
 COPY --from=builder /opt/bp/event-router /opt/bp/event-router

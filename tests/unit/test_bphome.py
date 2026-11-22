@@ -623,10 +623,9 @@ THEME_BUTTON = '<button type="button" id="theme" class="theme" hidden>'
 SIGN_OUT_FORM = '<form method="post" action="/logout" class="signout">'
 SIGN_OUT_BUTTON = '<button type="submit" class="theme">'
 CSRF_FIELD = r'<input type="hidden" name="csrf" value="[A-Za-z0-9_-]{43}">'
-# M4 slice S9: the Terminal page's own files and its one button.
-TERMINAL_SCRIPTS = ['<script src="/static/xterm/xterm.js" defer></script>',
-                    '<script src="/static/xterm/addon-fit.js" defer></script>',
-                    '<script src="/static/terminal.js" defer></script>']
+# M4 slice S9: the Terminal page's own files and its one button. Since the owner's ruling W2
+# its one script is terminal.js, an ES module that imports ghostty-web from /static/ghostty/.
+TERMINAL_SCRIPTS = ['<script type="module" src="/static/terminal.js"></script>']
 TERMINAL_BUTTON = '<button type="button" class="action" id="terminal-reconnect">'
 
 
@@ -643,8 +642,8 @@ def test_pages_have_no_inline_script_style_form_or_action(home):
         html = client.get(path).text
         lower = html.lower()
         # The overview and Approvals (Task 5.2) add the live list's script; the Terminal page
-        # (M4 slice S9) adds xterm.js, its fit addon and its own script, each a file of this
-        # app's /static, and its Reconnect button.
+        # (M4 slice S9) adds its own module script, which imports ghostty-web, each a file of
+        # this app's /static, and its Reconnect button.
         scripts = [THEME_SCRIPT, APPROVALS_SCRIPT] if path in LIVE_LIST_PAGES else [THEME_SCRIPT]
         if path == home_app.TERMINAL_PATH:
             scripts += TERMINAL_SCRIPTS
@@ -719,14 +718,15 @@ def test_every_other_panel_tells_the_truth(home):
 # form-action is 'self' since Task 3.2 (spec D14): the sign-in, setup and sign-out forms post
 # to this origin; a form that posts anywhere else is still blocked by the browser.
 CSP = "default-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'"
-PAGE_CSP = {"/terminal": "default-src 'self'; style-src 'self' 'unsafe-inline'; "
+PAGE_CSP = {"/terminal": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; "
                          "frame-ancestors 'self'; base-uri 'none'; form-action 'self'"}
 
 
 def test_every_response_carries_the_strict_csp(home):
     """Revision 6, call 12: the policy on every bphome response, whatever the status. One
-    exact path differs (M4 slice S9): the Terminal page, whose policy adds style-src
-    'unsafe-inline' and nothing else (PAGE_CSP; measured need: docs/base-images.md)."""
+    exact path differs (M4 slice S9): the Terminal page, whose policy adds script-src 'self'
+    'wasm-unsafe-eval' for ghostty-web's WebAssembly and nothing else (PAGE_CSP; the owner's
+    ruling W2; docs/base-images.md, "The Terminal page's policy")."""
     client, collector, _, _ = home
     run_round(collector)
     seen = 0

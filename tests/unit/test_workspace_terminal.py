@@ -8,7 +8,7 @@ data/check and data/probe against fakes, and the home app's Terminal page and sc
 - data/check (Python): loaded as a module and run with Settings pointing at a temporary
   install, a fake lock read by the installer's own reader, and a fake ttyd on loopback.
 - data/probe: the gateway's own reader accepts it, and its marker is ttyd's measured answer.
-- /terminal: the home app's own page, script and xterm.js, under its own policy.
+- /terminal: the home app's own page, script and ghostty-web, under its own policy.
 tests/container/test_terminal.py runs the same against the built image (not run in S9).
 """
 
@@ -44,7 +44,8 @@ TERMINAL_JS = HOME / "static" / "terminal.js"
 TERMINAL_HTML = HOME / "templates" / "terminal.html"
 
 TTYD_ARGV = ["-i", "127.0.0.1", "-p", "7681", "-b", "/terminal", "-W", "-O", "-m", "2", "-w"]
-TTYD_COMMAND = ["tmux", "new", "-A", "-s", "main"]
+# The shell itself, a login bash, with no tmux (the owner's ruling W2).
+TTYD_COMMAND = ["/bin/bash", "-l"]
 TTYD_ENV = {"HOME": "/home/bp", "CLAUDE_CONFIG_DIR": "/data/claude",
             "PATH": "/usr/local/bin:/usr/bin:/bin", "TERM": "xterm-256color", "LANG": "C.UTF-8",
             "SHELL": "/bin/bash"}
@@ -603,13 +604,32 @@ def test_terminal_js_opens_one_socket_on_this_origin_with_ttyd_s_protocol():
 
 
 def test_terminal_page_loads_only_this_app_s_files_and_no_inline_script():
+    """One module script, terminal.js, which imports ghostty-web from this app; no stylesheet
+    of its own and nothing of xterm.js, the recorded fallback (the owner's ruling W2)."""
     html = TERMINAL_HTML.read_text()
-    assert re.findall(r'<script src="([^"]+)" defer></script>', html) == [
-        "/static/xterm/xterm.js", "/static/xterm/addon-fit.js", "/static/terminal.js"]
-    assert html.count("<script") == 3 and "style=" not in html
+    assert re.findall(r'<script type="module" src="([^"]+)"></script>', html) == ["/static/terminal.js"]
+    assert html.count("<script") == 1 and "style=" not in html
     assert not re.search(r"\son[a-z]+\s*=", html, re.I), "an inline event handler"
-    assert re.findall(r'<link rel="stylesheet" href="([^"]+)">', html) == ["/static/xterm/xterm.css"]
+    assert "<link" not in html and "xterm" not in html
     assert "http" not in html and "ws:" not in html
+
+
+def test_terminal_js_loads_ghostty_web_and_its_wasm_from_this_app_only():
+    """ghostty-web's module and its WebAssembly from /static/ghostty/, through Ghostty.load(path)
+    and handed to the terminal; never init(), which takes no path and tries the copy inlined
+    in ghostty-web.js as a data: URI first. Every behaviour of the xterm.js script is kept."""
+    code = js_code()
+    assert re.findall(r"^import .*$", code, re.M) == [
+        'import { FitAddon, Ghostty, Terminal } from "/static/ghostty/ghostty-web.js";']
+    assert 'var WASM_PATH = "/static/ghostty/ghostty-vt.wasm";' in code
+    assert "await Ghostty.load(WASM_PATH)" in code and code.count("Ghostty.load(") == 1
+    assert "init(" not in code and "data:" not in code and "window.Terminal" not in code
+    assert "new Terminal({ cursorBlink: true, ghostty: ghostty })" in code
+    for kept in ("term.loadAddon(fit);", "term.open(screen);", "fit.fit();", "term.onData(",
+                 "term.onResize(", "term.write(", "term.focus();", "term.cols", "term.rows"):
+        assert kept in code, kept
+    # ghostty-web has no onBinary: everything it sends is a string through onData.
+    assert "onBinary" not in code
 
 
 @pytest.fixture
@@ -634,15 +654,18 @@ def test_the_terminal_page_is_the_home_app_s_own_with_its_own_policy(page_app):
     r = client.get("/terminal")
     assert r.status_code == 200
     assert r.headers["content-security-policy"] == (
-        "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'self'; "
+        "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; frame-ancestors 'self'; "
         "base-uri 'none'; form-action 'self'")
     assert home_app.TERMINAL_CSP == home_app.CSP.replace(
-        "default-src 'self';", "default-src 'self'; style-src 'self' 'unsafe-inline';")
+        "default-src 'self';", "default-src 'self'; script-src 'self' 'wasm-unsafe-eval';")
+    # xterm.js's style-src 'unsafe-inline' went with it (the owner's ruling W2).
+    assert "style-src" not in home_app.TERMINAL_CSP and "unsafe-inline" not in home_app.TERMINAL_CSP
     assert home_app.PAGE_CSP == {"/terminal": home_app.TERMINAL_CSP}
     body = r.text
-    for ref in ('src="/static/xterm/xterm.js"', 'src="/static/terminal.js"',
-                'href="/static/xterm/xterm.css"', 'id="terminal-screen"', 'id="terminal-reconnect"'):
+    for ref in ('<script type="module" src="/static/terminal.js"></script>', 'id="terminal-screen"',
+                'id="terminal-reconnect"'):
         assert ref in body, ref
+    assert "/static/xterm/" not in body
     assert '<a href="/terminal" aria-current="page">Terminal</a>' in body
     assert "This build does not include it yet" not in body
     assert "/terminal" not in home_app.ABSENT

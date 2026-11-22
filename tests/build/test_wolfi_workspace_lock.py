@@ -1,17 +1,18 @@
 """build/wolfi-workspace.lock: the -workspace image's apk lock (Task 4.1, M4 slice S3).
 
 The workspace image installs from its own lock, through the same build/install_wolfi_python.sh,
-so the packages only it needs (Task 4.4: bash, tmux, git, jq, the terminal server) are added
+so the packages only it needs (Task 4.4: bash, git, jq, the terminal server) are added
 without touching the other role images. It must still carry the stack's one Python runtime:
 every pin of build/wolfi-python.lock is in it at the same version and build date, under the
 same cutoff, and every line follows the same cooldown rules (tests/build/test_wolfi_python_lock.py).
 Claude Code's binary needs only glibc, which the Python runtime already pins (its exact need is
 measured by tests/container/test_workspace_claude_install.py).
 
-Since Task 4.4 ("Terminal tools pinned", docs/m4-test-rules.md) it adds the terminal's four
-tools, bash, tmux, git and jq, and the 17 packages they need that the runtime does not already
-pin: EXTRA below names each with the reason it is there. ttyd is not an apk package (Wolfi has
-none): it is build/third-party.lock's.
+Since Task 4.4 ("Terminal tools pinned", docs/m4-test-rules.md) it adds the terminal's
+tools, bash, git and jq, and the 16 packages they need that the runtime does not already pin:
+EXTRA below names each with the reason it is there. tmux and libevent, which only tmux needed,
+left with the owner's ruling W2 (2026-11-21: ttyd runs the shell directly), and UNWANTED keeps
+them out. ttyd is not an apk package (Wolfi has none): it is build/third-party.lock's.
 """
 
 from __future__ import annotations
@@ -28,14 +29,12 @@ LOCK = REPO_ROOT / "build" / "wolfi-workspace.lock"
 # The packages the workspace pins beyond the Python runtime, each with the reason it is there
 # (all added by Task 4.4, "Terminal tools pinned"; measured against the signed aarch64 APKINDEX
 # and the x86_64 one on 2026-11-18, docs/base-images.md "The terminal's apk packages").
-TOOLS = ("bash", "tmux", "git", "jq")
+TOOLS = ("bash", "git", "jq")
 EXTRA: dict[str, str] = {
     "bash": "the terminal's shell (Task 4.4); governance's secret-output guard rewrites a command "
             "with PIPESTATUS, which needs bash",
-    "tmux": "the terminal's one session, `tmux new -A -s main` (Task 4.4)",
     "git": "git for local repositories in /work (Task 4.4)",
     "jq": "the terminal's JSON tool (Task 4.4); the plugins' shell hooks use it",
-    "libevent": "tmux needs libevent_core-2.1.so.7",
     "oniguruma": "jq needs libonig.so.5",
     "libpcre2-8-0": "git needs libpcre2-8.so.0",
     "libcurl-openssl4": "git needs libcurl.so.4 (Wolfi's git links it; it is not a subpackage). "
@@ -58,9 +57,10 @@ EXTRA: dict[str, str] = {
                            "would add heimdal-libs and lmdb",
 }
 # What must not arrive with them: a second OpenSSL or Kerberos, git's optional subpackages
-# (none is needed for local repositories), an ssh client or a second curl build.
+# (none is needed for local repositories), an ssh client, a second curl build, or tmux and its
+# libevent (the terminal has no tmux since the owner's ruling W2).
 UNWANTED = re.compile(r"^(?:openssl-3|libcrypto3|libssl3|heimdal|cyrus-sasl-heimdal|lmdb|libldap-2\.6"
-                      r"|git-.+|openssh|libcurl-rustls|curl|perl|less|ttyd)")
+                      r"|git-.+|openssh|libcurl-rustls|curl|perl|less|ttyd|tmux|libevent)")
 
 
 def rows(text: str) -> dict[str, re.Match]:
@@ -99,7 +99,7 @@ def test_the_real_workspace_lock_passes_the_installer(fake):  # noqa: F811
 
 
 def test_the_terminal_tools_are_pinned_cooled_with_their_reasons():
-    """Task 4.4: bash, tmux, git and jq, each a cooled pin (no security exception is used for
+    """Task 4.4: bash, git and jq, each a cooled pin (no security exception is used for
     them), and every package beyond the Python runtime says why it is there."""
     mine = rows(LOCK.read_text())
     for tool in TOOLS:
@@ -107,15 +107,17 @@ def test_the_terminal_tools_are_pinned_cooled_with_their_reasons():
     for name, why in EXTRA.items():
         assert mine[name]["rule"] == "cooled", name
         assert len(why) > 20, name
-    assert len(EXTRA) == 21 and len(mine) == 57
+    assert len(EXTRA) == 19 and len(mine) == 55
 
 
 def test_nothing_unwanted_came_with_the_tools():
     """One OpenSSL (4.0, the runtime's), one Kerberos, no optional git subpackage, no ssh client,
-    and no ttyd line (Wolfi has no such package; it is build/third-party.lock's)."""
+    no tmux or libevent, and no ttyd line (Wolfi has no such package; it is
+    build/third-party.lock's)."""
     mine = rows(LOCK.read_text())
     assert [n for n in mine if UNWANTED.match(n)] == []
     assert sorted(n for n in mine if n.startswith("openssl-")) == [
         "openssl-4.0-libcrypto", "openssl-4.0-libssl", "openssl-provider-legacy-allowed"]
     assert UNWANTED.match("git-daemon") and UNWANTED.match("openssl-3.6-libcrypto")
+    assert UNWANTED.match("tmux") and UNWANTED.match("libevent")
     assert not UNWANTED.match("git") and not UNWANTED.match("libcurl-openssl4")

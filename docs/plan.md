@@ -1013,7 +1013,7 @@ Tests:
 
 ### Task 4.4: Browser terminal
 
-- ttyd on `127.0.0.1:7681`, routed at `/terminal` behind the login. It runs `tmux new -A -s main` as `bp`, in `/work`.
+- ttyd on `127.0.0.1:7681`, routed at `/terminal` behind the login. It runs a login bash (`/bin/bash -l`) as `bp`, in `/work`; tmux was dropped by the owner's ruling W2 (2026-11-21), and the screen is ghostty-web with xterm.js as the recorded fallback (`docs/dashboard.md`, "Terminal").
 - Tests:
   - `test_terminal_requires_login`;
   - `test_terminal_runs_as_bp_in_work`.

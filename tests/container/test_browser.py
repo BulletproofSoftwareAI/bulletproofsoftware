@@ -40,9 +40,10 @@ pytestmark = pytest.mark.container
 PLAYWRIGHT_IMAGE = "mcr.microsoft.com/playwright/python:v1.64.1-noble@sha256:330d401ae23c905896a0c26c66c36fc971b621519e7b11b435a8328d7bf6e031"
 BASE = "http://front:8080"
 CSP = "default-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'"
-# M4 slice S9: the Terminal page's own policy, CSP plus style-src 'unsafe-inline' for xterm.js
-# (measured: docs/base-images.md, "The Terminal page's policy").
-TERMINAL_CSP = ("default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'self'; "
+# M4 slice S9: the Terminal page's own policy; since the owner's ruling W2, CSP plus script-src
+# 'self' 'wasm-unsafe-eval' for ghostty-web's WebAssembly (docs/base-images.md, "The Terminal
+# page's policy"). This test is what measures that ghostty-web needs no inline style.
+TERMINAL_CSP = ("default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; frame-ancestors 'self'; "
                 "base-uri 'none'; form-action 'self'")
 WORDS = {"green": "Healthy", "amber": "Degraded", "red": "Down", "checking": "Checking",
          "stale": "Stale"}

@@ -265,15 +265,14 @@ def test_templates_carry_one_script_file_and_only_the_named_forms():
     allt = "".join(p.read_text() for p in TEMPLATES.glob("*.html"))
     # The theme script in base.html; Task 5.2: approvals.js, the live approvals list, on the
     # two pages that show it (overview.html, approvals.html); the Terminal page (M4 slice S9)
-    # adds xterm.js, its fit addon and its own script. Every one a file of /static, the added
-    # ones deferred; no other script file, no inline one.
+    # adds its own script, an ES module that imports ghostty-web (the owner's ruling W2). Every
+    # one a file of /static, the added ones deferred (a module is deferred by itself); no other
+    # script file, no inline one.
     assert re.findall(r"<script\b[^>]*>", base) == ['<script src="/static/theme.js">']
     assert sorted(re.findall(r"<script\b[^>]*>", allt)) == sorted(
         ['<script src="/static/theme.js">'] + ['<script src="/static/approvals.js" defer>'] * 2
-        + ['<script src="/static/xterm/xterm.js" defer>',
-           '<script src="/static/xterm/addon-fit.js" defer>',
-           '<script src="/static/terminal.js" defer>'])
-    assert len(re.findall(r"<script\b", allt)) == len(re.findall(r"</script>", allt)) == 6
+        + ['<script type="module" src="/static/terminal.js">'])
+    assert len(re.findall(r"<script\b", allt)) == len(re.findall(r"</script>", allt)) == 4
     assert not re.search(r"<script\b[^>]*>[^<]", allt), "an inline script"
     found = {}
     buttons_in_forms = 0

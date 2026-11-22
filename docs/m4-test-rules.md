@@ -1769,6 +1769,11 @@ home app (`f929902`). What it adds:
 - The Ghostty trial (docs/dashboard.md): another screen changes `terminal.js`, the static
   rules in `test_workspace_terminal.py` and, if it needs `wasm-unsafe-eval`, `TERMINAL_CSP` and
   its tests.
+  Done for the owner's ruling W2 (2026-11-21): ghostty-web 0.4.0 is the screen, `TERMINAL_CSP`
+  is `script-src 'self' 'wasm-unsafe-eval'` without `'unsafe-inline'` (so the residual "allows
+  inline styles" became "allows WebAssembly to be compiled", SECURITY.md), and tmux is gone:
+  ttyd runs `/bin/bash -l`, and the lock, the image's tool check and the tests that named tmux
+  changed with it. The S8 and S9 records above are kept as they were measured.
 - The managed settings, approvals and the egress list are unchanged here.
 - `tests/container/test_workspace_settings.py` and `test_workspace_plugins.py` still drive the
   two programs in throwaway containers; the real service's seed step is now checked by

@@ -1,13 +1,15 @@
 """The terminal's pinned tools, in the built images (Task 4.4, "Terminal tools pinned" in
 docs/m4-test-rules.md). Needs Docker and the built images; no stack is started.
 
-- -workspace: bash, tmux, git and jq at the versions build/wolfi-workspace.lock pins, working
+- -workspace: bash, git and jq at the versions build/wolfi-workspace.lock pins, working
   as bp (uid 7400) on a read-only root; /opt/bp/libexec/ttyd, root 0755, the bytes
   build/third-party.lock pins for the machine, version 1.7.7; and ttyd under the options the
   terminal's slice (S9) will start it with behaves as docs/base-images.md "ttyd (Task 4.4)"
   records (loopback only, the base path, the origin check, the "tty" subprotocol, the frames).
-- -python-services: the Terminal page's screen, xterm.js, its stylesheet and the fit addon, byte
-  for byte the members of the pinned npm tarballs, root 0644, with both MIT licences.
+  No tmux since the owner's ruling W2: ttyd runs a login bash itself.
+- -python-services: the Terminal page's screen, ghostty-web's module, its WebAssembly and the
+  module it imports, and the fallback, xterm.js, its stylesheet and the fit addon, byte for byte
+  the members of the pinned npm tarballs, root 0644, with their MIT licences.
 """
 
 from __future__ import annotations
@@ -36,6 +38,14 @@ XTERM_LICENSES = {
     "xterm": "b569f629d00f2626a8100df2a1798210535621e42164dfd426a6fe5aac7b0ccd",
     "xterm-addon-fit": "e256f01188af527e4d06d21d06fbf785ae9c50d4b328bf03cbe0ba7f0aa4228f",
 }
+# ghostty-web 0.4.0's members (computed on 2026-11-21 from the tarball whose SHA-256 is in
+# build/third-party.lock, after its sha512 matched the registry's integrity value).
+GHOSTTY_FILES = {
+    "__vite-browser-external-2447137e.js": "f8c456031e5001c0cda4837cd9ee3a33d79beeba120ec633ec9d990632fb2aa6",
+    "ghostty-vt.wasm": "d6f0326f1874ad2ce9f289e3a4a0c5f3507d4cb38d8747e4b287def470a0c60a",
+    "ghostty-web.js": "078b3fe37e4ef469d3f3d7772ee263070f8613e5a6f5ff305c85778907f45e72",
+}
+GHOSTTY_LICENSE = "5eccd0eeca906db6d661b64dd05e1d4a4b2e49d37d43bbcfd2c8cce4d7832920"
 
 # Runs inside the workspace image as bp: starts ttyd with the options of the lane's design on
 # loopback, then speaks HTTP and WebSocket to it with the standard library and prints one JSON
@@ -44,7 +54,7 @@ TTYD_CLIENT = r'''
 import base64, hashlib, json, os, socket, struct, subprocess, time
 env = {"PATH": "/usr/bin:/bin", "HOME": "/tmp", "SHELL": "/bin/bash", "LANG": "C.UTF-8"}
 ttyd = subprocess.Popen(["/opt/bp/libexec/ttyd", "-i", "127.0.0.1", "-p", "7681", "-b", "/terminal",
-                         "-W", "-O", "-m", "2", "-w", "/tmp", "tmux", "new", "-A", "-s", "main"],
+                         "-W", "-O", "-m", "2", "-w", "/tmp", "/bin/bash", "-l"],
                         env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 out = {}
 try:
@@ -147,14 +157,13 @@ try:
     frames(s, b"", 1.0)
     send(s, b"0stty size\n")
     text = b"".join(p[1:] for op, p in frames(s, b"", 2.0) if op == 2 and p[:1] == b"0").decode("utf-8", "replace")
-    out["resized"] = "26 91" in text
+    out["resized"] = "27 91" in text
     # IPv4 and IPv6 both: a listener on :: or ::1 shows only in tcp6.
     out["listen"] = [line.split()[1] for table in ("/proc/net/tcp", "/proc/net/tcp6")
                      for line in open(table).read().splitlines()[1:] if line.split()[3] == "0A"]
     out["uids"] = sorted({os.stat(f"/proc/{p}").st_uid for p in os.listdir("/proc") if p.isdigit()})
     s.close()
 finally:
-    subprocess.run(["tmux", "kill-server"], env=env, capture_output=True)
     ttyd.terminate()
     ttyd.wait(timeout=10)
 print(json.dumps(out))
@@ -185,24 +194,23 @@ def test_ttyd_is_the_locked_binary_and_roots():
 
 def test_the_terminal_tools_run_as_bp_at_the_locked_versions():
     pins = lock_versions()
-    # SHELL as the run script sets it: bp's passwd shell is nologin, which tmux would otherwise use.
-    script = ("set -e; export HOME=/tmp SHELL=/bin/bash; cd /tmp; bash --version | head -n 1; tmux -V; git --version; "
+    # SHELL as the run script sets it: bp's passwd shell is nologin.
+    script = ("set -e; export HOME=/tmp SHELL=/bin/bash; cd /tmp; bash --version | head -n 1; git --version; "
               "jq --version; git init -q -b main r; cd r; git config user.email bp@example.invalid; "
               "git config user.name bp; echo one > f; git add f; git commit -q -m one; "
               "git clone -q /tmp/r /tmp/c; git -C /tmp/c log --oneline | wc -l; "
               "echo '{\"a\":[1,2]}' | jq -c .a; bash -c 'true | false; echo ${PIPESTATUS[1]}'; "
-              "tmux -S /tmp/sock new -d -s main 'sleep 5'; tmux -S /tmp/sock ls | cut -d: -f1; "
-              "tmux -S /tmp/sock kill-server; id -u; "
-              "for t in xterm-256color tmux-256color; do TERM=$t infocmp >/dev/null && echo $t; done")
+              "id -u; TERM=xterm-256color infocmp >/dev/null && echo xterm-256color; "
+              "if command -v tmux >/dev/null; then echo tmux; else echo no-tmux; fi")
     proc = run_image(workspace(), BP, ["-c", script], init=True)
     assert proc.returncode == 0, proc.stderr
     lines = proc.stdout.strip().split("\n")
-    upstream = {name: pins[name].rsplit("-r", 1)[0] for name in ("bash", "tmux", "git", "jq")}
+    upstream = {name: pins[name].rsplit("-r", 1)[0] for name in ("bash", "git", "jq")}
     assert lines[0].startswith(f"GNU bash, version {upstream['bash']}."), lines[0]
-    assert lines[1] == f"tmux {upstream['tmux']}", lines[1]
-    assert lines[2].startswith(f"git version {upstream['git']}"), lines[2]
-    assert lines[3] == f"jq-{upstream['jq']}", lines[3]
-    assert lines[4:] == ["1", "[1,2]", "1", "main", "7400", "xterm-256color", "tmux-256color"], lines
+    assert lines[1].startswith(f"git version {upstream['git']}"), lines[1]
+    assert lines[2] == f"jq-{upstream['jq']}", lines[2]
+    # No tmux since the owner's ruling W2 (build/wolfi-workspace.lock no longer pins it).
+    assert lines[3:] == ["1", "[1,2]", "1", "7400", "xterm-256color", "no-tmux"], lines
 
 
 def test_no_optional_git_helper_package_and_one_tls_library():
@@ -235,7 +243,7 @@ def test_ttyd_under_the_terminals_options_behaves_as_measured():
     assert got["before_first_message"] == 0, got
     # Server frames: '1' window title, '2' preferences, '0' output.
     assert got["server_types"] == ["0", "1", "2"], got
-    assert got["shell"] == ["M=42 uid=7400 pwd=/tmp size=29 100"], got  # tmux keeps one status row
+    assert got["shell"] == ["M=42 uid=7400 pwd=/tmp size=30 100"], got  # no tmux status row
     assert got["resized"] is True, got
     # Loopback only (0100007F = 127.0.0.1), port 7681 (1E01), and every process is bp's.
     assert got["listen"] == ["0100007F:1E01"], got
@@ -255,3 +263,19 @@ def test_the_home_app_image_carries_the_pinned_xterm_files():
     assert lines[4:8] == ["0:0:755", "0:0:644", "0:0:644", "0:0:644"], lines[4:8]
     assert [line.split()[0] for line in lines[8:10]] == [XTERM_LICENSES["xterm"],
                                                         XTERM_LICENSES["xterm-addon-fit"]]
+
+
+def test_the_home_app_image_carries_the_pinned_ghostty_web_files():
+    """The Terminal page's screen since the owner's ruling W2: the three members of ghostty-web
+    0.4.0, byte for byte, root 0644 in a root 0755 folder, with the MIT licence."""
+    image, user = own_images()["python-services"]
+    proc = run_image(image, user, ["-c", "cd /opt/bp/bphome/app/bphome/static/ghostty && ls -A | tr '\\n' ' '; echo; "
+                                         "sha256sum __vite-browser-external-2447137e.js ghostty-vt.wasm "
+                                         "ghostty-web.js; stat -c '%u:%g:%a' . *; "
+                                         "sha256sum /usr/share/licenses/ghostty-web/LICENSE"])
+    assert proc.returncode == 0, proc.stderr
+    lines = proc.stdout.strip().split("\n")
+    assert sorted(lines[0].split()) == sorted(GHOSTTY_FILES), lines[0]
+    assert {name: digest for digest, name in (line.split() for line in lines[1:4])} == GHOSTTY_FILES
+    assert lines[4:8] == ["0:0:755", "0:0:644", "0:0:644", "0:0:644"], lines[4:8]
+    assert lines[8].split()[0] == GHOSTTY_LICENSE, lines[8]

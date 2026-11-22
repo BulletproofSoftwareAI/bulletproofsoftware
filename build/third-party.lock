@@ -145,6 +145,28 @@ source = "https://www.npmjs.com/package/@xterm/addon-fit/v/0.11.0"
 url = "https://registry.npmjs.org/@xterm/addon-fit/-/addon-fit-0.11.0.tgz"
 sha256 = "26003b4517a132b64e4ff228fd88a5fda3fff5e606c76093f6dcff772e9ecec0"
 
+# The Terminal page's screen since the owner's ruling W2 (Task 4.4): ghostty-web, coder's MIT
+# build of Ghostty's terminal engine (libghostty-vt) as WebAssembly with an xterm.js-like API.
+# The files dist/ghostty-web.js, dist/ghostty-vt.wasm and the 41-byte module the first imports
+# by its relative name, dist/__vite-browser-external-2447137e.js, used unmodified from the npm
+# registry tarball, in the home app's static folder; the two xterm entries above stay as the
+# recorded fallback (docs/base-images.md, "ghostty-web for the Terminal page"). 0.4.0 is the
+# registry's `latest` on 2026-11-21 (`next` is a 0.4.0-next.* pre-release). published: the
+# registry's time for 0.4.0, 2025-12-09T03:11:18.721Z. The SHA-256 was computed on 2026-11-21
+# from the downloaded tarball, after checking it against the sha512 integrity value the
+# registry publishes for it. One archive serves every architecture: a noarch file only.
+[ghostty-web]
+version = "0.4.0"
+published = "2025-12-09"
+pinned = "2026-11-21"
+rule = "cooled"
+license = "MIT"
+source = "https://www.npmjs.com/package/ghostty-web/v/0.4.0"
+
+[ghostty-web.files.noarch]
+url = "https://registry.npmjs.org/ghostty-web/-/ghostty-web-0.4.0.tgz"
+sha256 = "90bf473b6c7f43ab5e52ee98d8295e04fb1c6b07b928e9795489df1e8cb8802e"
+
 # better-sqlite3's prebuilt native binding (Task 2.2, conductor's ruling 2026-11-17), for
 # memory's proof engine: the addon's own release asset for Node ABI 147 (node-v147) on glibc
 # Linux, the file its install script (prebuild-install) would download. The -node-services

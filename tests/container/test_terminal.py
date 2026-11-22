@@ -26,12 +26,12 @@ from compose_harness import EXPECTED_AMBER, REPO_ROOT, SESSION_COOKIE, healthz_a
 pytestmark = pytest.mark.container
 
 SERVICE = "workspace"
-TTYD_LINE = ("/opt/bp/libexec/ttyd -i 127.0.0.1 -p 7681 -b /terminal -W -O -m 2 -w /work tmux "
-             "new -A -s main")
+# The shell itself, a login bash: no tmux since the owner's ruling W2.
+TTYD_LINE = "/opt/bp/libexec/ttyd -i 127.0.0.1 -p 7681 -b /terminal -W -O -m 2 -w /work /bin/bash -l"
 TTYD_ENV = {"HOME=/home/bp", "CLAUDE_CONFIG_DIR=/data/claude", "PATH=/usr/local/bin:/usr/bin:/bin",
             "TERM=xterm-256color", "LANG=C.UTF-8", "SHELL=/bin/bash"}
 CSP = "default-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'"
-TERMINAL_CSP = ("default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'self'; "
+TERMINAL_CSP = ("default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; frame-ancestors 'self'; "
                 "base-uri 'none'; form-action 'self'")
 
 
@@ -183,18 +183,20 @@ def test_terminal_requires_login(stack):
     status, headers, body = stack.fetch("GET", "/terminal")
     # fetch keeps the header names as sent (Content-Security-Policy): compare them lower-cased.
     assert status == 200 and {k.lower(): v for k, v in headers}["content-security-policy"] == TERMINAL_CSP
-    assert '<script src="/static/terminal.js" defer></script>' in body
+    assert '<script type="module" src="/static/terminal.js"></script>' in body
     assert {k.lower(): v for k, v in stack.fetch("GET", "/system")[1]}["content-security-policy"] == CSP
 
 
 def test_terminal_runs_as_bp_in_work(stack):
     """Through the front door: the session is a login bash, as bp (7400:7400 with groups 7401,
     and since Task 4.5 7108 and 7014: tests/container/test_workspace_privilege.py), in /work,
-    with exactly the run script's environment, inside tmux."""
+    with exactly the run script's environment, run by ttyd itself: no tmux (the owner's ruling
+    W2)."""
     stack.wait_healthy()
     out = run_in_terminal(stack, 'echo "R=$(id -u):$(id -g):$(id -G | tr " " ,):$(pwd):$SHELL:$HOME:'
-                                 '$CLAUDE_CONFIG_DIR:${TMUX:+tmux}"', "done")
-    found = re.search(r"R=7400:7400:([0-9,]+):/work:/bin/bash:/home/bp:/data/claude:tmux", out)
+                                 '$CLAUDE_CONFIG_DIR:${TMUX:-no-tmux}:$(shopt -q login_shell && echo login)"',
+                          "done")
+    found = re.search(r"R=7400:7400:([0-9,]+):/work:/bin/bash:/home/bp:/data/claude:no-tmux:login", out)
     assert found, out[-800:]
     # The kernel keeps the supplementary groups sorted, so compare them as a set.
     assert set(found.group(1).split(",")) == {"7400", "7401", "7108", "7014"}, found.group(0)
@@ -326,7 +328,8 @@ while time.monotonic() < deadline:
 
 def test_terminal_page_loads_nothing_outside(stack):
     """The page's files are the home app's own: every script and stylesheet it names is under
-    /static on this origin, and none of them is the workspace container's."""
+    /static on this origin, and none of them is the workspace container's; so are the
+    ghostty-web module and WebAssembly its script imports and fetches."""
     stack.wait_healthy()
     status, headers, body = stack.fetch("GET", "/terminal")
     assert status == 200
@@ -335,9 +338,9 @@ def test_terminal_page_loads_nothing_outside(stack):
     # is a path on this origin.
     assert all(r.startswith("#") or (r.startswith("/") and not r.startswith("//")) for r in refs), refs
     assert any(r == "/static/terminal.js" for r in refs), refs
-    for ref in ("/static/xterm/xterm.js", "/static/xterm/addon-fit.js", "/static/xterm/xterm.css",
-                "/static/terminal.js"):
-        assert ref in refs, ref
+    assert "/static/terminal.js" in refs and not [r for r in refs if "/static/xterm/" in r], refs
+    for ref in ("/static/terminal.js", "/static/ghostty/ghostty-web.js",
+                "/static/ghostty/__vite-browser-external-2447137e.js", "/static/ghostty/ghostty-vt.wasm"):
         got_status, got_headers, got = stack.fetch("GET", ref)
         # Not ttyd's own page (terminal.js names ttyd in its comments, so the word alone says
         # nothing): no HTML document, no ttyd title.
@@ -361,11 +364,9 @@ def test_workspace_runs_one_child_under_the_gateway(stack):
     # The gateway itself, not docker-init, whose command line names it too.
     gateway = [r for r in rows if r[3].startswith("/usr/bin/python3 -I /opt/bp/libexec/stack-gateway")]
     assert len(gateway) == 1, rows
-    # The gateway is a child subreaper: a tmux server some earlier test started (ttyd's session
-    # detaches it) is re-parented to it, so tmux rows are left out and the test does not depend
-    # on test order.
-    children = [r for r in rows if r[2] == gateway[0][0] and "data/check" not in r[3]
-                and not r[3].startswith("tmux ")]
+    # No tmux since the owner's ruling W2: nothing a session starts detaches from ttyd, so the
+    # gateway's children are ttyd and, at times, data/check.
+    children = [r for r in rows if r[2] == gateway[0][0] and "data/check" not in r[3]]
     assert [c[3].strip() for c in children] == [TTYD_LINE], rows
     entry = verdict(stack)
     assert entry["state"] == "amber" and entry["reason"].startswith(EXPECTED_AMBER[SERVICE]), entry
