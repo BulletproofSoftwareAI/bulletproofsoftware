@@ -45,9 +45,9 @@ LIMIT = 10 ** 9
 VERSION = re.compile(r"[0-9]{1,4}(?:\.[0-9]{1,4}){0,3}(?:(?:\.dev|a|b|rc)[0-9]{1,3})?")
 VERSION_MAX = 16
 # GET /health's status values in the stack's components (.build/components/): "healthy"
-# a2a-gateway src/main.py:327; "ok" docs-portal app.py:621, event-router app/main.py:889,
+# a2a-gateway src/main.py:327; "ok" docs-portal app.py:754, event-router app/main.py:889,
 # runtime-security app/main.py:308, metrics-engine app/main.py:219; "ok" or "degraded"
-# memory's dashboard packages/dashboard/app/main.py:723.
+# memory's dashboard packages/dashboard/app/main.py:775.
 STATUSES = ("ok", "healthy", "degraded")
 
 

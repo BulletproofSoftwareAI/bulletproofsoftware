@@ -1,6 +1,6 @@
 """First-start step 30-memory-postgres (Task 2.2, M5): the superuser's part of memory's Postgres.
 
-memory v1.1.20's docs/ADMINISTRATOR.md, "Superuser prerequisite": before the first
+memory v1.1.22's docs/ADMINISTRATOR.md, "Superuser prerequisite": before the first
 `bulletproof-memory-init postgres` run (memory-setup, M6), a superuser creates role memory
 (LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE), database memory owned by it, and in that database
 the four extensions db/init/000_init.sql names. The store step does exactly that, on Task 2.1's
