@@ -39,6 +39,7 @@ SECRET_GID = 7014
 # credential (owner ruling 2026-11-20, "Canary file"; the secrets table).
 CANARY = "canary-token"
 DECISIONS = "/data/approvals/decisions"
+JUDGE_CHOICE = "/data/setup/judge"
 REQUESTS = "/data/approvals/requests"
 STORES = {"postgres": 5432, "qdrant": 6333, "valkey": 6379}
 
@@ -114,7 +115,8 @@ def test_bp_cannot_read_other_service_secrets(stack):
     are exactly 7400, 7401, 7108 and 7014; no other container's secret path exists there;
     Postgres, Qdrant and Valkey neither resolve nor connect from workspace; and, because bp
     holds the home app's gid 7108, a sweep of everything bp can reach finds that group only on
-    /data/approvals/decisions and its files."""
+    /data/approvals/decisions and /data/setup/judge (the judge's model choice, read-only) and
+    their files."""
     stack.wait_healthy()
     ids = py(stack, SERVICE, GATEWAY_IDS)
     assert set(ids["uid"]) == {BP} and set(ids["gid"]) == {BP}, ids
@@ -150,11 +152,14 @@ def test_bp_cannot_read_other_service_secrets(stack):
                *(f"{addrs[n]}:{p}" for n, p in STORES.items()))
     assert "connected" not in reach.values(), reach
 
-    # gid 7108 gives bp the decisions and nothing else (bphome-data stays 7108:7108 0700 and is
-    # not mounted here; lane 5's claim, checked).
+    # gid 7108 gives bp the decisions and, since Marc's ruling of 2026-11-20, the judge's model
+    # choice (bphome-data's judge/ alone, by subpath, read-only), and nothing else (the rest of
+    # bphome-data stays 7108:7108 0700 and is not mounted here; lane 5's claim, checked).
     found = py(stack, SERVICE, GROUP_SWEEP, "7108")
-    assert DECISIONS in found, found
-    assert all(p == DECISIONS or p.startswith(DECISIONS + "/") for p in found), found
+    assert DECISIONS in found and JUDGE_CHOICE in found, found
+    assert all(any(p == d or p.startswith(d + "/") for d in (DECISIONS, JUDGE_CHOICE))
+               for p in found), found
+    assert "ro" in mounts[JUDGE_CHOICE], mounts[JUDGE_CHOICE]
     # And its own secret group reaches its own directory alone.
     found = py(stack, SERVICE, GROUP_SWEEP, str(SECRET_GID))
     assert "/secrets/workspace" in found, found  # the sweep must see the directory itself

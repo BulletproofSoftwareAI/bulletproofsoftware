@@ -1,0 +1,6 @@
+{
+  "VALIDATION_GATE_JUDGE": "auto",
+  "VALIDATION_GATE_ALLOW_METERED": false,
+  "OLLAMA_URL": "http://ollama-relay:8180/api/generate",
+  "VALIDATION_GATE_CLAUDE_CLI_CMD": "claude"
+}

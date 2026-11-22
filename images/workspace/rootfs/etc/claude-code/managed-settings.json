@@ -21,6 +21,8 @@
     "https_proxy": "http://egress:8180",
     "HTTP_PROXY": "http://egress:8180",
     "http_proxy": "http://egress:8180",
+    "NO_PROXY": "ollama-relay",
+    "no_proxy": "ollama-relay",
     "PATH": "/usr/local/bin:/usr/bin:/bin",
     "SHELL": "/bin/sh",
     "LD_PRELOAD": "",

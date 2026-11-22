@@ -291,7 +291,7 @@ HASH_FAILED = ("The password could not be hashed. Try again; if it happens again
                "compose logs bphome.")
 # The setup form's posts, by their hidden "step" field: the fields each must carry, exactly.
 SETUP_STEPS = {"password": frozenset({"csrf", "step", "password", "password2", "ollama"}),
-               "code": frozenset({"csrf", "step", "code"}),
+               "code": frozenset({"csrf", "step", "code", "judge"}),
                "restart": frozenset({"csrf", "step"})}
 
 # Sign-in (Milestone 3 spec 2.3 and 2.4). The sentences are the spec's, word for word.
@@ -553,19 +553,22 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                          interrupted_next=SETUP_INTERRUPTED_NEXT, password_hint=PASSWORD_HINT,
                          ollama_hint=OLLAMA_HINT)
 
-    def code_page(bound: str, shown: setupform.Pending | None = None,
-                  message: str | None = None, status: int = 200) -> HTMLResponse:
+    def code_page(bound: str, entry: setupform.Pending, show: bool = False,
+                  message: str | None = None, status: int = 200,
+                  preselect: str | None = None) -> HTMLResponse:
         """Step 2 of setup, bound to the cookie the setup is kept under (no new cookie).
-        With ``shown``, the one answer that carries the new key: as a QR code and as text,
-        with what the Ollama check found. Without it, only the code field again."""
+        With ``show``, the one answer that carries the new key: as a QR code and as text,
+        with what the Ollama check found. Without it, only the code field again. Both carry
+        the judge select, built from ``entry``'s own Ollama check alone, with ``preselect``
+        selected only when it is one of that check's names (Marc's ruling, 2026-11-20)."""
         extra: dict = {"qr": None, "key_groups": None, "ollama": None}
-        if shown is not None:
-            extra = {"qr": markupsafe.Markup(setupform.qr_svg(shown.enrollment.uri)),
-                     "key_groups": setupform.grouped(shown.enrollment.totp_secret),
-                     "ollama": setupform.report(shown.ollama)}
+        if show:
+            extra = {"qr": markupsafe.Markup(setupform.qr_svg(entry.enrollment.uri)),
+                     "key_groups": setupform.grouped(entry.enrollment.totp_secret),
+                     "ollama": setupform.report(entry.ollama)}
         return page("setup_totp.html", SETUP_PATH, SETUP_CODE_TITLE, nav=(), status=status,
                     csrf=csrf.token(key, bound), message=message, pull_line=setupform.PULL_LINE,
-                    **extra)
+                    judge=setupform.judge_view(entry.ollama.models, preselect), **extra)
 
     def notice(status: int, title: str, line: str, link: str, link_label: str) -> HTMLResponse:
         return page("notice.html", link, title, nav=(), status=status, line=line, link=link,
@@ -890,22 +893,35 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         except HashFailed:
             return setup_form(request, HASH_FAILED, address, 503)
         pending.put(bound, enrollment, answer, now)
-        return code_page(bound, pending.get(bound, now))
+        entry = pending.get(bound, now)
+        if entry is None:  # the table was full of newer setups and this one made way
+            return setup_form(request, SETUP_TIMED_OUT, status=400)
+        # A choice stored before (a reset reopens setup and keeps judge/) is pre-selected
+        # only while this check lists it.
+        stored = await asyncio.to_thread(setupform.read_judge, store)
+        return code_page(bound, entry, show=True, preselect=stored)
 
     async def setup_code(request: Request, form: dict[str, str], bound: str,
                          ip: str | None, now: float) -> Response:
-        """Step 2: a right code makes the admin. ollama.json is written first and the admin
-        record last: its link is the commit, so a kill in between leaves setup open. Once
-        the record is linked setup is complete, whatever fails after it."""
+        """Step 2: a right code makes the admin. ollama.json is written first, then the
+        judge's choice, and the admin record last: its link is the commit, so a kill in
+        between leaves setup open. Once the record is linked setup is complete, whatever
+        fails after it. The judge field is checked first, against this setup's own Ollama
+        check: a name not in it is refused before the code is looked at, and costs no try."""
         entry = pending.get(bound, now)
         if entry is None:
             return setup_form(request, SETUP_TIMED_OUT, status=400)
+        try:
+            choice = setupform.judge_choice(form["judge"], entry.ollama.models)
+        except setupform.JudgeRefused as refused:
+            return code_page(bound, entry, message=refused.message, status=400)
         async with one_finish:
             if totp.match(entry.enrollment.totp_secret, form["code"], now) is None:
                 note(audit.SETUP_REFUSED_CODE, ip, now)
                 if pending.wrong_code(bound):
                     return setup_form(request, SETUP_TIMED_OUT, status=400)
-                return code_page(bound, message=WrongCode.message, status=400)
+                return code_page(bound, entry, message=WrongCode.message, status=400,
+                                 preselect=choice)
             # The state again, under the lock: it may have changed since the route read it.
             # Another browser finished first (its ollama.json is not replaced), or the
             # record or a first-start marker changed underneath: the state's own answer.
@@ -917,6 +933,7 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                 return closed
             try:
                 setupform.write_ollama(store, entry.ollama, now)
+                setupform.write_judge(store, choice, entry.ollama.models)
                 record = auth.finish_enrollment(entry.enrollment, form["code"], now)
             except AlreadySetUp:
                 pending.discard(bound)
@@ -935,7 +952,8 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
             except StoreError:
                 return notice(503, SETUP_TITLE, SETUP_NOT_SAVED, SETUP_PATH, "Open setup")
             except WrongCode:
-                return code_page(bound, message=WrongCode.message, status=400)
+                return code_page(bound, entry, message=WrongCode.message, status=400,
+                                 preselect=choice)
             pending.clear()
         note(audit.SETUP_COMPLETE, ip, now)
         value = sessions.issue(record.admin_id, now)

@@ -57,7 +57,7 @@ __all__ = ["CONNECT_S", "MAX_BODY", "MAX_MODELS", "MAX_MODEL_NAME", "MAX_URL", "
 
 # Every service of compose.yaml, and bphome, this app's own container
 # (tests/unit/test_bphome_ollama.py pins the two equal).
-STACK_NAMES: tuple[str, ...] = ("init", "firststart", "postgres", "qdrant", "valkey",
+STACK_NAMES: tuple[str, ...] = ("init", "pre-init", "firststart", "postgres", "qdrant", "valkey",
                                 "event-router", "a2a-gateway", "project-state", "front", "bphome",
                                 "egress", "claude-install", "workspace",
                                 # Milestone 2's services (the merge of Milestone 3).

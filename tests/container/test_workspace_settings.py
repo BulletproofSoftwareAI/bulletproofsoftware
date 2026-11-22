@@ -39,6 +39,19 @@ SEED_PATH = "/opt/bp/claude-seed/settings.json"
 PROGRAM = "/opt/bp/libexec/bp-claude-seed"
 TARGET = "/data/claude/settings.json"
 SEED = REPO_ROOT / "images" / "workspace" / "rootfs" / SEED_PATH.lstrip("/")
+# Task 4.3 (2026-11-20): the judge's seed and validation-gate's per-user config, which the same
+# program merges after the settings (tests/unit/test_claude_seed.py, the judge's rules).
+JUDGE_SEED_PATH = "/opt/bp/claude-seed/validation-gate-config.json"
+JUDGE_TARGET = "/data/claude/validation-gate/config.json"
+JUDGE_SEED = REPO_ROOT / "images" / "workspace" / "rootfs" / JUDGE_SEED_PATH.lstrip("/")
+# A start with no choice of the judge's model (no /data/setup/judge here; Marc's ruling,
+# 2026-11-20): the judge's seed, the judge on claude -p, and the record of the key it owns.
+OWNS = "bp-claude-seed:owns"
+
+
+def no_choice() -> dict:
+    return {**json.loads(JUDGE_SEED.read_text(encoding="utf-8")),
+            "VALIDATION_GATE_JUDGE": "claude-cli", OWNS: {"VALIDATION_GATE_JUDGE": "claude-cli"}}
 STATUS_SCRIPT = "/opt/bp/claude-seed/marketplace/plugins/context-guard/scripts/statusline.sh"
 # The keys whose value Claude Code runs, by shape (tests/unit/test_claude_seed.py, the same
 # pattern): a `command`, or a key ending in Helper, Refresh or Export.
@@ -134,8 +147,20 @@ def state(image: str, volume: str) -> dict:
     return python_as_bp(image, volume, STATE)
 
 
+JUDGE_STATE = r"""
+import json, os, stat
+t, d = "/data/claude/validation-gate/config.json", "/data/claude/validation-gate"
+st, dst = os.lstat(t), os.lstat(d)
+print(json.dumps({"data": json.load(open(t, encoding="utf-8")), "mode": stat.S_IMODE(st.st_mode),
+                  "uid": st.st_uid, "regular": stat.S_ISREG(st.st_mode),
+                  "dir_mode": stat.S_IMODE(dst.st_mode), "dir_uid": dst.st_uid,
+                  "entries": sorted(os.listdir(d))}))
+"""
+
+
 def test_the_seed_and_the_program_in_the_image():
-    """As bp: the seed is the repo's file byte for byte, root 0644 and not writable; the program
+    """As bp: the seed (and since Task 4.3 the judge's seed) is the repo's file byte for byte,
+    root 0644 and not writable; the program
     is root 0755; every command the seed names (the status line's today) is a root-owned
     regular file bp can run and cannot change, and every directory above it is root's and not
     writable by bp."""
@@ -156,14 +181,20 @@ for sensor in json.loads(sys.argv[1]):
                        "w": os.access(sensor, os.W_OK), "parents": parents}
 print(json.dumps({"seed": st("%s"), "program": st("%s"), "sensors": sensors,
     "sha256": hashlib.sha256(open("%s", "rb").read()).hexdigest(),
-    "seed_w": os.access("%s", os.W_OK)}))
-""" % (SEED_PATH, PROGRAM, SEED_PATH, SEED_PATH)
+    "seed_w": os.access("%s", os.W_OK), "judge": st("%s"),
+    "judge_sha256": hashlib.sha256(open("%s", "rb").read()).hexdigest(),
+    "judge_w": os.access("%s", os.W_OK)}))
+""" % (SEED_PATH, PROGRAM, SEED_PATH, SEED_PATH, JUDGE_SEED_PATH, JUDGE_SEED_PATH,
+       JUDGE_SEED_PATH)
     proc = run_image(workspace_image(), ["/usr/bin/python3", "-I", "-B", "-c", script,
                                          json.dumps(commands)])
     assert proc.returncode == 0, proc.stdout + proc.stderr
     found = json.loads(proc.stdout)
     assert found["sha256"] == hashlib.sha256(SEED.read_bytes()).hexdigest()
     assert found["seed"] == [0, 0, "0o644", True] and found["seed_w"] is False
+    # Task 4.3: the judge's seed too, the repository's file, root 0644, not writable by bp.
+    assert found["judge_sha256"] == hashlib.sha256(JUDGE_SEED.read_bytes()).hexdigest()
+    assert found["judge"] == [0, 0, "0o644", True] and found["judge_w"] is False
     assert found["program"] == [0, 0, "0o755", True]
     assert sorted(found["sensors"]) == sorted(commands)
     for command, sensor in found["sensors"].items():
@@ -187,7 +218,16 @@ def test_statusline_configured_after_a_start(claude_config):
     assert found["data"] == seed
     assert found["data"]["statusLine"] == {"type": "command", "command": STATUS_SCRIPT}
     assert (found["mode"], found["uid"], found["gid"], found["regular"]) == (0o600, 7400, 7400, True)
-    assert found["entries"] == ["settings.json"]
+    assert found["entries"] == ["settings.json", "validation-gate"]
+    # The judge's config (Task 4.3): the judge seed with no model chosen (claude -p), bp's 0600
+    # in bp's 0700 directory.
+    judge = python_as_bp(image, claude_config, JUDGE_STATE)
+    assert judge["data"] == no_choice()
+    assert "OLLAMA_VERIFIER_MODEL" not in judge["data"]
+    assert judge["data"]["OLLAMA_URL"] == "http://ollama-relay:8180/api/generate"
+    assert (judge["mode"], judge["uid"], judge["regular"]) == (0o600, 7400, True)
+    assert (judge["dir_mode"], judge["dir_uid"]) == (0o700, 7400)
+    assert judge["entries"] == ["config.json"]
 
 
 USER_EDIT = r"""

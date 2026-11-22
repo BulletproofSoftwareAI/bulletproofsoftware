@@ -562,8 +562,8 @@ def test_memory_store_recall_roundtrip(stack_factory):
                              capture_output=True, text=True, timeout=120)
         assert run.returncode == 0, run.stderr[-1000:]
         stack.wait_healthy()
-        wait_for(lambda: f"ollama-relay: on: relaying http://{stub}:11434 on :11434 for memory "
-                         "and memory-dashboard" in stack.logs("ollama-relay"), 60,
+        wait_for(lambda: f"ollama-relay: on: relaying http://{stub}:11434 on :11434 for memory, "
+                         "memory-dashboard and workspace" in stack.logs("ollama-relay"), 60,
                  "the relay to turn on")
         marker = uuid.uuid4().hex
         content = f"The roundtrip check stored this fact with marker {marker}."
@@ -617,6 +617,6 @@ def test_memory_store_recall_roundtrip(stack_factory):
         out = json.loads(probe.stdout)
         assert out["reply"] == "", out
         assert (f"stack-gateway: refused a connection from {out['ip']} (allowed: bphome, "
-                f"memory, memory-dashboard and loopback)") in stack.logs("ollama-relay")
+                f"memory, memory-dashboard, workspace and loopback)") in stack.logs("ollama-relay")
     finally:
         subprocess.run(["docker", "rm", "-f", stub], capture_output=True, text=True, timeout=120)

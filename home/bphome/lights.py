@@ -110,11 +110,12 @@ BY_NAME = {spec.name: spec for spec in LIGHTS}
 
 # Light -> the lights its service needs. The rows are the components that need a model
 # from the user's Ollama (models.REQUIRED_MODELS; tests/unit/test_bphome_health.py pins the
-# two equal). A row whose service is not in the stack yet has no light and does nothing
-# until that service brings its light, under the same name.
+# two equal): memory alone since validation-gate's judge became the user's choice, with
+# `claude -p` when there is none (Marc's ruling, 2026-11-20). A row whose service is not in
+# the stack yet has no light and does nothing until that service brings its light, under the
+# same name.
 NEEDS: dict[str, tuple[str, ...]] = {
     "memory": ("ollama",),
-    "validation-gate": ("ollama",),
 }
 
 # Every state has its word: colour is never the only signal (plan Revision 6, call 22).

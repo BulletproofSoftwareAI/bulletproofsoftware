@@ -369,7 +369,8 @@ from S0 facts claim 2:
 Not in the file, on purpose: `hooks` and `allowManagedHooksOnly` (S6 adds them to this same
 object); `disableAllHooks` (never); `managedSourcesBehavior` (not in the facts file, and it works
 only from the highest-ranked source); `NO_PROXY` (a user value can only send traffic direct,
-which the internal networks do not route; pinning it now could block S12's memory MCP). The spec's
+which the internal networks do not route; pinning it now could block S12's memory MCP; since
+2026-11-20 it is pinned to `ollama-relay`, see "Task 4.3: validation-gate's judge on the relay"). The spec's
 Task 4.7 also lists an empty Anthropic key, auth token and base URL, and the hook-environment keys
 (`PYTHONPATH`, `BASH_ENV`, `ENV`, `SHELLOPTS`, `PS4`, `LD_PRELOAD`). They are left out here:
 - The effect of an empty `ANTHROPIC_BASE_URL` is not documented. Claude Code already refuses
@@ -1052,7 +1053,9 @@ The plugin sources were read at their `components.lock` commits, staged in
 
 - validation-gate's judge (`http://front:11434` and its model) waits for the relay (#31). In the
   spec it is validation-gate's `config.json`, not a key of `settings.json`, so it may need a
-  second target. Decide that with #31.
+  second target. Decide that with #31. **Done 2026-11-20**: a second target,
+  `/data/claude/validation-gate/config.json`, judge at `http://ollama-relay:8180/api/generate`
+  (see "Task 4.3: validation-gate's judge on the relay (2026-11-20)").
 - Compliance's and memory's hooks and MCP servers belong to S11 and S12. S7 adds no MCP server.
   context-guard's own `context-budget` server stays blocked by the empty `allowedMcpServers`
   (S4's note).
@@ -2668,6 +2671,329 @@ The staged guard, run offline (`stage_component.py governance` staged b42d035 in
   the value absent, stderr empty. Negative control: the same rewrite of `cat` on a missing file
   exits 1, so the command's own code is kept through the pipe.
 
+## Task 4.3: validation-gate's judge on the relay (2026-11-20)
+
+The gap lane 1 found (plan.md:999, Task 4.3: the seed provides "validation-gate's `config.json`,
+with the judge on the user's Ollama and `claude -p` as fallback"; a release blocker for Task 4.6
+row 3.1) is closed on `lane4/judge-config`. Spec N15 (a) decided the route: the stack's Ollama
+relay, with `workspace` added to its callers, not egress.
+
+### validation-gate's facts (validation-gate--v0.3.12, b2a0d39, staged with `build/stage_component.py`)
+
+All in `completion_claim_gate.py` unless named:
+
+- Settings come from the environment first, then from one JSON config file (`_setting`, :155-158):
+  the first that exists of `$VALIDATION_GATE_CONFIG`, `<the gate's directory>/validation-gate.json`
+  and `${CLAUDE_CONFIG_DIR:-~/.claude}/validation-gate/config.json` (`_load_config`, :101-146,
+  candidates at :107-109). The file is opened with `O_NOFOLLOW` (:112) and ignored when it is not
+  a regular file, is group- or world-writable (:123) or is over 64 KiB; booleans become "1"/"0",
+  strings and numbers strings, anything else is dropped. `subagent_completion_gate.py:291` holds
+  the same copy.
+- The judge's URL: `OLLAMA_URL`, default `http://localhost:11434/api/generate` (:193). It is the
+  full generate URL, POSTed to as is (:2204); the probe's `/api/tags` is derived from it
+  (`_ollama_tags_url`, :1697-1702). The model: `OLLAMA_VERIFIER_MODEL`, default `llama3.2:3b`
+  (:200); the subagent gate follows it unless `SUBAGENT_GATE_MODEL` is set
+  (`subagent_completion_gate.py:368`). `config.example.json:4-5` shows the generate URL and
+  `gemma4:26b`.
+- The fallback: `VALIDATION_GATE_JUDGE`, default `auto` (:246): Ollama when it answers (2 s probe,
+  :264) and lists the model, else the claude CLI (`VALIDATION_GATE_CLAUDE_CLI_CMD`, default
+  `claude`, :251; `claude -p` on the user's own login, metered keys scrubbed, `_claude_cli_argv`
+  :1907, `_judge_child_env` :1745), else a metered API only with `VALIDATION_GATE_ALLOW_METERED`
+  (:247, off) (`resolve_judge`, :1998-2049).
+- Requests go through `judge_urlopen` (:1595-1599): urllib's default handlers, so the
+  environment's proxies apply. The hooks are `python3 "${CLAUDE_PLUGIN_ROOT}/completion_claim_gate.py"`
+  and `.../subagent_completion_gate.py` with no `env -i` (`hooks/hooks.json:9,20`), so they meet
+  the managed `env`, `http_proxy=http://egress:8180` included, and egress answers a plain-HTTP
+  request 405 (`egress-proxy`, CONNECT only). Hence the managed `NO_PROXY` below.
+
+Nothing stopped the work: the config can name `http://ollama-relay:8180`.
+
+### The route
+
+- `compose.yaml`: `ollama-relay` joins `agent` (networks `[edge, internal, agent]`) and its
+  `BP_GATEWAY_ALLOW` is `bphome,memory,memory-dashboard,workspace`. `workspace` stays on `agent`
+  only: joining `internal` would put the terminal beside the stores.
+- How the gateway matches a caller (`stack-gateway:928-943`, `Gateway.allowed`): it resolves each name of
+  its list with `getaddrinfo` at each connection and lets a peer in only if its address equals
+  one of the results (loopback always). egress and front share `agent` with the relay but are not
+  on its list, so they get no answer; no container can forge its address (all capabilities
+  dropped, `NET_RAW` included).
+- No new way out: `agent` is `internal: true`, egress's list stays `bphome,workspace,claude-install`
+  (the relay is not on it), and the relay dials only `BP_OLLAMA_URL`, never an address a stack
+  name resolves to (`ollama-relay`, `Relay.target`, `STACK_NAMES`, which already names every
+  `agent` member). `ollama-relay`'s `ALLOW` constant and its log and light line name workspace.
+- The managed `env` gains `NO_PROXY` and `no_proxy`, both exactly `ollama-relay`, so the judge
+  (and only requests to `ollama-relay` and its subdomains: urllib, curl and Node read a
+  `NO_PROXY` entry as a domain suffix, pinned by the routing test) go direct rather than to egress. Measured offline with the
+  staged gate and the seeded config (a loopback stub standing for the relay, `NO_PROXY` set to it,
+  `http_proxy` a dead port): `backend ollama, verdict PASS`, the stub saw `GET /api/tags` and
+  `POST /api/generate` with model `gemma4:26b`; the control without `NO_PROXY` got `backend null`,
+  "Ollama not running at ...", and the stub saw nothing.
+
+### The seed
+
+- `images/workspace/rootfs/opt/bp/claude-seed/validation-gate-config.json` (root 0644, checked by
+  the Dockerfile's seed step with `stat` and `read_judge_seed`): `VALIDATION_GATE_JUDGE` `auto`,
+  `VALIDATION_GATE_ALLOW_METERED` `false`, `OLLAMA_URL` `http://ollama-relay:8180/api/generate`,
+  `OLLAMA_VERIFIER_MODEL` `gemma4:26b` (home/bphome/models.py's row, the one place the model is
+  named), `VALIDATION_GATE_CLAUDE_CLI_CMD` `claude`. Superseded the same day: the seed names no
+  model and the user picks it (the section "The judge model is the user's choice", below).
+- `bp-claude-seed` merges it into `/data/claude/validation-gate/config.json` after
+  `settings.json`, in the same run, by the same rules: constant source and target, absent keys
+  added and present ones never changed, no link followed (file and directory), temp file and
+  rename, the directory lock on `/data/claude` covering both files, stale temps of each file
+  removed at the next start. One difference: the directory `validation-gate` is made bp's 0700
+  when missing (validation-gate makes the same directory 0700 for its state). The judge's seed
+  must be flat (strings, numbers, booleans). Both seeds are read before anything is written; the
+  first refusal ends the run; when `settings.json` was written and the judge's file is then
+  refused, the one stderr line says so. The stdout line joins both reports with `; `. PR 44's
+  fixes are untouched (surrogates, -0, big integers, the lock, TooDeep).
+
+### Tests
+
+- `tests/unit/test_claude_seed.py`: `EXPECTED_JUDGE_SEED` (its model read from models.py), the
+  pin of the gate's commit, no secret or metered key, the constants, first start (umask 0277),
+  merge and no-overwrite for the new target, deleted keys, links (file and directory), a file in
+  place of the directory, the directory's mode checks, a damaged judge seed, -0, rename-only
+  writes, a kill before the judge's rename and the resume, stale temps by name, the lock, and the
+  Dockerfile step. The existing settings tests run with `judge_source=None`, unchanged.
+- `tests/unit/test_compose_config.py`: `judge_route_violations` (rule `judge-route`) and
+  `test_the_judge_reaches_the_relay_and_nothing_else_new` (allow list exactly the four names,
+  networks exactly edge, internal and agent, egress unchanged, the seed's URL is the relay's
+  gateway); `REACH`, `SERVICE_NETWORKS` and `NETWORK_MEMBERS` updated; nine new mutants; the
+  `front-leaves-agent` anchor made unique.
+- `tests/unit/test_managed_settings.py`: `NO_PROXY`/`no_proxy` pinned, and urllib's own
+  `ProxyHandler` sends the judge's URL direct and every other name to egress (control: without
+  `NO_PROXY` the relay goes to egress too). `tests/unit/test_ollama_relay.py`: `ALLOW`, the log
+  and light lines, the compose environment and networks.
+- Goldens: `regen.py --i-reviewed-the-diff`; per file, only `BP_GATEWAY_ALLOW` gains `workspace`
+  and `networks` gains `agent` for ollama-relay.
+- Container (written, NOT run): `tests/container/test_terminal.py::test_the_judge_reaches_ollama_through_the_relay_and_nothing_new`
+  (a stub Ollama on edge, as `test_memory.py`'s roundtrip runs one; the image's validation-gate
+  with the seeded config resolves `ollama` and gets PASS; egress and a stranger on agent get no
+  answer from the relay; the relay none from egress; the terminal resolves no internal service;
+  egress's list is the repository's). `test_workspace_settings.py` checks the judge's seed and
+  file; `test_memory.py`'s expected log lines name workspace.
+- Mutants, each applied to the product file and the named tests run (all 21 killed): the relay's
+  list without workspace or with egress; the relay off agent; workspace on internal; the relay's
+  `ALLOW` without workspace; another model in the seed, or in models.py alone; the seed's URL
+  through egress; `VALIDATION_GATE_JUDGE` ollama (no fallback); a merge that overwrites; the judge
+  directory opened following links, or without its mode check, or left with the umask's mode;
+  judge temps never cleaned; the judge file opened without `O_NOFOLLOW`; nested seed values; a
+  refusal after the settings write reported as untouched; the judge seed read after the write;
+  `NO_PROXY` dropped, or widened to `*`; the Dockerfile's judge check removed.
+- Not checked here: Claude Code passing the managed `env` to plugin hooks is the repository's
+  existing assumption (S6, `HOOK_ENV`), proved live only at Task 4.6; the container test is not
+  run.
+
+### Review round 1 (`review-judge-r1`, PASS, 4 Low), fixed
+
+- Low 1: a bare `OSError` in the judge's step with nothing written yet named `settings.json`
+  (main()'s fallback). `run()` now raises `Refused("<judge file>: <strerror>; left as it is")`;
+  `test_a_write_error_in_the_judge_directory_names_the_judge_file` (a bp-owned 0500 directory)
+  fails on the old code (mutant killed).
+- Low 2: `NO_PROXY` covers `ollama-relay` and its subdomains (a domain suffix to urllib, curl
+  and Node); the routing test pins `http://x.ollama-relay:8180/` as direct (observed). No new
+  route: `agent` is internal.
+- Low 3: the relay's "off" light line adds that the terminal's judge falls back to `claude -p`;
+  its pin in `test_ollama_relay.py` follows.
+- Low 4: SECURITY.md says existing `BP_OLLAMA_URL` users now send the judge's prompts there with
+  no new opt-in, that the excerpt can quote session secrets, and that nothing changes for users
+  who set nothing. The coordinator's residual: the terminal reaches the same six `ROUTES` as every
+  caller, model management is 403; per-caller narrowing is a decision for release two. Container
+  test (written, not run): `test_the_relay_refuses_model_management_from_the_terminal`.
+
+## Governance 0.3.10 (2026-11-20): the brace escape fix
+
+Lane 5 released the fix for review 51's finding 5 (the wrap put the command's text between the
+braces as shell code, so a command that closes the group ran part of itself outside the
+redactor). The pin moves on `lane4/judge-config`, checked offline only: no container ran for it.
+The facts, checked with read-only `gh api`:
+
+- governance `governance--v0.3.10`: tag object `11e91ecf1b6cfccab13bb8c2ac8ed77e81cd8e28`, which
+  peels to commit `567e79b4b6314d256c43c565f0cc6969c1f1ff0b` (`plugin.json` 0.3.10; main is at
+  it). v0.3.9...v0.3.10 is one commit ahead, and these files changed: `.claude-plugin/marketplace.json`,
+  `.claude-plugin/plugin.json`, `CHANGELOG.md`, `SECURITY.md`, `guards/secret_output_guard.py`,
+  `plugin.json`, `pyproject.toml`, `scripts/install-second-workstation-core-guards.sh`,
+  `tests/test_secret_wrapper_shells.py`. The other guards, `guards/README.md`, the redactor, the
+  masking module, `web_approval.py` and the requirements files are unchanged. In the guard only the
+  rewrite and the deny hint changed; its matching (`RISKY`, `UNSAFE_TO_WRAP`) did not.
+- marketplace `a83730dbe06a6cc8e61f8f53a13983e6918b94e6` (main): its catalogue
+  `.claude-plugin/marketplace.json` (blob `c7bff640dd7928abaeb865c637c175a6e06adf6c`) differs
+  from d733bf9's only in governance's `ref` (governance--v0.3.10) and `sha` (567e79b).
+- The staged guard (`stage_component.py governance` staged 567e79b), line 65:
+  `WRAP_TEMPLATE = '{ eval %s\n} 2>&1 | %s -I %s ; exit "${PIPESTATUS[0]:-${pipestatus[-2]}}"'`,
+  filled with `shlex.quote` of the command, of `sys.executable` (the guard's own interpreter,
+  `/usr/bin/python3` through bp-guard-run) and of the redactor. When `sys.executable` is not an
+  absolute path the guard leaves the command alone (it fails open); in the image it is absolute.
+
+What the bump changed, as 4a72331 did for 0.3.9: `components.lock` (governance tag and commit,
+the marketplace commit), `build/components/claude-seed.json` (`seed_marketplace.py plan`),
+`ARG GOVERNANCE_COMMIT` in `images/workspace/Dockerfile`, the catalogue fixture
+`tests/unit/fixtures/claude-seed/marketplace-a83730d.json` (`git mv` from
+`marketplace-d733bf9.json`, a byte copy of the blob above), and in `test_seed_marketplace.py` and
+`test_claude_seed_build.py` the fixture name, `UPSTREAM_BLOB`, the versions, the tag strings and
+the requirements comment. Comments that state the current pin say 0.3.10 where that stays true
+(bp-guard-run: secret-output changed in v0.3.9 and v0.3.10). Pin comments that describe 0.3.8's
+install gate or approver behaviour stay as they are: that code is unchanged since 0.3.8.
+
+Tests:
+
+- `tests/unit/test_guard_run.py::test_the_real_guards_decide_through_the_launcher`: the rewrite of
+  `cat .env` must equal 0.3.10's whole: `{ eval 'cat .env'` + newline + `} 2>&1 | <interpreter> -I
+  <guards>/redact-secrets.py ; exit "${PIPESTATUS[0]:-${pipestatus[-2]}}"`, so 0.3.9's shape fails.
+- `tests/container/test_workspace_guards.py::test_the_secret_rewrite_runs_and_redacts` (written,
+  not run): besides the plain command, the brace escape (`cat /tmp/w/.env` + newline + `}` +
+  newline + `cat /tmp/w/.env` + newline + `{ :`) must leak nothing, its syntax error must come
+  through the redactor, and its code (2, bash 5.3, as the guard's own comment says) must reach the
+  caller; `cat /tmp/w/.env; exit 7` must exit 7, redacted.
+
+Run offline (the staged guard with `/usr/bin/python3 -I`, Python 3.9.6; each rewrite with
+`/bin/bash -c`, GNU bash 3.2.57, macOS; a temp file holding `BOT=1234567890:` and 35 `A`s; the
+value never printed):
+
+- plain `cat <file>`: the guard allows with the eval form; bash exit 0, redacted, no leak.
+- the brace escape: bash exit 1 (bash 3.2's code for the syntax error inside `eval`), redacted,
+  the syntax error in the redacted output, no leak.
+- `cat <file>; exit 7`: exit 7, redacted, no leak.
+- Control, 0.3.9's template built by hand with the same redactor and the brace escape: exit 0 and
+  the value printed, so the escape was real and 0.3.10 closes it.
+
+## The judge model is the user's choice (Marc, 2026-11-20)
+
+Marc's ruling, about 08:25: "Any given user might have different models in Ollama and should be
+able to select from what they have, not what I have currently". The product assumes no model,
+`gemma4:26b` included; a pre-selection is fine only when it is in that user's list; no alias trick
+(for Task 4.6 Marc picks a model from his own list). memory's row in `models.py`
+(`nomic-embed-text`, its pull line and its amber light) is unchanged (lane-rules.md:87, RELEASE-ONE
+RULINGS (3)).
+
+### What changed
+
+- `home/bphome/models.py`: the validation-gate row left `REQUIRED_MODELS`; memory's row is the
+  table. The pull lines and the Ollama light follow the table, so no judge name is ever "missing";
+  the light says "the model this release needs" for a table of one (`health.needed`), and
+  `lights.NEEDS` is memory alone.
+- Setup, step 2 (`setup_totp.html`, `setupform.judge_view`): a "Judge model" select whose options
+  are "None: the judge uses claude -p" and then exactly the names of this setup's own Ollama check
+  (`answer.models`, kept in the pending entry), in its order. Nothing is pre-selected, unless the
+  stored choice is one of them (a reset reopens setup and keeps `judge/`). An Ollama with no model
+  gives no select, a hidden empty field and the sentence "Your Ollama has no models, so
+  validation-gate's judge uses claude -p on your own Claude login. No judge model is stored."
+- The POST (`app.setup_code`): `judge` joins the step's exact field set. It is checked first,
+  against the pending entry's list (not any list, not the stub's latest answer): a name not in it
+  is a 400 with the fixed "That judge model is not one your Ollama listed. Choose one from the
+  list.", which never repeats it, and costs no try at the code. A wrong code shows the user's pick
+  again. CSRF, origin and every rule before are unchanged.
+- The store (`setupform.write_judge`): `judge/model.json`, bp-judge/1, exactly `schema`, `model`
+  and `models` (the list it was checked against), 0640, atomic (Store's temp file and rename), in
+  `judge/` 0750 (`Store.directory`, made with that mode, opened without following a link). It is
+  written after `ollama.json` and before the admin record, under the setup's finish lock, with
+  ollama.json's error handling (a `StoreError` is the 503 "Setup could not be saved"). No choice
+  (or no model) removes an earlier file and stores nothing; store.py still has no call that
+  deletes (`test_admin_file_has_no_other_writer`), so the removal is setupform's, as admin.py's
+  reset is admin.py's.
+- `compose.yaml`: workspace mounts `bphome-data` by subpath `judge`, read-only, at
+  `/data/setup/judge`; it is its only mount of that volume. bp reads it through group 7108,
+  which it already had for the decisions. No `pids_limit` (lane 1's PR).
+- `images/init/Dockerfile`: `/mnt/volumes/bphome-data/judge` 7108:7108 0750, made after the table's
+  mount points, as `state/firststart` is: Docker refuses a missing subpath, and the terminal does
+  not wait for the home app. Not in `volume-owners`/`volume-mounts`: those list volume roots, and
+  the tests pin each to the compose volumes and init's mount targets (a row there would also make
+  the volume check warn that `judge` is not a volume).
+- `bp-claude-seed`: the static seed lost `OLLAMA_VERIFIER_MODEL`; `read_judge_seed` refuses a seed
+  that names one (or the record) or lacks `VALIDATION_GATE_JUDGE`. `read_choice` opens
+  `/data/setup/judge` with `O_NOFOLLOW | O_DIRECTORY` and `model.json` relative to it with
+  `O_NOFOLLOW | O_NONBLOCK`, and refuses either when it is not a directory or a regular file, not
+  uid 7108's, or has a group write bit or any bit for others (`& 0o027`, the stack's reader
+  rule; review 2); then the file when it is over 1 MiB, not exactly
+  bp-judge/1, has a name outside 1 to 200 characters of 0x21-0x7e (bphome's `ollama.py` limits,
+  pinned equal), an empty list or one over 500, or a model not in its list. No directory or no file
+  is no choice, not a refusal. Two keys follow the choice (`follow`): with one,
+  `OLLAMA_VERIFIER_MODEL` the name and `VALIDATION_GATE_JUDGE` the seed's `auto`; without,
+  `VALIDATION_GATE_JUDGE` `claude-cli` and no model. Each changes only while it is absent or holds
+  the value recorded in `bp-claude-seed:owns`, an object in the same file (one rename changes keys
+  and record together; validation-gate drops object values). A value bp set is kept and the record
+  forgets it. A refused choice does not stop the run: both files are merged as for no choice, the
+  stdout line is printed, then one stderr line `refused: <path> ...; validation-gate's judge uses
+  claude -p` (exit 1, the light's amber reason). PR 44's fixes and every earlier rule are
+  untouched; the stdout line now says "added a, b, changed c, removed d" (key paths, never values).
+
+### Tests
+
+- `tests/unit/test_bphome_setup.py`: the select is the stub Ollama's list and only it (two lists,
+  an HTML-bearing name escaped, no table name added); the stored file, its modes and the write
+  order; a name of another browser's check, of no check, or in another case refused, with no try
+  used and nothing written; the empty list (sentence, no select, nothing stored); no choice
+  removes an earlier file; pre-selection only while listed, and after a wrong code.
+- `tests/unit/test_claude_seed.py`: the constants equal bphome's; the home app's own writer's file
+  reaches `config.json`; no file or no directory; a seed-owned value follows each new choice and
+  no choice; a hand-edited value is kept and forgotten; a record bp changed owns nothing (`True`
+  is not `1`); an unknown name; 18 malformed files; the limits accepted; links (file, dangling,
+  directory); another owner; a group write bit or any bit for others on the directory and the
+  file (0644, 0604, 0755 and 0751 included since review 2), and the file 0640, 0600 or 0400 accepted
+  (group read only); a FIFO and a directory as the file; a file too large; a refusal never blocks
+  `settings.json` or a later choice; a seed that names a model is a damaged seed. The existing
+  judge tests expect `claude-cli` with no choice (`NO_CHOICE`).
+- `tests/unit/test_compose_config.py`: `judge_choice_violations` (rule `judge-choice`), the init
+  image's directory and its order, the seed's path and uid; `WORKSPACE_MOUNTS` and
+  `bphome_data_violations` name the mount; seven mutants (writable, the whole volume, another
+  subpath, another path, a second mount, no mount, and the `bphome-data` rule's own).
+- `test_bphome_ollama.py`, `test_bphome_health.py`: one row; a table of two still counts.
+- Goldens: `regen.py --i-reviewed-the-diff`; in each file only workspace's `volumes` gains the
+  `bphome-data` mount (`read_only`, `/data/setup/judge`, subpath `judge`), 9 lines each.
+- Container (written, not run; collected): `test_terminal.py::test_a_judge_chosen_on_the_setup_page_reaches_the_terminal_after_a_restart`
+  (the real setup POST against compose.ollama-stub.yaml's stub, the files' owners and modes as bp
+  sees them, then `config.json` after `docker compose restart workspace`);
+  `test_the_judge_reaches_ollama_through_the_relay_and_nothing_new` now picks the stub's model on
+  the setup page and restarts the terminal first; `test_workspace_settings.py` expects
+  `claude-cli`; `test_workspace_privilege.py`'s 7108 sweep allows `/data/setup/judge`;
+  `test_lights.py`'s green sentence; the harness's step 2 sends `judge`.
+- Mutants, each applied to the product file and the named tests run, all 30 killed: the seed
+  accepting a name not in its list; the file, or the directory, opened following a link; no owner
+  check; no write-bit check; the directory not checked; no charset; no length limit; a hand edit
+  overwritten; ownership by `==`; no `claude-cli` without a choice; a refusal that stops the run,
+  or that is not reported; the static seed naming a model; the select gaining a fixed model;
+  pre-selection without the list check; the POST taking any name; the refusal echoing the name;
+  the POST checked against every pending list; the file 0600; `judge/` 0700; no removal of an
+  earlier file; the choice not stored; stored after the admin record; no sentence for an empty
+  list; the stored list cut to the model; validation-gate back in `REQUIRED_MODELS`, or in
+  `NEEDS`; init's directory not made, or 0755.
+
+### Not done here
+
+- A `bphome-data` volume made before this change has content, so Docker does not copy init's
+  `judge/` into it, and its subpath mount then fails: workspace does not start on such a volume
+  until `judge/` exists in it (7108:7108 0750). Fresh installs get it from init. Nothing here
+  creates it on an old volume (bphome makes it only when setup stores a choice).
+- `bphome-admin ollama-url` rewrites `ollama.json` and leaves the judge's choice as it was; the
+  seed checks the choice against the list stored with it, not against the new check.
+- The container tests were not run.
+
+### Review round 2 (`review-judge-r2`, FAIL on one MEDIUM), fixed
+
+- MEDIUM: `choice_problem` refused only group and other write bits (`& 0o022`), so a 0644 file or
+  a 0755 directory passed. It now refuses a group write bit and every bit for others
+  (`& 0o027`), the stack's reader rule (`home/bphome/secretfile.py`) and the seed's own
+  `check_directory`; TARGET's and the seeds' rules are unchanged. Accepted: the file 0640, 0600
+  or 0400. Refused besides the earlier modes: the file 0644, 0604, 0641, the directory 0755,
+  0751, 0754. Mutant: back to `& 0o022` fails the refusal tests.
+- Low 2: the setup page checks the address in `ollama.json`; the judge's requests go through the
+  relay to `BP_OLLAMA_URL`, a separate setting. The pick takes effect only when the two name the
+  same Ollama; otherwise validation-gate's `auto` falls back to `claude -p` (README step 2,
+  SECURITY.md).
+- Known limitation for release one (SECURITY.md): that fallback, and every other one from the
+  chosen model to `claude -p` (`BP_OLLAMA_URL` empty or another Ollama, the model missing, the
+  relay off), is silent: the judge spends the user's Claude subscription instead of local compute,
+  and neither the setup page nor a light says which judge is in effect. Follow-up, the first after
+  #58, before the first publish: the setup page and a light show "Ollama <model>" or "claude -p
+  fallback: <reason>", and the seeded validation-gate config records the reason.
+- Low 3: the container test requires the seed's whole line for a first pick, `added
+  OLLAMA_VERIFIER_MODEL, changed VALIDATION_GATE_JUDGE, bp-claude-seed:owns`.
+- Low 4 (SECURITY.md, Milestone 4): a `bphome-data` volume made before 09e8491 lacks `judge/`, so
+  the terminal does not start; fresh installs are unaffected and release one has no earlier
+  installs. The follow-up on `lane4/init-judge-dir` (init makes `judge/` at every start) must
+  land before the first publish.
 ## Release-one rulings: process limits and the G4 canary (lane 1, 2026-11-20)
 
 The owner's rulings of 2026-11-20 (about 08:25 to 08:40): pids "Limit workspace +
@@ -2740,3 +3066,40 @@ yet); the two canary tests of `test_init_scripts.py` (three cases, sh and dash).
 mutants, `project-state-gains-pids` and `bphome-gains-deploy-pids`, passed before the code: the
 rule already failed on the missing limits. `test_compose_golden.py` passed (compose unchanged).
 The container tests were collected (`--collect-only -m container`), not run.
+
+## Governance 0.3.11 (2026-11-20): /secrets redaction
+
+The pin: tag governance--v0.3.11 (tag object 8bb82436ff95, commit 59a9212e92f4) and marketplace
+550b0f939c7f (main, PR 8's merge, which pins governance at that ref and sha; its
+`.claude-plugin/marketplace.json` is blob 8ff376ec89c9, the fixture `marketplace-550b0f9.json`,
+`git hash-object` equal). Checked with `gh api` on 2026-11-20. v0.3.10...v0.3.11 is one commit:
+`guards/redact-secrets.py` (+126 -5), `guards/secret_output_guard.py` (+33 -8), the versions
+(plugin.json twice, marketplace.json, pyproject.toml), CHANGELOG, SECURITY, the second-workstation
+install script, `tests/test_secret_dir.py` (new) and `tests/test_secret_wrapper_shells.py`.
+
+What the staged guard holds (re-staged in wt/judge at 59a9212):
+
+- `WRAP_TEMPLATE` (`secret_output_guard.py:67`) is 0.3.10's text unchanged: `'{ eval %s\n} 2>&1 | %s
+  -I %s ; exit "${PIPESTATUS[0]:-${pipestatus[-2]}}"'`; `test_guard_run.py` keeps its equality.
+- `SECRETS_MOUNT` (`:79`): `(?i)(?:^|[\s'"=:<>({,@-])/secrets(?=/|[\s'";|&)<>},]|$)`, so `/secrets`
+  matches only at the start of a path (not `/work/secrets/x`, not `/secretsdir`).
+- `redact-secrets.py:108`: `SECRET_DIRS = ["/secrets"]`; the files under it (bounded: 256 files,
+  64 KiB each, 16 levels) are read and their values masked as literals.
+- New: without the redactor beside it the guard refuses (`_deny_unredactable`) instead of letting
+  the command through; `test_the_real_secret_guard_refuses_without_its_redactor` follows.
+
+Offline under /bin/bash (the Mac's 3.2), a fake 43-character base64url value (never printed):
+`/secrets` cannot be made here, so the file is `<tmp>/secrets/workspace/canary-token`, the guard
+decides on the literal `cat /secrets/workspace/canary-token` (the path its pattern matches), and
+the command it returns is run with that one path replaced; the 0.3.11 redactor copy has
+`SECRET_DIRS` set to `<tmp>/secrets`, its only change.
+- 0.3.11: rewritten, bash rc 0, the value absent, `<redacted:` present.
+- Negative control, 0.3.10's guard and redactor (`gh api` contents at governance--v0.3.10): not
+  rewritten, rc 0, the value printed.
+
+Container (written, not run; collected): `test_workspace_guards.py::test_g4_a_canary_under_secrets_comes_back_redacted`
+reads init's canary as bp in the stack's workspace (group 7014, 0440, 43 characters), runs the
+managed secret-output command on `cat /secrets/workspace/canary-token`, then bash on its rewrite:
+allow, rewritten as `{ eval 'cat /secrets/...`, rc 0, the value absent, `<redacted:` present. The
+"}" escape and exit-code cases stay in `test_the_secret_rewrite_runs_and_redacts`. SECURITY.md:
+G4 should pass at this pin; row G4 is still the live check.
