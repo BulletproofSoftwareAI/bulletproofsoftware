@@ -918,7 +918,7 @@ def test_a_non_document_setup_post_gets_no_form_page(fresh, monkeypatch):
     assert audit_events(fresh) == ["setup-refused reason=code"] * 5
 
 
-def test_a_setup_that_made_way_in_step_1_times_out(fresh, monkeypatch):
+def test_a_missing_setup_in_step_1_times_out(fresh, monkeypatch):
     """Review b0on58v2, Low 1: step 1's own timed-out answer, setup_password's defensive
     `entry is None` branch.
     - PendingTable cannot reach that branch today: a full table makes way before put stores
@@ -926,24 +926,30 @@ def test_a_setup_that_made_way_in_step_1_times_out(fresh, monkeypatch):
       why). So put is wrapped here to lose the entry it stores, which stands in for a setup
       that is missing.
     - The answer is the step 1 form, "Setup timed out", with a new bp_csrf cookie; fetched
-      as a non-document, it is a 204 with nothing.
+      as a non-document, it is a 204 with nothing. Each post is counted at the wrapped put,
+      so the second one, too, passed every earlier check of step 1 (each of which also
+      answers a non-document with nothing) and reached that branch.
     - Its call took `request` only after #73 met #58, in a hunk git merged without a
       conflict (app.py, setup_password); without it, the answer was a 500."""
     table = fresh.app.state.pending
     put = table.put
+    puts: list[str] = []
 
-    def made_way(cookie, enrollment, ollama, now):
+    def put_then_lose(cookie, enrollment, ollama, now):
+        puts.append(cookie)
         put(cookie, enrollment, ollama, now)
         table.discard(cookie)
 
-    monkeypatch.setattr(table, "put", made_way)
-    answer, _cookie, _token = fresh.step1()
+    monkeypatch.setattr(table, "put", put_then_lose)
+    answer, first, _token = fresh.step1()
     assert_step_1(answer, TIMED_OUT)
+    assert puts == [first]
     assert fresh.pending() == 0 and fresh.files() == []
     cookie, token = fresh.form("/setup")
     assert_told_nothing(fresh.post("/setup", password_fields(token), f"bp_csrf={cookie}",
-                                   extra=EMPTY_DEST), "made way in step 1")
-    assert fresh.pending() == 0
+                                   extra=EMPTY_DEST), "a missing setup in step 1")
+    assert puts == [first, cookie]
+    assert fresh.pending() == 0 and fresh.files() == []
 
 
 def test_a_non_document_sign_in_gets_no_form_page(signed_up):
