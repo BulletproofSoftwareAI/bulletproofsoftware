@@ -587,7 +587,10 @@ def test_terminal_js_inserts_nothing_the_socket_sends_as_markup():
     assert "term.write(data.subarray(1))" in code
     assert "title.textContent = decoder.decode(data.subarray(1))" in code
     assert "0x32" not in code.replace("// 0x32", "")
-    assert code.count("textContent") == 1
+    # textContent only, twice: the title, and the closed line's own fixed text when the engine
+    # does not start.
+    assert re.findall(r"(\w+)\.textContent = ([^;]+);", code) == [
+        ("closed", "ENGINE_FAILED_TEXT"), ("title", "decoder.decode(data.subarray(1))")]
 
 
 def test_terminal_js_opens_one_socket_on_this_origin_with_ttyd_s_protocol():
@@ -601,6 +604,49 @@ def test_terminal_js_opens_one_socket_on_this_origin_with_ttyd_s_protocol():
     # No automatic retry: one connect at load, and the button, at most once per RETRY_MS.
     assert code.count("connect();") == 2 and "var RETRY_MS = 5000;" in code
     assert 'send("1", encoder.encode(JSON.stringify({ columns: size.cols, rows: size.rows })))' in code
+
+
+def connect_body(code: str) -> str:
+    start = code.index("function connect() {")
+    return code[start:code.index("\n  }\n", start)]
+
+
+def test_reconnect_resets_the_screen_the_last_program_left():
+    """No tmux since the owner's ruling W2: each connection is a new shell, so a reconnect
+    first writes RIS (ESC c) to the screen, clearing the alternate screen and the modes the last
+    program set, before the new socket opens; the first connection does not. Terminal.reset()
+    is not used: in 0.4.0 it frees the engine the selection manager still holds."""
+    code = js_code()
+    assert 'var RESET = "\\x1bc";' in code
+    body = connect_body(code)
+    guard = "if (lastAttempt !== 0) {\n      term.write(RESET);"
+    assert body.count(guard) == 1, body
+    assert body.index(guard) < body.index("lastAttempt = Date.now();") < body.index("new window.WebSocket(")
+    assert code.count("term.write(RESET)") == 1 and "term.reset(" not in code
+
+
+def test_an_engine_that_does_not_start_says_so_with_fixed_text_and_no_reconnect():
+    """A module or WebAssembly that does not load, or another API: one fixed console line (the
+    browser test fails on any console error) and the closed line's own fixed text, with the
+    Reconnect button hidden and disabled. Nothing of the error itself is logged or shown."""
+    code = js_code()
+    assert 'var ENGINE_FAILED = "terminal: the screen engine did not start";' in code
+    assert ('var ENGINE_FAILED_TEXT = "The terminal screen could not start. Reload the page to '
+            'try again.";') in code
+    assert re.findall(r"console\.(\w+)\(([^)]*)\)", code) == [("error", "ENGINE_FAILED")] * 2
+    found = re.search(r"\} catch \(err\) \{\s*window\.console\.error\(ENGINE_FAILED\);(.*?)return;",
+                      code, re.S)
+    assert found, "the engine's catch does not log the fixed line first"
+    catch = found.group(1)
+    for line in ("again.hidden = true;", "again.disabled = true;",
+                 "closed.textContent = ENGINE_FAILED_TEXT;", "closed.hidden = false;"):
+        assert line in catch, line
+    assert "err." not in code and "String(err" not in code and "+ err" not in code
+    # The whole engine, the import included, is inside that one try.
+    body = code[code.index("async function engine(screen) {"):code.index("async function start() {")]
+    for step in ("await import(MODULE_PATH)", "await mod.Ghostty.load(WASM_PATH)", "term.open(screen);"):
+        assert step in body, step
+    assert "await engine(screen)" in code
 
 
 def test_terminal_page_loads_only_this_app_s_files_and_no_inline_script():
@@ -619,12 +665,13 @@ def test_terminal_js_loads_ghostty_web_and_its_wasm_from_this_app_only():
     and handed to the terminal; never init(), which takes no path and tries the copy inlined
     in ghostty-web.js as a data: URI first. Every behaviour of the xterm.js script is kept."""
     code = js_code()
-    assert re.findall(r"^import .*$", code, re.M) == [
-        'import { FitAddon, Ghostty, Terminal } from "/static/ghostty/ghostty-web.js";']
+    assert not re.search(r"^import ", code, re.M), "a static import: its failure would be silent"
+    assert 'var MODULE_PATH = "/static/ghostty/ghostty-web.js";' in code
+    assert re.findall(r"import\(([^)]*)\)", code) == ["MODULE_PATH"]
     assert 'var WASM_PATH = "/static/ghostty/ghostty-vt.wasm";' in code
-    assert "await Ghostty.load(WASM_PATH)" in code and code.count("Ghostty.load(") == 1
+    assert "await mod.Ghostty.load(WASM_PATH)" in code and code.count("Ghostty.load(") == 1
     assert "init(" not in code and "data:" not in code and "window.Terminal" not in code
-    assert "new Terminal({ cursorBlink: true, ghostty: ghostty })" in code
+    assert "new mod.Terminal({ cursorBlink: true, ghostty: ghostty })" in code
     for kept in ("term.loadAddon(fit);", "term.open(screen);", "fit.fit();", "term.onData(",
                  "term.onResize(", "term.write(", "term.focus();", "term.cols", "term.rows"):
         assert kept in code, kept

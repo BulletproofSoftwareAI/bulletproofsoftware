@@ -6,7 +6,9 @@
  * one thing the page takes from there is the terminal's byte stream, over the one WebSocket
  * Caddy relays, /terminal/ws, after the login gate and an exact Origin check, to ttyd in the
  * workspace container. Loaded from the page's <head> as an ES module file, which imports
- * ghostty-web's own module (the content security policy allows no inline script).
+ * ghostty-web's own module, MODULE_PATH (the content security policy allows no inline script).
+ * The import is dynamic so that a module that does not load is caught like an engine that
+ * does not start: see ENGINE_FAILED below.
  *
  * The WebAssembly engine is loaded from this app, WASM_PATH, through Ghostty.load(path), and
  * handed to the terminal: ghostty-web's init() takes no path and tries the copy inlined in
@@ -28,36 +30,67 @@
  * terminal's answers to queries) is a string through onData, so there is nothing to shim.
  * When the socket closes, one plain line says so with a Reconnect button. There is no
  * automatic retry, and the button cannot start a new connection sooner than RETRY_MS after
- * the last one. Clipboard and scrollback are ghostty-web's defaults.
+ * the last one. Each connection is a new shell (no tmux since the owner's ruling W2), so a
+ * reconnect first writes RESET, RIS (ESC c), to the screen: whatever the previous program
+ * left set (the alternate screen, a hidden cursor, mouse tracking, bracketed paste, keyboard
+ * modes) is cleared before the new shell draws. Terminal.reset() is not used: in 0.4.0 it
+ * frees the engine and makes a new one, but the selection manager keeps the freed one
+ * (docs/base-images.md, "ghostty-web for the Terminal page").
+ * If the engine does not start (the module or the WebAssembly does not load, or ghostty-web
+ * is not the API this script expects), the console gets one fixed line, ENGINE_FAILED, and
+ * the closed line shows its own fixed text with no Reconnect, which could not help: nothing
+ * from the error itself is shown or logged. Clipboard and scrollback are ghostty-web's
+ * defaults.
  */
-import { FitAddon, Ghostty, Terminal } from "/static/ghostty/ghostty-web.js";
-
+var MODULE_PATH = "/static/ghostty/ghostty-web.js";
 var SOCKET_PATH = "/terminal/ws";
 var WASM_PATH = "/static/ghostty/ghostty-vt.wasm";
 var RETRY_MS = 5000;
+var RESET = "\x1bc";
+var ENGINE_FAILED = "terminal: the screen engine did not start";
+var ENGINE_FAILED_TEXT = "The terminal screen could not start. Reload the page to try again.";
+
+async function engine(screen) {
+  var mod = await import(MODULE_PATH);
+  if (typeof mod.Terminal !== "function" || typeof mod.FitAddon !== "function" ||
+      !mod.Ghostty || typeof mod.Ghostty.load !== "function") {
+    throw new TypeError("not the ghostty-web API");
+  }
+  var ghostty = await mod.Ghostty.load(WASM_PATH);
+  var term = new mod.Terminal({ cursorBlink: true, ghostty: ghostty });
+  var fit = new mod.FitAddon();
+  term.loadAddon(fit);
+  term.open(screen);
+  return { term: term, fit: fit };
+}
 
 async function start() {
   var screen = document.getElementById("terminal-screen");
   var title = document.getElementById("terminal-title");
   var closed = document.getElementById("terminal-closed");
   var again = document.getElementById("terminal-reconnect");
-  if (!screen || !title || !closed || !again || typeof Terminal !== "function" ||
-      typeof FitAddon !== "function" || !Ghostty || typeof Ghostty.load !== "function") {
+  if (!screen || !title || !closed || !again) {
+    window.console.error(ENGINE_FAILED);
     return;
   }
-  var ghostty;
+  var term;
+  var fit;
   try {
-    ghostty = await Ghostty.load(WASM_PATH);
+    var parts = await engine(screen);
+    term = parts.term;
+    fit = parts.fit;
   } catch (err) {
-    return;  // no engine, no screen: the page keeps its header and nothing else
+    // A fixed line only: never the error's own text.
+    window.console.error(ENGINE_FAILED);
+    again.hidden = true;
+    again.disabled = true;
+    closed.textContent = ENGINE_FAILED_TEXT;
+    closed.hidden = false;
+    return;
   }
 
   var encoder = new TextEncoder();
   var decoder = new TextDecoder();
-  var term = new Terminal({ cursorBlink: true, ghostty: ghostty });
-  var fit = new FitAddon();
-  term.loadAddon(fit);
-  term.open(screen);
 
   var socket = null;
   var lastAttempt = 0;
@@ -88,6 +121,9 @@ async function start() {
   });
 
   function connect() {
+    if (lastAttempt !== 0) {
+      term.write(RESET);  // a new shell: clear what the last program left set
+    }
     lastAttempt = Date.now();
     closed.hidden = true;
     again.disabled = true;

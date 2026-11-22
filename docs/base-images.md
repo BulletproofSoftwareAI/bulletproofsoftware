@@ -796,9 +796,13 @@ and falls back to `fetch`; without the file the page would log a 404.
 
 **How the page loads it** (read from `dist/index.d.ts` and `dist/ghostty-web.js`).
 `home/bphome/templates/terminal.html` has one script, `<script type="module"
-src="/static/terminal.js">`, which imports `FitAddon`, `Ghostty` and `Terminal` from
-`/static/ghostty/ghostty-web.js`, then calls `await Ghostty.load("/static/ghostty/ghostty-vt.wasm")`
-and passes the result as the terminal's `ghostty` option. It does not call `init()`: in 0.4.0
+src="/static/terminal.js">`, which imports `/static/ghostty/ghostty-web.js` (a dynamic
+`import()`, so that a module that does not load is caught), takes `FitAddon`, `Ghostty` and
+`Terminal` from it, then calls `await Ghostty.load("/static/ghostty/ghostty-vt.wasm")` and passes
+the result as the terminal's `ghostty` option. If any of that fails, the console gets one fixed
+line, "terminal: the screen engine did not start", and the closed line says "The terminal screen
+could not start. Reload the page to try again." with no Reconnect button; the error's own text
+is neither logged nor shown. It does not call `init()`: in 0.4.0
 `init()` takes no path and calls `Ghostty.load()` with none, which tries the WebAssembly inlined
 in `ghostty-web.js` as a `data:` URI first (coder/ghostty-web issue #188). With a path,
 `Ghostty.load` goes straight to `loadFromPath`, which fetches it from this origin and compiles
@@ -812,14 +816,28 @@ used it for mouse reports in the X10 encoding; every place ghostty-web 0.4.0 sen
 paste, the wheel as arrow keys on the alternate screen, the engine's answers to queries) is a
 string through `onData`, and it encodes no mouse report, so there is nothing to shim.
 
+**Reconnect resets the screen.** Without tmux each connection is a new shell, so the screen may
+still hold what the last program set (the alternate screen, a hidden cursor, mouse tracking,
+bracketed paste, keyboard modes). Before a reconnect, terminal.js writes RIS (`ESC c`) with
+`term.write`, which hands the bytes to the same engine (`write` and `writeInternal`,
+`dist/ghostty-web.js` lines 2381 and 2388, then `ghostty_terminal_write`, line 145). 0.4.0 does
+have `Terminal.reset()` (`dist/index.d.ts` line 1579, `dist/ghostty-web.js` line 2438), but it is
+not used: it frees the engine and makes a new one (lines 2439 to 2441) while the selection
+manager keeps the engine it was given at `open()` (line 1727, `this.wasmTerm = g`), so a
+selection or a copy after a reset would read the freed one. **Not verified:** that the 0.4.0
+WebAssembly's parser carries out RIS in full (upstream Ghostty's stream handler maps `ESC c` to
+a full reset; this build's compiled code was not read). The trial checks it: close the socket while Claude Code's
+full-screen interface runs, then Reconnect.
+
 **Styles.** `ghostty-web.js` creates no `<style>` element, calls `setAttribute` only for
 `aria-label`, `aria-multiline`, `autocapitalize`, `autocorrect`, `contenteditable`, `role`,
 `spellcheck` and `tabindex`, never sets `cssText`, and writes styles only as `element.style`
 properties, which `style-src` does not govern. So the page's policy drops xterm.js's
 `'unsafe-inline'` (next section). **Not verified in a browser:** this was read from the file;
-tests/container/test_browser.py, which fails on any policy violation and any console error on
-`/terminal`, is the measurement, and the trial in docs/dashboard.md (Chrome, Safari, Firefox) is
-still to be run.
+tests/container/test_browser.py is the measurement: on `/terminal` it fails on any policy
+violation or console error, unless the browser fetched `/static/ghostty/ghostty-web.js` and
+`/static/ghostty/ghostty-vt.wasm`, and unless a canvas with a box was drawn inside
+`#terminal-screen`. The trial in docs/dashboard.md (Chrome, Safari, Firefox) is still to be run.
 
 # bpcd's venv (Task 2.3, 2026-11-17)
 

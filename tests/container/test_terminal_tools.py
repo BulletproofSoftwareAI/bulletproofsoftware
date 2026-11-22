@@ -157,7 +157,9 @@ try:
     frames(s, b"", 1.0)
     send(s, b"0stty size\n")
     text = b"".join(p[1:] for op, p in frames(s, b"", 2.0) if op == 2 and p[:1] == b"0").decode("utf-8", "replace")
-    out["resized"] = "27 91" in text
+    # Every whole line that is only `stty size`'s answer (the echoed command line is not).
+    out["resized"] = [line.strip() for line in text.splitlines()
+                      if line.strip() and all(w.isdigit() for w in line.split()) and len(line.split()) == 2]
     # IPv4 and IPv6 both: a listener on :: or ::1 shows only in tcp6.
     out["listen"] = [line.split()[1] for table in ("/proc/net/tcp", "/proc/net/tcp6")
                      for line in open(table).read().splitlines()[1:] if line.split()[3] == "0A"]
@@ -243,8 +245,10 @@ def test_ttyd_under_the_terminals_options_behaves_as_measured():
     assert got["before_first_message"] == 0, got
     # Server frames: '1' window title, '2' preferences, '0' output.
     assert got["server_types"] == ["0", "1", "2"], got
-    assert got["shell"] == ["M=42 uid=7400 pwd=/tmp size=30 100"], got  # no tmux status row
-    assert got["resized"] is True, got
+    # Both sizes are inferred, measured in the trial: with no tmux status row, every row is the
+    # shell's (with tmux, measured: size=29 100 and 26 91).
+    assert got["shell"] == ["M=42 uid=7400 pwd=/tmp size=30 100"], got
+    assert got["resized"] == ["27 91"], got
     # Loopback only (0100007F = 127.0.0.1), port 7681 (1E01), and every process is bp's.
     assert got["listen"] == ["0100007F:1E01"], got
     assert got["uids"] == [7400], got

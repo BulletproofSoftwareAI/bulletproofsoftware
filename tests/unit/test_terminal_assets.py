@@ -213,19 +213,33 @@ def test_the_repository_holds_no_copy_of_ghostty_web():
 
 
 def test_the_home_app_serves_ghostty_web_at_the_reported_paths(tmp_path):
-    """The same gate and static rules as /static/xterm/; the two modules are JavaScript to the
-    browser (a module script needs a JavaScript type under nosniff) and the engine is
-    WebAssembly."""
+    """The paths the page uses are the paths the build fills: terminal.js imports MODULE_PATH
+    and loads WASM_PATH, ghostty-web.js imports the third file by its relative name, and the
+    python-services step copies exactly those three names into static/ghostty/. The gate and
+    static mount then serve them like /static/xterm/ (no listing, no dot segment, no link)."""
     from bphome import gate
-    folder = tmp_path / "static"
-    (folder / "ghostty").mkdir(parents=True)
-    for path in GHOSTTY_SERVED:
-        (folder / path.removeprefix("/static/")).write_text("x")
-    for path in GHOSTTY_SERVED:
-        assert gate.static_file(folder, path), path
+    js = (STATIC / "terminal.js").read_text()
+    module = re.search(r'^var MODULE_PATH = "([^"]+)";$', js, re.M)
+    wasm = re.search(r'^var WASM_PATH = "([^"]+)";$', js, re.M)
+    assert module and wasm, "terminal.js names no ghostty-web module or WebAssembly path"
+    run = ghostty_step()
+    folder = re.search(r"S=/opt/bp/bphome/app/bphome/static/([a-z]+);", run).group(1)
+    copied = re.findall(r'cp "\$D/dist/[^"]+" "\$S/([^"]+)";', run)
+    built = sorted(f"/static/{folder}/{name}" for name in copied)
+    assert built == sorted(GHOSTTY_SERVED), built
+    assert {module.group(1), wasm.group(1)} <= set(built), (module.group(1), wasm.group(1))
+    # The module ghostty-web.js imports by its relative name lands beside it.
+    stub = "/static/ghostty/__vite-browser-external-2447137e.js"
+    assert stub in built and stub.rsplit("/", 1)[0] == module.group(1).rsplit("/", 1)[0]
+    static = tmp_path / "static"
+    (static / folder).mkdir(parents=True)
+    for path in built:
+        (static / path.removeprefix("/static/")).write_text("x")
+    for path in built:
+        assert gate.static_file(static, path), path
     for path in ("/static/ghostty", "/static/ghostty/", "/static/ghostty/../ghostty/ghostty-web.js",
                  "/static/ghostty/ghostty-web.umd.cjs", "/static/ghostty/index.d.ts"):
-        assert not gate.static_file(folder, path), path
-    import mimetypes
-    assert mimetypes.guess_type("ghostty-web.js")[0] in ("text/javascript", "application/javascript")
-    assert mimetypes.guess_type("ghostty-vt.wasm")[0] == "application/wasm"
+        assert not gate.static_file(static, path), path
+    # Content types are the image's Python's (Starlette's StaticFiles uses mimetypes); this
+    # host's are not checked here. A module needs a JavaScript type under nosniff, which
+    # tests/container/test_browser.py exercises (the page must draw its screen).

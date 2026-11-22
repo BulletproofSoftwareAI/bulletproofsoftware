@@ -63,6 +63,17 @@ CURRENT = ("(() => { const e = document.querySelector('nav.nav [aria-current=pag
            " const r = e.getBoundingClientRect();"
            " return {text: e.textContent.trim(), box: [r.left, r.right, r.top, r.bottom]}; })()")
 SIDEWAYS = "[document.documentElement.scrollWidth, document.body.scrollWidth, innerWidth, scrollX]"
+# The Terminal page's screen (the owner's ruling W2): ghostty-web draws on a canvas it adds to
+# #terminal-screen. TERMINAL_DRAWN waits for one with a box; TERMINAL_SCREEN records every
+# canvas's box there and the closed line, whose text says when the engine did not start.
+TERMINAL_DRAWN = ("() => [...document.querySelectorAll('#terminal-screen canvas')]"
+                  ".some(c => { const r = c.getBoundingClientRect();"
+                  " return r.width > 0 && r.height > 0; })")
+TERMINAL_SCREEN = ("(() => { const c = document.getElementById('terminal-closed');"
+                   " return {canvases: [...document.querySelectorAll('#terminal-screen canvas')]"
+                   ".map(e => { const r = e.getBoundingClientRect();"
+                   " return [Math.round(r.width), Math.round(r.height)]; }),"
+                   " closed: c ? [c.hidden, c.textContent.trim()] : null}; })()")
 
 
 def context(browser, base: str, **how):
@@ -113,7 +124,7 @@ def watch(page, out: dict) -> None:
 def check(base: str, paths: list[str]) -> dict:
     out = {"requests": [], "console": [], "violations": [], "csp": {}, "status": {},
            "words": {}, "fonts": [], "scroll": {}, "theme": {}, "focus": {}, "cookies": None,
-           "band": None, "nav": {}}
+           "band": None, "nav": {}, "terminal": None}
     with sync_playwright() as p:
         browser = p.chromium.launch()
         ctx = context(browser, base, viewport={"width": 1440, "height": 900},
@@ -126,6 +137,13 @@ def check(base: str, paths: list[str]) -> dict:
             out["status"][path] = resp.status
             out["csp"][path] = resp.headers.get("content-security-policy")
             page.evaluate("document.fonts.ready.then(() => true)")
+            if path == "/terminal":
+                # Recorded whether or not the screen drew: the test decides.
+                try:
+                    page.wait_for_function(TERMINAL_DRAWN, timeout=15000)
+                except Exception:  # noqa: BLE001  (Playwright's timeout; the record says why)
+                    pass
+                out["terminal"] = page.evaluate(TERMINAL_SCREEN)
             out["violations"] += page.evaluate("window.__bpViolations")
             out["words"][path] = page.eval_on_selector_all("li.light", WORDS)
         page.goto(base + "/", wait_until="networkidle")

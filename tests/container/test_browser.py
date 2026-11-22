@@ -175,6 +175,14 @@ def test_the_page_in_a_browser(stack):
     assert out["violations"] == [], out["violations"]
     problems = [m for m in out["console"] if m[0] in ("error", "warning", "pageerror")]
     assert problems == [], problems
+    # The Terminal page's screen started (the owner's ruling W2): the browser fetched
+    # ghostty-web's module and its WebAssembly from this origin, ghostty-web drew a canvas with
+    # a box inside #terminal-screen, and the closed line is not the engine's failure line.
+    assert {f"{BASE}/static/ghostty/ghostty-web.js",
+            f"{BASE}/static/ghostty/ghostty-vt.wasm"} <= set(out["requests"]), out["requests"]
+    screen = out["terminal"]
+    assert screen and any(w > 0 and h > 0 for w, h in screen["canvases"]), screen
+    assert "could not start" not in screen["closed"][1], screen
 
     for key, lights in out["words"].items():
         if not (key.startswith("/system") or key.startswith("/ ") or key == "/"):
