@@ -205,7 +205,9 @@ repository's own proof.
   `X-API-Key` (by design, for machine clients; `SECURITY.md`, "Service APIs and the sign-in").
   `/api/runtime-security/*`, `/api/metrics-engine/*` and compliance's two paths ask
   `/auth/check` and then need the service's own token; `/api/docs-portal/*` asks
-  `/auth/docs-portal` and needs nothing more.
+  `/auth/docs-portal` and needs nothing more. A new service route must ask `/auth/check`, as
+  these do, or be routed under the final `forward_auth /auth/check` block; it must not be
+  copied from the two token-only blocks if the home sign-in is to be what protects it.
 - **No identity header exists in release one.** `/auth/check` answers 204 with no identity, and
   docs-portal's token says only "the front door sent this", not who is signed in. Memory
   v1.1.22's trusted header stays off, and compliance v0.1.0.dev12 is skipped (owner's ruling

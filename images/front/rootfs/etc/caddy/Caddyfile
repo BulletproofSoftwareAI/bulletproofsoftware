@@ -56,7 +56,7 @@
 #                         case and merges slashes, so /SETUP or //static/x
 #                         also lands in these two blocks: the home app applies
 #                         the same gate itself, on the exact path, answers
-#                         those 302, and takes a POST on the three exact paths
+#                         those 302, and takes a POST on the four exact paths
 #                         only.
 #   6. /api/event-router/*, the keyed /api/a2a-gateway/ routes
 #                         the two token-only service APIs, for machine clients
@@ -83,7 +83,7 @@
 #                         the four signed-in service APIs (owner's ruling of
 #                         2026-11-19, after Codex audit run 1 of main). First
 #                         forward_auth to bphome /auth/check, the question of
-#                         block 7: 302 /setup until setup is complete, then 302
+#                         block 8: 302 /setup until setup is complete, then 302
 #                         /login without a session, as for every page; 204
 #                         with one. Then the service's own token is still
 #                         required: runtime-security (Task 2.8): its admin token
