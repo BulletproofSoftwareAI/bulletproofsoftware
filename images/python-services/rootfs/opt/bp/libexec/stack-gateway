@@ -553,11 +553,13 @@ def execs_directly(path: Path) -> bool:
     is started through child_argv; anything else (no "#!", a missing interpreter, a
     directory) is started as before, so its exec fails the way it did, as an OSError, and
     is never run by the wrapper's sh instead. The "#!" line is read the kernel's way
-    (binfmt_script): up to a newline or NUL, the interpreter ending at a space or a tab, so
-    "#!/bin/sh\r" (a CRLF file) names "/bin/sh\r" and is refused. With no newline in its
-    256-byte buffer (zero-padded when the file is shorter), the kernel also needs a space, a
-    tab or a NUL after the name's start, the last byte included, or it takes the name as
-    truncated and refuses it; so is it here. An approximation: a file the kernel still
+    (binfmt_script, Linux 5.1 and later): up to a newline or NUL, the interpreter ending at a
+    space or a tab, so "#!/bin/sh\r" (a CRLF file) names "/bin/sh\r" and is refused. With no
+    newline in its 256-byte buffer (zero-padded when the file is shorter), the kernel also
+    needs a space, a tab or a NUL after the name's start, the last byte included, or it takes
+    the name as truncated and refuses it, and so does this check. (The kernel looks for the
+    newline only up to the first NUL; a NUL also ends the name, so the outcome is the same.)
+    An approximation: a file the kernel still
     refuses after these checks (a truncated ELF, another architecture's, an interpreter
     that is itself a text file with no "#!") reaches busybox ash's ENOEXEC fallback,
     which runs it as an sh script. Every run and data/check the images ship starts with
