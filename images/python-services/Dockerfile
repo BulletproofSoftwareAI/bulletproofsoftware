@@ -81,7 +81,7 @@ RUN --mount=type=bind,from=bpcomponents,source=metrics-engine,target=/tmp/bp-src
 # docs-portal at the components.lock commit (tests/build/test_docs_portal_build.py ties
 # this pin to the lock; docs-portal.sh refuses any other staged commit, and renders a
 # PDF with the libraries installed above before the stage ends).
-ARG DOCS_PORTAL_COMMIT=07d36d1ac966402e884d22e7a34fb3916123dbf0
+ARG DOCS_PORTAL_COMMIT=29ca72805c345b126e712e0b219d6a110768bbb4
 RUN --mount=type=bind,from=bpcomponents,source=docs-portal,target=/tmp/bp-src/docs-portal \
     --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
     sh /tmp/bp-build/components/docs-portal.sh /tmp/bp-src/docs-portal /opt/bp/docs-portal \
@@ -90,7 +90,7 @@ RUN --mount=type=bind,from=bpcomponents,source=docs-portal,target=/tmp/bp-src/do
 # (tests/build/test_memory_dashboard_build.py ties this pin to the lock; memory-dashboard.sh
 # refuses any other staged commit). Its venv is hash-pinned in
 # build/components/memory-dashboard.requirements.txt.
-ARG MEMORY_COMMIT=ab84968d79b4564663e59901ccf3690882fed1d3
+ARG MEMORY_COMMIT=a87dbf0e83ab1042581c2db1eb8d04d29ff1630f
 RUN --mount=type=bind,from=bpcomponents,source=memory,target=/tmp/bp-src/memory \
     --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
     sh /tmp/bp-build/components/memory-dashboard.sh /tmp/bp-src/memory /opt/bp/memory-dashboard \
@@ -157,6 +157,39 @@ RUN --mount=type=bind,from=bpbuild,source=fetch_verified.py,target=/tmp/bp-build
       [ "$(head -c 4 "$f")" = wOF2 ] || { echo "not a WOFF2 file: $f" >&2; exit 1; }; \
     done; \
     [ "$(ls /opt/bp/bphome/app/bphome/static/fonts | wc -l)" -eq 5 ] || { echo "expected 5 fonts" >&2; exit 1; }
+
+# The Terminal page's screen (Task 4.4, "Terminal tools pinned"): xterm.js 6.0.0 and its fit
+# addon 0.11.0, MIT, from their npm registry tarballs, each checked against its SHA-256 in
+# build/third-party.lock before anything is extracted. The browser never gets a page from the
+# workspace container, so the screen is the home app's own static files: only lib/xterm.js,
+# css/xterm.css and lib/addon-fit.js, unmodified, go to static/xterm/ (served as
+# /static/xterm/xterm.js, /static/xterm/xterm.css and /static/xterm/addon-fit.js), and each
+# package's licence to /usr/share/licenses/<entry>/ (through /fonts/licenses, the folder the
+# runtime stage copies there). No source map, ES module build or other member is taken. The
+# page that loads them is slice S9's.
+RUN --mount=type=bind,from=bpbuild,source=fetch_verified.py,target=/tmp/bp-build/fetch_verified.py \
+    --mount=type=bind,from=bpbuild,source=third-party.lock,target=/tmp/bp-build/third-party.lock \
+    set -eu; S=/opt/bp/bphome/app/bphome/static/xterm; \
+    python3 -I /tmp/bp-build/fetch_verified.py /tmp/bp-build/third-party.lock xterm "$TARGETARCH" /tmp/xterm/xterm \
+      --member package/LICENSE --member package/lib/xterm.js --member package/css/xterm.css; \
+    python3 -I /tmp/bp-build/fetch_verified.py /tmp/bp-build/third-party.lock xterm-addon-fit "$TARGETARCH" /tmp/xterm/xterm-addon-fit \
+      --member package/LICENSE --member package/lib/addon-fit.js; \
+    mkdir "$S"; \
+    cp /tmp/xterm/xterm/package/lib/xterm.js "$S/xterm.js"; \
+    cp /tmp/xterm/xterm/package/css/xterm.css "$S/xterm.css"; \
+    cp /tmp/xterm/xterm-addon-fit/package/lib/addon-fit.js "$S/addon-fit.js"; \
+    chmod 0644 "$S"/*; chmod 0755 "$S"; \
+    for pkg in xterm xterm-addon-fit; do \
+      grep -q '^Permission is hereby granted, free of charge, to any person obtaining a copy$' "/tmp/xterm/$pkg/package/LICENSE" \
+        || { echo "$pkg: the licence is not the MIT text" >&2; exit 1; }; \
+      mkdir -p "/fonts/licenses/$pkg"; \
+      cp "/tmp/xterm/$pkg/package/LICENSE" "/fonts/licenses/$pkg/LICENSE"; \
+    done; \
+    [ "$(ls -A "$S" | tr '\n' ' ')" = "addon-fit.js xterm.css xterm.js " ] \
+      || { echo "static/xterm does not hold exactly the three files" >&2; exit 1; }; \
+    for f in xterm.js xterm.css addon-fit.js; do \
+      [ -s "$S/$f" ] || { echo "empty: $S/$f" >&2; exit 1; }; \
+    done
 # The app is byte-compiled and must import with the venv's Python. Sign-in (Task 3.2)
 # needs argon2-cffi, whose bindings are a native wheel over cffi: both are imported and one
 # small hash is made and verified, so a wheel that installs but cannot load fails here.
@@ -220,8 +253,8 @@ RUN set -eu; python3 -I -c 'import os; [os.utime(d, ns=(os.stat(d).st_mtime_ns /
     python3 -I -c 'import os, subprocess, sys; os.setgroups([]); os.setgid(65534); os.setuid(65534); r = subprocess.run(["fc-list"], capture_output=True, text=True, env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent"}); ok = r.returncode == 0 and not r.stderr and "Liberation Sans" in r.stdout; sys.exit(0 if ok else "fontconfig as an unprivileged user: exit %d, stderr %r" % (r.returncode, r.stderr[:300]))'
 
 # event-router, a2a-gateway, runtime-security, metrics-engine, docs-portal, memory-dashboard,
-# compliance and bphome (each its own venv, without pip; bphome's app with its fonts,
-# and the fonts' licences), and the shared secret helper with its
+# compliance and bphome (each its own venv, without pip; bphome's app with its fonts and
+# the Terminal page's xterm.js files, and the licences of both), and the shared secret helper with its
 # reader (secretfile.py, which the helper runs for every read; step A review 4) and its
 # placeholder list (the one copy lives in the init image's rootfs).
 COPY --from=builder /opt/bp/event-router /opt/bp/event-router
@@ -305,7 +338,7 @@ RUN set -eu; \
              /opt/bp/compliance/venv/bin/python3 /opt/bp/compliance/venv/bin/bpcd \
              /opt/bp/libexec/ollama-relay \
              /opt/bp/bphome/venv/bin/python3 /opt/bp/libexec/bphome-serve \
-             /opt/bp/libexec/bphome-admin; do \
+             /opt/bp/libexec/bp /opt/bp/libexec/bphome-admin; do \
       [ -x "$f" ] || { echo "missing or not executable: $f" >&2; exit 1; }; \
     done; \
     left=$(find / -xdev \( -name pip -o -name 'pip[0-9]*' -o -name 'pip-*' -o -name setuptools \
@@ -314,7 +347,7 @@ RUN set -eu; \
       || { echo "the pip search failed" >&2; exit 1; }; \
     if [ -n "$left" ]; then echo "left behind: $left" >&2; exit 1; fi; \
     cd / && /opt/bp/bphome/venv/bin/python3 -I -B -c "import sys; \
-sys.path.insert(0, '/opt/bp/bphome/app'); import argon2, cffi, segno, bphome.app, bphome.admin, bphome.setupform; \
+sys.path.insert(0, '/opt/bp/bphome/app'); import argon2, cffi, segno, bphome.app, bphome.admin, bphome.setupform, bphome.status; \
 h = argon2.PasswordHasher(time_cost=1, memory_cost=8, parallelism=1); \
 assert h.verify(h.hash('import check'), 'import check'); \
 assert bphome.setupform.qr_svg('otpauth://totp/import:check').startswith('<svg '); \
@@ -348,6 +381,22 @@ print("egress allow-list:", ", ".join(sorted(p.read_allow_list(p.ALLOW_LIST))))'
 # mounts the volume first and gives it this owner; the mount point carries it too, so the
 # app never finds a root-owned /data/bphome whichever container meets an empty volume.
 RUN mkdir -p /data/bphome && chown 7108:7108 /data/bphome && chmod 0700 /data/bphome
+# The mount point of the approval-decisions volume (Task 5.2), the same way: the home
+# app's uid, 0750, its row in volume-owners.
+RUN mkdir -p /data/approvals/decisions && chown 7108:7108 /data/approvals/decisions \
+ && chmod 0750 /data/approvals/decisions
+
+# The version (plan Task 8.2, decision 10): one file in every own image, from the one build
+# argument BP_VERSION. Its development value is in dev.env; a release build passes the
+# release's. bp names an archive after it and refuses to restore one written by a newer
+# version; Task 8.1 compares it with /state/version. The build fails without a version.
+ARG BP_VERSION
+RUN set -eu; \
+    printf '%s\n' "${BP_VERSION:-}" | grep -Eqx \
+      '(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?' \
+      || { echo "BP_VERSION must be x.y.z or x.y.z-tag (dev.env has the development value)" >&2; exit 1; }; \
+    mkdir -p /opt/bp/etc; printf '%s\n' "$BP_VERSION" > /opt/bp/etc/version; \
+    chmod 0644 /opt/bp/etc/version
 
 # The image's default user is the first service's; compose gives every container its own
 # (user:, from the same table). The gateway is the entrypoint and needs BP_SERVICE.

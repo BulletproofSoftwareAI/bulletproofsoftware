@@ -7,7 +7,9 @@
 - in every stage the first RUN is build/check_arch.sh, after `ARG TARGETARCH`;
 - no ADD (it fetches URLs and unpacks archives unchecked);
 - the final USER is the service's compose user, numeric and not root;
-- every role ships an executable rootfs/opt/bp/bin/healthcheck.
+- every role ships an executable /opt/bp/bin/healthcheck: its own rootfs file, or (a role
+  whose containers run under stack-gateway without being -python-services: -workspace, since
+  Milestone 4's slice S8) that image's one file, copied through the named context bpgateway.
 """
 
 from __future__ import annotations
@@ -166,15 +168,28 @@ def test_final_user_is_the_compose_user(role):
     assert re.fullmatch(r"[1-9][0-9]*:[1-9][0-9]*", users[-1]), (role, users[-1])
 
 
+# Roles whose /opt/bp/bin/healthcheck is the gateway's: the -python-services image's own file,
+# taken through the named build context bpgateway, never a second copy in the role's rootfs
+# (M4 slice S8: the exporter runs under stack-gateway, so its container's Docker check asks
+# the gateway's one verdict, as every -python-services container's does). -node-services
+# (Task 2.6) ships the same file the same way (tests/unit/test_node_services_image.py).
+GATEWAY_HEALTHCHECK = {"workspace", "node-services"}
+GATEWAY_ROOTFS = IMAGES / "python-services" / "rootfs"
+
+
 @pytest.mark.parametrize("role", ROLES)
 def test_role_ships_an_executable_healthcheck(role):
-    check = IMAGES / role / "rootfs" / "opt" / "bp" / "bin" / "healthcheck"
-    # -node-services (Task 2.6) ships -python-services' own check, the same file, from the
-    # bpgateway context, and keeps no copy (tests/unit/test_node_services_image.py).
-    if ("COPY", "--from=bpgateway opt/bp/bin/healthcheck /opt/bp/bin/healthcheck") in \
-            instructions(role):
-        assert not check.exists(), f"{role} forks the gateway's health check"
-        check = IMAGES / "python-services" / "rootfs" / "opt" / "bp" / "bin" / "healthcheck"
+    own = IMAGES / role / "rootfs" / "opt" / "bp" / "bin" / "healthcheck"
+    copies = [rest for word, rest in stages(role)[-1]
+              if word == "COPY" and rest.split()[-1] == "/opt/bp/bin/healthcheck"]
+    if role in GATEWAY_HEALTHCHECK:
+        assert not own.exists(), f"{role}: a second copy of the gateway's healthcheck"
+        assert copies == ["--from=bpgateway opt/bp/bin/healthcheck /opt/bp/bin/healthcheck"], \
+            (role, copies)
+        check = GATEWAY_ROOTFS / "opt" / "bp" / "bin" / "healthcheck"
+    else:
+        assert copies == [], (role, copies)
+        check = own
     assert check.is_file(), role
     assert os.access(check, os.X_OK), role
 
@@ -197,3 +212,40 @@ def test_final_stage_removes_pip_and_checks_it(role):
     # The leftover search excludes nothing by name.
     assert not re.findall(r"!\s+-name", step), role
     assert "check_arch.sh" in runs[0], f"{role}: the arch guard must stay the first RUN"
+
+
+def test_every_verified_fetch_names_a_lock_entry_and_the_builds_architecture():
+    """Every build/fetch_verified.py call, in any role: run with `python3 -I` from the bind-mounted
+    build context, on build/third-party.lock, for an entry that lock has, for the build's own
+    architecture variable, never in the final stage's last word (the fetcher is a build tool:
+    it is bind-mounted, not copied), and nothing is piped into a shell."""
+    import tomllib
+    entries = set(tomllib.loads((REPO_ROOT / "build" / "third-party.lock").read_text()))
+    call = re.compile(r"(\S+) (\S+) /tmp/bp-build/fetch_verified\.py (\S+) (\S+) (\S+) (\S+)")
+    used = set()
+    for role in ROLES:
+        for stage in stages(role):
+            for word, rest in stage:
+                if "fetch_verified" not in rest:
+                    continue
+                assert word == "RUN", (role, word)
+                assert "source=fetch_verified.py,target=/tmp/bp-build/fetch_verified.py" in rest, role
+                assert "source=third-party.lock,target=/tmp/bp-build/third-party.lock" in rest, role
+                calls = call.findall(rest)
+                assert len(calls) == rest.count("fetch_verified.py /"), (role, rest)
+                for python, flag, lock, name, arch, dest in calls:
+                    assert (python, flag, lock) == ("python3", "-I", "/tmp/bp-build/third-party.lock"), role
+                    assert name in entries, (role, name)
+                    assert arch in ('"$TARGETARCH"', '"$BUILDARCH"'), (role, arch)
+                    assert dest.startswith("/") and "$" not in dest, (role, dest)
+                    used.add(name)
+                assert not re.search(r"\|\s*(?:sh|bash|python3?)\b", rest), role
+            assert not [rest for word, rest in stage if word == "COPY" and "fetch_verified" in rest]
+    # Every entry of the lock is fetched by some image, except s6-overlay (no image carries it
+    # since Milestone 3, slice S1; the lock still lists it) and better-sqlite3, which
+    # -node-services' builder fetches inside memory's build script (Task 2.2; the merge of #38's
+    # candidate), checked here on that script instead.
+    assert used == entries - {"s6-overlay", "better-sqlite3"}, (used, entries)
+    script = (REPO_ROOT / "build" / "components" / "memory.sh").read_text()
+    assert script.count('python3 -I "$B/fetch_verified.py" "$B/third-party.lock" better-sqlite3 '
+                        '"$ARCH"') == 1

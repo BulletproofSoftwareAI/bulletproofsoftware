@@ -1,8 +1,34 @@
 # Trust between the front door and each service's own login (plan Task 3.4)
 
-Written 2026-11-17, on branch `task/3.5-lights` (base `2906b8a`). This is a record, not a
-build: no trust between the front door and a service is built on this branch, because none of
-the three services is in the stack yet. Line numbers are those of this branch at that commit.
+First written 2026-11-17 as a record. Refreshed 2026-11-20, last on branch
+`task/3.4-followups` (stacked on pull request 67). **Task 3.4 is done for release one.** All
+three release-one services are in compose: compliance's bpcd, the memory dashboard and
+docs-portal.
+
+- **docs-portal has front-door trust:** option 1, built (pull request 62; its links under the
+  prefix, docs-portal v0.2.7, pull request 67).
+- **bpcd's portal and the memory dashboard are not routed** in release one, by the owner's
+  ruling of 2026-11-20 (below), so release one has no second sign-in to remove for either.
+- **The memory dashboard's trusted-header mode is locked and off:** `components.lock` pins
+  memory v1.1.22, and the stack never turns its mode on (pull request 64).
+
+Line numbers are those of this branch.
+
+The owner's rulings of 2026-11-20 (relayed by the coordinating session):
+
+- Q1, "Skip for release one": no compliance v0.1.0.dev12. bpcd's identity header is out of
+  Task 3.4.
+- Q2, "Not in release one": the front door routes neither the memory dashboard's UI nor
+  bpcd's portal UI. Home's panels cover both. Routing, and sub-path support for the memory
+  dashboard, go to release two.
+
+The choice for docs-portal was made autonomously on 2026-11-20, ruled by the coordinating
+session, and accepted by the owner. The owner's rule TRUST HEADER GATE applies to every trust
+change: (1) a test that a forged header sent from outside the stack is refused, and (2) a
+separate security review. docs-portal carries (1)
+(`tests/container/test_docs_portal.py::test_docs_portal_rejects_forged_header_from_outside`);
+the lane runs (2). When bpcd's portal or the memory dashboard is routed, in release two, that
+change needs both.
 
 Plan Task 3.4 gives three options per service, in this order:
 
@@ -13,73 +39,178 @@ Plan Task 3.4 gives three options per service, in this order:
 
 ## Per service
 
-| Service | In the stack on this branch | A login of its own | Option |
+| Service (component, locked release) | Its own login today, with the evidence | Option | Built? |
 |---|---|---|---|
-| bpcd portal (component `compliance`) | No. `components.lock:35-41` locks it for `python-services` and `workspace`; `compose.yaml` has no service for it, `images/python-services/rootfs/opt/bp/services/` holds only `a2a-gateway`, `bphome`, `event-router`, and `build/components/` has no script for it. Plan Task 2.3 is not built. | Not read in the compliance repo. `docs/design.md:254` says it has a password and TOTP; `docs/plan.md:635` says a trusted-front-door login may have to be added there. | To decide when the service lands (Task 2.3). Reason: the choice between 1 and 2 depends on whether the locked release has a trusted-header option, which is a fact of the compliance repo at the commit that gets locked then; if it has none, option 3 also decides whether setup shows a second QR code (`docs/plan.md:752`). |
-| memory dashboard (component `memory`) | No. `components.lock:101-107` locks it (dashboard in `python-services`); no compose service, no service directory, no build script. Plan Task 2.2 is not built on this branch. | Not read in the memory repo. `docs/dashboard.md:67` says "Cookie login only" and that a read token or trusted header would be new; `docs/design.md:254` says a password hash. | To decide when the service lands (Task 2.2). Reason: by those two documents it has no trusted-header option today, so it is option 2 (a change in the memory repo, released and locked) or option 3; which one is a decision about that repo's next release. |
-| docs-portal (component `docs-portal`) | No. `components.lock:64-69` locks it for `python-services`; no compose service, no service directory, no build script. Plan Task 2.10 is not built on this branch. | Not read in the docs-portal repo. `docs/design.md:254` says a token; `docs/plan.md:681` says `DOCS_PORTAL_TOKEN` is generated. | To decide when the service lands (Task 2.10). Reason: a generated token that the front door could add on the way in would be a fourth shape (the front door holds the service's credential), which the plan's three options do not name; that needs the owner's call once the service's real login is read. |
+| docs-portal (`docs-portal`, v0.2.7) | One shared token, sent as `Authorization: Bearer` or `X-Docs-Token`; a bearer header is read first; every path but `/healthz` is refused without it (its `app.py:211-242` at the locked commit `29ca728`; the same gate as v0.2.6's `app.py:81-112` at `07d36d1`). | **1, through the front door.** The token is docs-portal's existing header option; only the front door path ever holds it (below). v0.2.7 changes no part of the gate; it adds the base path the launcher sets, `DOCS_BASE_PATH=/api/docs-portal` (below). | **Yes** (pull request 62; its base path, pull request 67). |
+| bpcd portal (`compliance`, v0.1.0.dev11) | Its only proxy option is `--trusted-proxy IP`, which takes the client *address* from `X-Forwarded-For` on that proxy's connections; it trusts an address, not an identity (`src/bpc/server/cli.py:234-236` at the locked commit `ff7c5f3`). | **None in release one.** Owner's rulings Q1 and Q2, 2026-11-20: no compliance v0.1.0.dev12, so bpcd's identity header is out of Task 3.4, and the front door does not route bpcd's portal UI; home's panels cover it. When the portal is routed (release two), the plan's option 2: an identity header from the front relay, added in a compliance release, then locked here. | **No: portal not routed in release one; one sign-in when it is** (owner's ruling Q2, 2026-11-20). bpcd's two routed API paths ask `/auth/check` and then need bpcd's own token (below). Skipped scaffolding: `tests/container/test_compliance.py::test_compliance_reachable_after_home_login_without_second_login` and `::test_compliance_rejects_forged_header_from_outside`. |
+| memory dashboard (`memory`, v1.1.22) | Cookie login, and a trusted-header sign-in that is off unless `DASHBOARD_TRUSTED_HEADER_FILE` names its file: one auth middleware over every path but `/health`, `/login`, `/logout` (`packages/dashboard/app/main.py:601-695` at the locked commit `a87dbf0`; the mode's rules in `packages/dashboard/app/trusted_header.py`). In the stack the mode is off: neither the launcher nor compose sets `DASHBOARD_TRUSTED_HEADER_FILE` or `FORWARDED_ALLOW_IPS`, and uvicorn runs with `--no-proxy-headers` (`tests/unit/test_memory_dashboard_runtime.py::test_the_trusted_header_mode_stays_off_in_the_launcher_and_compose`). The front door routes none of its pages in release one (`compose.yaml:573`, `BP_GATEWAY_ALLOW: "bphome"`). | **None in release one.** Owner's ruling Q2, 2026-11-20: the front door does not route the dashboard's UI; home's Memory panel covers it. When it is routed (release two, with sub-path support for the dashboard), the plan's option 2: the trusted-header mode of memory v1.1.22, already locked, with the front door's sign-in the only one. | **No: portal not routed in release one; one sign-in when it is** (owner's ruling Q2, 2026-11-20). Locked, mode off: `components.lock` pins v1.1.22 (`a87dbf0`, coordinator ruling 2026-11-20). The header's name is chosen when the dashboard is routed. Skipped scaffolding: `tests/container/test_memory_dashboard.py::test_memory_dashboard_reachable_after_home_login_without_second_login` and `::test_memory_dashboard_rejects_forged_header_from_outside`. |
 
-The economics and codehardener dashboards are release two (plan Revision 9, `docs/plan.md:763`)
-and are not in the stack either.
+The scaffolding tests are `pytest.mark.skip`, not xfail. Since the owner's ruling, both
+reasons are "Task 3.4: not routed in release one (owner's ruling 2026-11-20); see
+docs/trust.md". Neither names a header: each name is the component release's own, chosen when
+that service is routed.
 
-No service with a login of its own is in the stack and routed on this branch. The paths
-`/memory`, `/compliance` and `/docs` are answered by the home app itself, with "Not installed in
-this build" (`home/bphome/app.py:124-134`, `ABSENT`), not by those services.
+The memory dashboard's trusted-header mode, as the locked v1.1.22 has it (checked at `a87dbf0`:
+`packages/dashboard/app/trusted_header.py`, `main.py:80-92`, `:262-283`, `:618-619`):
+- it is on only when `DASHBOARD_TRUSTED_HEADER_FILE` names a root-owned file that holds the
+  header's name;
+- the header is honoured only from a loopback peer, and only for `DASHBOARD_USER`, which
+  must be set explicitly;
+- in that mode password login and cookies are refused;
+- with the mode on, `FORWARDED_ALLOW_IPS` in the environment refuses the start, and uvicorn
+  must run with `--no-proxy-headers` (the release's own image does, `packages/dashboard/Dockerfile:36`);
+- a non-empty `DASHBOARD_TRUSTED_HEADER` in the environment refuses the start even with the
+  mode off: the header's name is read only from the file (`trusted_header.py:194-197`, checked
+  before the file setting);
+- in the stack the mode is off (coordinator ruling, 2026-11-20): the launcher
+  (`images/python-services/rootfs/opt/bp/libexec/memory-dashboard-serve`) hands the dashboard an
+  environment of constants without its setting, and already runs uvicorn with
+  `--no-proxy-headers`, so 1.1.22 starts as 1.1.20 did, with cookie login only and no login
+  possible (no `DASHBOARD_PASS_HASH`).
 
-## What already holds today
+The economics and codehardener dashboards are release two (plan Revision 9) and are not in the
+stack.
 
-These are the parts of the trust that do not depend on a service, each with where it is and the
-test that pins it.
+## docs-portal: how the front door supplies the token
+
+The token is generated by init in docs-portal's own directory (`images/init/rootfs/opt/bp/etc/secrets`,
+`docs-portal token`; group 7015). docs-portal stays its owner and checks it; its launcher reads
+it through `/opt/bp/lib/secret` and hands it to the app in memory, never in an argv or the
+environment (`images/python-services/rootfs/opt/bp/libexec/docs-portal-serve`).
+
+1. **Stripping.** The one route that relays to docs-portal removes the client's
+   `Authorization` and `X-Docs-Token` before anything else, before the `forward_auth` question
+   and before the relay (`images/front/rootfs/etc/caddy/Caddyfile:277-278`). No other route
+   relays to docs-portal. Next, still before the question, the route answers 404 for any path
+   but the portal's pages and health (`/`, `/p/*`, `/healthz`) and 405 for any method but GET
+   and HEAD (`Caddyfile:279-283`). The portal's `/docs`, `/redoc` and `/openapi.json` load a
+   CDN script, which must not run on this origin. The portal has no other method, and the
+   session cookie, now the route's only credential, must not send it work from a page on
+   another local port (`SameSite=Strict` still sends it there; PR 62 review 1, Low 1).
+2. **The question.** That route asks the home app `/auth/docs-portal`, not `/auth/check`
+   (`Caddyfile:284-288`). The home app answers it with exactly `/auth/check`'s decision, from
+   its own state and the `bp_session` cookie only: 302 `/setup` before setup, 302 `/login`
+   without a session (`home/bphome/app.py:1038`, `auth_docs_portal`; `home/bphome/gate.py:61-62`).
+   Only with a session is the answer 204, and only that 204 carries the token, in
+   `X-Docs-Token`. The route has its own question so that the home app knows which route asks
+   without reading a forwarded header (the gate never reads `X-Forwarded-*`).
+3. **Where the token lives.** The home app reads init's copy in its own secrets directory,
+   `/secrets/bphome/docs-portal-token`: one row of `shared-secrets`
+   (`images/init/rootfs/opt/bp/etc/shared-secrets:51`), group 7005, the subpath bphome already
+   mounts read-only. It reads the file through the stack's one secret reader at every question
+   (`app.py:1125`), so a rotated value is picked up without a restart. A copy that cannot be read,
+   or is not one header value, keeps the route closed with 503 (`app.py:367`, `header_value`).
+   bphome is not given docs-portal's group or directory.
+4. **Upstream only.** `copy_headers X-Docs-Token` puts the 204's value on the request Caddy
+   relays to docs-portal (`Caddyfile:287`). In the stand-in run on Caddy 2.11.7, a client
+   copy of a `copy_headers` field was replaced, not kept (observed, not checked in Caddy's
+   source). The explicit strip in (1) does not rely on that.
+   The relay drops the `Cookie` header as before.
+5. **Never to a browser.** `header -X-Docs-Token` is the site's second statement
+   (`Caddyfile:174`), right after the `X-Bp-*` strip: Caddy defers a header deletion to the
+   response, so it covers every answer, Caddy's own, the home app's and docs-portal's. The
+   token is never in the Caddyfile's text, in a compose variable, in an argv or in a log line.
+6. **front still holds no secret.** No secret group, no secrets mount, no volume
+   (`compose.yaml:830-832`). The token passes through Caddy's memory for each relayed request,
+   as the session cookie already does; it is never at rest in front.
+7. **Links under the prefix (docs-portal v0.2.7).** Caddy strips `/api/docs-portal` before the
+   relay (`Caddyfile:289`), so the portal must write that prefix into its own links. Owner's
+   ruling (8) of 2026-11-20: `components.lock` pins v0.2.7 (`29ca728`, replacing v0.2.6
+   `07d36d1`), which puts `DOCS_BASE_PATH` in front of every link and of the trailing-slash
+   redirect's `Location` (its `app.py:73-133`, `:179-200`, `:595-680`). The value comes from
+   configuration only, read once at start, never from a request header. The launcher sets it
+   to `BASE_PATH = "/api/docs-portal"`, a constant (`docs-portal-serve:50`), before the app is
+   imported (`docs-portal-serve:82`). It is set over whatever the start environment holds and
+   never read from it; compose and the run script do not name it.
+   `tests/unit/test_docs_portal_runtime.py::test_the_launcher_hands_the_app_the_caddyfile_s_prefix_as_a_constant`
+   pins the value, that it equals the route's `uri strip_prefix`, and that four hostile start
+   values change nothing the app sees. `::test_the_base_path_rule_fails_on_each_mutant` holds 11
+   mutants. A link a document writes itself with an absolute path still leaves the prefix
+   (`SECURITY.md`, "A document's own absolute links leave the `/api/docs-portal/` prefix").
+
+Why this design: bphome already reads its credentials through its own secrets subpath and
+already holds copies made the same way (metrics-engine's API token, memory-dashboard's read
+token), so the copy keeps the own-subpath rule and the compose rules without a new mount. The
+fallback in the brief, a read-only secret-file mount on front, would have ended front's
+no-secret rule and was not needed.
+
+What this means for a signed-in browser: `/api/docs-portal/...` answers with no second login
+and no credential of its own, and the portal's links and redirects stay under the prefix. A
+client-sent `X-Docs-Token` or bearer header, the real token or a guess, never reaches the
+portal: without a session the route is the gate's 302 `/login`; with one the portal checks
+the front door's value only. A call to docs-portal's relay from
+another stack container without the token is the portal's own 401.
+
+Tests:
+- offline: `tests/unit/test_front_door_trust.py` (the Caddyfile rule with mutants: the strip
+  before the question on every docs route, `copy_headers` there and nowhere else, the header
+  never in a response; the home app's answer; the compose and secret wiring);
+  `tests/unit/test_front_routes.py` (the statement list); `tests/unit/test_compose_config.py`
+  and `tests/unit/test_init_scripts.py` (the tables); `tests/unit/test_docs_portal_runtime.py`
+  (the base path, item 7, with mutants);
+- container (not run in this lane): `tests/container/test_docs_portal.py::test_docs_portal_reachable_after_home_login_without_second_login`
+  (since v0.2.7 it also follows the index's link to a project and that page's link to a
+  document, checks that every link starting with `/` is under `/api/docs-portal/`, and that the
+  trailing-slash redirect is a 307 to a path under the prefix),
+  `::test_docs_portal_rejects_forged_header_from_outside`,
+  `::test_docs_portal_refuses_a_stack_container_without_the_token`.
+
+`caddy validate` passes on the changed file with Caddy 2.11.7 built from `build/caddy`, and
+the same binary, run against stand-ins for the home app and docs-portal, relayed the front
+door's value only, with and without forged headers, and sent `X-Docs-Token` in no answer
+(a scratch check, not a test of this repository). The container tests above are the
+repository's own proof.
+
+## What already holds
 
 - **No client can send a header that only Caddy sets.** `request_header -X-Bp-*` is the first
-  statement of the one `route` block, before any matcher or upstream
-  (`images/front/rootfs/etc/caddy/Caddyfile:85`). Caddy then sets `X-Bp-Client-Ip` itself on every
-  request it sends to the home app (`Caddyfile:107`, `:120`, `:128`, `:138`, `:148`, `:157`).
-  Pinned offline by `tests/unit/test_front_routes.py::test_every_request_goes_through_the_gate_in_order`
-  and `::test_caddy_sends_exactly_the_home_routes_to_bphome`. A trust header for a service
-  must take a name under `X-Bp-`, so that this one statement covers it.
+  statement of the one `route` block (`Caddyfile:173`). Caddy then sets `X-Bp-Client-Ip`
+  itself on every request it sends to the home app. When bpcd's portal or the memory dashboard
+  is routed (release two), its trust header must also be removed before its route's question,
+  as docs-portal's two are.
 - **`/auth/*` is not routable from outside.** `@auth path /auth/*` answers 404 in Caddy
-  (`Caddyfile:98-99`); the home app answers `/auth/check` and `/auth/ready` only as Caddy's
-  `forward_auth` sub-requests. Container test `tests/container/test_gate.py::test_auth_paths_not_routable`
-  (not run in this lane).
-- **The home app's pages are behind the session gate.** Everything that is not matched earlier
-  goes through `forward_auth ... uri /auth/check` (`Caddyfile:146-149`), which answers 302 `/setup`
-  until setup is complete and 302 `/login` without a session (`home/bphome/gate.py:126-136`). The
-  home app applies the same rule itself on the exact path, whatever Caddy matched
-  (`gate.py:159-185`, `GateMiddleware`), so the gate does not rest on Caddy alone.
-- **Only the front door reaches a service.** Every upstream is a container's stack-gateway relay
-  on `:8180`, which lets in only the names of its `BP_GATEWAY_ALLOW` (`compose.yaml:348`, `:365`,
-  `:384`): for `bphome` that is `front` alone. "Accepting only from 127.0.0.1" in the plan's option
-  1 was written for one container; since plan Revision 8 it reads "accepting only from `front`",
-  and the relay's allow list is where that is enforced.
+  (`Caddyfile:195`); the home app answers `/auth/check`, `/auth/ready` and `/auth/docs-portal`
+  only as Caddy's `forward_auth` sub-requests. Container test
+  `tests/container/test_gate.py::test_auth_paths_not_routable`.
+- **The home app's pages are behind the session gate**, which it also applies itself on the
+  exact path (`gate.py:177`, `GateMiddleware`), so the gate does not rest on Caddy alone.
+- **Only the front door reaches a service.** Every upstream is a container's stack-gateway
+  relay on `:8180`, which lets in only the names of its `BP_GATEWAY_ALLOW`. "Accepting only from
+  127.0.0.1" in the plan's option 1 reads "accepting only from `front`" since plan Revision 8.
+- **The terminal's one route (M4 slice S9, 2026-11-18).** `route @terminal_ws` relays exactly
+  `/terminal/ws` to `workspace:8180`, after `forward_auth ... uri /auth/check` (the session gate),
+  GET only, an upgrade, and `Origin` equal to `http://` and the request's own host and port; the
+  relay removes `Cookie` and `Authorization`, and the route removes `Set-Cookie` from the answer.
+  No page, script or static file comes from the workspace container: `/terminal` and `/static/*`
+  are the home app's. Pinned offline by
+  `tests/unit/test_front_routes.py::test_no_route_relays_a_page_or_a_static_file_from_workspace`
+  and `::test_no_service_is_sent_the_browser_s_cookie` (every relay to a container other than
+  bphome drops `Cookie`); through the stack by `tests/container/test_terminal.py` (not run in S9).
 
 ## What does not hold, and must not be assumed
 
-- **The session gate does not cover every routed path.** These are routed without a session:
-  `/healthz` and `/static/*` (`Caddyfile:144-152`), `/setup`, `/login`, `/logout`
-  (`Caddyfile:154-165`; the home app checks each post itself), `/healthz/front` (Caddy's own
-  answer), and the two token-only service APIs: `/api/event-router/*` (`Caddyfile:167-179`) and
-  the keyed `/api/a2a-gateway/` routes (`Caddyfile:181-193`). The two token-only APIs ask
-  `/auth/ready` (setup is complete), not `/auth/check`, and then rely on the service's own token
-  or `X-API-Key`. That is by design for machine clients. Caddy answers event-router's two
-  token-free routes, `/metrics` and `/static/*`, with its own 404 (`Caddyfile:173-174`); its
-  `/health` and a2a-gateway's keyed routes are still reached without a session (`SECURITY.md`,
-  "Service APIs and the sign-in"). The four other service APIs are signed-in ones (owner's
-  ruling of 2026-11-19): `/api/runtime-security/*` (`Caddyfile:195-205`),
-  `/api/metrics-engine/*` (`Caddyfile:207-219`), `/api/docs-portal/*` (`Caddyfile:221-231`) and
-  compliance's `/api/compliance/readyz` and `/api/compliance/v1/summary` (`Caddyfile:233-246`)
-  ask `/auth/check`, so a request needs the admin's session (302 `/login` without one) and then
-  the service's own token. A new service must ask `/auth/check`, as these four do, or be routed
-  under the final `forward_auth /auth/check` block, not copied from the two token-only blocks,
-  if the home login is to be what protects it.
-- **No trust header exists yet.** Caddy sets no header that says who is signed in; `/auth/check`
-  answers 204 with no identity. The first service that takes option 1 or 2 adds that header
-  (`copy_headers` of the `forward_auth` block) and its two tests,
-  `test_<svc>_reachable_after_home_login_without_second_login` and
-  `test_<svc>_rejects_forged_header_from_outside`.
-
-## Not read
-
-The compliance, memory and docs-portal repositories were not read for this record. Every
-statement above about a service's own login is quoted from this repository's documents and is
-marked so.
+- **bpcd's portal and the memory dashboard are not routed in release one, by the owner's
+  ruling (Q2, 2026-11-20), so neither has front-door trust.** bpcd's two routed paths ask
+  `/auth/check` and then need bpcd's own token; its portal is not routed. The memory dashboard
+  is not routed at all. Home's panels cover both; each link leads to that service's own login
+  or to the home app's "Not in this frame yet" page. Routing them, and with it their trust,
+  is release two.
+- **The session gate does not cover every routed path.** Routed without a session: `/healthz`
+  and `/static/*`, `/setup`, `/login`, `/logout` and `/approvals/decide` (the home app checks
+  each post itself, and asks for the session on sign-out and on a decision, Task 5.2),
+  `/healthz/front` and `/favicon.ico` (Caddy's own answers, with no upstream: 204 for the
+  favicon, so a browser's request for it never meets the gate and is never sent to a form
+  page; release-one blocker 0, `SECURITY.md`), and the two token-only service APIs, `/api/event-router/*` and the keyed
+  `/api/a2a-gateway/` routes, which ask `/auth/ready` and rely on the service's own token or
+  `X-API-Key` (by design, for machine clients; `SECURITY.md`, "Service APIs and the sign-in").
+  `/api/runtime-security/*`, `/api/metrics-engine/*` and compliance's two paths ask
+  `/auth/check` and then need the service's own token; `/api/docs-portal/*` asks
+  `/auth/docs-portal` and needs nothing more.
+- **No identity header exists in release one.** `/auth/check` answers 204 with no identity, and
+  docs-portal's token says only "the front door sent this", not who is signed in. Memory
+  v1.1.22's trusted header stays off, and compliance v0.1.0.dev12 is skipped (owner's ruling
+  Q1, 2026-11-20); the first identity header comes when a portal is routed, in release two.
+- **The terminal's container is a client of the front door.** `workspace` and `front` share the
+  `agent` network, so the agent in the terminal can open `front:8080` without a session and try
+  the sign-in form, under a failed sign-in limit of its own address (SECURITY.md). It holds no
+  session, no cookie and no secret of the home app.

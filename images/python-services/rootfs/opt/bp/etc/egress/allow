@@ -1,13 +1,17 @@
 # The egress allow-list (Task 4.10; spec M4, section 2, "Outbound traffic in release one").
 # egress opens CONNECT tunnels to port 443 of these names and of nothing else. One lower-case
 # host name per line, no wildcard, no address; each entry sits directly under a comment
-# naming the outbound row it serves (O2 download, O3 sign-in, O4 model API). The names are
-# the ones Anthropic's network requirements list for those functions (checked 2026-11-17,
-# https://code.claude.com/docs/en/network-config.md, "Network access requirements").
+# naming the outbound row it serves (O2 download, O3 sign-in, O4 model API, O5 the install
+# gate's registry lookups). The O2 to O4 names are the ones Anthropic's network requirements
+# list for those functions (checked 2026-11-17,
+# https://code.claude.com/docs/en/network-config.md, "Network access requirements"); the O5
+# name is the one registry governance--v0.3.12's install gate asks (Task 4.9).
 # Not listed, so refused and logged: telemetry and error reporting (Datadog), update storage
 # before 2.1.116 (storage.googleapis.com), plugin and marketplace hosts (github.com,
 # raw.githubusercontent.com, registry.npmjs.org), claude.ai connectors (mcp-proxy), the
-# documentation host, and SSO-organisation sign-in (sso.claude.com).
+# documentation host, SSO-organisation sign-in (sso.claude.com), and package downloads (O6:
+# files.pythonhosted.org and registry.npmjs.org; the image ships neither pip nor npm, and the
+# install gate makes no npm lookup at that tag).
 # A change to this file is a reviewed pull request; tests/unit/test_egress_proxy.py pins it.
 
 # O2: the pinned Claude Code binary and its manifest, downloaded once per version by claude-install
@@ -20,3 +24,5 @@ claude.com
 platform.claude.com
 # O4: model requests (also carries Claude Code's feature-flag and telemetry events)
 api.anthropic.com
+# O5: the install gate's registry lookups (PyPI's JSON API; Task 4.9)
+pypi.org

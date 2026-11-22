@@ -139,7 +139,9 @@ def test_all_paths_redirect_to_setup_before_complete(world, admin, done):
     world.steps(*done)
     world.round()
     gated = [p for p in home_app.ROUTES if p not in OPEN]
-    assert "/" in gated and "/system" in gated and len(gated) == len(home_app.NAV)
+    # Every navigation view, and (Task 5.2) the approvals event stream.
+    assert "/" in gated and "/system" in gated and "/approvals/events" in gated
+    assert len(gated) == len(home_app.NAV) + 1
     forged = {"X-Forwarded-Uri": "/static/x", "X-Forwarded-Method": "GET",
               "X-Bp-Client-Ip": "127.0.0.1", "Cookie": "bp_session=anything"}
     for path in (*gated, *ODD_PATHS, "/auth/check", "/system?next=/static/x"):
@@ -495,7 +497,10 @@ def test_auth_answers_never_depend_on_request_headers():
     assert (gate_module.SETUP_PATH, gate_module.LOGIN_PATH) == ("/setup", "/login")
     app_code = (REPO_ROOT / "home" / "bphome" / "app.py").read_text()
     locations = set(re.findall(r'"location": ([A-Za-z_.]+)', app_code))
-    assert locations == {"location", "SETUP_PATH", "LOGIN_PATH", "AFTER_SIGN_IN"}, locations
+    # Task 5.2: a decision lands back on the approvals view, a constant too.
+    assert locations == {"location", "SETUP_PATH", "LOGIN_PATH", "AFTER_SIGN_IN",
+                         "APPROVALS_PATH"}, locations
+    assert home_app.APPROVALS_PATH == "/approvals"
     assert home_app.AFTER_SIGN_IN == "/"
     assert "next" not in re.findall(r'form\["([a-z0-9_]+)"\]', app_code)
 
@@ -512,5 +517,5 @@ def test_healthz_from_outside_is_one_line(world):
     world.round()
     status, _, body = world.get("/healthz")
     assert status == 503
-    assert body == "healthz: 15 of 17 services healthy; not healthy: first-start, valkey\n"
+    assert body == "healthz: 16 of 18 services healthy; not healthy: first-start, valkey\n"
     assert "PONG" in world.get("/system", world.session())[2]

@@ -4,10 +4,12 @@
 
 `bulletproofsoftware` installs the whole Bulletproof Software toolset from one `compose.yaml`. That covers the memory, compliance, governance, event-router, metrics, agent-economics, a2a-gateway, runtime-security, markdown-for-agents, process-knowledge and docs services, plus Claude Code with the Bulletproof plugins. The services run as a private Docker Compose stack whose containers are named `bulletproofsoftware-*`, and only the front door is published, on `127.0.0.1:8080`. A three-input setup page takes a user from `docker compose up -d` to using everything. codehardener ships as its own `codehardener-*` stack, which works alone and joins this one when both run. The design is in [docs/design.md](docs/design.md) and the build plan in [docs/plan.md](docs/plan.md). `components.lock` pins the exact release and commit of every component that goes into the images.
 
+To install a release: [docs/install.md](docs/install.md). It covers signing in to the registry, the release files, Ollama, an SSH tunnel for a server, upgrade, backup and restore, and the measured minimums.
+
 ## Known limitations
 
 - Release one has no scheduler, so memory ships with no scheduled maintenance: none of memory's own scheduled workflows (consolidation, decay, backups and the rest, which its standalone stack runs in n8n) runs in this stack.
-- There is no settings page yet, so memory's Ollama address is set as `BP_OLLAMA_URL=http://HOST:PORT` in the environment file you pass with `--env-file`, then `docker compose up -d ollama-relay`; left empty, the default, the Ollama relay relays nothing and memory has no embeddings. This is not the address setup stores: that one is the home app's, for the Ollama light.
+- There is no settings page yet, so memory's Ollama address is set as `BP_OLLAMA_URL=http://HOST:PORT` in the environment file you pass with `--env-file` (for a release, set it in the shell instead, so that `images.lock` stays as released: [docs/install.md](docs/install.md#your-own-settings)), then `docker compose up -d ollama-relay`; left empty, the default, the Ollama relay relays nothing and memory has no embeddings. This is not the address setup stores: that one is the home app's, for the Ollama light.
 
 ## Development
 
@@ -20,7 +22,7 @@ docker compose --env-file dev.env up -d --remove-orphans
 
 The stack needs five free networks from Docker's default address pools (edge, internal, work, install and agent). If Docker has no free range left, `up` stops with `failed to create network bulletproofsoftware_<name>: Error response from daemon: all predefined address pools have been fully subnetted`.
 
-Each service runs in its own container, named after it (plan Revision 8). event-router, which used to run inside `bulletproofsoftware-python-services`, now runs in `bulletproofsoftware-event-router`, from the same `python-services` image. A development stack started before that change still has the old `python-services` container, which compose no longer knows. `--remove-orphans` removes it; it is needed once. No release exists yet, so no installed stack is affected. Since Milestone 3, slice S1 (2026-11-17) the front door is two containers: `bulletproofsoftware-front` runs Caddy alone and `bulletproofsoftware-bphome` runs the home app, from the `python-services` image; the output below was recorded before that and has no `bphome` lines. Until the old container is removed, every `up -d` warns (after a `time=` field):
+Each service runs in its own container, named after it (plan Revision 8). event-router, which used to run inside `bulletproofsoftware-python-services`, now runs in `bulletproofsoftware-event-router`, from the same `python-services` image. A development stack started before that change still has the old `python-services` container, which compose no longer knows. `--remove-orphans` removes it; it is needed once. No release exists yet, so no installed stack is affected. Since Milestone 3, slice S1 (2026-11-17) the front door is two containers: `bulletproofsoftware-front` runs Caddy alone and `bulletproofsoftware-bphome` runs the home app, from the `python-services` image; the output below was recorded before that and has no `bphome` lines. Since Milestone 4, slice S8 (2026-11-18) the project-state exporter runs in `bulletproofsoftware-project-state`, from the `workspace` image; its container was `bulletproofsoftware-workspace` until then, which is the name the recorded output below still shows, and a development stack started before that slice needs `--remove-orphans` once more to remove it. Until the old container is removed, every `up -d` warns (after a `time=` field):
 
 ```
 level=warning msg="Found orphan containers (bulletproofsoftware-python-services) for this project. If you removed or renamed this service in your compose file, you can run this command with the --remove-orphans flag to clean it up."
@@ -60,15 +62,17 @@ This output comes from `tests/container/test_event_router.py::test_up_prints_one
 Setup is one form in two steps. You need an authenticator app on your phone and an Ollama that this computer can reach.
 
 1. Enter an admin password twice (at least 12 characters; a known default password is refused) and the address your Ollama answers on, for example `http://host.docker.internal:11434` for an Ollama on this computer. Press "Continue". The home app asks that address for its model list. If it does not answer, the page says why ("Ollama did not answer at ... within 5 seconds.", "... refused the connection.", "... answered HTTP 404, not Ollama's model list.") and setup does not go on: fix the address or start Ollama, and try again. On Linux, an Ollama on this computer that listens only on 127.0.0.1 cannot be reached from a container: make it listen on all interfaces (Ollama's `OLLAMA_HOST` setting). Addresses of this stack's own containers, loopback addresses and link-local addresses are refused.
-2. The next page shows a QR code and, under it, the same key as text. Scan the code with your authenticator app (or type the key). The page also lists the models your Ollama has and, for each model this release needs and your Ollama lacks, the line to run on the machine that runs Ollama, `ollama pull <model>`. A missing model does not stop setup. Enter the 6-digit code your app shows and press "Finish setup". You are signed in and the dashboard opens.
+2. The next page shows a QR code and, under it, the same key as text. Scan the code with your authenticator app (or type the key). The page also lists the models your Ollama has and, for each model this release needs and your Ollama lacks, the line to run on the machine that runs Ollama, `ollama pull <model>`. A missing model does not stop setup. Under "Judge model", choose the model of your Ollama that validation-gate's judge uses to check Claude's claims that work is done. The list holds your Ollama's own models and nothing else, and nothing is chosen for you; choose "None: the judge uses claude -p" to judge on your own Claude login instead. If your Ollama has no models, the page says so and the judge uses `claude -p`. The judge reaches Ollama through the stack's Ollama relay, which uses `BP_OLLAMA_URL`, not the address you enter here: the pick takes effect only when `BP_OLLAMA_URL` points at the same Ollama this page checked. Otherwise validation-gate falls back to `claude -p`, and in release one nothing on the page or the lights says so. Enter the 6-digit code your app shows and press "Finish setup". You are signed in and the dashboard opens.
 
-The QR code and the key are shown once. If you reload the page or come back to it, it says "Setup was interrupted." and "Start again" gives you a new key; nothing was saved. The same happens after 10 minutes or 5 wrong codes ("Setup timed out. Start again."). The address is stored in `ollama.json` on the `bphome-data` volume.
+The QR code and the key are shown once. If you reload the page or come back to it, it says "Setup was interrupted." and "Start again" gives you a new key; nothing was saved. The same happens after 10 minutes or 5 wrong codes ("Setup timed out. Start again."). The address is stored in `ollama.json` on the `bphome-data` volume, and the judge model you chose in `judge/model.json` there (with the list it was chosen from; nothing when you chose none). The terminal reads that file, read-only, each time it starts, and sets validation-gate's `OLLAMA_VERIFIER_MODEL` in `/data/claude/validation-gate/config.json`, or `VALIDATION_GATE_JUDGE` `claude-cli` with no choice. A value you set in that file yourself is never changed.
 
 ### Signing in
 
 Once setup is complete, every page asks for a session: without one the browser is sent to `/login`. The form asks for the admin password and the 6-digit code from your authenticator app. A wrong password, a wrong code or both give the same sentence, "That password or code is not right." After 5 failed sign-ins inside 15 minutes the page answers "Too many failed sign-ins. Try again in N minutes." for every attempt, right or wrong, until the oldest of the five is 15 minutes old. Every program on this computer reaches the front door from the same address, so this is one limit for the whole install. A session lasts 12 hours. "Sign out", at the foot of the navigation, ends it at once.
 
 Each sign-in, failed sign-in and sign-out leaves one line in `docker compose logs bphome` and in `audit.log` on the `bphome-data` volume: the time, what happened and the client address. No line holds a password or a code.
+
+Governance approvals: when the governance plugin in the workspace asks for approval before an outward-facing action (an email, a published page), the request appears in the home page's "Needs you" panel within a few seconds, and on the Approvals page with Approve and Deny. (This needs the workspace's side as well: its requests volume, mounted read-only in `bphome`, and the root-owned approver config. Until both are in the build, nothing is listed and no request waits on the home app.) A request that nobody answers is denied when it expires. Each decision leaves a line in the same audit log, `approval-approve` or `approval-deny`, with the request id and the admin who decided (`id=… by=…`).
 
 What a restart does: `docker compose restart bphome` (or `down` and `up` without `-v`) signs everyone out; the admin, the Ollama address, the failed sign-in count and the audit log stay. A setup that was between its two steps is forgotten: start it again. `docker compose down -v` removes everything, and setup starts again.
 
@@ -84,6 +88,22 @@ An amber Ollama light means one of these:
 - "... is not an address setup may use.": the stored address is one the setup form refuses (a loopback or link-local address, or one of this stack's own containers). It is not asked. Store another with `bphome-admin ollama-url`.
 
 The light turns "Healthy" again within about 10 seconds of the fix, without a restart. When a service that needs Ollama is part of the stack, its light is amber with the same line for as long as the Ollama light is, unless that service is down itself, which stays "Down" with its own reason.
+
+### The terminal
+
+"Terminal" in the navigation opens a terminal in the browser tab: a tmux session named `main`, as the user `bp`, in `/work`, inside the `bulletproofsoftware-workspace` container, where Claude Code is installed. Its page is the home app's own and needs the same sign-in; only the terminal's byte stream comes from the workspace container. If the tab loses its connection, the page says "The terminal is not connected." with a Reconnect button; the tmux session keeps running, and Reconnect (or a reload) attaches to it again.
+
+The System panel's "Terminal" light is "Degraded" until Claude Code is signed in, with the line "Claude Code is not signed in: open the terminal and run /login". Run `claude`, then `/login`, and sign in with your own Claude subscription; the light turns "Healthy" within about 10 seconds. The sign-in stays on the `claude-config` volume across restarts. The light is "Down" when the terminal does not start, with the reason: the Claude Code the volume holds is not the release this image pins (run `docker compose --env-file images.lock up -d claude-install`, then `docker compose --env-file images.lock restart workspace`), or the container runs as another user. A failure to merge the seed settings or to install the Bulletproof plugins is "Degraded" with that program's own line, and the terminal still opens so you can see and fix it.
+
+To put a project into `/work`, stream it in with tar (nothing on your machine is mounted into the stack). From the folder that holds the project:
+
+```
+tar -c myproject | docker compose --env-file images.lock exec -T -u 7400 workspace tar -x -C /work
+```
+
+`-u 7400` writes the files as `bp`, the terminal's user, who owns `/work`. `git clone` in the terminal does not work in this release: the workspace container reaches the internet only through `bulletproofsoftware-egress`, whose allow-list holds Claude Code's and Anthropic's own hosts, `pypi.org` for the install gate's lookups (Task 4.9), and no git host.
+
+Since Milestone 4, slice S9 (2026-11-18) `bulletproofsoftware-workspace` is the terminal again. A development stack started between slices S8 and S9 has no such container, and `up -d` creates it; one started before slice S8 still has the exporter's old `workspace` container, and `up -d` replaces it with the terminal.
 
 ### Changing the Ollama address, and a lost authenticator
 
@@ -110,3 +130,66 @@ Do not add `-u`: the command refuses to run as another user than the home app's 
 `docker compose up -d` no longer waits for `firststart`: it returns once the front door is up, while first start may still be running. `docker compose ps -a` shows `firststart` as exited with code 0 when it is done. The sample output above was recorded on 2026-11-16, before this change: its two last lines (`firststart Waiting`, `Exited`) come from that wait and have not been recorded again.
 
 The offline tests run with `python -m pytest -m "not container"`. The container tests (`-m container`) start their own `bp-test-*` stacks from the `:dev` images.
+
+## Backup, restore, status and doctor
+
+Four commands (plan Task 8.2). [docs/backup.md](docs/backup.md) has each one in full: what is in an archive, what is not and why, every line you see, and what a refusal means. A development checkout uses `--env-file dev.env` in place of `--env-file images.lock`.
+
+Back up the running stack. The archive, `bp-<version>-<UTC time>.tar.zst`, goes into the `backups` volume:
+
+```sh
+docker compose --env-file images.lock --profile tools run --rm backup
+```
+
+```
+bp backup: wrote bp-1.4.0-20261118T110640Z.tar.zst (48211 bytes) to the backups volume
+```
+
+The archive holds every secret of the install and is not encrypted ([SECURITY.md](SECURITY.md), "Backup and restore"). Symbolic links are saved as links and never followed; a project folder that holds a FIFO, a device or a socket stops the backup, and the command names it.
+
+Copy an archive out of the volume, or into the volume of another install:
+
+```sh
+docker compose --env-file images.lock --profile tools run --rm -T archive get bp-1.4.0-20261118T110640Z.tar.zst > bp-1.4.0-20261118T110640Z.tar.zst
+docker compose --env-file images.lock --profile tools run --rm -T archive put bp-1.4.0-20261118T110640Z.tar.zst < bp-1.4.0-20261118T110640Z.tar.zst
+```
+
+Restore into an install whose volumes are empty, in two commands, then start the stack. A volume that holds anything is refused and nothing is changed:
+
+```sh
+BP_RESTORE_FILE=bp-1.4.0-20261118T110640Z.tar.zst docker compose --env-file images.lock --profile tools run --rm restore
+docker compose --env-file images.lock --profile tools run --rm restore-stores
+docker compose --env-file images.lock up -d
+```
+
+The last line of the second command is:
+
+```
+bp restore: the restore of bp-1.4.0-20261118T110640Z.tar.zst is complete; start the stack: docker compose --env-file images.lock up -d
+```
+
+Print every light of the home page, one per line as `<name>: <colour> (<reason>)`:
+
+```sh
+docker compose --env-file images.lock exec -T bphome /opt/bp/libexec/bp status
+```
+
+```
+postgres: green (ok: bp_health logged in and ran SELECT 1)
+```
+
+Check the volumes, the memory Docker offers and this container's limits:
+
+```sh
+docker compose --env-file images.lock --profile tools run --rm doctor
+```
+
+## Releasing
+
+A release is cut by the owner from his Mac with one script. It builds the five role images for linux/amd64 and linux/arm64, runs every check that blocks publishing, and publishes nothing unless it is told twice:
+
+```sh
+sh build/release.sh --version 1.0.0 --patterns /path/outside/the/repo/patterns all
+```
+
+That is the dry run: it ends by printing what it would push and where. What to set up first, what each step prints, the two switches that publish, and what has not yet been proven against a real build are in [docs/release.md](docs/release.md).

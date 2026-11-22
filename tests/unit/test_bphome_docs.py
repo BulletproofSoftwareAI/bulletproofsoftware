@@ -1,6 +1,6 @@
 """The Documentation panel and view (Task 2.10; docs/dashboard.md, "The panels").
 
-docs-portal v0.2.6 serves HTML only: its one JSON route is /healthz. The panel's
+docs-portal v0.2.7 serves HTML only: its one JSON route is /healthz. The panel's
 source today is the portal's own function check (data/check: the token gate and the
 /work listing), which reaches the home app through docs-portal's own container's
 gateway (/healthz/services, plan Revision 8), the same cache the System light reads. So the panel shows what is true now:
@@ -8,8 +8,9 @@ the portal's state in a word, its reason line, when it was checked, the last goo
 time and a fix line when it is not green, and "stale" after 30 s. Recently changed
 documents, counts per project and search need the JSON list and search routes in
 bulletproof-docs-portal (the gap; a change for that repository), so the panel says
-where they will appear and shows no sample data. The home app holds no docs-portal
-token, so none can reach a browser.
+where they will appear and shows no sample data. Since Task 3.4 the home app holds a
+copy of docs-portal's token, which it gives only to Caddy, on /auth/docs-portal, for the
+request Caddy relays to the portal (docs/trust.md); no page carries it.
 
 The view at /docs stays the home app's page: the portal's pages use root-absolute
 links and refuse to be framed (frame-ancestors 'none'), so they cannot open inside
@@ -89,7 +90,7 @@ def test_docs_portal_light_red_with_its_reason_and_fix_and_the_rest_unchanged(ho
     # System, asserted above.
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text == "healthz: 16 of 17 services healthy; not healthy: docs-portal\n"
+    assert r.text == "healthz: 17 of 18 services healthy; not healthy: docs-portal\n"
 
 
 def test_docs_panel_shows_the_portal_live(home):
@@ -176,10 +177,14 @@ def test_docs_view_says_the_portal_runs_but_not_in_this_frame(home):
     assert "Not installed in this build" not in view
 
 
-def test_no_docs_portal_token_reaches_the_home_app_or_a_page(home, secrets_dir):
-    """The home app's directory holds no docs-portal value (compose rules pin that), and
-    with the portal live, no value under /secrets/bphome appears on the panel."""
-    assert not [p for p in secrets_dir.iterdir() if "docs" in p.name]
+def test_no_docs_portal_token_reaches_a_page(home, secrets_dir):
+    """Task 3.4: the home app's directory holds init's copy of docs-portal's token (one
+    shared-secrets row, pinned by tests/unit/test_front_door_trust.py), which only the
+    /auth/docs-portal answer gives to Caddy. With the portal live, no value under
+    /secrets/bphome, that copy included, appears on the panel or the view."""
+    copy = secrets_dir / "docs-portal-token"
+    copy.write_text("C" * 20 + "-docs-portal-EXAMPLE-val")
+    copy.chmod(0o440)
     client, collector, _, fakes = home
     fakes["docs-portal"].answer = answer(Result("green", OK))
     run_round(collector)

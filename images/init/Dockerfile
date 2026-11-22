@@ -89,7 +89,10 @@ COPY --from=stores-builder /opt/bp/venv /opt/bp/venv
 # Pre-create every volume's mount point with the owner and mode in
 # volume-owners: init is the first container to mount each empty volume, so
 # Docker copies this ownership into it. The build fails if the table and
-# volume-mounts disagree, or if a row is malformed.
+# volume-mounts disagree, or if a row is malformed. The backups volume (Task 8.2) is
+# the exception: init does not mount it (it would read every archive), so its mount
+# point is the tools' /backups, which an empty volume takes its owner from in the same
+# way, and it is not in volume-mounts, init's list.
 RUN set -eu; \
     owners=/opt/bp/etc/volume-owners; mounts=/opt/bp/etc/volume-mounts; made=; \
     while read -r vol uid gid mode extra; do \
@@ -98,9 +101,10 @@ RUN set -eu; \
         case $field in ''|*[!0-9]*) echo "volume-owners: malformed row for $vol" >&2; exit 1 ;; esac; \
       done; \
       if [ -n "${extra:-}" ]; then echo "volume-owners: extra field in row for $vol" >&2; exit 1; fi; \
-      if [ "$vol" = secrets ]; then dir=/secrets; else dir=/mnt/volumes/$vol; fi; \
+      if [ "$vol" = secrets ]; then dir=/secrets; elif [ "$vol" = backups ]; then dir=/backups; \
+      else dir=/mnt/volumes/$vol; fi; \
       mkdir -p "$dir"; chown "$uid:$gid" "$dir"; chmod "$mode" "$dir"; \
-      made="$made $dir"; \
+      if [ "$vol" != backups ]; then made="$made $dir"; fi; \
     done < "$owners"; \
     want=$(grep -v '^[[:space:]]*#' "$mounts" | grep -v '^[[:space:]]*$' | sort | tr '\n' ' '); \
     have=$(printf '%s\n' $made | grep . | sort | tr '\n' ' '); \
@@ -123,6 +127,32 @@ RUN mkdir -p /state && chown 7000:7000 /state && chmod 0700 /state
 # "The gate"). A volume that already has content is left as it is.
 RUN mkdir /mnt/volumes/state/firststart && chown 7000:7000 /mnt/volumes/state/firststart \
  && chmod 0755 /mnt/volumes/state/firststart
+
+# The terminal (workspace) mounts bphome-data's judge directory by subpath, read-only, for the
+# user's choice of validation-gate's judge model, which the home app writes there (Marc's ruling,
+# 2026-11-20; home/bphome/setupform.py). Docker refuses a subpath that does not exist and the
+# terminal does not wait for the home app, so the directory is made here, as the state marker
+# directory above is: the home app's owner, 0750, so bp reads it through group 7108 and cannot
+# write it. Docker copies it into the empty volume at its first mount by a container of this
+# image at this path (pre-init or init at a start; judge-dir, which waits for init, never
+# first; restore-bphome in a restore, which accepts exactly this empty folder as fresh:
+# lib/bpbackup/restore.py PREMADE); a volume that already has content is left as it is, so on
+# a volume made before it existed judge-dir (compose.yaml, /opt/bp/bin/judge-dir; Marc's
+# ruling (6), 2026-11-20) makes it as the volume's owner.
+RUN mkdir /mnt/volumes/bphome-data/judge && chown 7108:7108 /mnt/volumes/bphome-data/judge \
+ && chmod 0750 /mnt/volumes/bphome-data/judge
+
+# The version (plan Task 8.2, decision 10): one file in every own image, from the one build
+# argument BP_VERSION. Its development value is in dev.env; a release build passes the
+# release's. bp names an archive after it and refuses to restore one written by a newer
+# version; Task 8.1 compares it with /state/version. The build fails without a version.
+ARG BP_VERSION
+RUN set -eu; \
+    printf '%s\n' "${BP_VERSION:-}" | grep -Eqx \
+      '(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?' \
+      || { echo "BP_VERSION must be x.y.z or x.y.z-tag (dev.env has the development value)" >&2; exit 1; }; \
+    mkdir -p /opt/bp/etc; printf '%s\n' "$BP_VERSION" > /opt/bp/etc/version; \
+    chmod 0644 /opt/bp/etc/version
 
 USER 7000:7000
 ENTRYPOINT ["/opt/bp/bin/init"]

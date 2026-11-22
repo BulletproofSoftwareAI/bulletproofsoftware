@@ -43,7 +43,7 @@ repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/plan.md (github.com/Bulle
 > [!important] Revision 3 (2026-11-08): resolutions from the conductor's spec-alignment check; read after Revision 2
 > **Owner rulings (2026-11-08):**
 > - **Cooldown:** first-party components (the BulletproofSoftwareAI repos) are exempt, and `components.lock` pins their release-tag commits immediately. Third-party bases, packages and tools keep the strict 14-day cooldown, with one exception (the owner, 2026-11-08, later): a same-vendor security rebuild (the base image's or OS package's own vendor rebuilding it to fix a CVE) skips the cooldown, still pinned by exact version plus digest. This lets Task 9.2's "no fixable HIGH or CRITICAL" hold. Evidence: `docs/base-images.md`.
-> - **Runtimes:** Python 3.14 and Node 26 in every image except `-browser`. `-browser` carries whatever the pinned Playwright image ships, and `test_single_python_and_node_versions` checks it separately. Task 2.0 moves the Python 3.12 services and agent-economics (Node 22) up. (Revision 9: agent-economics is deferred to release two, and its move with it.)
+> - **Runtimes:** Python 3.14 and Node 26 in every image except `-browser`. `-browser` carries whatever the pinned Playwright image ships, and `test_single_python_and_node_versions` checks it separately. Task 2.0 moves the Python 3.12 services and agent-economics (Node 22) up. (Revision 9: agent-economics is deferred to release two, and its move with it.) (2026-11-20: Task 2.0's upstream releases are deferred-with-record. The owner's ruling, "Ship with overrides, recorded (Recommended)": release one ships event-router, metrics-engine and runtime-security with the stack's pin overrides in `build/components/*.overrides`, recorded in SECURITY.md, "Accepted for release one".)
 > - **Auto-release:** the shipped weekly security rebuild may cut a patch release by itself when image-risk is clean (Task 8.3 stands). The "ask first" list in design §3.6 covers the conductor's own actions during the build.
 >
 > **Conductor calls within the design's limits (the owner approved recording them):**
@@ -294,7 +294,7 @@ repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/plan.md (github.com/Bulle
 > 3. Milestone 4, Claude Code inside with the conductor (conductor-kernel and conductor-dev), orchestrator, governance, validation-gate and context-guard plugins: Tasks 4.1 to 4.6, and the new Tasks 4.7 to 4.10, which start with Milestone 4.
 > 4. Then Task 2.3 (compliance), Tasks 2.4, 2.5, 2.7, 2.8, 2.10 and 2.11, Milestone 5, Tasks 8.1 and 8.2, and Milestones 9 and 10.
 >
-> The ruling does not name Task 2.0 (align runtimes), Task 2.1 (first start, which every later task runs on) or Task 8.3's release flow. All three stay in release one.
+> The ruling does not name Task 2.0 (align runtimes), Task 2.1 (first start, which every later task runs on) or Task 8.3's release flow. All three stay in release one. Task 2.0 is **deferred-with-record** (the owner, 2026-11-20: "Ship with overrides, recorded (Recommended)"): instead of the component releases this plan asks for, release one installs event-router v1.1.3, metrics-engine v1.3.0 and runtime-security v2.0.9 with the stack's overrides (`build/components/*.overrides`), listed in SECURITY.md, "Accepted for release one"; the three upstream PRs follow release one.
 >
 > **Count.** By the method of `docs/measurements.md` ("Remaining task count"): the 43 task headings of Milestones 2 to 10 before this revision, plus Task 2.0 (no heading), less Task 3.7 (not built) and Task 2.12 (conditional), make 42. Less the 11 deferred tasks (2.6, 2.9, 3.6, 6.1, 6.2, 6.3 and 7.0 to 7.4) leaves 31; Task 8.3 stays, without its banner. Plus Tasks 4.7 to 4.10 makes **35** (the headings now number 47). A task counts until it is merged on `main`. The program plan's "28 installer tasks remain of 45" (section 13) matches the tasks the ruling names, without Tasks 4.7 to 4.10 (2.2; 3.1 to 3.5; 4.1 to 4.6; 2.3, 2.4, 2.5, 2.7, 2.8, 2.10 and 2.11; 5.1 and 5.2; 8.1 and 8.2; 9.1 and 9.2; 10.1 to 10.3: 28). This count adds the four new tasks, Tasks 2.0 and 2.1, and Task 8.3's release flow. The program plan does not say where its 45 comes from. The estimate in `docs/measurements.md` is not re-done here.
 >
@@ -857,7 +857,7 @@ Revision 7's calls are this task's spec; this text summarises them.
 - **Unknown counter.** cgroup v1, a missing or malformed file, or no `/proc/self/cgroup`: the counter is "unknown". The `oom` block and the log say why, nothing is called out of memory, and the gateway never stops for it.
 - **The light.** It is the gateway's entry: red with that reason, and, while the last exit is out of memory, the fix line "Docker ran out of memory for <svc>. Give Docker more memory ...". There is no new mount and no Docker socket.
 - **`bp status`.** It is Task 8.2's ("prints every light"); until then the light is the status text, and the home app's `/healthz` prints it as `event-router: down: event-router: not running: out of memory (...)`.
-- **The gateway as the victim.** The gateway raises its child's `oom_score_adj` 500 above its own. Raising needs no capability; the gateway cannot lower its own below the floor runc set. Under the limit, the kernel therefore picks the service first. That is not enough when the limit barely fits the service. Measured on Docker Desktop (cgroup v2, private namespace) at 64m: Docker's health-check exec tipped the container over, and the kernel killed event-router, then the gateway 0.2 ms later, then the exec (3 runs of 3). The container then exits (137, `State.OOMKilled`). Under `restart: unless-stopped` Docker starts it again with a new cgroup, so its count and note start from zero, and only Docker's `RestartCount` and `OOMKilled` keep the history. The home app has no Docker socket to read them. That light reads "not reachable" until the new gateway answers, then "out of memory" again when the new child is killed. The `before_start` field and the "before the gateway started" note cover a cgroup that outlives the gateway. Not verified, because a restart-policy container cannot be `--rm`.
+- **The gateway as the victim.** The child sets its own `oom_score_adj` 1000 above the gateway's (at most 1000) before it execs the service's run, and the gateway writes it again right after the start as a check. Each `data/check` the gateway runs is started the same way, and Docker's health check (`/opt/bp/bin/healthcheck`) writes 1000 to its own score first, so the Python it starts inherits it: only Docker's init, the gateway and any `docker exec` stay at the container's base score (and a `data/check` that is not a program the kernel can exec directly, which none shipped is; a `run` like that mostly fails to start, and one the kernel still execs is raised right after the start), and a check killed for memory is one failed check, never the gateway. Raising needs no capability; the gateway cannot lower its own below the floor runc set. The kernel ranks a process by its memory plus `oom_score_adj`/1000 of the limit, so under the limit it picks the largest of the service, its checks and the health check's Python first, whatever their size, while the gateway holds less than the limit rounded down to a thousand pages (12000 of 12288 at 48m) and the container's base score is 0 (compose sets none; a base above 0 shrinks the margin to (1000 - base)/1000 of the limit). Until 2026-11-21 the bonus was 500 and only the gateway wrote it, after the start: train 2c's first full suite (2026-11-20) saw the kernel take the gateway once at 48m (`RestartCount` 1), the follow-up that moved the write into the child and the bonus to 1000. That is not enough when the limit barely fits the service. Measured on Docker Desktop (cgroup v2, private namespace) at 64m: Docker's health-check exec tipped the container over, and the kernel killed event-router, then the gateway 0.2 ms later, then the exec (3 runs of 3). The container then exits (137, `State.OOMKilled`). Under `restart: unless-stopped` Docker starts it again with a new cgroup, so its count and note start from zero, and only Docker's `RestartCount` and `OOMKilled` keep the history. The home app has no Docker socket to read them. That light reads "not reachable" until the new gateway answers, then "out of memory" again when the new child is killed. The `before_start` field and the "before the gateway started" note cover a cgroup that outlives the gateway. Not verified, because a restart-policy container cannot be `--rm`.
 - **Tests.**
   - Offline (`tests/unit/test_python_services_runtime.py`, with real processes and a fake cgroup through a copy of the script, whose two constant lines are pinned): out of memory on all four surfaces, for SIGKILL and for 137; a plain kill; a rise while the child runs is a note only, with a real grandchild; the note after a restart that holds; a check's kill is not the service's; six unknown cases; and the constants, with a behavioural test that six likely variable names change nothing. bphome: the light, its fix and the 240-character fit.
   - Container (for the conductor), `tests/container/test_oom.py`: `test_oom_killed_service_reported` and `test_oom_kill_of_another_process_is_a_note`. Their memory limit is an override the test passes to the harness for its own stack only, because `compose.test.yaml` is shared by every test stack. Swap gets the same limit.
@@ -927,6 +927,8 @@ The form has three inputs:
 - **Admin password:** at least 12 characters, rejected if in `placeholders.txt`.
 - **TOTP:** shows the QR for both the home login and bpcd if they are separate (Task 3.4 decides), and confirms one code.
 - **Ollama URL:** validated by `GET <url>/api/tags`. It lists the models found and shows the exact `ollama pull <model>` line for each required model missing: memory's embedding model and validation-gate's judge model, names taken from those repos' configs.
+  - The embedding model stays fixed in release one (the owner, 2026-11-20: "Keep it fixed for release one (Recommended)"): `nomic-embed-text`, with the `ollama pull` hint and an amber light while it is missing. Release two adds the user's choice, with a re-embed path for what memory already holds.
+  - The judge model is the user's choice (the owner, 2026-11-20): see Task 4.3.
 
 Tests:
 - `test_setup_rejects_short_or_placeholder_password`;
@@ -946,6 +948,62 @@ For each of the bpcd portal, the memory dashboard, the economics dashboard, docs
 - `test_<svc>_rejects_forged_header_from_outside`: a request carrying the trust header from outside Caddy is refused.
 
 > **Note, 2026-11-17.** `docs/trust.md` exists as a record: none of the three release-one services is in the stack yet, so no trust is built and each row reads "to decide when the service lands", with the reason. It also lists what already holds (Caddy removes `X-Bp-*`, `/auth/*` is not routable, the home app's pages are behind the session gate) and what does not (the two service APIs are routed without a session).
+
+> **Note, 2026-11-20 (branch `task/3.4-front-door-trust`; partly built; `docs/trust.md`).** All
+> three release-one services are now in compose. Task 3.4 is **not finished**; one row of three
+> is built. (1) docs-portal v0.2.6 (token only, its `app.py:81-112`): option 1 through the
+> front door, **built**. Its route removes the client's `Authorization` and `X-Docs-Token`,
+> asks the home app's `/auth/docs-portal` (the `/auth/check` decision; with a session the 204
+> carries the token, read from bphome's own copy, one `shared-secrets` row), copies it onto
+> the relayed request only, and every response drops `X-Docs-Token`; `front` still holds no
+> secret. (2) bpcd, compliance v0.1.0.dev11 (`--trusted-proxy` trusts a client address, not
+> an identity, `src/bpc/server/cli.py:234-236`): option 2, an identity header from the front
+> relay in v0.1.0.dev12, **still to do**. (3) memory dashboard: option 2, the trusted-header
+> session mode of memory v1.1.22 (bulletproof-memory PR 32). On branch
+> `task/3.4-memory-1.1.22` (stacked on PR 62; coordinator ruling 2026-11-20) `components.lock`
+> pins v1.1.22 (`a87dbf0`, replacing v1.1.20 `ab84968`), with its mode **off** in the stack:
+> neither the launcher nor compose sets `DASHBOARD_TRUSTED_HEADER_FILE` or `FORWARDED_ALLOW_IPS`
+> (`tests/unit/test_memory_dashboard_runtime.py`), and the front door routes none of its pages,
+> so release one has no dashboard sign-in through it. Routing it (not at all, its own loopback
+> port, or path-prefix support upstream) is the owner's open decision, **still to do**. The two
+> tests of (2) and (3) are skipped scaffolding naming what they wait for.
+> Decided autonomously on 2026-11-20 and accepted by the owner; the owner's TRUST HEADER GATE
+> asks of each trust change a test that a forged header from outside is refused and a
+> separate security review.
+
+> **Note, 2026-11-20 (branch `task/3.4-docs-portal-0.2.7`, stacked on `task/3.4-memory-1.1.22`;
+> `docs/trust.md`, item 7).** Owner's ruling (8): docs-portal honours an installer-set base
+> path. `components.lock` pins docs-portal v0.2.7 (`29ca728`, tag object `cbbd4f2`; it replaces
+> v0.2.6 `07d36d1`), whose links and trailing-slash redirect carry `DOCS_BASE_PATH`, read once
+> at start from configuration only. Its `requirements.txt` is v0.2.6's, so the venv lock is
+> unchanged. The launcher `docs-portal-serve` sets `DOCS_BASE_PATH=/api/docs-portal`, a
+> constant equal to the prefix the Caddyfile's docs-portal route strips, over whatever the
+> start environment holds (`tests/unit/test_docs_portal_runtime.py`, with mutants); the
+> relay probe's marker is `"version":"0.2.7"`. The token gate and the route are unchanged. So
+> a signed-in browser can follow the portal's links behind the front door, which closes PR 62
+> review 2's Low 4; a document's own absolute links still leave the prefix (`SECURITY.md`).
+> The container test that follows the links is written and compiled, not run on this branch.
+
+> **Note, 2026-11-20 (as built; branch `task/3.4-followups`, stacked on
+> `task/3.4-docs-portal-0.2.7`; `docs/trust.md`). Task 3.4 is done for release one.** The
+> owner's rulings of 2026-11-20:
+> - Q1, "Skip for release one": no compliance v0.1.0.dev12. bpcd's identity header is out of
+>   Task 3.4.
+> - Q2, "Not in release one": the front door routes neither the memory dashboard's UI nor
+>   bpcd's portal UI. Home's panels cover both. Routing, and sub-path support for the memory
+>   dashboard, go to release two.
+>
+> So: (1) docs-portal has front-door trust, option 1, **built** (pull request #62, docs-portal
+> trust; pull request #67, the docs-portal v0.2.7 pin and its links under `/api/docs-portal`).
+> (2) bpcd and (3) the memory dashboard are **not routed in release one**, by the rulings; in
+> `docs/trust.md` each row reads "portal not routed in release one; one sign-in when it is".
+> Pull request #64 locks memory v1.1.22 with its trusted-header mode **off**. The four skipped
+> scaffolding tests of (2) and (3) stay `pytest.mark.skip`, name no header, and give the reason
+> "Task 3.4: not routed in release one (owner's ruling 2026-11-20); see docs/trust.md". This
+> branch's pull request (stacked on #67) records the close and makes the base path rule count
+> every `reverse_proxy` in the docs-portal route (PR 67 review 2, Low 3). Routing bpcd's portal
+> and the memory dashboard, each with its trust and the owner's TRUST HEADER GATE, is release
+> two.
 
 ### Task 3.5: Health lights
 
@@ -996,7 +1054,7 @@ For each of the bpcd portal, the memory dashboard, the economics dashboard, docs
 `/data/claude/settings.json` gets:
 - context-guard's `statusLine`;
 - the data directories for governance, context-guard and compliance;
-- validation-gate's `config.json`, with the judge on the user's Ollama and `claude -p` as fallback;
+- validation-gate's `config.json`, with the judge on the user's Ollama and `claude -p` as fallback. The judge model is chosen by the user on the setup page from the models present on their Ollama (the owner, 2026-11-20): no fixed model name; a name that is not in that list is refused; when the list is empty, the judge falls back to `claude -p`;
 - compliance's hooks;
 - memory's MCP server and hooks;
 - process-knowledge-mcp;
@@ -1274,21 +1332,80 @@ Tests:
   - `test_failed_migration_stops_and_keeps_backup`;
   - `test_downgrade_refused_and_data_untouched` (Review Focus 3).
 
+> **Note, 2026-11-19: how Task 8.1 was built.** It follows the 8.2 design file's section on Task 8.1 and its decision 10 (one version: `/opt/bp/etc/version`, from `BP_VERSION`). The choices below that neither settles were **made autonomously on 2026-11-19, pending the owner's review**. `docs/backup.md`, "Upgrades", is the owner's guide; `SECURITY.md`, "Upgrades", lists what is accepted.
+>
+> 1. **Where the check runs.** `init` and `firststart` (`bin/init`, both modes) compare `/state/version` with the image's version first, through `lib/bpversion` (semantic-version precedence; a version that does not parse is refused). Newer data, or an unreadable version: exit 7 with one line naming both versions and what to do, before any step. `init` mounts the state volume read-only, as before.
+> 2. **The upgrade command.** The exporters can run unattended in front of `firststart` only behind a compose profile: a required dependency on a profiled service makes a plain `up` an invalid project, and an unprofiled exporter would break the one-writer rule and mount the archives on every start. So the upgrade is `docker compose --env-file images.lock pull` and then `docker compose --env-file images.lock --profile upgrade up -d`, not the design's plain `up -d`. The profile `upgrade` has `pre-upgrade-begin`, one `pre-upgrade-<row>` per saved row (each its `backup-<row>` block under another name and profile), and `pre-upgrade`, the assembler. `firststart` waits for `pre-upgrade` as an optional dependency (`required: false`). The 8.3 banner's command needs the profile too (release two).
+> 3. **First start does not trust the order.** It migrates older data only when `/state/pre-upgrade/<old>` records the archive, which `pre-upgrade` writes once the archive is complete (a named exception: `pre-upgrade` writes the state volume as its owner, 7000). Without it, after a plain `up`: exit 8, nothing changed, and the line names the upgrade command. A rerun after a failed migration finds the record and backs up nothing again.
+> 4. **The archive.** `pre-upgrade-<old>.tar.zst`; its manifest names the data's version, so the old release restores it (changed by review round 1, choice R3 below: the new release restores it). If that name is taken, `pre-upgrade-<old>-<UTC>.tar.zst`.
+> 5. **No version recorded** (a new install, a restore, a stack from before this task) is treated as a new install: the store steps run, every migration is marked done without running (logged `baseline`), and the image's version is written. The design's "and empty volumes" cannot be checked: `firststart` cannot read the other volumes.
+> 6. **Migrations.** `images/init/rootfs/opt/bp/lib/migrations/NN-<name>.sh`, run by the store steps' runner with its rules (markers `/state/migrations/<name>.done`, 0600 in a 0700 folder, a `.check`, resume), after the store steps. "Lock order": each file names its component (`# component: <name>`), the stack's own (`bulletproofsoftware`) first, then `components.lock`'s order; an offline test checks it. The set is empty, and `lib/migrations/README` documents it. A migration runs with `firststart`'s mounts and network, so it can change the stores, not another service's volume.
+> 7. **Restore takes only its own version.** A restore records the image's version (the state volume is not in an archive), so an older archive would never be migrated. `bp restore` now refuses an archive of an older version as well as a newer one: restore with the release that wrote it, then upgrade. This changes Task 8.2's behaviour. (Review round 1, choice R3 below, adds the one exception: the archive of an upgrade, restored by the release that wrote it.)
+> 8. **Tests.** The plan's three tests are in `tests/container/test_upgrade.py`. There is no previous release tag, so "previous" is this tree's init image built with `BP_VERSION=0.0.0-0.prev`, which sorts below `0.0.0-dev` (`0.0.0-prev` would sort above it). The failed-migration test injects test-only migrations into the state volume through `BP_MIGRATIONS_DIR` in its own override file. The offline tests are in `tests/unit/test_migrations.py`. The container tests were written to pass and were not run in this lane.
+>
+> **Review round 1 (FAIL, 9 findings), fixed 2026-11-19. The choices below were made autonomously on 2026-11-19, pending the owner's review.**
+>
+> R1. **Nothing of the new release writes older data before its backup** (finding 1). `init` now runs the same gate as first start before any of its steps: on older data without a current record of its backup it runs none and exits 8. The compose order is the backup one-shots, then `init`, then first start, then the services: `init` waits for `pre-upgrade` (optional, as first start does). The backup dumps Postgres and snapshots Qdrant through their servers, and those waited for `init`, which would have been a cycle; so `pre-init` is new, init's own block (`x-init-base`) running `init early`: on a new install or data of its version it runs init's steps before the stores start (they are idempotent, and `init` runs them again after), on older data none. Postgres, Qdrant and `pre-upgrade-begin` wait for `pre-init`; everything else waits for `init`, which a new compose test checks for every service that mounts a volume. The two stores are the named exception (`BEFORE_THE_GATE`; `SECURITY.md`, "Upgrades"). Not chosen: the long-running services waiting for first start (it would put the home app's `/setup` page and its lights behind first start, against Task 3.1 and call 7), or taking the stores' backup from stopped copies of their volumes (a second server on a volume an old container may still hold).
+> R2. **The record is bound to the data** (finding 2). It is `<archive> <sha256> log=<size>:<mtime_ns>`, the fingerprint of `/state/firststart/log`, which every start of every release appends to (a line per store step, run or skipped). A record whose fingerprint differs is stale: `init` and first start refuse (exit 8), and the upgrade command takes a new archive, `pre-upgrade-<old>-<UTC>.tar.zst`; the stale one is kept. First start of the new release writes that log too, so when it stops before its version is written (a failure, TERM, INT, HUP) it binds the record to the log again (`bpversion rebind`), and resuming uses the same backup; only an outright kill leaves the record stale, and the upgrade command then makes a second backup, never fewer. `bp upgrade begin` also stores the fingerprint in the run and `bp upgrade backup` refuses when it changed during the backup.
+> R3. **The archive names its writer** (finding 3). The manifest has `written_by` beside `version`. `bp restore` takes an archive whose data is older only when `written_by` is its own version (an archive without the field counts as written by its version), and refuses everything else as before. "Go back" is: restore the archive with the new release into fresh volumes, the `state` volume included, then start the old release. The restore records the data's version in `/state/restored` ("loading", then "loaded" before `.restore` is removed): with no `/state/version`, init and first start read it; while loading, they run their steps so phase two can load the stores, and first start marks no migration and records no version; once loaded, the new release refuses (exit 8) and the old release takes the data as a restore of its own. `restore-begin` mounts `/state` read-only, `restore` and `restore-stores` read-write (named writer exceptions, user 7000).
+> R4. **The files that decide what runs** (finding 4): the version file, the records and their folder are refused unless owned by the reading user (7000) with no group or other write bit; an `OSError` reading a record is a refusal with one line, not a traceback.
+> R5. `bp upgrade backup` checks the run's version against `/state` before it records anything (finding 5).
+> R6. Versions (finding 7): a numeric identifier has no leading zero, in the pre-release too (`layout.VERSION` and the five Dockerfiles' check of `BP_VERSION`).
+> R7. Tests and texts (findings 6, 8 and 9): `docs/backup.md` says what the one-shots write when there is nothing to upgrade; the downgrade test compares all 13 volumes, with every entry's `st_mtime_ns`, and the plain `up` on older data compares them too, the two stores that start aside; `init`'s exit-8 line names `docker compose --env-file images.lock --profile upgrade logs pre-upgrade`.
+>
+> **Review round 2 (FAIL, 8 findings, none High): the follow-ups, built 2026-11-19. The choices below were made autonomously on 2026-11-19, pending the owner's review.** `SECURITY.md`, "From the second and last review of Task 8.1", says which findings this closes and which stay open (findings 3, 6 and 7).
+>
+> R8. **A restore that is loading starts nothing** (finding 1). `init` refuses (exit 8) a restore of older data while its stores load, with one line naming `docker compose --env-file images.lock --profile tools run --rm restore-stores`, so no service that waits for `init` starts on that data; `pre-init` still runs its steps on it. The second phase of the restore no longer waits for `firststart` but for `restore-store-steps`: `firststart`'s block behind the profile `tools`, running `init stores-for-restore`, which waits for `pre-init` and the two stores, not `init`, and takes the data only as a restore leaves it (or at its own version, for a rerun of a killed second phase); older data is refused there (exit 8). `firststart` itself still waits for `init`. A compose test (`restore_chain_violations`, five mutants) and a `test_migrations` case pin it; the graph stays acyclic. Not chosen: `firststart` waiting for `pre-init` instead of `init`, as the review proposed. On older data `pre-init` runs no step, so first start would then run beside `init`'s steps after the backup: a store step that needs a secret `init` makes in that release (as `30-memory-postgres` needed memory's password when pull request 39 added it) would race it, and on a plain `up` first start's own check, which sees the `state` volume alone, would be the only one before a migration.
+> R9. **The record is bound to the newest change time of the data** (finding 2). The fingerprint is `state=<ns> volumes=<ns>`: the newest `st_mtime_ns` or `st_ctime_ns` (lstat, no link followed) of every entry of the `state` volume (its root's own times and `pre-upgrade/` aside) and of the archive's file volumes (the table's rows of kind `files` and `sqlite`, the secrets aside), each walked as deep as user 7000 can list it, which in the stack is each volume's root. `bp upgrade begin` takes it before the first part is read and `pre-upgrade-begin` now mounts those seven volumes read-only where `init` does; `init` compares both parts, first start the `state` part; an entry newer than the record is stale. Postgres, Qdrant, the secrets and Valkey are not covered, and a walk past 100,000 entries is refused, not cut short: `SECURITY.md`, "The record of the backup sees only what user 7000 sees". A rebind (first start stopping early) records `volumes=-`: the services that wait for `init` have written the file volumes by then. A killed migration's own writes now make the record stale too, as `docs/backup.md` already said of a kill.
+> R10. **The fingerprint's files are checked** (finding 4): the `state` volume's root, `firststart/` and its log are refused unless they are the reading user's and writable by no one else.
+> R11. **A fresh state volume** (finding 5), for "Go back", holds nothing but the empty folder `firststart` that the init image makes (and this restore's own record, on a rerun); anything else is refused with one line naming what is there.
+> R12. **Stop the old release first** (finding 8): `docs/backup.md`, "Upgrades", says `docker compose --env-file images.lock down`, without `-v`, before the upgrade command, because a container that is the same in both releases is not recreated and keeps writing through the backup.
+>
+> **Review round 1 of the follow-ups (FAIL, 2 Medium, 4 Low), fixed 2026-11-19. The choices below were made autonomously on 2026-11-19, pending the owner's review.** `SECURITY.md`, "From the second and last review of Task 8.1", lists them as fixed.
+>
+> R13. **Change times only** (finding 1, Medium). The fingerprint is the newest `st_ctime_ns` alone. An entry's `st_mtime` is whatever its owner sets (a restore sets the archive's), so one stamped in the future would have hidden every later change. Not chosen: capping `st_mtime` at the clock (an owner can still set it to just before the record).
+> R14. **A second phase killed after it recorded the restore as loaded** (finding 2, Medium) is finished by running `restore-stores` again. `restore-store-steps` mounts the backups volume read-only (as 7000, still with no group of the tools), and `init stores-for-restore` asks `bpversion restore-finished`: when `/state/restored` says loaded with the sha256 of the restore still open in `.restore`, it runs no step and exits 0, and `bp restore stores` then records it again and removes `.restore`. Every other loaded restore is refused (exit 8) as before.
+> R15. **A half-written record of the restore** (finding 3, Low): the freshness check ignores regular files named `.restored.tmp.<digits>`, and the restore removes them before it writes the record, saying so.
+> R16. **One runner of the store modes** (finding 4, Low). `firststart` and `restore-store-steps` (`init stores`, `init stores-for-restore`) open `/state/.lock` as fd 9 and take `flock(LOCK_EX|LOCK_NB)` on it through `bpversion lock 9` after their first check, then check again under it. The lock belongs to the open file, which only the runner holds (no step or check inherits fd 9), so the kernel releases it when the runner ends, however it ends: a killed run never wedges it. A second runner exits 9 with one line; a link or anything but a regular file there is refused (exit 5). `.lock` is not part of the fingerprint. Not chosen: `mkdir` as the lock (a killed runner leaves it, and telling a stale one from a live one needs a pid that another container cannot check).
+> R17. **A fingerprint later than the clock** (finding 5, Low) is refused when the record is written and when it is read, with one line saying to start the upgrade again.
+> R18. **The walk follows no link** (finding 6, Low): each folder is opened with `O_RDONLY|O_DIRECTORY|O_NOFOLLOW` through its parent's descriptor, listed with `os.scandir(fd)` and each entry read with `stat(dir_fd=, follow_symlinks=False)`; a folder replaced by a link during the walk is refused as changed. A volume's root that 7000 cannot open is still read with `lstat`, as a mount point.
+>
+> **Review round 2 of the follow-ups (FAIL, 1 High, 4 Low), fixed 2026-11-19. The choice below was made autonomously on 2026-11-19, pending the owner's review.** `SECURITY.md`, "From the second and last review of the Task 8.1 follow-ups", records Lows 3, 4 and 5, not fixed, and says Low 2 is closed by R19.
+>
+> R19. **restore-store-steps mounts the open restore's id alone** (the High finding; it replaces R14's mount). R14 mounted the whole backups volume read-only, but the container runs as 7000, the owner of every archive and of the unpacked secrets in `.restore/init/`. Every run of `restore-begin` now writes the archive's SHA-256 alone into `.restore/restore_id/sha256` (0600, in a 0700 folder of 7000's; the folder is made anew unless it is already that), the same way `.restore`'s other folders are made; `restore-store-steps` mounts that folder alone at `/restore-id`, read-only, by subpath (`volume: {subpath: .restore/restore_id}`), and `bpversion restore-finished` reads it with `upgrade.open_restore_id`, refusing a folder or id that is not 7000's alone (`_owned`: closes Low 2). The id is inside `.restore`, not beside it, so the two cannot disagree: `bp restore stores` records the restore as loaded, then ends it with one `rename` of `.restore` to `.restore.tmp.<pid>` (the id goes with it), then removes that. Killed before the rename: the restore is open with its id, and a rerun finishes it. Killed after it: no restore is open and no id is there (compose then refuses to start `restore-store-steps`: the subpath does not exist), and the next `restore-begin` or backup removes the renamed folder. During phase one the id may be missing while `.restore` exists; phase two needs a complete phase one, whose `restore-begin` wrote it. Not chosen: a folder `.restore-id` beside `.restore` (as the review proposed), because removing two paths can be killed between them, which leaves an id with no open restore and a rerun that cannot finish; and recording the closing step in `/state` alone, which has the same gap.
+
 ### Task 8.2: `bp backup`, `bp restore`, `bp status`, `bp doctor`
 
 - `bp backup` writes `/data/backups/bp-<version>-<utc>.tar.zst`, containing a `pg_dump` per database, Qdrant snapshots, the SQLite files, `/data/secrets`, `/data/home` and `/data/claude` (without session cookies).
 - `bp restore <file>` restores into a fresh volume.
 - `bp status` prints every light.
-- `bp doctor` prints the bind-mount, memory, pids-limit and Ollama checks.
+- `bp doctor` prints the bind-mount, memory and Ollama checks. No check of the other containers' pids limits (doctor shows its own): the process limits are `pids_limit` in compose, on `workspace` (2048) and `claude-install` (512), and on no other service (the owner, 2026-11-20; SECURITY.md, "Process limits").
 - Tests:
   - `test_backup_restore_into_fresh_volume_roundtrip`;
   - `test_status_matches_home_lights`.
+
+> **Note, 2026-11-18: how Task 8.2 was built.** The plan gives no recommended option for the choices below. They were **made autonomously on 2026-11-18, pending Marc's review**. `docs/backup.md` is the owner's guide; `SECURITY.md`, "Backup and restore", lists what is accepted.
+>
+> 1. **Where `bp` lives.** `/opt/bp/bin/bp` in the init image runs backup, restore, the archive commands and doctor. `bp status` is `/opt/bp/libexec/bp` in the python-services image, because the lights live in the home app. The owner runs each with one `docker compose` command; every tool is a one-shot behind the compose profile `tools`, which `docker compose up -d` never starts.
+> 2. **Where the archive goes.** A new named volume `backups` (the plan's `/data/backups`): root 7000:7020, mode 2770. Group 7020, "backup", is new; only the tools carry it. (7009 was the first choice; 7009 to 7017 are taken by pull request 39.) The archive is `bp-<version>-<utc>.tar.zst`, mode 0600, user 7000. zstd is Python 3.14's own `compression.zstd`: no new package.
+> 3. **One row per service.** `images/init/rootfs/opt/bp/etc/backup-table`, `<service> <kind> <target>`. A compose volume or service without a row fails the offline suite.
+> 4. **Methods.** Postgres: `pg_dump` per database from a one-shot on the pinned Postgres image, with a pgpass file on tmpfs. Qdrant: a snapshot per collection, one at a time. SQLite: the online backup. Files: a tar by the owner's user; a link, a special file or a file of another user stops the backup.
+> 5. **Scope.** Saved: `secrets`, every Postgres database, every Qdrant collection, `event-router-data`, `bphome-data`, `work`. The plan's line above names `/data/home` and `/data/claude`; on main these are `bphome-data` and nothing yet (Claude Code is a follow-up row). `work` is saved because "backup covers every volume" and losing the user's projects is the worse error. Not saved, each with its reason in the table: `valkey-data` (**Needs Marc**), `state`, the raw store folders. Follow-up rows: metrics-engine, runtime-security, compliance, memory, Claude Code.
+> 6. **Archive protection.** No encryption in this release (**Needs Marc**).
+> 7. **Restore.** Only into fresh volumes; the archive is read as hostile; a newer version is refused. It is two commands: `restore` puts the secrets and the file volumes back before anything has started, `restore-stores` starts init, the stores and first start and loads the dumps and snapshots. This differs from the first sketch in one point: the file volumes go back in the first command, with the secrets, not after the stores, so that every target is checked for freshness before any is written. The one-writer rule is not loosened: each tool that writes a volume is a named exception row.
+> 8. **`bp status`** prints `health.collect`, the page's own view, as `<name>: <colour> (<reason>)`; exit 0 when all are green.
+> 9. **`bp doctor`** prints the bind-mount check, Docker's memory against the design's 8 GB (it warns below 7.2 GiB, a choice made here), its own cgroup limits, and where to read the Ollama light. What it cannot check it says.
+> 10. **Version.** One build argument `BP_VERSION`, written to `/opt/bp/etc/version` in every own image; `dev.env` sets `0.0.0-dev`. A build without it fails. Task 8.1 and the release pipeline use the same file and argument.
+>
+> **Settled in review 1 (finding 9, the coordinator's ruling, which reverses item 4):** symbolic links are saved as links and never followed, on backup and on restore; hard links, devices and FIFOs stay refused (docs/backup.md). Postgres roles are not in a dump; the stack's own are made again from the restored secrets.
 
 ---
 
 ### Task 8.3: Update banner and release flow (the owner, 2026-11-07: "Great")
 
 (Revision 9: the release flow stays in release one; the banner and its four tests are deferred to release two.)
+
+(Note, 2026-11-18, as built: a release is cut by the owner from his Mac with `build/release.sh`, which ends at a **draft** GitHub release; the tag `vX.Y.Z` appears when he publishes the draft. A push to main still runs the tests only (`tests/build/test_release_workflow.py`). Not built, decided by the builder, owner to confirm: the bot pull request from each component repo (it needs a workflow in those repos) and the weekly rebuild that cuts a patch release by itself (the plan names three different triggers for it, no runner can build images today, and nothing may release before the owner's first release). Details: [release.md](release.md).)
 
 **Release flow:**
 - Users see only **releases**: a tag `vX.Y.Z` on `bulletproofsoftware`. A push to main runs the tests only.
@@ -1312,6 +1429,8 @@ Tests:
 
 ### Task 9.1: Multi-arch build and private publish
 
+(Note, 2026-11-18, as built: by the owner's ruling of that day, "Build and publish from Mac", the images are built for both platforms and published from his Mac by `build/release.sh`, not by CI on a tag. `.github/workflows/release.yml` still fires on a tag `v*` and calls the same script, but cannot publish: it is the dry run. What differs from the text below: on a Mac the full `tests/container` suite runs on arm64 and the smoke test on amd64 under emulation, the reverse of the two bullets; the push is to one image per role (Revision 2), by version tag only, with no `:latest`; the pull check as an invited member waits for the first release, and the key question is answered from GitHub's documentation (classic only), not yet by a pull; the release-checklist gate of the last bullet is not built while Revision 9's open call 2 is open. Decided by the builder, owner to confirm: no `:latest`, a draft release instead of a tag, and the rest of the list in [release.md](release.md).)
+
 - `.github/workflows/release.yml` runs on a tag `v*`:
   - buildx for amd64 and arm64;
   - component fetch with a read-only org key held as an Actions secret;
@@ -1322,6 +1441,8 @@ Tests:
 - (Revision 9, after review round 1: if Revision 9's open call 2 takes its option (b), the workflow refuses to publish a release unless `docs/release-checklist.md` holds a Task 4.6 record for that release's commit in which each of the prohibited actions Task 4.6 lists was refused through Claude Code's real hook dispatch.)
 
 ### Task 9.2: Supply-chain checks that block publishing
+
+(Note, 2026-11-18, as built: every check below is a step of `build/release.sh` that ends the run before the publish step, and the publish step refuses unless each one passed for the commit and the images being published. `test_pipeline_blocks_on_planted_placeholder` runs offline in `tests/build/test_release.py` against stand-in tools and a planted value in an exported filesystem, not on a throwaway branch: no runner can build images today. What differs from the text below, decided by the builder, owner to confirm: image-risk and the SBOM read the exported filesystem of each platform (`trivy rootfs`, `syft scan dir:`); the short generic placeholders (`admin`, `password`, `memory`, `changeme`) count only where they stand as a whole value; the licence inventory lists and does not block; cosign signing has both forms, key pair and keyless, and stops with one sentence until the owner has chosen. None of it has run against a real image yet: [release.md](release.md), "Not yet proven".)
 
 - image-risk: no fixable HIGH or CRITICAL.
 - gitleaks over the exported image filesystem.
@@ -1338,7 +1459,7 @@ Tests:
 
 ### Task 10.1: README and docs
 
-- A one-page install: `docker login`, the `docker run` line (named volume, `127.0.0.1:8080`, `--pids-limit`), and opening the page.
+- A one-page install: `docker login`, the `docker run` line (named volume, `127.0.0.1:8080`), and opening the page. No `--pids-limit`: the process limits are `pids_limit` in compose, on `workspace` and `claude-install` (the owner, 2026-11-20).
 - Ollama prerequisites, with the model names.
 - Reaching the install over an SSH tunnel.
 - Upgrade, backup and restore.

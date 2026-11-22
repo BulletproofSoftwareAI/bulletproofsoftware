@@ -50,11 +50,20 @@ PROJECT_PREFIX = "bp-test-"
 PROJECT_RE = re.compile(r"^bp-test-[0-9a-f]{12}$")
 SERVICE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 FRONT_SERVICE = "front"
+# The compose profile of bp backup, bp restore and bp doctor (Task 8.2).
+TOOLS_PROFILE = "tools"
+# The compose profile of the upgrade command (Task 8.1): the backup before the migrations.
+UPGRADE_PROFILE = "upgrade"
 FRONT_PORT = 8080
 DEV_ENV_FILE = "dev.env"
 OWN_IMAGE_VARS = ("BP_INIT_IMAGE", "BP_PYTHON_SERVICES_IMAGE", "BP_NODE_SERVICES_IMAGE",
                   "BP_WORKSPACE_IMAGE", "BP_FRONT_IMAGE")
 _ENV_LINE_RE = re.compile(r"^([A-Z][A-Z0-9_]*)=(\S+)$")
+# dev.env's one variable that is not an image (plan Task 8.2, decision 10): the version
+# every own image is built with, the build argument BP_VERSION.
+VERSION_VAR = "BP_VERSION"
+_VERSION_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
+                         r"(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$")
 _TAG_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
 LOOPBACK_HOSTS = ("127.0.0.1", "::1")
 PROJECT_LABEL = "com.docker.compose.project"
@@ -120,7 +129,63 @@ SERVICE_COMMANDS: dict[str, str] = {
     # ollama-relay is a script for the image's own python (its shebang, Task 2.2, M10), in
     # its own container since the merge of Milestone 3.
     "ollama-relay": "/usr/bin/python3 -I /opt/bp/libexec/ollama-relay",
+    # M4 slice S9: the terminal's run script ends by exec'ing ttyd through env -i.
+    "workspace": "/opt/bp/libexec/ttyd -i 127.0.0.1 -p 7681 -b /terminal -W -O -m 2 -w /work "
+                 "tmux new -A -s main",
 }
+
+# M4 slice S9: a test stack scales claude-install to 0 (compose.test.yaml), so the terminal
+# (workspace) starts without Claude Code, by design: its light is amber with this reason and
+# its Docker health is not "healthy" (an amber verdict is a 503 from the gateway). That one
+# light is the only one a "healthy" test stack may show not green, and only with exactly this
+# reason (wait_healthy asks workspace's gateway itself). /healthz then reads
+# "healthz: N-1 of N services healthy; not healthy: workspace".
+EXPECTED_AMBER: dict[str, str] = {"workspace": "workspace: Claude Code is not installed ("}
+HEALTHZ_TERMINAL_AMBER = re.compile(
+    r"^healthz: ([0-9]+) of ([0-9]+) services healthy; not healthy: workspace\n$")
+# Run in bphome's container (on agent with workspace): the terminal's gateway verdict, JSON.
+WORKSPACE_VERDICT = ("import http.client as h; c = h.HTTPConnection('workspace', 8099, timeout=10); "
+                     "c.request('GET', '/healthz/services'); r = c.getresponse(); "
+                     "print(r.read().decode())")
+
+
+def expected_amber(config: dict) -> dict[str, str]:
+    """The lights a test stack of CONFIG shows amber by design, with their reasons' start:
+    the terminal's (EXPECTED_AMBER) when no installer run precedes it, that is when
+    claude-install is scaled to 0 (compose.test.yaml) or the terminal does not wait for
+    claude-install to complete (compose.egress-fixtures.yaml, whose claude-install is a paused
+    caller that never installs: container suite m38-s44); none otherwise, and none in a model
+    without both services (build/measure.py's tests build one)."""
+    services = config.get("services", {})
+    if "workspace" not in services or "claude-install" not in services:
+        return {}
+    installer = services["claude-install"] or {}
+    waits = ((services["workspace"].get("depends_on") or {}).get("claude-install") or {}).get(
+        "condition") == "service_completed_successfully"
+    if installer.get("scale") == 0 or not waits:
+        return dict(EXPECTED_AMBER)
+    return {}
+
+
+def healthz_answer(lights: int, down: tuple[str, ...] = ()) -> tuple[int, str]:
+    """What /healthz answers in a test stack of LIGHTS stack lights when DOWN (in page order)
+    are not healthy besides the terminal, which a test stack shows amber by design
+    (EXPECTED_AMBER): it is the last stack light on the page, so it is named last."""
+    names = [*down, *EXPECTED_AMBER]
+    return (503, f"healthz: {lights - len(names)} of {lights} services healthy; not healthy: "
+                 f"{', '.join(names)}\n")
+
+
+def healthz_problem(config: dict, status: int, body: str) -> str | None:
+    """None when /healthz's answer is that of a whole, healthy test stack of CONFIG: 200 "ok"
+    when no light is amber by design, else exactly N-1 of N with the terminal named alone."""
+    if not expected_amber(config):
+        return None if status == 200 else f"HTTP {status}: {body.strip()[:300]}"
+    m = HEALTHZ_TERMINAL_AMBER.match(body)
+    if status == 503 and m and int(m.group(1)) + 1 == int(m.group(2)):
+        return None
+    return (f"HTTP {status}: {body.strip()[:300]} (expected 503, every light healthy but the "
+            f"terminal's, amber without Claude Code)")
 SERVICE_SIGNALS = ("STOP", "CONT", "KILL", "TERM")
 
 # --- test-stack addressing (m4net) ---
@@ -203,6 +268,13 @@ def totp_code(key: str, step: int) -> str:
     digest = hmac.new(raw, step.to_bytes(8, "big"), hashlib.sha1).digest()
     offset = digest[-1] & 0x0F
     return f"{(int.from_bytes(digest[offset:offset + 4], 'big') & 0x7FFFFFFF) % 1_000_000:06d}"
+
+
+def step_2_fields(token: str, code: str, judge: str = "") -> dict[str, str]:
+    """The fields of the setup form's step 2, exactly the set the home app requires of
+    the code step ("" is no judge model): the one list, so that a test posting step 2 with
+    its own cookies cannot drift from Stack.setup_step2."""
+    return {"csrf": token, "step": "code", "code": code, "judge": judge}
 
 
 def cookie_from(headers: list[tuple[str, str]], name: str) -> str | None:
@@ -313,17 +385,28 @@ def one_shot_services(config: dict) -> set[str]:
     return result
 
 
-def stack_problems(config: dict, ps_rows: list[dict]) -> list[str]:
+def stack_problems(config: dict, ps_rows: list[dict],
+                   tools: frozenset[str] | set[str] = frozenset()) -> list[str]:
     """List every way the running stack differs from "all services up".
 
     Long-running services must be ``running`` and, when they have a health check,
     ``healthy``. One-shot services must have exited with code 0. A service the config scales
-    to 0 (compose.test.yaml's claude-install, Task 4.1) must have no container at all.
+    to 0 (compose.test.yaml's claude-install, Task 4.1) must have no container at all. A light
+    that is amber by design (expected_amber: the terminal without Claude Code, M4 slice S9)
+    must be running and NOT healthy (starting or unhealthy): healthy there would mean a green
+    terminal with no Claude Code.
+
+    ``tools`` (Task 8.2) names the services of the tools profile. They are not in
+    ``config`` (compose leaves a profiled service out), and a run of one leaves the
+    exited containers of the one-shots it depends on (``docker compose run --rm`` removes
+    only its own). Such a container is not part of "the stack is up" either way: it is no
+    problem unless it is still running. A test of a tool reads the tool's own exit code.
     """
     services = sorted(config.get("services", {}))
     if not services:
         return ["the compose config defines no services"]
     one_shot = one_shot_services(config)
+    amber = expected_amber(config)
     by_service: dict[str, list[dict]] = {}
     for row in ps_rows:
         by_service.setdefault(str(row.get("Service", "")), []).append(row)
@@ -346,9 +429,17 @@ def stack_problems(config: dict, ps_rows: list[dict]) -> list[str]:
                     problems.append(f"{name}: one-shot is {state} with exit code {row.get('ExitCode')}")
             elif state != "running":
                 problems.append(f"{name}: state {state}, expected running")
+            elif svc in amber:
+                if health not in ("starting", "unhealthy"):
+                    problems.append(f"{name}: health {health or 'none'}, expected starting or "
+                                    f"unhealthy (amber by design: {amber[svc]}...)")
             elif health not in ("", "healthy"):
                 problems.append(f"{name}: health {health}, expected healthy")
     for svc in sorted(set(by_service) - set(services)):
+        if svc in tools:
+            problems += [f"{row.get('Name', svc)}: the tool is still running"
+                         for row in by_service[svc] if str(row.get("State", "")) == "running"]
+            continue
         problems.append(f"{svc}: container not in the compose config")
     return problems
 
@@ -412,6 +503,65 @@ def seed_command(project: str, image: str, script: str, suffix: str | None = Non
             "--entrypoint", "/bin/sh", image, "-c", script]
 
 
+def down_args(tools: bool = False, upgrade: bool = False) -> list[str]:
+    """Arguments of ``docker compose`` that remove the project: containers, volumes,
+    networks. With ``tools``, the tools profile's containers too (Task 8.2); with
+    ``upgrade``, the upgrade profile's (Task 8.1)."""
+    profile = ["--profile", TOOLS_PROFILE] if tools else []
+    profile += ["--profile", UPGRADE_PROFILE] if upgrade else []
+    return [*profile, "down", "-v", "--remove-orphans"]
+
+
+def upgrade_args() -> list[str]:
+    """Arguments of ``docker compose`` for the upgrade command as the owner runs it
+    (docs/backup.md, "Upgrades"): the whole stack with the profile upgrade, never built
+    and never pulled."""
+    return ["--profile", UPGRADE_PROFILE, "up", "-d", "--no-build", "--pull", "never"]
+
+
+def compose_verb(args: tuple[str, ...] | list[str]) -> str:
+    """The verb of ``docker compose`` arguments, past any leading ``--profile <name>`` pairs:
+    ``up`` for ``upgrade_args()`` (Task 8.1), ``run`` for ``tool_args``; "" when there is none."""
+    i = 0
+    while i < len(args) and args[i] == "--profile":
+        i += 2
+    return args[i] if i < len(args) else ""
+
+
+def tool_args(service: str, args: tuple[str, ...] | list[str] = ()) -> list[str]:
+    """Arguments of ``docker compose`` for one run of a service of the tools profile
+    (Task 8.2), as the owner runs it (docs/backup.md): ``--profile tools run --rm -T``.
+    Compose starts the one-shots the service depends on first. Never builds, never pulls.
+    ``args`` replace the service's command (``archive get <name>``)."""
+    if not SERVICE_RE.match(service):
+        raise ValueError(f"invalid service name {service!r}")
+    return ["--profile", TOOLS_PROFILE, "run", "--rm", "-T", "--pull", "never", service, *args]
+
+
+def volume_read_command(project: str, image: str, volume: str, user: str, script: str,
+                        suffix: str | None = None) -> list[str]:
+    """argv of a throwaway container that reads one of the project's volumes for a test
+    (Task 8.2: what a restore put back): the locally built init image as ``user``, the
+    volume read-only at /mnt/volume, no network, a read-only root, no capabilities;
+    ``script`` is a Python program (``python3 -I -c``). The volume must exist."""
+    if not PROJECT_RE.match(project):
+        raise ValueError(f"project must match {PROJECT_RE.pattern}, got {project!r}")
+    if not image or any(c.isspace() for c in image):
+        raise ValueError(f"invalid image reference {image!r}")
+    if not SERVICE_RE.match(volume):
+        raise ValueError(f"invalid volume name {volume!r}")
+    if not re.fullmatch(r"[1-9][0-9]*:[1-9][0-9]*", user):
+        raise ValueError(f"invalid user {user!r}")
+    suffix = uuid.uuid4().hex[:8] if suffix is None else suffix
+    if not _SUFFIX_RE.match(suffix):
+        raise ValueError(f"invalid name suffix {suffix!r}")
+    return ["docker", "run", "--rm", "-i", "--pull", "never", "--name", f"{project}-read-{suffix}",
+            "--network", "none", "--read-only", "--tmpfs", "/tmp", "--cap-drop", "ALL",
+            "--security-opt", "no-new-privileges:true", "--user", user,
+            "--mount", f"type=volume,source={project}_{volume},target=/mnt/volume,readonly",
+            "--entrypoint", "/usr/bin/python3", image, "-I", "-c", script]
+
+
 def up_args(services: tuple[str, ...] | list[str] = ()) -> list[str]:
     """Arguments of ``docker compose up`` for the whole stack or the named services.
 
@@ -433,9 +583,12 @@ def parse_dev_env(text: str) -> dict[str, str]:
     """Parse ``dev.env``: exactly the four own-image variables, each ``name:tag``.
 
     A digest, or a missing, extra or repeated variable, is refused: the harness
-    starts the images a local build produced, and nothing else.
+    starts the images a local build produced, and nothing else. The one line that is
+    not an image, ``BP_VERSION=<version>`` (``parse_dev_version``), is checked and
+    left out of the result.
     """
     found: dict[str, str] = {}
+    versions = 0
     for raw in text.splitlines():
         line = raw.strip()
         if not line or line.startswith("#"):
@@ -444,6 +597,14 @@ def parse_dev_env(text: str) -> dict[str, str]:
         if not match:
             raise HarnessError(f"dev.env: not a KEY=value line: {raw!r}")
         key, value = match.groups()
+        if key == VERSION_VAR:
+            versions += 1
+            if versions > 1:
+                raise HarnessError(f"dev.env: {key} is set twice")
+            if not _VERSION_RE.match(value):
+                raise HarnessError(f"dev.env: {key}={value!r} is not a version (x.y.z or "
+                                   f"x.y.z-tag)")
+            continue
         if key in found:
             raise HarnessError(f"dev.env: {key} is set twice")
         _name, sep, tag = value.rpartition(":")
@@ -461,12 +622,31 @@ def dev_images(root: Path = REPO_ROOT) -> dict[str, str]:
     return parse_dev_env((root / DEV_ENV_FILE).read_text(encoding="utf-8"))
 
 
+def parse_dev_version(text: str) -> str:
+    """The development version ``dev.env`` sets (``BP_VERSION``), once; the rest of the
+    file is checked as ``parse_dev_env`` checks it."""
+    parse_dev_env(text)
+    values = [line.strip().partition("=")[2] for line in text.splitlines()
+              if line.strip().startswith(f"{VERSION_VAR}=")]
+    if len(values) != 1:
+        raise HarnessError(f"dev.env must set {VERSION_VAR} once; it sets it "
+                           f"{len(values)} times")
+    return values[0]
+
+
+def dev_version(root: Path = REPO_ROOT) -> str:
+    """The version a development build of the own images carries (dev.env)."""
+    return parse_dev_version((root / DEV_ENV_FILE).read_text(encoding="utf-8"))
+
+
 def compose_env(base: dict[str, str], tag: str | None, project: str) -> dict[str, str]:
     """Environment for every compose call.
 
     The four own-image variables are always set: to ``dev.env``'s reference with
     its tag replaced by ``tag`` when one is given, else to the caller's own value,
-    else to ``dev.env``'s reference. Compose overrides are removed, and
+    else to ``dev.env``'s reference. ``BP_VERSION`` (the build argument of every own
+    image; Task 8.2) is the caller's own value, else ``dev.env``'s: these calls name no
+    env file, and a build without a version fails. Compose overrides are removed, and
     ``BP_NAME_PREFIX`` is the project name, so compose.yaml's ``container_name``
     values are unique per test stack and never collide with a real install.
     """
@@ -480,6 +660,7 @@ def compose_env(base: dict[str, str], tag: str | None, project: str) -> dict[str
             env[var] = f"{ref.rpartition(':')[0]}:{tag}"
         else:
             env[var] = base.get(var) or ref
+    env[VERSION_VAR] = base.get(VERSION_VAR) or dev_version()
     env["BP_NAME_PREFIX"] = project
     return env
 
@@ -592,6 +773,13 @@ def parse_network_inspect(text: str, project: str):
     return taken, mine
 
 
+def _said(out) -> str:
+    """A process's output as text: ``Stack.tool`` captures bytes (an archive on stdout)."""
+    if isinstance(out, bytes):
+        return out.decode("utf-8", errors="replace")
+    return out or ""
+
+
 def is_pool_overlap(text: str) -> bool:
     """Docker refused an explicit subnet because an existing network overlaps it."""
     return POOL_OVERLAP in text
@@ -608,6 +796,12 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 class Stack:
     """One compose project of the stack under test."""
+
+    # Task 8.2: set on the instance by tool(); down and wait_healthy then count the tools
+    # profile in. A class attribute, so a stack that never runs a tool is as it was.
+    _tools_used = False
+    # Task 8.1: the same for the upgrade profile, set by upgrade().
+    _upgrade_used = False
 
     def __init__(self, project: str, *, root: Path = REPO_ROOT,
                  extra_files: tuple[Path, ...] | list[Path] = (),
@@ -653,29 +847,45 @@ class Stack:
         one) and the project has no container yet, the attempt's networks are removed
         (``down --remove-orphans``, this project only), the block is refused and the next one
         tried, ``ADDRESS_ATTEMPTS`` times at most; then a HarnessError names every block."""
-        creates = (bool(args) and args[0] in NETWORK_CREATING_COMMANDS
-                   and self.harness_addressed())
+        def attempt() -> subprocess.CompletedProcess:
+            return subprocess.run([*self.base_cmd(), *args], cwd=self.root, env=self.env,
+                                  input=stdin, capture_output=True, text=True,
+                                  timeout=timeout_s)
+
+        # Task 8.1: the verb past a profile, so the upgrade command (``--profile upgrade up``)
+        # is addressed as a plain ``up`` is.
+        proc = self._addressed(compose_verb(args), attempt)
+        if check and proc.returncode != 0:
+            raise HarnessError(f"`docker compose {' '.join(args[:3])}` exited "
+                               f"{proc.returncode}:\n{proc.stderr.strip()}")
+        return proc
+
+    def _addressed(self, verb: str, attempt) -> subprocess.CompletedProcess:
+        """Run ``attempt`` (one docker compose call whose verb is ``verb``) once or, when the
+        verb creates networks (``NETWORK_CREATING_COMMANDS``) of a test stack, with the
+        addressing override and the "Pool overlaps" retry ``compose`` describes. ``compose``
+        and ``tool`` share it (Task 8.2: a tool's run can be the first command of a stack that
+        was never up), so no test stack's network takes a subnet from Docker's pools."""
+        creates = verb in NETWORK_CREATING_COMMANDS and self.harness_addressed()
         refused: list[ipaddress.IPv4Network] = []
         while True:
             if creates:
                 self.address(refused)
-            proc = subprocess.run([*self.base_cmd(), *args], cwd=self.root, env=self.env,
-                                  input=stdin, capture_output=True, text=True,
-                                  timeout=timeout_s)
-            said = (proc.stdout or "") + (proc.stderr or "")
+            proc = attempt()
+            said = _said(proc.stdout) + _said(proc.stderr)
             if not (creates and proc.returncode != 0 and is_pool_overlap(said)):
-                break
+                return proc
             block = _ADDRESSING[self.project].block
             refused.append(block)
             tried = ", ".join(str(b) for b in refused)
             if self._has_containers():
                 raise HarnessError(
-                    f"`docker compose {args[0]}`: Docker refused a subnet of {block} for "
+                    f"`docker compose {verb}`: Docker refused a subnet of {block} for "
                     f"{self.project}, which already has containers, so the harness does not "
                     f"remove its networks to try another block:\n{said.strip()[-2000:]}")
             if len(refused) >= ADDRESS_ATTEMPTS:
                 raise HarnessError(
-                    f"`docker compose {args[0]}`: no block of {TEST_SUBNET_RANGE} worked for "
+                    f"`docker compose {verb}`: no block of {TEST_SUBNET_RANGE} worked for "
                     f"{self.project} after {ADDRESS_ATTEMPTS} attempts ({tried}); "
                     f"Docker said:\n{said.strip()[-2000:]}")
             down = self.compose("down", "--remove-orphans", timeout_s=300)
@@ -683,10 +893,6 @@ class Stack:
                 raise HarnessError(f"removing {self.project}'s networks after Docker refused "
                                    f"{block} failed:\n{down.stderr.strip()}")
             self.forget_address()
-        if check and proc.returncode != 0:
-            raise HarnessError(f"`docker compose {' '.join(args[:3])}` exited "
-                               f"{proc.returncode}:\n{proc.stderr.strip()}")
-        return proc
 
     # addressing (m4net)
 
@@ -789,11 +995,22 @@ class Stack:
         # fails at once instead of starting a download.
         self.compose(*up_args(services), check=True)
 
+    def upgrade(self) -> subprocess.CompletedProcess:
+        """The upgrade command (Task 8.1, ``upgrade_args``); the finished process, which the
+        test reads: a refused or failed upgrade makes compose exit non-zero."""
+        self._upgrade_used = True
+        self._front = None
+        return self.compose(*upgrade_args())
+
     def down(self) -> subprocess.CompletedProcess:
         """Remove the project (volumes and orphans too) and release its block; a later
         ``up`` addresses it again."""
         self._front = None
-        proc = self.compose("down", "-v", "--remove-orphans")
+        # Task 8.2: a run of a tool leaves the exited containers of the one-shots it
+        # depends on, and they hold the volumes until they are removed. Compose leaves a
+        # profiled service's container alone unless its profile is named (Task 8.1: the
+        # upgrade profile's one-shots too).
+        proc = self.compose(*down_args(tools=self._tools_used, upgrade=self._upgrade_used))
         self.forget_address()
         return proc
 
@@ -816,9 +1033,23 @@ class Stack:
 
     # introspection
 
-    def config(self) -> dict:
-        proc = self.compose("config", "--format", "json", check=True, timeout_s=120)
+    def config(self, profile: str | None = None) -> dict:
+        """The resolved model; with ``profile``, that profile's services too."""
+        args = ["config", "--format", "json"]
+        if profile is not None:
+            args = ["--profile", profile, *args]
+        proc = self.compose(*args, check=True, timeout_s=120)
         return json.loads(proc.stdout)
+
+    def tool_services(self) -> frozenset[str]:
+        """The services only the tools profile has (Task 8.2)."""
+        return frozenset(self.config(TOOLS_PROFILE)["services"]) - frozenset(
+            self.config()["services"])
+
+    def upgrade_services(self) -> frozenset[str]:
+        """The services only the upgrade profile has (Task 8.1)."""
+        return frozenset(self.config(UPGRADE_PROFILE)["services"]) - frozenset(
+            self.config()["services"])
 
     def ps(self) -> list[dict]:
         proc = self.compose("ps", "-a", "--format", "json", check=True, timeout_s=120)
@@ -866,6 +1097,38 @@ class Stack:
         if aliases:
             args.append("--use-aliases")
         return self.compose(*args, service, *cmd, timeout_s=timeout_s, stdin=stdin)
+
+    def tool(self, service: str, *args: str, env: dict[str, str] | None = None,
+             stdin: bytes | None = None,
+             timeout_s: float = DOCKER_TIMEOUT_S) -> subprocess.CompletedProcess:
+        """Run one service of the tools profile as the owner does (``tool_args``) and
+        return the finished process; stdout and stderr are bytes (``archive get`` writes an
+        archive to stdout). ``env`` adds variables to compose's environment
+        (BP_RESTORE_FILE); ``stdin`` is fed to the tool (``archive put``)."""
+        self._tools_used = True
+        feed = {"stdin": subprocess.DEVNULL} if stdin is None else {"input": stdin}
+        argv = tool_args(service, args)
+
+        def attempt() -> subprocess.CompletedProcess:
+            return subprocess.run([*self.base_cmd(), *argv], cwd=self.root,
+                                  env={**self.env, **(env or {})}, capture_output=True,
+                                  timeout=timeout_s, **feed)
+
+        # m4net: `--profile tools run ...` creates the project's networks when the stack was
+        # never up (a restore into a fresh install), so it is addressed as compose's run is.
+        return self._addressed(argv[argv.index("--profile") + 2], attempt)
+
+    def read_volume(self, volume: str, user: str, script: str,
+                    timeout_s: float = 300) -> str:
+        """What the Python ``script`` prints with the stack's ``volume`` read-only at
+        /mnt/volume, run as ``user`` in a throwaway init container (``volume_read_command``)."""
+        cmd = volume_read_command(self.project, self.env["BP_INIT_IMAGE"], volume, user, script)
+        proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              timeout=timeout_s)
+        if proc.returncode != 0:
+            raise HarnessError(f"reading the volume {volume} as {user} exited "
+                               f"{proc.returncode}: {proc.stderr[-2000:]}")
+        return proc.stdout
 
     def seed(self, volume: str, script: str, data: bytes | None = None,
              timeout_s: float = 300) -> subprocess.CompletedProcess:
@@ -1019,8 +1282,10 @@ class Stack:
         return status, page, cookie, token
 
     def setup_step2(self, cookie: str, token: str, code: str, timeout_s: float = 30,
-                    ) -> tuple[int, list[tuple[str, str]], str]:
-        return self.post_form("/setup", {"csrf": token, "step": "code", "code": code},
+                    judge: str = "") -> tuple[int, list[tuple[str, str]], str]:
+        """Post step 2: the code and the judge select ("" is no judge model; Marc's ruling,
+        2026-11-20: a name of the Ollama's own list, or none)."""
+        return self.post_form("/setup", step_2_fields(token, code, judge),
                               f"{CSRF_COOKIE}={cookie}", timeout_s=timeout_s)
 
     @staticmethod
@@ -1029,10 +1294,11 @@ class Stack:
         found = _KEY_ON_PAGE.search(page)
         return found.group(1).replace(" ", "") if found else None
 
-    def setup_through_form(self, address: str = OLLAMA_STUB_URL) -> str:
+    def setup_through_form(self, address: str = OLLAMA_STUB_URL, judge: str = "") -> str:
         """Set the stack up through the real form (Task 3.3), against the stub Ollama of
         compose.ollama-stub.yaml: a random password, the key read off the step-2 page, a
-        code computed here. Keeps the admin (the record as the app wrote it, read back from
+        code computed here, and ``judge`` as the judge model ("" for none). Keeps the admin
+        (the record as the app wrote it, read back from
         its volume) and the session the form gave. Returns the step-2 page. A failure's
         message holds the status and the page's own sentence, never the password, the key
         or the code."""
@@ -1043,7 +1309,8 @@ class Stack:
             said = _SAID.search(page)
             raise HarnessError(f"step 1 of setup answered HTTP {status}: "
                                f"{(said.group(1) or said.group(2)) if said else 'no sentence'}")
-        status, headers, answer = self.setup_step2(cookie, token, self.next_code(key))
+        status, headers, answer = self.setup_step2(cookie, token, self.next_code(key),
+                                                   judge=judge)
         value = cookie_from(headers, SESSION_COOKIE)
         if status != 303 or dict(headers).get("Location") != "/" or not value:
             said = _SAID.search(answer)
@@ -1095,7 +1362,9 @@ class Stack:
 
     def wait_healthy(self, timeout_s: float = 300, interval_s: float = 2,
                      setup: bool = True) -> None:
-        """Poll until ``GET /healthz`` returns 200 and Docker reports the whole stack up;
+        """Poll until ``GET /healthz`` returns 200 and Docker reports the whole stack up (M4
+        slice S9: in a test stack without Claude Code, until /healthz names the terminal alone
+        and its gateway reports it amber "not installed": expected_amber, healthz_problem);
         then, unless ``setup`` is false, complete setup, sign in and wait until ``GET /``
         is 200 with the session.
 
@@ -1117,16 +1386,22 @@ class Stack:
         deadline = time.monotonic() + timeout_s
         last = "no attempt"
         config = self.config()
+        tools = self.tool_services() if self._tools_used else frozenset()
+        if self._upgrade_used:
+            # Task 8.1: the upgrade command leaves its exited one-shots, as a tool does.
+            tools = tools | self.upgrade_services()
         while True:
             try:
                 status, body = self.http("/healthz")
-                if status == 200:
-                    problems = stack_problems(config, self.ps())
+                wrong = healthz_problem(config, status, body)
+                if wrong is None:
+                    problems = (stack_problems(config, self.ps(), tools)
+                                + self.amber_problems(config))
                     if not problems:
                         break
-                    last = "/healthz 200, but: " + "; ".join(problems)
+                    last = f"/healthz {status}, but: " + "; ".join(problems)
                 else:
-                    last = f"HTTP {status}: {body.strip()[:300]}"
+                    last = wrong
             except HarnessError as exc:
                 self._front = None
                 last = str(exc)
@@ -1151,6 +1426,22 @@ class Stack:
                 raise HarnessError(f"GET / did not return 200 within {timeout_s}s of setup; "
                                    f"last result: {last}\n--- docker compose ps -a\n{self.ps_text()}")
             time.sleep(interval_s)
+
+    def amber_problems(self, config: dict) -> list[str]:
+        """Each light amber by design (expected_amber) as its own gateway reports it: amber,
+        with the expected reason. Asked from bphome's container, which reads it for the page."""
+        problems = []
+        for service, reason in expected_amber(config).items():
+            proc = self.exec("bphome", ["python3", "-I", "-c", WORKSPACE_VERDICT], timeout_s=60)
+            try:
+                entry = json.loads(proc.stdout)["services"][0]
+            except (ValueError, KeyError, IndexError, TypeError):
+                problems.append(f"{service}: no gateway verdict ({proc.stdout.strip()[:200]!r})")
+                continue
+            if entry.get("state") != "amber" or not str(entry.get("reason", "")).startswith(reason):
+                problems.append(f"{service}: {entry.get('state')}: {str(entry.get('reason'))[:200]} "
+                                f"(expected amber: {reason}...)")
+        return problems
 
     def wait_exited(self, service: str, timeout_s: float = 300, interval_s: float = 2) -> int:
         """Wait until every container of ``service`` has exited; return the highest exit code."""

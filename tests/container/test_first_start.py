@@ -26,7 +26,8 @@ from pathlib import Path
 
 import pytest
 
-from compose_harness import REPO_ROOT, HarnessError, one_shot_services, up_args
+from compose_harness import (REPO_ROOT, HarnessError, healthz_answer, healthz_problem,
+                             one_shot_services, up_args)
 
 pytestmark = pytest.mark.container
 
@@ -135,9 +136,11 @@ def wait_for(predicate, timeout_s: float, what: str, interval_s: float = 2):
 
 def assert_healthz_ok(stack) -> None:
     """/healthz answers 200 only when every light is green (home/bphome/app.py), so this
-    is the Postgres and Qdrant lights' green, from the probes' own credentials."""
+    is the Postgres and Qdrant lights' green, from the probes' own credentials. M4 slice S9:
+    in a test stack the terminal is amber by design, so "ok" is healthz_problem's: every light
+    green but that one."""
     status, body = stack.http("/healthz")
-    assert status == 200 and body.startswith("healthz: ok:"), (status, body)
+    assert healthz_problem(stack.config(), status, body) is None, (status, body)
 
 
 def test_first_start_runs_each_step_once(stack):
@@ -344,8 +347,8 @@ def test_first_start_resumes_after_kill(stack_factory, tmp_path):
                 stack._front = None
             time.sleep(2)
         assert statuses and 200 not in statuses, statuses
-        assert bodies[-1] == ("healthz: 14 of 17 services healthy; not healthy: first-start, "
-                              "memory, memory-dashboard\n"), bodies[-3:]
+        assert bodies[-1] == healthz_answer(18, ("first-start", "memory", "memory-dashboard"))[1], \
+            bodies[-3:]
         assert_closed(stack, "firststart was killed")
         # The reason is the gate, not an accident of some other light. The kill lands inside step
         # 20, so every shipped step from 20 on is not done (Task 2.2 added step 30, memory's; Task
@@ -528,8 +531,9 @@ def test_qdrant_collection_restored_after_volume_replaced(stack):
     again, the Postgres step is skipped, and the Qdrant light is green."""
     stack.wait_healthy()
     before = events(stack)
-    # init mounts qdrant-data too (read-only, for volume-owners), so both go.
-    rm = stack.compose("rm", "--stop", "--force", "qdrant", "init")
+    # init and its twin pre-init (Task 8.1) mount qdrant-data too (read-only, for
+    # volume-owners), so all three go.
+    rm = stack.compose("rm", "--stop", "--force", "qdrant", "init", "pre-init")
     assert rm.returncode == 0, rm.stderr
     vol = subprocess.run(["docker", "volume", "rm", f"{stack.project}_qdrant-data"],
                          capture_output=True, text=True, timeout=120)

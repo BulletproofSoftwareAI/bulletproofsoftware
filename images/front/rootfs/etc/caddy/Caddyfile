@@ -11,7 +11,9 @@
 # measured on Caddy 2.11.7, docs/base-images.md "The gate"):
 #   1. X-Bp-* request headers are removed: no client can send a header only Caddy
 #      sets. Caddy then sets X-Bp-Client-Ip, the peer address, on every request it
-#      sends to the home app.
+#      sends to the home app. X-Docs-Token, docs-portal's token, is removed from every
+#      response, whatever answered it (Task 3.4, docs/trust.md): it travels only from
+#      the home app's /auth/docs-portal answer to docs-portal's relay, never to a client.
 #   2. The Host must be localhost, 127.0.0.1, ::1 or front (this container's name on
 #      the stack's networks: the home app's front light and the browser tests use
 #      it), with any port; anything else, a trailing dot or no Host is 421. A web
@@ -20,21 +22,32 @@
 #                         upstream. This container's own Docker health check and
 #                         the home app's front light ask it; it says nothing
 #                         about the home app. GET and HEAD only (405 otherwise).
-#   4. /auth/*            404. The home app answers /auth/check and /auth/ready
-#                         only as the forward_auth requests below.
+#      /favicon.ico       Caddy itself: 204 with no body, no upstream and no
+#                         cookie; GET and HEAD only (405 otherwise). A browser
+#                         asks for it after every page. The question in 8 sent
+#                         it 302 /setup, the browser followed that as an image,
+#                         and the form page's new bp_csrf cookie voided the
+#                         form on screen (release-one blocker 0; SECURITY.md).
+#                         The home app answers any non-document fetch of a
+#                         form page 204 with no cookie as well (csrf.py).
+#   4. /auth/*            404. The home app answers /auth/check, /auth/ready and
+#                         /auth/docs-portal only as the forward_auth requests
+#                         below.
 #   5. /healthz, /static/*
 #                         bphome, the home app, without asking first: the
 #                         whole stack's health (one line, no reasons) and the
 #                         stylesheet, script and fonts. GET and HEAD only (405
 #                         here otherwise).
-#      /setup, /login, /logout
+#      /setup, /login, /logout, /approvals/decide
 #                         bphome, without asking first, and the only paths on
 #                         which a POST passes (GET, HEAD and POST; 405 here
 #                         otherwise): the setup page, the sign-in form and the
-#                         sign-out control (Task 3.2). The home app checks each
+#                         sign-out control (Task 3.2), and an approval or a
+#                         denial of a governance request (Task 5.2: a session
+#                         is needed, as for sign-out). The home app checks each
 #                         post itself (origin, token, an 8 KiB body that
 #                         arrived whole) and asks for the session where one is
-#                         needed. A request body on these three paths is at
+#                         needed. A request body on these four paths is at
 #                         most 8 KB (413 above; request_body sits inside this
 #                         block and nowhere else). Caddy has relayed about
 #                         8000 bytes to the home app by the time it answers
@@ -82,8 +95,22 @@
 #                         script on this origin; the System view shows the
 #                         numbers; docs-portal (Task 2.10) enforces its own token
 #                         (X-Docs-Token or a bearer token), which no browser
-#                         holds, and its pages are not shown at /docs, which
-#                         stays the home app's page; compliance's bpcd (Task
+#                         holds: since Task 3.4 the front door supplies it
+#                         (docs/trust.md, option 1). The route first removes any
+#                         Authorization and X-Docs-Token the client sent, answers
+#                         404 for any path but the portal's pages and health
+#                         (/, /p/* and /healthz: its /docs, /redoc and
+#                         /openapi.json load a CDN script and stay closed, as
+#                         metrics-engine's root page does) and 405 for any
+#                         method but GET and HEAD (the portal has no other; a
+#                         session cookie alone must not send it work from
+#                         another page), then asks /auth/docs-portal, which
+#                         answers like /auth/check
+#                         and, with a session, 204 carrying the token in
+#                         X-Docs-Token; copy_headers puts that on the relayed
+#                         request only. No other question returns it and no
+#                         other route copies it. Its pages are not shown at /docs,
+#                         which stays the home app's page; compliance's bpcd (Task
 #                         2.3) at two paths only, its ledger health and the
 #                         read-only summary the Compliance panel will show, GET
 #                         and HEAD only (405 here otherwise; bpcd checks the
@@ -98,13 +125,31 @@
 #                         own token or key, and no other container is ever sent a
 #                         live admin session. The forward_auth question before
 #                         them keeps the cookies, as every request to bphome
-#                         does: /auth/check reads bp_session, and /auth/ready
-#                         reads nothing of the request.
+#                         does: /auth/check and /auth/docs-portal read
+#                         bp_session, and /auth/ready reads nothing of the
+#                         request.
 #                         Caddy sets no body limit on these routes, as before
 #                         Milestone 3: an event, an invoke or an MCP request
 #                         may be larger than a form, and each service decides
 #                         what it reads.
-#   7. everything else    forward_auth to bphome /auth/check: 204 lets the request
+#   7. /terminal/ws       the browser terminal's one socket (Task 4.4, M4 slice S9), and
+#                         the only thing the workspace container is sent: its page, script
+#                         and xterm.js are the home app's own (/terminal and /static/*), so
+#                         no page or static file comes from the container bp controls.
+#                         In order: forward_auth to bphome /auth/check (as in 8: no session,
+#                         no socket); GET only (405); the path exactly /terminal/ws with no
+#                         query (the path matcher above ignores case and merges slashes;
+#                         ttyd accepts any prefix of its socket path, so the exact
+#                         comparison is here: 404 otherwise); a WebSocket upgrade (404
+#                         otherwise); Origin exactly http://<the request's Host> (403
+#                         otherwise: ttyd's own -O ignores the scheme and reads past the
+#                         port). Then workspace through its stack-gateway relay on :8180,
+#                         with the request's Cookie and Authorization removed (no other
+#                         container is sent a live session) and any Set-Cookie of the answer
+#                         dropped (header -Set-Cookie: header_down does not reach a 101).
+#                         All measured on Caddy 2.11.7 (docs/base-images.md, "The terminal
+#                         route").
+#   8. everything else    forward_auth to bphome /auth/check: 204 lets the request
 #                         go on; any other answer (302 /setup until setup is
 #                         complete, then 302 /login without a session) goes
 #                         to the client with its Location unchanged. The
@@ -126,6 +171,7 @@
 :8080 {
 	route {
 		request_header -X-Bp-*
+		header -X-Docs-Token
 
 		@badhost not host localhost 127.0.0.1 ::1 front
 		respond @badhost "misdirected request" 421
@@ -136,6 +182,14 @@
 			header @write Allow "GET, HEAD"
 			respond @write "method not allowed" 405
 			respond "front: ok: caddy answers" 200
+		}
+
+		@favicon path /favicon.ico
+		handle @favicon {
+			@write not method GET HEAD
+			header @write Allow "GET, HEAD"
+			respond @write "method not allowed" 405
+			respond 204
 		}
 
 		@auth path /auth/*
@@ -151,7 +205,7 @@
 			}
 		}
 
-		@forms path /setup /login /logout
+		@forms path /setup /login /logout /approvals/decide
 		handle @forms {
 			@other not method GET HEAD POST
 			header @other Allow "GET, HEAD, POST"
@@ -220,9 +274,17 @@
 
 		@docs_portal path /api/docs-portal/*
 		route @docs_portal {
+			request_header -Authorization
+			request_header -X-Docs-Token
+			@docs_elsewhere not path /api/docs-portal/ /api/docs-portal/healthz /api/docs-portal/p/*
+			respond @docs_elsewhere "not found" 404
+			@docs_write not method GET HEAD
+			header @docs_write Allow "GET, HEAD"
+			respond @docs_write "method not allowed" 405
 			forward_auth bphome:8180 {
-				uri /auth/check
+				uri /auth/docs-portal
 				header_up X-Bp-Client-Ip {remote_host}
+				copy_headers X-Docs-Token
 			}
 			uri strip_prefix /api/docs-portal
 			reverse_proxy docs-portal:8180 {
@@ -245,12 +307,39 @@
 			}
 		}
 
+		@terminal_ws path /terminal/ws
+		route @terminal_ws {
+			forward_auth bphome:8180 {
+				uri /auth/check
+				header_up X-Bp-Client-Ip {remote_host}
+			}
+			@terminal_not_get not method GET
+			header @terminal_not_get Allow "GET"
+			respond @terminal_not_get "method not allowed" 405
+			@terminal_not_exact not expression `{http.request.uri.path} == "/terminal/ws" && {http.request.uri.query} == ""`
+			respond @terminal_not_exact "Not found" 404
+			@terminal_not_upgrade not {
+				header Connection *Upgrade*
+				header Connection *upgrade*
+				header Upgrade websocket
+			}
+			respond @terminal_not_upgrade "Not found" 404
+			@terminal_foreign not header Origin http://{http.request.hostport}
+			respond @terminal_foreign "forbidden origin" 403
+			header -Set-Cookie
+			rewrite * /terminal/ws
+			reverse_proxy workspace:8180 {
+				header_up -Cookie
+				header_up -Authorization
+			}
+		}
+
 		forward_auth bphome:8180 {
 			uri /auth/check
 			header_up X-Bp-Client-Ip {remote_host}
 		}
 
-		@home path / /system /project /memory /codehardener /compliance /docs /economics /approvals /terminal
+		@home path / /system /project /memory /codehardener /compliance /docs /economics /approvals /terminal /approvals/events
 		handle @home {
 			@write not method GET HEAD
 			header @write Allow "GET, HEAD"

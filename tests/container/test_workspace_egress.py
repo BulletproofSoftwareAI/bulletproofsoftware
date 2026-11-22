@@ -44,7 +44,7 @@ FIXTURES = REPO_ROOT / "compose.egress-fixtures.yaml"
 ALLOW = REPO_ROOT / "images" / "python-services" / "rootfs" / "opt" / "bp" / "etc" / "egress" / "allow"
 LIST_IN_IMAGE = "/opt/bp/etc/egress/allow"
 REFUSAL_MARK = "bp-egress: refused"
-OK = "egress: ok: 5 names on port 443; other methods and unlisted names refused"
+OK = "egress: ok: 6 names on port 443; other methods and unlisted names refused"
 LISTED = "api.anthropic.com"
 UNLISTED = "unlisted.egress-fixture.test"
 # A fixture marker standing for a credential a client might send; it is no credential.
@@ -354,7 +354,8 @@ def test_outside_name_does_not_resolve_on_an_internal_only_network(stack_factory
 
 def test_existing_containers_gained_no_route_to_egress(stack):
     """Only the front door (front, bphome) and the Ollama relay share a network with egress
-    (edge; egress's gateway lets neither front nor the relay in); every other container of the
+    (edge, and since Task 4.3 agent, which the relay joined for the terminal's judge; egress's
+    gateway lets neither front nor the relay in); every other container of the
     stack cannot even resolve it, so none gained a way out (the compose rule
     test_only_egress_and_front_join_a_network_with_outside_access, driven for real)."""
     stack.wait_healthy()
@@ -365,7 +366,7 @@ def test_existing_containers_gained_no_route_to_egress(stack):
              "except OSError:\n"
              "    print('no answer')\n")
     # Milestone 2's containers off edge too (the merge of main into the M4 head).
-    for container in ("event-router", "a2a-gateway", "workspace", "runtime-security",
+    for container in ("event-router", "a2a-gateway", "project-state", "runtime-security",
                       "metrics-engine", "compliance", "docs-portal", "memory", "memory-dashboard"):
         proc = stack.exec(container, ["/usr/bin/python3", "-I", "-c", probe])
         assert (proc.returncode, proc.stdout.strip()) == (0, "no answer"), (container, proc)

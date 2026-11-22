@@ -20,7 +20,7 @@ Every key comes from S0 facts claim 2, with that claim's corrections:
 - auto-update, telemetry, error reporting and non-essential traffic have no settings key: they
   are environment variables in the managed `env` block, as is the egress proxy address;
 - the managed hooks are slice S6's (Task 4.8, open call N4, option a): governance's three
-  PreToolUse guards, each started by one constant command through the root-owned launcher
+  PreToolUse guards, and since Task 4.9 its install gate as a fourth, each started by one constant command through the root-owned launcher
   /opt/bp/libexec/bp-guard-run, each with "onFailure": "block" (claim 12: a hook fails open
   unless that is set; it needs 2.1.295, the pin is 2.1.317). S6 also pins in `env` what reaches
   the hook's shell and loader before the launcher clears the environment. The hooks lock
@@ -30,7 +30,10 @@ Every key comes from S0 facts claim 2, with that claim's corrections:
 from __future__ import annotations
 
 import json
+import os
 import re
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -44,6 +47,13 @@ MANAGED = ROOTFS / MANAGED_PATH.lstrip("/")
 SEEDED_MARKETPLACE = "/opt/bp/claude-seed/marketplace"
 # The egress service (Task 4.10): its gateway relays 8180 to the proxy's 3128 (compose.yaml).
 PROXY = "http://egress:8180"
+# Task 4.3 (2026-11-20; spec M4, open call N15 a): the one name a request goes to directly, not
+# through egress: the stack's Ollama relay, for validation-gate's judge. The judge is a hook
+# (python3, no env -i), so it meets this env; its requests use urllib with the environment's
+# proxies (validation-gate completion_claim_gate.py:1595-1598, judge_urlopen), and egress
+# answers a plain-HTTP request 405 (egress-proxy: CONNECT only). The workspace reaches nothing
+# directly but agent's members, so the name opens no way out.
+DIRECT = "ollama-relay"
 
 # Every settings key S0 facts claim 2 confirms, with the value type the docs give. The file may
 # hold only keys from this table. Nested keys are written with a dot.
@@ -80,13 +90,15 @@ NOT_SET = {"allowManagedHooksOnly"}
 # disableAllHooks must never be present: in the managed file it turns off the managed guards.
 NEVER = {"disableAllHooks"}
 
-# Slice S6: governance's guards at governance--v0.3.6, by the launcher's names, with the event
+# Slice S6: governance's guards at governance--v0.3.8 (the first three unchanged since v0.3.6;
+# Task 4.9 adds the install gate), by the launcher's names, with the event
 # and matcher governance's guards/README.md documents for each (build/managed_guards.py checks
 # the matchers against the staged README in the image build).
 GUARD_HOOKS = (
     ("destructive-action", "destructive_action_guard.py", ""),
     ("credential-write", "credential_write_guard.py", "Write|Edit|MultiEdit|NotebookEdit"),
     ("secret-output", "secret_output_guard.py", "Bash"),
+    ("install-gate", "install_gate_guard.py", "Bash"),
 )
 LAUNCHER = "/opt/bp/libexec/bp-guard-run"
 GUARD_COMMAND = ("/usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I -S -B "
@@ -99,9 +111,11 @@ GUARD_TIMEOUT = 30
 # six are the spec's (Task 4.7, from governance's scripts/hook_env_wrap.py).
 # The three shell-choosing variables (S6 review): CLAUDE_CODE_SHELL_PREFIX wraps every
 # shell-form hook command (env-vars page), so a prefix that exits 0 would turn a managed guard
-# into no decision; pinned empty. CLAUDE_CODE_SHELL chooses the Bash tool's shell, and a value
-# that is not a working bash or zsh path is ignored (env-vars page), so empty is safe; pinned
-# empty in case it reaches hooks too. SHELL: the docs do not say an empty value is safe, so it is
+# into no decision; pinned empty. CLAUDE_CODE_SHELL chooses the Bash tool's shell (a value that
+# is not a working bash or zsh path is ignored, env-vars page): pinned to /bin/bash, so that the
+# Bash tool does not depend on auto-detection, since governance's secret-output rewrite works in
+# bash or zsh only and /bin/sh here is busybox (container suite m38-s44, 2026-11-20); a lower
+# file cannot change it, and if it reaches hooks too, it names the image's own bash. SHELL: the docs do not say an empty value is safe, so it is
 # pinned to /bin/sh, which the image has (busybox, build/wolfi-workspace.lock).
 HOOK_ENV = {
     "PATH": "/usr/local/bin:/usr/bin:/bin",
@@ -114,7 +128,7 @@ HOOK_ENV = {
     "SHELLOPTS": "",
     "PS4": "",
     "CLAUDE_CODE_SHELL_PREFIX": "",
-    "CLAUDE_CODE_SHELL": "",
+    "CLAUDE_CODE_SHELL": "/bin/bash",
     "PYTHONPATH": "",
 }
 
@@ -138,6 +152,8 @@ EXPECTED = {
         "https_proxy": PROXY,
         "HTTP_PROXY": PROXY,
         "http_proxy": PROXY,
+        "NO_PROXY": DIRECT,
+        "no_proxy": DIRECT,
         **HOOK_ENV,
     },
     "hooks": {
@@ -358,6 +374,11 @@ def test_env_pins_updates_telemetry_and_the_proxy(settings):
       only the same name in a lower file. So pinning only HTTPS_PROXY would let a user's
       https_proxy win. A wrong value can only make requests fail: the workspace's networks are
       internal (open call 7, option a);
+    - (Task 4.3) NO_PROXY and no_proxy, both exactly ollama-relay: validation-gate's judge, a
+      hook that meets this env, reaches the stack's Ollama relay directly (agent), not through
+      egress, which refuses anything but CONNECT. Pinned in both names so a user's value can
+      neither drop it nor widen it; a wider value could only send traffic direct, which the
+      internal networks do not route;
     - (slice S6) HOOK_ENV: what a hook command meets before `env -i` clears it, pinned, so bp's
       settings `env` cannot choose the hook's shell (PATH) or load code into the shell or into
       /usr/bin/env (LD_PRELOAD, LD_LIBRARY_PATH, LD_AUDIT, BASH_ENV, ENV, SHELLOPTS with PS4).
@@ -372,7 +393,9 @@ def test_env_pins_updates_telemetry_and_the_proxy(settings):
         assert env[name] == "1", name
     for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
         assert env[name] == PROXY, name
-    assert "NO_PROXY" not in env and "no_proxy" not in env
+    # Task 4.3: NO_PROXY names the Ollama relay alone, in both spellings (Python reads either,
+    # the lowercase one winning), so a user's value cannot widen or drop it.
+    assert env["NO_PROXY"] == env["no_proxy"] == DIRECT
     for name, value in HOOK_ENV.items():
         assert env[name] == value, name
     # The spec's six (Task 4.7) are all there.
@@ -381,7 +404,7 @@ def test_env_pins_updates_telemetry_and_the_proxy(settings):
     # /usr; /usr/local/bin holds the claude link).
     assert env["PATH"].split(":") == ["/usr/local/bin", "/usr/bin", "/bin"]
     # (S6 review) Nothing a lower file sets can wrap or choose the hook's shell.
-    assert env["CLAUDE_CODE_SHELL_PREFIX"] == "" and env["CLAUDE_CODE_SHELL"] == ""
+    assert env["CLAUDE_CODE_SHELL_PREFIX"] == "" and env["CLAUDE_CODE_SHELL"] == "/bin/bash"
     assert env["SHELL"] == "/bin/sh"
     assert set(env) == set(EXPECTED["env"])
 
@@ -392,6 +415,15 @@ def test_the_pinned_shell_is_one_the_image_has():
     lock = (REPO_ROOT / "build" / "wolfi-workspace.lock").read_text()
     assert re.search(r"^busybox=\S+", lock, re.M), "busybox (/bin/sh) is not in the lock"
     assert HOOK_ENV["SHELL"] == "/bin/sh"
+
+
+def test_the_bash_tools_shell_is_the_images_bash():
+    """CLAUDE_CODE_SHELL names /bin/bash, which the workspace's apk lock installs (Task 4.4,
+    bash 5.3): governance's secret-output rewrite needs bash or zsh (governance 0.3.9 to 0.3.12 state a
+    POSIX sh is not supported), so the Bash tool's shell is pinned instead of auto-detected."""
+    lock = (REPO_ROOT / "build" / "wolfi-workspace.lock").read_text()
+    assert re.search(r"^bash=\S+", lock, re.M), "bash (/bin/bash) is not in the lock"
+    assert HOOK_ENV["CLAUDE_CODE_SHELL"] == "/bin/bash"
 
 
 def test_the_proxy_constant_is_the_egress_service():
@@ -480,7 +512,7 @@ def test_the_hooks_lock_is_not_set(settings):
 
 
 def test_the_guards_are_registered_exactly(settings):
-    """`hooks` holds one event, PreToolUse (the event governance documents for all three guards
+    """`hooks` holds one event, PreToolUse (the event governance documents for all four guards
     and S0 facts claims 10 and 12 name), with one entry per guard, in GUARD_HOOKS' order: the
     matcher governance's README gives it and one command hook. Each hook has exactly the fields
     `type`, `command`, `timeout` and `onFailure` (claim 12, and the command-hook field table of
@@ -696,3 +728,42 @@ def test_the_image_users_cannot_write_it():
     for uid in ("7300", "7400", "7401"):
         assert uid in step, uid
     assert "-perm -0002" in step and "-perm -0020" in step
+
+
+def test_only_the_relay_is_reached_directly_and_everything_else_through_egress(settings,
+                                                                             monkeypatch):
+    """With the managed env's proxy variables as the whole environment, urllib's own
+    ProxyHandler (the default handler validation-gate's judge_urlopen keeps) sends the judge's
+    URL, the seed's http://ollama-relay:8180/api/generate, and the relay's subdomains directly,
+    and every other http or https URL to egress. A control without NO_PROXY sends the relay through egress too (where
+    the proxy would answer 405), so the check is not vacuous."""
+    env = {k: v for k, v in settings["env"].items() if k.lower().endswith("_proxy")}
+    assert set(env) == {"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY",
+                        "no_proxy"}
+
+    def route(variables: dict, url: str) -> str:
+        for name in list(os.environ):
+            monkeypatch.delenv(name)
+        for name, value in variables.items():
+            monkeypatch.setenv(name, value)
+        req = urllib.request.Request(url)
+        handler = urllib.request.ProxyHandler()
+        opener = getattr(handler, f"{req.type}_open", None)
+        if opener is not None:
+            opener(req)
+        return req.host if req.host != urllib.parse.urlsplit(url).netloc else "direct"
+
+    egress = urllib.parse.urlsplit(PROXY).netloc
+    assert route(env, "http://ollama-relay:8180/api/generate") == "direct"
+    assert route(env, "http://ollama-relay:8180/api/tags") == "direct"
+    # NO_PROXY is a domain suffix (urllib's proxy_bypass_environment, as curl and Node read
+    # it): a subdomain of the relay's name goes direct too (observed). It opens no route: the
+    # terminal's only network, agent, is internal.
+    assert route(env, "http://x.ollama-relay:8180/") == "direct"
+    for url in ("https://api.anthropic.com/v1/messages", "http://bphome:8180/",
+                "http://memory:8180/", "http://ollama-relay.example:8180/api/generate",
+                "http://x-ollama-relay:8180/", "http://host.docker.internal:11434/api/tags",
+                "http://10.0.0.1:8180/"):
+        assert route(env, url) == egress, url
+    without = {k: v for k, v in env.items() if k.lower() != "no_proxy"}
+    assert route(without, "http://ollama-relay:8180/api/generate") == egress

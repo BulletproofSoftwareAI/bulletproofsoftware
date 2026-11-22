@@ -1,7 +1,7 @@
 #!/bin/sh
 # 30-memory-postgres.sh: the superuser's part of memory's Postgres (Task 2.2, M5): role
 # memory, database memory owned by it with no rights for PUBLIC, and the extensions
-# pg_trgm, vector, pgcrypto and btree_gin (memory v1.1.20, docs/ADMINISTRATOR.md,
+# pg_trgm, vector, pgcrypto and btree_gin (memory v1.1.22, docs/ADMINISTRATOR.md,
 # "Superuser prerequisite"). memory-setup's `bulletproof-memory-init postgres` then applies
 # memory's schema as role memory.
 #

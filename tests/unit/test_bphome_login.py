@@ -640,7 +640,11 @@ def test_csrf_refused_cross_origin(site):
         ("the cookie as the token", {**good, "csrf": cookie}, jar, {}),
         ("no cookie", good, None, {}),
         ("another cookie", good, f"bp_csrf={other_cookie}", {}),
-        ("the cookie twice", good, f"bp_csrf={cookie}; bp_csrf={other_cookie}", {}),
+        # Blocker 0: two values of which one is the token's are accepted
+        # (test_bphome_setup.py::test_a_stale_csrf_cookie_does_not_block_sign_in); two of
+        # which neither is are not.
+        ("two cookies, neither the token's", good,
+         f"bp_csrf={other_cookie}; bp_csrf={csrf.new_cookie()}", {}),
         ("multipart", good, jar, {"content_type": "multipart/form-data; boundary=x"}),
         ("text/plain", good, jar, {"content_type": "text/plain"}),
         ("json", good, jar, {"content_type": "application/json"}),

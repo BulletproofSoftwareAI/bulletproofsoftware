@@ -171,6 +171,105 @@ def test_a_service_scaled_to_zero_must_have_no_container():
                               "volumes": CONFIG["volumes"]}, rows) == ["installer: no container"]
 
 
+def terminal_config(installer_scale, waits=True):
+    """WAITS: the terminal waits for claude-install to complete, as compose.yaml has it."""
+    after = {"init": {"condition": "service_completed_successfully"}}
+    if waits:
+        after["claude-install"] = {"condition": "service_completed_successfully"}
+    return {"services": {**CONFIG["services"],
+                         "claude-install": {"scale": installer_scale, "restart": "no"},
+                         "workspace": {"healthcheck": {"test": ["CMD", "x"]},
+                                       "depends_on": after}},
+            "volumes": CONFIG["volumes"]}
+
+
+def test_the_terminal_without_claude_code_is_the_one_light_amber_by_design():
+    """M4 slice S9: with claude-install scaled to 0, the terminal starts without Claude Code,
+    so its container must be running and not healthy (starting or unhealthy), /healthz must
+    name it alone, and nothing else is excused. With claude-install running, it is a service
+    like any other."""
+    rows = [_row("init", "exited"), _row("postgres", "running", "healthy"),
+            _row("front", "running")]
+    scaled = terminal_config(0)
+    assert ch.expected_amber(scaled) == {"workspace": "workspace: Claude Code is not installed ("}
+    assert ch.expected_amber(terminal_config(1)) == {}
+    # Container suite m38-s44: the egress fixtures' paused claude-install never completes, so
+    # the terminal waits for init only and starts without Claude Code: amber by design too.
+    assert ch.expected_amber(terminal_config(1, waits=False)) == ch.EXPECTED_AMBER
+    assert ch.expected_amber(terminal_config(0, waits=False)) == ch.EXPECTED_AMBER
+    # A model without claude-install (build/measure.py's tests) expects nothing amber, as before.
+    no_installer = terminal_config(1, waits=False)
+    del no_installer["services"]["claude-install"]
+    assert ch.expected_amber(no_installer) == {}
+    for health in ("starting", "unhealthy"):
+        assert ch.stack_problems(scaled, rows + [_row("workspace", "running", health)]) == []
+    problems = ch.stack_problems(scaled, rows + [_row("workspace", "running", "healthy")])
+    assert len(problems) == 1 and "expected starting or unhealthy" in problems[0], problems
+    assert ch.stack_problems(scaled, rows + [_row("workspace", "exited", "")]) == [
+        "p-workspace-1: state exited, expected running"]
+    # Another unhealthy container is still a problem in the same stack.
+    bad = [_row("init", "exited"), _row("postgres", "running", "unhealthy"),
+           _row("front", "running"), _row("workspace", "running", "unhealthy")]
+    assert ch.stack_problems(scaled, bad) == ["p-postgres-1: health unhealthy, expected healthy"]
+    unscaled = ch.stack_problems(terminal_config(1), rows + [
+        _row("claude-install", "exited"), _row("workspace", "running", "unhealthy")])
+    assert unscaled == ["p-workspace-1: health unhealthy, expected healthy"]
+
+
+def test_healthz_of_a_test_stack_names_the_terminal_alone():
+    scaled = terminal_config(0)
+    ok = "healthz: 10 of 11 services healthy; not healthy: workspace\n"
+    assert ch.healthz_problem(scaled, 503, ok) is None
+    for status, body in ((200, "healthz: ok: 11 of 11 services healthy\n"),
+                         (503, "healthz: 9 of 11 services healthy; not healthy: workspace\n"),
+                         (503, "healthz: 9 of 11 services healthy; not healthy: valkey, workspace\n"),
+                         (503, "healthz: 10 of 11 services healthy; not healthy: valkey\n"),
+                         (503, ok + "x")):
+        assert ch.healthz_problem(scaled, status, body), (status, body)
+    assert ch.healthz_problem(terminal_config(1), 200, "anything") is None
+    assert ch.healthz_problem(terminal_config(1), 503, ok)
+
+
+def test_the_test_override_makes_the_terminal_amber_by_design():
+    """The real merged model: compose.test.yaml scales claude-install to 0 and keeps workspace,
+    so the harness expects exactly the terminal amber."""
+    cfg = json.loads(subprocess.run(
+        ["docker", "compose", "--env-file", "dev.env", "-f", "compose.yaml", "-f",
+         "compose.test.yaml", "config", "--format", "json"], cwd=REPO_ROOT, capture_output=True,
+        text=True, timeout=120, check=True).stdout)
+    assert ch.expected_amber(cfg) == ch.EXPECTED_AMBER
+    assert ch.SERVICE_COMMANDS["workspace"].startswith("/opt/bp/libexec/ttyd -i 127.0.0.1 ")
+
+
+def render(*files: str) -> dict:
+    args = ["docker", "compose", "--env-file", "dev.env"]
+    for name in files:
+        args += ["-f", name]
+    return json.loads(subprocess.run([*args, "config", "--format", "json"], cwd=REPO_ROOT,
+                                     capture_output=True, text=True, timeout=120,
+                                     check=True).stdout)
+
+
+def test_the_egress_fixtures_terminal_waits_for_init_and_judge_dir_only():
+    """Container suite m38-s44: compose.yaml has the terminal wait for claude-install to
+    complete; the egress fixtures scale claude-install back to 1 as a paused caller that never
+    completes, so their file overrides the terminal's depends_on to init and judge-dir (the
+    one-shot of Marc's ruling 6, which completes) alone (else `up -d` waits until the harness's
+    limit), and the harness then expects the terminal amber. The
+    shipped model alone keeps the wait and expects no light amber."""
+    shipped = render("compose.yaml")
+    assert shipped["services"]["workspace"]["depends_on"]["claude-install"]["condition"] == \
+        "service_completed_successfully"
+    assert ch.expected_amber(shipped) == {}
+    fixtures = render("compose.yaml", "compose.test.yaml", "compose.egress-fixtures.yaml")
+    assert sorted(fixtures["services"]["workspace"]["depends_on"]) == ["init", "judge-dir"]
+    for name in ("init", "judge-dir"):
+        assert fixtures["services"]["workspace"]["depends_on"][name]["condition"] == \
+            "service_completed_successfully", name
+    assert fixtures["services"]["claude-install"]["scale"] == 1
+    assert ch.expected_amber(fixtures) == ch.EXPECTED_AMBER
+
+
 def test_stack_problems_empty_config():
     assert ch.stack_problems({"services": {}}, []) == ["the compose config defines no services"]
 
@@ -208,11 +307,29 @@ DEV_IMAGES = {"BP_INIT_IMAGE": REGISTRY + "init:dev",
               "BP_WORKSPACE_IMAGE": REGISTRY + "workspace:dev",
               "BP_FRONT_IMAGE": REGISTRY + "front:dev"}
 DEV_ENV_TEXT = "# comment\n\n" + "".join(f"{k}={v}\n" for k, v in DEV_IMAGES.items())
+DEV_VERSION = "0.0.0-dev"
 
 
 def test_dev_images_are_read_from_the_repo_dev_env():
     assert ch.dev_images() == DEV_IMAGES
     assert ch.parse_dev_env(DEV_ENV_TEXT) == DEV_IMAGES
+
+
+def test_dev_version_is_read_from_the_repo_dev_env():
+    """Task 8.2 (decision 10): dev.env holds one line that is not an image, the version a
+    development build carries. It is the only extra variable the file may set, once, and
+    it must be a version."""
+    assert ch.dev_version() == DEV_VERSION
+    with_version = DEV_ENV_TEXT + "BP_VERSION=1.2.3-rc.1\n"
+    assert ch.parse_dev_version(with_version) == "1.2.3-rc.1"
+    assert ch.parse_dev_env(with_version) == DEV_IMAGES
+    for text, problem in ((DEV_ENV_TEXT, "must set BP_VERSION once"),
+                          (with_version + "BP_VERSION=1.2.4\n", "is set twice"),
+                          (DEV_ENV_TEXT + "BP_VERSION=latest\n", "is not a version"),
+                          (DEV_ENV_TEXT + "BP_VERSION=1.2\n", "is not a version"),
+                          ("BP_VERSION=1.2.3\n", "must set exactly")):
+        with pytest.raises(ch.HarnessError, match=problem):
+            ch.parse_dev_version(text)
 
 
 @pytest.mark.parametrize("text, problem", [
@@ -237,14 +354,20 @@ def test_compose_env_sets_tag_and_drops_overrides():
             "COMPOSE_PROFILES": "all"}
     p = "bp-test-0123456789ab"
     env = ch.compose_env(base, None, p)
-    assert env == {"PATH": "/bin", **DEV_IMAGES, "BP_NAME_PREFIX": p}
+    # Task 8.2 (decision 10): BP_VERSION, the build argument of every own image, is always
+    # set too, from dev.env unless the caller has its own: these calls name no env file.
+    version = {"BP_VERSION": DEV_VERSION}
+    assert env == {"PATH": "/bin", **DEV_IMAGES, **version, "BP_NAME_PREFIX": p}
     # The caller's own reference is kept; an explicit tag replaces every reference's tag.
     own = {"BP_INIT_IMAGE": DEV_IMAGES["BP_INIT_IMAGE"].replace(":dev", ":rc1")}
-    assert ch.compose_env(own, None, p) == {**DEV_IMAGES, **own, "BP_NAME_PREFIX": p}
-    assert ch.compose_env({"BP_INIT_IMAGE": ""}, None, p) == {**DEV_IMAGES, "BP_NAME_PREFIX": p}
+    assert ch.compose_env(own, None, p) == {**DEV_IMAGES, **own, **version,
+                                            "BP_NAME_PREFIX": p}
+    assert ch.compose_env({"BP_INIT_IMAGE": ""}, None, p) == {**DEV_IMAGES, **version,
+                                                              "BP_NAME_PREFIX": p}
     assert ch.compose_env(own, "rc2", p) == {
         **{var: ref.replace(":dev", ":rc2") for var, ref in DEV_IMAGES.items()},
-        "BP_NAME_PREFIX": p}
+        **version, "BP_NAME_PREFIX": p}
+    assert ch.compose_env({"BP_VERSION": "1.2.3"}, None, p)["BP_VERSION"] == "1.2.3"
     for bad in ("", "a/b", "x@sha256:" + "0" * 64, "-x", "a b"):
         with pytest.raises(ValueError):
             ch.compose_env({}, bad, p)
@@ -299,6 +422,96 @@ def test_run_holds_the_service_name_only_when_asked(monkeypatch):
         ("run", "--rm", "--no-deps", "-T", "-u", "0", "--entrypoint", "/bin/sh", "--use-aliases",
          "init", "true"),
     ]
+
+
+def test_tool_args_run_a_tools_service_as_the_owner_does():
+    """Task 8.2: a tool is run with `--profile tools run --rm -T`, never builds or pulls,
+    and its arguments follow the service's name."""
+    assert ch.tool_args("backup") == ["--profile", "tools", "run", "--rm", "-T", "--pull",
+                                      "never", "backup"]
+    assert ch.tool_args("archive", ["get", "bp-1.0.0-20261118T000000Z.tar.zst"])[-3:] == [
+        "archive", "get", "bp-1.0.0-20261118T000000Z.tar.zst"]
+    for bad in ("", "-x", "a b", "../x"):
+        with pytest.raises(ValueError):
+            ch.tool_args(bad)
+    assert ch.down_args() == ["down", "-v", "--remove-orphans"]
+    assert ch.down_args(tools=True) == ["--profile", "tools", "down", "-v", "--remove-orphans"]
+
+
+def test_a_stack_that_ran_a_tool_is_torn_down_with_the_tools_profile(monkeypatch):
+    stack = ch.Stack("bp-test-0123456789ab")
+    calls: list = []
+    monkeypatch.setattr(stack, "compose", lambda *args, **kw: calls.append(args))
+    # m4net: a tool's run is addressed before it starts (test_compose_harness_addressing.py
+    # has the override itself).
+    monkeypatch.setattr(stack, "address", lambda refused=(): calls.append("address"))
+    stack.down()
+    assert calls == [("down", "-v", "--remove-orphans")]
+    def run(cmd, **kw):
+        calls.append((cmd[cmd.index("--profile"):], sorted(kw), kw["env"].get("BP_RESTORE_FILE")))
+        return ch.subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+    monkeypatch.setattr(ch.subprocess, "run", run)
+    stack.tool("restore", env={"BP_RESTORE_FILE": "x.tar.zst"})
+    assert calls[-2] == "address"
+    assert calls[-1] == (["--profile", "tools", "run", "--rm", "-T", "--pull", "never", "restore"],
+                         ["capture_output", "cwd", "env", "stdin", "timeout"], "x.tar.zst")
+    stack.tool("archive", "put", "x.tar.zst", stdin=b"bytes")
+    assert calls[-1][1] == ["capture_output", "cwd", "env", "input", "timeout"]
+    stack.down()
+    assert calls[-1] == ("--profile", "tools", "down", "-v", "--remove-orphans")
+
+
+def test_the_upgrade_command_names_its_profile_and_so_does_the_teardown(monkeypatch):
+    """Task 8.1: the upgrade is `--profile upgrade up -d`, never built or pulled; a stack
+    that ran it is torn down with that profile, so its exited one-shots go too."""
+    assert ch.upgrade_args() == ["--profile", "upgrade", "up", "-d", "--no-build", "--pull",
+                                 "never"]
+    assert ch.down_args(upgrade=True) == ["--profile", "upgrade", "down", "-v",
+                                          "--remove-orphans"]
+    assert ch.down_args(tools=True, upgrade=True) == [
+        "--profile", "tools", "--profile", "upgrade", "down", "-v", "--remove-orphans"]
+    stack = ch.Stack("bp-test-0123456789ab")
+    calls: list = []
+    monkeypatch.setattr(stack, "compose", lambda *args, **kw: calls.append(args))
+    stack.upgrade()
+    assert calls[-1] == tuple(ch.upgrade_args())
+    stack.down()
+    assert calls[-1] == ("--profile", "upgrade", "down", "-v", "--remove-orphans")
+
+
+def test_stack_problems_leaves_exited_tool_containers_alone():
+    """Task 8.2: a run of a tool leaves its exited dependencies; they are no problem of the
+    stack when the caller names the tools, whatever their exit code, unless one still runs.
+    Without the names every such container is still reported."""
+    rows = [_row("init", "exited"), _row("postgres", "running", "healthy"),
+            _row("front", "running"), _row("backup-begin", "exited"),
+            {**_row("restore-bphome", "exited"), "ExitCode": 3}]
+    tools = {"backup-begin", "restore-bphome", "backup"}
+    assert ch.stack_problems(CONFIG, rows, tools) == []
+    assert ch.stack_problems(CONFIG, rows) == [
+        "backup-begin: container not in the compose config",
+        "restore-bphome: container not in the compose config"]
+    rows.append(_row("backup", "running"))
+    assert ch.stack_problems(CONFIG, rows, tools) == ["p-backup-1: the tool is still running"]
+
+
+def test_volume_read_command_mounts_the_volume_read_only_with_nothing_else():
+    cmd = ch.volume_read_command("bp-test-0123456789ab", "img:dev", "bphome-data", "7108:7108",
+                                 "print(1)", suffix="0123abcd")
+    assert cmd == ["docker", "run", "--rm", "-i", "--pull", "never", "--name",
+                   "bp-test-0123456789ab-read-0123abcd", "--network", "none", "--read-only",
+                   "--tmpfs", "/tmp", "--cap-drop", "ALL", "--security-opt",
+                   "no-new-privileges:true", "--user", "7108:7108", "--mount",
+                   "type=volume,source=bp-test-0123456789ab_bphome-data,target=/mnt/volume,"
+                   "readonly", "--entrypoint", "/usr/bin/python3", "img:dev", "-I", "-c",
+                   "print(1)"]
+    for kwargs in ({"project": "other"}, {"image": "a b"}, {"volume": "../x"}, {"user": "0:0"},
+                   {"user": "root"}, {"suffix": "zz"}):
+        args = {"project": "bp-test-0123456789ab", "image": "img:dev", "volume": "work",
+                "user": "7400:7300", "script": "pass", **kwargs}
+        with pytest.raises(ValueError):
+            ch.volume_read_command(**args)
 
 
 @pytest.mark.parametrize("service", ["", "-u", "a b", "x;y", "../front"])

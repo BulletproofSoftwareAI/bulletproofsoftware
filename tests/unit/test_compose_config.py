@@ -12,6 +12,8 @@ import json
 import os
 import re
 import subprocess
+import sys
+import urllib.parse
 from pathlib import Path
 
 import pytest
@@ -40,18 +42,30 @@ SERVICE_TREES = {"python-services": PY_SERVICES, "node-services": NODE_SERVICES}
 # (the home app, a -python-services service).
 # Task 4.10 added egress, the workspace's one way out (spec M4, open call 7, option a). Task 4.1
 # (M4 slice S3) added claude-install, the Claude Code installer: a one-shot of the -workspace
-# image (open call N2, option a).
-SERVICES = {"init", "firststart", "postgres", "qdrant", "valkey", "event-router", "a2a-gateway",
-            "runtime-security", "metrics-engine", "compliance", "docs-portal", "memory",
-            "memory-setup", "memory-dashboard", "ollama-relay", "bphome", "workspace", "front",
-            "egress", "claude-install"}
-ONE_SHOT = {"init", "firststart", "memory-setup", "claude-install"}
+# image (open call N2, option a). M4 slice S8 (open call N1, option a): the project-state
+# exporter left the service named workspace for its own, project-state, under stack-gateway.
+# M4 slice S9 (Task 4.4): workspace is the browser terminal, bp under stack-gateway. Task 4.3
+# follow-up (Marc's ruling (6), 2026-11-20): judge-dir, the one-shot that makes bphome-data's
+# judge/ on an older volume.
+# Task 8.1 review 1, finding 1: pre-init, init's twin (`init early`), which the two stores
+# wait for, so that init can wait for the backup before an upgrade.
+SERVICES = {"init", "pre-init", "firststart", "postgres", "qdrant", "valkey", "event-router",
+            "a2a-gateway", "project-state", "runtime-security", "metrics-engine", "compliance",
+            "docs-portal", "memory", "memory-setup", "memory-dashboard", "ollama-relay", "bphome",
+            "front", "egress", "claude-install", "workspace", "judge-dir"}
+ONE_SHOT = {"init", "pre-init", "firststart", "memory-setup", "claude-install", "judge-dir"}
+# init and its twin pre-init (Task 8.1, review 1, finding 1): one block, two commands
+# (init_twin_violations); what a rule says of init's mounts and groups holds for both.
+INIT_TWINS = ("init", "pre-init")
 STORES = {"postgres", "qdrant", "valkey"}
 OWN_ROLES = {"init", "python-services", "node-services", "workspace", "front"}
 # The one container of each role image that carries its build: key (Revision 8, call 11): the
 # others run the same image: and have no build: key, the firststart pattern.
+# S8: the -workspace image's build: key is project-state's (it was workspace's). S9 kept it
+# there: the image's default user (7300) is project-state's, and the terminal gets its own uid
+# from compose (docs/m4-test-rules.md, slice S9).
 ROLE_BUILDER = {"init": "init", "python-services": "event-router", "node-services": "memory",
-                "workspace": "workspace", "front": "front"}
+                "workspace": "project-state", "front": "front"}
 OWN_IMAGE = "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-{role}:{tag}"
 OWN_IMAGE_VARS = {"init": "BP_INIT_IMAGE", "python-services": "BP_PYTHON_SERVICES_IMAGE",
                   "node-services": "BP_NODE_SERVICES_IMAGE", "workspace": "BP_WORKSPACE_IMAGE",
@@ -86,20 +100,23 @@ SECRET_DIRS = {"postgres": "postgres", "qdrant": "qdrant", "valkey": "valkey",
                "runtime-security": "runtime-security",
                "metrics-engine": "metrics-engine", "compliance": "compliance",
                "docs-portal": "docs-portal",
-               "bphome": "bphome", "workspace": "project-state", "firststart": "firststart",
+               "bphome": "bphome", "project-state": "project-state", "firststart": "firststart",
                # Task 2.2: memory's governance HTTP (M4); its group exists from M5 on, which
                # generates memory's Postgres password there and copies it to firststart.
                "memory": "memory",
                # Task 2.2, M6: the store setup's own directory, copies only (no governance key).
                "memory-setup": "memory-setup",
                # Task 2.2, M8 and M9: the dashboard's own directory (group 7010).
-               "memory-dashboard": "memory-dashboard"}
-# The work volume (Task 1.8): the conductor's runs, written by the terminal's user bp
-# from Milestone 4 on. Read, read-only, by the exporter in -workspace and by docs-portal,
-# whose DOCS_ROOT it is (plan Task 2.10; owner ruling 2026-11-15: "Docs portal may read
-# the workspace read-only"); never by -front, never written by a service in this build.
+               "memory-dashboard": "memory-dashboard",
+               # Task 4.5 (M4 slice S10; spec M4 open call N13, option a): the terminal's one
+               # secret mount, /secrets/workspace, read-only. Empty in release one.
+               "workspace": "workspace"}
+# The work volume (Task 1.8): the conductor's runs, written by the terminal's user bp in
+# workspace (M4 slice S9). Read, read-only, by the exporter in project-state and by
+# docs-portal, whose DOCS_ROOT it is (plan Task 2.10; owner ruling 2026-11-15: "Docs portal
+# may read the workspace read-only"); never by -front.
 WORK_OWNER = ("7400", "7300", "0750")
-WORK_READERS = {"workspace": "/work", "docs-portal": "/work"}
+WORK_READERS = {"project-state": "/work", "docs-portal": "/work"}
 SECRETISH = re.compile(r"(PASS|PASSWORD|SECRET|TOKEN|KEY|AUTH|CREDENTIAL)", re.I)
 SECRET_PATH = re.compile(r"/secrets/([a-z0-9][a-z0-9-]*)")
 
@@ -420,12 +437,14 @@ def test_stores_only_on_internal_network():
         nets = set(spec.get("networks") or {})
         if name == "front":
             # Caddy alone (Milestone 3, slice S1): the published port's network and the
-            # services it relays to. It no longer joins work.
-            assert nets == {"edge", "internal"}
+            # services it relays to. It no longer joins work. Since slice S9 agent too: the
+            # terminal's relay, for /terminal/ws.
+            assert nets == {"edge", "internal", "agent"}
         elif name == "bphome":
             # The home app: the stores and gateways it probes, the exporter on work, and
-            # since Task 3.3 edge, the only way out, for the setup form's Ollama check.
-            assert nets == {"edge", "internal", "work"}
+            # since Task 3.3 edge, the only way out, for the setup form's Ollama check; since
+            # slice S9 agent, for the Terminal light (workspace:8099).
+            assert nets == {"edge", "internal", "work", "agent"}
             assert not spec.get("ports") and not spec.get("expose")
         elif name == "egress":
             # Task 4.10: the one way out besides the front door (spec M4, section 2).
@@ -433,16 +452,28 @@ def test_stores_only_on_internal_network():
         elif name == "ollama-relay":
             # M10's relay to the user's Ollama, in its own container since the merge of
             # Milestone 3: edge, its way out, and internal, where memory and
-            # memory-dashboard reach its gateway. Not work; nothing published.
-            assert nets == {"edge", "internal"}
+            # memory-dashboard reach its gateway; since Task 4.3 agent too, where the
+            # terminal's judge reaches it (spec M4, open call N15 a). Not work; nothing
+            # published.
+            assert nets == {"edge", "internal", "agent"}
             assert not spec.get("ports") and not spec.get("expose")
-        elif name == "workspace":
+        elif name == "project-state":
+            # The exporter: the home app's network and no other (S8; it was workspace).
             assert nets == {"work"}
         elif name == "claude-install":
             # Task 4.1: the installer reaches egress and nothing else (spec M4, section 2).
             assert nets == {"install"}
-        elif name == "init":
-            # init generates the secrets the stores read, so it runs before them, offline.
+        elif name == "workspace":
+            # Task 4.4: the terminal: egress, its one way out, and front and bphome, which
+            # reach it (spec M4, section 2).
+            assert nets == {"agent"}
+        elif name in INIT_TWINS:
+            # init generates the secrets the stores read, so it runs before them, offline;
+            # pre-init, its twin, before the stores (Task 8.1).
+            assert spec.get("network_mode") == "none" and not nets
+        elif name == "judge-dir":
+            # Marc's ruling (6), 2026-11-20: the one-shot that makes bphome-data's judge/
+            # reaches nothing.
             assert spec.get("network_mode") == "none" and not nets
         elif name == "firststart":
             # The store steps talk to Postgres and Qdrant (Task 2.1, spec call 1, rule split).
@@ -451,35 +482,120 @@ def test_stores_only_on_internal_network():
             assert nets == {"internal"}, (name, nets)
 
 
-def test_work_network_joins_only_bphome_and_workspace():
+def test_work_network_joins_only_bphome_and_project_state():
     """Plan Revision 6, call 19: a dedicated internal network for the exporter, joined
-    by the home app's container and -workspace only (Milestone 3, slice S1: the home app
-    is bphome's container; front, Caddy, is not on it); -workspace is on no other network
-    and publishes nothing."""
+    by the home app's container and the exporter's only (Milestone 3, slice S1: the home app
+    is bphome's container; front, Caddy, is not on it; M4 slice S8: the exporter's container
+    is project-state); project-state is on no other network and publishes nothing."""
     for cfg in (base(), merged()):
         assert cfg["networks"]["work"].get("internal") is True
         members = {n for n, s in services(cfg).items() if "work" in (s.get("networks") or {})}
-        assert members == {"bphome", "workspace"}
-        spec = services(cfg)["workspace"]
+        assert members == {"bphome", "project-state"}
+        spec = services(cfg)["project-state"]
         assert set(spec["networks"]) == {"work"}
         assert not spec.get("ports") and not spec.get("expose")
         assert spec.get("network_mode") is None
 
 
-def test_the_exporter_allows_only_bphome():
-    """Milestone 3, slice S1: the exporter answers the addresses the names in BP_STATE_ALLOW
-    resolve to (and its own loopback). The home app asks it, and the home app is bphome's
-    container now, so compose names bphome and nothing else; front, Caddy, is neither named
-    nor on the exporter's network. tests/container/test_project_band.py asks it for real."""
-    for cfg in (base(), merged()):
-        assert services(cfg)["workspace"].get("environment") == {"BP_STATE_ALLOW": "bphome"}
+# M4 slice S8 (spec M4, section 2 table; open call N1, option a): the exporter runs under
+# stack-gateway in its own container. Its environment is the gateway's three settings and
+# nothing else: the exporter's own variables (where /work and the token file are) keep their
+# defaults, and the variable that named its callers (ALLOW_VARIABLE) is gone with its code:
+# the gateway's list is the one allow list, and it names bphome, the exporter's only caller.
+WS_ROOTFS = REPO_ROOT / "images" / "workspace" / "rootfs"
+ALLOW_VARIABLE = "BP_STATE_" + "ALLOW"  # in two parts: this file is searched for it too
+PROJECT_STATE_ENV = {"BP_SERVICE": "project-state", "BP_GATEWAY_FORWARD": "8180:8300",
+                     "BP_GATEWAY_ALLOW": "bphome"}
+PROJECT_STATE_MOUNTS = [
+    ("volume", "work", "/work", True, None),
+    ("volume", "secrets", "/secrets/project-state", True, "project-state")]
 
 
-def test_work_is_read_only_and_never_reaches_front():
-    """docs/dashboard.md: the home app never mounts /work (nor the Docker socket). The
-    exporter mounts it read-only; init mounts it read-only for the volume check; and
-    docs-portal (Task 2.10, owner ruling 2026-11-15) mounts it read-only, its DOCS_ROOT.
-    No other service mounts it, and nothing mounts it writable."""
+def project_state_violations(cfg: dict) -> list[str]:
+    """The exporter's container: uid 7300 with its one secret group, the gateway's three
+    variables and no other, the network work only, /work and its own secrets directory
+    read-only and nothing else mounted, Docker's init and a plain /tmp for the gateway, the
+    image's entrypoint (the gateway) and check, and nothing that could move a name or an
+    address (no host entry, resolver, alias, port or command)."""
+    spec = services(cfg).get("project-state")
+    if spec is None:
+        return ["there is no project-state service"]
+    out = []
+    if (spec.get("environment") or {}) != PROJECT_STATE_ENV:
+        out.append(f"project-state environment is {sorted(spec.get('environment') or {})}")
+    nets = spec.get("networks") or {}
+    if set(nets) != {"work"} or spec.get("network_mode"):
+        out.append(f"project-state joins {sorted(nets)}")
+    for net, opts in nets.items():
+        if opts:
+            out.append(f"project-state sets {sorted(opts)} on {net}")
+    if spec.get("user") != "7300:7300":
+        out.append(f"project-state runs as {spec.get('user')}")
+    if spec.get("group_add") != ["7006"]:
+        out.append(f"project-state has groups {spec.get('group_add')}")
+    mounts = [(v.get("type"), v.get("source"), v.get("target"), bool(v.get("read_only")),
+               (v.get("volume") or {}).get("subpath")) for v in spec.get("volumes") or []]
+    if mounts != PROJECT_STATE_MOUNTS:
+        out.append(f"project-state mounts {mounts}")
+    if spec.get("tmpfs") != ["/tmp"]:
+        out.append(f"project-state tmpfs is {spec.get('tmpfs')}")
+    if spec.get("init") is not True:
+        out.append("project-state has no init: true (the gateway would be PID 1)")
+    if spec.get("restart") != "unless-stopped":
+        out.append(f"project-state restart is {spec.get('restart')!r}")
+    health = spec.get("healthcheck") or {}
+    if health.get("test") != ["CMD", "/opt/bp/bin/healthcheck"] or health.get("disable"):
+        out.append(f"project-state health check is {health}")
+    for key in ("entrypoint", "command", "extra_hosts", "dns", "dns_search", "dns_opt",
+                "configs", "secrets", "env_file", "ports", "expose", "sysctls", "devices",
+                "cap_add", "labels", "working_dir", "domainname", "hostname", "links",
+                "external_links"):
+        if spec.get(key):
+            out.append(f"project-state sets {key}")
+    deps = {s: d.get("condition") for s, d in (spec.get("depends_on") or {}).items()}
+    if deps != {"init": "service_completed_successfully"}:
+        out.append(f"project-state waits for {deps}")
+    for key, want in (("read_only", True), ("cap_drop", ["ALL"]),
+                      ("security_opt", ["no-new-privileges:true"])):
+        if spec.get(key) != want:
+            out.append(f"project-state {key} is {spec.get(key)}")
+    return out
+
+
+def test_the_exporter_runs_under_the_gateway_with_only_the_gateway_s_settings():
+    """S8: project_state_violations on the shipped stack, the test stack and a release
+    configuration; and the image side of the same facts. The -workspace image ships the
+    service the gateway starts (services/project-state/run, data/check, data/probe); the
+    relay's target is the exporter's one constant listener, on loopback; and no file of the
+    stack, the image, the home app or the tests still knows the exporter's own allow
+    variable, so there is one allow list, the gateway's.
+    tests/container/test_project_band.py asks the exporter through the relay for real."""
+    for cfg in (base(), merged(), config("compose.yaml", env_file=None, **own_digest_env())):
+        assert project_state_violations(cfg) == []
+    service = WS_ROOTFS / "opt" / "bp" / "services" / "project-state"
+    for name in ("run", "data/check"):
+        assert os.access(service / name, os.X_OK), name
+    assert (service / "data" / "probe").is_file()
+    exporter = (WS_ROOTFS / "opt" / "bp" / "libexec" / "bp-project-state").read_text()
+    port = PROJECT_STATE_ENV["BP_GATEWAY_FORWARD"].split(":")[1]
+    assert exporter.count(f'LISTEN = ("127.0.0.1", {port})\n') == 1
+    assert "0.0.0.0" not in exporter
+    searched = [REPO_ROOT / "compose.yaml", REPO_ROOT / "compose.test.yaml",
+                REPO_ROOT / "compose.egress-fixtures.yaml",
+                *sorted(p for p in WS_ROOTFS.rglob("*") if p.is_file()),
+                *sorted((REPO_ROOT / "home" / "bphome").glob("*.py")),
+                *sorted((REPO_ROOT / "tests").rglob("*.py"))]
+    assert len(searched) > 100
+    for path in searched:
+        assert ALLOW_VARIABLE.encode() not in path.read_bytes(), path
+
+
+def test_work_is_written_by_the_terminal_only_and_never_reaches_front():
+    """docs/dashboard.md: the home app never mounts /work (nor the Docker socket). Since M4
+    slice S9 the terminal (workspace, bp) mounts it read-write, its one writer; the exporter
+    mounts it read-only; init mounts it read-only for the volume check; and docs-portal (Task
+    2.10, owner ruling 2026-11-15) mounts it read-only, its DOCS_ROOT. No other service
+    mounts it."""
     for cfg in (base(), merged()):
         users = {}
         for name, spec in services(cfg).items():
@@ -487,9 +603,10 @@ def test_work_is_read_only_and_never_reaches_front():
                 if vol.get("source") == "work":
                     users[name] = (vol["target"], bool(vol.get("read_only")),
                                    (vol.get("volume") or {}).get("subpath"))
-                assert vol.get("target") != "/work" or name in WORK_READERS, name
+                assert vol.get("target") != "/work" or name in (*WORK_READERS, "workspace"), name
         assert users == {**{n: (t, True, None) for n, t in WORK_READERS.items()},
-                         "init": ("/mnt/volumes/work", True, None)}
+                         "workspace": ("/work", False, None),
+                         **{n: ("/mnt/volumes/work", True, None) for n in INIT_TWINS}}
         # Neither half of the front door: not the home app, not Caddy.
         for name in ("bphome", "front"):
             assert all(v.get("source") != "work"
@@ -509,12 +626,17 @@ def test_stores_not_reachable_from_host_config():
 # since Milestone 3: front (Caddy, the published port) and bphome, which joined edge in Task 3.3
 # for the setup form's Ollama check (test_stores_only_on_internal_network pins its networks). install and agent are internal. Slice
 # S3 (Task 4.1) put claude-install on install, its only network: the installer reaches egress
-# and nothing else. agent holds egress alone until the terminal and front join it (S9). Each
-# later slice adds its member here, with its reason. The merge of Milestone 2 (main 9c6f52f):
-# ollama-relay, memory's one way to the user's Ollama (Task 2.2, M10; owner ruling), is on edge
-# and internal on main (SERVICE_NETWORKS pins both), so it is the fourth member, exactly.
+# and nothing else. S9 (Task 4.4): agent holds egress, the terminal (workspace), and front and
+# bphome, the two containers that reach it (Caddy relays /terminal/ws; the home app reads its
+# light). Each later slice adds its member here, with its reason. The merge of Milestone 2
+# (main 9c6f52f): ollama-relay, memory's one way to the user's Ollama (Task 2.2, M10; owner
+# ruling), is on edge and internal on main (SERVICE_NETWORKS pins both), so it is the fourth
+# member of OUTSIDE, exactly. Task 4.3 (spec M4, open call N15 a): ollama-relay joins agent, so
+# the terminal's validation-gate judge reaches the user's Ollama through it; agent is internal,
+# so the relay gains no route out (JUDGE_ROUTE pins its allow list and networks).
 OUTSIDE = {"front", "bphome", "egress", "ollama-relay"}
-NETWORK_MEMBERS = {"install": {"egress", "claude-install"}, "agent": {"egress"}}
+NETWORK_MEMBERS = {"install": {"egress", "claude-install"},
+                   "agent": {"egress", "workspace", "front", "bphome", "ollama-relay"}}
 
 
 def outside_access_violations(cfg: dict, raw: dict | None = None) -> list[str]:
@@ -557,8 +679,9 @@ def outside_access_violations(cfg: dict, raw: dict | None = None) -> list[str]:
 
 def test_only_egress_and_front_join_a_network_with_outside_access():
     """No existing container gained a route out: edge (the one network that is not internal)
-    holds the front door (front, bphome), egress and ollama-relay only; install and agent are internal and hold egress only; egress
-    is on no network with a store (internal) or with the exporter (work)."""
+    holds the front door (front, bphome), egress and ollama-relay only; install and agent are
+    internal and hold exactly NETWORK_MEMBERS; egress is on no network with a store (internal)
+    or with the exporter (work)."""
     for cfg in (base(), merged()):
         assert outside_access_violations(cfg) == []
         assert not {"internal", "work"} & set(services(cfg)["egress"]["networks"])
@@ -610,7 +733,8 @@ def claude_install_violations(cfg: dict) -> list[str]:
     if spec is None:
         return ["there is no claude-install service"]
     out = []
-    workspace = services(cfg).get("workspace") or {}
+    # The -workspace image is the one project-state builds (S8; it was workspace's).
+    workspace = services(cfg).get("project-state") or {}
     if spec.get("image") != workspace.get("image") or "build" in spec:
         out.append("claude-install does not run the -workspace image without a build key")
     if spec.get("user") != "7401:7401":
@@ -650,13 +774,13 @@ def claude_install_violations(cfg: dict) -> list[str]:
 def test_claude_install_is_a_credential_free_one_shot_with_constant_destinations():
     """Spec M4, section 2 table: claude-install, uid 7401, no child under stack-gateway, no
     secret mount ("it holds no credential"), network install. In the shipped stack it runs at
-    every `up` (a first start downloads, a later one finds the version in place); nothing waits
-    for it until the terminal (slice S9) does."""
+    every `up` (a first start downloads, a later one finds the version in place); since slice S9
+    the terminal, and nothing else, waits for it to complete."""
     for cfg in (base(), merged(), config("compose.yaml", env_file=None, **own_digest_env())):
         assert claude_install_violations(cfg) == []
     assert services(base())["claude-install"].get("scale") in (None, 1)
-    assert not [n for n, s in services(base()).items()
-                if "claude-install" in (s.get("depends_on") or {})]
+    assert [n for n, s in services(base()).items()
+            if "claude-install" in (s.get("depends_on") or {})] == ["workspace"]
 
 
 def test_test_stacks_never_run_the_installer():
@@ -715,11 +839,12 @@ def test_secret_groups_file():
 
 def test_init_mounts_secrets_read_write_and_others_read_only_subpaths():
     cfg = base()
-    init = secret_mounts(services(cfg)["init"])
-    assert len(init) == 1 and init[0]["target"] == "/secrets"
-    assert not init[0].get("read_only") and not (init[0].get("volume") or {}).get("subpath")
+    for twin in INIT_TWINS:
+        init = secret_mounts(services(cfg)[twin])
+        assert len(init) == 1 and init[0]["target"] == "/secrets"
+        assert not init[0].get("read_only") and not (init[0].get("volume") or {}).get("subpath")
     for name, spec in services(cfg).items():
-        if name == "init":
+        if name in INIT_TWINS:
             continue
         mounts = secret_mounts(spec)
         if name not in SECRET_DIRS:
@@ -730,13 +855,26 @@ def test_init_mounts_secrets_read_write_and_others_read_only_subpaths():
                 for m in mounts] == [(f"/secrets/{own}", True, own)], name
 
 
+# Groups a container adds that are no secret group (M4 slice S9): the terminal reads the
+# installed Claude Code through claude-install's own group, 7401 (volume-owners: claude-code
+# 7401 7401 0750). Task 4.5 (slice S10, lane 5's approvals): the terminal reads the 0640
+# decisions through the home app's 7108 (approval-decisions 7108 7108 0750, read-only), and
+# since Marc's ruling of 2026-11-20 the judge's model choice through the same group
+# (bphome-data's judge/ 7108:7108 0750, by subpath, read-only, JUDGE_CHOICE_MOUNT), and
+# bphome reads the requests through bp's 7400 (approval-requests 7400 7400 0750, read-only).
+# No other container adds one, besides a /work reader's work group (WORK_READERS:
+# docs-portal's 7300, Task 2.10).
+READ_GROUPS = {"workspace": {"7401", "7108"}, "bphome": {"7400"}}
+
+
 def test_secret_groups_reach_only_their_owner_and_init():
     groups = dict(read_table("secret-groups"))
     cfg = base()
-    init_groups = set(services(cfg)["init"].get("group_add") or [])
-    assert init_groups == set(groups.values())
+    for twin in INIT_TWINS:
+        init_groups = set(services(cfg)[twin].get("group_add") or [])
+        assert init_groups == set(groups.values()), twin
     for name, spec in services(cfg).items():
-        if name == "init":
+        if name in INIT_TWINS:
             continue
         added = set(spec.get("group_add") or [])
         primary = spec["user"].split(":")[1]
@@ -745,7 +883,8 @@ def test_secret_groups_reach_only_their_owner_and_init():
         # (volume-owners: 7400:7300 0750, Task 2.10), and through nothing else.
         if name in WORK_READERS and primary != WORK_OWNER[1]:
             want.add(WORK_OWNER[1])
-        assert added == want, name
+        assert added - READ_GROUPS.get(name, set()) == want, name
+        assert not READ_GROUPS.get(name, set()) & set(groups.values()), name
         assert primary not in set(groups.values()), name
 
 
@@ -787,7 +926,13 @@ def test_secrets_table_covers_every_secret_group():
     derived = read_table("derived-secrets")
     assert all(len(r) == 2 and r[0] in groups for r in derived), derived
     assert not {tuple(r) for r in derived} & {tuple(r) for r in rows}, "derived and generated"
-    written = {r[0] for r in rows} | {r[2] for r in shared} | {r[0] for r in derived}
+    # Task 4.5: a secrets directory with no secret in it yet (the terminal's) is made by
+    # init's 12-secret-dirs.sh from the secret-dirs table, one service per line.
+    dirs = read_table("secret-dirs")
+    assert all(len(r) == 1 and r[0] in groups for r in dirs), dirs
+    assert len({r[0] for r in dirs}) == len(dirs), "duplicate line in secret-dirs"
+    written = {r[0] for r in rows} | {r[2] for r in shared} | {r[0] for r in derived} | {
+        r[0] for r in dirs}
     assert written == groups
     assert set(SECRET_DIRS.values()) <= groups
 
@@ -802,18 +947,22 @@ def test_bphome_holds_only_its_credentials():
     which the Memory panel presents on the dashboard's three GET routes (5 copies; the
     derived token is still one). Task 3.2 (Milestone 3 spec 2.3): and one generated secret
     of its own, the session key, which is copied to nobody. Milestone 3, slice S1: only
-    bphome's container has the group; front, Caddy, holds no secret at all."""
+    bphome's container has the group; front, Caddy, holds no secret at all. Task 3.4: plus
+    the copy of docs-portal's token, which its /auth/docs-portal answer gives Caddy for the
+    request relayed to the portal (6 copies)."""
     assert [r for r in read_table("secrets") if r[0] == "bphome"] == [["bphome", "session-key"]]
     assert [r for r in read_table("shared-secrets") if r[0] == "bphome"] == []
     assert not [r for r in read_table("shared-secrets") if "session-key" in r]
     assert sorted(tuple(r) for r in read_table("shared-secrets") if r[2] == "bphome") == [
+        ("docs-portal", "token", "bphome"),
         ("memory-dashboard", "read-token", "bphome"), ("metrics-engine", "api-token", "bphome"),
         ("postgres", "bp-health", "bphome"), ("project-state", "token", "bphome"),
         ("valkey", "health", "bphome")]
     assert [tuple(r) for r in read_table("derived-secrets") if r[0] == "bphome"] == [
         ("bphome", "qdrant-token")]
     assert dict(read_table("secret-groups"))["bphome"] == "7005"
-    assert services(base())["bphome"]["group_add"] == ["7005"]
+    # Its one secret group, 7005, and bp's 7400 (Task 4.5: the approval requests, READ_GROUPS).
+    assert services(base())["bphome"]["group_add"] == ["7005", "7400"]
     front = services(base())["front"]
     assert not front.get("group_add") and secret_mounts(front) == []
 
@@ -846,12 +995,12 @@ def test_runtime_security_holds_its_two_secrets_and_no_copy():
 
 def test_the_exporter_token_is_generated_once_and_copied_to_bphome():
     """Plan Revision 6, call 8 for Task 1.8: init generates the token in the exporter's
-    own directory; the shared-secrets table copies it to bphome's; -workspace mounts
-    only its own directory with its own group."""
+    own directory; the shared-secrets table copies it to bphome's; project-state (the
+    exporter's container since M4 slice S8) mounts only its own directory with its own group."""
     assert ["project-state", "token"] in read_table("secrets")
     assert ["project-state", "token", "bphome"] in read_table("shared-secrets")
     assert dict(read_table("secret-groups"))["project-state"] == "7006"
-    spec = services(base())["workspace"]
+    spec = services(base())["project-state"]
     assert spec["group_add"] == ["7006"] and spec["user"] == "7300:7300"
     assert [v["target"] for v in secret_mounts(spec)] == ["/secrets/project-state"]
 
@@ -1015,14 +1164,17 @@ def test_no_target_token_is_copied_to_event_router():
         assert "event-router" not in REACH[target], target
 
 
-def test_docs_portal_token_is_its_own_and_reaches_no_other_container():
+def test_docs_portal_token_is_its_own_and_reaches_only_bphome():
     """Task 2.10: init generates docs-portal's token in its own directory (group 7015);
-    docs-portal's container (plan Revision 8) mounts only that directory, read-only. Nothing
-    copies it: no other container calls docs-portal in this build, and the home app's
-    Documentation light reads its check through docs-portal's own gateway."""
+    docs-portal's container (plan Revision 8) mounts only that directory, read-only, and
+    stays the token's owner. Task 3.4 (docs/trust.md, option 1 through the front door): one
+    copy, to bphome's own directory (shared-secrets, group 7005), which the home app's
+    /auth/docs-portal answer gives Caddy; front holds none (tests/unit/test_front_door_trust.py
+    pins the rest of the wiring). No other container holds it."""
     assert [r for r in read_table("secrets") if r[0] == "docs-portal"] == [["docs-portal", "token"]]
     assert dict(read_table("secret-groups"))["docs-portal"] == "7015"
-    assert [r for r in read_table("shared-secrets") if "docs-portal" in (r[0], r[2])] == []
+    assert [r for r in read_table("shared-secrets") if "docs-portal" in (r[0], r[2])] == [
+        ["docs-portal", "token", "bphome"]]
     spec = services(base())["docs-portal"]
     assert spec["user"] == "7105:7105"
     # Its token's group, and the work group for reading /work (WORK_OWNER), nothing else.
@@ -1068,7 +1220,7 @@ def test_compliance_data_is_its_own_volume():
             if vol.get("source") == "compliance-data":
                 users[name] = (vol["target"], bool(vol.get("read_only")))
     assert users == {"compliance": ("/data/compliance", False),
-                     "init": ("/mnt/volumes/compliance-data", True)}
+                     **{n: ("/mnt/volumes/compliance-data", True) for n in INIT_TWINS}}
     owners = {r[0]: tuple(r[1:]) for r in read_table("volume-owners")}
     assert owners["compliance-data"] == ("7104", "7104", "0750")
     assert ["/mnt/volumes/compliance-data"] in read_table("volume-mounts")
@@ -1236,7 +1388,8 @@ LOOPBACK_PORTS = {"event-router": 8085, "a2a-gateway": 8100, "runtime-security":
 # panel's numbers, M11), and Caddy routes none of their paths, so front left their lists
 # with the home app (the merge of Milestone 3, 2026-11-18).
 # ollama-relay (M10, its own container since the same merge): memory and memory-dashboard,
-# which call Ollama through it, and bphome, which reads its health for the light.
+# which call Ollama through it, and bphome, which reads its health for the light; since Task
+# 4.3 workspace, whose validation-gate judge calls Ollama through it (spec M4, N15 a).
 # egress (Task 4.10): the terminal and the Claude Code installer (spec M4, Task 4.10), and
 # bphome first: its light reads the gateway's :8099, which the same list guards, and bphome
 # already has its own route out on edge (Task 3.3), so the relay gives it nothing new. front
@@ -1247,21 +1400,26 @@ REACH = {"event-router": ["front", "bphome", "a2a-gateway", "metrics-engine"],
          "metrics-engine": ["front", "bphome"], "compliance": ["front", "bphome"],
          "docs-portal": ["front", "bphome"], "memory": ["bphome"],
          "memory-dashboard": ["bphome"], "bphome": ["front"],
-         "ollama-relay": ["bphome", "memory", "memory-dashboard"],
+         "ollama-relay": ["bphome", "memory", "memory-dashboard", "workspace"],
          "egress": ["bphome", "workspace", "claude-install"]}
 # The networks of a service container when they are not internal alone: the home app also
-# asks the exporter on work and, since Task 3.3, the user's Ollama through edge. The Ollama
-# relay (M10) reaches the user's Ollama through edge, and nothing on work; egress is the
-# workspace's way out (Task 4.10).
-SERVICE_NETWORKS = {"bphome": {"edge", "internal", "work"}, "ollama-relay": {"edge", "internal"},
+# asks the exporter (project-state) on work and, since Task 3.3, the user's Ollama through edge,
+# and since slice S9 the terminal's light on agent. The Ollama relay (M10) reaches the user's
+# Ollama through edge, and nothing on work, and is on agent for the terminal's judge (Task
+# 4.3); egress is the workspace's way out (Task 4.10).
+SERVICE_NETWORKS = {"bphome": {"edge", "internal", "work", "agent"},
+                    "ollama-relay": {"edge", "internal", "agent"},
                     "egress": {"edge", "install", "agent"}}
 # The one service container that holds no secret and keeps no state, so it mounts nothing
 # at all (the merge of Milestone 3): the Ollama relay reads no credential and sends none.
 MOUNTS_NOTHING = {"ollama-relay"}
 # Service containers that hold no credential and so mount no secrets directory (Task 4.10).
 CREDENTIAL_FREE = {"egress"}
-# One-shots that share a uid by design (Revision 7): both are the init image as 7000.
-SHARED_UID = {"init", "firststart"}
+# The uids containers share by design: the init image's three one-shots as 7000 (init,
+# pre-init and firststart; Revision 7 and Task 8.1), and the home app's with judge-dir (Marc's
+# ruling (6), 2026-11-20: the owner of bphome-data's root makes its judge/ as itself, so no
+# chown step and no capability).
+SHARED_UIDS = ({"init", "pre-init", "firststart"}, {"bphome", "judge-dir"})
 
 
 def table_of(path: Path) -> dict[str, str]:
@@ -1320,6 +1478,14 @@ def test_one_service_per_container():
             for vol in spec.get("volumes") or []:
                 if vol.get("source") == "state":
                     assert name == "bphome", (name, vol)
+                elif vol.get("source") == "approval-decisions":
+                    # Task 5.2: the home app writes the governance decisions.
+                    assert name == "bphome" and vol["target"] == "/data/approvals/decisions" \
+                        and not vol.get("read_only"), (name, vol)
+                elif vol.get("source") == "approval-requests":
+                    # Task 4.5: the home app reads bp's requests, read-only.
+                    assert name == "bphome" and vol["target"] == "/data/approvals/requests" \
+                        and vol.get("read_only") is True, (name, vol)
                 elif vol.get("source") == "work" and name in WORK_READERS:
                     # docs-portal's DOCS_ROOT (Task 2.10): the work volume, read-only, whole.
                     assert (vol["target"], vol.get("read_only"), vol.get("volume")) == \
@@ -1350,7 +1516,7 @@ def test_service_uids_are_distinct_and_match_the_image_table():
             continue
         uids.setdefault(spec["user"].split(":")[0], []).append(name)
     for uid, holders in uids.items():
-        assert len(holders) == 1 or set(holders) == SHARED_UID, (uid, holders)
+        assert len(holders) == 1 or set(holders) in SHARED_UIDS, (uid, holders)
     gids = {gid for _, gid in read_table("secret-groups")}
     assert not gids & set(SERVICE_UIDS.values()) and not gids & set(ONESHOT_UIDS.values())
     assert not gids & set(uids), gids & set(uids)
@@ -1392,7 +1558,9 @@ def test_qdrant_writable_tmpfs_carry_its_user():
 def test_init_mounts_every_volume_and_only_secrets_writable():
     cfg = base()
     mounts = {v["source"]: v for v in services(cfg)["init"]["volumes"] if v["type"] == "volume"}
-    assert set(mounts) == set(cfg["volumes"])
+    # Task 8.2, review finding 3: every volume but the backups volume. init runs as 7000, the
+    # owner of every archive, on every start, so it must not mount it; doctor checks it.
+    assert set(mounts) == set(cfg["volumes"]) - {"backups"}
     for name, vol in mounts.items():
         assert bool(vol.get("read_only")) is (name != "secrets"), name
 
@@ -1404,25 +1572,197 @@ def test_volume_mounts_file_matches_init():
     assert set(listed) == targets
 
 
+# Task 8.2 (bp backup, bp restore): the one-writer rule below is unchanged for every service.
+# The rows here are its only exceptions, one per service, each a one-shot behind the
+# compose profile "tools" (never started by `docker compose up`) with the one volume it may
+# write besides that volume's own service, and why. A service that is not in this table, or
+# a row whose service is not profile-gated, still breaks the rule; a row nothing uses fails
+# too. The backups volume has no service of its own: only rows of this table write it.
+TOOLS_PROFILE = "tools"
+# Task 8.1: the profile of the upgrade command, whose one-shots back the data up before
+# firststart migrates it. Its rows below are exceptions on the same terms: profile-gated
+# one-shots, never started by a plain `docker compose up`.
+UPGRADE_PROFILE = "upgrade"
+EXCEPTION_PROFILES = ([TOOLS_PROFILE], [UPGRADE_PROFILE])
+# The tools' group (volume-owners: backups 7000 7020 2770); only tools carry it.
+BACKUP_GID = "7020"
+_PART = "writes its part of a backup into the backups volume, as the uid that owns the data"
+_MARK = ("reads its part of a restore from the backups volume and writes its mark there (the "
+         "volume it restores is its own row)")
+VOLUME_WRITER_EXCEPTIONS: dict[str, list[tuple[str, str]]] = {
+    # bp restore: the only containers besides a volume's own service that write it, each as
+    # that volume's own uid, and only after every target was found fresh.
+    "restore-init": [("secrets", "bp restore puts /secrets back before init and the stores "
+                                 "first start (the stores read their secrets at initdb)"),
+                     ("backups", _MARK)],
+    "restore-event-router": [("event-router-data", "bp restore puts the router's database "
+                                                   "and archives back, as uid 7100"),
+                             ("backups", _MARK)],
+    "restore-bphome": [("bphome-data", "bp restore puts the home app's data back, as uid 7108"),
+                       ("backups", _MARK)],
+    "restore-workspace": [("work", "bp restore puts the user's projects back, as /work's "
+                                   "owner 7400"),
+                          ("backups", _MARK)],
+    "restore-metrics-engine": [("metrics-engine-data", "bp restore puts metrics-engine's SQLite store back, as uid 7103"),
+                       ("backups", _MARK)],
+    "restore-runtime-security": [("runtime-security-data", "bp restore puts runtime-security's databases and reports back, as uid 7102"),
+                       ("backups", _MARK)],
+    "restore-compliance": [("compliance-data", "bp restore puts bpcd's ledger, keys and documents back, as uid 7104"),
+                       ("backups", _MARK)],
+    "restore-memory": [("memory-data", "bp restore puts the proof engine's database and key pair back, as uid 7500"),
+                       ("backups", _MARK)],
+    # The backups volume: the archives and, during a run, the parts.
+    "backup-begin": [("backups", "opens a backup run: clears a killed run's leftovers")],
+    "backup-init": [("backups", _PART)],
+    "backup-postgres": [("backups", _PART)],
+    "backup-qdrant": [("backups", _PART)],
+    "backup-event-router": [("backups", _PART)],
+    "backup-bphome": [("backups", _PART)],
+    "backup-workspace": [("backups", _PART)],
+    "backup-metrics-engine": [("backups", _PART)],
+    "backup-runtime-security": [("backups", _PART)],
+    "backup-compliance": [("backups", _PART)],
+    "backup-memory": [("backups", _PART)],
+    "backup": [("backups", "writes the archive from the parts and removes them")],
+    "restore-begin": [("backups", "unpacks the checked archive into the backups volume")],
+    "restore-postgres": [("backups", _MARK)],
+    "restore-qdrant": [("backups", _MARK)],
+    "restore": [("backups", "marks phase one of a restore complete"),
+                ("state", "records a restore of older data in /state/restored (Task 8.1, "
+                          "review 1, finding 3: Go back), as uid 7000, the volume's owner")],
+    "restore-stores-postgres": [("backups", "marks each database it has loaded")],
+    "restore-stores-qdrant": [("backups", "marks each collection it has loaded")],
+    "restore-stores": [("backups", "removes the unpacked parts when the restore is complete"),
+                       ("state", "records that restore as loaded, as uid 7000")],
+    # Task 8.1, review 2, finding 1: firststart's block for the restore's second phase
+    # (`init stores-for-restore`), which waits for pre-init where firststart waits for init.
+    "restore-store-steps": [("state", "first start's markers and log for the restore's second "
+                                      "phase, and the version of a restore of this version, "
+                                      "as uid 7000, the state volume's owner")],
+    "archive": [("backups", "bp archive put stores an archive the owner copies in")],
+    # Task 8.1, the profile upgrade: the same exporters, in front of firststart.
+    "pre-upgrade-begin": [("backups", "opens the pre-upgrade run, or one with nothing to do")],
+    "pre-upgrade-init": [("backups", _PART)],
+    "pre-upgrade-postgres": [("backups", _PART)],
+    "pre-upgrade-qdrant": [("backups", _PART)],
+    "pre-upgrade-event-router": [("backups", _PART)],
+    "pre-upgrade-bphome": [("backups", _PART)],
+    "pre-upgrade-workspace": [("backups", _PART)],
+    "pre-upgrade-metrics-engine": [("backups", _PART)],
+    "pre-upgrade-runtime-security": [("backups", _PART)],
+    "pre-upgrade-compliance": [("backups", _PART)],
+    "pre-upgrade-memory": [("backups", _PART)],
+    "pre-upgrade": [("backups", "writes pre-upgrade-<old>.tar.zst from the parts"),
+                    ("state", "records /state/pre-upgrade/<old>, the backup firststart needs "
+                              "before it migrates; as uid 7000, the state volume's owner")],
+}
+# Volumes with no long-running writer: the backups volume (tools only).
+NO_SERVICE_WRITER = {"backups"}
+# A volume's second writer outside the profiles: the one-shot that runs as its owner (Marc's
+# ruling (6), 2026-11-20: judge-dir makes bphome-data's judge/ on an older volume).
+OWNER_ONE_SHOTS = {"bphome-data": "judge-dir"}
+# Volumes whose one writer runs as the owner's uid but not its gid: /work, which the terminal's
+# user bp writes (M4 slice S9) and whose group is the exporter's (test_volume_owners_match_each_
+# writer, WORK_OWNER).
+WRITER_UID_ONLY = {"work"}
+
+
+def tools() -> dict:
+    """The model with the tools profile enabled: every service, the one-shots of bp
+    backup, bp restore and bp doctor included."""
+    return config("compose.yaml", COMPOSE_PROFILES=TOOLS_PROFILE)
+
+
+def upgrading() -> dict:
+    """The model of the upgrade command (Task 8.1): the stack and the profile upgrade."""
+    return config("compose.yaml", COMPOSE_PROFILES=UPGRADE_PROFILE)
+
+
+def profiled() -> dict:
+    """Every service of compose.yaml: both profiles enabled."""
+    return config("compose.yaml", COMPOSE_PROFILES=f"{TOOLS_PROFILE},{UPGRADE_PROFILE}")
+
+
+def volume_writer_violations(cfg: dict, raw: dict | None = None) -> list[str]:
+    """One writer per volume: the service whose uid:gid volume-owners names. The only
+    other writers are the rows of VOLUME_WRITER_EXCEPTIONS, each profile-gated and a
+    one-shot. Holds on any model (default profile or tools)."""
+    out = []
+    owners = {vol: (uid, gid, mode) for vol, uid, gid, mode in read_table("volume-owners")}
+    for vol in sorted(cfg.get("volumes") or {}):
+        if vol not in owners:
+            out.append(f"{vol}: no row in volume-owners")
+            continue
+        uid, gid, _mode = owners[vol]
+        writers = [n for n, sp in services(cfg).items()
+                   if any(v.get("source") == vol and not v.get("read_only")
+                          for v in sp.get("volumes") or [])]
+        # pre-init is init's block with another command (init_twin_violations pins it):
+        # one writer with init, not a second one.
+        writers = [n for n in writers if not (n == "pre-init" and "init" in writers)]
+        # judge-dir (Marc's ruling (6), 2026-11-20) makes bphome-data's judge/ at every start,
+        # as the volume's owner: a second writer by design, a one-shot of the default profile.
+        co = OWNER_ONE_SHOTS.get(vol)
+        if co in writers:
+            spec = services(cfg)[co]
+            if spec.get("user") != f"{uid}:{gid}" or spec.get("restart") != "no":
+                out.append(f"{co} writes {vol} but is not a one-shot as its owner {uid}:{gid}")
+            writers = [n for n in writers if n != co]
+        regular = []
+        for name in writers:
+            spec = services(cfg)[name]
+            if vol in [v for v, _why in VOLUME_WRITER_EXCEPTIONS.get(name, [])]:
+                if spec.get("profiles") not in EXCEPTION_PROFILES:
+                    out.append(f"{name} writes {vol} as an exception but is not behind the "
+                               f"{TOOLS_PROFILE} or the {UPGRADE_PROFILE} profile")
+                if spec.get("restart") != "no":
+                    out.append(f"{name} writes {vol} as an exception but is not a one-shot")
+            else:
+                regular.append(name)
+        if vol in NO_SERVICE_WRITER:
+            if regular:
+                out.append(f"{vol} is written by {regular}; no service may write it")
+        elif len(regular) != 1:
+            out.append(f"{vol} has {len(regular)} writers besides the named exceptions: "
+                       f"{regular}")
+        elif vol in WRITER_UID_ONLY:
+            if services(cfg)[regular[0]]["user"].split(":")[0] != uid:
+                out.append(f"{vol}: its writer {regular[0]} is not uid {uid}")
+        elif services(cfg)[regular[0]]["user"] != f"{uid}:{gid}":
+            out.append(f"{vol}: its writer {regular[0]} is not {uid}:{gid}")
+    return out
+
+
 def test_volume_owners_match_each_writer():
     cfg = base()
     rows = read_table("volume-owners")
     assert all(len(r) == 4 for r in rows), rows
     owners = {vol: (uid, gid, mode) for vol, uid, gid, mode in rows}
-    assert set(owners) == set(cfg["volumes"])
+    # Task 8.2, review finding 3: no service `up` starts mounts the backups volume, so
+    # compose leaves it out of this model; the tools profile's model has it.
+    assert set(owners) == set(cfg["volumes"]) | {"backups"} == set(tools()["volumes"])
     for vol, (uid, gid, mode) in owners.items():
-        assert re.fullmatch(r"0[0-7]{3}", mode), (vol, mode)
+        if vol == "backups":
+            # Task 8.2: the one root with a setgid bit, so that every part a tool writes
+            # there, whichever uid it runs as, carries the tools' group.
+            assert (uid, gid, mode) == ("7000", BACKUP_GID, "2770")
+        else:
+            assert re.fullmatch(r"0[0-7]{3}", mode), (vol, mode)
         assert int(mode, 8) & 0o007 == 0, f"{vol} is world-accessible"
         writers = [n for n, s in services(cfg).items()
                    if any(v.get("source") == vol and not v.get("read_only")
                           for v in s.get("volumes") or [])]
+        # pre-init writes the secrets volume as init's twin (init_twin_violations).
+        writers = [n for n in writers if not (n == "pre-init" and "init" in writers)]
         if vol == "work":
-            # No service writes /work in this build; its owner is the terminal's user bp
-            # (Milestone 4), and its group is the exporter's (0750); docs-portal reads it
-            # through that group (Task 2.10).
-            assert writers == [], (vol, writers)
+            # The terminal's user bp writes /work (M4 slice S9) and owns its root; its group is
+            # the exporter's (0750), so the writer's uid is the owner's and each reader reads
+            # through the group: the exporter as its own gid, docs-portal (Task 2.10) as an
+            # added one.
+            assert writers == ["workspace"], (vol, writers)
             assert (uid, gid, mode) == WORK_OWNER
-            readers = [n for n, s in services(cfg).items() if n != "init"
+            assert services(cfg)["workspace"]["user"].split(":")[0] == uid
+            readers = [n for n, s in services(cfg).items() if n not in (*INIT_TWINS, "workspace")
                        and any(v.get("source") == vol for v in s.get("volumes") or [])]
             assert set(readers) == set(WORK_READERS), readers
             # Each reader has the volume's group: the exporter as its own gid, docs-portal
@@ -1431,26 +1771,69 @@ def test_volume_owners_match_each_writer():
                 spec = services(cfg)[r]
                 assert gid in {spec["user"].split(":")[1], *(spec.get("group_add") or [])}, r
             continue
+        if vol == "bphome-data":
+            # The home app, and since Marc's ruling (6) of 2026-11-20 judge-dir, the one-shot
+            # that makes judge/ on an older volume: both as the volume's owner.
+            assert sorted(writers) == ["bphome", "judge-dir"], (vol, writers)
+            for w in writers:
+                assert services(cfg)[w]["user"] == f"{uid}:{gid}", (vol, w)
+            continue
+        if vol == "backups":
+            # Without the tools profile nothing writes it and nothing mounts it, init
+            # included (review finding 3).
+            assert writers == [], (vol, writers)
+            assert [n for n, s in services(cfg).items()
+                    if any(v.get("source") == vol for v in s.get("volumes") or [])] == []
+            continue
         assert len(writers) == 1, (vol, writers)
         assert services(cfg)[writers[0]]["user"] == f"{uid}:{gid}", (vol, writers[0])
     assert owners["postgres-data"][2] == "0700", "initdb needs PGDATA at 0700"
-    # Task 4.1: the installer owns the binary's volume; the terminal (S9) will read it through
+    # The same rule as violations, on every model: with the tools profile, the upgrade
+    # profile (Task 8.1) or both, the only extra writers are the named rows, and every row
+    # is in use.
+    every = profiled()
+    for model in (cfg, tools(), upgrading(), every):
+        assert volume_writer_violations(model) == []
+    used = {(n, v.get("source")) for n, sp in services(every).items()
+            for v in sp.get("volumes") or [] if not v.get("read_only")}
+    for name, rows_ in VOLUME_WRITER_EXCEPTIONS.items():
+        assert name in services(every) and name not in services(cfg), name
+        for vol, why in rows_:
+            assert (name, vol) in used, f"the exception {name} -> {vol} is not in use"
+            assert why.strip(), (name, vol)
+        # An excepted writer of a service's volume runs as that volume's own uid:gid.
+        for vol, _why in rows_:
+            if vol != "backups":
+                assert services(every)[name]["user"] == ":".join(owners[vol][:2]), name
+    # Task 4.1: the installer owns the binary's volume; the terminal (S9) reads it through
     # group 7401 and can write none of it. 0750, not the spec's 0755: no volume root is
     # world-accessible (the rule above).
     assert owners["claude-code"] == ("7401", "7401", "0750")
+    # S9: the terminal's own two, bp's alone.
+    assert owners["claude-config"] == owners["workspace-home"] == ("7400", "7400", "0700")
+    # Task 5.2 and Task 4.5, lane 5's CORRECTION: no setgid bit, no mixed owner; each reader
+    # gets the writer's group through group_add (READ_GROUPS).
+    assert owners["approval-decisions"] == ("7108", "7108", "0750")
+    assert owners["approval-requests"] == ("7400", "7400", "0750")
 
 
-def test_claude_code_volume_has_one_writer_and_no_other_reader_yet():
+def test_claude_code_volume_has_one_writer_and_one_reader():
     """Task 4.1: claude-install writes /opt/claude-code; init mounts it read-only for the volume
-    check; no other container mounts it in this slice (the terminal, slice S9, will mount it
-    read-only). Both images pre-create the mount point with the volume's owner, so a fresh
-    volume gets 7401:7401 0750 whichever of them mounts it first."""
+    check, and so does pre-init, its twin (Task 8.1: the same mounts); since slice S9 the
+    terminal mounts it read-only too and reads it through claude-install's group, 7401, its one
+    added group; nobody else mounts it. Both images pre-create the mount point with the
+    volume's owner, so a fresh volume gets 7401:7401 0750 whichever of them mounts it first."""
     for cfg in (base(), merged()):
         users = {n: (v["target"], bool(v.get("read_only")))
                  for n, s in services(cfg).items() for v in s.get("volumes") or []
                  if v.get("source") == "claude-code"}
         assert users == {"claude-install": ("/opt/claude-code", False),
-                         "init": ("/mnt/volumes/claude-code", True)}
+                         "workspace": ("/opt/claude-code", True),
+                         "init": ("/mnt/volumes/claude-code", True),
+                         "pre-init": ("/mnt/volumes/claude-code", True)}
+        assert "7401" in services(cfg)["workspace"]["group_add"]
+        assert services(cfg)["workspace"]["group_add"] == WORKSPACE_GROUPS
+        assert services(cfg)["claude-install"]["user"] == "7401:7401"
     dockerfile = (REPO_ROOT / "images" / "workspace" / "Dockerfile").read_text()
     assert re.search(r"install -d -o 7401 -g 7401 -m 0750 /opt/claude-code", dockerfile)
 
@@ -1486,7 +1869,7 @@ def test_state_volume_has_one_writer_and_the_init_image_owns_it():
                  for n, s in services(cfg).items() for v in s.get("volumes") or []
                  if v.get("source") == "state"}
         assert users == {"firststart": ("/state", False, None),
-                         "init": ("/mnt/volumes/state", True, None),
+                         **{n: ("/mnt/volumes/state", True, None) for n in INIT_TWINS},
                          "bphome": ("/state/firststart", True, "firststart")}
     assert ["state", "7000", "7000", "0700"] in read_table("volume-owners")
     dockerfile = (REPO_ROOT / "images" / "init" / "Dockerfile").read_text()
@@ -1503,6 +1886,323 @@ def test_state_volume_has_one_writer_and_the_init_image_owns_it():
         < dockerfile.index("\nUSER 7000:7000\n")
 
 
+UPGRADE_CHAIN = {"pre-upgrade-begin", "pre-upgrade"}
+
+
+def test_first_start_waits_for_the_pre_upgrade_backup_only_by_choice():
+    """Task 8.1: firststart depends on pre-upgrade, the end of the backup taken before an
+    upgrade, as an optional dependency: compose waits for it when the upgrade command
+    names the profile and leaves it out of a plain `up` (a required dependency on a
+    profiled service makes that `up` an invalid project). firststart does not trust the
+    order: it refuses older data without the backup's record (tests/unit/test_migrations.py).
+    No other service of `up` waits for a one-shot of the profile."""
+    for cfg in (base(), merged(), upgrading()):
+        dep = services(cfg)["firststart"]["depends_on"]["pre-upgrade"]
+        assert dep == {"condition": "service_completed_successfully", "required": False}
+    up_names = set(services(base()))
+    assert not {n for n in up_names if n.startswith("pre-upgrade")}
+    profiled_names = set(services(upgrading())) - up_names
+    assert profiled_names >= UPGRADE_CHAIN
+    for name, spec in services(upgrading()).items():
+        if name in profiled_names:
+            continue
+        # Review 1, finding 1: init waits for the backup too, optionally, as firststart does.
+        if name in ("firststart", "init"):
+            dep = spec["depends_on"]["pre-upgrade"]
+            assert dep == {"condition": DONE, "required": False}, name
+            assert set(spec["depends_on"]) & profiled_names == {"pre-upgrade"}, name
+            continue
+        assert not set(spec.get("depends_on") or {}) & profiled_names, name
+    for name in profiled_names:
+        spec = services(upgrading())[name]
+        assert spec["profiles"] == [UPGRADE_PROFILE] and spec["restart"] == "no", name
+    # The chain: pre-init, then pre-upgrade-begin, then each exporter, then pre-upgrade, and
+    # only then init (review 1, finding 1).
+    assert services(upgrading())["pre-upgrade-begin"]["depends_on"] == {
+        "pre-init": {"condition": DONE, "required": True}}
+    exporters = profiled_names - UPGRADE_CHAIN
+    assert set(services(upgrading())["pre-upgrade"]["depends_on"]) == exporters
+    for name in exporters:
+        assert services(upgrading())[name]["depends_on"]["pre-upgrade-begin"]["condition"] == DONE
+
+
+def init_twin_violations(cfg: dict, raw: dict | None = None) -> list[str]:
+    """pre-init (Task 8.1, review 1, finding 1) is init's own block (x-init-base): the same
+    image, user, groups, network, tmpfs, mounts and hardening. Only these differ: init alone
+    carries the build and waits for pre-init (and the backup before an upgrade); pre-init has
+    its own name, the one argument early, and waits for nothing."""
+    out = []
+    spec = services(cfg)
+    if "pre-init" not in spec:
+        return ["there is no pre-init"]
+    init, twin = spec["init"], spec["pre-init"]
+    own = {"build", "container_name", "command", "depends_on"}
+    for key in sorted((set(init) | set(twin)) - own):
+        if key == "keys":
+            continue
+        if init.get(key) != twin.get(key):
+            out.append(f"pre-init's {key} is not init's: {twin.get(key)!r} != {init.get(key)!r}")
+    if twin.get("command") != ["early"] or init.get("command"):
+        out.append(f"pre-init runs {twin.get('command')!r} and init {init.get('command')!r}")
+    if "build" in twin or twin.get("depends_on"):
+        out.append("pre-init has a build or a dependency of its own")
+    if set(init.get("depends_on") or {}) != {"pre-init", "pre-upgrade"}:
+        out.append(f"init waits for {sorted(init.get('depends_on') or {})}")
+    return out
+
+
+def test_pre_init_is_init_s_block_with_the_argument_early():
+    for cfg in (base(), merged(), upgrading(), profiled(),
+                config("compose.yaml", env_file=None, **own_digest_env())):
+        assert init_twin_violations(cfg) == []
+        assert services(cfg)["pre-init"]["container_name"].endswith("-pre-init")
+
+
+# Review 1, finding 1: what may start on older data before its backup, and why. Everything
+# else that mounts a volume waits, directly or through other services, for init, which on
+# older data runs no step and exits 8 until that backup is recorded and current.
+BEFORE_THE_GATE = {
+    "pre-init": "runs no step on older data (bin/init, `init early`)",
+    "init": "the gate itself: it decides before any of its steps",
+    "postgres": "the backup before an upgrade dumps it, so it must be running (pg_dump)",
+    "qdrant": "the backup before an upgrade snapshots it through its API",
+}
+
+
+def _waits_for_init(spec: dict[str, dict], name: str, seen: frozenset = frozenset()) -> bool:
+    deps = spec[name].get("depends_on") or {}
+    if deps.get("init", {}).get("condition") == DONE and deps["init"].get("required", True):
+        return True
+    return any(_waits_for_init(spec, d, seen | {name}) for d in deps
+               if d in spec and d not in seen and deps[d].get("required", True))
+
+
+def test_nothing_that_mounts_a_volume_starts_on_older_data_before_its_backup():
+    """Every service of `up`, with and without the profile upgrade, that mounts a volume
+    waits (with required dependencies only) for init to complete, except BEFORE_THE_GATE
+    and the profile's own one-shots, which must run before init and write only the backups
+    volume and the record in /state (VOLUME_WRITER_EXCEPTIONS)."""
+    for cfg in (base(), merged(), upgrading()):
+        spec = services(cfg)
+        profiled_names = {n for n, sp in spec.items() if sp.get("profiles")}
+        for name, sp in spec.items():
+            if not any(v.get("type") == "volume" for v in sp.get("volumes") or []):
+                continue
+            if name in BEFORE_THE_GATE:
+                assert not _waits_for_init(spec, name), name
+                continue
+            if name in profiled_names:
+                assert sp["profiles"] == [UPGRADE_PROFILE], name
+                assert not _waits_for_init(spec, name), f"{name} waits for init: a cycle"
+                for v in sp.get("volumes") or []:
+                    if not v.get("read_only"):
+                        assert v["source"] in {"backups", "state"}, (name, v["source"])
+                continue
+            assert _waits_for_init(spec, name), f"{name} can start before init's gate"
+    # The stores that start early mount only their own data and their own secrets.
+    for store in ("postgres", "qdrant"):
+        assert {v["source"] for v in services(base())[store]["volumes"]} == {
+            f"{store}-data", "secrets"}
+
+
+# Review 2 of Task 8.1, finding 1: init refuses (exit 8) a restore of older data whose stores
+# are still loading (tests/unit/test_migrations.py). The restore's second phase must then not
+# wait for init, and every service that may not start on such data must.
+RESTORE_PHASE_TWO = "restore-stores"
+RESTORE_STORE_STEPS = "restore-store-steps"
+
+
+def _required_chain(spec: dict[str, dict], name: str) -> set[str]:
+    """``name`` and everything it waits for, through required dependencies."""
+    chain, todo = set(), [name]
+    while todo:
+        n = todo.pop()
+        if n in chain or n not in spec:
+            continue
+        chain.add(n)
+        deps = spec[n].get("depends_on") or {}
+        todo += [d for d, c in deps.items() if c.get("required", True)]
+    return chain
+
+
+# The one part of the backups volume restore-store-steps mounts (bpbackup.restore.OPEN_ID).
+STORE_STEPS_BACKUPS = {"type": "volume", "source": "backups", "target": "/restore-id",
+                       "read_only": True, "volume": {"subpath": ".restore/restore_id"}}
+
+
+def store_steps_backups_violations(spec: dict) -> list[str]:
+    """restore-store-steps mounts exactly one part of the backups volume: the folder of
+    the open restore's id, read-only, by subpath; no other mount of that volume, and no
+    other way in (a bind of a host path, an option that widens it)."""
+    mounts = [v for v in spec.get("volumes") or [] if v.get("source") == "backups"
+              or v.get("type") != "volume"]
+    if mounts != [STORE_STEPS_BACKUPS]:
+        return [f"{RESTORE_STORE_STEPS} mounts of the backups volume {mounts!r}, not "
+                f"{STORE_STEPS_BACKUPS!r} alone"]
+    return []
+
+
+def restore_chain_violations(cfg: dict) -> list[str]:
+    """On the tools profile's model: the restore's second phase reaches pre-init, the two
+    stores and restore-store-steps, and neither init nor anything that waits for it;
+    restore-store-steps is firststart's block (only its name, profile, command and
+    dependencies differ); every other service of `up`, firststart included, waits for init,
+    but a CREDENTIAL_FREE one that mounts no volume (egress)."""
+    spec = services(cfg)
+    out = []
+    chain = _required_chain(spec, RESTORE_PHASE_TWO)
+    for name in sorted(chain):
+        if name == "init" or _waits_for_init(spec, name):
+            out.append(f"{name}, in the restore's second phase, waits for init")
+    for need in ("pre-init", "postgres", "qdrant", RESTORE_STORE_STEPS):
+        if need not in chain:
+            out.append(f"the restore's second phase does not start {need}")
+    twin, first = spec.get(RESTORE_STORE_STEPS), spec["firststart"]
+    if twin is None:
+        return out + [f"there is no {RESTORE_STORE_STEPS}"]
+    own = {"container_name", "command", "depends_on", "profiles", "volumes"}
+    for key in sorted((set(twin) | set(first)) - own):
+        if twin.get(key) != first.get(key):
+            out.append(f"{RESTORE_STORE_STEPS}'s {key} is not firststart's")
+    # Its mounts are firststart's and, of the backups volume, the folder of the open
+    # restore's id alone, read-only, by subpath (review round 1 of the follow-ups, finding
+    # 2; round 2, the High finding: never the whole volume, whose archives and unpacked
+    # secrets are 7000's own).
+    if [v for v in twin.get("volumes") or [] if v.get("source") != "backups"] \
+            != first.get("volumes"):
+        out.append(f"{RESTORE_STORE_STEPS} mounts {twin.get('volumes')!r}")
+    out += store_steps_backups_violations(twin)
+    if twin.get("command") != ["stores-for-restore"] or first.get("command") != ["stores"]:
+        out.append(f"{RESTORE_STORE_STEPS} runs {twin.get('command')!r}")
+    if twin.get("profiles") != [TOOLS_PROFILE]:
+        out.append(f"{RESTORE_STORE_STEPS} is not behind the profile {TOOLS_PROFILE}")
+    if {d: c["condition"] for d, c in (twin.get("depends_on") or {}).items()} != {
+            "pre-init": DONE, "postgres": HEALTHY, "qdrant": HEALTHY}:
+        out.append(f"{RESTORE_STORE_STEPS} waits for {sorted(twin.get('depends_on') or {})}")
+    for name, sp in spec.items():
+        if sp.get("profiles") or name in BEFORE_THE_GATE:
+            continue
+        # egress (Task 4.10, merged from main) holds no credential and mounts no volume, so
+        # it touches no data and waits for nothing (DEPENDS); only while both hold.
+        if name in CREDENTIAL_FREE and not sp.get("volumes"):
+            continue
+        if not _waits_for_init(spec, name):
+            out.append(f"{name} can start while init refuses a restore that is loading")
+    return out
+
+
+RESTORE_CHAIN_MUTANTS = [
+    # restore-stores-postgres waits for firststart, which waits for init, again.
+    ("postgres-load-waits-for-firststart",
+     "      restore-store-steps:\n        condition: service_completed_successfully\n\n"
+     "  # Qdrant's snapshots",
+     "      firststart:\n        condition: service_completed_successfully\n\n"
+     "  # Qdrant's snapshots"),
+    # restore-store-steps waits for init.
+    ("store-steps-wait-for-init",
+     "subpath: .restore/restore_id}}\n    depends_on:\n      <<: *after-pre-init\n",
+     "subpath: .restore/restore_id}}\n    depends_on:\n      <<: *after-init\n"),
+    # restore-store-steps runs the plain store steps (which would migrate older data).
+    ("store-steps-run-stores", 'command: ["stores-for-restore"]', 'command: ["stores"]'),
+    # restore-store-steps gains a group firststart does not have.
+    ("store-steps-gain-a-group",
+     "    command: [\"stores-for-restore\"]\n",
+     "    command: [\"stores-for-restore\"]\n    group_add: [\"7020\"]\n"),
+    # restore-store-steps writes the backups volume.
+    ("store-steps-write-the-id",
+     "target: /restore-id, read_only: true, volume:",
+     "target: /restore-id, volume:"),
+    # Review round 2 of the follow-ups, the High finding: the whole backups volume.
+    ("store-steps-mount-the-backups",
+     "target: /restore-id, read_only: true, volume: {subpath: .restore/restore_id}}",
+     "target: /backups, read_only: true}"),
+    ("store-steps-mount-all-of-restore",
+     "volume: {subpath: .restore/restore_id}}",
+     "volume: {subpath: .restore}}"),
+    ("store-steps-mount-a-second-part",
+     "volume: {subpath: .restore/restore_id}}\n",
+     "volume: {subpath: .restore/restore_id}}\n"
+     "      - {type: volume, source: backups, target: /backups, read_only: true}\n"),
+    # A long-running service waits for pre-init, not init.
+    ("valkey-waits-for-pre-init",
+     "    depends_on:\n      <<: *after-init\n    healthcheck:\n      <<: *health\n"
+     "      # An authenticated PING",
+     "    depends_on:\n      <<: *after-pre-init\n    healthcheck:\n      <<: *health\n"
+     "      # An authenticated PING"),
+]
+
+
+def test_the_restore_s_second_phase_does_not_wait_for_init_and_the_services_do():
+    assert restore_chain_violations(tools()) == []
+    assert restore_chain_violations(profiled()) == []
+    # firststart waits for init, as before, on every model.
+    for cfg in (base(), merged(), upgrading()):
+        assert services(cfg)["firststart"]["depends_on"]["init"] == {
+            "condition": DONE, "required": True}
+        assert RESTORE_STORE_STEPS not in services(cfg)
+
+
+@pytest.mark.parametrize("old, new", [m[1:] for m in RESTORE_CHAIN_MUTANTS],
+                         ids=[m[0] for m in RESTORE_CHAIN_MUTANTS])
+def test_the_restore_chain_rule_kills_its_mutants(tmp_path, old, new):
+    text = (REPO_ROOT / "compose.yaml").read_text()
+    assert text.count(old) == 1, f"mutation anchor not unique in compose.yaml: {old!r}"
+    mutated = tmp_path / "compose.yaml"
+    mutated.write_text(text.replace(old, new))
+    assert restore_chain_violations(config(str(mutated), COMPOSE_PROFILES=TOOLS_PROFILE)) != []
+
+
+# Review 2 of Task 8.1, finding 2: init's gate and bp upgrade begin take the record's
+# fingerprint from the same volumes, mounted at the same place, as the same user.
+def test_the_fingerprint_s_volumes_are_mounted_where_init_mounts_them():
+    sys.path.insert(0, str(REPO_ROOT / "images" / "init" / "rootfs" / "opt" / "bp" / "lib"))
+    sys.dont_write_bytecode = True
+    from bpbackup import table as bp_table, upgrade as bp_upgrade
+    rows = bp_table.load(str(REPO_ROOT / "images" / "init" / "rootfs" / "opt" / "bp" / "etc"
+                             / "backup-table"))
+    covered = bp_upgrade.covered_volumes(rows)
+    assert set(covered) == {
+        r.target for r in rows if r.kind in ("files", "sqlite") and r.target != "secrets"}
+    assert set(covered) == {"event-router-data", "bphome-data", "work", "metrics-engine-data",
+                            "runtime-security-data", "compliance-data", "memory-data"}
+    cfg = upgrading()
+    begin, init = services(cfg)["pre-upgrade-begin"], services(cfg)["init"]
+    assert begin["user"].split(":")[0] == init["user"].split(":")[0] == "7000"
+    for name in covered:
+        for spec in (begin, init):
+            assert [(v["target"], v.get("read_only")) for v in spec["volumes"]
+                    if v["source"] == name] == [(f"/mnt/volumes/{name}", True)], name
+    assert {v["source"] for v in begin["volumes"]} == {
+        "backups", "state", *covered}
+    # The same view: init's added groups own no covered volume, and neither does 7000.
+    owners = {vol: (uid, gid) for vol, uid, gid, _mode in read_table("volume-owners")}
+    for name in covered:
+        uid, gid = owners[name]
+        assert "7000" not in (uid, gid), name
+        assert gid not in (init.get("group_add") or []), name
+        assert gid not in (begin.get("group_add") or []), name
+
+
+def test_the_upgrade_profile_reads_and_records_in_the_state_volume_as_its_owner():
+    """Task 8.1: pre-upgrade-begin reads /state/version, read-only; pre-upgrade writes the
+    record of its backup into /state/pre-upgrade, as uid 7000, the volume's owner (a named
+    exception). Everything else about the state volume is as `up` has it."""
+    cfg = upgrading()
+    assert state_mount_violations(cfg) == []
+    users = {n: (v["target"], bool(v.get("read_only")))
+             for n, s in services(cfg).items() for v in s.get("volumes") or []
+             if v.get("source") == "state"}
+    assert users == {"firststart": ("/state", False), "init": ("/mnt/volumes/state", True),
+                     "pre-init": ("/mnt/volumes/state", True),
+                     "bphome": ("/state/firststart", True), "pre-upgrade-begin": ("/state", True),
+                     "pre-upgrade": ("/state", False)}
+    commands = {"pre-upgrade-begin": ["upgrade", "begin"], "pre-upgrade": ["upgrade", "backup"]}
+    for name, command in commands.items():
+        assert services(cfg)[name]["user"] == "7000:7000"
+        assert services(cfg)[name]["command"] == command
+        assert services(cfg)[name]["entrypoint"] == ["/opt/bp/bin/bp"]
+
+
 def relay_mount_violations(cfg: dict, raw: dict | None = None) -> list[str]:
     """The Ollama relay (the merge of Milestone 3) holds no secret and keeps no state, so any
     mount on its container, a secrets directory included, is a violation."""
@@ -1513,11 +2213,18 @@ def relay_mount_violations(cfg: dict, raw: dict | None = None) -> list[str]:
 
 def bphome_data_violations(cfg: dict, raw: dict | None = None) -> list[str]:
     """bphome-data (Task 3.1; Milestone 3 spec 2.3): the home app's data, the admin record
-    first of all. bphome is its one writer, at /data/bphome; init mounts it read-only for the
-    volume check; no other service mounts it at all, and nobody mounts a part of it."""
+    first of all. bphome is its one writer, at /data/bphome; init, and pre-init, its twin,
+    mount it read-only for the volume check; since Marc's ruling of 2026-11-20 the terminal
+    mounts its judge/ alone, read-only, by subpath (JUDGE_CHOICE_MOUNT); since his ruling (6)
+    the same day judge-dir mounts it read-write at init's mount point of it, to make judge/
+    (judge_dir_violations pins the rest); no other service mounts it at all, and nobody mounts
+    another part of it."""
     out = []
     want = {"bphome": ("/data/bphome", False, None),
-            "init": ("/mnt/volumes/bphome-data", True, None)}
+            "init": ("/mnt/volumes/bphome-data", True, None),
+            "judge-dir": ("/mnt/volumes/bphome-data", False, None),
+            "pre-init": ("/mnt/volumes/bphome-data", True, None),
+            "workspace": JUDGE_CHOICE_MOUNT[2:]}
     got = {name: (v.get("target"), bool(v.get("read_only")), (v.get("volume") or {}).get("subpath"))
            for name, spec in services(cfg).items() for v in spec.get("volumes") or []
            if v.get("source") == "bphome-data"}
@@ -1528,6 +2235,45 @@ def bphome_data_violations(cfg: dict, raw: dict | None = None) -> list[str]:
                                     for v in spec.get("volumes") or []):
             out.append(f"{name} mounts something at /data/bphome")
     return out
+
+
+# The terminal's one view of the home app's data (Marc's ruling, 2026-11-20): the user's choice
+# of validation-gate's judge model, bphome-data's judge/ (7108:7108 0750; made by the init
+# image), read-only, at the path bp-claude-seed reads (CHOICE_DIR).
+JUDGE_CHOICE_MOUNT = ("volume", "bphome-data", "/data/setup/judge", True, "judge")
+JUDGE_CHOICE_PREMADE = ("RUN mkdir /mnt/volumes/bphome-data/judge && chown 7108:7108 "
+                        "/mnt/volumes/bphome-data/judge \\\n && chmod 0750 "
+                        "/mnt/volumes/bphome-data/judge\n")
+
+
+def judge_choice_violations(cfg: dict, raw: dict | None = None) -> list[str]:
+    """workspace mounts bphome-data exactly once: judge/ by subpath, read-only, at
+    /data/setup/judge. A second mount of the volume, the whole volume, another subpath, another
+    path or a writable mount is a violation."""
+    spec = services(cfg).get("workspace") or {}
+    mounts = [(v.get("type"), v.get("source"), v.get("target"), bool(v.get("read_only")),
+               (v.get("volume") or {}).get("subpath")) for v in spec.get("volumes") or []
+              if v.get("source") == "bphome-data"]
+    if mounts != [JUDGE_CHOICE_MOUNT]:
+        return [f"workspace mounts bphome-data as {mounts}, expected [{JUDGE_CHOICE_MOUNT}]"]
+    return []
+
+
+def test_the_terminal_reads_only_the_judge_choice_of_the_home_app_s_data():
+    """The one bphome-data mount in workspace is judge/, read-only, by subpath; the init image
+    makes that directory with the home app's owner, 0750 (bp reads it through 7108 and cannot
+    write it), after the table's mount points, as it makes state's marker directory; the path is
+    the one bp-claude-seed reads, and the uid the one it requires."""
+    for cfg in (base(), merged(), config("compose.yaml", env_file=None, **own_digest_env())):
+        assert judge_choice_violations(cfg) == []
+        assert "7108" in services(cfg)["workspace"]["group_add"]
+        assert services(cfg)["bphome"]["user"] == "7108:7108"
+    dockerfile = (REPO_ROOT / "images" / "init" / "Dockerfile").read_text()
+    assert JUDGE_CHOICE_PREMADE in dockerfile, "the init image does not make bphome-data's judge/"
+    assert dockerfile.index("volume-owners creates") < dockerfile.index(JUDGE_CHOICE_PREMADE) \
+        < dockerfile.index("\nUSER 7000:7000\n")
+    seed = (WS_ROOTFS / "opt" / "bp" / "libexec" / "bp-claude-seed").read_text()
+    assert f'CHOICE_DIR = "{JUDGE_CHOICE_MOUNT[2]}"' in seed and "CHOICE_UID = 7108" in seed
 
 
 def test_bphome_data_has_one_writer_and_both_images_premake_it():
@@ -1547,6 +2293,77 @@ def test_bphome_data_has_one_writer_and_both_images_premake_it():
             "/data/bphome\n") in dockerfile
     store = (REPO_ROOT / "home" / "bphome" / "store.py").read_text()
     assert 'DATA_DIR = "/data/bphome"' in store and "environ" not in store
+
+
+# judge-dir (Task 4.3 follow-up; Marc's ruling (6), 2026-11-20, FINAL): the owner one-shot that
+# makes bphome-data's judge/ on a volume made before the judge's choice existed.
+JUDGE_DIR_MOUNT = ("volume", "bphome-data", "/mnt/volumes/bphome-data", False, None)
+JUDGE_DIR_KEYS = {"image", "container_name", "restart", "entrypoint", "command", "user",
+                  "network_mode", "volumes", "depends_on", "read_only", "cap_drop",
+                  "security_opt", "pull_policy"}
+
+
+def judge_dir_violations(cfg: dict, raw: dict | None = None) -> list[str]:
+    """judge-dir runs the init image's /opt/bp/bin/judge-dir once, as 7108:7108, cap_drop ALL,
+    no-new-privileges, a read-only root, network none, with bphome-data its one mount, read-write,
+    and nothing else (no environment, secret, group, tmpfs or other key); it waits for init alone
+    and the terminal waits for it to complete. Outside the home app it is the one read-write
+    mount of bphome-data, and init still mounts every volume but secrets read-only."""
+    out = []
+    every = services(cfg)
+    spec = every.get("judge-dir")
+    if spec is None:
+        return ["there is no judge-dir service"]
+    extra = sorted(k for k in spec if k not in JUDGE_DIR_KEYS and spec[k] not in (None, [], {}))
+    if extra:
+        out.append(f"judge-dir sets {extra}")
+    init = every.get("init") or {}
+    if spec.get("image") != init.get("image") or "build" in spec:
+        out.append(f"judge-dir runs {spec.get('image')}, not the init image without a build key")
+    for key, want in (("user", "7108:7108"), ("cap_drop", ["ALL"]),
+                      ("security_opt", ["no-new-privileges:true"]), ("read_only", True),
+                      ("network_mode", "none"), ("restart", "no"),
+                      ("entrypoint", ["/opt/bp/bin/judge-dir"]), ("command", None)):
+        if spec.get(key) != want:
+            out.append(f"judge-dir {key} is {spec.get(key)!r}, expected {want!r}")
+    if spec.get("networks"):
+        out.append(f"judge-dir joins {sorted(spec['networks'])}")
+    mounts = [(v.get("type"), v.get("source"), v.get("target"), bool(v.get("read_only")),
+               (v.get("volume") or {}).get("subpath")) for v in spec.get("volumes") or []]
+    if mounts != [JUDGE_DIR_MOUNT]:
+        out.append(f"judge-dir mounts {mounts}, expected [{JUDGE_DIR_MOUNT}]")
+    deps = {s: d.get("condition") for s, d in (spec.get("depends_on") or {}).items()}
+    if deps != {"init": DONE}:
+        out.append(f"judge-dir waits for {deps}")
+    ws = (every.get("workspace") or {}).get("depends_on") or {}
+    if (ws.get("judge-dir") or {}).get("condition") != DONE:
+        out.append(f"workspace waits for judge-dir as {ws.get('judge-dir')}")
+    writers = sorted(name for name, s in every.items() for v in s.get("volumes") or []
+                     if v.get("source") == "bphome-data" and not v.get("read_only"))
+    if writers != ["bphome", "judge-dir"]:
+        out.append(f"bphome-data is mounted read-write by {writers}")
+    for v in init.get("volumes") or []:
+        if v.get("source") != "secrets" and not v.get("read_only"):
+            out.append(f"init mounts {v.get('source')} read-write")
+    return out
+
+
+def test_judge_dir_is_the_owner_one_shot_that_makes_judge():
+    """Marc's ruling (6): judge_dir_violations on the shipped stack, the test stack and a release
+    configuration; the init image ships the program, executable, and its constants are the
+    ones compose relies on (compose sets no environment for it)."""
+    for cfg in (base(), merged(), config("compose.yaml", env_file=None, **own_digest_env())):
+        assert judge_dir_violations(cfg) == []
+    program = REPO_ROOT / "images" / "init" / "rootfs" / "opt" / "bp" / "bin" / "judge-dir"
+    assert os.access(program, os.X_OK)
+    text = program.read_text()
+    assert text.startswith("#!/bin/sh\n")
+    for line in ("DATA=${BP_BPHOME_DATA_DIR:-/mnt/volumes/bphome-data}\n",
+                 "OWNER=${BP_JUDGE_UID:-7108}\n", "GROUP=${BP_JUDGE_GID:-7108}\n",
+                 "umask 027\n"):
+        assert line in text, line
+    assert JUDGE_DIR_MOUNT[2] == "/mnt/volumes/bphome-data"
+    assert [JUDGE_DIR_MOUNT[2]] in read_table("volume-mounts")
 
 
 def test_firststart_holds_exactly_the_four_copies():
@@ -1622,7 +2439,7 @@ def test_memory_dashboard_holds_its_own_secrets_and_only_read_credentials():
 def test_memory_dashboard_s_compose_block_sets_only_the_gateway_and_no_volume():
     """Task 2.2, M8: compose sets only the gateway's three settings (every endpoint the
     dashboard uses is a constant of its launcher, owner ruling), and the dashboard writes no
-    file (memory v1.1.20 reads its config and logs to stderr), so it has no volume but its
+    file (memory v1.1.22 reads its config and logs to stderr), so it has no volume but its
     secrets."""
     spec = services(base())["memory-dashboard"]
     # Its caller is the home app (the light, and the Memory panel's read token), in bphome's
@@ -1677,10 +2494,17 @@ DONE, HEALTHY = "service_completed_successfully", "service_healthy"
 # a store or a store step's output. Every row is pinned exactly, so a component task adds its
 # own row (step B, call 10 d).
 DEPENDS = {
-    "init": {},
-    "firststart": {"init": DONE, "postgres": HEALTHY, "qdrant": HEALTHY},
-    "postgres": {"init": DONE},
-    "qdrant": {"init": DONE},
+    # Task 8.1, review 1, finding 1: init waits for pre-init and, as an optional dependency,
+    # for the backup before an upgrade; it runs no step on older data without that backup.
+    # pre-init waits for nothing, and the two stores wait for it, so that the backup can
+    # read them while init waits.
+    "init": {"pre-init": DONE, "pre-upgrade": DONE},
+    "pre-init": {},
+    # Task 8.1: and the pre-upgrade backup, an optional dependency (only the profile upgrade
+    # has the service; test_first_start_waits_for_the_pre_upgrade_backup_only_by_choice).
+    "firststart": {"init": DONE, "postgres": HEALTHY, "qdrant": HEALTHY, "pre-upgrade": DONE},
+    "postgres": {"pre-init": DONE},
+    "qdrant": {"pre-init": DONE},
     "valkey": {"init": DONE},
     # SQLite on its own volume, nothing else at start.
     "event-router": {"init": DONE},
@@ -1711,7 +2535,7 @@ DEPENDS = {
                          "memory-setup": DONE},
     # The exporter needs nothing but its token; the home app does not wait for it (the band
     # says so while it is down).
-    "workspace": {"init": DONE},
+    "project-state": {"init": DONE},
     # The home app (Milestone 3, slice S1) waits for init alone (Task 3.1, spec 2.2 "Early
     # start"): it answers while first start runs, to show its progress on /setup, and its own
     # gate keeps every other page closed until first start and setup are done. It waits for
@@ -1724,8 +2548,15 @@ DEPENDS = {
     # Task 4.10: no volume, no secret, nothing init writes; it waits for nothing.
     "egress": {},
     # Task 4.1: init first (it gives the empty claude-code volume its owner), and egress
-    # healthy (its one way out). Nothing waits for it in this slice.
+    # healthy (its one way out). The terminal waits for it (slice S9).
     "claude-install": {"init": DONE, "egress": HEALTHY},
+    # Task 4.4 (slice S9): init (the volumes' owners) and the installed Claude Code. It waits
+    # for no service it reaches: egress may be down, and the light says so. Since Marc's
+    # ruling (6) of 2026-11-20 judge-dir too, which reaches nothing (network none): judge/ is
+    # then in bphome-data for the terminal's subpath mount.
+    "workspace": {"init": DONE, "claude-install": DONE, "judge-dir": DONE},
+    # Marc's ruling (6): after init (the volume check), and nothing else; not the home app.
+    "judge-dir": {"init": DONE},
 }
 
 
@@ -1737,6 +2568,7 @@ def test_dependencies():
             assert {s: d["condition"] for s, d in deps.items()} == DEPENDS[name], name
     cfg = base()
     assert services(cfg)["init"]["restart"] == "no"
+    assert services(cfg)["pre-init"]["restart"] == "no"
     assert services(cfg)["firststart"]["restart"] == "no"
     assert services(cfg)["memory-setup"]["restart"] == "no"
     assert services(cfg)["claude-install"]["restart"] == "no"
@@ -1825,8 +2657,29 @@ def test_no_env_file_is_read_by_default():
 
 
 def test_dev_env_names_exactly_the_three_local_dev_images():
+    # Task 8.2 (decision 10): and one variable that is not an image, the version a
+    # development build of every own image carries (the build argument BP_VERSION).
     assert parse_env_file(REPO_ROOT / DEV_ENV) == {
-        var: OWN_IMAGE.format(role=role, tag=DEV_TAG) for role, var in OWN_IMAGE_VARS.items()}
+        **{var: OWN_IMAGE.format(role=role, tag=DEV_TAG) for role, var in OWN_IMAGE_VARS.items()},
+        "BP_VERSION": "0.0.0-dev"}
+
+
+def test_every_own_image_is_built_with_the_one_version():
+    """Task 8.2 (decision 10): each own image's build takes exactly one argument,
+    BP_VERSION, from the one variable; dev.env gives it for a local build, and a build
+    without it fails in the Dockerfile (an empty value is never a default version)."""
+    dev = config("compose.yaml", env_file=DEV_ENV)
+    bare = config("compose.yaml", env_file=None, **own_digest_env())
+    for role, builder in ROLE_BUILDER.items():
+        assert services(dev)[builder]["build"]["args"] == {"BP_VERSION": "0.0.0-dev"}, role
+        assert services(bare)[builder]["build"]["args"] == {"BP_VERSION": ""}, role
+        dockerfile = (REPO_ROOT / "images" / role / "Dockerfile").read_text()
+        assert dockerfile.count("\nARG BP_VERSION\n") == 1, role
+        assert "> /opt/bp/etc/version" in dockerfile, role
+        assert 'echo "BP_VERSION must be x.y.z or x.y.z-tag' in dockerfile, role
+    text = (REPO_ROOT / "compose.yaml").read_text()
+    assert text.count("BP_VERSION: ${BP_VERSION:-}") == 1
+    assert text.count("args: *build-args") == len(ROLE_BUILDER)
 
 
 def test_dev_checkout_uses_the_local_dev_tag_and_build_contexts():
@@ -1859,7 +2712,7 @@ def test_each_role_image_is_built_by_one_container_and_shared_by_the_rest():
                 assert ("build" in spec) is (name == ROLE_BUILDER[role]), (role, name)
         own = {n for c in roles.values() for n in c}
         assert own == set(services(cfg)) - STORES, own
-    assert set(role_containers(base())["init"]) == {"init", "firststart"}
+    assert set(role_containers(base())["init"]) == {"init", "pre-init", "firststart", "judge-dir"}
     assert set(role_containers(base())["python-services"]) == {"event-router", "a2a-gateway",
                                                                 "runtime-security",
                                                                 "metrics-engine", "compliance",
@@ -1867,7 +2720,8 @@ def test_each_role_image_is_built_by_one_container_and_shared_by_the_rest():
                                                                 "bphome", "ollama-relay",
                                                                 "egress"}
     assert set(role_containers(base())["node-services"]) == {"memory", "memory-setup"}
-    assert set(role_containers(base())["workspace"]) == {"workspace", "claude-install"}
+    assert set(role_containers(base())["workspace"]) == {"project-state", "claude-install",
+                                                         "workspace"}
 
 
 def test_the_workspace_image_takes_the_gateway_from_python_services():
@@ -1878,7 +2732,7 @@ def test_the_workspace_image_takes_the_gateway_from_python_services():
     -python-services does: the marketplace and the six plugins for the seed, and governance for
     its venv (docs/m4-test-rules.md). No other context."""
     for cfg in (base(), config("compose.yaml", env_file=None, **own_digest_env())):
-        contexts = services(cfg)["workspace"]["build"]["additional_contexts"]
+        contexts = services(cfg)["project-state"]["build"]["additional_contexts"]
         assert {k: Path(v) for k, v in contexts.items()} == {
             "bpbuild": REPO_ROOT / "build",
             "bpgateway": REPO_ROOT / "images" / "python-services" / "rootfs",
@@ -2077,10 +2931,16 @@ def test_scripts_take_secrets_only_from_their_own_files():
 # memory-data (Task 2.2, M4): the proof engine's database and key pair, memory its one writer.
 # compliance-data (Task 2.3): bpcd's ledger, keys and documents.
 # bphome-data (Task 3.1, Milestone 3 spec 2.3): the home app's data, the admin record.
+# backups (Task 8.2): the archives of bp backup; mounted by the tools profile's one-shots.
 # claude-code (Task 4.1, M4 slice S3): the installed Claude Code, written by claude-install only.
+# claude-config and workspace-home (M4 slice S9): the terminal's Claude Code configuration and
+# bp's home.
+# approval-decisions (Task 5.2): the governance decisions the home app writes.
+# approval-requests (Task 4.5): the governance hook's requests, written by bp in workspace.
 VOLUMES = {"secrets", "postgres-data", "qdrant-data", "valkey-data", "event-router-data",
            "metrics-engine-data", "memory-data", "work", "state", "runtime-security-data",
-           "compliance-data", "bphome-data", "claude-code"}
+           "compliance-data", "bphome-data", "backups", "claude-code", "claude-config", "workspace-home",
+           "approval-decisions", "approval-requests"}
 
 
 def volume_violations(cfg: dict, raw: dict) -> list[str]:
@@ -2136,8 +2996,20 @@ def state_mount_violations(cfg: dict, raw: dict | None = None) -> list[str]:
             if v.get("source") != "state":
                 continue
             got = (v.get("target"), bool(v.get("read_only")), (v.get("volume") or {}).get("subpath"))
+            # Task 8.1, the profile upgrade: pre-upgrade-begin reads the data's version, and
+            # pre-upgrade records the backup it made (VOLUME_WRITER_EXCEPTIONS); review 1,
+            # finding 3: a restore of older data checks the state volume is fresh
+            # (restore-begin) and records the data's version there (restore, restore-stores).
             want = {"firststart": ("/state", False, None),
-                    "init": ("/mnt/volumes/state", True, None)}.get(
+                    "init": ("/mnt/volumes/state", True, None),
+                    "pre-init": ("/mnt/volumes/state", True, None),
+                    "pre-upgrade-begin": ("/state", True, None),
+                    "pre-upgrade": ("/state", False, None),
+                    "restore-begin": ("/state", True, None),
+                    "restore": ("/state", False, None),
+                    "restore-stores": ("/state", False, None),
+                    # Review 2, finding 1: firststart's block, for the restore.
+                    "restore-store-steps": ("/state", False, None)}.get(
                         name, ("/state/firststart", True, "firststart"))
             if got != want:
                 out.append(f"{name} mounts state as {got}, expected {want}")
@@ -2156,13 +3028,365 @@ def test_bphome_mounts_only_the_first_start_markers_read_only():
                  (v.get("volume") or {}).get("subpath")) for v in bphome["volumes"]] == [
             ("secrets", "/secrets/bphome", True, "bphome"),
             ("state", "/state/firststart", True, "firststart"),
-            ("bphome-data", "/data/bphome", False, None)]
-        assert bphome["group_add"] == ["7005"]
+            ("bphome-data", "/data/bphome", False, None),
+            # Task 5.2: the governance decisions, written here only (bphome/approvals.py).
+            ("approval-decisions", "/data/approvals/decisions", False, None),
+            # Task 4.5: bp's approval requests, read through bp's group 7400 (READ_GROUPS).
+            ("approval-requests", "/data/approvals/requests", True, None)]
+        assert bphome["group_add"] == ["7005", "7400"]
         assert not services(cfg)["front"].get("volumes")
         assert state_mount_violations(cfg) == []
 
 
+# --- the terminal (Task 4.4, M4 slice S9) ---------------------------------------------
+
+# The gateway's three settings, the whole environment: HOME, CLAUDE_CONFIG_DIR, PATH, TERM,
+# LANG and SHELL are constants of the run script, so nothing in compose chooses a host, a port,
+# a URL, an interpreter or a script the terminal uses (owner ruling: no variable chooses where
+# a credential goes; the sign-in is Claude Code's own file in claude-config).
+WORKSPACE_ENV = {"BP_SERVICE": "workspace", "BP_GATEWAY_FORWARD": "8180:7681",
+                 "BP_GATEWAY_ALLOW": "front,bphome"}
+WORKSPACE_MOUNTS = [
+    ("volume", "work", "/work", False, None),
+    ("volume", "claude-code", "/opt/claude-code", True, None),
+    ("volume", "claude-config", "/data/claude", False, None),
+    ("volume", "workspace-home", "/home/bp", False, None),
+    # Task 4.5 (M4 slice S10): its one secrets directory, read-only by subpath (spec M4 open
+    # call N13, option a), and lane 5's two approval volumes, the workspace side: the
+    # requests read-write, the decisions read-only (CORRECTION section of lane 5's interface).
+    ("volume", "secrets", "/secrets/workspace", True, "workspace"),
+    ("volume", "approval-requests", "/data/approvals/requests", False, None),
+    ("volume", "approval-decisions", "/data/approvals/decisions", True, None),
+    # Marc's ruling (2026-11-20): the user's choice of the judge's model, bphome-data's judge/.
+    ("volume", "bphome-data", "/data/setup/judge", True, "judge")]
+# bp's groups beside its own 7400 (Task 4.5): claude-install's 7401 (the installed Claude Code,
+# S9), the home app's 7108 (the 0640 decisions, read-only) and its own secret group 7014.
+WORKSPACE_GROUPS = ["7401", "7108", "7014"]
+WORKSPACE_SECRET_GID = "7014"
+WORKSPACE_DEPENDS = {"init": DONE, "claude-install": DONE, "judge-dir": DONE}
+TERMINAL_VOLUMES = {"claude-config": "/data/claude", "workspace-home": "/home/bp"}
+
+
+def workspace_violations(cfg: dict) -> list[str]:
+    """The terminal's container: the -workspace image without a build key, as bp (7400:7400)
+    with claude-install's group 7401, the home app's 7108 and its own secret group 7014 (Task
+    4.5), the gateway's three settings and no other variable (none of them a secret's), agent
+    only, exactly its eight volumes (one secrets directory, its own, read-only), Docker's init
+    and a plain /tmp, the image's entrypoint (the gateway) and check, and nothing that could
+    move a name, an address or what runs (no host entry, resolver, alias, port, command or
+    entrypoint). It waits for init and claude-install."""
+    spec = services(cfg).get("workspace")
+    if spec is None:
+        return ["there is no workspace service"]
+    out = []
+    image = (services(cfg).get("project-state") or {}).get("image")
+    if spec.get("image") != image or "build" in spec:
+        out.append("workspace does not run the -workspace image without a build key")
+    if spec.get("user") != "7400:7400":
+        out.append(f"workspace runs as {spec.get('user')}")
+    if spec.get("group_add") != WORKSPACE_GROUPS:
+        out.append(f"workspace has groups {spec.get('group_add')}")
+    if (spec.get("environment") or {}) != WORKSPACE_ENV:
+        out.append(f"workspace environment is {sorted(spec.get('environment') or {})}")
+    for key in spec.get("environment") or {}:
+        if SECRETISH.search(key):
+            out.append(f"workspace has a secret variable {key}")
+    nets = spec.get("networks") or {}
+    if set(nets) != {"agent"} or spec.get("network_mode"):
+        out.append(f"workspace joins {sorted(nets)}")
+    for net, opts in nets.items():
+        if opts:
+            out.append(f"workspace sets {sorted(opts)} on {net}")
+    mounts = [(v.get("type"), v.get("source"), v.get("target"), bool(v.get("read_only")),
+               (v.get("volume") or {}).get("subpath")) for v in spec.get("volumes") or []]
+    if mounts != WORKSPACE_MOUNTS:
+        out.append(f"workspace mounts {mounts}")
+    if spec.get("tmpfs") != ["/tmp"]:
+        out.append(f"workspace tmpfs is {spec.get('tmpfs')}")
+    if spec.get("init") is not True:
+        out.append("workspace has no init: true (the gateway would be PID 1)")
+    if spec.get("restart") != "unless-stopped":
+        out.append(f"workspace restart is {spec.get('restart')!r}")
+    health = spec.get("healthcheck") or {}
+    if health.get("test") != ["CMD", "/opt/bp/bin/healthcheck"] or health.get("disable"):
+        out.append(f"workspace health check is {health}")
+    for key in ("entrypoint", "command", "extra_hosts", "dns", "dns_search", "dns_opt",
+                "configs", "secrets", "env_file", "ports", "expose", "sysctls", "devices",
+                "cap_add", "labels", "working_dir", "domainname", "hostname", "links",
+                "external_links", "privileged", "pid", "ipc", "shm_size", "stdin_open", "tty"):
+        if spec.get(key):
+            out.append(f"workspace sets {key}")
+    deps = {s: d.get("condition") for s, d in (spec.get("depends_on") or {}).items()}
+    if deps != WORKSPACE_DEPENDS:
+        out.append(f"workspace waits for {deps}")
+    for key, want in (("read_only", True), ("cap_drop", ["ALL"]),
+                      ("security_opt", ["no-new-privileges:true"])):
+        if spec.get(key) != want:
+            out.append(f"workspace {key} is {spec.get(key)}")
+    return out
+
+
+def terminal_volume_violations(cfg: dict, raw: dict | None = None) -> list[str]:
+    """claude-config and workspace-home: workspace is the one container that mounts each, read-
+    write at its path; init mounts each whole, read-only, for the volume check, and so does
+    pre-init, its twin (Task 8.1); nobody else mounts either, nor anything at /data/claude or
+    /home/bp."""
+    out = []
+    for vol, path in TERMINAL_VOLUMES.items():
+        want = {"workspace": (path, False, None),
+                **{n: (f"/mnt/volumes/{vol}", True, None) for n in INIT_TWINS}}
+        got = {name: (v.get("target"), bool(v.get("read_only")),
+                      (v.get("volume") or {}).get("subpath"))
+               for name, spec in services(cfg).items() for v in spec.get("volumes") or []
+               if v.get("source") == vol}
+        if got != want:
+            out.append(f"{vol} is mounted as {got}, expected {want}")
+        for name, spec in services(cfg).items():
+            if name != "workspace" and any(str(v.get("target", "")).startswith(path)
+                                           for v in spec.get("volumes") or []):
+                out.append(f"{name} mounts something at {path}")
+    return out
+
+
+def test_the_terminal_runs_under_the_gateway_as_bp_with_constant_destinations():
+    """Spec M4, section 2 table: workspace, uid 7400, one child under stack-gateway, network
+    agent; since Task 4.5 its one secret mount is its own directory, read-only.
+    workspace_violations on the shipped stack, the test stack and a release configuration; and
+    the image ships the service the gateway starts."""
+    for cfg in (base(), merged(), config("compose.yaml", env_file=None, **own_digest_env())):
+        assert workspace_violations(cfg) == []
+        assert terminal_volume_violations(cfg) == []
+        assert [(m["target"], m.get("read_only"), m["volume"]["subpath"])
+                for m in secret_mounts(services(cfg)["workspace"])] == [
+            ("/secrets/workspace", True, "workspace")]
+    service = WS_ROOTFS / "opt" / "bp" / "services" / "workspace"
+    for name in ("run", "data/check"):
+        assert os.access(service / name, os.X_OK), name
+    assert (service / "data" / "probe").is_file()
+    # The relay's target is ttyd's constant listener, on loopback, in the run script.
+    port = WORKSPACE_ENV["BP_GATEWAY_FORWARD"].split(":")[1]
+    run = (service / "run").read_text()
+    assert f"-i 127.0.0.1 -p {port} " in run and "0.0.0.0" not in run
+    assert services(merged())["workspace"]["pull_policy"] == "never"
+
+
+def test_the_terminal_volumes_are_bp_s_alone_and_init_premakes_them():
+    """S9: claude-config (CLAUDE_CONFIG_DIR, with the sign-in) and workspace-home (bp's home):
+    7400:7400 0700 in volume-owners, made at init's mount points by the init image (the table),
+    which mounts each first. The -workspace image makes /home/bp (bp's home) but not
+    /data/claude (container suite m38-s44: an image entry named claude fails the layer test,
+    and a fresh volume took the image directory's owner instead of init's)."""
+    for vol in TERMINAL_VOLUMES:
+        assert [vol, "7400", "7400", "0700"] in read_table("volume-owners")
+        assert [f"/mnt/volumes/{vol}"] in read_table("volume-mounts")
+    dockerfile = (REPO_ROOT / "images" / "workspace" / "Dockerfile").read_text()
+    assert "install -d -o 7400 -g 7400 -m 0700 /home/bp\n" in dockerfile
+    assert "-m 0700 /data/claude" not in dockerfile
+
+
+# --- bp's least privilege (Task 4.5, M4 slice S10) ------------------------------------------
+
+# Lane 5's interface, CORRECTION section: each approval volume, who mounts it where and how.
+APPROVAL_MOUNTS = {
+    "approval-requests": {"workspace": ("/data/approvals/requests", False, None),
+                          "bphome": ("/data/approvals/requests", True, None),
+                          **{n: ("/mnt/volumes/approval-requests", True, None)
+                             for n in INIT_TWINS}},
+    "approval-decisions": {"bphome": ("/data/approvals/decisions", False, None),
+                           "workspace": ("/data/approvals/decisions", True, None),
+                           **{n: ("/mnt/volumes/approval-decisions", True, None)
+                              for n in INIT_TWINS}},
+}
+# (init's twin pre-init, Task 8.1, mounts what init mounts: INIT_TWINS.)
+
+
+def approval_volume_violations(cfg: dict, raw: dict | None = None) -> list[str]:
+    """The approvals (Task 5.2 and Task 4.5): the governance hook, as bp in workspace, writes
+    requests and must not be able to write a decision; the home app, bphome, writes decisions
+    and reads requests. So each volume has its one writer, the other side mounts it read-only
+    at the same path, init mounts it whole and read-only, nobody else mounts it or anything
+    under /data/approvals, and each reader holds the writer's group, which no other container
+    holds (bp 7108; bphome 7400)."""
+    out = []
+    for vol, want in APPROVAL_MOUNTS.items():
+        got = {name: (v.get("target"), bool(v.get("read_only")),
+                      (v.get("volume") or {}).get("subpath"))
+               for name, spec in services(cfg).items() for v in spec.get("volumes") or []
+               if v.get("source") == vol}
+        if got != want:
+            out.append(f"{vol} is mounted as {got}, expected {want}")
+    for name, spec in services(cfg).items():
+        for v in spec.get("volumes") or []:
+            if str(v.get("target", "")).startswith("/data/approvals") and \
+                    v.get("source") not in APPROVAL_MOUNTS:
+                out.append(f"{name} mounts {v.get('source')} at {v.get('target')}")
+    groups = {name: set(spec.get("group_add") or []) for name, spec in services(cfg).items()}
+    if "7108" not in groups.get("workspace", set()):
+        out.append("workspace cannot read the decisions (no group 7108)")
+    if "7400" not in groups.get("bphome", set()):
+        out.append("bphome cannot read the requests (no group 7400)")
+    for name, held in groups.items():
+        if name != "workspace" and "7108" in held:
+            out.append(f"{name} holds the home app's group 7108")
+        if name != "bphome" and "7400" in held:
+            out.append(f"{name} holds bp's group 7400")
+    return out
+
+
+def test_the_approval_volumes_are_lane_5s_rows_and_mounts():
+    """Lane 5's interface (CORRECTION, 2026-11-18): approval-requests 7400 7400 0750, written
+    by bp in workspace at /data/approvals/requests and read-only in bphome, which adds group
+    7400; approval-decisions 7108 7108 0750, written by bphome and read-only in workspace,
+    which adds 7108. Each has a volume-mounts row, init's read-only mount, and a mount point in
+    its writer's image with the volume's owner and mode."""
+    for cfg in (base(), merged(), config("compose.yaml", env_file=None, **own_digest_env())):
+        assert approval_volume_violations(cfg) == []
+    rows = read_table("volume-owners")
+    assert ["approval-requests", "7400", "7400", "0750"] in rows
+    assert ["approval-decisions", "7108", "7108", "0750"] in rows
+    for vol in APPROVAL_MOUNTS:
+        assert [f"/mnt/volumes/{vol}"] in read_table("volume-mounts")
+    dockerfile = (REPO_ROOT / "images" / "workspace" / "Dockerfile").read_text()
+    dockerfile = re.sub(r"\\\n", " ", dockerfile)
+    assert "install -d -o 0 -g 0 -m 0755 /data/approvals " in dockerfile
+    assert "install -d -o 7400 -g 7400 -m 0750 /data/approvals/requests" in dockerfile
+
+
+def test_workspace_secret_directory_is_its_own_and_holds_only_the_canary():
+    """Task 4.5 (spec M4 open call N13, option a; docs/m4-test-rules.md, slice S10): bp's tokens
+    live in /secrets/workspace, read-only, the terminal's one secret mount, not in a copy under
+    /home/bp. Its own secret group is the first free gid of the conductor's allocation, 7014
+    (spec M4 section 2; 7009 to 7013, 7015 and 7017 are used on other branches). In release one
+    no token ships there: the one file init generates there is the G4 canary (owner ruling
+    2026-11-20, "Canary file"), a made-up value and no credential, and no table copies or
+    derives a secret into it. A token added later must change this test, with its scope test
+    (tests/container/test_workspace_privilege.py, test_workspace_tokens_are_scoped)."""
+    groups = dict(read_table("secret-groups"))
+    assert groups["workspace"] == WORKSPACE_SECRET_GID
+    assert WORKSPACE_SECRET_GID not in {"7009", "7010", "7011", "7012", "7013", "7015", "7017"}
+    assert read_table("secret-dirs") == [["workspace"]]
+    assert [r for r in read_table("secrets") if r[0] == "workspace"] == [
+        ["workspace", "canary-token"]]
+    assert [r for r in read_table("shared-secrets") if r[2] == "workspace"] == []
+    assert [r for r in read_table("derived-secrets") if r[0] == "workspace"] == []
+    for cfg in (base(), merged()):
+        spec = services(cfg)["workspace"]
+        assert [(m["target"], m.get("read_only"), m["volume"]["subpath"])
+                for m in secret_mounts(spec)] == [("/secrets/workspace", True, "workspace")]
+        assert WORKSPACE_SECRET_GID in spec["group_add"]
+        assert WORKSPACE_SECRET_GID in services(cfg)["init"]["group_add"]
+        # The plan's /home/bp/.config/bulletproof/tokens 0600 is not used (N13 a): nothing in
+        # compose names a tokens path, and no variable points at the directory.
+        assert not [t for t in strings_of(spec) if "/.config/bulletproof" in t]
+        assert not [k for k in (spec.get("environment") or {}) if SECRETISH.search(k)]
+
+
+# --- Task 4.3: validation-gate's judge on the stack's Ollama relay ---------------------------
+
+# Spec M4, open call N15 (a): the terminal's validation-gate judge reaches the user's Ollama
+# through the stack's Ollama relay, workspace added to its callers, and never through egress
+# (Ollama is not on egress's list). stack-gateway lets a peer in only when its address is one
+# that a name of BP_GATEWAY_ALLOW resolves to (stack-gateway, Gateway.allowed), so the relay's
+# list is exactly these four names: egress and front, which share agent with it, are not on it
+# and get no answer. The relay joins exactly edge (its way out), internal (memory's and
+# memory-dashboard's) and agent (workspace's); agent and internal are internal networks, so
+# agent gives it no second way out, and egress's own list (EGRESS_ENV) does not name it.
+JUDGE_ROUTE_ALLOW = ["bphome", "memory", "memory-dashboard", "workspace"]
+JUDGE_ROUTE_NETWORKS = {"edge", "internal", "agent"}
+JUDGE_SEED = (REPO_ROOT / "images" / "workspace" / "rootfs" / "opt" / "bp" / "claude-seed"
+              / "validation-gate-config.json")
+
+
+def judge_route_violations(cfg: dict, raw: dict | None = None) -> list[str]:
+    """The relay's callers and networks are exactly the judge route's; workspace shares only
+    agent with it; nothing on either side sets an alias; egress's list never names the relay."""
+    out = []
+    relay = services(cfg).get("ollama-relay") or {}
+    env = relay.get("environment") or {}
+    allow = (env.get("BP_GATEWAY_ALLOW") or "").split(",")
+    if allow != JUDGE_ROUTE_ALLOW:
+        out.append(f"ollama-relay lets in {allow}, expected {JUDGE_ROUTE_ALLOW}")
+    if env.get("BP_GATEWAY_FORWARD") != "8180:11434":
+        out.append(f"ollama-relay relays {env.get('BP_GATEWAY_FORWARD')}, expected 8180:11434")
+    nets = relay.get("networks") or {}
+    if set(nets) != JUDGE_ROUTE_NETWORKS:
+        out.append(f"ollama-relay joins {sorted(nets)}, expected {sorted(JUDGE_ROUTE_NETWORKS)}")
+    workspace = services(cfg).get("workspace") or {}
+    for name, spec_nets in (("ollama-relay", nets), ("workspace", workspace.get("networks") or {})):
+        for net, opts in spec_nets.items():
+            if opts:
+                out.append(f"{name} sets {sorted(opts)} on {net}")
+    shared = set(workspace.get("networks") or {}) & set(nets)
+    if shared != {"agent"}:
+        out.append(f"workspace and ollama-relay share {sorted(shared)}, expected agent only")
+    if ((cfg.get("networks") or {}).get("agent") or {}).get("internal") is not True:
+        out.append("agent is not internal")
+    egress = ((services(cfg).get("egress") or {}).get("environment") or {})
+    if "ollama-relay" in (egress.get("BP_GATEWAY_ALLOW") or "").split(","):
+        out.append("egress lets ollama-relay in")
+    return out
+
+
+def test_the_judge_reaches_the_relay_and_nothing_else_new():
+    """The relay's allow list is exactly bphome, memory, memory-dashboard and workspace, its
+    networks exactly edge, internal and agent; egress's list and networks are unchanged; and
+    the URL the seed gives validation-gate is this relay's gateway (the compose service name
+    and the port its gateway listens on), so the seed and compose cannot drift apart."""
+    for cfg in (base(), merged()):
+        assert judge_route_violations(cfg) == []
+        relay = services(cfg)["ollama-relay"]
+        assert relay["environment"]["BP_GATEWAY_ALLOW"] == "bphome,memory,memory-dashboard,workspace"
+        assert set(relay["networks"]) == {"edge", "internal", "agent"}
+        assert services(cfg)["egress"]["environment"] == EGRESS_ENV
+        assert set(services(cfg)["egress"]["networks"]) == {"edge", "install", "agent"}
+        assert set(services(cfg)["workspace"]["networks"]) == {"agent"}
+    url = urllib.parse.urlsplit(json.loads(JUDGE_SEED.read_text(encoding="utf-8"))["OLLAMA_URL"])
+    listen = int(services(base())["ollama-relay"]["environment"]["BP_GATEWAY_FORWARD"].split(":")[0])
+    assert (url.scheme, url.hostname, url.port, url.path) == ("http", "ollama-relay", listen,
+                                                              "/api/generate")
+    assert url.hostname in services(base())
+# Process limits (owner ruling 2026-11-20, "Limit workspace + claude-install"): the terminal,
+# where the untrusted agent runs, gets 2048; the installer 512, a conservative value, not
+# measured at the install's peak (the conductor's correction of 2026-11-20: container suite
+# m44full1 sampled it every 20 s, peak 3 tasks in 7 samples and its one-off runs 1,
+# _handoff/2026-11-17/installer/pids-peaks-m44full1.tsv; Task 10.2's clean-machine run takes
+# the measurement). No other service gets one: the stack services' thread counts scale with
+# the host's CPUs (SECURITY.md, "Process limits").
+PIDS_LIMITS = {"workspace": 2048, "claude-install": 512}
+
+
+def pids_limit_violations(cfg: dict) -> list[str]:
+    """Each service's pids_limit is exactly PIDS_LIMITS' (absent for every other service), and
+    no service sets a process limit the other way, deploy.resources.limits.pids."""
+    out = []
+    for name, spec in services(cfg).items():
+        got, want = spec.get("pids_limit"), PIDS_LIMITS.get(name)
+        if got != want:
+            out.append(f"{name} pids_limit is {got!r}, expected {want!r}")
+        limits = ((spec.get("deploy") or {}).get("resources") or {}).get("limits") or {}
+        if "pids" in limits:
+            out.append(f"{name} sets deploy.resources.limits.pids {limits['pids']!r}")
+    return out
+
+
+def test_pids_limits_are_the_terminal_s_and_the_installer_s_only():
+    """workspace 2048 and claude-install 512, in the shipped stack, the test stack and a
+    release configuration; no other service sets a process limit, so none gains one by
+    accident."""
+    for cfg in (base(), merged(), config("compose.yaml", env_file=None, **own_digest_env())):
+        assert pids_limit_violations(cfg) == []
+        assert services(cfg)["workspace"]["pids_limit"] == 2048
+        assert services(cfg)["claude-install"]["pids_limit"] == 512
+        assert {n for n, s in services(cfg).items() if "pids_limit" in s} == {
+            "workspace", "claude-install"}
+
+
 # --- mutants that must stay killed ---------------------------------------------------
+
+# The exporter's health check lines in compose.yaml (M4 slice S8), the anchor of its mutants.
+PROJECT_STATE_HEALTH = (
+    "      # The gateway's one verdict on the exporter (child, data/check, relay probe).\n"
+    '      test: ["CMD", "/opt/bp/bin/healthcheck"]')
 
 RULES = {
     "literal": lambda cfg, raw: literal_secret_violations(cfg),
@@ -2173,12 +3397,94 @@ RULES = {
     "state": state_mount_violations,
     "bridge": bridge_violations,
     "bphome-data": bphome_data_violations,
+    "writers": volume_writer_violations,
+    "init-twin": init_twin_violations,
     "ollama-relay": relay_mount_violations,
     "outside": outside_access_violations,
     "egress": lambda cfg, raw: egress_violations(cfg),
     "install": lambda cfg, raw: claude_install_violations(cfg),
+    "project-state": lambda cfg, raw: project_state_violations(cfg),
+    "workspace": lambda cfg, raw: workspace_violations(cfg),
+    "terminal-volumes": terminal_volume_violations,
+    "approvals": approval_volume_violations,
+    "judge-route": judge_route_violations,
+    "judge-choice": judge_choice_violations,
+    "judge-dir": judge_dir_violations,
+    "pids": lambda cfg, raw: pids_limit_violations(cfg),
 }
+# The terminal's health check lines in compose.yaml (M4 slice S9), the anchor of its mutants.
+WORKSPACE_HEALTH = (
+    "      # The gateway's one verdict on the terminal (child, data/check, relay probe).\n"
+    '      test: ["CMD", "/opt/bp/bin/healthcheck"]')
+# judge-dir's one mount, with the two lines before it: since Task 8.2 restore-bphome mounts
+# bphome-data at the same target, so the mount line alone is not a unique anchor.
+JUDGE_DIR_LINE = ("    network_mode: none\n    volumes:\n"
+                  "      - {type: volume, source: bphome-data, target: /mnt/volumes/bphome-data}\n")
+JUDGE_DIR_DEPENDS = "      judge-dir:\n        condition: service_completed_successfully\n"
+JUDGE_CHOICE_LINE = ("      - {type: volume, source: bphome-data, target: /data/setup/judge, "
+                     "read_only: true, volume: {subpath: judge}}\n")
 MUTANTS = [
+    # Marc's ruling (2026-11-20): the terminal's one view of the home app's data.
+    ("judge-choice-writable", JUDGE_CHOICE_LINE,
+     JUDGE_CHOICE_LINE.replace("read_only: true, ", ""), "judge-choice"),
+    ("judge-choice-whole-volume", JUDGE_CHOICE_LINE,
+     JUDGE_CHOICE_LINE.replace(", volume: {subpath: judge}", ""), "judge-choice"),
+    ("judge-choice-other-subpath", JUDGE_CHOICE_LINE,
+     JUDGE_CHOICE_LINE.replace("subpath: judge", "subpath: judge/.."), "judge-choice"),
+    ("judge-choice-other-path", JUDGE_CHOICE_LINE,
+     JUDGE_CHOICE_LINE.replace("/data/setup/judge", "/data/bphome"), "judge-choice"),
+    ("judge-choice-second-mount", JUDGE_CHOICE_LINE, JUDGE_CHOICE_LINE + JUDGE_CHOICE_LINE.replace(
+        "/data/setup/judge, read_only: true, volume: {subpath: judge}",
+        "/data/setup/all, read_only: true"), "judge-choice"),
+    ("judge-choice-gone", JUDGE_CHOICE_LINE, "", "judge-choice"),
+    ("judge-choice-on-bphome-data-rule", JUDGE_CHOICE_LINE,
+     JUDGE_CHOICE_LINE.replace("subpath: judge", "subpath: setup"), "bphome-data"),
+    # Marc's ruling (6): judge-dir, the owner one-shot that makes judge/.
+    ("judge-dir-second-writable-mount", JUDGE_DIR_LINE, JUDGE_DIR_LINE
+     + "      - {type: volume, source: claude-config, target: /mnt/volumes/claude-config}\n",
+     "judge-dir"),
+    ("judge-dir-second-bphome-data-mount", JUDGE_DIR_LINE, JUDGE_DIR_LINE
+     + "      - {type: volume, source: bphome-data, target: /data/bphome}\n", "judge-dir"),
+    ("judge-dir-joins-a-network", "    network_mode: none\n    volumes:\n      - {type: volume, "
+     "source: bphome-data, target: /mnt/volumes/bphome-data}\n",
+     "    networks: [internal]\n    volumes:\n      - {type: volume, "
+     "source: bphome-data, target: /mnt/volumes/bphome-data}\n", "judge-dir"),
+    ("judge-dir-init-bphome-data-writable",
+     "target: /mnt/volumes/bphome-data, read_only: true}", "target: /mnt/volumes/bphome-data}",
+     "judge-dir"),
+    ("judge-dir-depends-on-started", JUDGE_DIR_DEPENDS,
+     JUDGE_DIR_DEPENDS.replace("service_completed_successfully", "service_started"),
+     "judge-dir"),
+    ("judge-dir-depends-on-started-workspace-rule", JUDGE_DIR_DEPENDS,
+     JUDGE_DIR_DEPENDS.replace("service_completed_successfully", "service_started"),
+     "workspace"),
+    ("judge-dir-depends-on-gone", JUDGE_DIR_DEPENDS, "", "judge-dir"),
+    ("judge-dir-as-root", '    user: "7108:7108"\n    network_mode: none\n',
+     '    user: "0:0"\n    network_mode: none\n', "judge-dir"),
+    # Review m56-65, LOW 2: #56's one-writer rule allows judge-dir as bphome-data's second
+    # writer only as a one-shot as the volume's owner (OWNER_ONE_SHOTS).
+    ("judge-dir-as-root-writers-rule", '    user: "7108:7108"\n    network_mode: none\n',
+     '    user: "0:0"\n    network_mode: none\n', "writers"),
+    ("judge-dir-long-running-writers-rule",
+     '-judge-dir\n    restart: "no"\n', '-judge-dir\n    restart: unless-stopped\n', "writers"),
+    ("judge-dir-long-running",
+     '-judge-dir\n    restart: "no"\n', '-judge-dir\n    restart: unless-stopped\n', "judge-dir"),
+    ("judge-dir-gains-a-capability", '    user: "7108:7108"\n    network_mode: none\n',
+     '    user: "7108:7108"\n    cap_add: [CHOWN]\n    network_mode: none\n', "judge-dir"),
+    ("judge-dir-writable-root", '    user: "7108:7108"\n    network_mode: none\n',
+     '    user: "7108:7108"\n    read_only: false\n    network_mode: none\n', "judge-dir"),
+    ("judge-dir-new-privileges", '    user: "7108:7108"\n    network_mode: none\n',
+     '    user: "7108:7108"\n    security_opt: []\n    network_mode: none\n', "judge-dir"),
+    ("judge-dir-gains-environment", '    user: "7108:7108"\n    network_mode: none\n',
+     '    user: "7108:7108"\n    environment: {BP_BPHOME_DATA_DIR: /tmp}\n'
+     '    network_mode: none\n', "judge-dir"),
+    # Task 8.1, review 1, finding 1: pre-init is init's block and nothing more.
+    ("pre-init-gains-a-group", '    command: ["early"]\n',
+     '    command: ["early"]\n    group_add: ["7020"]\n', "init-twin"),
+    ("init-stops-waiting-for-the-backup",
+     "      <<: *after-pre-init\n      pre-upgrade:\n        condition: "
+     "service_completed_successfully\n        required: false\n",
+     "      <<: *after-pre-init\n", "init-twin"),
     # finding 1: a literal secret in a script
     ("qdrant-api-key-literal", 'api_key: "%s"', 'api_key: "hunter2hunter2"', "literal"),
     ("valkey-requirepass-literal", 'requirepass "%s"', 'requirepass "hunter2hunter2"', "literal"),
@@ -2308,9 +3614,7 @@ MUTANTS = [
      "    # Asks the gateway's one verdict (child, BP_SERVICE's data/check, relay probe).\n"
      '    test: ["CMD", "/opt/bp/bin/healthcheck"]', '    test: ["CMD-SHELL", "exit 0"]', "health"),
     # Task 1.8: the exporter's health check and its read-only /work
-    ("workspace-health-cmd-true", "      # The exporter's own authenticated summary request.\n"
-                                  '      test: ["CMD", "/opt/bp/bin/healthcheck"]',
-     '      test: ["CMD", "true"]', "health"),
+    ("project-state-health-cmd-true", PROJECT_STATE_HEALTH, '      test: ["CMD", "true"]', "health"),
     ("work-volume-host-bind", "  work: {}",
      "  work: {driver: local, driver_opts: {type: none, o: bind, device: /home}}", "volumes"),
     # Task 1.7: the probe-only credentials the stores accept
@@ -2353,9 +3657,10 @@ MUTANTS = [
      "target: /mnt/volumes/bphome-data}", "bphome-data"),
     ("bphome-data-read-only", "source: bphome-data, target: /data/bphome}",
      "source: bphome-data, target: /data/bphome, read_only: true}", "bphome-data"),
-    ("bphome-data-on-front", "    networks: [edge, internal]\n    # Caddy opens the port",
-     "    networks: [edge, internal]\n    volumes:\n      - {type: volume, source: bphome-data, "
-     "target: /data/bphome, read_only: true}\n    # Caddy opens the port", "bphome-data"),
+    ("bphome-data-on-front", "    networks: [edge, internal, agent]\n    # Caddy opens the port",
+     "    networks: [edge, internal, agent]\n    volumes:\n      - {type: volume, source: "
+     "bphome-data, target: /data/bphome, read_only: true}\n    # Caddy opens the port",
+     "bphome-data"),
     # The Ollama relay holds no secret: a secrets mount on it is refused.
     ("ollama-relay-mounts-secrets", "BP_OLLAMA_URL: \"${BP_OLLAMA_URL:-}\"}\n",
      "BP_OLLAMA_URL: \"${BP_OLLAMA_URL:-}\"}\n    volumes:\n      - {type: volume, source: "
@@ -2363,6 +3668,30 @@ MUTANTS = [
      "ollama-relay}}\n", "ollama-relay"),
     ("bphome-data-undeclared-extra", "  bphome-data: {}", "  bphome-data: {}\n  bphome-data2: {}",
      "volumes"),
+    # Task 8.2: a tool is an exception to the one-writer rule only behind the tools profile
+    # and only as a one-shot; and no service outside the named rows writes the backups
+    # volume. (The archive tool is the one with no dependency on another tool, so it is the
+    # one that can leave the profile and still be a valid compose file.)
+    ("archive-tool-outside-the-profile",
+     "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-archive\n",
+     "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-archive\n"
+     "    profiles: []\n", "writers"),
+    ("archive-tool-restarts",
+     "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-archive\n",
+     "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-archive\n"
+     "    profiles: []\n    restart: unless-stopped\n", "writers"),
+    # Task 8.1: the same for the profile upgrade; pre-upgrade-begin needs no other one-shot,
+    # so without its profile it is still a valid compose file.
+    ("pre-upgrade-begin-outside-the-profile",
+     "    profiles: [upgrade]\n"
+     "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-pre-upgrade-begin\n",
+     "    profiles: []\n"
+     "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-pre-upgrade-begin\n", "writers"),
+    # front (anchored on its Caddy comment: #39's ollama-relay is on edge and internal too).
+    # (front's networks gained agent in M4 slice S9.)
+    ("backups-written-by-a-service", "    networks: [edge, internal, agent]\n    # Caddy opens the port",
+     "    networks: [edge, internal, agent]\n    volumes:\n      - {type: volume, source: backups, "
+     "target: /backups}\n    # Caddy opens the port", "writers"),
     # Task 4.10: only front and egress reach outside; egress holds nothing and has no switch.
     ("egress-health-exit-0", "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-egress\n",
      "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-egress\n"
@@ -2370,8 +3699,9 @@ MUTANTS = [
     ("a2a-gateway-joins-edge", "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-a2a-gateway\n",
      "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-a2a-gateway\n"
      "    networks: [internal, edge]\n", "outside"),
-    ("workspace-joins-agent", "    networks: [work]\n", "    networks: [work, agent]\n", "outside"),
-    ("workspace-joins-install", "    networks: [work]\n", "    networks: [work, install]\n",
+    ("project-state-joins-agent", "    networks: [work]\n", "    networks: [work, agent]\n",
+     "outside"),
+    ("project-state-joins-install", "    networks: [work]\n", "    networks: [work, install]\n",
      "outside"),
     ("egress-joins-internal", "    networks: [edge, install, agent]\n",
      "    networks: [edge, install, agent, internal]\n", "outside"),
@@ -2417,6 +3747,273 @@ MUTANTS = [
     ("claude-code-host-bind", "  claude-code: {}",
      "  claude-code: {driver: local, driver_opts: {type: none, o: bind, device: /usr/local/bin}}",
      "volumes"),
+    # M4 slice S8: the exporter's container gets the gateway's three variables and nothing
+    # else, joins work only, mounts /work and its own secrets directory read-only, and runs
+    # the image's entrypoint (the gateway) as 7300.
+    # The merge of #38's candidate: memory and memory-dashboard end with the same allow list, so
+    # each anchor below carries project-state's relay as well, to name project-state alone.
+    ("project-state-extra-variable", 'BP_GATEWAY_FORWARD: "8180:8300", BP_GATEWAY_ALLOW: "bphome"}',
+     'BP_GATEWAY_FORWARD: "8180:8300", BP_GATEWAY_ALLOW: "bphome", BP_STATE_ROOT: /secrets}',
+     "project-state"),
+    ("project-state-token-file-variable", 'BP_GATEWAY_FORWARD: "8180:8300", BP_GATEWAY_ALLOW: "bphome"}',
+     'BP_GATEWAY_FORWARD: "8180:8300", BP_GATEWAY_ALLOW: "bphome", BP_STATE_TOKEN: /work/token}',
+     "project-state"),
+    ("project-state-old-allow-list", "    environment: {BP_SERVICE: project-state,",
+     "    environment: {" + ALLOW_VARIABLE + ": front, BP_SERVICE: project-state,",
+     "project-state"),
+    ("project-state-allows-front", 'BP_GATEWAY_FORWARD: "8180:8300", BP_GATEWAY_ALLOW: "bphome"}',
+     'BP_GATEWAY_FORWARD: "8180:8300", BP_GATEWAY_ALLOW: "bphome,front"}', "project-state"),
+    ("project-state-allow-list-dropped", 'BP_GATEWAY_FORWARD: "8180:8300", BP_GATEWAY_ALLOW: "bphome"}',
+     'BP_GATEWAY_FORWARD: "8180:8300"}', "project-state"),
+    ("project-state-relay-moved", 'BP_GATEWAY_FORWARD: "8180:8300"',
+     'BP_GATEWAY_FORWARD: "8300:8301"', "project-state"),
+    ("project-state-gateway-health-variable",
+     'BP_GATEWAY_FORWARD: "8180:8300", BP_GATEWAY_ALLOW: "bphome"}',
+     'BP_GATEWAY_FORWARD: "8180:8300", BP_GATEWAY_ALLOW: "bphome", BP_GATEWAY_HEALTH: "8300"}',
+     "project-state"),
+    ("project-state-another-service", "    environment: {BP_SERVICE: project-state,",
+     "    environment: {BP_SERVICE: workspace,", "project-state"),
+    ("project-state-joins-internal", "    networks: [work]\n", "    networks: [work, internal]\n",
+     "project-state"),
+    ("project-state-joins-edge", "    networks: [work]\n", "    networks: [work, edge]\n",
+     "project-state"),
+    ("project-state-joins-edge-outside", "    networks: [work]\n", "    networks: [work, edge]\n",
+     "outside"),
+    ("project-state-network-alias", "    networks: [work]\n",
+     "    networks: {work: {aliases: [bphome]}}\n", "project-state"),
+    ("project-state-publishes-the-relay", "    networks: [work]\n",
+     "    networks: [work]\n    ports: [\"127.0.0.1:8180:8180\"]\n", "project-state"),
+    # docs-portal mounts /work read-only too (Task 2.10): the anchor names project-state's
+    # next mount as well.
+    ("project-state-work-read-write",
+     "source: work, target: /work, read_only: true}\n      - {type: volume, source: secrets, "
+     "target: /secrets/project-state",
+     "source: work, target: /work}\n      - {type: volume, source: secrets, "
+     "target: /secrets/project-state", "project-state"),
+    ("project-state-secrets-read-write",
+     "target: /secrets/project-state, read_only: true, volume: {subpath: project-state}}",
+     "target: /secrets/project-state, volume: {subpath: project-state}}", "project-state"),
+    ("project-state-whole-secrets-volume",
+     "target: /secrets/project-state, read_only: true, volume: {subpath: project-state}}",
+     "target: /secrets/project-state, read_only: true}", "project-state"),
+    ("project-state-second-secret-mount",
+     "target: /secrets/project-state, read_only: true, volume: {subpath: project-state}}\n",
+     "target: /secrets/project-state, read_only: true, volume: {subpath: project-state}}\n"
+     "      - {type: volume, source: secrets, target: /secrets/bphome, read_only: true, "
+     "volume: {subpath: bphome}}\n", "project-state"),
+    ("project-state-mounts-the-binary",
+     "source: work, target: /work, read_only: true}\n      - {type: volume, source: secrets, "
+     "target: /secrets/project-state",
+     "source: work, target: /work, read_only: true}\n"
+     "      - {type: volume, source: claude-code, target: /opt/claude-code, read_only: true}\n"
+     "      - {type: volume, source: secrets, target: /secrets/project-state",
+     "project-state"),
+    ("project-state-as-bp", '    user: "7300:7300"\n', '    user: "7400:7400"\n', "project-state"),
+    ("project-state-second-group", '    group_add: ["7006"]\n', '    group_add: ["7006", "7005"]\n',
+     "project-state"),
+    ("project-state-runs-the-exporter-bare", '    user: "7300:7300"\n',
+     '    user: "7300:7300"\n    entrypoint: ["/opt/bp/libexec/bp-project-state"]\n',
+     "project-state"),
+    ("project-state-command", '    user: "7300:7300"\n',
+     '    user: "7300:7300"\n    command: ["--listen", "0.0.0.0"]\n', "project-state"),
+    ("project-state-extra-hosts", '    user: "7300:7300"\n',
+     '    user: "7300:7300"\n    extra_hosts: ["bphome:10.0.0.1"]\n', "project-state"),
+    ("project-state-no-docker-init", '    group_add: ["7006"]\n    init: true\n',
+     '    group_add: ["7006"]\n', "project-state"),
+    ("project-state-exec-tmpfs", '    group_add: ["7006"]\n    init: true\n    tmpfs:\n      - /tmp\n',
+     '    group_add: ["7006"]\n    init: true\n    tmpfs:\n      - /tmp:exec\n', "project-state"),
+    ("project-state-health-other-check", PROJECT_STATE_HEALTH,
+     '      test: ["CMD", "/opt/bp/services/project-state/data/check"]', "project-state"),
+    ("project-state-health-disabled", PROJECT_STATE_HEALTH,
+     "      disable: true", "project-state"),
+    ("project-state-waits-for-bphome", "    networks: [work]\n    depends_on: {<<: *after-init}\n",
+     "    networks: [work]\n    depends_on: {<<: *after-init, bphome: {condition: "
+     "service_healthy}}\n", "project-state"),
+    # M4 slice S9: the terminal takes the gateway's three variables and nothing else, joins
+    # agent only, holds no credential, reads Claude Code without writing it, and runs the
+    # gateway as bp; its two volumes are its own; agent holds exactly its four members.
+    ("workspace-extra-variable", 'BP_GATEWAY_FORWARD: "8180:7681"',
+     'BP_GATEWAY_FORWARD: "8180:7681", ANTHROPIC_BASE_URL: "http://10.0.0.1:8080"', "workspace"),
+    ("workspace-api-key-file-variable", 'BP_GATEWAY_FORWARD: "8180:7681"',
+     'BP_GATEWAY_FORWARD: "8180:7681", ANTHROPIC_API_KEY_FILE: /data/claude/key', "workspace"),
+    ("workspace-shell-variable", 'BP_GATEWAY_FORWARD: "8180:7681"',
+     'BP_GATEWAY_FORWARD: "8180:7681", SHELL: /work/sh', "workspace"),
+    ("workspace-proxy-variable", 'BP_GATEWAY_FORWARD: "8180:7681"',
+     'BP_GATEWAY_FORWARD: "8180:7681", HTTPS_PROXY: "http://10.0.0.1:3128"', "workspace"),
+    ("workspace-relay-moved", 'BP_GATEWAY_FORWARD: "8180:7681"', 'BP_GATEWAY_FORWARD: "8180:8099"',
+     "workspace"),
+    ("workspace-allows-another-peer", '"8180:7681", BP_GATEWAY_ALLOW: "front,bphome"}',
+     '"8180:7681", BP_GATEWAY_ALLOW: "front,bphome,egress"}', "workspace"),
+    ("workspace-another-service", "environment: {BP_SERVICE: workspace,",
+     "environment: {BP_SERVICE: project-state,", "workspace"),
+    # S10: the terminal has its own secrets directory now, so this mutant mounts another's.
+    ("workspace-secret-mount", "      - {type: volume, source: work, target: /work}\n",
+     "      - {type: volume, source: work, target: /work}\n"
+     "      - {type: volume, source: secrets, target: /secrets/bphome, read_only: true, "
+     "volume: {subpath: bphome}}\n", "workspace"),
+    ("workspace-writes-claude-code", "source: claude-code, target: /opt/claude-code, read_only: true}",
+     "source: claude-code, target: /opt/claude-code}", "workspace"),
+    ("workspace-mounts-the-state", "      - {type: volume, source: work, target: /work}\n",
+     "      - {type: volume, source: work, target: /work}\n"
+     "      - {type: volume, source: state, target: /state/firststart, read_only: true, "
+     "volume: {subpath: firststart}}\n", "workspace"),
+    ("workspace-secret-group", '    group_add: ["7401", "7108", "7014"]\n',
+     '    group_add: ["7401", "7108", "7014", "7005"]\n', "workspace"),
+    ("workspace-no-claude-group", '    group_add: ["7401", "7108", "7014"]\n',
+     '    group_add: ["7108", "7014"]\n', "workspace"),
+    ("workspace-as-the-installer", '    user: "7400:7400"\n', '    user: "7401:7401"\n',
+     "workspace"),
+    ("workspace-joins-internal", "    networks: [agent]\n", "    networks: [agent, internal]\n",
+     "workspace"),
+    ("workspace-joins-work", "    networks: [agent]\n", "    networks: [agent, work]\n",
+     "workspace"),
+    ("workspace-joins-edge", "    networks: [agent]\n", "    networks: [agent, edge]\n",
+     "outside"),
+    ("workspace-network-alias", "    networks: [agent]\n",
+     "    networks: {agent: {aliases: [egress]}}\n", "workspace"),
+    ("workspace-publishes-the-relay", "    networks: [agent]\n",
+     "    networks: [agent]\n    ports: [\"127.0.0.1:7681:8180\"]\n", "workspace"),
+    ("workspace-extra-hosts", '    user: "7400:7400"\n',
+     '    user: "7400:7400"\n    extra_hosts: ["egress:10.0.0.1"]\n', "workspace"),
+    ("workspace-dns", '    user: "7400:7400"\n', '    user: "7400:7400"\n    dns: ["10.0.0.1"]\n',
+     "workspace"),
+    ("workspace-runs-ttyd-bare", '    user: "7400:7400"\n',
+     '    user: "7400:7400"\n    entrypoint: ["/opt/bp/libexec/ttyd", "-a", "bash"]\n',
+     "workspace"),
+    ("workspace-command", '    user: "7400:7400"\n',
+     '    user: "7400:7400"\n    command: ["--interface", "0.0.0.0"]\n', "workspace"),
+    ("workspace-no-docker-init", '    group_add: ["7401", "7108", "7014"]\n    init: true\n',
+     '    group_add: ["7401", "7108", "7014"]\n', "workspace"),
+    ("workspace-exec-tmpfs",
+     '    group_add: ["7401", "7108", "7014"]\n    init: true\n    tmpfs:\n      - /tmp\n',
+     '    group_add: ["7401", "7108", "7014"]\n    init: true\n    tmpfs:\n      - /tmp:exec\n',
+     "workspace"),
+    ("workspace-does-not-wait-for-claude-code",
+     "      claude-install:\n        condition: service_completed_successfully\n", "", "workspace"),
+    ("workspace-health-other-check", WORKSPACE_HEALTH,
+     '      test: ["CMD", "/opt/bp/services/workspace/data/check"]', "workspace"),
+    ("workspace-health-disabled", WORKSPACE_HEALTH, "      disable: true", "health"),
+    ("workspace-health-cmd-true", WORKSPACE_HEALTH, '      test: ["CMD", "true"]', "health"),
+    ("claude-config-on-bphome", "      - {type: volume, source: bphome-data, target: /data/bphome}\n",
+     "      - {type: volume, source: bphome-data, target: /data/bphome}\n"
+     "      - {type: volume, source: claude-config, target: /data/claude, read_only: true}\n",
+     "terminal-volumes"),
+    ("workspace-home-init-read-write", "target: /mnt/volumes/workspace-home, read_only: true}",
+     "target: /mnt/volumes/workspace-home}", "terminal-volumes"),
+    ("claude-config-read-only", "source: claude-config, target: /data/claude}",
+     "source: claude-config, target: /data/claude, read_only: true}", "terminal-volumes"),
+    ("claude-config-host-bind", "  claude-config: {}",
+     "  claude-config: {driver: local, driver_opts: {type: none, o: bind, device: /root}}",
+     "volumes"),
+    # Task 4.5 (slice S10): the terminal's secrets directory, groups and approval mounts.
+    ("workspace-secret-dir-of-another", "target: /secrets/workspace, read_only: true, "
+     "volume: {subpath: workspace}}", "target: /secrets/workspace, read_only: true, "
+     "volume: {subpath: bphome}}", "workspace"),
+    ("workspace-secret-dir-read-write", "target: /secrets/workspace, read_only: true, "
+     "volume: {subpath: workspace}}", "target: /secrets/workspace, volume: {subpath: workspace}}",
+     "workspace"),
+    ("workspace-whole-secrets-volume", "target: /secrets/workspace, read_only: true, "
+     "volume: {subpath: workspace}}", "target: /secrets, read_only: true}", "workspace"),
+    ("workspace-no-secret-dir", "      - {type: volume, source: secrets, target: /secrets/workspace, "
+     "read_only: true, volume: {subpath: workspace}}\n", "", "workspace"),
+    ("workspace-no-secret-group", '    group_add: ["7401", "7108", "7014"]\n',
+     '    group_add: ["7401", "7108"]\n', "workspace"),
+    ("workspace-exporter-group", '    group_add: ["7401", "7108", "7014"]\n',
+     '    group_add: ["7401", "7108", "7014", "7006"]\n', "workspace"),
+    ("workspace-token-variable", 'BP_GATEWAY_FORWARD: "8180:7681"',
+     'BP_GATEWAY_FORWARD: "8180:7681", BP_MEMORY_TOKEN_FILE: /secrets/workspace/memory-token',
+     "workspace"),
+    ("workspace-writes-decisions",
+     "source: approval-decisions, target: /data/approvals/decisions, read_only: true}",
+     "source: approval-decisions, target: /data/approvals/decisions}", "approvals"),
+    ("workspace-writes-decisions-workspace-rule",
+     "source: approval-decisions, target: /data/approvals/decisions, read_only: true}",
+     "source: approval-decisions, target: /data/approvals/decisions}", "workspace"),
+    ("workspace-decisions-elsewhere",
+     "source: approval-decisions, target: /data/approvals/decisions, read_only: true}",
+     "source: approval-decisions, target: /data/approvals/decided, read_only: true}", "approvals"),
+    ("workspace-no-decisions", "      - {type: volume, source: approval-decisions, "
+     "target: /data/approvals/decisions, read_only: true}\n", "", "approvals"),
+    ("workspace-requests-read-only", "source: approval-requests, target: /data/approvals/requests}",
+     "source: approval-requests, target: /data/approvals/requests, read_only: true}",
+     "approvals"),
+    ("workspace-requests-in-decisions",
+     "source: approval-requests, target: /data/approvals/requests}",
+     "source: approval-requests, target: /data/approvals/decisions/requests}", "approvals"),
+    ("workspace-no-decisions-group", '    group_add: ["7401", "7108", "7014"]\n',
+     '    group_add: ["7401", "7014"]\n', "approvals"),
+    ("bphome-writes-requests",
+     "source: approval-requests, target: /data/approvals/requests, read_only: true}",
+     "source: approval-requests, target: /data/approvals/requests}", "approvals"),
+    ("bphome-no-requests", "      - {type: volume, source: approval-requests, "
+     "target: /data/approvals/requests, read_only: true}\n", "", "approvals"),
+    ("bphome-no-requests-group", '    group_add: ["7005", "7400"]\n', '    group_add: ["7005"]\n',
+     "approvals"),
+    ("bphome-reads-decisions-only",
+     "source: approval-decisions, target: /data/approvals/decisions}",
+     "source: approval-decisions, target: /data/approvals/decisions, read_only: true}",
+     "approvals"),
+    ("init-writes-requests", "target: /mnt/volumes/approval-requests, read_only: true}",
+     "target: /mnt/volumes/approval-requests}", "approvals"),
+    # docs-portal mounts /work read-only too (Task 2.10): this anchor and the one of
+    # other-volume-under-approvals name project-state's next mount as well.
+    ("requests-on-project-state",
+     "      - {type: volume, source: work, target: /work, read_only: true}\n"
+     "      - {type: volume, source: secrets, target: /secrets/project-state",
+     "      - {type: volume, source: work, target: /work, read_only: true}\n"
+     "      - {type: volume, source: approval-requests, target: /data/approvals/requests, "
+     "read_only: true}\n"
+     "      - {type: volume, source: secrets, target: /secrets/project-state", "approvals"),
+    ("project-state-holds-bp-group", '    group_add: ["7006"]\n',
+     '    group_add: ["7006", "7400"]\n', "approvals"),
+    # The two branches no mutant above kills alone (review 45-s10-c1, finding 3): another
+    # volume under /data/approvals, and the home app's group 7108 on a third container.
+    ("other-volume-under-approvals",
+     "      - {type: volume, source: work, target: /work, read_only: true}\n"
+     "      - {type: volume, source: secrets, target: /secrets/project-state",
+     "      - {type: volume, source: work, target: /work, read_only: true}\n"
+     "      - {type: volume, source: work, target: /data/approvals/x, read_only: true}\n"
+     "      - {type: volume, source: secrets, target: /secrets/project-state", "approvals"),
+    ("project-state-holds-decisions-group", '    group_add: ["7006"]\n',
+     '    group_add: ["7006", "7108"]\n', "approvals"),
+    ("requests-host-bind", "  approval-requests: {}",
+     "  approval-requests: {driver: local, driver_opts: {type: none, o: bind, device: /root}}",
+     "volumes"),
+    ("front-leaves-agent", "    networks: [edge, internal, agent]\n    # Caddy opens the port",
+     "    networks: [edge, internal]\n    # Caddy opens the port", "outside"),
+    ("project-state-on-agent-beside-the-terminal", "    networks: [work]\n",
+     "    networks: [work, agent]\n", "project-state"),
+    # Task 4.3 (spec M4, N15 a): the judge's route is the relay, for workspace, and opens
+    # nothing else: the relay lets in no other agent member, keeps its three networks, and
+    # egress never lets the relay in.
+    ("relay-allows-egress", 'BP_GATEWAY_ALLOW: "bphome,memory,memory-dashboard,workspace"',
+     'BP_GATEWAY_ALLOW: "bphome,memory,memory-dashboard,workspace,egress"', "judge-route"),
+    ("relay-allows-front", 'BP_GATEWAY_ALLOW: "bphome,memory,memory-dashboard,workspace"',
+     'BP_GATEWAY_ALLOW: "front,bphome,memory,memory-dashboard,workspace"', "judge-route"),
+    ("relay-drops-workspace", 'BP_GATEWAY_ALLOW: "bphome,memory,memory-dashboard,workspace"',
+     'BP_GATEWAY_ALLOW: "bphome,memory,memory-dashboard"', "judge-route"),
+    ("relay-leaves-agent", "    networks: [edge, internal, agent]\n    extra_hosts",
+     "    networks: [edge, internal]\n    extra_hosts", "judge-route"),
+    ("relay-joins-install", "    networks: [edge, internal, agent]\n    extra_hosts",
+     "    networks: [edge, internal, agent, install]\n    extra_hosts", "judge-route"),
+    ("relay-alias-on-agent", "    networks: [edge, internal, agent]\n    extra_hosts",
+     "    networks: {edge: {}, internal: {}, agent: {aliases: [egress]}}\n    extra_hosts",
+     "judge-route"),
+    ("workspace-joins-internal-for-the-judge", "    networks: [agent]\n",
+     "    networks: [agent, internal]\n", "judge-route"),
+    ("egress-allows-the-relay", 'BP_GATEWAY_ALLOW: "bphome,workspace,claude-install"',
+     'BP_GATEWAY_ALLOW: "bphome,workspace,claude-install,ollama-relay"', "judge-route"),
+    ("egress-allows-the-relay-egress-rule", 'BP_GATEWAY_ALLOW: "bphome,workspace,claude-install"',
+     'BP_GATEWAY_ALLOW: "bphome,workspace,claude-install,ollama-relay"', "egress"),
+    # Process limits (owner ruling 2026-11-20): the two limits exactly, and no third one.
+    ("workspace-pids-raised", "    pids_limit: 2048\n", "    pids_limit: 4096\n", "pids"),
+    ("workspace-pids-removed", "    pids_limit: 2048\n", "", "pids"),
+    ("claude-install-pids-removed", "    pids_limit: 512\n", "", "pids"),
+    ("claude-install-pids-unlimited", "    pids_limit: 512\n", "    pids_limit: -1\n", "pids"),
+    ("project-state-gains-pids", '    group_add: ["7006"]\n',
+     '    group_add: ["7006"]\n    pids_limit: 4096\n', "pids"),
+    ("bphome-gains-deploy-pids", '    group_add: ["7005", "7400"]\n',
+     '    group_add: ["7005", "7400"]\n    deploy: {resources: {limits: {pids: 4096}}}\n', "pids"),
 ]
 
 
@@ -2437,3 +4034,18 @@ def test_rules_hold_on_compose_yaml(rule):
 @pytest.mark.parametrize("old, new, rule", [m[1:] for m in MUTANTS], ids=[m[0] for m in MUTANTS])
 def test_rule_kills_mutant(tmp_path, old, new, rule):
     assert RULES[rule](*mutant_models(tmp_path, old, new)) != []
+
+
+# Review round 2 of the Task 8.1 follow-ups, the High finding: restore-store-steps runs as
+# 7000, the owner of every archive and of the secrets a restore unpacks into .restore, so of
+# the backups volume it mounts the folder of the open restore's id alone.
+def test_restore_store_steps_mounts_no_other_part_of_the_backups_volume():
+    spec = services(config(str(REPO_ROOT / "compose.yaml"),
+                           COMPOSE_PROFILES=TOOLS_PROFILE))[RESTORE_STORE_STEPS]
+    assert store_steps_backups_violations(spec) == []
+    others = [v for v in spec["volumes"] if v.get("source") != "backups"]
+    whole = {"type": "volume", "source": "backups", "target": "/backups", "read_only": True}
+    for volumes in (others + [whole], spec["volumes"] + [whole], others,
+                    others + [{**STORE_STEPS_BACKUPS, "volume": {"subpath": ".restore"}}],
+                    others + [{**STORE_STEPS_BACKUPS, "read_only": False}]):
+        assert store_steps_backups_violations({**spec, "volumes": volumes}) != [], volumes

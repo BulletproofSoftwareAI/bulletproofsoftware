@@ -91,6 +91,21 @@ services:
     # would make the harness wait for it to exit.
     restart: unless-stopped
 
+  # The terminal waits for init and judge-dir only here. compose.yaml (Task 4.4) has it wait for
+  # claude-install to complete (service_completed_successfully); the paused caller above never
+  # completes, so `docker compose up -d` would wait for it until the harness's 900 s limit
+  # (container suite m38-s44, nine TimeoutExpired). !override replaces compose.yaml's whole
+  # mapping (a merge would keep the claude-install entry). Without an installer run the
+  # terminal starts without Claude Code, amber by design, as in compose.test.yaml's stack
+  # (compose_harness.expected_amber reads this depends_on).
+  # judge-dir (Marc's ruling 6) is kept: it completes, so the terminal still waits for it here.
+  workspace:
+    depends_on: !override
+      init:
+        condition: service_completed_successfully
+      judge-dir:
+        condition: service_completed_successfully
+
   egress-stranger:
     <<: *caller
     container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-egress-stranger

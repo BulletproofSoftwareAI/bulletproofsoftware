@@ -67,7 +67,8 @@ def docker(*args: str, timeout: float = 300, **kw) -> subprocess.CompletedProces
 
 
 def workspace_image() -> str:
-    return Stack(new_project_name()).config()["services"]["workspace"]["image"]
+    # The -workspace image, by the service that builds it (Milestone 4, slice S8).
+    return Stack(new_project_name()).config()["services"]["project-state"]["image"]
 
 
 def run_image(image: str, user: str, script: str, *, read_only: bool = True,

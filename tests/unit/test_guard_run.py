@@ -1,7 +1,7 @@
 """bp-guard-run, the closed launcher of the managed guards (Task 4.8, M4 slice S6), offline.
 
 The program (images/workspace/rootfs/opt/bp/libexec/bp-guard-run) is what Claude Code's managed
-settings start for each of governance's three PreToolUse guards. These tests run it two ways:
+settings start for each of governance's four PreToolUse guards. These tests run it two ways:
 
 - in process, with its Settings pointed at a directory of fake guards made here (each a small
   Python program that records its environment, its arguments, sys.path and the bytes it read,
@@ -13,8 +13,10 @@ settings start for each of governance's three PreToolUse guards. These tests run
 The real guards at the locked governance tag are run through it too, from the staged component
 when it is present (.build/components/governance, git-ignored): the destructive-action guard
 denies a recursive delete, the credential-write guard denies a real-looking key, the
-secret-output guard rewrites `cat .env`. Their real dispatch by Claude Code is the container
-suite's and Task 4.6's.
+secret-output guard rewrites `cat .env`, the install gate gives no decision for a command that
+is no install (its refusals go to the web approver, which this offline suite never asks: the
+container suite drives them, tests/container/test_workspace_install_gate.py). Their real
+dispatch by Claude Code is the container suite's and Task 4.6's.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ import importlib.util
 import json
 import math
 import os
+import shlex
 import shutil
 import signal
 import stat
@@ -42,7 +45,8 @@ sys.dont_write_bytecode = True
 
 GUARD_FILES = {"destructive-action": "destructive_action_guard.py",
                "credential-write": "credential_write_guard.py",
-               "secret-output": "secret_output_guard.py"}
+               "secret-output": "secret_output_guard.py",
+               "install-gate": "install_gate_guard.py"}
 HOSTILE_ENV = {
     "PYTHONPATH": "{evil}", "PYTHONHOME": "{evil}", "PYTHONSTARTUP": "{evil}/startup.py",
     "PYTHONINSPECT": "1", "PYTHONSAFEPATH": "0", "PYTHONUSERBASE": "{evil}",
@@ -652,8 +656,9 @@ def real_guards(tmp_path) -> Path:
                     "the image build runs these guards' checks")
     d = tmp_path / "real-guards"
     d.mkdir()
-    for name in ("credential_write_guard.py", "destructive_action_guard.py", "redact-secrets.py",
-                 "secret_output_guard.py", "text_masking.py"):
+    for name in ("credential_write_guard.py", "destructive_action_guard.py",
+                 "install_gate_guard.py", "redact-secrets.py", "secret_output_guard.py",
+                 "text_masking.py", "web_approval.py"):
         shutil.copyfile(STAGED / "guards" / name, d / name)
         (d / name).chmod(0o644)
     d.chmod(0o755)
@@ -685,9 +690,22 @@ def test_the_real_guards_decide_through_the_launcher(real_guards):
     answer = gr.run(["secret-output"], hook_input(command="cat .env"), s)
     out = json.loads(answer.stdout)["hookSpecificOutput"]
     assert out["permissionDecision"] == "allow"
-    assert out["updatedInput"]["command"].endswith(
-        f'| python3 {real_guards}/redact-secrets.py ; exit "${{PIPESTATUS[0]}}"')
+    # governance--v0.3.12's rewrite (a98e7c2, guards/secret_output_guard.py:67, WRAP_TEMPLATE;
+    # the file is 0.3.11's unchanged, and the text 0.3.10's at :65):
+    # the command is one single-quoted word run by eval, so a line that is just "}" inside it
+    # cannot close the group (0.3.4 to 0.3.9 spliced the text in); the redactor runs by the
+    # guard's own interpreter with -I, not a "python3" from PATH; "}" right after the newline
+    # (0.3.4 to 0.3.8 had "\n; }", a bash syntax error); the exit code from bash's PIPESTATUS
+    # or zsh's pipestatus. Equality, so 0.3.9's "{ cat .env\n} 2>&1 | python3 ..." fails.
+    assert out["updatedInput"]["command"] == (
+        f"{{ eval 'cat .env'\n}} 2>&1 | {shlex.quote(sys.executable)} -I "
+        f"{shlex.quote(str(real_guards / 'redact-secrets.py'))} ; "
+        f'exit "${{PIPESTATUS[0]:-${{pipestatus[-2]}}}}"')
     assert decision(gr.run(["secret-output"], hook_input(command="cat .env &"), s)) == "deny"
+    # The install gate: a command that names no install tool and reads plainly is no decision.
+    # Only that: any other answer of it files an approval request or writes its log, and this
+    # host's approver and log are not the test's to touch.
+    assert decision(gr.run(["install-gate"], hook_input(command="ls -la /work"), s)) is None
 
 
 def test_the_real_destructive_guard_is_disarmed_by_its_token_outside_the_launcher(real_guards):
@@ -700,11 +718,13 @@ def test_the_real_destructive_guard_is_disarmed_by_its_token_outside_the_launche
     assert decision(gr.run(["destructive-action"], data, settings(real_guards))) == "BLOCK"
 
 
-def test_the_real_secret_guard_fails_open_without_its_redactor(real_guards):
-    """Why the build requires redact-secrets.py beside the guard: without it the locked guard
-    lets `cat .env` through unwrapped (no decision)."""
+def test_the_real_secret_guard_refuses_without_its_redactor(real_guards):
+    """Without redact-secrets.py beside it the locked guard refuses `cat .env` (since 0.3.11,
+    `_deny_unredactable`; 0.3.10 and before let it through unwrapped, which is why the build
+    requires the redactor beside the guard)."""
     os.chmod(real_guards, 0o755 | stat.S_IWUSR)
     (real_guards / "redact-secrets.py").unlink()
     os.chmod(real_guards, 0o755)
-    assert decision(gr.run(["secret-output"], hook_input(command="cat .env"),
-                           settings(real_guards))) is None
+    answer = gr.run(["secret-output"], hook_input(command="cat .env"), settings(real_guards))
+    assert decision(answer) == "deny"
+    assert b"its output cannot be redacted" in answer.stdout

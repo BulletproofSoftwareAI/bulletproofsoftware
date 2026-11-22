@@ -39,17 +39,27 @@ from .store import AdminRecord, CorruptRecord, Store
 SETUP_PATH = "/setup"
 LOGIN_PATH = "/login"
 LOGOUT_PATH = "/logout"
+# Task 5.2: an approval or a denial of a governance request. Like /logout it needs a
+# session, so it is not an open path; app.py asks for the session again.
+DECIDE_PATH = "/approvals/decide"
 # This container's own health (data/check and the gateway's relay probe ask it; Caddy does
 # not route it) and the whole stack's one-line health.
 HEALTH_PATHS = ("/healthz", "/healthz/home")
-# Answered whatever the state of setup and without a session. /auth/check and /auth/ready
-# are not here: they pass the middleware because they give the gate's own answer (app.py),
-# never a page. /login answers 302 SETUP_PATH itself until setup is complete (app.py).
+# Answered whatever the state of setup and without a session. The /auth/ answers
+# (AUTH_PATHS) are not here: they pass the middleware because they give the gate's own
+# answer (app.py), never a page. /login answers 302 SETUP_PATH itself until setup is
+# complete (app.py).
 OPEN_PATHS = (SETUP_PATH, LOGIN_PATH, *HEALTH_PATHS)
 # The only paths that take a POST (app.ReadOnly); every other path is GET and HEAD.
-FORM_PATHS = (SETUP_PATH, LOGIN_PATH, LOGOUT_PATH)
+FORM_PATHS = (SETUP_PATH, LOGIN_PATH, LOGOUT_PATH, DECIDE_PATH)
 AUTH_CHECK = "/auth/check"
 AUTH_READY = "/auth/ready"
+# The question Caddy asks before it relays /api/docs-portal/* (Task 3.4, docs/trust.md): the
+# same decision as AUTH_CHECK, and with a session the 204 carries docs-portal's token for
+# Caddy to put on the relayed request. Its own path, so the app knows which route asks
+# without reading a forwarded header.
+AUTH_DOCS_PORTAL = "/auth/docs-portal"
+AUTH_PATHS = (AUTH_CHECK, AUTH_READY, AUTH_DOCS_PORTAL)
 STATIC_PREFIX = "/static/"
 
 # The states of setup, in the order /setup shows them.
@@ -90,9 +100,10 @@ class Gate:
         return self.state() == COMPLETE
 
 
-def cookie(scope, name: str) -> str | None:
-    """The value of the cookie ``name`` in the request, or None when it is absent or the
-    request names it more than once (two values for one name: neither is trusted)."""
+def cookie_values(scope, name: str) -> list[str]:
+    """Every value of the cookie ``name`` in the request, in the order sent, from every
+    Cookie header of the ASGI ``scope``. The one cookie parser of the app: cookie below and
+    csrf.cookie_values both read through it."""
     found: list[str] = []
     for key, value in scope.get("headers") or ():
         if key.lower() != b"cookie":
@@ -101,6 +112,13 @@ def cookie(scope, name: str) -> str | None:
             cookie_name, sep, cookie_value = part.strip().partition("=")
             if sep and cookie_name == name:
                 found.append(cookie_value)
+    return found
+
+
+def cookie(scope, name: str) -> str | None:
+    """The value of the cookie ``name`` in the request, or None when it is absent or the
+    request names it more than once (two values for one name: neither is trusted)."""
+    found = cookie_values(scope, name)
     return found[0] if len(found) == 1 else None
 
 
@@ -158,7 +176,7 @@ def static_file(folder: str | os.PathLike, path: str) -> bool:
 
 class GateMiddleware:
     """Before routing, on the exact path: the open paths and real static files pass; so do
-    the two /auth answers; everything else passes only when setup is complete and the
+    the /auth answers; everything else passes only when setup is complete and the
     request carries a session, and is otherwise 302 to SETUP_PATH or LOGIN_PATH with no
     body."""
 
@@ -169,7 +187,7 @@ class GateMiddleware:
 
     def redirect(self, scope) -> str | None:
         path = scope["path"]
-        if path in OPEN_PATHS or path in (AUTH_CHECK, AUTH_READY):
+        if path in OPEN_PATHS or path in AUTH_PATHS:
             return None
         if static_file(self.static_dir, path):
             return None

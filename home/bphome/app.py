@@ -42,7 +42,9 @@ the browser gets a session. Between the steps the new hash and key live in this 
 memory only (setupform.PendingTable), so a killed setup leaves no admin, and of two browsers
 that finish together exactly one makes the admin; the other is sent to /login.
 /auth/check and /auth/ready give Caddy's forward_auth the same decision; Caddy answers 404
-for /auth/* from outside.
+for /auth/* from outside. /auth/docs-portal (Task 3.4) is /auth/check's decision for the
+documentation portal's route, and with a session its 204 carries that portal's token, which
+Caddy hands to the portal only (docs/trust.md).
 
 Once setup is complete every page needs a session (Milestone 3 spec 2.3 and 2.4): the
 bp_session cookie, checked by the same middleware on the exact path, and without one the
@@ -52,7 +54,9 @@ that address out before any hash is run; a success always lands on / (there is n
 address to redirect to). A request that already carries a live session gets 303 / from GET
 /login and from /setup, which is over, instead of the sign-in form. Each form is served with a new bp_csrf cookie and a token bound to
 it; a post must carry the token, come from this origin and be a URL-encoded body of at most
-8 KiB that arrived whole (csrf.py). The client address is the one Caddy reports in
+8 KiB that arrived whole (csrf.py). A form page fetched as anything but a document is 204
+with no cookie, and a post that carries bp_csrf twice is bound to the one value its token
+validates (csrf.py, release-one blocker 0). The client address is the one Caddy reports in
 X-Bp-Client-Ip, after removing any copy a client sent; a request that carries it twice or
 not at all shares the bucket "invalid". The session key is read once at start (serve) and
 the app does not start without it. Sessions live in this process's memory: a restart signs
@@ -81,26 +85,28 @@ import unicodedata
 import jinja2
 import markupsafe
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, PlainTextResponse, Response
+from fastapi.responses import HTMLResponse, PlainTextResponse, Response, StreamingResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.staticfiles import StaticFiles
 
+from . import approvals as approvals_module
 from . import audit, csrf, ollama, setupform, totp
 from . import gate as gates
 from . import health
 from . import sessions as session_cookies
+from .approvals import Approvals, DecisionRefused
 from .audit import Audit
 from .auth import (Auth, HashFailed, PasswordError, StepNotRecorded, WrongCode,
                    accept_sign_in, refuse_sign_in, sign_in)
 from .collector import Collector, ProbeError
-from .gate import (AUTH_CHECK, AUTH_READY, LOGIN_PATH, LOGOUT_PATH, SETUP_PATH, Access, Gate,
-                   GateMiddleware)
+from .gate import (AUTH_CHECK, AUTH_DOCS_PORTAL, AUTH_READY, DECIDE_PATH, LOGIN_PATH,
+                   LOGOUT_PATH, SETUP_PATH, Access, Gate, GateMiddleware)
 from .lights import BY_NAME, LIGHTS, WORDS
 from .memory import MemoryCache
 from .memory import panel_view as memory_panel_view
 from .outcomes import KEY as OUTCOMES_KEY
 from .outcomes import OutcomesCache, panel_view
-from .project import ProjectCache, band_view
+from .project import BAND_ENTRY, ProjectCache, band_view
 from .ratelimit import RateLimit
 from .sessions import Sessions
 from .store import AlreadySetUp, StoreError
@@ -112,14 +118,14 @@ STALE_FIX = ("This light has not been refreshed. Run docker compose logs bphome,
 HOST = "127.0.0.1"
 PORT = 8001
 ALLOWED = ("GET", "HEAD")
-# The methods of the three form paths (gate.FORM_PATHS); every other path is ALLOWED.
+# The methods of the form paths (gate.FORM_PATHS); every other path is ALLOWED.
 FORM_METHODS = {SETUP_PATH: ("GET", "HEAD", "POST"), LOGIN_PATH: ("GET", "HEAD", "POST"),
-                LOGOUT_PATH: ("POST",)}
+                LOGOUT_PATH: ("POST",), DECIDE_PATH: ("POST",)}
 # form-action 'self' since Task 3.2 (spec D14): the forms post to this origin, nowhere else.
 CSP = "default-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'"
 STATIC_DIR = Path(__file__).with_name("static")
 # The C resolver's (glibc) own variables: every probe sends its credential to a compose
-# name (postgres, qdrant, valkey, workspace, metrics-engine, memory-dashboard), so serve()
+# name (postgres, qdrant, valkey, project-state, metrics-engine, memory-dashboard), so serve()
 # removes them before any source is built (whole-branch review, findings 1-3).
 RESOLVER = ("LOCALDOMAIN", "RES_OPTIONS", "HOSTALIASES", "RESOLV_HOST_CONF")
 # Referrer-Policy is same-origin, not no-referrer: under no-referrer a browser sends
@@ -132,6 +138,19 @@ REFERRER_POLICY = "same-origin"
 COMMON_HEADERS = [(b"cache-control", b"no-store"), (b"x-content-type-options", b"nosniff"),
                   (b"referrer-policy", REFERRER_POLICY.encode()),
                   (b"content-security-policy", CSP.encode())]
+# The Terminal page (Task 4.4, M4 slice S9): this app's own page, script and xterm.js; only
+# its WebSocket, /terminal/ws, goes to the workspace container (the Caddyfile). Its policy is
+# CSP with one relaxation, style-src 'unsafe-inline', on this exact path and no other:
+# xterm.js 6.0.0 styles the screen with a <style> element and style attributes it builds
+# itself, and under CSP alone Chromium refused all 17 (10 style-src-elem, 7 style-src-attr),
+# so the screen lost its colours and its text was not visible (measured 2026-11-18,
+# docs/base-images.md, "The Terminal page's policy"). Scripts stay 'self' only, and the
+# same-origin socket needs no connect-src: default-src 'self' admits it (measured).
+TERMINAL_PATH = "/terminal"
+TERMINAL_CSP = ("default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'self'; "
+                "base-uri 'none'; form-action 'self'")
+# The policy per exact path, where it differs from CSP.
+PAGE_CSP = {TERMINAL_PATH: TERMINAL_CSP}
 
 NAV: tuple[tuple[str, str], ...] = (
     ("/", "Overview"), ("/project", "Project"), ("/memory", "Memory"),
@@ -149,8 +168,6 @@ ABSENT = {
     "/compliance": "The compliance portal: controls, evidence, gates and documents.",
     "/docs": "The documentation portal's pages: every project's documents, and search.",
     "/economics": "Agent economics: the value figure, its trend and any anomalies.",
-    "/approvals": "Governance approvals and sign-offs that wait on you.",
-    "/terminal": "A terminal into the workspace, in this browser tab.",
 }
 ABSENT_NEXT = ("This build does not include it yet. When it does, it opens on this page, "
                "inside this frame, with the same navigation.")
@@ -185,9 +202,10 @@ DOCS_GAP = ("Recently changed documents and search appear here once the document
 COMPLIANCE_GAP = ("Controls with current evidence and open gates appear here once the front "
                   "door can read compliance's summary.")
 PANELS = (
-    ("needs-you", "Needs you", NOT_INSTALLED,
-     "Approvals and decisions that wait on you are collected here once governance approvals "
-     "are part of this build.", "c5"),
+    # Task 5.2: the governance approvals that wait, listed live (approvals_list.html).
+    ("needs-you", "Needs you", "Nothing waits on you",
+     "A governance approval appears here as soon as the workspace asks for one, and stays "
+     "until it is answered or expires.", "c5"),
     ("activity", "Activity", NOT_CONNECTED,
      "One feed of what every part of BPS.ai did appears here once the front door can read "
      "the event router.", "c7"),
@@ -215,10 +233,31 @@ OPENS = {"needs-you": "/approvals", "memory": "/memory", "codehardener": "/codeh
 # This container's own health, asked on loopback by data/check and through the relay by
 # the gateway's probe; never sent here by Caddy.
 HEALTH_ROUTE = "/healthz/home"
+# Task 5.2: the approvals view, and the list it and the overview keep live: server-sent
+# events. A browser's EventSource asks with "Accept: text/event-stream" and gets the list,
+# then each change, for at most STREAM_SECONDS (the gateway's relay drops a connection
+# that sends nothing for 300 s one way; EventSource opens a new one after RETRY_MS); any
+# other GET gets the list once and the answer ends.
+APPROVALS_PATH = "/approvals"
+EVENTS_PATH = "/approvals/events"
+STREAM_SECONDS = 120.0
+STREAM_POLL_S = 2.0
+KEEPALIVE_S = 15.0
+RETRY_MS = 3000
+APPROVALS_TITLE = "Approvals"
+DECISION_NOT_SAVED = ("The decision could not be recorded: the home app cannot write its data "
+                      "directory. Nothing was decided. Run docker compose logs bphome.")
+# The audit reason of each refusal by approvals.decide (DecisionRefused.kind).
+REFUSAL_EVENTS = {"malformed": audit.APPROVAL_REFUSED_MALFORMED,
+                  "not-waiting": audit.APPROVAL_REFUSED_STALE,
+                  "changed": audit.APPROVAL_REFUSED_CHANGED,
+                  "not-saved": audit.APPROVAL_REFUSED_NOT_SAVED}
+NOT_A_DECISION = "That is not an approval or a denial."
 # The routes Caddy sends to this app (tests/unit/test_front_routes.py pins its matcher to
 # these), and every route the app answers.
 FRONT_ROUTES: tuple[str, ...] = ("/", "/system", "/healthz",
-                                 *(path for path, _ in NAV if path not in ("/", "/system")))
+                                 *(path for path, _ in NAV if path not in ("/", "/system")),
+                                 EVENTS_PATH)
 ROUTES: tuple[str, ...] = (*FRONT_ROUTES, HEALTH_ROUTE)
 
 # /setup (Milestone 3 spec 2.2 and 2.5). While first start runs: the progress view, with
@@ -252,7 +291,7 @@ HASH_FAILED = ("The password could not be hashed. Try again; if it happens again
                "compose logs bphome.")
 # The setup form's posts, by their hidden "step" field: the fields each must carry, exactly.
 SETUP_STEPS = {"password": frozenset({"csrf", "step", "password", "password2", "ollama"}),
-               "code": frozenset({"csrf", "step", "code"}),
+               "code": frozenset({"csrf", "step", "code", "judge"}),
                "restart": frozenset({"csrf", "step"})}
 
 # Sign-in (Milestone 3 spec 2.3 and 2.4). The sentences are the spec's, word for word.
@@ -272,6 +311,14 @@ AFTER_SIGN_IN = "/"
 CLIENT_IP_HEADER = "x-bp-client-ip"
 # The session key's file under /secrets/bphome (images/init's etc/secrets).
 KEY_FILE = "session-key"
+# Task 3.4 (docs/trust.md, option 1 through the front door): docs-portal's token, init's copy
+# in this app's own directory (shared-secrets), and the header its /auth/docs-portal answer
+# carries it in. Caddy copies that header onto the request it relays to docs-portal and
+# removes it from every response, so no browser is ever sent it.
+DOCS_PORTAL_TOKEN_FILE = "docs-portal-token"
+DOCS_TOKEN_HEADER = "x-docs-token"
+# Unreadable or unfit for a header: the answer names neither the file's content nor its path.
+DOCS_TOKEN_UNAVAILABLE = "the documentation portal's token cannot be read\n"
 
 _TEMPLATES = jinja2.Environment(
     loader=jinja2.FileSystemLoader(Path(__file__).with_name("templates")),
@@ -317,6 +364,13 @@ class FormRefused(Exception):
         self.kind, self.status, self.line = kind, status, line
 
 
+def header_value(value: object) -> bool:
+    """Whether ``value`` is a non-empty run of visible ASCII (no space, no control
+    character): a token that can travel as one header value and nothing more."""
+    return (isinstance(value, str) and bool(value)
+            and all("!" <= ch <= "~" for ch in value))
+
+
 def client_ip(request: Request) -> str | None:
     """The address Caddy reported, as sent; None unless the header is there exactly once.
     audit.client_ip re-prints it (or says "invalid") before it is logged or counted."""
@@ -326,7 +380,8 @@ def client_ip(request: Request) -> str | None:
 
 class ReadOnly:
     """GET and HEAD only, on every path, before routing (plan Revision 6, call 11), and a
-    form post on exactly /setup, /login and /logout, by the exact path (FORM_METHODS);
+    form post on exactly /setup, /login, /logout and (Task 5.2) /approvals/decide, by the
+    exact path (FORM_METHODS);
     the common headers on every response; no body on HEAD."""
 
     def __init__(self, app):
@@ -347,12 +402,16 @@ class ReadOnly:
             await send({"type": "http.response.body", "body": body})
             return
         names = {name for name, _ in COMMON_HEADERS}
+        common = COMMON_HEADERS
+        if scope["path"] in PAGE_CSP:
+            common = [(k, v) for k, v in COMMON_HEADERS if k != b"content-security-policy"]
+            common.append((b"content-security-policy", PAGE_CSP[scope["path"]].encode()))
 
         async def send_with_headers(message):
             if message["type"] == "http.response.start":
                 headers = [(k, v) for k, v in message.get("headers", [])
                            if k.lower() not in names]
-                message = {**message, "headers": headers + COMMON_HEADERS}
+                message = {**message, "headers": headers + common}
             elif message["type"] == "http.response.body" and method == "HEAD":
                 message = {**message, "body": b""}
             await send(message)
@@ -367,7 +426,9 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                gate: Gate | None = None, session_key: bytes | None = None,
                placeholders: Iterable[str] = (), hasher=None,
                audit_stream: TextIO | None = None,
-               ollama_check: Callable[[str], ollama.OllamaAnswer] = ollama.check) -> FastAPI:
+               ollama_check: Callable[[str], ollama.OllamaAnswer] = ollama.check,
+               approvals: Approvals | None = None,
+               docs_portal_token: Callable[[], str] | None = None) -> FastAPI:
     """The app. ``memory``: the Memory panel's cache (Task 2.2, M11), filled by its source;
     None keeps the panel "Not installed in this build". ``session_key`` signs sessions and
     form tokens: serve() passes the stack's
@@ -376,8 +437,13 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
     placeholder list (serve() reads the image's; a password equal to one is refused at
     setup) and ``hasher`` argon2 at another cost: tests pass a cheap one, and the default is
     the production hasher (auth.py). ``ollama_check`` is the setup form's address check;
-    tests pass one that needs no network."""
+    tests pass one that needs no network. ``approvals`` holds the two approvals
+    directories (approvals.py); the default is the stack's. ``docs_portal_token`` reads
+    docs-portal's token (serve() reads bphome's copy at every call, so a rotated value is
+    picked up); None, the default, and /auth/docs-portal never opens (503, Task 3.4)."""
     project = project if project is not None else ProjectCache()
+    approvals = approvals if approvals is not None else Approvals()
+    approvals.sweep()
     outcomes = outcomes if outcomes is not None else OutcomesCache()
     # The real data directory and markers unless a test names others: never "no gate".
     gate = gate if gate is not None else Gate()
@@ -421,6 +487,7 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
     app.state.sessions = sessions
     app.state.auth = auth
     app.state.pending = pending
+    app.state.approvals = approvals
     # Added first, so it runs inside ReadOnly: a write method is 405 before the gate, and
     # the gate's own redirect carries the common headers.
     app.add_middleware(GateMiddleware, access=access, static_dir=STATIC_DIR)
@@ -452,42 +519,56 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
             return fn
         return register
 
-    def form_page(template: str, path: str, title: str, status: int = 200,
-                  **extra) -> HTMLResponse:
+    def form_page(template: str, path: str, title: str, request: Request, status: int = 200,
+                  **extra) -> Response:
         """A page with a form, served with a new bp_csrf cookie and the token bound to it:
         never a cookie the request brought, which another local port could have planted
-        (csrf.py)."""
+        (csrf.py). Only to a document (csrf.is_document): a request that says it fetches an
+        image, a script, a frame or anything else is answered 204 with no cookie, so the
+        browser keeps the cookie of the form on its screen (release-one blocker 0)."""
+        if not csrf.is_document(request.headers.items()):
+            return Response(status_code=204, headers={"cache-control": "no-store"})
         value = csrf.new_cookie()
         response = page(template, path, title, nav=(), status=status,
                         csrf=csrf.token(key, value), **extra)
+        # A document GET that brought bp_csrf more than once: the stale ones under the
+        # form routes' own paths are expired first, then the new Path=/ cookie replaces the
+        # one under / (csrf.py).
+        if request.method in ("GET", "HEAD") and len(csrf.cookie_values(request.scope)) > 1:
+            for stale_path in csrf.STALE_PATHS:
+                response.raw_headers.append(
+                    (b"set-cookie", csrf.expire_cookie(stale_path).encode()))
         response.raw_headers.append((b"set-cookie", csrf.set_cookie(value).encode()))
         return response
 
-    def setup_form(message: str | None = None, address: str = "", status: int = 200,
-                   interrupted: bool = False) -> HTMLResponse:
+    def setup_form(request: Request, message: str | None = None, address: str = "",
+                   status: int = 200, interrupted: bool = False) -> Response:
         """Step 1 of setup (or, after an interruption, the one button that starts again).
         ``address`` is the Ollama address as ollama.parse_url rewrote it, or nothing: text
         that did not parse is never shown again (it may hold a credential), and neither is
         a password."""
-        return form_page("setup_form.html", SETUP_PATH, SETUP_TITLE, status=status,
+        return form_page("setup_form.html", SETUP_PATH, SETUP_TITLE, request, status=status,
                          message=message, address=address, interrupted=interrupted,
                          interrupted_line=SETUP_INTERRUPTED,
                          interrupted_next=SETUP_INTERRUPTED_NEXT, password_hint=PASSWORD_HINT,
                          ollama_hint=OLLAMA_HINT)
 
-    def code_page(bound: str, shown: setupform.Pending | None = None,
-                  message: str | None = None, status: int = 200) -> HTMLResponse:
+    def code_page(bound: str, entry: setupform.Pending, show: bool = False,
+                  message: str | None = None, status: int = 200,
+                  preselect: str | None = None) -> HTMLResponse:
         """Step 2 of setup, bound to the cookie the setup is kept under (no new cookie).
-        With ``shown``, the one answer that carries the new key: as a QR code and as text,
-        with what the Ollama check found. Without it, only the code field again."""
+        With ``show``, the one answer that carries the new key: as a QR code and as text,
+        with what the Ollama check found. Without it, only the code field again. Both carry
+        the judge select, built from ``entry``'s own Ollama check alone, with ``preselect``
+        selected only when it is one of that check's names (Marc's ruling, 2026-11-20)."""
         extra: dict = {"qr": None, "key_groups": None, "ollama": None}
-        if shown is not None:
-            extra = {"qr": markupsafe.Markup(setupform.qr_svg(shown.enrollment.uri)),
-                     "key_groups": setupform.grouped(shown.enrollment.totp_secret),
-                     "ollama": setupform.report(shown.ollama)}
+        if show:
+            extra = {"qr": markupsafe.Markup(setupform.qr_svg(entry.enrollment.uri)),
+                     "key_groups": setupform.grouped(entry.enrollment.totp_secret),
+                     "ollama": setupform.report(entry.ollama)}
         return page("setup_totp.html", SETUP_PATH, SETUP_CODE_TITLE, nav=(), status=status,
                     csrf=csrf.token(key, bound), message=message, pull_line=setupform.PULL_LINE,
-                    **extra)
+                    judge=setupform.judge_view(entry.ollama.models, preselect), **extra)
 
     def notice(status: int, title: str, line: str, link: str, link_label: str) -> HTMLResponse:
         return page("notice.html", link, title, nav=(), status=status, line=line, link=link,
@@ -497,8 +578,30 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                         fields: frozenset[str] | dict[str, frozenset[str]]) -> dict[str, str]:
         """The fields of a form post, when it comes from this origin, arrived whole, is
         exactly ``fields`` (or, for a table of them, the set its "step" field names) and
-        carries the token of ``bound`` (the bp_csrf cookie, or the session id for the
-        sign-out control). FormRefused otherwise; nothing is acted on."""
+        carries the token of ``bound`` (the session id, for the sign-out control and a
+        decision). FormRefused otherwise; nothing is acted on."""
+        form, _bound = await bound_form(
+            request, fields,
+            lambda submitted: bound if csrf.check_token(key, bound, submitted) else None)
+        return form
+
+    async def read_cookie_form(request: Request,
+                               fields: frozenset[str] | dict[str, frozenset[str]],
+                               ) -> tuple[dict[str, str], str]:
+        """read_form for a form bound to the bp_csrf cookie: (the fields, the cookie value
+        they are bound to). A request may carry the cookie more than once (a stale one the
+        browser keeps beside the new one); the value is the one distinct value whose token
+        the form carries (csrf.match_cookie), and FormRefused when none is or more than one
+        is."""
+        values = csrf.cookie_values(request.scope)
+        return await bound_form(request, fields,
+                                lambda submitted: csrf.match_cookie(key, values, submitted))
+
+    async def bound_form(request: Request, fields: frozenset[str] | dict[str, frozenset[str]],
+                         bind: Callable[[object], str | None]) -> tuple[dict[str, str], str]:
+        """The checks of read_form, in its order: (the fields, the value their token is bound
+        to). ``bind`` gives, for the form's csrf field, that value, or None for a token that
+        is not good."""
         if not csrf.check_origin(request.headers.items()):
             raise FormRefused("csrf")
         try:
@@ -511,13 +614,14 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
             form = csrf.parse_form(types[0] if len(types) == 1 else None, body)
         except csrf.FormError:
             raise FormRefused("malformed") from None
-        if not csrf.check_token(key, bound, form.get("csrf")):
+        bound = bind(form.get("csrf"))
+        if bound is None:
             raise FormRefused("csrf")
         if isinstance(fields, dict):
             fields = fields.get(form.get("step", ""), frozenset())
         if not fields or set(form) != fields:
             raise FormRefused("malformed")
-        return form
+        return form, bound
 
     def note(event: str, ip: str | None, now: float) -> None:
         """An audit line for a refusal. The line reaches the container's log first; when
@@ -527,11 +631,101 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
 
     @route("/")
     async def overview(request: Request) -> HTMLResponse:
-        band = band_view(collector.entries.get("workspace"), project, clock(), when,
-                         BY_NAME["workspace"].fix)
+        band = band_view(collector.entries.get(BAND_ENTRY), project, clock(), when,
+                         BY_NAME["project-state"].fix)
         mem = memory_panel_view(memory, clock(), when) if memory is not None else None
+        waiting = await asyncio.to_thread(approvals.pending)
         return page("overview.html", "/", "Overview", request=request, panels=PANELS,
-                    opens=OPENS, band=band, band_empty=BAND_EMPTY, live=LIVE_PANELS, mem=mem)
+                    opens=OPENS, band=band, band_empty=BAND_EMPTY, live=LIVE_PANELS, mem=mem,
+                    waiting=waiting, decide_token=None)
+
+    async def approvals_page(request: Request, message: str | None = None,
+                             status: int = 200) -> HTMLResponse:
+        """The requests that wait, each with Approve and Deny (a form bound to the session,
+        as sign-out is)."""
+        session = access.session(request.scope)
+        waiting = await asyncio.to_thread(approvals.pending)
+        return page("approvals.html", APPROVALS_PATH, APPROVALS_TITLE, status=status,
+                    request=request, panels=PANELS, waiting=waiting, message=message,
+                    decide_token=csrf.token(key, session[0]) if session else None)
+
+    @route(APPROVALS_PATH)
+    async def approvals_view(request: Request) -> HTMLResponse:
+        return await approvals_page(request)
+
+    @route(EVENTS_PATH)
+    async def approval_events(request: Request) -> Response:
+        if access.session(request.scope) is None:  # the gate has answered this already
+            return Response(status_code=302, headers={"location": LOGIN_PATH})
+        first = await asyncio.to_thread(approvals.pending)
+        live = request.method == "GET" and any(
+            "text/event-stream" in value for value in request.headers.getlist("accept"))
+        if not live:
+            return Response(approvals_module.as_event(first), media_type="text/event-stream")
+
+        async def stream():
+            yield f"retry: {RETRY_MS}\n\n" + approvals_module.as_event(first)
+            last, started = first, time.monotonic()
+            quiet = started
+            while time.monotonic() - started < STREAM_SECONDS:
+                await asyncio.sleep(STREAM_POLL_S)
+                # Signed out (or the admin record replaced) since: the stream ends, and the
+                # reconnect meets the gate.
+                if access.session(request.scope) is None:
+                    return
+                now_waiting = await asyncio.to_thread(approvals.pending)
+                if now_waiting != last:
+                    last, quiet = now_waiting, time.monotonic()
+                    yield approvals_module.as_event(now_waiting)
+                elif time.monotonic() - quiet >= KEEPALIVE_S:
+                    quiet = time.monotonic()
+                    yield ": waiting\n\n"
+
+        return StreamingResponse(stream(), media_type="text/event-stream")
+
+    @app.post(DECIDE_PATH, include_in_schema=False)
+    async def decide(request: Request) -> Response:
+        """One approval or denial, by the signed-in admin. The audit line is written before
+        the decision is published (approvals.decide's ``record``): a decision that cannot be
+        logged is not made."""
+        session = access.session(request.scope)
+        if session is None:  # the gate has answered this already; never trust one check
+            return Response(status_code=302, headers={"location": LOGIN_PATH})
+        ip, now = client_ip(request), clock()
+        try:
+            form = await read_form(request, session[0],
+                                   frozenset({"csrf", "id", "sha", "decision"}))
+        except FormRefused as refused:
+            note(audit.APPROVAL_REFUSED_CSRF if refused.kind == "csrf"
+                 else audit.APPROVAL_REFUSED_MALFORMED, ip, now)
+            return notice(refused.status, APPROVALS_TITLE, refused.line, APPROVALS_PATH,
+                          "Open the approvals")
+        if form["decision"] not in ("approve", "deny"):
+            note(audit.APPROVAL_REFUSED_MALFORMED, ip, now)
+            return notice(400, APPROVALS_TITLE, NOT_A_DECISION, APPROVALS_PATH,
+                          "Open the approvals")
+        approve = form["decision"] == "approve"
+        event = audit.APPROVAL_APPROVE if approve else audit.APPROVAL_DENY
+
+        def record() -> None:
+            log.write(event, ip, now, rid=form["id"], by=session[1])
+
+        try:
+            await asyncio.to_thread(approvals.decide, form["id"], approve, session[1],
+                                    form["sha"], record)
+        except DecisionRefused as refused:
+            if refused.recorded:
+                # The decision's own line is in the log: say that it was not saved.
+                with contextlib.suppress(StoreError, ValueError):
+                    log.write(audit.APPROVAL_NOT_SAVED, ip, now, rid=form["id"], by=session[1])
+            else:
+                note(REFUSAL_EVENTS.get(refused.kind, audit.APPROVAL_REFUSED_STALE), ip, now)
+            status = 503 if refused.kind == "not-saved" else 400 if refused.kind == "malformed" \
+                else 409
+            return await approvals_page(request, message=refused.line, status=status)
+        except StoreError:
+            return await approvals_page(request, message=DECISION_NOT_SAVED, status=503)
+        return Response(status_code=303, headers={"location": APPROVALS_PATH})
 
     @route("/system")
     async def system(request: Request) -> HTMLResponse:
@@ -549,8 +743,14 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         return absent
 
     for path, label in NAV:
-        if path not in ("/", "/system"):
+        if path not in ("/", "/system", TERMINAL_PATH, APPROVALS_PATH):
             route(path)(absent_view(path, label))
+
+    @route(TERMINAL_PATH)
+    async def terminal(request: Request) -> HTMLResponse:
+        # Task 4.4: the screen is this app's own files (terminal.html, terminal.js, xterm.js);
+        # only its WebSocket, /terminal/ws, goes to the workspace container (the Caddyfile).
+        return page("terminal.html", TERMINAL_PATH, "Terminal", request=request)
 
     @route("/healthz")
     async def healthz() -> PlainTextResponse:
@@ -592,17 +792,31 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
             return setup_over(request)
         if state != gates.NO_ADMIN:
             return setup_state_page(state)
-        bound = gates.cookie(request.scope, csrf.COOKIE_NAME)
-        if pending.get(bound, clock()) is None:
-            return setup_form()
+        # The setup in progress under each distinct bp_csrf value the request brought (a
+        # stale cookie may sit beside the one the setup is kept under; csrf.py).
+        now = clock()
+        held = [value for value in csrf.candidates(csrf.cookie_values(request.scope))
+                if pending.get(value, now) is not None]
+        if not held:
+            return setup_form(request)
+        navigation = request.method == "GET" and csrf.is_navigation(request.headers.items())
+        if len(held) > 1:
+            # Two setups in one browser's request should not happen. A navigation of the
+            # browser's own drops them all; anything else is told nothing and gets no cookie.
+            if navigation:
+                for value in held:
+                    pending.discard(value)
+                return setup_form(request, interrupted=True)
+            return Response(status_code=204, headers={"cache-control": "no-store"})
+        bound = held[0]
         # A setup between its steps, met again by a GET. Its key was shown once and is not
         # shown again; the page offers "Start again" and says which of the two happened.
-        if request.method == "GET" and csrf.is_navigation(request.headers.items()):
+        if navigation:
             # The browser's own navigation (a reload, the back button, the address typed
             # in): the setup is dropped here, the page says it was interrupted, and the
             # button leads to a new form.
             pending.discard(bound)
-            return setup_form(interrupted=True)
+            return setup_form(request, interrupted=True)
         # Anything else that carries the cookie leaves the setup alone: an image, a frame
         # or a window of a page on another local port (the cookie reaches every port of the
         # host), or a client that sends no Sec-Fetch header. No new cookie either, which
@@ -639,9 +853,10 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         closed = setup_closed(gate.state(), request, ip, now)
         if closed is not None:
             return closed
-        bound = gates.cookie(request.scope, csrf.COOKIE_NAME)
         try:
-            form = await read_form(request, bound, SETUP_STEPS)
+            # The bp_csrf value the token is bound to: with a stale cookie beside it, the
+            # one that validates, and the setup in progress is kept under that one.
+            form, bound = await read_cookie_form(request, SETUP_STEPS)
         except FormRefused as refused:
             note(audit.SETUP_REFUSED_CSRF, ip, now)
             return notice(refused.status, SETUP_TITLE, refused.line, SETUP_PATH, "Open setup")
@@ -649,10 +864,11 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
             pending.discard(bound)
             return Response(status_code=303, headers={"location": SETUP_PATH})
         if form["step"] == "password":
-            return await setup_password(form, bound, now)
+            return await setup_password(request, form, bound, now)
         return await setup_code(request, form, bound, ip, now)
 
-    async def setup_password(form: dict[str, str], bound: str, now: float) -> Response:
+    async def setup_password(request: Request, form: dict[str, str], bound: str,
+                             now: float) -> Response:
         """Step 1: the checks in the order the form names them, then the Ollama check; on
         success the hash and a new key are kept in memory and step 2 is the answer."""
         try:
@@ -662,37 +878,50 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         try:
             text = auth.check_password(form["password"])
         except PasswordError as refused:
-            return setup_form(refused.message, address, 400)
+            return setup_form(request, refused.message, address, 400)
         if unicodedata.normalize("NFC", form["password2"]) != text:
-            return setup_form(PASSWORDS_DIFFER, address, 400)
+            return setup_form(request, PASSWORDS_DIFFER, address, 400)
         # In a thread: the check waits up to 5 s for the address to answer.
         answer = await asyncio.to_thread(ollama_check, form["ollama"])
         if not answer.ok:
             reason = (f" Reason: {answer.category}." if answer.kind == ollama.NOT_ALLOWED
                       and answer.category else "")
-            return setup_form(answer.message + reason, address, 400)
+            return setup_form(request, answer.message + reason, address, 400)
         try:
             async with one_sign_in:
                 enrollment = await asyncio.to_thread(auth.begin_enrollment, form["password"])
         except HashFailed:
-            return setup_form(HASH_FAILED, address, 503)
+            return setup_form(request, HASH_FAILED, address, 503)
         pending.put(bound, enrollment, answer, now)
-        return code_page(bound, pending.get(bound, now))
+        entry = pending.get(bound, now)
+        if entry is None:  # the table was full of newer setups and this one made way
+            return setup_form(request, SETUP_TIMED_OUT, status=400)
+        # A choice stored before (a reset reopens setup and keeps judge/) is pre-selected
+        # only while this check lists it.
+        stored = await asyncio.to_thread(setupform.read_judge, store)
+        return code_page(bound, entry, show=True, preselect=stored)
 
     async def setup_code(request: Request, form: dict[str, str], bound: str,
                          ip: str | None, now: float) -> Response:
-        """Step 2: a right code makes the admin. ollama.json is written first and the admin
-        record last: its link is the commit, so a kill in between leaves setup open. Once
-        the record is linked setup is complete, whatever fails after it."""
+        """Step 2: a right code makes the admin. ollama.json is written first, then the
+        judge's choice, and the admin record last: its link is the commit, so a kill in
+        between leaves setup open. Once the record is linked setup is complete, whatever
+        fails after it. The judge field is checked first, against this setup's own Ollama
+        check: a name not in it is refused before the code is looked at, and costs no try."""
         entry = pending.get(bound, now)
         if entry is None:
-            return setup_form(SETUP_TIMED_OUT, status=400)
+            return setup_form(request, SETUP_TIMED_OUT, status=400)
+        try:
+            choice = setupform.judge_choice(form["judge"], entry.ollama.models)
+        except setupform.JudgeRefused as refused:
+            return code_page(bound, entry, message=refused.message, status=400)
         async with one_finish:
             if totp.match(entry.enrollment.totp_secret, form["code"], now) is None:
                 note(audit.SETUP_REFUSED_CODE, ip, now)
                 if pending.wrong_code(bound):
-                    return setup_form(SETUP_TIMED_OUT, status=400)
-                return code_page(bound, message=WrongCode.message, status=400)
+                    return setup_form(request, SETUP_TIMED_OUT, status=400)
+                return code_page(bound, entry, message=WrongCode.message, status=400,
+                                 preselect=choice)
             # The state again, under the lock: it may have changed since the route read it.
             # Another browser finished first (its ollama.json is not replaced), or the
             # record or a first-start marker changed underneath: the state's own answer.
@@ -704,6 +933,7 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                 return closed
             try:
                 setupform.write_ollama(store, entry.ollama, now)
+                setupform.write_judge(store, choice, entry.ollama.models)
                 record = auth.finish_enrollment(entry.enrollment, form["code"], now)
             except AlreadySetUp:
                 pending.discard(bound)
@@ -722,7 +952,8 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
             except StoreError:
                 return notice(503, SETUP_TITLE, SETUP_NOT_SAVED, SETUP_PATH, "Open setup")
             except WrongCode:
-                return code_page(bound, message=WrongCode.message, status=400)
+                return code_page(bound, entry, message=WrongCode.message, status=400,
+                                 preselect=choice)
             pending.clear()
         note(audit.SETUP_COMPLETE, ip, now)
         value = sessions.issue(record.admin_id, now)
@@ -737,7 +968,7 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         if access.session(request.scope) is not None:
             # Signed in already: the form would only ask again.
             return Response(status_code=303, headers={"location": AFTER_SIGN_IN})
-        return form_page("login.html", LOGIN_PATH, LOGIN_TITLE, message=None)
+        return form_page("login.html", LOGIN_PATH, LOGIN_TITLE, request, message=None)
 
     @app.post(LOGIN_PATH, include_in_schema=False)
     async def login(request: Request) -> Response:
@@ -746,8 +977,8 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         does not say whether there is an admin."""
         ip, now = client_ip(request), clock()
         try:
-            form = await read_form(request, gates.cookie(request.scope, csrf.COOKIE_NAME),
-                                   frozenset({"csrf", "password", "code"}))
+            form, _bound = await read_cookie_form(request,
+                                                  frozenset({"csrf", "password", "code"}))
         except FormRefused as refused:
             note(audit.LOGIN_FAILED_CSRF if refused.kind == "csrf"
                  else audit.LOGIN_FAILED_MALFORMED, ip, now)
@@ -781,12 +1012,12 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                           "Open the sign-in page")
         if result.retry_after:
             minutes = math.ceil(result.retry_after / 60)
-            response = form_page("login.html", LOGIN_PATH, LOGIN_TITLE, status=429,
+            response = form_page("login.html", LOGIN_PATH, LOGIN_TITLE, request, status=429,
                                  message=LOCKED_OUT.format(minutes=minutes))
             response.headers["retry-after"] = str(result.retry_after)
             return response
         if value is None:
-            return form_page("login.html", LOGIN_PATH, LOGIN_TITLE, status=401,
+            return form_page("login.html", LOGIN_PATH, LOGIN_TITLE, request, status=401,
                              message=WRONG_SIGN_IN)
         return Response(status_code=303, headers={
             "location": AFTER_SIGN_IN, "set-cookie": session_cookies.set_cookie(value)})
@@ -805,8 +1036,8 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         return Response(status_code=303, headers={
             "location": LOGIN_PATH, "set-cookie": session_cookies.clear_cookie()})
 
-    # Caddy's forward_auth asks these two before it relays a request (the Caddyfile); it
-    # answers 404 itself for /auth/* from outside. Neither reads anything of the request
+    # Caddy's forward_auth asks these before it relays a request (the Caddyfile); it
+    # answers 404 itself for /auth/* from outside. None of them reads anything of the request
     # that a client chooses but the session cookie: the decision is the gate's state and
     # the session table (gate.Access), and each Location is a constant.
     @route(AUTH_CHECK)
@@ -815,6 +1046,29 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         if location is None:
             return Response(status_code=204)
         return Response(status_code=302, headers={"location": location})
+
+    # Task 3.4: the question in front of /api/docs-portal/*. The same decision as
+    # /auth/check, from the same state; only with a session does the 204 carry docs-portal's
+    # token, which Caddy copies onto the relayed request (copy_headers) and never to a
+    # client. A token that cannot be read, or is not one header value, keeps the route
+    # closed (503): the request is never relayed without it.
+    @route(AUTH_DOCS_PORTAL)
+    async def auth_docs_portal(request: Request) -> Response:
+        location = access.redirect(request.scope)
+        if location is not None:
+            return Response(status_code=302, headers={"location": location})
+        try:
+            if docs_portal_token is None:
+                raise ProbeError("no reader for the documentation portal's token")
+            token = docs_portal_token()
+        except ProbeError as exc:
+            print(f"bphome: {exc}", file=sys.stderr)
+            return PlainTextResponse(DOCS_TOKEN_UNAVAILABLE, status_code=503)
+        if not header_value(token):
+            print("bphome: the documentation portal's token is not one header value",
+                  file=sys.stderr)
+            return PlainTextResponse(DOCS_TOKEN_UNAVAILABLE, status_code=503)
+        return Response(status_code=204, headers={DOCS_TOKEN_HEADER: token})
 
     @route(AUTH_READY)
     async def auth_ready() -> Response:
@@ -885,7 +1139,8 @@ def serve() -> int:
     collector = Collector(default_sources(store, project, outcomes=outcomes, memory=memory_cache),
                           store)
     app = create_app(collector, project=project, outcomes=outcomes, memory=memory_cache,
-                     session_key=key, placeholders=placeholders)
+                     session_key=key, placeholders=placeholders,
+                     docs_portal_token=lambda: store.read(DOCS_PORTAL_TOKEN_FILE))
     uvicorn.run(app, host=HOST, port=PORT, workers=1, proxy_headers=False,
                 server_header=False, access_log=False, log_level="info", lifespan="on")
     return 0

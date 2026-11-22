@@ -1,6 +1,6 @@
 {
   "cutoff": "2026-11-01",
-  "locked_on": "2026-11-15",
+  "locked_on": "2026-11-21",
   "python": "3.14",
   "schema": "bp-wheel-record/1",
   "source": "https://pypi.org/pypi/<name>/<version>/json",
@@ -140,11 +140,11 @@
         "aarch64",
         "x86_64"
       ],
-      "filename": "opentelemetry_api-1.45.1-py3-none-any.whl",
+      "filename": "opentelemetry_api-1.45.2-py3-none-any.whl",
       "name": "opentelemetry-api",
-      "sha256": "b31553efa588ae44bc306f863c785c5333a9ecc091248c6ee68b4b6c87fdedfb",
-      "uploaded": "2026-10-06T17:32:33.506615Z",
-      "version": "1.45.1"
+      "sha256": "2cbd737377e710ee740d261c94e93fa0f08e6d037c18f17513cc0a2d94479a34",
+      "uploaded": "2026-10-29T17:29:06.955093Z",
+      "version": "1.45.2"
     },
     {
       "arches": [

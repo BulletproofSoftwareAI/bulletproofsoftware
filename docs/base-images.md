@@ -194,6 +194,13 @@ the `.sha256` file next to each archive; Go: `go.dev/dl/?mode=json`).
 | | | | | | `go1.26.10.linux-arm64.tar.gz` | `3f4227ce7b206a513e794f1393adb473a07b46e94d18bd15d1c684bbb7319797` |
 | IBM Plex Sans (the home app's font) | 1.1.0 | 2024-11-11 | cooled | OFL-1.1 | `plex-sans-1.1.0.tgz` (noarch) | `c3818979c2a2c82927ea3e7c485e389a18de0b7462887dd4f7acc9a525568962` |
 | IBM Plex Sans Condensed (figures) | 1.1.0 | 2024-11-11 | cooled | OFL-1.1 | `plex-sans-condensed-1.1.0.tgz` (noarch) | `2ebf09d0b32873692b14d34b6d7665c20c1ab8193d2f7e2fa290b0272a4f8868` |
+| ttyd (the terminal's server; Task 4.4) | 1.7.7 | 2024-03-30 | cooled | MIT | `ttyd.x86_64` (amd64; a bare binary, not an archive) | `8a217c968aba172e0dbf3f34447218dc015bc4d5e59bf51db2f2cd12b7be4f55` |
+| | | | | | `ttyd.aarch64` (arm64) | `b38acadd89d1d396a0f5649aa52c539edbad07f4bc7348b27b4f4b7219dd4165` |
+| xterm.js (the Terminal page's screen; Task 4.4) | 6.0.0 | 2025-12-22 | cooled | MIT | `xterm-6.0.0.tgz` (noarch) | `908e66e04af6c8dc6b00dd3b54de088e2e81e5ed866284fd6c2fb3c2d1c7a3f6` |
+| xterm.js fit addon | 0.11.0 | 2025-12-22 | cooled | MIT | `addon-fit-0.11.0.tgz` (noarch) | `26003b4517a132b64e4ff228fd88a5fda3fff5e606c76093f6dcff772e9ecec0` |
+
+The last three tools were pinned on 2026-11-18 for Task 4.4; how each was chosen and what was
+measured is under "ttyd (Task 4.4, 2026-11-18)" below.
 
 Go 1.26.10's toolchain module is dated 2026-10-19T22:20:36Z on `proxy.golang.org`, and
 `dl.google.com` gives the archive a Last-Modified of 2026-10-20; the later date is recorded.
@@ -227,7 +234,8 @@ component pin moves or an override goes stale.
 
 **governance's venv** (in `-workspace`, Task 4.2) is built the same way, in the workspace image's
 builder stage `plugins`, by `build/components/governance.sh` from governance's `requirements.txt` at
-its `components.lock` commit (`bb6a65dc16bdf7c68a5fcd04c00baf9570989287`, tag governance--v0.3.6).
+its `components.lock` commit (`a98e7c2af243979838fd7024d0d4d3e91e83bb4a`, tag governance--v0.3.12; its
+requirements.in and requirements.txt are identical to governance--v0.3.6's, from which the lock was made).
 `build/components/governance.requirements.txt` pins the component's own 21 packages (PyYAML,
 httpx, numpy, qdrant-client and their dependencies) by version and wheel SHA-256 for aarch64 and
 x86_64, unchanged (`governance.overrides` is empty). Every wheel was uploaded on or before the
@@ -372,7 +380,8 @@ cooled inputs, which D2 takes; (2) take 2.11.9 under a wider reading of the ruli
 **How the source build works** (`images/front/Dockerfile`, builder stage):
 - `build/caddy/main.go` is Caddy's own `cmd/caddy` program (the command plus the standard
   modules). `build/caddy/go.mod` requires `github.com/caddyserver/caddy/v2 v2.11.7`, raised
-  only where the fixes are: `golang.org/x/net v0.62.0` and `github.com/go-jose/go-jose/v4 v4.1.6`.
+  only where the fixes are: `golang.org/x/net v0.62.0` and `github.com/go-jose/go-jose/v4 v4.1.6`
+  (and, since 2026-11-21, `github.com/go-chi/chi/v5 v5.4.0` and otel v1.47.0, below).
   x/net 0.62.0's own `go.mod` requires x/crypto v0.58.0, x/sys v0.49.0, x/term v0.47.0 and
   x/text v0.43.0, and x/text v0.43.0 requires x/sync v0.24.0, so those five moved with it
   (published 2026-09-23 to 2026-10-09) and nothing else did.
@@ -381,12 +390,23 @@ cooled inputs, which D2 takes; (2) take 2.11.9 under a wider reading of the ruli
   made with `go get` and `go mod tidy` under Go 1.27.0 with `GOTOOLCHAIN=local` (the `go` line
   stayed `1.26.10`, and no `toolchain` line was added); the 1.26.10 build accepts the result
   read-only, and `go mod verify` passed.
+  On 2026-11-21 three Dependabot alerts were fixed the same way (`go get`, then `go mod tidy`,
+  under the locked Go 1.26.10 with `GOTOOLCHAIN=local`): `github.com/go-chi/chi/v5` v5.3.2 to
+  v5.4.0 (GHSA-j6qf-3m9c-vwj3), and `go.opentelemetry.io/otel/sdk` and `otel/trace` v1.46.0 to
+  v1.47.0 (GHSA-q7gw-24fr-5p69). The otel ones' own `go.mod` files move `otel`, `otel/metric`
+  and `otel/sdk/metric` to v1.47.0 and `otel/log` from v0.22.0 to v1.47.0 (`otel` v1.47.0 requires
+  it), and nothing else moved in `go.mod`. Left open: `go-jose/v3` v3.0.5 (no fixed v3 release;
+  only `go.step.sm/crypto`'s `jose` package imports it, and the release that moves it to v4,
+  v0.92.0, does not compile with `smallstep/certificates` v0.30.2, its newest) and
+  `otel/sdk/log` v0.22.0 (the fix is v1.47.0, a v0 to v1 move); SECURITY.md, "Known
+  limitations (Go modules of the front image's Caddy)".
 - Every module the build can compile (164, every `require` of the tidy `go.mod`; the binary
   compiles 160 of them) was published on or
   before the cutoff, per `proxy.golang.org`. `build/check_go_cooldown.py` writes the record,
   `build/caddy/modules.published`, whose first line is the cutoff (`cutoff=2026-10-31`, 14 days
-  before re-pinning on 2026-11-14). The newest are x/net v0.62.0 (2026-10-27T19:00:16Z),
-  go-jose v4.1.6 (2026-10-14T22:46:21Z) and x/crypto v0.58.0 (2026-10-09T16:24:17Z).
+  before re-pinning on 2026-11-14, kept on 2026-11-21). The newest are x/net v0.62.0
+  (2026-10-27T19:00:16Z), go-jose v4.1.6 (2026-10-14T22:46:21Z) and chi v5.4.0
+  (2026-10-12T11:22:20Z).
   `tests/build/test_caddy_build.py` fails if the record and `go.mod` differ or a date is past
   the cutoff.
 - The Go toolchain comes through `fetch_verified.py` (`build/third-party.lock`, SHA-256 per arch).
@@ -508,6 +528,207 @@ starts on Wolfi's glibc 2.44 is **not verified**: nothing ran it. The live conta
 (`test_claude_code_version_matches_lock`, `test_claude_code_glibc_need_is_met_by_the_image`)
 settle it on each architecture the suite runs on.
 
+# ttyd (Task 4.4, 2026-11-18)
+
+The browser terminal's server, and the other pinned pieces the terminal needs. Everything here
+was measured on 2026-11-18 in throwaway containers of the pinned Wolfi base (linux/arm64), with
+the release binary and a standard-library Python client; nothing was taken from ttyd's
+documentation without running it. Slice S9 starts ttyd; this slice only ships it.
+
+**The pin.** Wolfi packages no ttyd (`apk add --simulate ttyd` on the pinned base: "ttyd (no such
+package)"), so spec M4's open call N12 falls to option (b): the project's own static release
+binaries, `ttyd.x86_64` and `ttyd.aarch64` of release 1.7.7
+(`https://github.com/tsl0922/ttyd/releases/download/1.7.7/`; published 2024-03-30T03:18:34Z by
+GitHub's release record; MIT; still the project's latest release). Each SHA-256 in
+`build/third-party.lock` was computed from the downloaded file and equals that file's line in the
+release's `SHA256SUMS`. Both are statically linked ELF files (`file`), about 1.3 MB.
+`build/fetch_verified.py` accepts this one non-archive file and no other: the URL must be
+`https://github.com/tsl0922/ttyd/releases/download/<N.N.N>/ttyd.<x86_64|aarch64>`, the entry must
+list both architectures with each one's own machine and no archive, the bytes are verified
+before anything is written, and the file is written as `DEST/ttyd`, mode 0755, never unpacked
+or run. The workspace image's builder stage `ttyd` fetches it for `TARGETARCH`; the final stage
+copies it to `/opt/bp/libexec/ttyd` (root 0755) and fails the build unless `ttyd --version`
+reports 1.7.7. `docker buildx build --target ttyd` for linux/arm64 and linux/amd64 wrote the
+binaries with the locked SHA-256.
+
+**Not shipped: a licence text.** The release has no licence asset, and the static binary carries
+libwebsockets 4.3.3, libuv, json-c, MbedTLS 2.28.5 and zlib 1.3.1 (named by its start-up log and
+its strings). The image has no `/usr/share/licenses/ttyd`. Open, for the owner.
+
+**It starts on Wolfi as a non-root uid with a read-only root.** `docker run --read-only --user
+7400:7400 --cap-drop ALL --security-opt no-new-privileges --network none` with no tmpfs:
+`ttyd --version` prints `ttyd version 1.7.7-40e79c7`, and
+`ttyd -i 127.0.0.1 -p 7681 -b /terminal -W -O -m 2 sh` logs `Listening on port: 7681`. It
+writes no file.
+
+**The options, as measured** (`ttyd [options] <command> [<arguments...>]`). The line measured
+is the design's: `ttyd -i 127.0.0.1 -p 7681 -b /terminal -W -O -m 2 -w /work tmux new -A -s main`.
+
+| Option | Measured |
+|---|---|
+| `-i 127.0.0.1` (`--interface`) | An address works (the help says "network interface"). `netstat -ltn` shows one listener, `127.0.0.1:7681`; a connection to the container's other address is refused. |
+| `-p 7681` (`--port`) | The port; 7681 is also the default. |
+| `-b /terminal` (`--base-path`) | The page is `/terminal/`, the token `/terminal/token`, the socket `/terminal/ws` (its log prints all three). |
+| `-W` (`--writable`) | Without it the client's input frames are dropped (a command sent never ran). |
+| `-O` (`--check-origin`) | See "The origin check". Without it a foreign `Origin` gets 101. |
+| `-m 2` (`--max-clients`) | A third concurrent socket is closed with no response. The two clients share the one tmux session (`new -A`): one's input shows on the other. |
+| `-w /work` (`--cwd`) | `pwd` in the session prints `/work`. |
+| `-P <seconds>` (`--ping-interval`) | Default 5: WebSocket pings arrived 4.7 s and 9.7 s after the last traffic; with `-P 2`, every 2 s. The client answered each with a pong; what an unanswered ping leads to was not measured. |
+| `-T` (`--terminal-type`) | Default `xterm-256color`: ttyd sets `TERM` for its child. Inside tmux `TERM` is `tmux-256color`. Both terminfo entries are in `ncurses-terminfo-base`, already pinned. |
+
+Every process is the caller's uid (ttyd, the tmux client and server, the shell: 7400 in the
+measurement). ttyd starts the command once per client, when that client's first message
+arrives, and sends it SIGHUP when the client leaves; the tmux server and its session stay.
+
+**What can make it serve something else.** Options, never to be passed: `-I <file>` serves that
+file as the page (measured: `GET /` returned the other file); `-a` lets the client append
+arguments to the command through `?arg=` on the socket URL (measured: with `-a`,
+`/ws?arg=-c&arg=<command>` ran the command; without it the same URL changed nothing); `-c`
+(basic credentials, in argv), `-H`, `-u`, `-g`, `-S`, `-t`, `-B`. Environment: six option-like
+variables (`TTYD_INDEX`, `TTYD_PORT`, `TTYD_CREDENTIAL`, `TTYD_BASE_PATH`, `LWS_INDEX`, `PORT`)
+changed nothing, and the binary's strings name only `TERM=` and `TTYD_USER=`, which it sets for
+its child. That no variable at all reaches libwebsockets or libuv is **not verified**; S9 should
+start it with a constant argv and a fixed environment.
+
+**The shell tmux starts.** tmux runs `$SHELL`, else the user's passwd shell. bp's passwd shell
+is `/sbin/nologin` (`images/workspace/Dockerfile`). Measured with `SHELL` unset: the session
+opens but nothing typed is executed. With `SHELL=/bin/bash` the session is a login bash
+(`$0` is `-bash`). S9's run script must set `SHELL` to a constant (or ship a tmux
+`default-shell`).
+
+**HTTP answers** (target line, `Host: 127.0.0.1:7681`):
+
+| Request | Answer |
+|---|---|
+| `GET /terminal` | `302`, `Location: /terminal/`; header `Server: ttyd/1.7.7-40e79c7 (libwebsockets/4.3.3-unknown)` |
+| `GET /terminal/` | `200`, `text/html`, 729 693 bytes, one self-contained page; the marker only it holds: `<title>ttyd - Terminal</title>` |
+| `GET /terminal/token` | `200`, `application/json;charset=utf-8`, body `{"token": ""}` (also for POST, HEAD, PUT, OPTIONS) |
+| `GET /terminal/ws` without an Upgrade | `404`, a 173-byte HTML error page |
+| `GET /`, `/token`, `/ws`, `/terminalx`, `/terminal/nothing`, `/terminal/index.html`, `/terminal/../etc/passwd`, `/terminal/%2e%2e/etc/passwd` | `404` |
+
+It serves its page, the token and the socket, and nothing else: no file from disk.
+
+**The origin check (`-O`).** ttyd compares the `Origin` header's host and port with the `Host`
+header, ignoring case. The scheme is not compared, and a port of 80 or 443 (written or implied)
+is dropped before comparing.
+
+| `Host` | `Origin` | Upgrade |
+|---|---|---|
+| `127.0.0.1:7681` | `http://127.0.0.1:7681`, `https://127.0.0.1:7681` | 101 |
+| `dash.example:8080` | `http://dash.example:8080`, `http://DASH.example:8080` | 101 |
+| `dash.example` | `http://dash.example`, `http://dash.example:80`, `https://dash.example:443` | 101 |
+| `dash.example:80` | `http://dash.example` | refused |
+| `127.0.0.1:7681` | `http://evil.example`, `http://127.0.0.1:9999`, `null`, no `Origin` header | refused |
+| `dash.example:8080` | `http://evil.example/dash.example:8080` | refused |
+| `dash.example:8080` | `http://dash.example:8080.evil.example` | **101** (the port is read as a number and the rest dropped) |
+
+A refused upgrade gets **no HTTP response**: ttyd closes the connection with zero bytes (the
+same for a wrong path, an unknown subprotocol and a client over `-m`). The last row is not an
+origin a browser can send, but it shows `-O` is a second check, not the first: Caddy's exact
+comparison of `Origin` with the request's scheme and host stays the rule (the lane's design).
+
+**The socket path is matched as a prefix.** With `-b /terminal`, an upgrade is accepted on
+`/terminal/ws` and also on `/`, `/t`, `/terminal`, `/terminal/`, `/terminal/w` and
+`/terminal/ws?x=1`; `/ws`, `/terminal/wsx`, `/terminal/ws/` and `/terminal/other` are refused.
+So the route in front decides the path: Caddy must relay `/terminal/ws` exactly.
+
+**The WebSocket protocol** (driven for real; `tests/container/test_terminal_tools.py` repeats
+the core of it against the built image):
+
+- Subprotocol `tty` (`Sec-WebSocket-Protocol: tty`, echoed in the 101). With no subprotocol the
+  upgrade still gets 101 but no terminal ever starts; another name is refused.
+- After the 101 the server sends nothing and starts no process until the client's first
+  message: a JSON object, `{"AuthToken": "", "columns": 100, "rows": 30}`. With no `-c`
+  option the token is not checked: an empty one, a wrong one and none at all were each accepted,
+  and the client never needs `/terminal/token`. `{}` alone starts an 80 by 24 terminal. (With
+  `-c`, `/token` answers 401 and an upgrade without the credentials is refused.)
+- Server to client, binary frames, the first byte is the type: `1` the window title (text:
+  `tmux new -A -s main (<hostname>)`), `2` preferences (JSON, `{ }` when no `-t` is given), `0`
+  terminal output (raw bytes). They arrive in that order after the first message.
+- Client to server, the first byte is the type, as a binary or a text frame: `0` input (raw
+  bytes), `1` resize, followed by JSON `{"columns": 91, "rows": 27}` (`stty size` then printed
+  `26 91`: tmux keeps one row for its status line), `2` pause, `3` resume. An unknown type is
+  ignored. Input sent before the first JSON message closes the connection.
+- Pause did nothing observable in 1.7.7: after `2`, a 4 000 000-byte flood arrived whole within
+  4 s, as it did with no pause. A client must not rely on it for flow control.
+- With `{"columns": 100, "rows": 30}` and input
+  `printf ... $(id -u) $(pwd) "$(stty size)"`, the output was `uid=7400 pwd=/work size=29 100`.
+
+## The terminal's apk packages
+
+`build/wolfi-workspace.lock` gains bash, tmux, git and jq and what they need: 21 packages, 57 in
+all, under the unchanged cutoff 2026-11-02 and with no existing pin changed. For each package
+the pin is the newest build dated on or before the cutoff in the signed aarch64 APKINDEX (`apk
+update` in a container of the pinned base, then the index's `t:` build times read with a small
+script; Wolfi's index holds every build). The x86_64 APKINDEX gives the same versions and the
+same build dates for all 21. The whole lock then installed with `build/install_wolfi_python.sh`
+(which checks every pin's date against the signed index and the installed set against the lock)
+on linux/arm64 and, in the `ttyd` stage build, on linux/amd64. As uid 7400: `git init`, a
+commit and a local `git clone` worked, `jq` parsed, tmux started a session, and bash ran. No
+`security` pin was used and the cutoff did not move.
+
+| Package | Version | Built | Why |
+|---|---|---|---|
+| bash | 5.3-r14 | 2026-10-09 | the terminal's shell |
+| tmux | 3.8-r0 | 2026-10-08 | the terminal's session (3.8-r1 was built 2026-11-17) |
+| git | 2.56.0-r3 | 2026-10-19 | local repositories (2.56.1 was built 2026-11-11) |
+| jq | 1.8.2-r3 | 2026-10-09 | JSON tool (1.8.2-r4 was built 2026-11-11) |
+| libevent | 2.1.13-r3 | 2026-10-01 | tmux |
+| oniguruma | 6.9.10-r7 | 2026-10-26 | jq |
+| libpcre2-8-0 | 10.49-r2 | 2026-11-02 | git |
+| libcurl-openssl4 | 8.23.0-r3 | 2026-10-31 | git |
+| krb5-libs, krb5-conf | 1.22.2-r5, 1.0-r10 | 2026-10-04 | libcurl |
+| keyutils-libs, libcom_err, libverto | 1.6.3-r41, 1.47.4-r5, 0.3.2-r11 | 2026-10-09, 2026-10-26, 2026-10-26 | krb5-libs |
+| libidn2, libpsl, libunistring | 2.3.8-r12, 0.23.3-r4, 1.5-r0 | 2026-10-26, 2026-10-26, 2026-10-17 | libcurl |
+| libnghttp2-14, nghttp3, ngtcp2 | 1.71.0-r0, 1.19.0-r0, 1.26.0-r0 | 2026-11-02 | libcurl |
+| libldap-2.7 | 2.7.2-r0 | 2026-10-22 | libcurl |
+| cyrus-sasl-mit-libs | 2.1.28-r5 | 2026-10-01 | libldap |
+
+**git and libcurl.** Wolfi's `git` package itself links `libcurl.so.4` (every build in the index
+does), so the transport libraries come with it although the workspace reaches no git host in
+release one; there is no smaller git package. Two providers were chosen instead of apk's
+defaults, so the image keeps one OpenSSL and one Kerberos: `libldap-2.7` links the OpenSSL 4
+already pinned, where the default `libldap-2.6` would add OpenSSL 3.6; `cyrus-sasl-mit-libs` uses
+the `krb5-libs` libcurl already needs, where the default Heimdal build would add `heimdal-libs`
+and `lmdb`. Left out: git's optional subpackages `git-daemon`, `git-email`, `git-svn`, `git-p4`,
+`git-completion` and `git-doc`, and any ssh client. The helper programs for those transports
+that live in the `git` package itself (`git-remote-http`, `git-http-fetch`, `git-svn` and
+others under `/usr/libexec/git-core`) are in the image and unused.
+
+`libnghttp2-14` (built 2026-11-02T21:21:35Z) is now the workspace lock's youngest cooled pin:
+`install_wolfi_python.sh` refuses a workspace build before 2026-11-16T21:21:35Z.
+
+## xterm.js for the Terminal page
+
+The browser never gets a page from the workspace container, so the Terminal page's screen is
+the home app's own static files, not ttyd's page (the lane's design, departing from spec open
+call N11 a). `@xterm/xterm` 6.0.0 and `@xterm/addon-fit` 0.11.0 (MIT) are each the newest version
+that is not a pre-release (the registry's `latest`; newer ones are `6.1.0-beta.*` and
+`0.12.0-beta.*`), published together on 2025-12-22 (the registry's `time`: 13:50:12Z and
+13:50:25Z). Each tarball's sha512 equals the registry's `integrity` value; the lock records its
+SHA-256. `fetch_verified.py` accepts these two packages of the `@xterm` scope the way it accepts
+the two IBM Plex packages, and no other.
+
+The `-python-services` builder stage extracts three members, unmodified, into the home app's
+static folder, and each package's `LICENSE` to `/usr/share/licenses/xterm/` and
+`/usr/share/licenses/xterm-addon-fit/`:
+
+| Member | In the image | Served at | SHA-256 |
+|---|---|---|---|
+| `package/lib/xterm.js` (488 663 bytes) | `/opt/bp/bphome/app/bphome/static/xterm/xterm.js` | `/static/xterm/xterm.js` | `14903579ff54664cd72f8e8699e6961a6272c21863ec1c3b118cdc8af5d4a972` |
+| `package/css/xterm.css` | `.../static/xterm/xterm.css` | `/static/xterm/xterm.css` | `854a7c0fb70e8b1a083c16797ab827299fb18744f5ad34f227b48337e33293c6` |
+| `package/lib/addon-fit.js` | `.../static/xterm/addon-fit.js` | `/static/xterm/addon-fit.js` | `ba3ea256ce0620a0992a197d6c9baea64823fc93d8da07a9e366ca9943c18527` |
+
+They are root's, 0644, in a 0755 folder, under `/opt/bp`, so the image's "nothing a service's
+user can write" check covers them, and the home app's gate and static mount serve them like
+the fonts. Read from the files, not run in a browser: both are UMD builds that set globals
+(`Terminal`; `FitAddon.FitAddon`); each ends with a `sourceMappingURL` comment for a `.map` file
+that is not shipped (a browser's developer tools would get a 404); `xterm.css` has no `url()`
+and no `@import`. **Not verified:** that xterm.js 6.0.0 runs under the home app's content
+security policy. `xterm.js` creates `<style>` elements from script in four places, which
+`default-src 'self'` (`home/bphome/app.py`) blocks; S9 must measure this in a browser before it
+relies on the page.
+
 # bpcd's venv (Task 2.3, 2026-11-17)
 
 compliance's venv: `build/components/compliance.requirements.txt`, 47 packages (the
@@ -607,6 +828,75 @@ it. Without an init it would linger as a zombie, as R8-2 shows for any orphan.
   against the signed `APKINDEX` (wolfi-keys). It does not record a per-`.apk` digest, so the
   pin's content is only as fixed as the index that serves it. Adding the index's `C:` checksum
   per package and architecture would pin the content itself.
+
+## The terminal route (Task 4.4, slice S9, 2026-11-18)
+
+Measured on the front image's Caddy (`v2.11.7`, the binary copied out of `front:lane4`) in a
+throwaway `bp-lane4-probe-*` container of the `-workspace:lane4` image (`--network none`,
+`--read-only`, `--user 7400:7400`), with two loopback stand-ins for the upstreams: a recorder for `bphome:8180` that answers
+`/auth/check` 204 for one session cookie and 302 `/login` otherwise, and real ttyd 1.7.7
+(`-i 127.0.0.1 -p 7681 -b /terminal -W -O -m 2 -w /tmp/work sh`) for `workspace:8180`. The route
+measured is the committed one (`images/front/rootfs/etc/caddy/Caddyfile`, `route @terminal_ws`),
+line for line, with the upstream names replaced by the stand-ins' loopback ports; `caddy validate` of the committed file says "Valid
+configuration".
+
+Caddy facts the route rests on:
+
+- `forward_auth` works on an upgrade request: the sub-request reaches the recorder (it saw
+  `Connection` and `Upgrade`), and after its 204 Caddy goes on to the 101.
+- The `header` matcher takes placeholders: `not header Origin http://{http.request.hostport}`.
+  Its value is compared case-sensitively; two values on one line are "malformed header
+  matcher: expected field", and repeated lines for one field are OR'd.
+- The `path` matcher ignores case and merges slashes. `{http.request.uri.path}` is decoded
+  (`%77s` reads `ws`) and keeps `//`, `/./`, `x/../` and case. `rewrite * /terminal/ws` keeps the
+  query (none can reach it: the expression refuses one).
+- `header_up -Cookie` and `header_up -Authorization` remove them from the relayed upgrade (seen
+  at the recorder). `header_down -Set-Cookie` does **not** remove `Set-Cookie` from a 101;
+  `header -Set-Cookie` in the route does.
+
+Answers of the route (with a session unless said):
+
+| Request | Answer |
+|---|---|
+| upgrade, same origin (also Firefox's `Connection: keep-alive, Upgrade`, and `upgrade` in lower case) | 101, `Sec-WebSocket-Protocol: tty`; ttyd's title, preferences `{ }` and output frames follow; a resize to 91x27 took |
+| no session | 302 `/login` |
+| `Origin` foreign, `https://` of the same host, a port suffix (`:8080.evil.example`), another port, `null`, missing, upper-case host, with a path | 403 |
+| no upgrade | 404 |
+| HEAD or POST | 405 `Allow: GET` (POST without a session: 302) |
+| `?x=1`, `/TERMINAL/WS`, `//terminal/ws`, `/terminal//ws`, `/terminal/./ws`, `/terminal/x/../ws`, `/terminal/ws/`, `/terminal/`, `/terminal/token`, `/terminal/index.html` | 404 |
+| `/terminal/ws?` and `/terminal/%77s` | pass; ttyd gets `/terminal/ws` (the rewrite) |
+| `/terminal` | the home app's page |
+| a Host that is not the stack's | 421 |
+
+The relayed request carried no `Cookie` and no `Authorization`, and a `Set-Cookie` the stand-in
+added to its 101 did not reach the client.
+
+**Compose and a dependency scaled to 0.** `workspace` waits for `claude-install` to complete,
+and test stacks scale `claude-install` to 0. Measured with Docker Compose v5.7.0 and a throwaway
+project (`bp-lane4-probe-scale0`: service `second` waits with `service_completed_successfully`
+for `first`, `scale: 0`, both `network_mode: none`): `up` created and ran `second` at once and
+exited 0; `down -v` left nothing.
+
+## The Terminal page's policy (Task 4.4, slice S9, 2026-11-18)
+
+Measured in Playwright 1.64.1's headless Chromium 156 against the home app itself (FastAPI's
+TestClient behind a loopback server, a signed-in session, the three xterm files of
+`build/third-party.lock` in `/static/xterm/`) and a stand-in for `/terminal/ws` that speaks
+ttyd's protocol: it sends a title holding `<b>`, preferences holding an `<img onerror>`, and
+output with a red SGR, a 24-bit green and a `<script>` text.
+
+| Policy | Violations | Screen |
+|---|---|---|
+| the app's CSP (`default-src 'self'; ...`) | 17: 10 `style-src-elem`, 7 `style-src-attr`, all from xterm.js | no colours; the text is not visible (screenshot) |
+| CSP with `style-src 'self' 'unsafe-inline'` | 0 | red `rgb(204, 0, 0)`, the 24-bit green `rgb(0, 200, 0)` |
+
+Under both, the same-origin `ws://` socket was allowed by `default-src 'self'` (no
+`connect-src` needed), the title stayed text (no child element), the preferences were not
+applied (no `<img>` in the page), the `<script>` text was printed, no request left the origin,
+and at 400 px nothing scrolled sideways. After the stand-in closed the socket, the page showed
+"The terminal is not connected." with Reconnect disabled, enabled 5 s later; a click opened one
+new socket. So `/terminal`, and only it, has the second policy (`home/bphome/app.py`,
+`TERMINAL_CSP`).
 
 ## Gemini review of Task 1.5 round 2 (2026-11-09): three LOW findings, fixed
 

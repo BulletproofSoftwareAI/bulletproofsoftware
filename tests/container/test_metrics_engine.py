@@ -35,7 +35,7 @@ from pathlib import Path
 
 import pytest
 
-from compose_harness import HarnessError, signal_service
+from compose_harness import HarnessError, healthz_answer, signal_service
 
 pytestmark = pytest.mark.container
 
@@ -296,7 +296,7 @@ def test_metrics_engine_sees_only_its_own_secrets(stack):
     # Milestone 3, slice S1: the home app is bphome's container; front mounts no secret.
     proc = stack.exec("bphome", ["ls", "-A", "/secrets"])
     assert (proc.returncode, proc.stdout.split()) == (0, ["bphome"]), proc
-    for container in ("front", "bphome", "workspace", "event-router"):
+    for container in ("front", "bphome", "workspace", "project-state", "event-router"):
         proc = stack.exec(container, ["sh", "-c", "test -e /secrets/metrics-engine"])
         assert proc.returncode != 0, f"{container} mounts metrics-engine's secrets"
     # The copies equal their sources: read by init, compared here in memory only.
@@ -557,8 +557,7 @@ def test_home_shows_metrics_engine(stack):
         assert re.search(r'data-light="event-router" data-state="green"', html), "event-router"
         # One line, names only (Milestone 3 spec, open call 10); the reason is on the light.
         status, text = stack.http("/healthz")
-        assert (status, text) == (503, "healthz: 16 of 17 services healthy; not healthy: "
-                                       "metrics-engine\n"), text
+        assert (status, text) == healthz_answer(18, ("metrics-engine",)), text
     finally:
         assert signal_service(stack, SERVICE, "CONT")
     wait_light(stack, "green", "pulling from event-router")

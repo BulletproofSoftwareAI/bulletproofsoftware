@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block head %}
+<link rel="stylesheet" href="/static/xterm/xterm.css">
+<script src="/static/xterm/xterm.js" defer></script>
+<script src="/static/xterm/addon-fit.js" defer></script>
+<script src="/static/terminal.js" defer></script>
+{% endblock %}
+{% block main %}
+<section class="panel terminal" data-view="/terminal">
+<header><h2>Terminal</h2><span class="sub" id="terminal-title"></span></header>
+<div class="screen" id="terminal-screen"></div>
+<p class="closed" id="terminal-closed" hidden>The terminal is not connected. <button type="button" class="action" id="terminal-reconnect">Reconnect</button></p>
+</section>
+{% endblock %}

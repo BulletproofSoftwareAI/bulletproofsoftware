@@ -5,7 +5,7 @@ slice S7).
 Who and when: bp, uid 7400, at every start of the terminal, after the Claude Code version check
 and before bp-claude-plugins and ttyd (services/workspace/run, slice S9; nothing runs it before
 then). Before the plugins, so the data directories are set before any plugin runs: governance
-does not move an existing data directory (its README). The terminal light goes red with this
+does not move an existing data directory (its README). The terminal light goes amber with this
 program's stderr line when it exits non-zero.
 
 What: SOURCE (/opt/bp/claude-seed/settings.json, root's, read-only) into TARGET
@@ -42,17 +42,65 @@ claude-config volume, 7400 0700). The rules:
      Claude Code configuration). A TARGET holding an integer -0 (minus zero to Claude Code,
      0 to Python) is refused when it needs a write, since the write would make it 0.
 
+The judge's config (Task 4.3, 2026-11-20; spec M4, open call N15 a): after TARGET, the same run
+merges JUDGE_SOURCE (/opt/bp/claude-seed/validation-gate-config.json, root's, read-only) into
+JUDGE_TARGET (/data/claude/validation-gate/config.json), the per-user config file
+validation-gate reads when no VALIDATION_GATE_CONFIG and no admin file next to the gate exist
+(its completion_claim_gate.py _load_config). Its seed names the judge's way: Ollama through the
+stack's relay (OLLAMA_URL http://ollama-relay:8180/api/generate), VALIDATION_GATE_JUDGE auto, so
+`claude -p` answers when that Ollama does not, and no metered API. It names no model: the model
+is the user's choice (Marc's ruling, 2026-11-20), below. Every rule above holds for it, with
+JUDGE_TARGET for TARGET and its
+directory, /data/claude/validation-gate, for TARGET's directory, with one difference: that
+directory is made (mode 0700, bp's) when it is missing, inside TARGET's directory, opened
+without following a link; one that exists must pass the same checks (bp's, nothing for group
+write, nothing for others). TARGET's directory lock covers both files, so a temp file a killed
+run left in either is removed at the next start. The judge's seed must be one JSON object of
+strings, numbers and booleans (validation-gate reads nothing else from its config), with
+VALIDATION_GATE_JUDGE and without OLLAMA_VERIFIER_MODEL. TARGET is merged first; the first
+refusal ends the run. When TARGET was written and JUDGE_TARGET is then refused, the one stderr
+line says TARGET was written and why JUDGE_TARGET was refused (exit 1).
+
+The judge's model (Marc's ruling, 2026-11-20: the user picks it from their own Ollama's models
+on the setup page). The home app stores the choice as CHOICE_DIR/CHOICE_NAME
+(/data/setup/judge/model.json: bphome-data's subpath judge, mounted read-only; schema
+bp-judge/1, exactly {"schema", "model", "models"}: the name and the list it was checked
+against). It is read once per run, before TARGET, and refused (never followed, never trusted
+in part) when CHOICE_DIR or the file is a symbolic link or not a directory or a regular file,
+is not owned by uid CHOICE_UID (the home app's), or has a group write bit or any bit for
+others (the home app's own reader rule, as TARGET's directory has; group read is allowed); when the
+file is over MAX_BYTES or not that JSON object; when a name is not 1 to MAX_MODEL_NAME
+characters of 0x21-0x7e (the home app's check of Ollama's answer, home/bphome/ollama.py), the
+list is empty or longer than MAX_MODELS; or when the model is not in the list stored with it.
+No CHOICE_DIR or no file is no choice, and is not a refusal. Two keys of JUDGE_TARGET follow
+the choice, OWNED_SETTINGS:
+  - a valid choice: OLLAMA_VERIFIER_MODEL is the chosen name and VALIDATION_GATE_JUDGE the
+    seed's (auto);
+  - no valid choice: VALIDATION_GATE_JUDGE is claude-cli and OLLAMA_VERIFIER_MODEL is absent,
+    so the judge is `claude -p` on bp's own login.
+The seed changes such a key only while it is the seed's own: absent, or holding the value the
+seed last wrote, which the seed records in the same file under OWNED_RECORD (an object, so
+validation-gate, which reads strings, numbers and booleans only, ignores it; one file, so the
+record and the keys change in the same rename). A value bp set by hand is never changed, and
+the record forgets that key. OWNED_RECORD itself is the seed's: it is the one present key the
+seed rewrites or removes (removed when the seed owns no key). A setup change thus reaches the
+judge at the next terminal start. A refused choice does not stop the run: TARGET and
+JUDGE_TARGET are merged as for no choice, the stdout line is printed, and then one stderr line
+says what was refused (exit 1, so the terminal light shows it). The line names the path, never
+a model name.
+
 Constants, not settings: no argument is accepted and no environment variable is read; every
 path is relative to the directory opened once without following a link. No credential is
 involved and the seed holds none (tests/unit/test_claude_seed.py).
 
-Output: one line on stdout naming what was added (key paths, never values) or "nothing to add";
-a refusal is one line on stderr. Each starts "bp-claude-seed: ". A failure after the rename
+Output: one line on stdout naming what was added, changed or removed ("added a, b, changed c,
+removed d": key paths, never values) or "nothing to add",
+for each file, the two parts joined by "; "; a refusal is one line on stderr. Each starts "bp-claude-seed: ". A failure after the rename
 (the directory's fsync, or the stdout line itself) is one stderr line saying TARGET was
 written and what failed.
-Exit codes: 0 merged or nothing to add; 1 TARGET or its directory refused, a write failed, or
-it was written and a step after the rename failed; 2 an argument, the wrong user, or a damaged
-seed.
+Exit codes: 0 merged or nothing to add; 1 TARGET or its directory refused, a write failed, it
+was written and a step after the rename failed, or the judge's choice was refused; 2 an
+argument, the wrong user, or a damaged seed.
 """
 
 import copy
@@ -77,6 +125,25 @@ MAX_WRITE_BYTES = 4 * MAX_BYTES
 TEMP_PREFIX = ".settings.json.bp-claude-seed."
 TEMP_SUFFIX = ".tmp"
 TEMP_HEX = 16
+# The judge's config (Task 4.3): its seed, and its place under TARGET's directory.
+JUDGE_SOURCE = "/opt/bp/claude-seed/validation-gate-config.json"
+JUDGE_DIR = "validation-gate"
+JUDGE_NAME = "config.json"
+JUDGE_TARGET = "/data/claude/validation-gate/config.json"
+DIR_MODE = 0o700
+# The judge's model, the user's choice (Marc's ruling, 2026-11-20): the home app's file.
+CHOICE_DIR = "/data/setup/judge"
+CHOICE_NAME = "model.json"
+CHOICE_SCHEMA = "bp-judge/1"
+CHOICE_UID = 7108
+# home/bphome/ollama.py's limits on Ollama's answer (tests/unit/test_claude_seed.py pins both).
+MAX_MODELS = 500
+MAX_MODEL_NAME = 200
+MODEL_SETTING = "OLLAMA_VERIFIER_MODEL"
+JUDGE_SETTING = "VALIDATION_GATE_JUDGE"
+FALLBACK_JUDGE = "claude-cli"
+OWNED_SETTINGS = (JUDGE_SETTING, MODEL_SETTING)
+OWNED_RECORD = "bp-claude-seed:owns"
 
 
 class UsageError(Exception):
@@ -104,6 +171,19 @@ class Settings:
     target: str = TARGET
     uid: int = BP_UID
     owner: int = 0
+    # None: TARGET only (the tests of the settings rules alone). main() always seeds both.
+    judge_source: str | None = JUDGE_SOURCE
+    choice_dir: str = CHOICE_DIR
+    choice_uid: int = CHOICE_UID
+
+    @property
+    def choice_path(self) -> str:
+        return os.path.join(self.choice_dir, CHOICE_NAME)
+
+    @property
+    def judge_target(self) -> str:
+        """JUDGE_NAME in JUDGE_DIR, inside TARGET's directory."""
+        return os.path.join(os.path.dirname(self.target), JUDGE_DIR, JUDGE_NAME)
 
 
 def say(text: str) -> None:
@@ -236,10 +316,11 @@ def _check_seed_hooks(hooks) -> None:
                     raise UsageError(f"the seed's hooks.{event} has a hook without a command")
 
 
-def read_seed(settings: Settings) -> dict:
-    """The seed: a regular file of settings.owner, not writable by group or others, one JSON
-    object (hooks, if any, in Claude Code's shape). UsageError otherwise."""
-    path = settings.source
+def read_seed(settings: Settings, path: str | None = None) -> dict:
+    """The seed (settings.source, or PATH): a regular file of settings.owner, not writable by
+    group or others, one JSON object (hooks, if any, in Claude Code's shape). UsageError
+    otherwise."""
+    path = settings.source if path is None else path
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except OSError as exc:
@@ -270,6 +351,117 @@ def read_seed(settings: Settings) -> dict:
     if "hooks" in data:
         _check_seed_hooks(data["hooks"])
     return data
+
+
+def read_judge_seed(settings: Settings) -> dict:
+    """The judge's seed (settings.judge_source), read as read_seed reads the settings seed, and
+    one level deep: every value a string, a number or a boolean, as validation-gate reads its
+    config (it ignores anything else); VALIDATION_GATE_JUDGE a string, and no model and no
+    OWNED_RECORD (the model is the user's choice). UsageError otherwise."""
+    path = settings.judge_source
+    data = read_seed(settings, path)
+    for key, value in data.items():
+        if isinstance(value, (dict, list)) or value is None:
+            raise UsageError(f"the seed {path} holds {key!r}, which is not a string, a number "
+                             "or a boolean")
+    if not isinstance(data.get(JUDGE_SETTING), str):
+        raise UsageError(f"the seed {path} names no {JUDGE_SETTING}")
+    for key in (MODEL_SETTING, OWNED_RECORD):
+        if key in data:
+            raise UsageError(f"the seed {path} holds {key!r}, which is the user's choice")
+    return data
+
+
+# --- the judge's model, the user's choice ----------------------------------------------------
+
+
+def model_name_ok(value) -> bool:
+    """A model name as the home app accepts one from Ollama: 1 to MAX_MODEL_NAME characters,
+    each 0x21-0x7e."""
+    return (isinstance(value, str) and 1 <= len(value) <= MAX_MODEL_NAME
+            and all(0x21 <= ord(c) <= 0x7e for c in value))
+
+
+def choice_problem(st: os.stat_result, settings: Settings, directory: bool):
+    """Why the choice's directory (or file) is refused, or None."""
+    if directory and not stat.S_ISDIR(st.st_mode):
+        return "is not a directory"
+    if not directory and not stat.S_ISREG(st.st_mode):
+        return "is not a regular file"
+    if st.st_uid != settings.choice_uid:
+        return f"is not owned by uid {settings.choice_uid}"
+    if stat.S_IMODE(st.st_mode) & 0o027:
+        return (f"is writable by its group or open to others (mode "
+                f"{stat.S_IMODE(st.st_mode):04o})")
+    return None
+
+
+def parse_choice(raw: bytes):
+    """The model of a bp-judge/1 document, or the reason it is refused (a fixed sentence that
+    never quotes the file)."""
+    try:
+        doc = parse(raw)
+    except (TooDeep, ValueError):
+        return None, "is not valid JSON"
+    if not isinstance(doc, dict) or set(doc) != {"schema", "model", "models"}:
+        return None, "is not a bp-judge/1 object"
+    if doc["schema"] != CHOICE_SCHEMA or not isinstance(doc["schema"], str):
+        return None, f"is not {CHOICE_SCHEMA}"
+    models = doc["models"]
+    if not isinstance(models, list) or not 1 <= len(models) <= MAX_MODELS:
+        return None, f"holds no list of 1 to {MAX_MODELS} models"
+    if not all(model_name_ok(m) for m in models) or not model_name_ok(doc["model"]):
+        return None, "holds a name that is not a model name"
+    if doc["model"] not in models:
+        return None, "names a model that is not in the list stored with it"
+    return doc["model"], None
+
+
+def read_choice(settings: Settings):
+    """(the chosen model or None, the refusal or None). No directory or no file: (None, None).
+    The directory is opened without following a link, the file relative to it the same way,
+    and each is held to choice_problem() through its descriptor."""
+    path, fpath = settings.choice_dir, settings.choice_path
+    try:
+        dfd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return None, None
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+            return None, f"{path} is not a directory (a symbolic link or another file)"
+        return None, f"{path} cannot be opened ({exc.strerror})"
+    try:
+        why = choice_problem(os.fstat(dfd), settings, directory=True)
+        if why:
+            return None, f"{path} {why}"
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC
+        try:
+            fd = os.open(CHOICE_NAME, flags, dir_fd=dfd)
+        except FileNotFoundError:
+            if lstat_in(dfd, CHOICE_NAME) is not None:
+                return None, f"{fpath} is a symbolic link"
+            return None, None
+        except OSError as exc:
+            st = lstat_in(dfd, CHOICE_NAME)
+            if exc.errno == errno.ELOOP or (st is not None and stat.S_ISLNK(st.st_mode)):
+                return None, f"{fpath} is a symbolic link"
+            return None, f"{fpath} cannot be read ({exc.strerror})"
+        try:
+            why = choice_problem(os.fstat(fd), settings, directory=False)
+            if why:
+                return None, f"{fpath} {why}"
+            try:
+                raw = read_fd(fd, MAX_BYTES)
+            except OverflowError:
+                return None, f"{fpath} is too large (over {MAX_BYTES} bytes)"
+            except OSError as exc:
+                return None, f"{fpath} cannot be read ({exc.strerror})"
+        finally:
+            os.close(fd)
+    finally:
+        os.close(dfd)
+    model, why = parse_choice(raw)
+    return model, (None if why is None else f"{fpath} {why}")
 
 
 # --- bp's file -------------------------------------------------------------------------------
@@ -303,6 +495,40 @@ def open_directory(settings: Settings) -> int:
     if why:
         os.close(fd)
         raise Refused(f"{path} {why}")
+    return fd
+
+
+def open_subdirectory(dfd: int, name: str, path: str, settings: Settings) -> int:
+    """NAME inside the directory DFD (PATH, for messages), made bp's 0700 when missing, opened
+    without following a link, and held to check_directory. Called with DFD's lock held."""
+    created = False
+    try:
+        os.mkdir(name, DIR_MODE, dir_fd=dfd)
+        created = True
+    except FileExistsError:
+        pass
+    except OSError as exc:
+        raise Refused(f"{path} cannot be made ({exc.strerror}); left as it is") from None
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                     dir_fd=dfd)
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise Refused(f"{path} is not a directory (a symbolic link or another file); "
+                          "left as it is") from None
+        raise Refused(f"{path} cannot be opened: {exc.strerror}") from None
+    try:
+        st = os.fstat(fd)
+        if created and stat.S_ISDIR(st.st_mode) and st.st_uid == settings.uid:
+            # The umask may have taken bits from the new directory's 0700; set it exactly.
+            os.fchmod(fd, DIR_MODE)
+            st = os.fstat(fd)
+        why = check_directory(st, settings)
+        if why:
+            raise Refused(f"{path} {why}")
+    except BaseException:
+        os.close(fd)
+        raise
     return fd
 
 
@@ -442,21 +668,88 @@ def merge(mine: dict, seed: dict) -> list:
     return added
 
 
+def _same(a, b) -> bool:
+    """Equal and of the same type: True == 1 and 1 == 1.0 in Python, not in a config."""
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, dict):
+        return set(a) == set(b) and all(_same(a[k], b[k]) for k in a)
+    if isinstance(a, list):
+        return len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b))
+    return a == b
+
+
+def follow(mine: dict, wanted: dict) -> list:
+    """Set each key of WANTED (a value, or None for absent) in MINE while it is the seed's own:
+    absent from MINE, or holding the value OWNED_RECORD says the seed last wrote. A value of
+    bp's is kept, and the record forgets its key. The record is rewritten to what the seed now
+    owns, or removed when that is nothing. The changes, as "added K", "changed K", "removed K"."""
+    record = mine.get(OWNED_RECORD)
+    owned = record if isinstance(record, dict) else {}
+    now, changes = {}, []
+    for key, want in wanted.items():
+        if key in mine:
+            if not (key in owned and _same(owned[key], mine[key])):
+                continue
+            if want is None:
+                del mine[key]
+                changes.append(("removed", key))
+                continue
+            if not _same(mine[key], want):
+                mine[key] = want
+                changes.append(("changed", key))
+            now[key] = want
+        elif want is not None:
+            mine[key] = want
+            changes.append(("added", key))
+            now[key] = want
+    if now:
+        if OWNED_RECORD not in mine:
+            mine[OWNED_RECORD] = now
+            changes.append(("added", OWNED_RECORD))
+        elif not _same(record, now):
+            mine[OWNED_RECORD] = now
+            changes.append(("changed", OWNED_RECORD))
+    elif OWNED_RECORD in mine:
+        del mine[OWNED_RECORD]
+        changes.append(("removed", OWNED_RECORD))
+    return changes
+
+
+def describe(added: list, changes: list) -> str | None:
+    """'added a, b, changed c, removed d' (key paths, never values), or None for nothing."""
+    groups = [("added", list(added))]
+    for verb in ("added", "changed", "removed"):
+        keys = [k for v, k in changes if v == verb]
+        if verb == "added":
+            groups[0][1].extend(keys)
+        else:
+            groups.append((verb, keys))
+    parts = [f"{verb} {', '.join(keys)}" for verb, keys in groups if keys]
+    return ", ".join(parts) if parts else None
+
+
 # --- the write -------------------------------------------------------------------------------
 
 
-def is_temp_name(name: str) -> bool:
-    if not (name.startswith(TEMP_PREFIX) and name.endswith(TEMP_SUFFIX)):
+def temp_prefix(target_name: str) -> str:
+    """The temp files' prefix for the file TARGET_NAME: TEMP_PREFIX for settings.json."""
+    return f".{target_name}.bp-claude-seed."
+
+
+def is_temp_name(name: str, target_name: str = "settings.json") -> bool:
+    prefix = temp_prefix(target_name)
+    if not (name.startswith(prefix) and name.endswith(TEMP_SUFFIX)):
         return False
-    middle = name[len(TEMP_PREFIX):-len(TEMP_SUFFIX)]
+    middle = name[len(prefix):-len(TEMP_SUFFIX)]
     return len(middle) == TEMP_HEX and all(c in "0123456789abcdef" for c in middle)
 
 
-def remove_stale(dfd: int, settings: Settings) -> None:
-    """Temp files a killed run left: regular files of bp's with exactly the temp name. Called
-    with the directory's lock held, so no live run owns one."""
+def remove_stale(dfd: int, settings: Settings, target_name: str = "settings.json") -> None:
+    """Temp files a killed run left: regular files of bp's with exactly the temp name of
+    TARGET_NAME. Called with TARGET's directory lock held, so no live run owns one."""
     for name in os.listdir(dfd):
-        if not is_temp_name(name):
+        if not is_temp_name(name, target_name):
             continue
         st = lstat_in(dfd, name)
         if st is not None and stat.S_ISREG(st.st_mode) and st.st_uid == settings.uid:
@@ -490,7 +783,7 @@ def write(dfd: int, name: str, path: str, data: dict, before, added: str) -> Non
         raise Refused(f"{path} cannot be written back as JSON; left as it is") from None
     if len(body) > MAX_WRITE_BYTES:
         raise Refused(f"{path} would grow over {MAX_WRITE_BYTES} bytes; left as it is")
-    tmp = TEMP_PREFIX + secrets.token_hex(TEMP_HEX // 2) + TEMP_SUFFIX
+    tmp = temp_prefix(name) + secrets.token_hex(TEMP_HEX // 2) + TEMP_SUFFIX
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
     fd = os.open(tmp, flags, FILE_MODE, dir_fd=dfd)
     try:
@@ -512,7 +805,7 @@ def write(dfd: int, name: str, path: str, data: dict, before, added: str) -> Non
     try:
         os.fsync(dfd)
     except OSError as exc:
-        raise Written(f"{path} was written (added {added}), but its directory could not be "
+        raise Written(f"{path} was written ({added}), but its directory could not be "
                       f"synced ({exc.strerror or exc}): the change may not survive a "
                       "crash") from None
 
@@ -520,32 +813,93 @@ def write(dfd: int, name: str, path: str, data: dict, before, added: str) -> Non
 # --- the program -----------------------------------------------------------------------------
 
 
+def seed_file(dfd: int, name: str, path: str, seed: dict, settings: Settings,
+              wanted: dict | None = None):
+    """Merge SEED into the file NAME of the directory DFD (PATH, for messages) by the rules,
+    then, with WANTED, set its keys by follow(); what changed ("added a, b", "changed c"; key
+    paths), or None when nothing did (nothing written)."""
+    remove_stale(dfd, settings, name)
+    mine, before = read_target(dfd, name, path)
+    data = {} if mine is None else mine
+    added = merge(data, seed)
+    changes = follow(data, wanted) if wanted is not None else []
+    what = describe(added, changes)
+    if what is None:
+        return None
+    write(dfd, name, path, data, before, what)
+    return what
+
+
+def judge_wanted(judge: dict, choice) -> tuple[dict, dict]:
+    """(the judge's seed without OWNED_SETTINGS, what follow() sets them to): with a CHOICE the
+    seed's VALIDATION_GATE_JUDGE and that model; without one claude-cli and no model."""
+    rest = {k: v for k, v in judge.items() if k not in OWNED_SETTINGS}
+    if choice is None:
+        return rest, {JUDGE_SETTING: FALLBACK_JUDGE, MODEL_SETTING: None}
+    return rest, {JUDGE_SETTING: judge[JUDGE_SETTING], MODEL_SETTING: choice}
+
+
+def _written(done: list) -> str:
+    return " and ".join(f"{path} was written ({what})" for path, what in done)
+
+
 def run(settings: Settings) -> int:
     if os.getuid() != settings.uid or os.geteuid() != settings.uid:
         raise UsageError(f"runs only as uid {settings.uid}, not uid {os.geteuid()}")
     seed = read_seed(settings)
+    judge = None if settings.judge_source is None else read_judge_seed(settings)
+    # The user's choice of model, before anything is written; a refusal is said last.
+    choice, choice_refused = (None, None) if judge is None else read_choice(settings)
     path = settings.target
     name = os.path.basename(path)
+    reports, done = [], []
     dfd = open_directory(settings)
     try:
         lock_directory(dfd, os.path.dirname(path))
-        remove_stale(dfd, settings)
-        mine, before = read_target(dfd, name, path)
-        data = {} if mine is None else mine
-        added = merge(data, seed)
-        if not added:
-            say(f"{path}: nothing to add")
-            return 0
-        what = ", ".join(added)
-        write(dfd, name, path, data, before, what)
+        what = seed_file(dfd, name, path, seed, settings)
+        reports.append(f"{path}: " + ("nothing to add" if what is None else what))
+        if what is not None:
+            done.append((path, what))
+        if judge is not None:
+            rest, wanted = judge_wanted(judge, choice)
+            jpath = settings.judge_target
+            try:
+                sfd = open_subdirectory(dfd, JUDGE_DIR, os.path.dirname(jpath), settings)
+                try:
+                    what = seed_file(sfd, JUDGE_NAME, jpath, rest, settings, wanted)
+                finally:
+                    os.close(sfd)
+            except Written as exc:
+                if done:
+                    raise Written(f"{_written(done)}; then {exc}") from None
+                raise
+            except (Refused, OSError) as exc:
+                why = str(exc) if isinstance(exc, Refused) else (
+                    f"{jpath}: {exc.strerror or exc}; left as it is")
+                if not done:
+                    # A bare OSError names the judge's file, not TARGET (main()'s fallback).
+                    if isinstance(exc, Refused):
+                        raise
+                    raise Refused(why) from None
+                raise Written(f"{_written(done)}, but then refused: {why}") from None
+            reports.append(f"{jpath}: " + ("nothing to add" if what is None else what))
+            if what is not None:
+                done.append((jpath, what))
     finally:
         os.close(dfd)
     try:
-        say(f"{path}: added {what}")
+        say("; ".join(reports))
     except OSError as exc:
         _quiet_stdout()
-        raise Written(f"{path} was written (added {what}), but the line saying so could not "
-                      f"be printed ({exc.strerror or exc})") from None
+        if not done:
+            raise
+        raise Written(f"{_written(done)}, but the line saying so could not be printed "
+                      f"({exc.strerror or exc})") from None
+    if choice_refused is not None:
+        # After the line: the terminal starts, settings.json and the judge's config are
+        # merged (the judge on `claude -p`), and the light shows why.
+        complain(f"refused: {choice_refused}; validation-gate's judge uses claude -p")
+        return 1
     return 0
 
 

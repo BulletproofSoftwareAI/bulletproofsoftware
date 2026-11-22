@@ -79,9 +79,12 @@ def test_secret_unreadable_by_other_users(stack):
     assert others, "no other long-running service to test from"
 
     attempts = [(svc, None) for svc in others]
-    if "workspace" in config["services"]:
-        # The terminal user runs the agent, which the design treats as untrusted.
-        attempts.append(("workspace", "bp"))
+    # The terminal user runs the agent, which the design treats as untrusted. Every
+    # container of the -workspace image carries that user: the exporter's (project-state,
+    # Milestone 4 slice S8) and, from slice S9 on, the terminal's (workspace).
+    as_bp = [svc for svc in ("workspace", "project-state") if svc in config["services"]]
+    assert as_bp, "no long-running container of the -workspace image to try as bp"
+    attempts += [(svc, "bp") for svc in as_bp]
     for svc, user in attempts:
         proc = stack.exec(svc, ["cat", "/secrets/postgres/superuser"], user=user)
         who = f"{svc} as {user or 'its default user'}"
@@ -97,8 +100,17 @@ def test_service_secret_mounts_are_read_only_subpaths(stack_factory):
     assert len(init_mounts) == 1, "-init must mount the secrets volume at /secrets"
     secrets_volume = init_mounts[0]["source"]
 
+    # pre-init (`init early`, Task 8.1) is init's twin and WRITES secrets as init does: on
+    # a new install it runs the same every-start steps first, 10-secrets.sh and the others
+    # (images/init/rootfs/opt/bp/bin/init:18-26, compose.yaml's pre-init comment), because
+    # Postgres and Qdrant wait for it and need their secrets. Its exemption is exact: it
+    # must mount the secrets volume just as init does, and no other way.
+    pre_init_mounts = [v for v in config["services"]["pre-init"].get("volumes") or []
+                       if v.get("type") == "volume" and v.get("source") == secrets_volume]
+    assert pre_init_mounts == init_mounts, "-pre-init must mount the secrets volume as -init does"
+
     for svc, spec in sorted(config["services"].items()):
-        if svc == "init":
+        if svc in ("init", "pre-init"):
             continue
         for vol in spec.get("volumes") or []:
             if vol.get("type") != "volume" or vol.get("source") != secrets_volume:
