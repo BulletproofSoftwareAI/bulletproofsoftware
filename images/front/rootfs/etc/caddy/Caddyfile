@@ -22,6 +22,14 @@
 #                         upstream. This container's own Docker health check and
 #                         the home app's front light ask it; it says nothing
 #                         about the home app. GET and HEAD only (405 otherwise).
+#      /favicon.ico       Caddy itself: 204 with no body, no upstream and no
+#                         cookie; GET and HEAD only (405 otherwise). A browser
+#                         asks for it after every page. The question in 8 sent
+#                         it 302 /setup, the browser followed that as an image,
+#                         and the form page's new bp_csrf cookie voided the
+#                         form on screen (release-one blocker 0; SECURITY.md).
+#                         The home app answers any non-document fetch of a
+#                         form page 204 with no cookie as well (csrf.py).
 #   4. /auth/*            404. The home app answers /auth/check, /auth/ready and
 #                         /auth/docs-portal only as the forward_auth requests
 #                         below.
@@ -174,6 +182,14 @@
 			header @write Allow "GET, HEAD"
 			respond @write "method not allowed" 405
 			respond "front: ok: caddy answers" 200
+		}
+
+		@favicon path /favicon.ico
+		handle @favicon {
+			@write not method GET HEAD
+			header @write Allow "GET, HEAD"
+			respond @write "method not allowed" 405
+			respond 204
 		}
 
 		@auth path /auth/*

@@ -500,7 +500,8 @@ fix, or, for a test that was itself the finding, seen failing on a spoiled input
 built and no container test was run on this branch: a container test named here was edited to
 match and not run. Two findings are recorded and not fixed, with the reason, in `SECURITY.md`:
 "A setup that loses to another process has already replaced `ollama.json`" and "Any `GET` of a
-form page replaces the `bp_csrf` cookie".
+form page replaces the `bp_csrf` cookie" (narrowed since by release-one blocker 0; its entry is now
+"A navigation to a form page replaces the `bp_csrf` cookie").
 
 ### Changed
 
