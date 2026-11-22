@@ -364,3 +364,18 @@ Owner's ruling 2026-11-20: "Limit workspace + claude-install (Recommended)". [do
 - The limit: `workspace` has `pids_limit: 2048`. It runs the untrusted agent as `bp`, so a fork loop there stops at 2048 tasks in that container (fork fails with EAGAIN) and cannot take the host's or the stack's process table; the rest of the stack stays up. `claude-install` has `pids_limit: 512`. That is a conservative value, not measured at the install's peak: container suite m44full1 sampled `docker stats` every 20 s and saw at most 3 tasks in 7 samples for the service and 1 for its one-off runs (`_handoff/2026-11-17/installer/pids-peaks-m44full1.tsv`), which is too thin to size it, because a short spike of the install could fall between two samples and the test stacks scale the service to 0, so the real download did not run there. Task 10.2's clean-machine run takes the measurement. No other service has a limit: the stack services (the stores, the Python and Node services, the home app, front, egress) run thread pools whose size follows the host's CPU count, so a fixed limit sized on one machine could stop one of them on a machine with more CPUs. A fork loop in one of them is not contained by a limit of its own; each runs only the stack's own code, as its own uid.
 - Why accepted: the agent's container is the one where code nobody reviewed runs, and the installer's limit is generous for one download and one unpack.
 - What would close it: limits for the stack services sized from a measurement on the largest host the release supports, and the installer's own value from Task 10.2's measurement.
+
+## Known limitations (Task 4.6: the release runbook)
+
+`docs/release-runbook.md` used its two review rounds (`runbook-46`). Round 2's findings, one Medium and five Low, are fixed in the commit after it, which no third round has reviewed (review cap). They are listed here as that cap asks.
+
+**The runbook's fixes after round 2 were not reviewed again.**
+
+- File: `docs/release-runbook.md`. The changes:
+  - Rows G6 to G7: bp's settings backup is never overwritten on a re-run, each tamper writes through `/tmp/s.json`, and there is a "stop anywhere" restore line.
+  - Row G3: the value's alphabet leaves out D, I, M, O, X and Y.
+  - G7's restore is on one line in a code block.
+  - Smaller changes: the wording "at the end of step 4", row 6.4's evidence, and one Claude Code behaviour is marked.
+- The limit: these lines are read by the author and by the owner's run only.
+- Why accepted: they are documentation for a manual run, not code. Each fix removes a way the runbook could lose bp's settings or fail a row while the guards work. The first signed-in run checks them.
+- What would close it: the first Task 4.6 run, recorded in `docs/release-checklist.md`, or a fresh review of the next change to the runbook.
