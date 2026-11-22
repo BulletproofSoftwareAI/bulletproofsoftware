@@ -13,7 +13,10 @@ old release and starts the new one.
 The upgrade itself is the owner's command (docs/backup.md, "Upgrades"):
 docker compose --profile upgrade up -d (Stack.upgrade). The failed-migration test injects
 test-only migrations into the state volume and points firststart at them with
-BP_MIGRATIONS_DIR in an override of its own; the image ships no migration (Task 8.1).
+BP_MIGRATIONS_DIR in an override of its own, which also holds the switch that makes one
+fail (TEST_UPGRADE_FAIL): outside the data, as an owner's fix comes in a new image, since
+any change to the state volume after the backup's record makes that backup stale; the
+image ships no migration (Task 8.1).
 """
 
 from __future__ import annotations
@@ -140,10 +143,10 @@ mkdir -p "$d"
 cat > "$d/10-test-upgrade.sh" <<'EOF'
 # component: bulletproofsoftware
 # Test only (tests/container/test_upgrade.py): records that it ran, and whether the backup
-# was recorded before it, then fails while /state/test-migrations/fail exists.
+# was recorded before it, then fails while first start's TEST_UPGRADE_FAIL is 1.
 if [ -f /state/pre-upgrade/{PREV_VERSION} ]; then b=backed-up; else b=not-backed-up; fi
 echo "test-upgrade $b" >> /state/test-witness
-if [ -e /state/test-migrations/fail ]; then
+if [ "${{TEST_UPGRADE_FAIL:-}}" = 1 ]; then
   echo "test-upgrade: failing on purpose" >&2
   exit 3
 fi
@@ -152,7 +155,6 @@ cat > "$d/20-test-after.sh" <<'EOF'
 # component: bulletproofsoftware
 echo test-after >> /state/test-witness
 EOF
-: > "$d/fail"
 """
 KEEP = "printf 'kept across versions\\n' > /work/keep.txt"
 
@@ -311,8 +313,15 @@ def test_failed_migration_stops_and_keeps_backup(stack_factory, previous_image, 
     stop(stack)
 
     override = tmp_path / "test-migrations.json"
-    override.write_text(json.dumps({"services": {"firststart": {
-        "environment": {"BP_MIGRATIONS_DIR": "/state/test-migrations"}}}}))
+
+    def migrations(fail: bool) -> None:
+        environment = {"BP_MIGRATIONS_DIR": "/state/test-migrations"}
+        if fail:
+            environment["TEST_UPGRADE_FAIL"] = "1"
+        override.write_text(json.dumps({"services": {"firststart": {
+            "environment": environment}}}))
+
+    migrations(fail=True)
     stack.files.append(override)
     stack.env["BP_INIT_IMAGE"] = dev_images()["BP_INIT_IMAGE"]
     failed = stack.upgrade()
@@ -334,7 +343,11 @@ def test_failed_migration_stops_and_keeps_backup(stack_factory, previous_image, 
     for service in AFTER_FIRSTSTART:
         assert running.get(service) in (None, "created"), (service, running)
 
-    stack.seed("state", "rm -f /state/test-migrations/fail")
+    # The cause is fixed outside the data. Removing a switch from the state volume, as this
+    # test did, is a change of the data after first start bound the record to it on its way
+    # out (lib/bpbackup/upgrade.py, rebind), which makes the backup stale and the command
+    # takes a second one (tests/unit/test_migrations.py, the record goes stale).
+    migrations(fail=False)
     resumed = stack.upgrade()
     assert resumed.returncode == 0, resumed.stderr[-3000:]
     assert stack.wait_exited("firststart") == 0
