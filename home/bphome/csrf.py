@@ -50,7 +50,8 @@ for a single cookie (a navigation of the browser's own drops the setup; anything
 the "still open" page and no cookie). When more than one does (it should not happen), a
 navigation drops them all and anything else is 204 with no cookie.
 
-A document GET of a form page that carries bp_csrf more than once also expires bp_csrf at
+A document GET of a form page that sets a new cookie and carries bp_csrf more than once
+also expires bp_csrf at
 Path=/setup and Path=/login (STALE_PATHS, expire_cookie), before the new Path=/ cookie
 (Marc's wording of the fix, 2026-11-20: "GET /setup expires stale bp_csrf cookies"). Only
 those two: a cookie is sent with a request only when its Path is a prefix of the request's
@@ -58,8 +59,11 @@ path, so the only Path values under which a bp_csrf reaches /setup or /login are
 and /login, and the form routes are the only paths whose cookie that matters. Path=/ is never
 expired, because the new cookie replaces it. A Set-Cookie removes only a cookie of the same
 name, domain and path, so a stale cookie held under another Domain attribute (one a server
-on another name of the host set) cannot be expired by this app by name at all: that is why
-design C above accepts the one right value beside it rather than relying on expiry.
+on another name of the host set) cannot be expired by this app by name at all. Nor can one
+set with Secure (by an HTTPS service on the same host, say): browsers do not let a plain-HTTP
+response delete or overwrite a Secure cookie (RFC 6265bis, strict secure cookies), and this
+app's cookies carry no Secure (sessions.COOKIE_SECURE). That is why design C above accepts
+the one right value beside such a cookie rather than relying on expiry.
 
 No message here repeats a header, a body or a token.
 """

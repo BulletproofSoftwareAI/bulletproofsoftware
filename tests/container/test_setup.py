@@ -148,6 +148,17 @@ def test_sub_resources_do_not_void_the_setup_form(stub_stack):
     assert status == 200 and stack.key_on(page), (status, said(page))
 
 
+def test_only_the_exact_favicon_path_is_caddy_s_own(stub_stack):
+    """Security review of blocker 0, Low 2: Caddy's own 204 is for /favicon.ico only. A
+    longer path under it or a name that merely starts with it is not matched, falls through
+    to the last question and gets the gate's 302 /setup, with no cookie."""
+    stack = stub_stack
+    for path in ("/favicon.ico/x", "/favicon.icox"):
+        status, headers, body = stack.fetch("GET", path, IMAGE, session=False)
+        assert (status, dict(headers).get("Location")) == (302, "/setup"), (path, status, body)
+        assert cookie_from(headers, CSRF_COOKIE) is None, (path, headers)
+
+
 def test_a_stale_csrf_cookie_does_not_block_setup(stub_stack):
     """Lane 1's dup-cookie probe through the front door: a post that carries a stale bp_csrf
     beside the form's own is accepted, and step 2 with the same two cookies makes the admin;

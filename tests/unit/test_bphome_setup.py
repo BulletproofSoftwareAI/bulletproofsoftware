@@ -24,6 +24,7 @@ import stat
 import sys
 from pathlib import Path
 
+import argon2
 import markupsafe
 import pytest
 
@@ -854,6 +855,90 @@ def test_a_form_page_sets_its_cookie_only_for_a_document(fresh, signed_up):
         assert csrf.is_document(headers) is True, headers
     assert csrf.is_document({"SEC-FETCH-DEST": "document", "Cookie": "a=b"}) is True
     assert csrf.is_document({"sec-fetch-dest": "image"}) is False
+
+
+# A script's fetch() from this origin: not a document.
+EMPTY_DEST = [("Sec-Fetch-Mode", "cors"), ("Sec-Fetch-Dest", "empty"),
+              ("Sec-Fetch-Site", "same-origin")]
+
+
+def assert_told_nothing(answer: Answer, what: object) -> None:
+    """The answer form_page gives a non-document fetch: 204, no body, no cookie, no-store."""
+    assert (answer.status, answer.body, answer.cookies()) == (204, "", []), (
+        what, answer.status, answer.cookies(), answer.body[:200])
+    assert answer.headers["cache-control"] == "no-store", what
+
+
+def test_a_non_document_setup_post_gets_no_form_page(fresh, monkeypatch):
+    """Security review of blocker 0, Low 1: every setup answer that form_page serves gives
+    a non-document fetch (Sec-Fetch-Dest: empty) 204, no body and no Set-Cookie: the
+    password refused, the two passwords differ, the Ollama check's 400, the hash that
+    failed (503), and the two timed-out pages (no setup in progress; the fifth wrong
+    code). Each check behind the answer still runs."""
+    cookie, token = fresh.form("/setup")
+
+    def post(fields: dict[str, str], jar: str) -> Answer:
+        return fresh.post("/setup", fields, f"bp_csrf={jar}", extra=EMPTY_DEST)
+
+    short = {**password_fields(token), "password": "EXAMPLE-11c", "password2": "EXAMPLE-11c"}
+    assert_told_nothing(post(short, cookie), "too short")
+    assert_told_nothing(post({**password_fields(token), "password2": OTHER_PASSPHRASE}, cookie),
+                        "the passwords differ")
+    assert fresh.stub.asked == []
+
+    def timing_out(address, port, timeout):
+        raise TimeoutError("EXAMPLE no answer")
+
+    fresh.stub.connect = timing_out
+    assert_told_nothing(post(password_fields(token), cookie), "the Ollama check")
+    assert fresh.stub.asked == [URL] and fresh.hasher.hashed == 0
+    fresh.stub.connect = fresh.stub.server.connect
+
+    def failing(password):
+        raise argon2.exceptions.HashingError("EXAMPLE cannot hash")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(fresh.hasher, "hash", failing)
+        assert_told_nothing(post(password_fields(token), cookie), "the hash failed")
+    assert len(fresh.stub.asked) == 2 and fresh.pending() == 0
+
+    assert_told_nothing(post(fresh.code_fields(token, "000000"), cookie), "no setup in progress")
+
+    shown, cookie, token = fresh.step1()
+    key = key_of(shown)
+    for attempt in range(4):
+        assert fresh.step2(cookie, token, fresh.wrong_code_of(key)).status == 400, attempt
+    assert_told_nothing(post(fresh.code_fields(token, fresh.wrong_code_of(key)), cookie),
+                        "the fifth wrong code")
+    assert fresh.pending() == 0
+    assert audit_events(fresh) == ["setup-refused reason=code"] * 5
+
+
+def test_a_non_document_sign_in_gets_no_form_page(signed_up):
+    """The same on /login: a wrong sign-in (401) and a locked-out one (429) fetched as a
+    non-document are 204 with no body and no cookie; each failure is still counted and
+    logged, and the locked-out answer still carries Retry-After."""
+    site = signed_up
+
+    def attempt(password: str) -> Answer:
+        cookie, token = site.form()
+        return site.post("/login", {"csrf": token, "password": password, "code": site.code()},
+                         f"bp_csrf={cookie}", extra=EMPTY_DEST)
+
+    start = site.clock.t
+    for n in range(5):
+        site.clock.t = start + 10 * n
+        wrong = attempt(OTHER_PASSPHRASE)
+        assert_told_nothing(wrong, ("a wrong sign-in", n))
+        assert "retry-after" not in wrong.headers
+    assert site.hasher.verified == 5 and site.failures() != ""
+    site.clock.t = start + 60
+    locked = attempt(PASSPHRASE)
+    assert_told_nothing(locked, "locked out")
+    assert locked.headers["retry-after"] == "840" and site.hasher.verified == 5
+    events = [line.split(" bphome ", 1)[1].rsplit(" ip=", 1)[0] for line in site.log_lines()]
+    assert events == ["login-failed reason=credentials"] * 5 + [
+        "login-failed reason=rate-limited"], events
 
 
 def test_an_image_fetch_does_not_void_the_form_on_screen(fresh, signed_up):
