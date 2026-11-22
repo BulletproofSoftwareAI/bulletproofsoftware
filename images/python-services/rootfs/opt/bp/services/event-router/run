@@ -10,4 +10,19 @@ DLQ_PATH=/data/event-router/dlq.sqlite
 EVENT_ARCHIVE_DIR=/data/event-router/archives
 PYTHONDONTWRITEBYTECODE=1
 export EVENTS_DIR DLQ_PATH EVENT_ARCHIVE_DIR PYTHONDONTWRITEBYTECODE
+# The dead-letter queue may hold event payloads (Task 8.2): what the router creates
+# (dlq.sqlite and its -wal, -shm and -journal, the files under archives/) has no
+# bits for others and no group write. Its readers are init (the volume root only),
+# the backup and restore one-shots (7100, the owner) and doctor (the root only).
+umask 027
+# A volume from before the umask holds them 0644: the same bits come off at every
+# start. A regular file only, never through a link.
+for f in "$DLQ_PATH" "$DLQ_PATH-wal" "$DLQ_PATH-shm" "$DLQ_PATH-journal"; do
+    if [ -f "$f" ] && [ ! -L "$f" ]; then
+        if ! chmod g-w,o-rwx "$f"; then
+            echo "event-router: cannot take the other bits off $f"
+            exit 1
+        fi
+    fi
+done
 exec /opt/bp/libexec/event-router-serve

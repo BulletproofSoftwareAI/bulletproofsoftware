@@ -294,7 +294,8 @@ def measure_env(base: dict[str, str], tag: str, project: str) -> dict[str, str]:
     """Environment for every compose call of the measurement stack.
 
     As the harness's ``compose_env``: compose overrides removed, the four own
-    images set from dev.env's names, ``BP_NAME_PREFIX`` set to the project. The
+    images set from dev.env's names, ``BP_VERSION`` (every own image's build
+    argument) from dev.env, ``BP_NAME_PREFIX`` set to the project. The
     tag is always this run's ``measure-<hex>``, never dev.env's own tag.
     """
     if not PROJECT_RE.match(project):
@@ -304,6 +305,7 @@ def measure_env(base: dict[str, str], tag: str, project: str) -> dict[str, str]:
     env = {k: v for k, v in base.items() if k not in ch.COMPOSE_ENV_OVERRIDES}
     for var, ref in ch.dev_images().items():
         env[var] = f"{ref.rpartition(':')[0]}:{tag}"
+    env[ch.VERSION_VAR] = ch.dev_version()
     env["BP_NAME_PREFIX"] = project
     return env
 
