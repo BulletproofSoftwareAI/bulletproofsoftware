@@ -1,7 +1,7 @@
 # The components of release one (in progress)
 
 Release one is not published. This page lists what `components.lock` pins at `main`
-(`2ce8910`) and where each component goes in the stack's images, so that each component's
+(`7a17c59`) and where each component goes in the stack's images, so that each component's
 own README can point here. `components.lock` stays the source: when it changes, this page is
 out of date until it is changed too.
 
@@ -18,10 +18,10 @@ It reads every pinned commit from its remote with `git ls-remote` and prints
 
 "Role images" is the lock's `containers` list. "Default branch" says whether the
 component's default branch (`main` for all of them) was at the pinned commit when this page
-was written (2026-11-20), from the GitHub compare of the pinned commit with the default
+was written (2026-11-22), from the GitHub compare of the pinned commit with the default
 branch. A component whose default branch is ahead still goes into the images at its pin.
 
-| Component | Repository | Pinned release | Commit | Role images | Default branch on 2026-11-20 |
+| Component | Repository | Pinned release | Commit | Role images | Default branch on 2026-11-22 |
 |---|---|---|---|---|---|
 | a2a-gateway | bulletproof-a2a-gateway | `v1.2.15` | `d61014a` | python-services | 1 commit ahead |
 | agent-economics | bulletproof-agent-economics | `v1.1.6` | `cc5bf48` | node-services | 2 commits ahead |
@@ -29,12 +29,12 @@ branch. A component whose default branch is ahead still goes into the images at 
 | conductor-dev | bulletproof-conductor-dev | `conductor-dev--v1.2.10` | `df1b2fa` | workspace | at the pin |
 | conductor-kernel | bulletproof-conductor-kernel | `conductor-kernel--v0.2.10` | `17dcc0b` | workspace | at the pin |
 | context-guard | bulletproof-context-guard | `context-guard--v3.8.3` | `fa35b39` | workspace | at the pin |
-| docs-portal | bulletproof-docs-portal | `v0.2.6` | `07d36d1` | python-services | 1 commit ahead |
+| docs-portal | bulletproof-docs-portal | `v0.2.7` | `29ca728` | python-services | at the pin |
 | event-router | bulletproof-event-router | `v1.1.3` | `e6a6e87` | python-services | at the pin |
-| governance | bulletproof-governance-plugin | `governance--v0.3.6` | `bb6a65d` | workspace | 6 commits ahead |
+| governance | bulletproof-governance-plugin | `governance--v0.3.12` | `a98e7c2` | workspace | at the pin |
 | markdown-for-agents | bulletproof-markdown-for-agents | `v1.1.5` | `9cd4c73` | browser | 2 commits ahead |
-| marketplace | bulletproof-marketplace | no tag; `main` | `fc2212c` | workspace | 6 commits ahead |
-| memory | bulletproof-memory | `v1.1.20` | `ab84968` | workspace, node-services, python-services | 13 commits ahead |
+| marketplace | bulletproof-marketplace | no tag; `main` | `140d6b8` | workspace | at the pin |
+| memory | bulletproof-memory | `v1.1.22` | `a87dbf0` | workspace, node-services, python-services | at the pin |
 | metrics-engine | bulletproof-metrics-engine | `v1.3.0` | `a29de4d` | python-services | 1 commit ahead |
 | orchestrator | bulletproof-orchestrator | `bulletproof-orchestrator--v0.2.13` | `f78d64e` | workspace | at the pin |
 | process-knowledge-mcp | bulletproof-process-knowledge-mcp | `v1.0.5` | `46a08b8` | workspace | at the pin |
