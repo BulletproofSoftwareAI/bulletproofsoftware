@@ -819,10 +819,19 @@ def test_gateway_restarts_its_child_and_reports_it(start_gateway, tmp_path):
                   check="echo 'svc: ok'")
     gw = start_gateway("svc", services)
 
+    def start_times() -> list[float]:
+        return [float(t) for t in starts.read_text().split()] if starts.exists() else []
+
     def down_after(n: int):
+        # The gateway counts a restart (restarts += 1) before it starts that run, and the
+        # child is not "running" until its process exists, so the entry can read red with
+        # `restarts` already n while run n+1 has not written its start time yet. Wait for the
+        # n+1 start times too, or a fast poll in that window sees only n of them.
         status, report = services_report(gw)
         entry = report["services"][0]
-        return (status, report) if entry["restarts"] >= n and entry["state"] == "red" else None
+        if entry["restarts"] >= n and entry["state"] == "red" and len(start_times()) >= n + 1:
+            return status, report
+        return None
 
     status, report = wait_until(lambda: down_after(2), timeout_s=30)
     assert status == 503
@@ -833,7 +842,7 @@ def test_gateway_restarts_its_child_and_reports_it(start_gateway, tmp_path):
     assert (entry["name"], entry["last_exit"]) == ("svc", "exited with code 3")
     assert re.fullmatch(r"svc: not running: exited with code 3; restarted \d+ times?; next start "
                         r"in \d+ s", entry["reason"]), entry
-    times = [float(t) for t in starts.read_text().split()]
+    times = start_times()
     assert len(times) >= 3, times
     gaps = [b - a for a, b in zip(times, times[1:])]
     # 1 s before the first restart, 2 s before the second (small scheduling slack).
