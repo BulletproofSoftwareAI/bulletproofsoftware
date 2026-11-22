@@ -36,6 +36,13 @@
 # Output: one line on stdout. Exit codes: 0 healthy; 1 unhealthy.
 
 set -u
+# Docker runs this every 10 s in the container, beside the gateway, at the container's own
+# oom_score_adj. It raises its own to 1000 first (raising needs no capability; sh is small
+# here), and the Python it starts inherits it: under the container's memory limit the kernel
+# kills this check, which Docker reads as one unhealthy check, before the gateway (a gateway
+# killed ends the container; stack-gateway, CHILD_OOM_SCORE_BONUS). Off Linux, or if the write
+# fails, the check runs unchanged.
+{ echo 1000 > /proc/self/oom_score_adj; } 2>/dev/null
 LC_ALL=C
 export LC_ALL
 umask 077

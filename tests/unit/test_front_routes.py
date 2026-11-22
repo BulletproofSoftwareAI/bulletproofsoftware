@@ -40,6 +40,8 @@ FORMS = ["@other not method GET HEAD POST", 'header @other Allow "GET, HEAD, POS
          'respond @other "method not allowed" 405']
 # The body limit of the three form paths. No other statement has one.
 BODY_LIMIT = ["request_body {", "max_size 8KB", "}"]
+# Release-one blocker 0: Caddy answers /favicon.ico itself, 204 with no upstream and no cookie.
+FAVICON = [*READ_ONLY, "respond 204"]
 KEYED = ("/api/a2a-gateway/api/v1/agents /api/a2a-gateway/api/v1/agents/*/invoke "
          "/api/a2a-gateway/api/v1/jobs/* /api/a2a-gateway/mcp")
 # The terminal's route (slice S9), as measured on Caddy 2.11.7 (docs/base-images.md, "The
@@ -76,6 +78,32 @@ def ask(uri: str) -> list[str]:
             "}"]
 
 
+# Task 3.4 (docs/trust.md, option 1 through the front door): the docs-portal route removes
+# the client's Authorization and X-Docs-Token first, then asks the home app's own question
+# for it, /auth/docs-portal, whose 204 carries the portal's token; copy_headers puts that on
+# the relayed request. tests/unit/test_front_door_trust.py pins the rule with mutants.
+DOCS_STRIP = ["request_header -Authorization", "request_header -X-Docs-Token"]
+DOCS_ASK = ["forward_auth bphome:8180 {", "uri /auth/docs-portal",
+            "header_up X-Bp-Client-Ip {remote_host}", "copy_headers X-Docs-Token", "}"]
+# Between the strips and the question (PR 62 review 1, Low 1): any path but the portal's pages
+# and health is 404 (its /docs, /redoc and /openapi.json load a CDN script on this origin), and
+# any method but GET and HEAD is 405 (the portal has no other; the session cookie alone must
+# not send it work from another page).
+DOCS_GUARD = ["@docs_elsewhere not path /api/docs-portal/ /api/docs-portal/healthz "
+              "/api/docs-portal/p/*",
+              'respond @docs_elsewhere "not found" 404',
+              "@docs_write not method GET HEAD", 'header @docs_write Allow "GET, HEAD"',
+              'respond @docs_write "method not allowed" 405']
+
+
+def question(name: str, inner: list[str]) -> list[str]:
+    """The forward_auth question of a service route, after the docs route's two strips and
+    its guards."""
+    start = len(DOCS_STRIP) + len(DOCS_GUARD) if name == "route @docs_portal {" else 0
+    end = inner.index("}", start) + 1
+    return inner[start:end]
+
+
 # Milestone 2's service API routes (Tasks 2.8, 2.5, 2.10, 2.3), merged into Milestone 3's
 # gate on 2026-11-18: each is a route after the a2a-gateway one, strips its prefix and relays
 # to its own container's gateway without the browser's Cookie. Since the owner's ruling of
@@ -93,7 +121,8 @@ MILESTONE_2_ROUTES = [
                                  "@metrics_ui path /", 'respond @metrics_ui "Not found" 404',
                                  *to_service("metrics-engine:8180")]),
     ("@docs_portal path /api/docs-portal/*", []),
-    ("route @docs_portal {", [*ask("/auth/check"), "uri strip_prefix /api/docs-portal",
+    ("route @docs_portal {", [*DOCS_STRIP, *DOCS_GUARD, *DOCS_ASK,
+                              "uri strip_prefix /api/docs-portal",
                               *to_service("docs-portal:8180")]),
     ("@compliance path /api/compliance/readyz /api/compliance/v1/summary", []),
     ("route @compliance {", [*ask("/auth/check"), "@compliance_write not method GET HEAD",
@@ -153,10 +182,13 @@ def test_every_request_goes_through_the_gate_in_order():
     assert "/login" not in home and "/logout" not in home
     assert statements() == [
         ("request_header -X-Bp-*", []),
+        ("header -X-Docs-Token", []),
         ("@badhost not host localhost 127.0.0.1 ::1 front", []),
         ('respond @badhost "misdirected request" 421', []),
         ("@front_health path /healthz/front", []),
         ("handle @front_health {", [*READ_ONLY, 'respond "front: ok: caddy answers" 200']),
+        ("@favicon path /favicon.ico", []),
+        ("handle @favicon {", FAVICON),
         ("@auth path /auth/*", []),
         ('respond @auth "Not found" 404', []),
         ("@open path /healthz /static/*", []),
@@ -267,7 +299,9 @@ def test_caddy_sends_exactly_the_home_routes_to_bphome():
     assert code.index("request_header -X-Bp-*") < code.index("bphome:8180")
     assert code.count("X-Bp-") == 1 + 3 + len(SERVICE_ROUTES) + 1 + 1
     assert not re.search(r"^\s*log\b", text, re.M), "an access log would hold request headers"
-    assert "copy_headers" not in code and "trusted_proxies" not in code
+    # Task 3.4: one copy_headers, docs-portal's token on its own route's question.
+    assert code.count("copy_headers") == 1 and "copy_headers X-Docs-Token" in code
+    assert "trusted_proxies" not in code
 
 
 def test_caddy_answers_healthz_front_itself():
@@ -285,6 +319,29 @@ def test_caddy_answers_healthz_front_itself():
         "@front_health path /healthz/front"]
 
 
+def test_caddy_answers_the_favicon_itself():
+    """Release-one blocker 0: a browser asks for /favicon.ico after every page. Sent on to the
+    last question it was 302 /setup (or /login), which the browser followed as an image, and
+    that form page's new bp_csrf cookie voided the form on screen. Caddy answers it itself:
+    204 to GET and HEAD, 405 with Allow to anything else, no upstream and no cookie, before
+    every forward_auth question and every relay to the home app."""
+    rows = statements()
+    firsts = [first for first, _ in rows]
+    inner = dict(rows)["handle @favicon {"]
+    assert inner == FAVICON == [*READ_ONLY, "respond 204"]
+    assert firsts.index("@favicon path /favicon.ico") + 1 == firsts.index("handle @favicon {")
+    assert not any(word in line for line in inner
+                   for word in ("reverse_proxy", "forward_auth", "Set-Cookie", "bphome"))
+    upstream = [i for i, (first, block) in enumerate(rows)
+                if "forward_auth" in " ".join([first, *block]) or
+                "reverse_proxy" in " ".join([first, *block])]
+    assert upstream and firsts.index("handle @favicon {") < min(upstream)
+    assert firsts.index("handle @favicon {") == firsts.index("handle @front_health {") + 2
+    code = code_of(CADDYFILE.read_text()).splitlines()
+    assert [line.strip() for line in code if "favicon" in line] == [
+        "@favicon path /favicon.ico", "handle @favicon {"]
+
+
 def test_each_service_api_goes_to_its_own_gateway():
     """Plan Revision 8, call 9: /api/<svc>/* goes to that service's own container, through its
     gateway's relay on :8180 (the prefix is stripped); no route names the old shared
@@ -295,8 +352,9 @@ def test_each_service_api_goes_to_its_own_gateway():
     rows = dict(statements())
     for name, upstream in SERVICE_ROUTES:
         inner = rows[name]
-        assert inner[:4] == ask("/auth/ready" if name in TOKEN_ONLY_ROUTES else "/auth/check"), \
-            name
+        want = (ask("/auth/ready") if name in TOKEN_ONLY_ROUTES else
+                DOCS_ASK if name == "route @docs_portal {" else ask("/auth/check"))
+        assert question(name, inner) == want, name
         assert inner[-3:] == to_service(upstream), name
         assert sum(1 for line in inner if line.startswith("reverse_proxy ")) == 1, name
     text = CADDYFILE.read_text()
@@ -419,10 +477,10 @@ def test_the_gate_statements_can_fail():
     """The reader above sees what it must: a statement moved before the Host check, or a
     relay without the question, changes its result."""
     text = CADDYFILE.read_text()
-    moved = text.replace("\t\trequest_header -X-Bp-*\n\n", "", 1).replace(
+    moved = text.replace("\t\trequest_header -X-Bp-*\n", "", 1).replace(
         "\t\t@front_health path", "\t\trequest_header -X-Bp-*\n\n\t\t@front_health path", 1)
     assert moved != text and statements(moved) != statements()
-    assert [first for first, _ in statements(moved)].index("request_header -X-Bp-*") == 2
+    assert [first for first, _ in statements(moved)].index("request_header -X-Bp-*") == 3
     open_api = text.replace("\t\t\tforward_auth bphome:8180 {\n\t\t\t\turi /auth/ready\n"
                             "\t\t\t\theader_up X-Bp-Client-Ip {remote_host}\n\t\t\t}\n", "", 1)
     assert open_api != text
@@ -478,26 +536,31 @@ def test_four_service_apis_need_the_sign_in():
     by_name = dict(rows)
     assert set(SIGNED_IN_ROUTES) == {"route @runtime_security {", "route @metrics_engine {",
                                      "route @docs_portal {", "route @compliance {"}
+    # Task 3.4: docs-portal's question is /auth/docs-portal, /auth/check's decision with the
+    # portal's token on the 204 (the home app's own route; test_front_door_trust.py).
     for name in SIGNED_IN_ROUTES:
-        assert by_name[name][:4] == ask("/auth/check"), name
+        want = DOCS_ASK if name == "route @docs_portal {" else ask("/auth/check")
+        assert question(name, by_name[name]) == want, name
     ready = [first for first, inner in rows if inner[:4] == ask("/auth/ready")]
     assert ready == list(TOKEN_ONLY_ROUTES), ready
     code = code_of(CADDYFILE.read_text())
     assert code.count("uri /auth/ready") == 2, "a third route asks only whether setup is done"
-    # The four, the site's last question, and the terminal's socket route (M4 slice S9).
-    assert code.count("uri /auth/check") == len(SIGNED_IN_ROUTES) + 2
+    # The three that ask /auth/check (docs-portal asks /auth/docs-portal, Task 3.4), the
+    # site's last question, and the terminal's socket route (M4 slice S9).
+    assert code.count("uri /auth/check") == len(SIGNED_IN_ROUTES) - 1 + 2
+    assert code.count("uri /auth/docs-portal") == 1
     for name, upstream in SERVICE_ROUTES:
         inner = by_name[name]
         assert inner[-3:] == to_service(upstream), name
-        assert "Cookie" not in " ".join(inner[:4]), name
+        assert "Cookie" not in " ".join(question(name, inner)), name
     # The test can fail: one signed-in route put back on /auth/ready is a third.
     text = CADDYFILE.read_text()
-    block = ("\t\troute @docs_portal {\n\t\t\tforward_auth bphome:8180 {\n"
+    block = ("\t\troute @runtime_security {\n\t\t\tforward_auth bphome:8180 {\n"
              "\t\t\t\turi /auth/check\n")
     assert text.count(block) == 1
     spoiled = statements(text.replace(block, block.replace("/auth/check", "/auth/ready"), 1))
     assert [first for first, inner in spoiled if inner[:4] == ask("/auth/ready")] == [
-        *TOKEN_ONLY_ROUTES, "route @docs_portal {"]
+        *TOKEN_ONLY_ROUTES, "route @runtime_security {"]
 
 
 def test_event_router_metrics_and_static_are_closed_before_the_relay():

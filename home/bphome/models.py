@@ -8,9 +8,16 @@ Each row of ``REQUIRED_MODELS`` is (component, model, source). The source says w
 name was read, ``<repo>@<commit>:<file>:<line> (<variable>)``: the component's own example
 configuration, or its code default where the staged component has no example file, at the
 commit ``components.lock`` pins. Read on 2026-11-17; memory's row again on 2026-11-18 at
-the lock's v1.1.20 commit, whose staged tree has no example file (the merge of Milestone 2).
+the lock's v1.1.20 commit, whose staged tree has no example file (the merge of Milestone 2),
+and on 2026-11-20 at v1.1.22's (Task 3.4): the same name, at the same line.
 tests/unit/test_bphome_ollama.py pins each commit to the lock, so a lock bump fails until
 the name has been read again at the new commit.
+
+validation-gate's judge is not a row (Marc's ruling, 2026-11-20: "Any given user might have
+different models in Ollama and should be able to select from what they have, not what I have
+currently"). No model is assumed for it: the setup page offers the models the user's own Ollama
+lists and stores the one picked (setupform.py, judge/model.json), and with none the judge is
+`claude -p`. A model the user picks is never missing, so it has no pull line and no light.
 
 Not built here: the spec's build test that stages both components and compares these
 constants with the files' values. The two repositories are private and the offline check
@@ -27,13 +34,9 @@ __all__ = ["REQUIRED_MODELS", "missing"]
 REQUIRED_MODELS: tuple[tuple[str, str, str], ...] = (
     # memory's embedding model.
     ("memory", "nomic-embed-text",
-     "bulletproof-memory@ab84968d79b4564663e59901ccf3690882fed1d3:"
+     "bulletproof-memory@a87dbf0e83ab1042581c2db1eb8d04d29ff1630f:"
      "packages/mcp-server/src/index.ts:423 "
      "(EMBED_MODEL)"),
-    # validation-gate's judge model.
-    ("validation-gate", "gemma4:26b",
-     "bulletproof-validation-gate@b2a0d3902461c820dc8ab0605061b89bb29f61a2:"
-     "config.example.json:5 (OLLAMA_VERIFIER_MODEL)"),
 )
 
 

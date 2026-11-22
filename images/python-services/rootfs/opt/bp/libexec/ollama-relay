@@ -9,7 +9,9 @@ the edge network and relays exactly one address: the operator's BP_OLLAMA_URL. I
 on 127.0.0.1:11434 in its own container; the stack reaches it only through its gateway,
 http://ollama-relay:8180, the constant OLLAMA_URL of memory's and memory-dashboard's
 launchers. Until Milestone 3 it was an s6 longrun in front; front is Caddy alone now (the
-decision and the options it was chosen over: docs/design.md, the containers table).
+decision and the options it was chosen over: docs/design.md, the containers table). Since
+Task 4.3 (spec M4, open call N15 a) the terminal (workspace) calls it too: validation-gate's
+judge, at http://ollama-relay:8180/api/generate (the seed's validation-gate/config.json).
 
 The setting. This process reads one variable, BP_OLLAMA_URL (SETTING), once at start, and
 then empties its own environment. It must be http:// or https://, a host and a port,
@@ -22,8 +24,8 @@ request 503 with a fixed body, dials nothing, and one line says why. The setup p
 Ollama address (bphome's ollama.json) is a separate setting this relay does not read.
 
 The callers. stack-gateway is the container's one listener on the network: it lets in only
-the containers its BP_GATEWAY_ALLOW names (memory and memory-dashboard, which call Ollama,
-and bphome, which reads every gateway's health for its light) and relays them to this
+the containers its BP_GATEWAY_ALLOW names (memory, memory-dashboard and workspace, which
+call Ollama, and bphome, which reads every gateway's health for its light) and relays them to this
 loopback port. So a connection is served only when it comes from loopback (PEER_RULE): the
 gateway's relay or this container's own check; anyone else is closed with no answer and one
 log line.
@@ -69,21 +71,23 @@ SETTING = "BP_OLLAMA_URL"
 LISTEN = ("127.0.0.1", 11434)
 # Who calls Ollama through the relay: the gateway's BP_GATEWAY_ALLOW names them (with bphome,
 # for the light); compose.yaml and tests/unit/test_ollama_relay.py keep the two in step.
-ALLOW = ("memory", "memory-dashboard")
+ALLOW = ("memory", "memory-dashboard", "workspace")
 PEER_RULE = "loopback only: the container's gateway and its own check"
 STATUS_PATH = "/relay/status"
 STATUS_ON = b"ollama-relay: on\n"
 STATUS_OFF = b"ollama-relay: off\n"
 # Every compose service of the stack (tests/unit/test_ollama_relay.py keeps it equal to
 # compose.yaml's), so the relay can never become a way from memory to another part of it.
-STACK_NAMES = frozenset({"init", "firststart", "postgres", "qdrant", "valkey", "event-router",
+STACK_NAMES = frozenset({"init", "pre-init", "firststart", "postgres", "qdrant", "valkey", "event-router",
                          "a2a-gateway", "runtime-security", "metrics-engine", "compliance",
                          "docs-portal", "memory", "memory-setup", "memory-dashboard",
                          "ollama-relay", "bphome", "workspace", "front",
                          # Milestone 4's (the merge of main 9c6f52f into the M4 head).
                          "egress", "claude-install",
                          # Task 4.4's (slice S8): the exporter's own container.
-                         "project-state"})
+                         "project-state",
+                         # Marc's ruling (6), 2026-11-20: the one-shot that makes judge/.
+                         "judge-dir"})
 ROUTES = frozenset({("GET", "/api/tags"), ("GET", "/api/version"), ("POST", "/api/show"),
                     ("POST", "/api/embed"), ("POST", "/api/embeddings"),
                     ("POST", "/api/generate")})
@@ -111,6 +115,11 @@ MEDIA_GRAMMAR = {"content-type": re.compile(_MEDIA),
                  "accept": re.compile(rf"{_MEDIA}(?:[ \t]*,[ \t]*{_MEDIA})*")}
 FIX = "the relay forwards only Ollama's API"
 OFF = "the relay is off: no usable Ollama address is set (BP_OLLAMA_URL)"
+
+
+def callers() -> str:
+    """ALLOW in words: "memory, memory-dashboard and workspace"."""
+    return ", ".join(ALLOW[:-1]) + " and " + ALLOW[-1]
 
 
 def log(msg: str) -> None:
@@ -418,7 +427,7 @@ async def amain() -> int:
             "and nothing is dialled. Set BP_OLLAMA_URL to your Ollama (http://HOST:PORT) in the "
             "--env-file, then docker compose up -d ollama-relay")
     else:
-        log(f"on: relaying {upstream.url} on :{LISTEN[1]} for {' and '.join(ALLOW)}")
+        log(f"on: relaying {upstream.url} on :{LISTEN[1]} for {callers()}")
     try:
         await stop.wait()
     finally:

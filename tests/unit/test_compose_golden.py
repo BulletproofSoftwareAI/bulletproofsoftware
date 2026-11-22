@@ -41,11 +41,37 @@ REGEN = "python3 tests/unit/golden/regen.py --i-reviewed-the-diff"
 # and memory-dashboard's; Milestone 3, slice S1, bphome's (the home app left front);
 # Task 4.10 added egress; Task 4.1 added claude-install. M4 slice S8: the exporter's container
 # is project-state (it was workspace, the name slice S9 gives the terminal). M4 slice S9: the
-# terminal, workspace.
-SERVICES = {"init", "firststart", "postgres", "qdrant", "valkey", "event-router", "a2a-gateway",
-            "project-state", "runtime-security", "metrics-engine", "compliance", "docs-portal",
-            "memory", "memory-setup", "memory-dashboard", "ollama-relay", "bphome", "front",
-            "egress", "claude-install", "workspace"}
+# terminal, workspace. Marc's ruling (6), 2026-11-20: judge-dir, the owner one-shot that makes
+# bphome-data's judge/.
+# Task 8.1 review 1, finding 1: pre-init, init's twin, which the two stores wait for.
+SERVICES = {"init", "pre-init", "firststart", "postgres", "qdrant", "valkey", "event-router",
+            "a2a-gateway", "project-state", "runtime-security", "metrics-engine", "compliance",
+            "docs-portal", "memory", "memory-setup", "memory-dashboard", "ollama-relay", "bphome",
+            "front", "egress", "claude-install", "workspace", "judge-dir"}
+# Task 8.2: the tools profile's one-shots (bp backup, bp restore, the archives, bp doctor).
+# They are profiled, so `docker compose up` never starts one, and each is pinned in full
+# like every other service. tests/unit/test_backup_compose.py pins the set to the backup
+# table and applies the hardening rules to it.
+TOOL_SERVICES = {
+    "backup-begin", "backup-init", "backup-postgres", "backup-qdrant", "backup-event-router",
+    "backup-bphome", "backup-workspace", "backup-metrics-engine", "backup-runtime-security",
+    "backup-compliance", "backup-memory", "backup",
+    "restore-begin", "restore-init", "restore-postgres", "restore-qdrant",
+    "restore-event-router", "restore-bphome", "restore-workspace", "restore-metrics-engine",
+    "restore-runtime-security", "restore-compliance", "restore-memory", "restore",
+    "restore-stores-postgres", "restore-stores-qdrant", "restore-stores",
+    # Task 8.1, review 2, finding 1: firststart's block for the restore's second phase.
+    "restore-store-steps",
+    "archive", "doctor"}
+# Task 8.1: the profile upgrade's one-shots, the backup before the migrations: the exporters
+# of the tools profile under other names, chained in front of firststart. Profiled too, so
+# a plain `docker compose up` never starts one; tests/unit/test_backup_table.py pins each to
+# its backup-<row> block.
+UPGRADE_SERVICES = {
+    "pre-upgrade-begin", "pre-upgrade-init", "pre-upgrade-postgres", "pre-upgrade-qdrant",
+    "pre-upgrade-event-router", "pre-upgrade-bphome", "pre-upgrade-workspace",
+    "pre-upgrade-metrics-engine", "pre-upgrade-runtime-security", "pre-upgrade-compliance",
+    "pre-upgrade-memory", "pre-upgrade"}
 # The files `docker compose` reads on its own, next to compose.yaml, when no -f is given.
 OVERRIDE_FILES = ("compose.override.yaml", "compose.override.yml",
                   "docker-compose.override.yaml", "docker-compose.override.yml")
@@ -108,8 +134,12 @@ def test_goldens_cover_every_service_and_no_host_path():
         text = (GOLDEN_DIR / name).read_text()
         assert not [p for p in paths if p in text], name
         data = json.loads(text)
-        # Exactly the seven services: a profiled extra one, once pinned, fails here.
-        assert set(data["services"]) == SERVICES, name
+        # Exactly these services: a profiled extra one, once pinned, fails here.
+        assert set(data["services"]) == SERVICES | TOOL_SERVICES | UPGRADE_SERVICES, name
+        assert {k for k, v in data["services"].items() if v.get("profiles")} == \
+            TOOL_SERVICES | UPGRADE_SERVICES
+        assert all(data["services"][k]["profiles"] == ["tools"] for k in TOOL_SERVICES), name
+        assert all(data["services"][k]["profiles"] == ["upgrade"] for k in UPGRADE_SERVICES), name
         assert {k: v["build"]["context"] for k, v in data["services"].items() if "build" in v} == {
             "init": "images/init", "event-router": "images/python-services",
             "memory": "images/node-services", "project-state": "images/workspace",
@@ -203,6 +233,8 @@ PY_TEST = ("    # Asks the gateway's one verdict (child, BP_SERVICE's data/check
 QDRANT_GROUPS = '    group_add: ["7002"]\n'
 VALKEY_USER = '    user: "999:1000"\n'
 FRONT_BUILD = "      context: images/front\n"
+FRONT_ARGS = ("      args: *build-args\n"
+              "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-front\n")
 FRONT_CONTEXTS = ("      context: images/front\n"
                   "      # build/check_arch.sh, the architecture guard every Dockerfile runs first.\n"
                   "      additional_contexts:\n        bpbuild: ./build\n")
@@ -229,7 +261,11 @@ GOLDEN_MUTANTS = [
      '    test: ["CMD", "/opt/bp/bin/healthcheck", "--token", "hunter2hunter2"]'),
     # Fields the first projection reduced to a key name, or left out of the model.
     ("build-dockerfile", FRONT_BUILD, FRONT_BUILD + "      dockerfile: Dockerfile.evil\n"),
-    ("build-args", FRONT_BUILD, FRONT_BUILD + "      args: {BASE: evil/img}\n"),
+    # Task 8.2 (decision 10): every own image now has one build argument, BP_VERSION, so
+    # the mutant adds a second one to it instead of a first args: key (a second args: key
+    # in the same block is a YAML error, not a mutant).
+    ("build-args", FRONT_ARGS, FRONT_ARGS.replace("*build-args",
+                                                  "{BP_VERSION: 0.0.0-dev, BASE: evil/img}")),
     ("build-privileged", FRONT_BUILD, FRONT_BUILD + "      privileged: true\n"),
     ("build-additional-context-repointed", FRONT_CONTEXTS,
      FRONT_CONTEXTS.replace("bpbuild: ./build", "bpbuild: ./tests")),

@@ -1,0 +1,71 @@
+# What `bp backup` saves and `bp restore` puts back: "<service> <kind> <target>".
+# One row per service that keeps data, and one row per volume (pinned by
+# tests/unit/test_backup_table.py: a compose volume or long-running service with no
+# row fails the offline suite, as a service without a light does). bp reads this
+# table and holds no service name of its own (lib/bpbackup).
+#
+# <target> is the volume the row covers, or "-" for a service that keeps nothing.
+# <kind> is how it is saved:
+#   files            every regular file, folder and symbolic link of the volume,
+#                    read by the volume's own uid (a link is saved as a link, never
+#                    followed). A device, a FIFO or a socket stops the backup.
+#   sqlite           as files, but each SQLite database is copied through SQLite's
+#                    online backup, never as raw bytes under a live writer; its
+#                    -wal, -shm and -journal files are left out.
+#   pg-dump          one pg_dump (custom format) per database, over the network,
+#                    by a one-shot on the pinned Postgres image (compose.yaml).
+#   qdrant-snapshot  one snapshot per collection through Qdrant's API, fetched
+#                    and deleted one at a time.
+#   none <reason>    not in the archive; the reason is printed by bp backup and
+#                    written into the archive's manifest.
+#
+# A new service: one row here, and its backup-<service> and restore-<service>
+# one-shots in compose.yaml (three or four lines each, from the x-bp-tool anchor)
+# when it brings a volume. docs/backup.md lists the rows still to come. A service
+# that writes a second volume names that volume's row <service>-<what>
+# (SECOND_VOLUME_ROWS in tests/unit/test_backup_table.py).
+
+# Every secret of the stack: /secrets, written by init (uid 7000).
+init          files            secrets
+# Every database, as the superuser. The raw data directory is not copied.
+postgres      pg-dump          postgres-data
+# Every collection. The raw storage directory is not copied.
+qdrant        qdrant-snapshot  qdrant-data
+valkey        none             valkey-data  nothing built so far keeps data in Valkey that a restore needs; which service will is not settled (docs/backup.md)
+# dlq.sqlite and archives/.
+event-router  sqlite           event-router-data
+# The admin record, the Ollama address, the audit log, the sign-in counters.
+bphome        files            bphome-data
+# Task 5.2: the governance decisions, bphome's second volume.
+bphome-approvals  none         approval-decisions  a decision answers a request the workspace's governance hook waits on, and no hook waits on one after a restore; each decision's line is in bphome's audit log, which the bphome row saves
+# The user's projects, /work, which the terminal (workspace, bp) writes.
+workspace     files            work
+# Milestone 4, slices S9 and S10 and Task 4.5: the terminal's three other volumes.
+workspace-claude     none      claude-config      Claude Code's own directory, the sign-in included: the terminal writes its settings and plugins again on every start (bp-claude-seed, bp-claude-plugins) and you sign in again after a restore; whether an archive should carry the sign-in and Claude Code's history is not settled (docs/backup.md)
+workspace-home       none      workspace-home     bp's home: what the shell and its tools make there; your projects are in /work, which the workspace row saves
+workspace-approvals  none      approval-requests  a request is the governance hook's question while it waits, and no hook waits on one after a restore
+# Milestone 4, slice S8: the exporter, in its own container.
+project-state none             -            keeps nothing on disk: it reads /work, which the workspace row saves
+# Plan Task 2.5: its SQLite store (the routing log it pulls, the outcomes).
+metrics-engine    sqlite       metrics-engine-data
+# Plan Task 2.8: its SQLite databases and reports.
+runtime-security  sqlite       runtime-security-data
+# Plan Task 2.3: bpcd's SQLite ledger, its keys and its documents.
+compliance        sqlite       compliance-data
+# Plan Task 2.2: the proof engine's SQLite database and its Ed25519 key pair. memory's
+# memories are in Postgres (database memory) and Qdrant, saved by their rows.
+memory            sqlite       memory-data
+pre-init          none         -            init's twin (Task 8.1): it writes the same secrets, which the init row saves
+docs-portal       none         -            keeps no state: it reads the documents in /work, which the workspace row saves
+memory-setup      none         -            a one-shot with no volume: it makes memory's schema and collections again on every start, and they are in the postgres and qdrant rows
+memory-dashboard  none         -            writes no file: it reads memory's stores, which the postgres and qdrant rows save
+ollama-relay      none         -            holds no secret and keeps no state; the Ollama address is in the file given to --env-file
+firststart    none             state        first start runs again on the restored stores and its steps are safe to repeat; the archive's manifest records the version
+a2a-gateway   none             -            keeps nothing on disk (jobs are in memory)
+front         none             -            Caddy alone: no volume and no secret
+# Task 4.10 and Task 4.1 (Milestone 4), merged from main.
+egress          none           -            keeps nothing on disk: its allow-list is in the image
+claude-install  none           claude-code  the installed Claude Code: claude-install downloads the pinned release again, from the image's lock, when it finds the volume empty
+judge-dir       none           -            a one-shot that writes only bphome-data's judge/, which the bphome row saves; it makes judge/ again on a start that finds it missing
+# The archives themselves; an archive never holds another archive.
+backup        none             backups      the archives live here

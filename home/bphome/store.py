@@ -15,6 +15,12 @@ the only code that touches it, so the rules live in one place:
   synced. A reader sees the old file or the new one, never half of either, and a crash
   cannot empty a file. A temp file a killed write leaves behind is removed by sweep(),
   which the app calls once at start, before anything else writes here.
+- One subdirectory, judge/ (0750; Marc's ruling, 2026-11-20): the setup form's choice of
+  validation-gate's judge model, judge/model.json (0640), which the terminal's container
+  reads through the home app's group from its read-only mount of that subdirectory alone
+  (compose.yaml, bphome-data subpath judge). directory() makes it (or opens it without
+  following a link) and gives a Store of it, with every rule above (setupform.py removes
+  the choice, as admin.py removes reset's files: no call here deletes a file).
 - The admin record, admin.json (schema bp-admin/1, mode 0400), is the commit point of
   setup (spec 2.2): setup is complete exactly when it exists. It is published once, with
   os.link from a temp file, which fails when the name exists, whatever holds it. Nothing
@@ -298,6 +304,32 @@ class Store:
             os.close(fd)
             raise StoreError(f"{name} {problem}; refused")
         return fd
+
+    def directory(self, name: str, mode: int) -> Store:
+        """The Store of the subdirectory ``name`` of this one: made with exactly ``mode`` when
+        it is absent, opened without following a link either way (a link or a file there is a
+        StoreError). Its files keep every rule of this module."""
+        self._check_name(name, written=True)
+        dfd = self._open_dir()
+        try:
+            try:
+                os.mkdir(name, mode, dir_fd=dfd)
+                made = True
+            except FileExistsError:
+                made = False
+            fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | _CLOEXEC,
+                         dir_fd=dfd)
+            try:
+                if made:
+                    os.fchmod(fd, mode)  # exactly this mode whatever the umask
+                    os.fsync(dfd)
+            finally:
+                os.close(fd)
+        except OSError as exc:
+            raise StoreError(f"cannot open the directory {name}: {_why(exc)}") from None
+        finally:
+            os.close(dfd)
+        return Store(self.root / name)
 
     def sweep(self) -> list[str]:
         """Remove the temp files a killed write left behind; returns their names. Only

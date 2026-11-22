@@ -15,7 +15,7 @@
 #   1. SRC/COMMIT must equal COMMIT: a stale or foreign staging is refused.
 #   2. The component's own pins (uv's hash-pinned requirements.txt) must match
 #      build/components/a2a-gateway.requirements.txt, apart from the reviewed
-#      lines in a2a-gateway.overrides (none today); and that lock must match its
+#      lines in a2a-gateway.overrides (one today, opentelemetry-api); and that lock must match its
 #      wheel record, a2a-gateway.wheels.json (build/lock_pypi.py --verify: every
 #      hash a recorded wheel, uploaded on or before the cutoff).
 #   3. A venv on the stack's Python, filled with pip --require-hashes

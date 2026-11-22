@@ -4,13 +4,19 @@
 # pip --require-hashes --only-binary=:all: --no-deps in the builder stage only.
 #
 # Generated 2026-11-15 from the component's requirements.in and requirements.txt at the
-# components.lock commit (v1.2.15), with no pin changed (a2a-gateway.overrides is empty):
+# components.lock commit (v1.2.15), with no pin changed (a2a-gateway.overrides was empty):
 #   uv pip compile --python-version 3.14 --python-platform {aarch64,x86_64}-manylinux_2_28 \
 #     --exclude-newer 2026-11-02T00:00:00Z --only-binary :all: requirements.in -c pins.txt
 #   python3 build/lock_pypi.py pins.txt --cutoff 2026-11-01 \
 #     --record build/components/a2a-gateway.wheels.json --locked-on 2026-11-15
 # where pins.txt holds the component's 23 exact pins. Both architectures resolve to exactly
-# those 23 versions. Every wheel was uploaded on or before 2026-11-01 (the 14-day cooldown;
+# those 23 versions.
+# Re-locked 2026-11-21 with one pin changed, opentelemetry-api 1.45.1 -> 1.45.2
+# (GHSA-mf5v-w3w3-f6cg, a2a-gateway.overrides). requirements.in was not used: the 23 pins with
+# that change were resolved on their own (same uv command with pins.txt in place of
+# requirements.in -c pins.txt; both architectures give exactly those 23 versions), then
+#   python3 build/lock_pypi.py pins.txt --cutoff 2026-11-01 \
+#     --record build/components/a2a-gateway.wheels.json --locked-on 2026-11-21 Every wheel was uploaded on or before 2026-11-01 (the 14-day cooldown;
 # lock_pypi.py refuses a younger one). a2a-gateway.wheels.json records each allowed wheel's
 # file name, SHA-256 and PyPI upload time; `lock_pypi.py --verify` checks this file against
 # it offline (tests/build/test_a2a_gateway_build.py and a2a-gateway.sh).
@@ -50,9 +56,9 @@ httpx==0.28.1 \
 # idna: aarch64 idna-3.20-py3-none-any.whl; x86_64 idna-3.20-py3-none-any.whl
 idna==3.20 \
     --hash=sha256:ab7ae7122974553370f0bdb919e1a960b2cd1bc1ef0276416d896db81c14582c
-# opentelemetry-api: aarch64 opentelemetry_api-1.45.1-py3-none-any.whl; x86_64 opentelemetry_api-1.45.1-py3-none-any.whl
-opentelemetry-api==1.45.1 \
-    --hash=sha256:b31553efa588ae44bc306f863c785c5333a9ecc091248c6ee68b4b6c87fdedfb
+# opentelemetry-api: aarch64 opentelemetry_api-1.45.2-py3-none-any.whl; x86_64 opentelemetry_api-1.45.2-py3-none-any.whl
+opentelemetry-api==1.45.2 \
+    --hash=sha256:2cbd737377e710ee740d261c94e93fa0f08e6d037c18f17513cc0a2d94479a34
 # pydantic: aarch64 pydantic-2.14.1-py3-none-any.whl; x86_64 pydantic-2.14.1-py3-none-any.whl
 pydantic==2.14.1 \
     --hash=sha256:9195d967ec791692a04438115466764fb8b9a27b31f14a760437694f40d6b454

@@ -412,6 +412,82 @@ def test_each_service_ships_its_run_and_its_check():
     assert ROUTER_RUN.read_text().splitlines()[-1] == "exec /opt/bp/libexec/event-router-serve"
 
 
+ROUTER_DLQ = "DLQ_PATH=/data/event-router/dlq.sqlite"
+ROUTER_EXEC = "exec /opt/bp/libexec/event-router-serve"
+
+
+def router_run_violations(text: str, tmp_path: Path) -> list[str]:
+    """Run event-router's run script (``text``) with its database in ``tmp_path`` and its
+    exec replaced by a probe, and list how what the router would create, or a dlq.sqlite
+    file an older volume holds, keeps bits for others or group write (Task 8.2: the
+    dead-letter queue may hold event payloads; a restore is faithful to these modes)."""
+    data = tmp_path / "data"
+    data.mkdir()
+    probe = tmp_path / "probe.out"
+    assert text.count(ROUTER_DLQ) == 1 and text.count(ROUTER_EXEC) == 1
+    script = tmp_path / "run"
+    script.write_text(text.replace(ROUTER_DLQ, f"DLQ_PATH={data}/dlq.sqlite").replace(
+        ROUTER_EXEC, f"exec /bin/sh -c 'umask > {probe}; : > {data}/new'"))
+    script.chmod(0o755)
+    # An older volume: the family at 0644, 0666, 0604; -shm is a link to a file elsewhere,
+    # which must keep its mode; a file of another name is not the router's to change.
+    old = {"dlq.sqlite": 0o644, "dlq.sqlite-wal": 0o666, "dlq.sqlite-journal": 0o604}
+    for name, mode in old.items():
+        (data / name).write_bytes(b"x")
+        (data / name).chmod(mode)
+    outside = tmp_path / "outside"
+    outside.write_bytes(b"x")
+    outside.chmod(0o644)
+    (data / "dlq.sqlite-shm").symlink_to(outside)
+    (data / "other.sqlite").write_bytes(b"x")
+    (data / "other.sqlite").chmod(0o644)
+    # Started with umask 022, a container's default, whatever this process's umask is.
+    proc = subprocess.run([str(script)], capture_output=True, text=True, timeout=30,
+                          stdin=subprocess.DEVNULL, env={"PATH": os.environ["PATH"]},
+                          umask=0o022)
+    if proc.returncode != 0:
+        return [f"the run script exited {proc.returncode}: {proc.stdout}{proc.stderr}"]
+    problems = []
+    for name in old:
+        mode = (data / name).stat().st_mode & 0o777
+        if mode & 0o027:
+            problems.append(f"{name} is {mode:o} after the start")
+    if (outside.stat().st_mode & 0o777) != 0o644:
+        problems.append("the chmod followed the link dlq.sqlite-shm")
+    if ((data / "other.sqlite").stat().st_mode & 0o777) != 0o644:
+        problems.append("a file of another name changed")
+    umask = int(probe.read_text().strip(), 8)
+    if umask != 0o027:
+        problems.append(f"the router runs with umask {umask:o}, not 027")
+    if (data / "new").stat().st_mode & 0o027:
+        problems.append(f"a new file is {(data / 'new').stat().st_mode & 0o777:o}")
+    return problems
+
+
+def test_router_run_creates_and_leaves_its_database_without_other_bits(tmp_path):
+    text = ROUTER_RUN.read_text()
+    assert "\numask 027\n" in text and text.index("\numask 027\n") < text.index(ROUTER_EXEC)
+    assert ('    if [ -f "$f" ] && [ ! -L "$f" ]; then\n'
+            '        if ! chmod g-w,o-rwx "$f"; then\n') in text
+    assert ('for f in "$DLQ_PATH" "$DLQ_PATH-wal" "$DLQ_PATH-shm" "$DLQ_PATH-journal"; do\n'
+            in text)
+    assert router_run_violations(text, tmp_path) == []
+
+
+@pytest.mark.parametrize("old, new", [
+    ("\numask 027\n", "\n"),                                       # no umask
+    ("\numask 027\n", "\numask 022\n"),                            # the image's default
+    ('        if ! chmod g-w,o-rwx "$f"; then\n', "        if false; then\n"),  # no chmod
+    ("chmod g-w,o-rwx", "chmod o-rwx"),                            # group write kept
+    (' && [ ! -L "$f" ]', ""),                                     # follows a link
+    ('"$DLQ_PATH" "$DLQ_PATH-wal"', '"$DLQ_PATH"'),                # the log left at 0666
+])
+def test_router_run_mutants_are_caught(tmp_path, old, new):
+    text = ROUTER_RUN.read_text()
+    assert text.count(old) == 1, old
+    assert router_run_violations(text.replace(old, new), tmp_path) != []
+
+
 def test_the_image_has_no_s6():
     """Call 1: the image drops s6-overlay. Since Milestone 3 (slice S1) front has none
     either (tests/unit/test_front_home_split.py and tests/container/test_images.py)."""
@@ -743,10 +819,19 @@ def test_gateway_restarts_its_child_and_reports_it(start_gateway, tmp_path):
                   check="echo 'svc: ok'")
     gw = start_gateway("svc", services)
 
+    def start_times() -> list[float]:
+        return [float(t) for t in starts.read_text().split()] if starts.exists() else []
+
     def down_after(n: int):
+        # The gateway counts a restart (restarts += 1) before it starts that run, and the
+        # child is not "running" until its process exists, so the entry can read red with
+        # `restarts` already n while run n+1 has not written its start time yet. Wait for the
+        # n+1 start times too, or a fast poll in that window sees only n of them.
         status, report = services_report(gw)
         entry = report["services"][0]
-        return (status, report) if entry["restarts"] >= n and entry["state"] == "red" else None
+        if entry["restarts"] >= n and entry["state"] == "red" and len(start_times()) >= n + 1:
+            return status, report
+        return None
 
     status, report = wait_until(lambda: down_after(2), timeout_s=30)
     assert status == 503
@@ -757,7 +842,7 @@ def test_gateway_restarts_its_child_and_reports_it(start_gateway, tmp_path):
     assert (entry["name"], entry["last_exit"]) == ("svc", "exited with code 3")
     assert re.fullmatch(r"svc: not running: exited with code 3; restarted \d+ times?; next start "
                         r"in \d+ s", entry["reason"]), entry
-    times = [float(t) for t in starts.read_text().split()]
+    times = start_times()
     assert len(times) >= 3, times
     gaps = [b - a for a, b in zip(times, times[1:])]
     # 1 s before the first restart, 2 s before the second (small scheduling slack).
@@ -2227,22 +2312,203 @@ def test_the_counter_reader_reads_size_zero_pseudo_files(tmp_path):
 
 def test_the_child_s_oom_score_is_raised_above_the_gateway_s():
     """The gateway must outlive an OOM to report it: its child (and what the child starts)
-    gets oom_score_adj 500 above the gateway's own, never past the kernel's 1000."""
+    gets oom_score_adj 1000 above the gateway's own, never past the kernel's 1000. The
+    kernel ranks a process by its memory plus adj * (the limit's pages // 1000), so a child
+    at 1000 outranks a gateway at 0 at any size the gateway can have below the limit rounded
+    down to a thousand pages (test_the_gateway_is_never_the_kernel_s_choice_...).
+    With 500 a child smaller than the gateway less half the limit lost to it (train 2c run 1,
+    2026-11-20: Docker restarted event-router's container once at 48m)."""
     gw_mod = load_gateway()
-    assert gw_mod.CHILD_OOM_SCORE_BONUS == 500
+    assert gw_mod.CHILD_OOM_SCORE_BONUS == 1000
     assert [gw_mod.child_oom_score_adj(own) for own in (0, 300, 600, -1000, -200)] == [
-        500, 800, 1000, -500, 300]
+        1000, 1000, 1000, 0, 800]
+
+
+def oom_badness(rss_pages: int, adj: int, total_pages: int) -> int:
+    """The kernel's choice under a memory limit (mm/oom_kill.c, oom_badness): rss, swap and
+    page tables (here all in rss_pages), plus `adj *= totalpages / 1000` (integer division
+    first). The process with the most is killed."""
+    return rss_pages + adj * (total_pages // 1000)
+
+
+def test_the_gateway_is_never_the_kernel_s_choice_over_what_it_starts():
+    """test_oom's 48m limit (12288 pages, swap limited to the same value) and others: for a
+    gateway at the container's base score (0, compose sets none; or lower) and of any size
+    up to the limit less 4 MB, however small the child or a check is (a run's sh just after
+    exec), the kernel scores it higher than the gateway. With the old bonus of 500 a 1 MB
+    child against the measured 27 MB gateway scored 256 + 500 * 12 = 6256 pages against
+    6912, so the gateway was the kernel's choice (train 2c run 1, RestartCount 1); this
+    test fails on that value."""
+    gw_mod = load_gateway()
+    mb = 256  # pages
+    for limit_mb in (48, 64, 256, 4096):
+        total = limit_mb * mb
+        for own in (0, -500):
+            for gateway_mb in (1, 27, limit_mb // 2, limit_mb - 4):
+                for child_pages in (0, 1, mb, 3 * mb):
+                    child = oom_badness(child_pages, gw_mod.child_oom_score_adj(own), total)
+                    gateway = oom_badness(gateway_mb * mb, own, total)
+                    assert child > gateway, (limit_mb, own, gateway_mb, child_pages,
+                                             child, gateway)
+            # Never a lowering: below the kernel's floor one needs CAP_SYS_RESOURCE (no
+            # container here has it), and above it one would really lower the score.
+            assert gw_mod.child_oom_score_adj(own) >= own
+
+
+def test_only_a_file_the_kernel_can_exec_is_started_through_the_wrapper(tmp_path):
+    """execs_directly: an ELF binary, or "#!" and an absolute executable interpreter. A file
+    with no "#!", a missing interpreter, a directory or a file that is not executable is
+    started as before (scored_argv gives the path alone), so its exec fails as an OSError
+    the way it did and the wrapper's sh never runs it as a script instead."""
+    gw_mod = load_gateway()
+
+    def make(name: str, data: bytes, mode: int = 0o755) -> Path:
+        f = tmp_path / name
+        f.write_bytes(data)
+        f.chmod(mode)
+        return f
+
+    assert gw_mod.execs_directly(make("script", b"#!/bin/sh\nexit 0\n"))
+    assert gw_mod.execs_directly(make("spaced", b"#! /bin/sh -e\nexit 0\n"))
+    assert gw_mod.execs_directly(make("nul", b"#!/bin/sh\0x\n"))  # the name ends at NUL
+    assert gw_mod.execs_directly(make("tabbed", b"#!/bin/sh\t-e\nexit 0\n"))
+    assert gw_mod.execs_directly(make("lead-tab", b"#!\t/bin/sh\nexit 0\n"))
+    assert gw_mod.execs_directly(make("elf", b"\x7fELF\x02\x01\x01"))  # the header alone
+    if sys.platform.startswith("linux"):
+        assert gw_mod.execs_directly(Path(sys.executable).resolve())  # a real ELF program
+    for f in (make("bare", b"echo 'svc: ok'\n"), make("gone", b"#!/nonexistent/sh\n"),
+              make("relative", b"#!sh\n"), make("empty", b""),
+              make("crlf", b"#!/bin/sh\r\necho 'svc: ok'\r\n"),
+              make("plain", b"#!/bin/sh\n", 0o644)):
+        assert not gw_mod.execs_directly(f), f.name
+        assert gw_mod.scored_argv(f) == [str(f)], f.name
+    (tmp_path / "dir").mkdir()
+    assert not gw_mod.execs_directly(tmp_path / "dir")
+
+
+def test_an_interpreter_name_that_fills_the_kernel_s_buffer_is_refused(tmp_path):
+    """binfmt_script reads 256 bytes, zero-padded past a short file's end. With no newline in
+    them it needs a space, a tab or a NUL after the name's start, the last byte included
+    (next_terminator's loop is first <= last), or it takes the name as truncated: ENOEXEC.
+    So a file of 256 bytes or more whose "#!" name runs to byte 255 is refused, though the
+    interpreter it names exists; one byte shorter, or with a space at byte 255, it execs."""
+    gw_mod = load_gateway()
+
+    def interpreter(length: int, tag: str) -> bytes:
+        # An existing executable whose absolute path is exactly `length` bytes long, built
+        # from components of at most 99 bytes so that it never depends on tmp_path's length.
+        d = tmp_path / tag
+        d.mkdir()
+        rest = length - len(os.fsencode(d)) - 1
+        assert rest >= 1, f"tmp_path is {len(str(tmp_path))} bytes: no {length}-byte path fits"
+        parts = []
+        while rest > 100:
+            parts.append("x" * 99)
+            rest -= 100
+        parts.append("x" * rest)
+        p = d.joinpath(*parts)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"#!/bin/sh\nexit 0\n")
+        p.chmod(0o755)
+        assert len(os.fsencode(p)) == length
+        return os.fsencode(p)
+
+    def script(name: str, data: bytes) -> Path:
+        f = tmp_path / name
+        f.write_bytes(data)
+        f.chmod(0o755)
+        return f
+
+    i254, i253 = interpreter(254, "a"), interpreter(253, "b")
+    full = script("full", b"#!" + i254)  # 256 bytes, the name to byte 255
+    longer = script("longer", b"#!" + i254 + b"rest of the file")
+    short = script("short", b"#!" + i253)  # 255 bytes: byte 255 is padding
+    spaced = script("spaced", b"#!" + i253 + b" ")  # a space at byte 255
+    newline = script("newline", b"#!" + i253 + b"\n")  # a newline at byte 255
+    assert len(full.read_bytes()) == 256 and len(short.read_bytes()) == 255
+    assert len(newline.read_bytes()) == 256
+    for f in (full, longer):
+        assert not gw_mod.execs_directly(f), f.name
+        if sys.platform.startswith("linux"):  # elsewhere scored_argv never wraps anything
+            assert gw_mod.scored_argv(f) == [str(f)], f.name
+    for f in (short, spaced, newline):
+        assert gw_mod.execs_directly(f), f.name
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="oom_score_adj is Linux's")
+def test_a_check_with_no_interpreter_line_is_still_refused(start_gateway, tmp_path):
+    """An executable data/check that is not a program the kernel can exec (no "#!") still
+    fails to start, red, as before the wrapper: it is never run by the wrapper's sh as a
+    script that could pass."""
+    services = tmp_path / "services"
+    d = write_service(services, "svc", "exec sleep 600", check="echo 'svc: ok'")
+    (d / "data" / "check").write_text("echo 'svc: ok'\n")
+    gw = start_gateway("svc", services)
+
+    def red():
+        status, report = services_report(gw)
+        entry = report["services"][0]
+        return entry if "cannot run" in entry["reason"] else None
+
+    entry = wait_until(red, timeout_s=30)
+    assert entry["state"] == "red" and entry["reason"].endswith(": OSError"), entry
+
+
+def test_the_child_s_score_is_set_before_its_run_starts(tmp_path):
+    """The score is written by the child itself, before it execs the service's run, so the
+    service never runs (or forks) at the gateway's score: a write from the gateway after
+    the start left a window, longer under load, in which a growing service at the
+    gateway's score could make the kernel take the gateway. Off Linux the write fails
+    quietly and the run still starts."""
+    gw_mod = load_gateway()
+    run = tmp_path / "run"
+    run.write_text("#!/bin/sh\necho \"ran $1\"\n"
+                   "cat /proc/self/oom_score_adj 2>/dev/null || echo no-proc\n")
+    run.chmod(0o755)
+    own = gw_mod.own_oom_score_adj()
+    # A raise from wherever the test runs (a lower value could be refused or, above the
+    # kernel's floor, really lower it).
+    adj = 777 if own is None else gw_mod.child_oom_score_adj(own)
+    argv = gw_mod.child_argv(run, adj)
+    assert argv[0] == "/bin/sh" and argv[-2:] == [str(run), str(adj)], argv
+    proc = subprocess.run(argv, capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0 and proc.stderr == "", proc
+    first, second = proc.stdout.splitlines()
+    assert first == "ran ", proc.stdout  # the run gets no argument of the wrapper's
+    if sys.platform.startswith("linux"):
+        assert int(second) == adj >= own, proc.stdout  # raising needs no capability
+    else:
+        assert second == "no-proc", proc.stdout
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="oom_score_adj is Linux's")
 def test_the_child_runs_with_the_raised_oom_score(start_gateway, tmp_path):
     services = tmp_path / "services"
     seen = tmp_path / "adj"
-    # The gateway raises the score right after the start; a process forked before that keeps
-    # the gateway's (documented), so this one is forked a moment later.
-    write_service(services, "svc", f"sleep 0.5; cat /proc/self/oom_score_adj > {seen}; "
+    # The service's very first instruction already runs at the raised score: the child set
+    # it before it exec'd the run (no wait for the gateway's own write).
+    write_service(services, "svc", f"cat /proc/self/oom_score_adj > {seen}; "
                                    "exec sleep 600")
     start_gateway("svc", services)
     own = int(Path("/proc/self/oom_score_adj").read_text())
     wait_until(lambda: seen.exists() and seen.read_text().strip())
-    assert int(seen.read_text()) == min(1000, own + 500)
+    assert int(seen.read_text()) == min(1000, own + 1000)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="oom_score_adj is Linux's")
+def test_a_check_runs_with_the_raised_oom_score(start_gateway, tmp_path):
+    """The service's data/check, which the gateway runs beside itself, is started like the
+    child (child_argv): at the raised score from its first instruction."""
+    services = tmp_path / "services"
+    seen = tmp_path / "check-adj"
+    write_service(services, "svc", "exec sleep 600",
+                  check=f"cat /proc/self/oom_score_adj >> {seen}; echo 'svc: ok'")
+    gw = start_gateway("svc", services)
+    own = int(Path("/proc/self/oom_score_adj").read_text())
+
+    def checked():
+        services_report(gw)  # a report runs the check
+        return seen.exists() and seen.read_text().strip()
+
+    wait_until(checked, timeout_s=30)
+    assert {int(v) for v in seen.read_text().split()} == {min(1000, own + 1000)}

@@ -3,6 +3,6 @@
 # build/check_component_pins.py fails the build when the component's pin moves or an
 # override goes stale.
 #
-# None: every pin of v1.1.20's dashboard has CPython 3.14 wheels for aarch64 and x86_64 and
-# was uploaded on or before 2026-11-03 (checked with build/lock_pypi.py on 2026-11-17), so the
+# None: every pin of v1.1.22's dashboard has CPython 3.14 wheels for aarch64 and x86_64 and
+# was uploaded on or before 2026-11-03 (checked with build/lock_pypi.py on 2026-11-20), so the
 # stack installs the component's own versions.

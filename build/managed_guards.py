@@ -60,7 +60,7 @@ import stat
 import sys
 from pathlib import Path
 
-# governance--v0.3.9 guards/: the four guards the managed settings arm, the secret-output
+# governance--v0.3.12 guards/: the four guards the managed settings arm, the secret-output
 # guard's redactor (it falls open without it), the masking module the destructive-action
 # guard imports, and the web approver the install gate loads from its own directory
 # (importlib on a file path beside it; Task 4.9).
