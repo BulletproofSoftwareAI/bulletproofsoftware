@@ -5,7 +5,7 @@
 # only this service's answer carries. So a relay that reaches anything else (the
 # gateway's own listener, another port) is unhealthy, even while the service's own check,
 # which asks 127.0.0.1:8092 directly, passes.
-# The dashboard's /health is public (memory v1.1.20, main.py _PUBLIC_PATHS); its
+# The dashboard's /health is public (memory v1.1.22, main.py _PUBLIC_PATHS); its
 # claude_memory_pg field is in no other service's answer. The probe carries no credential.
 # Keys: path (one, starting with /), status (one or more 3-digit codes), contains (text).
 path /health
