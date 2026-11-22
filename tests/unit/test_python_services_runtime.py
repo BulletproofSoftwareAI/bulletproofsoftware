@@ -1339,7 +1339,32 @@ def stubborn(pids: Path) -> str:
             f"while :; do sleep 0.1; done")
 
 
-def test_healthz_ends_the_whole_check_tree_at_its_time_limit(start_gateway, tmp_path):
+def started_by(marker: str) -> list[tuple[int, int, str]]:
+    """(pid, pgid, argv) of every process whose argv names ``marker`` (a test's tmp_path):
+    a check script runs as ``/bin/sh <tmp_path>/.../check`` and its ``sh -c`` descendants
+    name the pid file under tmp_path. This process and the ``ps`` itself are left out."""
+    out = subprocess.run(["ps", "-A", "-ww", "-o", "pid=", "-o", "pgid=", "-o", "args="],
+                         capture_output=True, text=True, timeout=30, check=True).stdout
+    found = []
+    for line in out.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) == 3 and marker in parts[2] and int(parts[0]) != os.getpid():
+            found.append((int(parts[0]), int(parts[1]), parts[2]))
+    return found
+
+
+@pytest.fixture
+def no_leftovers(tmp_path):
+    """After the test, nothing it started may still run, pass or fail (2026-11-20: four
+    TERM-ignoring ``sleep 0.1`` loops from these tests were found re-parented to pid 1).
+    Request it before ``start_gateway`` so this runs after the gateways are stopped."""
+    yield
+    survivors = started_by(str(tmp_path))
+    assert survivors == [], f"processes this test started outlived it: {survivors}"
+
+
+def test_healthz_ends_the_whole_check_tree_at_its_time_limit(no_leftovers, start_gateway,
+                                                              tmp_path):
     """/healthz's verdict runs the service check; a check and a descendant that both ignore
     SIGTERM: at 4 s the gateway sends the check's process group SIGTERM, then SIGKILL, and
     answers only when the group is gone; nothing it started is left. Requests while it runs
@@ -1388,7 +1413,8 @@ def test_healthz_ends_what_a_finished_check_left_behind(start_gateway, tmp_path,
         kill_all(pids_in(pids))
 
 
-def test_healthz_services_ends_the_check_tree_and_its_leftovers(start_gateway, tmp_path, router):
+def test_healthz_services_ends_the_check_tree_and_its_leftovers(no_leftovers, start_gateway,
+                                                                tmp_path, router):
     """The service's data/check under /healthz/services: the same rules, SIGTERM then
     SIGKILL at 4 s for a tree that ignores SIGTERM, and a finished check's leftovers."""
     pids = tmp_path / "pids"
