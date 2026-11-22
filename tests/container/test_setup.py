@@ -26,7 +26,8 @@ import urllib.parse
 import pytest
 
 from compose_harness import (CSRF_COOKIE, OLLAMA_STUB_FILE, OLLAMA_STUB_MODELS, OLLAMA_STUB_URL,
-                             REPO_ROOT, SESSION_COOKIE, cookie_from, step_2_fields, totp_code)
+                             REPO_ROOT, SESSION_COOKIE, cookie_from, step_1_fields,
+                             step_2_fields, totp_code)
 from test_first_start import container, wait_setup_page
 from test_login import AUDIT_LINE, PROC, audit_lines
 
@@ -113,11 +114,6 @@ def test_setup_rejects_short_or_placeholder_password(stub_stack):
     assert stack.fetch("GET", "/", session=False)[0] == 302
     logs = stack.logs()
     assert good not in logs and "EXAMPLE-11c" not in logs
-
-
-def step_1_fields(token: str, password: str) -> dict[str, str]:
-    return {"csrf": token, "step": "password", "password": password, "password2": password,
-            "ollama": OLLAMA_STUB_URL}
 
 
 def test_sub_resources_do_not_void_the_setup_form(stub_stack):
@@ -271,8 +267,7 @@ def test_setup_twice_keeps_first_admin(stub_stack):
         status, headers, body = stack.fetch("GET", "/setup", session=session)
         assert (status, dict(headers).get("Location"), body) == (303, location, "")
     status, headers, body = stack.post_form(
-        "/setup", {"csrf": token, "step": "password", "password": other, "password2": other,
-                   "ollama": OLLAMA_STUB_URL}, f"bp_csrf={cookie}")
+        "/setup", step_1_fields(token, other), f"bp_csrf={cookie}")
     assert (status, dict(headers).get("Location")) == (303, "/login")
     assert admin_record(stack) == before
     events = [line.split(" bphome ")[1].split(" ip=")[0] for line in audit_lines(stack)]
