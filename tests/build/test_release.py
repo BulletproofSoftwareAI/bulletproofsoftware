@@ -92,7 +92,7 @@ case "$1" in
     case "$2" in
       version) echo "github.com/docker/buildx v0.38.1 0dbe87f";;
       bake) f=; prev=
-        env > "$STUB/env-bake.log"
+        env > "$STUB/env-bake-$$.log"
         for a in "$@"; do [ "$prev" = --metadata-file ] && f=$a; prev=$a; done
         cp "$STUB/metadata.json" "$f"
         python3 -c 'import json, sys
@@ -559,12 +559,15 @@ def test_the_bake_builds_every_own_image_with_the_release_version(world):
     # not a BP_VERSION the caller's shell happens to hold.
     assert run(world, "preflight", "components", "build",
                env={"BP_VERSION": "9.9.9"}).returncode == 0
-    env = (world.stub / "env-bake.log").read_text()
-    assert re.findall(r"^BP_VERSION=(.*)$", env, re.M) == [VERSION]
+    bakes = sorted(world.stub.glob("env-bake-*.log"))
+    assert bakes, "the bake stub recorded no environment"
+    for env_log in bakes:
+        assert re.findall(r"^BP_VERSION=(.*)$", env_log.read_text(), re.M) == [VERSION]
 
 
 def test_the_tests_step_runs_the_suite_natively_and_the_smoke_test_emulated(world):
-    assert run(world, "all").returncode == 0
+    # A BP_VERSION in the caller's shell must not reach the suite either (review relver r1).
+    assert run(world, "all", env={"BP_VERSION": "9.9.9"}).returncode == 0
     runs = [a for t, a in calls(world) if t == "pytest"]
     assert len(runs) == 2
     assert "-m container tests/container" in runs[0] and "test_lights" not in runs[0]
