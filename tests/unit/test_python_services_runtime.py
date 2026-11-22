@@ -1372,25 +1372,38 @@ def no_leftovers(tmp_path):
     a session of its own, so its ``sleep`` children, which name no path, are in that group),
     then the test fails naming them; it never leaves them running."""
     yield
-    marker = str(tmp_path)
-    survivors = started_by(marker)
+    # The separator keeps .../test_x1 from also matching .../test_x10/... (review lows r1, 3).
+    marker = str(tmp_path) + os.sep
     own = os.getpgrp()
-    for pid, pgid, _ in survivors:
-        try:
-            if pgid > 1 and pgid != own:
-                os.killpg(pgid, signal.SIGKILL)
-            else:
-                os.kill(pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-    groups = {pgid for _, pgid, _ in survivors if pgid > 1 and pgid != own}
+    groups: set[int] = set()
+    errors: list[str] = []
+
+    def kill_all(found):
+        # Every survivor found, on the first scan or a later one, gets SIGKILL (review lows
+        # r1, 1); one error does not stop the rest (review lows r1, 2).
+        for pid, pgid, _ in found:
+            try:
+                if pgid > 1 and pgid != own:
+                    groups.add(pgid)
+                    os.killpg(pgid, signal.SIGKILL)
+                else:
+                    os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            except OSError as e:
+                errors.append(f"{pid}/{pgid}: {e.__class__.__name__}")
+
+    survivors = started_by(marker)
+    kill_all(survivors)
     deadline = time.monotonic() + 10
     while True:
-        left = started_by(marker) + [(g, g, "process group") for g in groups if group_alive(g)]
+        late = started_by(marker)
+        kill_all(late)
+        left = late + [(g, g, "process group") for g in groups if group_alive(g)]
         if not left or time.monotonic() > deadline:
             break
         time.sleep(0.05)
-    assert left == [], f"still running after SIGKILL to their groups: {left}"
+    assert left == [], f"still running after SIGKILL to their groups: {left} {errors}"
     assert survivors == [], f"processes this test started outlived it (killed): {survivors}"
 
 
