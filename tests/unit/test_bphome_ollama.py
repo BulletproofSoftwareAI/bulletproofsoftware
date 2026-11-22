@@ -388,12 +388,21 @@ def test_setup_ollama_unreachable_message():
                    NO_ANSWER, "no-answer", "timeout")
     hold = threading.Event()
     with serving(lambda conn, _request: hold.wait(10)) as server:
+        # The clock runs at real speed until the server holds the whole request, then the
+        # 5 s limit passes at once: the stall is after the request, never a deadline that
+        # beat the send on a loaded runner (fast_clock here gave up after 50 ms of real time,
+        # sometimes before the GET was written: CI run 44629432627).
+        def stalls_after_the_request() -> float:
+            return time.monotonic() * (100 if server.requests else 1)
+
         started = time.monotonic()
-        answer = check(URL, resolver=FakeResolver(), connect=server.connect, clock=fast_clock)
+        answer = check(URL, resolver=FakeResolver(), connect=server.connect,
+                       clock=stalls_after_the_request)
         took = time.monotonic() - started
     hold.set()
     assert_failure(answer, NO_ANSWER, "no-answer", "timeout")
     assert took < 2 and len(server.requests) == 1
+    assert server.requests[0].startswith(b"GET /api/tags HTTP/1.1\r\n"), server.requests[0][:40]
 
     # Not JSON, with a body that must not be shown.
     page = f"<html><script>{BODY_MARK}</script></html>".encode()
@@ -746,27 +755,27 @@ def test_ollama_module_uses_only_the_standard_library_and_no_environment():
 
 
 def test_setup_lists_missing_models_with_pull_command():
+    """memory's embedding model is the one requirement. validation-gate's judge is not one
+    (Marc's ruling, 2026-11-20): it is the user's pick from their own list, so no judge name
+    is ever missing and none gets a pull line."""
     required = {component: model for component, model, _ in models.REQUIRED_MODELS}
-    assert required == {"memory": "nomic-embed-text", "validation-gate": "gemma4:26b"}
+    assert required == {"memory": "nomic-embed-text"}
     pull_embed = ("memory", "nomic-embed-text", "ollama pull nomic-embed-text")
-    pull_judge = ("validation-gate", "gemma4:26b", "ollama pull gemma4:26b")
 
-    assert models.missing([]) == [pull_embed, pull_judge]
-    assert models.missing(()) == [pull_embed, pull_judge]
-    # A stub Ollama without one model: exactly that model's line, none for the present one.
+    assert models.missing([]) == [pull_embed]
+    assert models.missing(()) == [pull_embed]
+    # A stub Ollama without the model: exactly its line; with it, none for any other.
     answer, _ = ask(http(200, tags("gemma4:26b", "llama3.2:3b")))
     assert models.missing(answer.models) == [pull_embed]
     answer, _ = ask(http(200, tags("nomic-embed-text:latest")))
-    assert models.missing(answer.models) == [pull_judge]
+    assert models.missing(answer.models) == []
     # A required name without a tag means :latest, and Ollama lists it as x:latest.
     assert models.missing(["nomic-embed-text:latest", "gemma4:26b"]) == []
-    assert models.missing(["nomic-embed-text", "gemma4:26b"]) == []
+    assert models.missing(["nomic-embed-text"]) == []
     assert models.missing(iter(["gemma4:26b", "nomic-embed-text:latest"])) == []
     # Another tag, a longer tag or a longer name is another model.
     assert models.missing(["nomic-embed-text:v1.5", "gemma4:26b"]) == [pull_embed]
     assert models.missing(["nomic-embed-text-v2:latest", "gemma4:26b"]) == [pull_embed]
-    assert models.missing(["nomic-embed-text:latest", "gemma4:26b-q8"]) == [pull_judge]
-    assert models.missing(["nomic-embed-text:latest", "gemma4:latest", "gemma4"]) == [pull_judge]
     assert models.missing(["library/nomic-embed-text:latest", "gemma4:26b"]) == [pull_embed]
 
     # The same rule on any table: an untagged requirement, a tagged one, a registry with a
@@ -782,8 +791,7 @@ def test_required_models_name_the_locked_commits():
     """Each row says where its name was read: repo@commit:file:line (VARIABLE). The commit
     is the one components.lock pins, so a lock bump fails here until the name is re-read."""
     lock = tomllib.loads((REPO_ROOT / "components.lock").read_text(encoding="utf-8"))
-    assert [component for component, _, _ in models.REQUIRED_MODELS] == ["memory",
-                                                                        "validation-gate"]
+    assert [component for component, _, _ in models.REQUIRED_MODELS] == ["memory"]
     for component, model, source in models.REQUIRED_MODELS:
         match = re.fullmatch(r"([a-z0-9-]+)@([0-9a-f]{40}):([A-Za-z0-9._/-]+):([1-9][0-9]*) "
                              r"\(([A-Z][A-Z0-9_]*)\)", source)
@@ -799,10 +807,7 @@ def test_required_models_name_the_locked_commits():
         ("memory", "nomic-embed-text",
          "bulletproof-memory@a87dbf0e83ab1042581c2db1eb8d04d29ff1630f:"
          "packages/mcp-server/src/index.ts:423 "
-         "(EMBED_MODEL)"),
-        ("validation-gate", "gemma4:26b",
-         "bulletproof-validation-gate@b2a0d3902461c820dc8ab0605061b89bb29f61a2:"
-         "config.example.json:5 (OLLAMA_VERIFIER_MODEL)"))
+         "(EMBED_MODEL)"),)
 
 
 # --- the stub for the container tests -------------------------------------------------------

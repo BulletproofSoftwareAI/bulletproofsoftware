@@ -13,6 +13,12 @@ and on 2026-11-20 at v1.1.22's (Task 3.4): the same name, at the same line.
 tests/unit/test_bphome_ollama.py pins each commit to the lock, so a lock bump fails until
 the name has been read again at the new commit.
 
+validation-gate's judge is not a row (Marc's ruling, 2026-11-20: "Any given user might have
+different models in Ollama and should be able to select from what they have, not what I have
+currently"). No model is assumed for it: the setup page offers the models the user's own Ollama
+lists and stores the one picked (setupform.py, judge/model.json), and with none the judge is
+`claude -p`. A model the user picks is never missing, so it has no pull line and no light.
+
 Not built here: the spec's build test that stages both components and compares these
 constants with the files' values. The two repositories are private and the offline check
 cannot fetch them, so nothing in this checkout proves the names against the files; the
@@ -31,10 +37,6 @@ REQUIRED_MODELS: tuple[tuple[str, str, str], ...] = (
      "bulletproof-memory@a87dbf0e83ab1042581c2db1eb8d04d29ff1630f:"
      "packages/mcp-server/src/index.ts:423 "
      "(EMBED_MODEL)"),
-    # validation-gate's judge model.
-    ("validation-gate", "gemma4:26b",
-     "bulletproof-validation-gate@b2a0d3902461c820dc8ab0605061b89bb29f61a2:"
-     "config.example.json:5 (OLLAMA_VERIFIER_MODEL)"),
 )
 
 
