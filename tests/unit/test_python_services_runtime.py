@@ -2228,8 +2228,9 @@ def test_the_counter_reader_reads_size_zero_pseudo_files(tmp_path):
 def test_the_child_s_oom_score_is_raised_above_the_gateway_s():
     """The gateway must outlive an OOM to report it: its child (and what the child starts)
     gets oom_score_adj 1000 above the gateway's own, never past the kernel's 1000. The
-    kernel ranks a process by its memory plus adj/1000 of the container's limit, so a child
-    at 1000 outranks a gateway at 0 at ANY size: the gateway's memory is below the limit.
+    kernel ranks a process by its memory plus adj * (the limit's pages // 1000), so a child
+    at 1000 outranks a gateway at 0 at any size the gateway can have below the limit rounded
+    down to a thousand pages (test_the_gateway_is_never_the_kernel_s_choice_...).
     With 500 a child smaller than the gateway less half the limit lost to it (train 2c run 1,
     2026-11-20: Docker restarted event-router's container once at 48m)."""
     gw_mod = load_gateway()
@@ -2264,8 +2265,55 @@ def test_the_gateway_is_never_the_kernel_s_choice_over_what_it_starts():
                     gateway = oom_badness(gateway_mb * mb, own, total)
                     assert child > gateway, (limit_mb, own, gateway_mb, child_pages,
                                              child, gateway)
-            # Never a lowering: that needs CAP_SYS_RESOURCE, which no container here has.
+            # Never a lowering: below the kernel's floor one needs CAP_SYS_RESOURCE (no
+            # container here has it), and above it one would really lower the score.
             assert gw_mod.child_oom_score_adj(own) >= own
+
+
+def test_only_a_file_the_kernel_can_exec_is_started_through_the_wrapper(tmp_path):
+    """execs_directly: an ELF binary, or "#!" and an absolute executable interpreter. A file
+    with no "#!", a missing interpreter, a directory or a file that is not executable is
+    started as before (scored_argv gives the path alone), so its exec fails as an OSError
+    the way it did and the wrapper's sh never runs it as a script instead."""
+    gw_mod = load_gateway()
+
+    def make(name: str, data: bytes, mode: int = 0o755) -> Path:
+        f = tmp_path / name
+        f.write_bytes(data)
+        f.chmod(mode)
+        return f
+
+    assert gw_mod.execs_directly(make("script", b"#!/bin/sh\nexit 0\n"))
+    assert gw_mod.execs_directly(make("spaced", b"#! /bin/sh -e\nexit 0\n"))
+    assert gw_mod.execs_directly(make("elf", b"\x7fELF\x02\x01\x01"))  # the header alone
+    if sys.platform.startswith("linux"):
+        assert gw_mod.execs_directly(Path(sys.executable).resolve())  # a real ELF program
+    for f in (make("bare", b"echo 'svc: ok'\n"), make("gone", b"#!/nonexistent/sh\n"),
+              make("relative", b"#!sh\n"), make("empty", b""),
+              make("plain", b"#!/bin/sh\n", 0o644)):
+        assert not gw_mod.execs_directly(f), f.name
+        assert gw_mod.scored_argv(f) == [str(f)], f.name
+    (tmp_path / "dir").mkdir()
+    assert not gw_mod.execs_directly(tmp_path / "dir")
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="oom_score_adj is Linux's")
+def test_a_check_with_no_interpreter_line_is_still_refused(start_gateway, tmp_path):
+    """An executable data/check that is not a program the kernel can exec (no "#!") still
+    fails to start, red, as before the wrapper: it is never run by the wrapper's sh as a
+    script that could pass."""
+    services = tmp_path / "services"
+    d = write_service(services, "svc", "exec sleep 600", check="echo 'svc: ok'")
+    (d / "data" / "check").write_text("echo 'svc: ok'\n")
+    gw = start_gateway("svc", services)
+
+    def red():
+        status, report = services_report(gw)
+        entry = report["services"][0]
+        return entry if "cannot run" in entry["reason"] else None
+
+    entry = wait_until(red, timeout_s=30)
+    assert entry["state"] == "red" and entry["reason"].endswith(": OSError"), entry
 
 
 def test_the_child_s_score_is_set_before_its_run_starts(tmp_path):
@@ -2279,15 +2327,18 @@ def test_the_child_s_score_is_set_before_its_run_starts(tmp_path):
     run.write_text("#!/bin/sh\necho \"ran $1\"\n"
                    "cat /proc/self/oom_score_adj 2>/dev/null || echo no-proc\n")
     run.chmod(0o755)
-    argv = gw_mod.child_argv(run, 777)
-    assert argv[0] == "/bin/sh" and argv[-2:] == [str(run), "777"], argv
+    own = gw_mod.own_oom_score_adj()
+    # A raise from wherever the test runs (a lower value could be refused or, above the
+    # kernel's floor, really lower it).
+    adj = 777 if own is None else gw_mod.child_oom_score_adj(own)
+    argv = gw_mod.child_argv(run, adj)
+    assert argv[0] == "/bin/sh" and argv[-2:] == [str(run), str(adj)], argv
     proc = subprocess.run(argv, capture_output=True, text=True, timeout=30)
     assert proc.returncode == 0 and proc.stderr == "", proc
     first, second = proc.stdout.splitlines()
     assert first == "ran ", proc.stdout  # the run gets no argument of the wrapper's
     if sys.platform.startswith("linux"):
-        own = int(Path("/proc/self/oom_score_adj").read_text())
-        assert int(second) == max(own, 777), proc.stdout  # raising needs no capability
+        assert int(second) == adj >= own, proc.stdout  # raising needs no capability
     else:
         assert second == "no-proc", proc.stdout
 

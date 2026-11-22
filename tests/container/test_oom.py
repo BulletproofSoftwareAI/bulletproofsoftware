@@ -17,7 +17,7 @@ Two variants, both deterministic:
   and above what the gateway and a Docker health check need together, so the service itself
   is killed during every start (a crash loop), by its own allocations. The child sets its own
   oom_score_adj 1000 above the gateway's before its run starts, so the child, not the gateway,
-  is the kernel's choice at any size (with 500, written by the gateway after the start, train
+  is the kernel's choice whatever its size (with 500, written by the gateway after the start, train
   2c's first suite on 2026-11-20 saw the gateway taken once). Each data/check is started the
   same way, and Docker's health check raises its own score to 1000 first, so neither sits at
   the gateway's score beside it. Measured on Docker Desktop (cgroup v2,
@@ -68,39 +68,45 @@ SERVICES_FROM_FRONT = ("import http.client as h; c = h.HTTPConnection('" + SERVI
                        "print(r.status); print(r.read().decode())")
 ISO = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"
 # Every process's oom_score_adj in the container, read from /proc by an exec'd scan (its own
-# pid left out): PID 1, the gateway (the entrypoint, PID 1's child), the gateway's children,
-# and whatever Docker's health check runs (sh healthcheck, then python3 run-bounded, then
-# stack-gateway-check), waited for up to 30 s (it runs every 10 s). Prints one JSON line.
+# pid left out): PID 1, the gateway (PID 1's child whose argv holds the gateway's path), the
+# gateway's children, and the Python that Docker's health check runs (python3 run-bounded,
+# then stack-gateway-check), waited for up to 30 s (it runs every 10 s). The health check's
+# sh itself and a child still in the scoring wrapper's sh are left out: each writes its
+# score as its first step, so a scan can catch it a moment before (review oom-gateway, 1-2).
+# Prints one JSON line.
 SCORES = r'''
 import json, os, time
 me = os.getpid()
+GATEWAY = "/opt/bp/libexec/stack-gateway"
 def rows():
     for name in os.listdir("/proc"):
         if not name.isdigit() or int(name) == me:
             continue
         try:
             with open(f"/proc/{name}/cmdline", "rb") as f:
-                cmd = f.read().replace(b"\0", b" ").decode("utf-8", "replace")
+                argv = f.read().decode("utf-8", "replace").split("\0")
             with open(f"/proc/{name}/oom_score_adj") as f:
                 adj = int(f.read())
             with open(f"/proc/{name}/stat") as f:
                 ppid = int(f.read().rsplit(")", 1)[1].split()[1])
         except (OSError, ValueError, IndexError):
             continue
-        yield int(name), ppid, adj, cmd
+        yield int(name), ppid, adj, argv
+def scoring(argv):
+    return argv[:2] == ["/bin/sh", "-c"] and len(argv) > 2 and "oom_score_adj" in argv[2]
 checks = []
 deadline = time.monotonic() + 30
 while time.monotonic() < deadline and not checks:
-    checks = [adj for _, _, adj, cmd in rows()
-              if "/opt/bp/bin/healthcheck" in cmd or "run-bounded" in cmd
-              or "stack-gateway-check" in cmd]
+    checks = [adj for _, _, adj, argv in rows()
+              if any(a.endswith(("/run-bounded", "/stack-gateway-check")) for a in argv)]
     time.sleep(0.005)
 table = list(rows())
-gateway = [(pid, adj) for pid, ppid, adj, cmd in table if ppid == 1 and "stack-gateway" in cmd]
+gateway = [(pid, adj) for pid, ppid, adj, argv in table if ppid == 1 and GATEWAY in argv]
 pid1 = [adj for pid, _, adj, _ in table if pid == 1]
 gw_pid = gateway[0][0] if len(gateway) == 1 else None
 print(json.dumps({"pid1": pid1, "gateway": [adj for _, adj in gateway],
-                  "children": sorted({adj for _, ppid, adj, _ in table if ppid == gw_pid}),
+                  "children": sorted({adj for _, ppid, adj, argv in table
+                                      if ppid == gw_pid and not scoring(argv)}),
                   "checks": sorted(set(checks))}))
 '''
 
@@ -201,8 +207,9 @@ def test_oom_kill_of_another_process_is_a_note(stack_factory, tmp_path):
     stack = stack_factory(extra_files=[memory_override(tmp_path, NOTE_LIMIT)])
     stack.wait_healthy()
     started = inspect(stack, "{{.State.StartedAt}}")
-    # Only the gateway (and Docker's init) are at the base score; nothing lowers a score
-    # (that needs CAP_SYS_RESOURCE): the gateway's children and the health check are at 1000.
+    # The gateway and Docker's init stay at the base score (as does any docker exec, this
+    # scan's included), nothing lowers a score, and the gateway's children and the health
+    # check's Python are at 1000.
     proc = stack.exec(SERVICE, [PYTHON, "-I", "-c", SCORES], timeout_s=60)
     assert proc.returncode == 0, proc.stderr[-500:]
     scores = json.loads(proc.stdout.strip().splitlines()[-1])
