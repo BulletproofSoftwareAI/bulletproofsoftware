@@ -308,33 +308,6 @@ def test_doctor_reports_its_own_limits_as_the_cgroup_states_them(tmp_path):
         "/sys/fs/cgroup/pids/pids.max": "max\n"}))
     assert "  this container's memory limit: none set\n" in out
     assert "  this container's pids limit: none set\n" in out
-
-
-PIDS_SENTENCE = re.compile(r"compose\.yaml sets pids_limit only on (.+)\)\n")
-
-
-def test_doctor_s_sentences_on_the_other_containers_limits_are_compose_s(tmp_path):
-    """What doctor says compose.yaml sets is what the compose model has (review m56-2c-r2,
-    Low 1): each service's pids_limit, with every profile enabled, is exactly the list in
-    doctor's pids sentence; and no service sets a memory limit, as its memory sentence says.
-    The model is test_compose_config's, the one its pids_limit rule reads."""
-    from test_compose_config import profiled, services
-
-    every = services(profiled())
-    pids = {name: spec["pids_limit"] for name, spec in every.items()
-            if spec.get("pids_limit") is not None}
-    memory = sorted(name for name, spec in every.items()
-                    if any(spec.get(key) for key in ("mem_limit", "memswap_limit",
-                                                     "mem_reservation"))
-                    or "memory" in (((spec.get("deploy") or {}).get("resources") or {})
-                                    .get("limits") or {}))
-    _code, out = run_doctor(tmp_path, NAMED, reader())
-    said = PIDS_SENTENCE.search(out)
-    assert said, out
-    named = {name: int(limit) for name, limit in
-             re.findall(r"([a-z0-9-]+), ([0-9]+)", said.group(1))}
-    assert named == pids, (named, pids)
-    assert memory == [] and "compose.yaml sets none on any service)\n" in out, memory
     # Nothing readable, or something unexpected: said, never guessed.
     code, out = run_doctor(tmp_path, NAMED, reader(**{"/sys/fs/cgroup/pids.max": "many\n"}))
     assert code == 0
@@ -343,6 +316,41 @@ def test_doctor_s_sentences_on_the_other_containers_limits_are_compose_s(tmp_pat
             "/sys/fs/cgroup/memory/memory.limit_in_bytes)\n") in out
     assert ("  this container's pids limit: not checked: /sys/fs/cgroup/pids.max holds an "
             "unexpected value\n") in out
+
+
+PIDS_SENTENCE = re.compile(r"compose\.yaml sets pids_limit only on (.+)\)\n")
+PIDS_ITEM = re.compile(r"([a-z0-9-]+), ([0-9]+)")
+MEMORY_KEYS = ("mem_limit", "memswap_limit", "mem_reservation")
+
+
+def test_doctor_s_sentences_on_the_other_containers_limits_are_compose_s(tmp_path):
+    """What doctor says compose.yaml sets is what the compose model has (review m56-2c-r2,
+    Low 1). The model is test_compose_config's with both profiles enabled (profiled), so the
+    tools' and the upgrade's one-shots count too; its pids_limit rule reads the default
+    profile only. Each service's pids_limit is exactly the list in doctor's pids sentence,
+    which holds nothing but "<service>, <limit>" items; and no service sets a memory limit
+    or reservation, as its memory sentence says."""
+    from test_compose_config import profiled, services
+
+    every = services(profiled())
+    pids = {name: spec["pids_limit"] for name, spec in every.items()
+            if spec.get("pids_limit") is not None}
+
+    def memory_of(spec: dict) -> bool:
+        resources = (spec.get("deploy") or {}).get("resources") or {}
+        return (any(spec.get(key) for key in MEMORY_KEYS)
+                or any("memory" in (resources.get(part) or {})
+                       for part in ("limits", "reservations")))
+
+    memory = sorted(name for name, spec in every.items() if memory_of(spec))
+    _code, out = run_doctor(tmp_path, NAMED, reader())
+    said = PIDS_SENTENCE.search(out)
+    assert said, out
+    listed = said.group(1)
+    assert re.fullmatch(r"#(, (and )?#)*", PIDS_ITEM.sub("#", listed)), listed
+    named = {name: int(limit) for name, limit in PIDS_ITEM.findall(listed)}
+    assert named == pids, (named, pids)
+    assert memory == [] and "compose.yaml sets none on any service)\n" in out, memory
 
 
 def test_doctor_says_when_a_check_could_not_be_run(tmp_path):
