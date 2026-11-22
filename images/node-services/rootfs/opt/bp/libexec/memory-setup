@@ -9,7 +9,7 @@ memory-setup (7502, the image's one-shots table), with only its own secrets dire
 Qdrant's API key (qdrant-api-key). It never holds the governance key.
 
 For postgres, then qdrant, it runs memory's initialiser (`bulletproof-memory-init`,
-dist/store-init.js of memory v1.1.20; docs/ADMINISTRATOR.md "Initialising the stores without
+dist/store-init.js of memory v1.1.22; docs/ADMINISTRATOR.md "Initialising the stores without
 bash"):
   1. `<store> --check` (catalog reads only): 0, the store is set up and is not applied
      again; 1, something is missing: go on; any other status stops the run with it;

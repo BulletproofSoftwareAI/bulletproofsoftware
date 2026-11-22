@@ -941,11 +941,14 @@ def test_bphome_holds_only_its_credentials():
     which the Memory panel presents on the dashboard's three GET routes (5 copies; the
     derived token is still one). Task 3.2 (Milestone 3 spec 2.3): and one generated secret
     of its own, the session key, which is copied to nobody. Milestone 3, slice S1: only
-    bphome's container has the group; front, Caddy, holds no secret at all."""
+    bphome's container has the group; front, Caddy, holds no secret at all. Task 3.4: plus
+    the copy of docs-portal's token, which its /auth/docs-portal answer gives Caddy for the
+    request relayed to the portal (6 copies)."""
     assert [r for r in read_table("secrets") if r[0] == "bphome"] == [["bphome", "session-key"]]
     assert [r for r in read_table("shared-secrets") if r[0] == "bphome"] == []
     assert not [r for r in read_table("shared-secrets") if "session-key" in r]
     assert sorted(tuple(r) for r in read_table("shared-secrets") if r[2] == "bphome") == [
+        ("docs-portal", "token", "bphome"),
         ("memory-dashboard", "read-token", "bphome"), ("metrics-engine", "api-token", "bphome"),
         ("postgres", "bp-health", "bphome"), ("project-state", "token", "bphome"),
         ("valkey", "health", "bphome")]
@@ -1155,14 +1158,17 @@ def test_no_target_token_is_copied_to_event_router():
         assert "event-router" not in REACH[target], target
 
 
-def test_docs_portal_token_is_its_own_and_reaches_no_other_container():
+def test_docs_portal_token_is_its_own_and_reaches_only_bphome():
     """Task 2.10: init generates docs-portal's token in its own directory (group 7015);
-    docs-portal's container (plan Revision 8) mounts only that directory, read-only. Nothing
-    copies it: no other container calls docs-portal in this build, and the home app's
-    Documentation light reads its check through docs-portal's own gateway."""
+    docs-portal's container (plan Revision 8) mounts only that directory, read-only, and
+    stays the token's owner. Task 3.4 (docs/trust.md, option 1 through the front door): one
+    copy, to bphome's own directory (shared-secrets, group 7005), which the home app's
+    /auth/docs-portal answer gives Caddy; front holds none (tests/unit/test_front_door_trust.py
+    pins the rest of the wiring). No other container holds it."""
     assert [r for r in read_table("secrets") if r[0] == "docs-portal"] == [["docs-portal", "token"]]
     assert dict(read_table("secret-groups"))["docs-portal"] == "7015"
-    assert [r for r in read_table("shared-secrets") if "docs-portal" in (r[0], r[2])] == []
+    assert [r for r in read_table("shared-secrets") if "docs-portal" in (r[0], r[2])] == [
+        ["docs-portal", "token", "bphome"]]
     spec = services(base())["docs-portal"]
     assert spec["user"] == "7105:7105"
     # Its token's group, and the work group for reading /work (WORK_OWNER), nothing else.
@@ -2332,7 +2338,7 @@ def test_memory_dashboard_holds_its_own_secrets_and_only_read_credentials():
 def test_memory_dashboard_s_compose_block_sets_only_the_gateway_and_no_volume():
     """Task 2.2, M8: compose sets only the gateway's three settings (every endpoint the
     dashboard uses is a constant of its launcher, owner ruling), and the dashboard writes no
-    file (memory v1.1.20 reads its config and logs to stderr), so it has no volume but its
+    file (memory v1.1.22 reads its config and logs to stderr), so it has no volume but its
     secrets."""
     spec = services(base())["memory-dashboard"]
     # Its caller is the home app (the light, and the Memory panel's read token), in bphome's

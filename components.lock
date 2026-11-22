@@ -20,7 +20,8 @@
 # First-party components are exempt from the 14-day cooldown (owner, 2026-11-08); third-party
 # bases and tools are not. codehardener ships as its own stack (Q4) and .github is not a component.
 # Refs read from the remote with git ls-remote on 2026-11-14; process-knowledge-mcp's
-# again on 2026-11-17 (v1.0.5), and compliance's on 2026-11-17 (v0.1.0.dev11).
+# again on 2026-11-17 (v1.0.5), compliance's on 2026-11-17 (v0.1.0.dev11), and memory's and
+# docs-portal's on 2026-11-20 (v1.1.22, v0.2.7).
 
 [components.a2a-gateway]
 # main 75ad8b1f6a19 is ahead of the tag
@@ -70,10 +71,14 @@ commit = "fa35b396431844e7c664478f5ed9632f93fb36d5"
 containers = ["workspace"]
 
 [components.docs-portal]
-# main is at the tag commit
+# main is at the tag commit (2026-11-20). v0.2.7 (Task 3.4, owner's ruling (8) of 2026-11-20):
+# the links and the trailing-slash redirect honour an installer-set base path, DOCS_BASE_PATH,
+# which docs-portal-serve sets to /api/docs-portal; its requirements.txt is v0.2.6's. It
+# replaces v0.2.6 (07d36d1, Task 2.10). Read with git ls-remote on 2026-11-20:
+# refs/tags/v0.2.7^{} is this commit.
 repo = "BulletproofSoftwareAI/bulletproof-docs-portal"
-tag = "v0.2.6"
-commit = "07d36d1ac966402e884d22e7a34fb3916123dbf0"
+tag = "v0.2.7"
+commit = "29ca72805c345b126e712e0b219d6a110768bbb4"
 containers = ["python-services"]
 build = "build/components/docs-portal.sh"
 
@@ -109,13 +114,15 @@ commit = "550b0f939c7fd0f69480bdd09f41af613da8796c"
 containers = ["workspace"]
 
 [components.memory]
-# v1.1.20 (Task 2.2, M1): the release of feat/stack-integration (credentials from files,
-# start(), REKOR_ENABLED, MEMGRAPH_PROBE_ENABLED, bulletproof-memory-init). Read with
-# git ls-remote on 2026-11-17: refs/tags/v1.1.20^{} is this commit.
+# main is at the tag commit (2026-11-20). v1.1.22 (Task 3.4): the dashboard's trusted-header
+# sign-in (PR 32, off unless DASHBOARD_TRUSTED_HEADER_FILE names its file; off in the stack),
+# python-multipart 0.0.33 and @modelcontextprotocol/sdk 1.32.2. It replaces v1.1.20
+# (ab84968, Task 2.2, M1: the release of feat/stack-integration). Read with git ls-remote on
+# 2026-11-20: refs/tags/v1.1.22^{} is this commit.
 # MCP server in workspace, governance HTTP in node-services, dashboard in python-services.
 repo = "BulletproofSoftwareAI/bulletproof-memory"
-tag = "v1.1.20"
-commit = "ab84968d79b4564663e59901ccf3690882fed1d3"
+tag = "v1.1.22"
+commit = "a87dbf0e83ab1042581c2db1eb8d04d29ff1630f"
 containers = ["workspace", "node-services", "python-services"]
 build = "build/components/memory.sh"
 

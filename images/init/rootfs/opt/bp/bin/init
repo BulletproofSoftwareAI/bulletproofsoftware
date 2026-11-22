@@ -187,6 +187,10 @@ LOG_CAP=262144
 # What the owner types to upgrade (docs/backup.md, "Upgrades"); bp prints its commands
 # from the same words (lib/bpbackup/layout.py, COMPOSE).
 UPGRADE_COMMAND="docker compose --env-file images.lock --profile upgrade up -d"
+# What stops the stack with its volumes kept, before the upgrade command runs again: the
+# services that wait for init alone keep running after a failed first start, and would
+# write the data through a new backup and make its record stale before init checks it.
+DOWN_COMMAND="docker compose --env-file images.lock down"
 # Where the owner reads why the backup before an upgrade failed (review 1, finding 9).
 UPGRADE_LOGS="docker compose --env-file images.lock --profile upgrade logs pre-upgrade"
 # The second step of a restore (docs/backup.md, "Restore"; lib/bpbackup/layout.py, TOOLS).
@@ -285,8 +289,9 @@ backup_gate() {
       die 8 "the data of this install is version $DATA_VERSION and this image is" \
         "$IMAGE_VERSION: it needs an upgrade, and its backup ${rest%% *} no longer" \
         "matches it (a start since then changed the data); nothing was changed." \
-        "Upgrade with: $UPGRADE_COMMAND (it takes a new backup first; docs/backup.md," \
-        "\"Upgrades\")"
+        "Stop the stack, keeping its volumes: $DOWN_COMMAND; then upgrade with:" \
+        "$UPGRADE_COMMAND (it takes a new backup first, while nothing writes the data;" \
+        "docs/backup.md, \"Upgrades\")"
       ;;
     *) die 7 "cannot read the record of the pre-upgrade backup; nothing was changed" ;;
   esac
@@ -790,8 +795,9 @@ run_stores() {
         "$PROG" "$DATA_VERSION" "$IMAGE_VERSION" "$BACKUP" >&2
       printf ' backups volume\n' >&2
       FAIL_NOTE="; the data stays at version $DATA_VERSION and its backup $BACKUP is kept in\
- the backups volume. Run $UPGRADE_COMMAND again to resume once the cause is fixed, or\
- go back to version $DATA_VERSION with that backup (docs/backup.md, \"Go back\")"
+ the backups volume. Once the cause is fixed, stop the stack, keeping its volumes\
+ ($DOWN_COMMAND), and run $UPGRADE_COMMAND again to resume, or go back to version\
+ $DATA_VERSION with that backup (docs/backup.md, \"Go back\")"
       run_phase
       printf '%s: migrations complete (%s migrations: %s run, %s skipped)\n' \
         "$PROG" "$count" "$ran" "$skipped" >&2
