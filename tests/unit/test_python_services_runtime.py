@@ -2361,6 +2361,9 @@ def test_only_a_file_the_kernel_can_exec_is_started_through_the_wrapper(tmp_path
 
     assert gw_mod.execs_directly(make("script", b"#!/bin/sh\nexit 0\n"))
     assert gw_mod.execs_directly(make("spaced", b"#! /bin/sh -e\nexit 0\n"))
+    assert gw_mod.execs_directly(make("nul", b"#!/bin/sh\0x\n"))  # the name ends at NUL
+    assert gw_mod.execs_directly(make("tabbed", b"#!/bin/sh\t-e\nexit 0\n"))
+    assert gw_mod.execs_directly(make("lead-tab", b"#!\t/bin/sh\nexit 0\n"))
     assert gw_mod.execs_directly(make("elf", b"\x7fELF\x02\x01\x01"))  # the header alone
     if sys.platform.startswith("linux"):
         assert gw_mod.execs_directly(Path(sys.executable).resolve())  # a real ELF program
@@ -2372,6 +2375,55 @@ def test_only_a_file_the_kernel_can_exec_is_started_through_the_wrapper(tmp_path
         assert gw_mod.scored_argv(f) == [str(f)], f.name
     (tmp_path / "dir").mkdir()
     assert not gw_mod.execs_directly(tmp_path / "dir")
+
+
+def test_an_interpreter_name_that_fills_the_kernel_s_buffer_is_refused(tmp_path):
+    """binfmt_script reads 256 bytes, zero-padded past a short file's end. With no newline in
+    them it needs a space, a tab or a NUL after the name's start, the last byte included
+    (next_terminator's loop is first <= last), or it takes the name as truncated: ENOEXEC.
+    So a file of 256 bytes or more whose "#!" name runs to byte 255 is refused, though the
+    interpreter it names exists; one byte shorter, or with a space at byte 255, it execs."""
+    gw_mod = load_gateway()
+
+    def interpreter(length: int, tag: str) -> bytes:
+        # An existing executable whose absolute path is exactly `length` bytes long, built
+        # from components of at most 99 bytes so that it never depends on tmp_path's length.
+        d = tmp_path / tag
+        d.mkdir()
+        rest = length - len(os.fsencode(d)) - 1
+        assert rest >= 1, f"tmp_path is {len(str(tmp_path))} bytes: no {length}-byte path fits"
+        parts = []
+        while rest > 100:
+            parts.append("x" * 99)
+            rest -= 100
+        parts.append("x" * rest)
+        p = d.joinpath(*parts)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"#!/bin/sh\nexit 0\n")
+        p.chmod(0o755)
+        assert len(os.fsencode(p)) == length
+        return os.fsencode(p)
+
+    def script(name: str, data: bytes) -> Path:
+        f = tmp_path / name
+        f.write_bytes(data)
+        f.chmod(0o755)
+        return f
+
+    i254, i253 = interpreter(254, "a"), interpreter(253, "b")
+    full = script("full", b"#!" + i254)  # 256 bytes, the name to byte 255
+    longer = script("longer", b"#!" + i254 + b"rest of the file")
+    short = script("short", b"#!" + i253)  # 255 bytes: byte 255 is padding
+    spaced = script("spaced", b"#!" + i253 + b" ")  # a space at byte 255
+    newline = script("newline", b"#!" + i253 + b"\n")  # a newline at byte 255
+    assert len(full.read_bytes()) == 256 and len(short.read_bytes()) == 255
+    assert len(newline.read_bytes()) == 256
+    for f in (full, longer):
+        assert not gw_mod.execs_directly(f), f.name
+        if sys.platform.startswith("linux"):  # elsewhere scored_argv never wraps anything
+            assert gw_mod.scored_argv(f) == [str(f)], f.name
+    for f in (short, spaced, newline):
+        assert gw_mod.execs_directly(f), f.name
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="oom_score_adj is Linux's")
