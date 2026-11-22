@@ -700,3 +700,43 @@ def test_restore_groups_kill_mutant(tmp_path, old, new):
     mutated = tmp_path / "compose.yaml"
     mutated.write_text(text.replace(old, new))
     assert restore_group_violations(config(str(mutated), COMPOSE_PROFILES="tools")) != []
+
+
+# bp upgrade's resume check (lib/bpbackup/upgrade.py, changed_since) calls a backup stale
+# when a change time on a volume it covers is later than the backup's fingerprint. Reading a
+# file does not move its change time, but reading a live WAL database through SQLite can,
+# where the mount lets it write: SQLite writes its read mark into the -shm file even to read
+# (tests/unit/test_migrations.py, Install). So no one-shot of the upgrade profile may mount a covered volume writable, even
+# one the table of exceptions to "one writer per volume" (VOLUME_WRITER_EXCEPTIONS) would
+# allow. The state volume's one writer there, pre-upgrade, writes only its record, under a
+# folder the fingerprint skips (upgrade.STATE_SKIP; test_compose_config.py pins it).
+def fingerprint_write_violations(cfg: dict) -> list[str]:
+    """Each mount, by a one-shot of the upgrade profile, of a volume the upgrade's fingerprint
+    covers (upgrade.covered_volumes) that is not read-only."""
+    from bpbackup import table, upgrade
+    covered = set(upgrade.covered_volumes(table.load(str(
+        REPO_ROOT / "images" / "init" / "rootfs" / "opt" / "bp" / "etc" / "backup-table"))))
+    return [f"{name} mounts {v['source']} at {v.get('target')} without read_only, and the "
+            f"upgrade's fingerprint covers it"
+            for name, spec in sorted(services(cfg).items()) if name in UPGRADE_SERVICES
+            for v in spec.get("volumes") or []
+            if v.get("source") in covered and v.get("read_only") is not True]
+
+
+def test_no_upgrade_one_shot_can_write_a_volume_the_fingerprint_covers():
+    assert fingerprint_write_violations(upgrading()) == []
+
+
+def test_the_fingerprint_write_rule_kills_its_mutant(tmp_path):
+    """bphome's exporter, which pre-upgrade-bphome is, mounting its store writable."""
+    old = ('    command: ["export", "bphome"]\n    volumes:\n'
+           '      - {type: volume, source: backups, target: /backups}\n'
+           '      - {type: volume, source: bphome-data, read_only: true, '
+           'target: /mnt/volumes/bphome-data}')
+    text = (REPO_ROOT / "compose.yaml").read_text()
+    assert text.count(old) == 1, old
+    mutated = tmp_path / "compose.yaml"
+    mutated.write_text(text.replace(old, old.replace("read_only: true, ", "")))
+    assert fingerprint_write_violations(config(str(mutated), COMPOSE_PROFILES="upgrade")) == [
+        "pre-upgrade-bphome mounts bphome-data at /mnt/volumes/bphome-data without read_only, "
+        "and the upgrade's fingerprint covers it"]

@@ -520,7 +520,13 @@ def _parts(print_: str, now_ns: int | None = None) -> tuple[int, int | None]:
 def changed_since(print_: str, state: str, volumes: list[str] | None = None,
                   uid: int | None = None) -> bool:
     """True when the data changed after ``print_`` was taken: a newest time now later than
-    the one it carries. The volumes are compared only when both name them."""
+    the one it carries. The volumes are compared only when both name them.
+
+    It reads change times, so it holds only while nothing but a start of the stack writes a
+    covered volume between the fingerprint and the check: SQLite reading a live WAL database
+    where it may write moves the -shm file's change time. Every one-shot of the upgrade
+    profile mounts each covered volume read-only (tests/unit/test_backup_compose.py,
+    fingerprint_write_violations)."""
     then_state, then_volumes = _parts(print_)
     if state_newest(state, uid) > then_state:
         return True
