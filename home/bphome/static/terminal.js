@@ -1,11 +1,19 @@
-/* terminal.js: the Terminal page's screen (Task 4.4, Milestone 4 slice S9).
+/* terminal.js: the Terminal page's screen (Task 4.4, Milestone 4 slice S9; since the owner's
+ * ruling W2, ghostty-web 0.4.0, Ghostty's terminal engine as WebAssembly).
  *
- * The page, this script and xterm.js are the home app's own files: the browser never gets a
- * page or a script from the workspace container, whose every byte the agent controls. The
+ * The page, this script and ghostty-web are the home app's own files: the browser never gets
+ * a page or a script from the workspace container, whose every byte the agent controls. The
  * one thing the page takes from there is the terminal's byte stream, over the one WebSocket
  * Caddy relays, /terminal/ws, after the login gate and an exact Origin check, to ttyd in the
- * workspace container. Loaded from the page's <head> as a file, after xterm.js and its fit
- * addon (the content security policy allows no inline script).
+ * workspace container. Loaded from the page's <head> as an ES module file, which imports
+ * ghostty-web's own module, MODULE_PATH (the content security policy allows no inline script).
+ * The import is dynamic so that a module that does not load is caught like an engine that
+ * does not start: see ENGINE_FAILED below.
+ *
+ * The WebAssembly engine is loaded from this app, WASM_PATH, through Ghostty.load(path), and
+ * handed to the terminal: ghostty-web's init() takes no path and tries the copy inlined in
+ * ghostty-web.js as a data: URI first (coder/ghostty-web issue #188), so it is not called.
+ * Compiling it needs 'wasm-unsafe-eval' in this page's policy, and only that.
  *
  * ttyd's protocol, as measured on 1.7.7 (docs/base-images.md, "ttyd (Task 4.4)"):
  *   - subprotocol "tty"; nothing starts until the first message, the JSON
@@ -16,30 +24,111 @@
  *   - from the server, binary frames: "0" output, "1" the window title, "2" preferences.
  * Output goes to term.write only, the title to textContent only, and the preferences are
  * never applied: nothing the socket sends is evaluated or inserted as markup.
+ * Input is onData only. xterm.js also had onBinary, for mouse reports in the X10 encoding
+ * (bytes that are not UTF-8); ghostty-web 0.4.0 has no such event and sends no mouse report:
+ * everything it sends (keys, paste, the wheel as arrow keys on the alternate screen, the
+ * terminal's answers to queries) is a string through onData, so onBinary needs no shim.
+ * Paste does: ghostty-web 0.4.0 listens for "paste" on the element given to term.open(), and
+ * that handler (ghostty-web.js:963, handlePaste) sends the clipboard's text raw, with no
+ * bracketed-paste markers, so a multi-line paste into a program that asked for them (bash,
+ * Claude Code: DEC mode 2004) would run line by line. Only the public term.paste() brackets
+ * the text, with ESC [200~ and ESC [201~, when the program set mode 2004 (ghostty-web.js:2408).
+ * So right after term.open(screen), one capture-phase "paste" listener on the screen (its hidden
+ * textarea is inside it, ghostty-web.js:2332) stops the event before either of ghostty-web's
+ * listeners sees it (the screen's own, and the textarea's at ghostty-web.js:2368), and
+ * sends the clipboard's text/plain through term.paste(), first cleaned by cleanPaste: every
+ * ESC [200~ and ESC [201~ removed, until none is left, so the pasted text cannot end the bracket
+ * early and be read as typed keys; then CR LF and LF turned into CR, as xterm.js prepares a
+ * paste, so each line arrives as Enter does.
  * When the socket closes, one plain line says so with a Reconnect button. There is no
  * automatic retry, and the button cannot start a new connection sooner than RETRY_MS after
- * the last one. Clipboard and scrollback are xterm.js's defaults.
+ * the last one. Each connection is a new shell (no tmux since the owner's ruling W2), so a
+ * reconnect first writes RESET, RIS (ESC c), to the screen: whatever the previous program
+ * left set (the alternate screen, a hidden cursor, mouse tracking, bracketed paste, keyboard
+ * modes) is cleared before the new shell draws. Terminal.reset() is not used: in 0.4.0 it
+ * frees the engine and makes a new one, but the selection manager keeps the freed one
+ * (docs/base-images.md, "ghostty-web for the Terminal page").
+ * If the engine does not start (the module or the WebAssembly does not load, or ghostty-web
+ * is not the API this script expects), the console gets one fixed line, ENGINE_FAILED, and
+ * the closed line shows its own fixed text with no Reconnect, which could not help: nothing
+ * from the error itself is shown or logged. Copy and scrollback are ghostty-web's defaults;
+ * paste is the shim above.
  */
-(function () {
-  "use strict";
-  var SOCKET_PATH = "/terminal/ws";
-  var RETRY_MS = 5000;
+var MODULE_PATH = "/static/ghostty/ghostty-web.js";
+var SOCKET_PATH = "/terminal/ws";
+var WASM_PATH = "/static/ghostty/ghostty-vt.wasm";
+var RETRY_MS = 5000;
+var RESET = "\x1bc";
+var ENGINE_FAILED = "terminal: the screen engine did not start";
+var ENGINE_FAILED_TEXT = "The terminal screen could not start. Reload the page to try again.";
+var PASTE_START = "\x1b[200~";
+var PASTE_END = "\x1b[201~";
+// The same two markers with the 8-bit CSI (U+009B), which some parsers also read as CSI.
+var PASTE_START_C1 = "\u009b200~";
+var PASTE_END_C1 = "\u009b201~";
 
+function cleanPaste(text) {
+  var clean = text;
+  var before;
+  do {
+    before = clean;
+    clean = clean.split(PASTE_START).join("").split(PASTE_END).join("")
+      .split(PASTE_START_C1).join("").split(PASTE_END_C1).join("");
+  } while (clean !== before);
+  return clean.replace(/\r?\n/g, "\r");
+}
+
+async function engine(screen) {
+  var mod = await import(MODULE_PATH);
+  if (typeof mod.Terminal !== "function" || typeof mod.FitAddon !== "function" ||
+      !mod.Ghostty || typeof mod.Ghostty.load !== "function") {
+    throw new TypeError("not the ghostty-web API");
+  }
+  var ghostty = await mod.Ghostty.load(WASM_PATH);
+  var term = new mod.Terminal({ cursorBlink: true, ghostty: ghostty });
+  var fit = new mod.FitAddon();
+  term.loadAddon(fit);
+  term.open(screen);
+  screen.addEventListener("paste", function (event) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    var text = event.clipboardData ? event.clipboardData.getData("text/plain") : "";
+    if (text) {
+      term.paste(cleanPaste(text));
+    }
+  }, true);
+  return { term: term, fit: fit };
+}
+
+async function start() {
   var screen = document.getElementById("terminal-screen");
   var title = document.getElementById("terminal-title");
   var closed = document.getElementById("terminal-closed");
   var again = document.getElementById("terminal-reconnect");
-  if (!screen || !title || !closed || !again || typeof window.Terminal !== "function" ||
-      !window.FitAddon || typeof window.FitAddon.FitAddon !== "function") {
+  if (!screen || !title || !closed || !again) {
+    window.console.error(ENGINE_FAILED);
+    return;
+  }
+  var term;
+  var fit;
+  try {
+    var parts = await engine(screen);
+    term = parts.term;
+    fit = parts.fit;
+  } catch (err) {
+    // A fixed line only: never the error's own text.
+    window.console.error(ENGINE_FAILED);
+    again.hidden = true;
+    again.disabled = true;
+    // This replaces the closed line's children, the Reconnect button with them: the two lines
+    // above are a belt for the case where it ever stops being a child. No Reconnect either way.
+    closed.textContent = ENGINE_FAILED_TEXT;
+    closed.hidden = false;
     return;
   }
 
   var encoder = new TextEncoder();
   var decoder = new TextDecoder();
-  var term = new window.Terminal({ cursorBlink: true });
-  var fit = new window.FitAddon.FitAddon();
-  term.loadAddon(fit);
-  term.open(screen);
 
   var socket = null;
   var lastAttempt = 0;
@@ -65,18 +154,14 @@
   term.onData(function (data) {
     send("0", encoder.encode(data));
   });
-  term.onBinary(function (data) {
-    var bytes = new Uint8Array(data.length);
-    for (var i = 0; i < data.length; i += 1) {
-      bytes[i] = data.charCodeAt(i) & 255;
-    }
-    send("0", bytes);
-  });
   term.onResize(function (size) {
     send("1", encoder.encode(JSON.stringify({ columns: size.cols, rows: size.rows })));
   });
 
   function connect() {
+    if (lastAttempt !== 0) {
+      term.write(RESET);  // a new shell: clear what the last program left set
+    }
     lastAttempt = Date.now();
     closed.hidden = true;
     again.disabled = true;
@@ -125,4 +210,6 @@
   }
   refit();
   connect();
-}());
+}
+
+start();

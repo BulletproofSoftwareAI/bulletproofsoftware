@@ -63,6 +63,54 @@ CURRENT = ("(() => { const e = document.querySelector('nav.nav [aria-current=pag
            " const r = e.getBoundingClientRect();"
            " return {text: e.textContent.trim(), box: [r.left, r.right, r.top, r.bottom]}; })()")
 SIDEWAYS = "[document.documentElement.scrollWidth, document.body.scrollWidth, innerWidth, scrollX]"
+# The Terminal page's screen (the owner's ruling W2): ghostty-web draws on a canvas it adds to
+# #terminal-screen. TERMINAL_DRAWN waits for one with a box; TERMINAL_SCREEN records every
+# canvas's box there and the closed line, whose text says when the engine did not start.
+TERMINAL_DRAWN = ("() => [...document.querySelectorAll('#terminal-screen canvas')]"
+                  ".some(c => { const r = c.getBoundingClientRect();"
+                  " return r.width > 0 && r.height > 0; })")
+TERMINAL_SCREEN = ("(() => { const c = document.getElementById('terminal-closed');"
+                   " return {canvases: [...document.querySelectorAll('#terminal-screen canvas')]"
+                   ".map(e => { const r = e.getBoundingClientRect();"
+                   " return [Math.round(r.width), Math.round(r.height)]; }),"
+                   " closed: c ? [c.hidden, c.textContent.trim()] : null}; })()")
+# The Terminal page's paste: ghostty-web 0.4.0's own paste listeners send the text raw (on the
+# screen element) or bracket it without removing markers (on its hidden textarea), and
+# terminal.js's shim sends it through term.paste, which brackets it when mode 2004 is on. Each
+# entry: [file, text, where]. At the shell's prompt the probe types PASTE_COMMAND, which reads
+# the tty raw for PASTE_READ_S seconds with python3 (select and os.read: bash's read -N would
+# turn ICRNL back on for the read and hand back LF for CR) and writes every byte that arrived
+# to the file, then pastes the text; the test reads the file from the workspace container and
+# compares it whole, so a second, raw copy or anything after the closing bracket fails it. The
+# command turns DEC mode 2004 on itself, before the read: bash turns it off when it runs a
+# command. Where each paste lands: "first", before any click, on the screen element that
+# term.focus() focused (the path that sent pastes raw before the shim); "click", after a click
+# on the canvas, which leaves the focus on the screen element too (ghostty-web.js 2335 focuses
+# the textarea, then the selection manager's mousedown, 1915, focuses the canvas's parent;
+# measured in the W2 trial run, 2026-11-21); "textarea", on ghostty-web's hidden textarea,
+# focused just before the paste as its canvas touchend does (2337), the path where its own
+# listener (2368) would bracket without removing markers. The last text holds ESC [201~ split
+# around another, so one pass of removal would leave one: it must arrive stripped.
+PASTE_READ_S = 4
+PASTES = [["/tmp/bp-paste0.bin", "one\ntwo\nthree", "first"],
+          ["/tmp/bp-paste.bin", "one\ntwo\nthree", "click"],
+          ["/tmp/bp-paste2.bin", "x\x1b[20\x1b[201~1~y", "textarea"]]
+FOCUS_TEXTAREA = "document.querySelector('#terminal-screen textarea').focus()"
+PASTE_READER = ("import os,select,sys,time;e=time.monotonic()+" + str(PASTE_READ_S) + ";b=b\"\";"
+                "exec(\"while select.select([0],[],[],max(0,e-time.monotonic()))[0]:"
+                "\\n d=os.read(0,4096)\\n if not d:break\\n b+=d\");"
+                "open(sys.argv[1],\"wb\").write(b)")
+PASTE_COMMAND = ("printf '\\033[?2004h'; stty raw -echo; python3 -I -c '" + PASTE_READER
+                 + "' {file}; stty sane; printf '\\033[?2004l'")
+# A synthetic paste on the focused element, else the screen; returns the tag it went to. Chromium takes clipboardData in the
+# ClipboardEvent constructor, and the probe runs Chromium only: whether Firefox and WebKit take
+# it there too is not measured, so this step is Chromium's.
+PASTE = ("text => { const dt = new DataTransfer(); dt.setData('text/plain', text);"
+         " const a = document.activeElement;"
+         " const e = a && a !== document.body ? a : document.getElementById('terminal-screen');"
+         " e.dispatchEvent(new ClipboardEvent('paste',"
+         " {clipboardData: dt, bubbles: true, cancelable: true}));"
+         " return e.tagName; }")
 
 
 def context(browser, base: str, **how):
@@ -104,6 +152,31 @@ def nav_walk(browser, base: str, scheme: str, out: dict) -> dict:
     return walk
 
 
+def terminal_paste(page, received: list) -> list:
+    """On /terminal once the screen drew: wait for the socket's first frame (ttyd answered the
+    first message, so typed keys reach the shell), then for each of PASTES (clicking the canvas
+    as a user does before the "click" entry) type its command and Enter, wait 1.5 s, focus the
+    textarea for the "textarea" entry, and paste its text. Returns [file, text, where, the tag
+    the paste went to] for each."""
+    for _ in range(150):
+        if received:
+            break
+        page.wait_for_timeout(100)
+    done = []
+    for file, text, where in PASTES:
+        if where == "click":
+            page.click("#terminal-screen canvas")
+        page.keyboard.type(PASTE_COMMAND.format(file=file))
+        page.keyboard.press("Enter")
+        page.wait_for_timeout(1500)
+        if where == "textarea":
+            page.evaluate(FOCUS_TEXTAREA)
+        done.append([file, text, where, page.evaluate(PASTE, text)])
+        # The rest of the read's deadline, then the file write and the prompt.
+        page.wait_for_timeout(PASTE_READ_S * 1000 + 1000)
+    return done
+
+
 def watch(page, out: dict) -> None:
     page.on("request", lambda r: out["requests"].append(r.url))
     page.on("console", lambda m: out["console"].append([m.type, m.text]))
@@ -113,7 +186,7 @@ def watch(page, out: dict) -> None:
 def check(base: str, paths: list[str]) -> dict:
     out = {"requests": [], "console": [], "violations": [], "csp": {}, "status": {},
            "words": {}, "fonts": [], "scroll": {}, "theme": {}, "focus": {}, "cookies": None,
-           "band": None, "nav": {}}
+           "band": None, "nav": {}, "terminal": None, "paste": None}
     with sync_playwright() as p:
         browser = p.chromium.launch()
         ctx = context(browser, base, viewport={"width": 1440, "height": 900},
@@ -121,11 +194,22 @@ def check(base: str, paths: list[str]) -> dict:
         ctx.add_init_script(VIOLATIONS)
         page = ctx.new_page()
         watch(page, out)
+        received = []
+        page.on("websocket", lambda ws: ws.on("framereceived", lambda f: received.append(len(f))))
         for path in paths:
             resp = page.goto(base + path, wait_until="networkidle")
             out["status"][path] = resp.status
             out["csp"][path] = resp.headers.get("content-security-policy")
             page.evaluate("document.fonts.ready.then(() => true)")
+            if path == "/terminal":
+                # Recorded whether or not the screen drew: the test decides.
+                try:
+                    page.wait_for_function(TERMINAL_DRAWN, timeout=15000)
+                except Exception:  # noqa: BLE001  (Playwright's timeout; the record says why)
+                    pass
+                out["terminal"] = page.evaluate(TERMINAL_SCREEN)
+                if page.evaluate(TERMINAL_DRAWN):
+                    out["paste"] = terminal_paste(page, received)
             out["violations"] += page.evaluate("window.__bpViolations")
             out["words"][path] = page.eval_on_selector_all("li.light", WORDS)
         page.goto(base + "/", wait_until="networkidle")
